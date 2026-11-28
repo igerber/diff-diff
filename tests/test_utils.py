@@ -2288,3 +2288,63 @@ class TestRoundoffStandardErrorHelpers:
         solver_error_se = 1e-11 / np.sqrt(100)
         assert not se_is_roundoff(solver_error_se, 1.0, 100)
         assert se_is_roundoff(solver_error_se, 1.0, 100, rtol=1e-9)
+
+
+class TestExactLabelArithmetic:
+    """``exact_label`` and friends: label differences and comparisons on exact
+    Python numbers, whatever dtypes the labels came in."""
+
+    def test_exact_label_types(self):
+        from fractions import Fraction
+
+        from diff_diff.utils import exact_label
+
+        assert exact_label(np.int64(7)) == 7 and isinstance(exact_label(np.int64(7)), int)
+        assert exact_label(np.uint64(2**63 + 5)) == 2**63 + 5
+        assert exact_label(3.0) == 3 and isinstance(exact_label(3.0), int)
+        assert exact_label(np.float64(0.5)) == Fraction(1, 2)
+        assert exact_label(0.1) == Fraction(0.1) and exact_label(0.1) != Fraction(1, 10)
+        assert exact_label(np.inf) == np.inf
+        assert exact_label(True) == 1
+
+    def test_differences_that_native_arithmetic_rounds(self):
+        from diff_diff.utils import event_time_bucket, label_minus
+
+        # each label is an exact float64; the float difference is not
+        assert event_time_bucket(-(2.0**53) + 2.0, 7.0) == (-(2**53) - 5, False)
+        assert event_time_bucket(-(2.0**51) + 0.25, 2.0**51) == (-(2**52) + 1, True)
+        # an int64 above 2**53 next to a float
+        assert event_time_bucket(np.int64(2**53 + 1), 2.0**53 - 1.0) == (2, False)
+        # unsigned labels do not wrap, large ones do not overflow
+        assert label_minus(np.uint64(1), 2) == -1
+        assert label_minus(np.int64(2**63 - 1), -5) == 2**63 + 4
+
+    def test_buckets_truncate_toward_zero(self):
+        from diff_diff.utils import event_time_bucket
+
+        assert event_time_bucket(2.5, 1.0) == (1, True)
+        assert event_time_bucket(1.0, 2.5) == (-1, True)
+        assert event_time_bucket(5, 3) == (2, False)
+        assert event_time_bucket(3.0, 3) == (0, False)
+        # the stored 1.1 - 0.1 is a hair above 1: bucket 1, and fractional
+        assert event_time_bucket(1.1, 0.1) == (1, True)
+        # 0.1 - 2 is nowhere near an integer
+        assert event_time_bucket(0.1, 2.0) == (-1, True)
+
+    def test_order_of_subtraction_does_not_matter(self):
+        from diff_diff.utils import label_minus
+
+        g = 0.16
+        assert label_minus(g, 2) == label_minus(g, 1) - 1
+        # the float computed in two rounded steps is a different number
+        assert label_minus((g - 1) - 1, 0) != label_minus(g, 2)
+
+    def test_matching_period_needs_exact_equality(self):
+        from diff_diff.utils import label_minus, matching_period
+
+        periods = [-3.25, (0.16 - 1) - 1, 0.16, 0.66]
+        assert matching_period(label_minus(0.16, 2), periods) is None
+        assert matching_period(label_minus(0.16, 0), periods) == 0.16
+        assert matching_period(label_minus(np.int64(5), 2), [1, 2, 3.0, 4]) == 3.0
+        assert matching_period(label_minus(5.0, 2), np.array([1, 2, 3, 4])) == 3
+        assert matching_period(label_minus(5, 9), [1, 2, 3]) is None

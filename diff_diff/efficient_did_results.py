@@ -32,6 +32,7 @@ from diff_diff.results_base import (
     _require_fit_alpha,
     build_event_study_surface,
 )
+from diff_diff.utils import exact_label, label_minus
 
 if TYPE_CHECKING:
     from diff_diff.efficient_did_bootstrap import EDiDBootstrapResults
@@ -600,7 +601,7 @@ class EfficientDiDResults(BaseResults, AggregationMixin):
         support = 0.0
         n_keepers = 0
         for (g, t), cell in bk["group_time_effects"].items():
-            if t < g - kit.anticipation:
+            if exact_label(t) < label_minus(g, kit.anticipation):
                 continue
             if not np.isfinite(float(cell["effect"])):
                 continue

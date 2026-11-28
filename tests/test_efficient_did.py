@@ -516,61 +516,6 @@ class TestCohortWithoutPreTreatmentPeriod:
         }
 
 
-class TestLabelArithmeticSafety:
-    """``_label_arithmetic_is_safe`` decides whether ``float64`` label arithmetic
-    makes the decisions exact arithmetic would (event-time buckets, baseline
-    lookups). It works from the exact rounding error of each difference, not
-    from a size threshold."""
-
-    @staticmethod
-    def _safe(periods, cohorts, anticipation=0):
-        from diff_diff.efficient_did import _label_arithmetic_is_safe
-
-        return _label_arithmetic_is_safe(np.array(periods), np.array(cohorts), anticipation)
-
-    def test_ordinary_labels(self):
-        assert self._safe(np.arange(1.0, 20.0), [3.0, 7.0, 11.0])
-        assert self._safe([2019.0, 2020.0, 2021.0, 2022.0], [2021.0], anticipation=1)
-        assert self._safe([0.5, 1.0, 1.5, 2.0], [1.5])
-
-    def test_decimal_labels_round_harmlessly(self):
-        """0.1 - 2 is not exact in binary, but -1.9 is nowhere near an integer:
-        the bucket is -1 either way."""
-        from diff_diff.efficient_did import _difference_with_error
-
-        d, err = _difference_with_error(np.array([0.1]), np.array([2.0]))
-        assert err[0, 0] != 0.0 and int(d[0, 0]) == -1
-        assert self._safe([0.1, 1.0, 2.0, 3.0], [2.0])
-        assert self._safe([0.1, 0.2, 0.3, 0.7], [0.3], anticipation=1)
-
-    def test_large_but_safe_labels(self):
-        base = 2.0**52
-        assert self._safe(base + np.arange(6.0), [base + 2.0])
-
-    def test_a_difference_rounded_onto_an_integer_is_unsafe(self):
-        assert not self._safe([-(2.0**53) + 2.0], [7.0])
-        assert not self._safe([-(2.0**51) + 0.25], [2.0**51])
-
-    def test_a_baseline_rounded_onto_a_period_is_unsafe(self):
-        """With g = 2**53 + 2, g - 1 rounds to 2**53, which is a period (g - 2):
-        the baseline lookup would find a period that is not g - 1. Both
-        event-time differences are exact, so only the baseline rule sees it."""
-        from diff_diff.efficient_did import _difference_with_error
-
-        g = 2.0**53 + 2.0
-        periods = np.array([g - 2.0, g])
-        d, err = _difference_with_error(periods, np.array([g]))
-        assert np.all(err == 0.0)
-        assert not self._safe(periods, [g])
-
-    def test_overflow_is_unsafe(self):
-        assert not self._safe([-1e308], [1e308])
-
-    def test_empty_inputs(self):
-        assert self._safe([], [3.0])
-        assert self._safe([1.0, 2.0], [])
-
-
 class TestLargeIntegerLabels:
     """Period and cohort labels are data, not magnitudes: shifting every label by
     a constant must not change a fit. Labels above ``2**53`` are not exactly
@@ -744,21 +689,65 @@ class TestLargeIntegerLabels:
             frames["int"].select_dtypes("number").to_numpy(),
         )
 
-    def test_fractional_labels_whose_differences_round_raise(self):
-        """Cohort 2**51 with periods -2**51 and -2**51 + 0.25: both relative
-        times truncate to different buckets, but in float64 both differences
-        come out as -2**52 and the two cells were pooled, with no warning."""
+    @pytest.mark.parametrize("n_bootstrap", [0, 49], ids=["analytical", "bootstrap"])
+    def test_fractional_labels_at_large_magnitudes_are_bucketed_exactly(self, n_bootstrap):
+        """Cohort 2**51 with a period at -2**51 + 0.25. The relative time is
+        -2**52 + 0.25, which truncates to -2**52 + 1; float64 cannot represent
+        it and gave -2**52."""
         rng = np.random.default_rng(4)
         rows = []
+        periods = (-(2.0**51) - 1.0, -(2.0**51) + 0.25, 2.0**51, 2.0**51 + 1.0)
         for i in range(60):
             g = 2.0**51 if i < 30 else 0.0
-            for t in (-(2.0**51), -(2.0**51) + 0.25, 2.0**51, 2.0**51 + 1.0):
+            for t in periods:
                 rows.append({"unit": i, "time": t, "first_treat": g, "y": rng.normal()})
         df = pd.DataFrame(rows)
-        with pytest.raises(ValueError, match="cannot be computed reliably in floating point"):
-            EfficientDiD().fit(df, **_KW)
-        with pytest.raises(ValueError, match="cannot be computed reliably in floating point"):
-            EfficientDiD.hausman_pretest(df, **_KW)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = EfficientDiD(n_bootstrap=n_bootstrap, seed=2).fit(df, **_KW)
+            frame = res.aggregate("event_study").to_dataframe()
+        assert [str(w.message) for w in caught if "Fractional relative times" in str(w.message)]
+        assert sorted(int(e) for e in frame["event_time"]) == [-(2**52) + 1, 0, 1]
+
+    def test_a_baseline_that_only_rounds_onto_a_period_is_not_used(self):
+        """PT-Post with one anticipation period needs the period g - 2 exactly.
+        Here g = 0.16 and a period sits at the float (0.16 - 1) - 1, which is not
+        g - 2: computing the baseline in two rounded steps took it for the
+        baseline and reported an ATT of -7.84 with p = 0."""
+        from fractions import Fraction
+
+        rng = np.random.default_rng(5)
+        rows = []
+        periods = (-3.25, (0.16 - 1) - 1, 0.16, 0.66)
+        assert Fraction(periods[1]) != Fraction(0.16) - 2  # the premise
+        for i in range(80):
+            g = 0.16 if i < 40 else 0.0
+            for k, t in enumerate(periods):
+                rows.append({"unit": i, "time": t, "first_treat": g, "y": rng.normal() + 5.0 * k})
+        df = pd.DataFrame(rows)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            with pytest.raises(ValueError, match="Could not estimate any group-time effects"):
+                EfficientDiD(pt_assumption="post", anticipation=1).fit(df, **_KW)
+        assert [w for w in caught if "dropped: baseline period" in str(w.message)]
+
+    @pytest.mark.parametrize("n_bootstrap", [0, 49], ids=["analytical", "bootstrap"])
+    def test_decimal_labels_keep_their_horizons(self, n_bootstrap):
+        """Periods 0.0, 0.1, 1.1 with a cohort at 0.1: the stored 1.1 - 0.1 is a
+        hair above 1 and rounds to 1.0; both are bucket 1. A check that refused
+        any difference rounded onto an integer rejected this panel."""
+        rng = np.random.default_rng(6)
+        rows = []
+        for i in range(80):
+            g = 0.1 if i < 40 else 0.0
+            for t in (0.0, 0.1, 1.1):
+                rows.append({"unit": i, "time": t, "first_treat": g, "y": rng.normal()})
+        df = pd.DataFrame(rows)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            res = EfficientDiD(n_bootstrap=n_bootstrap, seed=2).fit(df, **_KW)
+            frame = res.aggregate("event_study").to_dataframe()
+        assert sorted(int(e) for e in frame["event_time"]) == [0, 1]
 
     @pytest.mark.parametrize("bad", [-2.0, -np.inf, np.nan], ids=["negative", "-inf", "missing"])
     def test_cohort_labels_that_belong_to_no_group_raise(self, bad):
@@ -813,17 +802,20 @@ class TestLargeIntegerLabels:
         assert res.att == pytest.approx(ref.att, rel=1e-12)
         assert res.se == pytest.approx(ref.se, rel=1e-12)
 
-    def test_mixed_labels_that_cannot_be_made_exact_raise(self):
-        df = self._mixed(True)
-        df["first_treat"] = np.where(df["first_treat"] > 0, 3.5, 0.0)  # fractional cohort
-        with pytest.raises(ValueError, match="cannot be computed reliably in floating point"):
-            EfficientDiD().fit(df, **_KW)
-
-    def test_integer_labels_whose_differences_could_overflow_raise(self):
-        df = _panel_with_cohorts([3, 0], n_periods=4, n_per_group=20, seed=3)
-        df["time"] = df["time"] + 2**62
-        with pytest.raises(ValueError, match="2\\*\\*62"):
-            EfficientDiD().fit(df, **_KW)
+    def test_labels_near_the_int64_limit_are_handled_exactly(self):
+        """Label differences are taken on Python integers, so a shift of 2**62
+        leaves nothing to overflow."""
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            base = EfficientDiD().fit(self._shifted(0), **_KW)
+            moved = EfficientDiD().fit(self._shifted(2**62), **_KW)
+            es_base = base.aggregate("event_study").to_dataframe()
+            es_moved = moved.aggregate("event_study").to_dataframe()
+        assert moved.att == base.att and moved.se == base.se
+        np.testing.assert_array_equal(
+            es_moved.select_dtypes("number").to_numpy(),
+            es_base.select_dtypes("number").to_numpy(),
+        )
 
     @pytest.mark.parametrize("pt", ["all", "post"])
     def test_narrow_float_labels_beyond_their_exact_range_raise(self, pt):
@@ -1202,6 +1194,27 @@ class TestRoundoffScores:
         assert len(from_boot) == 1 and "overall ATT" in from_boot[0]
         assert not [m for m in b_msgs if m.startswith("No sampling variation in")]
         assert len([m for m in a_msgs if m.startswith("No sampling variation in")]) == 1
+
+    def test_post_fit_aggregate_warns_only_about_what_it_returns(self):
+        """Noiseless cells before the last period, a noisy last period: every
+        group effect has real variation. A bootstrapped ``aggregate("group")``
+        recomputes the cells on the way, but returns none of them, so it has
+        nothing to warn about; neither has an empty balanced event study."""
+        df = _deterministic_panel(self.HOMOGENEOUS)
+        df["y"] = df["y"] - 0.5 * df["x"] * df["time"]
+        rng = np.random.default_rng(11)
+        last = df["time"] == df["time"].max()
+        df.loc[last, "y"] = df.loc[last, "y"] + rng.normal(size=int(last.sum()))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            res = EfficientDiD(n_bootstrap=99, seed=3).fit(df, **_KW)
+        for level, kwargs in (("group", {}), ("event_study", {"balance_e": 99})):
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                frame = res.aggregate(level, **kwargs).to_dataframe()
+            assert not [w for w in caught if "no sampling variation" in str(w.message).lower()]
+            if level == "group":
+                assert len(frame) == 2 and np.all(np.isfinite(frame["se"]))
 
     def test_results_saved_without_a_score_scale_still_aggregate(self):
         """A result pickled by an earlier release has no ``score_scale`` in its
@@ -2109,8 +2122,8 @@ class TestHausmanPretest:
 
     def test_other_fit_errors_still_propagate_from_the_pretest(self):
         df = self._gap_panel()
-        with pytest.raises(ValueError, match="2\\*\\*62"):
-            EfficientDiD.hausman_pretest(df.assign(time=df["time"] + 2**62), **_KW)
+        with pytest.raises(ValueError, match="every period label must be a finite number"):
+            EfficientDiD.hausman_pretest(df.assign(time=df["time"] * np.inf), **_KW)
 
     def test_outcomes_a_fit_discards_do_not_decide_the_pretest(self):
         """``control_group="last_cohort"`` drops the periods from the last

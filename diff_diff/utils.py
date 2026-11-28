@@ -3,9 +3,11 @@ Utility functions for difference-in-differences estimation.
 """
 
 import inspect
+import math
 import os
 import warnings
 from dataclasses import dataclass, field
+from fractions import Fraction
 from typing import Any, Dict, Iterable, List, Literal, Optional, Tuple, Union
 
 import numpy as np
@@ -373,6 +375,58 @@ def compute_p_value(t_stat: float, df: Optional[int] = None, two_sided: bool = T
         p_value *= 2
 
     return float(p_value)
+
+
+def exact_label(label):
+    """A period or cohort label as an exact Python number.
+
+    ``int`` for an integral label (any integer dtype, or a float holding an
+    integer), ``fractions.Fraction`` for a fractional one (a float is a dyadic
+    rational, so the conversion loses nothing), and the float itself for
+    ``inf`` (the never-treated sentinel). Differences and comparisons of these
+    are exact whatever dtypes the labels came in, which native arithmetic on
+    the labels is not: ``7 - (-2**53 + 2)`` rounds in ``float64``, an ``int64``
+    label above ``2**53`` is rounded when it meets a float, and ``(g - 1) - a``
+    need not equal ``g - (1 + a)``.
+    """
+    if isinstance(label, (bool, np.bool_, int, np.integer)):
+        return int(label)
+    value = float(label)
+    if not np.isfinite(value):
+        return value
+    if value.is_integer():
+        return int(value)
+    return Fraction(value)
+
+
+def label_minus(label, k):
+    """``label - k`` exactly, for an integer ``k`` (see ``exact_label``)."""
+    return exact_label(label) - int(k)
+
+
+def event_time_bucket(t, g):
+    """Relative time ``t - g``, bucketed by truncation toward zero, exactly.
+
+    Returns ``(bucket, fractional)``: the integer bucket ``trunc(t - g)`` of the
+    exact difference, and whether that difference had a fractional part (the
+    bucket then pools a fractional horizon, which callers warn about).
+    """
+    exact = exact_label(t) - exact_label(g)
+    bucket = math.trunc(exact)
+    return bucket, exact != bucket
+
+
+def matching_period(target, periods):
+    """The label in ``periods`` exactly equal to ``target``, or ``None``.
+
+    ``target`` is an exact number (``exact_label`` / ``label_minus``); the
+    period labels are compared after the same conversion, so a period that is
+    merely the nearest float to the target does not match.
+    """
+    for period in periods:
+        if exact_label(period) == target:
+            return period
+    return None
 
 
 #: A standard error is floating-point residue when ``se * sqrt(n)`` is at or

@@ -37,7 +37,13 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
-from diff_diff.utils import safe_inference, se_is_roundoff
+from diff_diff.utils import (
+    event_time_bucket,
+    exact_label,
+    label_minus,
+    safe_inference,
+    se_is_roundoff,
+)
 
 if TYPE_CHECKING:
     from diff_diff.survey import ResolvedSurveyDesign
@@ -306,7 +312,8 @@ class _EfficientAggregationMixin:
         keepers = [
             (g, t)
             for (g, t) in group_time_effects
-            if t >= g - self.anticipation and np.isfinite(group_time_effects[(g, t)]["effect"])
+            if exact_label(t) >= label_minus(g, self.anticipation)
+            and np.isfinite(group_time_effects[(g, t)]["effect"])
         ]
         if not keepers:
             return np.nan, np.nan
@@ -413,9 +420,8 @@ class _EfficientAggregationMixin:
         for (g, t), data in group_time_effects.items():
             if not np.isfinite(data["effect"]):
                 continue
-            raw_e = t - g
-            e = int(raw_e)
-            if raw_e != e:
+            e, fractional = event_time_bucket(t, g)
+            if fractional:
                 _has_fractional = True
             if e not in effects_by_e:
                 effects_by_e[e] = []
@@ -438,7 +444,7 @@ class _EfficientAggregationMixin:
                 if not np.isfinite(data["effect"]):
                     continue
                 if g in groups_at_e:
-                    e = int(t - g)
+                    e = event_time_bucket(t, g)[0]
                     if e not in balanced:
                         balanced[e] = []
                     balanced[e].append(((g, t), data["effect"], cohort_fractions.get(g, 0.0)))
@@ -573,7 +579,7 @@ class _EfficientAggregationMixin:
                 (gg, t)
                 for (gg, t) in group_time_effects
                 if gg == g
-                and t >= g - self.anticipation
+                and exact_label(t) >= label_minus(g, self.anticipation)
                 and np.isfinite(group_time_effects[(gg, t)]["effect"])
             ]
             if not g_gts:

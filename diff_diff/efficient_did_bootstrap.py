@@ -23,7 +23,7 @@ from diff_diff.bootstrap_chunking import (
 from diff_diff.bootstrap_utils import (
     compute_effect_bootstrap_stats as _compute_effect_bootstrap_stats_func,
 )
-from diff_diff.utils import se_is_roundoff
+from diff_diff.utils import event_time_bucket, exact_label, label_minus, se_is_roundoff
 
 if TYPE_CHECKING:
     from diff_diff.survey import ResolvedSurveyDesign
@@ -355,7 +355,8 @@ class EfficientDiDBootstrapMixin:
         # Post-treatment mask — also exclude NaN effects
         post_mask = np.array(
             [
-                t >= g - self.anticipation and np.isfinite(original_atts[j])
+                exact_label(t) >= label_minus(g, self.anticipation)
+                and np.isfinite(original_atts[j])
                 for j, (g, t) in enumerate(gt_pairs)
             ]
         )
@@ -438,6 +439,13 @@ class EfficientDiDBootstrapMixin:
                 g_cis[g] = ci
                 g_pvs[g] = pv
 
+        # Only the statistics this call publishes: a post-fit replay returns one
+        # aggregate level, and its cells (recomputed on the way) are not part of
+        # what the caller gets back.
+        if aggregate == "group":
+            _residue = [c for c in _residue if c.startswith("group effect")]
+        elif aggregate == "event_study":
+            _residue = [c for c in _residue if c.startswith("event study")]
         if _residue:
             # aggregates first: they are the ones a reader looks at
             _ordered = sorted(_residue, key=lambda c: c.startswith("ATT("))
@@ -494,7 +502,7 @@ class EfficientDiDBootstrapMixin:
         for j, (g, t) in enumerate(gt_pairs):
             if not np.isfinite(original_atts[j]):
                 continue  # Skip NaN cells
-            e = int(t - g)
+            e = event_time_bucket(t, g)[0]
             if e not in effects_by_e:
                 effects_by_e[e] = []
             effects_by_e[e].append((j, original_atts[j], cohort_fractions.get(g, 0.0)))
@@ -503,14 +511,14 @@ class EfficientDiDBootstrapMixin:
             groups_at_e = {
                 gt_pairs[j][0]
                 for j, (g, t) in enumerate(gt_pairs)
-                if int(t - g) == balance_e and np.isfinite(original_atts[j])
+                if event_time_bucket(t, g)[0] == balance_e and np.isfinite(original_atts[j])
             }
             balanced: Dict[int, List[Tuple[int, float, float]]] = {}
             for j, (g, t) in enumerate(gt_pairs):
                 if g in groups_at_e:
                     if not np.isfinite(original_atts[j]):
                         continue  # Skip NaN cells even in balanced set
-                    e = int(t - g)
+                    e = event_time_bucket(t, g)[0]
                     if e not in balanced:
                         balanced[e] = []
                     balanced[e].append((j, original_atts[j], cohort_fractions.get(g, 0.0)))
@@ -549,7 +557,9 @@ class EfficientDiDBootstrapMixin:
             group_data = [
                 (j, original_atts[j])
                 for j, (gg, t) in enumerate(gt_pairs)
-                if gg == g and t >= g - self.anticipation and np.isfinite(original_atts[j])
+                if gg == g
+                and exact_label(t) >= label_minus(g, self.anticipation)
+                and np.isfinite(original_atts[j])
             ]
             if not group_data:
                 continue

@@ -66,6 +66,10 @@ from diff_diff.efficient_did_weights import (
 )
 from diff_diff.utils import (
     ClusterArg,
+    event_time_bucket,
+    exact_label,
+    label_minus,
+    matching_period,
     outcome_scale,
     safe_inference,
     se_is_roundoff,
@@ -200,35 +204,24 @@ class _NoEstimableCells(ValueError):
     """No group-time cell could be estimated (every cohort was dropped)."""
 
 
-#: Integer labels must stay below this magnitude so that ``t - g`` cannot
-#: overflow ``int64``; a ``float64`` column holds exact integers below ``2**53``.
-_INT_LABEL_LIMIT = 2**62
+#: A ``float64`` column holds exact integers below ``2**53``.
 _FLOAT_LABEL_BITS = 53
-
-
-def _int_magnitude(labels: "pd.Series") -> int:
-    if not len(labels):
-        return 0
-    return max(abs(int(labels.max())), abs(int(labels.min())))
 
 
 def _normalize_label_column(labels: "pd.Series", name: str) -> "pd.Series":
     """One label column as ``int64`` or ``float64``, and nothing else.
 
     - integer labels (signed, unsigned, any width, pandas nullable without
-      missing values, booleans) become ``int64``. Unsigned arithmetic wraps
-      around instead of going negative, narrow integers overflow, and a
-      ``float64`` copy rounds labels above ``2**53`` onto their neighbours;
-    - floating labels become ``float64``. In a narrower float ``g - 1`` can round
-      back to ``g`` (``float32`` from ``2**24``);
+      missing values, booleans) become ``int64``;
+    - floating labels become ``float64``;
     - a floating column that already holds magnitudes beyond its own dtype's
       exact integer range (``2**53`` for ``float64``, ``2**24`` for ``float32``)
-      is refused: which integers it stood for is no longer recoverable. Integer
-      labels of magnitude ``2**62`` or more are refused too (``t - g`` could
-      overflow).
+      is refused: which integers it stood for is no longer recoverable.
 
-    Signed and widened labels compare and hash equal to the originals, so result
-    keys are unchanged. Non-numeric dtypes are returned as they came.
+    Two dtypes instead of a dozen keeps comparisons within a column exact and
+    gives ``utils.exact_label`` values it converts without loss. Signed and
+    widened labels compare and hash equal to the originals, so result keys are
+    unchanged. Non-numeric dtypes are returned as they came.
     """
     dtype = labels.dtype
     integral = pd.api.types.is_integer_dtype(dtype) or pd.api.types.is_bool_dtype(dtype)
@@ -239,13 +232,7 @@ def _normalize_label_column(labels: "pd.Series", name: str) -> "pd.Series":
                     f"Column '{name}' holds unsigned values above the int64 range; "
                     "period and cohort labels must fit in a signed 64-bit integer."
                 )
-        out = labels.astype(np.int64)
-        if _int_magnitude(out) >= _INT_LABEL_LIMIT:
-            raise ValueError(
-                f"Column '{name}' holds integer labels of magnitude 2**62 or more, "
-                "where differences between labels can overflow. Re-index the periods."
-            )
-        return out
+        return labels.astype(np.int64)
     if integral or pd.api.types.is_float_dtype(dtype):
         # (a nullable integer column with missing values lands here as float64)
         if pd.api.types.is_float_dtype(dtype):
@@ -266,134 +253,27 @@ def _normalize_label_column(labels: "pd.Series", name: str) -> "pd.Series":
     return labels
 
 
-def _difference_with_error(
-    minuends: np.ndarray, subtrahends: np.ndarray
-) -> Tuple[np.ndarray, np.ndarray]:
-    """``fl(a - b)`` for every pair, with its exact rounding error.
-
-    Knuth's two-sum: the returned ``err`` satisfies ``a - b == d + err`` in
-    exact arithmetic, so what a rounded difference did to a decision can be
-    worked out exactly instead of bounded.
-    """
-    a = np.asarray(minuends, dtype=np.float64)[:, None]
-    b = -np.asarray(subtrahends, dtype=np.float64)[None, :]
-    with np.errstate(over="ignore", invalid="ignore"):
-        d = a + b
-        bb = d - a
-        err = (a - (d - bb)) + (b - bb)
-    return d, err
-
-
-def _label_arithmetic_is_safe(periods: np.ndarray, cohorts: np.ndarray, anticipation: int) -> bool:
-    """Whether ``float64`` label arithmetic makes the decisions exact arithmetic would.
-
-    The estimator never uses a label difference as a number, only to decide
-    something, in two ways:
-
-    - **event-time bucket** ``int(t - g)`` (truncation toward zero). A rounded
-      difference that is not an integer is at least one ulp away from the
-      nearest integer and the rounding error is at most half an ulp, so the
-      bucket is right. It can be wrong only when the difference was rounded
-      *onto* an integer;
-    - **baseline lookups and pre-treatment comparisons**, which compare
-      ``g - anticipation`` and ``g - 1 - anticipation`` with the period labels.
-      No float lies strictly between a rounded difference and the exact one, so
-      an order or equality test against a period can change only when the
-      rounded difference *equals* that period while the exact one does not.
-
-    Everything else (decimal labels such as 0.1, whose differences round
-    harmlessly, included) is safe. Non-finite differences are not.
-    """
-    periods = np.asarray(periods, dtype=np.float64)
-    cohorts = np.asarray(cohorts, dtype=np.float64)
-    if not periods.size or not cohorts.size:
-        return True
-    d, err = _difference_with_error(periods, cohorts)
-    if not np.all(np.isfinite(d)):
-        return False
-    if np.any((err != 0.0) & (d == np.trunc(d))):
-        return False
-    offsets = np.array([float(anticipation), float(anticipation) + 1.0])
-    d, err = _difference_with_error(cohorts, offsets)
-    if not np.all(np.isfinite(d)):
-        return False
-    return not bool(np.any((err != 0.0) & np.isin(d, periods)))
-
-
 def _normalize_label_columns(
-    time_labels: "pd.Series",
-    cohort_labels: "pd.Series",
-    time_name: str,
-    cohort_name: str,
-    anticipation: int = 0,
+    time_labels: "pd.Series", cohort_labels: "pd.Series", time_name: str, cohort_name: str
 ) -> Tuple["pd.Series", "pd.Series"]:
-    """Period and cohort labels in a representation where label arithmetic is exact.
+    """Both label columns as ``int64`` or ``float64`` (``_normalize_label_column``).
 
-    The estimator differences labels (``t - g`` for event time, ``g -
-    anticipation`` and ``g - 1 - anticipation`` for baselines) and decides
-    things from the results: an event-time bucket, a baseline lookup, a
-    pre-treatment comparison. The invariant is that each of those decisions is
-    the one exact arithmetic would make, and it is checked directly:
-
-    - each column is put in ``int64`` or ``float64``
-      (``_normalize_label_column``); two ``int64`` columns are differenced as
-      integers, which is exact;
-    - otherwise every difference the estimator can form (each period minus each
-      cohort, each cohort minus the two anticipation offsets) is examined with
-      its exact rounding error (``_label_arithmetic_is_safe``). Ordinary labels
-      pass, decimal ones such as 0.1 included (their differences round, but
-      not across a decision), and the columns are left as they came;
-    - when a decision would change, integer arithmetic is the only exact
-      option: a floating column is converted to ``int64`` when it is integral
-      (``inf``, the never-treated sentinel of the cohort column, becomes 0,
-      which means the same), and the input is refused when it is not.
-
-    Two labels can each be exact in ``float64`` while their difference lands on
-    the wrong integer (``7 - (-2**53 + 2)``, or ``2**51 - (-2**51 + 0.25)``),
-    which is why the differences are examined and not the labels.
+    Nothing more is needed for correctness: every difference and every
+    cross-column comparison of labels the estimator makes goes through
+    ``utils.exact_label`` / ``label_minus`` / ``event_time_bucket`` /
+    ``matching_period``, which compute on exact Python numbers. Label
+    arithmetic is therefore exact by construction, for any mix of the two
+    dtypes and for fractional labels, with no condition on magnitudes to check.
     """
-    t = _normalize_label_column(pd.to_numeric(time_labels), time_name)
-    g = _normalize_label_column(pd.to_numeric(cohort_labels), cohort_name)
-    is_int = [s.dtype == np.int64 for s in (t, g)]
-    numeric = all(s.dtype in (np.dtype(np.int64), np.dtype(np.float64)) for s in (t, g))
-    if not numeric or all(is_int):
-        return t, g
+    return (
+        _normalize_label_column(pd.to_numeric(time_labels), time_name),
+        _normalize_label_column(pd.to_numeric(cohort_labels), cohort_name),
+    )
 
-    def _float_view(labels: "pd.Series", integral: bool) -> Optional[np.ndarray]:
-        # an int64 label of magnitude 2**53 or more has no exact float64 copy
-        if integral and _int_magnitude(labels) >= 2**_FLOAT_LABEL_BITS:
-            return None
-        values = np.unique(labels.to_numpy().astype(np.float64))
-        return values[np.isfinite(values)]
 
-    periods, cohorts = _float_view(t, is_int[0]), _float_view(g, is_int[1])
-    if (
-        periods is not None
-        and cohorts is not None
-        and _label_arithmetic_is_safe(periods, cohorts[cohorts > 0], anticipation)
-    ):
-        return t, g
-
-    def _as_int(labels: "pd.Series", name: str, sentinel_ok: bool) -> "pd.Series":
-        if labels.dtype == np.int64:
-            return labels
-        values = labels.to_numpy()
-        sentinel = np.isposinf(values) if sentinel_ok else np.zeros(len(values), bool)
-        rest = values[~sentinel]
-        if rest.size and (not np.all(np.isfinite(rest)) or np.any(rest != np.round(rest))):
-            raise ValueError(
-                "Relative times or baseline periods cannot be computed reliably in "
-                "floating point for these labels (a difference between a period and a "
-                f"cohort label rounds onto the wrong value), and column '{name}' has "
-                "missing or fractional values, so integer arithmetic is not available "
-                "either. Give both columns an integer dtype (0 for never-treated units) "
-                "or re-index the periods."
-            )
-        return pd.Series(
-            np.where(sentinel, 0.0, values).astype(np.int64), index=labels.index, name=labels.name
-        )
-
-    return _as_int(t, time_name, False), _as_int(g, cohort_name, True)
+def _label_like(value: Any, like: Any) -> Any:
+    """``value`` (an exact number) in the type of the label ``like``, for messages."""
+    return float(value) if isinstance(like, (float, np.floating)) else value
 
 
 def _cohort_label_array(labels: "pd.Series", name: str = "first_treat") -> np.ndarray:
@@ -820,10 +700,12 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
         df = data.copy()
         df[time] = pd.to_numeric(df[time])
         df[first_treat] = pd.to_numeric(df[first_treat])
-        # Labels are differenced below (g - anticipation, g - 1 - anticipation,
-        # t - g): put them in a representation where that is exact.
+        # Labels are differenced and compared across the two columns below
+        # (g - anticipation, g - 1 - anticipation, t - g). Each column is put in
+        # int64 or float64 here; the arithmetic itself is done exactly, by the
+        # utils.exact_label helpers, at every site.
         df[time], df[first_treat] = _normalize_label_columns(
-            df[time], df[first_treat], time, first_treat, self.anticipation
+            df[time], df[first_treat], time, first_treat
         )
 
         # A period label has to be a finite number: an infinite one would be
@@ -928,8 +810,8 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             treatment_groups = [g for g in treatment_groups if g != last_g]
             if not treatment_groups:
                 raise ValueError("Only one treatment cohort; cannot use last_cohort control.")
-            effective_last = last_g - self.anticipation
-            time_periods = [t for t in time_periods if t < effective_last]
+            effective_last = label_minus(last_g, self.anticipation)
+            time_periods = [t for t in time_periods if exact_label(t) < effective_last]
             if len(time_periods) < 2:
                 raise ValueError(
                     "Fewer than 2 time periods remain after trimming for last_cohort control."
@@ -1163,10 +1045,12 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             # PT-Post assumption (parallel trends only from g-1 onward),
             # matching the Callaway-Sant'Anna estimator exactly.
             if self.pt_assumption == "post":
-                effective_base = g - 1 - self.anticipation
-                if effective_base not in period_to_col:
+                # the period exactly equal to g - (1 + anticipation), if any
+                _exact_base = label_minus(g, 1 + self.anticipation)
+                effective_base = matching_period(_exact_base, time_periods)
+                if effective_base is None:
                     warnings.warn(
-                        f"Cohort g={g} dropped: baseline period {effective_base} "
+                        f"Cohort g={g} dropped: baseline period {_label_like(_exact_base, g)} "
                         f"(g-1-anticipation) is not in the data.",
                         UserWarning,
                         stacklevel=2,
@@ -1179,10 +1063,11 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                 # A cohort already treated (or anticipating) at period_1 has no
                 # untreated baseline, so nothing identifies its effects. Same
                 # outcome as PT-Post's missing-baseline drop above.
-                if g - self.anticipation <= period_1:
+                _exact_start = label_minus(g, self.anticipation)
+                if _exact_start <= exact_label(period_1):
                     warnings.warn(
                         f"Cohort g={g} dropped: no pre-treatment period (its "
-                        f"treatment start, g - anticipation = {g - self.anticipation}, "
+                        f"treatment start, g - anticipation = {_label_like(_exact_start, g)}, "
                         f"is not after the first period {period_1}).",
                         UserWarning,
                         stacklevel=2,
@@ -1913,7 +1798,7 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
         common_set = set(common_gts)
 
         def _post_cohorts(cells: set) -> set:
-            return {g for (g, t) in cells if t - g >= 0}
+            return {g for (g, t) in cells if exact_label(t) >= exact_label(g)}
 
         only_all = sorted(_post_cohorts(usable_all) - _post_cohorts(common_set))
         only_post = sorted(_post_cohorts(usable_post) - _post_cohorts(common_set))
@@ -1960,7 +1845,7 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
         all_units_list = sorted(data[unit].unique())
         # the same label representation the two fits used
         _, cohort_labels = _normalize_label_columns(
-            data[time], data[first_treat], time, first_treat, anticipation
+            data[time], data[first_treat], time, first_treat
         )
         unit_cohorts = np.asarray(
             pd.Series(cohort_labels.to_numpy())
@@ -1979,9 +1864,8 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             by_e: Dict[int, List[Tuple[Tuple, float, float, np.ndarray]]] = {}
             _has_fractional = False
             for (g, t), d in gt_effects.items():
-                raw_e = t - g
-                e = int(raw_e)
-                if raw_e != e:
+                e, fractional = event_time_bucket(t, g)
+                if fractional:
                     _has_fractional = True
                 if e < -ant:
                     continue

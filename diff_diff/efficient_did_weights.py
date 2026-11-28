@@ -14,6 +14,8 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
+from diff_diff.utils import exact_label, label_minus, matching_period
+
 
 def enumerate_valid_triples(
     target_g: float,
@@ -76,8 +78,9 @@ def enumerate_valid_triples(
     """
     if pt_assumption == "post":
         # Just-identified: only (never-treated, g - 1 - anticipation)
-        baseline = target_g - 1 - anticipation
-        if baseline >= period_1:
+        # the period exactly equal to g - (1 + anticipation), if there is one
+        baseline = matching_period(label_minus(target_g, 1 + anticipation), time_periods)
+        if baseline is not None and exact_label(baseline) >= exact_label(period_1):
             return [(never_treated_val, baseline)]
         return []
 
@@ -89,18 +92,19 @@ def enumerate_valid_triples(
     # degenerate PRE-treatment self-pair (g'=g, t_pre=t) at fit level.
     pairs: List[Tuple[float, float]] = [(never_treated_val, period_1)]
 
+    exact_periods = [(t_pre, exact_label(t_pre)) for t_pre in time_periods]
+    exact_first = exact_label(period_1)
     for gp in treatment_groups:
-        # Effective treatment start of the comparison cohort. An integer label
-        # is taken to a Python int first: an unsigned label minus the
-        # anticipation would wrap around instead of going negative, and a float
-        # copy would round a label above 2**53 onto its neighbour.
-        effective_gp = (int(gp) if isinstance(gp, (int, np.integer)) else gp) - anticipation
-        for t_pre in time_periods:
-            if t_pre == period_1:
+        # Effective treatment start of the comparison cohort, exactly (native
+        # arithmetic wraps for unsigned labels and rounds for large or mixed
+        # ones; utils.exact_label).
+        effective_gp = label_minus(gp, anticipation)
+        for t_pre, exact_pre in exact_periods:
+            if exact_pre == exact_first:
                 # Y_tpre - Y_1 = 0: the moment is the never-treated one.
                 continue
             # Only require t_pre < g' (pre-treatment for the comparison group).
-            if t_pre >= effective_gp:
+            if exact_pre >= effective_gp:
                 continue
             pairs.append((gp, t_pre))
 

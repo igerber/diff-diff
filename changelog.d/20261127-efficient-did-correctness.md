@@ -34,29 +34,21 @@
   against a true effect of 2 in a probe). It is now dropped with a
   `UserWarning` in the same way, and the Hausman pretest compares the same
   cohorts on both sides on a regular panel.
-- **Unsigned period or cohort labels in `EfficientDiD`.** `first_treat - anticipation`
-  and `time - first_treat` wrapped around for unsigned integer columns, which
-  bypassed the cohort guards and let an already anticipating cohort serve as a
-  comparison (ATT 1.624 with `uint64` labels against 0.639 with `int64` in a
-  probe). Unsigned columns are converted to signed integers on entry.
-- **Integer period or cohort labels above `2**53` in `EfficientDiD`.** Cohort
-  labels were copied to `float64`, which cannot tell `2**53 + 3` from
-  `2**53 + 5`: distinct cohorts merged and an anticipating period could serve
-  as a baseline (ATT 1.31 against 1.89 on the same panel with every label
-  shifted by `2**53`, with no warning). Labels are now normalised on entry to
-  `int64` or `float64`: integer labels stay integers and narrow floats are
-  widened (`float32` rounds `g - 1` back to `g` from `2**24`), and every
-  difference between a period and a cohort label is checked against exact
-  arithmetic: when rounding would change an event-time bucket or a baseline
-  lookup, integral float columns are converted to integers (a period was
-  otherwise placed one event-study horizon early, or several horizons merged).
-  Ordinary labels, decimals included, are unaffected. A fit does not depend on
-  the label dtype, or on where the labels start as long as treatment periods
-  stay positive. Labels that cannot be handled exactly raise a `ValueError`: a
-  floating-point column beyond its dtype's exact integer range (`2**53` for
-  `float64`, `2**24` for `float32`), integer labels of magnitude `2**62` or
-  more, and fractional float labels for which such a decision would change.
-
+- **`EfficientDiD` label arithmetic is exact.** Relative times and baseline
+  periods were computed with native arithmetic on the period and cohort labels,
+  which is not reliable: unsigned labels wrapped around (ATT 1.624 with
+  `uint64` labels against 0.639 with `int64` in a probe), integer labels above
+  `2**53` were copied to `float64` and merged cohorts (ATT 1.31 against 1.89 on
+  the same panel shifted by `2**53`), differences of large or fractional float
+  labels rounded onto the wrong event-study horizon, and a baseline computed in
+  two rounded steps could match a period it was not equal to (ATT -7.84 with
+  `p = 0` in a probe). Every label difference and cross-column comparison is now
+  computed on exact numbers (`diff_diff.utils.exact_label` and companions), so a
+  fit does not depend on the label dtype, or on where the labels start as long
+  as treatment periods stay positive. Ordinary labels, decimals included, are
+  unaffected. A floating-point label column beyond its dtype's exact integer
+  range (`2**53` for `float64`, `2**24` for `float32`) raises a `ValueError`,
+  as does a missing or infinite period label.
 - **`EfficientDiD.hausman_pretest` no longer depends on PT-All being exactly
   efficient in the sample.** The variance of the PT-Post minus PT-All contrast
   is now estimated from the paired influence-function differences, the
