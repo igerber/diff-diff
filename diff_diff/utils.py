@@ -375,99 +375,92 @@ def compute_p_value(t_stat: float, df: Optional[int] = None, two_sided: bool = T
     return float(p_value)
 
 
-#: Influence-function values at or below this multiple of the outcome scale are
-#: treated as floating-point residue (``scores_are_roundoff``). 1e4 machine
+#: A standard error is floating-point residue when ``se * sqrt(n)`` is at or
+#: below this multiple of the outcome scale (``se_is_roundoff``). 1e4 machine
 #: epsilons, about 2.2e-12: residue measured on exactly noiseless panels stays
 #: below 3e-13 of the scale (1.1e-14 with outcomes of order one), while sampling
-#: noise as small as 1e-9 of the scale produces scores near 1e-9.
-ROUNDOFF_SCORE_RTOL = 1e4 * float(np.finfo(np.float64).eps)
+#: noise as small as 1e-9 of the scale gives values near 1e-9.
+ROUNDOFF_SE_RTOL = 1e4 * float(np.finfo(np.float64).eps)
 
 
-def outcome_scale(values) -> float:
-    """Largest finite magnitude in ``values``: the scale that floating-point
-    residue in statistics computed from them is proportional to. 0.0 when there
-    is no finite value."""
+def outcome_scale(values, unit_weights=None) -> float:
+    """Largest finite magnitude among the outcomes that carry weight: the scale
+    that floating-point residue in statistics computed from them is
+    proportional to. 0.0 when there is no finite value.
+
+    ``values`` has one row per unit (any number of columns) when
+    ``unit_weights`` is given; rows with weight 0 are left out, since they
+    contribute to no estimate and must not set the scale.
+    """
     arr = np.asarray(values, dtype=float)
+    if unit_weights is not None:
+        arr = arr[np.asarray(unit_weights) > 0]
     finite = arr[np.isfinite(arr)]
     return float(np.abs(finite).max()) if finite.size else 0.0
 
 
-def support_scores(scores, unit_weights=None):
-    """The scores of the units that carry weight (all of them without weights).
+def se_is_roundoff(se, scale, n, rtol=None) -> bool:
+    """Whether a standard error is floating-point residue rather than an estimate.
 
-    A zero-weight unit contributes nothing to an estimate or its variance, so
-    neither its outcomes (``outcome_scale``) nor its scores
-    (``scores_are_roundoff``) should decide whether the rest is residue.
-    """
-    arr = np.asarray(scores, dtype=float)
-    if unit_weights is None:
-        return arr
-    return arr[np.asarray(unit_weights) > 0]
+    On data with no sampling variation in some statistic (a deterministic panel,
+    or contributions that cancel exactly within every sampling unit) that
+    statistic's standard error is 0 in exact arithmetic. In floating point it
+    comes out around ``eps * scale / sqrt(n)`` instead, and a t-statistic built
+    on it is noise that can look significant. ``safe_inference`` gates an
+    exactly zero standard error; this is the companion test for one that is
+    zero up to roundoff.
 
+    The test is ``se * sqrt(n) <= rtol * scale``. ``se * sqrt(n)`` is the root
+    mean square of the per-unit contributions the standard error was built
+    from, so the comparison is between the typical contribution and the
+    magnitude of the outcomes; roundoff in a difference or a mean of outcomes
+    is proportional to that magnitude, not to the size of the differences. It is
+    applied to the standard error that is about to be reported, so it does not
+    depend on how that standard error was computed (unit-level, cluster sums,
+    linearization, replicate weights, a bootstrap distribution).
 
-def scores_are_roundoff(scores, scale, rtol=None) -> bool:
-    """Whether every influence-function value is floating-point residue.
-
-    On data with no sampling variation at all (a deterministic panel) every
-    per-unit score is exactly zero in exact arithmetic, so the standard error is
-    0 and inference is undefined. In floating point the scores come out around
-    ``eps * scale`` instead, the standard error around ``1e-17``, and a
-    t-statistic built on it is noise that can look significant.
-    ``safe_inference`` gates an exactly zero standard error; this is the
-    companion test for one that is zero up to roundoff.
-
-    The scores are residue when ``max |score| <= rtol * scale``, with ``scale``
-    the magnitude of the outcomes the scores were computed from
-    (``outcome_scale``). Roundoff in a difference or a mean of outcomes is
-    proportional to that magnitude, not to the size of the differences.
-
-    **Using it in an estimator.** Compute ``scale = outcome_scale(y)`` once per
-    fit, over the units that carry weight. Wherever a standard error is about to
-    be taken from a vector of scores (per effect, and again per aggregate once
-    any weight-influence term has been added), test the vector on the same units
-    (``support_scores``): if it is residue, replace it by exact zeros and run the
-    usual variance routine on those. The standard error is then exactly 0 and
-    ``safe_inference`` returns NaN for the t-statistic, p-value and confidence
-    interval together, or the routine returns NaN where the design supports no
-    variance at all. A multiplier bootstrap needs the same test per aggregate:
-    cells with real variation can cancel in a weighted sum, and re-aggregating
-    their perturbed estimates would put roundoff back; a residue aggregate gets
-    an exactly constant distribution, which the bootstrap helpers gate. Warn once
-    per fit. An estimator whose scores carry a
-    larger numerical error than roundoff (an iterative solve with its own
-    tolerance, say) passes a matching ``rtol``.
+    **Using it in an estimator.** Compute ``scale = outcome_scale(y, weights)``
+    once per fit. Pass every standard error through this test just before it is
+    reported, per effect and per aggregate, on the analytical and the bootstrap
+    path alike. When it is residue, report an analytical standard error of 0 (so
+    that ``safe_inference`` returns NaN for the t-statistic, p-value and
+    confidence interval together) and NaN bootstrap statistics, as the
+    bootstrap helpers do for a constant distribution. Warn once per fit. An
+    estimator whose numerical error is larger than roundoff (an iterative solve
+    with its own tolerance, say) passes a matching ``rtol``.
 
     Parameters
     ----------
-    scores : array-like
-        Influence-function values (any shape). Non-finite entries make the
-        answer False: they are a different failure, handled elsewhere.
+    se : float
+        The standard error about to be reported.
     scale : float
-        Magnitude of the outcomes, from ``outcome_scale``. A non-positive or
-        non-finite scale gives False unless every score is exactly zero.
+        Magnitude of the outcomes, from ``outcome_scale``.
+    n : int
+        Number of units the standard error is based on.
     rtol : float, optional
         Relative threshold. ``None`` (default) reads the module constant
-        ``ROUNDOFF_SCORE_RTOL`` at call time, so setting
-        ``diff_diff.utils.ROUNDOFF_SCORE_RTOL = 0.0`` turns the test off for
-        everything but exact zeros.
+        ``ROUNDOFF_SE_RTOL`` at call time, so setting
+        ``diff_diff.utils.ROUNDOFF_SE_RTOL = 0.0`` turns the test off.
 
     Returns
     -------
     bool
-        True when the scores are all finite and none exceeds ``rtol * scale``
-        in magnitude (an all-zero vector included); False for an empty vector.
+        True for a finite, positive standard error at or below the threshold.
+        False for 0 (already gated by ``safe_inference``), for a non-finite
+        value (a different failure, reported as NaN elsewhere) and when the
+        scale or ``n`` is not positive and finite.
     """
-    arr = np.asarray(scores, dtype=float)
-    if arr.size == 0 or not np.all(np.isfinite(arr)):
-        return False
-    peak = float(np.abs(arr).max())
-    if peak == 0.0:
-        return True
-    if not (np.isfinite(scale) and scale > 0):
-        return False
     if rtol is None:
-        rtol = ROUNDOFF_SCORE_RTOL
-    return peak <= rtol * scale
+        rtol = ROUNDOFF_SE_RTOL
+    try:
+        se = float(se)
+    except (TypeError, ValueError):
+        return False
+    if not (np.isfinite(se) and se > 0):
+        return False
+    if not (np.isfinite(scale) and scale > 0 and n is not None and n > 0):
+        return False
+    return se * float(np.sqrt(n)) <= rtol * scale
 
 
 def safe_inference(effect, se, alpha=0.05, df=None):

@@ -37,7 +37,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
-from diff_diff.utils import safe_inference, scores_are_roundoff, support_scores
+from diff_diff.utils import safe_inference, se_is_roundoff
 
 if TYPE_CHECKING:
     from diff_diff.survey import ResolvedSurveyDesign
@@ -130,29 +130,25 @@ class _EfficientAggregationMixin:
     #: Magnitude of the outcomes (``utils.outcome_scale``); None on a kit saved
     #: before the roundoff guard existed, which then behaves as it did.
     _score_scale: Optional[float]
+    #: Statistics whose standard error was residue, for one consolidated warning.
+    _roundoff_notes: List[str]
 
-    def _scores_degenerate(self, scores: np.ndarray, wif: Optional[np.ndarray] = None) -> bool:
-        """Whether an aggregate's scores (plus its weight-influence term, if any)
-        are floating-point residue, i.e. the aggregate has no sampling variation
-        to estimate (``scores_are_roundoff``).
+    def _gate_se(self, se: float, n_units: int, what: str) -> float:
+        """A standard error that is floating-point residue becomes exactly 0.
 
-        Under survey weights the weight-influence term is on the weighted scale
-        (it enters the variance as ``(w * scores + wif) / sum(w)``), so the two
-        are put on the scale of the scores before the test.
+        ``safe_inference`` then returns NaN for the t-statistic, p-value and
+        confidence interval together. The test is on the reported standard
+        error (``utils.se_is_roundoff``), so it holds for every variance engine
+        this class dispatches to. ``what`` names the statistic for the
+        consolidated warning (``_roundoff_notes``, read by the host).
         """
         scale = getattr(self, "_score_scale", None)
-        if scale is None:
-            return False
-        uw = self._unit_level_weights
-        total = scores
-        if wif is not None:
-            if self._unit_resolved_survey is not None and uw is not None:
-                mean_w = float(np.mean(uw))
-                total = (uw * scores + wif) / mean_w if mean_w > 0 else scores + wif
-            else:
-                total = scores + wif
-        # units that carry weight only: a zero-weight row decides nothing
-        return scores_are_roundoff(support_scores(total, uw), scale)
+        if scale is None or not se_is_roundoff(se, scale, n_units):
+            return se
+        notes = getattr(self, "_roundoff_notes", None)
+        if notes is not None:
+            notes.append(what)
+        return 0.0
 
     # -- Survey SE helpers ----------------------------------------------------
 
@@ -342,12 +338,6 @@ class _EfficientAggregationMixin:
         # Compute SE: survey path uses score-level psi to avoid double-weighting
         # (compute_survey_vcov applies w_i internally, which would double-weight
         # the survey-weighted WIF term). Dispatch replicate vs TSL.
-        if self._scores_degenerate(agg_eif, wif):
-            # No sampling variation at all. Exact zeros through the usual
-            # variance routine: SE 0 (NaN inference), or NaN where the design
-            # supports no variance (too few valid replicates).
-            agg_eif = np.zeros_like(agg_eif)
-            wif = np.zeros_like(wif)
         if self._unit_resolved_survey is not None:
             uw = self._unit_level_weights
             # Set together with _unit_resolved_survey in fit().
@@ -374,7 +364,7 @@ class _EfficientAggregationMixin:
             agg_eif_total = agg_eif + wif
             se = self._eif_se(agg_eif_total, n_units, cluster_indices, n_clusters)
 
-        return overall_att, se
+        return overall_att, self._gate_se(se, n_units, "the overall ATT")
 
     def _aggregate_event_study(
         self,
@@ -491,9 +481,6 @@ class _EfficientAggregationMixin:
                     unit_weights=self._unit_level_weights,
                 )
 
-            if self._scores_degenerate(agg_eif, wif_e):
-                agg_eif = np.zeros_like(agg_eif)
-                wif_e = np.zeros_like(wif_e)
             if self._unit_resolved_survey is not None:
                 uw = self._unit_level_weights
                 # Set together with _unit_resolved_survey in fit().
@@ -519,6 +506,7 @@ class _EfficientAggregationMixin:
             else:
                 agg_eif = agg_eif + wif_e
                 agg_se = self._eif_se(agg_eif, n_units, cluster_indices, n_clusters)
+            agg_se = self._gate_se(agg_se, n_units, "an event-study horizon")
 
             t_stat, p_val, ci = safe_inference(
                 agg_eff, agg_se, alpha=self.alpha, df=self._survey_df
@@ -598,9 +586,8 @@ class _EfficientAggregationMixin:
             agg_eif = np.zeros(n_units)
             for k, gt in enumerate(g_gts):
                 agg_eif += w[k] * eif_by_gt[gt]
-            if self._scores_degenerate(agg_eif):
-                agg_eif = np.zeros_like(agg_eif)
             agg_se = self._eif_se(agg_eif, n_units, cluster_indices, n_clusters)
+            agg_se = self._gate_se(agg_se, n_units, "a group effect")
 
             df_used = self._survey_df
             t_stat, p_val, ci = safe_inference(agg_eff, agg_se, alpha=self.alpha, df=df_used)

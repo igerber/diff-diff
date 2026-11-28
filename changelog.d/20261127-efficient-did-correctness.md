@@ -45,14 +45,15 @@
   as a baseline (ATT 1.31 against 1.89 on the same panel with every label
   shifted by `2**53`, with no warning). Labels are now normalised on entry to
   `int64` or `float64`: integer labels stay integers and narrow floats are
-  widened (`float32` rounds `g - 1` back to `g` from `2**24`), and an integer
-  period column of magnitude `2**53` or more beside a float cohort column is
-  reconciled to integers (it put a period one event-study horizon early). A fit
-  does not depend on where the labels start or on their dtype. Labels that
-  cannot be made exact raise a `ValueError`: a floating-point column beyond its
-  dtype's exact integer range (`2**53` for `float64`, `2**24` for `float32`),
-  integer labels of magnitude `2**62` or more, and huge integer labels beside
-  fractional or missing float labels.
+  widened (`float32` rounds `g - 1` back to `g` from `2**24`), and every
+  difference between a period and a cohort label is checked for exactness: when
+  one would round in floating point, integral float columns are converted to
+  integers (a period was otherwise placed one event-study horizon early, or
+  several horizons merged). A fit does not depend on where the labels start or
+  on their dtype. Labels that cannot be made exact raise a `ValueError`: a
+  floating-point column beyond its dtype's exact integer range (`2**53` for
+  `float64`, `2**24` for `float32`), integer labels of magnitude `2**62` or
+  more, and fractional or missing float labels whose differences would round.
 
 - **`EfficientDiD.hausman_pretest` no longer depends on PT-All being exactly
   efficient in the sample.** The variance of the PT-Post minus PT-All contrast
@@ -78,20 +79,28 @@
   and warns, naming the cohorts left out; when one side can estimate nothing it
   returns the inconclusive result with a warning instead of raising.
 
-- **`EfficientDiD` no longer builds inference on floating-point residue.** On a
-  panel with no sampling variation the influence-function values are roundoff,
-  the standard error came out near 1e-17 instead of 0, and the t-statistic was
-  noise: a noiseless panel with a true effect of 0 could report `p < 0.01`,
-  analytically and under the bootstrap. Scores at roundoff relative to the
-  outcome scale (at most `1e4` machine epsilons times the largest outcome
-  magnitude) are now treated as exact zeros, for cells and for aggregates
-  (including an aggregate whose cells vary but cancel). The analytical standard
-  error is then 0 and the bootstrap standard error NaN; in both cases the
-  t-statistic, p-value and confidence interval are NaN, the Hausman pretest is
-  inconclusive, and the fit warns once. Sampling
-  noise as small as 1e-9 of the outcome scale keeps its inference. The test is
-  a shared helper, `diff_diff.utils.scores_are_roundoff`; the other
-  influence-function estimators do not use it yet.
+- **`EfficientDiD` no longer builds inference on floating-point residue.** When
+  a statistic has no sampling variation (a deterministic panel, or contributions
+  that cancel exactly within every unit or cluster) its standard error is
+  roundoff, near 1e-17 instead of 0, and the t-statistic was noise: a noiseless
+  panel with a true effect of 0 could report `p < 0.01`, analytically and under
+  the bootstrap. Every standard error is now tested before it is reported: it is
+  residue when `se * sqrt(n)` is at most `1e4` machine epsilons times the
+  largest outcome magnitude. A residue standard error is reported as 0 on the
+  analytical path and as NaN under the bootstrap, and the t-statistic, p-value
+  and confidence interval are NaN in both cases, for cells, the overall ATT,
+  event-study and group aggregates; the Hausman pretest is inconclusive; a
+  warning says what was affected. A standard error that is NaN because the
+  survey design supports no variance stays NaN. Sampling noise as small as 1e-9
+  of the outcome scale keeps its inference. The test is a shared helper,
+  `diff_diff.utils.se_is_roundoff`; the other influence-function estimators do
+  not use it yet.
+
+- **`EfficientDiD` refuses cohort labels that belong to no group.** A missing or
+  negative `first_treat` is neither a treatment period nor one of the
+  never-treated markers (0, `inf`); such units stayed in the sample but entered
+  no estimate, with no warning. They now raise a `ValueError`, as in
+  `ContinuousDiD` and `DMLDiD`.
 
 ### Behavioral Changes
 - **`EfficientDiD` results change.** Under PT-All, point estimates and standard

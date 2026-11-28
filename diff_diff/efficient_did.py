@@ -68,8 +68,7 @@ from diff_diff.utils import (
     ClusterArg,
     outcome_scale,
     safe_inference,
-    scores_are_roundoff,
-    support_scores,
+    se_is_roundoff,
     validate_anticipation,
     validate_cluster,
     validate_n_bootstrap,
@@ -205,8 +204,6 @@ class _NoEstimableCells(ValueError):
 #: overflow ``int64``; a ``float64`` column holds exact integers below ``2**53``.
 _INT_LABEL_LIMIT = 2**62
 _FLOAT_LABEL_BITS = 53
-#: Below this magnitude any difference of two labels is exact in ``float64``.
-_FLOAT_SAFE_BITS = 52
 
 
 def _int_magnitude(labels: "pd.Series") -> int:
@@ -269,39 +266,75 @@ def _normalize_label_column(labels: "pd.Series", name: str) -> "pd.Series":
     return labels
 
 
-def _label_magnitude(labels: "pd.Series") -> float:
-    if labels.dtype == np.int64:
-        return float(_int_magnitude(labels))
-    values = labels.to_numpy()
-    finite = values[np.isfinite(values)]
-    return float(np.abs(finite).max()) if finite.size else 0.0
+def _differences_are_exact(minuends: np.ndarray, subtrahends: np.ndarray) -> bool:
+    """Whether every ``a - b`` (``a`` in ``minuends``, ``b`` in ``subtrahends``)
+    is computed without rounding in ``float64``.
+
+    Knuth's two-sum recovers the rounding error of a floating-point addition
+    exactly, so the answer is exact too: no threshold on the magnitudes or on
+    the fractional parts is involved.
+    """
+    a = np.asarray(minuends, dtype=np.float64)[:, None]
+    b = -np.asarray(subtrahends, dtype=np.float64)[None, :]
+    with np.errstate(over="ignore", invalid="ignore"):
+        s = a + b
+        bb = s - a
+        err = (a - (s - bb)) + (b - bb)
+    return bool(np.all(np.isfinite(s)) and np.all(err == 0.0))
 
 
 def _normalize_label_columns(
-    time_labels: "pd.Series", cohort_labels: "pd.Series", time_name: str, cohort_name: str
+    time_labels: "pd.Series",
+    cohort_labels: "pd.Series",
+    time_name: str,
+    cohort_name: str,
+    anticipation: int = 0,
 ) -> Tuple["pd.Series", "pd.Series"]:
     """Period and cohort labels in a representation where label arithmetic is exact.
 
-    The estimator differences labels (``g - anticipation``, ``g - 1 -
-    anticipation``, ``t - g``) and looks the results up among the periods, so the
-    invariant is that those operations lose nothing. Each column is first put in
-    ``int64`` or ``float64`` (``_normalize_label_column``). Then one rule:
+    The estimator differences labels (``t - g`` for event time, ``g -
+    anticipation`` and ``g - 1 - anticipation`` for baselines) and looks the
+    results up among the periods. The invariant is that none of those
+    differences is rounded, and it is checked directly:
 
-    - every label below ``2**52`` in magnitude: any difference of two labels is
-      below ``2**53``, so it is exact in ``float64`` whatever the mix of the two
-      dtypes (fractional labels are bucketed as the REGISTRY fractional-period
-      Note describes);
-    - otherwise the arithmetic must be integer arithmetic. A floating column is
-      converted to ``int64`` when it is integral (``inf``, the never-treated
-      sentinel of the cohort column, becomes 0, which means the same), and the
-      input is refused when it is not (a fractional or missing label next to
-      labels this large). Two labels can each be exact in ``float64`` while
-      their difference is not: ``7 - (-2**53 + 2)`` rounds.
+    - each column is put in ``int64`` or ``float64``
+      (``_normalize_label_column``); two ``int64`` columns are differenced as
+      integers, which is exact;
+    - otherwise every difference the estimator can form (each period minus each
+      cohort, each cohort minus the two anticipation offsets) is tested for
+      exactness in ``float64`` (``_differences_are_exact``). Ordinary labels,
+      fractional ones included, pass, and the columns are left as they came;
+    - when some difference would round, integer arithmetic is the only exact
+      option: a floating column is converted to ``int64`` when it is integral
+      (``inf``, the never-treated sentinel of the cohort column, becomes 0,
+      which means the same), and the input is refused when it is not.
+
+    Two labels can each be exact in ``float64`` while their difference is not
+    (``7 - (-2**53 + 2)``, or ``2**51 - (-2**51 + 0.25)``), which is why the
+    differences are tested and not the labels.
     """
     t = _normalize_label_column(pd.to_numeric(time_labels), time_name)
     g = _normalize_label_column(pd.to_numeric(cohort_labels), cohort_name)
+    is_int = [s.dtype == np.int64 for s in (t, g)]
     numeric = all(s.dtype in (np.dtype(np.int64), np.dtype(np.float64)) for s in (t, g))
-    if not numeric or max(_label_magnitude(t), _label_magnitude(g)) < 2.0**_FLOAT_SAFE_BITS:
+    if not numeric or all(is_int):
+        return t, g
+
+    def _float_view(labels: "pd.Series", integral: bool) -> Optional[np.ndarray]:
+        # an int64 label of magnitude 2**53 or more has no exact float64 copy
+        if integral and _int_magnitude(labels) >= 2**_FLOAT_LABEL_BITS:
+            return None
+        values = np.unique(labels.to_numpy().astype(np.float64))
+        return values[np.isfinite(values)]
+
+    periods, cohorts = _float_view(t, is_int[0]), _float_view(g, is_int[1])
+    exact = False
+    if periods is not None and cohorts is not None:
+        offsets = np.array([float(anticipation), float(anticipation) + 1.0])
+        exact = _differences_are_exact(periods, cohorts) and _differences_are_exact(
+            cohorts, offsets
+        )
+    if exact:
         return t, g
 
     def _as_int(labels: "pd.Series", name: str, sentinel_ok: bool) -> "pd.Series":
@@ -312,11 +345,11 @@ def _normalize_label_columns(
         rest = values[~sentinel]
         if rest.size and (not np.all(np.isfinite(rest)) or np.any(rest != np.round(rest))):
             raise ValueError(
-                f"Labels of magnitude 2**{_FLOAT_SAFE_BITS} or more need integer "
-                f"arithmetic, but column '{name}' is floating point with missing or "
-                "fractional values, so relative times cannot be computed exactly. "
-                "Give both columns an integer dtype (0 for never-treated units) or "
-                "re-index the periods."
+                "Differences between period and cohort labels (relative times, "
+                "baseline periods) cannot be computed exactly in floating point for "
+                f"these labels, and column '{name}' has missing or fractional values, "
+                "so integer arithmetic is not available either. Give both columns an "
+                "integer dtype (0 for never-treated units) or re-index the periods."
             )
         return pd.Series(
             np.where(sentinel, 0.0, values).astype(np.int64), index=labels.index, name=labels.name
@@ -752,8 +785,40 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
         # Labels are differenced below (g - anticipation, g - 1 - anticipation,
         # t - g): put them in a representation where that is exact.
         df[time], df[first_treat] = _normalize_label_columns(
-            df[time], df[first_treat], time, first_treat
+            df[time], df[first_treat], time, first_treat, self.anticipation
         )
+
+        # A period label has to be a finite number: an infinite one would be
+        # carried as a period (relative times of inf), a missing one cannot be
+        # placed at all.
+        if pd.api.types.is_numeric_dtype(df[time]) and not np.all(
+            np.isfinite(df[time].to_numpy(dtype=float, na_value=np.nan))
+        ):
+            raise ValueError(
+                f"Column '{time}' has missing or infinite values; every period label "
+                "must be a finite number."
+            )
+
+        # A cohort label is 0 or inf (never treated) or a positive period label.
+        # A missing or negative one satisfies neither the treated (g > 0) nor
+        # the never-treated mask, so its units would sit in the sample while
+        # belonging to no group (the ContinuousDiD / DMLDiD guard).
+        _n_missing = int(pd.isna(df[first_treat]).sum())
+        if _n_missing:
+            raise ValueError(
+                f"{_n_missing} row(s) have missing '{first_treat}' values. Valid values "
+                "are 0 or inf (never-treated) or a positive treatment period; such units "
+                "would otherwise be silently excluded from both treated and control pools."
+            )
+        _n_negative = int((df[first_treat] < 0).sum())
+        if _n_negative:
+            raise ValueError(
+                f"{_n_negative} row(s) have negative '{first_treat}' values (including "
+                "-inf). Valid values are 0 or inf (never-treated) or a positive treatment "
+                "period; such units would otherwise be silently excluded from both treated "
+                "and control pools. If the periods are labelled with negative numbers, "
+                "re-index them so that every treatment period is positive."
+            )
 
         # Normalize never-treated: inf -> 0 internally, keep track
         df["_never_treated"] = (df[first_treat] == 0) | (df[first_treat] == np.inf)
@@ -917,13 +982,12 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             assert self._unit_resolved_survey is not None
             unit_level_weights = self._unit_resolved_survey.weights
         self._unit_level_weights = unit_level_weights
-        # Scale against which influence-function values count as floating-point
-        # residue (utils.scores_are_roundoff); read by the aggregation mixin and
-        # the bootstrap. Taken over the units that carry weight: a zero-weight
-        # row contributes nothing to any estimate and must not set the scale.
-        self._score_scale = outcome_scale(
-            outcome_wide if unit_level_weights is None else outcome_wide[unit_level_weights > 0]
-        )
+        # Scale against which a standard error counts as floating-point residue
+        # (utils.se_is_roundoff), over the units that carry weight; read by the
+        # aggregation mixin and the bootstrap. _roundoff_notes collects the
+        # statistics gated during this fit for one consolidated warning.
+        self._score_scale = outcome_scale(outcome_wide, unit_level_weights)
+        self._roundoff_notes = []
 
         cohort_fractions: Dict[float, float] = {}
         if unit_level_weights is not None:
@@ -1024,9 +1088,6 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
         # Ridge path: ill-conditioned cells consolidate into ONE fit-level
         # warning (legacy omega_ridge=0 keeps the per-cell pinv warnings).
         _ill_conditioned_cells: List[Tuple[Any, Any, float]] = []
-        # Cells whose scores are floating-point residue (no sampling variation);
-        # consolidated into one fit-level warning.
-        _roundoff_cells: List[Any] = []
         # Ridge-path covariate cells are deferred to a fused unit-tiled pass 2
         # (compute_conditional_cells_tiled) after the sieve caches are fully
         # populated; each deferred cell holds an order-preserving placeholder
@@ -1040,22 +1101,13 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             Analytical SE = sqrt(mean(EIF^2) / n)  [paper p.21]; with survey:
             TSL variance via compute_survey_vcov.
             """
-            if scores_are_roundoff(
-                support_scores(eif_vals, self._unit_level_weights), self._score_scale
-            ):
-                # No sampling variation in this cell: every score is roundoff.
-                # Exact zeros (in place: the caller has already stored this
-                # array) keep the bootstrap, the aggregates and the Hausman
-                # pretest from building statistics on the residue. The usual
-                # variance routine then runs on the zeros: SE 0, hence NaN
-                # inference below, or NaN where the design supports no variance
-                # at all (too few valid replicates).
-                eif_vals[...] = 0.0
-                _roundoff_cells.append(g)
             if self._unit_resolved_survey is not None:
                 se_gt = self._compute_survey_eif_se(eif_vals)
             else:
                 se_gt = _compute_se_from_eif(eif_vals, n_units, unit_cluster_indices, n_clusters)
+            # A cell with no sampling variation has an SE that is roundoff, not
+            # zero: gate it (SE 0, NaN inference below).
+            se_gt = self._gate_se(se_gt, n_units, "cell")
             t_stat, p_val, ci = safe_inference(att_gt, se_gt, alpha=self.alpha, df=self._survey_df)
             return {
                 "effect": att_gt,
@@ -1417,18 +1469,6 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                 eif_by_gt[(g, t)] = eif_vals
                 group_time_effects[(g, t)] = _finalize_cell(g, att_gt, eif_vals)
 
-        if _roundoff_cells:
-            warnings.warn(
-                f"{len(_roundoff_cells)} of {len(group_time_effects)} group-time cells "
-                "have influence-function values at floating-point roundoff relative to "
-                "the outcome scale: the data carry no sampling variation there (a "
-                "deterministic or noiseless panel). Their standard errors are set to 0 "
-                "and their t-statistics, p-values and confidence intervals to NaN; an "
-                "aggregate with no sampling variation left is treated the same way.",
-                UserWarning,
-                stacklevel=2,
-            )
-
         # Fit-level consolidation of ill-conditioned Omega* cells (ridge path).
         # Legacy (omega_ridge=0) warns per cell inside compute_efficient_weights.
         if _ill_conditioned_cells:
@@ -1464,6 +1504,23 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
         overall_t, overall_p, overall_ci = safe_inference(
             overall_att, overall_se, alpha=self.alpha, df=self._survey_df
         )
+        if self._roundoff_notes:
+            _n_cells = sum(1 for note in self._roundoff_notes if note == "cell")
+            _parts = []
+            if _n_cells:
+                _parts.append(f"{_n_cells} of {len(group_time_effects)} group-time cells")
+            if "the overall ATT" in self._roundoff_notes:
+                _parts.append("the overall ATT")
+            warnings.warn(
+                f"No sampling variation in {' and '.join(_parts)}: the standard error "
+                "there is floating-point roundoff relative to the outcome scale (a "
+                "deterministic or noiseless panel, or contributions that cancel "
+                "exactly). It is reported as 0, or NaN under the bootstrap, and the "
+                "t-statistic, p-value and confidence interval are NaN. Post-fit "
+                "aggregates with no sampling variation are treated the same way.",
+                UserWarning,
+                stacklevel=2,
+            )
         # M-023 kit snapshot: the post-overall ``_survey_df`` is the kit's
         # named seed for every post-fit aggregate() recompute. Since 4.0 no
         # fit-time ES/group aggregation runs after it (the legacy
@@ -1863,7 +1920,7 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
         all_units_list = sorted(data[unit].unique())
         # the same label representation the two fits used
         _, cohort_labels = _normalize_label_columns(
-            data[time], data[first_treat], time, first_treat
+            data[time], data[first_treat], time, first_treat, anticipation
         )
         unit_cohorts = np.asarray(
             pd.Series(cohort_labels.to_numpy())
@@ -1998,6 +2055,15 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
         else:
             with np.errstate(over="ignore", invalid="ignore"):
                 cov_delta = (eif_diff_mat.T @ eif_diff_mat) / (n_units**2)
+
+        # A contrast with no sampling variation (deterministic data) has a
+        # covariance that is roundoff, not zero: no test can be built on it.
+        _diag = np.diag(cov_delta)
+        if np.all(np.isfinite(_diag)) and _diag.size:
+            _contrast_se = float(np.sqrt(max(float(_diag.max()), 0.0)))
+            _scale = outcome_scale(pd.to_numeric(data[outcome], errors="coerce"))
+            if se_is_roundoff(_contrast_se, _scale, n_units):
+                return _nan_result()
 
         H, effective_rank, p_value, _, finite_ok = _hausman_quadratic_form(delta, cov_delta)
         if not finite_ok:

@@ -516,6 +516,37 @@ class TestCohortWithoutPreTreatmentPeriod:
         }
 
 
+class TestLabelDifferenceExactness:
+    """``_differences_are_exact`` decides whether ``float64`` label arithmetic can
+    be trusted; it uses an error-free transformation, not a size threshold."""
+
+    def test_ordinary_labels(self):
+        from diff_diff.efficient_did import _differences_are_exact
+
+        assert _differences_are_exact(np.arange(1.0, 20.0), np.array([3.0, 7.0, 11.0]))
+        assert _differences_are_exact(np.array([0.5, 1.25, 2.0]), np.array([0.75]))
+        assert _differences_are_exact(np.array([2024.0, 2025.0]), np.array([2019.0]))
+
+    def test_large_but_safe_labels(self):
+        from diff_diff.efficient_did import _differences_are_exact
+
+        base = 2.0**52
+        assert _differences_are_exact(base + np.arange(6.0), np.array([base + 2.0]))
+
+    def test_differences_that_round(self):
+        from diff_diff.efficient_did import _differences_are_exact
+
+        assert not _differences_are_exact(np.array([-(2.0**53) + 2.0]), np.array([7.0]))
+        assert not _differences_are_exact(np.array([-(2.0**51) + 0.25]), np.array([2.0**51]))
+        # 2**40 + 2**-12 is exact, but adding another 2**40 needs a 54th bit
+        assert not _differences_are_exact(np.array([2.0**40 + 2.0**-12]), np.array([-(2.0**40)]))
+
+    def test_overflow_is_not_exact(self):
+        from diff_diff.efficient_did import _differences_are_exact
+
+        assert not _differences_are_exact(np.array([1e308]), np.array([-1e308]))
+
+
 class TestLargeIntegerLabels:
     """Period and cohort labels are data, not magnitudes: shifting every label by
     a constant must not change a fit. Labels above ``2**53`` are not exactly
@@ -689,10 +720,60 @@ class TestLargeIntegerLabels:
             frames["int"].select_dtypes("number").to_numpy(),
         )
 
+    def test_fractional_labels_whose_differences_round_raise(self):
+        """Cohort 2**51 with periods -2**51 and -2**51 + 0.25: both relative
+        times truncate to different buckets, but in float64 both differences
+        come out as -2**52 and the two cells were pooled, with no warning."""
+        rng = np.random.default_rng(4)
+        rows = []
+        for i in range(60):
+            g = 2.0**51 if i < 30 else 0.0
+            for t in (-(2.0**51), -(2.0**51) + 0.25, 2.0**51, 2.0**51 + 1.0):
+                rows.append({"unit": i, "time": t, "first_treat": g, "y": rng.normal()})
+        df = pd.DataFrame(rows)
+        with pytest.raises(ValueError, match="cannot be computed exactly in floating point"):
+            EfficientDiD().fit(df, **_KW)
+        with pytest.raises(ValueError, match="cannot be computed exactly in floating point"):
+            EfficientDiD.hausman_pretest(df, **_KW)
+
+    @pytest.mark.parametrize("bad", [-2.0, -np.inf, np.nan], ids=["negative", "-inf", "missing"])
+    def test_cohort_labels_that_belong_to_no_group_raise(self, bad):
+        """0 and inf mean never treated and a positive label is a treatment
+        period. Units with a negative or missing label were in neither pool: they
+        stayed in the sample (the cohort shares no longer summed to one) and were
+        left out of every estimate, with no warning."""
+        df = _panel_with_cohorts([3, 5, 0], n_periods=6, n_per_group=30, seed=8)
+        df["first_treat"] = df["first_treat"].astype(float)
+        df.loc[df["first_treat"] == 5, "first_treat"] = bad
+        with pytest.raises(ValueError, match="silently excluded from both treated and control"):
+            EfficientDiD().fit(df, **_KW)
+        with pytest.raises(ValueError, match="silently excluded from both treated and control"):
+            EfficientDiD.hausman_pretest(df, **_KW)
+
+    @pytest.mark.parametrize("bad", [np.inf, -np.inf, np.nan], ids=["inf", "-inf", "missing"])
+    def test_period_labels_must_be_finite(self, bad):
+        """An infinite period label was carried as a period of its own."""
+        df = _panel_with_cohorts([3, 0], n_periods=5, n_per_group=30, seed=8)
+        df["time"] = df["time"].astype(float)
+        df.loc[df["time"] == 5.0, "time"] = bad
+        with pytest.raises(ValueError, match="every period label must be a finite number"):
+            EfficientDiD().fit(df, **_KW)
+
+    def test_ordinary_fractional_labels_are_still_accepted(self):
+        """Half-period labels of ordinary size difference exactly."""
+        df = _panel_with_cohorts([3, 0], n_periods=6, n_per_group=30, seed=6)
+        df["time"] = df["time"] / 2.0
+        df["first_treat"] = df["first_treat"] / 2.0
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            res = EfficientDiD().fit(df, **_KW)
+        assert np.isfinite(res.att) and res.se > 0
+        assert all(isinstance(g, float) for g, _ in res.group_time_effects)
+
     def test_mixed_labels_that_cannot_be_made_exact_raise(self):
         df = self._mixed(True)
         df["first_treat"] = np.where(df["first_treat"] > 0, 3.5, 0.0)  # fractional cohort
-        with pytest.raises(ValueError, match="relative times cannot be computed exactly"):
+        with pytest.raises(ValueError, match="cannot be computed exactly in floating point"):
             EfficientDiD().fit(df, **_KW)
 
     def test_integer_labels_whose_differences_could_overflow_raise(self):
@@ -795,7 +876,8 @@ class TestRoundoffScores:
     exactly zero in exact arithmetic and about ``1e-16`` in floating point. The
     standard error then came out near ``1e-17`` and the t-statistic was noise:
     a true effect of 0 could be reported with ``p < 0.01``. Such scores are now
-    recognised (``utils.scores_are_roundoff``) and inference is NaN."""
+    recognised by testing the reported standard error against the outcome scale
+    (``utils.se_is_roundoff``) and inference is NaN."""
 
     HOMOGENEOUS = [(3, 2.0), (5, 2.0), (0, 0.0)]
     NULL = [(3, 0.0), (5, 0.0), (0, 0.0)]
@@ -824,14 +906,15 @@ class TestRoundoffScores:
         )
         roundoff = [m for m in messages if "floating-point roundoff" in m]
         assert len(roundoff) == 1
+        # (a cell whose standard error is exactly 0 already, such as a PT-Post
+        # baseline cell, is not counted: it needs no gate)
         n_cells = len(res.group_time_effects)
-        assert roundoff[0].startswith(f"{n_cells} of {n_cells} group-time cells")
+        assert f"of {n_cells} group-time cells and the overall ATT" in roundoff[0]
 
         truth = effects[0][1]
         for (g, t), cell in res.group_time_effects.items():
             assert cell["effect"] == pytest.approx(truth if t >= g else 0.0, abs=1e-9)
             assert_nan_inference(cell)
-            assert np.all(res.influence_functions[(g, t)] == 0.0)
         assert res.att == pytest.approx(truth, abs=1e-9)
         assert_nan_inference(
             {"se": res.se, "t_stat": res.t_stat, "p_value": res.p_value, "conf_int": res.conf_int}
@@ -934,6 +1017,79 @@ class TestRoundoffScores:
         assert_nan_inference(group_rows[0])
         # one cohort, so each event-study row is a single cell and keeps its inference
         assert sum(np.isfinite(row["p_value"]) for row in horizons) >= 3
+
+    @pytest.mark.parametrize("n_bootstrap", [0, 199], ids=["analytical", "bootstrap"])
+    def test_cancellation_within_clusters_has_nan_inference(self, n_bootstrap):
+        """Two units per cluster whose post-treatment outcomes sum to zero within
+        the cluster: unit-level scores vary, cluster sums do not. A test on the
+        unit-level scores let this through (analytical p near 3e-28, bootstrap
+        p = 0.005); the gate is on the standard error the cluster variance
+        actually returns."""
+        rng = np.random.default_rng(1)
+        rows = []
+        n_clusters = 57
+        for c in range(2 * n_clusters):
+            g = 3 if c < n_clusters else 0
+            post = rng.normal(size=(2, 3))
+            post -= post.mean()
+            for u in range(2):
+                for t, y in zip(range(1, 6), np.concatenate([np.zeros(2), post[u]])):
+                    rows.append({"unit": 2 * c + u, "time": t, "first_treat": g, "y": y, "cl": c})
+        df = pd.DataFrame(rows)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            res = EfficientDiD(
+                pt_assumption="post", cluster="cl", n_bootstrap=n_bootstrap, seed=42
+            ).fit(df, **_KW)
+            group_rows = _aggregate_rows(res, "group")
+        for cell in [c for (g, t), c in res.group_time_effects.items() if t >= g]:
+            assert cell["se"] > 0.05 and np.isfinite(cell["p_value"])
+        assert abs(res.att) < 1e-12
+        assert_nan_inference(
+            {"se": res.se, "t_stat": res.t_stat, "p_value": res.p_value, "conf_int": res.conf_int}
+        )
+        assert len(group_rows) == 1
+        assert_nan_inference(group_rows[0])
+
+    def test_replicate_variance_is_not_mistaken_for_residue(self):
+        """Noisy units with full-sample weights of 1e-13, which the replicate
+        weights bring up to order one. Scores weighted by the full-sample weights
+        look like residue; the replicate variance is real. A test on those scores
+        reported SE 0 for the overall ATT and the event study while the cells and
+        the group row kept theirs."""
+        rng = np.random.default_rng(3)
+        rows = []
+        for i in range(80):
+            g = 3 if i < 40 else 0
+            noisy = i % 4 == 0
+            for t in range(1, 5):
+                y = (rng.normal() if noisy else 0.0) + (2.0 if g and t >= g else 0.0)
+                rows.append(
+                    {"unit": i, "time": t, "first_treat": g, "y": y, "w": 1e-13 if noisy else 1.0}
+                )
+        df = pd.DataFrame(rows)
+        noisy = df["unit"] % 4 == 0
+        rep_cols = [f"rw{r}" for r in range(4)]
+        for r, col in enumerate(rep_cols):
+            df[col] = np.where(
+                noisy,
+                1.0 + ((df["unit"] // 4 + r) % 4 == 0) * 2.0,
+                df["w"] * (1.0 + 0.1 * (((df["unit"] + r) % 4) == 1)),
+            )
+        design = SurveyDesign(weights="w", replicate_weights=rep_cols, replicate_method="JK1")
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = EfficientDiD(pt_assumption="post").fit(df, survey_design=design, **_KW)
+            horizons = res.aggregate("event_study").to_dataframe().set_index("event_time")
+            groups = res.aggregate("group").to_dataframe()
+        assert not [w for w in caught if "floating-point roundoff" in str(w.message)]
+        assert res.se > 0.1
+        # one cohort: the overall ATT is the group effect, each horizon one cell
+        assert res.se == pytest.approx(float(groups["se"].iloc[0]), rel=1e-10)
+        for e in (0, 1):
+            cell_se = res.group_time_effects[(3, 3 + e)]["se"]
+            assert cell_se > 0.1
+            assert horizons.loc[e, "se"] == pytest.approx(cell_se, rel=1e-10)
 
     @pytest.mark.parametrize("n_bootstrap", [0, 99], ids=["analytical", "bootstrap"])
     def test_zero_weight_rows_do_not_set_the_scale(self, n_bootstrap):

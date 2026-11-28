@@ -23,7 +23,7 @@ from diff_diff.bootstrap_chunking import (
 from diff_diff.bootstrap_utils import (
     compute_effect_bootstrap_stats as _compute_effect_bootstrap_stats_func,
 )
-from diff_diff.utils import scores_are_roundoff, support_scores
+from diff_diff.utils import se_is_roundoff
 
 if TYPE_CHECKING:
     from diff_diff.survey import ResolvedSurveyDesign
@@ -326,25 +326,27 @@ class EfficientDiDBootstrapMixin:
                 return np.full(self.n_bootstrap, float(cols[0] @ w))
             return cols @ w
 
-        def _aggregate_draws(idx: np.ndarray, w: np.ndarray, original: float) -> np.ndarray:
-            """Draws of a fixed-weight aggregate of the perturbed cell ATTs.
-
-            Cells with real variation can cancel in the weighted sum (an
-            aggregate that is deterministic although its cells are not). The
-            combined scores are then floating-point residue, and re-aggregating
-            the perturbed cells would turn that residue into a tiny positive SE.
-            Such an aggregate gets an exactly constant distribution, which the
-            stats helpers report as NaN inference (utils.scores_are_roundoff;
-            the analytical path applies the same test).
-            """
-            if score_scale is not None and len(idx):
-                combined = np.zeros(n_units)
-                for k, col in enumerate(idx):
-                    combined += w[k] * eif_by_gt[gt_pairs[col]]
-                if scores_are_roundoff(support_scores(combined, unit_level_weights), score_scale):
-                    return np.full(self.n_bootstrap, float(original))
+        def _aggregate_draws(idx: np.ndarray, w: np.ndarray) -> np.ndarray:
             with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
                 return _replicate_reduce(bootstrap_atts[:, idx], w)
+
+        def _stats(
+            original: float, draws: np.ndarray, context: str
+        ) -> Tuple[float, Tuple[float, float], float]:
+            """Bootstrap SE / CI / p-value, with residue reported as NaN.
+
+            A statistic with no sampling variation (deterministic data, or
+            contributions that cancel within every sampling unit) has draws that
+            differ only by roundoff, hence a tiny positive SE that passes the
+            constant-distribution gate. ``utils.se_is_roundoff`` tests the SE
+            actually obtained, as the analytical path does.
+            """
+            se, ci, pv = _compute_effect_bootstrap_stats_func(
+                original, draws, alpha=self.alpha, context=context
+            )
+            if score_scale is not None and se_is_roundoff(se, score_scale, n_units):
+                return np.nan, (np.nan, np.nan), np.nan
+            return se, ci, pv
 
         # Post-treatment mask — also exclude NaN effects
         post_mask = np.array(
@@ -370,7 +372,7 @@ class EfficientDiDBootstrapMixin:
             pg = np.array([cohort_fractions.get(g, 0.0) for g in post_groups])
             agg_w = pg / pg.sum() if pg.sum() > 0 else np.ones(len(pg)) / len(pg)
             original_overall = float(np.sum(agg_w * original_atts[post_mask]))
-            bootstrap_overall = _aggregate_draws(post_indices, agg_w, original_overall)
+            bootstrap_overall = _aggregate_draws(post_indices, agg_w)
 
         # Event study: fixed-weight re-aggregation (same pattern as overall).
         # See note above re: WIF — analytical WIF is not needed in bootstrap.
@@ -382,9 +384,7 @@ class EfficientDiDBootstrapMixin:
             )
             bootstrap_event_study = {}
             for e, info in event_study_info.items():
-                bootstrap_event_study[e] = _aggregate_draws(
-                    info["gt_indices"], info["weights"], info["effect"]
-                )
+                bootstrap_event_study[e] = _aggregate_draws(info["gt_indices"], info["weights"])
 
         # Group aggregation
         bootstrap_group = None
@@ -393,20 +393,15 @@ class EfficientDiDBootstrapMixin:
             group_agg_info = self._prepare_group_agg_boot(gt_pairs, original_atts, treatment_groups)
             bootstrap_group = {}
             for g, info in group_agg_info.items():
-                bootstrap_group[g] = _aggregate_draws(
-                    info["gt_indices"], info["weights"], info["effect"]
-                )
+                bootstrap_group[g] = _aggregate_draws(info["gt_indices"], info["weights"])
 
         # Compute statistics
         gt_ses: Dict[Tuple[Any, Any], float] = {}
         gt_cis: Dict[Tuple[Any, Any], Tuple[float, float]] = {}
         gt_pvals: Dict[Tuple[Any, Any], float] = {}
         for j, gt in enumerate(gt_pairs):
-            se, ci, pv = _compute_effect_bootstrap_stats_func(
-                original_atts[j],
-                bootstrap_atts[:, j],
-                alpha=self.alpha,
-                context=f"ATT(g={gt[0]}, t={gt[1]})",
+            se, ci, pv = _stats(
+                original_atts[j], bootstrap_atts[:, j], f"ATT(g={gt[0]}, t={gt[1]})"
             )
             gt_ses[gt] = se
             gt_cis[gt] = ci
@@ -415,22 +410,14 @@ class EfficientDiDBootstrapMixin:
         if skip_overall:
             ov_se, ov_ci, ov_pv = np.nan, (np.nan, np.nan), np.nan
         else:
-            ov_se, ov_ci, ov_pv = _compute_effect_bootstrap_stats_func(
-                original_overall,
-                bootstrap_overall,
-                alpha=self.alpha,
-                context="overall ATT",
-            )
+            ov_se, ov_ci, ov_pv = _stats(original_overall, bootstrap_overall, "overall ATT")
 
         es_ses = es_cis = es_pvs = None
         if bootstrap_event_study is not None and event_study_info is not None:
             es_ses, es_cis, es_pvs = {}, {}, {}
             for e in sorted(event_study_info.keys()):
-                se, ci, pv = _compute_effect_bootstrap_stats_func(
-                    event_study_info[e]["effect"],
-                    bootstrap_event_study[e],
-                    alpha=self.alpha,
-                    context=f"event study (e={e})",
+                se, ci, pv = _stats(
+                    event_study_info[e]["effect"], bootstrap_event_study[e], f"event study (e={e})"
                 )
                 es_ses[e] = se
                 es_cis[e] = ci
@@ -440,11 +427,8 @@ class EfficientDiDBootstrapMixin:
         if bootstrap_group is not None and group_agg_info is not None:
             g_ses, g_cis, g_pvs = {}, {}, {}
             for g in sorted(group_agg_info.keys()):
-                se, ci, pv = _compute_effect_bootstrap_stats_func(
-                    group_agg_info[g]["effect"],
-                    bootstrap_group[g],
-                    alpha=self.alpha,
-                    context=f"group effect (g={g})",
+                se, ci, pv = _stats(
+                    group_agg_info[g]["effect"], bootstrap_group[g], f"group effect (g={g})"
                 )
                 g_ses[g] = se
                 g_cis[g] = ci
