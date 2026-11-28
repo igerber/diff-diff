@@ -296,10 +296,46 @@ def _git(*args: str) -> str:
         return "unknown"
 
 
-def _report(shifts: Dict[str, float], title: str) -> None:
+def _rows_of(arm: Dict[str, Any]) -> Dict[str, Tuple[Dict[str, Any], str]]:
+    """Every row of an arm, keyed by a stable path, with its point-estimate key."""
+    if "att" in arm:
+        return {"overall": (arm, "att")}
+    rows: Dict[str, Tuple[Dict[str, Any], str]] = {}
+    for surface in ("es", "group"):
+        for label, row in (arm.get(surface) or {}).items():
+            rows[f"{surface}[{label}]"] = (row, "effect")
+    if "overall" in arm:
+        rows["overall"] = (arm["overall"], "att")
+    return rows
+
+
+def movement(stored: Dict[str, Any], fresh: Dict[str, Dict[str, Any]]) -> Dict[str, Tuple]:
+    """Per arm: the largest point-estimate move in units of the stored SE, and
+    the largest relative SE move. Relative moves of the leaves themselves are
+    not informative (pre-period effects and p-values sit near zero)."""
+    out: Dict[str, Tuple[float, float]] = {}
+    for arm, fresh_arm in fresh.items():
+        d_att, d_se = 0.0, 0.0
+        old_rows, new_rows = _rows_of(stored[arm]), _rows_of(fresh_arm)
+        for path, (new_row, key) in new_rows.items():
+            old_row = old_rows[path][0]
+            se = old_row.get("se")
+            if se and new_row.get("se") is not None:
+                d_se = max(d_se, abs(new_row["se"] - se) / se)
+                if old_row[key] is not None and new_row[key] is not None:
+                    d_att = max(d_att, abs(new_row[key] - old_row[key]) / se)
+        out[arm] = (d_att, d_se)
+    return out
+
+
+def _report(shifts: Dict[str, float], moves: Dict[str, Tuple], title: str) -> None:
     print(title)
     for arm in sorted(shifts):
-        print(f"  {arm:<28} max relative shift {shifts[arm]:.3e}")
+        d_att, d_se = moves[arm]
+        print(
+            f"  {arm:<28} max leaf shift {shifts[arm]:.3e} | point estimate moved "
+            f"{d_att:.4f} SE | SE moved {100 * d_se:.2f}%"
+        )
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -337,8 +373,12 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     fail_a, shift_a = compare(stored_analytic, fresh_a, boot=False, label="analytic")
     fail_b, shift_b = compare(stored_boot, fresh_b, boot=True, label=f"boot.{backend}")
-    _report(shift_a, f"analytic.EfficientDiD (weight backend {backend})")
-    _report(shift_b, f"boot.{backend}.EfficientDiD")
+    _report(
+        shift_a,
+        movement(stored_analytic, fresh_a),
+        f"analytic.EfficientDiD (weight backend {backend})",
+    )
+    _report(shift_b, movement(stored_boot, fresh_b), f"boot.{backend}.EfficientDiD")
     worst = max([*shift_a.values(), *shift_b.values()])
     print(f"largest relative shift over all EfficientDiD leaves: {worst:.3e}")
 
