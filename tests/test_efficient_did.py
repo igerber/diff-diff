@@ -837,18 +837,58 @@ class TestLargeIntegerLabels:
         assert total["att"] == pytest.approx(120 * res.att, rel=1e-12)
         assert total["se"] == pytest.approx(120 * res.se, rel=1e-12)
 
-    def test_total_of_a_result_saved_by_an_earlier_release_keeps_its_count(self):
-        """A kit saved before the cells were recorded: its overall ATT was built
-        with native label arithmetic, under which the -0.9 period is
-        post-anticipation (three cells, 180 treated observations). Recounting
-        with the exact rule would scale that ATT by 120."""
+    def _legacy_result(self, stored_cells):
+        """A result as an earlier release would have saved it: no record of the
+        overall ATT's cells, and an overall ATT averaged over ``stored_cells``
+        (whatever that release's label arithmetic selected)."""
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             res = EfficientDiD(anticipation=1).fit(self._decimal_anticipation_panel(), **_KW)
-            del res._aggregation_kit.bookkeeping["overall_cells"]  # as an older kit
+        cells = res.group_time_effects
+        keys = {(float(g), float(t)): (g, t) for g, t in cells}
+        res.att = float(np.mean([cells[keys[c]]["effect"] for c in stored_cells]))
+        del res._aggregation_kit.bookkeeping["overall_cells"]
+        return res
+
+    @pytest.mark.parametrize(
+        "stored_cells,n",
+        [
+            ([(0.1, -0.9), (0.1, 0.1), (0.1, 1.1)], 180),
+            ([(0.1, 0.1), (0.1, 1.1)], 120),
+        ],
+        ids=["boundary-cell-included", "boundary-cell-excluded"],
+    )
+    def test_total_of_a_saved_result_matches_its_stored_att(self, stored_cells, n):
+        """The period -0.9 sits within rounding of the boundary 0.1 - 1. Which
+        side an earlier release put it on depended on the label dtype and on
+        NumPy's promotion rules (float64 labels: included; float32 labels under
+        NumPy 1.x: excluded). Re-running one rule cannot tell; the stored ATT
+        can, since it is the mean of exactly the cells that were selected."""
+        res = self._legacy_result(stored_cells)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
             total = res.aggregate("total").to_dataframe().iloc[0]
-        assert total["n"] == 180
-        assert total["att"] == pytest.approx(180 * res.att, rel=1e-12)
+        assert total["n"] == n
+        assert total["att"] == pytest.approx(n * res.att, rel=1e-12)
+        assert total["se"] == pytest.approx(n * res.se, rel=1e-12)
+
+    def test_total_of_a_saved_result_that_cannot_be_matched_asks_for_a_refit(self):
+        """A stored ATT that is the mean of neither candidate set: the count
+        cannot be recovered, and guessing it would scale the total wrongly."""
+        res = self._legacy_result([(0.1, 0.1), (0.1, 1.1)])
+        res.att = res.att + 0.25
+        with pytest.raises(ValueError, match="refit the model"):
+            res.aggregate("total")
+
+    def test_total_of_a_saved_result_with_two_matching_sets_asks_for_a_refit(self):
+        """If the boundary cell's effect equals the mean of the others, both sets
+        reproduce the stored ATT and their counts differ: ambiguous."""
+        res = self._legacy_result([(0.1, 0.1), (0.1, 1.1)])
+        kit_cells = res._aggregation_kit.bookkeeping["group_time_effects"]
+        (boundary,) = [k for k in kit_cells if float(k[1]) == -0.9]
+        kit_cells[boundary]["effect"] = res.att
+        with pytest.raises(ValueError, match="refit the model"):
+            res.aggregate("total")
 
     def test_total_is_unchanged_on_ordinary_labels(self):
         with warnings.catch_warnings():

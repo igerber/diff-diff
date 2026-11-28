@@ -23,7 +23,10 @@ from diff_diff.bootstrap_utils import (
     apply_bootstrap_event_study_overrides,
     apply_bootstrap_group_overrides,
 )
-from diff_diff.efficient_did_aggregation import _EfficientAggregationMixin
+from diff_diff.efficient_did_aggregation import (
+    _EfficientAggregationMixin,
+    recover_overall_att_cells,
+)
 from diff_diff.efficient_did_bootstrap import EfficientDiDBootstrapMixin
 from diff_diff.results import _format_survey_block, _get_significance_stars
 from diff_diff.results_base import (
@@ -599,13 +602,15 @@ class EfficientDiDResults(BaseResults, AggregationMixin):
             )
         # The mass has to be the mass of the cells self.att was built from. A
         # fit records them (overall_att_cells). A kit saved by an earlier
-        # release has no record; that release selected the cells with native
-        # label arithmetic, which is reproduced here so that a reloaded total
-        # still matches the ATT stored beside it.
+        # release has no record, and re-running a selection rule could pick a
+        # different set from the one that release's arithmetic did, so the set
+        # is recovered from the stored ATT itself (recover_overall_att_cells).
         cells = bk["group_time_effects"]
         recorded = bk.get("overall_cells")
         if recorded is None:
-            recorded = [(g, t) for (g, t) in cells if not (t < g - kit.anticipation)]
+            recorded = recover_overall_att_cells(
+                cells, bk["cohort_fractions"], kit.anticipation, float(self.att)
+            )
         # (the finite-effect filter is part of the selection either way)
         keepers = [gt for gt in recorded if gt in cells and np.isfinite(float(cells[gt]["effect"]))]
         support = float(sum(float(cells[gt]["n_treated"]) for gt in keepers))

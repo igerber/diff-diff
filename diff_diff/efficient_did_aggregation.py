@@ -121,6 +121,80 @@ def overall_att_cells(
     ]
 
 
+#: A cell counts as on the post-anticipation boundary when ``t`` and
+#: ``g - anticipation`` differ, but by less than this fraction of their size:
+#: close enough that some floating-point rule could have put it on either side
+#: (float32 labels resolve about 6e-8).
+_BOUNDARY_RTOL = 1e-6
+
+
+def recover_overall_att_cells(
+    group_time_effects: Dict[Tuple[Any, Any], Dict[str, Any]],
+    cohort_fractions: Dict[Any, float],
+    anticipation: int,
+    stored_att: float,
+) -> List[Tuple[Any, Any]]:
+    """The cells a stored overall ATT was built from, for a kit with no record.
+
+    Results saved before fits recorded ``overall_cells`` selected the
+    post-anticipation cells with native label arithmetic, whose outcome on a
+    cell sitting within rounding of the boundary ``t == g - anticipation``
+    depended on the label dtypes and on NumPy's promotion rules of the day.
+    Re-running any one rule can therefore pick a different set from the one the
+    stored ATT averaged. The stored ATT itself says which set it was: it is the
+    cohort-share-weighted mean of the selected cells' effects.
+
+    Cells clearly on one side of the boundary (exactly on it included: every
+    rule agrees there) are decided by the exact comparison. For the others,
+    each way of including them is tried and the one that reproduces
+    ``stored_att`` is kept. If none does, or several do with different sets,
+    the selection cannot be recovered and a ``ValueError`` asks for a refit.
+    """
+    certain: List[Tuple[Any, Any]] = []
+    boundary: List[Tuple[Any, Any]] = []
+    for g, t in group_time_effects:
+        if not np.isfinite(float(group_time_effects[(g, t)]["effect"])):
+            continue
+        gap = exact_label(t) - label_minus(g, anticipation)
+        size = max(1.0, abs(float(t)), abs(float(g)))
+        if gap != 0 and abs(float(gap)) <= _BOUNDARY_RTOL * size:
+            boundary.append((g, t))
+        elif gap >= 0:
+            certain.append((g, t))
+    if not boundary:
+        return certain
+    refit = (
+        "Cannot determine which group-time cells the stored overall ATT of this "
+        "saved result was built from (cells within rounding of the anticipation "
+        "boundary t = g - anticipation: {cells}). aggregate('total') needs that "
+        "count; refit the model to obtain it."
+    )
+    if len(boundary) > 12 or not np.isfinite(stored_att):
+        raise ValueError(refit.format(cells=boundary[:6]))
+
+    def _att(cells: List[Tuple[Any, Any]]) -> float:
+        if not cells:
+            return float("nan")
+        pg = np.array([float(cohort_fractions.get(g, 0.0)) for g, _ in cells])
+        if pg.sum() <= 0:
+            return float("nan")
+        eff = np.array([float(group_time_effects[gt]["effect"]) for gt in cells])
+        return float(np.sum(pg * eff) / pg.sum())
+
+    scale = max(
+        [abs(float(group_time_effects[gt]["effect"])) for gt in certain + boundary] + [1e-300]
+    )
+    matches = []
+    for mask in range(2 ** len(boundary)):
+        chosen = certain + [gt for k, gt in enumerate(boundary) if (mask >> k) & 1]
+        value = _att(chosen)
+        if np.isfinite(value) and abs(value - stored_att) <= 1e-9 * scale:
+            matches.append(chosen)
+    if len(matches) != 1:
+        raise ValueError(refit.format(cells=boundary[:6]))
+    return matches[0]
+
+
 class _EfficientAggregationMixin:
     """EIF-based aggregation methods shared by the fit (overall) and post-fit paths.
 
@@ -311,8 +385,13 @@ class _EfficientAggregationMixin:
         unit_cohorts: np.ndarray,
         cluster_indices: Optional[np.ndarray] = None,
         n_clusters: Optional[int] = None,
+        keepers: Optional[List[Tuple[Any, Any]]] = None,
     ) -> Tuple[float, float]:
         """Compute overall ATT with WIF-adjusted SE.
+
+        ``keepers`` are the cells to aggregate (``overall_att_cells``); a caller
+        that already selected them (the fit, which also records them in the
+        aggregation kit) passes them in, otherwise they are selected here.
 
         Parameters
         ----------
@@ -328,7 +407,8 @@ class _EfficientAggregationMixin:
             Cohort assignment for each unit.
         """
         # Filter to post-treatment effects
-        keepers = overall_att_cells(group_time_effects, self.anticipation)
+        if keepers is None:
+            keepers = overall_att_cells(group_time_effects, self.anticipation)
         if not keepers:
             return np.nan, np.nan
 

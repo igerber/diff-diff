@@ -1425,6 +1425,8 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             )
 
         # ----- Aggregation -----
+        # selected once: aggregated here, recorded in the kit below
+        overall_cells = overall_att_cells(group_time_effects, self.anticipation)
         overall_att, overall_se = self._aggregate_overall(
             group_time_effects,
             eif_by_gt,
@@ -1433,6 +1435,7 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             unit_cohorts,
             cluster_indices=unit_cluster_indices,
             n_clusters=n_clusters,
+            keepers=overall_cells,
         )
         overall_t, overall_p, overall_ci = safe_inference(
             overall_att, overall_se, alpha=self.alpha, df=self._survey_df
@@ -1610,7 +1613,7 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             resolved_survey_unit=self._unit_resolved_survey,
             df_survey=_survey_df_post_overall,
             score_scale=self._score_scale,
-            overall_cells=overall_att_cells(group_time_effects, self.anticipation),
+            overall_cells=overall_cells,
             alpha=self.alpha,
             anticipation=self.anticipation,
             bootstrap_results=bootstrap_results,

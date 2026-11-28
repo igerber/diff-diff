@@ -48,8 +48,10 @@
   exact differences between labels and keeps treatment periods positive (adding
   an integer to integer labels, for instance). Ordinary labels, decimals
   included, are unaffected. `aggregate("total")` counts the cells its ATT was
-  built from, which a fit now records; a result saved by an earlier release
-  keeps the count that matches its stored ATT. A floating-point label column beyond its dtype's exact integer
+  built from, which a fit now records. For a result saved by an earlier release
+  that set is recovered from the stored ATT; in the rare case where it cannot be
+  (fractional labels with anticipation, and a stored ATT that matches no
+  candidate set or several), `aggregate("total")` raises and asks for a refit. A floating-point label column beyond its dtype's exact integer
   range (`2**53` for `float64`, `2**24` for `float32`) raises a `ValueError`,
   as does a missing or infinite period label.
 - **`EfficientDiD.hausman_pretest` no longer depends on PT-All being exactly
