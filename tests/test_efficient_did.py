@@ -24,6 +24,7 @@ from diff_diff.efficient_did_weights import (
     enumerate_valid_triples,
 )
 from diff_diff.survey import SurveyDesign
+from tests.conftest import assert_nan_inference
 
 # =============================================================================
 # Helpers
@@ -370,23 +371,42 @@ class TestOutputFormats:
 
 
 class TestNanInference:
-    """Test NaN propagation for undefined inference."""
+    """The single-moment cell and the defensive empty-pair branch."""
 
-    def test_nan_for_empty_pairs(self):
-        """When no valid pairs exist, ATT should be NaN with proper NaN inference."""
-        # Create a scenario with a single period (no pre-treatment baseline)
+    def test_two_period_panel_is_a_single_moment_with_full_inference(self):
+        """Two periods, adoption at 2: the only PT-All moment is the
+        never-treated one at period_1, which is also PT-Post's moment. The cell
+        is just-identified and carries a complete, finite inference quintet."""
         df = _make_simple_panel(n_periods=2, treat_period=2)
-        # Under PT-Post, baseline is g-1 = 1 = period_1, which IS the
-        # universal reference. The enumerate function skips period_1 as t_pre,
-        # so no valid pairs exist.
-        # Actually, under PT-Post, baseline = g - 1 = 1 and period_1 = 1.
-        # The valid pair would be (inf, 1), but period_1 is skipped.
-        # So we should get NaN for pre-treatment effects at least.
+        res_all = EfficientDiD(pt_assumption="all").fit(df, "y", "unit", "time", "first_treat")
+        res_post = EfficientDiD(pt_assumption="post").fit(df, "y", "unit", "time", "first_treat")
+        assert len(res_all.group_time_effects) == 1
+        ((key, cell),) = res_all.group_time_effects.items()
+        assert len(res_all.efficient_weights[key]) == 1
+        for field in ("effect", "se", "t_stat", "p_value"):
+            assert np.isfinite(cell[field]), field
+        assert all(np.isfinite(cell["conf_int"]))
+        assert cell["se"] > 0
+        ((_, post_cell),) = res_post.group_time_effects.items()
+        assert cell["effect"] == pytest.approx(post_cell["effect"], rel=1e-12)
+        assert cell["se"] == pytest.approx(post_cell["se"], rel=1e-12)
 
-        result = EfficientDiD(pt_assumption="all").fit(df, "y", "unit", "time", "first_treat")
-        # At minimum, all effects should have finite or NaN SE
-        for gt, d in result.group_time_effects.items():
-            assert np.isfinite(d["effect"]) or np.isnan(d["effect"])
+    def test_empty_pair_set_gives_nan_inference(self, monkeypatch):
+        """PT-All enumeration always returns the never-treated moment, so the
+        fit's empty-pair branch is defensive. Driven here by patching the
+        enumeration: the cell must be NaN in every field, never a zero SE."""
+        import diff_diff.efficient_did as ed_mod
+
+        monkeypatch.setattr(ed_mod, "enumerate_valid_triples", lambda *a, **k: [])
+        df = _make_simple_panel(n_periods=3, treat_period=2)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            res = EfficientDiD(pt_assumption="all").fit(df, "y", "unit", "time", "first_treat")
+        assert res.group_time_effects
+        for cell in res.group_time_effects.values():
+            assert np.isnan(cell["effect"])
+            assert np.isnan(cell["se"])
+            assert_nan_inference(cell)
 
 
 class TestPretreatment:
@@ -1097,9 +1117,9 @@ class TestValidTriples:
 
     def test_pt_all_simple(self):
         """T=5, groups={3, inf}, target (3, 4), period_1=1.
-        Under PT-All: g'=inf with t_pre in {2,3,4,5} = 4 pairs,
+        Under PT-All: the one never-treated moment (inf, period_1),
         plus g'=3 (same-group) with t_pre in {2} (t_pre < g'=3) = 1 pair.
-        Total: 5 pairs."""
+        Total: 2 pairs."""
         pairs = enumerate_valid_triples(
             target_g=3,
             treatment_groups=[3],
@@ -1107,16 +1127,14 @@ class TestValidTriples:
             period_1=1,
             pt_assumption="all",
         )
-        expected = {(np.inf, 2), (np.inf, 3), (np.inf, 4), (np.inf, 5), (3, 2)}
-        actual = set(pairs)
-        assert actual == expected, f"Expected {expected}, got {actual}"
+        assert pairs == [(np.inf, 1), (3, 2)]
 
     def test_pt_all_staggered(self):
         """T=5, groups={3, 5, inf}, target (3, 4), period_1=1.
-        Under PT-All: g'=inf: t_pre in {2,3,4,5} = 4 pairs,
-        g'=5: t_pre in {2,3,4} (t_pre < 5) = 3 pairs,
-        g'=3: t_pre in {2} (t_pre < 3) = 1 pair.
-        Total: 8 pairs."""
+        Under PT-All: the one never-treated moment (inf, period_1),
+        g'=3: t_pre in {2} (t_pre < 3) = 1 pair,
+        g'=5: t_pre in {2,3,4} (t_pre < 5) = 3 pairs.
+        Total: 5 pairs."""
         pairs = enumerate_valid_triples(
             target_g=3,
             treatment_groups=[3, 5],
@@ -1124,18 +1142,7 @@ class TestValidTriples:
             period_1=1,
             pt_assumption="all",
         )
-        expected = {
-            (np.inf, 2),
-            (np.inf, 3),
-            (np.inf, 4),
-            (np.inf, 5),
-            (5, 2),
-            (5, 3),
-            (5, 4),
-            (3, 2),
-        }
-        actual = set(pairs)
-        assert actual == expected, f"Expected {expected}, got {actual}"
+        assert pairs == [(np.inf, 1), (3, 2), (5, 2), (5, 3), (5, 4)]
 
     def test_pt_post_single_pair(self):
         """PT-Post: only (inf, g-1)."""
@@ -1149,9 +1156,9 @@ class TestValidTriples:
         assert pairs == [(np.inf, 2)]
 
     def test_g2_has_valid_pairs_pt_all(self):
-        """When g=2, period_1=1, under PT-All: g'=inf gives t_pre in {2,3}
-        (no t_pre < g constraint), g'=2 has no valid t_pre (t_pre < 2, skip period_1).
-        So pairs should be non-empty."""
+        """When g=2, period_1=1, under PT-All: the never-treated moment
+        (inf, period_1) is always there, and g'=2 has no valid t_pre
+        (t_pre < 2, skip period_1). So the cell is just-identified."""
         pairs = enumerate_valid_triples(
             target_g=2,
             treatment_groups=[2],
@@ -1159,11 +1166,7 @@ class TestValidTriples:
             period_1=1,
             pt_assumption="all",
         )
-        # g'=inf: t_pre in {2, 3} (no constraint other than != period_1)
-        # g'=2: t_pre must be < 2 and != 1 -> empty
-        expected = {(np.inf, 2), (np.inf, 3)}
-        actual = set(pairs)
-        assert actual == expected, f"Expected {expected}, got {actual}"
+        assert pairs == [(np.inf, 1)]
 
     def test_anticipation(self):
         """Anticipation shifts effective treatment boundary."""
@@ -1185,7 +1188,45 @@ class TestValidTriples:
         )
         # With anticipation=1, effective treatment is at g-1=3
         # so fewer pre-treatment baselines available
-        assert len(pairs_ant1) <= len(pairs_no_ant)
+        assert pairs_no_ant == [(np.inf, 1), (4, 2), (4, 3)]
+        assert pairs_ant1 == [(np.inf, 1), (4, 2)]
+
+    @pytest.mark.parametrize("anticipation", [0, 1, 2])
+    @pytest.mark.parametrize("groups", [[3], [3, 5], [2, 4, 6], [2.5, 4.0]])
+    def test_pt_all_pair_set_contract(self, groups, anticipation):
+        """PT-All stacks ONE never-treated moment, at period_1 and first, then
+        each finite cohort with every baseline strictly between period_1 and
+        its own (anticipation-adjusted) treatment start. Eq 3.12 is exact for
+        that set and for no set with a never-treated pair at another baseline."""
+        periods = [1, 2, 3, 4, 5, 6, 7]
+        for target in groups:
+            pairs = enumerate_valid_triples(
+                target_g=target,
+                treatment_groups=groups,
+                time_periods=periods,
+                period_1=1,
+                pt_assumption="all",
+                anticipation=anticipation,
+            )
+            assert pairs[0] == (np.inf, 1)
+            assert sum(np.isinf(gp) for gp, _ in pairs) == 1
+            finite = pairs[1:]
+            assert len(set(finite)) == len(finite)
+            assert set(finite) == {
+                (gp, s) for gp in groups for s in periods if 1 < s < gp - anticipation
+            }
+
+    @pytest.mark.parametrize("anticipation", [0, 1])
+    def test_pt_post_pair_is_unchanged(self, anticipation):
+        pairs = enumerate_valid_triples(
+            target_g=4,
+            treatment_groups=[4, 6],
+            time_periods=[1, 2, 3, 4, 5, 6],
+            period_1=1,
+            pt_assumption="post",
+            anticipation=anticipation,
+        )
+        assert pairs == [(np.inf, 3 - anticipation)]
 
 
 class TestHausmanPretest:

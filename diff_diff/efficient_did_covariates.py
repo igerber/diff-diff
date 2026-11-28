@@ -1007,6 +1007,12 @@ def compute_omega_star_conditional(
     conditional inverse propensities ``s_hat_g(X_i) = 1/p_g(X_i)``
     (algorithm step 4), matching the paper's Eq 3.12.
 
+    Precondition: this is the covariance of the stacked moments only when
+    every never-treated pair in ``valid_pairs`` has ``t_pre == period_1``, as
+    :func:`~diff_diff.efficient_did_weights.enumerate_valid_triples`
+    guarantees. A never-treated pair at another baseline carries two
+    never-treated terms whose cross-covariance Eq 3.12 omits.
+
     Parameters
     ----------
     target_g, target_t : float
@@ -1222,6 +1228,14 @@ def _collect_kcov_specs(
     matching-group term 5) resolve to an all-zero column: ``x - 0.0 == x``
     and ``x + 0.0 == x`` value-exactly in IEEE, matching the legacy
     conditional skips.
+
+    Precondition: this is the covariance of the stacked moments only when
+    every never-treated pair in a cell's ``pairs`` has ``t_pre == period_1``, as
+    :func:`~diff_diff.efficient_did_weights.enumerate_valid_triples`
+    guarantees. A never-treated pair at another baseline carries two
+    never-treated terms whose cross-covariance Eq 3.12 omits.
+    That pair registers the difference key ``(y1_col, y1_col)``, an all-zero
+    column, for its Term 5.
 
     Returns
     -------

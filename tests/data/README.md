@@ -44,7 +44,8 @@ individuals; this fixture yields **656**. The four-individual difference reflect
 sample-selection nuance (e.g. exact age-window or first-hospitalization tie handling) not fully
 pinned down by the paper text. It is immaterial to the validation: every EDiD point estimate in
 `tests/test_efficient_did_validation.py::TestHRSReplication` matches the published Table 6 value
-to within **0.03 of the published standard error**.
+to within **0.002 of the published standard error** (the published values are integers, so
+this is agreement to rounding).
 
 **Regeneration:** Requires the Dobkin et al. replication kit (`.gitignore`d as `replication_data/`).
 
