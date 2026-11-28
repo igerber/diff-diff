@@ -439,7 +439,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     if _strip(fixture) != _strip(before):
         raise SystemExit("a non-EfficientDiD subtree changed; refusing to write")
     for key, value in before["provenance"].items():
-        if fixture["provenance"].get(key) != value:
+        # ``rebaselines`` is this routine's own record (the second backend's run
+        # extends what the first one wrote); the original capture's is read-only.
+        if key != "rebaselines" and fixture["provenance"].get(key) != value:
             raise SystemExit(f"provenance.{key} changed; refusing to write")
 
     problems = check_cross_backend(fixture["boot"]) if backends == {"numpy", "rust"} else []
