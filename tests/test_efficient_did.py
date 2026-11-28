@@ -721,6 +721,152 @@ class TestLargeIntegerLabels:
             assert got.group_time_effects[key]["se"] == cell["se"]
 
 
+def _deterministic_panel(effects, noise=0.0, level=0.0, n_per_group=60, n_periods=6, seed=3):
+    """``effects`` is a list of ``(first_treat, effect)``; outcomes are
+    ``level + unit level + trend + 0.5 * x * t + effect`` plus ``noise`` draws. With
+    ``noise=0`` nothing in the panel is random conditional on ``x``."""
+    rng = np.random.default_rng(seed)
+    rows = []
+    unit = 0
+    for g, effect in effects:
+        for _ in range(n_per_group):
+            unit_level, x = rng.normal(), rng.normal()
+            for t in range(1, n_periods + 1):
+                y = level + unit_level + 0.2 * t + 0.5 * x * t + noise * rng.normal()
+                if g and t >= g:
+                    y += effect
+                rows.append({"unit": unit, "time": t, "first_treat": g, "y": y, "x": x})
+            unit += 1
+    return pd.DataFrame(rows)
+
+
+def _aggregate_rows(result, level):
+    frame = result.aggregate(level).to_dataframe()
+    return [
+        {
+            "se": row["se"],
+            "t_stat": row["t_stat"],
+            "p_value": row["p_value"],
+            "conf_int": (row["conf_int_lower"], row["conf_int_upper"]),
+        }
+        for _, row in frame.iterrows()
+    ]
+
+
+class TestRoundoffScores:
+    """A panel with no sampling variation has influence-function values that are
+    exactly zero in exact arithmetic and about ``1e-16`` in floating point. The
+    standard error then came out near ``1e-17`` and the t-statistic was noise:
+    a true effect of 0 could be reported with ``p < 0.01``. Such scores are now
+    recognised (``utils.scores_are_roundoff``) and inference is NaN."""
+
+    HOMOGENEOUS = [(3, 2.0), (5, 2.0), (0, 0.0)]
+    NULL = [(3, 0.0), (5, 0.0), (0, 0.0)]
+
+    @staticmethod
+    def _fit(df, covariates, **kwargs):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = EfficientDiD(**kwargs).fit(
+                df, covariates=["x"] if covariates else None, store_eif=True, **_KW
+            )
+        return res, [str(w.message) for w in caught]
+
+    @pytest.mark.parametrize("effects", [NULL, HOMOGENEOUS], ids=["null", "effect"])
+    @pytest.mark.parametrize("covariates", [True, False], ids=["cov", "nocov"])
+    @pytest.mark.parametrize("pt", ["all", "post"])
+    @pytest.mark.parametrize("n_bootstrap", [0, 199], ids=["analytical", "bootstrap"])
+    def test_noiseless_panel_has_nan_inference_everywhere(
+        self, effects, covariates, pt, n_bootstrap
+    ):
+        df = _deterministic_panel(effects)
+        if not covariates:
+            df["y"] = df["y"] - 0.5 * df["x"] * df["time"]  # no trend left to adjust for
+        res, messages = self._fit(
+            df, covariates, pt_assumption=pt, n_bootstrap=n_bootstrap, seed=42
+        )
+        roundoff = [m for m in messages if "floating-point roundoff" in m]
+        assert len(roundoff) == 1
+        n_cells = len(res.group_time_effects)
+        assert roundoff[0].startswith(f"{n_cells} of {n_cells} group-time cells")
+
+        truth = effects[0][1]
+        for (g, t), cell in res.group_time_effects.items():
+            assert cell["effect"] == pytest.approx(truth if t >= g else 0.0, abs=1e-9)
+            assert_nan_inference(cell)
+            assert np.all(res.influence_functions[(g, t)] == 0.0)
+        assert res.att == pytest.approx(truth, abs=1e-9)
+        assert_nan_inference(
+            {"se": res.se, "t_stat": res.t_stat, "p_value": res.p_value, "conf_int": res.conf_int}
+        )
+        if n_bootstrap == 0:
+            assert res.se == 0.0
+        for level in ("event_study", "group"):
+            rows = _aggregate_rows(res, level)
+            assert rows
+            for row in rows:
+                assert_nan_inference(row)
+
+    @pytest.mark.parametrize(
+        "noise,level",
+        [(1e-6, 0.0), (1e-9, 0.0), (1.0, 1e9), (1e-3, 1e6)],
+        ids=["tiny", "tinier", "huge-level", "small-over-large"],
+    )
+    @pytest.mark.parametrize("covariates", [True, False], ids=["cov", "nocov"])
+    def test_small_but_real_noise_keeps_its_inference(self, noise, level, covariates):
+        """The guard is relative to the outcome scale and far below any real
+        signal: noise nine orders of magnitude under the outcomes still gets a
+        finite standard error, and so does unit noise on outcomes near 1e9."""
+        df = _deterministic_panel(self.HOMOGENEOUS, noise=noise, level=level)
+        if not covariates:
+            df["y"] = df["y"] - 0.5 * df["x"] * df["time"]  # no trend left to adjust for
+        res, messages = self._fit(df, covariates)
+        assert not [m for m in messages if "floating-point roundoff" in m]
+        assert np.isfinite(res.se) and res.se > 0
+        assert np.isfinite(res.t_stat) and np.isfinite(res.p_value)
+        assert all(np.isfinite(ci) for ci in res.conf_int)
+        for cell in res.group_time_effects.values():
+            assert np.isfinite(cell["se"]) and cell["se"] > 0
+            assert np.isfinite(cell["p_value"])
+        # the standard error is of the order of the noise, whatever the level
+        # (0.11 to 0.40 of it across these designs)
+        assert 0.05 * noise < res.se < noise
+
+    def test_cohort_share_uncertainty_survives_noiseless_cells(self):
+        """Cohorts with different effects: each cell is still deterministic, but
+        the overall ATT weights them by estimated cohort shares, which do vary
+        from sample to sample. Its standard error is real and stays."""
+        df = _deterministic_panel([(3, 6.0), (5, 2.0), (0, 0.0)])
+        res, messages = self._fit(df, True)
+        assert len([m for m in messages if "floating-point roundoff" in m]) == 1
+        for cell in res.group_time_effects.values():
+            assert_nan_inference(cell)
+        assert res.att == pytest.approx((6.0 * 4 + 2.0 * 2) / 6, abs=1e-9)
+        assert res.se > 0.01 and np.isfinite(res.p_value)
+        by_horizon = res.aggregate("event_study").to_dataframe().set_index("event_time")
+        # horizons 0 and 1 mix the two cohorts; 2 and 3 are cohort 3 alone
+        assert by_horizon.loc[0, "se"] > 0.01 and np.isfinite(by_horizon.loc[0, "p_value"])
+        assert by_horizon.loc[3, "se"] == 0.0 and np.isnan(by_horizon.loc[3, "p_value"])
+
+    def test_hausman_pretest_is_inconclusive_on_a_noiseless_panel(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            pretest = EfficientDiD.hausman_pretest(
+                _deterministic_panel(self.NULL), covariates=["x"], **_KW
+            )
+        assert np.isnan(pretest.statistic) and np.isnan(pretest.p_value)
+        assert pretest.recommendation == "inconclusive" and pretest.reject is False
+
+    def test_results_saved_without_a_score_scale_still_aggregate(self):
+        """A result pickled by an earlier release has no ``score_scale`` in its
+        aggregation kit; post-fit aggregation then runs without the guard."""
+        df = _deterministic_panel(self.HOMOGENEOUS, noise=1.0)
+        res, _ = self._fit(df, False)
+        expected = res.aggregate("event_study").to_dataframe()
+        del res._aggregation_kit.bookkeeping["score_scale"]
+        pd.testing.assert_frame_equal(res.aggregate("event_study").to_dataframe(), expected)
+
+
 class TestPretreatment:
     """Test pre-treatment placebo effects."""
 

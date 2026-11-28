@@ -75,10 +75,11 @@ class HausmanPretestResult:
 class _EDiDKitAggregator(_EfficientAggregationMixin):
     """Throwaway host for post-fit EIF re-aggregation (M-023).
 
-    Exposes exactly the five attributes the extracted
+    Exposes exactly the six attributes the extracted
     ``_EfficientAggregationMixin`` methods read (its typed host contract):
     ``alpha``, ``anticipation``, ``_survey_df``, ``_unit_resolved_survey``,
-    ``_unit_level_weights``.  A FRESH instance is built per ``aggregate()``
+    ``_unit_level_weights``, ``_score_scale``.  A FRESH instance is built per
+    ``aggregate()``
     call, which is what contains the one mutation the mixin performs -
     ``_compute_survey_eif_se`` writes ``self._survey_df`` when a degenerate
     replicate design drops replicates - on the throwaway rather than the
@@ -94,12 +95,14 @@ class _EDiDKitAggregator(_EfficientAggregationMixin):
         survey_df: Optional[float],
         resolved_survey_unit: Optional[Any],
         unit_level_weights: Optional["np.ndarray"],
+        score_scale: Optional[float] = None,
     ) -> None:
         self.alpha = alpha
         self.anticipation = anticipation
         self._survey_df = survey_df
         self._unit_resolved_survey = resolved_survey_unit
         self._unit_level_weights = unit_level_weights
+        self._score_scale = score_scale
 
 
 class _EDiDKitBootstrapAggregator(EfficientDiDBootstrapMixin):
@@ -427,6 +430,8 @@ class EfficientDiDResults(BaseResults, AggregationMixin):
             survey_df=bk["df_survey"],
             resolved_survey_unit=bk["resolved_survey_unit"],
             unit_level_weights=bk["unit_level_weights"],
+            # absent on a kit saved before the roundoff guard: no guard then
+            score_scale=bk.get("score_scale"),
         )
         if level == "group":
             effects = agg._aggregate_by_group(

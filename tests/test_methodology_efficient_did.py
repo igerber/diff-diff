@@ -1954,17 +1954,18 @@ class TestCovariateScoreCentring:
     def test_noiseless_constant_effect_leaves_no_effect_sized_variance(
         self, assumption, omega_ridge
     ):
-        """With no noise the scores carry nothing but roundoff, so the SE is at
-        roundoff level instead of the 0.1414 scalar centring adds. This pins the
-        size of the SE only: a roundoff-level SE is not usable for inference (the
-        library does not yet detect it, here or in the other influence-function
-        estimators; REGISTRY, EfficientDiD roundoff Note)."""
-        res = _fit_cov(_covariate_panel(1, noise=0.0), assumption, omega_ridge)
+        """With no noise the scores carry nothing but roundoff. Scalar centring
+        added ``|ATT| sqrt((1 - pi) / (pi n)) = 2 / sqrt(200) = 0.1414`` to the SE
+        regardless; now the scores are recognised as residue, the SE is exactly 0
+        and inference is NaN (``TestRoundoffScores`` in ``test_efficient_did.py``
+        covers the guard itself)."""
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            res = _fit_cov(_covariate_panel(1, noise=0.0), assumption, omega_ridge)
         (cell,) = [v for (g, t), v in res.group_time_effects.items() if (g, t) == (2, 2)]
         assert cell["effect"] == pytest.approx(2.0, abs=1e-8)
-        # scalar centring gives |ATT| sqrt((1 - pi) / (pi n)) = 2 / sqrt(200) = 0.1414
-        assert cell["se"] < 1e-8
-        assert res.se < 1e-8
+        assert cell["se"] == 0.0 and res.se == 0.0
+        assert np.isnan(cell["t_stat"]) and np.isnan(cell["p_value"])
 
     def test_standard_errors_do_not_depend_on_the_size_of_the_effect(self, assumption, omega_ridge):
         """Adding a constant to every treated post-treatment outcome moves the

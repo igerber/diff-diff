@@ -375,6 +375,83 @@ def compute_p_value(t_stat: float, df: Optional[int] = None, two_sided: bool = T
     return float(p_value)
 
 
+#: Influence-function values at or below this multiple of the outcome scale are
+#: treated as floating-point residue (``scores_are_roundoff``). 1e4 machine
+#: epsilons, about 2.2e-12: residue measured on exactly noiseless panels stays
+#: below 3e-13 of the scale (1.1e-14 with outcomes of order one), while sampling
+#: noise as small as 1e-9 of the scale produces scores near 1e-9.
+ROUNDOFF_SCORE_RTOL = 1e4 * float(np.finfo(np.float64).eps)
+
+
+def outcome_scale(values) -> float:
+    """Largest finite magnitude in ``values``: the scale that floating-point
+    residue in statistics computed from them is proportional to. 0.0 when there
+    is no finite value."""
+    arr = np.asarray(values, dtype=float)
+    finite = arr[np.isfinite(arr)]
+    return float(np.abs(finite).max()) if finite.size else 0.0
+
+
+def scores_are_roundoff(scores, scale, rtol=None) -> bool:
+    """Whether every influence-function value is floating-point residue.
+
+    On data with no sampling variation at all (a deterministic panel) every
+    per-unit score is exactly zero in exact arithmetic, so the standard error is
+    0 and inference is undefined. In floating point the scores come out around
+    ``eps * scale`` instead, the standard error around ``1e-17``, and a
+    t-statistic built on it is noise that can look significant.
+    ``safe_inference`` gates an exactly zero standard error; this is the
+    companion test for one that is zero up to roundoff.
+
+    The scores are residue when ``max |score| <= rtol * scale``, with ``scale``
+    the magnitude of the outcomes the scores were computed from
+    (``outcome_scale``). Roundoff in a difference or a mean of outcomes is
+    proportional to that magnitude, not to the size of the differences.
+
+    **Using it in an estimator.** Compute ``scale = outcome_scale(y)`` once per
+    fit. Wherever a standard error is about to be taken from a vector of scores
+    (per effect, and again per aggregate once any weight-influence term has been
+    added), test the vector: if it is residue, use exact zeros instead, so that
+    the standard error is exactly 0, ``safe_inference`` returns NaN for the
+    t-statistic, p-value and confidence interval together, and a multiplier
+    bootstrap of the stored scores is exactly constant (which the bootstrap
+    helpers already gate). Warn once per fit. An estimator whose scores carry a
+    larger numerical error than roundoff (an iterative solve with its own
+    tolerance, say) passes a matching ``rtol``.
+
+    Parameters
+    ----------
+    scores : array-like
+        Influence-function values (any shape). Non-finite entries make the
+        answer False: they are a different failure, handled elsewhere.
+    scale : float
+        Magnitude of the outcomes, from ``outcome_scale``. A non-positive or
+        non-finite scale gives False unless every score is exactly zero.
+    rtol : float, optional
+        Relative threshold. ``None`` (default) reads the module constant
+        ``ROUNDOFF_SCORE_RTOL`` at call time, so setting
+        ``diff_diff.utils.ROUNDOFF_SCORE_RTOL = 0.0`` turns the test off for
+        everything but exact zeros.
+
+    Returns
+    -------
+    bool
+        True when the scores are all finite and none exceeds ``rtol * scale``
+        in magnitude (an all-zero vector included); False for an empty vector.
+    """
+    arr = np.asarray(scores, dtype=float)
+    if arr.size == 0 or not np.all(np.isfinite(arr)):
+        return False
+    peak = float(np.abs(arr).max())
+    if peak == 0.0:
+        return True
+    if not (np.isfinite(scale) and scale > 0):
+        return False
+    if rtol is None:
+        rtol = ROUNDOFF_SCORE_RTOL
+    return peak <= rtol * scale
+
+
 def safe_inference(effect, se, alpha=0.05, df=None):
     """Compute t_stat, p_value, conf_int with NaN-safe gating.
 

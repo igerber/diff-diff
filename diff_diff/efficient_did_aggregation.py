@@ -37,7 +37,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
-from diff_diff.utils import safe_inference
+from diff_diff.utils import safe_inference, scores_are_roundoff
 
 if TYPE_CHECKING:
     from diff_diff.survey import ResolvedSurveyDesign
@@ -100,7 +100,7 @@ class _EfficientAggregationMixin:
     """EIF-based aggregation methods shared by the fit (overall) and post-fit paths.
 
     Not intended for standalone use.  A host class must expose exactly the
-    five attributes declared below — this is the ``_EDiDKitAggregator``
+    six attributes declared below — this is the ``_EDiDKitAggregator``
     contract (``efficient_did_results.py``): the post-fit path constructs a
     fresh throwaway host per ``aggregate()`` call, so the ONE mutation these
     methods perform (``_note_replicate_n_valid`` lowers ``self._survey_df``
@@ -127,6 +127,31 @@ class _EfficientAggregationMixin:
     _survey_df: Optional[float]
     _unit_resolved_survey: Optional["ResolvedSurveyDesign"]
     _unit_level_weights: Optional[np.ndarray]
+    #: Magnitude of the outcomes (``utils.outcome_scale``); None on a kit saved
+    #: before the roundoff guard existed, which then behaves as it did.
+    _score_scale: Optional[float]
+
+    def _scores_degenerate(self, scores: np.ndarray, wif: Optional[np.ndarray] = None) -> bool:
+        """Whether an aggregate's scores (plus its weight-influence term, if any)
+        are floating-point residue, i.e. the aggregate has no sampling variation
+        to estimate (``scores_are_roundoff``).
+
+        Under survey weights the weight-influence term is on the weighted scale
+        (it enters the variance as ``(w * scores + wif) / sum(w)``), so the two
+        are put on the scale of the scores before the test.
+        """
+        scale = getattr(self, "_score_scale", None)
+        if scale is None:
+            return False
+        total = scores
+        if wif is not None:
+            uw = self._unit_level_weights
+            if self._unit_resolved_survey is not None and uw is not None:
+                mean_w = float(np.mean(uw))
+                total = (uw * scores + wif) / mean_w if mean_w > 0 else scores + wif
+            else:
+                total = scores + wif
+        return scores_are_roundoff(total, scale)
 
     # -- Survey SE helpers ----------------------------------------------------
 
@@ -316,7 +341,10 @@ class _EfficientAggregationMixin:
         # Compute SE: survey path uses score-level psi to avoid double-weighting
         # (compute_survey_vcov applies w_i internally, which would double-weight
         # the survey-weighted WIF term). Dispatch replicate vs TSL.
-        if self._unit_resolved_survey is not None:
+        if self._scores_degenerate(agg_eif, wif):
+            # No sampling variation at all: SE exactly 0, so inference is NaN.
+            se = 0.0
+        elif self._unit_resolved_survey is not None:
             uw = self._unit_level_weights
             # Set together with _unit_resolved_survey in fit().
             assert uw is not None
@@ -459,7 +487,9 @@ class _EfficientAggregationMixin:
                     unit_weights=self._unit_level_weights,
                 )
 
-            if self._unit_resolved_survey is not None:
+            if self._scores_degenerate(agg_eif, wif_e):
+                agg_se = 0.0
+            elif self._unit_resolved_survey is not None:
                 uw = self._unit_level_weights
                 # Set together with _unit_resolved_survey in fit().
                 assert uw is not None
@@ -563,7 +593,10 @@ class _EfficientAggregationMixin:
             agg_eif = np.zeros(n_units)
             for k, gt in enumerate(g_gts):
                 agg_eif += w[k] * eif_by_gt[gt]
-            agg_se = self._eif_se(agg_eif, n_units, cluster_indices, n_clusters)
+            if self._scores_degenerate(agg_eif):
+                agg_se = 0.0
+            else:
+                agg_se = self._eif_se(agg_eif, n_units, cluster_indices, n_clusters)
 
             df_used = self._survey_df
             t_stat, p_val, ci = safe_inference(agg_eff, agg_se, alpha=self.alpha, df=df_used)

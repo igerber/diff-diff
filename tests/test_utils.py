@@ -2221,3 +2221,69 @@ class TestResolveTailDf:
             validate_df_convention("bogus")
         for ok in ("residual", "cluster", "normal"):
             validate_df_convention(ok)  # no raise
+
+
+class TestRoundoffScoreHelpers:
+    """``outcome_scale`` / ``scores_are_roundoff``: the shared test for
+    influence-function values that are zero up to floating-point roundoff."""
+
+    def test_outcome_scale_is_the_largest_finite_magnitude(self):
+        from diff_diff.utils import outcome_scale
+
+        assert outcome_scale([1.0, -7.5, 3.0]) == 7.5
+        assert outcome_scale(np.array([[np.nan, 2.0], [np.inf, -4.0]])) == 4.0
+        assert outcome_scale([]) == 0.0
+        assert outcome_scale([np.nan, np.inf]) == 0.0
+
+    def test_threshold_is_relative_to_the_scale(self):
+        from diff_diff.utils import ROUNDOFF_SCORE_RTOL, scores_are_roundoff
+
+        assert ROUNDOFF_SCORE_RTOL == pytest.approx(1e4 * np.finfo(float).eps)
+        residue = np.array([3e-16, -1e-15, 0.0])
+        assert scores_are_roundoff(residue, 1.0)
+        assert scores_are_roundoff(residue * 1e9, 1e9)  # same panel, larger units
+        assert not scores_are_roundoff(residue * 1e9, 1.0)  # real variation at this scale
+        boundary = ROUNDOFF_SCORE_RTOL * 5.0
+        assert scores_are_roundoff([boundary], 5.0)
+        assert not scores_are_roundoff([boundary * 1.01], 5.0)
+
+    def test_real_scores_are_not_residue(self):
+        from diff_diff.utils import scores_are_roundoff
+
+        rng = np.random.default_rng(0)
+        assert not scores_are_roundoff(rng.normal(size=50), 10.0)
+        assert not scores_are_roundoff(1e-9 * rng.normal(size=50), 1.0)
+
+    def test_a_single_real_score_is_enough(self):
+        from diff_diff.utils import scores_are_roundoff
+
+        scores = np.full(100, 1e-16)
+        scores[17] = 1e-3
+        assert not scores_are_roundoff(scores, 1.0)
+
+    def test_degenerate_inputs(self):
+        from diff_diff.utils import scores_are_roundoff
+
+        assert scores_are_roundoff(np.zeros(5), 1.0)
+        assert scores_are_roundoff(np.zeros(5), 0.0)  # exact zeros need no scale
+        assert not scores_are_roundoff([1e-300], 0.0)
+        assert not scores_are_roundoff([1e-16], np.nan)
+        assert not scores_are_roundoff([], 1.0)
+        assert not scores_are_roundoff([0.0, np.nan], 1.0)
+        assert not scores_are_roundoff([0.0, np.inf], 1.0)
+
+    def test_default_threshold_is_read_at_call_time(self, monkeypatch):
+        import diff_diff.utils as utils
+
+        residue = np.full(10, 1e-15)
+        assert utils.scores_are_roundoff(residue, 1.0)
+        monkeypatch.setattr(utils, "ROUNDOFF_SCORE_RTOL", 0.0)
+        assert not utils.scores_are_roundoff(residue, 1.0)
+        assert utils.scores_are_roundoff(np.zeros(10), 1.0)  # exact zeros still count
+
+    def test_rtol_can_be_widened_by_the_caller(self):
+        from diff_diff.utils import scores_are_roundoff
+
+        solver_error = np.full(10, 1e-11)
+        assert not scores_are_roundoff(solver_error, 1.0)
+        assert scores_are_roundoff(solver_error, 1.0, rtol=1e-9)

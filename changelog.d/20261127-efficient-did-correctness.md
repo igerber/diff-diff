@@ -78,6 +78,19 @@
   and warns, naming the cohorts left out; when one side can estimate nothing it
   returns the inconclusive result with a warning instead of raising.
 
+- **`EfficientDiD` no longer builds inference on floating-point residue.** On a
+  panel with no sampling variation the influence-function values are roundoff,
+  the standard error came out near 1e-17 instead of 0, and the t-statistic was
+  noise: a noiseless panel with a true effect of 0 could report `p < 0.01`,
+  analytically and under the bootstrap. Scores at roundoff relative to the
+  outcome scale (at most `1e4` machine epsilons times the largest outcome
+  magnitude) are now treated as exact zeros: the standard error is 0 and the
+  t-statistic, p-value and confidence interval are NaN, for cells, aggregates,
+  the bootstrap and the Hausman pretest, with one `UserWarning` per fit. Sampling
+  noise as small as 1e-9 of the outcome scale keeps its inference. The test is
+  a shared helper, `diff_diff.utils.scores_are_roundoff`; the other
+  influence-function estimators do not use it yet.
+
 ### Behavioral Changes
 - **`EfficientDiD` results change.** Under PT-All, point estimates and standard
   errors move slightly on every path (a 300-unit, 10-period example: ATT 1.9808
