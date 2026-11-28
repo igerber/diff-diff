@@ -52,12 +52,17 @@ def _quiet(fn, *args, **kwargs):
 
 
 def _summary(values) -> str:
-    v = np.asarray([x for x in values if np.isfinite(x)], dtype=float)
+    raw = np.asarray(list(values), dtype=float)
+    raw = raw[~np.isnan(raw)]
+    v = raw[np.isfinite(raw)]
+    singular = int(np.isposinf(raw).sum())
+    over = int((raw > 1e12).sum())  # an exactly singular matrix counts
+    tail = f"(> 1e12: {over} of {raw.size}; exactly singular: {singular})"
     if v.size == 0:
-        return "n/a"
+        return f"no finite condition number  {tail}"
     return (
         f"min {v.min():.3g}  median {np.median(v):.3g}  p99 {np.quantile(v, 0.99):.3g}  "
-        f"max {v.max():.3g}  (> 1e12: {int((v > 1e12).sum())} of {v.size})"
+        f"max {v.max():.3g}  {tail}"
     )
 
 

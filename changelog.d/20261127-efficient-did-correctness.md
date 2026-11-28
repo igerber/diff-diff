@@ -12,8 +12,8 @@
   periods, one cohort, independent errors) its statistic averaged 0.667 where 1
   is expected and a 5% test rejected 1.7% of the time. The never-treated
   comparison now enters as a single moment, for which the formula is exact. On
-  the paper's HRS application the fit reproduces Table 6 to rounding (worst
-  cell 0.0019 published standard errors; 0.0257 before).
+  the paper's HRS application the fit is within 0.002 published standard errors
+  of every Table 6 estimate (0.0257 before).
 - **`EfficientDiD` standard errors with `covariates=` no longer grow with the
   size of the effect.** Per-unit scores were centred on the scalar ATT where
   the paper's Eq 3.10 subtracts `(G_g / pi_g) ATT(g, t)`. The two centrings
@@ -37,6 +37,13 @@
   bypassed the cohort guards and let an already anticipating cohort serve as a
   comparison (ATT 1.624 with `uint64` labels against 0.639 with `int64` in a
   probe). Unsigned columns are converted to signed integers on entry.
+- **Integer period or cohort labels above `2**53` in `EfficientDiD`.** Cohort
+  labels were copied to `float64`, which cannot tell `2**53 + 3` from
+  `2**53 + 5`: distinct cohorts merged and an anticipating period could serve
+  as a baseline (ATT 1.31 against 1.89 on the same panel with every label
+  shifted by `2**53`, with no warning). Integer labels now stay integers, so a
+  fit does not depend on where the labels start; a floating-point label column
+  with magnitudes of `2**53` or more raises a `ValueError`.
 
 ### Behavioral Changes
 - **`EfficientDiD` results change.** Under PT-All, point estimates and standard

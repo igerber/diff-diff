@@ -516,6 +516,106 @@ class TestCohortWithoutPreTreatmentPeriod:
         }
 
 
+class TestLargeIntegerLabels:
+    """Period and cohort labels are data, not magnitudes: shifting every label by
+    a constant must not change a fit. Labels above ``2**53`` are not exactly
+    representable in ``float64`` (cohorts ``2**53 + 3`` and ``2**53 + 5`` both
+    round to ``2**53 + 4``), so integer labels have to stay integers."""
+
+    SHIFT = 2**53
+
+    @staticmethod
+    def _shifted(shift, dtype="int64"):
+        df = _panel_with_cohorts([3, 5, 0], n_periods=6, n_per_group=40, seed=11)
+        df["time"] = (df["time"] + shift).astype(dtype)
+        df["first_treat"] = np.where(df["first_treat"] > 0, df["first_treat"] + shift, 0).astype(
+            dtype
+        )
+        return df
+
+    @pytest.mark.parametrize("pt", ["all", "post"])
+    @pytest.mark.parametrize("dtype", ["int64", "uint64"])
+    def test_fit_is_invariant_to_a_label_shift(self, pt, dtype):
+        kw = dict(pt_assumption=pt, anticipation=1)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            base = EfficientDiD(**kw).fit(self._shifted(0), **_KW)
+            moved = EfficientDiD(**kw).fit(self._shifted(self.SHIFT, dtype), **_KW)
+        assert np.isfinite(base.att) and base.se > 0
+        np.testing.assert_allclose(moved.att, base.att, rtol=1e-10)
+        np.testing.assert_allclose(moved.se, base.se, rtol=1e-10)
+        base_cells = {k: v for k, v in base.group_time_effects.items()}
+        moved_cells = {
+            (int(g) - self.SHIFT, int(t) - self.SHIFT): v
+            for (g, t), v in moved.group_time_effects.items()
+        }
+        assert set(moved_cells) == {(int(g), int(t)) for g, t in base_cells}
+        for (g, t), cell in base_cells.items():
+            other = moved_cells[(int(g), int(t))]
+            np.testing.assert_allclose(other["effect"], cell["effect"], rtol=1e-9, atol=1e-12)
+            np.testing.assert_allclose(other["se"], cell["se"], rtol=1e-9, atol=1e-12)
+        if pt == "all":
+            lengths = lambda r, s: {  # noqa: E731
+                (int(g) - s, int(t) - s): len(w) for (g, t), w in r.efficient_weights.items()
+            }
+            assert lengths(moved, self.SHIFT) == lengths(base, 0)
+
+    def test_event_study_and_hausman_are_invariant_to_a_label_shift(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            base = EfficientDiD(anticipation=1).fit(self._shifted(0), **_KW)
+            moved = EfficientDiD(anticipation=1).fit(self._shifted(self.SHIFT), **_KW)
+            es_base = base.aggregate("event_study").to_dataframe()
+            es_moved = moved.aggregate("event_study").to_dataframe()
+            h_base = EfficientDiD.hausman_pretest(self._shifted(0), anticipation=1, **_KW)
+            h_moved = EfficientDiD.hausman_pretest(self._shifted(self.SHIFT), anticipation=1, **_KW)
+        np.testing.assert_allclose(
+            es_moved.select_dtypes("number").to_numpy(),
+            es_base.select_dtypes("number").to_numpy(),
+            rtol=1e-9,
+            atol=1e-12,
+            equal_nan=True,
+        )
+        assert np.isfinite(h_base.statistic) and h_base.df >= 1
+        np.testing.assert_allclose(h_moved.statistic, h_base.statistic, rtol=1e-8)
+        assert h_moved.df == h_base.df
+
+    def test_comparison_pairs_are_exact_for_large_integer_labels(self):
+        """Cohort 2**53 + 3 with one anticipation period starts at 2**53 + 2, so
+        the only baseline it offers after the first period is 2**53 + 1. A float
+        copy of the label rounds it to 2**53 + 4 and admits 2**53 + 2 as well."""
+        s = self.SHIFT
+        for wrap in (np.int64, np.uint64, int):
+            groups = [wrap(s + 3), wrap(s + 5)]
+            periods = [wrap(s + k) for k in range(6)]
+            pairs = enumerate_valid_triples(
+                groups[0], groups, periods, periods[0], "all", anticipation=1
+            )
+            shifted = [(gp, int(tp) - s) for gp, tp in pairs]
+            assert shifted[0] == (np.inf, 0)
+            assert [(int(gp) - s, tp) for gp, tp in shifted[1:]] == [
+                (3, 1),
+                (5, 1),
+                (5, 2),
+                (5, 3),
+            ]
+
+    @pytest.mark.parametrize("column", ["time", "first_treat"])
+    def test_float_labels_beyond_the_exact_range_raise(self, column):
+        """A float column cannot say which integer a label above 2**53 was, so
+        the fit refuses instead of guessing."""
+        df = _panel_with_cohorts([3, 0], n_periods=4, n_per_group=20, seed=3)
+        df["time"] = df["time"].astype(float)
+        df["first_treat"] = df["first_treat"].astype(float)
+        if column == "time":
+            df["time"] = df["time"] + 2.0**53
+            df["first_treat"] = np.where(df["first_treat"] > 0, df["first_treat"] + 2.0**53, 0.0)
+        else:
+            df["first_treat"] = np.where(df["first_treat"] > 0, 2.0**53 + 4, np.inf)
+        with pytest.raises(ValueError, match="2\\*\\*53"):
+            EfficientDiD().fit(df, **_KW)
+
+
 class TestPretreatment:
     """Test pre-treatment placebo effects."""
 

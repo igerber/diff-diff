@@ -395,6 +395,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     # --write. The analytic section is stored once: the first backend writes it,
     # the second must agree with what the first wrote.
     rebase = fixture["provenance"].setdefault("rebaselines", {}).setdefault("EfficientDiD", {})
+    head = _git("rev-parse", "HEAD")
+    if rebase.get("rebaselined_at_head") != head:
+        # A new re-baseline round (the fixture on disk was written at another
+        # commit): neither backend has written yet, so the first one writes the
+        # analytic section and the cross-backend check waits for the second.
+        rebase.pop("analytic_written_by", None)
+        rebase["boot_backends_written"] = []
     if rebase.get("analytic_written_by") in (None, backend):
         splice(stored_analytic, fresh_a, label="analytic")
         rebase["analytic_written_by"] = backend
@@ -414,7 +421,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             "script": "tests/_recapture_v4_edid_oracles.py",
             "reason": args.reason or rebase.get("reason", ""),
             "pre_fix_check": args.pre_fix_check or rebase.get("pre_fix_check", ""),
-            "rebaselined_at_head": _git("rev-parse", "HEAD"),
+            "rebaselined_at_head": head,
             "diff_diff_version": diff_diff.__version__,
             "numpy": np.__version__,
             "scipy": scipy.__version__,

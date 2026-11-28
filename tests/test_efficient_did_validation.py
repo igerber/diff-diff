@@ -69,8 +69,8 @@ def _get_effect(effects_dict, g, t):
 
 
 #: Tolerance for the EfficientDiD cells of Table 6, as a fraction of the published
-#: standard error. The published values are integers and the fit reproduces them
-#: to rounding: the worst deviation is 0.0019 SE over the six ATT(g,t) cells,
+#: standard error. The published values are integers and the fit lands within
+#: about a unit of each: the worst deviation is 0.0019 SE over the six ATT(g,t) cells,
 #: 0.0017 over the three ES(e) horizons and 0.0004 for ES_avg, on a sample that
 #: differs from the paper's by four individuals (656 vs 652; see
 #: ``tests/data/README.md``). 0.01 leaves five-fold headroom. Stacking one

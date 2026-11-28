@@ -191,6 +191,19 @@ def _build_edid_aggregation_kit(
     )
 
 
+def _cohort_label_array(labels: "pd.Series") -> np.ndarray:
+    """Per-unit cohort labels as an array that compares exactly.
+
+    Signed and unsigned integer labels are kept as ``int64`` (a ``float64`` copy
+    rounds labels above ``2**53`` and can merge distinct cohorts); anything else
+    is converted to ``float64`` as before.
+    """
+    values = np.asarray(pd.to_numeric(labels))
+    if np.issubdtype(values.dtype, np.integer):
+        return values.astype(np.int64)
+    return values.astype(float)
+
+
 def _hausman_quadratic_form(
     delta: np.ndarray,
     cov_post: np.ndarray,
@@ -625,6 +638,17 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                         "period and cohort labels must fit in a signed 64-bit integer."
                     )
                 df[_col] = df[_col].astype(np.int64)
+            elif pd.api.types.is_float_dtype(df[_col].dtype):
+                # A float column cannot hold integers above 2**53 exactly, so
+                # g - 1 or t - g would silently land on a neighbouring label.
+                _finite = df[_col].to_numpy()[np.isfinite(df[_col].to_numpy())]
+                if _finite.size and np.abs(_finite).max() >= 2.0**53:
+                    raise ValueError(
+                        f"Column '{_col}' is floating point and holds labels of "
+                        "magnitude 2**53 or more, where period arithmetic is not "
+                        "exact. Use an integer dtype (0 for never-treated units) or "
+                        "re-index the periods."
+                    )
 
         # Normalize never-treated: inf -> 0 internally, keep track
         df["_never_treated"] = (df[first_treat] == 0) | (df[first_treat] == np.inf)
@@ -766,9 +790,9 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
 
         # Build cohort masks and fractions
         unit_info_indexed = unit_info.set_index(unit)
-        unit_cohorts = unit_info_indexed.reindex(all_units)[first_treat].values.astype(
-            float
-        )  # 0 = never-treated
+        # 0 = never-treated. Integer labels stay integers: a float copy would
+        # merge distinct cohorts above 2**53.
+        unit_cohorts = _cohort_label_array(unit_info_indexed.reindex(all_units)[first_treat])
 
         cohort_masks: Dict[float, np.ndarray] = {}
         for g in treatment_groups:
@@ -1610,8 +1634,8 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
         # --- Aggregate to post-treatment ES(e) per Theorem A.1 ---
         # Derive cohort fractions from data for proper weights
         all_units_list = sorted(data[unit].unique())
-        unit_cohorts = (
-            data.groupby(unit)[first_treat].first().reindex(all_units_list).values.astype(float)
+        unit_cohorts = _cohort_label_array(
+            data.groupby(unit)[first_treat].first().reindex(all_units_list)
         )
         cohort_fractions: Dict[float, float] = {}
         for g in set(result_all.groups) | set(result_post.groups):

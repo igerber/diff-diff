@@ -721,7 +721,7 @@ and covariate-adjusted specifications.)
 - [x] Analytical SE = `sqrt(mean(EIF²)/n)` (Theorem 4.1).
 - [x] Hausman statistic (Theorem A.1 / Eq A.2): `H = Δ'V⁺Δ`, `V = aCov(ẼS) − aCov(ÊS)` (restricted − efficient); `df = |E|` (well-conditioned) and `df = effective_rank < |E|` (rank-deficient safeguard); covariance-direction guard.
 - [x] Covariate sieve outcome regression: recovers a nonlinear-in-X conditional mean (K≥2), reproduces linear OLS on linear data (K=1), and beats a forced-linear working model under a nonlinear-nuisance conditional-PT DGP.
-- [x] Empirical anchor: HRS Table 6 (`tests/test_efficient_did_validation.py::TestHRSReplication`) on the paper's data (a derived openICPSR 116186 subset) matches all six ATT(g,t) + ES(0)/ES(1)/ES(2) + ES_avg to rounding (worst deviation 0.0019 published SE, asserted at 0.01); the Compustat MC confirms unbiasedness, the CS efficiency gain, coverage, and SE calibration.
+- [x] Empirical anchor: HRS Table 6 (`tests/test_efficient_did_validation.py::TestHRSReplication`) on the paper's data (a derived openICPSR 116186 subset) matches all six ATT(g,t) + ES(0)/ES(1)/ES(2) + ES_avg to within 0.002 published SE (asserted at 0.01); the Compustat MC confirms unbiasedness, the CS efficiency gain, coverage, and SE calibration.
 
 **Deviations (ratified; each carries a recognized REGISTRY label):**
 - `overall_att` is the cohort-size-weighted post-treatment average (Callaway-Sant'Anna convention), not the paper's uniform `ES_avg` (Eq 2.3); `ES_avg` is recoverable from the event-study output.

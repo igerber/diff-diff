@@ -90,10 +90,11 @@ def enumerate_valid_triples(
     pairs: List[Tuple[float, float]] = [(never_treated_val, period_1)]
 
     for gp in treatment_groups:
-        # Effective treatment start of the comparison cohort. Computed on
-        # Python floats: an unsigned cohort label minus the anticipation would
-        # wrap around instead of going negative.
-        effective_gp = float(gp) - anticipation
+        # Effective treatment start of the comparison cohort. An integer label
+        # is taken to a Python int first: an unsigned label minus the
+        # anticipation would wrap around instead of going negative, and a float
+        # copy would round a label above 2**53 onto its neighbour.
+        effective_gp = (int(gp) if isinstance(gp, (int, np.integer)) else gp) - anticipation
         for t_pre in time_periods:
             if t_pre == period_1:
                 # Y_tpre - Y_1 = 0: the moment is the never-treated one.
