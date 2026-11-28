@@ -121,97 +121,96 @@ def overall_att_cells(
     ]
 
 
-def _historical_selections(
-    cells: List[Tuple[Any, Any]], anticipation: int
-) -> List[List[Tuple[Any, Any]]]:
-    """The post-anticipation cells as earlier releases selected them.
+def _exact_integer_bits(label: Any) -> Optional[int]:
+    """How many bits of integer magnitude the label's own type holds exactly, or
+    ``None`` for a type this module does not reason about."""
+    if isinstance(label, (bool, np.bool_)):
+        return None
+    if isinstance(label, np.floating):
+        return int(np.finfo(type(label)).nmant) + 1
+    if isinstance(label, float):
+        return 53
+    if isinstance(label, np.integer):
+        info = np.iinfo(type(label))
+        return int(info.bits) - (1 if info.min < 0 else 0)
+    if isinstance(label, int):
+        return 10**6  # Python integers do not overflow
+    return None
 
-    Those releases evaluated ``t >= g - anticipation`` natively on the stored
-    labels. For integer and Python labels that has one meaning. For a NumPy
-    floating cohort label it has two, depending on the NumPy that ran the fit:
 
-    - NumPy 2 keeps the label's own dtype: ``float32(g) - 1`` is a ``float32``;
-    - NumPy 1 promoted a scalar minus a Python integer to ``float64``.
+def native_selection_was_exact(cells: List[Tuple[Any, Any]], anticipation: int) -> bool:
+    """Whether ``t >= g - anticipation``, evaluated natively on these labels, is
+    certain to have given the exact answer under any NumPy.
 
-    Both are evaluated here explicitly, so the result does not depend on the
-    NumPy doing the loading. The comparison with ``t`` promotes both sides to a
-    common type without loss in either version. Returns the distinct
-    selections, one or two.
+    A sufficient condition, deliberately not an emulation of historical NumPy
+    arithmetic (whose scalar promotion rules changed between NumPy 1 and 2 and
+    differ by dtype):
+
+    - ``anticipation == 0``: nothing is subtracted, and comparing two labels
+      promotes them without loss as long as integer labels stay below ``2**53``
+      (an integer meets a float, or a ``uint64`` an ``int64``, in ``float64``);
+    - otherwise every label has to be integral and small enough that
+      ``g - anticipation`` is exact in the label's own type and in every type it
+      could have been promoted to: ``|label| + anticipation + 1`` below ``2**53``
+      and below what the label's own type holds exactly (``2**11`` for
+      ``float16``, ``2**24`` for ``float32``, the type's range for integers),
+      and an unsigned cohort not below ``anticipation`` (it would wrap).
     """
-    selections: List[List[Tuple[Any, Any]]] = []
-    for own_dtype in (True, False):
-        chosen = []
-        for g, t in cells:
-            if isinstance(g, np.floating):
-                cut = g - type(g)(anticipation) if own_dtype else np.float64(g) - anticipation
-            else:
-                cut = g - anticipation
-            if not (t < cut):
-                chosen.append((g, t))
-        if chosen not in selections:
-            selections.append(chosen)
-    return selections
+    for g, t in cells:
+        for label, is_cohort in ((g, True), (t, False)):
+            bits = _exact_integer_bits(label)
+            if bits is None or not np.isfinite(float(label)):
+                return False
+            integral = (
+                float(label).is_integer() if not isinstance(label, (int, np.integer)) else True
+            )
+            if anticipation == 0:
+                if isinstance(label, (int, np.integer)) and abs(int(label)) >= 2**53:
+                    return False
+                continue
+            if not integral:
+                return False
+            value = int(label)
+            if abs(value) + anticipation + 1 >= 2 ** min(bits, 53):
+                return False
+            unsigned = isinstance(label, np.unsignedinteger)
+            if is_cohort and unsigned and value < anticipation:
+                return False
+    return True
 
 
 def recover_overall_att_cells(
-    group_time_effects: Dict[Tuple[Any, Any], Dict[str, Any]],
-    cohort_fractions: Dict[Any, float],
-    anticipation: int,
-    stored_att: float,
+    group_time_effects: Dict[Tuple[Any, Any], Dict[str, Any]], anticipation: int
 ) -> List[Tuple[Any, Any]]:
     """The cells a stored overall ATT was built from, for a kit with no record.
 
     Results saved before fits recorded ``overall_cells`` selected the
-    post-anticipation cells with native label arithmetic, so the selection has
-    to be reconstructed as that arithmetic made it, not as the exact rule of
-    current fits would (the stored ATT, standard error and interval all belong
-    to the historical selection). ``_historical_selections`` gives the one or
-    two selections native arithmetic could have produced:
+    post-anticipation cells with native label arithmetic. For the labels
+    almost every panel has (integers of ordinary size, or any labels with no
+    anticipation) that arithmetic was exact, so the stored ATT was built from
+    exactly the cells the exact rule selects, and those are returned.
 
-    - one: every NumPy agreed, and that is the set (all integer-labelled
-      results, all ``float64``-labelled ones, and any result where no period
-      sits between the two possible cut-offs);
-    - two: the stored ATT, which is the cohort-share-weighted mean of the cells
-      that were selected, tells them apart. If exactly one reproduces it, that
-      is the set. If both do (the cells in dispute have effects that leave the
-      mean unchanged) or neither does, the number of treated observations
-      cannot be established and a ``ValueError`` asks for a refit.
+    For other labels (fractional ones with anticipation, labels near the limits
+    of their dtype) the historical verdict on a cell at the cut-off depended on
+    the label dtypes and on the NumPy that ran the fit. It is not reconstructed:
+    the saved result's ATT, standard error and interval may belong to a set of
+    cells that can no longer be identified with certainty, and scaling them by
+    a count that might be another set's would be silently wrong. A
+    ``ValueError`` asks for a refit instead.
     """
     cells = [
         gt for gt in group_time_effects if np.isfinite(float(group_time_effects[gt]["effect"]))
     ]
-    selections = _historical_selections(cells, anticipation)
-    if len(selections) == 1:
-        return selections[0]
-
-    def _att(chosen: List[Tuple[Any, Any]]) -> float:
-        if not chosen:
-            return float("nan")
-        pg = np.array([float(cohort_fractions.get(g, 0.0)) for g, _ in chosen])
-        if pg.sum() <= 0:
-            return float("nan")
-        eff = np.array([float(group_time_effects[gt]["effect"]) for gt in chosen])
-        return float(np.sum(pg * eff) / pg.sum())
-
-    scale = max([abs(float(group_time_effects[gt]["effect"])) for gt in cells] + [1e-300])
-
-    def _reproduces(chosen: List[Tuple[Any, Any]]) -> bool:
-        value = _att(chosen)
-        if not np.isfinite(value) or not np.isfinite(stored_att):
-            return bool(np.isnan(value) and np.isnan(stored_att))
-        return abs(value - stored_att) <= 1e-9 * scale
-
-    matching = [chosen for chosen in selections if _reproduces(chosen)]
-    if len(matching) != 1:
+    if not native_selection_was_exact(cells, anticipation):
         raise ValueError(
-            "Cannot establish which group-time cells the stored overall ATT of this "
-            "saved result was built from: with floating-point cohort labels and "
-            "anticipation, the selection depended on the NumPy version that ran the "
-            "fit, and the stored ATT does not single out one of the two possibilities. "
-            "aggregate('total') needs the count of those cells; refit the model to "
-            "obtain it."
+            "aggregate('total') needs the group-time cells the overall ATT was built "
+            "from. This result was saved by an earlier release, which did not record "
+            "them, and for its period and cohort labels (fractional labels with "
+            "anticipation, or labels near the limits of their dtype) that release's "
+            "label arithmetic depended on the NumPy version, so the cells cannot be "
+            "identified with certainty. Refit the model to obtain the total."
         )
-    return matching[0]
+    return overall_att_cells(group_time_effects, anticipation)
 
 
 class _EfficientAggregationMixin:

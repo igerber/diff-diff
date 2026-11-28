@@ -602,15 +602,13 @@ class EfficientDiDResults(BaseResults, AggregationMixin):
             )
         # The mass has to be the mass of the cells self.att was built from. A
         # fit records them (overall_att_cells). A kit saved by an earlier
-        # release has no record, and re-running a selection rule could pick a
-        # different set from the one that release's arithmetic did, so the set
-        # is recovered from the stored ATT itself (recover_overall_att_cells).
+        # release has no record: when its label arithmetic was certainly exact
+        # they are the cells the exact rule selects, and otherwise the total is
+        # refused (recover_overall_att_cells).
         cells = bk["group_time_effects"]
         recorded = bk.get("overall_cells")
         if recorded is None:
-            recorded = recover_overall_att_cells(
-                cells, bk["cohort_fractions"], kit.anticipation, float(self.att)
-            )
+            recorded = recover_overall_att_cells(cells, kit.anticipation)
         # (the finite-effect filter is part of the selection either way)
         keepers = [gt for gt in recorded if gt in cells and np.isfinite(float(cells[gt]["effect"]))]
         support = float(sum(float(cells[gt]["n_treated"]) for gt in keepers))

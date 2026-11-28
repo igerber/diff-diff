@@ -838,184 +838,88 @@ class TestLargeIntegerLabels:
         assert total["se"] == pytest.approx(120 * res.se, rel=1e-12)
 
     @staticmethod
-    def _anticipation_panel(cohorts, periods, effects=None, seed=1):
-        """One block of 60 units per cohort plus 60 never-treated; ``effects``
-        gives the treated outcome shift per period (default: 3 from the third
-        period on)."""
-        rng = np.random.default_rng(seed)
-        effects = effects or [0.0, 0.0] + [3.0] * (len(periods) - 2)
-        rows = []
-        unit = 0
-        for g in list(cohorts) + [0.0]:
-            for _ in range(60):
-                for t, shift in zip(periods, effects):
-                    y = rng.normal(0, 0.01) + (shift if g else 0.0)
-                    rows.append({"unit": unit, "time": t, "first_treat": g, "y": y})
-                unit += 1
-        return pd.DataFrame(rows)
-
-    @staticmethod
-    def _as_saved_by_an_earlier_release(res, stored, cohort_dtype=None):
-        """Turn a fresh result into what an earlier release would have saved.
-
-        - no record of the overall ATT's cells;
-        - an overall ATT, standard error and interval computed over the
-          ``stored`` cells (whatever that release's arithmetic selected), all
-          mutually consistent;
-        - fractional cohort labels kept in ``cohort_dtype`` (earlier releases
-          did not widen label dtypes), periods as ``float64`` scalars.
-        """
-        from diff_diff.efficient_did_results import _EDiDKitAggregator
-        from diff_diff.utils import safe_inference
-
-        kit = res._aggregation_kit
-        bk = kit.bookkeeping
-        keys = {(float(g), float(t)): (g, t) for g, t in bk["group_time_effects"]}
-        host = _EDiDKitAggregator(
-            alpha=kit.alpha,
-            anticipation=kit.anticipation,
-            survey_df=bk["df_survey"],
-            resolved_survey_unit=bk["resolved_survey_unit"],
-            unit_level_weights=bk["unit_level_weights"],
-            score_scale=bk.get("score_scale"),
-        )
-        att, se = host._aggregate_overall(
-            bk["group_time_effects"],
-            kit.influence,
-            bk["n_units"],
-            bk["cohort_fractions"],
-            bk["unit_cohorts"],
-            cluster_indices=bk["cluster_indices"],
-            n_clusters=bk["n_clusters"],
-            keepers=[keys[(float(g), float(t))] for g, t in stored],
-        )
-        res.att, res.se = att, se
-        res.t_stat, res.p_value, res.conf_int = safe_inference(att, se, alpha=kit.alpha)
+    def _saved_by_an_earlier_release(res, key_types=None):
+        """A result as an earlier release would have saved it: no record of the
+        overall ATT's cells, and labels in the dtypes the user passed (earlier
+        releases did not normalise them). ``key_types`` is ``(cohort, period)``
+        scalar types to cast the kit's keys to."""
+        bk = res._aggregation_kit.bookkeeping
         del bk["overall_cells"]
-
-        def _g(g):
-            fractional = np.isfinite(float(g)) and not float(g).is_integer()
-            return cohort_dtype(g) if cohort_dtype is not None and fractional else g
-
-        bk["group_time_effects"] = {
-            (_g(g), np.float64(t)): cell for (g, t), cell in bk["group_time_effects"].items()
-        }
-        bk["cohort_fractions"] = {_g(g): share for g, share in bk["cohort_fractions"].items()}
+        if key_types is not None:
+            g_type, t_type = key_types
+            bk["group_time_effects"] = {
+                (g_type(g), t_type(t)): cell for (g, t), cell in bk["group_time_effects"].items()
+            }
         return res
 
-    def _total_of_saved(self, cohorts, periods, stored_periods, dtype, effects=None, **fit_kwargs):
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            res = EfficientDiD(anticipation=1, **fit_kwargs).fit(
-                self._anticipation_panel(cohorts, periods, effects), **_KW
-            )
-            stored = [(g, t) for g, ts in zip(cohorts, stored_periods) for t in ts]
-            res = self._as_saved_by_an_earlier_release(res, stored, dtype)
-            return res, res.aggregate("total").to_dataframe().iloc[0]
-
-    _F16 = float(np.float16(0.2))  # 0.199951171875
-    _F32 = float(np.float32(0.2))  # 0.20000000298...
-
     @pytest.mark.parametrize(
-        "cohort,dtype,periods,stored_periods,n",
+        "cohort,periods,anticipation,key_types",
         [
-            # float64 labels: 0.1 - 1 is the label -0.9 itself, so it was counted
-            (0.1, np.float64, (-2.0, -0.9, 0.1, 1.1), (-0.9, 0.1, 1.1), 180),
-            # float32 cohort saved under NumPy 1 (cut-off in float64, above -0.8)
-            (_F32, np.float32, (-2.0, -0.8, 0.25, 1.25), (0.25, 1.25), 120),
-            # the same result saved under NumPy 2 (cut-off float32(-0.8))
-            (_F32, np.float32, (-2.0, -0.8, 0.25, 1.25), (-0.8, 0.25, 1.25), 180),
-            # float16 cohort saved under NumPy 2 (cut-off rounded up to -0.7998)
-            (_F16, np.float16, (-2.0, -0.8, 0.25, 1.25), (0.25, 1.25), 120),
-            # ... and under NumPy 1 (cut-off -0.80005 in float64)
-            (_F16, np.float16, (-2.0, -0.8, 0.25, 1.25), (-0.8, 0.25, 1.25), 180),
-            # a period exactly at the float64 cut-off, excluded by the float16 one
-            (_F16, np.float16, (-2.0, _F16 - 1.0, 0.25, 1.25), (0.25, 1.25), 120),
+            # fractional labels with anticipation: 0.1 - 1 rounds onto a period
+            (0.1, (-2.0, -0.9, 0.1, 1.1), 1, (np.float64, np.float64)),
+            # the same with narrower cohort labels, whose cut-off depended on
+            # whether NumPy kept the dtype (2.x) or promoted to float64 (1.x)
+            (0.25, (-2.0, -0.75, 0.25, 1.25), 1, (np.float32, np.float64)),
+            (0.25, (-2.0, -0.75, 0.25, 1.25), 1, (np.float16, np.float64)),
         ],
-        ids=[
-            "float64",
-            "float32-numpy1",
-            "float32-numpy2",
-            "float16-numpy2",
-            "float16-numpy1",
-            "float16-exact-boundary",
-        ],
+        ids=["float64", "float32", "float16"],
     )
-    def test_total_of_a_saved_result_matches_its_stored_att(
-        self, cohort, dtype, periods, stored_periods, n
+    def test_total_of_a_saved_result_with_inexact_label_arithmetic_asks_for_a_refit(
+        self, cohort, periods, anticipation, key_types
     ):
         """An earlier release's verdict on a period at the cut-off
-        ``g - anticipation`` depended on the cohort label's dtype and on the
-        NumPy that ran the fit. Both possibilities are reconstructed, and where
-        they differ the stored ATT (the mean of exactly the cells selected)
-        says which one it was. The count, and with it the total, its standard
-        error and its interval, are those of the saved result."""
-        res, total = self._total_of_saved([cohort], periods, [stored_periods], dtype)
-        assert total["n"] == n
-        assert total["att"] == pytest.approx(n * res.att, rel=1e-12)
-        assert total["se"] == pytest.approx(n * res.se, rel=1e-12)
-        assert total["conf_int_lower"] == pytest.approx(n * res.conf_int[0], rel=1e-12)
-        assert total["conf_int_upper"] == pytest.approx(n * res.conf_int[1], rel=1e-12)
-
-    def test_a_cut_off_that_crossed_several_periods_is_recovered(self):
-        """Two periods between the float16 and the float64 cut-off; the saved
-        result (NumPy 2) excluded both. Dropping only one of them also averages
-        to the stored ATT, so a search over neighbouring cut-offs got it wrong."""
-        # (PT-Post with one anticipation period needs the baseline g - 2 exactly)
-        periods = (self._F16 - 2.0, -0.8, -0.7999, 0.25, 1.25)
-        res, total = self._total_of_saved(
-            [self._F16],
-            periods,
-            [(0.25, 1.25)],
-            np.float16,
-            effects=[0.0, 0.0, 2.0, 1.0, 3.0],
-            pt_assumption="post",
-        )
-        assert res.att == pytest.approx(2.0, abs=0.05)
-        assert total["n"] == 120
-
-    def test_equal_effects_leave_the_count_ambiguous_and_ask_for_a_refit(self):
-        """Every cell has the same effect, so the stored ATT is the mean of
-        either candidate set and cannot say whether 120 or 180 treated
-        observations stand behind it."""
+        ``g - anticipation`` depended on the label dtypes and on the NumPy that
+        ran the fit, and the saved ATT, standard error and interval belong to
+        whichever set that was. Scaling them by another set's count would be
+        silently wrong (a total 50% too large in the probes), so the total is
+        refused instead of guessed."""
+        rng = np.random.default_rng(1)
+        rows = []
+        for i in range(120):
+            g = cohort if i < 60 else 0.0
+            for k, t in enumerate(periods):
+                rows.append(
+                    {"unit": i, "time": t, "first_treat": g, "y": rng.normal() + 3.0 * (k >= 2)}
+                )
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            res = EfficientDiD(anticipation=1, pt_assumption="post").fit(
-                self._anticipation_panel(
-                    [self._F16], (self._F16 - 2.0, -0.8, 0.25, 1.25), [0.0, 2.0, 2.0, 2.0]
-                ),
-                **_KW,
-            )
-        res = self._as_saved_by_an_earlier_release(
-            res, [(self._F16, 0.25), (self._F16, 1.25)], np.float16
-        )
-        cells = res._aggregation_kit.bookkeeping["group_time_effects"]
-        for cell in cells.values():
-            cell["effect"] = 2.0
-        res.att = 2.0
-        with pytest.raises(ValueError, match="refit the model"):
+            res = EfficientDiD(anticipation=anticipation).fit(pd.DataFrame(rows), **_KW)
+            fresh = res.aggregate("total").to_dataframe().iloc[0]
+        assert np.isfinite(fresh["n"])  # a fit made now has its total
+        res = self._saved_by_an_earlier_release(res, key_types)
+        with pytest.raises(ValueError, match="Refit the model to obtain the total"):
             res.aggregate("total")
 
-    def test_many_cohorts_with_one_disputed_cut_off_are_recovered(self):
-        """Eight integer cohorts and one float16 cohort: only the latter's
-        cut-off depends on the NumPy version, and the stored ATT settles it."""
-        cohorts = [self._F16] + [float(k) for k in range(3, 11)]
-        periods = (-2.0, -0.8, 0.25, 1.25) + tuple(float(k) for k in range(2, 13))
-        stored = [[t for t in periods if t >= 0.25]] + [
-            [t for t in periods if t >= g - 1] for g in cohorts[1:]
-        ]
-        effects = [0.0, 0.5] + [3.0] * (len(periods) - 2)
-        res, total = self._total_of_saved(cohorts, periods, stored, np.float16, effects=effects)
-        assert total["n"] == 60 * sum(len(ts) for ts in stored)
-        assert total["att"] == pytest.approx(total["n"] * res.att, rel=1e-12)
+    @pytest.mark.parametrize(
+        "g,periods,anticipation,expected",
+        [
+            (np.int64(5), [np.int64(k) for k in range(1, 9)], 2, True),
+            (np.float64(5.0), [np.float64(k) for k in range(1, 9)], 2, True),
+            (np.float32(2020.0), [np.float32(k) for k in range(2015, 2024)], 1, True),
+            (np.int64(10**9 + 8), [np.int64(10**9 + k) for k in range(16)], 3, True),
+            # no anticipation: nothing is subtracted, comparisons are exact
+            (np.float64(0.1), [np.float64(-0.9), np.float64(0.1), np.float64(1.1)], 0, True),
+            (np.float16(0.2), [np.float64(-0.8), np.float64(0.25)], 0, True),
+            # fractional labels with anticipation
+            (np.float64(0.1), [np.float64(-0.9), np.float64(0.1), np.float64(1.1)], 1, False),
+            (np.float16(0.2), [np.float64(-0.8), np.float64(0.25)], 1, False),
+            # integral, but beyond what the label's own type holds exactly
+            (np.float16(4000.0), [np.float64(k) for k in (3998.0, 4000.0)], 1, False),
+            (np.float32(2.0**25), [np.float64(2.0**25 - 2), np.float64(2.0**25)], 1, False),
+            (np.int8(3), [np.int16(k) for k in (-130, 0, 3)], 130, False),
+            # integers at or above 2**53 meet floats (or int64 meets uint64) in float64
+            (np.uint64(2**53 + 4), [np.uint64(2**53 + k) for k in range(8)], 0, False),
+            # an unsigned cohort below the anticipation wraps around
+            (np.uint64(1), [np.uint64(k) for k in range(4)], 2, False),
+        ],
+    )
+    def test_when_historical_label_arithmetic_was_certainly_exact(
+        self, g, periods, anticipation, expected
+    ):
+        from diff_diff.efficient_did_aggregation import native_selection_was_exact
 
-    def test_total_of_a_saved_result_that_matches_neither_asks_for_a_refit(self):
-        res, _ = self._total_of_saved(
-            [self._F16], (-2.0, -0.8, 0.25, 1.25), [(0.25, 1.25)], np.float16
-        )
-        res.att = res.att + 0.25
-        with pytest.raises(ValueError, match="refit the model"):
-            res.aggregate("total")
+        cells = [(g, t) for t in periods]
+        assert native_selection_was_exact(cells, anticipation) is expected
 
     def test_total_of_a_saved_result_with_large_integer_labels_is_unchanged(self):
         """Integer labels have one historical selection: nothing to decide."""

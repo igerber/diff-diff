@@ -48,11 +48,7 @@
   exact differences between labels and keeps treatment periods positive (adding
   an integer to integer labels, for instance). Ordinary labels, decimals
   included, are unaffected. `aggregate("total")` counts the cells its ATT was
-  built from, which a fit now records. A result saved by an earlier release
-  keeps the count of the cells that release selected; where that depended on
-  the NumPy version that ran the fit (narrow floating-point cohort labels with
-  anticipation) the stored ATT decides between the two possibilities, and
-  `aggregate("total")` raises and asks for a refit when it cannot. A floating-point label column beyond its dtype's exact integer
+  built from, which a fit now records. A floating-point label column beyond its dtype's exact integer
   range (`2**53` for `float64`, `2**24` for `float32`) raises a `ValueError`,
   as does a missing or infinite period label.
 - **`EfficientDiD.hausman_pretest` no longer depends on PT-All being exactly
@@ -116,3 +112,11 @@
   with no pre-treatment period contributes no cells under PT-All. Results and
   design locks saved by an earlier release keep their old numbers until they
   are refitted or re-run.
+- **`aggregate("total")` on an `EfficientDiD` result saved by an earlier release
+  can now ask for a refit.** Such a result has no record of the cells its
+  overall ATT was built from. With ordinary labels (integers, or any labels
+  without anticipation) the earlier release's label arithmetic was exact and
+  the total is unchanged. With fractional labels and `anticipation > 0`, or
+  labels near the limits of their dtype, which cells were selected depended on
+  the NumPy version that ran the fit; the total then raises a `ValueError`
+  instead of scaling the saved estimates by a count that might be wrong.
