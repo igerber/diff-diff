@@ -32,7 +32,6 @@ on integer panels) and warns once when fractional horizons are truncation-
 bucketed (see the EfficientDiD REGISTRY truncation Note).
 """
 
-import itertools
 import warnings
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
@@ -122,9 +121,36 @@ def overall_att_cells(
     ]
 
 
-#: Cap on the cohorts whose cut-off is varied when recovering a saved result's
-#: cell set (3 alternatives per cohort).
-_RECOVERY_MAX_COHORTS = 8
+def _historical_selections(
+    cells: List[Tuple[Any, Any]], anticipation: int
+) -> List[List[Tuple[Any, Any]]]:
+    """The post-anticipation cells as earlier releases selected them.
+
+    Those releases evaluated ``t >= g - anticipation`` natively on the stored
+    labels. For integer and Python labels that has one meaning. For a NumPy
+    floating cohort label it has two, depending on the NumPy that ran the fit:
+
+    - NumPy 2 keeps the label's own dtype: ``float32(g) - 1`` is a ``float32``;
+    - NumPy 1 promoted a scalar minus a Python integer to ``float64``.
+
+    Both are evaluated here explicitly, so the result does not depend on the
+    NumPy doing the loading. The comparison with ``t`` promotes both sides to a
+    common type without loss in either version. Returns the distinct
+    selections, one or two.
+    """
+    selections: List[List[Tuple[Any, Any]]] = []
+    for own_dtype in (True, False):
+        chosen = []
+        for g, t in cells:
+            if isinstance(g, np.floating):
+                cut = g - type(g)(anticipation) if own_dtype else np.float64(g) - anticipation
+            else:
+                cut = g - anticipation
+            if not (t < cut):
+                chosen.append((g, t))
+        if chosen not in selections:
+            selections.append(chosen)
+    return selections
 
 
 def recover_overall_att_cells(
@@ -136,28 +162,27 @@ def recover_overall_att_cells(
     """The cells a stored overall ATT was built from, for a kit with no record.
 
     Results saved before fits recorded ``overall_cells`` selected the
-    post-anticipation cells with native label arithmetic. Its verdict on a
-    period sitting at, or within rounding of, a cohort's cut-off
-    ``g - anticipation`` depended on the label dtypes and on NumPy's promotion
-    rules of the day, so no rule re-run today is guaranteed to pick the set the
-    stored ATT averaged. The stored ATT itself is the evidence: it is the
-    cohort-share-weighted mean of the selected cells' effects. A candidate set
-    is accepted only if it reproduces that number.
+    post-anticipation cells with native label arithmetic, so the selection has
+    to be reconstructed as that arithmetic made it, not as the exact rule of
+    current fits would (the stored ATT, standard error and interval all belong
+    to the historical selection). ``_historical_selections`` gives the one or
+    two selections native arithmetic could have produced:
 
-    1. The exact selection (``overall_att_cells``) is tried first. If it
-       reproduces the stored ATT it is the answer, and it is what a refit would
-       select. Every result with ordinary labels ends here.
-    2. Otherwise rounding moved some cohort's cut-off. A selection is a
-       threshold in ``t`` per cohort, so the candidates are the exact selection
-       with each cohort's cut-off moved by at most one period either way. If
-       the matching candidates agree on the number of treated observations,
-       that is the answer.
-    3. If nothing matches, or the matches disagree, the set cannot be
-       established and a ``ValueError`` asks for a refit.
+    - one: every NumPy agreed, and that is the set (all integer-labelled
+      results, all ``float64``-labelled ones, and any result where no period
+      sits between the two possible cut-offs);
+    - two: the stored ATT, which is the cohort-share-weighted mean of the cells
+      that were selected, tells them apart. If exactly one reproduces it, that
+      is the set. If both do (the cells in dispute have effects that leave the
+      mean unchanged) or neither does, the number of treated observations
+      cannot be established and a ``ValueError`` asks for a refit.
     """
     cells = [
         gt for gt in group_time_effects if np.isfinite(float(group_time_effects[gt]["effect"]))
     ]
+    selections = _historical_selections(cells, anticipation)
+    if len(selections) == 1:
+        return selections[0]
 
     def _att(chosen: List[Tuple[Any, Any]]) -> float:
         if not chosen:
@@ -176,44 +201,17 @@ def recover_overall_att_cells(
             return bool(np.isnan(value) and np.isnan(stored_att))
         return abs(value - stored_att) <= 1e-9 * scale
 
-    exact = overall_att_cells(group_time_effects, anticipation)
-    if _reproduces(exact):
-        return exact
-
-    refit = ValueError(
-        "Cannot establish which group-time cells the stored overall ATT of this saved "
-        "result was built from: it was selected with the label arithmetic of an "
-        "earlier release, and no selection that can be reconstructed reproduces it. "
-        "aggregate('total') needs the count of those cells; refit the model to obtain it."
-    )
-    by_cohort: Dict[Any, List[Tuple[Any, Any]]] = {}
-    for g, t in cells:
-        by_cohort.setdefault(g, []).append((g, t))
-    cohorts = list(by_cohort)
-    if len(cohorts) > _RECOVERY_MAX_COHORTS:
-        raise refit
-    exact_set = set(exact)
-    options: List[List[List[Tuple[Any, Any]]]] = []
-    for g in cohorts:
-        ordered = sorted(by_cohort[g], key=lambda gt: exact_label(gt[1]))
-        kept = [gt for gt in ordered if gt in exact_set]
-        dropped = [gt for gt in ordered if gt not in exact_set]
-        alternatives = [kept]
-        if dropped:
-            alternatives.append([dropped[-1]] + kept)  # cut-off one period earlier
-        if kept:
-            alternatives.append(kept[1:])  # cut-off one period later
-        options.append(alternatives)
-
-    masses: Dict[float, List[Tuple[Any, Any]]] = {}
-    for combo in itertools.product(*options):
-        chosen = [gt for part in combo for gt in part]
-        if _reproduces(chosen):
-            mass = float(sum(float(group_time_effects[gt]["n_treated"]) for gt in chosen))
-            masses.setdefault(mass, chosen)
-    if len(masses) != 1:
-        raise refit
-    return next(iter(masses.values()))
+    matching = [chosen for chosen in selections if _reproduces(chosen)]
+    if len(matching) != 1:
+        raise ValueError(
+            "Cannot establish which group-time cells the stored overall ATT of this "
+            "saved result was built from: with floating-point cohort labels and "
+            "anticipation, the selection depended on the NumPy version that ran the "
+            "fit, and the stored ATT does not single out one of the two possibilities. "
+            "aggregate('total') needs the count of those cells; refit the model to "
+            "obtain it."
+        )
+    return matching[0]
 
 
 class _EfficientAggregationMixin:
