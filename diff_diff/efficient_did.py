@@ -191,17 +191,58 @@ def _build_edid_aggregation_kit(
     )
 
 
-def _cohort_label_array(labels: "pd.Series") -> np.ndarray:
-    """Per-unit cohort labels as an array that compares exactly.
+def _normalize_label_column(labels: "pd.Series", name: str) -> "pd.Series":
+    """Period or cohort labels as ``int64`` or ``float64``, and nothing else.
 
-    Signed and unsigned integer labels are kept as ``int64`` (a ``float64`` copy
-    rounds labels above ``2**53`` and can merge distinct cohorts); anything else
-    is converted to ``float64`` as before.
+    Every piece of label arithmetic in the estimator (``g - anticipation``,
+    ``g - 1 - anticipation``, ``t - g``) is done in the labels' own dtype, so the
+    dtype has to be one in which that arithmetic is exact:
+
+    - integer labels (signed, unsigned, any width) become ``int64``. Unsigned
+      arithmetic wraps around instead of going negative, narrow integers
+      overflow, and a ``float64`` copy rounds labels above ``2**53`` onto their
+      neighbours, merging distinct cohorts;
+    - floating labels become ``float64``. In a narrower float ``g - 1`` can round
+      back to ``g`` (``float32`` from ``2**24``), which turns the first treated or
+      anticipating period into a baseline;
+    - a floating column that already holds magnitudes beyond its dtype's exact
+      integer range (``2**53`` for ``float64``, ``2**24`` for ``float32``) is
+      refused: which integers it stood for is no longer recoverable.
+
+    Signed and widened labels compare and hash equal to the originals, so result
+    keys are unchanged. Other dtypes are returned as they came.
     """
-    values = np.asarray(pd.to_numeric(labels))
-    if np.issubdtype(values.dtype, np.integer):
-        return values.astype(np.int64)
-    return values.astype(float)
+    dtype = labels.dtype
+    if pd.api.types.is_bool_dtype(dtype):
+        return labels
+    if pd.api.types.is_integer_dtype(dtype) and not labels.isna().any():
+        if pd.api.types.is_unsigned_integer_dtype(dtype):
+            if len(labels) and int(labels.max()) > np.iinfo(np.int64).max:
+                raise ValueError(
+                    f"Column '{name}' holds unsigned values above the int64 range; "
+                    "period and cohort labels must fit in a signed 64-bit integer."
+                )
+        return labels.astype(np.int64)
+    if pd.api.types.is_float_dtype(dtype) or pd.api.types.is_integer_dtype(dtype):
+        # (a nullable integer column with missing values lands here as float64)
+        exact_bits = np.finfo(dtype).nmant + 1 if pd.api.types.is_float_dtype(dtype) else 53
+        values = labels.astype(np.float64)
+        finite = values.to_numpy()[np.isfinite(values.to_numpy())]
+        if finite.size and np.abs(finite).max() >= 2.0**exact_bits:
+            raise ValueError(
+                f"Column '{name}' is floating point ({dtype}) and holds labels of "
+                f"magnitude 2**{exact_bits} or more, where that dtype no longer "
+                "represents every integer and period arithmetic is not exact. Use an "
+                "integer dtype (0 for never-treated units) or re-index the periods."
+            )
+        return values
+    return labels
+
+
+def _cohort_label_array(labels: "pd.Series", name: str = "first_treat") -> np.ndarray:
+    """Per-unit cohort labels as an ``int64`` or ``float64`` array that compares
+    exactly with the fitted cohort labels (see ``_normalize_label_column``)."""
+    return np.asarray(_normalize_label_column(pd.to_numeric(labels), name))
 
 
 def _hausman_quadratic_form(
@@ -622,30 +663,10 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
         df = data.copy()
         df[time] = pd.to_numeric(df[time])
         df[first_treat] = pd.to_numeric(df[first_treat])
-        # Unsigned labels: every piece of cohort/period arithmetic below
-        # (g - anticipation, t - g, g - 1 - anticipation) would wrap around
-        # instead of going negative, silently bypassing the cohort guards and
-        # admitting already-anticipating cohorts as comparisons. Signed labels
-        # compare and hash equal to the unsigned ones, so result keys match.
+        # Labels are differenced below (g - anticipation, g - 1 - anticipation,
+        # t - g): put them in a dtype where that is exact.
         for _col in (time, first_treat):
-            if pd.api.types.is_unsigned_integer_dtype(df[_col].dtype):
-                if len(df) and df[_col].max() > np.iinfo(np.int64).max:
-                    raise ValueError(
-                        f"Column '{_col}' holds unsigned values above the int64 range; "
-                        "period and cohort labels must fit in a signed 64-bit integer."
-                    )
-                df[_col] = df[_col].astype(np.int64)
-            elif pd.api.types.is_float_dtype(df[_col].dtype):
-                # A float column cannot hold integers above 2**53 exactly, so
-                # g - 1 or t - g would silently land on a neighbouring label.
-                _finite = df[_col].to_numpy()[np.isfinite(df[_col].to_numpy())]
-                if _finite.size and np.abs(_finite).max() >= 2.0**53:
-                    raise ValueError(
-                        f"Column '{_col}' is floating point and holds labels of "
-                        "magnitude 2**53 or more, where period arithmetic is not "
-                        "exact. Use an integer dtype (0 for never-treated units) or "
-                        "re-index the periods."
-                    )
+            df[_col] = _normalize_label_column(df[_col], _col)
 
         # Normalize never-treated: inf -> 0 internally, keep track
         df["_never_treated"] = (df[first_treat] == 0) | (df[first_treat] == np.inf)
@@ -1551,10 +1572,16 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
         ``aCov(ES_post) - aCov(ES_all)``; the two agree asymptotically when
         PT-All is efficient, and the paired form stays valid when it is not
         exactly so in the sample (``omega_ridge``, estimated weights,
-        ``cluster=``).  ``V`` is positive semidefinite by construction; the
-        degrees of freedom are its rank, so horizons at which the two fits
-        coincide do not count, and the result is ``"inconclusive"`` (NaN
-        statistic) when they coincide everywhere.
+        ``cluster=``); it is the alternative the paper's footnote 21
+        describes.  ``V`` is positive semidefinite by construction and the
+        degrees of freedom are its effective rank (at most the number of
+        post-treatment horizons); the result is ``"inconclusive"`` (NaN
+        statistic) when the two fits coincide everywhere.
+
+        Both sides aggregate only the group-time cells that both fits
+        estimate.  On a panel with gaps in its periods PT-Post can drop a
+        cohort PT-All keeps; the pretest then leaves that cohort out of both
+        sides and warns.
 
         Parameters
         ----------
@@ -1614,10 +1641,51 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
         edid_post = cls(pt_assumption="post", alpha=alpha, **common_kwargs)
         result_post = edid_post.fit(**fit_kwargs, store_eif=True)
 
-        # Find common (g,t) pairs — PT-Post pairs are a subset of PT-All
-        common_gts = sorted(
-            set(result_all.group_time_effects.keys()) & set(result_post.group_time_effects.keys())
-        )
+        eif_all = result_all.influence_functions
+        eif_post = result_post.influence_functions
+        assert eif_all is not None and eif_post is not None
+
+        def _usable(res: Any, eifs: Dict) -> set:
+            return {
+                gt
+                for gt, d in res.group_time_effects.items()
+                if np.isfinite(d["effect"]) and gt in eifs and np.all(np.isfinite(eifs[gt]))
+            }
+
+        # The two sides must aggregate the SAME cells with the same cohort
+        # weights, or the contrast compares two different estimands. On a
+        # regular panel they estimate the same post-treatment cells; with gaps
+        # in the periods (or a cohort adopting off the grid) PT-Post can drop a
+        # cohort PT-All keeps, so the comparison is restricted to common cells.
+        usable_all = _usable(result_all, eif_all)
+        usable_post = _usable(result_post, eif_post)
+        common_gts = sorted(usable_all & usable_post)
+        common_set = set(common_gts)
+
+        def _post_cohorts(cells: set) -> set:
+            return {g for (g, t) in cells if t - g >= 0}
+
+        only_all = sorted(_post_cohorts(usable_all) - _post_cohorts(common_set))
+        only_post = sorted(_post_cohorts(usable_post) - _post_cohorts(common_set))
+        if only_all or only_post:
+
+            def _labels(values: List) -> str:
+                return ", ".join(
+                    str(int(v)) if float(v).is_integer() else str(float(v)) for v in values
+                )
+
+            parts = []
+            if only_all:
+                parts.append(f"cohort(s) {_labels(only_all)} are estimated under PT-All only")
+            if only_post:
+                parts.append(f"cohort(s) {_labels(only_post)} are estimated under PT-Post only")
+            warnings.warn(
+                "Hausman pretest: PT-All and PT-Post do not estimate the same cohorts "
+                f"on this panel ({'; '.join(parts)}). The pretest compares only the "
+                "group-time cells both estimate, so it does not speak to the others.",
+                UserWarning,
+                stacklevel=2,
+            )
 
         def _nan_result() -> HausmanPretestResult:
             return HausmanPretestResult(
@@ -1635,16 +1703,13 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
         if not common_gts:
             return _nan_result()
 
-        eif_all = result_all.influence_functions
-        eif_post = result_post.influence_functions
-        assert eif_all is not None and eif_post is not None
         n_units = len(next(iter(eif_all.values())))
 
         # --- Aggregate to post-treatment ES(e) per Theorem A.1 ---
         # Derive cohort fractions from data for proper weights
         all_units_list = sorted(data[unit].unique())
         unit_cohorts = _cohort_label_array(
-            data.groupby(unit)[first_treat].first().reindex(all_units_list)
+            data.groupby(unit)[first_treat].first().reindex(all_units_list), first_treat
         )
         cohort_fractions: Dict[float, float] = {}
         for g in set(result_all.groups) | set(result_post.groups):
@@ -1714,10 +1779,16 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             return result
 
         es_all = _aggregate_es(
-            result_all.group_time_effects, eif_all, result_all.groups, anticipation
+            {gt: d for gt, d in result_all.group_time_effects.items() if gt in common_set},
+            eif_all,
+            result_all.groups,
+            anticipation,
         )
         es_post = _aggregate_es(
-            result_post.group_time_effects, eif_post, result_post.groups, anticipation
+            {gt: d for gt, d in result_post.group_time_effects.items() if gt in common_set},
+            eif_post,
+            result_post.groups,
+            anticipation,
         )
 
         # Find common post-treatment horizons

@@ -1,6 +1,7 @@
 ### Fixed
 - **`EfficientDiD` under `pt_assumption="all"` now combines its moments with the
-  efficient weights, and `EfficientDiD.hausman_pretest` has its nominal size.**
+  efficient weights, which restores the size of `EfficientDiD.hausman_pretest`
+  in the single-cohort designs simulated.**
   The estimator stacked one never-treated moment per baseline period. Those
   moments are all the same long difference-in-differences against the first
   period, and the covariance formula applied to them (Eq 3.12 of Chen,
@@ -42,24 +43,35 @@
   labels were copied to `float64`, which cannot tell `2**53 + 3` from
   `2**53 + 5`: distinct cohorts merged and an anticipating period could serve
   as a baseline (ATT 1.31 against 1.89 on the same panel with every label
-  shifted by `2**53`, with no warning). Integer labels now stay integers, so a
-  fit does not depend on where the labels start; a floating-point label column
-  with magnitudes of `2**53` or more raises a `ValueError`.
+  shifted by `2**53`, with no warning). Labels are now normalised on entry to
+  `int64` or `float64`: integer labels stay integers and narrow floats are
+  widened (`float32` rounds `g - 1` back to `g` from `2**24`), so a fit does not
+  depend on where the labels start or on their dtype. A floating-point label
+  column with magnitudes beyond its dtype's exact integer range (`2**53` for
+  `float64`, `2**24` for `float32`) raises a `ValueError`.
 
 - **`EfficientDiD.hausman_pretest` no longer depends on PT-All being exactly
   efficient in the sample.** The variance of the PT-Post minus PT-All contrast
-  is now estimated from the paired influence-function differences. Theorem A.1
-  of Chen, Sant'Anna & Xie (2025) writes it as the difference of the two
-  covariances, which is the same matrix only under exact efficiency; the
+  is now estimated from the paired influence-function differences, the
+  alternative estimator of footnote 21 in Chen, Sant'Anna & Xie (2025). Eq A.2
+  writes the variance as the difference of the two covariances, which is the
+  same matrix only under exact efficiency; the
   default `omega_ridge`, `cluster=` and aggregation over cells each break that
   in a finite sample. On null panels whose first two periods are nearly
   collinear the old form averaged 0.20 with no rejections at the 5% level (0.99
   and 4.6% now); with treatment assigned by cluster the pretest now rejects 6.4%
   of the time. The estimated variance is positive semidefinite by construction,
-  so the negative-eigenvalue warning is gone and the degrees of freedom are the
-  number of horizons at which the two fits differ. On staggered designs the
+  so the negative-eigenvalue warning is gone; the degrees of freedom are its
+  effective rank (at most the number of post-treatment horizons). On staggered designs the
   pretest is conservative (about 3% rejections at the 5% level in simulation),
   as the old form also was; see the REGISTRY Hausman Note.
+
+- **`EfficientDiD.hausman_pretest` compares the same cohorts on both sides.**
+  When periods have gaps, PT-Post can drop a cohort that PT-All keeps, and the
+  pretest then contrasted event studies of different cohorts (on a panel with
+  one missing period and cohort effects of 6 and 2 the contrast was 1.9 where
+  PT-All held). It now aggregates only the group-time cells both fits estimate
+  and warns, naming the cohorts left out.
 
 ### Behavioral Changes
 - **`EfficientDiD` results change.** Under PT-All, point estimates and standard

@@ -101,7 +101,10 @@ current public API (`fit()` + `results.aggregate()`) by
 For these arms the fixture is therefore a regression pin of the corrected
 estimator, with the aggregation equivalence established by the original capture
 plus the pre-correction `--check`. A future change to the EfficientDiD
-estimator repeats the same two steps (`--check` before, `--write` after).
+estimator repeats the same two steps (`--check` before, `--write` after). Each
+re-baseline is a round of two writes, one per backend: the first carries
+`--new-round` (implied when the fixture was last written at another commit),
+the second joins it, and the cross-backend checks run once both have written.
 
 ## `v4_twfe_event_study_oracles.json` - TWFE event-study decoupling oracles (4.0 PR 4c-i)
 

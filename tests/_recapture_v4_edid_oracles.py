@@ -345,6 +345,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     mode.add_argument("--write", action="store_true", help="rewrite the EfficientDiD leaves")
     parser.add_argument("--reason", default="", help="recorded in provenance (with --write)")
     parser.add_argument(
+        "--new-round",
+        action="store_true",
+        help="start a new re-baseline round: pass it on the FIRST backend's --write "
+        "(the second backend's --write then joins that round). Implied when the "
+        "fixture on disk was written at another commit.",
+    )
+    parser.add_argument(
         "--pre-fix-check", default="", help="result of --check on the parent tree (--write)"
     )
     args = parser.parse_args(argv)
@@ -396,12 +403,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     # the second must agree with what the first wrote.
     rebase = fixture["provenance"].setdefault("rebaselines", {}).setdefault("EfficientDiD", {})
     head = _git("rev-parse", "HEAD")
-    if rebase.get("rebaselined_at_head") != head:
-        # A new re-baseline round (the fixture on disk was written at another
-        # commit): neither backend has written yet, so the first one writes the
-        # analytic section and the cross-backend check waits for the second.
+    if args.new_round or rebase.get("rebaselined_at_head") != head:
+        # A new re-baseline round (asked for, or the fixture on disk was written
+        # at another commit): neither backend has written yet, so the first one
+        # writes the analytic section and the cross-backend check waits for the
+        # second. The round number stays until both backends have written.
+        rebase["round"] = int(rebase.get("round", 1)) + 1
         rebase.pop("analytic_written_by", None)
         rebase["boot_backends_written"] = []
+    rebase.setdefault("round", 1)
     if rebase.get("analytic_written_by") in (None, backend):
         splice(stored_analytic, fresh_a, label="analytic")
         rebase["analytic_written_by"] = backend

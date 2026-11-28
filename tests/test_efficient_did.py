@@ -615,6 +615,45 @@ class TestLargeIntegerLabels:
         with pytest.raises(ValueError, match="2\\*\\*53"):
             EfficientDiD().fit(df, **_KW)
 
+    @pytest.mark.parametrize("pt", ["all", "post"])
+    def test_narrow_float_labels_beyond_their_exact_range_raise(self, pt):
+        """``float32`` represents every integer only below 2**24. A cohort at
+        2**24 + 4 minus one anticipation period rounds back to the cohort itself,
+        which made the first anticipating period a baseline (PT-All ATT 1.41
+        against 1.93, PT-Post 0.03 against 1.98, with no warning)."""
+        df = _panel_with_cohorts([4, 0], n_periods=6, n_per_group=30, seed=5)
+        shift = 2**24
+        df["time"] = df["time"] + shift
+        df["first_treat"] = np.where(df["first_treat"] > 0, df["first_treat"] + shift, 0).astype(
+            np.float32
+        )
+        with pytest.raises(ValueError, match="float32.*2\\*\\*24"):
+            EfficientDiD(pt_assumption=pt, anticipation=1).fit(df, **_KW)
+
+    @pytest.mark.parametrize(
+        "dtype", ["int8", "int16", "int32", "uint8", "uint16", "float32", "float64", "Int64"]
+    )
+    @pytest.mark.parametrize("pt", ["all", "post"])
+    def test_label_dtype_does_not_change_the_fit(self, dtype, pt):
+        """Labels are normalised to int64 or float64 on entry, so every dtype
+        that holds the labels exactly gives the int64 fit."""
+        base_df = _panel_with_cohorts([3, 5, 0], n_periods=6, n_per_group=30, seed=9)
+        other = base_df.copy()
+        other["time"] = other["time"].astype(dtype)
+        other["first_treat"] = other["first_treat"].astype(dtype)
+        kw = dict(pt_assumption=pt, anticipation=1)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            base = EfficientDiD(**kw).fit(base_df, **_KW)
+            got = EfficientDiD(**kw).fit(other, **_KW)
+        assert got.att == base.att and got.se == base.se
+        assert {(int(g), int(t)) for g, t in got.group_time_effects} == {
+            (int(g), int(t)) for g, t in base.group_time_effects
+        }
+        for key, cell in base.group_time_effects.items():
+            assert got.group_time_effects[key]["effect"] == cell["effect"]
+            assert got.group_time_effects[key]["se"] == cell["se"]
+
 
 class TestPretreatment:
     """Test pre-treatment placebo effects."""
@@ -1444,6 +1483,62 @@ class TestValidTriples:
 
 class TestHausmanPretest:
     """Hausman pretest for PT-All vs PT-Post."""
+
+    @staticmethod
+    def _gap_panel(seed=4, n=80):
+        """Periods 1, 3, 4, 5, 6 (period 2 missing); cohorts adopting at 3 (effect
+        6) and 4 (effect 2). PT-All holds. PT-Post needs period ``g - 1`` as its
+        baseline, so it drops cohort 3; PT-All keeps it."""
+        rng = np.random.default_rng(seed)
+        rows = []
+        unit = 0
+        for g, effect in ((3, 6.0), (4, 2.0), (0, 0.0)):
+            for _ in range(n):
+                level = rng.normal()
+                for t in (1, 3, 4, 5, 6):
+                    y = level + 0.2 * t + rng.normal(0, 0.5)
+                    if g and t >= g:
+                        y += effect
+                    rows.append({"unit": unit, "time": t, "first_treat": g, "y": y})
+                unit += 1
+        return pd.DataFrame(rows)
+
+    def test_pretest_compares_only_the_cells_both_fits_estimate(self):
+        """Aggregating each side over its own cohorts contrasted an event study of
+        cohorts 3 and 4 (about 4.2) with one of cohort 4 alone (about 2.3): a
+        difference of 1.9 between two different estimands, on a panel where
+        PT-All holds. Both sides now aggregate cohort 4 only, and say so."""
+        df = self._gap_panel()
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            pretest = EfficientDiD.hausman_pretest(df, **_KW)
+            all_fit = EfficientDiD(pt_assumption="all").fit(df, **_KW)
+            post_fit = EfficientDiD(pt_assumption="post").fit(df, **_KW)
+        messages = [str(w.message) for w in caught]
+        mismatch = [m for m in messages if "do not estimate the same cohorts" in m]
+        assert len(mismatch) == 1
+        assert "cohort(s) 3 are estimated under PT-All only" in mismatch[0]
+
+        details = pretest.gt_details.set_index("relative_period")
+        assert list(details.index) == [0, 1, 2]
+        for e in (0, 1, 2):
+            # one cohort per horizon, so each side's ES(e) is that cohort's cell
+            assert details.loc[e, "es_all"] == pytest.approx(
+                all_fit.group_time_effects[(4, 4 + e)]["effect"], rel=1e-12
+            )
+            assert details.loc[e, "es_post"] == pytest.approx(
+                post_fit.group_time_effects[(4, 4 + e)]["effect"], rel=1e-12
+            )
+        assert np.abs(details["delta"]).max() < 0.5
+        assert pretest.df >= 1 and np.isfinite(pretest.statistic)
+        assert pretest.p_value > 0.05 and pretest.recommendation == "pt_all"
+
+    def test_regular_panel_has_no_cohort_mismatch_warning(self):
+        df = _panel_with_cohorts([3, 5, 0], n_periods=6, n_per_group=40, seed=2)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            EfficientDiD.hausman_pretest(df, **_KW)
+        assert not [w for w in caught if "do not estimate the same cohorts" in str(w.message)]
 
     def test_hausman_homogeneous_trends_fail_to_reject(self):
         """DGP with homogeneous trends → fail to reject PT-All."""
