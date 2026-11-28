@@ -615,6 +615,55 @@ class TestLargeIntegerLabels:
         with pytest.raises(ValueError, match="2\\*\\*53"):
             EfficientDiD().fit(df, **_KW)
 
+    def _mixed(self, cohort_as_float, never_treated=0.0):
+        """int64 periods above 2**53 with a float64 cohort column below it: every
+        value is exactly representable, but ``t - g`` in float64 is not (period
+        2**53 + 1 becomes 2**53, one horizon early)."""
+        df = _panel_with_cohorts([3, 0], n_periods=7, n_per_group=40, seed=13)
+        shift = 2**53 - 4  # cohort at 2**53 - 1, periods up to 2**53 + 3
+        df["time"] = df["time"] + shift
+        cohort = np.where(df["first_treat"] > 0, df["first_treat"] + shift, 0)
+        if cohort_as_float:
+            cohort = np.where(cohort > 0, cohort.astype(np.float64), never_treated)
+        df["first_treat"] = cohort
+        return df
+
+    @pytest.mark.parametrize("never_treated", [0.0, np.inf])
+    def test_mixed_integer_periods_and_float_cohorts_keep_every_horizon(self, never_treated):
+        """Before: ES(1) 2.065 where the integer fit gives 2.154, and horizon 2
+        missing, in the event study, its bootstrap replay and the pretest."""
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            fits, pretests = {}, {}
+            for label, as_float in (("int", False), ("mixed", True)):
+                df = self._mixed(as_float, never_treated)
+                assert str(df["time"].dtype) == "int64"
+                assert str(df["first_treat"].dtype) == ("float64" if as_float else "int64")
+                fits[label] = EfficientDiD(n_bootstrap=49, seed=5).fit(df, **_KW)
+                pretests[label] = EfficientDiD.hausman_pretest(df, **_KW)
+        es = {k: v.aggregate("event_study").to_dataframe() for k, v in fits.items()}
+        horizons = sorted(int(e) for e in es["int"].iloc[:, 0])
+        assert horizons == [-1, 0, 1, 2, 3, 4]  # the first period has no cell
+        np.testing.assert_array_equal(
+            es["mixed"].select_dtypes("number").to_numpy(),
+            es["int"].select_dtypes("number").to_numpy(),
+        )
+        assert fits["mixed"].att == fits["int"].att and fits["mixed"].se == fits["int"].se
+        assert list(pretests["mixed"].gt_details["relative_period"]) == [0, 1, 2, 3, 4]
+        assert pretests["mixed"].statistic == pretests["int"].statistic
+
+    def test_mixed_labels_that_cannot_be_made_exact_raise(self):
+        df = self._mixed(True)
+        df["first_treat"] = np.where(df["first_treat"] > 0, 3.5, 0.0)  # fractional cohort
+        with pytest.raises(ValueError, match="relative times cannot be computed exactly"):
+            EfficientDiD().fit(df, **_KW)
+
+    def test_integer_labels_whose_differences_could_overflow_raise(self):
+        df = _panel_with_cohorts([3, 0], n_periods=4, n_per_group=20, seed=3)
+        df["time"] = df["time"] + 2**62
+        with pytest.raises(ValueError, match="2\\*\\*62"):
+            EfficientDiD().fit(df, **_KW)
+
     @pytest.mark.parametrize("pt", ["all", "post"])
     def test_narrow_float_labels_beyond_their_exact_range_raise(self, pt):
         """``float32`` represents every integer only below 2**24. A cohort at
@@ -631,13 +680,26 @@ class TestLargeIntegerLabels:
             EfficientDiD(pt_assumption=pt, anticipation=1).fit(df, **_KW)
 
     @pytest.mark.parametrize(
-        "dtype", ["int8", "int16", "int32", "uint8", "uint16", "float32", "float64", "Int64"]
+        "dtype",
+        [
+            "int8",
+            "int16",
+            "int32",
+            "uint8",
+            "uint16",
+            "float32",
+            "float64",
+            "Int64",
+            "Float32",
+            "Float64",
+        ],
     )
     @pytest.mark.parametrize("pt", ["all", "post"])
     def test_label_dtype_does_not_change_the_fit(self, dtype, pt):
         """Labels are normalised to int64 or float64 on entry, so every dtype
         that holds the labels exactly gives the int64 fit."""
         base_df = _panel_with_cohorts([3, 5, 0], n_periods=6, n_per_group=30, seed=9)
+        dtype = dtype.split(":")[-1]
         other = base_df.copy()
         other["time"] = other["time"].astype(dtype)
         other["first_treat"] = other["first_treat"].astype(dtype)
@@ -646,6 +708,10 @@ class TestLargeIntegerLabels:
             warnings.simplefilter("ignore")
             base = EfficientDiD(**kw).fit(base_df, **_KW)
             got = EfficientDiD(**kw).fit(other, **_KW)
+            h_base = EfficientDiD.hausman_pretest(base_df, anticipation=1, **_KW)
+            h_got = EfficientDiD.hausman_pretest(other, anticipation=1, **_KW)
+        assert np.isfinite(h_base.statistic)
+        assert h_got.statistic == h_base.statistic and h_got.df == h_base.df
         assert got.att == base.att and got.se == base.se
         assert {(int(g), int(t)) for g, t in got.group_time_effects} == {
             (int(g), int(t)) for g, t in base.group_time_effects
@@ -1532,6 +1598,27 @@ class TestHausmanPretest:
         assert np.abs(details["delta"]).max() < 0.5
         assert pretest.df >= 1 and np.isfinite(pretest.statistic)
         assert pretest.p_value > 0.05 and pretest.recommendation == "pt_all"
+
+    def test_pretest_is_inconclusive_when_one_side_estimates_nothing(self):
+        """Cohort 3 alone on the gap panel: PT-All estimates it, PT-Post has no
+        period-2 baseline for it and so no cell at all. That used to raise out of
+        the pretest."""
+        df = self._gap_panel()
+        df = df[df["first_treat"] != 4]
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            pretest = EfficientDiD.hausman_pretest(df, **_KW)
+        messages = [str(w.message) for w in caught]
+        assert any("no group-time effect can be estimated under PT-Post" in m for m in messages)
+        assert np.isnan(pretest.statistic) and np.isnan(pretest.p_value)
+        assert pretest.df == 0 and pretest.reject is False
+        assert pretest.recommendation == "inconclusive"
+        assert np.isfinite(pretest.att_all) and np.isnan(pretest.att_post)
+
+    def test_other_fit_errors_still_propagate_from_the_pretest(self):
+        df = self._gap_panel()
+        with pytest.raises(ValueError, match="2\\*\\*62"):
+            EfficientDiD.hausman_pretest(df.assign(time=df["time"] + 2**62), **_KW)
 
     def test_regular_panel_has_no_cohort_mismatch_warning(self):
         df = _panel_with_cohorts([3, 5, 0], n_periods=6, n_per_group=40, seed=2)

@@ -411,6 +411,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         rebase["round"] = int(rebase.get("round", 1)) + 1
         rebase.pop("analytic_written_by", None)
         rebase["boot_backends_written"] = []
+        # a new round does not inherit the last one's record; the second
+        # backend's write keeps what the first one stored (the fallbacks below)
+        rebase["reason"] = ""
+        rebase["pre_fix_check"] = ""
     rebase.setdefault("round", 1)
     if rebase.get("analytic_written_by") in (None, backend):
         splice(stored_analytic, fresh_a, label="analytic")

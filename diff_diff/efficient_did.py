@@ -191,41 +191,63 @@ def _build_edid_aggregation_kit(
     )
 
 
+class _NoEstimableCells(ValueError):
+    """No group-time cell could be estimated (every cohort was dropped)."""
+
+
+#: Integer labels must stay below this magnitude so that ``t - g`` cannot
+#: overflow ``int64``; float labels below ``2**53`` (``float64``'s exact range).
+_INT_LABEL_LIMIT = 2**62
+_FLOAT_LABEL_BITS = 53
+
+
+def _int_magnitude(labels: "pd.Series") -> int:
+    if not len(labels):
+        return 0
+    return max(abs(int(labels.max())), abs(int(labels.min())))
+
+
 def _normalize_label_column(labels: "pd.Series", name: str) -> "pd.Series":
-    """Period or cohort labels as ``int64`` or ``float64``, and nothing else.
+    """One label column as ``int64`` or ``float64``, and nothing else.
 
-    Every piece of label arithmetic in the estimator (``g - anticipation``,
-    ``g - 1 - anticipation``, ``t - g``) is done in the labels' own dtype, so the
-    dtype has to be one in which that arithmetic is exact:
-
-    - integer labels (signed, unsigned, any width) become ``int64``. Unsigned
-      arithmetic wraps around instead of going negative, narrow integers
-      overflow, and a ``float64`` copy rounds labels above ``2**53`` onto their
-      neighbours, merging distinct cohorts;
+    - integer labels (signed, unsigned, any width, pandas nullable without
+      missing values, booleans) become ``int64``. Unsigned arithmetic wraps
+      around instead of going negative, narrow integers overflow, and a
+      ``float64`` copy rounds labels above ``2**53`` onto their neighbours;
     - floating labels become ``float64``. In a narrower float ``g - 1`` can round
-      back to ``g`` (``float32`` from ``2**24``), which turns the first treated or
-      anticipating period into a baseline;
-    - a floating column that already holds magnitudes beyond its dtype's exact
-      integer range (``2**53`` for ``float64``, ``2**24`` for ``float32``) is
-      refused: which integers it stood for is no longer recoverable.
+      back to ``g`` (``float32`` from ``2**24``);
+    - a floating column that already holds magnitudes beyond its own dtype's
+      exact integer range (``2**53`` for ``float64``, ``2**24`` for ``float32``)
+      is refused: which integers it stood for is no longer recoverable. Integer
+      labels of magnitude ``2**62`` or more are refused too (``t - g`` could
+      overflow).
 
     Signed and widened labels compare and hash equal to the originals, so result
-    keys are unchanged. Other dtypes are returned as they came.
+    keys are unchanged. Non-numeric dtypes are returned as they came.
     """
     dtype = labels.dtype
-    if pd.api.types.is_bool_dtype(dtype):
-        return labels
-    if pd.api.types.is_integer_dtype(dtype) and not labels.isna().any():
+    integral = pd.api.types.is_integer_dtype(dtype) or pd.api.types.is_bool_dtype(dtype)
+    if integral and not labels.isna().any():
         if pd.api.types.is_unsigned_integer_dtype(dtype):
             if len(labels) and int(labels.max()) > np.iinfo(np.int64).max:
                 raise ValueError(
                     f"Column '{name}' holds unsigned values above the int64 range; "
                     "period and cohort labels must fit in a signed 64-bit integer."
                 )
-        return labels.astype(np.int64)
-    if pd.api.types.is_float_dtype(dtype) or pd.api.types.is_integer_dtype(dtype):
+        out = labels.astype(np.int64)
+        if _int_magnitude(out) >= _INT_LABEL_LIMIT:
+            raise ValueError(
+                f"Column '{name}' holds integer labels of magnitude 2**62 or more, "
+                "where differences between labels can overflow. Re-index the periods."
+            )
+        return out
+    if integral or pd.api.types.is_float_dtype(dtype):
         # (a nullable integer column with missing values lands here as float64)
-        exact_bits = np.finfo(dtype).nmant + 1 if pd.api.types.is_float_dtype(dtype) else 53
+        if pd.api.types.is_float_dtype(dtype):
+            # pandas nullable floats (Float32/Float64) carry their NumPy dtype
+            exact_bits = np.finfo(getattr(dtype, "numpy_dtype", dtype)).nmant + 1
+        else:
+            exact_bits = _FLOAT_LABEL_BITS
         values = labels.astype(np.float64)
         finite = values.to_numpy()[np.isfinite(values.to_numpy())]
         if finite.size and np.abs(finite).max() >= 2.0**exact_bits:
@@ -239,9 +261,56 @@ def _normalize_label_column(labels: "pd.Series", name: str) -> "pd.Series":
     return labels
 
 
+def _normalize_label_columns(
+    time_labels: "pd.Series", cohort_labels: "pd.Series", time_name: str, cohort_name: str
+) -> Tuple["pd.Series", "pd.Series"]:
+    """Period and cohort labels in a representation where label arithmetic is exact.
+
+    The estimator differences labels (``g - anticipation``, ``g - 1 -
+    anticipation``, ``t - g``) and looks the results up among the periods, so the
+    invariant is that those operations lose nothing. Each column is first put in
+    ``int64`` or ``float64`` (``_normalize_label_column``). Then, by case:
+
+    - both ``int64``: integer arithmetic, exact;
+    - both ``float64``: every magnitude is below ``2**53``, so integral labels
+      difference exactly (fractional labels are bucketed as the REGISTRY
+      fractional-period Note describes);
+    - one of each, integer magnitudes below ``2**53``: the mixed operation
+      converts the integers to ``float64`` without loss, as above;
+    - one of each, integer magnitudes of ``2**53`` or more: the mixed operation
+      would round them. The floating column is converted to ``int64`` when it is
+      integral (``inf``, the never-treated sentinel of the cohort column, becomes
+      0, which means the same), and the input is refused otherwise.
+    """
+    t = _normalize_label_column(pd.to_numeric(time_labels), time_name)
+    g = _normalize_label_column(pd.to_numeric(cohort_labels), cohort_name)
+    kinds = (t.dtype == np.int64, g.dtype == np.int64)
+    numeric = all(s.dtype in (np.dtype(np.int64), np.dtype(np.float64)) for s in (t, g))
+    if not numeric or kinds[0] == kinds[1]:
+        return t, g
+    int_s, int_name = (t, time_name) if kinds[0] else (g, cohort_name)
+    flt_s, flt_name = (g, cohort_name) if kinds[0] else (t, time_name)
+    if _int_magnitude(int_s) < 2**_FLOAT_LABEL_BITS:
+        return t, g
+    values = flt_s.to_numpy()
+    sentinel = np.isposinf(values) if flt_name == cohort_name else np.zeros(len(values), bool)
+    rest = values[~sentinel]
+    if rest.size and (not np.all(np.isfinite(rest)) or np.any(rest != np.round(rest))):
+        raise ValueError(
+            f"Column '{int_name}' holds integer labels of magnitude 2**53 or more "
+            f"while column '{flt_name}' is floating point with missing or fractional "
+            "values, so relative times cannot be computed exactly. Give both columns "
+            "an integer dtype (0 for never-treated units) or re-index the periods."
+        )
+    converted = pd.Series(
+        np.where(sentinel, 0.0, values).astype(np.int64), index=flt_s.index, name=flt_s.name
+    )
+    return (t, converted) if kinds[0] else (converted, g)
+
+
 def _cohort_label_array(labels: "pd.Series", name: str = "first_treat") -> np.ndarray:
     """Per-unit cohort labels as an ``int64`` or ``float64`` array that compares
-    exactly with the fitted cohort labels (see ``_normalize_label_column``)."""
+    exactly with the fitted cohort labels (see ``_normalize_label_columns``)."""
     return np.asarray(_normalize_label_column(pd.to_numeric(labels), name))
 
 
@@ -664,9 +733,10 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
         df[time] = pd.to_numeric(df[time])
         df[first_treat] = pd.to_numeric(df[first_treat])
         # Labels are differenced below (g - anticipation, g - 1 - anticipation,
-        # t - g): put them in a dtype where that is exact.
-        for _col in (time, first_treat):
-            df[_col] = _normalize_label_column(df[_col], _col)
+        # t - g): put them in a representation where that is exact.
+        df[time], df[first_treat] = _normalize_label_columns(
+            df[time], df[first_treat], time, first_treat
+        )
 
         # Normalize never-treated: inf -> 0 internally, keep track
         df["_never_treated"] = (df[first_treat] == 0) | (df[first_treat] == np.inf)
@@ -1325,7 +1395,7 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             )
 
         if not group_time_effects:
-            raise ValueError(
+            raise _NoEstimableCells(
                 "Could not estimate any group-time effects. "
                 "Check data has sufficient observations."
             )
@@ -1635,11 +1705,41 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             covariates=covariates,
         )
 
-        edid_all = cls(pt_assumption="all", alpha=alpha, **common_kwargs)
-        result_all = edid_all.fit(**fit_kwargs, store_eif=True)
-
-        edid_post = cls(pt_assumption="post", alpha=alpha, **common_kwargs)
-        result_post = edid_post.fit(**fit_kwargs, store_eif=True)
+        # A side with no estimable cell (PT-Post when no cohort has its
+        # g - 1 - anticipation baseline among the periods, say) leaves nothing
+        # to compare: that is an inconclusive pretest, not an error. Any other
+        # failure of a fit propagates.
+        fits: Dict[str, Any] = {}
+        for assumption in ("all", "post"):
+            try:
+                fits[assumption] = cls(pt_assumption=assumption, alpha=alpha, **common_kwargs).fit(
+                    **fit_kwargs, store_eif=True
+                )
+            except _NoEstimableCells:
+                fits[assumption] = None
+        if fits["all"] is None or fits["post"] is None:
+            missing = " and ".join(
+                {"all": "PT-All", "post": "PT-Post"}[a] for a in ("all", "post") if fits[a] is None
+            )
+            warnings.warn(
+                f"Hausman pretest: no group-time effect can be estimated under {missing} "
+                "on this panel (see the cohort warnings above), so there is nothing to "
+                "compare. Returning an inconclusive result.",
+                UserWarning,
+                stacklevel=2,
+            )
+            return HausmanPretestResult(
+                statistic=np.nan,
+                p_value=np.nan,
+                df=0,
+                reject=False,
+                alpha=alpha,
+                att_all=np.nan if fits["all"] is None else fits["all"].att,
+                att_post=np.nan if fits["post"] is None else fits["post"].att,
+                recommendation="inconclusive",
+                gt_details=None,
+            )
+        result_all, result_post = fits["all"], fits["post"]
 
         eif_all = result_all.influence_functions
         eif_post = result_post.influence_functions
@@ -1708,8 +1808,15 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
         # --- Aggregate to post-treatment ES(e) per Theorem A.1 ---
         # Derive cohort fractions from data for proper weights
         all_units_list = sorted(data[unit].unique())
-        unit_cohorts = _cohort_label_array(
-            data.groupby(unit)[first_treat].first().reindex(all_units_list), first_treat
+        # the same label representation the two fits used
+        _, cohort_labels = _normalize_label_columns(
+            data[time], data[first_treat], time, first_treat
+        )
+        unit_cohorts = np.asarray(
+            pd.Series(cohort_labels.to_numpy())
+            .groupby(data[unit].to_numpy())
+            .first()
+            .reindex(all_units_list)
         )
         cohort_fractions: Dict[float, float] = {}
         for g in set(result_all.groups) | set(result_post.groups):

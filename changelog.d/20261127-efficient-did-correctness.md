@@ -45,10 +45,14 @@
   as a baseline (ATT 1.31 against 1.89 on the same panel with every label
   shifted by `2**53`, with no warning). Labels are now normalised on entry to
   `int64` or `float64`: integer labels stay integers and narrow floats are
-  widened (`float32` rounds `g - 1` back to `g` from `2**24`), so a fit does not
-  depend on where the labels start or on their dtype. A floating-point label
-  column with magnitudes beyond its dtype's exact integer range (`2**53` for
-  `float64`, `2**24` for `float32`) raises a `ValueError`.
+  widened (`float32` rounds `g - 1` back to `g` from `2**24`), and an integer
+  period column of magnitude `2**53` or more beside a float cohort column is
+  reconciled to integers (it put a period one event-study horizon early). A fit
+  does not depend on where the labels start or on their dtype. Labels that
+  cannot be made exact raise a `ValueError`: a floating-point column beyond its
+  dtype's exact integer range (`2**53` for `float64`, `2**24` for `float32`),
+  integer labels of magnitude `2**62` or more, and huge integer labels beside
+  fractional or missing float labels.
 
 - **`EfficientDiD.hausman_pretest` no longer depends on PT-All being exactly
   efficient in the sample.** The variance of the PT-Post minus PT-All contrast
@@ -71,7 +75,8 @@
   pretest then contrasted event studies of different cohorts (on a panel with
   one missing period and cohort effects of 6 and 2 the contrast was 1.9 where
   PT-All held). It now aggregates only the group-time cells both fits estimate
-  and warns, naming the cohorts left out.
+  and warns, naming the cohorts left out; when one side can estimate nothing it
+  returns the inconclusive result with a warning instead of raising.
 
 ### Behavioral Changes
 - **`EfficientDiD` results change.** Under PT-All, point estimates and standard
