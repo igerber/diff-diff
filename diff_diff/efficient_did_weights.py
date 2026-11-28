@@ -483,8 +483,8 @@ def compute_efficient_weights(
     exact inverse, pseudoinverse + per-cell warning when the condition number
     exceeds ``cond_threshold``. With ``omega_ridge > 0``, solves the
     ridge-regularized system ``(Omega* + lam * max(trace/H, 0) * I) x = 1``
-    instead - numerically stable on the singular Omega* produced by PT-All's
-    telescoping moments (see ``OMEGA_RIDGE_DEFAULT`` in
+    instead - numerically stable on a badly conditioned or singular Omega*
+    (see ``OMEGA_RIDGE_DEFAULT`` in
     ``efficient_did_covariates``) - and emits no per-cell warning (the
     estimator consolidates ill-conditioning into one fit-level warning). The
     condition number is still computed and returned for diagnostics either

@@ -31,17 +31,19 @@ from diff_diff.linalg import solve_ols
 
 # Default ridge for the Omega* inversion (see ``compute_per_unit_weights`` /
 # ``compute_efficient_weights``). Under PT-All the overidentified moment set
-# contains telescoping near-duplicate moments, so sample Omega* is numerically
-# singular (cond ~1e17-1e22 on realistic panels); the legacy pseudoinverse sits
-# on the rcond-cutoff cliff, where any last-digit change to Omega* (BLAS
-# reordering, platform change, 1-ulp data perturbation) moves per-cell weights
-# and ATT(g,t) at the ~1e-2 relative level. The ridge
-# ``Omega + lam * max(trace/H, 0) * I`` damps the statistically-null
-# directions smoothly: 1-ulp per-cell stability improves from ~1e-4 to ~1e-9
-# at this default, while overall-ATT bias/RMSE/coverage are unchanged
-# (Monte Carlo, see REGISTRY.md). Calibrated 2026-07 against 1-ulp stability
-# (target <=1e-6, achieved ~3e-9) and the HRS Table 6 anchors (all within the
-# published-value tolerance at every candidate lambda).
+# makes the kernel-smoothed Omega*(X) badly conditioned (per-unit condition
+# numbers with median ~1e5 and maximum ~1e11 at n=500), and pre-treatment
+# cells hold one exactly degenerate pair. An unregularised inverse or
+# pseudoinverse is then sensitive to last-digit changes in Omega* (BLAS
+# reordering, platform change, 1-ulp data perturbation). The ridge
+# ``Omega + lam * max(trace/H, 0) * I`` damps the weakly identified
+# directions smoothly: 1-ulp per-cell stability is ~1e-10 at this default
+# against ~2e-8 without it, while overall-ATT bias/RMSE/coverage are
+# unchanged (Monte Carlo, see REGISTRY.md). Calibrated 2026-07 against 1-ulp
+# stability (target <=1e-6) and the HRS Table 6 anchors, on a moment set that
+# still stacked one never-treated moment per baseline and was numerically
+# singular (cond ~1e17-1e22); re-measured 2026-11 on the single never-treated
+# moment by benchmarks/python/edid_omega_conditioning.py, figures above.
 OMEGA_RIDGE_DEFAULT = 1e-6
 
 # ---------------------------------------------------------------------------
@@ -1770,9 +1772,9 @@ def compute_per_unit_weights(
 
     With ``omega_ridge = 0`` (this helper's default), runs the legacy per-unit
     loop: exact inverse, falling back to a pseudoinverse when the condition
-    number exceeds ``cond_threshold``. On the numerically singular Omega*
-    produced by PT-All's telescoping moments, that pseudoinverse is
-    cutoff-cliff sensitive (see ``OMEGA_RIDGE_DEFAULT``). With
+    number exceeds ``cond_threshold``. On the badly conditioned Omega*(X)
+    that PT-All's overidentified moments produce, that path is sensitive to
+    last-digit changes (see ``OMEGA_RIDGE_DEFAULT``). With
     ``omega_ridge > 0``, uses the batched ridge solve
     ``(Omega_i + lam * max(trace/H, 0) * I) x = 1`` instead - numerically
     stable and vectorized over units. The estimator passes its

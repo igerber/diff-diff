@@ -343,15 +343,15 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
     omega_ridge : float, default ``OMEGA_RIDGE_DEFAULT`` (1e-6)
         Relative ridge for the Omega* inversion behind the efficient
         weights: solves ``(Omega* + omega_ridge * max(trace/H, 0) * I) x = 1``
-        instead of inverting the numerically singular Omega* that PT-All's
-        telescoping overidentified moments produce. Stabilizes per-cell
-        ATT(g,t) against floating-point-level input/BLAS changes (1-ulp
-        stability ~1e-9 vs ~1e-4 for the legacy pseudoinverse) without
-        changing overall-ATT bias/RMSE/coverage (see REGISTRY.md).
-        ``omega_ridge=0`` restores the exact legacy inv/pinv code path
-        bit-for-bit - including its per-cell condition-number warnings and
-        the slow O(n^2 H^2) conditional-Omega* loops, so expect the legacy
-        runtime as well.
+        instead of inverting Omega* directly. With covariates the
+        kernel-smoothed Omega*(X) that PT-All's overidentified moments
+        produce is badly conditioned, and pre-treatment cells hold one
+        exactly degenerate pair. Stabilizes per-cell ATT(g,t) against
+        floating-point-level input/BLAS changes (1-ulp stability ~1e-10 vs
+        ~2e-8 without it) without changing overall-ATT bias/RMSE/coverage
+        (see REGISTRY.md). ``omega_ridge=0`` selects the unregularised
+        inv/pinv code path - including its per-cell condition-number
+        warnings and the slow O(n^2 H^2) conditional-Omega* loops.
 
     Examples
     --------
@@ -1001,8 +1001,9 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                 # moment, collapsing pre-treatment placebos to a
                 # deterministic 0 and silently disabling the pre-trend
                 # diagnostic. Dropping the pair restores data-driven
-                # placebos. NOT applied at omega_ridge=0 (bit-identical
-                # legacy behavior).
+                # placebos. NOT applied at omega_ridge=0, whose
+                # pre-treatment cells therefore go through the
+                # pseudoinverse (TODO.md tracks dropping it there too).
                 if self.omega_ridge > 0 and pairs:
                     pairs = [(gp, tpre) for gp, tpre in pairs if not (gp == g and tpre == t)]
 
@@ -1274,9 +1275,9 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                 f"{len(_ill_conditioned_cells)} of {len(stored_cond)} (g, t) cells "
                 f"(max cond {_max_cond:.2e} at (g={_max_g}, t={_max_t})); the "
                 f"omega_ridge={self.omega_ridge:g} regularization handled these "
-                f"cells (expected under PT-All, whose overidentified moment set "
-                f"contains telescoping near-duplicate moments). Set omega_ridge=0 "
-                f"to restore the legacy pseudoinverse path.",
+                f"cells (their moments are collinear, as with duplicated or "
+                f"perfectly correlated periods). Set omega_ridge=0 for the "
+                f"unregularised pseudoinverse path.",
                 UserWarning,
                 stacklevel=2,
             )

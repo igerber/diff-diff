@@ -642,9 +642,10 @@ class TestOmegaRidge:
     def _duplicated_period_panel(n_units=120, seed=11):
         """Panel where period 3 duplicates period 2 exactly.
 
-        The never-treated moments for t_pre=2 and t_pre=3 become identical,
-        so every overidentified cell's Omega* is exactly singular
-        (cond > 1e12) WITHOUT being the all-zero matrix.
+        The same-cohort moments for t_pre=2 and t_pre=3 become identical
+        (the cohort adopts at 5, so both are valid baselines for it), so
+        every overidentified cell's Omega* is exactly singular (cond > 1e12)
+        WITHOUT being the all-zero matrix.
         """
         rng = np.random.default_rng(seed)
         n_periods = 6
@@ -1022,7 +1023,10 @@ class TestFusedConditionalPath:
     def test_one_ulp_stability_conditional(self):
         """THE stability contract: a 1-ulp outcome perturbation moves
         per-cell and event-study ATTs and SEs by <= 1e-6 relative under the
-        default ridge (the legacy pseudoinverse path moves ~1e-4)."""
+        default ridge. (Without the ridge the same perturbation moved cells
+        by ~1e-4 on the moment set this contract was written for, which
+        stacked one never-treated moment per baseline, and moves them by
+        ~2e-8 on the current one.)"""
         df = self._cov_df()
         fit_kwargs = dict(covariates=["x1", "x2"])
         with warnings.catch_warnings():

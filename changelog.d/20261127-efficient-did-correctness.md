@@ -1,0 +1,53 @@
+### Fixed
+- **`EfficientDiD` under `pt_assumption="all"` now combines its moments with the
+  efficient weights, and `EfficientDiD.hausman_pretest` has its nominal size.**
+  The estimator stacked one never-treated moment per baseline period. Those
+  moments are all the same long difference-in-differences against the first
+  period, and the covariance formula applied to them (Eq 3.12 of Chen,
+  Sant'Anna & Xie 2025) omits the cross-covariance between their two
+  never-treated terms, so the weight matrix was wrong wherever a never-treated
+  comparison entered. Point estimates stayed consistent, but the weights were
+  not the efficient ones, and the Hausman pretest, which relies on that
+  efficiency, was miscalibrated: on simulated panels where PT-All holds (three
+  periods, one cohort, independent errors) its statistic averaged 0.667 where 1
+  is expected and a 5% test rejected 1.7% of the time. The never-treated
+  comparison now enters as a single moment, for which the formula is exact. On
+  the paper's HRS application the fit reproduces Table 6 to rounding (worst
+  cell 0.0019 published standard errors; 0.0257 before).
+- **`EfficientDiD` standard errors with `covariates=` no longer grow with the
+  size of the effect.** Per-unit scores were centred on the scalar ATT where
+  the paper's Eq 3.10 subtracts `(G_g / pi_g) ATT(g, t)`. The two centrings
+  share a mean but differ unit by unit, adding `ATT^2 (1 - pi_g) / pi_g` to the
+  variance: on a noiseless constant-effect panel with an ATT of 2 and 100 + 100
+  units the standard error was 0.1414 where the no-covariate fit and
+  `CallawaySantAnna(estimation_method="dr")` give 0; with an ATT of 10 and unit
+  noise, 0.72 against 0.21. Analytical and bootstrap standard errors, event-study
+  and group aggregates and the Hausman pretest were all affected, under PT-All
+  and PT-Post. Point estimates were not.
+- **`EfficientDiD` no longer estimates a cohort that has no pre-treatment
+  period under `pt_assumption="all"`.** A cohort with
+  `g - anticipation <=` the first period has no untreated baseline. PT-Post
+  already dropped such a cohort with a warning; PT-All fitted it against a
+  baseline that was not one and returned estimates with no warning (near 0
+  against a true effect of 2 in a probe). It is now dropped with a
+  `UserWarning` in the same way, and the Hausman pretest compares the same
+  cohorts on both sides on a regular panel.
+- **Unsigned period or cohort labels in `EfficientDiD`.** `first_treat - anticipation`
+  and `time - first_treat` wrapped around for unsigned integer columns, which
+  bypassed the cohort guards and let an already anticipating cohort serve as a
+  comparison (ATT 1.624 with `uint64` labels against 0.639 with `int64` in a
+  probe). Unsigned columns are converted to signed integers on entry.
+
+### Behavioral Changes
+- **`EfficientDiD` results change.** Under PT-All, point estimates and standard
+  errors move slightly on every path (a 300-unit, 10-period example: ATT 1.9808
+  to 1.9797, SE 0.0366 to 0.0362); PT-Post point estimates do not move. With
+  `covariates=`, standard errors change under both assumptions, typically
+  falling, and by more the larger the effect. `results.efficient_weights`
+  vectors are shorter and start with the never-treated moment.
+  `hausman_pretest` statistics change, so its `recommendation` and the
+  parallel-trends verdict `DiagnosticReport` derives from it can change; the
+  pretest returns a NaN statistic when PT-All and PT-Post coincide. A cohort
+  with no pre-treatment period contributes no cells under PT-All. Results and
+  design locks saved by an earlier release keep their old numbers until they
+  are refitted or re-run.

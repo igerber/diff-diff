@@ -180,7 +180,17 @@ class EfficientDiDResults(BaseResults, AggregationMixin):
     group_effects : dict, optional
         ``{group: effect_dict}``
     efficient_weights : dict, optional
-        ``{(g, t): ndarray}`` — diagnostic: weight vector per target.
+        ``{(g, t): ndarray}`` — diagnostic: weight vector per target. Under
+        PT-All the first entry is the weight on the never-treated moment (the
+        long difference-in-differences against the first period) and the
+        rest follow the finite comparison cohorts in ascending order, each
+        with its baselines in ascending order; a cell with one entry is
+        just-identified. This layout holds for fits made from the release
+        that introduced the single never-treated moment on; a result saved by
+        an earlier release keeps its longer vector (one never-treated entry
+        per baseline) and its old inference, since post-fit ``aggregate()``
+        recomputes from the stored influence functions. Refit to pick up the
+        corrections.
     omega_condition_numbers : dict, optional
         ``{(g, t): float}`` — diagnostic: Omega* condition numbers.
     cluster_name : str or None
