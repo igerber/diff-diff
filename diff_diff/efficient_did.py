@@ -34,6 +34,7 @@ from diff_diff.efficient_did_aggregation import (
     _cluster_aggregate,
     _compute_se_from_eif,
     _EfficientAggregationMixin,
+    overall_att_cells,
 )
 from diff_diff.efficient_did_bootstrap import (
     EDiDBootstrapResults,
@@ -132,6 +133,7 @@ def _build_edid_aggregation_kit(
     anticipation: int,
     bootstrap_results: Optional[EDiDBootstrapResults] = None,
     score_scale: Optional[float] = None,
+    overall_cells: Optional[List[Tuple[Any, Any]]] = None,
 ) -> Optional[AggregationKit]:
     """Bundle the retained EIF payload + bookkeeping for post-fit aggregate().
 
@@ -191,6 +193,9 @@ def _build_edid_aggregation_kit(
             "df_survey": df_survey,
             # outcome magnitude for the roundoff guard on re-aggregated scores
             "score_scale": score_scale,
+            # the cells the stored overall ATT was built from (aggregate("total")
+            # counts these; absent on kits saved by earlier releases)
+            "overall_cells": None if overall_cells is None else list(overall_cells),
         },
         influence=eif_by_gt,
         alpha=alpha,
@@ -1088,21 +1093,26 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             # the CallawaySantAnna implementation. Users filter to t >= g for
             # post-treatment effects; pre-treatment cells are clearly labeled by
             # their (g, t) coordinates in the results object.
+            _cohort_pairs: Optional[List[Tuple[Any, Any]]] = None
             for t in time_periods:
                 # Skip period_1 — it's the universal reference baseline,
                 # not a target period
                 if t == period_1:
                     continue
 
-                # Enumerate valid comparison pairs
-                pairs = enumerate_valid_triples(
-                    target_g=g,
-                    treatment_groups=treatment_groups,
-                    time_periods=time_periods,
-                    period_1=period_1,
-                    pt_assumption=self.pt_assumption,
-                    anticipation=self.anticipation,
-                )
+                # Valid comparison pairs: the same list for every period of a
+                # cohort (it depends on g only under PT-Post and on nothing under
+                # PT-All), so it is enumerated once per cohort.
+                if _cohort_pairs is None:
+                    _cohort_pairs = enumerate_valid_triples(
+                        target_g=g,
+                        treatment_groups=treatment_groups,
+                        time_periods=time_periods,
+                        period_1=period_1,
+                        pt_assumption=self.pt_assumption,
+                        anticipation=self.anticipation,
+                    )
+                pairs = list(_cohort_pairs)
 
                 # Filter out comparison pairs with zero survey weight
                 if unit_level_weights is not None and pairs:
@@ -1600,6 +1610,7 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             resolved_survey_unit=self._unit_resolved_survey,
             df_survey=_survey_df_post_overall,
             score_scale=self._score_scale,
+            overall_cells=overall_att_cells(group_time_effects, self.anticipation),
             alpha=self.alpha,
             anticipation=self.anticipation,
             bootstrap_results=bootstrap_results,

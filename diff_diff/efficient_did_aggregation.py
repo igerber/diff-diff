@@ -102,6 +102,25 @@ def _compute_se_from_eif(
     return float(np.sqrt(np.mean(eif**2) / n_units))
 
 
+def overall_att_cells(
+    group_time_effects: Dict[Tuple[Any, Any], Dict[str, Any]], anticipation: int
+) -> List[Tuple[Any, Any]]:
+    """The group-time cells that enter the overall ATT: post-anticipation
+    (``t >= g - anticipation``, compared exactly) with a finite effect.
+
+    The single definition: the overall aggregate uses it, and a fit records its
+    result in the aggregation kit, so that anything derived from the overall
+    ATT afterwards (``aggregate("total")``) counts the cells that estimate was
+    actually built from instead of re-deriving the set.
+    """
+    return [
+        (g, t)
+        for (g, t) in group_time_effects
+        if exact_label(t) >= label_minus(g, anticipation)
+        and np.isfinite(group_time_effects[(g, t)]["effect"])
+    ]
+
+
 class _EfficientAggregationMixin:
     """EIF-based aggregation methods shared by the fit (overall) and post-fit paths.
 
@@ -309,12 +328,7 @@ class _EfficientAggregationMixin:
             Cohort assignment for each unit.
         """
         # Filter to post-treatment effects
-        keepers = [
-            (g, t)
-            for (g, t) in group_time_effects
-            if exact_label(t) >= label_minus(g, self.anticipation)
-            and np.isfinite(group_time_effects[(g, t)]["effect"])
-        ]
+        keepers = overall_att_cells(group_time_effects, self.anticipation)
         if not keepers:
             return np.nan, np.nan
 

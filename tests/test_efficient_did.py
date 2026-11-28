@@ -802,6 +802,63 @@ class TestLargeIntegerLabels:
         assert res.att == pytest.approx(ref.att, rel=1e-12)
         assert res.se == pytest.approx(ref.se, rel=1e-12)
 
+    @staticmethod
+    def _decimal_anticipation_panel():
+        """Cohort 0.1 with one anticipation period and a period labelled -0.9.
+        In float64 ``0.1 - 1`` is the label ``-0.9`` itself, so native
+        arithmetic counts that period as post-anticipation; the stored 0.1 is a
+        hair above one tenth, so exactly it is not."""
+        rng = np.random.default_rng(1)
+        rows = []
+        for i in range(120):
+            g = 0.1 if i < 60 else 0.0
+            for t in (-2.0, -0.9, 0.1, 1.1):
+                y = rng.normal() + (3.0 if g and t >= 0.1 else 0.0)
+                rows.append({"unit": i, "time": t, "first_treat": g, "y": y})
+        return pd.DataFrame(rows)
+
+    @pytest.mark.parametrize("n_bootstrap", [0, 49], ids=["analytical", "bootstrap"])
+    def test_total_counts_the_cells_its_att_was_built_from(self, n_bootstrap):
+        """``aggregate("total")`` is the stored overall ATT times a count of
+        treated observations. The count has to come from the cells that ATT
+        averaged, which a fit now records, not from re-deriving the set."""
+        import pickle
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            res = EfficientDiD(anticipation=1, n_bootstrap=n_bootstrap, seed=4).fit(
+                self._decimal_anticipation_panel(), **_KW
+            )
+            res = pickle.loads(pickle.dumps(res))
+            total = res.aggregate("total").to_dataframe().iloc[0]
+        cells = res._aggregation_kit.bookkeeping["overall_cells"]
+        assert [(float(g), float(t)) for g, t in cells] == [(0.1, 0.1), (0.1, 1.1)]
+        assert total["n"] == 120
+        assert total["att"] == pytest.approx(120 * res.att, rel=1e-12)
+        assert total["se"] == pytest.approx(120 * res.se, rel=1e-12)
+
+    def test_total_of_a_result_saved_by_an_earlier_release_keeps_its_count(self):
+        """A kit saved before the cells were recorded: its overall ATT was built
+        with native label arithmetic, under which the -0.9 period is
+        post-anticipation (three cells, 180 treated observations). Recounting
+        with the exact rule would scale that ATT by 120."""
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            res = EfficientDiD(anticipation=1).fit(self._decimal_anticipation_panel(), **_KW)
+            del res._aggregation_kit.bookkeeping["overall_cells"]  # as an older kit
+            total = res.aggregate("total").to_dataframe().iloc[0]
+        assert total["n"] == 180
+        assert total["att"] == pytest.approx(180 * res.att, rel=1e-12)
+
+    def test_total_is_unchanged_on_ordinary_labels(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            res = EfficientDiD(anticipation=1).fit(self._shifted(0), **_KW)
+            recorded = res.aggregate("total").to_dataframe()
+            del res._aggregation_kit.bookkeeping["overall_cells"]
+            legacy = res.aggregate("total").to_dataframe()
+        pd.testing.assert_frame_equal(recorded, legacy)
+
     def test_labels_near_the_int64_limit_are_handled_exactly(self):
         """Label differences are taken on Python integers, so a shift of 2**62
         leaves nothing to overflow."""

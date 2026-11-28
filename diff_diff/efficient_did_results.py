@@ -32,7 +32,6 @@ from diff_diff.results_base import (
     _require_fit_alpha,
     build_event_study_surface,
 )
-from diff_diff.utils import exact_label, label_minus
 
 if TYPE_CHECKING:
     from diff_diff.efficient_did_bootstrap import EDiDBootstrapResults
@@ -598,16 +597,19 @@ class EfficientDiDResults(BaseResults, AggregationMixin):
                 "DEFERRED.md. For an unweighted clustered fit, cluster= "
                 "(without survey_design) supports totals."
             )
-        support = 0.0
-        n_keepers = 0
-        for (g, t), cell in bk["group_time_effects"].items():
-            if exact_label(t) < label_minus(g, kit.anticipation):
-                continue
-            if not np.isfinite(float(cell["effect"])):
-                continue
-            support += float(cell["n_treated"])
-            n_keepers += 1
-        mass = support if n_keepers > 0 else float(np.nan)
+        # The mass has to be the mass of the cells self.att was built from. A
+        # fit records them (overall_att_cells). A kit saved by an earlier
+        # release has no record; that release selected the cells with native
+        # label arithmetic, which is reproduced here so that a reloaded total
+        # still matches the ATT stored beside it.
+        cells = bk["group_time_effects"]
+        recorded = bk.get("overall_cells")
+        if recorded is None:
+            recorded = [(g, t) for (g, t) in cells if not (t < g - kit.anticipation)]
+        # (the finite-effect filter is part of the selection either way)
+        keepers = [gt for gt in recorded if gt in cells and np.isfinite(float(cells[gt]["effect"]))]
+        support = float(sum(float(cells[gt]["n_treated"]) for gt in keepers))
+        mass = support if len(keepers) > 0 else float(np.nan)
         return build_total_relay_row(
             mass=mass,
             att=self.att,

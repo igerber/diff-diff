@@ -44,9 +44,12 @@
   two rounded steps could match a period it was not equal to (ATT -7.84 with
   `p = 0` in a probe). Every label difference and cross-column comparison is now
   computed on exact numbers (`diff_diff.utils.exact_label` and companions), so a
-  fit does not depend on the label dtype, or on where the labels start as long
-  as treatment periods stay positive. Ordinary labels, decimals included, are
-  unaffected. A floating-point label column beyond its dtype's exact integer
+  fit does not depend on the label dtype, or on a relabelling that preserves the
+  exact differences between labels and keeps treatment periods positive (adding
+  an integer to integer labels, for instance). Ordinary labels, decimals
+  included, are unaffected. `aggregate("total")` counts the cells its ATT was
+  built from, which a fit now records; a result saved by an earlier release
+  keeps the count that matches its stored ATT. A floating-point label column beyond its dtype's exact integer
   range (`2**53` for `float64`, `2**24` for `float32`) raises a `ValueError`,
   as does a missing or infinite period label.
 - **`EfficientDiD.hausman_pretest` no longer depends on PT-All being exactly
