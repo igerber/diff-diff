@@ -516,35 +516,59 @@ class TestCohortWithoutPreTreatmentPeriod:
         }
 
 
-class TestLabelDifferenceExactness:
-    """``_differences_are_exact`` decides whether ``float64`` label arithmetic can
-    be trusted; it uses an error-free transformation, not a size threshold."""
+class TestLabelArithmeticSafety:
+    """``_label_arithmetic_is_safe`` decides whether ``float64`` label arithmetic
+    makes the decisions exact arithmetic would (event-time buckets, baseline
+    lookups). It works from the exact rounding error of each difference, not
+    from a size threshold."""
+
+    @staticmethod
+    def _safe(periods, cohorts, anticipation=0):
+        from diff_diff.efficient_did import _label_arithmetic_is_safe
+
+        return _label_arithmetic_is_safe(np.array(periods), np.array(cohorts), anticipation)
 
     def test_ordinary_labels(self):
-        from diff_diff.efficient_did import _differences_are_exact
+        assert self._safe(np.arange(1.0, 20.0), [3.0, 7.0, 11.0])
+        assert self._safe([2019.0, 2020.0, 2021.0, 2022.0], [2021.0], anticipation=1)
+        assert self._safe([0.5, 1.0, 1.5, 2.0], [1.5])
 
-        assert _differences_are_exact(np.arange(1.0, 20.0), np.array([3.0, 7.0, 11.0]))
-        assert _differences_are_exact(np.array([0.5, 1.25, 2.0]), np.array([0.75]))
-        assert _differences_are_exact(np.array([2024.0, 2025.0]), np.array([2019.0]))
+    def test_decimal_labels_round_harmlessly(self):
+        """0.1 - 2 is not exact in binary, but -1.9 is nowhere near an integer:
+        the bucket is -1 either way."""
+        from diff_diff.efficient_did import _difference_with_error
+
+        d, err = _difference_with_error(np.array([0.1]), np.array([2.0]))
+        assert err[0, 0] != 0.0 and int(d[0, 0]) == -1
+        assert self._safe([0.1, 1.0, 2.0, 3.0], [2.0])
+        assert self._safe([0.1, 0.2, 0.3, 0.7], [0.3], anticipation=1)
 
     def test_large_but_safe_labels(self):
-        from diff_diff.efficient_did import _differences_are_exact
-
         base = 2.0**52
-        assert _differences_are_exact(base + np.arange(6.0), np.array([base + 2.0]))
+        assert self._safe(base + np.arange(6.0), [base + 2.0])
 
-    def test_differences_that_round(self):
-        from diff_diff.efficient_did import _differences_are_exact
+    def test_a_difference_rounded_onto_an_integer_is_unsafe(self):
+        assert not self._safe([-(2.0**53) + 2.0], [7.0])
+        assert not self._safe([-(2.0**51) + 0.25], [2.0**51])
 
-        assert not _differences_are_exact(np.array([-(2.0**53) + 2.0]), np.array([7.0]))
-        assert not _differences_are_exact(np.array([-(2.0**51) + 0.25]), np.array([2.0**51]))
-        # 2**40 + 2**-12 is exact, but adding another 2**40 needs a 54th bit
-        assert not _differences_are_exact(np.array([2.0**40 + 2.0**-12]), np.array([-(2.0**40)]))
+    def test_a_baseline_rounded_onto_a_period_is_unsafe(self):
+        """With g = 2**53 + 2, g - 1 rounds to 2**53, which is a period (g - 2):
+        the baseline lookup would find a period that is not g - 1. Both
+        event-time differences are exact, so only the baseline rule sees it."""
+        from diff_diff.efficient_did import _difference_with_error
 
-    def test_overflow_is_not_exact(self):
-        from diff_diff.efficient_did import _differences_are_exact
+        g = 2.0**53 + 2.0
+        periods = np.array([g - 2.0, g])
+        d, err = _difference_with_error(periods, np.array([g]))
+        assert np.all(err == 0.0)
+        assert not self._safe(periods, [g])
 
-        assert not _differences_are_exact(np.array([1e308]), np.array([-1e308]))
+    def test_overflow_is_unsafe(self):
+        assert not self._safe([-1e308], [1e308])
+
+    def test_empty_inputs(self):
+        assert self._safe([], [3.0])
+        assert self._safe([1.0, 2.0], [])
 
 
 class TestLargeIntegerLabels:
@@ -731,9 +755,9 @@ class TestLargeIntegerLabels:
             for t in (-(2.0**51), -(2.0**51) + 0.25, 2.0**51, 2.0**51 + 1.0):
                 rows.append({"unit": i, "time": t, "first_treat": g, "y": rng.normal()})
         df = pd.DataFrame(rows)
-        with pytest.raises(ValueError, match="cannot be computed exactly in floating point"):
+        with pytest.raises(ValueError, match="cannot be computed reliably in floating point"):
             EfficientDiD().fit(df, **_KW)
-        with pytest.raises(ValueError, match="cannot be computed exactly in floating point"):
+        with pytest.raises(ValueError, match="cannot be computed reliably in floating point"):
             EfficientDiD.hausman_pretest(df, **_KW)
 
     @pytest.mark.parametrize("bad", [-2.0, -np.inf, np.nan], ids=["negative", "-inf", "missing"])
@@ -759,21 +783,40 @@ class TestLargeIntegerLabels:
         with pytest.raises(ValueError, match="every period label must be a finite number"):
             EfficientDiD().fit(df, **_KW)
 
-    def test_ordinary_fractional_labels_are_still_accepted(self):
-        """Half-period labels of ordinary size difference exactly."""
-        df = _panel_with_cohorts([3, 0], n_periods=6, n_per_group=30, seed=6)
-        df["time"] = df["time"] / 2.0
-        df["first_treat"] = df["first_treat"] / 2.0
+    @pytest.mark.parametrize("divisor", [2.0, 10.0], ids=["halves", "tenths"])
+    def test_ordinary_fractional_labels_are_still_accepted(self, divisor):
+        """Halves difference exactly; tenths do not (0.1 has no finite binary
+        expansion) but round nowhere near a bucket boundary. Both fit, and give
+        the cells the integer-labelled panel gives."""
+        base_df = _panel_with_cohorts([3, 0], n_periods=6, n_per_group=30, seed=6)
+        df = base_df.copy()
+        df["time"] = df["time"] / divisor
+        df["first_treat"] = df["first_treat"] / divisor
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             res = EfficientDiD().fit(df, **_KW)
         assert np.isfinite(res.att) and res.se > 0
         assert all(isinstance(g, float) for g, _ in res.group_time_effects)
+        assert len(res.group_time_effects) == 5
+
+    def test_a_decimal_first_period_is_accepted(self):
+        """Periods 0.1, 1, 2, 3 with a cohort at 2: every difference from 0.1
+        rounds, none onto an integer."""
+        base_df = _panel_with_cohorts([3, 0], n_periods=4, n_per_group=30, seed=6)
+        df = base_df.copy()
+        df["time"] = df["time"].map({1: 0.1, 2: 1.0, 3: 2.0, 4: 3.0})
+        df["first_treat"] = df["first_treat"].map({3: 2.0, 0: 0.0})
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            res = EfficientDiD().fit(df, **_KW)
+            ref = EfficientDiD().fit(base_df, **_KW)
+        assert res.att == pytest.approx(ref.att, rel=1e-12)
+        assert res.se == pytest.approx(ref.se, rel=1e-12)
 
     def test_mixed_labels_that_cannot_be_made_exact_raise(self):
         df = self._mixed(True)
         df["first_treat"] = np.where(df["first_treat"] > 0, 3.5, 0.0)  # fractional cohort
-        with pytest.raises(ValueError, match="cannot be computed exactly in floating point"):
+        with pytest.raises(ValueError, match="cannot be computed reliably in floating point"):
             EfficientDiD().fit(df, **_KW)
 
     def test_integer_labels_whose_differences_could_overflow_raise(self):
@@ -904,12 +947,16 @@ class TestRoundoffScores:
         res, messages = self._fit(
             df, covariates, pt_assumption=pt, n_bootstrap=n_bootstrap, seed=42
         )
+        # one warning, from the inference path whose results are published
         roundoff = [m for m in messages if "floating-point roundoff" in m]
         assert len(roundoff) == 1
-        # (a cell whose standard error is exactly 0 already, such as a PT-Post
-        # baseline cell, is not counted: it needs no gate)
-        n_cells = len(res.group_time_effects)
-        assert f"of {n_cells} group-time cells and the overall ATT" in roundoff[0]
+        if n_bootstrap == 0:
+            # (a cell whose standard error is exactly 0 already, such as a PT-Post
+            # baseline cell, is not counted: it needs no gate)
+            n_cells = len(res.group_time_effects)
+            assert f"of {n_cells} group-time cells and the overall ATT" in roundoff[0]
+        else:
+            assert roundoff[0].startswith("Bootstrap: no sampling variation in")
 
         truth = effects[0][1]
         for (g, t), cell in res.group_time_effects.items():
@@ -1140,6 +1187,21 @@ class TestRoundoffScores:
         for row in rows:
             assert np.isnan(row["se"])
             assert_nan_inference(row)
+
+    def test_bootstrap_residue_is_reported_by_the_bootstrap(self):
+        """Two cohorts with different effects whose bootstrap contributions
+        cancel: the analytical overall SE is real (estimated cohort shares), the
+        fixed-weight bootstrap one is residue. The warning has to come from the
+        path whose inference is published, and name the overall ATT."""
+        df = _deterministic_panel([(3, 6.0), (5, 2.0), (0, 0.0)])
+        analytical, a_msgs = self._fit(df, True)
+        boot, b_msgs = self._fit(df, True, n_bootstrap=199, seed=7)
+        assert analytical.se > 0.01 and np.isfinite(analytical.p_value)
+        assert np.isnan(boot.se) and np.isnan(boot.p_value)
+        from_boot = [m for m in b_msgs if m.startswith("Bootstrap: no sampling variation in")]
+        assert len(from_boot) == 1 and "overall ATT" in from_boot[0]
+        assert not [m for m in b_msgs if m.startswith("No sampling variation in")]
+        assert len([m for m in a_msgs if m.startswith("No sampling variation in")]) == 1
 
     def test_results_saved_without_a_score_scale_still_aggregate(self):
         """A result pickled by an earlier release has no ``score_scale`` in its
@@ -2049,6 +2111,39 @@ class TestHausmanPretest:
         df = self._gap_panel()
         with pytest.raises(ValueError, match="2\\*\\*62"):
             EfficientDiD.hausman_pretest(df.assign(time=df["time"] + 2**62), **_KW)
+
+    def test_outcomes_a_fit_discards_do_not_decide_the_pretest(self):
+        """``control_group="last_cohort"`` drops the periods from the last
+        cohort's adoption on. Setting the outcomes of that discarded period to
+        1e15 changes neither fit, and must not change the pretest: taken into the
+        outcome scale, it made the real contrast look like roundoff
+        (H = 26.4 became an inconclusive result)."""
+        rng = np.random.default_rng(12)
+        rows = []
+        for i in range(240):
+            g = 3 if i < 120 else 4
+            level = rng.normal()
+            for t in range(1, 5):
+                # a violation of PT-All between periods 1 and 2 for cohort 3
+                y = level + rng.normal(0, 0.5) + (1.0 if g == 3 and t >= 2 else 0.0)
+                if t >= g:
+                    y += 2.0
+                rows.append({"unit": i, "time": t, "first_treat": g, "y": y})
+        df = pd.DataFrame(rows)
+        changed = df.copy()
+        changed.loc[changed["time"] == 4, "y"] = 1e15
+        results = []
+        for frame in (df, changed):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                results.append(
+                    EfficientDiD.hausman_pretest(frame, control_group="last_cohort", **_KW)
+                )
+        base, other = results
+        assert np.isfinite(base.statistic) and base.df >= 1
+        assert base.reject and base.recommendation == "pt_post"
+        assert other.statistic == base.statistic and other.p_value == base.p_value
+        assert other.df == base.df and other.recommendation == base.recommendation
 
     def test_regular_panel_has_no_cohort_mismatch_warning(self):
         df = _panel_with_cohorts([3, 5, 0], n_periods=6, n_per_group=40, seed=2)

@@ -80,9 +80,8 @@ def _warn_roundoff_rows(notes: List[str], row: str) -> None:
         return
     warnings.warn(
         f"No sampling variation in {len(notes)} {row}(s): the standard error there is "
-        "floating-point roundoff relative to the outcome scale. It is reported as 0, "
-        "or NaN under the bootstrap, and the t-statistic, p-value and confidence "
-        "interval are NaN.",
+        "floating-point roundoff relative to the outcome scale. It is reported as 0 "
+        "and the t-statistic, p-value and confidence interval as NaN.",
         UserWarning,
         stacklevel=3,
     )
@@ -462,7 +461,8 @@ class EfficientDiDResults(BaseResults, AggregationMixin):
                 cluster_indices=bk["cluster_indices"],
                 n_clusters=bk["n_clusters"],
             )
-            _warn_roundoff_rows(agg._roundoff_notes, "group effect")
+            if boot_replay is None:  # else the bootstrap's own inference is published
+                _warn_roundoff_rows(agg._roundoff_notes, "group effect")
             if boot_replay is not None:
                 # Same applier as fit-time (clears each row's df_used, so
                 # _group_effects_to_aggregation publishes an all-NaN df).
@@ -481,7 +481,8 @@ class EfficientDiDResults(BaseResults, AggregationMixin):
             cluster_indices=bk["cluster_indices"],
             n_clusters=bk["n_clusters"],
         )
-        _warn_roundoff_rows(agg._roundoff_notes, "event-study horizon")
+        if boot_replay is None:  # else the bootstrap's own inference is published
+            _warn_roundoff_rows(agg._roundoff_notes, "event-study horizon")
         if boot_replay is not None:
             # Same applier as fit-time. The carrier clears only
             # event_study_df below (this class has no vcov/cband ES

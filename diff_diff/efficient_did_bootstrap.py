@@ -345,8 +345,12 @@ class EfficientDiDBootstrapMixin:
                 original, draws, alpha=self.alpha, context=context
             )
             if score_scale is not None and se_is_roundoff(se, score_scale, n_units):
+                _residue.append(context)
                 return np.nan, (np.nan, np.nan), np.nan
             return se, ci, pv
+
+        # statistics whose bootstrap SE was residue, for one consolidated warning
+        _residue: List[str] = []
 
         # Post-treatment mask — also exclude NaN effects
         post_mask = np.array(
@@ -433,6 +437,20 @@ class EfficientDiDBootstrapMixin:
                 g_ses[g] = se
                 g_cis[g] = ci
                 g_pvs[g] = pv
+
+        if _residue:
+            # aggregates first: they are the ones a reader looks at
+            _ordered = sorted(_residue, key=lambda c: c.startswith("ATT("))
+            _shown = ", ".join(_ordered[:4]) + (", ..." if len(_ordered) > 4 else "")
+            warnings.warn(
+                f"Bootstrap: no sampling variation in {len(_residue)} statistic(s) "
+                f"({_shown}): the bootstrap standard error there is floating-point "
+                "roundoff relative to the outcome scale (a deterministic or noiseless "
+                "panel, or contributions that cancel exactly). SE, confidence interval "
+                "and p-value are reported as NaN.",
+                UserWarning,
+                stacklevel=3,
+            )
 
         result = EDiDBootstrapResults(
             n_bootstrap=self.n_bootstrap,

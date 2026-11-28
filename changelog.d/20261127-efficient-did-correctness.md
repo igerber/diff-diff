@@ -46,14 +46,16 @@
   shifted by `2**53`, with no warning). Labels are now normalised on entry to
   `int64` or `float64`: integer labels stay integers and narrow floats are
   widened (`float32` rounds `g - 1` back to `g` from `2**24`), and every
-  difference between a period and a cohort label is checked for exactness: when
-  one would round in floating point, integral float columns are converted to
-  integers (a period was otherwise placed one event-study horizon early, or
-  several horizons merged). A fit does not depend on where the labels start or
-  on their dtype. Labels that cannot be made exact raise a `ValueError`: a
+  difference between a period and a cohort label is checked against exact
+  arithmetic: when rounding would change an event-time bucket or a baseline
+  lookup, integral float columns are converted to integers (a period was
+  otherwise placed one event-study horizon early, or several horizons merged).
+  Ordinary labels, decimals included, are unaffected. A fit does not depend on
+  the label dtype, or on where the labels start as long as treatment periods
+  stay positive. Labels that cannot be handled exactly raise a `ValueError`: a
   floating-point column beyond its dtype's exact integer range (`2**53` for
   `float64`, `2**24` for `float32`), integer labels of magnitude `2**62` or
-  more, and fractional or missing float labels whose differences would round.
+  more, and fractional float labels for which such a decision would change.
 
 - **`EfficientDiD.hausman_pretest` no longer depends on PT-All being exactly
   efficient in the sample.** The variance of the PT-Post minus PT-All contrast

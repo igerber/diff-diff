@@ -266,21 +266,58 @@ def _normalize_label_column(labels: "pd.Series", name: str) -> "pd.Series":
     return labels
 
 
-def _differences_are_exact(minuends: np.ndarray, subtrahends: np.ndarray) -> bool:
-    """Whether every ``a - b`` (``a`` in ``minuends``, ``b`` in ``subtrahends``)
-    is computed without rounding in ``float64``.
+def _difference_with_error(
+    minuends: np.ndarray, subtrahends: np.ndarray
+) -> Tuple[np.ndarray, np.ndarray]:
+    """``fl(a - b)`` for every pair, with its exact rounding error.
 
-    Knuth's two-sum recovers the rounding error of a floating-point addition
-    exactly, so the answer is exact too: no threshold on the magnitudes or on
-    the fractional parts is involved.
+    Knuth's two-sum: the returned ``err`` satisfies ``a - b == d + err`` in
+    exact arithmetic, so what a rounded difference did to a decision can be
+    worked out exactly instead of bounded.
     """
     a = np.asarray(minuends, dtype=np.float64)[:, None]
     b = -np.asarray(subtrahends, dtype=np.float64)[None, :]
     with np.errstate(over="ignore", invalid="ignore"):
-        s = a + b
-        bb = s - a
-        err = (a - (s - bb)) + (b - bb)
-    return bool(np.all(np.isfinite(s)) and np.all(err == 0.0))
+        d = a + b
+        bb = d - a
+        err = (a - (d - bb)) + (b - bb)
+    return d, err
+
+
+def _label_arithmetic_is_safe(periods: np.ndarray, cohorts: np.ndarray, anticipation: int) -> bool:
+    """Whether ``float64`` label arithmetic makes the decisions exact arithmetic would.
+
+    The estimator never uses a label difference as a number, only to decide
+    something, in two ways:
+
+    - **event-time bucket** ``int(t - g)`` (truncation toward zero). A rounded
+      difference that is not an integer is at least one ulp away from the
+      nearest integer and the rounding error is at most half an ulp, so the
+      bucket is right. It can be wrong only when the difference was rounded
+      *onto* an integer;
+    - **baseline lookups and pre-treatment comparisons**, which compare
+      ``g - anticipation`` and ``g - 1 - anticipation`` with the period labels.
+      No float lies strictly between a rounded difference and the exact one, so
+      an order or equality test against a period can change only when the
+      rounded difference *equals* that period while the exact one does not.
+
+    Everything else (decimal labels such as 0.1, whose differences round
+    harmlessly, included) is safe. Non-finite differences are not.
+    """
+    periods = np.asarray(periods, dtype=np.float64)
+    cohorts = np.asarray(cohorts, dtype=np.float64)
+    if not periods.size or not cohorts.size:
+        return True
+    d, err = _difference_with_error(periods, cohorts)
+    if not np.all(np.isfinite(d)):
+        return False
+    if np.any((err != 0.0) & (d == np.trunc(d))):
+        return False
+    offsets = np.array([float(anticipation), float(anticipation) + 1.0])
+    d, err = _difference_with_error(cohorts, offsets)
+    if not np.all(np.isfinite(d)):
+        return False
+    return not bool(np.any((err != 0.0) & np.isin(d, periods)))
 
 
 def _normalize_label_columns(
@@ -293,25 +330,27 @@ def _normalize_label_columns(
     """Period and cohort labels in a representation where label arithmetic is exact.
 
     The estimator differences labels (``t - g`` for event time, ``g -
-    anticipation`` and ``g - 1 - anticipation`` for baselines) and looks the
-    results up among the periods. The invariant is that none of those
-    differences is rounded, and it is checked directly:
+    anticipation`` and ``g - 1 - anticipation`` for baselines) and decides
+    things from the results: an event-time bucket, a baseline lookup, a
+    pre-treatment comparison. The invariant is that each of those decisions is
+    the one exact arithmetic would make, and it is checked directly:
 
     - each column is put in ``int64`` or ``float64``
       (``_normalize_label_column``); two ``int64`` columns are differenced as
       integers, which is exact;
     - otherwise every difference the estimator can form (each period minus each
-      cohort, each cohort minus the two anticipation offsets) is tested for
-      exactness in ``float64`` (``_differences_are_exact``). Ordinary labels,
-      fractional ones included, pass, and the columns are left as they came;
-    - when some difference would round, integer arithmetic is the only exact
+      cohort, each cohort minus the two anticipation offsets) is examined with
+      its exact rounding error (``_label_arithmetic_is_safe``). Ordinary labels
+      pass, decimal ones such as 0.1 included (their differences round, but
+      not across a decision), and the columns are left as they came;
+    - when a decision would change, integer arithmetic is the only exact
       option: a floating column is converted to ``int64`` when it is integral
       (``inf``, the never-treated sentinel of the cohort column, becomes 0,
       which means the same), and the input is refused when it is not.
 
-    Two labels can each be exact in ``float64`` while their difference is not
-    (``7 - (-2**53 + 2)``, or ``2**51 - (-2**51 + 0.25)``), which is why the
-    differences are tested and not the labels.
+    Two labels can each be exact in ``float64`` while their difference lands on
+    the wrong integer (``7 - (-2**53 + 2)``, or ``2**51 - (-2**51 + 0.25)``),
+    which is why the differences are examined and not the labels.
     """
     t = _normalize_label_column(pd.to_numeric(time_labels), time_name)
     g = _normalize_label_column(pd.to_numeric(cohort_labels), cohort_name)
@@ -328,13 +367,11 @@ def _normalize_label_columns(
         return values[np.isfinite(values)]
 
     periods, cohorts = _float_view(t, is_int[0]), _float_view(g, is_int[1])
-    exact = False
-    if periods is not None and cohorts is not None:
-        offsets = np.array([float(anticipation), float(anticipation) + 1.0])
-        exact = _differences_are_exact(periods, cohorts) and _differences_are_exact(
-            cohorts, offsets
-        )
-    if exact:
+    if (
+        periods is not None
+        and cohorts is not None
+        and _label_arithmetic_is_safe(periods, cohorts[cohorts > 0], anticipation)
+    ):
         return t, g
 
     def _as_int(labels: "pd.Series", name: str, sentinel_ok: bool) -> "pd.Series":
@@ -345,11 +382,12 @@ def _normalize_label_columns(
         rest = values[~sentinel]
         if rest.size and (not np.all(np.isfinite(rest)) or np.any(rest != np.round(rest))):
             raise ValueError(
-                "Differences between period and cohort labels (relative times, "
-                "baseline periods) cannot be computed exactly in floating point for "
-                f"these labels, and column '{name}' has missing or fractional values, "
-                "so integer arithmetic is not available either. Give both columns an "
-                "integer dtype (0 for never-treated units) or re-index the periods."
+                "Relative times or baseline periods cannot be computed reliably in "
+                "floating point for these labels (a difference between a period and a "
+                f"cohort label rounds onto the wrong value), and column '{name}' has "
+                "missing or fractional values, so integer arithmetic is not available "
+                "either. Give both columns an integer dtype (0 for never-treated units) "
+                "or re-index the periods."
             )
         return pd.Series(
             np.where(sentinel, 0.0, values).astype(np.int64), index=labels.index, name=labels.name
@@ -1504,7 +1542,9 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
         overall_t, overall_p, overall_ci = safe_inference(
             overall_att, overall_se, alpha=self.alpha, df=self._survey_df
         )
-        if self._roundoff_notes:
+        # Under the bootstrap the published inference is the bootstrap's, which
+        # reports its own residue (efficient_did_bootstrap._stats).
+        if self._roundoff_notes and self.n_bootstrap == 0:
             _n_cells = sum(1 for note in self._roundoff_notes if note == "cell")
             _parts = []
             if _n_cells:
@@ -1515,9 +1555,9 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                 f"No sampling variation in {' and '.join(_parts)}: the standard error "
                 "there is floating-point roundoff relative to the outcome scale (a "
                 "deterministic or noiseless panel, or contributions that cancel "
-                "exactly). It is reported as 0, or NaN under the bootstrap, and the "
-                "t-statistic, p-value and confidence interval are NaN. Post-fit "
-                "aggregates with no sampling variation are treated the same way.",
+                "exactly). It is reported as 0 and the t-statistic, p-value and "
+                "confidence interval as NaN. Post-fit aggregates with no sampling "
+                "variation are treated the same way.",
                 UserWarning,
                 stacklevel=2,
             )
@@ -2061,8 +2101,18 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
         _diag = np.diag(cov_delta)
         if np.all(np.isfinite(_diag)) and _diag.size:
             _contrast_se = float(np.sqrt(max(float(_diag.max()), 0.0)))
-            _scale = outcome_scale(pd.to_numeric(data[outcome], errors="coerce"))
-            if se_is_roundoff(_contrast_se, _scale, n_units):
+            # the scale of the outcomes the two fits actually used (periods a
+            # fit discards, e.g. under control_group="last_cohort", play no part)
+            _kit = getattr(result_all, "_aggregation_kit", None)
+            _scale = None if _kit is None else _kit.bookkeeping.get("score_scale")
+            if _scale is not None and se_is_roundoff(_contrast_se, _scale, n_units):
+                warnings.warn(
+                    "Hausman pretest: the contrast between PT-Post and PT-All has no "
+                    "sampling variation (its standard error is floating-point roundoff "
+                    "relative to the outcome scale). Returning an inconclusive result.",
+                    UserWarning,
+                    stacklevel=2,
+                )
                 return _nan_result()
 
         H, effective_rank, p_value, _, finite_ok = _hausman_quadratic_form(delta, cov_delta)
