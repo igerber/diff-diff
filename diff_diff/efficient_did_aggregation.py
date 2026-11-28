@@ -32,6 +32,7 @@ on integer panels) and warns once when fractional horizons are truncation-
 bucketed (see the EfficientDiD REGISTRY truncation Note).
 """
 
+import itertools
 import warnings
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
@@ -121,11 +122,9 @@ def overall_att_cells(
     ]
 
 
-#: A cell counts as on the post-anticipation boundary when ``t`` and
-#: ``g - anticipation`` differ, but by less than this fraction of their size:
-#: close enough that some floating-point rule could have put it on either side
-#: (float32 labels resolve about 6e-8).
-_BOUNDARY_RTOL = 1e-6
+#: Cap on the cohorts whose cut-off is varied when recovering a saved result's
+#: cell set (3 alternatives per cohort).
+_RECOVERY_MAX_COHORTS = 8
 
 
 def recover_overall_att_cells(
@@ -137,62 +136,84 @@ def recover_overall_att_cells(
     """The cells a stored overall ATT was built from, for a kit with no record.
 
     Results saved before fits recorded ``overall_cells`` selected the
-    post-anticipation cells with native label arithmetic, whose outcome on a
-    cell sitting within rounding of the boundary ``t == g - anticipation``
-    depended on the label dtypes and on NumPy's promotion rules of the day.
-    Re-running any one rule can therefore pick a different set from the one the
-    stored ATT averaged. The stored ATT itself says which set it was: it is the
-    cohort-share-weighted mean of the selected cells' effects.
+    post-anticipation cells with native label arithmetic. Its verdict on a
+    period sitting at, or within rounding of, a cohort's cut-off
+    ``g - anticipation`` depended on the label dtypes and on NumPy's promotion
+    rules of the day, so no rule re-run today is guaranteed to pick the set the
+    stored ATT averaged. The stored ATT itself is the evidence: it is the
+    cohort-share-weighted mean of the selected cells' effects. A candidate set
+    is accepted only if it reproduces that number.
 
-    Cells clearly on one side of the boundary (exactly on it included: every
-    rule agrees there) are decided by the exact comparison. For the others,
-    each way of including them is tried and the one that reproduces
-    ``stored_att`` is kept. If none does, or several do with different sets,
-    the selection cannot be recovered and a ``ValueError`` asks for a refit.
+    1. The exact selection (``overall_att_cells``) is tried first. If it
+       reproduces the stored ATT it is the answer, and it is what a refit would
+       select. Every result with ordinary labels ends here.
+    2. Otherwise rounding moved some cohort's cut-off. A selection is a
+       threshold in ``t`` per cohort, so the candidates are the exact selection
+       with each cohort's cut-off moved by at most one period either way. If
+       the matching candidates agree on the number of treated observations,
+       that is the answer.
+    3. If nothing matches, or the matches disagree, the set cannot be
+       established and a ``ValueError`` asks for a refit.
     """
-    certain: List[Tuple[Any, Any]] = []
-    boundary: List[Tuple[Any, Any]] = []
-    for g, t in group_time_effects:
-        if not np.isfinite(float(group_time_effects[(g, t)]["effect"])):
-            continue
-        gap = exact_label(t) - label_minus(g, anticipation)
-        size = max(1.0, abs(float(t)), abs(float(g)))
-        if gap != 0 and abs(float(gap)) <= _BOUNDARY_RTOL * size:
-            boundary.append((g, t))
-        elif gap >= 0:
-            certain.append((g, t))
-    if not boundary:
-        return certain
-    refit = (
-        "Cannot determine which group-time cells the stored overall ATT of this "
-        "saved result was built from (cells within rounding of the anticipation "
-        "boundary t = g - anticipation: {cells}). aggregate('total') needs that "
-        "count; refit the model to obtain it."
-    )
-    if len(boundary) > 12 or not np.isfinite(stored_att):
-        raise ValueError(refit.format(cells=boundary[:6]))
+    cells = [
+        gt for gt in group_time_effects if np.isfinite(float(group_time_effects[gt]["effect"]))
+    ]
 
-    def _att(cells: List[Tuple[Any, Any]]) -> float:
-        if not cells:
+    def _att(chosen: List[Tuple[Any, Any]]) -> float:
+        if not chosen:
             return float("nan")
-        pg = np.array([float(cohort_fractions.get(g, 0.0)) for g, _ in cells])
+        pg = np.array([float(cohort_fractions.get(g, 0.0)) for g, _ in chosen])
         if pg.sum() <= 0:
             return float("nan")
-        eff = np.array([float(group_time_effects[gt]["effect"]) for gt in cells])
+        eff = np.array([float(group_time_effects[gt]["effect"]) for gt in chosen])
         return float(np.sum(pg * eff) / pg.sum())
 
-    scale = max(
-        [abs(float(group_time_effects[gt]["effect"])) for gt in certain + boundary] + [1e-300]
-    )
-    matches = []
-    for mask in range(2 ** len(boundary)):
-        chosen = certain + [gt for k, gt in enumerate(boundary) if (mask >> k) & 1]
+    scale = max([abs(float(group_time_effects[gt]["effect"])) for gt in cells] + [1e-300])
+
+    def _reproduces(chosen: List[Tuple[Any, Any]]) -> bool:
         value = _att(chosen)
-        if np.isfinite(value) and abs(value - stored_att) <= 1e-9 * scale:
-            matches.append(chosen)
-    if len(matches) != 1:
-        raise ValueError(refit.format(cells=boundary[:6]))
-    return matches[0]
+        if not np.isfinite(value) or not np.isfinite(stored_att):
+            return bool(np.isnan(value) and np.isnan(stored_att))
+        return abs(value - stored_att) <= 1e-9 * scale
+
+    exact = overall_att_cells(group_time_effects, anticipation)
+    if _reproduces(exact):
+        return exact
+
+    refit = ValueError(
+        "Cannot establish which group-time cells the stored overall ATT of this saved "
+        "result was built from: it was selected with the label arithmetic of an "
+        "earlier release, and no selection that can be reconstructed reproduces it. "
+        "aggregate('total') needs the count of those cells; refit the model to obtain it."
+    )
+    by_cohort: Dict[Any, List[Tuple[Any, Any]]] = {}
+    for g, t in cells:
+        by_cohort.setdefault(g, []).append((g, t))
+    cohorts = list(by_cohort)
+    if len(cohorts) > _RECOVERY_MAX_COHORTS:
+        raise refit
+    exact_set = set(exact)
+    options: List[List[List[Tuple[Any, Any]]]] = []
+    for g in cohorts:
+        ordered = sorted(by_cohort[g], key=lambda gt: exact_label(gt[1]))
+        kept = [gt for gt in ordered if gt in exact_set]
+        dropped = [gt for gt in ordered if gt not in exact_set]
+        alternatives = [kept]
+        if dropped:
+            alternatives.append([dropped[-1]] + kept)  # cut-off one period earlier
+        if kept:
+            alternatives.append(kept[1:])  # cut-off one period later
+        options.append(alternatives)
+
+    masses: Dict[float, List[Tuple[Any, Any]]] = {}
+    for combo in itertools.product(*options):
+        chosen = [gt for part in combo for gt in part]
+        if _reproduces(chosen):
+            mass = float(sum(float(group_time_effects[gt]["n_treated"]) for gt in chosen))
+            masses.setdefault(mass, chosen)
+    if len(masses) != 1:
+        raise refit
+    return next(iter(masses.values()))
 
 
 class _EfficientAggregationMixin:

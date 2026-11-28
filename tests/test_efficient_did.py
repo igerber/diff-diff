@@ -837,58 +837,135 @@ class TestLargeIntegerLabels:
         assert total["att"] == pytest.approx(120 * res.att, rel=1e-12)
         assert total["se"] == pytest.approx(120 * res.se, rel=1e-12)
 
-    def _legacy_result(self, stored_cells):
-        """A result as an earlier release would have saved it: no record of the
-        overall ATT's cells, and an overall ATT averaged over ``stored_cells``
-        (whatever that release's label arithmetic selected)."""
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            res = EfficientDiD(anticipation=1).fit(self._decimal_anticipation_panel(), **_KW)
-        cells = res.group_time_effects
-        keys = {(float(g), float(t)): (g, t) for g, t in cells}
-        res.att = float(np.mean([cells[keys[c]]["effect"] for c in stored_cells]))
-        del res._aggregation_kit.bookkeeping["overall_cells"]
+    @staticmethod
+    def _anticipation_panel(cohort, periods, seed=1):
+        rng = np.random.default_rng(seed)
+        rows = []
+        for i in range(120):
+            g = cohort if i < 60 else 0.0
+            for k, t in enumerate(periods):
+                y = rng.normal() + (3.0 if g and k >= 2 else 0.0)
+                rows.append({"unit": i, "time": t, "first_treat": g, "y": y})
+        return pd.DataFrame(rows)
+
+    @staticmethod
+    def _as_saved_by_an_earlier_release(res, stored_cells):
+        """Turn a fresh result into what an earlier release would have saved: no
+        record of the overall ATT's cells, and an overall ATT with its standard
+        error and interval computed over ``stored_cells`` (whatever that
+        release's label arithmetic selected), all mutually consistent."""
+        from diff_diff.efficient_did_results import _EDiDKitAggregator
+        from diff_diff.utils import safe_inference
+
+        kit = res._aggregation_kit
+        bk = kit.bookkeeping
+        keys = {(float(g), float(t)): (g, t) for g, t in bk["group_time_effects"]}
+        host = _EDiDKitAggregator(
+            alpha=kit.alpha,
+            anticipation=kit.anticipation,
+            survey_df=bk["df_survey"],
+            resolved_survey_unit=bk["resolved_survey_unit"],
+            unit_level_weights=bk["unit_level_weights"],
+            score_scale=bk.get("score_scale"),
+        )
+        att, se = host._aggregate_overall(
+            bk["group_time_effects"],
+            kit.influence,
+            bk["n_units"],
+            bk["cohort_fractions"],
+            bk["unit_cohorts"],
+            cluster_indices=bk["cluster_indices"],
+            n_clusters=bk["n_clusters"],
+            keepers=[keys[c] for c in stored_cells],
+        )
+        res.att, res.se = att, se
+        res.t_stat, res.p_value, res.conf_int = safe_inference(att, se, alpha=kit.alpha)
+        del bk["overall_cells"]
         return res
 
+    _F16 = float(np.float16(0.2))  # 0.199951171875: a float16 cohort label
+
     @pytest.mark.parametrize(
-        "stored_cells,n",
+        "cohort,periods,stored_periods,n",
         [
-            ([(0.1, -0.9), (0.1, 0.1), (0.1, 1.1)], 180),
-            ([(0.1, 0.1), (0.1, 1.1)], 120),
+            # float64 labels: 0.1 - 1 rounds onto the label -0.9, which was counted
+            (0.1, (-2.0, -0.9, 0.1, 1.1), (-0.9, 0.1, 1.1), 180),
+            # float32 labels under NumPy 1.x: the same period was not counted
+            (0.1, (-2.0, -0.9, 0.1, 1.1), (0.1, 1.1), 120),
+            # float16 cohort: the cut-off rounded up past -0.8, which the exact
+            # rule counts (g - 1 = -0.80005 < -0.8)
+            (_F16, (-2.0, -0.8, 0.25, 1.25), (0.25, 1.25), 120),
+            # a period exactly at the cut-off, excluded by a cut-off rounded up
+            (_F16, (-2.0, _F16 - 1.0, 0.25, 1.25), (0.25, 1.25), 120),
         ],
-        ids=["boundary-cell-included", "boundary-cell-excluded"],
+        ids=["float64-included", "float32-excluded", "float16-excluded", "exact-boundary"],
     )
-    def test_total_of_a_saved_result_matches_its_stored_att(self, stored_cells, n):
-        """The period -0.9 sits within rounding of the boundary 0.1 - 1. Which
-        side an earlier release put it on depended on the label dtype and on
-        NumPy's promotion rules (float64 labels: included; float32 labels under
-        NumPy 1.x: excluded). Re-running one rule cannot tell; the stored ATT
-        can, since it is the mean of exactly the cells that were selected."""
-        res = self._legacy_result(stored_cells)
+    def test_total_of_a_saved_result_matches_its_stored_att(
+        self, cohort, periods, stored_periods, n
+    ):
+        """An earlier release's verdict on a period at, or within rounding of, the
+        cut-off ``g - anticipation`` depended on label dtypes and on NumPy's
+        promotion rules. Re-running a rule cannot tell which way it went; the
+        stored ATT can, being the mean of exactly the cells that were selected."""
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
+            res = EfficientDiD(anticipation=1).fit(self._anticipation_panel(cohort, periods), **_KW)
+            res = self._as_saved_by_an_earlier_release(res, [(cohort, t) for t in stored_periods])
             total = res.aggregate("total").to_dataframe().iloc[0]
         assert total["n"] == n
         assert total["att"] == pytest.approx(n * res.att, rel=1e-12)
         assert total["se"] == pytest.approx(n * res.se, rel=1e-12)
+        assert total["conf_int_lower"] == pytest.approx(n * res.conf_int[0], rel=1e-12)
+        assert total["conf_int_upper"] == pytest.approx(n * res.conf_int[1], rel=1e-12)
 
     def test_total_of_a_saved_result_that_cannot_be_matched_asks_for_a_refit(self):
-        """A stored ATT that is the mean of neither candidate set: the count
-        cannot be recovered, and guessing it would scale the total wrongly."""
-        res = self._legacy_result([(0.1, 0.1), (0.1, 1.1)])
+        """A stored ATT that no reconstructible selection reproduces: the count
+        cannot be established, and guessing it would scale the total wrongly."""
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            res = EfficientDiD(anticipation=1).fit(self._decimal_anticipation_panel(), **_KW)
+        res = self._as_saved_by_an_earlier_release(res, [(0.1, 0.1), (0.1, 1.1)])
         res.att = res.att + 0.25
         with pytest.raises(ValueError, match="refit the model"):
             res.aggregate("total")
 
-    def test_total_of_a_saved_result_with_two_matching_sets_asks_for_a_refit(self):
-        """If the boundary cell's effect equals the mean of the others, both sets
-        reproduce the stored ATT and their counts differ: ambiguous."""
-        res = self._legacy_result([(0.1, 0.1), (0.1, 1.1)])
-        kit_cells = res._aggregation_kit.bookkeeping["group_time_effects"]
-        (boundary,) = [k for k in kit_cells if float(k[1]) == -0.9]
-        kit_cells[boundary]["effect"] = res.att
-        with pytest.raises(ValueError, match="refit the model"):
-            res.aggregate("total")
+    def test_total_of_a_saved_result_with_large_integer_labels_is_unchanged(self):
+        """Ordinary labels, however large: the exact selection reproduces the
+        stored ATT and nothing else is considered."""
+        rng = np.random.default_rng(2)
+        rows = []
+        base = 10**9
+        for i in range(120):
+            g = base + 8 if i < 60 else 0
+            for t in range(16):
+                y = rng.normal() + (1.0 if g and t >= 8 else 0.0)
+                rows.append({"unit": i, "time": base + t, "first_treat": g, "y": y})
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            res = EfficientDiD().fit(pd.DataFrame(rows), **_KW)
+            fresh = res.aggregate("total").to_dataframe()
+            del res._aggregation_kit.bookkeeping["overall_cells"]
+            saved = res.aggregate("total").to_dataframe()
+        assert fresh["n"].iloc[0] == 480
+        pd.testing.assert_frame_equal(saved, fresh)
+
+    def test_total_of_a_saved_result_with_no_post_treatment_cell_is_all_nan(self):
+        """No cell at or after the cohort's start: NaN overall ATT, and an
+        all-NaN total row, with or without the record."""
+        rng = np.random.default_rng(3)
+        rows = []
+        for i in range(80):
+            g = 10.0 if i < 40 else 0.0
+            for t in (7.0, 8.0, 9.999999):
+                rows.append({"unit": i, "time": t, "first_treat": g, "y": rng.normal()})
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            res = EfficientDiD().fit(pd.DataFrame(rows), **_KW)
+            assert np.isnan(res.att)
+            del res._aggregation_kit.bookkeeping["overall_cells"]
+            total = res.aggregate("total").to_dataframe().iloc[0]
+        for column in ("att", "se", "p_value", "conf_int_lower", "conf_int_upper", "n"):
+            assert np.isnan(total[column]), column
 
     def test_total_is_unchanged_on_ordinary_labels(self):
         with warnings.catch_warnings():
