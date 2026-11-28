@@ -409,6 +409,113 @@ class TestNanInference:
             assert_nan_inference(cell)
 
 
+def _panel_with_cohorts(cohorts, n_periods=6, n_per_group=40, effect=2.0, seed=7):
+    """Balanced panel on periods 1..n_periods; ``cohorts`` lists first-treatment
+    periods (0 = never treated), ``n_per_group`` units each."""
+    rng = np.random.default_rng(seed)
+    rows = []
+    unit = 0
+    for g in cohorts:
+        for _ in range(n_per_group):
+            level = rng.normal()
+            for t in range(1, n_periods + 1):
+                y = level + 0.2 * t + rng.normal(0, 0.5)
+                if g > 0 and t >= g:
+                    y += effect
+                rows.append({"unit": unit, "time": t, "first_treat": g, "y": y})
+            unit += 1
+    return pd.DataFrame(rows)
+
+
+_KW = dict(outcome="y", unit="unit", time="time", first_treat="first_treat")
+
+
+class TestCohortWithoutPreTreatmentPeriod:
+    """A cohort with ``g - anticipation <= period_1`` has no untreated baseline:
+    ``Y_1`` is already a treated (or anticipating) outcome. PT-Post drops such a
+    cohort with a warning; PT-All used to estimate it silently, against a
+    baseline that was not one."""
+
+    @staticmethod
+    def _fit(df, assumption, **kwargs):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = EfficientDiD(pt_assumption=assumption, **kwargs).fit(df, **_KW)
+        return res, [str(w.message) for w in caught]
+
+    @pytest.mark.parametrize("assumption", ["all", "post"])
+    def test_cohort_treated_in_the_first_period_is_dropped_with_a_warning(self, assumption):
+        df = _panel_with_cohorts([1, 4, 0])
+        res, messages = self._fit(df, assumption)
+        assert any("Cohort g=1 dropped" in m for m in messages), messages
+        assert {int(g) for g, _ in res.group_time_effects} == {4}
+        # as under PT-Post, the cohort stays in the stored cohort list
+        assert sorted(int(g) for g in res.groups) == [1, 4]
+        assert np.isfinite(res.att) and abs(res.att - 2.0) < 0.3
+
+    def test_remaining_cohort_matches_a_fit_without_the_dropped_units(self):
+        """Without covariates or a survey design the dropped units touch nothing
+        but the cohort shares, which rescale Omega* uniformly."""
+        df = _panel_with_cohorts([1, 4, 0])
+        res, _ = self._fit(df, "all")
+        ref, messages = self._fit(df[df["first_treat"] != 1], "all")
+        assert not any("dropped" in m for m in messages)
+        assert set(res.group_time_effects) == set(ref.group_time_effects)
+        for key, cell in ref.group_time_effects.items():
+            assert res.group_time_effects[key]["effect"] == pytest.approx(cell["effect"], rel=1e-10)
+        assert res.att == pytest.approx(ref.att, rel=1e-10)
+
+    def test_anticipation_moves_the_boundary(self):
+        df = _panel_with_cohorts([2, 5, 0])
+        res0, messages0 = self._fit(df, "all")
+        assert not any("dropped" in m for m in messages0)
+        assert {int(g) for g, _ in res0.group_time_effects} == {2, 5}
+        res1, messages1 = self._fit(df, "all", anticipation=1)
+        assert any("Cohort g=2 dropped" in m for m in messages1), messages1
+        assert {int(g) for g, _ in res1.group_time_effects} == {5}
+
+    def test_hausman_pretest_compares_the_same_cohorts(self):
+        """With the cohort out of both fits the pretest equals the one on the
+        panel without its units; with PT-All still estimating it, the two sides
+        aggregate different cohorts."""
+        df = _panel_with_cohorts([1, 4, 0])
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            full = EfficientDiD.hausman_pretest(df, **_KW)
+            ref = EfficientDiD.hausman_pretest(df[df["first_treat"] != 1], **_KW)
+        assert np.isfinite(ref.statistic) and ref.df >= 1
+        assert full.df == ref.df
+        assert full.statistic == pytest.approx(ref.statistic, rel=1e-8)
+        assert full.att_all == pytest.approx(ref.att_all, rel=1e-10)
+
+    @pytest.mark.parametrize("assumption", ["all", "post"])
+    def test_every_cohort_dropped_raises(self, assumption):
+        df = _panel_with_cohorts([1, 0])
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            with pytest.raises(ValueError, match="Could not estimate any group-time effects"):
+                EfficientDiD(pt_assumption=assumption).fit(df, **_KW)
+
+    @pytest.mark.parametrize("assumption", ["all", "post"])
+    def test_unsigned_labels_fit_like_signed_ones(self, assumption):
+        """``uint64 - anticipation`` wraps around instead of going negative, which
+        bypassed every cohort-minus-anticipation guard and let an already
+        anticipating cohort serve as a comparison."""
+        df = _panel_with_cohorts([1, 4, 0])
+        unsigned = df.astype({"first_treat": np.uint64, "time": np.uint64})
+        signed, messages = self._fit(df, assumption, anticipation=2)
+        wrapped, messages_u = self._fit(unsigned, assumption, anticipation=2)
+        assert any("Cohort g=1 dropped" in m for m in messages)
+        assert sorted(m for m in messages_u if "dropped" in m) == sorted(
+            m for m in messages if "dropped" in m
+        )
+        assert wrapped.att == pytest.approx(signed.att, rel=1e-12)
+        assert wrapped.se == pytest.approx(signed.se, rel=1e-12)
+        assert {(int(g), int(t)) for g, t in wrapped.group_time_effects} == {
+            (int(g), int(t)) for g, t in signed.group_time_effects
+        }
+
+
 class TestPretreatment:
     """Test pre-treatment placebo effects."""
 

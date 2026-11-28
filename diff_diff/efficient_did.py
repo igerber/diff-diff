@@ -612,6 +612,19 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
         df = data.copy()
         df[time] = pd.to_numeric(df[time])
         df[first_treat] = pd.to_numeric(df[first_treat])
+        # Unsigned labels: every piece of cohort/period arithmetic below
+        # (g - anticipation, t - g, g - 1 - anticipation) would wrap around
+        # instead of going negative, silently bypassing the cohort guards and
+        # admitting already-anticipating cohorts as comparisons. Signed labels
+        # compare and hash equal to the unsigned ones, so result keys match.
+        for _col in (time, first_treat):
+            if pd.api.types.is_unsigned_integer_dtype(df[_col].dtype):
+                if len(df) and df[_col].max() > np.iinfo(np.int64).max:
+                    raise ValueError(
+                        f"Column '{_col}' holds unsigned values above the int64 range; "
+                        "period and cohort labels must fit in a signed 64-bit integer."
+                    )
+                df[_col] = df[_col].astype(np.int64)
 
         # Normalize never-treated: inf -> 0 internally, keep track
         df["_never_treated"] = (df[first_treat] == 0) | (df[first_treat] == np.inf)
@@ -921,6 +934,19 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                 effective_p1_col = period_to_col[effective_base]
             else:
                 effective_p1_col = period_1_col
+                # PT-All measures every moment from the universal baseline Y_1.
+                # A cohort already treated (or anticipating) at period_1 has no
+                # untreated baseline, so nothing identifies its effects. Same
+                # outcome as PT-Post's missing-baseline drop above.
+                if g - self.anticipation <= period_1:
+                    warnings.warn(
+                        f"Cohort g={g} dropped: no pre-treatment period (its "
+                        f"treatment start, g - anticipation = {g - self.anticipation}, "
+                        f"is not after the first period {period_1}).",
+                        UserWarning,
+                        stacklevel=2,
+                    )
+                    continue
 
             # Guard: skip cohorts with zero survey weight (all units zero-weighted)
             if cohort_fractions[g] <= 0:
