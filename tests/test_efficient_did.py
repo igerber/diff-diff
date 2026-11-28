@@ -758,7 +758,9 @@ class TestFusedConditionalPath:
                     if unit_weights is not None
                     else float(np.mean(scores))
                 )
-                out[(g, t)] = (att, scores - att)
+                # Eq 3.10 centring: (G_g / pi_g) ATT, not the scalar ATT.
+                scale = np.where(cohort_masks[g], 1.0 / cohort_fractions[g], 0.0)
+                out[(g, t)] = (att, scores - scale * att)
             return out
 
         df = self._cov_df()
@@ -2658,8 +2660,12 @@ class TestCovariatesEdgeCases:
         assert result.se > 0
 
     def test_eif_mean_approximately_zero(self):
-        """EIF with per-unit weights should have sample mean ≈ 0."""
-        from diff_diff.efficient_did_covariates import compute_eif_cov
+        """EIF with per-unit weights should have sample mean ≈ 0.
+
+        The scores are centred on ``(G_g / pi_g) ATT`` (Eq 3.10). ``G_g / pi_g``
+        averages to one over the sample, so the mean is zero, while each unit's
+        value differs from the scalar-centred one by ``ATT (G_g / pi_g - 1)``."""
+        from diff_diff.efficient_did_covariates import compute_eif_cov, treated_scale_vector
 
         rng = np.random.default_rng(42)
         n, H = 200, 3
@@ -2667,9 +2673,16 @@ class TestCovariatesEdgeCases:
         # Non-constant per-unit weights (each row sums to 1)
         raw_w = rng.exponential(1, (n, H))
         per_unit_w = raw_w / raw_w.sum(axis=1, keepdims=True)
-        att = float(np.mean(np.sum(per_unit_w * gen_out, axis=1)))
-        eif = compute_eif_cov(per_unit_w, gen_out, att, n)
+        scores = np.sum(per_unit_w * gen_out, axis=1)
+        att = float(np.mean(scores))
+        g_mask = rng.random(n) < 0.3
+        scale = treated_scale_vector(g_mask, float(g_mask.mean()))
+        assert float(np.mean(scale)) == pytest.approx(1.0, abs=1e-12)
+        eif = compute_eif_cov(per_unit_w, gen_out, att, n, scale)
         assert abs(np.mean(eif)) < 1e-10, f"EIF mean should be ≈ 0, got {np.mean(eif):.2e}"
+        np.testing.assert_allclose(eif, scores - scale * att, rtol=0, atol=1e-14)
+        # a cohort with no mass contributes no treated term
+        np.testing.assert_array_equal(treated_scale_vector(g_mask, 0.0), np.zeros(n))
 
 
 class TestCovariatesBootstrap:

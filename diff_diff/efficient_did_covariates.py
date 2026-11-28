@@ -1493,8 +1493,9 @@ def compute_conditional_cells_tiled(
        is row-separable across units) and per-unit weighted scores.
 
     ``att_gt`` is finalized only after ALL tiles complete (survey-weighted
-    mean of the full score vector), and ``EIF = scores - att_gt`` is computed
-    once from the finalized value - never per tile.
+    mean of the full score vector), and ``EIF = scores - (G_g / pi_g) att_gt``
+    (Eq 3.10; see :func:`compute_eif_cov`) is computed once from the finalized
+    value - never per tile.
 
     Cells with ``H == 1`` skip kernel/omega assembly entirely (weights are
     trivially 1); the results are omega-independent, matching the legacy path.
@@ -1654,7 +1655,9 @@ def compute_conditional_cells_tiled(
             att_gt = float(np.average(s, weights=unit_weights))
         else:
             att_gt = float(np.mean(s))
-        out[gt] = (att_gt, s - att_gt)
+        # Eq 3.10 centring, as in compute_eif_cov.
+        scale = treated_scale_vector(cohort_masks[spec["g"]], cohort_fractions.get(spec["g"], 0.0))
+        out[gt] = (att_gt, s - scale * att_gt)
     return out
 
 
@@ -1834,22 +1837,44 @@ def compute_per_unit_weights(
 # ---------------------------------------------------------------------------
 
 
+def treated_scale_vector(
+    g_mask: np.ndarray,
+    pi_g: float,
+) -> np.ndarray:
+    """``G_g / pi_g`` per unit: the factor Eq 3.10 puts on ``ATT(g, t)``.
+
+    ``pi_g`` is the cohort share that scales the treated term of the generated
+    outcome (``compute_generated_outcomes_cov``, Term 1), so the (survey-)
+    weighted mean of this vector is 1 and centring on it keeps ``mean(EIF) = 0``.
+    A cohort with no (weighted) mass gets a zero vector; its cell carries no
+    treated contribution in the first place.
+    """
+    scale = np.zeros(g_mask.shape[0], dtype=float)
+    if pi_g > 0:
+        scale[g_mask] = 1.0 / pi_g
+    return scale
+
+
 def compute_eif_cov(
     weights: np.ndarray,
     generated_outcomes: np.ndarray,
     att_gt: float,
     n_units: int,
+    treated_scale: np.ndarray,
 ) -> np.ndarray:
-    """Per-unit efficient influence function from DR generated outcomes.
+    """Per-unit efficient influence function from DR generated outcomes (Eq 3.10).
 
     Supports both global weights ``(H,)`` and per-unit weights ``(n_units, H)``.
 
-    For global weights: ``EIF_i = w @ (gen_out_i - y_bar) = w @ gen_out_i - ATT``
-    For per-unit weights: ``EIF_i = w(X_i) @ gen_out_i - ATT``
+    ``EIF_i = w(X_i) @ gen_out_i - (G_g,i / pi_g) * ATT(g, t)``
 
-    In both cases the EIF centers on the scalar ATT estimate, ensuring
-    ``mean(EIF) ≈ 0``. The plug-in EIF treats estimated per-unit weights
-    as fixed, valid under Neyman orthogonality (Remark 4.2).
+    The generated outcome carries the cohort share ``pi_g`` in its treated term,
+    and ``pi_g`` is estimated, so the influence function subtracts
+    ``(G_g / pi_g) ATT`` and not the scalar ``ATT``. The two centrings have the
+    same mean (zero) but differ by ``ATT (G_g / pi_g - 1)`` unit by unit, a term
+    of variance ``ATT^2 (1 - pi_g) / pi_g`` that grows with the size of the
+    effect and is not sampling noise. The plug-in EIF treats estimated per-unit
+    weights as fixed, valid under Neyman orthogonality (Remark 4.2).
 
     Parameters
     ----------
@@ -1861,6 +1886,8 @@ def compute_eif_cov(
         Scalar ATT estimate for this (g, t) cell.
     n_units : int
         Total number of units.
+    treated_scale : ndarray, shape (n_units,)
+        ``G_g / pi_g`` per unit (:func:`treated_scale_vector`).
 
     Returns
     -------
@@ -1877,6 +1904,7 @@ def compute_eif_cov(
         # Per-unit weights: w_i @ gen_out_i for each unit
         weighted_scores = np.sum(weights * generated_outcomes, axis=1)
 
-    # Center on the scalar ATT estimate (ensures mean(EIF) ≈ 0)
-    eif = weighted_scores - att_gt
+    # Eq 3.10: centre on (G_g / pi_g) ATT. mean(treated_scale) = 1, so the
+    # mean of the EIF is zero either way; the per-unit values are not the same.
+    eif = weighted_scores - treated_scale * att_gt
     return eif

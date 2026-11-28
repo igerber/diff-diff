@@ -53,6 +53,7 @@ from diff_diff.efficient_did_covariates import (
     estimate_inverse_propensity_sieve,
     estimate_outcome_regression,
     estimate_propensity_ratio_sieve,
+    treated_scale_vector,
 )
 from diff_diff.efficient_did_results import EfficientDiDResults, HausmanPretestResult
 from diff_diff.efficient_did_weights import (
@@ -1136,9 +1137,15 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                     else:
                         att_gt = np.nan
 
-                    # EIF with per-unit weights (Remark 4.2: plug-in valid)
-                    # Center on scalar ATT, not per-pair means (ensures mean(EIF) ≈ 0)
-                    eif_vals = compute_eif_cov(per_unit_w, gen_out, att_gt, n_units)
+                    # EIF with per-unit weights (Remark 4.2: plug-in valid),
+                    # centred on (G_g / pi_g) ATT as in Eq 3.10.
+                    eif_vals = compute_eif_cov(
+                        per_unit_w,
+                        gen_out,
+                        att_gt,
+                        n_units,
+                        treated_scale_vector(cohort_masks[g], cohort_fractions[g]),
+                    )
                     eif_by_gt[(g, t)] = eif_vals
                 else:
                     # No-covariates path (closed-form). Ridge path uses the

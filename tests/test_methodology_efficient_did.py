@@ -1788,3 +1788,95 @@ class TestHausmanCalibration:
                 rejections += pretest.p_value < 0.05
         assert 0.85 < float(np.mean(stats)) < 1.15
         assert 0.02 < rejections / 600 < 0.08
+
+
+# ---------------------------------------------------------------------------
+# Eq 3.10 - covariate-path scores are centred on (G_g / pi_g) ATT(g, t)
+# ---------------------------------------------------------------------------
+
+
+def _covariate_panel(seed, n_per_group=100, effect=2.0, noise=1.0, shift=0.0):
+    """Periods 0, 1, 2; a cohort adopting at 2 and never-treated units; one
+    unit-level covariate that moves the outcome trend for everyone, so parallel
+    trends holds conditionally on it. ``shift`` is added to every treated
+    post-treatment outcome on top of ``effect``."""
+    rng = np.random.default_rng(seed)
+    n = 2 * n_per_group
+    x = rng.standard_normal(n)
+    level = rng.standard_normal(n)
+    eps = rng.standard_normal((n, 3))
+    rows = []
+    for i in range(n):
+        treated = i < n_per_group
+        for t in (0, 1, 2):
+            y = level[i] + 0.3 * t + 0.5 * x[i] * t + noise * eps[i, t]
+            if treated and t == 2:
+                y += effect + shift
+            rows.append(
+                {"unit": i, "time": t, "first_treat": 2 if treated else 0, "y": y, "x": x[i]}
+            )
+    return pd.DataFrame(rows)
+
+
+_COV_FIT = dict(outcome="y", unit="unit", time="time", first_treat="first_treat", covariates=["x"])
+
+
+def _fit_cov(df, assumption, omega_ridge, **fit_kwargs):
+    kwargs = {} if omega_ridge is None else {"omega_ridge": omega_ridge}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return EfficientDiD(pt_assumption=assumption, **kwargs).fit(df, **_COV_FIT, **fit_kwargs)
+
+
+@pytest.mark.parametrize("assumption", ["all", "post"])
+@pytest.mark.parametrize("omega_ridge", [0.0, None], ids=["dense", "tiled"])
+class TestCovariateScoreCentring:
+    """The influence function of ``ATT(g, t)`` is ``Y_tilde - (G_g / pi_g) ATT``
+    (Eq 3.10): the cohort share is estimated too, and its contribution cancels
+    the part of the score that only reflects the size of the effect. Centring on
+    the scalar ATT instead leaves ``ATT (G_g / pi_g - 1)`` in every score, an
+    extra variance of ``ATT^2 (1 - pi_g) / pi_g`` that has nothing to do with
+    sampling noise."""
+
+    def test_noiseless_constant_effect_has_zero_standard_error(self, assumption, omega_ridge):
+        res = _fit_cov(_covariate_panel(1, noise=0.0), assumption, omega_ridge)
+        (cell,) = [v for (g, t), v in res.group_time_effects.items() if (g, t) == (2, 2)]
+        assert cell["effect"] == pytest.approx(2.0, abs=1e-8)
+        # scalar centring gives |ATT| sqrt((1 - pi) / (pi n)) = 2 / sqrt(200) = 0.1414
+        assert cell["se"] < 1e-8
+        assert res.se < 1e-8
+
+    def test_standard_errors_do_not_depend_on_the_size_of_the_effect(self, assumption, omega_ridge):
+        """Adding a constant to every treated post-treatment outcome moves the
+        ATT by that constant and nothing else. Two moments per cell, so Omega* is
+        well conditioned; the tolerance covers the shift changing the rounding of
+        the differences that enter it."""
+        base = _fit_cov(_covariate_panel(2), assumption, omega_ridge)
+        moved = _fit_cov(_covariate_panel(2, shift=10.0), assumption, omega_ridge)
+        assert moved.att == pytest.approx(base.att + 10.0, abs=1e-6)
+        for key, cell in base.group_time_effects.items():
+            other = moved.group_time_effects[key]
+            assert other["se"] == pytest.approx(cell["se"], rel=1e-6), key
+        assert moved.se == pytest.approx(base.se, rel=1e-6)
+
+    def test_influence_functions_average_to_zero(self, assumption, omega_ridge):
+        """Regression guard (scalar centring also averaged to zero)."""
+        res = _fit_cov(_covariate_panel(3), assumption, omega_ridge, store_eif=True)
+        for key, eif in res.influence_functions.items():
+            assert abs(float(np.mean(eif))) < 1e-10, key
+
+
+@pytest.mark.parametrize("omega_ridge", [0.0, None], ids=["dense", "tiled"])
+def test_pt_post_covariate_se_matches_callaway_santanna_dr(omega_ridge):
+    """Under PT-Post the estimator is the single-baseline doubly robust DiD, so its
+    standard error has to agree with Callaway-Sant'Anna's DR one whatever the size
+    of the effect. With scalar centring it was 0.72 against 0.21 on this panel."""
+    df = _covariate_panel(4, effect=10.0)
+    edid = _fit_cov(df, "post", omega_ridge)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        cs = CallawaySantAnna(estimation_method="dr").fit(
+            df, outcome="y", unit="unit", time="time", first_treat="first_treat", covariates=["x"]
+        )
+    assert edid.att == pytest.approx(cs.att, abs=0.05)
+    assert edid.se == pytest.approx(cs.se, rel=0.05)
