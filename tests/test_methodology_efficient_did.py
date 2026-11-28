@@ -47,12 +47,14 @@ Class structure (Verified Components):
   standard single-baseline Callaway-Sant'Anna ``ATT(g,t)``.
 - ``TestAnalyticalSE`` — Theorem 4.1: the analytical SE equals
   ``sqrt(mean(EIF^2)/n)``.
-- ``TestHausmanStatistic`` — Theorem A.1 (Eq A.2): ``H = delta' V^+ delta`` with
-  ``V = cov_post - cov_all`` (restricted MINUS efficient, footnote 21);
-  well-conditioned ``V`` gives ``df = |E|``, a rank-deficient ``V`` gives
-  ``df = effective_rank < |E|`` (the documented finite-sample DOF safeguard),
-  reversing the covariance order flags an efficiency reversal, and the end-to-end
-  pretest is internally consistent.
+- ``TestHausmanStatistic`` — Theorem A.1 (Eq A.2): ``H = delta' V^+ delta`` for a
+  given variance ``V`` of the contrast; well-conditioned ``V`` gives ``df = |E|``,
+  a rank-deficient ``V`` gives ``df = effective_rank < |E|``, a negative-definite
+  ``V`` gives no statistic, and the end-to-end pretest is internally consistent.
+- ``TestHausmanCalibration`` — the pretest's ``V`` is the covariance of the paired
+  influence-function differences: equal to Theorem A.1's difference of variances
+  when the weights are the efficient ones, and still the variance of the contrast
+  when the ridge, clustering or a small sample make them inexact.
 - ``TestCovariateSieveOutcomeRegression`` — D1: the sieve recovers a nonlinear-in-X
   conditional mean (selects ``K >= 2``), reproduces linear OLS on linear data
   (``K = 1``), and the growing sieve is more accurate than degree-1-capped
@@ -912,8 +914,8 @@ class TestAnalyticalSE:
 
 
 class TestHausmanStatistic:
-    """``H = delta' V^+ delta`` with ``V = cov_post - cov_all`` (restricted minus
-    efficient); effective-rank degrees of freedom; covariance-direction guard."""
+    """``H = delta' V^+ delta`` for a given variance ``V`` of the contrast;
+    effective-rank degrees of freedom; an indefinite ``V`` is reported, not used."""
 
     def test_well_conditioned_v_df_equals_number_of_horizons(self):
         from scipy.stats import chi2
@@ -921,8 +923,8 @@ class TestHausmanStatistic:
         cov_all = np.array([[0.04, 0.01], [0.01, 0.05]])  # efficient (smaller)
         cov_post = np.array([[0.09, 0.02], [0.02, 0.10]])  # restricted (larger)
         delta = np.array([0.3, -0.2])
-        H, rank, p, n_neg, ok = _hausman_quadratic_form(delta, cov_post, cov_all)
         V = cov_post - cov_all
+        H, rank, p, n_neg, ok = _hausman_quadratic_form(delta, V)
         assert ok and n_neg == 0 and rank == 2
         assert H == pytest.approx(float(delta @ np.linalg.inv(V) @ delta), rel=1e-10)
         assert p == pytest.approx(float(chi2.sf(H, df=2)), rel=1e-10)
@@ -935,20 +937,21 @@ class TestHausmanStatistic:
         cov_all = np.array([[0.04, 0.0], [0.0, 0.05]])
         cov_post = np.array([[0.09, 0.0], [0.0, 0.05]])
         delta = np.array([0.3, 0.2])
-        H, rank, p, n_neg, ok = _hausman_quadratic_form(delta, cov_post, cov_all)
+        H, rank, p, n_neg, ok = _hausman_quadratic_form(delta, cov_post - cov_all)
         assert ok and rank == 1 and n_neg == 0
         # Only the positive-variance direction contributes: 0.3^2 / (0.09 - 0.04).
         assert H == pytest.approx(0.3**2 / (0.09 - 0.04), rel=1e-9)
         assert p == pytest.approx(float(chi2.sf(H, df=1)), rel=1e-9)
 
-    def test_covariance_direction_restricted_minus_efficient(self):
-        # V must be cov_post - cov_all. Reversing the order gives a negative-definite
-        # V (efficiency reversal): n_negative > 0 and no positive eigenvalues.
+    def test_negative_definite_v_is_reported_and_gives_no_statistic(self):
+        # A variance with no positive eigenvalue supports no test: n_negative > 0,
+        # rank 0, NaN statistic. (The estimator passes a Gram matrix, which cannot
+        # be negative definite; this pins the helper for other callers.)
         cov_all = np.array([[0.04]])
         cov_post = np.array([[0.09]])
         delta = np.array([0.2])
-        H1, r1, _, nneg1, _ = _hausman_quadratic_form(delta, cov_post, cov_all)
-        H2, r2, _, nneg2, _ = _hausman_quadratic_form(delta, cov_all, cov_post)
+        H1, r1, _, nneg1, _ = _hausman_quadratic_form(delta, cov_post - cov_all)
+        H2, r2, _, nneg2, _ = _hausman_quadratic_form(delta, cov_all - cov_post)
         assert nneg1 == 0 and r1 == 1
         assert H1 == pytest.approx(0.2**2 / (0.09 - 0.04), rel=1e-9)
         assert nneg2 == 1 and r2 == 0 and np.isnan(H2)
@@ -1747,10 +1750,13 @@ class TestNeverTreatedMoment:
 
 
 class TestHausmanCalibration:
-    """Theorem A.1 needs the PT-All estimator to be efficient: only then is
-    ``Var(ES_post - ES_all) = Var(ES_post) - Var(ES_all)``, the variance the
-    statistic uses. With one never-treated moment the weights are the efficient
-    ones and the test has its nominal size."""
+    """Theorem A.1 writes the variance of ``ES_post - ES_all`` as
+    ``Var(ES_post) - Var(ES_all)``, which holds only when the PT-All estimator is
+    efficient. With one never-treated moment and exact weights it is (first test,
+    the detector for the redundant-moment defect). The pretest itself uses the
+    covariance of the paired influence-function differences, which is the
+    variance of the contrast whether or not the weights are exactly efficient
+    (the remaining tests)."""
 
     @staticmethod
     def _panel(rng, n_per_group):
@@ -1775,8 +1781,9 @@ class TestHausmanCalibration:
         assert difference == pytest.approx(paired, rel=1e-10)
 
     def test_null_distribution_has_nominal_size(self):
-        """600 seeded panels on which PT-All holds. Before the fix the statistic
-        was 2/3 of a chi-square(1): mean 0.66, 1.2% rejections at the 5% level."""
+        """600 seeded panels on which PT-All holds. With the difference-of-variances
+        form and the redundant never-treated moments the statistic was 2/3 of a
+        chi-square(1): mean 0.66, 1.2% rejections at the 5% level."""
         stats, rejections = [], 0
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
@@ -1788,6 +1795,112 @@ class TestHausmanCalibration:
                 rejections += pretest.p_value < 0.05
         assert 0.85 < float(np.mean(stats)) < 1.15
         assert 0.02 < rejections / 600 < 0.08
+
+    @staticmethod
+    def _collinear_panel(seed, n_per_group=100, eps=1e-3):
+        """Three periods, period 1 within ``eps`` of period 0: the long and the
+        short difference-in-differences are nearly the same moment, so the
+        default ridge changes the PT-All weights materially."""
+        z = np.random.default_rng(seed).standard_normal((2 * n_per_group, 3))
+        y0 = z[:, 0]
+        y1 = y0 + eps * z[:, 1]
+        wide = np.column_stack([y0, y1, y1 + z[:, 2]])
+        cohort = np.concatenate([np.full(n_per_group, 2.0), np.full(n_per_group, np.inf)])
+        return _long_frame(wide, cohort, [0, 1, 2])
+
+    @pytest.mark.parametrize("seed", [5, 6])
+    def test_statistic_does_not_depend_on_the_ridge(self, seed):
+        """With one horizon the contrast is a multiple of the difference between
+        the two moments, so ``delta^2 / Var(delta)`` cannot depend on the PT-All
+        weights. The difference-of-variances form did: 0.004 against 0.013 and
+        0.054 against 0.257 on these two panels."""
+        df = self._collinear_panel(seed)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            ridged = EfficientDiD.hausman_pretest(df, "y", "unit", "time", "first_treat")
+            exact = EfficientDiD.hausman_pretest(
+                df, "y", "unit", "time", "first_treat", omega_ridge=0.0
+            )
+        assert exact.df == 1 and ridged.df == 1 and exact.statistic > 0
+        assert ridged.statistic == pytest.approx(exact.statistic, rel=1e-8)
+        assert ridged.p_value == pytest.approx(exact.p_value, rel=1e-8)
+
+    def test_null_distribution_with_nearly_collinear_periods(self):
+        """300 seeded null panels where the ridge binds. The difference-of-variances
+        form gave a statistic in only 260 of them, with mean 0.51 and 1.9%
+        rejections at the 5% level."""
+        stats, rejections = [], 0
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            for rep in range(300):
+                pretest = EfficientDiD.hausman_pretest(
+                    self._collinear_panel(700 + rep), "y", "unit", "time", "first_treat"
+                )
+                assert pretest.df == 1
+                stats.append(pretest.statistic)
+                rejections += pretest.p_value < 0.05
+        assert 0.8 < float(np.mean(stats)) < 1.25
+        assert 0.02 < rejections / 300 < 0.10
+
+    @staticmethod
+    def _staggered_null_panel(seed, n_per_group=60):
+        wide = np.cumsum(np.random.default_rng(seed).standard_normal((3 * n_per_group, 7)), axis=1)
+        return _long_frame(wide, np.tile([3.0, 5.0, np.inf], n_per_group), list(range(7)))
+
+    @pytest.mark.parametrize("seed", [40, 43])
+    def test_staggered_variance_is_positive_definite(self, seed):
+        """On these two panels the difference of the two estimated covariances had
+        a negative eigenvalue, so the pretest warned and tested 3 of 4 horizons. A
+        covariance of differences is a Gram matrix: all 4 horizons, no warning."""
+        df = self._staggered_null_panel(seed)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            pretest = EfficientDiD.hausman_pretest(df, "y", "unit", "time", "first_treat")
+        assert not [w for w in caught if "eigenvalue" in str(w.message)]
+        assert len(pretest.gt_details) == 4
+        assert pretest.df == 4
+        assert np.isfinite(pretest.statistic) and 0.0 <= pretest.p_value <= 1.0
+
+    def test_one_cluster_per_unit_is_the_unit_level_test_rescaled(self):
+        """Clustering by the unit itself aggregates nothing; only the
+        ``n / (n - 1)`` small-sample factor of the cluster covariance remains."""
+        df = self._staggered_null_panel(41)
+        df["own_cluster"] = df["unit"]
+        n = df["unit"].nunique()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            plain = EfficientDiD.hausman_pretest(df, "y", "unit", "time", "first_treat")
+            clustered = EfficientDiD.hausman_pretest(
+                df, "y", "unit", "time", "first_treat", cluster="own_cluster"
+            )
+        assert clustered.df == plain.df
+        assert clustered.statistic == pytest.approx(plain.statistic * (n - 1) / n, rel=1e-9)
+
+    def test_clustered_null_distribution_has_nominal_size(self):
+        """200 seeded null panels with shocks shared within 40 clusters of 6 units.
+        The contrast's variance is taken from cluster sums of the paired
+        differences, so it does not rely on weights that are optimal only against
+        the unit-level covariance."""
+        stats, rejections = [], 0
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            for rep in range(200):
+                rng = np.random.default_rng(9100 + rep)
+                n_clusters, size = 40, 6
+                shared = np.repeat(rng.standard_normal((n_clusters, 3)), size, axis=0)
+                wide = shared + rng.standard_normal((n_clusters * size, 3))
+                treated_cluster = np.repeat(np.arange(n_clusters) % 2 == 0, size)
+                cohort = np.where(treated_cluster, 2.0, np.inf)
+                df = _long_frame(wide, cohort, [0, 1, 2])
+                df["cl"] = df["unit"] // size
+                pretest = EfficientDiD.hausman_pretest(
+                    df, "y", "unit", "time", "first_treat", cluster="cl"
+                )
+                assert pretest.df == 1
+                stats.append(pretest.statistic)
+                rejections += pretest.p_value < 0.05
+        assert 0.75 < float(np.mean(stats)) < 1.3
+        assert 0.02 < rejections / 200 < 0.11
 
 
 # ---------------------------------------------------------------------------
@@ -1838,7 +1951,14 @@ class TestCovariateScoreCentring:
     extra variance of ``ATT^2 (1 - pi_g) / pi_g`` that has nothing to do with
     sampling noise."""
 
-    def test_noiseless_constant_effect_has_zero_standard_error(self, assumption, omega_ridge):
+    def test_noiseless_constant_effect_leaves_no_effect_sized_variance(
+        self, assumption, omega_ridge
+    ):
+        """With no noise the scores carry nothing but roundoff, so the SE is at
+        roundoff level instead of the 0.1414 scalar centring adds. This pins the
+        size of the SE only: a roundoff-level SE is not usable for inference (the
+        library does not yet detect it, here or in the other influence-function
+        estimators; REGISTRY, EfficientDiD roundoff Note)."""
         res = _fit_cov(_covariate_panel(1, noise=0.0), assumption, omega_ridge)
         (cell,) = [v for (g, t), v in res.group_time_effects.items() if (g, t) == (2, 2)]
         assert cell["effect"] == pytest.approx(2.0, abs=1e-8)

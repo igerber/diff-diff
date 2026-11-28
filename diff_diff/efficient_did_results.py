@@ -49,7 +49,8 @@ class HausmanPretestResult:
     p_value: float
     """Chi-squared p-value."""
     df: int
-    """Degrees of freedom (effective rank of V)."""
+    """Degrees of freedom: the rank of V, the variance of the event-study contrast
+    (the number of post-treatment horizons at which PT-Post and PT-All differ)."""
     reject: bool
     """True if p_value < alpha."""
     alpha: float

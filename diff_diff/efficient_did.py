@@ -206,30 +206,27 @@ def _cohort_label_array(labels: "pd.Series") -> np.ndarray:
 
 def _hausman_quadratic_form(
     delta: np.ndarray,
-    cov_post: np.ndarray,
-    cov_all: np.ndarray,
+    V: np.ndarray,
 ) -> Tuple[float, int, float, int, bool]:
-    """Hausman statistic from the event-study delta and the two ES covariances.
+    """Hausman statistic ``H = delta' V^+ delta`` for a given variance of ``delta``.
 
-    Implements the Theorem A.1 test statistic of Chen, Sant'Anna & Xie (2025,
-    arXiv:2506.17729v1).  The variance-difference matrix is
-
-        V = aCov(ES_post) - aCov(ES_all) = cov_post - cov_all
-
-    (restricted minus efficient, PSD under H0 because the efficient estimator has
-    the smaller variance), and the statistic is ``H = delta' V^+ delta`` with
-    ``delta = ES_post - ES_all``.  ``V`` is inverted by Moore-Penrose pseudoinverse
-    and the number of strictly positive eigenvalues is used as the chi-square
-    degrees of freedom -- a finite-sample safeguard for a non-PSD ``V`` that equals
-    ``|E|`` (the number of post-treatment horizons) when ``V`` is well-conditioned.
+    ``delta = ES_post - ES_all`` is the event-study contrast of Theorem A.1 of
+    Chen, Sant'Anna & Xie (2025, arXiv:2506.17729v1) and ``V`` the estimated
+    variance of that contrast.  The estimator passes the covariance of the
+    paired influence-function differences (see ``EfficientDiD.hausman_pretest``
+    for why, and the REGISTRY Hausman Note); the theorem's
+    ``aCov(ES_post) - aCov(ES_all)`` is the same matrix asymptotically when the
+    PT-All estimator is efficient.  ``V`` is inverted by Moore-Penrose
+    pseudoinverse and the number of strictly positive eigenvalues is the
+    chi-square degrees of freedom, so a horizon at which the two estimators
+    coincide (a zero row and column) drops out instead of dividing by zero.
 
     Parameters
     ----------
     delta : ndarray, shape (|E|,)
         Event-study difference ``ES_post - ES_all`` (restricted minus efficient).
-    cov_post, cov_all : ndarray, shape (|E|, |E|)
-        Estimator-scale covariances of the restricted (PT-Post) and efficient
-        (PT-All) event-study vectors.
+    V : ndarray, shape (|E|, |E|)
+        Estimator-scale variance of ``delta``.
 
     Returns
     -------
@@ -241,14 +238,14 @@ def _hausman_quadratic_form(
     p_value : float
         Upper-tail ``chi2(effective_rank)`` p-value; NaN when ``H`` is NaN.
     n_negative : int
-        Number of substantially negative eigenvalues of ``V`` (efficiency-reversal
-        diagnostic).
+        Number of substantially negative eigenvalues of ``V``.  Zero for the
+        positive semidefinite matrix the estimator passes; reported for callers
+        that pass an indefinite one.
     finite_ok : bool
         False when ``V`` contains non-finite entries.
     """
     from scipy.stats import chi2
 
-    V = cov_post - cov_all
     if not np.all(np.isfinite(V)):
         return np.nan, 0, np.nan, 0, False
 
@@ -1547,6 +1544,18 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
         but PT-All is more efficient.  Rejection suggests PT-All is too
         strong; use PT-Post instead.
 
+        The statistic is ``H = delta' V^+ delta`` with ``delta`` the
+        post-treatment event-study contrast (PT-Post minus PT-All) and ``V``
+        the covariance of the paired influence-function differences, i.e. the
+        variance of ``delta`` itself.  Theorem A.1 writes ``V`` as
+        ``aCov(ES_post) - aCov(ES_all)``; the two agree asymptotically when
+        PT-All is efficient, and the paired form stays valid when it is not
+        exactly so in the sample (``omega_ridge``, estimated weights,
+        ``cluster=``).  ``V`` is positive semidefinite by construction; the
+        degrees of freedom are its rank, so horizons at which the two fits
+        coincide do not count, and the result is ``"inconclusive"`` (NaN
+        statistic) when they coincide everywhere.
+
         Parameters
         ----------
         data, outcome, unit, time, first_treat, covariates
@@ -1743,24 +1752,23 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                 unique_cl, cl_idx = np.unique(cl_idx, return_inverse=True)
                 n_cl = len(unique_cl)
 
-        # Compute full covariance matrices
+        # Variance of delta = ES_post - ES_all, from the paired influence-function
+        # differences. Both estimators are asymptotically linear in the same
+        # units, so this is the variance of the contrast whatever the PT-All
+        # weights are. Theorem A.1 writes it as aCov(ES_post) - aCov(ES_all),
+        # which is the same matrix only when PT-All is exactly efficient; the
+        # ridge, estimated weights and cluster aggregation all break that
+        # identity in a finite sample (REGISTRY, Hausman Note).
+        eif_diff_mat = eif_post_mat - eif_all_mat
         if cl_idx is not None and n_cl is not None:
-
-            def _eif_cov(eif_mat: np.ndarray) -> np.ndarray:
-                centered = _cluster_aggregate(eif_mat, cl_idx, n_cl)
-                correction = n_cl / (n_cl - 1) if n_cl > 1 else 1.0
-                return correction * (centered.T @ centered) / (n_units**2)
-
-            cov_all = _eif_cov(eif_all_mat)
-            cov_post = _eif_cov(eif_post_mat)
+            centered = _cluster_aggregate(eif_diff_mat, cl_idx, n_cl)
+            correction = n_cl / (n_cl - 1) if n_cl > 1 else 1.0
+            cov_delta = correction * (centered.T @ centered) / (n_units**2)
         else:
             with np.errstate(over="ignore", invalid="ignore"):
-                cov_all = (eif_all_mat.T @ eif_all_mat) / (n_units**2)
-                cov_post = (eif_post_mat.T @ eif_post_mat) / (n_units**2)
+                cov_delta = (eif_diff_mat.T @ eif_diff_mat) / (n_units**2)
 
-        H, effective_rank, p_value, n_negative, finite_ok = _hausman_quadratic_form(
-            delta, cov_post, cov_all
-        )
+        H, effective_rank, p_value, _, finite_ok = _hausman_quadratic_form(delta, cov_delta)
         if not finite_ok:
             warnings.warn(
                 "Hausman covariance matrix contains non-finite values. " "The test is unreliable.",
@@ -1768,14 +1776,6 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                 stacklevel=2,
             )
             return _nan_result()
-        if n_negative > 0:
-            warnings.warn(
-                f"Hausman variance-difference matrix V has {n_negative} "
-                "substantially negative eigenvalue(s). The test may be "
-                "unreliable (finite-sample efficiency reversal).",
-                UserWarning,
-                stacklevel=2,
-            )
         if effective_rank == 0:
             return _nan_result()
         reject = p_value < alpha

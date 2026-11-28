@@ -279,33 +279,107 @@ def _staggered_null_panel(rng, n_per_group: int = 80) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def _collinear_panel(rng, n_per_group: int = 100, eps: float = 1e-3) -> pd.DataFrame:
+    """Three periods with period 1 within ``eps`` of period 0, so the long and the
+    short difference-in-differences are nearly one moment and the ridge binds."""
+    df = three_period_panel(rng, n_per_group, effect=0.0)
+    y = df["outcome"].to_numpy().reshape(-1, 3)
+    y0 = y[:, 0]
+    y1 = y0 + eps * y[:, 1]
+    df["outcome"] = np.column_stack([y0, y1, y1 + y[:, 2]]).ravel()
+    return df
+
+
+def _clustered_panel(rng, n_clusters: int = 40, size: int = 6) -> pd.DataFrame:
+    """Three periods; treatment assigned by cluster; a shock shared within cluster."""
+    n = n_clusters * size
+    cluster = np.arange(n) // size
+    y = np.repeat(rng.standard_normal((n_clusters, 3)), size, axis=0) + rng.standard_normal((n, 3))
+    return pd.DataFrame(
+        {
+            "unit": np.repeat(np.arange(n), 3),
+            "period": np.tile(np.arange(3), n),
+            "first_treat": np.repeat(np.where(cluster % 2 == 0, 2, 0), 3),
+            "outcome": y.ravel(),
+            "cl": np.repeat(cluster, 3),
+        }
+    )
+
+
+def _difference_of_variances_statistic(df: pd.DataFrame) -> float:
+    """Theorem A.1 as printed, for a single-cell design: ``delta^2 / (Var_post - Var_all)``
+    from the two fits' unit-level scores. NaN when the difference is not positive."""
+    fits = {
+        a: _quiet(EfficientDiD(pt_assumption=a).fit, df, store_eif=True, **KW)
+        for a in ("all", "post")
+    }
+    (cell,) = [k for k in fits["post"].group_time_effects if k[1] - k[0] >= 0]
+    delta = fits["post"].group_time_effects[cell]["effect"] - (
+        fits["all"].group_time_effects[cell]["effect"]
+    )
+    e_all = fits["all"].influence_functions[cell]
+    e_post = fits["post"].influence_functions[cell]
+    v = (np.sum(e_post**2) - np.sum(e_all**2)) / len(e_all) ** 2
+    return float(delta**2 / v) if v > 1e-15 else float("nan")
+
+
 def section_hausman(reps_simple: int, reps_staggered: int) -> None:
+    from scipy.stats import chi2
+
     print("\n6. Hausman pretest under the null (PT-All holds)")
-    for name, reps, make in (
+    print("   pretest = covariance of paired score differences (what hausman_pretest uses);")
+    print("   printed = Theorem A.1's difference of variances, unit level, single-cell designs")
+    designs = (
+        ("three periods, one cohort, 100 + 100 units", reps_simple, three_period_panel, {}, True),
+        ("same, period 1 within 1e-3 of period 0", reps_simple // 2, _collinear_panel, {}, True),
         (
-            "three periods, one cohort, 100 + 100 units",
-            reps_simple,
-            lambda r: three_period_panel(r, 100),
+            "seven periods, cohorts 3 and 5, 80 per group",
+            reps_staggered,
+            _staggered_null_panel,
+            {},
+            False,
         ),
-        ("seven periods, cohorts 3 and 5, 80 per group", reps_staggered, _staggered_null_panel),
-    ):
-        ratios, dfs, rejections, warned = [], [], 0, 0
+        (
+            "same design, 300 per group",
+            reps_staggered // 2,
+            lambda rng: _staggered_null_panel(rng, 300),
+            {},
+            False,
+        ),
+        (
+            "three periods, 40 clusters of 6, cluster='cl'",
+            reps_staggered,
+            _clustered_panel,
+            {"cluster": "cl"},
+            False,
+        ),
+    )
+    for name, reps, make, extra, single_cell in designs:
+        ratios, dfs, rejections = [], [], 0
+        printed = []
         for r in range(reps):
-            df = make(np.random.default_rng(20260 + r))
-            with warnings.catch_warnings(record=True) as caught:
-                warnings.simplefilter("always")
-                test = EfficientDiD.hausman_pretest(df, **KW)
+            rng = np.random.default_rng(20260 + r)
+            df = make(rng, 100) if make is three_period_panel else make(rng)
+            test = _quiet(EfficientDiD.hausman_pretest, df, **KW, **extra)
+            if single_cell:
+                printed.append(_difference_of_variances_statistic(df))
             if not np.isfinite(test.statistic):
                 continue
             ratios.append(test.statistic / test.df)
             dfs.append(test.df)
             rejections += test.p_value < 0.05
-            warned += any("negative eigenvalue" in str(w.message) for w in caught)
-        print(
-            f"   {name}: {len(ratios)} of {reps} defined   mean H/df {np.mean(ratios):.3f}"
+        line = (
+            f"   {name}: pretest {len(ratios)} of {reps} defined   mean H/df {np.mean(ratios):.3f}"
             f"   5% rejection {rejections / len(ratios):.3f}   mean df {np.mean(dfs):.2f}"
-            f"   negative-eigenvalue warning {warned / len(ratios):.2f}"
         )
+        if single_cell:
+            h = np.asarray(printed)
+            ok = np.isfinite(h)
+            line += (
+                f"   | printed {int(ok.sum())} of {reps} defined   mean H {h[ok].mean():.3f}"
+                f"   5% rejection {np.mean(chi2.sf(h[ok], 1) < 0.05):.3f}"
+            )
+        print(line)
 
 
 def main(argv=None) -> int:
