@@ -422,6 +422,7 @@ class EfficientDiDResults(BaseResults, AggregationMixin):
                 n_clusters=bk["n_clusters"],
                 resolved_survey=bk["resolved_survey_unit"],
                 unit_level_weights=bk["unit_level_weights"],
+                score_scale=bk.get("score_scale"),
                 _replay_bitgen_state=spec.bitgen_state,
             )
         agg = _EDiDKitAggregator(

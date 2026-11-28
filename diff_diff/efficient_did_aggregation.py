@@ -37,7 +37,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
-from diff_diff.utils import safe_inference, scores_are_roundoff
+from diff_diff.utils import safe_inference, scores_are_roundoff, support_scores
 
 if TYPE_CHECKING:
     from diff_diff.survey import ResolvedSurveyDesign
@@ -143,15 +143,16 @@ class _EfficientAggregationMixin:
         scale = getattr(self, "_score_scale", None)
         if scale is None:
             return False
+        uw = self._unit_level_weights
         total = scores
         if wif is not None:
-            uw = self._unit_level_weights
             if self._unit_resolved_survey is not None and uw is not None:
                 mean_w = float(np.mean(uw))
                 total = (uw * scores + wif) / mean_w if mean_w > 0 else scores + wif
             else:
                 total = scores + wif
-        return scores_are_roundoff(total, scale)
+        # units that carry weight only: a zero-weight row decides nothing
+        return scores_are_roundoff(support_scores(total, uw), scale)
 
     # -- Survey SE helpers ----------------------------------------------------
 
@@ -342,9 +343,12 @@ class _EfficientAggregationMixin:
         # (compute_survey_vcov applies w_i internally, which would double-weight
         # the survey-weighted WIF term). Dispatch replicate vs TSL.
         if self._scores_degenerate(agg_eif, wif):
-            # No sampling variation at all: SE exactly 0, so inference is NaN.
-            se = 0.0
-        elif self._unit_resolved_survey is not None:
+            # No sampling variation at all. Exact zeros through the usual
+            # variance routine: SE 0 (NaN inference), or NaN where the design
+            # supports no variance (too few valid replicates).
+            agg_eif = np.zeros_like(agg_eif)
+            wif = np.zeros_like(wif)
+        if self._unit_resolved_survey is not None:
             uw = self._unit_level_weights
             # Set together with _unit_resolved_survey in fit().
             assert uw is not None
@@ -488,8 +492,9 @@ class _EfficientAggregationMixin:
                 )
 
             if self._scores_degenerate(agg_eif, wif_e):
-                agg_se = 0.0
-            elif self._unit_resolved_survey is not None:
+                agg_eif = np.zeros_like(agg_eif)
+                wif_e = np.zeros_like(wif_e)
+            if self._unit_resolved_survey is not None:
                 uw = self._unit_level_weights
                 # Set together with _unit_resolved_survey in fit().
                 assert uw is not None
@@ -594,9 +599,8 @@ class _EfficientAggregationMixin:
             for k, gt in enumerate(g_gts):
                 agg_eif += w[k] * eif_by_gt[gt]
             if self._scores_degenerate(agg_eif):
-                agg_se = 0.0
-            else:
-                agg_se = self._eif_se(agg_eif, n_units, cluster_indices, n_clusters)
+                agg_eif = np.zeros_like(agg_eif)
+            agg_se = self._eif_se(agg_eif, n_units, cluster_indices, n_clusters)
 
             df_used = self._survey_df
             t_stat, p_val, ci = safe_inference(agg_eff, agg_se, alpha=self.alpha, df=df_used)

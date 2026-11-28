@@ -652,6 +652,43 @@ class TestLargeIntegerLabels:
         assert list(pretests["mixed"].gt_details["relative_period"]) == [0, 1, 2, 3, 4]
         assert pretests["mixed"].statistic == pretests["int"].statistic
 
+    @staticmethod
+    def _wide(as_float):
+        """Cohort 7 with three placebo periods near -2**53. Every label is an
+        exact float64, but ``t - g`` is not: the three placebo horizons round to
+        one and their estimates were averaged into a single row."""
+        rng = np.random.default_rng(2)
+        low = -(2**53) + 2
+        rows = []
+        for i in range(120):
+            g = 7 if i < 60 else 0
+            level = rng.normal()
+            for t in (low, low + 1, low + 2, 6, 7, 8):
+                y = level + rng.normal() + (2.0 if g and t >= g else 0.0)
+                rows.append({"unit": i, "time": t, "first_treat": g, "y": y})
+        df = pd.DataFrame(rows)
+        if as_float:
+            df["time"] = df["time"].astype("float64")
+            df["first_treat"] = df["first_treat"].astype("float64")
+        return df
+
+    @pytest.mark.parametrize("n_bootstrap", [0, 49], ids=["analytical", "bootstrap"])
+    def test_float_labels_whose_differences_round_keep_every_horizon(self, n_bootstrap):
+        frames = {}
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            for label, as_float in (("int", False), ("float", True)):
+                df = self._wide(as_float)
+                assert str(df["time"].dtype) == ("float64" if as_float else "int64")
+                res = EfficientDiD(n_bootstrap=n_bootstrap, seed=3).fit(df, **_KW)
+                frames[label] = res.aggregate("event_study").to_dataframe()
+        assert len(frames["int"]) == 5  # two placebo horizons, three post-treatment ones
+        assert frames["int"]["event_time"].nunique() == 5
+        np.testing.assert_array_equal(
+            frames["float"].select_dtypes("number").to_numpy(),
+            frames["int"].select_dtypes("number").to_numpy(),
+        )
+
     def test_mixed_labels_that_cannot_be_made_exact_raise(self):
         df = self._mixed(True)
         df["first_treat"] = np.where(df["first_treat"] > 0, 3.5, 0.0)  # fractional cohort
@@ -856,6 +893,97 @@ class TestRoundoffScores:
             )
         assert np.isnan(pretest.statistic) and np.isnan(pretest.p_value)
         assert pretest.recommendation == "inconclusive" and pretest.reject is False
+
+    @staticmethod
+    def _cancelling_panel(seed=1, n=60):
+        """One cohort adopting at 3; every unit's three post-treatment outcomes
+        sum to exactly zero. Each cell has ordinary sampling variation, but the
+        equal-weight average over the three cells is the same number for every
+        sample."""
+        rng = np.random.default_rng(seed)
+        rows = []
+        for i in range(2 * n):
+            g = 3 if i < n else 0
+            post = rng.normal(size=3)
+            post -= post.mean()
+            for t, y in zip(range(1, 6), np.concatenate([np.zeros(2), post])):
+                rows.append({"unit": i, "time": t, "first_treat": g, "y": y})
+        return pd.DataFrame(rows)
+
+    @pytest.mark.parametrize("n_bootstrap", [0, 199], ids=["analytical", "bootstrap"])
+    def test_aggregate_whose_cell_scores_cancel_has_nan_inference(self, n_bootstrap):
+        """The cell guard leaves these scores alone (they are real), so the
+        bootstrap re-aggregated perturbed cell estimates whose variation cancels
+        only up to roundoff: p = 0.005 for the overall ATT and the group row."""
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            res = EfficientDiD(pt_assumption="post", n_bootstrap=n_bootstrap, seed=42).fit(
+                self._cancelling_panel(), **_KW
+            )
+            group_rows = _aggregate_rows(res, "group")
+            horizons = _aggregate_rows(res, "event_study")
+        post_cells = [c for (g, t), c in res.group_time_effects.items() if t >= g]
+        assert len(post_cells) == 3
+        for cell in post_cells:
+            assert cell["se"] > 0.05 and np.isfinite(cell["p_value"])
+        assert abs(res.att) < 1e-12
+        assert_nan_inference(
+            {"se": res.se, "t_stat": res.t_stat, "p_value": res.p_value, "conf_int": res.conf_int}
+        )
+        assert len(group_rows) == 1
+        assert_nan_inference(group_rows[0])
+        # one cohort, so each event-study row is a single cell and keeps its inference
+        assert sum(np.isfinite(row["p_value"]) for row in horizons) >= 3
+
+    @pytest.mark.parametrize("n_bootstrap", [0, 99], ids=["analytical", "bootstrap"])
+    def test_zero_weight_rows_do_not_set_the_scale(self, n_bootstrap):
+        """A unit with survey weight 0 and outcomes of 1e15 contributes nothing,
+        but taken into the outcome scale it made every real score look like
+        residue: SE 0 analytically and NaN under the bootstrap."""
+        df = _deterministic_panel(self.HOMOGENEOUS, noise=1.0, n_per_group=40)
+        df["y"] = df["y"] - 0.5 * df["x"] * df["time"]
+        df["w"] = 1.0 + (df["unit"] % 4) * 0.5
+        pad = pd.DataFrame(
+            {"unit": 10**6, "time": range(1, 7), "first_treat": 0, "y": 1e15, "x": 0.0, "w": 0.0}
+        )
+        fits = {}
+        for label, frame in (("plain", df), ("padded", pd.concat([df, pad], ignore_index=True))):
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                fits[label] = EfficientDiD(n_bootstrap=n_bootstrap, seed=1).fit(
+                    frame, survey_design=SurveyDesign(weights="w"), **_KW
+                )
+            assert not [w for w in caught if "floating-point roundoff" in str(w.message)]
+        plain, padded = fits["plain"], fits["padded"]
+        assert padded.att == pytest.approx(plain.att, rel=1e-12)
+        assert np.isfinite(padded.p_value) and padded.se > 0.01
+        # the extra unit changes the bootstrap's draw stream on the NumPy backend,
+        # so the bootstrap SEs agree only up to Monte Carlo error
+        assert padded.se == pytest.approx(plain.se, rel=1e-3 if n_bootstrap == 0 else 0.15)
+
+    def test_undefined_replicate_variance_stays_undefined(self):
+        """Constant outcomes and a replicate design with a single usable
+        replicate: the scores are residue, but the design supports no variance
+        estimate at all, so the standard error is NaN, not 0."""
+        df = _deterministic_panel(self.NULL, n_per_group=30)
+        df["y"] = 1.0
+        df["w"] = 1.0 + (df["unit"] % 4) * 0.5
+        rep_cols = [f"rw{r}" for r in range(4)]
+        for r, col in enumerate(rep_cols):
+            df[col] = df["w"] if r == 0 else 0.0
+        design = SurveyDesign(weights="w", replicate_weights=rep_cols, replicate_method="JK1")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            res = EfficientDiD().fit(df, survey_design=design, **_KW)
+            rows = _aggregate_rows(res, "event_study") + _aggregate_rows(res, "group")
+        assert np.isnan(res.se) and np.isnan(res.p_value)
+        for cell in res.group_time_effects.values():
+            assert np.isnan(cell["se"])
+            assert_nan_inference(cell)
+        assert rows
+        for row in rows:
+            assert np.isnan(row["se"])
+            assert_nan_inference(row)
 
     def test_results_saved_without_a_score_scale_still_aggregate(self):
         """A result pickled by an earlier release has no ``score_scale`` in its

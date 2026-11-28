@@ -84,9 +84,11 @@
   noise: a noiseless panel with a true effect of 0 could report `p < 0.01`,
   analytically and under the bootstrap. Scores at roundoff relative to the
   outcome scale (at most `1e4` machine epsilons times the largest outcome
-  magnitude) are now treated as exact zeros: the standard error is 0 and the
-  t-statistic, p-value and confidence interval are NaN, for cells, aggregates,
-  the bootstrap and the Hausman pretest, with one `UserWarning` per fit. Sampling
+  magnitude) are now treated as exact zeros, for cells and for aggregates
+  (including an aggregate whose cells vary but cancel). The analytical standard
+  error is then 0 and the bootstrap standard error NaN; in both cases the
+  t-statistic, p-value and confidence interval are NaN, the Hausman pretest is
+  inconclusive, and the fit warns once. Sampling
   noise as small as 1e-9 of the outcome scale keeps its inference. The test is
   a shared helper, `diff_diff.utils.scores_are_roundoff`; the other
   influence-function estimators do not use it yet.

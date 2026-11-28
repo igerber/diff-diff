@@ -392,6 +392,19 @@ def outcome_scale(values) -> float:
     return float(np.abs(finite).max()) if finite.size else 0.0
 
 
+def support_scores(scores, unit_weights=None):
+    """The scores of the units that carry weight (all of them without weights).
+
+    A zero-weight unit contributes nothing to an estimate or its variance, so
+    neither its outcomes (``outcome_scale``) nor its scores
+    (``scores_are_roundoff``) should decide whether the rest is residue.
+    """
+    arr = np.asarray(scores, dtype=float)
+    if unit_weights is None:
+        return arr
+    return arr[np.asarray(unit_weights) > 0]
+
+
 def scores_are_roundoff(scores, scale, rtol=None) -> bool:
     """Whether every influence-function value is floating-point residue.
 
@@ -409,13 +422,18 @@ def scores_are_roundoff(scores, scale, rtol=None) -> bool:
     proportional to that magnitude, not to the size of the differences.
 
     **Using it in an estimator.** Compute ``scale = outcome_scale(y)`` once per
-    fit. Wherever a standard error is about to be taken from a vector of scores
-    (per effect, and again per aggregate once any weight-influence term has been
-    added), test the vector: if it is residue, use exact zeros instead, so that
-    the standard error is exactly 0, ``safe_inference`` returns NaN for the
-    t-statistic, p-value and confidence interval together, and a multiplier
-    bootstrap of the stored scores is exactly constant (which the bootstrap
-    helpers already gate). Warn once per fit. An estimator whose scores carry a
+    fit, over the units that carry weight. Wherever a standard error is about to
+    be taken from a vector of scores (per effect, and again per aggregate once
+    any weight-influence term has been added), test the vector on the same units
+    (``support_scores``): if it is residue, replace it by exact zeros and run the
+    usual variance routine on those. The standard error is then exactly 0 and
+    ``safe_inference`` returns NaN for the t-statistic, p-value and confidence
+    interval together, or the routine returns NaN where the design supports no
+    variance at all. A multiplier bootstrap needs the same test per aggregate:
+    cells with real variation can cancel in a weighted sum, and re-aggregating
+    their perturbed estimates would put roundoff back; a residue aggregate gets
+    an exactly constant distribution, which the bootstrap helpers gate. Warn once
+    per fit. An estimator whose scores carry a
     larger numerical error than roundoff (an iterative solve with its own
     tolerance, say) passes a matching ``rtol``.
 

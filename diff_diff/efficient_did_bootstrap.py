@@ -23,6 +23,7 @@ from diff_diff.bootstrap_chunking import (
 from diff_diff.bootstrap_utils import (
     compute_effect_bootstrap_stats as _compute_effect_bootstrap_stats_func,
 )
+from diff_diff.utils import scores_are_roundoff, support_scores
 
 if TYPE_CHECKING:
     from diff_diff.survey import ResolvedSurveyDesign
@@ -87,6 +88,7 @@ class EfficientDiDBootstrapMixin:
         resolved_survey: Optional["ResolvedSurveyDesign"] = None,
         unit_level_weights: Optional[np.ndarray] = None,
         *,
+        score_scale: Optional[float] = None,
         _replay_bitgen_state: Optional[Dict[str, Any]] = None,
     ) -> EDiDBootstrapResults:
         """Run multiplier bootstrap on stored EIF values.
@@ -324,6 +326,26 @@ class EfficientDiDBootstrapMixin:
                 return np.full(self.n_bootstrap, float(cols[0] @ w))
             return cols @ w
 
+        def _aggregate_draws(idx: np.ndarray, w: np.ndarray, original: float) -> np.ndarray:
+            """Draws of a fixed-weight aggregate of the perturbed cell ATTs.
+
+            Cells with real variation can cancel in the weighted sum (an
+            aggregate that is deterministic although its cells are not). The
+            combined scores are then floating-point residue, and re-aggregating
+            the perturbed cells would turn that residue into a tiny positive SE.
+            Such an aggregate gets an exactly constant distribution, which the
+            stats helpers report as NaN inference (utils.scores_are_roundoff;
+            the analytical path applies the same test).
+            """
+            if score_scale is not None and len(idx):
+                combined = np.zeros(n_units)
+                for k, col in enumerate(idx):
+                    combined += w[k] * eif_by_gt[gt_pairs[col]]
+                if scores_are_roundoff(support_scores(combined, unit_level_weights), score_scale):
+                    return np.full(self.n_bootstrap, float(original))
+            with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+                return _replicate_reduce(bootstrap_atts[:, idx], w)
+
         # Post-treatment mask — also exclude NaN effects
         post_mask = np.array(
             [
@@ -348,8 +370,7 @@ class EfficientDiDBootstrapMixin:
             pg = np.array([cohort_fractions.get(g, 0.0) for g in post_groups])
             agg_w = pg / pg.sum() if pg.sum() > 0 else np.ones(len(pg)) / len(pg)
             original_overall = float(np.sum(agg_w * original_atts[post_mask]))
-            with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
-                bootstrap_overall = _replicate_reduce(bootstrap_atts[:, post_indices], agg_w)
+            bootstrap_overall = _aggregate_draws(post_indices, agg_w, original_overall)
 
         # Event study: fixed-weight re-aggregation (same pattern as overall).
         # See note above re: WIF — analytical WIF is not needed in bootstrap.
@@ -361,10 +382,9 @@ class EfficientDiDBootstrapMixin:
             )
             bootstrap_event_study = {}
             for e, info in event_study_info.items():
-                idx = info["gt_indices"]
-                w = info["weights"]
-                with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
-                    bootstrap_event_study[e] = _replicate_reduce(bootstrap_atts[:, idx], w)
+                bootstrap_event_study[e] = _aggregate_draws(
+                    info["gt_indices"], info["weights"], info["effect"]
+                )
 
         # Group aggregation
         bootstrap_group = None
@@ -373,10 +393,9 @@ class EfficientDiDBootstrapMixin:
             group_agg_info = self._prepare_group_agg_boot(gt_pairs, original_atts, treatment_groups)
             bootstrap_group = {}
             for g, info in group_agg_info.items():
-                idx = info["gt_indices"]
-                w = info["weights"]
-                with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
-                    bootstrap_group[g] = _replicate_reduce(bootstrap_atts[:, idx], w)
+                bootstrap_group[g] = _aggregate_draws(
+                    info["gt_indices"], info["weights"], info["effect"]
+                )
 
         # Compute statistics
         gt_ses: Dict[Tuple[Any, Any], float] = {}

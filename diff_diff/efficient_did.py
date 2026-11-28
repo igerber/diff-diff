@@ -69,6 +69,7 @@ from diff_diff.utils import (
     outcome_scale,
     safe_inference,
     scores_are_roundoff,
+    support_scores,
     validate_anticipation,
     validate_cluster,
     validate_n_bootstrap,
@@ -201,9 +202,11 @@ class _NoEstimableCells(ValueError):
 
 
 #: Integer labels must stay below this magnitude so that ``t - g`` cannot
-#: overflow ``int64``; float labels below ``2**53`` (``float64``'s exact range).
+#: overflow ``int64``; a ``float64`` column holds exact integers below ``2**53``.
 _INT_LABEL_LIMIT = 2**62
 _FLOAT_LABEL_BITS = 53
+#: Below this magnitude any difference of two labels is exact in ``float64``.
+_FLOAT_SAFE_BITS = 52
 
 
 def _int_magnitude(labels: "pd.Series") -> int:
@@ -266,6 +269,14 @@ def _normalize_label_column(labels: "pd.Series", name: str) -> "pd.Series":
     return labels
 
 
+def _label_magnitude(labels: "pd.Series") -> float:
+    if labels.dtype == np.int64:
+        return float(_int_magnitude(labels))
+    values = labels.to_numpy()
+    finite = values[np.isfinite(values)]
+    return float(np.abs(finite).max()) if finite.size else 0.0
+
+
 def _normalize_label_columns(
     time_labels: "pd.Series", cohort_labels: "pd.Series", time_name: str, cohort_name: str
 ) -> Tuple["pd.Series", "pd.Series"]:
@@ -274,43 +285,44 @@ def _normalize_label_columns(
     The estimator differences labels (``g - anticipation``, ``g - 1 -
     anticipation``, ``t - g``) and looks the results up among the periods, so the
     invariant is that those operations lose nothing. Each column is first put in
-    ``int64`` or ``float64`` (``_normalize_label_column``). Then, by case:
+    ``int64`` or ``float64`` (``_normalize_label_column``). Then one rule:
 
-    - both ``int64``: integer arithmetic, exact;
-    - both ``float64``: every magnitude is below ``2**53``, so integral labels
-      difference exactly (fractional labels are bucketed as the REGISTRY
-      fractional-period Note describes);
-    - one of each, integer magnitudes below ``2**53``: the mixed operation
-      converts the integers to ``float64`` without loss, as above;
-    - one of each, integer magnitudes of ``2**53`` or more: the mixed operation
-      would round them. The floating column is converted to ``int64`` when it is
-      integral (``inf``, the never-treated sentinel of the cohort column, becomes
-      0, which means the same), and the input is refused otherwise.
+    - every label below ``2**52`` in magnitude: any difference of two labels is
+      below ``2**53``, so it is exact in ``float64`` whatever the mix of the two
+      dtypes (fractional labels are bucketed as the REGISTRY fractional-period
+      Note describes);
+    - otherwise the arithmetic must be integer arithmetic. A floating column is
+      converted to ``int64`` when it is integral (``inf``, the never-treated
+      sentinel of the cohort column, becomes 0, which means the same), and the
+      input is refused when it is not (a fractional or missing label next to
+      labels this large). Two labels can each be exact in ``float64`` while
+      their difference is not: ``7 - (-2**53 + 2)`` rounds.
     """
     t = _normalize_label_column(pd.to_numeric(time_labels), time_name)
     g = _normalize_label_column(pd.to_numeric(cohort_labels), cohort_name)
-    kinds = (t.dtype == np.int64, g.dtype == np.int64)
     numeric = all(s.dtype in (np.dtype(np.int64), np.dtype(np.float64)) for s in (t, g))
-    if not numeric or kinds[0] == kinds[1]:
+    if not numeric or max(_label_magnitude(t), _label_magnitude(g)) < 2.0**_FLOAT_SAFE_BITS:
         return t, g
-    int_s, int_name = (t, time_name) if kinds[0] else (g, cohort_name)
-    flt_s, flt_name = (g, cohort_name) if kinds[0] else (t, time_name)
-    if _int_magnitude(int_s) < 2**_FLOAT_LABEL_BITS:
-        return t, g
-    values = flt_s.to_numpy()
-    sentinel = np.isposinf(values) if flt_name == cohort_name else np.zeros(len(values), bool)
-    rest = values[~sentinel]
-    if rest.size and (not np.all(np.isfinite(rest)) or np.any(rest != np.round(rest))):
-        raise ValueError(
-            f"Column '{int_name}' holds integer labels of magnitude 2**53 or more "
-            f"while column '{flt_name}' is floating point with missing or fractional "
-            "values, so relative times cannot be computed exactly. Give both columns "
-            "an integer dtype (0 for never-treated units) or re-index the periods."
+
+    def _as_int(labels: "pd.Series", name: str, sentinel_ok: bool) -> "pd.Series":
+        if labels.dtype == np.int64:
+            return labels
+        values = labels.to_numpy()
+        sentinel = np.isposinf(values) if sentinel_ok else np.zeros(len(values), bool)
+        rest = values[~sentinel]
+        if rest.size and (not np.all(np.isfinite(rest)) or np.any(rest != np.round(rest))):
+            raise ValueError(
+                f"Labels of magnitude 2**{_FLOAT_SAFE_BITS} or more need integer "
+                f"arithmetic, but column '{name}' is floating point with missing or "
+                "fractional values, so relative times cannot be computed exactly. "
+                "Give both columns an integer dtype (0 for never-treated units) or "
+                "re-index the periods."
+            )
+        return pd.Series(
+            np.where(sentinel, 0.0, values).astype(np.int64), index=labels.index, name=labels.name
         )
-    converted = pd.Series(
-        np.where(sentinel, 0.0, values).astype(np.int64), index=flt_s.index, name=flt_s.name
-    )
-    return (t, converted) if kinds[0] else (converted, g)
+
+    return _as_int(t, time_name, False), _as_int(g, cohort_name, True)
 
 
 def _cohort_label_array(labels: "pd.Series", name: str = "first_treat") -> np.ndarray:
@@ -880,9 +892,6 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
         # Reindex to match all_units ordering and time_periods column order
         pivot = pivot.reindex(index=all_units, columns=time_periods)
         outcome_wide = pivot.values.astype(float)
-        # Scale against which influence-function values count as floating-point
-        # residue (utils.scores_are_roundoff); read by the aggregation mixin.
-        self._score_scale = outcome_scale(outcome_wide)
 
         # Build cohort masks and fractions
         unit_info_indexed = unit_info.set_index(unit)
@@ -908,6 +917,13 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             assert self._unit_resolved_survey is not None
             unit_level_weights = self._unit_resolved_survey.weights
         self._unit_level_weights = unit_level_weights
+        # Scale against which influence-function values count as floating-point
+        # residue (utils.scores_are_roundoff); read by the aggregation mixin and
+        # the bootstrap. Taken over the units that carry weight: a zero-weight
+        # row contributes nothing to any estimate and must not set the scale.
+        self._score_scale = outcome_scale(
+            outcome_wide if unit_level_weights is None else outcome_wide[unit_level_weights > 0]
+        )
 
         cohort_fractions: Dict[float, float] = {}
         if unit_level_weights is not None:
@@ -1024,16 +1040,19 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             Analytical SE = sqrt(mean(EIF^2) / n)  [paper p.21]; with survey:
             TSL variance via compute_survey_vcov.
             """
-            if scores_are_roundoff(eif_vals, self._score_scale):
+            if scores_are_roundoff(
+                support_scores(eif_vals, self._unit_level_weights), self._score_scale
+            ):
                 # No sampling variation in this cell: every score is roundoff.
                 # Exact zeros (in place: the caller has already stored this
-                # array) make the SE exactly 0, hence NaN inference below, and
-                # keep the bootstrap, the aggregates and the Hausman pretest
-                # from building statistics on the residue.
+                # array) keep the bootstrap, the aggregates and the Hausman
+                # pretest from building statistics on the residue. The usual
+                # variance routine then runs on the zeros: SE 0, hence NaN
+                # inference below, or NaN where the design supports no variance
+                # at all (too few valid replicates).
                 eif_vals[...] = 0.0
                 _roundoff_cells.append(g)
-                se_gt = 0.0
-            elif self._unit_resolved_survey is not None:
+            if self._unit_resolved_survey is not None:
                 se_gt = self._compute_survey_eif_se(eif_vals)
             else:
                 se_gt = _compute_se_from_eif(eif_vals, n_units, unit_cluster_indices, n_clusters)
@@ -1481,6 +1500,7 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                 n_clusters=n_clusters,
                 resolved_survey=self._unit_resolved_survey,
                 unit_level_weights=self._unit_level_weights,
+                score_scale=self._score_scale,
             )
             # Update estimates with bootstrap inference
             overall_se = bootstrap_results.overall_att_se
