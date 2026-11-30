@@ -912,7 +912,10 @@ class TestLargeIntegerLabels:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             res = EfficientDiD(n_bootstrap=n_bootstrap, seed=5).fit(pd.DataFrame(rows), **_KW)
+        import pickle
+
         res = self._saved_by_an_earlier_release(res, (float, np.float32))
+        res = pickle.loads(pickle.dumps(res))  # as loaded from disk
         with pytest.raises(ValueError, match="Refit the model to obtain the total"):
             res.aggregate("total")
 
