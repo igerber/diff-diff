@@ -138,43 +138,74 @@ def _exact_integer_bits(label: Any) -> Optional[int]:
     return None
 
 
+def _survives_in(label: Any, float_type: Any) -> bool:
+    """Whether ``label`` keeps its exact value when converted to ``float_type``."""
+    try:
+        with np.errstate(over="ignore", invalid="ignore"):
+            converted = float_type(label)
+    except (OverflowError, TypeError, ValueError):
+        return False
+    if not np.isfinite(float(converted)):
+        return False
+    if isinstance(label, (int, np.integer)):
+        return int(converted) == int(label)
+    return float(converted) == float(label)
+
+
 def native_selection_was_exact(cells: List[Tuple[Any, Any]], anticipation: int) -> bool:
     """Whether ``t >= g - anticipation``, evaluated natively on these labels, is
     certain to have given the exact answer under any NumPy.
 
     A sufficient condition, deliberately not an emulation of historical NumPy
     arithmetic (whose scalar promotion rules changed between NumPy 1 and 2 and
-    differ by dtype):
+    differ by type). Native evaluation can go wrong in two ways, and both are
+    ruled out:
 
-    - ``anticipation == 0``: nothing is subtracted, and comparing two labels
-      promotes them without loss as long as integer labels stay below ``2**53``
-      (an integer meets a float, or a ``uint64`` an ``int64``, in ``float64``);
-    - otherwise every label has to be integral and small enough that
-      ``g - anticipation`` is exact in the label's own type and in every type it
-      could have been promoted to: ``|label| + anticipation + 1`` below ``2**53``
-      and below what the label's own type holds exactly (``2**11`` for
-      ``float16``, ``2**24`` for ``float32``, the type's range for integers),
-      and an unsigned cohort not below ``anticipation`` (it would wrap).
+    - **a label is converted to another label's type and changes.** When two
+      scalars meet, either may be converted to the other's type: NumPy 2 turns
+      a Python number into the NumPy scalar's type (a Python ``float`` next to
+      a ``float32`` is rounded to ``float32``), and an integer that meets a
+      float becomes a float. So every label has to keep its exact value in the
+      narrowest floating type found among the labels (a Python ``float`` counts
+      as ``float64``), and integer labels have to stay below ``2**53``;
+    - **the subtraction rounds, overflows or wraps.** With ``anticipation ==
+      0`` nothing is subtracted. Otherwise every label has to be integral with
+      ``|label| + anticipation + 1`` below ``2**53``, below what its own type
+      holds exactly and below what the narrowest floating type holds exactly
+      (``2**11`` for ``float16``, ``2**24`` for ``float32``), and an unsigned
+      cohort not below ``anticipation``.
     """
+    labels = [label for cell in cells for label in cell]
+    narrowest = None
+    for label in labels:
+        if isinstance(label, np.floating):
+            candidate: Any = type(label)
+        elif isinstance(label, float):
+            candidate = np.float64
+        else:
+            continue
+        if narrowest is None or np.finfo(candidate).nmant < np.finfo(narrowest).nmant:
+            narrowest = candidate
+    float_bits = 53 if narrowest is None else int(np.finfo(narrowest).nmant) + 1
+
     for g, t in cells:
         for label, is_cohort in ((g, True), (t, False)):
             bits = _exact_integer_bits(label)
             if bits is None or not np.isfinite(float(label)):
                 return False
-            integral = (
-                float(label).is_integer() if not isinstance(label, (int, np.integer)) else True
-            )
+            if narrowest is not None and not _survives_in(label, narrowest):
+                return False
+            is_integer_type = isinstance(label, (int, np.integer))
+            if is_integer_type and abs(int(label)) >= 2**53:
+                return False
             if anticipation == 0:
-                if isinstance(label, (int, np.integer)) and abs(int(label)) >= 2**53:
-                    return False
                 continue
-            if not integral:
+            if not (is_integer_type or float(label).is_integer()):
                 return False
             value = int(label)
-            if abs(value) + anticipation + 1 >= 2 ** min(bits, 53):
+            if abs(value) + anticipation + 1 >= 2 ** min(bits, float_bits, 53):
                 return False
-            unsigned = isinstance(label, np.unsignedinteger)
-            if is_cohort and unsigned and value < anticipation:
+            if is_cohort and isinstance(label, np.unsignedinteger) and value < anticipation:
                 return False
     return True
 

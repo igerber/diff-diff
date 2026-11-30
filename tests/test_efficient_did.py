@@ -897,9 +897,19 @@ class TestLargeIntegerLabels:
             (np.float64(5.0), [np.float64(k) for k in range(1, 9)], 2, True),
             (np.float32(2020.0), [np.float32(k) for k in range(2015, 2024)], 1, True),
             (np.int64(10**9 + 8), [np.int64(10**9 + k) for k in range(16)], 3, True),
-            # no anticipation: nothing is subtracted, comparisons are exact
+            # no anticipation: nothing is subtracted, and every label is exact in
+            # the narrowest floating type present
             (np.float64(0.1), [np.float64(-0.9), np.float64(0.1), np.float64(1.1)], 0, True),
-            (np.float16(0.2), [np.float64(-0.8), np.float64(0.25)], 0, True),
+            (0.25, [np.float32(-1.0), np.float32(0.25), np.float32(1.25)], 0, True),
+            (np.float16(0.25), [np.float64(-0.75), np.float64(0.25)], 0, True),
+            (np.int64(5), [np.float32(k) for k in (3.0, 5.0, 7.0)], 0, True),
+            # no anticipation, but a label does not survive the narrowest type:
+            # NumPy 2 rounds the Python float to float32 for the comparison ...
+            (0.25000000000000006, [np.float32(-1.0), np.float32(0.25), np.float32(1.25)], 0, False),
+            # ... and a float64 period is not a float16 number
+            (np.float16(0.2), [np.float64(-0.8), np.float64(0.25)], 0, False),
+            (np.float32(0.1), [np.float64(0.1), np.float64(1.1)], 0, False),
+            (np.int64(2**24 + 1), [np.float32(2.0**24), np.float32(2.0**24 + 2)], 0, False),
             # fractional labels with anticipation
             (np.float64(0.1), [np.float64(-0.9), np.float64(0.1), np.float64(1.1)], 1, False),
             (np.float16(0.2), [np.float64(-0.8), np.float64(0.25)], 1, False),

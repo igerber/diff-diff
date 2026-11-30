@@ -114,9 +114,11 @@
   are refitted or re-run.
 - **`aggregate("total")` on an `EfficientDiD` result saved by an earlier release
   can now ask for a refit.** Such a result has no record of the cells its
-  overall ATT was built from. With ordinary labels (integers, or any labels
-  without anticipation) the earlier release's label arithmetic was exact and
-  the total is unchanged. With fractional labels and `anticipation > 0`, or
-  labels near the limits of their dtype, which cells were selected depended on
-  the NumPy version that ran the fit; the total then raises a `ValueError`
-  instead of scaling the saved estimates by a count that might be wrong.
+  overall ATT was built from. With ordinary labels (integer periods and cohorts,
+  or float labels of a single dtype without anticipation) the earlier release's
+  label arithmetic was exact and the total is unchanged. With fractional labels
+  and `anticipation > 0`, labels of mixed precision that do not all fit the
+  narrowest one, or labels near the limits of their dtype, which cells were
+  selected depended on the NumPy version that ran the fit; the total then raises
+  a `ValueError` instead of scaling the saved estimates by a count that might
+  be wrong.
