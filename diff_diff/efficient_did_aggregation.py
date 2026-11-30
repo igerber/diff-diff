@@ -216,18 +216,21 @@ def recover_overall_att_cells(
     """The cells a stored overall ATT was built from, for a kit with no record.
 
     Results saved before fits recorded ``overall_cells`` selected the
-    post-anticipation cells with native label arithmetic. For the labels
-    almost every panel has (integers of ordinary size, or any labels with no
-    anticipation) that arithmetic was exact, so the stored ATT was built from
-    exactly the cells the exact rule selects, and those are returned.
+    post-anticipation cells with native label arithmetic. When that arithmetic
+    was certainly exact (``native_selection_was_exact``: no label changes when
+    converted to another label's type, and the subtraction neither rounds,
+    overflows nor wraps), the stored ATT was built from exactly the cells the
+    exact rule selects, and those are returned. Integer period and cohort
+    labels of ordinary size, which almost every panel has, are in this case.
 
-    For other labels (fractional ones with anticipation, labels near the limits
-    of their dtype) the historical verdict on a cell at the cut-off depended on
-    the label dtypes and on the NumPy that ran the fit. It is not reconstructed:
-    the saved result's ATT, standard error and interval may belong to a set of
-    cells that can no longer be identified with certainty, and scaling them by
-    a count that might be another set's would be silently wrong. A
-    ``ValueError`` asks for a refit instead.
+    For other labels (fractional ones with anticipation, labels of mixed
+    precision that do not all fit the narrowest floating type among them,
+    labels near the limits of their dtype) the historical verdict on a cell at
+    the cut-off depended on the label types and on the NumPy that ran the fit.
+    It is not reconstructed: the saved result's ATT, standard error and interval
+    may belong to a set of cells that can no longer be identified with
+    certainty, and scaling them by a count that might be another set's would be
+    silently wrong. A ``ValueError`` asks for a refit instead.
     """
     cells = [
         gt for gt in group_time_effects if np.isfinite(float(group_time_effects[gt]["effect"]))
@@ -237,7 +240,8 @@ def recover_overall_att_cells(
             "aggregate('total') needs the group-time cells the overall ATT was built "
             "from. This result was saved by an earlier release, which did not record "
             "them, and for its period and cohort labels (fractional labels with "
-            "anticipation, or labels near the limits of their dtype) that release's "
+            "anticipation, labels of mixed precision such as a Python float next to "
+            "float32 labels, or labels near the limits of their dtype) that release's "
             "label arithmetic depended on the NumPy version, so the cells cannot be "
             "identified with certainty. Refit the model to obtain the total."
         )

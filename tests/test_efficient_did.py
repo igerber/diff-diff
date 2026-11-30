@@ -890,6 +890,32 @@ class TestLargeIntegerLabels:
         with pytest.raises(ValueError, match="Refit the model to obtain the total"):
             res.aggregate("total")
 
+    @pytest.mark.parametrize("n_bootstrap", [0, 49], ids=["analytical", "bootstrap"])
+    def test_total_of_a_saved_result_with_mixed_precision_labels_asks_for_a_refit(
+        self, n_bootstrap
+    ):
+        """No anticipation, so nothing is subtracted, but the cohort label was a
+        Python float (an Arrow-backed column) next to float32 periods: NumPy 2
+        rounds it to float32 for the comparison, onto the period 0.25, and the
+        earlier release counted that period. The exact rule does not, so the
+        saved estimates and a recount would disagree (total 319.35 against
+        212.90 in the probe)."""
+        cohort = 0.25000000000000006
+        rng = np.random.default_rng(7)
+        rows = []
+        for i in range(120):
+            g = cohort if i < 60 else 0.0
+            for k, t in enumerate((-1.0, 0.25, 0.5, 1.25)):
+                rows.append(
+                    {"unit": i, "time": t, "first_treat": g, "y": rng.normal() + 2.0 * (k >= 2)}
+                )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            res = EfficientDiD(n_bootstrap=n_bootstrap, seed=5).fit(pd.DataFrame(rows), **_KW)
+        res = self._saved_by_an_earlier_release(res, (float, np.float32))
+        with pytest.raises(ValueError, match="Refit the model to obtain the total"):
+            res.aggregate("total")
+
     @pytest.mark.parametrize(
         "g,periods,anticipation,expected",
         [
