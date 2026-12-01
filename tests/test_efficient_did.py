@@ -1092,43 +1092,95 @@ class TestLargeIntegerLabels:
                 (Decimal("2.00000000000000000001"), Decimal("2"), Decimal("0")),
                 (0, 1, 2, 3),
                 "first_treat",
-                "both become 2.0",
+                "holds exactly",
             ),
-            (("2.00000000000000000001", "2", "0"), (0, 1, 2, 3), "first_treat", "both become 2.0"),
+            (("2.00000000000000000001", "2", "0"), (0, 1, 2, 3), "first_treat", "holds exactly"),
+            ((b"2.00000000000000000001", b"2", 0), (0, 1, 2, 3), "first_treat", "holds exactly"),
             # the same for two periods
-            ((2, 3, 0), ("0", "1", "1.00000000000000000001", "3"), "time", "both become 1.0"),
+            ((2, 3, 0), ("0", "1", "1.00000000000000000001", "3"), "time", "holds exactly"),
+            # a finite adoption date that float64 rounds onto a never-treated
+            # marker (0 or inf), with no such marker in the column to collide with
+            ((Decimal("1e-400"), Decimal("2"), Decimal("3")), (0, 1, 2, 3), "first_treat", "0.0"),
+            (("1e-400", "2", "3"), (0, 1, 2, 3), "first_treat", "read as 0.0"),
+            ((Decimal("1e400"), Decimal("2"), Decimal("3")), (0, 1, 2, 3), "first_treat", "inf"),
+            (("1e400", "2", "3"), (0, 1, 2, 3), "first_treat", "read as inf"),
+            # a decimal that only has a nearest float64
+            (("2.1", "3", "0"), (0, 1, 2, 3), "first_treat", "holds exactly"),
             # Python integers beyond 64 bits that float64 rounds
-            ((2**70 + 1, 2**70, 0), (0, 1, 2, 3), "first_treat", "represents exactly"),
+            ((2**70 + 1, 2**70, 0), (0, 1, 2, 3), "first_treat", "holds exactly"),
             # an integer above 2**53 in a column pandas reads as float64
             ((2**53 + 1, 2.5, 0), (0, 1, 2, 3), "first_treat", "magnitude 2\\*\\*53 or more"),
         ],
-        ids=["decimal", "text", "text-periods", "big-integers", "mixed-objects"],
+        ids=[
+            "decimal",
+            "text",
+            "bytes",
+            "text-periods",
+            "decimal-underflow",
+            "text-underflow",
+            "decimal-overflow",
+            "text-overflow",
+            "text-tenth",
+            "big-integers",
+            "mixed-objects",
+        ],
     )
     def test_labels_that_the_conversion_would_merge_or_change_raise(
         self, cohorts, periods, column, match
     ):
-        """Object, text and ``Decimal`` label columns are read as numbers. Two
-        labels that state different numbers must not become one cohort or one
-        period, and a binary number must keep its value; the fit used to go
-        ahead on the merged labels (one cohort where the data had two)."""
+        """Object, text, bytes and ``Decimal`` label columns are read as
+        numbers, and every label has to be one ``int64`` or ``float64`` holds
+        exactly. Rounding is what made one cohort of two, or turned a finite
+        adoption date into a never-treated marker; the fit used to go ahead on
+        the rounded labels."""
         df = self._labelled_panel(cohorts, periods)
         with pytest.raises(ValueError, match=f"'{column}'.*{match}"):
             EfficientDiD().fit(df, **_KW)
+
+    def test_a_label_that_states_no_number_raises(self):
+        """A value the conversion turned into a number, but whose number
+        cannot be read back to compare, is refused instead of trusted."""
+        from diff_diff.efficient_did import _require_labels_preserved
+
+        raw = pd.Series([2 + 0j, 3 + 0j], dtype=object)
+        with pytest.raises(ValueError, match="'g'.*cannot be read as an exact number"):
+            _require_labels_preserved(raw, pd.Series([2.0, 3.0]), "g")
+
+    def test_period_labels_fit_as_their_integer_codes(self):
+        """Period (and datetime) columns become pandas' own integer codes,
+        which is exact; the check on number-like labels leaves them alone."""
+        df = self._labelled_panel((32, 33, 0)).astype({"time": int, "first_treat": int})
+        codes = df.assign(time=df["time"] + 30)
+        periods = codes.assign(
+            time=pd.Series([pd.Period(1970 + t, freq="Y") for t in codes["time"]]).astype(
+                "period[Y]"
+            )
+        )
+        assert list(pd.to_numeric(periods["time"])) == list(codes["time"])
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            res = EfficientDiD().fit(periods, **_KW)
+            ref = EfficientDiD().fit(codes, **_KW)
+        assert res.att == ref.att and res.se == ref.se
+        assert np.isfinite(res.att) and list(res.groups) == list(ref.groups)
 
     @pytest.mark.parametrize(
         "cohorts,periods",
         [
             ((Decimal("2"), Decimal("3"), Decimal("0")), (0, 1, 2, 3)),
             (("2", "3.0", "0"), ("0", "1", "2", "3")),
+            ((b"2", b"3", 0), (0, 1, 2, 3)),
+            # a fraction float64 holds exactly
+            (("2.5", "3", "0"), (0, 1, 2, 3)),
             # one number written two ways is one label
             (("2", 2, 0), (0, 1, 2, 3)),
             (("2", "3", "inf"), (0, 1, 2, 3)),
         ],
-        ids=["decimal", "text", "same-number", "text-inf"],
+        ids=["decimal", "text", "bytes", "text-dyadic", "same-number", "text-inf"],
     )
     def test_number_like_labels_fit_as_their_numeric_columns(self, cohorts, periods):
-        """Decimal and text labels that ``float64`` tells apart are read as the
-        numbers they state, and the fit is the numeric column's fit."""
+        """Decimal, text and bytes labels that ``float64`` holds exactly are
+        read as the numbers they state, and the fit is the numeric column's."""
         df = self._labelled_panel(cohorts, periods)
         numeric = df.assign(
             time=pd.to_numeric(df["time"]),

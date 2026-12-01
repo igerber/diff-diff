@@ -23,7 +23,7 @@ estimators vs analytical-sandwich estimators" for the structural rationale.
 """
 
 import warnings
-from fractions import Fraction
+from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -275,16 +275,38 @@ def _normalize_label_column(labels: "pd.Series", name: str) -> "pd.Series":
     return labels
 
 
+#: A finite ``Decimal`` whose leading digit sits further than this from the
+#: decimal point is outside ``float64``'s range (about 1e-324 to 1.8e308).
+_DECIMAL_FLOAT64_REACH = 400
+
+
 def _stated_value(label: Any) -> Any:
     """The exact number a raw label states, or ``None`` when it states none
-    (a missing value, or text that is not a plain number)."""
-    if label is None or label is pd.NA or label is pd.NaT:
-        return None
+    that can be read exactly (a missing value, or a value that is not a
+    number, numeric text or numeric bytes).
+
+    An ``int``, a ``Fraction``, or ``inf``/``-inf``. Text and bytes are read
+    as decimal literals, exactly (``"0.1"`` is one tenth, not the nearest
+    ``float64``).
+    """
+    if isinstance(label, (bytes, bytearray)):
+        try:
+            label = bytes(label).decode("ascii")
+        except UnicodeDecodeError:
+            return None
     if isinstance(label, str):
         try:
-            return exact_label(Fraction(label.strip()))
-        except (ValueError, ZeroDivisionError):
+            label = Decimal(label.strip())
+        except InvalidOperation:
             return None
+    if (
+        isinstance(label, Decimal)
+        and label.is_finite()
+        and abs(label.adjusted()) > _DECIMAL_FLOAT64_REACH
+    ):
+        # beyond float64 in either direction; left as it is (it compares
+        # exactly with the numbers below) instead of expanding 10**exponent
+        return label
     try:
         value = exact_label(label)
     except (TypeError, ValueError, OverflowError):
@@ -296,53 +318,56 @@ def _stated_value(label: Any) -> Any:
 
 def _require_labels_preserved(original: "pd.Series", converted: "pd.Series", name: str) -> None:
     """Refuse a label column that the conversion to ``int64``/``float64``
-    did not carry over faithfully.
+    did not carry over exactly.
 
     NumPy and pandas integer and floating columns are dealt with where they
     are converted (``_normalize_label_column``: integers widen exactly, narrow
-    floats are exact in ``float64``, wide ones are checked there). This covers
-    everything else that reaches the estimator as numbers: object columns of
-    Python integers, ``Decimal`` or mixed values, text, and their Arrow-backed
-    forms. Two rules, checked on the distinct labels:
+    floats are exact in ``float64``, wide ones are checked there), and
+    datetime, timedelta and period columns become pandas' own integer codes.
+    This covers everything else that reaches the estimator as numbers: object
+    columns of Python integers, ``Decimal`` or mixed values, text, bytes,
+    categoricals, and their Arrow-backed forms.
 
-    - a binary number (an ``int`` or a ``float``) keeps its exact value;
-    - two labels that state different numbers do not become the same one.
-      Decimal text and ``Decimal`` values are otherwise read as the nearest
-      ``float64``, as a decimal literal is.
+    One rule, checked on the distinct labels: the converted label is exactly
+    the number the caller's label states. A label that only has a nearest
+    ``float64`` is refused, because rounding is what merges two cohorts
+    (``Decimal("2.00000000000000000001")`` beside ``Decimal("2")``), moves a
+    cohort onto a never-treated marker (``"1e-400"`` becomes 0, ``"1e400"``
+    becomes ``inf``) or shifts a label across a period. A label whose number
+    cannot be read at all is refused as well.
     """
     dtype = original.dtype
     if (
         pd.api.types.is_integer_dtype(dtype)
         or pd.api.types.is_bool_dtype(dtype)
         or pd.api.types.is_float_dtype(dtype)
+        or getattr(dtype, "kind", None) in ("m", "M")
+        or isinstance(dtype, pd.PeriodDtype)
         or converted.dtype not in (np.dtype(np.int64), np.dtype(np.float64))
     ):
         return
     pairs = pd.DataFrame(
         {"raw": original.astype(object).to_numpy(), "label": converted.to_numpy()}
     ).drop_duplicates()
-    stated_by_label: Dict[Any, Any] = {}
-    raw_by_label: Dict[Any, Any] = {}
     for raw, label in zip(pairs["raw"], pairs["label"]):
+        if isinstance(label, float) and np.isnan(label):
+            continue  # a missing label; the fit deals with those
         stated = _stated_value(raw)
-        if stated is None or (isinstance(label, float) and np.isnan(label)):
-            continue
-        binary = isinstance(raw, (int, float, np.integer, np.floating))
-        if binary and stated != exact_label(label):
+        if stated is None:
+            raise ValueError(
+                f"Column '{name}' holds the label {raw!r} ({type(raw).__name__}), "
+                "which cannot be read as an exact number. Use integer or float "
+                "period and cohort labels."
+            )
+        if stated != exact_label(label):
+            read_as = label.item() if hasattr(label, "item") else label
             raise ValueError(
                 f"Column '{name}' holds the label {raw!r}, which neither int64 nor "
-                "float64 represents exactly; converting it would change the period "
-                "or cohort it stands for. Use labels that fit one of those types."
+                f"float64 holds exactly (it would be read as {read_as!r}); converting "
+                "it would change the period or cohort it stands for and could merge "
+                "it with another. Use labels those types hold exactly, or convert "
+                "the column to a numeric dtype yourself."
             )
-        key = label.item() if hasattr(label, "item") else label
-        if key in stated_by_label and stated_by_label[key] != stated:
-            raise ValueError(
-                f"Column '{name}' holds the distinct labels {raw_by_label[key]!r} and "
-                f"{raw!r}, which both become {key!r} as float64; converting them would "
-                "merge two periods or cohorts. Use labels that float64 tells apart."
-            )
-        stated_by_label.setdefault(key, stated)
-        raw_by_label.setdefault(key, raw)
 
 
 def _normalize_label_columns(

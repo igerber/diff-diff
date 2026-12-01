@@ -12,9 +12,11 @@ This module implements the efficiency-bound-attaining estimator that:
 3. **Supports two PT assumptions**: PT-All (overidentified, tighter SEs) and
    PT-Post (just-identified, matches CS for post-treatment effects). Under
    PT-All the never-treated comparison enters as one moment, against the first
-   period; a cell with no other moment (the single cohort of a panel with
-   consecutive periods, adopting in the second period, say) coincides with
-   PT-Post, and ``hausman_pretest`` is inconclusive when every cell does. A cohort with no pre-treatment period is
+   period. A cell with no other moment coincides with PT-Post only when
+   PT-Post's baseline is that same first period (the single cohort of a panel
+   with consecutive periods, adopting in the second period, say);
+   ``hausman_pretest`` is inconclusive when every horizon it compares is built
+   from such cells. A cohort with no pre-treatment period is
    dropped with a warning under either assumption
 4. **Uses EIF-based inference** for analytical standard errors and multiplier
    bootstrap

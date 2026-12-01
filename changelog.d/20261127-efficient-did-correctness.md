@@ -51,10 +51,14 @@
   built from, which a fit now records. A floating-point label column beyond its dtype's exact integer
   range (`2**53` for `float64`, `2**24` for `float32`) raises a `ValueError`,
   as does a missing or infinite period label. So does any label column whose
-  conversion to `int64`/`float64` would change a label or merge two of them:
-  extended-precision (`np.longdouble`) values `float64` cannot represent, and
-  object, text or `Decimal` columns in which two different numbers become the
-  same `float64`. Such a fit used to go ahead on the merged labels.
+  conversion to `int64`/`float64` would change a label: extended-precision
+  (`np.longdouble`) values `float64` cannot represent, and object, text, bytes
+  or `Decimal` columns holding a number neither type holds exactly (`"0.1"` as
+  text, `Decimal("1e-400")`, a Python integer above `2**53` beside a float).
+  Such a fit used to go ahead on the rounded labels, which could merge two
+  cohorts or turn a finite adoption date into a never-treated marker. Convert
+  the column to a numeric dtype first if the nearest `float64` is what you
+  mean.
 - **`EfficientDiD.hausman_pretest` no longer depends on PT-All being exactly
   efficient in the sample.** The variance of the PT-Post minus PT-All contrast
   is now estimated from the paired influence-function differences, the
