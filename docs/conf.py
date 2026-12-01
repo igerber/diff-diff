@@ -54,6 +54,7 @@ exclude_patterns = [
     ".DS_Store",
     "business-strategy.md",
     "dev-status.md",
+    "input-contract.md",
     "performance-plan.md",
     "performance-scenarios.md",
     "practitioner-guide-evaluation.md",
