@@ -174,7 +174,9 @@ def run_case(case, replications, seed, index, diagnostic):
                 if fitted is None:
                     continue
                 cells = {
-                    k: cell.effect for k, cell in fitted.group_time_effects.items() if k[1] >= k[0]
+                    k: cell["effect"]
+                    for k, cell in fitted.group_time_effects.items()
+                    if k[1] >= k[0]
                 }
                 q = dict(zip(fitted.vcov_index, fitted.influence_functions.T))
             else:

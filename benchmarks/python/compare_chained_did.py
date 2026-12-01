@@ -15,7 +15,7 @@ from scipy.special import expit
 from benchmarks.python.validate_chained_did import generate_data
 from diff_diff import ChainedDiD
 
-IMAGE = "diff-diff-cdid-reference:1.1.0.0"
+IMAGE = "diff-diff-cdid-reference:1.4.0.0"
 
 
 def validate_environment(expected, actual):
@@ -65,11 +65,11 @@ def compare(native, reference, *, outcome_sd, clusters=None):
     if checks["labels"]:
         order = [keys.index(k) for k in native.vcov_index]
         checks["support"] = all(
-            rows[i]["available"] == (native.group_time_effects[k].skip_reason is None)
+            rows[i]["available"] == (native.group_time_effects[k]["skip_reason"] is None)
             for k, i in zip(native.vcov_index, order)
         )
         checks["estimates"] = close(
-            [native.group_time_effects[k].effect for k in native.vcov_index],
+            [native.group_time_effects[k]["effect"] for k in native.vcov_index],
             [rows[i]["att"] for i in order],
         )
         covariance = np.asarray(reference["vcov"], dtype=float)[np.ix_(order, order)] * correction
@@ -126,7 +126,7 @@ def rotating(windows=((0, 1), (1, 2), (2, 3))):
     rows = []
     for cohort in (0, 2):
         for w in windows:
-            for noise in (-1.5, -0.5, 0.5, 1.5):
+            for noise in (-1.5, -0.5, 0.5, 1.5) * 5:
                 uid = max([r[0] for r in rows], default=0) + 1
                 for t in w:
                     y = 3 * t + noise * t
@@ -254,7 +254,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", default=IMAGE)
     parser.add_argument(
-        "--output", type=Path, default=Path("benchmarks/data/chained_did/reference-validation.json")
+        "--output",
+        type=Path,
+        default=Path("benchmarks/data/chained_did/reference-validation-1.4.0.0.json"),
     )
     parser.add_argument("--workspace", type=Path, required=True)
     args = parser.parse_args()
@@ -295,6 +297,7 @@ def main():
             for p in [
                 script,
                 probe,
+                root / "benchmarks/python/validate_chained_did.py",
                 root / "diff_diff/chained_did.py",
                 root / "diff_diff/chained_did_results.py",
                 Path(__file__).resolve(),

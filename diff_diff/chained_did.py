@@ -1,6 +1,7 @@
 """Chained difference-in-differences on overlapping incomplete panels."""
 
 import warnings
+from collections import Counter
 from itertools import combinations
 from typing import List, Optional
 
@@ -13,25 +14,38 @@ from diff_diff._base import BaseEstimator
 from diff_diff.aggregation import AggregationKit
 from diff_diff.chained_did_results import ChainedDiDResults
 from diff_diff.linalg import solve_logit
-from diff_diff.staggered_results import GroupTimeEffect
 from diff_diff.utils import ClusterArg, safe_inference, validate_cluster
 
-_MIN_PAIR_COUNT = 2
-_LOW_PAIR_COUNT = 20
+_MIN_PAIR_COUNT = 20
+_MIN_CONTROL_ESS = 20
 
 
-def _pair_ipw(changes, treated, covariates=None):
-    """Return a normalised pair contrast and O(1/n) unit contributions."""
+class _PropensityFitError(ValueError):
+    """A pair's propensity model could not be fitted or used; local to that pair."""
+
+
+def _pair_ipw(changes, treated, covariates=None, *, epv_threshold=10, epv_diagnostics_out=None):
+    """Return a normalised pair contrast and O(1/n) unit contributions.
+
+    Raises ``_PropensityFitError`` when the pair's propensity model cannot be
+    fitted or used, and a plain ``ValueError`` for faults that do not depend on
+    that model. The shared logit's low-EPV warning is re-emitted only when
+    ``epv_diagnostics_out`` is None; otherwise the caller reports it.
+    """
     nt = int(treated.sum())
     nc = len(treated) - nt
     if min(nt, nc) < _MIN_PAIR_COUNT:
-        raise ValueError("Pair IPW requires at least two observed units in each arm")
+        raise ValueError("Pair IPW requires at least 20 observed units in each arm")
     info = {"n_treated": nt, "n_control": nc}
     with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
         mt = changes[treated].mean()
+        mc = changes[~treated].mean()
+        contributions = np.where(treated, (changes - mt) / nt, -(changes - mc) / nc)
+        # The unweighted contrast needs no propensity model. Its overflow is a data fault
+        # with or without covariates, so it must not be recorded as a failed propensity fit.
+        if not np.isfinite(mt - mc) or not np.isfinite(contributions).all():
+            raise ValueError("Non-finite outcome moments or influence contributions")
         if covariates is None or not covariates.shape[1]:
-            mc = changes[~treated].mean()
-            contributions = np.where(treated, (changes - mt) / nt, -(changes - mc) / nc)
             info.update(
                 propensity_min=nt / len(treated),
                 propensity_max=nt / len(treated),
@@ -44,22 +58,45 @@ def _pair_ipw(changes, treated, covariates=None):
             x = x - x.mean(axis=0)
             spread = np.sqrt(np.mean(x * x, axis=0))
             if (spread == 0).any():
-                raise ValueError("IPW covariates are rank deficient (constant column)")
+                raise _PropensityFitError("IPW covariates are rank deficient (constant column)")
             x = x / spread
-            with warnings.catch_warnings(record=True) as caught:
-                warnings.simplefilter("always", UserWarning)
-                beta, _ = solve_logit(
-                    x, treated.astype(float), rank_deficient_action="error", epv_threshold=0
-                )
-            if caught:
-                raise ValueError(f"IPW propensity fit failed: {caught[0].message}")
+            try:
+                with warnings.catch_warnings(record=True) as caught:
+                    warnings.simplefilter("always", UserWarning)
+                    beta, _ = solve_logit(
+                        x,
+                        treated.astype(float),
+                        rank_deficient_action="warn",
+                        epv_threshold=epv_threshold,
+                        diagnostics_out=epv_diagnostics_out,
+                        epv_remedy="Consider reducing the number of covariates.",
+                    )
+            except (ValueError, np.linalg.LinAlgError) as exc:
+                raise _PropensityFitError(f"IPW propensity fit failed: {exc}") from exc
+            failure = None
+            for warning in caught:
+                if not issubclass(warning.category, UserWarning):
+                    # Other categories (a dependency deprecation, say) describe no fit fault.
+                    # Pass them on so the caller's warning filter cannot change which pairs fit.
+                    warnings.warn_explicit(
+                        warning.message, warning.category, warning.filename, warning.lineno
+                    )
+                elif str(warning.message).startswith("Low Events Per Variable"):
+                    if epv_diagnostics_out is None:
+                        warnings.warn(warning.message, stacklevel=2)
+                elif failure is None:
+                    failure = str(warning.message)
+            if failure is not None:
+                raise _PropensityFitError(f"IPW propensity fit failed: {failure}")
             z = np.column_stack([np.ones(len(x)), x])
             p = expit(z @ beta)
             if not np.isfinite(beta).all() or ((p <= 0) | (p >= 1)).any():
-                raise ValueError("IPW propensity fit has non-finite or boundary probabilities")
+                raise _PropensityFitError(
+                    "IPW propensity fit has non-finite or boundary probabilities"
+                )
             score_beta = z * (treated - p)[:, None]
             if np.max(np.abs(score_beta.sum(axis=0))) > 1e-8 * len(x):
-                raise ValueError("IPW propensity fit did not solve its score equations")
+                raise _PropensityFitError("IPW propensity fit did not solve its score equations")
             odds = p / (1 - p)
             weights = (~treated) * odds
             mass = weights.sum()
@@ -76,16 +113,17 @@ def _pair_ipw(changes, treated, covariates=None):
             try:
                 parameter_if = -np.linalg.solve(jacobian, scores.T).T
             except np.linalg.LinAlgError as exc:
-                raise ValueError("IPW score Jacobian is singular") from exc
+                raise _PropensityFitError("IPW score Jacobian is singular") from exc
             contributions = parameter_if[:, k] - parameter_if[:, k + 1]
+            # The unweighted moments above are finite, so this is a weighting breakdown.
+            if not np.isfinite(mt - mc) or not np.isfinite(contributions).all():
+                raise _PropensityFitError("Non-finite IPW moments or influence contributions")
             info.update(
                 propensity_min=float(p.min()),
                 propensity_max=float(p.max()),
                 control_ess=float(mass**2 / (weights @ weights)),
             )
         effect = mt - mc
-    if not np.isfinite(effect) or not np.isfinite(contributions).all():
-        raise ValueError("Non-finite IPW moments or influence contributions")
     return float(effect), contributions, info
 
 
@@ -105,16 +143,21 @@ class ChainedDiD(BaseEstimator):
     cluster : str, False or None, default=None
         Unit-constant cluster column for one-way CR1 covariance. Without
         clustering (None or False), inference uses unit-level HC0 covariance.
+    epv_threshold : float, default=10
+        Flag a pair when its minority-arm count per predictor (excluding the
+        intercept) is below this value. A fit warns once, summarising retained
+        low-EPV pairs. See results.epv_diagnostics and the per-pair
+        diagnostics. Low EPV alone does not exclude a pair.
     Notes
     -----
     Treatment is binary and absorbing with zero anticipation. Treatment
     dates must be positive stored numeric dates; 0 denotes never treated.
     No optimal GMM weighting, survey weights or simultaneous bands are offered.
-    Pairs need at least two observed units per arm. Exclusions are recorded;
-    singleton exclusions and retained pairs below 20 units per arm or control
-    effective sample size 20 trigger a warning. These safeguards do not establish
-    interval calibration. Identity GMM ignores pair precision, so sparse pairs
-    can reduce precision and yield anti-conservative intervals.
+    Pairs need at least 20 observed units per arm and control effective sample
+    size at least 20. Failed propensity fits exclude the affected pair.
+    Exclusions are recorded and may leave targets unsupported. Identity GMM
+    ignores pair precision, so retained thin pairs can still reduce precision.
+    These safeguards do not establish general interval calibration.
     See Bellégo, Benatia and Dortet-Bernadet, doi:10.1016/j.jeconom.2024.105783.
     """
 
@@ -122,9 +165,11 @@ class ChainedDiD(BaseEstimator):
         self,
         alpha: float = 0.05,
         cluster: ClusterArg = None,
+        epv_threshold: float = 10,
     ) -> None:
         self.alpha: float = alpha
         self.cluster: ClusterArg = cluster
+        self.epv_threshold: float = epv_threshold
         self.is_fitted_: bool = False
         self.results_: Optional[ChainedDiDResults] = None
         self._validate_parameters()
@@ -137,6 +182,13 @@ class ChainedDiD(BaseEstimator):
         if not (np.isfinite(float(self.alpha)) and 0 < float(self.alpha) < 1):
             raise ValueError("alpha must be a finite number between 0 and 1")
         validate_cluster(self.cluster)
+        if (
+            isinstance(self.epv_threshold, (bool, np.bool_))
+            or not isinstance(self.epv_threshold, (int, float, np.integer, np.floating))
+            or not np.isfinite(self.epv_threshold)
+            or self.epv_threshold <= 0
+        ):
+            raise ValueError("epv_threshold must be a finite positive number")
 
     def fit(
         self,
@@ -170,7 +222,9 @@ class ChainedDiD(BaseEstimator):
         Raises
         ------
         ValueError
-            Invalid data, unsupported timing or a failed required nuisance fit.
+            Invalid data, unsupported timing, or non-finite outcome changes or
+            outcome moments. A failed pair propensity fit excludes that pair
+            instead of raising.
         """
         self.is_fitted_, self.results_ = False, None
         self._validate_parameters()
@@ -230,11 +284,13 @@ class ChainedDiD(BaseEstimator):
         n = len(registry)
         cells, influence, catalogue, link_info, ranks = {}, {}, [], [], {}
         excluded_links = []
+        epv_diagnostics = {}
         controls = memberships == 0
         for g in cohorts:
             base = times.index(g) - 1
             columns = [j for j in range(len(times)) if j != base]
             rows, differences, pair_if, pair_lookup = [], [], [], {}
+            pair_epv = []
             for s, t in combinations(range(len(times)), 2):
                 observed = np.isfinite(y[:, s]) & np.isfinite(y[:, t])
                 target = memberships == g
@@ -244,11 +300,7 @@ class ChainedDiD(BaseEstimator):
                     reason = (
                         "no_treated_observations"
                         if nt == 0
-                        else (
-                            "no_control_observations"
-                            if nc == 0
-                            else "insufficient_pair_replication"
-                        )
+                        else ("no_control_observations" if nc == 0 else "insufficient_pair_count")
                     )
                     excluded_links.append(
                         {
@@ -268,10 +320,43 @@ class ChainedDiD(BaseEstimator):
                     raise ValueError(
                         f"Non-finite outcome changes for cohort {g}, pair {times[s], times[t]}"
                     )
-                estimate, q, info = _pair_ipw(
-                    delta, target[mask], x[mask] if x is not None else None
-                )
-                info["low_support"] = bool(min(nt, nc, info["control_ess"]) < _LOW_PAIR_COUNT)
+                epv = {}
+                try:
+                    estimate, q, info = _pair_ipw(
+                        delta,
+                        target[mask],
+                        x[mask] if x is not None else None,
+                        epv_threshold=self.epv_threshold,
+                        epv_diagnostics_out=epv,
+                    )
+                except _PropensityFitError as exc:
+                    excluded_links.append(
+                        {
+                            "group": g,
+                            "s": times[s],
+                            "t": times[t],
+                            "n_treated": nt,
+                            "n_control": nc,
+                            "reason": "propensity_fit_failed",
+                            "detail": str(exc),
+                            "epv": epv,
+                        }
+                    )
+                    continue
+                # Equal weights at the boundary can round ESS just below 20.
+                ess_tolerance = 8 * np.finfo(float).eps * _MIN_CONTROL_ESS
+                if info["control_ess"] < _MIN_CONTROL_ESS - ess_tolerance:
+                    excluded_links.append(
+                        {
+                            "group": g,
+                            "s": times[s],
+                            "t": times[t],
+                            **info,
+                            "reason": "insufficient_control_ess",
+                            "epv": epv,
+                        }
+                    )
+                    continue
                 row = np.zeros(len(columns))
                 if s != base:
                     row[columns.index(s)] = -1
@@ -283,9 +368,10 @@ class ChainedDiD(BaseEstimator):
                 rows.append(row)
                 differences.append(estimate)
                 pair_if.append(full_q)
+                pair_epv.append({"s": times[s], "t": times[t], **epv} if epv else None)
                 catalogue.append((g, times[s], times[t]))
                 link_info.append(
-                    {"group": g, "s": times[s], "t": times[t], "att": estimate, **info}
+                    {"group": g, "s": times[s], "t": times[t], "att": estimate, **info, "epv": epv}
                 )
             a = np.asarray(rows).reshape(-1, len(columns))
             d = np.asarray(differences)
@@ -298,12 +384,14 @@ class ChainedDiD(BaseEstimator):
             ranks[g] = int(keep.sum())
             for t, label in enumerate(times):
                 estimate, contribution, reason = np.nan, np.full(n, np.nan), "unsupported_target"
+                loading = np.zeros(len(rows))
                 if t == base:
                     estimate, contribution, reason = 0.0, np.zeros(n), None
                 elif t < base:
                     k = pair_lookup.get((t, base))
                     if k is not None:
                         estimate, contribution, reason = -d[k], -q[:, k], None
+                        loading[k] = -1
                     else:
                         reason = "unsupported_direct_pre_comparison"
                 else:
@@ -314,29 +402,62 @@ class ChainedDiD(BaseEstimator):
                         loading = contrast @ inverse
                         estimate, contribution, reason = float(loading @ d), q @ loading, None
                 contribution = contribution - contribution.mean()
-                cells[g, label] = GroupTimeEffect(
-                    g,
-                    label,
-                    estimate,
-                    np.nan,
-                    np.nan,
-                    np.nan,
-                    (np.nan, np.nan),
-                    int((memberships == g).sum()),
-                    int(controls.sum()),
-                    reason,
-                )
+                cells[g, label] = {
+                    "effect": estimate,
+                    "se": np.nan,
+                    "t_stat": np.nan,
+                    "p_value": np.nan,
+                    "conf_int": (np.nan, np.nan),
+                    "n_treated": int((memberships == g).sum()),
+                    "n_control": int(controls.sum()),
+                    "skip_reason": reason,
+                }
+                # SVD round-off must not invent dependencies on disconnected pairs.
+                active = np.abs(loading) > 4 * max(a.shape) * np.finfo(float).eps
+                used_epv = [diag for used, diag in zip(active, pair_epv) if used and diag]
+                if reason is None and used_epv:
+                    weakest = min(used_epv, key=lambda diag: diag["epv"])
+                    epv_diagnostics[g, label] = {
+                        **{key: weakest[key] for key in ("epv", "n_events", "k", "is_low")},
+                        "pairs": used_epv,
+                    }
                 influence[g, label] = contribution
-        singletons = sum(row["reason"] == "insufficient_pair_replication" for row in excluded_links)
-        low_support = sum(row["low_support"] for row in link_info)
-        if singletons or low_support:
+        rejected = [
+            row
+            for row in excluded_links
+            if row["reason"] not in ("no_treated_observations", "no_control_observations")
+        ]
+        if rejected:
+            reasons = Counter(row["reason"] for row in rejected)
+            message = (
+                f"ChainedDiD: {len(rejected)} pair(s) excluded ("
+                + ", ".join(f"{reason}: {count}" for reason, count in sorted(reasons.items()))
+                + "). Pairs need at least 20 observed units in each arm, control effective "
+                "sample size at least 20 and a successful propensity fit. "
+            )
+            details = Counter(row["detail"] for row in rejected if "detail" in row)
+            if details:
+                detail, count = details.most_common(1)[0]
+                message += (
+                    f"Most frequent propensity failure ({count} pair(s)): {detail.rstrip('.')}. "
+                )
             warnings.warn(
-                f"ChainedDiD pair support: {singletons} singleton pairs excluded; "
-                f"{low_support} retained pairs have low support (fewer than 20 units "
-                "in either arm or control effective sample size below 20). "
-                "Inspect diagnostics['excluded_links'] and diagnostics['links']. "
-                "Identity GMM ignores pair precision; pointwise intervals may be "
-                "anti-conservative. These thresholds do not establish calibration.",
+                message + "Inspect diagnostics['excluded_links'] for every reason. "
+                "Some targets may be unsupported after exclusion.",
+                UserWarning,
+                stacklevel=2,
+            )
+        low_epv = [row for row in link_info if row["epv"].get("is_low")]
+        if low_epv:
+            # One summary for retained pairs only; excluded attempts keep their own records.
+            weakest = min(low_epv, key=lambda row: row["epv"]["epv"])
+            warnings.warn(
+                "Low Events Per Variable (EPV) detected in propensity score estimation for "
+                f"{len(low_epv)} of {len(link_info)} retained pair(s). Minimum EPV = "
+                f"{weakest['epv']['epv']:.1f} (cohort g={weakest['group']}, pair "
+                f"({weakest['s']}, {weakest['t']})); epv_threshold={self.epv_threshold:g}. "
+                "Consider reducing the number of covariates. See results.epv_diagnostics "
+                "and diagnostics['links'] for details.",
                 UserWarning,
                 stacklevel=2,
             )
@@ -363,19 +484,27 @@ class ChainedDiD(BaseEstimator):
                 "excluded_links": excluded_links,
                 "pair_support": {
                     "minimum_per_arm": _MIN_PAIR_COUNT,
-                    "warning_threshold": _LOW_PAIR_COUNT,
+                    "minimum_control_ess": _MIN_CONTROL_ESS,
                 },
                 "rank": ranks,
                 "gmm_weighting": "identity",
                 "selection": "none",
             },
+            groups=cohorts,
+            time_periods=times,
+            # Observed outcomes only, so explicit-NaN and absent-row layouts agree.
+            n_obs=int(np.isfinite(outcomes).sum()),
+            cluster_name=cluster,
+            n_clusters=registry[cluster].nunique() if cluster is not None else None,
+            epv_diagnostics=epv_diagnostics or None,
+            epv_threshold=self.epv_threshold,
         )
         covariance = result._covariance(result.influence_functions)
         result.vcov = covariance
         for k, cell in enumerate(cells.values()):
-            cell.se = float(np.sqrt(covariance[k, k]))
-            cell.t_stat, cell.p_value, cell.conf_int = safe_inference(
-                cell.effect, cell.se, self.alpha
+            cell["se"] = float(np.sqrt(covariance[k, k]))
+            cell["t_stat"], cell["p_value"], cell["conf_int"] = safe_inference(
+                cell["effect"], cell["se"], self.alpha
             )
         result.att, result.se, result.t_stat, result.p_value, result.conf_int = result._overall()
         self.results_, self.is_fitted_ = result, True

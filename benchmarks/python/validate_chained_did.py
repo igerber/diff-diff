@@ -147,14 +147,9 @@ def summarize(estimates: np.ndarray, ses: np.ndarray, truth: float) -> dict:
     mcse = float(np.sqrt(0.95 * 0.05 / r))
     coverage = float(covered.mean())
     rejection = float(rejected.mean())
-    passed = bool(
-        valid.all()
-        and abs(bias) < 0.1 * sd
-        and 0.9 <= ratio <= 1.1
-        and abs(coverage - 0.95) <= 3 * mcse
-    )
+    passed = bool(valid.all() and abs(bias) < 0.1 * sd and 0.9 <= ratio <= 1.1 and coverage >= 0.94)
     if truth == 0:
-        passed = passed and abs(rejection - 0.05) <= 3 * mcse
+        passed = passed and rejection <= 0.06
     return {
         "truth": truth,
         "replications": r,
@@ -166,6 +161,7 @@ def summarize(estimates: np.ndarray, ses: np.ndarray, truth: float) -> dict:
         "mean_variance": float(np.mean(s * s)) if len(s) else np.nan,
         "variance_ratio": ratio,
         "coverage": coverage,
+        "coverage_threshold": 0.94,
         "coverage_mcse": float(np.sqrt(coverage * (1 - coverage) / r)),
         "nominal_binomial_mcse": mcse,
         "coverage_given_valid": float(covered[valid].mean()) if valid.any() else np.nan,
@@ -183,7 +179,7 @@ def _run_case(case: dict, replications: int, seed: int, case_index: int) -> dict
     estimates = np.full((replications, len(names)), np.nan)
     ses = np.full_like(estimates, np.nan)
     pair_diagnostics = dict(
-        replications_with_singleton_exclusions=0, replications_with_low_support=0
+        replications_with_count_exclusions=0, replications_with_ess_exclusions=0
     )
     failures = {}
     truth = None
@@ -197,27 +193,28 @@ def _run_case(case: dict, replications: int, seed: int, case_index: int) -> dict
             data, truth = generate_data(seed=run_seed, **case)
         try:
             with warnings.catch_warnings():
-                warnings.filterwarnings(
-                    "ignore", message="ChainedDiD pair support:", category=UserWarning
-                )
+                warnings.filterwarnings("ignore", message="ChainedDiD:", category=UserWarning)
                 result = ChainedDiD(cluster="cluster" if case.get("clusters") else None).fit(
                     data, "y", "id", "t", "g", covariates=None if sparse else ["x"]
                 )
             if sparse:
                 cell = result.group_time_effects[3, 3]
-                estimates[j], ses[j] = [cell.effect], [cell.se]
+                estimates[j], ses[j] = [cell["effect"]], [cell["se"]]
             else:
                 cells = [result.group_time_effects[2, 3], result.group_time_effects[3, 4]]
-                estimates[j] = [result.att, cells[0].effect, cells[1].effect]
-                ses[j] = [result.se, cells[0].se, cells[1].se]
-            pair_diagnostics["replications_with_singleton_exclusions"] += int(
+                estimates[j] = [result.att, cells[0]["effect"], cells[1]["effect"]]
+                ses[j] = [result.se, cells[0]["se"], cells[1]["se"]]
+            pair_diagnostics["replications_with_count_exclusions"] += int(
                 any(
-                    row["reason"] == "insufficient_pair_replication"
+                    row["reason"] == "insufficient_pair_count"
                     for row in result.diagnostics["excluded_links"]
                 )
             )
-            pair_diagnostics["replications_with_low_support"] += int(
-                any(row["low_support"] for row in result.diagnostics["links"])
+            pair_diagnostics["replications_with_ess_exclusions"] += int(
+                any(
+                    row["reason"] == "insufficient_control_ess"
+                    for row in result.diagnostics["excluded_links"]
+                )
             )
         except (ValueError, np.linalg.LinAlgError) as exc:
             key = str(exc)
@@ -314,7 +311,7 @@ def main() -> int:
         "cases": cases,
         "results": {},
         "external_reference": "not run in this invocation; offline regression checks use frozen public R outputs",
-        "thresholds": "zero failures; |bias|<.1 empirical SD; variance ratio [.9,1.1]; 95% coverage and null 5% rejection within 3 binomial MCSE",
+        "thresholds": "zero failures; |bias|<.1 empirical SD; variance ratio [.9,1.1]; 95% coverage >= .94; null rejection <= .06",
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)
 

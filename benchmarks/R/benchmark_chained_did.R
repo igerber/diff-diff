@@ -6,7 +6,7 @@
 args <- commandArgs(trailingOnly = TRUE)
 if (length(args) != 2L) stop("Expected input.csv and output.json")
 if (getRversion() != "4.5.2") stop("Reference requires R 4.5.2")
-versions <- c(cdid = "1.1.0.0", did = "2.5.1", DRDID = "1.3.0")
+versions <- c(cdid = "1.4.0.0", did = "2.5.1", DRDID = "1.4.0")
 for (package in names(versions)) {
   if (!requireNamespace(package, quietly = TRUE)) stop(paste("Missing reference package", package))
   if (as.character(packageVersion(package)) != versions[[package]]) {
@@ -15,7 +15,7 @@ for (package in names(versions)) {
 }
 if (!requireNamespace("jsonlite", quietly = TRUE)) stop("Missing jsonlite")
 sha <- packageDescription("cdid")[["RemoteSha"]]
-if (is.null(sha) || sha != "1039120668cceabd8111cad82d32ab3927c2b94f") {
+if (is.null(sha) || sha != "5f554b848038c9613208164032794ae19e7e5d04") {
   stop("cdid must record the pinned GitHub RemoteSha")
 }
 data <- read.csv(args[[1L]], na.strings = c("", "NA"))

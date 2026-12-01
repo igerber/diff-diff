@@ -26,7 +26,7 @@ def reference(result):
             "cluster_correction": "none",
         },
         "cells": [
-            {"group": g, "time": t, "att": cell.effect, "available": cell.skip_reason is None}
+            {"group": g, "time": t, "att": cell["effect"], "available": cell["skip_reason"] is None}
             for (g, t), cell in result.group_time_effects.items()
         ],
         "vcov": result.vcov.tolist(),
@@ -105,7 +105,7 @@ def test_calibrated_score_diagnostic_reproduces_external_continuous_pair_points(
     assert points[2, 2] == pytest.approx(3.0406236096388795, abs=1e-8)
     assert points[2, 3] == pytest.approx(2.8900418764849487, abs=1e-8)
     native = ChainedDiD().fit(data, "y", "id", "t", "g", covariates=["x"])
-    assert abs(native.group_time_effects[2, 2].effect - points[2, 2]) > 1e-4
+    assert abs(native.group_time_effects[2, 2]["effect"] - points[2, 2]) > 1e-4
 
 
 def test_missing_aggregate_evidence_cannot_pass_the_reference_gate():
@@ -120,7 +120,7 @@ def test_reference_environment_rejects_changed_missing_and_extra_packages():
         "R": "R 4.5.2",
         "platform": "linux",
         "packages": [
-            {"Package": "cdid", "Version": "1.1.0.0", "Built": "4.5.2", "_row": "cdid"},
+            {"Package": "cdid", "Version": "1.4.0.0", "Built": "4.5.2", "_row": "cdid"},
             {"Package": "dependency", "Version": "1", "Built": "4.5.2"},
         ],
     }
@@ -148,7 +148,7 @@ def test_frozen_public_r_outputs_detect_native_numerical_drift(name):
     tool = comparator()
     root = Path(__file__).resolve().parents[1]
     frozen = json.loads(
-        (root / "benchmarks/data/chained_did/reference-validation.json").read_text()
+        (root / "benchmarks/data/chained_did/reference-validation-1.4.0.0.json").read_text()
     )
     case = frozen["cases"][name]
     data = tool.fixtures()[name]

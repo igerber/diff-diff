@@ -1,5 +1,11 @@
 # ChainedDiD sparse-pair covariance diagnostic
 
+Current policy (1 December 2026): the [proposal](chained-did-proposal.md) and
+[pseudocode](chained-did-pseudocode.md) supersede the two-unit/warning-only rule
+and unresolved maintainer decisions described in this historical record.
+Historical results and source hashes below remain unchanged.
+
+
 This benchmark separates covariance estimation from the precision of the point
 estimator. It does not change the production estimator, its identity GMM metric,
 its pair eligibility or its propensity-score criterion. Statistical qualification

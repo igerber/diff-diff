@@ -3,8 +3,8 @@
 # Usage: Rscript benchmarks/R/inspect_chained_did_weights.R input.csv output.json
 args <- commandArgs(trailingOnly = TRUE)
 stopifnot(length(args) == 2L, getRversion() == "4.5.2",
-          as.character(packageVersion("cdid")) == "1.1.0.0",
-          packageDescription("cdid")[["RemoteSha"]] == "1039120668cceabd8111cad82d32ab3927c2b94f")
+          as.character(packageVersion("cdid")) == "1.4.0.0",
+          packageDescription("cdid")[["RemoteSha"]] == "5f554b848038c9613208164032794ae19e7e5d04")
 data <- read.csv(args[[1L]], na.strings = c("", "NA"))
 stopifnot(all(c("id", "t", "g", "y", "x") %in% names(data)),
           identical(sort(unique(data$t)), 0:3),

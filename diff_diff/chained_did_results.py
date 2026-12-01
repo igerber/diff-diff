@@ -1,5 +1,6 @@
 """Canonical results and retained-IF aggregation for chained DiD."""
 
+import copy
 from dataclasses import dataclass, field
 from typing import Any, ClassVar, Dict, Optional, Tuple
 
@@ -13,8 +14,18 @@ from diff_diff.results_base import (
     EventStudyResults,
     _require_fit_alpha,
 )
-from diff_diff.staggered_results import GroupTimeEffect
 from diff_diff.utils import safe_inference
+
+
+def _cell_table(rows, columns):
+    """Build a cell table whose ``skip_reason`` is None for estimable cells."""
+    table = pd.DataFrame(rows, columns=columns)
+    # pandas 3 infers a mixed str/None column as str and stores None as NaN. Object dtype
+    # keeps the documented None on every pandas version, matching the cell dictionaries.
+    table["skip_reason"] = pd.Series(
+        [row["skip_reason"] for row in rows], index=table.index, dtype=object
+    )
+    return table
 
 
 @dataclass
@@ -31,9 +42,18 @@ class ChainedDiDResults(BaseResults, AggregationMixin):
     not the outcome panel or an estimator reference.
     """
 
-    group_time_effects: Dict[Tuple[Any, Any], GroupTimeEffect]
+    group_time_effects: Dict[Tuple[Any, Any], Dict[str, Any]]
     _aggregation_kit: AggregationKit = field(repr=False)
     diagnostics: Dict[str, Any]
+    groups: list
+    time_periods: list
+    n_obs: int
+    cluster_name: Optional[str] = None
+    n_clusters: Optional[int] = None
+    epv_diagnostics: Optional[Dict[Tuple[Any, Any], Dict[str, Any]]] = field(
+        default=None, repr=False
+    )
+    epv_threshold: float = 10
     att: float = np.nan
     se: float = np.nan
     t_stat: float = np.nan
@@ -81,13 +101,13 @@ class ChainedDiDResults(BaseResults, AggregationMixin):
     def _combine(self, keys):
         n = self.n_units
         membership = self._aggregation_kit.bookkeeping["unit_cohorts"]
-        if not keys or any(self.group_time_effects[k].skip_reason is not None for k in keys):
+        if not keys or any(self.group_time_effects[k]["skip_reason"] is not None for k in keys):
             return np.nan, np.full(n, np.nan), np.nan
         indicators = np.column_stack([membership == g for g, _ in keys]).astype(float)
         masses = indicators.sum(axis=0)
         denominator = masses.sum()
         weights = self._cell_weights(keys)
-        effects = np.array([self.group_time_effects[k].effect for k in keys])
+        effects = np.array([self.group_time_effects[k]["effect"] for k in keys])
         q = np.column_stack([self._aggregation_kit.influence[k] for k in keys])
         centred = indicators - masses / n
         weight_if = (centred - centred.sum(axis=1)[:, None] * weights) / denominator
@@ -108,14 +128,15 @@ class ChainedDiDResults(BaseResults, AggregationMixin):
         masses = np.array([np.count_nonzero(membership == g) for g, _ in keys], dtype=float)
         return masses / masses.sum()
 
-    def aggregation_weights(self, level: str = "simple") -> pd.DataFrame:
+    def get_aggregation_weights_df(self, level: str = "simple") -> pd.DataFrame:
         """Return constituent cell weights, including intended unavailable cells.
 
         ``level`` is ``'simple'`` or ``'event_study'``. Columns are ``label``,
-        ``group``, ``time``, ``weight`` and cell ``available``. Unsupported
-        cells keep their intended weights; the corresponding summary remains
-        unavailable. Mixed event rows exclude structural reference identities.
-        The returned table is detached from the fitted results.
+        ``group``, ``time``, ``weight`` and cell ``skip_reason`` (object dtype;
+        None when the cell is estimable). Unsupported cells keep their intended
+        weights; the corresponding summary remains unavailable. Mixed event rows
+        exclude structural reference identities. The returned table is detached
+        from the fitted results.
         """
         if level == "simple":
             summaries = {"overall": self._post_keys()}
@@ -125,19 +146,19 @@ class ChainedDiDResults(BaseResults, AggregationMixin):
             }
         else:
             raise ValueError("level must be 'simple' or 'event_study'")
-        return pd.DataFrame(
+        return _cell_table(
             [
                 {
                     "label": label,
                     "group": g,
                     "time": t,
                     "weight": weight,
-                    "available": self.group_time_effects[g, t].skip_reason is None,
+                    "skip_reason": self.group_time_effects[g, t]["skip_reason"],
                 }
                 for label, keys in summaries.items()
                 for (g, t), weight in zip(keys, self._cell_weights(keys))
             ],
-            columns=["label", "group", "time", "weight", "available"],
+            ["label", "group", "time", "weight", "skip_reason"],
         )
 
     def _overall(self):
@@ -182,7 +203,7 @@ class ChainedDiDResults(BaseResults, AggregationMixin):
             lower.append(interval[0])
             upper.append(interval[1])
             refs.append(reference)
-            counts.append(sum(self.group_time_effects[k].n_treated for k in keys))
+            counts.append(sum(self.group_time_effects[k]["n_treated"] for k in keys))
             contributions.append(q)
         return EventStudyResults(
             event_time=np.array(horizons),
@@ -220,33 +241,53 @@ class ChainedDiDResults(BaseResults, AggregationMixin):
         print(self.summary())
 
     def to_dataframe(self, level: str = "group_time") -> pd.DataFrame:
-        """Return per-cell records or the canonical aggregate table."""
+        """Return per-cell records or the canonical aggregate table.
+
+        The per-cell ``skip_reason`` column has object dtype and holds None for
+        an estimable cell on every supported pandas version.
+        """
         if level in self._AGGREGATE_SUPPORTED:
             return self.aggregate(level).to_dataframe()
         if level != "group_time":
             raise ValueError("level must be 'group_time', 'simple' or 'event_study'")
-        return pd.DataFrame(
+        return _cell_table(
             [
                 {
                     "group": g,
                     "time": t,
-                    "att": cell.effect,
-                    "se": cell.se,
-                    "t_stat": cell.t_stat,
-                    "p_value": cell.p_value,
-                    "conf_int_lower": cell.conf_int[0],
-                    "conf_int_upper": cell.conf_int[1],
-                    "n_treated": cell.n_treated,
-                    "n_control": cell.n_control,
-                    "available": cell.skip_reason is None,
-                    "status": cell.skip_reason or "ok",
+                    "effect": cell["effect"],
+                    "se": cell["se"],
+                    "t_stat": cell["t_stat"],
+                    "p_value": cell["p_value"],
+                    "conf_int_lower": cell["conf_int"][0],
+                    "conf_int_upper": cell["conf_int"][1],
+                    "n_treated": cell["n_treated"],
+                    "n_control": cell["n_control"],
+                    "skip_reason": cell["skip_reason"],
                 }
                 for (g, t), cell in self.group_time_effects.items()
-            ]
+            ],
+            [
+                "group",
+                "time",
+                "effect",
+                "se",
+                "t_stat",
+                "p_value",
+                "conf_int_lower",
+                "conf_int_upper",
+                "n_treated",
+                "n_control",
+                "skip_reason",
+            ],
         )
 
     def to_dict(self) -> Dict[str, Any]:
-        """Serialise canonical inference and explicit cell support."""
+        """Serialise canonical inference and explicit cell support.
+
+        The returned structure is detached: changing it leaves the fitted
+        results unchanged.
+        """
         return {
             "att": self.att,
             "se": self.se,
@@ -255,8 +296,18 @@ class ChainedDiDResults(BaseResults, AggregationMixin):
             "conf_int": self.conf_int,
             "alpha": self.alpha,
             "n_units": self.n_units,
+            "groups": self.groups.copy(),
+            "time_periods": self.time_periods.copy(),
+            "n_obs": self.n_obs,
+            "cluster_name": self.cluster_name,
+            "n_clusters": self.n_clusters,
+            "epv_threshold": self.epv_threshold,
+            "epv_diagnostics": [
+                {"group": g, "time": t, **copy.deepcopy(diag)}
+                for (g, t), diag in (self.epv_diagnostics or {}).items()
+            ],
             "group_time_effects": self.to_dataframe().to_dict(orient="records"),
             "vcov_index": self.vcov_index,
             "vcov": self.vcov.tolist() if self.vcov is not None else None,
-            "diagnostics": self.diagnostics,
+            "diagnostics": copy.deepcopy(self.diagnostics),
         }

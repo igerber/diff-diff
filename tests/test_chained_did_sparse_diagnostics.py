@@ -21,8 +21,8 @@ def study():
 def balanced_dates(dates):
     return pd.DataFrame(
         [
-            (i, t, 3 if i < 2 else 0, (i + 1) * t + (i < 2 and t >= 3))
-            for i in range(4)
+            (i, t, 3 if i < 20 else 0, (i + 1) * t + (i < 20 and t >= 3))
+            for i in range(40)
             for t in dates
         ],
         columns=["id", "t", "g", "y"],
@@ -32,16 +32,16 @@ def balanced_dates(dates):
 def test_two_date_oracle_covariance_is_known_difference_of_means_variance():
     system = study().sparse_system(balanced_dates((2, 3)))
     assert system["pairs"] == [(2, 3)]
-    np.testing.assert_allclose(system["omega"], [[2]])
+    np.testing.assert_allclose(system["omega"], [[0.2]])
     np.testing.assert_allclose(system["loadings"], [[1], [1]])
-    assert np.allclose(system["error_loadings"].reshape(4, 2, 1).sum(axis=1), 0)
+    assert np.allclose(system["error_loadings"].reshape(40, 2, 1).sum(axis=1), 0)
 
 
 def test_oracle_covariance_keeps_shared_endpoint_signs_and_redundant_links():
     system = study().sparse_system(balanced_dates((1, 2, 3)))
-    np.testing.assert_allclose(system["omega"], [[2, 1, -1], [1, 2, 1], [-1, 1, 2]])
+    np.testing.assert_allclose(system["omega"], np.array([[2, 1, -1], [1, 2, 1], [-1, 1, 2]]) / 10)
     assert np.linalg.matrix_rank(system["omega"]) == 2
-    np.testing.assert_allclose(system["oracle_variances"], [2, 2])
+    np.testing.assert_allclose(system["oracle_variances"], [0.2, 0.2])
 
 
 @pytest.mark.parametrize("n,k,c", [(400, 0, 19), (400, 1, 19), (400, 2, 19), (4000, 50, 190)])

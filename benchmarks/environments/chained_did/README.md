@@ -1,13 +1,20 @@
 # External chained DiD reference environment
 
-Build with `DOCKER_BUILDKIT=0 docker build -t diff-diff-cdid-reference:1.1.0.0 .`
+Build with `DOCKER_BUILDKIT=0 docker build -t diff-diff-cdid-reference:1.4.0.0 .`
 from this directory. The explicit legacy-builder setting works on the inspected
 host, whose Docker installation has no buildx component.
 
-The base image is digest-pinned. R 4.5.2, cdid 1.1.0.0 at commit
-1039120668cceabd8111cad82d32ab3927c2b94f, did 2.5.1 and DRDID 1.3.0 are
+The base image is digest-pinned. R 4.5.2, cdid 1.4.0.0 at commit
+5f554b848038c9613208164032794ae19e7e5d04, did 2.5.1 and DRDID 1.4.0 are
 asserted during build and independently checked by the benchmark script.
-`packages.json` records the full installed environment used for the comparison.
+`packages.json` records the installed package inventory and the R session
+(platform, BLAS/LAPACK and locale) of the image used for the comparison. The
+`session` block is descriptive provenance, captured with
+`docker run --rm <image> Rscript -e 'jsonlite::write_json(capture.output(print(sessionInfo())), stdout())'`;
+the comparator checks the R version, platform and package inventory.
+The 1.4.0.0 comparison image was built by upgrading the 1.1.0.0 image in place.
+A clean build from this Dockerfile has not been run, so its transitive versions
+are unverified until the comparator accepts the rebuilt image.
 Transitive CRAN dependencies are resolved at build time; the recipe does not
 promise a hermetic rebuild of every transitive package. The executed image ID
 and this manifest's hash are recorded in the comparison output. Before fitting,

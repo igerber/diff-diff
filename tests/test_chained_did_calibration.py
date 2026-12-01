@@ -43,7 +43,7 @@ def test_fitted_contribution_aggregation_matches_production_including_cluster_sc
     base = importlib.import_module("benchmarks.python.validate_chained_did")
     data, _ = base.generate_data(300, "intermittent", 42, clusters=30)
     native = ChainedDiD(cluster="cluster").fit(data, "y", "id", "t", "g", covariates=["x"])
-    cells = {k: v.effect for k, v in native.group_time_effects.items() if k[1] >= k[0]}
+    cells = {k: v["effect"] for k, v in native.group_time_effects.items() if k[1] >= k[0]}
     q = dict(zip(native.vcov_index, native.influence_functions.T))
     registry = data.drop_duplicates("id")
     estimate, contribution = study().combine(cells, q, registry.g.to_numpy())

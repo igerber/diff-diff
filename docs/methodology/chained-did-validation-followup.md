@@ -1,5 +1,11 @@
 # ChainedDiD validation follow-up
 
+Current policy (1 December 2026): the [proposal](chained-did-proposal.md) and
+[pseudocode](chained-did-pseudocode.md) supersede the two-unit/warning-only rule
+and unresolved maintainer decisions described in this historical record.
+Historical results and source hashes below remain unchanged.
+
+
 Date: 2 November 2026. This follows the original qualification record without
 replacing it. This document describes historical qualification snapshots, whose
 source fingerprints remain unchanged. The current pair eligibility and mixed

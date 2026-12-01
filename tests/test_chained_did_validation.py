@@ -64,8 +64,8 @@ def test_sparse_runner_records_pair_exclusions_and_unconditional_inference_metri
     assert record["failures"] == {}
     assert record["targets"]["g3_t3"]["replications"] == 3
     assert record["targets"]["g3_t3"]["truth"] == 1
-    assert record["pair_diagnostics"]["replications_with_singleton_exclusions"] == 3
-    assert record["pair_diagnostics"]["replications_with_low_support"] == 0
+    assert record["pair_diagnostics"]["replications_with_count_exclusions"] == 3
+    assert record["pair_diagnostics"]["replications_with_ess_exclusions"] == 0
 
 
 @pytest.mark.parametrize(

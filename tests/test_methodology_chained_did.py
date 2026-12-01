@@ -102,9 +102,9 @@ def test_indirectly_supported_earlier_nuisance_is_not_a_direct_pre_diagnostic():
     data = rotating_panel()
     data["g"] = data.g.map({0: 0, 2: 3})
     result = ChainedDiD().fit(data, "y", "id", "t", "g")
-    assert result.group_time_effects[3, 3].effect == pytest.approx(4)
-    assert result.group_time_effects[3, 0].skip_reason == "unsupported_direct_pre_comparison"
-    assert np.isnan(result.group_time_effects[3, 0].effect)
+    assert result.group_time_effects[3, 3]["effect"] == pytest.approx(4)
+    assert result.group_time_effects[3, 0]["skip_reason"] == "unsupported_direct_pre_comparison"
+    assert np.isnan(result.group_time_effects[3, 0]["effect"])
 
 
 def test_covariate_affine_scaling_does_not_change_fitted_comparison_or_inference():
@@ -127,41 +127,47 @@ def test_failed_or_invalid_covariate_models_are_not_replaced_with_unconditional(
         data.loc[0, "x"] = np.nan
     else:
         data.loc[0, "x"] = 4
-    with pytest.raises(ValueError):
-        ChainedDiD().fit(data, "y", "id", "t", "g", covariates=["x"])
+    if fault in ("missing", "changing"):
+        with pytest.raises(ValueError):
+            ChainedDiD().fit(data, "y", "id", "t", "g", covariates=["x"])
+    else:
+        with pytest.warns(UserWarning, match=r"pair\(s\) excluded"):
+            result = ChainedDiD().fit(data, "y", "id", "t", "g", covariates=["x"])
+        assert np.isnan(result.att)
+        assert result.diagnostics["excluded_links"][0]["reason"] == "propensity_fit_failed"
 
 
 def test_covariance_retains_shared_controls_across_cohorts():
     rows = []
     for g in (0, 1, 2):
-        for j, noise in enumerate((-1.5, -0.5, 0.5, 1.5)):
+        for j, noise in enumerate((-1.5, -0.5, 0.5, 1.5) * 5):
             for t in (0, 1, 2):
                 rows.append((f"{g}-{j}", t, g, noise * t + (2 * g if g and t >= g else 0)))
     result = ChainedDiD().fit(
         pd.DataFrame(rows, columns=["id", "t", "g", "y"]), "y", "id", "t", "g"
     )
     j, k = result.vcov_index.index((1, 1)), result.vcov_index.index((2, 2))
-    assert result.vcov[j, k] == pytest.approx(5 / 16)
+    assert result.vcov[j, k] == pytest.approx(5 / 80)
 
 
 def test_registry_only_units_change_aggregation_masses_and_share_influence():
     rows = []
     for g in (0, 1, 2):
-        for j, noise in enumerate((-1.5, -0.5, 0.5, 1.5)):
+        for j, noise in enumerate((-1.5, -0.5, 0.5, 1.5) * 5):
             for t in (0, 1, 2):
                 effect = (2 * t if g == 1 else 10) if g and t >= g else 0
                 rows.append((f"{g}-{j}", t, g, noise * t + effect))
-    for j in range(4):
+    for j in range(20):
         rows.append((f"registry-{j}", 0, 2, np.nan if j < 2 else 0))
     data = pd.DataFrame(rows, columns=["id", "t", "g", "y"])
     result = ChainedDiD().fit(data, "y", "id", "t", "g")
-    assert result.n_units == 16
+    assert result.n_units == 80
     assert result.att == pytest.approx(6.5)
     event = result.aggregate("event_study")
     assert event.att[event.event_time == 0][0] == pytest.approx(22 / 3)
-    assert np.all(result.influence_functions[-4:] == 0)
+    assert np.all(result.influence_functions[-20:] == 0)
     _, contribution, _ = result._combine(result._post_keys())
-    assert np.all(np.abs(contribution[-4:]) > 0)
+    assert np.all(np.abs(contribution[-20:]) > 0)
 
 
 def test_joint_cluster_multiplier_reproduces_the_declared_covariance():
@@ -207,7 +213,7 @@ def test_overidentified_catalogue_matches_independent_graph_laplacian_solution()
     pair_means = {(0, 1): 2.0, (0, 2): 6.0, (0, 3): 8.0, (1, 2): 3.0, (1, 3): 7.0, (2, 3): 5.0}
     for (s, t), mean in pair_means.items():
         for g in (0, 2):
-            for j, noise in enumerate((-1.0, 0.0, 1.0)):
+            for j, noise in enumerate((-1.0, 0.0, 1.0) * 7):
                 uid = f"{s}-{t}-{g}-{j}"
                 rows.extend([(uid, s, g, 0.0), (uid, t, g, noise + (mean if g else 0))])
     data = pd.DataFrame(rows, columns=["id", "t", "g", "y"])
@@ -216,15 +222,15 @@ def test_overidentified_catalogue_matches_independent_graph_laplacian_solution()
     loading = np.linalg.solve(incidence.T @ incidence, incidence.T)
     expected = loading @ np.array(list(pair_means.values()))
     result = ChainedDiD().fit(data, "y", "id", "t", "g")
-    assert result.group_time_effects[2, 2].effect == pytest.approx(expected[1])
-    assert result.group_time_effects[2, 3].effect == pytest.approx(expected[2])
+    assert result.group_time_effects[2, 2]["effect"] == pytest.approx(expected[1])
+    assert result.group_time_effects[2, 3]["effect"] == pytest.approx(expected[2])
     assert len(result.diagnostics["catalogue"]) == 6
     q = np.zeros((data.id.nunique(), 6))
     units = data.id.drop_duplicates().tolist()
     for k, (s, t) in enumerate(pair_means):
         for g in (0, 2):
-            for j, noise in enumerate((-1.0, 0.0, 1.0)):
-                q[units.index(f"{s}-{t}-{g}-{j}"), k] = (1 if g else -1) * noise / 3
+            for j, noise in enumerate((-1.0, 0.0, 1.0) * 7):
+                q[units.index(f"{s}-{t}-{g}-{j}"), k] = (1 if g else -1) * noise / 21
     expected_q = q @ loading.T
     columns = [result.vcov_index.index((2, t)) for t in (2, 3)]
     np.testing.assert_allclose(

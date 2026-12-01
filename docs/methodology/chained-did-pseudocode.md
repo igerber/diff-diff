@@ -1,6 +1,6 @@
 # Chained DiD: methodological pseudocode
 
-Date: 2 November 2026. Status: proposed derivation for the
+Updated: 1 December 2026. Status: maintainer-aligned derivation for the
 [upstream proposal](chained-did-proposal.md); not executable code or validation
 evidence. Notation and equations below are an independent specification based on
 the paper, not a transcription of the R implementation. Algorithmic choices such
@@ -90,22 +90,39 @@ moments and an increasing number of clusters; few-cluster validity is not claime
 For each g consider all s<t in the stored calendar, using the same never-treated
 control population throughout. Pool all units observed at both endpoints for that
 pair; do not create duplicate rows for overlapping observation-pattern categories.
-Retain one comparison per (g,s,t) when at least two target units and two control
+Retain one comparison per (g,s,t) when at least 20 target units and 20 control
 units have finite outcomes at both endpoints. Record every excluded candidate
 with its arm counts and reason: `no_treated_observations`,
-`no_control_observations` or `insufficient_pair_replication`. A singleton arm
-has zero empirical residual variance, so it cannot enter this replicated
-catalogue. This minimum is a project safeguard, not a calibration threshold;
+`no_control_observations` or `insufficient_pair_count`. This minimum is a
+maintainer-selected safeguard, not a rule supplied by the paper;
 excluding pairs can disconnect a target and change finite-sample GMM estimates.
 Keep excluded units in the population registry.
 
-Warn once per fit if singleton pairs were excluded or retained pairs have fewer
-than 20 units in either arm or control effective sample size below 20. The value
-20 is an operational warning threshold, not a statistical acceptance rule.
-Retain these low-count pairs, flag them in link diagnostics and disclose that
-identity GMM ignores pair precision. Two or five units can still yield materially
-anti-conservative intervals; no sparse-pair calibration is claimed. A supported pair with a
-failed propensity fit is an error, not a reason to silently remove that moment.
+Exclude a fitted pair if its control effective sample size is below 20 (allowing
+floating-point round-off at the boundary), recording
+`insufficient_control_ess`. Exclude failed propensity fits with
+`propensity_fit_failed` and the underlying error. Warn once about excluded pairs,
+with counts by reason and the most frequent propensity failure;
+continue with the remaining catalogue and recompute target support. Invalid input
+metadata and non-finite outcome changes still fail the whole fit.
+
+Classify a failure as `propensity_fit_failed` only when it comes from the pair's
+propensity model: a constant covariate, a helper warning or error, boundary
+probabilities, unsolved scores, a singular score Jacobian or non-finite weighted
+moments. First compute the unweighted contrast and its contributions. If these
+are non-finite, the outcomes overflow; stop the whole fit, with or without
+covariates. Treat only the helper's own warning category as a fit failure. Pass
+any other category to the caller, so that a warning filter cannot change which
+pairs are retained.
+
+Enable the shared logit's EPV check with `epv_threshold=10` by default. Low EPV
+does not itself exclude a successfully fitted pair. Issue one warning per fit that
+counts retained low-EPV pairs and names the weakest. Keep the helper's
+EPV definition (minority arm count divided by predictors, excluding intercept).
+Retain per-pair diagnostics for attempted fits, including failures. For each
+estimable `(g,t)` report the minimum EPV among pairs with non-zero recovery
+loadings, together with the underlying pair diagnostics. Structural reference
+cells and unavailable cells have no contributing propensity fit.
 
 Define a common population profile anchored at b_g:
 
@@ -152,7 +169,7 @@ intercept-only fit gives the ordinary difference in mean observed changes. Reuse
 a warning about non-convergence or separation is insufficient for accepting a fit.
 Do not fall back to an intercept-only model, clip odds, drop units or trim scores.
 Non-finite odds, numerical boundary probabilities, separation, non-convergence
-or unresolved singularity must stop the fit. Record propensity range, group counts and control effective
+or unresolved singularity excludes that pair. Record propensity range, group counts and control effective
 sample size `(sum weights)^2 / sum(weights^2)`; poor overlap remains a limitation.
 
 Derive uncertainty from the joint estimating equations, not fixed fitted weights.
@@ -244,9 +261,9 @@ Repeated cohort membership terms in the overall cell sum are intentional. Units
 without usable changes can contribute through estimated cohort shares. If a
 required scheduled cell is unsupported, that summary is unavailable; do not
 silently renormalise to the supported subset. Report eligible cohorts, dates and
-effective weights through `aggregation_weights(level)`, returning one row per
+effective weights through `get_aggregation_weights_df(level)`, returning one row per
 contributing (cohort, date) with the summary label, intended weight and cell
-availability. For an unavailable summary, retain all intended weights rather
+`skip_reason` (`None` when estimable). For an unavailable summary, retain all intended weights rather
 than renormalising to available cells. The canonical simple container's
 `weight=[1.0]` describes its one summary row, not constituent cell weights.
 Pre-treatment event rows are labelled trend differentials.
@@ -319,8 +336,8 @@ units. Separate rank support, nuisance failure and covariance failure. Algebraic
 fixtures use scale-aware tolerances around 1e-10 on well-conditioned unit-scale
 data; declare looser tolerances before assessing ill-conditioned fixtures.
 
-For V11 pin `cdid` commit `1039120668cceabd8111cad82d32ab3927c2b94f`, version
-1.1.0.0, `did` 2.5.1, `DRDID` 1.3.0 and R 4.5.2. Match IPW, never-treated
+For V11 pin `cdid` commit `5f554b848038c9613208164032794ae19e7e5d04`, version
+1.4.0.0, `did` 2.5.1, `DRDID` 1.4.0 and R 4.5.2. Match IPW, never-treated
 controls, zero anticipation, PT-post, universal reference reporting, no
 observation correction and identity GMM. Match direct pre-reference diagnostics
 separately from the internal GMM nuisance coordinates. Keep propensity scores in the interior
@@ -349,11 +366,11 @@ unsupported targets as well as conditional-on-success summaries.
 For each prespecified core target report bias, root mean squared error, empirical
 standard deviation, mean analytical variance, 95% pointwise coverage and 5% null
 rejection. Require absolute bias below 0.1 empirical standard deviations,
-mean estimated variance / empirical variance in [0.9,1.1], and coverage/null
-rejection within three binomial Monte Carlo standard errors of nominal, assessed
-on prespecified targets. Investigate failures; do not pool them away or remove
+mean estimated variance / empirical variance in [0.9,1.1], and coverage at least 0.94, with null rejection at most 0.06, assessed
+on prespecified targets. Report Monte Carlo uncertainty separately. Investigate failures; do not pool them away or remove
 unsuccessful fits from the headline rate. The larger-n study must support the
-claimed asymptotic behaviour. These are proposed project acceptance thresholds,
+claimed asymptotic behaviour. The relaxed coverage bar follows the maintainer decision; the other diagnostics
+remain as declared. These are bounded project acceptance thresholds,
 not universal statistical constants or evidence already obtained.
 
 V13 deliberately breaks PT, the pair sampling restriction or the propensity
@@ -381,3 +398,47 @@ the native unweighted observed-risk logit differs from the reference package's
 response-calibrated score on an incomplete continuous-covariate fixture. The
 criterion specified here remains unchanged; adopting calibrated scores would
 require a methodological revision and a matching influence-function derivation.
+
+## Paper-review resolutions and library choices
+
+The [formal review](https://github.com/igerber/diff-diff/blob/ebe064b41e83d0d95a924c1e7dd0db8ebfc7a433/docs/methodology/papers/bellego-2025-review.md) controls the interpretation of arXiv v4.
+Optimal GMM is the paper's proposed estimator; identity GMM is its named variant.
+For a full-rank incidence matrix A, let L=(A'A)^-1 A'. Our derived covariance is
+L Cov(d_hat) L', equivalently the cross-product of recovered unit contributions.
+For supported contrasts in a rank-deficient system, use their SVD recovery maps.
+This general identity-weighting sandwich is not printed in the paper.
+
+The last stored date before treatment is the cohort reference. Earlier parameters
+remain free in the recovery system, while reported earlier diagnostics use direct
+reference comparisons. These choices reconcile the post-treatment target with
+unrestricted earlier trends. Clustering, CR1 and normal pointwise intervals are
+library choices; the paper assumes iid units and describes multiplier inference.
+
+The paper estimates one propensity score per cohort on all cohort/control units.
+Our observed-pair score is an intentional deviation, also distinct from R's
+response-calibrated pair score. Its influence function is derived from the joint
+pair score equations above; it is not the printed cohort-score influence function.
+
+The review's fourteen printed inconsistencies are handled as follows:
+
+| Review item | Resolution in this restricted implementation |
+| --- | --- |
+| 1: parallel-trends increment range | Apply post-treatment increments starting with the reference-to-treatment link; no endpoint beyond the stored calendar. |
+| 2: influence-function sign/superscript | Subtract the control mean contribution from the treated mean contribution, including the control propensity correction. |
+| 3: propensity correction denominator | Use the observed-pair weighted control mass in the joint score Jacobian. |
+| 4: bootstrap scaling | No public bootstrap; validation replay uses stored O(1/n) contributions, so no additional n factor is inserted. |
+| 5: band half-width | No simultaneous bands; analytical pointwise half-width is the normal quantile times SE. |
+| 6: example reference | Explicitly anchor each cohort at its preceding stored date. |
+| 7: Proposition 1 arithmetic | No efficiency claim or threshold is taken from the erroneous example. |
+| 8: dynamic aggregation indexing | Include cells at exactly t-g=e, including e=0; retain cohort-share uncertainty. |
+| 9: assumption ranges | Enumerate only valid stored endpoint pairs; selection corrections are outside scope. |
+| 10: not-yet-treated propensity conditioning | Not-yet-treated controls are unsupported. |
+| 11: simulation population size | Use explicit, independently specified DGP sizes; do not claim replication of that paper simulation. |
+| 12: simulation indexing | Use explicit treatment dates and analytic cohort/time targets in the library studies. |
+| 13: summary bootstrap scaling/indexing | No public summary bootstrap; aggregate covariance includes the estimated-weight term on the estimator scale. |
+| 14: selection-correction centring | Selection correction is unsupported and its printed influence function is not implemented. |
+
+The paper supplies no thin-pair exclusion rule or interval-coverage evidence.
+The count/ESS rule and about-0.94 coverage bar come from the maintainer's accepted
+restricted scope. They do not establish general calibration or remove the
+precision cost of retaining noisy pairs under identity weighting.
