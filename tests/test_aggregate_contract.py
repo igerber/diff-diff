@@ -1416,6 +1416,24 @@ class TestInferenceDfProvenance:
     carried was built on a finite t-reference.
     """
 
+    def test_cluster_jackknife_df_reaches_every_level(self):
+        """A jackknife fit's reference is t(H - 1); every level must say so."""
+        from diff_diff.prep_dgp import generate_staggered_data
+
+        panel = generate_staggered_data(n_units=40, n_periods=6, seed=7)
+        panel["state"] = panel["unit"] % 8
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            fit = CallawaySantAnna(cluster="state", vcov_type="jackknife").fit(
+                panel, outcome="outcome", unit="unit", time="period", first_treat="first_treat"
+            )
+        assert fit.df_inference == 7
+        for level in ("simple", "group", "event_study"):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", UserWarning)
+                df_col = np.asarray(fit.aggregate(level).df, dtype=float)
+            assert df_col.size and np.all(df_col == 7.0), level
+
     def test_explicit_survey_df_reaches_every_level(self, survey_fit):
         """The canonical carrier is ``survey_metadata.df_survey``; on an
         explicit survey design ``df_inference`` is intentionally None."""
@@ -2326,7 +2344,7 @@ def _efficient_survey_panel(seed=5, replicate=False, degenerate=None):
 
     degenerate: None | "dropped" (2 all-zero replicate columns ->
     n_valid = n_replicates - 2) | "undefined" (all but one column all-zero
-    -> n_valid <= 1 -> working df None, the load-bearing degenerate state).
+    -> rank 1, undefined design df: the working df is the 0 sentinel).
     """
     import numpy as np
 
@@ -2558,17 +2576,18 @@ class TestEfficientAggregate:
             assert _assert_analytic_inference_contract(es, alpha=plain.alpha) > 0
 
     def test_replicate_undefined_df_degenerate(self):
-        # n_valid <= 1: the working df degenerates to None mid-fit. The
-        # post-overall snapshot carries that state; the container's scalar
-        # df_survey resolves to the 0.0 replicate-undefined sentinel (the
-        # shared resolver ladder), NOT the raw survey_metadata value the
-        # is-not-None guard leaves finite - this arm is the discriminator
-        # for the carrier's metadata copy. The per-row df column is NaN
-        # (the 0 sentinel NaNs the inference triple).
+        # n_valid <= 1 on a rank-1 replicate matrix: the design df is
+        # undefined, so the working df is the 0 sentinel from the seed on
+        # (a dropped replicate never rewrites it - not to None, which
+        # would be a z-reference, and not to n_valid - 1). The
+        # post-overall snapshot carries that sentinel; the container's
+        # scalar df_survey resolves to the 0.0 replicate-undefined
+        # sentinel and the per-row df column is NaN (the sentinel NaNs
+        # the inference triple).
         d, rep_cols = _efficient_survey_panel(replicate=True, degenerate="undefined")
         sd = _efficient_survey_design(rep_cols)
         plain = _fit_efficient(d, survey_design=sd)
-        assert plain._aggregation_kit.bookkeeping["df_survey"] is None
+        assert plain._aggregation_kit.bookkeeping["df_survey"] == 0
         es = plain.aggregate("event_study")
         assert es.df_survey == 0.0
         assert np.all(np.isnan(np.asarray(es.df, dtype=float)))

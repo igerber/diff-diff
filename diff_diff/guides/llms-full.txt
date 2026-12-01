@@ -2,7 +2,7 @@
 
 > A Python library for Difference-in-Differences causal inference analysis. Provides sklearn-like estimators with statsmodels-style output for econometric analysis.
 
-- Version: 4.0.0
+- Version: 4.1.0
 - Repository: https://github.com/igerber/diff-diff
 - License: MIT
 - Dependencies: numpy, pandas, scipy (no statsmodels dependency)
@@ -189,7 +189,7 @@ CallawaySantAnna(
     base_period: str = "varying",                # "varying" or "universal"
     cband: bool = True,                          # Simultaneous confidence bands
     pscore_trim: float = 0.01,                   # Propensity score trimming bound
-    vcov_type: str = "hc1",                      # {"hc1"} only — IF-based variance per Callaway & Sant'Anna (2021). Analytical-sandwich {classical, hc2, hc2_bm} and conley REJECTED at __init__ (see REGISTRY.md IF-vs-sandwich subsection).
+    vcov_type: str = "hc1",                      # "hc1" (IF-based variance; CR1 on the IF with cluster=) or "jackknife" (cluster jackknife CV3, Karim et al. 2026: delete-one-cluster re-estimation, t(H-1); see below). Analytical-sandwich {classical, hc2, hc2_bm} and conley REJECTED at __init__ (see REGISTRY)
 )
 ```
 
@@ -251,6 +251,46 @@ boot_res = boot.fit(data, outcome='outcome', unit='unit', time='period',
                     first_treat='first_treat')
 plot_event_study(boot_res.aggregate('event_study'))   # replays the bootstrap
 ```
+
+**Few clusters: `vcov_type="jackknife"`.** With few clusters (above all few
+treated clusters) the default standard errors and the multiplier bootstrap
+over-reject. The cluster jackknife (CV3; Karim, Nielsen, MacKinnon & Webb
+2026) deletes each cluster in turn (the `cluster=` column, or the unit when
+none is given), re-runs the estimator, and forms the variance
+`((H-1)/H) * sum_h (theta_h - theta)^2` around the full-sample estimate, with
+a `t(H-1)` reference. It covers the overall ATT, every ATT(g,t) and the
+`event_study` / `group` aggregations (`aggregate('event_study').vcov` is the
+jackknife covariance).
+
+```python
+jk = CallawaySantAnna(cluster='state', vcov_type='jackknife')
+jk_res = jk.fit(data, outcome='outcome', unit='unit', time='period',
+                first_treat='first_treat')
+jk_res.df_inference                    # H - 1
+jk_res.get_loo_effects_df()            # delete-one overall ATTs, most influential first
+jk_res.aggregate('event_study')        # jackknife SEs, t(H-1)
+```
+
+- Costs `H + 1` extra estimations. Not combinable with `n_bootstrap > 0`,
+  `survey_design=` or `allow_unbalanced_panel=True`; `panel=False` needs
+  `cluster=`.
+- It reduces over-rejection but does not remove it with very few treated
+  clusters: the fit and `aggregate()` warn when a reported quantity rests on
+  fewer than 3 treated clusters (in the library's simulation, 6-18% rejection
+  at a nominal 5% with two).
+- A deletion that leaves no estimate (e.g. it removes the only comparison
+  cluster) makes every jackknife SE NaN; a cell, horizon or cohort that is not
+  estimable in every delete-one sample gets a NaN SE.
+- `get_loo_effects_df()` shows real labels for clusters coarser than the
+  unit and position codes when the unit itself is deleted (results objects
+  keep no raw unit identifiers).
+- `DiagnosticReport` on a jackknife fit runs a Bonferroni pre-trend check
+  (no covariance-based joint Wald) and skips the pre-trends power section.
+  When the number of event-study horizons approaches `H` the jackknife
+  covariance is near-singular and `HonestDiD` refuses it.
+- It is a valid `diagnose_design` candidate: pass
+  `CallawaySantAnna(vcov_type='jackknife')` (unit-level; a non-unit `cluster=`
+  needs `resample_units=False`).
 
 ### ChaisemartinDHaultfoeuille
 
@@ -397,6 +437,8 @@ results = sa.fit(data, outcome='outcome', unit='unit',
                  time='period', first_treat='first_treat')
 results.print_summary()
 ```
+
+**Unbalanced panels:** the omitted reference is `e = -1 - anticipation` for every cohort observed there with a never-treated unit observed at that calendar period. A cohort for which that fails is normalized at its latest usable pre-treatment period (warned; `results.reference_event_times` lists the bases). A cohort with no pre-treatment observation has no identified effect: it is excluded with a warning (`NotImplementedError` under `survey_design=`). Any cohort-by-period coefficient the observed rows do not identify (no never-treated observation at that calendar period; a cohort whose units are observed at disjoint periods) is reported as NaN with a warning naming the cells, as is every pooled row that contains one; `rank_deficient_action="error"` raises instead.
 
 ### ImputationDiD
 
@@ -644,7 +686,7 @@ scm.fit(
 ) -> SyntheticControlResults
 ```
 
-**Inference:** NONE analytical — `se`/`t_stat`/`p_value`/`conf_int` are always NaN. `att` is the mean post-period gap. Significance via in-space placebo permutation inference: `results.in_space_placebo()` reassigns treatment to each donor, refits it against all the other units (the real treated unit is in every placebo pool, ADH 2010 §3.4, so the permutation is exact under the null of no effect and random assignment whenever every placebo refit enters the reference set; failed / infeasible refits are excluded and shrink the effective denominator, see `n_failed` / `n_infeasible`), and sets `placebo_p_value = rank/(n_placebos+1)` from the post/pre RMSPE-ratio. The permutation `placebo_p_value` is a SEPARATE field from the (NaN) `p_value`; `is_significant` stays bound to `p_value`. **ADH-2015 §4 robustness (opt-in, analytical inference unchanged):** `results.leave_one_out()` drops each reportably-weighted donor (weight > 1e-6) and re-fits (per-drop ATT/`delta_att` — large `delta_att` ⇒ single-donor dependence); `results.in_time_placebo()` backdates the intervention and checks for a spurious pre-period gap (TRUNCATE windowing — predictor windows in the held-out region are dropped); `results.regression_weights()` computes the implied regression-counterfactual weights `W^reg = X0a'(X0a X0a')^{-1}X1a` (intercept-augmented, sums to 1 at full row rank) and flags donors outside `[0,1]` — the extrapolation an OLS counterfactual incurs but the simplex-constrained SC cannot (pure linear algebra, no refit; min-norm + `_regw_rank_deficient` when `k+1>J`); `results.sparse_synthetic_control(sizes=None, max_subsets=50000)` exhaustively searches `C(J,l)` size-`l` donor subsets holding `V` FIXED at the baseline (default sweep `[1,2,3]` skips over-cap sizes with a warning; an explicitly-requested oversize `l` raises), reporting how fit/ATT degrade as the synthetic is forced sparse (+ `get_sparse_synthetic_control_gaps()`). **Confidence sets by test inversion (Firpo-Possebom 2018 §4, opt-in, also non-analytical):** `results.test_sharp_null(effect, gamma=0.1)` tests `H_0: α_1t = f(t)` by re-ranking the in-space placebo gaps (no refits; `test_sharp_null(0)` == `placebo_p_value`), and `results.confidence_set(family="constant"|"linear", gamma=0.1)` inverts it into a confidence set for the effect path (constant-effect interval / linear-slope set, strict `p>gamma`), surfaced on `effect_confidence_set` / `get_confidence_set_df()` — the analytical `conf_int` still stays NaN. **Conformal inference (Chernozhukov-Wüthrich-Zhu 2021, opt-in, also non-analytical):** unlike the Firpo path (which re-ranks the cross-unit placebo gaps), the conformal layer fits its OWN time-permutation-invariant constrained-LS proxy (eqs 3–4, no V-matrix) under the null on ALL periods and permutes residuals over time for the single treated unit. `results.conformal_test(effect, q=1, scheme="moving_block")` gives a joint sharp-null p-value (eqs 1–2; `q∈{1,2,∞}`); `results.conformal_confidence_intervals(alpha=0.1)` gives pointwise per-period CIs (Algorithm 1 — each period `t` uses `Z=(pre, t)`, the other post-periods dropped); `results.conformal_average_effect(alpha=0.1)` gives an average-effect CI by collapsing into `T*`-blocks (Appendix A.1). All three accept `alternative={"two-sided","greater","less"}` (one-sided uses the SIGNED average-effect statistic per CWZ Remark 1, q fixed at 1; CIs become half-lines `[lower,+inf)`/`(-inf,upper]`) and `covariates=[...]` (pivoted-variable matching rows stacked RAW into the constrained-LS proxy per the note after eq 6; residuals/p-value stay outcome-only). `scheme="moving_block"` (default, serial-dependence-robust) or `"iid"` (finer). Surfaced on `conformal_inference` / `get_conformal_grid_df()`; `conf_int` stays NaN. Predictor periods must lie within the pre window; `post_periods` must be a contiguous suffix cross-checked against `D` (no anticipation).
+**Inference:** NONE analytical — `se`/`t_stat`/`p_value`/`conf_int` are always NaN. `att` is the mean post-period gap. Significance via in-space placebo permutation inference: `results.in_space_placebo()` reassigns treatment to each donor, refits it against all the other units (the real treated unit is in every placebo pool, ADH 2010 §3.4, so the permutation is exact under the null of no effect and random assignment whenever every placebo refit enters the reference set; failed / infeasible refits are excluded and shrink the effective denominator, see `n_failed` / `n_infeasible`), and sets `placebo_p_value = rank/(n_placebos+1)` from the post/pre RMSPE-ratio. The permutation `placebo_p_value` is a SEPARATE field from the (NaN) `p_value`; `is_significant` stays bound to `p_value`. **ADH-2015 §4 robustness (opt-in, analytical inference unchanged):** `results.leave_one_out()` drops each reportably-weighted donor (weight > 1e-6) and re-fits (per-drop ATT/`delta_att` — large `delta_att` ⇒ single-donor dependence); `results.in_time_placebo()` backdates the intervention and checks for a spurious pre-period gap (TRUNCATE windowing — predictor windows in the held-out region are dropped); `results.regression_weights()` computes the implied regression-counterfactual weights `W^reg = X0a'(X0a X0a')^{-1}X1a` (intercept-augmented, sums to 1 at full row rank) and flags donors outside `[0,1]` — the extrapolation an OLS counterfactual incurs but the simplex-constrained SC cannot (pure linear algebra, no refit; min-norm + `_regw_rank_deficient` when `k+1>J`); `results.sparse_synthetic_control(sizes=None, max_subsets=50000)` exhaustively searches `C(J,l)` size-`l` donor subsets holding `V` FIXED at the baseline (default sweep `[1,2,3]` skips over-cap sizes with a warning; an explicitly-requested oversize `l` raises), reporting how fit/ATT degrade as the synthetic is forced sparse (+ `get_sparse_synthetic_control_gaps()`). **Confidence sets by test inversion (Firpo-Possebom 2018 §4, opt-in, also non-analytical):** `results.test_sharp_null(effect, gamma=0.1)` tests `H_0: α_1t = f(t)` by re-ranking the in-space placebo gaps (no refits; `test_sharp_null(0)` == `placebo_p_value`), and `results.confidence_set(family="constant"|"linear", gamma=0.1)` inverts it into a confidence set for the effect path (constant-effect interval / linear-slope set, strict `p>gamma`), surfaced on `effect_confidence_set` / `get_confidence_set_df()` — the analytical `conf_int` still stays NaN. **Conformal inference (Chernozhukov-Wüthrich-Zhu 2021, opt-in, also non-analytical):** unlike the Firpo path (which re-ranks the cross-unit placebo gaps), the conformal layer fits its OWN time-permutation-invariant constrained-LS proxy (eqs 3–4, no V-matrix) under the null on ALL periods and permutes residuals over time for the single treated unit. `results.conformal_test(effect, q=1, scheme="moving_block")` gives a joint sharp-null p-value (eqs 1–2; `q∈{1,2,∞}`); `results.conformal_confidence_intervals(alpha=0.1)` gives pointwise per-period CIs (Algorithm 1 — each period `t` uses `Z=(pre, t)`, the other post-periods dropped); `results.conformal_average_effect(alpha=0.1)` gives an average-effect CI by collapsing into `T*`-blocks (Appendix A.1). All three accept `alternative={"two-sided","greater","less"}` (one-sided uses the SIGNED average-effect statistic per CWZ Remark 1, q fixed at 1; CIs become half-lines `[lower,+inf)`/`(-inf,upper]`) and `covariates=[...]` (pivoted-variable matching rows stacked RAW into the constrained-LS proxy per the note after eq 6; residuals/p-value stay outcome-only). `scheme="moving_block"` (default, serial-dependence-robust) or `"iid"` (finer p-values for the joint test only: the two CI methods test ONE post slot of an `m`-slot series, so their p-value cannot fall below the share of permutations that leave that slot in place - `1/m` for moving-block and for an exact i.i.d. enumeration, the empirical share for sampled i.i.d. draws - and `alpha` below that floor gives `status="unbounded"`). The CIs scan a data-derived range that contains the set's finite boundary (no dependence on the effect size) and bisect each finite endpoint to 1e-6 of the interval width; `n_grid` is points per scan. Surfaced on `conformal_inference` / `get_conformal_grid_df()` (one row per candidate evaluated, so more than `n_grid` rows; `n_grid_in_set` / `n_grid_nonconverged` count those rows); `conf_int` stays NaN. Predictor periods must lie within the pre window; `post_periods` must be a contiguous suffix cross-checked against `D` (no anticipation).
 
 **Usage:**
 
@@ -982,6 +1024,12 @@ StackedDiD(
 
 **Alias:** none (the pre-4.0 `Stacked` alias was removed in 4.0; use `StackedDiD`)
 
+**Weighting schemes (Wing et al. 2024, Table 1):** each scheme fixes the share `pi_a` with which sub-experiment `a` enters the aggregate `sum_a pi_a ATT(a, a+e)`: the share of treated units (`"aggregate"`), of the treated units' population (`"population"`, needs `fit(population=...)`: finite, non-negative, constant within a unit) or of all units (`"sample_share"`). Treated AND control rows are weighted so that each arm carries `pi_a`; treated rows have weight 1 only under `"aggregate"`. Under `survey_design=` the shares are formed from survey-weighted unit masses (the design-weighted aggregate), survey columns must be constant within a unit, and replicate refits recompute the weights. A sub-experiment with no treated or control unit of positive weight, or a zero treated population, carries zero weight and is named in a `UserWarning`.
+
+**Complete event windows:** a unit enters a sub-experiment only if it is observed at every event time of the window `[-kappa_pre - anticipation, kappa_post]` (the regression contrasts event-time cell means, which needs the same units in every cell; Wing et al. 2024, Section 5.1). On a panel with missing observations the units that are not are excluded from that sub-experiment with a `UserWarning` giving the counts, and the estimand is the trimmed aggregate ATT over the units observed across their whole window. An adoption event left without a complete treated unit or clean control (including one whose window contains a period no unit observes) is dropped with a warning and listed in `results.trimmed_groups`; if none is left `fit()` raises `ValueError`. Under `survey_design=` both the unit-level exclusion and a dropped event raise `NotImplementedError`. `time` must be integer-valued (consecutive integers) with at most one row per unit and period, and `first_treat` an integer period: duplicates, a missing or fractional `time` and a fractional `first_treat` raise `ValueError`.
+
+**Clean controls under anticipation:** with `anticipation=k` a later adopter is a clean control for event `a` only if it starts responding after the window closes: `A_s > a + kappa_post + k` (`"not_yet_treated"`), `A_s > a + kappa_post + kappa_pre + k` (`"strict"`). With the default `anticipation=0` these are the paper's rules. Under `survey_design=`, a fit in which that shift leaves a later cohort out of every sub-experiment raises `NotImplementedError` (its PSUs or strata can drop out of the design).
+
 **fit() parameters:**
 
 ```python
@@ -992,7 +1040,7 @@ stacked.fit(
     time: str,
     first_treat: str,
     population: str = None,        # Required when weighting="population"
-    covariates: list[str] = None,  # Columns to balance (requires balance="entropy"); values read at t=a-1-anticipation; balanced windows only
+    covariates: list[str] = None,  # Columns to balance (requires balance="entropy"); values read at t=a-1-anticipation
 ) -> StackedDiDResults
 ```
 
@@ -1554,7 +1602,7 @@ Returned by `CallawaySantAnna.fit()`.
 
 | Attribute | Type | Description |
 |-----------|------|-------------|
-| `group_time_effects` | `dict[(g,t), GroupTimeEffect]` | ATT(g,t) for each (group, time) |
+| `group_time_effects` | `dict[(g,t), dict]` | ATT(g,t) cell for each (group, time), stored as a plain dict: `{effect, se, t_stat, p_value, conf_int, n_treated, n_control, skip_reason}`. Read a value as `cell["effect"]`; `skip_reason` is `None` for an estimable cell |
 | `att` | `float` | Overall ATT |
 | `se` | `float` | SE of overall ATT |
 | `t_stat` | `float` | T-statistic |
@@ -1566,7 +1614,7 @@ Returned by `CallawaySantAnna.fit()`.
 | `event_study_effects` | `dict[int, dict] | None` | Legacy field - `None` on EVERY fit since 4.0 (fit() computes no event-study surface); use `aggregate("event_study")` |
 | `group_effects` | `dict | None` | Legacy field - `None` on EVERY fit since 4.0; use `aggregate("group")` |
 
-**Methods:** `aggregate(type, weights=None, *, balance_e=None)`, `summary()`, `print_summary()`, `to_dataframe(level="group_time")` (`level="event_study"` returns `aggregate('event_study').to_dataframe()` - the unified `EVENT_STUDY_SCHEMA` frame, 4.0 M-093; `level="group"` raises on 4.0 fits)
+**Methods:** `aggregate(type, weights=None, *, balance_e=None)`, `get_loo_effects_df()` (cluster-jackknife fits only: delete-one overall ATTs), `summary()`, `print_summary()`, `to_dataframe(level="group_time")` (`level="event_study"` returns `aggregate('event_study').to_dataframe()` - the unified `EVENT_STUDY_SCHEMA` frame, 4.0 M-093; `level="group"` raises on 4.0 fits)
 
 `aggregate("simple"|"event_study"|"group"|"total")` re-aggregates POST-FIT
 with no
@@ -1610,6 +1658,8 @@ Returned by `SunAbraham.fit()`.
 | `cluster_name` | `str | None` | Cluster ids the analytical regression received (`"unit"` on the default, the explicit column; 4.0); None on unclustered, survey and pairs-bootstrap fits |
 | `n_clusters` | `int | None` | Effective count of those clusters (4.0, appended field); None when `cluster_name` is None |
 | `event_study_df` | `dict[int, float] | None` | Per-event-time df provenance (G-1 on plain clustered analytic fits under the 4.0 default; the finite residual df under `df_convention="residual"`; None under bootstrap) |
+| `reference_period` | `float | None` | The reference relative period: `-1 - anticipation`, or the one fallback period every cohort shares when no cohort is observed there |
+| `reference_event_times` | `tuple | None` | The distinct relative periods the cohorts are normalized against; more than one entry means some cohort could not be normalized at `-1 - anticipation` and is normalized at its latest usable pre-treatment period (pre-trends power refuses such a fit) |
 
 **Methods:** `summary()`, `print_summary()`, `to_dataframe(level="event_study"|"cohort")` (the event-study level is the unified `EVENT_STUDY_SCHEMA` frame with the omitted reference period as a synthesized `is_reference` row - 4.0 M-093)
 
@@ -1808,7 +1858,7 @@ Each event study effect dict contains: `effect`, `se`, `t_stat`, `p_value`, `con
 
 | Attribute | Type | Description |
 |-----------|------|-------------|
-| `vcov_type` | `str` | Variance estimator family (`"hc1"` for IF-based estimators; permanently narrow on `ImputationDiD` / `CallawaySantAnna` / `TripleDifference` / `EfficientDiD` per IF-vs-sandwich taxonomy) |
+| `vcov_type` | `str` | Variance estimator family (`"hc1"` for IF-based estimators; permanently narrow on `ImputationDiD` / `TripleDifference` / `EfficientDiD` per IF-vs-sandwich taxonomy; `CallawaySantAnna` also accepts `"jackknife"`, the delete-one-cluster re-estimation variance) |
 | `cluster_name` | `str | None` | Effective cluster column name (e.g. `"unit"` for default `cluster=None` on `ImputationDiD`; `None` for default on `EfficientDiD` since its per-unit EIF SE is HC1-style not CR1-at-unit); `None` under survey designs (the survey block already names PSU/strata) |
 | `n_clusters` | `int | None` | Number of effective clusters; `None` under survey designs and `None` under EfficientDiD's default unclustered fit |
 | `df_convention` | `str | None` | On the knob-carrying containers (`StackedDiDResults`, `ImputationDiDResults`, `WooldridgeDiDResults`, `LPDiDResults`, `SunAbrahamResults`): the configured df convention (3.9 / M-127); `StackedDiDResults` additionally carries `inference_df` (the overall-ATT df actually used) |
@@ -2338,6 +2388,10 @@ sensitivity = honest.sensitivity_analysis(
     M_grid=[0, 0.5, 1.0, 1.5, 2.0],
 )
 sensitivity.plot()
+
+# Before the study has run: planned power of the same analysis, by M, counted on
+# the placebo draws of diagnose_design(..., event_study=True). Returns a DataFrame.
+plan_table = honest.power_by_M(diagnosis, M_grid=[0, 0.5, 1.0], effect_size=0.5)
 ```
 
 ### Convenience Functions
@@ -2389,6 +2443,175 @@ sim_result = simulate_power(
 )
 ```
 
+## Design Diagnosis
+
+Check a planned design on your own UNTREATED panel before any real analysis.
+`diagnose_design` assigns placebo treatments that follow the declared design,
+optionally adds a known effect to the placebo-treated observations, and fits
+every listed estimator on the same placebo draws. It never estimates a real
+treatment effect.
+
+```python
+from diff_diff import (
+    CallawaySantAnna, HonestDiD, ImputationDiD, PreTrendsPower, TwoWayFixedEffects,
+    diagnose_design,
+)
+
+# `panel`: balanced, pre-treatment only (or pass first_treat= to truncate at
+# the earliest real adoption). One row per unit and period.
+result = diagnose_design(
+    panel, outcome="sales", unit="store", time="year",
+    estimators={"twfe": TwoWayFixedEffects(), "cs": CallawaySantAnna(),
+                "imputation": ImputationDiD()},
+    cohort_periods=[2019],       # planned adoption period(s); 2+ values = staggered
+    n_treated=12,                # or treatment_fraction=0.2
+    effect_sizes=[0.02, 0.05],   # injected effects on the outcome scale; 0 always runs
+    n_simulations=500,
+    power=0.80,                  # optional: minimum detectable effect search
+    seed=1,
+)
+result.print_summary()
+table = result.to_dataframe()    # one row per estimator and effect size
+null_run = result.power_results["cs"][0]           # SimulationPowerResults at effect 0
+size = null_run.rejection_rate               # should be near alpha
+ok = result.size_controlled["cs"]            # False -> power is not meaningful
+mde = result.mde["cs"]                       # NaN unless size is controlled
+
+# Planned pre-trend power, before any outcome exists: keep the placebo event
+# studies (CallawaySantAnna and StackedDiD candidates), then ask PreTrendsPower.
+plan = diagnose_design(
+    panel, outcome="sales", unit="store", time="year",
+    estimators=[CallawaySantAnna(base_period="universal")],
+    cohort_periods=[2019], n_treated=12, n_simulations=500, seed=2,
+    event_study=True,
+)
+table = PreTrendsPower().power_by_pre_periods(plan)   # one row per number tested
+# columns: n_pre_periods, pre_periods, mdv, max_abs_pre_violation,
+#          power_no_violation (rate the formula assumes with no violation),
+#          placebo_rejection_rate (the same rate counted in the placebo draws), power
+planned = PreTrendsPower().fit(plan, pre_periods=[-4, -3, -2])  # PreTrendsPowerResults
+planned.mdv                                  # smallest violation detected at 80% power
+
+# Planned sensitivity analysis from the same diagnosis: HonestDiD is run on the
+# event study of every no-effect placebo draw and the intervals are counted.
+honest_plan = HonestDiD(method="relative_magnitude").power_by_M(
+    plan, M_grid=[0, 0.5, 1.0], effect_size=0.5, power=0.80,
+)
+# columns: M, placebo_rejection_rate (interval excludes zero with no effect; a
+#          valid interval stays at or below alpha), ci_width, mde, power
+#          (share of draws whose interval excludes zero at effect_size),
+#          n_simulations, n_simulation_failures, size_controlled
+# mde / power are NaN and size_controlled is False on a row that fails the
+# diagnosis size rule (typical for method="smoothness" at M=0 on a small
+# panel). method="combined" is refused; a fitted model is refused (use
+# sensitivity_analysis).
+# The formula assumes each coefficient's own test holds its level. For the
+# pre-periods being planned, PreTrendsPower compares the pre-trend test's
+# rejection rate in the placebo draws with the rate the formula assumes and
+# reports planned power only where they agree: a row that disagrees has NaN
+# mdv, and fit() on such a set raises ValueError with both rates (typical with
+# few treated units or many pre-periods). NIS form only (the default).
+
+# Several estimators were compared, so locking the choice reruns "cs" alone on
+# the same panel with new placebo draws; the lock reports that run.
+lock = result.lock("cs", data=panel)
+open("design_lock.json", "w").write(lock.to_json())
+
+# After the study has run:
+from diff_diff import DesignLock
+lock = DesignLock.from_json(open("design_lock.json").read())
+check = lock.fit(analysis, first_treat="adopted")   # fits the locked analysis
+check.status                                 # "match" or "deviates"
+check.results                                # the fitted results
+check.to_dataframe()                         # item, locked, realized, status
+BusinessReport(check.results, design_reconciliation=check).summary()
+
+# An analysis fitted by hand is reconciled by declaring what was used:
+estimator = lock.to_estimator()              # the estimator exactly as locked
+fit = estimator.fit(analysis, outcome="sales", unit="store", time="year",
+                    first_treat="adopted")
+check = lock.reconcile(estimator, outcome="sales", unit="store", time="year",
+                       first_treat="adopted", data=analysis, results=fit)
+check.declared                               # True
+```
+
+**Parameters:** `data`, `outcome`, `unit`, `time`, `estimators` (list, or dict
+`{label: estimator}` to compare variants of one class), `cohort_periods`
+(required), `treatment_fraction` or `n_treated` (exactly one), `effect_sizes`,
+`n_simulations=500`, `alpha=0.05`, `power=None`, `first_treat=None`,
+`resample_units=True`, `estimator_kwargs=None`, `seed=None`, `progress=True`.
+
+**What it does not test:** placebo treatment is assigned at random, so the runs
+test inference (size, power) on the panel's error structure, not parallel trends.
+
+**Lock rerun:** with more than one estimator, `result.lock(label, data=panel)`
+reruns only the chosen estimator on the same panel with new placebo draws and
+reports that run (`data` is required and must be the diagnosed panel). The rerun
+removes the part of the overstatement of the chosen estimator's power that comes
+from the draws; the part that comes from the panel itself remains (about one
+percentage point in the library's simulations). With one estimator there is no
+rerun, so a search made of separate one-estimator calls is not corrected. The
+lock's `size_controlled` is the rerun's verdict; a warning states both verdicts
+when they differ.
+
+**`DesignLock`:** plain JSON data. Fields include `label`, `estimator_name`,
+`params`, `estimator_kwargs`, the declared design, `time_periods`,
+`data_sha256`, `comparison_results` (every estimator compared),
+`rerun_results` (the chosen one's rerun; empty with one estimator),
+`size_controlled`, `mde`,
+`schema_version` (`DESIGN_LOCK_SCHEMA_VERSION`), `sha256`. Methods:
+`to_json()`, `to_dict()`, `DesignLock.from_json()`, `DesignLock.from_dict()`,
+`to_estimator()`, `fit()`, `reconcile()`, `to_dataframe()`, `summary()`.
+
+**`lock.fit(data, first_treat= | treatment= + post=)`** builds the locked
+estimator, fits it on `data` with the locked outcome / unit / time columns and
+`fit()` keywords, runs the checks below on the same frame, and returns
+`DesignReconciliationResults` with the fitted results in `results` and
+`declared=False`. Pass `first_treat` for the estimators fitted with a
+first-treatment-period column, `treatment` and `post` for
+`DifferenceInDifferences` / `TwoWayFixedEffects`. The configuration is the
+locked one by construction; the realized design and the data in the diagnosed
+periods can still deviate. Estimator errors propagate.
+
+**`lock.reconcile(estimator, outcome=, unit=, time=, first_treat= | treatment=
+(+ post=), estimator_kwargs=, data=, results=)`** returns
+`DesignReconciliationResults` with `status` (`"match"` or `"deviates"`),
+`declared=True`, `results` (the `results=` it was given, or `None`)
+and `checks` (one per item: `estimator_name`, `params.<name>`,
+`estimator_kwargs.<key>`, `outcome`, `unit`, `time`, `alpha`, and with `data`:
+`data_sha256`, `n_units`, `is_balanced`, `n_treated`, `n_cohorts`,
+`n_post_by_cohort`). Any checked item that differs gives `"deviates"`; items
+whose inputs were not passed are `"not_checked"`. It compares what you declare
+with the lock (fitted results do not record their configuration), does not
+compare adoption dates (placebo dates lie inside the diagnosed panel), and
+`"match"` covers the checks that were run only. The lock does not record when it
+was made, so `"match"` does not establish that the design was fixed before the
+outcomes were seen.
+
+**Supported estimators:** DifferenceInDifferences, TwoWayFixedEffects (common
+timing only), CallawaySantAnna, SunAbraham, ImputationDiD, TwoStageDiD,
+StackedDiD, EfficientDiD (common or staggered timing).
+
+**Returns** `DesignDiagnosisResults`: `power_results` (label -> list of
+`SimulationPowerResults`, aligned with `effect_sizes`; the first is the
+no-effect run), `size_controlled`, `n_nan_inference`, `mde`, `mde_results`,
+the declared design, `seed`, `data_sha256`, `time_periods`.
+Methods: `summary()`, `print_summary()`, `to_dataframe()`, `to_dict()`,
+`lock()`.
+
+**Reading the output:** estimators come back in input order and are never
+ranked - do not pick the one with the highest power or the smallest MDE without
+checking `size_controlled` first. An estimator that over-rejects under no effect
+(for example unclustered standard errors with serially correlated outcomes, or
+asymptotic inference with very few treated units) shows inflated power.
+
+**Refusals:** unbalanced panels, missing outcomes, non-numeric `time`, a
+non-zero `anticipation`, `vcov_type="conley"`, an estimator `alpha` different from `alpha`,
+DifferenceInDifferences / TwoWayFixedEffects under a staggered declaration, and
+the fit keywords `formula`, `survey_design`, `post_periods` and the column-role
+names, and (with the default `resample_units=True`) an estimator whose
+`cluster` names a column other than `unit`.
+
 ## Pre-Trends Power Analysis
 
 ```python
@@ -2396,10 +2619,11 @@ from diff_diff import PreTrendsPower, compute_pretrends_power, compute_mdv
 
 # Class-based
 ptp = PreTrendsPower()
-results = ptp.compute(event_study_results, M_grid=[0, 0.5, 1.0, 2.0])
+results = ptp.fit(event_study_results)            # results.mdv, results.power
+curve = ptp.power_curve(event_study_results, M_grid=[0, 0.5, 1.0, 2.0])
 
 # Convenience functions
-results = compute_pretrends_power(event_study_results, M_grid=[0, 0.5, 1.0, 2.0])
+results = compute_pretrends_power(event_study_results, M=0.5)
 mdv = compute_mdv(event_study_results, target_power=0.80)
 ```
 
@@ -2413,7 +2637,8 @@ All plotting functions return a matplotlib `Figure` object.
 from diff_diff import plot_event_study
 
 plot_event_study(
-    results,                           # EventStudyResults (TWFE event-study surface), CS, SA, BJS, TwoStageDiD, StackedDiD, or DataFrame
+    results,                           # EventStudyResults (TWFE event-study surface), CS, SA, BJS, TwoStageDiD, StackedDiD,
+                                       # WooldridgeDiD (after results.aggregate('event_study')), or DataFrame
     effects=None,                      # Manual dict of effects (alternative to results)
     se=None,                           # Manual dict of SEs
     periods=None,
@@ -2993,9 +3218,22 @@ Schema top-level keys (all always present; missing content uses a
 `{"status": "skipped", "reason": "..."}` shape rather than being absent):
 
 - `schema_version`, `estimator`, `context`
-- `headline`, `target_parameter`, `assumption`, `pre_trends`, `sensitivity`
+- `headline`, `target_parameter`, `design_reconciliation`, `assumption`,
+  `pre_trends`, `sensitivity`
 - `sample`, `heterogeneity`, `robustness`, `diagnostics`
 - `next_steps`, `caveats`, `references`
+
+`design_reconciliation` is `None` unless
+`BusinessReport(results, design_reconciliation=check)` is passed, where `check`
+is the `DesignReconciliationResults` from `DesignLock.fit` or
+`DesignLock.reconcile(..., results=...)` made for these very results (anything
+else raises). Fields: `status` (`"match"` | `"deviates"`, the reconcile
+vocabulary, not a check status), `declared`, `label`, `lock_sha256`, `n_checks`,
+`n_match`, `n_deviates`, `n_not_checked`, `deviations` (item / locked /
+realized), `not_checked`. The report states the status in one sentence and never
+calls an analysis pre-specified (a lock does not record when it was made).
+Caveat topics: `design_deviation`, `design_not_checked`. `DiagnosticReport`
+takes the same keyword and emits the same block.
 
 `target_parameter` (experimental) names what the headline scalar
 represents for each estimator — overall ATT, DID_M, DID_1, cost-
@@ -3062,7 +3300,7 @@ dr.skipped_checks        # dict of {check: plain-English reason}
 ```
 
 Schema top-level keys: `schema_version, estimator, design, headline_metric,
-target_parameter, parallel_trends, pretrends_power, sensitivity,
+target_parameter, design_reconciliation, parallel_trends, pretrends_power, sensitivity,
 placebo, bacon, design_effect, heterogeneity, epv,
 estimator_native_diagnostics, skipped, warnings,
 overall_interpretation, next_steps`. The `target_parameter` block

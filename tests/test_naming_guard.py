@@ -16,7 +16,7 @@ B. PHASE-TABLE AGREEMENT with the section-9 phase table.
    expansion - in the cell of its current ``phase``.
    Direction 2: every id cited in the cell of phase P resolves to a live row
    that is terminal (``done``/``removed`` - exempt both directions) or has P's
-   ship-version (phases 2/3/4 -> "3.9", 5 -> "4.0", 6 -> "4.1") among its
+   ship-version (phases 2/3/4 -> "3.9", 5 -> "4.0", 6 -> "4.2") among its
    ``introduced_in``/``deprecated_in``/``removed_in`` - or ``decision_due`` for
    ``env-default`` rows (the ``decision_due`` channel is pinned on synthetic
    rows in ``test_direction2_predicate_on_synthetic_rows``; M-008, the real
@@ -100,7 +100,7 @@ _TERMINAL_STATUSES = {"done", "removed"}
 # Phase -> version that phase ships in (phase 1 predates the ledger and ships
 # nothing; the table's own "Ships in" column is cross-checked in
 # test_ship_version_map_matches_table).
-_SHIP_VERSION = {2: "3.9", 3: "3.9", 4: "3.9", 5: "4.0", 6: "4.1"}
+_SHIP_VERSION = {2: "3.9", 3: "3.9", 4: "3.9", 5: "4.0", 6: "4.2"}
 
 # Enforcement horizon (v4-design section 2 release ladder): maps the CURRENT
 # (major, minor) to the version whose deprecation windows must already be
@@ -117,6 +117,7 @@ _NEXT_RELEASE = {
     (3, 12): "4.0",
     (3, 13): "4.0",
     (4, 0): "4.1",
+    (4, 1): "4.2",
 }
 
 # Section-8 vocabulary predicate (Duty A). Every param/field rename token in
@@ -515,6 +516,13 @@ _RULE1_TIME_SURFACES = (
     "ChainedDiD.fit[time]",
     "ChaisemartinDHaultfoeuille.fit[time]",
     "DMLDiD.fit[time]",
+    # diagnose_design takes the calendar period column, and its results
+    # container echoes that column name.
+    "DesignDiagnosisResults.time",
+    # The design lock echoes that column name, and reconcile takes the
+    # calendar column of the analysis.
+    "DesignLock.reconcile[time]",
+    "DesignLock.time",
     "DurationDiD.fit[time]",
     "ChangesInChanges.fit[time]",
     "ContinuousDiD.fit[time]",
@@ -539,6 +547,7 @@ _RULE1_TIME_SURFACES = (
     "agent_workflow[time]",
     "check_parallel_trends[time]",
     "check_parallel_trends_robust[time]",
+    "diagnose_design[time]",
     "did_had_pretest_workflow[time]",
     "equivalence_test_trends[time]",
     "joint_homogeneity_test[time]",
@@ -580,6 +589,10 @@ SURFACE_ALLOWLIST = {
         )
         for fn in ("simulate_power", "simulate_mde", "simulate_sample_size")
     },
+    "DesignLock.reconcile[estimator]": (
+        "the estimator INSTANCE used for the analysis, as in the power API; "
+        "unrelated to CiC's results method tag (M-143)"
+    ),
     **{f"{cls}.groups": _CS_COHORT for cls in _CS_GROUPS_CLASSES},
     "GroupTimeEffect.group": _CS_COHORT,
     "HADPretestReport.aggregate": (
@@ -1304,6 +1317,9 @@ CONSUMER_ALLOWLIST = {
     ("estimator", "docs/methodology/papers/calonico-cattaneo-farrell-titiunik-2017-review.md"): (
         "RDD paper review's own use of the word - no CiC surface involved"
     ),
+    ("estimator", "docs/methodology/papers/coglianese-fang-2026-review.md"): (
+        "listing of the simulate_power `estimator` argument spelling - no CiC surface involved"
+    ),
     ("lambda_reg", "diff_diff/prep.py"): (
         "rank_control_units' own independent regularization param - not the "
         "removed SyntheticDiD kwarg (M-001)"
@@ -1371,6 +1387,9 @@ CONSUMER_ALLOWLIST = {
         "(the invalid `aggregate=event` recommendation was corrected "
         "with M-027)"
     ),
+    ("estimator", "docs/methodology/papers/blair-2019-review.md"): (
+        "listing of the simulate_power `estimator` argument spelling - no CiC surface involved"
+    ),
     ("aggregate", "docs/methodology/variance-conventions.md"): (
         "canonical post-fit aggregate() vocabulary only (zero fit-time kwarg "
         "sites since the 4.0 PR 3c sweep removed the deprecated-route clause)"
@@ -1399,6 +1418,10 @@ CONSUMER_ALLOWLIST = {
     ),
     ("time", "docs/methodology/papers/wooldridge-2023-review.md"): (
         "canonical calendar column prose in the shipped-API description, not the M-030 overload"
+    ),
+    ("time", "docs/methodology/papers/coglianese-fang-2026-review.md"): (
+        "canonical calendar column in the listing of existing placebo-diagnostic "
+        "argument spellings, not the M-030 overload"
     ),
     ("time", "diff_diff/lwdid_sensitivity.py"): (
         "internal refits pass the canonical calendar column through to "

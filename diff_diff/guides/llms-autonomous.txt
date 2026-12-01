@@ -439,7 +439,9 @@ the estimand). If either condition fails, pre-process with
 `drop_duplicates([unit, time])` pass, or pick a balance-tolerant
 estimator from the remaining rows (CS/SA/dCDH/Imputation/TwoStage/
 Stacked/ETWFE all accept unbalanced input, with some caveats in
-their own docs).
+their own docs: `StackedDiD`, for one, keeps in each sub-experiment
+only the units observed at every event time of its window, warns
+with the counts, and rejects duplicate `(unit, time)` rows).
 
 For two common reasoning patterns walked through end-to-end (continuous
 dose checked against the existing `has_never_treated` /
@@ -1129,6 +1131,14 @@ section is the API-reference index.
   version; adds a "believable-magnitude" check against a power curve.
 - `equivalence_test_trends(df, ...)` - Bilinski-Hatfield-style
   equivalence test (alternative framing of the PT test).
+- `PreTrendsPower().fit(diagnose_design(..., event_study=True))` - the same
+  analysis for a design that has not been run (planned pre-trend power);
+  `power_by_pre_periods` tabulates it by number of pre-periods tested
+- `HonestDiD(...).power_by_M(diagnose_design(..., event_study=True))` -
+  planned power of the sensitivity analysis, by `M`, counted on the placebo
+  draws (rate at which the robust interval excludes zero with no effect,
+  width, MDE, power at `effect_size`, `size_controlled`); rows that fail
+  the size rule have blank `mde` / `power`
 - `compute_pretrends_power(results, ...)` - standalone power analysis
   for the PT test; takes a fitted event-study results object (CS / SA
   results or an `EventStudyResults` container, e.g. the TWFE
@@ -1226,6 +1236,17 @@ Top-level keys emitted by `BusinessReport.to_dict()`
   `"WAS"`), `definition` (plain-English description), `aggregation`
   (machine tag), `headline_attribute` (raw result attribute), and
   `reference` (REGISTRY.md citation string).
+- `design_reconciliation: dict | None` - the analysis reconciled against
+  a `DesignLock`; `None` unless `design_reconciliation=` was passed (the
+  `DesignReconciliationResults` from `DesignLock.fit` or
+  `DesignLock.reconcile(..., results=...)`, made for the reported results).
+  Fields: `status` (`"match"` | `"deviates"` - the reconcile vocabulary,
+  not a check status), `declared` (`False` when the lock fitted the
+  analysis itself), `label`, `lock_sha256`, `n_checks`, `n_match`,
+  `n_deviates`, `n_not_checked`, `deviations` (item / locked / realized),
+  `not_checked`. `match` means agreement on the checks that were run; a
+  lock does not record when it was made, so it never means the design was
+  fixed before the outcomes were seen.
 - `assumption: dict` - named assumptions relied on (parallel trends,
   no anticipation, SUTVA, ...). Note: singular `"assumption"`, not
   `"assumptions"`.
@@ -1261,6 +1282,7 @@ Top-level keys (source: `diff_diff/diagnostic_report.py`):
   `None` for every other estimator.
 - `headline_metric: dict` - the main scalar the report headlines.
 - `target_parameter: dict` - same shape as the BR field above.
+- `design_reconciliation: dict | None` - same shape as the BR field above.
 - `parallel_trends: dict` - PT test result.
 - `pretrends_power: dict` - power-aware pre-trends assessment when
   applicable.

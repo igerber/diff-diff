@@ -41,6 +41,9 @@ DIAGNOSTIC_ROSTER = [
     "SimulationPowerResults",
     "SimulationMDEResults",
     "SimulationSampleSizeResults",
+    "DesignDiagnosisResults",
+    "DesignLock",
+    "DesignReconciliationResults",
     "PlaceboTestResults",
     "QUGTestResults",
     "StuteTestResults",
@@ -165,8 +168,8 @@ def test_twfe_weights_result_is_neither():
 
 
 def test_frozen_diagnostic_constructs(constructed):
-    # DiagnosticReportResults is the only frozen roster member; pin that
-    # frozen-dataclass + non-dataclass marker inheritance is safe.
+    # DiagnosticReportResults and DesignLock are the frozen roster members;
+    # pin that frozen-dataclass + non-dataclass marker inheritance is safe.
     drr = constructed["DiagnosticReportResults"]
     assert isinstance(drr, DiagnosticReportResults)
     assert isinstance(drr, Diagnostic)
@@ -228,3 +231,21 @@ def test_describe_target_parameter_bacon_still_twfe(bacon_result):
     block = describe_target_parameter(bacon_result)
     assert block["aggregation"] == "twfe"
     assert block["headline_attribute"] == "twfe_estimate"
+
+
+def test_constructed_reconciliation_uses_the_status_vocabulary(constructed):
+    # The shared fixture holds one check of each status; the summary and the
+    # report block must both see the skipped one (its status is "not_checked").
+    from diff_diff._reporting_helpers import describe_design_reconciliation
+
+    reconciliation = constructed["DesignReconciliationResults"]
+    assert [check["status"] for check in reconciliation.checks] == [
+        "match",
+        "deviates",
+        "not_checked",
+    ]
+    assert "1 not checked" in reconciliation.summary()
+    assert "not_checked=1" in repr(reconciliation)
+    block = describe_design_reconciliation(reconciliation)
+    assert (block["n_match"], block["n_deviates"], block["n_not_checked"]) == (1, 1, 1)
+    assert block["not_checked"] == ["n_units"]

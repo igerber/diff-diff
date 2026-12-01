@@ -209,6 +209,7 @@ When adding new functionality, the source of truth is:
 |------|----------|
 | `docs/methodology/REGISTRY.md` | Academic foundations, equations, edge cases — **consult before methodology changes** |
 | `docs/v4-design.md` + `docs/v4-deprecations.yaml` | 4.0 program design spec + CI-enforced deprecation ledger — **consult before any 4.0-program PR**; deviations must edit both in the same diff |
+| `docs/input-contract.md` | Input contract: which data and objects estimators guarantee, refuse, or leave out of contract (numbered `IC-xx` clauses, with a gap table of where main falls short) — **consult before adding input validation or guards**; engineering boundary, not methodology |
 | `docs/doc-deps.yaml` | Source-to-documentation dependency map — **consult when any source file changes** |
 | `CONTRIBUTING.md` | Documentation requirements, test writing guidelines, implementation guidelines |
 | `.claude/memory.md` | Debugging patterns, tolerances, API conventions (git-tracked) |
@@ -249,9 +250,9 @@ Before calling `ExitPlanMode`, ALWAYS offer all three review options via
 `AskUserQuestion`, with the `(Recommended)` tag chosen ADAPTIVELY from the
 plan's complexity and risk (not a fixed default) — set exactly one:
 - **Dual review** — the campaign-selected engine (two blind reviewers, Claude @
-  Opus + codex `gpt-6.1-sol`, then merge/verify; Campaign 1, run with gpt-5.6-sol,
+  Opus + codex `gpt-6.2-sol`, then merge/verify; Campaign 1, run with gpt-5.6-sol,
   was exploratory / NON-GATING but showed dual catching 7/9 must-catch plan
-  defects vs 1/9 single; gpt-6.1-sol is carried over from the 2026-10 code-review
+  defects vs 1/9 single; gpt-6.2-sol is carried over from the 2026-11 code-review
   campaign and not re-validated by plan-review-eval). Recommend for SUBSTANTIVE /
   high-risk plans:
   estimator, methodology, variance/inference, or `docs/methodology/REGISTRY.md`
@@ -265,7 +266,7 @@ plan's complexity and risk (not a fixed default) — set exactly one:
 (`.claude/skills/plan-review/`) in the chosen mode. Its Review phase snapshots
 the plan via the tested helper (confirm the printed `plan_path` — the ingress
 file is shared per-worktree), runs the reviewers (dual = Opus reviewer + codex
-`gpt-6.1-sol` + merge/verify; single = the Opus reviewer alone), writes the
+`gpt-6.2-sol` + merge/verify; single = the Opus reviewer alone), writes the
 review to the helper-derived `review_path`, and runs `plan_snapshot.py persist`
 (which re-verifies the live plan against the recorded snapshot — exit 3 = plan
 changed mid-review, not persisted, re-review — stamps `plan:`/`plan_sha256:`

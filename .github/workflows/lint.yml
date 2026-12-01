@@ -35,11 +35,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.14'
       - name: Install pinned linters (keep in sync with pyproject [dev])
-        run: pip install ruff==0.17.1 black==26.10.1
+        run: pip install ruff==0.17.6 black==26.10.1
       - name: Ruff
         run: ruff check diff_diff tests
       - name: Black
@@ -51,7 +51,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.14'
       # Runtime deps MUST be installed: with ignore_missing_imports=true an
@@ -60,7 +60,7 @@ jobs:
       # The package itself is NOT installed (mypy analyzes source directly;
       # no maturin/Rust build ever enters this workflow).
       - name: Install mypy + runtime deps for their type stubs (pinned)
-        run: pip install mypy==2.4.0 numpy==2.4.5 pandas==3.0.3 scipy==1.17.1
+        run: pip install mypy==2.4.1 numpy==2.4.5 pandas==3.0.3 scipy==1.17.1
       - name: Mypy
         run: mypy diff_diff
 

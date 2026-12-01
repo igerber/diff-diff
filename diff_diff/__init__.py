@@ -77,6 +77,13 @@ from diff_diff.datasets import (
     load_prop99,
     load_walmart,
 )
+from diff_diff.design import (
+    DESIGN_LOCK_SCHEMA_VERSION,
+    DesignDiagnosisResults,
+    DesignLock,
+    DesignReconciliationResults,
+    diagnose_design,
+)
 from diff_diff.diagnostic_report import (
     DIAGNOSTIC_REPORT_SCHEMA_VERSION,
     DiagnosticReport,
@@ -331,7 +338,7 @@ CiC = ChangesInChanges
 RDD = RegressionDiscontinuity
 SCM = SyntheticControl
 
-__version__ = "4.0.0"
+__version__ = "4.1.0"
 __all__ = [
     "ChainedDiD",
     "ChainedDiDResults",
@@ -496,6 +503,12 @@ __all__ = [
     "simulate_mde",
     "simulate_power",
     "simulate_sample_size",
+    # Design diagnosis
+    "DesignDiagnosisResults",
+    "DesignLock",
+    "DesignReconciliationResults",
+    "DESIGN_LOCK_SCHEMA_VERSION",
+    "diagnose_design",
     # Pre-trends power analysis
     "PreTrendsPower",
     "PreTrendsPowerResults",

@@ -83,6 +83,7 @@ The catalog grew incrementally over several quarters, so formats vary across the
 | PreTrendsPower | `pretrends.py` | `pretrends` package | **Complete** | 2026-05-19 |
 | PowerAnalysis | `power.py` | `pwr` / `DeclareDesign` | **Complete** | 2026-05-31 |
 | PlaceboTests | `diagnostics.py` | Bertrand-Duflo-Mullainathan (2004); base-R exact-enumeration parity | **Complete** | 2026-06-26 |
+| DesignDiagnosis | `design.py` | No R parity target (`DeclareDesign` diagnoses simulated designs); internal exact enumeration | **Complete** | 2026-11-23 |
 
 ### Cross-Cutting Inference Features
 
@@ -311,9 +312,17 @@ and covariate-adjusted specifications.)
 - [x] Bootstrap SE (Rademacher/Mammen/Webb)
 - [x] Control group composition (never_treated/not_yet_treated)
 - [x] All documented edge cases from REGISTRY.md
+- [x] Cluster jackknife `vcov_type="jackknife"` (2026-11-25; Karim, Nielsen,
+  MacKinnon & Webb 2026, eq. 20): full-sample centering, `(H - 1)/H` factor,
+  full re-estimation, `t(H - 1)` reference. Overall, event-study and group
+  standard errors match R `did` 2.5.1 on delete-one-cluster samples to 1e-8
+  (`benchmarks/R/generate_cs_jackknife_golden.R`); every quantity equals a
+  by-hand delete-one loop. Element-wise extension beyond the overall ATT is a
+  documented library choice backed by `benchmarks/data/cs_jackknife_size.json`
 
 **Test Coverage:**
 - 61 methodology verification tests in `tests/test_methodology_callaway.py`
+- Cluster jackknife: `tests/test_staggered_jackknife.py`
 - Existing unit-test coverage in `tests/test_staggered.py`
 - R benchmark tests (skip if R not available)
 
@@ -508,8 +517,10 @@ and covariate-adjusted specifications.)
 2. **Q-weight computation: event-time-specific for aggregate weighting** (`stacked_did.py`,
    `_compute_q_weights()`): Changed aggregate Q-weights from unit counts per sub-experiment
    to observation counts per (event_time, sub_exp), matching R reference `compute_weights()`.
-   For balanced panels, results are unchanged. For unbalanced panels, weights now adjust for
-   varying observation density. Population/sample_share retain unit-count formulas (paper notation).
+   For balanced panels, results are unchanged. Since the complete-window rule (item 6) every
+   sub-experiment holds the same units at every event time, so the observation counts equal the
+   paper's unit counts on ragged input panels too. The three schemes now share one formula on
+   unit masses (item 7).
 
 3. **Anticipation parameter: reference period and dummies** (`stacked_did.py`, `fit()`):
    Reference period now shifts to `e = -1 - anticipation`. Event-time dummies cover the
@@ -521,8 +532,26 @@ and covariate-adjusted specifications.)
    cohort×event-time interactions. Use CallawaySantAnna or ImputationDiD for cohort-level estimates.
 
 5. **n_sub_experiments metadata** (`stacked_did.py`, `fit()`): Now tracks actual built
-   sub-experiments, not all events in omega_kappa. Warns if any sub-experiments are empty
-   after data filtering.
+   sub-experiments, not all events in omega_kappa. An event whose sub-experiment cannot be
+   built (no treated unit or no clean control observed at every event time of its window) is
+   dropped with a warning naming the reason and moves from `groups` to `trimmed_groups`.
+
+6. **Complete event windows** (`stacked_did.py`, `_build_sub_experiment()`): a unit enters a
+   sub-experiment only if it is observed at every event time of the window, as in the paper's
+   stack (Section 5.1). Ragged panels previously returned shifted estimates with no warning,
+   because Equation 3 contrasts event-time cell means. Incomplete units are excluded with a
+   warning (refused under `survey_design=`); duplicate `(unit, time)` rows, a missing or
+   non-integer `time` and a non-integer `first_treat` raise. Deviation from the R reference
+   code, which keeps incomplete units, documented in REGISTRY.md.
+
+7. **Equal cohort shares on both arms** (`stacked_did.py`, `_cohort_share_weights()`): the
+   paper's Table 1 weights treated rows too under population and sample-share weighting; the
+   library set the treated weight to 1 under every scheme, so those two schemes aggregated the
+   arms with different shares and the untreated trends did not cancel. Under `survey_design=`
+   the corrective weights used raw unit counts with the same consequence. One formula now gives
+   both arms the target share `pi_a`, from survey-weighted unit masses when a survey design is
+   present, recomputed in each replicate refit. Aggregate weighting without survey weights is
+   bit-identical.
 
 **Outstanding Concerns:**
 - Population/sample_share Q-weights use paper's unit-count formulas (no R reference to validate)
@@ -1306,6 +1335,44 @@ CI and extending covariate-adjusted R parity are tracked follow-ups in `DEFERRED
 - Only the **equicorrelated** special case of Burlig Eq. 2 is implemented (single ρ); the fully general SCR form (independent ψ^B/ψ^A/ψ^X) is not.
 
 **Tests:** `tests/test_methodology_power.py` (Bloom Table 1; 2×2 + panel closed forms; Monte-Carlo; round-trip; validation guards; R parity) + `tests/test_power.py`. R goldens at `benchmarks/data/r_power_golden.json` (generator `benchmarks/R/generate_power_golden.R`).
+
+---
+
+#### DesignDiagnosis
+
+| Field | Value |
+|-------|-------|
+| Module | `design.py` |
+| Primary References | Bertrand, Duflo & Mullainathan (2004) - placebo assignment on real data, unit resampling, rejection rates, additive effect injection; Mizushima & Powell (2025) - staggered placebos; Coglianese & Fang (2026) - shared placebo events across estimators; Blair, Cooper, Coppock & Humphreys (2019) - diagnosands. Paper reviews under `docs/methodology/papers/`. |
+| R Reference | None. `DeclareDesign` implements Blair et al.'s diagnosis on simulated data, not placebo assignment on a user's panel; the source papers distribute no placebo generator. |
+| Status | **Complete** |
+| Last Review | 2026-11-23 |
+
+**Verified components:**
+- Placebo assignment follows the declared design: exact treated count, adoption periods drawn from `cohort_periods`, absorbing treatment, never-treated controls, effect injected only from each unit's own adoption on - `tests/test_design.py::TestPlaceboGenerator`.
+- All eight supported estimators recover an injected effect under common timing, and the six staggered ones under staggered timing - `TestRecovery`.
+- Every estimator and every effect size sees the same placebo draws, including under `seed=None` - `TestPlaceboDraws`.
+- With the panel held fixed, the rejection rate agrees with exact enumeration of all C(6,3) assignments - `TestPlaceboDraws::test_fixed_panel_matches_exact_enumeration`.
+- The outcome-blind truncation never reads rows from the first real adoption on - `TestOutcomeBlindGuard`.
+- Paper-shaped findings on simulated panels - `tests/test_methodology_design.py`: with AR(1) outcomes (rho = 0.8, 50 units x 21 periods) classical TWFE standard errors reject a true null far above the nominal level while unit-clustered ones are near it (Bertrand et al.); with 2 of 40 units treated, asymptotic inference over-rejects, and with 20 it is near nominal (Mizushima-Powell).
+
+- The whole untreated panel is compared; a truncated panel locks with its diagnosed periods; several estimators with adoption in the final period diagnose and lock - `tests/test_design.py::TestDiagnosedPanel`.
+- With several estimators the lock reruns the chosen one alone: the rerun equals a plain run of that estimator on the same panel at the derived seed, and fits only that estimator; the lock records the rerun's size verdict and warns with both runs' rates and counts when it differs from the comparison's - `TestLock`. On the AR(1) panel the rerun's size for unit-clustered TWFE is near nominal - `tests/test_methodology_design.py::TestLockRerun`.
+- Simulation evidence for the rerun (`benchmarks/python/design_lock_rerun.py` -> `benchmarks/data/design_lock_rerun.json`, five scenarios of 400 panels): the chosen estimator's rerun sits within about 1.4pp of its reference power, the comparison's own number within about 2.4pp, and holding periods out of the comparison (evaluated, not adopted) moves the rerun by under 1pp - `TestLockRerunEvidence`.
+- The design lock round-trips through JSON, detects edits, and rebuilds each of the eight estimators - `TestLockSerialization`, `TestToEstimator`.
+- Reconciliation reports each deviating item (class, parameter, fit keyword, column name, `alpha`, diagnosed data, unit count, balance, treated count, cohort count, post-window length) - `TestReconcile`.
+- `DesignLock.fit` equals the fit made by hand with the locked configuration, reconciles on the fitted frame (`declared=False`) and propagates estimator errors - `TestFit`. The reports state the reconciliation and refuse one not made for the reported results - `tests/test_design_reconciliation_report.py`.
+
+**Deviations and library choices (documented in REGISTRY `## DesignDiagnosis`):**
+- The size check, the minimum detectable effect on real data, the two-pre-period minimum and the data fingerprint have no paper source.
+- The lock rerun, the derived lock seed, the lock file hash and the binary `match` / `deviates` status are library choices; only the idea of reconciling the planned and the realized design is from Blair et al. (p.852). `reconcile` is a declaration check: fitted results do not record their configuration. `match` says the analysis agrees with the lock on the checks run; the lock does not record when it was made. The rerun removes the draw-level part of the overstatement from choosing; the panel-level part (about 1pp in the simulation) remains, and a search made of separate one-estimator calls gets no rerun. Random placebo assignment tests inference, not parallel trends.
+- A fit with non-finite inference is excluded from every rate; `simulate_power` alone counts it as a non-rejection.
+- RMSE is the existing `ddof = 1` form, not Blair et al.'s root mean squared error.
+- Adoption periods are declared; Bertrand et al.'s randomly drawn passage year is not implemented.
+
+**Not validated:** no R parity; the source papers' CPS tables are not reproduced.
+
+**Tests:** `tests/test_design.py` (behaviour, guards, failure policy, results contract, lock, reconcile, fit from the lock) + `tests/test_methodology_design.py` (paper-shaped findings and documented choices) + `tests/test_design_reconciliation_report.py` (report wiring) + `tests/test_t34_design_diagnosis_drift.py` (tutorial).
 
 ---
 

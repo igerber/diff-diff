@@ -15,11 +15,16 @@ Current contents:
   clarity); see ``docs/methodology/REPORTING.md`` and per-estimator
   entries in ``docs/methodology/REGISTRY.md`` for the canonical
   wording.
+- ``check_design_reconciliation`` / ``describe_design_reconciliation`` /
+  ``render_design_reconciliation`` / ``design_reconciliation_lines`` — the
+  ``design_reconciliation`` block (an analysis reconciled against a
+  ``DesignLock``) and its wording; see ``docs/methodology/REPORTING.md``
+  "Design reconciliation".
 """
 
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from diff_diff.results_base import Diagnostic
 
@@ -37,9 +42,182 @@ def results_design(results: Any) -> Optional[str]:
     return getattr(results, "design", None)
 
 
+def check_precomputed_pretrends_power(precomputed: Dict[str, Any], owner: str) -> None:
+    """
+    Refuse a planned pre-trends power result in ``precomputed=``.
+
+    A ``PreTrendsPowerResults`` computed from a placebo event study
+    (``covariance_source == "placebo_draws"``) describes a design that had
+    not been run. A report describes one fitted model, so the two cannot be
+    combined.
+    """
+    supplied = precomputed.get("pretrends_power")
+    if supplied is None:
+        return
+    if getattr(supplied, "covariance_source", None) == "placebo_draws":
+        raise ValueError(
+            f"{owner}: precomputed['pretrends_power'] was computed from a "
+            f"placebo event study of diagnose_design (a planned design, not "
+            f"the fit being reported). Pass pre-trends power computed from the "
+            f"fitted results, or omit the key."
+        )
+
+
+def check_design_reconciliation(reconciliation: Any, results: Any, owner: str) -> None:
+    """
+    Refuse a ``design_reconciliation=`` input the report cannot stand behind.
+
+    It must be a ``DesignReconciliationResults`` made for the very results
+    object being reported (``DesignLock.fit``, or ``reconcile(results=...)``).
+    Without that the report could not tell which fit the status describes.
+    """
+    if reconciliation is None:
+        return
+    from diff_diff.design import DesignReconciliationResults
+
+    if not isinstance(reconciliation, DesignReconciliationResults):
+        raise TypeError(
+            f"design_reconciliation= must be a DesignReconciliationResults (from "
+            f"DesignLock.fit or DesignLock.reconcile); got "
+            f"{type(reconciliation).__name__}."
+        )
+    if reconciliation.results is not results:
+        raise ValueError(
+            f"design_reconciliation= was not made for the results passed to "
+            f"{owner}. Use DesignLock.fit() and report its .results, or pass "
+            f"results= to DesignLock.reconcile()."
+        )
+
+
+def describe_design_reconciliation(reconciliation: Any) -> Optional[Dict[str, Any]]:
+    """
+    The ``design_reconciliation`` block of both report schemas.
+
+    ``None`` when no reconciliation was passed. ``status`` is the reconcile
+    vocabulary (``"match"`` / ``"deviates"``), not a check-section status.
+    """
+    if reconciliation is None:
+        return None
+    by_status: Dict[str, List[Dict[str, Any]]] = {"match": [], "deviates": [], "not_checked": []}
+    for check in reconciliation.checks:
+        by_status[check["status"]].append(check)
+    return {
+        "status": reconciliation.status,
+        "declared": bool(reconciliation.declared),
+        "label": reconciliation.label,
+        "lock_sha256": reconciliation.lock_sha256,
+        "n_checks": len(reconciliation.checks),
+        "n_match": len(by_status["match"]),
+        "n_deviates": len(by_status["deviates"]),
+        "n_not_checked": len(by_status["not_checked"]),
+        "deviations": [
+            {"item": check["item"], "locked": check["locked"], "realized": check["realized"]}
+            for check in by_status["deviates"]
+        ],
+        "not_checked": [check["item"] for check in by_status["not_checked"]],
+    }
+
+
+def render_design_reconciliation(block: Dict[str, Any]) -> str:
+    """
+    The sentence both reports use for a ``design_reconciliation`` block.
+
+    It states the status, how many checks were run, whether the
+    configuration was fitted from the lock or declared, and that the lock
+    does not record when it was made. It does not grade a deviation.
+    """
+    label = block["label"]
+    n_run = block["n_match"] + block["n_deviates"]
+    if block["status"] == "match":
+        outcome = f"agrees with it on all {n_run} checks that were run"
+        declared_outcome = f"agrees with design lock '{label}' on all {n_run} checks that were run"
+    else:
+        items = [deviation["item"] for deviation in block["deviations"]]
+        listed = ", ".join(items[:3])
+        if len(items) > 3:
+            listed += f" and {len(items) - 3} more"
+        outcome = f"deviates from it on {len(items)} of {n_run} checks that were run: {listed}"
+        declared_outcome = (
+            f"deviates from design lock '{label}' on {len(items)} of {n_run} checks "
+            f"that were run: {listed}"
+        )
+    if block["declared"]:
+        sentence = f"As declared to reconcile(), the analysis {declared_outcome}."
+    else:
+        sentence = f"The analysis was fitted from design lock '{label}' and {outcome}."
+    n_skipped = block["n_not_checked"]
+    if n_skipped == 1:
+        sentence += " 1 check was not run."
+    elif n_skipped > 1:
+        sentence += f" {n_skipped} checks were not run."
+    return sentence + " The lock does not record when it was made."
+
+
+def design_reconciliation_lines(block: Dict[str, Any]) -> List[str]:
+    """The body of the ``## Design Reconciliation`` section of a full report."""
+    lines = [
+        render_design_reconciliation(block),
+        "",
+        f"- status: `{block['status']}`",
+        "- configuration: "
+        + ("declared to reconcile()" if block["declared"] else "fitted from the lock"),
+        f"- checks: {block['n_match']} match, {block['n_deviates']} deviate, "
+        f"{block['n_not_checked']} not checked",
+        f"- lock sha256: `{block['lock_sha256']}`",
+    ]
+    for deviation in block["deviations"]:
+        lines.append(
+            f"- deviates: `{deviation['item']}` (locked `{deviation['locked']}`, "
+            f"realized `{deviation['realized']}`)"
+        )
+    if block["not_checked"]:
+        lines.append("- not checked: " + ", ".join(f"`{item}`" for item in block["not_checked"]))
+    return lines
+
+
 def is_staggered_ddd(results: Any) -> bool:
     """True for a ``TripleDifferenceResults`` fitted in the staggered design."""
     return results_design(results) == "staggered"
+
+
+def stacked_control_cutoff_wording(results: Any) -> Tuple[str, str]:
+    """Wording for a StackedDiD result's clean-control cutoff.
+
+    Returns ``(shift, caveat)``: ``shift`` is appended to the cutoff formula
+    and ``caveat`` to the sentence that states it.
+
+    Under ``anticipation > 0`` a later adopter responds from
+    ``A_s - anticipation``, and fits select later-adopter controls with
+    ``+ anticipation`` in the cutoff. A fit records that on
+    ``control_cutoff_includes_anticipation``. A result without the record
+    (saved by diff-diff 4.1.0 or earlier, whose cutoff ignored
+    ``anticipation``, or built by hand) is described with the cutoff those
+    versions used and a caveat that the rule is unverified, so that a report
+    never asserts a comparison set the fit may not have used.
+
+    Both strings are empty when ``anticipation == 0`` (the rule never
+    changed) and for never-treated controls (no cutoff applies).
+    """
+    if (getattr(results, "anticipation", 0) or 0) <= 0:
+        return "", ""
+    if getattr(results, "control_group", None) == "never_treated":
+        return "", ""
+    if getattr(results, "control_cutoff_includes_anticipation", None) is True:
+        return (
+            " + anticipation",
+            " A later adopter responds from ``A_s - anticipation``, which is "
+            "why the cutoff includes it.",
+        )
+    return (
+        "",
+        " This result does not record which cutoff built its stack, so the "
+        "rule shown is unverified: it is the one diff-diff 4.1.0 and earlier "
+        "used, which ignores ``anticipation``. If the result was fitted with "
+        "one of those versions, a later adopter may be a control while it is "
+        "already responding (from ``A_s - anticipation``) and the fit should "
+        "be rerun; later versions add ``+ anticipation`` to the cutoff and "
+        "record that on the result.",
+    )
 
 
 def describe_target_parameter(results: Any) -> Dict[str, Any]:
@@ -289,20 +467,35 @@ def describe_target_parameter(results: Any) -> Dict[str, Any]:
         # clean_control fallback (a getattr default would silently
         # misreport the comparison group after the 4.0 removal).
         clean_control = getattr(results, "control_group", None)
+        shift, cutoff_caveat = stacked_control_cutoff_wording(results)
         if clean_control == "never_treated":
             control_clause = "Controls are the never-treated units (``A_s = infinity``)."
         elif clean_control == "strict":
             control_clause = (
                 "Controls for each sub-experiment ``a`` are units strictly "
                 "untreated across the full pre/post event window "
-                "(``A_s > a + kappa_post + kappa_pre``)."
+                f"(``A_s > a + kappa_post + kappa_pre{shift}``).{cutoff_caveat}"
             )
         else:  # "not_yet_treated" or unknown -> default rule
             control_clause = (
                 "Controls for each sub-experiment ``a`` are units not yet "
                 "treated through the event's post-window "
-                "(``A_s > a + kappa_post``)."
+                f"(``A_s > a + kappa_post{shift}``).{cutoff_caveat}"
             )
+        # Each scheme aggregates the sub-experiment ATTs with its own cohort
+        # share (Wing et al. 2024, Table 1); a getattr default keeps results
+        # stand-ins that predate the field working.
+        weighting = getattr(results, "weighting", "aggregate")
+        if weighting == "population":
+            share_clause = "treated-population-share-weighted"
+        elif weighting == "sample_share":
+            share_clause = "sample-share-weighted"
+        else:
+            share_clause = "treated-unit-share-weighted"
+        if getattr(results, "survey_metadata", None) is not None:
+            mass_clause = "the shares counting those units by their survey weights"
+        else:
+            mass_clause = "the shares counting those units"
         return {
             "name": "overall ATT (average of post-treatment event-study coefficients)",
             "definition": (
@@ -310,10 +503,12 @@ def describe_target_parameter(results: Any) -> Dict[str, Any]:
                 "``delta_h`` (h >= -anticipation), estimated from the stacked "
                 "sub-experiment panel with delta-method SE. Each sub-"
                 "experiment aligns a treated cohort with its clean-control "
-                "set over the event window ``[-kappa_pre, +kappa_post]``; "
-                "each per-horizon ``delta_h`` is the paper's "
-                "``theta_kappa^e`` treated-share-weighted cross-event "
-                "aggregate. The ``att`` headline is the equally-"
+                "set over the event window ``[-kappa_pre - anticipation, "
+                "+kappa_post]`` and "
+                "holds only the units observed at every event time of that "
+                "window; each per-horizon ``delta_h`` is the paper's "
+                f"``theta_kappa^e`` {share_clause} cross-event "
+                f"aggregate, {mass_clause}. The ``att`` headline is the equally-"
                 "weighted average of these per-horizon coefficients, not a "
                 "separate cross-event weighted aggregate at the ATT level. " + control_clause
             ),

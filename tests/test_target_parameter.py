@@ -394,6 +394,95 @@ class TestTargetParameterFitConfigReads:
         assert expected_clause in tp["definition"]
 
     @pytest.mark.parametrize(
+        "control_group, anticipation, recorded, expected, absent",
+        [
+            ("not_yet_treated", 0, True, "``A_s > a + kappa_post``", "+ anticipation"),
+            ("not_yet_treated", 1, True, "``A_s > a + kappa_post + anticipation``", "unverified"),
+            ("strict", 0, True, "``A_s > a + kappa_post + kappa_pre``", "+ anticipation"),
+            (
+                "strict",
+                2,
+                True,
+                "``A_s > a + kappa_post + kappa_pre + anticipation``",
+                "unverified",
+            ),
+            ("never_treated", 1, True, "``A_s = infinity``", "+ anticipation"),
+            # no record of the rule (saved by an earlier version): the old
+            # cutoff is shown and labelled unverified, never the adjusted one
+            (
+                "not_yet_treated",
+                1,
+                None,
+                "``A_s > a + kappa_post``).",
+                "kappa_post + anticipation``",
+            ),
+            (
+                "strict",
+                1,
+                None,
+                "``A_s > a + kappa_post + kappa_pre``).",
+                "kappa_pre + anticipation``",
+            ),
+            ("not_yet_treated", 0, None, "``A_s > a + kappa_post``", "unverified"),
+        ],
+    )
+    def test_stacked_control_cutoff_follows_the_recorded_rule(
+        self, control_group, anticipation, recorded, expected, absent
+    ):
+        """A later adopter responds from ``A_s - anticipation``. The stated
+        cutoff carries ``+ anticipation`` only when the result records that
+        its controls were selected that way; without the record the earlier
+        cutoff is shown with an "unverified" caveat."""
+        tp = describe_target_parameter(
+            _minimal_result(
+                "StackedDiDResults",
+                control_group=control_group,
+                anticipation=anticipation,
+                control_cutoff_includes_anticipation=recorded,
+            )
+        )
+        assert expected in tp["definition"]
+        assert absent not in tp["definition"]
+        if recorded is None and anticipation > 0 and control_group != "never_treated":
+            assert "unverified" in tp["definition"] and "should be rerun" in tp["definition"]
+
+    @pytest.mark.parametrize(
+        "weighting, expected_clause",
+        [
+            ("aggregate", "treated-unit-share-weighted"),
+            ("population", "treated-population-share-weighted"),
+            ("sample_share", "sample-share-weighted"),
+        ],
+    )
+    def test_stacked_weighting_names_its_share(self, weighting, expected_clause):
+        """Each StackedDiD weighting scheme aggregates the sub-experiment ATTs
+        with its own cohort share (Wing et al. 2024, Table 1)."""
+        tp = describe_target_parameter(
+            _minimal_result(
+                "StackedDiDResults", control_group="not_yet_treated", weighting=weighting
+            )
+        )
+        assert expected_clause in tp["definition"]
+        assert "survey weights" not in tp["definition"]
+
+    def test_stacked_without_weighting_attribute_reads_as_aggregate(self):
+        tp = describe_target_parameter(
+            _minimal_result("StackedDiDResults", control_group="not_yet_treated")
+        )
+        assert "treated-unit-share-weighted" in tp["definition"]
+
+    def test_stacked_survey_fit_says_shares_are_survey_weighted(self):
+        tp = describe_target_parameter(
+            _minimal_result(
+                "StackedDiDResults",
+                control_group="not_yet_treated",
+                weighting="aggregate",
+                survey_metadata=object(),
+            )
+        )
+        assert "the shares counting those units by their survey weights" in tp["definition"]
+
+    @pytest.mark.parametrize(
         "pt_assumption, expected_tag",
         [("all", "pt_all_combined"), ("post", "pt_post_single_baseline")],
     )

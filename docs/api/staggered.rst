@@ -33,6 +33,24 @@ covariate-unconfoundedness approach with extra covariates :math:`W`, use
 :class:`~diff_diff.DMLDiD` with ``fit(..., bad_control=,
 bad_control_covariates=)``.
 
+**Few clusters.** With few clusters, and above all few treated clusters, the
+default influence-function standard errors and the multiplier bootstrap
+reject a true null too often. ``vcov_type="jackknife"`` selects the cluster
+jackknife (CV3) of Karim, Nielsen, MacKinnon & Webb (2026): each cluster (the
+``cluster=`` column, or the unit when none is given) is deleted in turn, the
+estimator is re-run, and the variance is formed from the delete-one estimates
+around the full-sample one, with a ``t(H - 1)`` reference for ``H`` clusters.
+It applies to the overall ATT, every ATT(g,t) and the ``event_study`` and
+``group`` aggregations. ``results.get_loo_effects_df()`` lists the delete-one
+overall ATTs, most influential cluster first. The jackknife reduces
+over-rejection but does not remove it when very few treated clusters stand
+behind a number: the fit and ``aggregate()`` warn when a reported quantity
+rests on fewer than three. It cannot be combined with ``n_bootstrap > 0``,
+``survey_design=`` or ``allow_unbalanced_panel=True``, and with
+``panel=False`` it needs ``cluster=``. Measured rejection rates and the
+library's rules for deletions that remove cells are in the Methodology
+Registry (CallawaySantAnna, "Cluster jackknife").
+
 .. autoclass:: diff_diff.CallawaySantAnna
    :no-index:
    :members:
@@ -64,6 +82,7 @@ Results container for Callaway-Sant'Anna estimation.
    .. autosummary::
 
       ~CallawaySantAnnaResults.aggregate
+      ~CallawaySantAnnaResults.get_loo_effects_df
       ~CallawaySantAnnaResults.summary
       ~CallawaySantAnnaResults.to_dataframe
 
@@ -75,7 +94,10 @@ Results container for Callaway-Sant'Anna estimation.
 GroupTimeEffect
 ---------------
 
-Container for individual group-time ATT(g,t) effects.
+Typed record for one group-time ATT(g,t) effect. Estimator results do not store
+this class: ``group_time_effects`` maps each ``(group, time)`` key to a plain
+``dict`` with the keys ``effect``, ``se``, ``t_stat``, ``p_value``, ``conf_int``,
+``n_treated``, ``n_control`` and ``skip_reason``, read as ``cell["effect"]``.
 
 .. autoclass:: diff_diff.GroupTimeEffect
    :no-index:
@@ -103,6 +125,19 @@ aggregate cohort-specific effects into event study estimates.
 
 **Reference:** Sun, L., & Abraham, S. (2021). Estimating dynamic treatment effects
 in event studies with heterogeneous treatment effects. *Journal of Econometrics*, 225(2), 175-199.
+
+**Unbalanced panels:** every cohort observed at ``e = -1 - anticipation``, with
+a never-treated unit observed at that calendar period, is normalized there. A
+cohort for which that fails is normalized at its latest usable pre-treatment
+period instead, with a warning, and
+``results.reference_event_times`` lists the distinct bases (pre-trends power
+refuses a fit with more than one). A cohort with no pre-treatment observation has
+no identified effect and is excluded with a warning (``NotImplementedError``
+under ``survey_design=``). A cohort-by-period coefficient that the observed rows
+do not identify - no never-treated observation at that calendar period, or a
+cohort whose units are observed at disjoint sets of periods - is reported as NaN
+with a warning naming the cells, as is every pooled event-study row that
+contains one; ``rank_deficient_action="error"`` raises instead.
 
 .. autoclass:: diff_diff.SunAbraham
    :no-index:

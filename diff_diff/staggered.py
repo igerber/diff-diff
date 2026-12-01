@@ -16,6 +16,7 @@ from diff_diff._base import BaseEstimator
 from diff_diff.aggregation import (
     AggregationKit,
     BootstrapReplaySpec,
+    JackknifeReplicates,
 )
 from diff_diff.linalg import (
     _check_propensity_diagnostics,
@@ -28,6 +29,7 @@ from diff_diff.linalg import (
 )
 from diff_diff.staggered_aggregation import (
     CallawaySantAnnaAggregationMixin,
+    fixed_cohort_agg_weights,
 )
 from diff_diff.staggered_bootstrap import (
     CallawaySantAnnaBootstrapMixin,
@@ -110,6 +112,170 @@ def _linear_regression(
     return beta, residuals
 
 
+def _scatter_per_gt_if(inf_info: Optional[Dict[str, Any]], n: int) -> Optional[np.ndarray]:
+    """Scatter a per-(g,t) influence payload into a length-``n`` vector.
+
+    Returns ``None`` when the payload is malformed: ``inf_info`` is ``None``,
+    lacks one of ``treated_idx`` / ``control_idx`` / ``treated_inf`` /
+    ``control_inf``, or carries an index outside ``[0, n)``. ``n`` is the
+    length of the design's index space (units on the panel path, observations
+    on the RCS path).
+    """
+    if (
+        inf_info is None
+        or "treated_inf" not in inf_info
+        or "control_inf" not in inf_info
+        or "treated_idx" not in inf_info
+        or "control_idx" not in inf_info
+    ):
+        return None
+    treated_idx = np.asarray(inf_info["treated_idx"])
+    control_idx = np.asarray(inf_info["control_idx"])
+    treated_inf = np.asarray(inf_info["treated_inf"])
+    control_inf = np.asarray(inf_info["control_inf"])
+    if (
+        treated_idx.size > 0
+        and (treated_idx.max(initial=-1) >= n or treated_idx.min(initial=0) < 0)
+    ) or (
+        control_idx.size > 0
+        and (control_idx.max(initial=-1) >= n or control_idx.min(initial=0) < 0)
+    ):
+        return None
+    # Index arrays are unique within each cell by construction at every
+    # producer (np.where on disjoint masks), so fancy += is exact — same
+    # scatter contract as staggered_aggregation._combined_if_fast, without
+    # np.add.at's unbuffered-ufunc overhead (runs once per (g,t) cell under
+    # a PSU or replicate design).
+    psi_per_index = np.zeros(n)
+    if treated_idx.size:
+        psi_per_index[treated_idx] += treated_inf
+    if control_idx.size:
+        psi_per_index[control_idx] += control_inf
+    return psi_per_index
+
+
+def _replicate_se_from_per_gt_if(
+    inf_info: Optional[Dict[str, Any]],
+    resolved_survey: "Any",
+) -> Tuple[float, int]:
+    """Replicate-weight SE for a single (g,t) ATT; returns ``(se, n_valid)``.
+
+    IF-reweighting (``compute_replicate_if_variance``) on the scattered cell
+    influence function - the same psi and the same variance routine the
+    aggregate ``_se_from_psi`` path consumes, so a cell's SE is coherent with
+    the overall / event-study / group SEs of the same fit.
+
+    Fail-closed contract (no fallback to the unit-level SE - under a replicate
+    design that would silently report a different estimator's variance):
+
+    * malformed payload or a non-finite influence value -> ``(NaN, 0)``;
+    * replicate variance non-finite or ``<= 0`` (e.g. a cell no replicate
+      column perturbs) -> NaN SE. This is stricter than the aggregate path,
+      which clamps a zero / negative variance to a ``0.0`` SE; inference is NaN
+      either way.
+    """
+    psi = _scatter_per_gt_if(inf_info, len(resolved_survey.weights))
+    if psi is None or not np.all(np.isfinite(psi)):
+        return float("nan"), 0
+    from diff_diff.survey import compute_replicate_if_variance
+
+    with np.errstate(over="ignore", invalid="ignore"):
+        variance, n_valid = compute_replicate_if_variance(psi, resolved_survey)
+    if not np.isfinite(variance) or variance <= 0.0:
+        return float("nan"), int(n_valid)
+    return float(np.sqrt(variance)), int(n_valid)
+
+
+def _design_se_for_cell(
+    inf_info: Optional[Dict[str, Any]],
+    resolved_survey: "Any",
+    se_unit: float,
+    df: Optional[float],
+) -> Tuple[float, Optional[float]]:
+    """Per-(g,t) SE and inference df under the fit's survey design.
+
+    The single per-cell contract for every CS-family producer
+    (CallawaySantAnna's panel / RCS paths and the staggered TripleDifference
+    engine). ``se_unit`` is the producer's own unit-level SE and ``df`` the
+    fit's (sentinelled) survey df; returns the ``(se, df)`` the cell's
+    inference must use:
+
+    * **replicate design** -> the replicate IF variance of the cell's
+      influence function, with the CELL-LOCAL df
+      ``cap_replicate_df(df, n_valid)`` (``min(design df, n_valid - 1)``;
+      never written back to the fit's survey df);
+    * **PSU present** (explicit or synthesized from bare ``cluster=``) -> the
+      CR1 helper's 3-valued contract (float = use, NaN = propagate, ``None`` =
+      keep ``se_unit``); df unchanged;
+    * **otherwise** (no design, weights-only, strata-only, FPC-only) ->
+      ``(se_unit, df)`` unchanged: the full design enters the aggregate SEs
+      only on those lanes (REGISTRY CallawaySantAnna per-cell Note).
+    """
+    if resolved_survey is None:
+        return se_unit, df
+    if getattr(resolved_survey, "uses_replicate_variance", False):
+        from diff_diff.survey import cap_replicate_df
+
+        se_rep, n_valid = _replicate_se_from_per_gt_if(inf_info, resolved_survey)
+        return se_rep, cap_replicate_df(df, n_valid)
+    if getattr(resolved_survey, "psu", None) is not None and inf_info is not None:
+        se_cluster = _cluster_robust_se_from_per_gt_if(inf_info, resolved_survey)
+        if se_cluster is not None:
+            return se_cluster, df
+    return se_unit, df
+
+
+def _sentinelled_survey_df(precomputed: Any) -> Optional[float]:
+    """The fit's survey df for per-cell inference, with the replicate sentinel.
+
+    ``precomputed["df_survey"]``, except that a replicate design whose df is
+    undefined (QR rank <= 1) maps to ``0`` so ``safe_inference`` returns NaN
+    inference instead of falling back to the normal reference.
+    """
+    if precomputed is None:
+        return None
+    df_survey_val = precomputed.get("df_survey")
+    resolved = precomputed.get("resolved_survey_unit")
+    if (
+        df_survey_val is None
+        and resolved is not None
+        and getattr(resolved, "uses_replicate_variance", False)
+    ):
+        return 0
+    return df_survey_val
+
+
+def _safe_inference_batch_by_df(
+    effects: np.ndarray,
+    ses: np.ndarray,
+    cell_dfs: Sequence[Optional[float]],
+    alpha: float,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """``safe_inference_batch`` with a per-cell df, grouped by distinct df.
+
+    Cells are never pooled onto another cell's df: a degenerate cell carrying
+    the ``0`` sentinel cannot NaN the inference of its batch neighbours. With
+    finite influence functions every cell of a design carries the same df, so
+    this is a single ``safe_inference_batch`` call.
+    """
+    n = len(effects)
+    t_stats = np.full(n, np.nan)
+    p_values = np.full(n, np.nan)
+    ci_lowers = np.full(n, np.nan)
+    ci_uppers = np.full(n, np.nan)
+    df_arr = np.array([np.nan if d is None else float(d) for d in cell_dfs], dtype=float)
+    none_mask = np.isnan(df_arr)
+    groups: List[Tuple[np.ndarray, Optional[float]]] = []
+    if np.any(none_mask):
+        groups.append((np.where(none_mask)[0], None))
+    for value in np.unique(df_arr[~none_mask]):
+        groups.append((np.where(df_arr == value)[0], float(value)))
+    for idx, df_value in groups:
+        t, p, lo, hi = safe_inference_batch(effects[idx], ses[idx], alpha=alpha, df=df_value)
+        t_stats[idx], p_values[idx], ci_lowers[idx], ci_uppers[idx] = t, p, lo, hi
+    return t_stats, p_values, ci_lowers, ci_uppers
+
+
 def _cluster_robust_se_from_per_gt_if(
     inf_info: Dict[str, Any],
     resolved_survey: "Any",
@@ -153,41 +319,20 @@ def _cluster_robust_se_from_per_gt_if(
       these cases the helper cannot evaluate the contract; caller falls
       back to the unit-level SE returned by the underlying estimation
       method (no PSU is in play, so unit-level is the documented default).
+    * **NaN (non-finite IF)** — the scattered influence function carries a
+      non-finite entry. ``_compute_stratified_psu_meat`` sums per PSU with a
+      NaN-skipping ``groupby(...).sum()``, so without this guard a partly-NaN
+      cell IF would yield a FINITE clustered SE while every aggregate over the
+      same IF is NaN.
     """
-    if (
-        inf_info is None
-        or "treated_inf" not in inf_info
-        or "control_inf" not in inf_info
-        or "treated_idx" not in inf_info
-        or "control_idx" not in inf_info
-    ):
-        return None
-    treated_idx = np.asarray(inf_info["treated_idx"])
-    control_idx = np.asarray(inf_info["control_idx"])
-    treated_inf = np.asarray(inf_info["treated_inf"])
-    control_inf = np.asarray(inf_info["control_inf"])
     psu_array = getattr(resolved_survey, "psu", None)
     if psu_array is None:
         return None
-    n = len(psu_array)
-    if (
-        treated_idx.size > 0
-        and (treated_idx.max(initial=-1) >= n or treated_idx.min(initial=0) < 0)
-    ) or (
-        control_idx.size > 0
-        and (control_idx.max(initial=-1) >= n or control_idx.min(initial=0) < 0)
-    ):
+    psi_per_index = _scatter_per_gt_if(inf_info, len(psu_array))
+    if psi_per_index is None:
         return None
-    # Index arrays are unique within each cell by construction at every
-    # producer (np.where on disjoint masks), so fancy += is exact — same
-    # scatter contract as staggered_aggregation._combined_if_fast, without
-    # np.add.at's unbuffered-ufunc overhead (runs once per (g,t) cell when
-    # cluster= is set).
-    psi_per_index = np.zeros(n)
-    if treated_idx.size:
-        psi_per_index[treated_idx] += treated_inf
-    if control_idx.size:
-        psi_per_index[control_idx] += control_inf
+    if not np.all(np.isfinite(psi_per_index)):
+        return float("nan")
     # Route through the shared survey helper so the per-cell variance
     # gets the same G/(G-1) finite-sample correction, PSU centering,
     # FPC handling, and lonely-PSU/G<2→NaN behavior as overall +
@@ -365,16 +510,32 @@ class CallawaySantAnna(
         explicit PSU takes precedence; a ``UserWarning`` fires if the bare
         ``cluster=`` partition differs from the explicit PSU partition.
     vcov_type : str, default="hc1"
-        Variance family. CallawaySantAnna accepts ``{"hc1"}`` only —
-        ``hc1`` means per-unit IF variance when ``cluster=None`` and CR1
-        Liang-Zeger on the IF when ``cluster=X`` is set. The
-        analytical-sandwich families (``classical``, ``hc2``, ``hc2_bm``)
-        and spatial-HAC (``conley``) are rejected at ``__init__`` because
-        CS's per-(g,t) doubly-robust / IPW / outcome-regression structure
-        has no single design matrix to compute hat-matrix leverage or
-        Bell-McCaffrey Satterthwaite DOF on. See REGISTRY.md "IF-based
-        variance estimators vs analytical-sandwich estimators" for the
-        structural taxonomy.
+        Variance estimator. CallawaySantAnna accepts ``"hc1"`` and
+        ``"jackknife"``.
+
+        - ``"hc1"`` (default): per-unit IF variance when ``cluster=None``
+          and CR1 Liang-Zeger on the IF when ``cluster=X`` is set.
+        - ``"jackknife"``: the cluster jackknife (CV3) of Karim, Nielsen,
+          MacKinnon & Webb (2026). Each cluster is deleted in turn (the
+          ``cluster=`` column, or the unit when no cluster is given), the
+          whole estimator is re-run on the remaining data, and the variance
+          is ``((H - 1) / H) * sum_h (theta^(h) - theta)^2`` around the
+          full-sample estimate, with a ``t(H - 1)`` reference. It applies to
+          the overall ATT, every ATT(g,t) and the event-study and group
+          aggregations; the delete-one estimates are available from
+          ``results.get_loo_effects_df()``. Intended for few clusters, where
+          the influence-function variance over-rejects. It costs ``H + 1``
+          extra estimations and cannot be combined with ``n_bootstrap > 0``,
+          ``survey_design=`` or ``allow_unbalanced_panel=True``; with
+          ``panel=False`` it needs ``cluster=``.
+
+        The analytical-sandwich families (``classical``, ``hc2``,
+        ``hc2_bm``) and spatial-HAC (``conley``) are rejected at
+        ``__init__`` because CS's per-(g,t) doubly-robust / IPW /
+        outcome-regression structure has no single design matrix to compute
+        hat-matrix leverage or Bell-McCaffrey Satterthwaite DOF on. See
+        REGISTRY.md "IF-based variance estimators vs analytical-sandwich
+        estimators" for the structural taxonomy.
     n_bootstrap : int, default=0
         Number of bootstrap iterations for inference.
         If 0, uses analytical standard errors.
@@ -625,12 +786,14 @@ class CallawaySantAnna(
                 f"base_period must be 'varying' or 'universal', " f"got '{base_period}'"
             )
 
-        # vcov_type input contract: CallawaySantAnna is permanently narrow
-        # to {"hc1"} because the analytical-sandwich families (classical,
-        # hc2, hc2_bm) require a single regression's hat matrix that CS's
+        # vcov_type input contract: CallawaySantAnna accepts {"hc1",
+        # "jackknife"}. The analytical-sandwich families (classical, hc2,
+        # hc2_bm) require a single regression's hat matrix that CS's
         # per-(g,t) doubly-robust / IPW / outcome-regression structure
-        # doesn't have. See REGISTRY.md "IF-based variance estimators vs
-        # analytical-sandwich estimators" for the structural taxonomy.
+        # doesn't have; "jackknife" is the delete-one-cluster re-estimation
+        # variance (Karim et al. 2026), which needs no such matrix. See
+        # REGISTRY.md "IF-based variance estimators vs analytical-sandwich
+        # estimators" for the structural taxonomy.
         # Factored out so fit() can re-run it: set_params now validates
         # eagerly via the BaseEstimator probe re-init, but DIRECT attribute
         # mutation (est.vcov_type = ...) still bypasses validation until fit.
@@ -648,6 +811,7 @@ class CallawaySantAnna(
         # avoids surprises if the contract ever broadens).
         self._vcov_type_explicit = vcov_type != "hc1"
         validate_n_bootstrap(n_bootstrap)
+        self._validate_jackknife_inference(vcov_type, n_bootstrap)
         self.n_bootstrap = n_bootstrap
         self.bootstrap_weights = bootstrap_weights
         self.seed = seed
@@ -1239,6 +1403,10 @@ class CallawaySantAnna(
         atts = []
         ses = []
         task_keys = []
+        # Per-cell inference df (see _design_se_for_cell): the fit's
+        # sentinelled survey df, tightened cell-locally on replicate designs.
+        cell_dfs: List[Optional[float]] = []
+        df_survey_val = _sentinelled_survey_df(precomputed)
 
         for g, t, base_col, post_col, base_period_val in tasks:
             treated_mask = cohort_masks[g]
@@ -1363,43 +1531,28 @@ class CallawaySantAnna(
             }
             influence_func_info[(g, t)] = inf_info_gt
 
-            # Cluster-aware per-(g,t) SE: aggregate the per-(g,t) IF by
-            # PSU when a survey design (explicit OR synthesized from bare
-            # cluster=) provides one. Bit-equal to pre-PR when psu is None.
-            rsu_for_gt = precomputed.get("resolved_survey_unit")
-            if rsu_for_gt is not None and getattr(rsu_for_gt, "psu", None) is not None:
-                se_cluster = _cluster_robust_se_from_per_gt_if(inf_info_gt, rsu_for_gt)
-                # se_cluster is float (use), NaN (cluster-undefined, propagate),
-                # or None (malformed, keep unit-level). Per the helper's
-                # contract, NaN is a deliberate signal that the survey/PSU
-                # variance is unidentified (e.g., G<2, lonely-PSU removed
-                # all strata) — propagating NaN here causes safe_inference
-                # to NaN-out the full per-cell inference surface, which is
-                # the documented CS contract (feedback_no_silent_failures).
-                if se_cluster is not None:
-                    se = se_cluster
-                    group_time_effects[(g, t)]["se"] = se
+            # Design-aware per-(g,t) SE (see _design_se_for_cell): replicate
+            # designs -> replicate IF variance with a cell-local df; a PSU
+            # (explicit OR synthesized from bare cluster=) -> CR1 on the cell
+            # IF, where NaN is the deliberate "clustered variance
+            # unidentified" signal (e.g. G<2, lonely-PSU removed all strata)
+            # and propagates to NaN the cell's whole inference surface
+            # (feedback_no_silent_failures). Bit-equal to the unit-level SE
+            # on every other lane.
+            se, cell_df = _design_se_for_cell(
+                inf_info_gt, precomputed.get("resolved_survey_unit"), se, df_survey_val
+            )
+            group_time_effects[(g, t)]["se"] = se
 
             atts.append(att)
             ses.append(se)
+            cell_dfs.append(cell_df)
             task_keys.append((g, t))
 
-        # Batch inference for all (g,t) pairs at once
+        # Batch inference for all (g,t) pairs, each on its own df
         if task_keys:
-            df_survey_val = precomputed.get("df_survey")
-            # Guard: replicate design with undefined df → NaN inference
-            if (
-                df_survey_val is None
-                and precomputed.get("resolved_survey_unit") is not None
-                and hasattr(precomputed["resolved_survey_unit"], "uses_replicate_variance")
-                and precomputed["resolved_survey_unit"].uses_replicate_variance
-            ):
-                df_survey_val = 0
-            t_stats, p_values, ci_lowers, ci_uppers = safe_inference_batch(
-                np.array(atts),
-                np.array(ses),
-                alpha=self.alpha,
-                df=df_survey_val,
+            t_stats, p_values, ci_lowers, ci_uppers = _safe_inference_batch_by_df(
+                np.array(atts), np.array(ses), cell_dfs, self.alpha
             )
             for idx, key in enumerate(task_keys):
                 group_time_effects[key]["t_stat"] = float(t_stats[idx])
@@ -1447,6 +1600,10 @@ class CallawaySantAnna(
         atts = []
         ses = []
         task_keys = []
+        # Per-cell inference df (see _design_se_for_cell): the fit's
+        # sentinelled survey df, tightened cell-locally on replicate designs.
+        cell_dfs: List[Optional[float]] = []
+        df_survey_val = _sentinelled_survey_df(precomputed)
         n_nan_cells = 0
         skipped_missing_period: List[Tuple] = []
         skipped_empty_cell: List[Tuple] = []
@@ -1792,20 +1949,20 @@ class CallawaySantAnna(
                 }
                 influence_func_info[(g, t)] = inf_info_gt
 
-                # Cluster-aware per-(g,t) SE — see same pattern in
-                # _compute_all_att_gt_vectorized.
-                rsu_for_gt = precomputed.get("resolved_survey_unit")
-                if rsu_for_gt is not None and getattr(rsu_for_gt, "psu", None) is not None:
-                    se_cluster = _cluster_robust_se_from_per_gt_if(inf_info_gt, rsu_for_gt)
-                    # Propagate NaN (cluster-undefined) per the helper's
-                    # contract — see _compute_all_att_gt_vectorized site
-                    # for the same pattern.
-                    if se_cluster is not None:
-                        se = se_cluster
-                        group_time_effects[(g, t)]["se"] = se
+                # Design-aware per-(g,t) SE — same contract as
+                # _compute_all_att_gt_vectorized. NOTE: this producer is
+                # routed only when the fit has NO survey design (fit()'s
+                # `not has_survey` gate; bare cluster= also resolves one), so
+                # today the call is a pass-through. It is kept so the per-cell
+                # contract holds if that routing gate is ever lifted.
+                se, cell_df = _design_se_for_cell(
+                    inf_info_gt, precomputed.get("resolved_survey_unit"), se, df_survey_val
+                )
+                group_time_effects[(g, t)]["se"] = se
 
                 atts.append(att)
                 ses.append(se)
+                cell_dfs.append(cell_df)
                 task_keys.append((g, t))
 
         if n_nan_cells > 0:
@@ -1816,21 +1973,10 @@ class CallawaySantAnna(
                 stacklevel=2,
             )
 
-        # Batch inference
+        # Batch inference, each cell on its own df
         if task_keys:
-            # Use survey df for replicate designs (propagated from precomputed)
-            _ipw_dr_df = precomputed.get("df_survey") if precomputed is not None else None
-            # Guard: replicate design with undefined df → NaN inference
-            if (
-                _ipw_dr_df is None
-                and precomputed is not None
-                and precomputed.get("resolved_survey_unit") is not None
-                and hasattr(precomputed["resolved_survey_unit"], "uses_replicate_variance")
-                and precomputed["resolved_survey_unit"].uses_replicate_variance
-            ):
-                _ipw_dr_df = 0
-            t_stats, p_values, ci_lowers, ci_uppers = safe_inference_batch(
-                np.array(atts), np.array(ses), alpha=self.alpha, df=_ipw_dr_df
+            t_stats, p_values, ci_lowers, ci_uppers = _safe_inference_batch_by_df(
+                np.array(atts), np.array(ses), cell_dfs, self.alpha
             )
             for idx, key in enumerate(task_keys):
                 group_time_effects[key]["t_stat"] = float(t_stats[idx])
@@ -1915,6 +2061,7 @@ class CallawaySantAnna(
         # second layer only catches DIRECT attribute mutation
         # (est.vcov_type = ...) before it propagates to Results metadata.
         self._validate_vcov_type(self.vcov_type)
+        self._validate_jackknife_inference(self.vcov_type, self.n_bootstrap)
         # Same direct-mutation defense for the anticipation window (an
         # out-of-domain value silently changes the ESTIMAND); the assignment
         # also re-normalizes a mutated numpy scalar to a Python int.
@@ -1925,6 +2072,36 @@ class CallawaySantAnna(
         # locally so it never reaches a column lookup ([M-080]).
         validate_cluster(self.cluster)
         user_cluster = None if self.cluster is False else self.cluster
+
+        # Cluster jackknife: the configurations it does not cover fail closed
+        # before any estimation. ``_jackknife_data`` pins the caller's frame,
+        # which every delete-one refit starts from.
+        _use_jackknife = self.vcov_type == "jackknife"
+        _jackknife_data = data
+        if _use_jackknife:
+            if survey_design is not None:
+                raise ValueError(
+                    "CallawaySantAnna(vcov_type='jackknife') is not supported with "
+                    "survey_design=. The cluster jackknife re-estimates on "
+                    "delete-one-cluster samples of an unweighted design; for a "
+                    "survey design use replicate weights "
+                    "(SurveyDesign(replicate_method='JK1' or 'JKn')) with the "
+                    "default vcov_type='hc1'."
+                )
+            if self.allow_unbalanced_panel:
+                raise ValueError(
+                    "CallawaySantAnna(vcov_type='jackknife') is not supported with "
+                    "allow_unbalanced_panel=True: that option chooses the estimation "
+                    "route from the balance of the data, and deleting a cluster can "
+                    "change the route, so the delete-one estimates would mix two "
+                    "estimators. Use the default allow_unbalanced_panel=False."
+                )
+            if not self.panel and user_cluster is None:
+                raise ValueError(
+                    "CallawaySantAnna(vcov_type='jackknife') with panel=False needs "
+                    "cluster=<column>: repeated cross-sections have no unit to "
+                    "delete, so the clusters must be named."
+                )
 
         # --- allow_unbalanced_panel routing (RC-on-panel = R's allow_unbalanced_panel) ---
         # Detect an unbalanced panel (some units unobserved in some periods).
@@ -2432,31 +2609,20 @@ class CallawaySantAnna(
                             ),
                         )
                     else:
-                        # Cluster-aware per-(g,t) SE on the RCS path. RC
-                        # IF indices are per-obs (vs per-unit on the panel
-                        # path); the corresponding PSU array is
-                        # ``resolved_survey.psu`` (length n_obs), not
-                        # ``resolved_survey_unit.psu``. Bit-equal to pre-PR
-                        # when psu is None.
+                        # Design-aware per-(g,t) SE on the RCS path (see
+                        # _design_se_for_cell). RC IF indices are per-obs
+                        # (vs per-unit on the panel path); the matching
+                        # design is the per-obs ``resolved_survey`` (length
+                        # n_obs). Bit-equal to the unit-level SE when the
+                        # design has neither a PSU nor replicate weights.
                         rs_for_gt = precomputed.get("resolved_survey") if precomputed else None
-                        if (
-                            rs_for_gt is not None
-                            and getattr(rs_for_gt, "psu", None) is not None
-                            and inf_info is not None
-                        ):
-                            se_cluster = _cluster_robust_se_from_per_gt_if(inf_info, rs_for_gt)
-                            # Propagate NaN (cluster-undefined) per the
-                            # helper's contract — see
-                            # _compute_all_att_gt_vectorized for the
-                            # pattern.
-                            if se_cluster is not None:
-                                se_gt = se_cluster
+                        se_gt, cell_df = _design_se_for_cell(inf_info, rs_for_gt, se_gt, df_survey)
 
                         t_stat, p_val, ci = safe_inference(
                             att_gt,
                             se_gt,
                             alpha=self.alpha,
-                            df=df_survey,
+                            df=cell_df,
                         )
 
                         gte_entry = {
@@ -2542,31 +2708,25 @@ class CallawaySantAnna(
                             ),
                         )
                     else:
-                        # Cluster-aware per-(g,t) SE: when a survey PSU is
-                        # in play (explicit OR synthesized from bare
-                        # cluster=), aggregate the per-(g,t) IF by PSU
-                        # and use CR1 Liang-Zeger SE instead of the
-                        # unit-level diff-of-means SE returned by OR/IPW/DR.
-                        # Preserves bit-equality when psu is None.
-                        rsu_for_gt = precomputed.get("resolved_survey_unit")
-                        if (
-                            rsu_for_gt is not None
-                            and getattr(rsu_for_gt, "psu", None) is not None
-                            and inf_info is not None
-                        ):
-                            se_cluster = _cluster_robust_se_from_per_gt_if(inf_info, rsu_for_gt)
-                            # Propagate NaN (cluster-undefined) per the
-                            # helper's contract — see
-                            # _compute_all_att_gt_vectorized for the
-                            # pattern.
-                            if se_cluster is not None:
-                                se_gt = se_cluster
+                        # Design-aware per-(g,t) SE (see _design_se_for_cell):
+                        # replicate designs -> replicate IF variance with a
+                        # cell-local df; a survey PSU (explicit OR
+                        # synthesized from bare cluster=) -> CR1 Liang-Zeger
+                        # on the cell IF instead of the unit-level SE
+                        # returned by OR/IPW/DR. Bit-equal to that
+                        # unit-level SE on every other lane.
+                        se_gt, cell_df = _design_se_for_cell(
+                            inf_info,
+                            precomputed.get("resolved_survey_unit"),
+                            se_gt,
+                            df_survey,
+                        )
 
                         t_stat, p_val, ci = safe_inference(
                             att_gt,
                             se_gt,
                             alpha=self.alpha,
-                            df=df_survey,
+                            df=cell_df,
                         )
 
                         gte_entry = {
@@ -2805,6 +2965,63 @@ class CallawaySantAnna(
                     group_time_effects[gt]["p_value"] = bootstrap_results.group_time_p_values[gt]
                     group_time_effects[gt]["t_stat"] = float(gt_t_stats[idx])
 
+        # Cluster jackknife (Karim, Nielsen, MacKinnon & Webb 2026, eq. 20):
+        # re-estimate on every delete-one-cluster sample and replace the
+        # analytical inference of the overall ATT and of every ATT(g,t).
+        # The replicates ride the kit so the post-fit aggregation levels can
+        # form their own jackknife standard errors.
+        jackknife_payload = None
+        if _use_jackknife and influence_func_info:
+            from diff_diff.staggered_jackknife import (
+                apply_to_fit,
+                fit_messages,
+                resolve_deletion_units,
+                run_replicates,
+            )
+
+            _deletion_units = resolve_deletion_units(
+                _jackknife_data,
+                unit,
+                user_cluster,
+                precomputed,
+                influence_func_info,
+                group_time_effects,
+            )
+            # Fewer than two candidates can never give two deletion units.
+            # The binding check is on the audited payload below: a cluster
+            # the structural rule left out can still turn out to move an
+            # estimate, and it then counts.
+            if len(_deletion_units.values) + len(_deletion_units.spare_values) < 2:
+                raise ValueError(_too_few_clusters_message(len(_deletion_units.values)))
+            jackknife_payload, _refit_warnings, _n_refits = run_replicates(
+                self,
+                _jackknife_data,
+                {
+                    "outcome": outcome,
+                    "unit": unit,
+                    "time": time,
+                    "first_treat": first_treat,
+                    "covariates": covariates,
+                },
+                _deletion_units,
+                float(overall_att),
+                group_time_effects,
+                fixed_cohort_agg_weights(precomputed),
+            )
+            if jackknife_payload.n_replicates < 2:
+                raise ValueError(_too_few_clusters_message(jackknife_payload.n_replicates))
+            overall_se, overall_t, overall_p, overall_ci = apply_to_fit(
+                jackknife_payload, overall_att, group_time_effects, self.alpha
+            )
+            for _message in fit_messages(
+                jackknife_payload,
+                _refit_warnings,
+                group_time_effects,
+                self.anticipation,
+                _n_refits,
+            ):
+                warnings.warn(_message, UserWarning, stacklevel=2)
+
         # No fit-time event-study surface -> the bootstrap never builds
         # ``event_study_info`` and no simultaneous band is computed at fit;
         # the post-fit replay (``results.aggregate('event_study')``) carries
@@ -2882,6 +3099,14 @@ class CallawaySantAnna(
             )
             else None
         )
+        if jackknife_payload is not None:
+            # The jackknife's reference distribution is t(H - 1), H being the
+            # clusters that enter the estimation. A reported cluster count
+            # must be that same H, never the raw PSU count (which also counts
+            # clusters made only of rows the fit drops).
+            df_inference_for_results = jackknife_payload.n_replicates - 1
+            if n_clusters_for_results is not None:
+                n_clusters_for_results = jackknife_payload.n_replicates
 
         self.results_ = CallawaySantAnnaResults(
             group_time_effects=group_time_effects,
@@ -2936,6 +3161,7 @@ class CallawaySantAnna(
             is_survey_fit=survey_metadata is not None,
             bootstrap_results=bootstrap_results,
             covariates=covariates,
+            jackknife=jackknife_payload,
         )
 
         self.is_fitted_ = True
@@ -4945,7 +5171,7 @@ class CallawaySantAnna(
         ``set_params(vcov_type=...)`` mutations are re-checked at use
         time rather than silently passing a bad value through to Results).
         """
-        _accepted_vcov = {"hc1"}
+        _accepted_vcov = {"hc1", "jackknife"}
         _deferred_vcov = {"conley"}
         _if_incompatible_vcov = {"classical", "hc2", "hc2_bm"}
         if vcov_type in _if_incompatible_vcov:
@@ -4977,9 +5203,28 @@ class CallawaySantAnna(
         if vcov_type not in _accepted_vcov:
             raise ValueError(
                 f"CallawaySantAnna(vcov_type={vcov_type!r}) is invalid. "
-                f"Accepted values: {sorted(_accepted_vcov)}. CS is "
-                "permanently narrow to 'hc1' per IF-based variance "
-                "structure; see REGISTRY.md."
+                f"Accepted values: {sorted(_accepted_vcov)}: 'hc1' is the "
+                "influence-function variance (cluster-robust with "
+                "cluster=<col>), 'jackknife' the delete-one-cluster "
+                "re-estimation variance; see REGISTRY.md."
+            )
+
+    @staticmethod
+    def _validate_jackknife_inference(vcov_type: str, n_bootstrap: int) -> None:
+        """Refuse the cluster jackknife together with the multiplier bootstrap.
+
+        Both replace the analytical inference, so requesting both leaves no
+        single answer. Called from ``__init__`` (hence from ``set_params``
+        through the probe re-init) and again from ``fit()``, which is the
+        only place a direct attribute mutation can be caught.
+        """
+        if vcov_type == "jackknife" and n_bootstrap > 0:
+            raise ValueError(
+                "CallawaySantAnna(vcov_type='jackknife') cannot be combined with "
+                f"n_bootstrap={n_bootstrap}: the cluster jackknife and the "
+                "multiplier bootstrap are two inference methods. Use "
+                "n_bootstrap=0 with vcov_type='jackknife', or vcov_type='hc1' "
+                "with the bootstrap."
             )
 
     # get_params/set_params come from BaseEstimator.
@@ -5023,6 +5268,14 @@ _AGGREGATION_BOOKKEEPING_KEYS = (
 )
 
 
+def _too_few_clusters_message(n_found: int) -> str:
+    """Refusal text for a cluster jackknife with fewer than two deletion units."""
+    return (
+        "CallawaySantAnna(vcov_type='jackknife') needs at least two clusters "
+        f"whose omission moves the estimate; found {n_found}."
+    )
+
+
 def _build_aggregation_kit(
     estimator: "CallawaySantAnna",
     precomputed: Optional[Dict[str, Any]],
@@ -5032,6 +5285,7 @@ def _build_aggregation_kit(
     is_survey_fit: bool = False,
     bootstrap_results: Optional["CSBootstrapResults"] = None,
     covariates: Optional[Sequence[str]] = None,
+    jackknife: Optional["JackknifeReplicates"] = None,
 ) -> Optional["AggregationKit"]:
     """Distil the fit-time state post-fit re-aggregation needs.
 
@@ -5133,4 +5387,5 @@ def _build_aggregation_kit(
         anticipation=estimator.anticipation,
         cband=bool(estimator.cband),
         bootstrap=bootstrap_spec,
+        jackknife=jackknife,
     )

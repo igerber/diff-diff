@@ -244,6 +244,66 @@ disjunctive definition (`ATT^loc` under PT; `ATT^glob` under
 SPT) because the PT-vs-SPT regime is a user-level assumption, not
 a library setting.
 
+## Design reconciliation
+
+Both reports accept `design_reconciliation=`: a `DesignReconciliationResults`
+from `DesignLock.fit` (the lock fitted the analysis itself) or from
+`DesignLock.reconcile(..., results=...)` (the analyst declared the estimator,
+column names and `fit()` keywords). See `REGISTRY.md` `## DesignDiagnosis` for
+what is reconciled.
+
+- **Input contract.** The object must be a `DesignReconciliationResults`
+  (`TypeError` otherwise) whose `results` is the very results object passed to
+  the report (`ValueError` otherwise, including a reconciliation made without
+  `results=`). Without that identity the report could not tell which fit the
+  status describes.
+- **Not a check.** The reports cannot compute a reconciliation (they hold the
+  fitted results, not the estimator instance or the fit's column names), so it
+  is not in the check battery: no `run_*` flag, no `precomputed` key, no entry
+  in `skipped` or `applicable_checks`.
+- **Schema.** Top-level key `design_reconciliation` in both `to_dict()`
+  schemas, `None` unless the keyword was passed:
+
+  ```
+  {"status": "match" | "deviates", "declared": bool,
+   "label": str, "lock_sha256": str,
+   "n_checks": int, "n_match": int, "n_deviates": int, "n_not_checked": int,
+   "deviations": [{"item", "locked", "realized"}, ...],
+   "not_checked": [item, ...]}
+  ```
+- **Wording.** One sentence, shared by both reports (`summary()` and a
+  `## Design Reconciliation` section of `full_report()`):
+  - fitted, match: "The analysis was fitted from design lock '<label>' and
+    agrees with it on all <n> checks that were run."
+  - declared, match: "As declared to reconcile(), the analysis agrees with
+    design lock '<label>' on all <n> checks that were run."
+  - deviates: the same two openings with "deviates from it on <k> of <n> checks
+    that were run: <first three items> and <m> more".
+  - "<m> checks were not run." is appended when some were not, and "The lock
+    does not record when it was made." always.
+- **`BusinessReport`.** It forwards the keyword to the `DiagnosticReport` it
+  builds. Caveat topics: `design_deviation` (severity `warning`) when the status
+  is `deviates`, `design_not_checked` (severity `info`) when it is `match` and
+  some checks were not run. The summary states a deviation once, through the
+  sentence, so the summary's "Caveat:" line skips the `design_deviation` topic.
+
+- **Note:** The reports never call an analysis "pre-specified". A design lock
+  does not record when it was made, so `match` shows only that the analysis
+  agrees with the lock on the checks that were run. A deviation is named, not
+  graded, in line with the no-pass/fail rule below.
+- **Note:** `BusinessReport` takes the block from its own keyword only. A block
+  carried by a supplied `diagnostics=` object (a `DiagnosticReport` or a
+  `DiagnosticReportResults`) is never lifted into BusinessReport's top-level
+  block, caveats or prose, because nothing ties that object to the results
+  BusinessReport was given; the rule is the same for both accepted types. The
+  nested `diagnostics` block is passed through unchanged, so the supplied
+  diagnostics' own sentence can appear inside it. When the keyword is passed as
+  well, the two must describe the same reconciliation (`ValueError` otherwise).
+- **Note:** The block's `status` uses the reconcile vocabulary (`match` /
+  `deviates`). It is a new closed enum on a new key, not a check-section status,
+  and adds no value to the check-status enum covered by the schema stability
+  policy below; the key itself is additive, so neither schema version changes.
+
 ## Design deviations
 
 - **Note:** No hard pass/fail gates. `DiagnosticReport` does not produce
@@ -398,7 +458,11 @@ a library setting.
   `compute_pretrends_power(results, violation_type='linear',
   alpha=alpha, target_power=0.80)` for the estimator families that
   ship a `compute_pretrends_power` adapter: `CallawaySantAnnaResults`
-  and `SunAbrahamResults` (the removed `MultiPeriodDiDResults` adapter went
+  and `SunAbrahamResults` (a SunAbraham fit whose cohorts are normalized
+  against different reference periods - `reference_event_times` with
+  more than one entry - is refused by the adapter, so the
+  `pretrends_power` section reports `status="error"` with that reason;
+  the removed `MultiPeriodDiDResults` adapter went
   at 4.0; the TWFE event-study mode's `EventStudyResults` surface is
   rejected by DR pending admission - see
   `_APPLICABILITY["pretrends_power"]` in
@@ -544,6 +608,37 @@ a library setting.
   finite, numerically full-rank, PSD block and a non-negative finite
   statistic; otherwise it falls back to Bonferroni over the per-row
   p-values (a documented conservative downgrade, not a defect).
+
+- **Note:** Planned pre-trends power is refused. A
+  `PreTrendsPowerResults` computed from a placebo event study of
+  `diagnose_design` (`covariance_source == "placebo_draws"`) describes
+  a design that had not been run, not the fit being reported, so
+  `DiagnosticReport` and `BusinessReport` raise `ValueError` when it is
+  passed as `precomputed["pretrends_power"]` (on every `BusinessReport`
+  path, including `diagnostics=` and `auto_diagnostics=False`).
+- **Note:** Cluster-jackknife parallel-trends policy (same deviation
+  by omission as `hc2_bm`). When the source fit's `vcov_type` is
+  `"jackknife"` (`CallawaySantAnna`), the PT check does NOT run the
+  covariance-based joint Wald: no reference distribution is
+  established for a Wald statistic built on a delete-one-cluster
+  covariance, the chi-square reference ignores the `t(H - 1)` reference
+  the per-row jackknife inference uses, and that covariance is singular
+  or near-singular when the number of pre-periods approaches the number
+  of clusters. The check runs Bonferroni over the per-row `t(H - 1)`
+  p-values (`method="bonferroni"`). Measured size of that check with no
+  violation, nominal 5% (`benchmarks/data/cs_jackknife_size.json`; `J` =
+  treated clusters per cohort): 8-29% at `J = 2`, 6-14% at `J = 3`,
+  5-12% at `J = 4`, 4-7% from `J = 6`. It flags a violation too often
+  when the earliest pre-periods rest on very few treated clusters; the
+  chi-square joint Wald on the same covariance rejected 49-71% at
+  `J = 2`. The `pretrends_power` section is skipped for a jackknife fit
+  (`status="skipped"` with the reason): the power calculation models a
+  normal-reference Wald pre-test on the event-study covariance, which
+  is not the test applied to the fit, so its MDV would overstate what
+  that test can detect. `compute_pretrends_power` called directly on
+  the container from `results.aggregate("event_study")` is not guarded:
+  the container records no variance-estimator provenance (tracked in
+  `TODO.md`).
 
 - **Note:** Unit-translation policy. BusinessReport does not
   arithmetically translate log-points to percents or level effects to

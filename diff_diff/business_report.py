@@ -50,9 +50,15 @@ from typing import Any, Dict, FrozenSet, List, Optional, Union
 import numpy as np
 
 from diff_diff._reporting_helpers import (
+    check_design_reconciliation,
+    check_precomputed_pretrends_power,
+    describe_design_reconciliation,
     describe_target_parameter,
+    design_reconciliation_lines,
     is_staggered_ddd,
+    render_design_reconciliation,
     results_design,
+    stacked_control_cutoff_wording,
 )
 from diff_diff.diagnostic_report import DiagnosticReport, DiagnosticReportResults
 from diff_diff.results_base import Diagnostic, _coverage_level, _coverage_pct
@@ -167,6 +173,20 @@ class BusinessReport:
         (e.g., HonestDiD bounds or generic PT on SDiD / TROP).
         ``honest_did_results`` remains a shorthand for ``sensitivity``;
         an explicit ``precomputed['sensitivity']`` wins on conflict.
+    design_reconciliation : DesignReconciliationResults, optional
+        The analysis reconciled against a design lock: the object returned
+        by ``DesignLock.fit``, or by ``DesignLock.reconcile(..., results=...)``.
+        It must have been made for the ``results`` passed here (``TypeError``
+        for another type, ``ValueError`` otherwise). The report states
+        whether the analysis is ``match`` or ``deviates`` against the lock,
+        the deviating items and the number of checks that were not run. It
+        does not say when the design was fixed, which the lock does not
+        record. See ``docs/methodology/REPORTING.md`` "Design reconciliation".
+        The block is forwarded to the auto-constructed
+        ``DiagnosticReport``. It is never taken from a supplied
+        ``diagnostics=`` object; if that object carries one and this
+        keyword is passed too, the two must describe the same
+        reconciliation (``ValueError`` otherwise).
     """
 
     def __init__(
@@ -191,6 +211,7 @@ class BusinessReport:
         first_treat: Optional[str] = None,
         survey_design: Optional[Any] = None,
         precomputed: Optional[Dict[str, Any]] = None,
+        design_reconciliation: Optional[Any] = None,
     ):
         # The unified event-study container (row M-092) is rejected
         # explicitly: BusinessReport's headline schema is SCALAR
@@ -257,6 +278,26 @@ class BusinessReport:
                 "DiagnosticReportResults instance; "
                 f"got {type(diagnostics).__name__}."
             )
+
+        # A design-lock reconciliation must have been made for these very
+        # results. BusinessReport takes it from its own keyword only: a
+        # block carried by a supplied ``diagnostics=`` is never lifted,
+        # because nothing ties that object to the results reported here.
+        check_design_reconciliation(design_reconciliation, results, "BusinessReport")
+        self._design_reconciliation = describe_design_reconciliation(design_reconciliation)
+        self._design_reconciliation_arg = design_reconciliation
+        if design_reconciliation is not None and diagnostics is not None:
+            if isinstance(diagnostics, DiagnosticReportResults):
+                supplied = diagnostics.schema.get("design_reconciliation")
+            else:
+                supplied = describe_design_reconciliation(diagnostics._design_reconciliation)
+            if supplied is not None and supplied != self._design_reconciliation:
+                raise ValueError(
+                    "design_reconciliation= and the reconciliation carried by "
+                    "diagnostics= describe different reconciliations. Pass the "
+                    "same DesignReconciliationResults to both, or to "
+                    "BusinessReport only."
+                )
 
         # Estimator-aware validation for ``honest_did_results``. SDiD /
         # TROP route robustness to ``estimator_native_diagnostics``
@@ -390,6 +431,7 @@ class BusinessReport:
                 "aggregate('event_study') surface) and do not accept "
                 "precomputed overrides."
             )
+        check_precomputed_pretrends_power(self._dr_precomputed, "BusinessReport")
 
         resolved_alpha = alpha if alpha is not None else getattr(results, "alpha", 0.05)
         self._context = BusinessContext(
@@ -500,6 +542,7 @@ class BusinessReport:
             time=self._dr_time,
             first_treat=self._dr_first_treat,
             survey_design=self._dr_survey_design,
+            design_reconciliation=self._design_reconciliation_arg,
         )
         return dr.run_all()
 
@@ -587,7 +630,13 @@ class BusinessReport:
             self._results,
         )
         next_steps = (dr_schema or {}).get("next_steps", [])
-        caveats = _build_caveats(self._results, headline, sample, dr_schema)
+        caveats = _build_caveats(
+            self._results,
+            headline,
+            sample,
+            dr_schema,
+            design_reconciliation=self._design_reconciliation,
+        )
         references = _references_for(estimator_name, self._results)
 
         if diagnostics_results is None:
@@ -624,6 +673,10 @@ class BusinessReport:
             },
             "headline": headline,
             "target_parameter": target_parameter,
+            # Additive key: the analysis reconciled against a DesignLock
+            # (None unless design_reconciliation= was passed). Its ``status``
+            # is the reconcile vocabulary, not a check-section status.
+            "design_reconciliation": self._design_reconciliation,
             "assumption": assumption,
             "pre_trends": pre_trends,
             "sensitivity": sensitivity,
@@ -694,12 +747,38 @@ class BusinessReport:
                     "df_survey",
                     getattr(getattr(r, "survey_metadata", None), "df_survey", None),
                 )
+                # Whether the fit stored an interval and a p-value, from the
+                # extracted headline (``ci`` / ``p``), and whether its
+                # variance comes from replicate weights.
+                _replicate = (
+                    getattr(getattr(r, "survey_metadata", None), "replicate_method", None)
+                    is not None
+                )
+                _ci_available = (
+                    ci is not None
+                    and len(ci) == 2
+                    and all(b is not None and np.isfinite(b) for b in ci)
+                )
+                _zero_df = isinstance(df_survey, (int, float)) and df_survey == 0
+                # A rank-one replicate design stores ``df_survey = None``.
+                _unrecorded_replicate_df = df_survey is None and _replicate
                 if isinstance(df_survey, (int, float)) and df_survey > 0:
                     inference_label = "finite-df survey"
-                elif isinstance(df_survey, (int, float)) and df_survey == 0:
-                    # Rank-deficient replicate design: the fit deliberately
-                    # left inference undefined. Preserve (NaN bounds remain NaN).
-                    inference_label = "undefined-df (replicate-weight)"
+                elif (_zero_df or _unrecorded_replicate_df) and not _ci_available:
+                    # The fit deliberately left inference undefined: a
+                    # rank-deficient replicate design, or a Taylor-linearized
+                    # design with n_PSU - n_strata = 0. Preserve (NaN bounds
+                    # remain NaN) and name the variance method that applies.
+                    inference_label = (
+                        "undefined-df (replicate-weight)"
+                        if _replicate
+                        else "undefined-df (Taylor-linearized survey)"
+                    )
+                elif _zero_df or _unrecorded_replicate_df:
+                    # The fit stored an interval although its design df is
+                    # zero or unrecorded (an estimator that falls back to a
+                    # reference distribution). Describe what the fit stored.
+                    inference_label = "zero-df survey (fallback reference distribution)"
                 else:
                     # Ordinary analytical fit with a finite but unexposed
                     # ``df`` (``DifferenceInDifferences`` / most staggered
@@ -709,14 +788,29 @@ class BusinessReport:
 
             display_alpha = float(result_alpha)
             alpha_was_honored = False
-            alpha_override_caveat = (
-                f"Requested alpha ({phrasing_alpha:.2f}) was not honored "
-                f"for the confidence interval because this fit uses "
-                f"{inference_label} inference; the displayed CI remains "
-                f"at the fit's native level "
-                f"({_coverage_pct(result_alpha)}%). The "
-                f"significance phrasing still uses the requested alpha."
+            # Interval availability comes from the stored bounds and
+            # significance availability from the stored p-value, separately.
+            _p_stored = p is not None and bool(np.isfinite(p))
+            _significance_clause = (
+                "The significance phrasing still uses the requested alpha."
+                if _p_stored
+                else "The fit stored no p-value, so significance is not assessed."
             )
+            if inference_label.startswith("undefined-df"):
+                alpha_override_caveat = (
+                    f"Requested alpha ({phrasing_alpha:.2f}) cannot produce a "
+                    f"confidence interval: this fit has {inference_label} "
+                    "inference with zero degrees of freedom, so no confidence "
+                    "interval is available at any level. " + _significance_clause
+                )
+            else:
+                alpha_override_caveat = (
+                    f"Requested alpha ({phrasing_alpha:.2f}) was not honored "
+                    f"for the confidence interval because this fit uses "
+                    f"{inference_label} inference; the displayed CI remains "
+                    f"at the fit's native level "
+                    f"({_coverage_pct(result_alpha)}%). " + _significance_clause
+                )
 
         unit = self._context.outcome_unit
         unit_kind = _UNIT_KINDS.get(unit.lower() if unit else "", "unknown")
@@ -1491,6 +1585,12 @@ def _describe_assumption(estimator_name: str, results: Any = None) -> Dict[str, 
         # adoption event. REGISTRY.md §StackedDiD (identification /
         # clean-control rules).
         control_group = getattr(results, "control_group", None)
+        # Same cutoff wording as the target-parameter description: under
+        # anticipation the cutoff and the window both move by `anticipation`.
+        shift, cutoff_caveat = stacked_control_cutoff_wording(results)
+        # The window has always widened under anticipation; only the cutoff
+        # rule depends on which version fitted the result.
+        anticipating = (getattr(results, "anticipation", 0) or 0) > 0
         if control_group == "never_treated":
             control_clause = (
                 "controls are restricted to units that are never treated "
@@ -1499,17 +1599,22 @@ def _describe_assumption(estimator_name: str, results: Any = None) -> Dict[str, 
         elif control_group == "strict":
             control_clause = (
                 "controls for event ``a`` are units satisfying the strict "
-                "rule ``A_s > a + kappa_post + kappa_pre`` (strictly "
+                f"rule ``A_s > a + kappa_post + kappa_pre{shift}`` (strictly "
                 "untreated across the full pre- and post-event window)"
             )
         else:
-            # Default: "not_yet_treated" — A_s > a + kappa_post.
+            # Default: "not_yet_treated" - A_s > a + kappa_post (+ anticipation).
             control_clause = (
                 "controls for event ``a`` are units satisfying ``A_s > a + "
-                "kappa_post`` (not yet treated through the end of the "
+                f"kappa_post{shift}`` (not yet treated through the end of the "
                 "event's post-window, so future-treated units can serve "
                 "as controls for earlier events)"
             )
+        window = (
+            "``[-kappa_pre - anticipation, +kappa_post]``"
+            if anticipating
+            else "``[-kappa_pre, +kappa_post]``"
+        )
         block = {
             "parallel_trends_variant": "stacked_sub_experiment",
             "no_anticipation": True,
@@ -1518,9 +1623,12 @@ def _describe_assumption(estimator_name: str, results: Any = None) -> Dict[str, 
                 "Hollingsworth 2024): within each stacked sub-experiment "
                 "parallel trends holds between the treated cohort and the "
                 "corresponding clean-control set over the event window "
-                "``[-kappa_pre, +kappa_post]``; "
+                + window
+                + "; "
                 + control_clause
-                + ". Sub-experiments are restricted by IC1 (the event "
+                + "."
+                + cutoff_caveat
+                + " Sub-experiments are restricted by IC1 (the event "
                 "window fits within the available time range) and IC2 "
                 "(at least one clean control exists). The aggregate ATT is "
                 "a weighted sum over sub-experiments, so the common-trends "
@@ -1705,9 +1813,30 @@ def _build_caveats(
     headline: Dict[str, Any],
     sample: Dict[str, Any],
     dr_schema: Optional[Dict[str, Any]],
+    design_reconciliation: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
     """Assemble the plain-English caveats list for the headline schema."""
     caveats: List[Dict[str, Any]] = []
+
+    # Design-lock reconciliation (from BusinessReport's own keyword, so it
+    # does not depend on the diagnostics having run).
+    if design_reconciliation is not None:
+        if design_reconciliation["status"] == "deviates":
+            caveats.append(
+                {
+                    "severity": "warning",
+                    "topic": "design_deviation",
+                    "message": render_design_reconciliation(design_reconciliation),
+                }
+            )
+        elif design_reconciliation["n_not_checked"]:
+            caveats.append(
+                {
+                    "severity": "info",
+                    "topic": "design_not_checked",
+                    "message": render_design_reconciliation(design_reconciliation),
+                }
+            )
 
     # NaN ATT is the highest-severity caveat.
     if headline.get("sign") == "undefined":
@@ -2349,6 +2478,11 @@ def _render_summary(schema: Dict[str, Any]) -> str:
                 "small changes to the sample could move it either way."
             )
 
+    # Design-lock reconciliation, when one was passed.
+    reconciliation = schema.get("design_reconciliation")
+    if reconciliation:
+        sentences.append(render_design_reconciliation(reconciliation))
+
     # Pre-trends + power-aware phrasing.
     pt = schema.get("pre_trends", {}) or {}
     if pt.get("status") == "computed":
@@ -2629,7 +2763,12 @@ def _render_summary(schema: Dict[str, Any]) -> str:
 
     # Highest-severity caveat (if any).
     caveats = schema.get("caveats", [])
-    warning_caveats = [c for c in caveats if c.get("severity") == "warning"]
+    # A design deviation already has its own sentence above.
+    warning_caveats = [
+        c
+        for c in caveats
+        if c.get("severity") == "warning" and c.get("topic") != "design_deviation"
+    ]
     if warning_caveats:
         top = warning_caveats[0]
         sentences.append(f"Caveat: {top.get('message')}")
@@ -2868,6 +3007,13 @@ def _render_full_report(schema: Dict[str, Any]) -> str:
     # contract), but the renderer's ``if het:`` truthiness guard then
     # entered the block on every fit and printed ``Source: None``,
     # ``N effects: None``, etc. Gate on the ``status`` enum instead.
+    reconciliation = schema.get("design_reconciliation")
+    if reconciliation:
+        lines.append("## Design Reconciliation")
+        lines.append("")
+        lines.extend(design_reconciliation_lines(reconciliation))
+        lines.append("")
+
     if isinstance(het, dict) and het.get("status") == "ran":
         lines.append("## Heterogeneity")
         lines.append("")

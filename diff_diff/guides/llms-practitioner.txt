@@ -633,6 +633,23 @@ does not reject, the summary reflects whether the test is well-powered
 trends hold". See `docs/methodology/REPORTING.md` for the full verdict
 and tier rules.
 
+Before the study has run, the same question can be asked of the planned
+design: `diagnose_design(..., event_study=True)` followed by
+`PreTrendsPower().fit(diagnosis)` gives the smallest trend violation the
+planned pre-trend test would detect, and
+`PreTrendsPower().power_by_pre_periods(diagnosis)` shows it by number of
+pre-periods tested. No number is given for a set of pre-periods whose
+pre-trend test, in the placebo draws, does not reject at the rate the power
+formula assumes (typical with few treated units or many pre-periods).
+
+The sensitivity analysis of Step 6 can be planned the same way:
+`HonestDiD(method=...).power_by_M(diagnosis, M_grid=[...], effect_size=...)`
+runs it on every placebo draw and reports, per `M`, how often the robust
+interval excluded zero with no effect present, the minimum detectable effect
+and the power at the effect you care about. A row whose interval excludes zero
+too often is shown without planned numbers; on small panels that is common for
+`method="smoothness"` at `M = 0`.
+
 ### Runtime guidance
 ```python
 from diff_diff import practitioner_next_steps
@@ -732,7 +749,7 @@ print(bacon_result.summary())
 
 # Step 5: Estimate (cluster at county level — treatment assignment unit)
 n_clusters = data['countyreal'].nunique()
-print(f"Clusters: {n_clusters} -> {'cluster-robust SEs' if n_clusters >= 50 else 'few clusters — CS below uses cluster-robust SEs; a bootstrapped n_bootstrap is the CS small-G option'}")
+print(f"Clusters: {n_clusters} -> {'cluster-robust SEs' if n_clusters >= 50 else 'few clusters — CS below uses cluster-robust SEs; the cluster jackknife (vcov_type jackknife) is the CS few-cluster option, the multiplier bootstrap does not correct few-cluster over-rejection'}")
 cs = CallawaySantAnna(
     control_group='never_treated', estimation_method='dr',
     cluster='countyreal',

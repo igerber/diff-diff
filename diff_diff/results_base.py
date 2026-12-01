@@ -345,9 +345,12 @@ class EventStudyResults(BaseResults):
         estimated horizon, where NO reference-only row exists to mark
         it, so this field (not ``is_reference``) is the authoritative
         common-reference signal. HonestDiD and PreTrendsPower fail
-        closed when it carries more than one entry. None when the
-        producer records no such notion (varying base, non-CS
-        producers, hand-built surfaces).
+        closed when it carries more than one entry. SunAbraham records
+        the distinct relative periods its cohorts are normalized against
+        (one entry unless some cohort is not observed at
+        ``e = -1 - anticipation`` and falls back to its latest observed
+        pre-treatment period). None when the producer records no such
+        notion (varying base, other producers, hand-built surfaces).
     """
 
     event_time: np.ndarray
@@ -390,7 +393,14 @@ class EventStudyResults(BaseResults):
     #: The estimand label for the ``att`` column when the producer's
     #: per-horizon estimand is NOT an ATT - HeterogeneousAdoptionDiD's
     #: per-horizon "WAS"/"WAS_d_lower" (row M-027; ``_from_had`` relays
-    #: ``target_parameter``). None means the column is an ATT (every other
+    #: ``target_parameter``), or ``"placebo"`` on the placebo event study
+    #: that ``diagnose_design(..., event_study=True)`` records (the column
+    #: is the mean of placebo coefficients over the draws, and ``se`` their
+    #: spread: not an estimate of an effect; ``PreTrendsPower`` accepts such
+    #: a surface for planned pre-trend power and ``HonestDiD.power_by_M``
+    #: for planned sensitivity power, while ``HonestDiD.fit`` and the other
+    #: fitted-model entry points refuse it).
+    #: None means the column is an ATT (every other
     #: producer), keeping their rendering byte-stable. ``summary()`` uses
     #: it as the column heading and ``to_dict()`` serializes it, so the
     #: numbers never silently change meaning. Optional provenance appended
