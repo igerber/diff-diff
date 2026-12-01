@@ -132,7 +132,7 @@ boundary rather than by per-estimator guards.
 | IC-11 | the other 4 cohort-based estimators probed | Labels above `2**53` are fitted correctly today; refusal is a temporary tightening until label mapping lands | - |
 | IC-12 | `ImputationDiD`, `TwoStageDiD` | `datetime64` time with `NaT` never-treated units: those units are read as always-treated and a different estimate is returned | Warned, misleadingly |
 | IC-13 | 6 of the 7 cohort-based estimators probed | String years are accepted and fitted (`WooldridgeDiD` raises a `TypeError`) | Yes |
-| IC-14 | the 7 cohort-based estimators probed, under default settings | No general warning on uneven spacing; `YYYYQ`-style labels give wrong horizons and anticipation windows. (estimator-specific handling of missing periods, such as the complete-window rule of `StackedDiD`, is separate and documented in REGISTRY.md) | Yes |
+| IC-14 | the 7 cohort-based estimators probed, under default settings | No general warning on uneven spacing was seen in any of the default fits. Because labels are treated as elapsed time, encoded labels such as `YYYYQ` yield horizons and anticipation windows that are not in periods; that is a consequence of the label-difference behavior observed in the focused probes (see Evidence), not a separately probed result. (estimator-specific handling of missing periods, such as the complete-window rule of `StackedDiD`, is separate and documented in REGISTRY.md) | Yes |
 | IC-15 | `ImputationDiD`, `TwoStageDiD` | `NaN` cohort is read as never-treated | Yes |
 | IC-15 | `WooldridgeDiD` | `NaN` cohort is filled with 0 | Warned |
 | IC-15 | `CallawaySantAnna`, `SunAbraham`, `ImputationDiD`, `EfficientDiD` (the 4 checked) | A cohort that adopts at label `0` is read as never-treated, including when the never-treated units are marked `+inf`: 20 treated units joined the comparison group and the ATT changed | Yes |
@@ -159,7 +159,10 @@ the 28 estimator classes.
 
 Focused probes outside the matrix, each on a subset of those estimators:
 
-- event-study horizons and `anticipation` under biennial labels and a missing year;
+- event-study horizons under biennial labels and with a missing year (`SunAbraham`,
+  `WooldridgeDiD`), and `anticipation` of 0, 1 and 2 under annual and biennial labels
+  (`CallawaySantAnna`, `ImputationDiD`): horizons and anticipation were label differences
+  in each;
 - `SunAbraham` with horizons beyond `2**53`; `WooldridgeDiD` on a binary outcome and on
   twice that outcome;
 - an adoption at label `0`, and a cohort with a negative label, each compared with the
