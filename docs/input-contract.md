@@ -59,12 +59,20 @@ in the PR that changes the behavior.
 
 These clauses cover the time column and the cohort column (`first_treat` or equivalent).
 
+**Scope.** IC-10 to IC-14 apply to fit paths that do arithmetic on labels: those that take a
+cohort column and form `t - g`, event-time horizons or an `anticipation` window. A fit path
+that only sorts the time labels and matches them against periods the caller names
+(`post_periods`, `reference_period`), such as the event-study mode of `TwoWayFixedEffects`,
+is outside IC-10 to IC-14. It keeps its existing support for any orderable label type,
+including `datetime64` and `Period`. String labels are sorted lexically on such a path,
+an assumption REGISTRY.md documents under `HonestDiD` ("Note (string calendar labels)").
+
 | ID | Clause | Status |
 |----|--------|--------|
 | IC-10 | **Integer labels of any width.** Integer dtypes of any width and signedness, and `float64` columns holding integer values, are accepted and converted to `int64` at entry. The never-treated marker (IC-15) is identified before this conversion, so `+inf` in a float cohort column survives it. | Partial |
 | IC-11 | **Label magnitude and span.** Labels above `2**53` in magnitude are refused, and so is a label set whose span (largest minus smallest, across the time labels and the treated-cohort labels) exceeds `2**53`, so that every label and every difference between two labels is exact. Labels beyond the magnitude bound will be supported once labels are mapped to small integers at entry (a spacing-preserving offset, applied to time and treated-cohort labels together after the never-treated units are identified; see IC-15); until then refusal is the contract. A span beyond `2**53` stays refused, since an offset does not shrink it. The magnitude check, the span check and the offset apply to the time labels and the treated-cohort labels only: both never-treated markers (`0` and `+inf`) are identified and set aside first, so that wherever both markers are accepted a panel is handled the same whichever one it uses. IC-15 decides where `0` is accepted: it is refused on a time axis with labels below `0`. The mapping is internal: period arguments given in label units (`post_periods`, `reference_period`) are mapped the same way, results report the caller's original labels, and horizons and `anticipation` stay in label units. | Intended |
-| IC-12 | **Date-typed time columns.** `datetime64` and `Period` time columns are refused. They will be supported together with IC-11 (mapped to a period index at a declared frequency); until then refusal is the contract. | Partial |
-| IC-13 | **String time labels are refused.** Differences between strings are undefined (see IC-14). | Partial |
+| IC-12 | **Date-typed time columns.** On the fit paths in scope, `datetime64` and `Period` time columns are refused. They will be supported together with IC-11 (mapped to a period index at a declared frequency); until then refusal is the contract. | Partial |
+| IC-13 | **String time labels are refused** on the fit paths in scope. Differences between strings are undefined (see IC-14). | Partial |
 | IC-14 | **Labels are points on a time axis.** The difference between two labels is elapsed time in label units. Event-time horizons and `anticipation` are expressed in label units. When the observed periods are not evenly spaced, the estimator warns that horizons and anticipation are label differences and that encoded labels (`YYYYQ`, `YYYYMM`) must be recoded to an index at their own frequency that keeps real gaps (for quarters, `4 * year + quarter`). Recoding to consecutive integers is not the remedy: it erases a genuinely missing period and changes horizons and anticipation eligibility. Even spacing with a step other than 1 (biennial data) does not warn. Which periods a particular estimator needs in order to estimate, and what it does when one is missing, is methodology: it is defined per estimator in `docs/methodology/REGISTRY.md`, not here, and this contract does not change it. | Partial |
 | IC-15 | **Never-treated marker.** In an integer or float cohort column, never-treated units are marked with `0` or `+inf`. A missing cohort value (`NaN`, `pd.NA`) is refused, with a message stating how many units are affected and how to mark them never-treated: a missing value may mean the treatment date is unknown, and such units must not enter the comparison group by default. `0` is reserved: a cohort value of `0` always means never-treated, so an adoption at label `0` cannot be expressed. When the time axis has labels below `0`, a cohort value of `0` could be a real mid-panel adoption and is refused as ambiguous, with a message to shift the axis to positive labels and to mark never-treated units `+inf`. A panel whose first label is `0` is accepted; a unit that adopts in that first period must not be coded `0`. Finite cohort labels below `0` are refused, with the same message, until the label mapping of IC-11 lands. That mapping identifies the never-treated units first and then applies one gap-preserving offset to the time labels and the treated-cohort labels together, so that every treated cohort keeps its exposure and its pre-treatment periods; from then on negative cohort labels are supported. `0` stays reserved after the mapping lands. The marker for date-typed cohort columns is decided when IC-12 support lands. | Partial |
 
@@ -121,10 +129,10 @@ boundary rather than by per-estimator guards.
 | IC-11 | `EfficientDiD` | Labels near `2**62`: ATT 1.58 instead of 2.05 | Yes |
 | IC-11 | `SunAbraham`, `StackedDiD` | Labels above `2**53`: `NaN` result with a warning; unrelated `ValueError` | No |
 | IC-11 | `SunAbraham` | Horizons beyond `2**53` (time labels near `-2**53` with cohort `2`): adjacent horizons are not separable and a column is dropped as rank-deficient | Warned |
-| IC-11 | the other 6 probed | Labels above `2**53` are fitted correctly today; refusal is a temporary tightening until label mapping lands | - |
+| IC-11 | the other 4 cohort-based estimators probed | Labels above `2**53` are fitted correctly today; refusal is a temporary tightening until label mapping lands | - |
 | IC-12 | `ImputationDiD`, `TwoStageDiD` | `datetime64` time with `NaT` never-treated units: those units are read as always-treated and a different estimate is returned | Warned, misleadingly |
-| IC-13 | 8 of 9 probed | String years are accepted and fitted | Yes |
-| IC-14 | all | No general warning on uneven spacing; `YYYYQ`-style labels give wrong horizons and anticipation windows. (estimator-specific handling of missing periods, such as the complete-window rule of `StackedDiD`, is separate and documented in REGISTRY.md) | Yes |
+| IC-13 | 6 of the 7 cohort-based estimators probed | String years are accepted and fitted (`WooldridgeDiD` raises a `TypeError`) | Yes |
+| IC-14 | all fit paths in scope | No general warning on uneven spacing; `YYYYQ`-style labels give wrong horizons and anticipation windows. (estimator-specific handling of missing periods, such as the complete-window rule of `StackedDiD`, is separate and documented in REGISTRY.md) | Yes |
 | IC-15 | `ImputationDiD`, `TwoStageDiD` | `NaN` cohort is read as never-treated | Yes |
 | IC-15 | `WooldridgeDiD` | `NaN` cohort is filled with 0 | Warned |
 | IC-15 | `CallawaySantAnna`, `SunAbraham`, `ImputationDiD`, `EfficientDiD` (the 4 checked) | A cohort that adopts at label `0` is read as never-treated, including when the never-treated units are marked `+inf`: 20 treated units joined the comparison group and the ATT changed | Yes |
@@ -139,6 +147,11 @@ variations of one seeded balanced staggered panel, each compared with the `float
 baseline, for `DifferenceInDifferences`, `TwoWayFixedEffects`, `CallawaySantAnna`,
 `SunAbraham`, `ImputationDiD`, `TwoStageDiD`, `StackedDiD`, `EfficientDiD` and
 `WooldridgeDiD`.
+
+`DifferenceInDifferences` and `TwoWayFixedEffects` were fitted on their static post-indicator
+path, which does not read the time column, so the time-label and cohort-label probes say
+nothing about them; their event-study mode was not probed. The label results therefore
+rest on the 7 cohort-based estimators.
 
 Limits of that matrix: one data-generating process, default estimator settings, the
 headline ATT, SE and p-value only, no covariates, survey designs or bootstrap, and 9 of
