@@ -323,7 +323,8 @@ def _require_labels_preserved(original: "pd.Series", converted: "pd.Series", nam
     NumPy and pandas integer and floating columns are dealt with where they
     are converted (``_normalize_label_column``: integers widen exactly, narrow
     floats are exact in ``float64``, wide ones are checked there), and
-    datetime, timedelta and period columns become pandas' own integer codes.
+    datetime, timedelta and period columns become pandas' own integer codes
+    (``_labels_as_numbers``).
     This covers everything else that reaches the estimator as numbers: object
     columns of Python integers, ``Decimal`` or mixed values, text, bytes,
     categoricals, and their Arrow-backed forms.
@@ -341,9 +342,7 @@ def _require_labels_preserved(original: "pd.Series", converted: "pd.Series", nam
         pd.api.types.is_integer_dtype(dtype)
         or pd.api.types.is_bool_dtype(dtype)
         or pd.api.types.is_float_dtype(dtype)
-        or getattr(dtype, "kind", None) in ("m", "M")
-        or isinstance(dtype, pd.PeriodDtype)
-        or converted.dtype not in (np.dtype(np.int64), np.dtype(np.float64))
+        or _is_temporal(dtype)
     ):
         return
     pairs = pd.DataFrame(
@@ -370,12 +369,46 @@ def _require_labels_preserved(original: "pd.Series", converted: "pd.Series", nam
             )
 
 
+def _is_temporal(dtype: Any) -> bool:
+    """Datetime, timedelta and period dtypes (NumPy, pandas and Arrow-backed)."""
+    return getattr(dtype, "kind", None) in ("m", "M") or isinstance(dtype, pd.PeriodDtype)
+
+
+def _labels_as_numbers(labels: "pd.Series", name: str) -> "pd.Series":
+    """A label column as numbers, before it is put in ``int64``/``float64``.
+
+    Dates, durations and periods stand for pandas' integer codes. A missing
+    one (``NaT``) has the code of the smallest ``int64``, which would make it
+    the earliest period or a cohort, so it is refused here, while it can still
+    be told from a label. Everything else is read by ``pd.to_numeric``.
+    """
+    if _is_temporal(labels.dtype):
+        if labels.isna().any():
+            raise ValueError(
+                f"Column '{name}' ({labels.dtype}) has missing values (NaT); every "
+                "period and cohort label must be a finite number."
+            )
+        codes = getattr(labels.array, "asi8", None)
+        if codes is not None:
+            return pd.Series(np.asarray(codes, dtype=np.int64), index=labels.index)
+    try:
+        return pd.to_numeric(labels)
+    except ValueError as exc:
+        # text that is no number, or one pandas' parser cannot hold
+        raise ValueError(
+            f"Column '{name}' holds labels that cannot be read as numbers ({exc}). "
+            "Use integer or float period and cohort labels."
+        ) from exc
+
+
 def _normalize_label_columns(
     time_labels: "pd.Series", cohort_labels: "pd.Series", time_name: str, cohort_name: str
 ) -> Tuple["pd.Series", "pd.Series"]:
     """Both label columns as ``int64`` or ``float64`` (``_normalize_label_column``),
     each label standing for the number it stood for on entry
-    (``_require_labels_preserved``).
+    (``_require_labels_preserved``). A column that cannot be put in one of the
+    two (complex labels, for instance) is refused: nothing else reaches the
+    estimator.
 
     Nothing more is needed for correctness: every difference and every
     cross-column comparison of labels the estimator makes goes through
@@ -386,7 +419,7 @@ def _normalize_label_columns(
     """
     normalized = []
     for labels, name in ((time_labels, time_name), (cohort_labels, cohort_name)):
-        converted = _normalize_label_column(pd.to_numeric(labels), name)
+        converted = _normalize_label_column(_labels_as_numbers(labels, name), name)
         if converted.dtype == object:
             # pandas left numbers it has no dtype for as objects (Python
             # integers beyond 64 bits, Arrow decimals)
@@ -394,6 +427,12 @@ def _normalize_label_columns(
                 converted = converted.astype(np.float64)
             except (TypeError, ValueError, OverflowError):
                 pass
+        if converted.dtype not in (np.dtype(np.int64), np.dtype(np.float64)):
+            raise ValueError(
+                f"Column '{name}' ({labels.dtype}) cannot be read as integer or "
+                f"real-valued labels (it converts to {converted.dtype}). Use integer "
+                "or float period and cohort labels."
+            )
         _require_labels_preserved(labels, converted, name)
         normalized.append(converted)
     return normalized[0], normalized[1]

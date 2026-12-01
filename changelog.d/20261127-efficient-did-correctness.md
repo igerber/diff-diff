@@ -46,8 +46,8 @@
   computed on exact numbers (`diff_diff.utils.exact_label` and companions), so a
   fit does not depend on the label dtype, or on a relabelling that preserves the
   exact differences between labels and keeps treatment periods positive (adding
-  an integer to integer labels, for instance). Ordinary labels, decimals
-  included, are unaffected. `aggregate("total")` counts the cells its ATT was
+  an integer to integer labels, for instance). Integer and floating-point
+  label columns, fractional values included, are unaffected. `aggregate("total")` counts the cells its ATT was
   built from, which a fit now records. A floating-point label column beyond its dtype's exact integer
   range (`2**53` for `float64`, `2**24` for `float32`) raises a `ValueError`,
   as does a missing or infinite period label. So does any label column whose
@@ -58,7 +58,9 @@
   Such a fit used to go ahead on the rounded labels, which could merge two
   cohorts or turn a finite adoption date into a never-treated marker. Convert
   the column to a numeric dtype first if the nearest `float64` is what you
-  mean.
+  mean. A datetime, timedelta or period label column with a missing value
+  (`NaT`) raises as well (the missing label used to become the earliest
+  period), and so does a complex one.
 - **`EfficientDiD.hausman_pretest` no longer depends on PT-All being exactly
   efficient in the sample.** The variance of the PT-Post minus PT-All contrast
   is now estimated from the paired influence-function differences, the

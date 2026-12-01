@@ -1103,11 +1103,23 @@ class TestLargeIntegerLabels:
             ((Decimal("1e-400"), Decimal("2"), Decimal("3")), (0, 1, 2, 3), "first_treat", "0.0"),
             (("1e-400", "2", "3"), (0, 1, 2, 3), "first_treat", "read as 0.0"),
             ((Decimal("1e400"), Decimal("2"), Decimal("3")), (0, 1, 2, 3), "first_treat", "inf"),
-            (("1e400", "2", "3"), (0, 1, 2, 3), "first_treat", "read as inf"),
+            # (older pandas refuses to parse the text at all)
+            (
+                ("1e400", "2", "3"),
+                (0, 1, 2, 3),
+                "first_treat",
+                "read as inf|cannot be read as numbers",
+            ),
             # a decimal that only has a nearest float64
             (("2.1", "3", "0"), (0, 1, 2, 3), "first_treat", "holds exactly"),
-            # Python integers beyond 64 bits that float64 rounds
-            ((2**70 + 1, 2**70, 0), (0, 1, 2, 3), "first_treat", "holds exactly"),
+            # Python integers beyond 64 bits that float64 rounds (older pandas
+            # hands them over as float64, refused for its magnitude)
+            (
+                (2**70 + 1, 2**70, 0),
+                (0, 1, 2, 3),
+                "first_treat",
+                "holds exactly|magnitude 2\\*\\*53 or more",
+            ),
             # an integer above 2**53 in a column pandas reads as float64
             ((2**53 + 1, 2.5, 0), (0, 1, 2, 3), "first_treat", "magnitude 2\\*\\*53 or more"),
         ],
@@ -1134,35 +1146,69 @@ class TestLargeIntegerLabels:
         adoption date into a never-treated marker; the fit used to go ahead on
         the rounded labels."""
         df = self._labelled_panel(cohorts, periods)
-        with pytest.raises(ValueError, match=f"'{column}'.*{match}"):
+        with pytest.raises(ValueError, match=f"'{column}'.*({match})"):
             EfficientDiD().fit(df, **_KW)
 
     def test_a_label_that_states_no_number_raises(self):
-        """A value the conversion turned into a number, but whose number
-        cannot be read back to compare, is refused instead of trusted."""
+        """The check itself fails closed: a value handed to it with a
+        converted number, but whose own number cannot be read back to compare,
+        is refused. (No public input is known to get this far; complex labels,
+        used here, are stopped earlier, see ``test_complex_labels_raise``.)"""
         from diff_diff.efficient_did import _require_labels_preserved
 
         raw = pd.Series([2 + 0j, 3 + 0j], dtype=object)
         with pytest.raises(ValueError, match="'g'.*cannot be read as an exact number"):
             _require_labels_preserved(raw, pd.Series([2.0, 3.0]), "g")
 
+    @staticmethod
+    def _temporal(codes, kind):
+        """Integer codes as an annual period, a daily date or a daily duration."""
+        if kind == "period":
+            return pd.PeriodIndex([str(1970 + int(c)) for c in codes], freq="Y")
+        if kind == "datetime":
+            return pd.Timestamp("2000-01-01") + pd.to_timedelta(np.asarray(codes), unit="D")
+        return pd.to_timedelta(np.asarray(codes), unit="D")
+
     def test_period_labels_fit_as_their_integer_codes(self):
-        """Period (and datetime) columns become pandas' own integer codes,
-        which is exact; the check on number-like labels leaves them alone."""
-        df = self._labelled_panel((32, 33, 0)).astype({"time": int, "first_treat": int})
-        codes = df.assign(time=df["time"] + 30)
-        periods = codes.assign(
-            time=pd.Series([pd.Period(1970 + t, freq="Y") for t in codes["time"]]).astype(
-                "period[Y]"
-            )
-        )
-        assert list(pd.to_numeric(periods["time"])) == list(codes["time"])
+        """A period column stands for pandas' integer codes (the year minus
+        1970 for annual periods), taken exactly."""
+        codes = self._labelled_panel((32, 33, 0)).astype({"time": int, "first_treat": int})
+        codes["time"] += 30
+        periods = codes.assign(time=self._temporal(codes["time"], "period"))
+        assert isinstance(periods["time"].dtype, pd.PeriodDtype)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             res = EfficientDiD().fit(periods, **_KW)
             ref = EfficientDiD().fit(codes, **_KW)
         assert res.att == ref.att and res.se == ref.se
         assert np.isfinite(res.att) and list(res.groups) == list(ref.groups)
+
+    @pytest.mark.parametrize("kind", ["datetime", "timedelta", "period"])
+    @pytest.mark.parametrize("column", ["time", "first_treat"])
+    def test_missing_temporal_labels_raise(self, kind, column):
+        """``NaT`` has the integer code of the smallest ``int64``. Converted
+        with the rest it became the earliest period, and so the PT-All
+        baseline, of every unit; the fit went ahead and the ATT changed sign
+        in a probe."""
+        df = self._labelled_panel((32, 33, 34)).astype({"time": int, "first_treat": int})
+        df["time"] += 30
+        values = pd.Series(self._temporal(df[column], kind), index=df.index)
+        first = df["time"] == 30 if column == "time" else df["first_treat"] == 34
+        df[column] = values.mask(first)
+        assert df[column].isna().sum() == first.sum() > 0
+        with pytest.raises(ValueError, match=f"'{column}'.*missing values"):
+            EfficientDiD().fit(df, **_KW)
+
+    @pytest.mark.parametrize("column", ["time", "first_treat"])
+    @pytest.mark.parametrize("as_object", [False, True], ids=["complex128", "object"])
+    def test_complex_labels_raise(self, column, as_object):
+        """A complex label is no period: NumPy dropped the imaginary part with
+        a warning and the row was used as period 2."""
+        df = self._labelled_panel((2, 3, 0)).astype({"time": int, "first_treat": int})
+        values = [2 + 1j if v == 2 else complex(v) for v in df[column]]
+        df[column] = pd.Series(values, index=df.index, dtype=object if as_object else complex)
+        with pytest.raises(ValueError, match=f"'{column}'.*cannot be read as integer or real"):
+            EfficientDiD().fit(df, **_KW)
 
     @pytest.mark.parametrize(
         "cohorts,periods",
