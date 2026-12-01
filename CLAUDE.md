@@ -209,6 +209,7 @@ When adding new functionality, the source of truth is:
 |------|----------|
 | `docs/methodology/REGISTRY.md` | Academic foundations, equations, edge cases — **consult before methodology changes** |
 | `docs/v4-design.md` + `docs/v4-deprecations.yaml` | 4.0 program design spec + CI-enforced deprecation ledger — **consult before any 4.0-program PR**; deviations must edit both in the same diff |
+| `docs/input-contract.md` | Input contract: which data and objects estimators guarantee, refuse, or leave out of contract (numbered `IC-xx` clauses, with a gap table of where main falls short) — **consult before adding input validation or guards**; engineering boundary, not methodology |
 | `docs/doc-deps.yaml` | Source-to-documentation dependency map — **consult when any source file changes** |
 | `CONTRIBUTING.md` | Documentation requirements, test writing guidelines, implementation guidelines |
 | `.claude/memory.md` | Debugging patterns, tolerances, API conventions (git-tracked) |
