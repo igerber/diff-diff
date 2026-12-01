@@ -23,6 +23,7 @@ estimators vs analytical-sandwich estimators" for the structural rationale.
 """
 
 import warnings
+from fractions import Fraction
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -222,6 +223,9 @@ def _normalize_label_column(labels: "pd.Series", name: str) -> "pd.Series":
     - a floating column that already holds magnitudes beyond its own dtype's
       exact integer range (``2**53`` for ``float64``, ``2**24`` for ``float32``)
       is refused: which integers it stood for is no longer recoverable.
+    - a floating column wider than ``float64`` (``np.longdouble`` where that
+      is extended precision) is refused when any label would change in the
+      conversion: rounding could merge two cohorts.
 
     Two dtypes instead of a dozen keeps comparisons within a column exact and
     gives ``utils.exact_label`` values it converts without loss. Signed and
@@ -246,6 +250,19 @@ def _normalize_label_column(labels: "pd.Series", name: str) -> "pd.Series":
         else:
             exact_bits = _FLOAT_LABEL_BITS
         values = labels.astype(np.float64)
+        if exact_bits > _FLOAT_LABEL_BITS:
+            # wider than float64 (np.longdouble on some platforms): the cast
+            # rounds, and two labels one wide ulp apart would become one cohort
+            original = labels.to_numpy()
+            back = values.to_numpy().astype(original.dtype)
+            changed = ~((back == original) | (np.isnan(back) & np.isnan(original)))
+            if changed.any():
+                raise ValueError(
+                    f"Column '{name}' is {dtype} and holds labels that float64 cannot "
+                    f"represent exactly (for example {original[changed][0]!r}); "
+                    "converting them would merge distinct periods or cohorts. Use "
+                    "float64 or integer labels."
+                )
         finite = values.to_numpy()[np.isfinite(values.to_numpy())]
         if finite.size and np.abs(finite).max() >= 2.0**exact_bits:
             raise ValueError(
@@ -258,10 +275,82 @@ def _normalize_label_column(labels: "pd.Series", name: str) -> "pd.Series":
     return labels
 
 
+def _stated_value(label: Any) -> Any:
+    """The exact number a raw label states, or ``None`` when it states none
+    (a missing value, or text that is not a plain number)."""
+    if label is None or label is pd.NA or label is pd.NaT:
+        return None
+    if isinstance(label, str):
+        try:
+            return exact_label(Fraction(label.strip()))
+        except (ValueError, ZeroDivisionError):
+            return None
+    try:
+        value = exact_label(label)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if isinstance(value, float) and np.isnan(value):
+        return None
+    return value
+
+
+def _require_labels_preserved(original: "pd.Series", converted: "pd.Series", name: str) -> None:
+    """Refuse a label column that the conversion to ``int64``/``float64``
+    did not carry over faithfully.
+
+    NumPy and pandas integer and floating columns are dealt with where they
+    are converted (``_normalize_label_column``: integers widen exactly, narrow
+    floats are exact in ``float64``, wide ones are checked there). This covers
+    everything else that reaches the estimator as numbers: object columns of
+    Python integers, ``Decimal`` or mixed values, text, and their Arrow-backed
+    forms. Two rules, checked on the distinct labels:
+
+    - a binary number (an ``int`` or a ``float``) keeps its exact value;
+    - two labels that state different numbers do not become the same one.
+      Decimal text and ``Decimal`` values are otherwise read as the nearest
+      ``float64``, as a decimal literal is.
+    """
+    dtype = original.dtype
+    if (
+        pd.api.types.is_integer_dtype(dtype)
+        or pd.api.types.is_bool_dtype(dtype)
+        or pd.api.types.is_float_dtype(dtype)
+        or converted.dtype not in (np.dtype(np.int64), np.dtype(np.float64))
+    ):
+        return
+    pairs = pd.DataFrame(
+        {"raw": original.astype(object).to_numpy(), "label": converted.to_numpy()}
+    ).drop_duplicates()
+    stated_by_label: Dict[Any, Any] = {}
+    raw_by_label: Dict[Any, Any] = {}
+    for raw, label in zip(pairs["raw"], pairs["label"]):
+        stated = _stated_value(raw)
+        if stated is None or (isinstance(label, float) and np.isnan(label)):
+            continue
+        binary = isinstance(raw, (int, float, np.integer, np.floating))
+        if binary and stated != exact_label(label):
+            raise ValueError(
+                f"Column '{name}' holds the label {raw!r}, which neither int64 nor "
+                "float64 represents exactly; converting it would change the period "
+                "or cohort it stands for. Use labels that fit one of those types."
+            )
+        key = label.item() if hasattr(label, "item") else label
+        if key in stated_by_label and stated_by_label[key] != stated:
+            raise ValueError(
+                f"Column '{name}' holds the distinct labels {raw_by_label[key]!r} and "
+                f"{raw!r}, which both become {key!r} as float64; converting them would "
+                "merge two periods or cohorts. Use labels that float64 tells apart."
+            )
+        stated_by_label.setdefault(key, stated)
+        raw_by_label.setdefault(key, raw)
+
+
 def _normalize_label_columns(
     time_labels: "pd.Series", cohort_labels: "pd.Series", time_name: str, cohort_name: str
 ) -> Tuple["pd.Series", "pd.Series"]:
-    """Both label columns as ``int64`` or ``float64`` (``_normalize_label_column``).
+    """Both label columns as ``int64`` or ``float64`` (``_normalize_label_column``),
+    each label standing for the number it stood for on entry
+    (``_require_labels_preserved``).
 
     Nothing more is needed for correctness: every difference and every
     cross-column comparison of labels the estimator makes goes through
@@ -270,10 +359,19 @@ def _normalize_label_columns(
     arithmetic is therefore exact by construction, for any mix of the two
     dtypes and for fractional labels, with no condition on magnitudes to check.
     """
-    return (
-        _normalize_label_column(pd.to_numeric(time_labels), time_name),
-        _normalize_label_column(pd.to_numeric(cohort_labels), cohort_name),
-    )
+    normalized = []
+    for labels, name in ((time_labels, time_name), (cohort_labels, cohort_name)):
+        converted = _normalize_label_column(pd.to_numeric(labels), name)
+        if converted.dtype == object:
+            # pandas left numbers it has no dtype for as objects (Python
+            # integers beyond 64 bits, Arrow decimals)
+            try:
+                converted = converted.astype(np.float64)
+            except (TypeError, ValueError, OverflowError):
+                pass
+        _require_labels_preserved(labels, converted, name)
+        normalized.append(converted)
+    return normalized[0], normalized[1]
 
 
 def _label_like(value: Any, like: Any) -> Any:
@@ -703,12 +801,12 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             raise ValueError(f"Missing columns: {missing}")
 
         df = data.copy()
-        df[time] = pd.to_numeric(df[time])
-        df[first_treat] = pd.to_numeric(df[first_treat])
         # Labels are differenced and compared across the two columns below
         # (g - anticipation, g - 1 - anticipation, t - g). Each column is put in
-        # int64 or float64 here; the arithmetic itself is done exactly, by the
-        # utils.exact_label helpers, at every site.
+        # int64 or float64 here, from the labels as the caller passed them so
+        # that a conversion that would change or merge labels is refused; the
+        # arithmetic itself is done exactly, by the utils.exact_label helpers,
+        # at every site.
         df[time], df[first_treat] = _normalize_label_columns(
             df[time], df[first_treat], time, first_treat
         )

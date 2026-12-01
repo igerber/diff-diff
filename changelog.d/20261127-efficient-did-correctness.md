@@ -50,7 +50,11 @@
   included, are unaffected. `aggregate("total")` counts the cells its ATT was
   built from, which a fit now records. A floating-point label column beyond its dtype's exact integer
   range (`2**53` for `float64`, `2**24` for `float32`) raises a `ValueError`,
-  as does a missing or infinite period label.
+  as does a missing or infinite period label. So does any label column whose
+  conversion to `int64`/`float64` would change a label or merge two of them:
+  extended-precision (`np.longdouble`) values `float64` cannot represent, and
+  object, text or `Decimal` columns in which two different numbers become the
+  same `float64`. Such a fit used to go ahead on the merged labels.
 - **`EfficientDiD.hausman_pretest` no longer depends on PT-All being exactly
   efficient in the sample.** The variance of the PT-Post minus PT-All contrast
   is now estimated from the paired influence-function differences, the
@@ -112,13 +116,18 @@
   with no pre-treatment period contributes no cells under PT-All. Results and
   design locks saved by an earlier release keep their old numbers until they
   are refitted or re-run.
-- **`aggregate("total")` on an `EfficientDiD` result saved by an earlier release
-  can now ask for a refit.** Such a result has no record of the cells its
-  overall ATT was built from. With ordinary labels (integer periods and cohorts,
-  or float labels of a single dtype without anticipation) the earlier release's
-  label arithmetic was exact and the total is unchanged. With fractional labels
-  and `anticipation > 0`, labels of mixed precision that do not all fit the
-  narrowest one, or labels near the limits of their dtype, which cells were
-  selected depended on the NumPy version that ran the fit; the total then raises
-  a `ValueError` instead of scaling the saved estimates by a count that might
-  be wrong.
+- **Post-fit aggregation of an `EfficientDiD` result saved by an earlier
+  release can now ask for a refit.** Such a result has no record of the cells
+  its estimates were built from, and `aggregate("total")`, `aggregate("group")`
+  and `aggregate("event_study")` (analytical or bootstrap replay) have to decide
+  that from the labels. With integer period and cohort labels of ordinary size
+  the earlier release's label arithmetic was exact and nothing changes. With
+  fractional labels and `anticipation > 0`, labels of mixed precision that do
+  not all fit the narrowest one, or labels near the limits of their dtype, which
+  cells were selected depended on the NumPy version that ran the fit; those
+  three levels then raise a `ValueError` instead of reporting an aggregate that
+  might be built from other cells than the estimates stored beside it. The
+  event study also asks for a refit for any fractional labels (its horizons
+  were truncations of rounded differences); the total and the group aggregation
+  of single-dtype fractional labels without anticipation are unchanged.
+  `aggregate("simple")` always relays the stored row.

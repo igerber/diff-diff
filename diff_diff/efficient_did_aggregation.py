@@ -152,6 +152,29 @@ def _survives_in(label: Any, float_type: Any) -> bool:
     return float(converted) == float(label)
 
 
+def _narrowest_float_type(labels: List[Any]) -> Any:
+    """The floating type with the fewest mantissa bits among ``labels`` (a
+    Python ``float`` counts as ``float64``), or ``None`` without any float."""
+    narrowest = None
+    for label in labels:
+        if isinstance(label, np.floating):
+            candidate: Any = type(label)
+        elif isinstance(label, float):
+            candidate = np.float64
+        else:
+            continue
+        if narrowest is None or np.finfo(candidate).nmant < np.finfo(narrowest).nmant:
+            narrowest = candidate
+    return narrowest
+
+
+def _narrowest_float_bits(labels: List[Any]) -> int:
+    """Bits of integer magnitude the narrowest floating type among ``labels``
+    holds exactly; 53 without any float."""
+    narrowest = _narrowest_float_type(labels)
+    return 53 if narrowest is None else int(np.finfo(narrowest).nmant) + 1
+
+
 def native_selection_was_exact(cells: List[Tuple[Any, Any]], anticipation: int) -> bool:
     """Whether ``t >= g - anticipation``, evaluated natively on these labels, is
     certain to have given the exact answer under any NumPy.
@@ -175,17 +198,7 @@ def native_selection_was_exact(cells: List[Tuple[Any, Any]], anticipation: int) 
       (``2**11`` for ``float16``, ``2**24`` for ``float32``), and an unsigned
       cohort not below ``anticipation``.
     """
-    labels = [label for cell in cells for label in cell]
-    narrowest = None
-    for label in labels:
-        if isinstance(label, np.floating):
-            candidate: Any = type(label)
-        elif isinstance(label, float):
-            candidate = np.float64
-        else:
-            continue
-        if narrowest is None or np.finfo(candidate).nmant < np.finfo(narrowest).nmant:
-            narrowest = candidate
+    narrowest = _narrowest_float_type([label for cell in cells for label in cell])
     float_bits = 53 if narrowest is None else int(np.finfo(narrowest).nmant) + 1
 
     for g, t in cells:
@@ -210,6 +223,92 @@ def native_selection_was_exact(cells: List[Tuple[Any, Any]], anticipation: int) 
     return True
 
 
+def native_differences_were_exact(cells: List[Tuple[Any, Any]]) -> bool:
+    """Whether ``int(t - g)``, evaluated natively on these labels, is certain
+    to have given the exact relative-time bucket under any NumPy.
+
+    The companion of ``native_selection_was_exact`` for the event-study
+    horizons, and a sufficient condition in the same spirit. On top of every
+    label keeping its value in the narrowest floating type present, the
+    difference itself must not round, overflow or wrap:
+
+    - both labels integral (a rounded difference of fractional labels can land
+      on an integer the exact difference lies just short of, which moves the
+      cell one horizon);
+    - ``|t| + |g| + 1`` below ``2**53``, below what either label's own type
+      holds exactly and below what the narrowest floating type holds exactly;
+    - no unsigned label in a cell with ``t < g``, where the difference wraps.
+    """
+    if not native_selection_was_exact(cells, 0):
+        return False
+    float_bits = _narrowest_float_bits([label for cell in cells for label in cell])
+    for g, t in cells:
+        bits = 53
+        for label in (g, t):
+            if not (isinstance(label, (int, np.integer)) or float(label).is_integer()):
+                return False
+            label_bits = _exact_integer_bits(label)
+            assert label_bits is not None  # native_selection_was_exact checked
+            bits = min(bits, label_bits)
+        if abs(int(g)) + abs(int(t)) + 1 >= 2 ** min(bits, float_bits):
+            return False
+        unsigned = isinstance(g, np.unsignedinteger) or isinstance(t, np.unsignedinteger)
+        if unsigned and int(t) < int(g):
+            return False
+    return True
+
+
+def require_reproducible_saved_labels(
+    group_time_effects: Dict[Tuple[Any, Any], Dict[str, Any]],
+    anticipation: int,
+    level: str,
+    *,
+    cells: Optional[List[Tuple[Any, Any]]] = None,
+) -> None:
+    """Refuse a post-fit aggregation that could not reproduce the saved fit.
+
+    For a kit with no ``overall_cells`` record, that is, a result saved before
+    label arithmetic was made exact. Every stored estimate of such a result
+    (the overall ATT, the group and event-study effects) was built with native
+    label arithmetic: ``t >= g - anticipation`` chose the post-treatment cells
+    and ``int(t - g)`` the event-study horizon. Post-fit aggregation now makes
+    both decisions exactly. When the native arithmetic was certainly exact
+    (``native_selection_was_exact``, and for horizons
+    ``native_differences_were_exact``) the two agree and nothing changes;
+    integer period and cohort labels of ordinary size, which almost every
+    panel has, are in this case.
+
+    For other labels (fractional ones with anticipation, or fractional ones at
+    all for the event study; labels of mixed precision that do not all fit the
+    narrowest floating type among them; labels near the limits of their dtype)
+    the historical verdict on a cell depended on the label types and on the
+    NumPy that ran the fit. It is not reconstructed: an aggregate recomputed
+    under the exact rule could be built from other cells than the estimates
+    stored beside it (``aggregate("simple")`` relaying an ATT of 2 next to a
+    group effect of 3 for the same single cohort, in a probe). A ``ValueError``
+    asks for a refit instead. This is the one gate for every level that reads
+    labels: ``"total"``, ``"group"`` and ``"event_study"``, analytical or
+    bootstrap replay.
+    """
+    if cells is None:
+        cells = list(group_time_effects)
+    exact = native_selection_was_exact(cells, anticipation)
+    if exact and level == "event_study":
+        exact = native_differences_were_exact(cells)
+    if exact:
+        return
+    raise ValueError(
+        f"aggregate({level!r}) has to decide, from the period and cohort labels, "
+        "which group-time cells enter each estimate. This result was saved by an "
+        "earlier release, which made those decisions with native label arithmetic "
+        "and did not record them. For its labels (fractional labels, labels of "
+        "mixed precision such as a Python float next to float32 labels, or labels "
+        "near the limits of their dtype) that arithmetic depended on the NumPy "
+        "version, so the cells behind the saved estimates cannot be identified "
+        f"with certainty. Refit the model to obtain the {level} aggregation."
+    )
+
+
 def recover_overall_att_cells(
     group_time_effects: Dict[Tuple[Any, Any], Dict[str, Any]], anticipation: int
 ) -> List[Tuple[Any, Any]]:
@@ -217,34 +316,15 @@ def recover_overall_att_cells(
 
     Results saved before fits recorded ``overall_cells`` selected the
     post-anticipation cells with native label arithmetic. When that arithmetic
-    was certainly exact (``native_selection_was_exact``: no label changes when
-    converted to another label's type, and the subtraction neither rounds,
-    overflows nor wraps), the stored ATT was built from exactly the cells the
-    exact rule selects, and those are returned. Integer period and cohort
-    labels of ordinary size, which almost every panel has, are in this case.
-
-    For other labels (fractional ones with anticipation, labels of mixed
-    precision that do not all fit the narrowest floating type among them,
-    labels near the limits of their dtype) the historical verdict on a cell at
-    the cut-off depended on the label types and on the NumPy that ran the fit.
-    It is not reconstructed: the saved result's ATT, standard error and interval
-    may belong to a set of cells that can no longer be identified with
-    certainty, and scaling them by a count that might be another set's would be
-    silently wrong. A ``ValueError`` asks for a refit instead.
+    was certainly exact the stored ATT was built from exactly the cells the
+    exact rule selects, and those are returned; otherwise a ``ValueError`` asks
+    for a refit (``require_reproducible_saved_labels``, which holds the rule
+    and its reasons).
     """
     cells = [
         gt for gt in group_time_effects if np.isfinite(float(group_time_effects[gt]["effect"]))
     ]
-    if not native_selection_was_exact(cells, anticipation):
-        raise ValueError(
-            "aggregate('total') needs the group-time cells the overall ATT was built "
-            "from. This result was saved by an earlier release, which did not record "
-            "them, and for its period and cohort labels (fractional labels with "
-            "anticipation, labels of mixed precision such as a Python float next to "
-            "float32 labels, or labels near the limits of their dtype) that release's "
-            "label arithmetic depended on the NumPy version, so the cells cannot be "
-            "identified with certainty. Refit the model to obtain the total."
-        )
+    require_reproducible_saved_labels(group_time_effects, anticipation, "total", cells=cells)
     return overall_att_cells(group_time_effects, anticipation)
 
 

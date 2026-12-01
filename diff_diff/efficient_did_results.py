@@ -26,6 +26,7 @@ from diff_diff.bootstrap_utils import (
 from diff_diff.efficient_did_aggregation import (
     _EfficientAggregationMixin,
     recover_overall_att_cells,
+    require_reproducible_saved_labels,
 )
 from diff_diff.efficient_did_bootstrap import EfficientDiDBootstrapMixin
 from diff_diff.results import _format_survey_block, _get_significance_stars
@@ -387,6 +388,15 @@ class EfficientDiDResults(BaseResults, AggregationMixin):
             return self._aggregate_simple_result(kit)
         if level == "total":
             return self._aggregate_total_result(kit)
+        # A kit saved by an earlier release (no record of the overall ATT's
+        # cells) had its stored estimates built with native label arithmetic.
+        # The recompute below, bootstrap replay included, decides cell
+        # membership and horizons exactly; it runs only when the two certainly
+        # agree, and asks for a refit otherwise.
+        if kit.bookkeeping.get("overall_cells") is None:
+            require_reproducible_saved_labels(
+                kit.bookkeeping["group_time_effects"], kit.anticipation, level
+            )
         boot_replay = None
         if self.bootstrap_results is not None:
             spec = getattr(kit, "bootstrap", None)

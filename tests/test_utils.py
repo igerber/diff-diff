@@ -2235,6 +2235,26 @@ class TestRoundoffStandardErrorHelpers:
         assert outcome_scale([]) == 0.0
         assert outcome_scale([np.nan, np.inf]) == 0.0
 
+    def test_outcome_scale_reads_large_panels_in_blocks(self, monkeypatch):
+        """The scan is blocked so its temporaries do not grow with the panel;
+        the answer is the one-pass answer whatever the block size."""
+        import diff_diff.utils as utils
+
+        rng = np.random.default_rng(0)
+        wide = rng.normal(size=(1001, 7)) * 5.0
+        wide[3, 2], wide[5, 1], wide[10, 0] = np.nan, -np.inf, 1e9
+        weights = np.ones(1001)
+        weights[10] = 0.0
+        kept = wide[weights > 0]
+        expected = float(np.abs(kept[np.isfinite(kept)]).max())
+        for block in (1, 7, 50, 1 << 16):
+            monkeypatch.setattr(utils, "_OUTCOME_SCALE_BLOCK", block)
+            assert utils.outcome_scale(wide, weights) == expected
+            assert utils.outcome_scale(wide) == 1e9
+            assert utils.outcome_scale(wide[:, 0]) == 1e9
+        assert utils.outcome_scale(np.zeros((0, 3))) == 0.0
+        assert utils.outcome_scale(-3.0) == 3.0
+
     def test_outcome_scale_ignores_zero_weight_units(self):
         from diff_diff.utils import outcome_scale
 
@@ -2306,6 +2326,37 @@ class TestExactLabelArithmetic:
         assert exact_label(0.1) == Fraction(0.1) and exact_label(0.1) != Fraction(1, 10)
         assert exact_label(np.inf) == np.inf
         assert exact_label(True) == 1
+
+    def test_exact_label_keeps_every_floating_width(self):
+        """Narrow floats are exact in a Python float; ``np.longdouble`` is not
+        where it is extended precision, so the ratio comes from the label."""
+        from fractions import Fraction
+
+        from diff_diff.utils import exact_label
+
+        assert exact_label(np.float32(0.1)) == Fraction(float(np.float32(0.1)))
+        assert exact_label(np.float16(0.2)) == Fraction(float(np.float16(0.2)))
+        assert exact_label(np.float32(7.0)) == 7 and isinstance(exact_label(np.float32(7.0)), int)
+        assert exact_label(np.float32(np.inf)) == np.inf
+        assert exact_label(np.longdouble(0.5)) == Fraction(1, 2)
+        one = np.longdouble(1)
+        above = np.nextafter(one, np.longdouble(2))
+        expected = 1 + Fraction(1, 2 ** int(np.finfo(np.longdouble).nmant))
+        assert exact_label(above) == expected  # not 1, whatever the platform width
+
+    def test_exact_label_takes_rationals_at_their_own_value(self):
+        from decimal import Decimal
+        from fractions import Fraction
+
+        from diff_diff.utils import event_time_bucket, exact_label
+
+        assert exact_label(Decimal("0.1")) == Fraction(1, 10)
+        assert exact_label(Decimal("3")) == 3 and isinstance(exact_label(Decimal("3")), int)
+        assert exact_label(Fraction(7, 2)) == Fraction(7, 2)
+        assert exact_label(Fraction(4, 2)) == 2 and isinstance(exact_label(Fraction(4, 2)), int)
+        assert exact_label(Decimal("Infinity")) == np.inf
+        # float() would have rounded this onto 2 and moved the cell a horizon
+        assert event_time_bucket(Decimal("1.99999999999999999999"), 1) == (0, True)
 
     def test_differences_that_native_arithmetic_rounds(self):
         from diff_diff.utils import event_time_bucket, label_minus

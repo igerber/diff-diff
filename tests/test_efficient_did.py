@@ -9,6 +9,7 @@ Organized into tiers:
 """
 
 import warnings
+from decimal import Decimal
 
 import numpy as np
 import pandas as pd
@@ -959,6 +960,225 @@ class TestLargeIntegerLabels:
 
         cells = [(g, t) for t in periods]
         assert native_selection_was_exact(cells, anticipation) is expected
+
+    @staticmethod
+    def _one_cohort_panel(cohort, periods, seed, n=120):
+        rng = np.random.default_rng(seed)
+        rows = []
+        for i in range(n):
+            g = cohort if i < n // 2 else 0 * cohort
+            for k, t in enumerate(periods):
+                rows.append(
+                    {"unit": i, "time": t, "first_treat": g, "y": rng.normal() + 3.0 * (k >= 2)}
+                )
+        return pd.DataFrame(rows)
+
+    @pytest.mark.parametrize("n_bootstrap", [0, 49], ids=["analytical", "bootstrap"])
+    @pytest.mark.parametrize("level", ["group", "event_study"])
+    def test_recomputed_levels_of_a_saved_result_with_inexact_labels_ask_for_a_refit(
+        self, level, n_bootstrap
+    ):
+        """Cohort 0.1 with one anticipation period and a period at -0.9: the
+        earlier release's ``t >= g - 1`` counted that period (0.1 - 1 rounds
+        onto it), the exact rule does not. Recomputing the group effect from the
+        saved cells would average another set than the saved overall ATT did
+        (3 beside a relayed 2 in the probe), so it is refused, for the
+        analytical path and for the bootstrap replay; the relay still answers."""
+        import pickle
+
+        df = self._one_cohort_panel(0.1, (-2.0, -0.9, 0.1, 1.1), seed=1)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            res = EfficientDiD(anticipation=1, n_bootstrap=n_bootstrap, seed=5).fit(df, **_KW)
+            fresh = res.aggregate(level).to_dataframe()
+        assert len(fresh)  # a fit made now aggregates
+        res = self._saved_by_an_earlier_release(res, (np.float64, np.float64))
+        res = pickle.loads(pickle.dumps(res))  # as loaded from disk
+        with pytest.raises(ValueError, match=f"Refit the model to obtain the {level}"):
+            res.aggregate(level)
+        simple = res.aggregate("simple").to_dataframe().iloc[0]
+        assert simple["att"] == res.att and simple["se"] == res.se
+
+    @pytest.mark.parametrize("n_bootstrap", [0, 49], ids=["analytical", "bootstrap"])
+    def test_event_study_of_a_saved_result_with_fractional_labels_asks_for_a_refit(
+        self, n_bootstrap
+    ):
+        """No anticipation, one dtype: ``t >= g`` was exact, so the group
+        aggregation of a saved result is unchanged. The horizons were
+        ``int(t - g)`` on rounded differences, which is not certain to be the
+        exact bucket, so the event study asks for a refit."""
+        import pickle
+
+        df = self._one_cohort_panel(0.1, (-2.0, -0.9, 0.1, 1.1), seed=2)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            res = EfficientDiD(n_bootstrap=n_bootstrap, seed=5).fit(df, **_KW)
+            fresh = res.aggregate("group").to_dataframe()
+            res = self._saved_by_an_earlier_release(res, (np.float64, np.float64))
+            res = pickle.loads(pickle.dumps(res))
+            saved = res.aggregate("group").to_dataframe()
+            with pytest.raises(ValueError, match="Refit the model to obtain the event_study"):
+                res.aggregate("event_study")
+        pd.testing.assert_frame_equal(saved, fresh)
+
+    @pytest.mark.parametrize("n_bootstrap", [0, 49], ids=["analytical", "bootstrap"])
+    @pytest.mark.parametrize("anticipation", [0, 1])
+    def test_recomputed_levels_of_a_saved_result_with_integer_labels_are_unchanged(
+        self, anticipation, n_bootstrap
+    ):
+        """Integer labels of ordinary size have one historical answer, so a
+        saved result aggregates exactly as a fresh fit does."""
+        import pickle
+
+        df = self._shifted(0)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            res = EfficientDiD(anticipation=anticipation, n_bootstrap=n_bootstrap, seed=5).fit(
+                df, **_KW
+            )
+            fresh = {
+                level: res.aggregate(level).to_dataframe() for level in ("group", "event_study")
+            }
+            res = self._saved_by_an_earlier_release(res, (np.int64, np.int64))
+            res = pickle.loads(pickle.dumps(res))
+            for level, expected in fresh.items():
+                pd.testing.assert_frame_equal(res.aggregate(level).to_dataframe(), expected)
+
+    @pytest.mark.parametrize(
+        "g,periods,expected",
+        [
+            (np.int64(5), [np.int64(k) for k in range(1, 9)], True),
+            (np.float64(5.0), [np.float64(k) for k in range(1, 9)], True),
+            (np.float32(2020.0), [np.float32(k) for k in range(2015, 2024)], True),
+            (np.int64(5), [np.float32(k) for k in (3.0, 5.0, 7.0)], True),
+            (np.uint64(2), [np.uint64(k) for k in (2, 3, 4)], True),
+            (np.int8(3), [np.int8(k) for k in (-3, 0, 3)], True),
+            # fractional labels: a rounded difference need not truncate as the
+            # exact one does
+            (np.float64(0.1), [np.float64(-0.9), np.float64(0.1), np.float64(1.1)], False),
+            (np.float64(0.5), [np.float64(1.5), np.float64(2.5)], False),
+            # an unsigned difference below zero wraps around
+            (np.uint64(3), [np.uint64(k) for k in (1, 3, 4)], False),
+            # the difference leaves the label type's exact range
+            (np.int8(100), [np.int8(k) for k in (-100, 100)], False),
+            (np.float32(2.0**23), [np.float32(-(2.0**23)), np.float32(2.0**23)], False),
+            (np.int64(2**52), [np.int64(-(2**52)), np.int64(2**52)], False),
+            # a label that changes in the narrowest floating type present
+            (np.int64(2**24 + 1), [np.float32(2.0**24), np.float32(2.0**24 + 2)], False),
+        ],
+    )
+    def test_when_historical_relative_times_were_certainly_exact(self, g, periods, expected):
+        from diff_diff.efficient_did_aggregation import native_differences_were_exact
+
+        assert native_differences_were_exact([(g, t) for t in periods]) is expected
+
+    @staticmethod
+    def _labelled_panel(cohorts, periods=(0, 1, 2, 3), seed=9):
+        """30 units per cohort label, in the given order; the last is never treated."""
+        rng = np.random.default_rng(seed)
+        rows = []
+        for i in range(30 * len(cohorts)):
+            for t in periods:
+                rows.append(
+                    {"unit": i, "time": t, "first_treat": cohorts[i // 30], "y": rng.normal()}
+                )
+        return pd.DataFrame(rows).astype({"first_treat": object, "time": object})
+
+    @pytest.mark.parametrize(
+        "cohorts,periods,column,match",
+        [
+            # two cohorts one part in 1e20 apart: the same float64
+            (
+                (Decimal("2.00000000000000000001"), Decimal("2"), Decimal("0")),
+                (0, 1, 2, 3),
+                "first_treat",
+                "both become 2.0",
+            ),
+            (("2.00000000000000000001", "2", "0"), (0, 1, 2, 3), "first_treat", "both become 2.0"),
+            # the same for two periods
+            ((2, 3, 0), ("0", "1", "1.00000000000000000001", "3"), "time", "both become 1.0"),
+            # Python integers beyond 64 bits that float64 rounds
+            ((2**70 + 1, 2**70, 0), (0, 1, 2, 3), "first_treat", "represents exactly"),
+            # an integer above 2**53 in a column pandas reads as float64
+            ((2**53 + 1, 2.5, 0), (0, 1, 2, 3), "first_treat", "magnitude 2\\*\\*53 or more"),
+        ],
+        ids=["decimal", "text", "text-periods", "big-integers", "mixed-objects"],
+    )
+    def test_labels_that_the_conversion_would_merge_or_change_raise(
+        self, cohorts, periods, column, match
+    ):
+        """Object, text and ``Decimal`` label columns are read as numbers. Two
+        labels that state different numbers must not become one cohort or one
+        period, and a binary number must keep its value; the fit used to go
+        ahead on the merged labels (one cohort where the data had two)."""
+        df = self._labelled_panel(cohorts, periods)
+        with pytest.raises(ValueError, match=f"'{column}'.*{match}"):
+            EfficientDiD().fit(df, **_KW)
+
+    @pytest.mark.parametrize(
+        "cohorts,periods",
+        [
+            ((Decimal("2"), Decimal("3"), Decimal("0")), (0, 1, 2, 3)),
+            (("2", "3.0", "0"), ("0", "1", "2", "3")),
+            # one number written two ways is one label
+            (("2", 2, 0), (0, 1, 2, 3)),
+            (("2", "3", "inf"), (0, 1, 2, 3)),
+        ],
+        ids=["decimal", "text", "same-number", "text-inf"],
+    )
+    def test_number_like_labels_fit_as_their_numeric_columns(self, cohorts, periods):
+        """Decimal and text labels that ``float64`` tells apart are read as the
+        numbers they state, and the fit is the numeric column's fit."""
+        df = self._labelled_panel(cohorts, periods)
+        numeric = df.assign(
+            time=pd.to_numeric(df["time"]),
+            first_treat=[float(g) for g in df["first_treat"]],
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            res = EfficientDiD().fit(df, **_KW)
+            ref = EfficientDiD().fit(numeric, **_KW)
+        assert res.att == ref.att and res.se == ref.se
+        assert [float(g) for g in res.groups] == [float(g) for g in ref.groups]
+
+    def test_extended_precision_labels_that_float64_would_merge_raise(self):
+        """Where ``np.longdouble`` is wider than ``float64``, 1 and the next
+        ``longdouble`` above it are two cohorts that the conversion to
+        ``float64`` would make one, treating the later cohort a period early."""
+        if np.finfo(np.longdouble).nmant <= np.finfo(np.float64).nmant:
+            pytest.skip("np.longdouble is float64 on this platform")
+        one = np.longdouble(1)
+        above = np.nextafter(one, np.longdouble(2))
+        assert above != one and float(above) == float(one)  # the premise
+        rng = np.random.default_rng(8)
+        units = np.repeat(np.arange(90), 3)
+        cohort = np.where(units < 30, one, np.where(units < 60, above, np.longdouble(0)))
+        df = pd.DataFrame(
+            {
+                "unit": units,
+                "time": np.tile(np.arange(3), 90),
+                "first_treat": cohort.astype(np.longdouble),
+                "y": rng.normal(size=270),
+            }
+        )
+        # (pandas itself hashes these as float64, so count with NumPy)
+        assert len(np.unique(df["first_treat"].to_numpy())) == 3
+        with pytest.raises(ValueError, match="float64 cannot represent exactly"):
+            EfficientDiD().fit(df, **_KW)
+        with pytest.raises(ValueError, match="float64 cannot represent exactly"):
+            EfficientDiD().fit(df.assign(time=df["time"].astype(np.longdouble) + above), **_KW)
+
+    def test_extended_precision_labels_that_float64_holds_are_accepted(self):
+        """A ``longdouble`` column whose labels are all ``float64`` numbers
+        loses nothing in the conversion and fits as the ``float64`` column."""
+        df = self._shifted(0)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            base = EfficientDiD().fit(df.astype({"time": float, "first_treat": float}), **_KW)
+            wide = EfficientDiD().fit(
+                df.astype({"time": np.longdouble, "first_treat": np.longdouble}), **_KW
+            )
+        assert wide.att == base.att and wide.se == base.se
 
     def test_total_of_a_saved_result_with_large_integer_labels_is_unchanged(self):
         """Integer labels have one historical selection: nothing to decide."""

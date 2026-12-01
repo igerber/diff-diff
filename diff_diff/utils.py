@@ -7,6 +7,7 @@ import math
 import os
 import warnings
 from dataclasses import dataclass, field
+from decimal import Decimal
 from fractions import Fraction
 from typing import Any, Dict, Iterable, List, Literal, Optional, Tuple, Union
 
@@ -383,7 +384,9 @@ def exact_label(label):
     ``int`` for an integral label (any integer dtype, or a float holding an
     integer), ``fractions.Fraction`` for a fractional one (a float is a dyadic
     rational, so the conversion loses nothing), and the float itself for
-    ``inf`` (the never-treated sentinel). Differences and comparisons of these
+    ``inf`` (the never-treated sentinel). Floats of every width are taken at
+    their own value (``np.longdouble`` included, which ``float()`` would
+    round), and so are ``Fraction`` and ``decimal.Decimal`` labels. Differences and comparisons of these
     are exact whatever dtypes the labels came in, which native arithmetic on
     the labels is not: ``7 - (-2**53 + 2)`` rounds in ``float64``, an ``int64``
     label above ``2**53`` is rounded when it meets a float, and ``(g - 1) - a``
@@ -391,6 +394,22 @@ def exact_label(label):
     """
     if isinstance(label, (bool, np.bool_, int, np.integer)):
         return int(label)
+    if isinstance(label, np.floating) and not isinstance(label, float):
+        # float16/float32 and extended precision (np.longdouble, wider than a
+        # Python float on some platforms): take the ratio from the label
+        # itself, since float() would round the wide ones.
+        if not np.isfinite(label):
+            return float(label)
+        numerator, denominator = label.as_integer_ratio()
+        if denominator == 1:
+            return int(numerator)
+        return Fraction(int(numerator), int(denominator))
+    if isinstance(label, (Fraction, Decimal)):
+        # exact rationals in their own right; float() would round them
+        if isinstance(label, Decimal) and not label.is_finite():
+            return float(label)
+        exact = Fraction(label)
+        return int(exact) if exact.denominator == 1 else exact
     value = float(label)
     if not np.isfinite(value):
         return value
@@ -437,6 +456,10 @@ def matching_period(target, periods):
 ROUNDOFF_SE_RTOL = 1e4 * float(np.finfo(np.float64).eps)
 
 
+#: Entries ``outcome_scale`` reads per block.
+_OUTCOME_SCALE_BLOCK = 1 << 16
+
+
 def outcome_scale(values, unit_weights=None) -> float:
     """Largest finite magnitude among the outcomes that carry weight: the scale
     that floating-point residue in statistics computed from them is
@@ -447,10 +470,26 @@ def outcome_scale(values, unit_weights=None) -> float:
     contribute to no estimate and must not set the scale.
     """
     arr = np.asarray(values, dtype=float)
-    if unit_weights is not None:
-        arr = arr[np.asarray(unit_weights) > 0]
-    finite = arr[np.isfinite(arr)]
-    return float(np.abs(finite).max()) if finite.size else 0.0
+    weights = None if unit_weights is None else np.asarray(unit_weights)
+    # Blocks of rows bound the temporaries (a mask and two reductions per
+    # block) whatever the panel size; the scale is max(|min|, |max|) over the
+    # finite entries, so no array of magnitudes is built.
+    if arr.size == 0:
+        return 0.0
+    rows = arr.reshape(arr.shape[0], -1) if arr.ndim else arr.reshape(1, 1)
+    block = max(1, _OUTCOME_SCALE_BLOCK // max(1, rows.shape[1]))
+    scale = 0.0
+    for start in range(0, rows.shape[0], block):
+        chunk = rows[start : start + block]
+        if weights is not None:
+            chunk = chunk[weights[start : start + block] > 0]
+        keep = np.isfinite(chunk)
+        if not keep.any():
+            continue
+        low = float(np.min(chunk, where=keep, initial=np.inf))
+        high = float(np.max(chunk, where=keep, initial=-np.inf))
+        scale = max(scale, abs(low), abs(high))
+    return scale
 
 
 def se_is_roundoff(se, scale, n, rtol=None) -> bool:
