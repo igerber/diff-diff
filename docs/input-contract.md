@@ -63,8 +63,8 @@ These clauses cover the time column and the cohort column (`first_treat` or equi
 cohort column and form `t - g`, event-time horizons or an `anticipation` window. A fit path
 that only sorts the time labels and matches them against periods the caller names
 (`post_periods`, `reference_period`), such as the event-study mode of `TwoWayFixedEffects`,
-is outside IC-10 to IC-14. It keeps its existing support for any orderable label type,
-including `datetime64` and `Period`. String labels are sorted lexically on such a path,
+is outside IC-10 to IC-14. It keeps its existing support for integer, `datetime64`, `Period`
+and string labels. String labels are sorted lexically on such a path,
 an assumption REGISTRY.md documents under `HonestDiD` ("Note (string calendar labels)").
 
 | ID | Clause | Status |
@@ -132,7 +132,7 @@ boundary rather than by per-estimator guards.
 | IC-11 | the other 4 cohort-based estimators probed | Labels above `2**53` are fitted correctly today; refusal is a temporary tightening until label mapping lands | - |
 | IC-12 | `ImputationDiD`, `TwoStageDiD` | `datetime64` time with `NaT` never-treated units: those units are read as always-treated and a different estimate is returned | Warned, misleadingly |
 | IC-13 | 6 of the 7 cohort-based estimators probed | String years are accepted and fitted (`WooldridgeDiD` raises a `TypeError`) | Yes |
-| IC-14 | all fit paths in scope | No general warning on uneven spacing; `YYYYQ`-style labels give wrong horizons and anticipation windows. (estimator-specific handling of missing periods, such as the complete-window rule of `StackedDiD`, is separate and documented in REGISTRY.md) | Yes |
+| IC-14 | the 7 cohort-based estimators probed, under default settings | No general warning on uneven spacing; `YYYYQ`-style labels give wrong horizons and anticipation windows. (estimator-specific handling of missing periods, such as the complete-window rule of `StackedDiD`, is separate and documented in REGISTRY.md) | Yes |
 | IC-15 | `ImputationDiD`, `TwoStageDiD` | `NaN` cohort is read as never-treated | Yes |
 | IC-15 | `WooldridgeDiD` | `NaN` cohort is filled with 0 | Warned |
 | IC-15 | `CallawaySantAnna`, `SunAbraham`, `ImputationDiD`, `EfficientDiD` (the 4 checked) | A cohort that adopts at label `0` is read as never-treated, including when the never-treated units are marked `+inf`: 20 treated units joined the comparison group and the ATT changed | Yes |
