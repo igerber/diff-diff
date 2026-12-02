@@ -6,6 +6,7 @@ to_dataframe(), and significance properties.
 """
 
 import dataclasses
+import warnings
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
@@ -22,7 +23,10 @@ from diff_diff.bootstrap_utils import (
     apply_bootstrap_event_study_overrides,
     apply_bootstrap_group_overrides,
 )
-from diff_diff.efficient_did_aggregation import _EfficientAggregationMixin
+from diff_diff.efficient_did_aggregation import (
+    _EfficientAggregationMixin,
+    recover_overall_att_cells,
+)
 from diff_diff.efficient_did_bootstrap import EfficientDiDBootstrapMixin
 from diff_diff.results import _format_survey_block, _get_significance_stars
 from diff_diff.results_base import (
@@ -49,7 +53,9 @@ class HausmanPretestResult:
     p_value: float
     """Chi-squared p-value."""
     df: int
-    """Degrees of freedom (effective rank of V)."""
+    """Degrees of freedom: the effective rank of V, the covariance of the
+    event-study contrast. At most the number of post-treatment horizons; smaller
+    when the contrasts at several horizons are linearly dependent or zero."""
     reject: bool
     """True if p_value < alpha."""
     alpha: float
@@ -70,13 +76,28 @@ class HausmanPretestResult:
         )
 
 
+def _warn_roundoff_rows(notes: List[str], row: str) -> None:
+    """One warning for the aggregate rows whose standard error was floating-point
+    residue (``utils.se_is_roundoff``) in a post-fit ``aggregate()`` call."""
+    if not notes:
+        return
+    warnings.warn(
+        f"No sampling variation in {len(notes)} {row}(s): the standard error there is "
+        "floating-point roundoff relative to the outcome scale. It is reported as 0 "
+        "and the t-statistic, p-value and confidence interval as NaN.",
+        UserWarning,
+        stacklevel=3,
+    )
+
+
 class _EDiDKitAggregator(_EfficientAggregationMixin):
     """Throwaway host for post-fit EIF re-aggregation (M-023).
 
-    Exposes exactly the five attributes the extracted
+    Exposes exactly the six attributes the extracted
     ``_EfficientAggregationMixin`` methods read (its typed host contract):
     ``alpha``, ``anticipation``, ``_survey_df``, ``_unit_resolved_survey``,
-    ``_unit_level_weights``.  A FRESH instance is built per ``aggregate()``
+    ``_unit_level_weights``, ``_score_scale``.  A FRESH instance is built per
+    ``aggregate()``
     call, which is what contains the one mutation the mixin performs -
     ``_compute_survey_eif_se`` writes ``self._survey_df`` when a degenerate
     replicate design drops replicates - on the throwaway rather than the
@@ -92,12 +113,15 @@ class _EDiDKitAggregator(_EfficientAggregationMixin):
         survey_df: Optional[float],
         resolved_survey_unit: Optional[Any],
         unit_level_weights: Optional["np.ndarray"],
+        score_scale: Optional[float] = None,
     ) -> None:
         self.alpha = alpha
         self.anticipation = anticipation
         self._survey_df = survey_df
         self._unit_resolved_survey = resolved_survey_unit
         self._unit_level_weights = unit_level_weights
+        self._score_scale = score_scale
+        self._roundoff_notes: List[str] = []
 
 
 class _EDiDKitBootstrapAggregator(EfficientDiDBootstrapMixin):
@@ -180,7 +204,17 @@ class EfficientDiDResults(BaseResults, AggregationMixin):
     group_effects : dict, optional
         ``{group: effect_dict}``
     efficient_weights : dict, optional
-        ``{(g, t): ndarray}`` — diagnostic: weight vector per target.
+        ``{(g, t): ndarray}`` — diagnostic: weight vector per target. Under
+        PT-All the first entry is the weight on the never-treated moment (the
+        long difference-in-differences against the first period) and the
+        rest follow the finite comparison cohorts in ascending order, each
+        with its baselines in ascending order; a cell with one entry is
+        just-identified. This layout holds for fits made from the release
+        that introduced the single never-treated moment on; a result saved by
+        an earlier release keeps its longer vector (one never-treated entry
+        per baseline) and its old inference, since post-fit ``aggregate()``
+        recomputes from the stored influence functions. Refit to pick up the
+        corrections.
     omega_condition_numbers : dict, optional
         ``{(g, t): float}`` — diagnostic: Omega* condition numbers.
     cluster_name : str or None
@@ -407,6 +441,7 @@ class EfficientDiDResults(BaseResults, AggregationMixin):
                 n_clusters=bk["n_clusters"],
                 resolved_survey=bk["resolved_survey_unit"],
                 unit_level_weights=bk["unit_level_weights"],
+                score_scale=bk.get("score_scale"),
                 _replay_bitgen_state=spec.bitgen_state,
             )
         agg = _EDiDKitAggregator(
@@ -415,6 +450,8 @@ class EfficientDiDResults(BaseResults, AggregationMixin):
             survey_df=bk["df_survey"],
             resolved_survey_unit=bk["resolved_survey_unit"],
             unit_level_weights=bk["unit_level_weights"],
+            # absent on a kit saved before the roundoff guard: no guard then
+            score_scale=bk.get("score_scale"),
         )
         if level == "group":
             effects = agg._aggregate_by_group(
@@ -427,6 +464,8 @@ class EfficientDiDResults(BaseResults, AggregationMixin):
                 cluster_indices=bk["cluster_indices"],
                 n_clusters=bk["n_clusters"],
             )
+            if boot_replay is None:  # else the bootstrap's own inference is published
+                _warn_roundoff_rows(agg._roundoff_notes, "group effect")
             if boot_replay is not None:
                 # Same applier as fit-time (clears each row's df_used, so
                 # _group_effects_to_aggregation publishes an all-NaN df).
@@ -445,6 +484,8 @@ class EfficientDiDResults(BaseResults, AggregationMixin):
             cluster_indices=bk["cluster_indices"],
             n_clusters=bk["n_clusters"],
         )
+        if boot_replay is None:  # else the bootstrap's own inference is published
+            _warn_roundoff_rows(agg._roundoff_notes, "event-study horizon")
         if boot_replay is not None:
             # Same applier as fit-time. The carrier clears only
             # event_study_df below (this class has no vcov/cband ES
@@ -559,16 +600,19 @@ class EfficientDiDResults(BaseResults, AggregationMixin):
                 "DEFERRED.md. For an unweighted clustered fit, cluster= "
                 "(without survey_design) supports totals."
             )
-        support = 0.0
-        n_keepers = 0
-        for (g, t), cell in bk["group_time_effects"].items():
-            if t < g - kit.anticipation:
-                continue
-            if not np.isfinite(float(cell["effect"])):
-                continue
-            support += float(cell["n_treated"])
-            n_keepers += 1
-        mass = support if n_keepers > 0 else float(np.nan)
+        # The mass has to be the mass of the cells self.att was built from. A
+        # fit records them (overall_att_cells). A kit saved by an earlier
+        # release has no record: when its label arithmetic was certainly exact
+        # they are the cells the exact rule selects, and otherwise the total is
+        # refused (recover_overall_att_cells).
+        cells = bk["group_time_effects"]
+        recorded = bk.get("overall_cells")
+        if recorded is None:
+            recorded = recover_overall_att_cells(cells, kit.anticipation)
+        # (the finite-effect filter is part of the selection either way)
+        keepers = [gt for gt in recorded if gt in cells and np.isfinite(float(cells[gt]["effect"]))]
+        support = float(sum(float(cells[gt]["n_treated"]) for gt in keepers))
+        mass = support if len(keepers) > 0 else float(np.nan)
         return build_total_relay_row(
             mass=mass,
             att=self.att,

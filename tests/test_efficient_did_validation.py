@@ -68,15 +68,24 @@ def _get_effect(effects_dict, g, t):
     raise KeyError(f"ATT({g},{t}) not found in results")
 
 
+#: Tolerance for the EfficientDiD cells of Table 6, as a fraction of the published
+#: standard error. The published values are integers and the fit lands within
+#: about a unit of each: the worst deviation is 0.0019 SE over the six ATT(g,t) cells,
+#: 0.0017 over the three ES(e) horizons and 0.0004 for ES_avg, on a sample that
+#: differs from the paper's by four individuals (656 vs 652; see
+#: ``tests/data/README.md``). 0.01 leaves five-fold headroom. Stacking one
+#: never-treated moment per baseline, as releases before the single-moment
+#: correction did, misses this bound (worst cell 0.026 SE).
+EDID_SE_FRAC = 0.01
+
+
 def _assert_close(actual, expected, label, se=None, se_frac=0.05):
     """Assert actual is close to expected, tolerance based on published SE.
 
-    Default tolerance is 0.05 * SE (5% of one published standard error). The HRS
-    fit is deterministic — no covariates, so the closed-form no-covariate path
-    runs with no RNG — and every cell's deviation from the published Table 6
-    value is < 0.03 SE, so this is a tight-but-safe anchor that still absorbs the
-    documented 4-individual sample difference (656 vs the paper's 652; see
-    ``tests/data/README.md``).
+    Default tolerance is 0.05 * SE (5% of one published standard error); the
+    EfficientDiD assertions pass ``EDID_SE_FRAC`` instead. The HRS fit is
+    deterministic - no covariates, so the closed-form no-covariate path runs
+    with no RNG.
     """
     if se is not None:
         tol = se_frac * se
@@ -200,7 +209,9 @@ class TestHRSReplication:
     def test_group_time_effects_match_table6(self, edid_hrs_result):
         for (g, t), (expected_effect, se) in TABLE6_EDID.items():
             info = _get_effect(edid_hrs_result.group_time_effects, g, t)
-            _assert_close(info["effect"], expected_effect, f"ATT({g},{t})", se=se)
+            _assert_close(
+                info["effect"], expected_effect, f"ATT({g},{t})", se=se, se_frac=EDID_SE_FRAC
+            )
 
     def test_event_study_effects_match_table6(self, edid_hrs_result):
         # EDiD fits never populate the fit-time field; the post-fit container
@@ -211,14 +222,16 @@ class TestHRSReplication:
             found = False
             for rel_time, info in es.items():
                 if int(rel_time) == e:
-                    _assert_close(info["effect"], expected_effect, f"ES({e})", se=se)
+                    _assert_close(
+                        info["effect"], expected_effect, f"ES({e})", se=se, se_frac=EDID_SE_FRAC
+                    )
                     found = True
                     break
             assert found, f"ES({e}) not found in event study effects"
 
     def test_es_avg_matches_table6(self, edid_hrs_result):
         es_avg = _compute_es_avg(edid_hrs_result)
-        _assert_close(es_avg, TABLE6_ES_AVG[0], "ES_avg", se=TABLE6_ES_AVG[1])
+        _assert_close(es_avg, TABLE6_ES_AVG[0], "ES_avg", se=TABLE6_ES_AVG[1], se_frac=EDID_SE_FRAC)
 
     def test_se_diagnostic_comparison(self, edid_hrs_result):
         """Log and sanity-check analytical vs cluster-robust SEs."""

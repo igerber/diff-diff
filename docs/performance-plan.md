@@ -395,6 +395,17 @@ The spike also uncovered the numerical-stability story documented in REGISTRY.md
 (Omega* ridge Note): Omega* is numerically singular by construction (cond 1e17-1e22,
 100% of units), so the legacy pseudoinverse redrew per-cell values at ~1e-2 rel under
 ANY floating-point change (1-ulp input perturbation on the shipped code: 1.2e-4).
+
+> **2026-11 footnote.** The measurements in this section (H=60 pairs per cell, the
+> condition numbers, the 1-ulp figures) were taken when PT-All stacked one never-treated
+> moment per baseline. It now stacks one (REGISTRY, PT-All moment set Note), which removes
+> the redundant moments and with them most of that singularity. Re-measured with the seeded
+> script `benchmarks/python/edid_omega_conditioning.py` on a comparable panel (n=500, 20
+> periods, 5 cohorts, 5 covariates): per-unit condition numbers median 8e4, 99th percentile
+> 1e9, maximum 3e11; a 1-ulp outcome perturbation moves the worst post-treatment cell by
+> 1.7e-8 relative without the ridge and 9e-11 at the default. The stage timings above are
+> historical; with fewer moments per cell the default covariate fit is roughly twice as fast
+> (9.6 s to 5.0 s on that shape).
 An eigh-based pinv (2x faster) was measured and REJECTED — O(1) per-unit weight
 changes through the same cutoff cliff. The ridge (default 1e-6, trace-scaled) is both
 the stability fix and what unlocks the batched solve.
@@ -489,7 +500,10 @@ solve divergence Cholesky-vs-LU: max ~3.7e-7 per entry (cond ~6e7 x eps class)
 — but fit-level deltas land at ~1e-12 because the weight perturbations live in
 Omega*'s near-null directions (near-duplicate moments with near-identical
 generated outcomes), exactly the insensitivity the ridge Note's "any fixed
-weights summing to 1" argument predicts.
+weights summing to 1" argument predicts. (2026-11: measured on the pre-correction
+moment set, whose near-duplicates were mostly the redundant never-treated moments. The
+contract the tests pin, cross-backend agreement of covariate fits at the documented
+tolerance, is unchanged; see `TestRidgeSolveRustDispatch`.)
 
 Kernel-variant A/B (serial, per-H, m=1737): hand-rolled unblocked Cholesky in a
 reused per-thread scratch vs faer `Llt::new` (which allocates a fresh Mat +

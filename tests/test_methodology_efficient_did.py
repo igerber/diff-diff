@@ -32,8 +32,13 @@ Class structure (Verified Components):
   constructions (see the Omega* ridge Note in REGISTRY.md).
 - ``TestGeneratedOutcomeNoCov`` — the no-covariate generated outcome (Eq 3.9): the
   ``g'=g`` same-cohort pair telescopes to the per-baseline DiD
-  ``E[Y_t-Y_tpre|g] - E[Y_t-Y_tpre|inf]`` (Eq 3.3); the ``g'=inf`` pairs telescope
-  to the period-1 long-difference and are equal across ``t_pre``.
+  ``E[Y_t-Y_tpre|g] - E[Y_t-Y_tpre|inf]`` (Eq 3.3); a ``g'=inf`` pair telescopes
+  to the period-1 long-difference whatever its ``t_pre``, which is why PT-All
+  stacks exactly one of them, ``(inf, period_1)``.
+- ``TestNeverTreatedMoment`` / ``TestHausmanCalibration`` — the single
+  never-treated moment: ``Omega*`` equals the covariance of each group's complete
+  score vector, the efficient weights on a long and a short DiD are one half each,
+  and the Hausman pretest has its nominal size.
 - ``TestNoCovariateClosedForm`` — Section 4.1 / Eq 3.13: the fitted efficient
   ``ATT(g,t)`` equals ``weights @ generated_outcomes`` rebuilt independently from
   the within-group sample means/covariances.
@@ -42,12 +47,14 @@ Class structure (Verified Components):
   standard single-baseline Callaway-Sant'Anna ``ATT(g,t)``.
 - ``TestAnalyticalSE`` — Theorem 4.1: the analytical SE equals
   ``sqrt(mean(EIF^2)/n)``.
-- ``TestHausmanStatistic`` — Theorem A.1 (Eq A.2): ``H = delta' V^+ delta`` with
-  ``V = cov_post - cov_all`` (restricted MINUS efficient, footnote 21);
-  well-conditioned ``V`` gives ``df = |E|``, a rank-deficient ``V`` gives
-  ``df = effective_rank < |E|`` (the documented finite-sample DOF safeguard),
-  reversing the covariance order flags an efficiency reversal, and the end-to-end
-  pretest is internally consistent.
+- ``TestHausmanStatistic`` — Theorem A.1 (Eq A.2): ``H = delta' V^+ delta`` for a
+  given variance ``V`` of the contrast; well-conditioned ``V`` gives ``df = |E|``,
+  a rank-deficient ``V`` gives ``df = effective_rank < |E|``, a negative-definite
+  ``V`` gives no statistic, and the end-to-end pretest is internally consistent.
+- ``TestHausmanCalibration`` — the pretest's ``V`` is the covariance of the paired
+  influence-function differences: equal to Theorem A.1's difference of variances
+  when the weights are the efficient ones, and still the variance of the contrast
+  when the ridge, clustering or a small sample make them inexact.
 - ``TestCovariateSieveOutcomeRegression`` — D1: the sieve recovers a nonlinear-in-X
   conditional mean (selects ``K >= 2``), reproduces linear OLS on linear data
   (``K = 1``), and the growing sieve is more accurate than degree-1-capped
@@ -289,9 +296,16 @@ class TestNoCovOmegaGram:
         seed=8,
         weighted=False,
         control_weight_total=None,
+        extra_never_treated_pairs=False,
     ):
         """Wide-outcome fixture with cohorts at g=3,4 and a 1-UNIT cohort at
-        g=5 (exercises the n<2 covariance guard)."""
+        g=5 (exercises the n<2 covariance guard).
+
+        ``extra_never_treated_pairs`` appends never-treated pairs at baselines
+        other than period_1. Production never emits them (PT-All stacks one
+        never-treated moment), but the builders are general-purpose and their
+        loop/Gram parity on the Term 2 / Term 5 never-treated tables is only
+        exercised by such pairs."""
         from diff_diff.efficient_did_weights import enumerate_valid_triples
 
         rng = np.random.default_rng(seed)
@@ -321,6 +335,8 @@ class TestNoCovOmegaGram:
             fractions = {g: float(cohort_masks[g].sum()) / n_units for g in groups}
             fractions[np.inf] = float(never_mask.sum()) / n_units
         pairs = enumerate_valid_triples(3.0, groups, time_periods, 1.0, "all")
+        if extra_never_treated_pairs:
+            pairs = pairs + [(np.inf, 2.0), (np.inf, 4.0)]
         return dict(
             wide=wide,
             cohort_masks=cohort_masks,
@@ -355,10 +371,12 @@ class TestNoCovOmegaGram:
         np.testing.assert_allclose(gram, legacy, rtol=rtol, atol=atol)
 
     @pytest.mark.parametrize("weighted", [False, True])
-    def test_matches_loop_incl_one_unit_cohort(self, weighted):
+    @pytest.mark.parametrize("extra", [False, True])
+    def test_matches_loop_incl_one_unit_cohort(self, weighted, extra):
         # includes a 1-unit cohort (g=5) in the pair set -> n<2 guard parity
-        fx = self._fixture(weighted=weighted)
+        fx = self._fixture(weighted=weighted, extra_never_treated_pairs=extra)
         assert any(gp == 5.0 for gp, _ in fx["pairs"])
+        assert sum(np.isinf(gp) for gp, _ in fx["pairs"]) == (3 if extra else 1)
         self._compare(fx)
 
     def test_sub_unit_total_weight_group_guard(self):
@@ -656,6 +674,39 @@ class TestKcovTableHoisting:
             got = _assemble_omega_tile(cell_asm[(g, t)], tables, g, np.inf, n_rows)
             np.testing.assert_array_equal(got, ref)
 
+    def test_production_shaped_spec_has_an_all_zero_never_treated_baseline_column(self):
+        """What a PT-All fit sends: one never-treated pair at period_1 plus the
+        finite-cohort pairs. The never-treated Term 5 difference is
+        ``Y_1 - Y_1``, registered as the ``(y1, y1)`` key, and its table columns
+        are exactly zero - no division or standardisation touches them."""
+        from diff_diff.efficient_did_covariates import _assemble_omega_tile
+
+        spec = {
+            "g": 4.0,
+            "t": 5.0,
+            "t_col": 4,
+            "y1_col": 0,
+            "pairs": [(np.inf, 1.0), (4.0, 2.0), (4.0, 3.0), (6.0, 3.0)],
+        }
+        registry, cell_asm, tables, oracles = self._tables_and_oracle([spec], seed=5)
+        reg = registry[np.inf]
+        keys = [tuple(k) for k in reg["diff_keys"]]
+        assert (0, 0) in keys
+        zero_key = keys.index((0, 0))
+        touched = [
+            c for c in range(reg["zero_col"]) if zero_key in (reg["prod_i"][c], reg["prod_j"][c])
+        ]
+        assert touched
+        assert np.all(tables[np.inf][:, touched] == 0.0)
+        for gkey, greg in registry.items():
+            np.testing.assert_allclose(
+                tables[gkey][:, : greg["zero_col"]], oracles[gkey], rtol=1e-12, atol=1e-12
+            )
+        omega = _assemble_omega_tile(
+            cell_asm[(4.0, 5.0)], tables, 4.0, np.inf, tables[4.0].shape[0]
+        )
+        assert omega.shape[1:] == (4, 4) and np.all(np.isfinite(omega))
+
     def test_h1_cells_contribute_no_keys(self):
         """H == 1 cells skip Omega* entirely: a spec set of only single-pair
         cells yields an empty registry (no tables, no kernel matrices)."""
@@ -691,7 +742,14 @@ class TestGeneratedOutcomeNoCov:
 
     def test_telescoping_to_per_baseline_and_long_difference(self):
         wide, cohort_masks, never, p2c = self._setup()
-        pairs = enumerate_valid_triples(3.0, [3.0], [1.0, 2.0, 3.0], 1.0, "all")
+        # PT-All stacks the never-treated comparison once, at period_1, because
+        # every (inf, t_pre) moment is the same long difference. The property is
+        # checked on an explicit list that still carries the redundant pairs.
+        assert enumerate_valid_triples(3.0, [3.0], [1.0, 2.0, 3.0], 1.0, "all") == [
+            (np.inf, 1.0),
+            (3.0, 2.0),
+        ]
+        pairs = [(3.0, 2.0), (np.inf, 1.0), (np.inf, 2.0), (np.inf, 3.0)]
         y_hat = compute_generated_outcomes_nocov(
             3.0, 3.0, pairs, wide, cohort_masks, never, p2c, period_1_col=0
         )
@@ -704,11 +762,12 @@ class TestGeneratedOutcomeNoCov:
         # g'=inf telescopes to the period-1 long-difference (Y3-Y1|g) - (Y3-Y1|inf),
         # independent of t_pre.
         long_diff = (5.0 - 1.0) - (4.0 - 0.0)  # = 0.0
+        assert gen[(np.inf, 1.0)] == pytest.approx(long_diff, abs=1e-12)
         assert gen[(np.inf, 2.0)] == pytest.approx(long_diff, abs=1e-12)
         assert gen[(np.inf, 3.0)] == pytest.approx(long_diff, abs=1e-12)
 
         # The two mechanisms genuinely differ here (non-trivial telescoping).
-        assert abs(gen[(3.0, 2.0)] - gen[(np.inf, 2.0)]) > 1.0
+        assert abs(gen[(3.0, 2.0)] - gen[(np.inf, 1.0)]) > 1.0
 
 
 # =============================================================================
@@ -855,8 +914,8 @@ class TestAnalyticalSE:
 
 
 class TestHausmanStatistic:
-    """``H = delta' V^+ delta`` with ``V = cov_post - cov_all`` (restricted minus
-    efficient); effective-rank degrees of freedom; covariance-direction guard."""
+    """``H = delta' V^+ delta`` for a given variance ``V`` of the contrast;
+    effective-rank degrees of freedom; an indefinite ``V`` is reported, not used."""
 
     def test_well_conditioned_v_df_equals_number_of_horizons(self):
         from scipy.stats import chi2
@@ -864,8 +923,8 @@ class TestHausmanStatistic:
         cov_all = np.array([[0.04, 0.01], [0.01, 0.05]])  # efficient (smaller)
         cov_post = np.array([[0.09, 0.02], [0.02, 0.10]])  # restricted (larger)
         delta = np.array([0.3, -0.2])
-        H, rank, p, n_neg, ok = _hausman_quadratic_form(delta, cov_post, cov_all)
         V = cov_post - cov_all
+        H, rank, p, n_neg, ok = _hausman_quadratic_form(delta, V)
         assert ok and n_neg == 0 and rank == 2
         assert H == pytest.approx(float(delta @ np.linalg.inv(V) @ delta), rel=1e-10)
         assert p == pytest.approx(float(chi2.sf(H, df=2)), rel=1e-10)
@@ -878,20 +937,21 @@ class TestHausmanStatistic:
         cov_all = np.array([[0.04, 0.0], [0.0, 0.05]])
         cov_post = np.array([[0.09, 0.0], [0.0, 0.05]])
         delta = np.array([0.3, 0.2])
-        H, rank, p, n_neg, ok = _hausman_quadratic_form(delta, cov_post, cov_all)
+        H, rank, p, n_neg, ok = _hausman_quadratic_form(delta, cov_post - cov_all)
         assert ok and rank == 1 and n_neg == 0
         # Only the positive-variance direction contributes: 0.3^2 / (0.09 - 0.04).
         assert H == pytest.approx(0.3**2 / (0.09 - 0.04), rel=1e-9)
         assert p == pytest.approx(float(chi2.sf(H, df=1)), rel=1e-9)
 
-    def test_covariance_direction_restricted_minus_efficient(self):
-        # V must be cov_post - cov_all. Reversing the order gives a negative-definite
-        # V (efficiency reversal): n_negative > 0 and no positive eigenvalues.
+    def test_negative_definite_v_is_reported_and_gives_no_statistic(self):
+        # A variance with no positive eigenvalue supports no test: n_negative > 0,
+        # rank 0, NaN statistic. (The estimator passes a Gram matrix, which cannot
+        # be negative definite; this pins the helper for other callers.)
         cov_all = np.array([[0.04]])
         cov_post = np.array([[0.09]])
         delta = np.array([0.2])
-        H1, r1, _, nneg1, _ = _hausman_quadratic_form(delta, cov_post, cov_all)
-        H2, r2, _, nneg2, _ = _hausman_quadratic_form(delta, cov_all, cov_post)
+        H1, r1, _, nneg1, _ = _hausman_quadratic_form(delta, cov_post - cov_all)
+        H2, r2, _, nneg2, _ = _hausman_quadratic_form(delta, cov_all - cov_post)
         assert nneg1 == 0 and r1 == 1
         assert H1 == pytest.approx(0.2**2 / (0.09 - 0.04), rel=1e-9)
         assert nneg2 == 1 and r2 == 0 and np.isnan(H2)
@@ -1479,3 +1539,465 @@ class TestSurveyZeroWeightInvariance:
         np.testing.assert_allclose(r_padded.att, r_filtered.att, atol=1e-9, rtol=0.0)
         # SE invariant up to the same second-order survey-vcov DOF correction.
         np.testing.assert_allclose(r_padded.se, r_filtered.se, rtol=2e-3, atol=0.0)
+
+
+# ---------------------------------------------------------------------------
+# One never-treated moment under PT-All (Eq 3.11 stacks noncollinear moments)
+# ---------------------------------------------------------------------------
+
+
+def _score_covariance(pairs, wide, masks, period_to_col, y1_col, fractions, g, t, ddof):
+    """``Omega*`` built independently of the five-term formula: the covariance of
+    each group's COMPLETE per-unit score vector, summed over groups.
+
+    For the moment ``(g', t_pre)`` of Eq 3.9 a unit contributes, by group:
+
+    - the target cohort ``g``: ``(Y_t - Y_1) - 1{g' = g} (Y_tpre - Y_1)``;
+    - the never-treated: ``(Y_t - Y_tpre) + 1{g' = inf} (Y_tpre - Y_1)``;
+    - another cohort ``c``: ``1{g' = c} (Y_tpre - Y_1)``.
+
+    Groups are independent, so ``Omega*[j, k] = sum_c Cov_c(S_j, S_k) / pi_c``.
+    """
+    t_col = period_to_col[t]
+    omega = np.zeros((len(pairs), len(pairs)))
+    for c, mask in masks.items():
+        y = wide[mask]
+        scores = np.zeros((y.shape[0], len(pairs)))
+        for j, (gp, tpre) in enumerate(pairs):
+            p_col = period_to_col[tpre]
+            if c == g:
+                scores[:, j] = y[:, t_col] - y[:, y1_col]
+                if gp == g:
+                    scores[:, j] -= y[:, p_col] - y[:, y1_col]
+            elif np.isinf(c):
+                scores[:, j] = y[:, t_col] - y[:, p_col]
+                if np.isinf(gp):
+                    scores[:, j] += y[:, p_col] - y[:, y1_col]
+            elif gp == c:
+                scores[:, j] = y[:, p_col] - y[:, y1_col]
+        omega += np.atleast_2d(np.cov(scores, rowvar=False, ddof=ddof)) / fractions[c]
+    return omega
+
+
+def _eight_path_panel(effect=2.0):
+    """Periods 0, 1, 2; a cohort adopting at 2 and never-treated units; each group
+    holds all eight +/-1 outcome paths, so every within-group moment is exact."""
+    from itertools import product
+
+    paths = np.array(list(product([-1.0, 1.0], repeat=3)))
+    wide = np.vstack([paths, paths])
+    cohort = np.concatenate([np.full(8, 2.0), np.full(8, np.inf)])
+    wide[:8, 2] += effect
+    return wide, cohort
+
+
+def _long_frame(wide, cohort, periods):
+    rows = []
+    for u in range(wide.shape[0]):
+        for j, p in enumerate(periods):
+            rows.append(
+                {
+                    "unit": u,
+                    "time": p,
+                    "first_treat": 0 if np.isinf(cohort[u]) else int(cohort[u]),
+                    "y": wide[u, j],
+                }
+            )
+    return pd.DataFrame(rows)
+
+
+def _cell_inputs(wide, cohort, groups, periods):
+    masks = {float(g): cohort == g for g in groups}
+    masks[np.inf] = np.isinf(cohort)
+    fractions = {c: float(m.mean()) for c, m in masks.items()}
+    period_to_col = {float(p): i for i, p in enumerate(periods)}
+    return masks, fractions, period_to_col
+
+
+class TestNeverTreatedMoment:
+    """Under PT-All the never-treated comparison is ONE moment, ``(inf, period_1)``.
+
+    Every ``(inf, t_pre)`` moment of Eq 3.9 is the same long difference-in-differences
+    (its two never-treated terms telescope), and Eq 3.12 treats those two terms as if
+    they came from different groups, so stacking one per ``t_pre`` gave a wrong
+    ``Omega*`` and inefficient weights. With the single pair at ``period_1`` the
+    third term vanishes and Eq 3.12 is exact, which these tests check against a
+    covariance built from each group's complete score vector.
+    """
+
+    PERIODS = [0.0, 1.0, 2.0]
+
+    def _builders(self):
+        from diff_diff.efficient_did_weights import _omega_star_nocov_gram
+
+        return {"loop": compute_omega_star_nocov, "gram": _omega_star_nocov_gram}
+
+    @pytest.mark.parametrize("builder", ["loop", "gram"])
+    def test_omega_equals_the_covariance_of_complete_scores(self, builder):
+        wide, cohort = _eight_path_panel()
+        masks, fractions, p2c = _cell_inputs(wide, cohort, [2.0], self.PERIODS)
+        pairs = enumerate_valid_triples(2.0, [2.0], self.PERIODS, 0.0, "all")
+        got = self._builders()[builder](
+            target_g=2.0,
+            target_t=2.0,
+            valid_pairs=pairs,
+            outcome_wide=wide,
+            cohort_masks=masks,
+            never_treated_mask=masks[np.inf],
+            period_to_col=p2c,
+            period_1_col=0,
+            cohort_fractions=fractions,
+        )
+        want = _score_covariance(pairs, wide, masks, p2c, 0, fractions, 2.0, 2.0, ddof=1)
+        np.testing.assert_allclose(got, want, rtol=1e-12, atol=1e-12)
+
+    @pytest.mark.parametrize("builder", ["loop", "gram"])
+    def test_omega_equals_score_covariance_on_a_staggered_panel(self, builder):
+        """The identity is algebraic (bilinearity of the sample covariance), so it
+        holds on arbitrary data for every cell's production pair set."""
+        rng = np.random.default_rng(11)
+        periods = [float(p) for p in range(1, 7)]
+        cohort = np.concatenate(
+            [np.full(30, 3.0), np.full(25, 5.0), np.full(20, 6.0), np.full(35, np.inf)]
+        )
+        wide = rng.normal(size=(cohort.size, len(periods))).cumsum(axis=1)
+        groups = [3.0, 5.0, 6.0]
+        masks, fractions, p2c = _cell_inputs(wide, cohort, groups, periods)
+        for g in groups:
+            pairs = enumerate_valid_triples(g, groups, periods, 1.0, "all")
+            assert len(pairs) > 2
+            for t in (2.0, 4.0, 6.0):
+                got = self._builders()[builder](
+                    target_g=g,
+                    target_t=t,
+                    valid_pairs=pairs,
+                    outcome_wide=wide,
+                    cohort_masks=masks,
+                    never_treated_mask=masks[np.inf],
+                    period_to_col=p2c,
+                    period_1_col=0,
+                    cohort_fractions=fractions,
+                )
+                want = _score_covariance(pairs, wide, masks, p2c, 0, fractions, g, t, ddof=1)
+                np.testing.assert_allclose(got, want, rtol=1e-10, atol=1e-10, err_msg=f"{g}, {t}")
+
+    @pytest.mark.parametrize("omega_ridge", [0.0, None])
+    def test_efficient_weights_are_one_half_each(self, omega_ridge):
+        """Long and short difference-in-differences with unit-variance iid paths:
+        both have variance ``2/pi_g + 2/pi_inf`` and covariance half of that, so
+        the efficient combination is the simple average."""
+        wide, cohort = _eight_path_panel()
+        df = _long_frame(wide, cohort, [0, 1, 2])
+        kwargs = {} if omega_ridge is None else {"omega_ridge": omega_ridge}
+        res = EfficientDiD(pt_assumption="all", **kwargs).fit(
+            df, "y", "unit", "time", "first_treat"
+        )
+        (weights,) = [w for (g, t), w in res.efficient_weights.items() if (g, t) == (2, 2)]
+        np.testing.assert_allclose(weights, [0.5, 0.5], atol=1e-5)
+        (cell,) = [v for (g, t), v in res.group_time_effects.items() if (g, t) == (2, 2)]
+        assert cell["effect"] == pytest.approx(2.0, abs=1e-9)
+
+    def test_conditional_builders_equal_the_score_covariance(self):
+        """Covariate path. With constant inverse propensities and a bandwidth far
+        wider than the covariate's range the Gaussian kernel is uniform, so the
+        kernel covariance is the plain within-group covariance divided by n."""
+        from diff_diff.efficient_did_covariates import (
+            _assemble_omega_tile,
+            _build_group_kcov_table,
+            _collect_kcov_specs,
+            _kernel_weights_matrix,
+            compute_omega_star_conditional,
+        )
+
+        wide, cohort = _eight_path_panel()
+        masks, fractions, p2c = _cell_inputs(wide, cohort, [2.0], self.PERIODS)
+        pairs = enumerate_valid_triples(2.0, [2.0], self.PERIODS, 0.0, "all")
+        n = wide.shape[0]
+        x = np.linspace(-1.0, 1.0, n).reshape(-1, 1)  # order-1 values
+        bandwidth = 1e6
+        s_hat = {c: np.full(n, 1.0 / fractions[c]) for c in masks}
+        want = _score_covariance(pairs, wide, masks, p2c, 0, fractions, 2.0, 2.0, ddof=0)
+
+        dense = compute_omega_star_conditional(
+            target_g=2.0,
+            target_t=2.0,
+            valid_pairs=pairs,
+            outcome_wide=wide,
+            cohort_masks=masks,
+            never_treated_mask=masks[np.inf],
+            period_to_col=p2c,
+            period_1_col=0,
+            cohort_fractions=fractions,
+            covariate_matrix=x,
+            s_hat_cache=s_hat,
+            bandwidth=bandwidth,
+        )
+        np.testing.assert_allclose(dense, np.broadcast_to(want, dense.shape), atol=1e-9)
+
+        spec = {"g": 2.0, "t": 2.0, "t_col": 2, "y1_col": 0, "pairs": pairs}
+        registry, cell_asm = _collect_kcov_specs([spec], p2c, np.inf)
+        tables = {
+            gkey: _build_group_kcov_table(
+                _kernel_weights_matrix(x, x[masks[gkey]], bandwidth),
+                wide[masks[gkey]],
+                reg,
+                s_hat[gkey],
+            )
+            for gkey, reg in registry.items()
+        }
+        tiled = _assemble_omega_tile(cell_asm[(2.0, 2.0)], tables, 2.0, np.inf, n)
+        np.testing.assert_allclose(tiled, np.broadcast_to(want, tiled.shape), atol=1e-9)
+
+
+class TestHausmanCalibration:
+    """Theorem A.1 writes the variance of ``ES_post - ES_all`` as
+    ``Var(ES_post) - Var(ES_all)``, which holds only when the PT-All estimator is
+    efficient. With one never-treated moment and exact weights it is (first test,
+    the detector for the redundant-moment defect). The pretest itself uses the
+    covariance of the paired influence-function differences, which is the
+    variance of the contrast whether or not the weights are exactly efficient
+    (the remaining tests)."""
+
+    @staticmethod
+    def _panel(rng, n_per_group):
+        wide = rng.standard_normal((2 * n_per_group, 3))
+        cohort = np.concatenate([np.full(n_per_group, 2.0), np.full(n_per_group, np.inf)])
+        wide[:n_per_group, 2] += 1.0
+        return _long_frame(wide, cohort, [0, 1, 2])
+
+    def test_variance_of_the_difference_is_the_difference_of_variances(self):
+        df = self._panel(np.random.default_rng(3), 60)
+        eif = {}
+        for assumption in ("all", "post"):
+            res = EfficientDiD(pt_assumption=assumption, omega_ridge=0.0).fit(
+                df, "y", "unit", "time", "first_treat", store_eif=True
+            )
+            (eif[assumption],) = [
+                v for (g, t), v in res.influence_functions.items() if (g, t) == (2, 2)
+            ]
+        paired = float(np.mean((eif["post"] - eif["all"]) ** 2))
+        difference = float(np.mean(eif["post"] ** 2) - np.mean(eif["all"] ** 2))
+        assert paired > 0
+        assert difference == pytest.approx(paired, rel=1e-10)
+
+    def test_null_distribution_has_nominal_size(self):
+        """600 seeded panels on which PT-All holds. With the difference-of-variances
+        form and the redundant never-treated moments the statistic was 2/3 of a
+        chi-square(1): mean 0.66, 1.2% rejections at the 5% level."""
+        stats, rejections = [], 0
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            for rep in range(600):
+                df = self._panel(np.random.default_rng(20260 + rep), 100)
+                pretest = EfficientDiD.hausman_pretest(df, "y", "unit", "time", "first_treat")
+                assert pretest.df == 1
+                stats.append(pretest.statistic)
+                rejections += pretest.p_value < 0.05
+        assert 0.85 < float(np.mean(stats)) < 1.15
+        assert 0.02 < rejections / 600 < 0.08
+
+    @staticmethod
+    def _collinear_panel(seed, n_per_group=100, eps=1e-3):
+        """Three periods, period 1 within ``eps`` of period 0: the long and the
+        short difference-in-differences are nearly the same moment, so the
+        default ridge changes the PT-All weights materially."""
+        z = np.random.default_rng(seed).standard_normal((2 * n_per_group, 3))
+        y0 = z[:, 0]
+        y1 = y0 + eps * z[:, 1]
+        wide = np.column_stack([y0, y1, y1 + z[:, 2]])
+        cohort = np.concatenate([np.full(n_per_group, 2.0), np.full(n_per_group, np.inf)])
+        return _long_frame(wide, cohort, [0, 1, 2])
+
+    @pytest.mark.parametrize("seed", [5, 6])
+    def test_statistic_does_not_depend_on_the_ridge(self, seed):
+        """With one horizon the contrast is a multiple of the difference between
+        the two moments, so ``delta^2 / Var(delta)`` cannot depend on the PT-All
+        weights. The difference-of-variances form did: 0.004 against 0.013 and
+        0.054 against 0.257 on these two panels."""
+        df = self._collinear_panel(seed)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            ridged = EfficientDiD.hausman_pretest(df, "y", "unit", "time", "first_treat")
+            exact = EfficientDiD.hausman_pretest(
+                df, "y", "unit", "time", "first_treat", omega_ridge=0.0
+            )
+        assert exact.df == 1 and ridged.df == 1 and exact.statistic > 0
+        assert ridged.statistic == pytest.approx(exact.statistic, rel=1e-8)
+        assert ridged.p_value == pytest.approx(exact.p_value, rel=1e-8)
+
+    def test_null_distribution_with_nearly_collinear_periods(self):
+        """300 seeded null panels where the ridge binds. The difference-of-variances
+        form gave a statistic in only 260 of them, with mean 0.51 and 1.9%
+        rejections at the 5% level."""
+        stats, rejections = [], 0
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            for rep in range(300):
+                pretest = EfficientDiD.hausman_pretest(
+                    self._collinear_panel(700 + rep), "y", "unit", "time", "first_treat"
+                )
+                assert pretest.df == 1
+                stats.append(pretest.statistic)
+                rejections += pretest.p_value < 0.05
+        assert 0.8 < float(np.mean(stats)) < 1.25
+        assert 0.02 < rejections / 300 < 0.10
+
+    @staticmethod
+    def _staggered_null_panel(seed, n_per_group=60):
+        wide = np.cumsum(np.random.default_rng(seed).standard_normal((3 * n_per_group, 7)), axis=1)
+        return _long_frame(wide, np.tile([3.0, 5.0, np.inf], n_per_group), list(range(7)))
+
+    @pytest.mark.parametrize("seed", [40, 43])
+    def test_staggered_variance_is_positive_definite(self, seed):
+        """On these two panels the difference of the two estimated covariances had
+        a negative eigenvalue, so the pretest warned and tested 3 of 4 horizons. A
+        covariance of differences is a Gram matrix: all 4 horizons, no warning."""
+        df = self._staggered_null_panel(seed)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            pretest = EfficientDiD.hausman_pretest(df, "y", "unit", "time", "first_treat")
+        assert not [w for w in caught if "eigenvalue" in str(w.message)]
+        assert len(pretest.gt_details) == 4
+        assert pretest.df == 4
+        assert np.isfinite(pretest.statistic) and 0.0 <= pretest.p_value <= 1.0
+
+    def test_one_cluster_per_unit_is_the_unit_level_test_rescaled(self):
+        """Clustering by the unit itself aggregates nothing; only the
+        ``n / (n - 1)`` small-sample factor of the cluster covariance remains."""
+        df = self._staggered_null_panel(41)
+        df["own_cluster"] = df["unit"]
+        n = df["unit"].nunique()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            plain = EfficientDiD.hausman_pretest(df, "y", "unit", "time", "first_treat")
+            clustered = EfficientDiD.hausman_pretest(
+                df, "y", "unit", "time", "first_treat", cluster="own_cluster"
+            )
+        assert clustered.df == plain.df
+        assert clustered.statistic == pytest.approx(plain.statistic * (n - 1) / n, rel=1e-9)
+
+    def test_clustered_null_distribution_has_nominal_size(self):
+        """200 seeded null panels with shocks shared within 40 clusters of 6 units.
+        The contrast's variance is taken from cluster sums of the paired
+        differences, so it does not rely on weights that are optimal only against
+        the unit-level covariance."""
+        stats, rejections = [], 0
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            for rep in range(200):
+                rng = np.random.default_rng(9100 + rep)
+                n_clusters, size = 40, 6
+                shared = np.repeat(rng.standard_normal((n_clusters, 3)), size, axis=0)
+                wide = shared + rng.standard_normal((n_clusters * size, 3))
+                treated_cluster = np.repeat(np.arange(n_clusters) % 2 == 0, size)
+                cohort = np.where(treated_cluster, 2.0, np.inf)
+                df = _long_frame(wide, cohort, [0, 1, 2])
+                df["cl"] = df["unit"] // size
+                pretest = EfficientDiD.hausman_pretest(
+                    df, "y", "unit", "time", "first_treat", cluster="cl"
+                )
+                assert pretest.df == 1
+                stats.append(pretest.statistic)
+                rejections += pretest.p_value < 0.05
+        assert 0.75 < float(np.mean(stats)) < 1.3
+        assert 0.02 < rejections / 200 < 0.11
+
+
+# ---------------------------------------------------------------------------
+# Eq 3.10 - covariate-path scores are centred on (G_g / pi_g) ATT(g, t)
+# ---------------------------------------------------------------------------
+
+
+def _covariate_panel(seed, n_per_group=100, effect=2.0, noise=1.0, shift=0.0):
+    """Periods 0, 1, 2; a cohort adopting at 2 and never-treated units; one
+    unit-level covariate that moves the outcome trend for everyone, so parallel
+    trends holds conditionally on it. ``shift`` is added to every treated
+    post-treatment outcome on top of ``effect``."""
+    rng = np.random.default_rng(seed)
+    n = 2 * n_per_group
+    x = rng.standard_normal(n)
+    level = rng.standard_normal(n)
+    eps = rng.standard_normal((n, 3))
+    rows = []
+    for i in range(n):
+        treated = i < n_per_group
+        for t in (0, 1, 2):
+            y = level[i] + 0.3 * t + 0.5 * x[i] * t + noise * eps[i, t]
+            if treated and t == 2:
+                y += effect + shift
+            rows.append(
+                {"unit": i, "time": t, "first_treat": 2 if treated else 0, "y": y, "x": x[i]}
+            )
+    return pd.DataFrame(rows)
+
+
+_COV_FIT = dict(outcome="y", unit="unit", time="time", first_treat="first_treat", covariates=["x"])
+
+
+def _fit_cov(df, assumption, omega_ridge, **fit_kwargs):
+    kwargs = {} if omega_ridge is None else {"omega_ridge": omega_ridge}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return EfficientDiD(pt_assumption=assumption, **kwargs).fit(df, **_COV_FIT, **fit_kwargs)
+
+
+@pytest.mark.parametrize("assumption", ["all", "post"])
+@pytest.mark.parametrize("omega_ridge", [0.0, None], ids=["dense", "tiled"])
+class TestCovariateScoreCentring:
+    """The influence function of ``ATT(g, t)`` is ``Y_tilde - (G_g / pi_g) ATT``
+    (Eq 3.10): the cohort share is estimated too, and its contribution cancels
+    the part of the score that only reflects the size of the effect. Centring on
+    the scalar ATT instead leaves ``ATT (G_g / pi_g - 1)`` in every score, an
+    extra variance of ``ATT^2 (1 - pi_g) / pi_g`` that has nothing to do with
+    sampling noise."""
+
+    def test_noiseless_constant_effect_leaves_no_effect_sized_variance(
+        self, assumption, omega_ridge
+    ):
+        """With no noise the scores carry nothing but roundoff. Scalar centring
+        added ``|ATT| sqrt((1 - pi) / (pi n)) = 2 / sqrt(200) = 0.1414`` to the SE
+        regardless; now the scores are recognised as residue, the SE is exactly 0
+        and inference is NaN (``TestRoundoffScores`` in ``test_efficient_did.py``
+        covers the guard itself)."""
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            res = _fit_cov(_covariate_panel(1, noise=0.0), assumption, omega_ridge)
+        (cell,) = [v for (g, t), v in res.group_time_effects.items() if (g, t) == (2, 2)]
+        assert cell["effect"] == pytest.approx(2.0, abs=1e-8)
+        assert cell["se"] == 0.0 and res.se == 0.0
+        assert np.isnan(cell["t_stat"]) and np.isnan(cell["p_value"])
+
+    def test_standard_errors_do_not_depend_on_the_size_of_the_effect(self, assumption, omega_ridge):
+        """Adding a constant to every treated post-treatment outcome moves the
+        ATT by that constant and nothing else. Two moments per cell, so Omega* is
+        well conditioned; the tolerance covers the shift changing the rounding of
+        the differences that enter it."""
+        base = _fit_cov(_covariate_panel(2), assumption, omega_ridge)
+        moved = _fit_cov(_covariate_panel(2, shift=10.0), assumption, omega_ridge)
+        assert moved.att == pytest.approx(base.att + 10.0, abs=1e-6)
+        for key, cell in base.group_time_effects.items():
+            other = moved.group_time_effects[key]
+            assert other["se"] == pytest.approx(cell["se"], rel=1e-6), key
+        assert moved.se == pytest.approx(base.se, rel=1e-6)
+
+    def test_influence_functions_average_to_zero(self, assumption, omega_ridge):
+        """Regression guard (scalar centring also averaged to zero)."""
+        res = _fit_cov(_covariate_panel(3), assumption, omega_ridge, store_eif=True)
+        for key, eif in res.influence_functions.items():
+            assert abs(float(np.mean(eif))) < 1e-10, key
+
+
+@pytest.mark.parametrize("omega_ridge", [0.0, None], ids=["dense", "tiled"])
+def test_pt_post_covariate_se_matches_callaway_santanna_dr(omega_ridge):
+    """Under PT-Post the estimator is the single-baseline doubly robust DiD, so its
+    standard error has to agree with Callaway-Sant'Anna's DR one whatever the size
+    of the effect. With scalar centring it was 0.72 against 0.21 on this panel."""
+    df = _covariate_panel(4, effect=10.0)
+    edid = _fit_cov(df, "post", omega_ridge)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        cs = CallawaySantAnna(estimation_method="dr").fit(
+            df, outcome="y", unit="unit", time="time", first_treat="first_treat", covariates=["x"]
+        )
+    assert edid.att == pytest.approx(cs.att, abs=0.05)
+    assert edid.se == pytest.approx(cs.se, rel=0.05)

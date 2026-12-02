@@ -14,6 +14,8 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
+from diff_diff.utils import exact_label, label_minus, matching_period
+
 
 def enumerate_valid_triples(
     target_g: float,
@@ -26,13 +28,31 @@ def enumerate_valid_triples(
 ) -> List[Tuple[float, float]]:
     """Enumerate valid (g', t_pre) pairs for target (g, t).
 
-    Under PT-All, any not-yet-treated cohort g' (including never-treated and
-    g'=g itself) paired with any baseline t_pre that is pre-treatment for the
-    *comparison* group g' forms a valid comparison.  The target group g appears
-    only in the first term (Y_t - Y_1), which is independent of t_pre, so
-    t_pre need not be pre-treatment for g.  Under PT-Post, only the
-    never-treated group with baseline g - 1 - anticipation is valid
-    (just-identified).
+    Under PT-All the moments of Eq 3.9 are indexed by a comparison cohort g' and
+    a baseline t_pre that is pre-treatment for g'. Two families are stacked:
+
+    - ONE never-treated moment, ``(never_treated_val, period_1)``. With
+      ``t_pre = period_1`` the third term of Eq 3.9 is ``E[Y_1 - Y_1] = 0``, so
+      the moment is the long difference-in-differences
+      ``E[Y_t - Y_1 | g] - E[Y_t - Y_1 | inf]``. Every ``(inf, t_pre)`` moment is
+      that same quantity (its two never-treated terms telescope), and Eq 3.11
+      stacks only noncollinear moments, so it enters once.
+    - every finite cohort g' (g'=g included) with each baseline
+      ``period_1 < t_pre < g' - anticipation``. The target group g appears only
+      in the first term (Y_t - Y_1), which is independent of t_pre, so t_pre
+      need not be pre-treatment for g. ``t_pre = period_1`` is left out for a
+      finite g': its third term vanishes too, giving the never-treated moment
+      again.
+
+    Under PT-Post, only the never-treated group with baseline
+    g - 1 - anticipation is valid (just-identified).
+
+    The never-treated pair comes first. The Omega* builders rely on this
+    contract: Eq 3.12 treats the never-treated terms of two different moments
+    as independent of each other only through its Term 2, which is exact when
+    the never-treated pair has ``t_pre == period_1`` (its Term 5 is then zero).
+    A never-treated pair at any other baseline would need the cross-covariance
+    between its two never-treated terms, which Eq 3.12 does not carry.
 
     Parameters
     ----------
@@ -58,46 +78,33 @@ def enumerate_valid_triples(
     """
     if pt_assumption == "post":
         # Just-identified: only (never-treated, g - 1 - anticipation)
-        baseline = target_g - 1 - anticipation
-        if baseline >= period_1:
+        # the period exactly equal to g - (1 + anticipation), if there is one
+        baseline = matching_period(label_minus(target_g, 1 + anticipation), time_periods)
+        if baseline is not None and exact_label(baseline) >= exact_label(period_1):
             return [(never_treated_val, baseline)]
         return []
 
     # PT-All: overidentified
-    pairs: List[Tuple[float, float]] = []
-
-    # Candidate comparison groups: never-treated + all treatment cohorts.
-    # Including g'=g (same-cohort) is valid under PT-All (Eq 3.9).
-    # Including g'=∞ (never-treated) produces moments where the second
-    # and third terms telescope: y_hat = E[Y_t-Y_1|G=g] - E[Y_t-Y_1|G=∞]
-    # regardless of t_pre. These redundant moments add no information
-    # beyond the basic 2x2 DiD; the default omega_ridge damps them (the
-    # legacy omega_ridge=0 pseudoinverse truncates them instead - see the
-    # Omega* ridge Note in REGISTRY.md). Retained for implementation
-    # simplicity. The estimator's ridge path additionally drops the
+    # One never-treated moment (the long DiD against period_1), then every
+    # finite cohort with each of its own pre-treatment baselines after
+    # period_1. See the docstring for why the never-treated comparison enters
+    # exactly once. The estimator's ridge path additionally drops the
     # degenerate PRE-treatment self-pair (g'=g, t_pre=t) at fit level.
-    candidate_groups: List[float] = [never_treated_val]
+    pairs: List[Tuple[float, float]] = [(never_treated_val, period_1)]
+
+    exact_periods = [(t_pre, exact_label(t_pre)) for t_pre in time_periods]
+    exact_first = exact_label(period_1)
     for gp in treatment_groups:
-        candidate_groups.append(gp)
-
-    for gp in candidate_groups:
-        # Determine effective treatment start for comparison group
-        if np.isinf(gp):
-            effective_gp = np.inf  # never treated
-        else:
-            effective_gp = gp - anticipation
-
-        for t_pre in time_periods:
-            if t_pre == period_1:
-                # period_1 is the universal reference — used as Y_1 in the
-                # differencing (Eq 3.9 first term). Including t_pre = period_1
-                # would make the third term Y_1 - Y_1 = 0 (degenerate), so it
-                # adds no information to Omega* regardless of which g' is used.
+        # Effective treatment start of the comparison cohort, exactly (native
+        # arithmetic wraps for unsigned labels and rounds for large or mixed
+        # ones; utils.exact_label).
+        effective_gp = label_minus(gp, anticipation)
+        for t_pre, exact_pre in exact_periods:
+            if exact_pre == exact_first:
+                # Y_tpre - Y_1 = 0: the moment is the never-treated one.
                 continue
-            # Only require t_pre < g' (pre-treatment for comparison group).
-            # No constraint on t_pre vs g: the target group appears only in
-            # the first term (Y_t - Y_1), which is independent of t_pre.
-            if not np.isinf(effective_gp) and t_pre >= effective_gp:
+            # Only require t_pre < g' (pre-treatment for the comparison group).
+            if exact_pre >= effective_gp:
                 continue
             pairs.append((gp, t_pre))
 
@@ -154,6 +161,12 @@ def compute_omega_star_nocov(
     Each element Omega*[j,k] is the sum of up to five covariance terms
     computed from within-group sample covariances scaled by inverse
     cohort fractions.
+
+    Precondition: this is the covariance of the stacked moments only when
+    every never-treated pair in ``valid_pairs`` has ``t_pre == period_1``, as
+    :func:`~diff_diff.efficient_did_weights.enumerate_valid_triples`
+    guarantees. A never-treated pair at another baseline carries two
+    never-treated terms whose cross-covariance Eq 3.12 omits.
 
     Parameters
     ----------
@@ -370,6 +383,12 @@ def _omega_star_nocov_gram(
     lookup. Used by the estimator's default ridge path; ``omega_ridge=0``
     keeps the legacy loop. Agreement with the loop is at BLAS-reassociation
     level (~1e-15 relative).
+
+    Precondition: this is the covariance of the stacked moments only when
+    every never-treated pair in ``valid_pairs`` has ``t_pre == period_1``, as
+    :func:`~diff_diff.efficient_did_weights.enumerate_valid_triples`
+    guarantees. A never-treated pair at another baseline carries two
+    never-treated terms whose cross-covariance Eq 3.12 omits.
     """
     H = len(valid_pairs)
     if H == 0:
@@ -469,8 +488,8 @@ def compute_efficient_weights(
     exact inverse, pseudoinverse + per-cell warning when the condition number
     exceeds ``cond_threshold``. With ``omega_ridge > 0``, solves the
     ridge-regularized system ``(Omega* + lam * max(trace/H, 0) * I) x = 1``
-    instead - numerically stable on the singular Omega* produced by PT-All's
-    telescoping moments (see ``OMEGA_RIDGE_DEFAULT`` in
+    instead - numerically stable on a badly conditioned or singular Omega*
+    (see ``OMEGA_RIDGE_DEFAULT`` in
     ``efficient_did_covariates``) - and emits no per-cell warning (the
     estimator consolidates ill-conditioning into one fit-level warning). The
     condition number is still computed and returned for diagnostics either

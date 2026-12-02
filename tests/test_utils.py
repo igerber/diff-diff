@@ -2221,3 +2221,130 @@ class TestResolveTailDf:
             validate_df_convention("bogus")
         for ok in ("residual", "cluster", "normal"):
             validate_df_convention(ok)  # no raise
+
+
+class TestRoundoffStandardErrorHelpers:
+    """``outcome_scale`` / ``se_is_roundoff``: the shared test for a standard
+    error that is zero up to floating-point roundoff."""
+
+    def test_outcome_scale_is_the_largest_finite_magnitude(self):
+        from diff_diff.utils import outcome_scale
+
+        assert outcome_scale([1.0, -7.5, 3.0]) == 7.5
+        assert outcome_scale(np.array([[np.nan, 2.0], [np.inf, -4.0]])) == 4.0
+        assert outcome_scale([]) == 0.0
+        assert outcome_scale([np.nan, np.inf]) == 0.0
+
+    def test_outcome_scale_ignores_zero_weight_units(self):
+        from diff_diff.utils import outcome_scale
+
+        wide = np.array([[1.0, 2.0], [1e15, 1e15], [-3.0, 0.5]])
+        assert outcome_scale(wide) == 1e15
+        assert outcome_scale(wide, unit_weights=np.array([1.0, 0.0, 2.0])) == 3.0
+        assert outcome_scale(wide, unit_weights=np.zeros(3)) == 0.0
+
+    def test_threshold_is_on_the_typical_contribution_relative_to_the_scale(self):
+        from diff_diff.utils import ROUNDOFF_SE_RTOL, se_is_roundoff
+
+        assert ROUNDOFF_SE_RTOL == pytest.approx(1e4 * np.finfo(float).eps)
+        n = 400
+        residue_se = 1e-15 / np.sqrt(n)  # per-unit contributions near 1e-15
+        assert se_is_roundoff(residue_se, 1.0, n)
+        assert se_is_roundoff(residue_se * 1e9, 1e9, n)  # same panel, larger units
+        assert not se_is_roundoff(residue_se * 1e9, 1.0, n)  # real variation at this scale
+        boundary = ROUNDOFF_SE_RTOL * 5.0 / np.sqrt(n)
+        assert se_is_roundoff(boundary, 5.0, n)
+        assert not se_is_roundoff(boundary * 1.01, 5.0, n)
+
+    def test_real_standard_errors_are_not_residue(self):
+        from diff_diff.utils import se_is_roundoff
+
+        assert not se_is_roundoff(0.1, 10.0, 200)
+        assert not se_is_roundoff(1e-9 / np.sqrt(200), 1.0, 200)  # noise 1e-9 of the scale
+        assert not se_is_roundoff(0.09, 1e9, 200)  # unit noise on outcomes near 1e9
+
+    def test_what_is_not_this_test_s_business(self):
+        from diff_diff.utils import se_is_roundoff
+
+        assert not se_is_roundoff(0.0, 1.0, 100)  # exactly zero: safe_inference gates it
+        assert not se_is_roundoff(np.nan, 1.0, 100)
+        assert not se_is_roundoff(np.inf, 1.0, 100)
+        assert not se_is_roundoff(-1e-20, 1.0, 100)
+        assert not se_is_roundoff(1e-20, 0.0, 100)
+        assert not se_is_roundoff(1e-20, np.nan, 100)
+        assert not se_is_roundoff(1e-20, 1.0, 0)
+        assert not se_is_roundoff(None, 1.0, 100)
+
+    def test_default_threshold_is_read_at_call_time(self, monkeypatch):
+        import diff_diff.utils as utils
+
+        assert utils.se_is_roundoff(1e-17, 1.0, 100)
+        monkeypatch.setattr(utils, "ROUNDOFF_SE_RTOL", 0.0)
+        assert not utils.se_is_roundoff(1e-17, 1.0, 100)
+
+    def test_rtol_can_be_widened_by_the_caller(self):
+        from diff_diff.utils import se_is_roundoff
+
+        solver_error_se = 1e-11 / np.sqrt(100)
+        assert not se_is_roundoff(solver_error_se, 1.0, 100)
+        assert se_is_roundoff(solver_error_se, 1.0, 100, rtol=1e-9)
+
+
+class TestExactLabelArithmetic:
+    """``exact_label`` and friends: label differences and comparisons on exact
+    Python numbers, whatever dtypes the labels came in."""
+
+    def test_exact_label_types(self):
+        from fractions import Fraction
+
+        from diff_diff.utils import exact_label
+
+        assert exact_label(np.int64(7)) == 7 and isinstance(exact_label(np.int64(7)), int)
+        assert exact_label(np.uint64(2**63 + 5)) == 2**63 + 5
+        assert exact_label(3.0) == 3 and isinstance(exact_label(3.0), int)
+        assert exact_label(np.float64(0.5)) == Fraction(1, 2)
+        assert exact_label(0.1) == Fraction(0.1) and exact_label(0.1) != Fraction(1, 10)
+        assert exact_label(np.inf) == np.inf
+        assert exact_label(True) == 1
+
+    def test_differences_that_native_arithmetic_rounds(self):
+        from diff_diff.utils import event_time_bucket, label_minus
+
+        # each label is an exact float64; the float difference is not
+        assert event_time_bucket(-(2.0**53) + 2.0, 7.0) == (-(2**53) - 5, False)
+        assert event_time_bucket(-(2.0**51) + 0.25, 2.0**51) == (-(2**52) + 1, True)
+        # an int64 above 2**53 next to a float
+        assert event_time_bucket(np.int64(2**53 + 1), 2.0**53 - 1.0) == (2, False)
+        # unsigned labels do not wrap, large ones do not overflow
+        assert label_minus(np.uint64(1), 2) == -1
+        assert label_minus(np.int64(2**63 - 1), -5) == 2**63 + 4
+
+    def test_buckets_truncate_toward_zero(self):
+        from diff_diff.utils import event_time_bucket
+
+        assert event_time_bucket(2.5, 1.0) == (1, True)
+        assert event_time_bucket(1.0, 2.5) == (-1, True)
+        assert event_time_bucket(5, 3) == (2, False)
+        assert event_time_bucket(3.0, 3) == (0, False)
+        # the stored 1.1 - 0.1 is a hair above 1: bucket 1, and fractional
+        assert event_time_bucket(1.1, 0.1) == (1, True)
+        # 0.1 - 2 is nowhere near an integer
+        assert event_time_bucket(0.1, 2.0) == (-1, True)
+
+    def test_order_of_subtraction_does_not_matter(self):
+        from diff_diff.utils import label_minus
+
+        g = 0.16
+        assert label_minus(g, 2) == label_minus(g, 1) - 1
+        # the float computed in two rounded steps is a different number
+        assert label_minus((g - 1) - 1, 0) != label_minus(g, 2)
+
+    def test_matching_period_needs_exact_equality(self):
+        from diff_diff.utils import label_minus, matching_period
+
+        periods = [-3.25, (0.16 - 1) - 1, 0.16, 0.66]
+        assert matching_period(label_minus(0.16, 2), periods) is None
+        assert matching_period(label_minus(0.16, 0), periods) == 0.16
+        assert matching_period(label_minus(np.int64(5), 2), [1, 2, 3.0, 4]) == 3.0
+        assert matching_period(label_minus(5.0, 2), np.array([1, 2, 3, 4])) == 3
+        assert matching_period(label_minus(5, 9), [1, 2, 3]) is None
