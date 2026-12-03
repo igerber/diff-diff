@@ -493,6 +493,7 @@ _RULE1_TIME = "rule-1 canonical calendar column (v4-design section 8 rule 1)"
 # carries the former StaggeredTripleDiffResults' `groups`.
 _CS_GROUPS_CLASSES = (
     "CallawaySantAnnaResults",
+    "ChainedDiDResults",
     "ContinuousDiDResults",
     "DMLDiDResults",
     "EfficientDiDResults",
@@ -512,6 +513,7 @@ _RULE1_TIME_SURFACES = (
     "BusinessReport.__init__[time]",
     "CallawaySantAnna.diagnose_propensity[time]",
     "CallawaySantAnna.fit[time]",
+    "ChainedDiD.fit[time]",
     "ChaisemartinDHaultfoeuille.fit[time]",
     "DMLDiD.fit[time]",
     # diagnose_design takes the calendar period column, and its results
@@ -1017,6 +1019,10 @@ _CS_GROUPS_READER = (
 )
 
 CONSUMER_ALLOWLIST = {
+    ("groups", "docs/methodology/chained-did-validation.md"): (
+        "historical baseline-failure evidence quoting DMLDiDResults.groups, "
+        "not a reader of dCDH's removed unit-id field (M-114)"
+    ),
     # ---- 4.0 cut, PR 2: readers that survive the 59 shim removals on purpose ----
     # (a) KEPT `__setstate__` legacy-key migrations - a quoted old key is how a
     # 3.x pickle is recognised; spec section 5 keeps them through 4.0.
@@ -1496,6 +1502,8 @@ CONSUMER_ALLOWLIST = {
     **{
         ("groups", f): _CS_GROUPS_READER
         for f in (
+            "diff_diff/chained_did.py",
+            "diff_diff/chained_did_results.py",
             "diff_diff/continuous_did_results.py",
             "diff_diff/efficient_did.py",
             "diff_diff/efficient_did_results.py",
