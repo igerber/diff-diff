@@ -538,6 +538,18 @@ tracked / did not reproduce, with the evidence). The change is ready to submit w
 every P0/P1 finding has a ruling and none that the change must fix is open, even if
 the assessment label is still ⚠️ or ⛔.
 
+**Once the rulings are in and no P0/P1 finding is one the change must fix** (each was
+ruled non-blocking and tracked, or did not reproduce), offer submission in the same
+round; do not wait for a review with no P0/P1:
+```
+Every P0/P1 finding has a ruling and none requires a fix in this change.
+Options:
+1. Proceed to /submit-pr
+2. Address the remaining P2/P3 findings first
+```
+When a ruling does require a fix, make it and re-run the review; this menu applies
+to the new round's findings.
+
 **With P2/P3 findings only in the main findings** (after the check above):
 ```
 Options:

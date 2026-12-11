@@ -65,11 +65,13 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
   method's own section.
 - **Convention: units of the outcome.** For linear estimators, multiplying the outcome by
   `c > 0` multiplies point estimates and standard errors by `c` and leaves t-statistics
-  and p-values unchanged, up to floating-point rounding. A fixed absolute tolerance or
-  threshold, one that does not scale with the outcome, is a defect; a tolerance defined
-  relative to the outcome's scale is not. Nonlinear fits (`WooldridgeDiD` with a
-  Poisson or logit link) are excluded. Known breaches (absolute solver, bisection and
-  demeaning tolerances) are tracked in `TODO.md`.
+  and p-values unchanged, up to floating-point rounding, while the inputs and the
+  rescaled results stay in the `float64` normal range. A fixed cutoff applied to a
+  quantity that changes scale with the outcome (a residual, a change in a coefficient, a
+  variance) is a defect. A tolerance defined relative to the outcome's scale is not, and
+  neither is a fixed cutoff on a unit-free quantity such as a t-statistic or a ratio.
+  Nonlinear fits (`WooldridgeDiD` with a Poisson or logit link) are excluded. Known
+  breaches (absolute solver, bisection and demeaning tolerances) are tracked in `TODO.md`.
 - **Known limitation (tracked in `TODO.md`): level of the outcome.** For linear
   estimators, adding a constant to the outcome should leave point estimates and standard
   errors unchanged. Precision is lost as `abs(mean(y)) / sd(y)` grows, and nothing warns
