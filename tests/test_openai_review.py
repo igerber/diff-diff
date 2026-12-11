@@ -1719,6 +1719,64 @@ class TestPreExistingFindings:
         )
         assert "(pre-existing; not a previous P1+ finding)" not in prompt
 
+    def test_nested_fences_do_not_open_the_section(self, review_mod):
+        text = (
+            "## Methodology\n"
+            "````markdown\n"
+            "```python\n"
+            "## Pre-existing defects\n"
+            "```\n"
+            "````\n"
+            "- **P1** Defect the diff adds. Location: `diff_diff/a.py:2`\n"
+        )
+        findings, uncertain = review_mod.parse_review_findings(text, 1)
+        assert uncertain is False
+        assert [(f["section"], f["pre_existing"]) for f in findings] == [("Methodology", False)]
+        assert len(review_mod.blocking_findings(findings)) == 1
+
+    def test_section_names_follow_the_same_boundaries(self, review_mod):
+        text = (
+            "## Pre-existing defects (not introduced by this PR)\n"
+            "- **P1** Old defect in tracked code. Location: `diff_diff/b.py:1`\n\n"
+            "  ## Code Quality\n"
+            "- **P1** Defect the diff adds. Location: `diff_diff/a.py:2`\n"
+        )
+        findings, _ = review_mod.parse_review_findings(text, 1)
+        assert [f["section"] for f in findings] == [
+            "Pre-existing defects (not introduced by this PR)",
+            "Code Quality",
+        ]
+
+    def test_bold_severity_with_title(self, review_mod):
+        """`**P1 — Title.**`: the dash and the title sit inside the bold."""
+        text = (
+            "## Methodology\n\n"
+            "**P1 — Scope the rule to inference from a standard error.** Body. `diff_diff/a.py:L1`\n\n"
+            "## Pre-existing defects (not introduced by this PR)\n\n"
+            "**P0 - Ties change the p-value.** Body. `diff_diff/b.py:L2`\n"
+        )
+        findings, uncertain = review_mod.parse_review_findings(text, 1)
+        assert uncertain is False
+        assert [(f["severity"], f["section"], f["pre_existing"]) for f in findings] == [
+            ("P1", "Methodology", False),
+            ("P0", "Pre-existing defects (not introduced by this PR)", True),
+        ]
+        assert findings[0]["summary"].startswith("Scope the rule")
+        prompt = review_mod.compile_prompt(
+            criteria_text="criteria",
+            registry_content="registry",
+            diff_text="diff",
+            changed_files_text="M\tdiff_diff/a.py",
+            branch_info="b",
+            previous_review=text,
+            delta_diff_text="delta",
+            structured_findings=findings,
+        )
+        rows = [ln for ln in prompt.splitlines() if ln.startswith("| R1-")]
+        assert len(rows) == 2
+        assert "(pre-existing; not a previous P1+ finding)" in rows[1]
+        assert "(pre-existing; not a previous P1+ finding)" not in rows[0]
+
     def test_omitted_pre_existing_finding_stays_open(self, review_mod):
         previous, _ = review_mod.parse_review_findings(self.REVIEW, 1)
         follow_up = "## Methodology\n- **P2** Missing test for the new option. Location: `tests/test_a.py:5`\n"

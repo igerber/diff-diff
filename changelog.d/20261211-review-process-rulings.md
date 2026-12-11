@@ -14,4 +14,4 @@
   data (8 rows, each with its reproduction).
 - **Local review.** Findings under a "Pre-existing defects" heading are marked
   in the review state, kept out of the blocker count and carried forward open
-  until ruled on.
+  across rounds.

@@ -498,6 +498,10 @@ Then use AskUserQuestion, tailored to the severity:
 Review passed with no findings. Suggested next steps:
 - /submit-pr — commit and open a pull request
 ```
+Before offering this, read `review-state.json`: a pre-existing P0/P1 from an earlier
+round stays `open` there even when the latest review does not repeat it. List any such
+finding and confirm its `TODO.md` row exists (or add it) first. The state file does not
+record rulings; they are reported to the maintainer with the PR.
 
 **When any P0/P1 finding sits in the main findings** (whatever the assessment label):
 ```

@@ -503,6 +503,7 @@ _BLOCK_START = re.compile(
     + _LP
     + r"Severity:\s*\*{0,2}`?(P[0-3])`?\*{0,2}"  # Severity: P1, Severity: **P1**, Severity: `P1`
     r"|" + _LP + r"(P[0-3]):\s"  # - P1: summary (bare severity with colon)
+    r"|" + _LP + r"\*\*(P[0-3])\s*[\u2014\u2013-]\s"  # **P1 — Title.** (dash inside the bold)
 )
 
 _IMPACT_PATTERN = re.compile(r"(?:\*\*)?Impact:(?:\*\*)?\s*(.+)")
@@ -554,7 +555,7 @@ def _should_skip_line(line: str) -> bool:
 # fenced code block is an example, not a section boundary.
 _PRE_EXISTING_HEADING = re.compile(r"^ {0,3}(#{1,6})\s+pre-existing defects\b", re.IGNORECASE)
 _ANY_HEADING = re.compile(r"^ {0,3}(#{1,6})\s+\S")
-_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 
 
 def blocking_findings(findings: "list[dict]") -> "list[dict]":
@@ -591,34 +592,43 @@ def parse_review_findings(review_text: str, review_round: int) -> "tuple[list[di
     current_block_section = ""
     current_block_pre = False
     pre_level: "int | None" = None  # heading level of the open pre-existing section
-    fence: "str | None" = None  # fence character of the open code block
+    fence: "str | None" = None  # the run that opened the current code block
 
     for line in review_text.splitlines():
+        # Fenced code blocks: a heading inside one is an example, not a section.
+        # A block closes on a run of the same character, at least as long as its
+        # opener, with nothing after it.
         fence_match = _FENCE.match(line)
-        if fence_match:
-            marker = fence_match.group(1)[0]
-            if fence is None:
-                fence = marker
-            elif fence == marker:
-                fence = None
-        elif fence is None:
-            pre_match = _PRE_EXISTING_HEADING.match(line)
-            if pre_match:
-                pre_level = len(pre_match.group(1))
-            else:
-                any_match = _ANY_HEADING.match(line)
-                if any_match and pre_level is not None and len(any_match.group(1)) <= pre_level:
-                    pre_level = None
+        in_code = fence is not None
+        if fence is None:
+            if fence_match:
+                fence = fence_match.group(1)
+                in_code = True
+        elif (
+            fence_match
+            and fence_match.group(1)[0] == fence[0]
+            and len(fence_match.group(1)) >= len(fence)
+            and not fence_match.group(2).strip()
+        ):
+            fence = None
+
+        heading_match = None if in_code else _ANY_HEADING.match(line)
+        heading_level = len(heading_match.group(1)) if heading_match else 0
+        if heading_match:
+            if _PRE_EXISTING_HEADING.match(line):
+                pre_level = heading_level
+            elif pre_level is not None and heading_level <= pre_level:
+                pre_level = None
 
         # Detect section headings
-        if line.startswith("## ") or line.startswith("### "):
+        if heading_level in (2, 3):
             # Flush current block
             if current_block is not None:
                 blocks.append(
                     (current_severity, current_block_section, current_block_pre, current_block)
                 )
                 current_block = None
-            heading = line.lstrip("#").strip()
+            heading = line.strip().lstrip("#").strip()
             if heading and "summary" not in heading.lower():
                 current_section = heading
             continue
@@ -639,6 +649,7 @@ def parse_review_findings(review_text: str, review_round: int) -> "tuple[list[di
                 or sev_match.group(4)
                 or sev_match.group(5)
                 or sev_match.group(6)
+                or sev_match.group(7)
             )
             current_severity = severity
             current_block_section = current_section
