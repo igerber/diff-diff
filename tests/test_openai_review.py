@@ -1827,6 +1827,99 @@ class TestPreExistingFindings:
         findings, _ = review_mod.parse_review_findings(text, 1)
         assert [f["pre_existing"] for f in findings] == [False]
 
+    @pytest.mark.parametrize(
+        "text",
+        [
+            # a four-space-indented run inside a fence is content, not a closer
+            "## Code Quality\n````markdown\n    ````\n## Pre-existing defects\n````\n"
+            "- **P1** Real defect. Location: `diff_diff/a.py:2`\n",
+            # a heading nested in a list item
+            "## Code Quality\n- Example item:\n  ## Pre-existing defects\n"
+            "- **P1** Real defect. Location: `diff_diff/a.py:2`\n",
+            # an indented heading at the top level: doubt goes toward blocking
+            "## Code Quality\n\n ## Pre-existing defects\n"
+            "- **P1** Real defect. Location: `diff_diff/a.py:2`\n",
+            # a heading that does not follow a blank line
+            "## Code Quality\nSome text.\n## Pre-existing defects\n"
+            "- **P1** Real defect. Location: `diff_diff/a.py:2`\n",
+            # quoted after a blank line inside a code block: the closing fence ends it
+            "## Code Quality\n```\n\n## Pre-existing defects\n```\n"
+            "- **P1** Real defect. Location: `diff_diff/a.py:2`\n",
+            "## Code Quality\n- ~~~markdown\n\n## Pre-existing defects\n\n  ~~~\n"
+            "- **P1** Real defect. Location: `diff_diff/a.py:2`\n",
+            # quoted inside an HTML block
+            "## Code Quality\n<pre>\n\n## Pre-existing defects\n</pre>\n"
+            "- **P1** Real defect. Location: `diff_diff/a.py:2`\n",
+            "## Code Quality\n<!--\n\n## Pre-existing defects\n-->\n"
+            "- **P1** Real defect. Location: `diff_diff/a.py:2`\n",
+        ],
+    )
+    def test_doubtful_heading_does_not_open_the_section(self, review_mod, text):
+        findings, uncertain = review_mod.parse_review_findings(text, 1)
+        assert uncertain is False
+        assert [(f["location"], f["pre_existing"]) for f in findings] == [
+            ("diff_diff/a.py:2", False)
+        ]
+        # ...and a quoted heading does not name the section either.
+        assert findings[0]["section"] in ("Code Quality", "General")
+        # The P1 is still a blocker after a re-review that repeats it, and the
+        # next prompt does not exempt it from follow-up.
+        again, _ = review_mod.parse_review_findings(text, 2)
+        merged = review_mod.merge_findings(findings, again)
+        assert [f["location"] for f in review_mod.blocking_findings(merged)] == ["diff_diff/a.py:2"]
+        prompt = review_mod.compile_prompt(
+            criteria_text="criteria",
+            registry_content="registry",
+            diff_text="diff",
+            changed_files_text="M\tdiff_diff/a.py",
+            branch_info="b",
+            previous_review=text,
+            delta_diff_text="delta",
+            structured_findings=merged,
+        )
+        assert "(pre-existing; not a previous P1+ finding)" not in prompt
+
+    @pytest.mark.parametrize(
+        "closer",
+        [
+            "## Code Quality",
+            "   ## Code Quality",
+            "      ## Code Quality",
+            "- ## Code Quality",
+            "> ## Code Quality",
+            "\t## Code Quality",
+            "# Review",
+            "---",
+            "Code Quality\n============",
+            "```python\nx = 1\n```",  # a code block in the section ends it
+        ],
+    )
+    def test_anything_like_a_heading_closes_the_section(self, review_mod, closer):
+        text = (
+            "## Pre-existing defects (not introduced by this PR)\n"
+            "- **P1** Old defect in tracked code. Location: `diff_diff/b.py:1`\n\n"
+            f"{closer}\n"
+            "- **P1** Defect the diff adds. Location: `diff_diff/a.py:2`\n"
+        )
+        findings, _ = review_mod.parse_review_findings(text, 1)
+        assert [(f["location"], f["pre_existing"]) for f in findings] == [
+            ("diff_diff/b.py:1", True),
+            ("diff_diff/a.py:2", False),
+        ]
+
+    def test_top_level_heading_after_a_list_item_code_block_opens_the_section(self, review_mod):
+        """The list item (and its unclosed code block) ends at the blank line
+        and the column-0 heading, so the heading is a real one."""
+        text = (
+            "## Code Quality\n- Example:\n  ```\n  sample\n\n"
+            "## Pre-existing defects (not introduced by this PR)\n"
+            "- **P1** Old defect in tracked code. Location: `diff_diff/b.py:1`\n"
+        )
+        findings, _ = review_mod.parse_review_findings(text, 1)
+        assert [(f["location"], f["pre_existing"]) for f in findings] == [
+            ("diff_diff/b.py:1", True)
+        ]
+
     def test_heading_in_an_unclosed_code_block_still_closes_the_section(self, review_mod):
         text = (
             "## Pre-existing defects (not introduced by this PR)\n"

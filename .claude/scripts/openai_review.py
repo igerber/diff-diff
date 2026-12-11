@@ -552,44 +552,32 @@ def _should_skip_line(line: str) -> bool:
 # not rely on, under a heading that begins with these words (it says for each
 # whether a tracking row exists). Findings there keep their severity but do not drive
 # the review's assessment, so they are marked and counted separately.
-# Headings may be indented by up to three spaces (CommonMark).
 #
-# Fenced code blocks matter for ONE thing: a "Pre-existing defects" heading inside
-# one is an example and does not open the section. Nothing else looks at them:
-# findings are parsed wherever they appear, and any heading closes the section.
-# So a code block that is tracked wrongly can only make the parser report more
-# blocking findings, never hide one or move one out of the blocker count. To keep
-# it that way the opener is matched liberally (after list markers or block-quote
-# marks, at any indentation) and the closer strictly (a bare run of the same
-# character, at least as long); a block never closed runs to the end of the text.
-_PRE_EXISTING_HEADING = re.compile(r"^ {0,3}(#{1,6})\s+pre-existing defects\b", re.IGNORECASE)
-_ANY_HEADING = re.compile(r"^ {0,3}(#{1,6})\s+\S")
-_FENCE_OPEN = re.compile(r"^[\s>]*(?:(?:[-*+]|\d+[.)])\s+)*(`{3,}|~{3,})")
-_FENCE_CLOSE = re.compile(r"^\s*(`{3,}|~{3,})\s*$")
-
-
-def _code_block_flags(lines: "list[str]") -> "list[bool]":
-    """For each line, whether it opens, closes or sits inside a fenced code
-    block (see the note above on how little depends on this)."""
-    flags: "list[bool]" = []
-    fence: "str | None" = None  # the run that opened the current block
-    for line in lines:
-        in_code = fence is not None
-        if fence is None:
-            open_match = _FENCE_OPEN.match(line)
-            if open_match:
-                fence = open_match.group(1)
-                in_code = True
-        else:
-            close_match = _FENCE_CLOSE.match(line)
-            if (
-                close_match
-                and close_match.group(1)[0] == fence[0]
-                and len(close_match.group(1)) >= len(fence)
-            ):
-                fence = None
-        flags.append(in_code)
-    return flags
+# Marking a finding pre-existing takes it out of the blocker count, so the two
+# ends of the section are matched unequally and every doubt goes toward
+# "blocking". The parser does not try to work out Markdown block structure:
+#   - the section OPENS only on a heading that starts in column 0 and follows a
+#     blank line (or starts the text);
+#   - it CLOSES on anything that looks like a heading of the same or a higher
+#     level (at any indentation, after list or block-quote markers), and on any
+#     line that can end a block a quoted heading might sit in: a code-fence run,
+#     a thematic break or setext underline, the end of an HTML block.
+# So a "Pre-existing defects" heading quoted inside an example cannot take the
+# real findings after the example out of the blocker count: the line that ends
+# the example ends the section. The cost is the other direction only: a code
+# block inside the real section ends it, and what follows counts as blocking.
+# Findings themselves are parsed wherever they appear.
+_MARKERS = r"(?:[\s>]|[-*+]\s|\d+[.)]\s)*"
+_PRE_EXISTING_HEADING = re.compile(r"^(#{1,6})\s+pre-existing defects\b", re.IGNORECASE)
+_PRE_EXISTING_TEXT = re.compile(r"^pre-existing defects\b", re.IGNORECASE)
+_ANY_HEADING = re.compile(r"^ {0,3}(#{1,6})\s+\S")  # a section heading (names the section)
+_HEADING_LIKE = re.compile(r"^" + _MARKERS + r"(#{1,6})\s+\S")
+_BLOCK_END = re.compile(
+    r"^" + _MARKERS + r"(?:`{3,}|~{3,})"
+    r"|^\s*(?:=+|-{3,}|\*{3,}|_{3,})\s*$"
+    r"|</(?:pre|script|style|textarea)\s*>|-->|\?>|\]\]>",
+    re.IGNORECASE,
+)
 
 
 def blocking_findings(findings: "list[dict]") -> "list[dict]":
@@ -627,21 +615,27 @@ def parse_review_findings(review_text: str, review_round: int) -> "tuple[list[di
     current_block_pre = False
     pre_level: "int | None" = None  # heading level of the open pre-existing section
     review_lines = review_text.splitlines()
-    code_flags = _code_block_flags(review_lines)
+    after_blank = True  # the previous line is blank, or this is the first line
 
-    for line, in_code in zip(review_lines, code_flags):
+    for line in review_lines:
+        # The pre-existing section: strict to open, liberal to close (see above).
+        pre_match = _PRE_EXISTING_HEADING.match(line) if after_blank else None
+        after_blank = not line.strip()
+        like_match = _HEADING_LIKE.match(line)
+        if pre_match:
+            pre_level = len(pre_match.group(1))
+        elif pre_level is not None:
+            if like_match and len(like_match.group(1)) <= pre_level:
+                pre_level = None
+            elif _BLOCK_END.search(line):
+                pre_level = None
+                current_section = "General"
+
         heading_match = _ANY_HEADING.match(line)
         heading_level = len(heading_match.group(1)) if heading_match else 0
-        if heading_match:
-            # Only a heading outside a code block opens the section; any heading
-            # of the same or a higher level closes it.
-            if not in_code and _PRE_EXISTING_HEADING.match(line):
-                pre_level = heading_level
-            elif pre_level is not None and heading_level <= pre_level:
-                pre_level = None
 
         # Detect section headings
-        if heading_level in (2, 3) and not in_code:
+        if heading_level in (2, 3):
             # Flush current block
             if current_block is not None:
                 blocks.append(
@@ -649,7 +643,10 @@ def parse_review_findings(review_text: str, review_round: int) -> "tuple[list[di
                 )
                 current_block = None
             heading = line.strip().lstrip("#").strip()
-            if heading and "summary" not in heading.lower():
+            # A "Pre-existing defects" heading that did not open the section
+            # does not name one either.
+            quoted_pre = pre_level is None and _PRE_EXISTING_TEXT.match(heading)
+            if heading and "summary" not in heading.lower() and not quoted_pre:
                 current_section = heading
             continue
 
