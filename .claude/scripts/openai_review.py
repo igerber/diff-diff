@@ -550,47 +550,17 @@ def _should_skip_line(line: str) -> bool:
 
 # A review may list defects that predate the change and that the change does
 # not rely on, under a heading that begins with these words (it says for each
-# whether a tracking row exists). Findings there keep their severity but do not drive
-# the review's assessment, so they are marked and counted separately.
+# whether a tracking row exists). The parser marks the findings between that
+# heading and the next heading of the same or a higher level.
 #
-# Marking a finding pre-existing takes it out of the blocker count, so the two
-# ends of the section are matched unequally and every doubt goes toward
-# "blocking". The parser does not try to work out Markdown block structure:
-#   - the section OPENS only on a heading that starts in column 0 and follows a
-#     blank line (or starts the text);
-#   - it CLOSES on anything that looks like a heading of the same or a higher
-#     level (at any indentation, after list or block-quote markers), and on any
-#     line that can end a block a quoted heading might sit in: a code-fence run,
-#     a thematic break or setext underline, the end of an HTML block.
-# So a "Pre-existing defects" heading quoted inside an example cannot take the
-# real findings after the example out of the blocker count: the line that ends
-# the example ends the section. The cost is the other direction only: a code
-# block inside the real section ends it, and what follows counts as blocking.
-# Findings themselves are parsed wherever they appear.
-_MARKERS = r"(?:[\s>]|[-*+]\s|\d+[.)]\s)*"
-_PRE_EXISTING_HEADING = re.compile(r"^(#{1,6})\s+pre-existing defects\b", re.IGNORECASE)
-_PRE_EXISTING_TEXT = re.compile(r"^pre-existing defects\b", re.IGNORECASE)
-_ANY_HEADING = re.compile(r"^ {0,3}(#{1,6})\s+\S")  # a section heading (names the section)
-_HEADING_LIKE = re.compile(r"^" + _MARKERS + r"(#{1,6})\s+\S")
-_BLOCK_END = re.compile(
-    r"^" + _MARKERS + r"(?:`{3,}|~{3,})"
-    r"|^\s*(?:=+|-{3,}|\*{3,}|_{3,})\s*$"
-    r"|</(?:pre|script|style|textarea)\s*>|-->|\?>|\]\]>",
-    re.IGNORECASE,
-)
-
-
-def blocking_findings(findings: "list[dict]") -> "list[dict]":
-    """The open P0/P1 findings that drive a review's assessment: those in the
-    review's main findings, NOT the ones listed under its heading for
-    pre-existing defects."""
-    return [
-        f
-        for f in findings
-        if f.get("severity") in ("P0", "P1")
-        and f.get("status", "open") == "open"
-        and not f.get("pre_existing", False)
-    ]
+# The mark has ONE effect: merge_findings() keeps such a finding open when a
+# later review does not repeat it. It exempts nothing. Which findings are
+# pre-existing, and so do not have to be fixed by the change, is judged from the
+# review text by the reviewer and by the ruling step (CONTRIBUTING.md "AI review:
+# what blocks a merge"), not by this line matcher: it does not work out Markdown
+# block structure, and a mark it gets wrong can only keep a finding open longer.
+_PRE_EXISTING_HEADING = re.compile(r"^ {0,3}(#{1,6})\s+pre-existing defects\b", re.IGNORECASE)
+_ANY_HEADING = re.compile(r"^ {0,3}(#{1,6})\s+\S")
 
 
 def parse_review_findings(review_text: str, review_round: int) -> "tuple[list[dict], bool]":
@@ -601,7 +571,8 @@ def parse_review_findings(review_text: str, review_round: int) -> "tuple[list[di
 
     Each finding carries ``pre_existing``: True when it sits under a heading
     that begins "Pre-existing defects" (until the next heading of the same or
-    a higher level).
+    a higher level). The mark only keeps the finding open across rounds (see
+    merge_findings); nothing is exempted on its strength.
 
     Returns (findings, parse_uncertain) where parse_uncertain is True when
     severity markers exist in the text but no findings could be parsed.
@@ -615,24 +586,15 @@ def parse_review_findings(review_text: str, review_round: int) -> "tuple[list[di
     current_block_pre = False
     pre_level: "int | None" = None  # heading level of the open pre-existing section
     review_lines = review_text.splitlines()
-    after_blank = True  # the previous line is blank, or this is the first line
 
     for line in review_lines:
-        # The pre-existing section: strict to open, liberal to close (see above).
-        pre_match = _PRE_EXISTING_HEADING.match(line) if after_blank else None
-        after_blank = not line.strip()
-        like_match = _HEADING_LIKE.match(line)
-        if pre_match:
-            pre_level = len(pre_match.group(1))
-        elif pre_level is not None:
-            if like_match and len(like_match.group(1)) <= pre_level:
-                pre_level = None
-            elif _BLOCK_END.search(line):
-                pre_level = None
-                current_section = "General"
-
         heading_match = _ANY_HEADING.match(line)
         heading_level = len(heading_match.group(1)) if heading_match else 0
+        if heading_match:
+            if _PRE_EXISTING_HEADING.match(line):
+                pre_level = heading_level
+            elif pre_level is not None and heading_level <= pre_level:
+                pre_level = None
 
         # Detect section headings
         if heading_level in (2, 3):
@@ -643,10 +605,7 @@ def parse_review_findings(review_text: str, review_round: int) -> "tuple[list[di
                 )
                 current_block = None
             heading = line.strip().lstrip("#").strip()
-            # A "Pre-existing defects" heading that did not open the section
-            # does not name one either.
-            quoted_pre = pre_level is None and _PRE_EXISTING_TEXT.match(heading)
-            if heading and "summary" not in heading.lower() and not quoted_pre:
+            if heading and "summary" not in heading.lower():
                 current_section = heading
             continue
 
@@ -862,9 +821,10 @@ def merge_findings(previous: "list[dict]", current: "list[dict]") -> "list[dict]
             consumed_ids.add(fid)
             consumed_current_ids.add(candidates[0].get("id", ""))
 
-    # Mark unconsumed previous findings as addressed. A pre-existing finding is
-    # carried forward open instead: the change under review does not have to
-    # resolve it, so a review that does not repeat it has not addressed it.
+    # Mark unconsumed previous findings as addressed. A finding the review listed
+    # as pre-existing is carried forward open instead: the change under review
+    # does not have to resolve it, so a review that does not repeat it has not
+    # addressed it. This is the only thing the mark does.
     for f in previous:
         if f.get("id", "") not in consumed_ids:
             addressed = dict(f)
@@ -1149,12 +1109,9 @@ def compile_prompt(
             for f in structured_findings:
                 # Escape pipe and newline chars to prevent table corruption
                 esc = lambda s: str(s).replace("|", "\\|").replace("\n", " ")
-                section_cell = str(f.get("section", ""))
-                if f.get("pre_existing", False):
-                    section_cell += " (pre-existing; not a previous P1+ finding)"
                 sections.append(
                     f"| {esc(f.get('id', ''))} | {esc(f.get('severity', ''))} "
-                    f"| {esc(section_cell)} | {esc(f.get('summary', ''))} "
+                    f"| {esc(f.get('section', ''))} | {esc(f.get('summary', ''))} "
                     f"| {esc(f.get('location', ''))} | {esc(f.get('status', ''))} |\n"
                 )
             sections.append("")
@@ -1170,7 +1127,8 @@ def compile_prompt(
                 "\u2705 even if new P2/P3 items are noticed. Findings the previous "
                 'review listed under a "Pre-existing defects" heading are not previous '
                 "P1+ findings for this purpose: they are ruled on separately and this "
-                "change does not have to resolve them.\n"
+                "change does not have to resolve them. Decide which those are from the "
+                "full previous review below, not from the table.\n"
             )
             if structured_findings:
                 sections.append("### Full Previous Review\n")

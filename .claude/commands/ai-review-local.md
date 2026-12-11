@@ -447,8 +447,11 @@ Parse the review output to extract ALL findings. For each finding, capture:
 - Section (Methodology, Code Quality, etc.)
 - One-line summary of the issue
 - Whether it sits under a heading that begins "Pre-existing defects" (the review's
-  list of defects that predate this change and that the change does not rely on). The
-  script records this as `pre_existing` on each finding in `review-state.json`.
+  list of defects that predate this change and that the change does not rely on).
+  Read this from the review text. The script's `pre_existing` mark in
+  `review-state.json` only keeps such a finding open across rounds; it comes from a
+  line matcher and exempts nothing. When it is not clear which section a finding
+  sits in, treat it as a main finding.
 
 **The review's overall assessment is not the gate.** Every P0/P1 finding gets a ruling
 under CONTRIBUTING.md "AI review: what blocks a merge": verified by running it, then
@@ -456,8 +459,7 @@ either fixed in this change (caused, worsened, relied on, taught or pinned by it
 ruled non-blocking (input the contract does not guarantee, a small discrepancy that
 needs a constructed input, or pre-existing) and tracked. Findings under the
 "Pre-existing defects" heading keep their severity but start out in the non-blocking
-group (the script's `blocking_findings()` applies the same split); each still needs
-its `TODO.md` row.
+group; each still needs its `TODO.md` row.
 
 Note: The script handles writing `review-state.json` automatically (finding tracking
 across rounds). The skill does NOT need to write JSON — just pass `--review-state`
