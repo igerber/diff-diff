@@ -1828,6 +1828,49 @@ class TestPreExistingFindings:
         merged = review_mod.merge_findings(findings, [])
         assert [f["status"] for f in merged] == ["addressed"]
 
+    def test_carried_finding_keeps_its_source_headings(self, review_mod):
+        """Round 1 lists a P1 under a sub-heading of the pre-existing section,
+        round 2 omits it. The round-3 prompt holds only round 2's text, so the
+        carried row has to show the headings round 1 listed it under."""
+        round_1 = (
+            "## Methodology\n"
+            "- **P1** New defect. Location: `diff_diff/a.py:1`\n\n"
+            "## Pre-existing defects (not introduced by this PR)\n"
+            "### Details\n"
+            "- **P1** Old defect. Location: `diff_diff/b.py:1`\n\n"
+            "## Code Quality\n"
+            "### Details\n"
+            "- **P2** Naming. Location: `diff_diff/a.py:9`\n"
+        )
+        round_2 = "## Methodology\n- **P2** Other. Location: `tests/t.py:1`\n"
+        first, _ = review_mod.parse_review_findings(round_1, 1)
+        assert [f["section"] for f in first] == [
+            "Methodology",
+            "Pre-existing defects (not introduced by this PR) > Details",
+            "Code Quality > Details",
+        ]
+        second, _ = review_mod.parse_review_findings(round_2, 2)
+        merged = review_mod.merge_findings(first, second)
+        prompt = review_mod.compile_prompt(
+            criteria_text="criteria",
+            registry_content="registry",
+            diff_text="diff",
+            changed_files_text="M\tdiff_diff/a.py",
+            branch_info="b",
+            previous_review=round_2,
+            delta_diff_text="delta",
+            structured_findings=merged,
+        )
+        row = [
+            ln for ln in prompt.splitlines() if "diff_diff/b.py:1" in ln and ln.startswith("| R1")
+        ]
+        assert len(row) == 1
+        assert "Pre-existing defects (not introduced by this PR) > Details" in row[0]
+        assert row[0].rstrip().endswith("| open |")
+        assert "its Section column gives the headings that review listed it under" in " ".join(
+            prompt.split()
+        )
+
     def test_omitted_pre_existing_finding_stays_open(self, review_mod):
         previous, _ = review_mod.parse_review_findings(self.REVIEW, 1)
         follow_up = "## Methodology\n- **P2** Missing test for the new option. Location: `tests/test_a.py:5`\n"

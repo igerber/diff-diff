@@ -459,7 +459,7 @@ either fixed in this change (caused, worsened, relied on, taught or pinned by it
 ruled non-blocking (input the contract does not guarantee, a small discrepancy that
 needs a constructed input, or pre-existing) and tracked. Findings under the
 "Pre-existing defects" heading keep their severity but start out in the non-blocking
-group; each still needs its `TODO.md` row.
+group. Each is still verified first; one that is confirmed needs its `TODO.md` row.
 
 Note: The script handles writing `review-state.json` automatically (finding tracking
 across rounds). The skill does NOT need to write JSON — just pass `--review-state`
@@ -495,14 +495,23 @@ displayed in Step 6 — this summary helps the user quickly assess what needs at
 
 **In every round, rule on the pre-existing P0/P1 findings the review lists, in that
 round.** Read them from the review text (the section under its "Pre-existing defects"
-heading, however that heading is written). For each one: confirm that its `TODO.md` row
-exists, or add the row when there is none (Priority `High` for a wrong result on
-ordinary data), and report the ruling in this round's summary. Do not leave this for
-the round that submits: a later review may not repeat the finding.
+heading, however that heading is written). For each one, verify it first, as for any
+P0/P1 finding:
+- It does not reproduce: close it with the evidence in this round's summary. No
+  `TODO.md` row.
+- It is confirmed and the change does not cause, worsen or rely on it: confirm that its
+  `TODO.md` row exists, or add the row when there is none (Priority `High` for a wrong
+  result on ordinary data).
+- It is confirmed and the change does cause, worsen or rely on it: it is a main finding
+  whatever heading it sits under, and is fixed in this change.
+
+Report the ruling in this round's summary. Do not leave this for the round that
+submits: a later review may not repeat the finding.
 
 **Before any option that submits**, as a second check, list the pre-existing P0/P1
-findings still `open` in `review-state.json` from earlier rounds and confirm each has
-its row. This is a backstop, not the record: the script's mark comes from a line
+findings still `open` in `review-state.json` from earlier rounds and confirm each was
+ruled on (its row exists, or it was closed as not reproducing). This is a backstop, not
+the record: the script's mark comes from a line
 matcher. A finding under a heading it does not recognise (an underlined or bold
 heading, a section with a code example in it) is marked `addressed` once a later
 review omits it, like any other finding. The state file does not record rulings; they
