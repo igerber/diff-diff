@@ -8,6 +8,8 @@ This document provides the academic foundations and key implementation requireme
 
 ## Table of Contents
 
+- [Numerical conventions (all estimators)](#numerical-conventions-all-estimators)
+
 1. [Core DiD Estimators](#core-did-estimators)
    - [DifferenceInDifferences](#differenceindifferences)
    - [MultiPeriodDiD](#multiperioddid) *(archived - class removed at 4.0)*
@@ -48,6 +50,29 @@ This document provides the academic foundations and key implementation requireme
    - [DesignDiagnosis](#designdiagnosis)
 
 **Archived sections.** Sections marked *archived* are the methodology record of classes removed at the 4.0 cut (ledger rows M-010, M-013, M-015 - [M-090], cut item 9): each opens with an archive Note naming the surviving surface that runs the same estimation core, and the body is kept verbatim in the removed class's vocabulary. They are not live entry points.
+
+## Numerical conventions (all estimators)
+
+These hold across estimators and are stated once here. Which form of input data is
+accepted or refused is a separate question, answered by `docs/input-contract.md`.
+
+- **Inference is all-or-nothing.** When a standard error is exactly zero or not finite,
+  the t-statistic, p-value and confidence interval are all NaN (`safe_inference()` in
+  `diff_diff.utils`). No inference field is computed on its own.
+- **Convention: units of the outcome.** For linear estimators, multiplying the outcome by
+  `c > 0` multiplies point estimates and standard errors by `c` and leaves t-statistics
+  and p-values unchanged, up to floating-point rounding. A tolerance or threshold
+  expressed in the outcome's units is a defect. Nonlinear fits (`WooldridgeDiD` with a
+  Poisson or logit link) are excluded. Known breaches (absolute solver, bisection and
+  demeaning tolerances) are tracked in `TODO.md`.
+- **Known limitation (tracked in `TODO.md`): level of the outcome.** Adding a constant to
+  the outcome should leave point estimates and standard errors unchanged. Precision is
+  lost as `abs(mean(y)) / sd(y)` grows, and nothing warns about it today.
+- **Known limitation (tracked in `TODO.md`): standard errors at rounding level.** On an
+  outcome with no noise, a standard error can come out as rounding residue instead of
+  exactly zero. Inference is then finite and meaningless, with no warning. Intended
+  behavior: the point estimate is returned and every inference field is NaN, with a
+  warning, on every inference path (analytical, bootstrap, permutation and placebo).
 
 ---
 

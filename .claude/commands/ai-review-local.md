@@ -446,6 +446,18 @@ Parse the review output to extract ALL findings. For each finding, capture:
 - Severity (P0/P1/P2/P3)
 - Section (Methodology, Code Quality, etc.)
 - One-line summary of the issue
+- Whether it sits under a heading that begins "Pre-existing defects" (the review's
+  list of defects that predate this change and that the change does not rely on). The
+  script records this as `pre_existing` on each finding in `review-state.json`.
+
+**The review's overall assessment is not the gate.** Every P0/P1 finding gets a ruling
+under CONTRIBUTING.md "AI review: what blocks a merge": verified by running it, then
+either fixed in this change (caused, worsened, relied on, taught or pinned by it) or
+ruled non-blocking (input the contract does not guarantee, a small discrepancy that
+needs a constructed input, or pre-existing) and tracked. Findings under the
+"Pre-existing defects" heading keep their severity but start out in the non-blocking
+group (the script's `blocking_findings()` applies the same split); each still needs
+its `TODO.md` row.
 
 Note: The script handles writing `review-state.json` automatically (finding tracking
 across rounds). The skill does NOT need to write JSON — just pass `--review-state`
@@ -469,9 +481,14 @@ Present a **findings summary** showing every finding, grouped by severity:
 ### P3 — Informational (no action required)
 1. [Maintainability] <one-line summary> — <file:line>
 2. [Tech Debt] <one-line summary> — <file:line>
+
+### Pre-existing defects (not introduced by this change)
+1. [P1] <one-line summary> — <file:line>
 ```
 
-Omit severity groups that have zero findings. The full review with details is already
+Findings under the review's "Pre-existing defects" heading go in the last group only,
+with their severity shown inline, never in the P0/P1 groups. Omit severity groups that
+have zero findings. The full review with details is already
 displayed in Step 6 — this summary helps the user quickly assess what needs attention.
 
 Then use AskUserQuestion, tailored to the severity:
@@ -482,15 +499,21 @@ Review passed with no findings. Suggested next steps:
 - /submit-pr — commit and open a pull request
 ```
 
-**For ⛔ or ⚠️ (P0/P1 findings)**:
+**When any P0/P1 finding sits in the main findings** (whatever the assessment label):
 ```
 Options:
-1. Enter plan mode to address findings (Recommended)
+1. Verify and rule on each P0/P1 finding, then enter plan mode for those the change must fix (Recommended)
 2. Re-run with --full-registry for deeper methodology context
 3. Skip — I'll address these manually
 ```
 
-**For ✅ with P2/P3 findings only**:
+Report the ruling for every P0/P1 finding (fix in this change / non-blocking and
+tracked / did not reproduce, with the evidence). The change is ready to submit when
+every P0/P1 finding has a ruling and none that the change must fix is open, even if
+the assessment label is still ⚠️ or ⛔.
+
+**With P2/P3 findings only in the main findings** (pre-existing findings of any
+severity do not change this):
 ```
 Options:
 1. Address findings before submitting

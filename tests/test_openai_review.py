@@ -1592,6 +1592,93 @@ class TestParseThenMerge:
 # ---------------------------------------------------------------------------
 
 
+class TestPreExistingFindings:
+    """Findings a review lists under its "Pre-existing defects" heading keep
+    their severity but are not blockers of the change under review."""
+
+    REVIEW = (
+        "## Overall Assessment\n✅ Looks good\n\n"
+        "## Methodology\n"
+        "- **P1** Wrong variance in the new estimator path. Location: `diff_diff/a.py:10`\n"
+        "- **P2** Missing test for the new option. Location: `tests/test_a.py:5`\n\n"
+        "## Pre-existing defects (not introduced by this PR)\n"
+        "- **P1** Pretest statistic is undersized. Location: `diff_diff/b.py:20`\n"
+        "### Details\n"
+        "- **P0** Another tracked defect in old code. Location: `diff_diff/c.py:30`\n\n"
+        "## Code Quality\n"
+        "- **P1** Unvalidated argument in the new branch. Location: `diff_diff/a.py:44`\n"
+    )
+
+    def test_parser_marks_findings_under_the_heading(self, review_mod):
+        findings, uncertain = review_mod.parse_review_findings(self.REVIEW, 1)
+        assert uncertain is False
+        got = [(f["severity"], f["location"], f["pre_existing"]) for f in findings]
+        assert got == [
+            ("P1", "diff_diff/a.py:10", False),
+            ("P2", "tests/test_a.py:5", False),
+            ("P1", "diff_diff/b.py:20", True),
+            # A deeper heading stays inside the pre-existing section...
+            ("P0", "diff_diff/c.py:30", True),
+            # ...and the next heading of the same level closes it.
+            ("P1", "diff_diff/a.py:44", False),
+        ]
+
+    def test_blocker_count_excludes_them(self, review_mod):
+        findings, _ = review_mod.parse_review_findings(self.REVIEW, 1)
+        blockers = review_mod.blocking_findings(findings)
+        assert [f["location"] for f in blockers] == ["diff_diff/a.py:10", "diff_diff/a.py:44"]
+        # Only pre-existing P0/P1 left: nothing drives the assessment.
+        only_pre = [f for f in findings if f["pre_existing"] or f["severity"] == "P2"]
+        assert review_mod.blocking_findings(only_pre) == []
+        # Addressed findings and state written before the field existed.
+        legacy = [{"id": "R1-P1-1", "severity": "P1", "summary": "x", "status": "open"}]
+        assert review_mod.blocking_findings(legacy) == legacy
+        done = [{**legacy[0], "status": "addressed"}]
+        assert review_mod.blocking_findings(done) == []
+
+    @pytest.mark.parametrize(
+        "heading",
+        [
+            "## Pre-existing defects",
+            "### pre-existing defects (not introduced by this PR)",
+            "# PRE-EXISTING DEFECTS",
+        ],
+    )
+    def test_heading_spellings(self, review_mod, heading):
+        text = f"{heading}\n- **P1** Old defect in tracked code. Location: `diff_diff/b.py:1`\n"
+        findings, _ = review_mod.parse_review_findings(text, 1)
+        assert [f["pre_existing"] for f in findings] == [True]
+
+    def test_other_headings_are_not_the_pre_existing_section(self, review_mod):
+        text = (
+            "## Notes on pre-existing defects\n"
+            "- **P1** A defect the diff relies on. Location: `diff_diff/b.py:1`\n"
+        )
+        findings, _ = review_mod.parse_review_findings(text, 1)
+        assert [f["pre_existing"] for f in findings] == [False]
+
+    def test_re_review_prompt_excludes_them_from_previous_p1_findings(self, review_mod):
+        findings, _ = review_mod.parse_review_findings(self.REVIEW, 1)
+        prompt = review_mod.compile_prompt(
+            criteria_text="criteria",
+            registry_content="registry",
+            diff_text="diff",
+            changed_files_text="M\tdiff_diff/a.py",
+            branch_info="b",
+            previous_review=self.REVIEW,
+            delta_diff_text="delta",
+            structured_findings=findings,
+        )
+        assert (
+            'Findings the previous review listed under a "Pre-existing defects" heading '
+            "are not previous P1+ findings for this purpose" in " ".join(prompt.split())
+        )
+        rows = [ln for ln in prompt.splitlines() if ln.startswith("| R1-")]
+        marked = [ln for ln in rows if "(pre-existing, tracked; not a previous P1+ finding)" in ln]
+        assert len(rows) == 5 and len(marked) == 2
+        assert all("diff_diff/b.py:20" in ln or "diff_diff/c.py:30" in ln for ln in marked)
+
+
 class TestValidateReviewState:
     def test_valid_state_returns_true(self, review_mod, tmp_path):
         path = str(tmp_path / "review-state.json")
