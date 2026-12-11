@@ -304,7 +304,9 @@ Check for existing review state and generate delta diff if applicable. **Validat
 stored state matches the current branch and base** before reusing — stale state from a
 different branch can contaminate re-review context.
 
-**If `--force-fresh` is set**, delete prior state but still seed a new baseline:
+**If `--force-fresh` is set**, delete prior state but still seed a new baseline. First
+note every P0/P1 in `review-state.json` and its ruling (Step 7, "A reset drops the saved
+findings"): the deletion below removes the only saved list of them.
 ```bash
 rm -f .claude/reviews/review-state.json
 rm -f .claude/reviews/local-review-latest.md
@@ -520,8 +522,15 @@ not repeat the finding. That also happens to a finding that was left for manual
 handling and never fixed, and to a pre-existing finding under a heading the script's
 line matcher does not recognise (an underlined or bold heading, a section with a code
 example in it). The state file lists the findings; it does not record rulings, which
-are reported to the maintainer with the PR. After `--force-fresh` the earlier rounds
-are gone from the state file, so carry their rulings over before using it.
+are reported to the maintainer with the PR.
+
+**A reset drops the saved findings.** `--force-fresh`, a rebase (the last reviewed
+commit is no longer an ancestor of HEAD) and a failed state validation all delete
+`review-state.json` in Step 4. Nothing preserves the earlier rounds' findings or their
+rulings (known limit, tracked in `TODO.md`). Before a reset you choose (`--force-fresh`,
+a rebase), list every P0/P1 in the state file with its ruling, or "no ruling yet", and
+bring that list to this check by hand: a P0/P1 from before the reset still needs its
+ruling, even when the fresh review does not repeat it.
 
 Then use AskUserQuestion, tailored to the severity:
 
