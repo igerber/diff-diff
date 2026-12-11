@@ -66,10 +66,12 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
 - **Convention: units of the outcome.** For linear estimators, multiplying the outcome by
   `c > 0` multiplies point estimates and standard errors by `c` and leaves t-statistics
   and p-values unchanged, up to floating-point rounding, while the inputs and the
-  rescaled results stay in the `float64` normal range. A fixed cutoff applied to a
+  rescaled results stay in the `float64` normal range. A cutoff is a defect when
+  rescaling the outcome can move a quantity across it: a fixed nonzero cutoff on a
   quantity that changes scale with the outcome (a residual, a change in a coefficient, a
-  variance) is a defect. A tolerance defined relative to the outcome's scale is not, and
-  neither is a fixed cutoff on a unit-free quantity such as a t-statistic or a ratio.
+  variance). A comparison with exactly zero, a tolerance defined relative to the
+  outcome's scale, and a fixed cutoff on a unit-free quantity such as a t-statistic or a
+  ratio are not.
   Nonlinear fits (`WooldridgeDiD` with a Poisson or logit link) are excluded. Known
   breaches (absolute solver, bisection and demeaning tolerances) are tracked in `TODO.md`.
 - **Known limitation (tracked in `TODO.md`): level of the outcome.** For linear

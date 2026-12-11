@@ -1876,6 +1876,33 @@ class TestPreExistingFindings:
             assert "gives the headings that review listed it under" not in flat
         assert "stays in the ordinary queue: verify it against the code" in flat
 
+    def test_omitted_main_finding_stays_listed_for_a_ruling(self, review_mod):
+        """A main P1 left for manual handling, then omitted by later reviews, is
+        marked `addressed` (no review repeated it). That is not a ruling: the
+        finding stays in the state through later rounds, and the review command
+        rules on every earlier P0/P1 before any option that submits."""
+        first, _ = review_mod.parse_review_findings(
+            "## Methodology\n- **P1** Wrong variance. Location: `diff_diff/a.py:10`\n", 1
+        )
+        state = first
+        for round_no in (2, 3):
+            clean, _ = review_mod.parse_review_findings("## Methodology\nNo findings.\n", round_no)
+            assert clean == []
+            state = review_mod.merge_findings(state, clean)
+            assert [(f["id"], f["severity"], f["status"]) for f in state] == [
+                ("R1-P1-1", "P1", "addressed")
+            ]
+        assert _SCRIPT_PATH is not None
+        command_path = _SCRIPT_PATH.parent.parent / "commands" / "ai-review-local.md"
+        if not command_path.exists():
+            pytest.skip("ai-review-local.md not found")
+        command = command_path.read_text()
+        flat = " ".join(command.split())
+        assert "**Before any option that submits** (the clean-review menu included)" in flat
+        assert "from every round and whatever its status" in flat
+        assert "`addressed` in the state file is not a ruling" in flat
+        assert "Do not offer submission while a P0/P1 finding lacks a ruling" in flat
+
     def test_omitted_pre_existing_finding_stays_open(self, review_mod):
         previous, _ = review_mod.parse_review_findings(self.REVIEW, 1)
         follow_up = "## Methodology\n- **P2** Missing test for the new option. Location: `tests/test_a.py:5`\n"

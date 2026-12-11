@@ -508,14 +508,20 @@ P0/P1 finding:
 Report the ruling in this round's summary. Do not leave this for the round that
 submits: a later review may not repeat the finding.
 
-**Before any option that submits**, as a second check, list the pre-existing P0/P1
-findings still `open` in `review-state.json` from earlier rounds and confirm each was
-ruled on (its row exists, or it was closed as not reproducing). This is a backstop, not
-the record: the script's mark comes from a line
-matcher. A finding under a heading it does not recognise (an underlined or bold
-heading, a section with a code example in it) is marked `addressed` once a later
-review omits it, like any other finding. The state file does not record rulings; they
-are reported to the maintainer with the PR.
+**Before any option that submits** (the clean-review menu included), list every P0/P1
+finding in `review-state.json`, from every round and whatever its status, and state the
+ruling for each: fixed in this change (say which change fixed it), non-blocking and
+tracked (name the `TODO.md` row), or did not reproduce (the evidence). A finding with
+no ruling yet gets one now. Do not offer submission while a P0/P1 finding lacks a
+ruling or a fix it requires is not in.
+
+`addressed` in the state file is not a ruling. It means only that the latest review did
+not repeat the finding. That also happens to a finding that was left for manual
+handling and never fixed, and to a pre-existing finding under a heading the script's
+line matcher does not recognise (an underlined or bold heading, a section with a code
+example in it). The state file lists the findings; it does not record rulings, which
+are reported to the maintainer with the PR. After `--force-fresh` the earlier rounds
+are gone from the state file, so carry their rulings over before using it.
 
 Then use AskUserQuestion, tailored to the severity:
 
