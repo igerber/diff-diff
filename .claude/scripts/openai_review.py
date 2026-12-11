@@ -553,10 +553,11 @@ def _should_skip_line(line: str) -> bool:
 # whether a tracking row exists). Findings there keep their severity but do not drive
 # the review's assessment, so they are marked and counted separately.
 # Headings may be indented by up to three spaces (CommonMark); a heading inside a
-# fenced code block is an example, not a section boundary.
+# fenced code block is an example, not a section boundary. A fence may sit at any
+# indentation (inside a nested list item).
 _PRE_EXISTING_HEADING = re.compile(r"^ {0,3}(#{1,6})\s+pre-existing defects\b", re.IGNORECASE)
 _ANY_HEADING = re.compile(r"^ {0,3}(#{1,6})\s+\S")
-_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+_FENCE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
 
 
 def _code_block_flags(lines: "list[str]") -> "list[bool]":
@@ -665,13 +666,10 @@ def parse_review_findings(review_text: str, review_round: int) -> "tuple[list[di
             current_block_section = current_section
             current_block_pre = pre_level is not None
             current_block = [line]
-        elif current_block is not None:
-            # Continuation line — append to current block
-            # End block on blank line followed by non-indented content
-            if not line.strip():
-                current_block.append(line)
-            else:
-                current_block.append(line)
+        elif current_block is not None and not in_code:
+            # Continuation line — append to current block. Code-block lines are
+            # left out: an example's Impact/Location labels are not the finding's.
+            current_block.append(line)
 
     # Flush final block
     if current_block is not None:

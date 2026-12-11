@@ -1791,6 +1791,36 @@ class TestPreExistingFindings:
         assert uncertain is False
         assert [(f["severity"], f["location"]) for f in findings] == [("P1", "diff_diff/a.py:L2")]
 
+    def test_code_block_does_not_supply_a_findings_summary_or_location(self, review_mod):
+        text = (
+            "## Code Quality\n"
+            "- **P1** Real defect in the new branch. Location: `diff_diff/a.py:2`\n"
+            "  Example of a report:\n"
+            "  ```\n"
+            "  **Impact:** Example impact text only.\n"
+            "  **Location:** `diff_diff/example.py:99`\n"
+            "  ```\n"
+        )
+        findings, uncertain = review_mod.parse_review_findings(text, 1)
+        assert uncertain is False
+        assert len(findings) == 1
+        assert findings[0]["summary"].startswith("Real defect in the new branch")
+        assert findings[0]["location"] == "diff_diff/a.py:2"
+
+    def test_code_block_nested_in_a_list_is_not_a_finding(self, review_mod):
+        text = (
+            "## Code Quality\n"
+            "- Notes:\n"
+            "    - nested item\n\n"
+            "        ```\n"
+            "        **P0 — Sample only.** Text `diff_diff/x.py:L1`\n"
+            "        ```\n"
+            "  - **P1** Real defect. Location: `diff_diff/a.py:2`\n"
+        )
+        findings, uncertain = review_mod.parse_review_findings(text, 1)
+        assert uncertain is False
+        assert [(f["severity"], f["location"]) for f in findings] == [("P1", "diff_diff/a.py:2")]
+
     @pytest.mark.parametrize("prefix", ["  - ", "    * ", "   1. ", "  "])
     def test_indented_findings_are_parsed(self, review_mod, prefix):
         text = (

@@ -36,8 +36,8 @@ clause changes only by editing this page in the PR that changes the behavior.
 | IC-08 | Row order is irrelevant (same note on seeded resampling). | Holds |
 | IC-09 | Duplicate unit-time rows are refused where the grain is one row per unit and calendar period. Not covered: fits that take a 0/1 post indicator, and estimators that aggregate several rows per cell. | Planned |
 | IC-10 | Integer labels of any width, and `float64` columns holding integers, are accepted. | Planned |
-| IC-11 | Time labels and treated-cohort labels above `2**53` in magnitude, or spanning more than `2**53` together, are refused. The never-treated markers of IC-15 are set aside before this check. | Planned |
-| IC-12 | `datetime64` and `Period` time columns are refused. | Planned |
+| IC-11 | Time labels and treated-cohort labels above `2**53` in magnitude, or spanning more than `2**53` together, are refused. The never-treated markers of IC-15 are set aside before this check. The magnitude bound holds until labels are mapped at entry (the `TODO.md` row for IC-11 to IC-15); a span above `2**53` stays refused. | Planned |
+| IC-12 | `datetime64` and `Period` time columns are refused until they are mapped to a period index at a declared frequency (same `TODO.md` row); from then on they are supported. | Planned |
 | IC-13 | String time labels are refused. | Planned |
 | IC-14 | Labels are points on a time axis: event-time horizons and `anticipation` are differences between labels. Unevenly spaced periods give a warning. What an estimator does with a missing period is methodology (REGISTRY.md). | Planned |
 | IC-15 | Never-treated units are marked `0` or `+inf` in the cohort column; a missing cohort value is refused. `0` always means never-treated. A cohort of `0` is refused when the time axis has labels below `0`. Finite cohort labels below `0` are refused until time and cohort labels are mapped at entry (the `TODO.md` row for IC-11 to IC-15); from then on they are supported. | Planned |
