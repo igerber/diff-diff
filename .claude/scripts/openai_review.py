@@ -580,7 +580,6 @@ def parse_review_findings(review_text: str, review_round: int) -> "tuple[list[di
     # Pass 1: collect blocks
     blocks: list[tuple[str, str, bool, list[str]]] = []  # (severity, section, pre, lines)
     current_section = "General"
-    parent_section = ""  # text of the level-2 heading a level-3 heading sits under
     current_block: "list[str] | None" = None
     current_severity = ""
     current_block_section = ""
@@ -607,14 +606,7 @@ def parse_review_findings(review_text: str, review_round: int) -> "tuple[list[di
                 current_block = None
             heading = line.strip().lstrip("#").strip()
             if heading and "summary" not in heading.lower():
-                # A sub-heading keeps its parent in the name ("Parent > Child"),
-                # so a finding carried to a later round, whose review text is no
-                # longer in the prompt, still shows where the review listed it.
-                if heading_level == 2 or not parent_section:
-                    current_section = heading
-                    parent_section = heading if heading_level == 2 else ""
-                else:
-                    current_section = f"{parent_section} > {heading}"
+                current_section = heading
             continue
 
         # Check for block start — trust the severity pattern; don't apply
@@ -1136,10 +1128,11 @@ def compile_prompt(
                 'review listed under a "Pre-existing defects" heading are not previous '
                 "P1+ findings for this purpose: they are ruled on separately and this "
                 "change does not have to resolve them. Decide which those are from the "
-                "full previous review below, not from the table. The one exception is "
-                "a table row carried from an earlier round, whose review text is not "
-                "included below: its Section column gives the headings that review "
-                "listed it under.\n"
+                "full previous review below, not from the table. A table row carried "
+                "from an earlier round, whose review text is not included below, stays "
+                "in the ordinary queue: verify it against the code like any other open "
+                "finding and classify it yourself. Its Section column is a label taken "
+                "by a line matcher and is never a reason to exclude a finding.\n"
             )
             if structured_findings:
                 sections.append("### Full Previous Review\n")

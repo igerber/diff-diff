@@ -1828,27 +1828,25 @@ class TestPreExistingFindings:
         merged = review_mod.merge_findings(findings, [])
         assert [f["status"] for f in merged] == ["addressed"]
 
-    def test_carried_finding_keeps_its_source_headings(self, review_mod):
-        """Round 1 lists a P1 under a sub-heading of the pre-existing section,
-        round 2 omits it. The round-3 prompt holds only round 2's text, so the
-        carried row has to show the headings round 1 listed it under."""
-        round_1 = (
-            "## Methodology\n"
-            "- **P1** New defect. Location: `diff_diff/a.py:1`\n\n"
-            "## Pre-existing defects (not introduced by this PR)\n"
-            "### Details\n"
-            "- **P1** Old defect. Location: `diff_diff/b.py:1`\n\n"
-            "## Code Quality\n"
-            "### Details\n"
-            "- **P2** Naming. Location: `diff_diff/a.py:9`\n"
-        )
+    @pytest.mark.parametrize(
+        "before_the_finding",
+        [
+            # a real P1 under Code Quality, after an example that quotes the heading
+            "## Code Quality\n```\n## Pre-existing defects\n```\n",
+            # genuine pre-existing sections at heading levels the table does not name
+            "# Pre-existing defects\n",
+            "#### Pre-existing defects\n",
+            "## Pre-existing defects (not introduced by this PR)\n### Details\n",
+        ],
+    )
+    def test_carried_finding_is_put_up_for_verification(self, review_mod, before_the_finding):
+        """Round 1 lists a P1, round 2 omits it, and the round-3 prompt holds
+        only round 2's text. Whatever heading the line matcher attached to the
+        finding, the prompt lists it as open and tells the reviewer to verify
+        it and not to exclude it on the strength of the Section column."""
+        round_1 = before_the_finding + "- **P1** Old or new defect. Location: `diff_diff/b.py:1`\n"
         round_2 = "## Methodology\n- **P2** Other. Location: `tests/t.py:1`\n"
         first, _ = review_mod.parse_review_findings(round_1, 1)
-        assert [f["section"] for f in first] == [
-            "Methodology",
-            "Pre-existing defects (not introduced by this PR) > Details",
-            "Code Quality > Details",
-        ]
         second, _ = review_mod.parse_review_findings(round_2, 2)
         merged = review_mod.merge_findings(first, second)
         prompt = review_mod.compile_prompt(
@@ -1862,14 +1860,17 @@ class TestPreExistingFindings:
             structured_findings=merged,
         )
         row = [
-            ln for ln in prompt.splitlines() if "diff_diff/b.py:1" in ln and ln.startswith("| R1")
+            ln for ln in prompt.splitlines() if ln.startswith("| R1") and "diff_diff/b.py:1" in ln
         ]
-        assert len(row) == 1
-        assert "Pre-existing defects (not introduced by this PR) > Details" in row[0]
+        assert len(row) == 1 and "| P1 |" in row[0]
         assert row[0].rstrip().endswith("| open |")
-        assert "its Section column gives the headings that review listed it under" in " ".join(
-            prompt.split()
+        flat = " ".join(prompt.split())
+        assert (
+            "stays in the ordinary queue: verify it against the code like any other open finding"
+            in flat
         )
+        assert "is never a reason to exclude a finding" in flat
+        assert "gives the headings that review listed it under" not in flat
 
     def test_omitted_pre_existing_finding_stays_open(self, review_mod):
         previous, _ = review_mod.parse_review_findings(self.REVIEW, 1)
