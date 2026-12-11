@@ -56,9 +56,11 @@ This document provides the academic foundations and key implementation requireme
 These hold across estimators and are stated once here. Which form of input data is
 accepted or refused is a separate question, answered by `docs/input-contract.md`.
 
-- **Inference is all-or-nothing.** When a standard error is exactly zero or not finite,
-  the t-statistic, p-value and confidence interval are all NaN (`safe_inference()` in
-  `diff_diff.utils`). No inference field is computed on its own.
+- **Inference from a standard error is all-or-nothing.** When a standard error is
+  exactly zero or not finite, the t-statistic, p-value and confidence interval computed
+  from it are all NaN (`safe_inference()` in `diff_diff.utils`). None of these fields is
+  computed on its own. P-values from permutation and placebo tests are ranks, not
+  functions of a standard error; they follow the tie rule of their own method.
 - **Convention: units of the outcome.** For linear estimators, multiplying the outcome by
   `c > 0` multiplies point estimates and standard errors by `c` and leaves t-statistics
   and p-values unchanged, up to floating-point rounding. A tolerance or threshold
@@ -71,8 +73,11 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
 - **Known limitation (tracked in `TODO.md`): standard errors at rounding level.** On an
   outcome with no noise, a standard error can come out as rounding residue instead of
   exactly zero. Inference is then finite and meaningless, with no warning. Intended
-  behavior: the point estimate is returned and every inference field is NaN, with a
-  warning, on every inference path (analytical, bootstrap, permutation and placebo).
+  behavior for inference computed from a standard error (analytical and bootstrap): the
+  point estimate is returned and every inference field is NaN, with a warning. Intended
+  behavior for permutation and placebo p-values: a statistic within rounding of the
+  observed one counts as a tie, so the p-value does not change when the outcome is
+  rescaled or shifted or the rows are reordered.
 
 ---
 

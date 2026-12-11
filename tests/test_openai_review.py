@@ -1674,9 +1674,64 @@ class TestPreExistingFindings:
             "are not previous P1+ findings for this purpose" in " ".join(prompt.split())
         )
         rows = [ln for ln in prompt.splitlines() if ln.startswith("| R1-")]
-        marked = [ln for ln in rows if "(pre-existing, tracked; not a previous P1+ finding)" in ln]
+        marked = [ln for ln in rows if "(pre-existing; not a previous P1+ finding)" in ln]
         assert len(rows) == 5 and len(marked) == 2
         assert all("diff_diff/b.py:20" in ln or "diff_diff/c.py:30" in ln for ln in marked)
+
+    def test_indented_heading_closes_the_section(self, review_mod):
+        text = (
+            "## Pre-existing defects (not introduced by this PR)\n"
+            "- **P1** Old defect in tracked code. Location: `diff_diff/b.py:1`\n\n"
+            "  ## Code Quality\n"
+            "- **P1** Defect the diff adds. Location: `diff_diff/a.py:2`\n"
+        )
+        findings, _ = review_mod.parse_review_findings(text, 1)
+        assert [(f["location"], f["pre_existing"]) for f in findings] == [
+            ("diff_diff/b.py:1", True),
+            ("diff_diff/a.py:2", False),
+        ]
+        assert [f["location"] for f in review_mod.blocking_findings(findings)] == [
+            "diff_diff/a.py:2"
+        ]
+
+    @pytest.mark.parametrize("fence", ["```", "~~~", "  ```markdown"])
+    def test_heading_inside_a_code_fence_is_not_a_section(self, review_mod, fence):
+        text = (
+            "## Methodology\n"
+            "Example of the report format:\n"
+            f"{fence}\n"
+            "## Pre-existing defects\n"
+            f"{fence.split('m')[0]}\n"
+            "- **P1** Defect the diff adds. Location: `diff_diff/a.py:2`\n"
+        )
+        findings, _ = review_mod.parse_review_findings(text, 1)
+        assert [f["pre_existing"] for f in findings] == [False]
+        assert len(review_mod.blocking_findings(findings)) == 1
+        prompt = review_mod.compile_prompt(
+            criteria_text="criteria",
+            registry_content="registry",
+            diff_text="diff",
+            changed_files_text="M\tdiff_diff/a.py",
+            branch_info="b",
+            previous_review=text,
+            delta_diff_text="delta",
+            structured_findings=findings,
+        )
+        assert "(pre-existing; not a previous P1+ finding)" not in prompt
+
+    def test_omitted_pre_existing_finding_stays_open(self, review_mod):
+        previous, _ = review_mod.parse_review_findings(self.REVIEW, 1)
+        follow_up = "## Methodology\n- **P2** Missing test for the new option. Location: `tests/test_a.py:5`\n"
+        current, _ = review_mod.parse_review_findings(follow_up, 2)
+        merged = review_mod.merge_findings(previous, current)
+        status = {f["location"]: f["status"] for f in merged}
+        # Main findings the follow-up no longer reports are addressed...
+        assert status["diff_diff/a.py:10"] == "addressed"
+        assert status["diff_diff/a.py:44"] == "addressed"
+        # ...pre-existing ones are not: nothing in the change resolved them.
+        assert status["diff_diff/b.py:20"] == "open"
+        assert status["diff_diff/c.py:30"] == "open"
+        assert review_mod.blocking_findings(merged) == []
 
 
 class TestValidateReviewState:

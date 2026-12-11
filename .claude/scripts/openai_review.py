@@ -547,10 +547,14 @@ def _should_skip_line(line: str) -> bool:
 
 
 # A review may list defects that predate the change and that the change does
-# not rely on, under a heading that begins with these words. Findings there keep their severity but do not drive
+# not rely on, under a heading that begins with these words (it says for each
+# whether a tracking row exists). Findings there keep their severity but do not drive
 # the review's assessment, so they are marked and counted separately.
-_PRE_EXISTING_HEADING = re.compile(r"^(#{1,6})\s+pre-existing defects\b", re.IGNORECASE)
-_ANY_HEADING = re.compile(r"^(#{1,6})\s+\S")
+# Headings may be indented by up to three spaces (CommonMark); a heading inside a
+# fenced code block is an example, not a section boundary.
+_PRE_EXISTING_HEADING = re.compile(r"^ {0,3}(#{1,6})\s+pre-existing defects\b", re.IGNORECASE)
+_ANY_HEADING = re.compile(r"^ {0,3}(#{1,6})\s+\S")
+_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 
 
 def blocking_findings(findings: "list[dict]") -> "list[dict]":
@@ -587,15 +591,24 @@ def parse_review_findings(review_text: str, review_round: int) -> "tuple[list[di
     current_block_section = ""
     current_block_pre = False
     pre_level: "int | None" = None  # heading level of the open pre-existing section
+    fence: "str | None" = None  # fence character of the open code block
 
     for line in review_text.splitlines():
-        pre_match = _PRE_EXISTING_HEADING.match(line)
-        if pre_match:
-            pre_level = len(pre_match.group(1))
-        else:
-            any_match = _ANY_HEADING.match(line)
-            if any_match and pre_level is not None and len(any_match.group(1)) <= pre_level:
-                pre_level = None
+        fence_match = _FENCE.match(line)
+        if fence_match:
+            marker = fence_match.group(1)[0]
+            if fence is None:
+                fence = marker
+            elif fence == marker:
+                fence = None
+        elif fence is None:
+            pre_match = _PRE_EXISTING_HEADING.match(line)
+            if pre_match:
+                pre_level = len(pre_match.group(1))
+            else:
+                any_match = _ANY_HEADING.match(line)
+                if any_match and pre_level is not None and len(any_match.group(1)) <= pre_level:
+                    pre_level = None
 
         # Detect section headings
         if line.startswith("## ") or line.startswith("### "):
@@ -746,7 +759,8 @@ def merge_findings(previous: "list[dict]", current: "list[dict]") -> "list[dict]
     Pass 1: Match by primary key (severity + file_basename + normalized_summary).
     Pass 2: For remaining unmatched findings, try fallback key (severity +
     normalized_summary) but ONLY when there's exactly one candidate (unique match).
-    After both passes: mark unconsumed previous findings as addressed.
+    After both passes: mark unconsumed previous findings as addressed, except
+    pre-existing ones, which are carried forward open.
     """
     # Build lookups — list per key to handle duplicates
     prev_by_primary: dict[tuple, list[dict]] = {}
@@ -824,11 +838,14 @@ def merge_findings(previous: "list[dict]", current: "list[dict]") -> "list[dict]
             consumed_ids.add(fid)
             consumed_current_ids.add(candidates[0].get("id", ""))
 
-    # Mark unconsumed previous findings as addressed
+    # Mark unconsumed previous findings as addressed. A pre-existing finding is
+    # carried forward open instead: the change under review does not have to
+    # resolve it, so a review that does not repeat it has not addressed it.
     for f in previous:
         if f.get("id", "") not in consumed_ids:
             addressed = dict(f)
-            addressed["status"] = "addressed"
+            if not f.get("pre_existing", False):
+                addressed["status"] = "addressed"
             merged_pass2.append(addressed)
 
     return merged_pass2
@@ -1110,7 +1127,7 @@ def compile_prompt(
                 esc = lambda s: str(s).replace("|", "\\|").replace("\n", " ")
                 section_cell = str(f.get("section", ""))
                 if f.get("pre_existing", False):
-                    section_cell += " (pre-existing, tracked; not a previous P1+ finding)"
+                    section_cell += " (pre-existing; not a previous P1+ finding)"
                 sections.append(
                     f"| {esc(f.get('id', ''))} | {esc(f.get('severity', ''))} "
                     f"| {esc(section_cell)} | {esc(f.get('summary', ''))} "
@@ -1128,7 +1145,7 @@ def compile_prompt(
                 "If all previous P1+ findings are resolved, the assessment should be "
                 "\u2705 even if new P2/P3 items are noticed. Findings the previous "
                 'review listed under a "Pre-existing defects" heading are not previous '
-                "P1+ findings for this purpose: they are tracked separately and this "
+                "P1+ findings for this purpose: they are ruled on separately and this "
                 "change does not have to resolve them.\n"
             )
             if structured_findings:

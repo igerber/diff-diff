@@ -512,8 +512,11 @@ tracked / did not reproduce, with the evidence). The change is ready to submit w
 every P0/P1 finding has a ruling and none that the change must fix is open, even if
 the assessment label is still ⚠️ or ⛔.
 
-**With P2/P3 findings only in the main findings** (pre-existing findings of any
-severity do not change this):
+**With P2/P3 findings only in the main findings**: first check every P0/P1 under the
+"Pre-existing defects" heading. Each needs its ruling before submitting: confirm that
+the `TODO.md` row the review cites exists, or add the row when the review says there is
+none (Priority `High` for a wrong result on ordinary data). The script keeps such a
+finding open across rounds, since the change does not have to resolve it. Then:
 ```
 Options:
 1. Address findings before submitting
