@@ -491,8 +491,9 @@ def write_review_state(
         json.dump(state, f, indent=2)
 
 
-# Match optional Markdown list prefix: -, *, +, or numbered (1., 2., etc.)
-_LP = r"^(?:[-*+]|\d+\.?)?\s*"
+# Match optional Markdown list prefix: -, *, +, or numbered (1., 2., etc.),
+# at any indentation (a finding may be a nested list item)
+_LP = r"^\s*(?:[-*+]|\d+\.?)?\s*"
 
 _BLOCK_START = re.compile(
     _LP + r"\*\*(P[0-3])\*\*"  # - **P1**, 1. **P1**, * **P1**
@@ -558,6 +559,31 @@ _ANY_HEADING = re.compile(r"^ {0,3}(#{1,6})\s+\S")
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 
 
+def _code_block_flags(lines: "list[str]") -> "list[bool]":
+    """For each line, whether it opens, closes or sits inside a fenced code
+    block. A block closes on a run of the same character, at least as long as
+    its opener, with nothing after it. Text inside a block is an example: it
+    holds no headings and no findings."""
+    flags: "list[bool]" = []
+    fence: "str | None" = None  # the run that opened the current block
+    for line in lines:
+        fence_match = _FENCE.match(line)
+        in_code = fence is not None
+        if fence is None:
+            if fence_match:
+                fence = fence_match.group(1)
+                in_code = True
+        elif (
+            fence_match
+            and fence_match.group(1)[0] == fence[0]
+            and len(fence_match.group(1)) >= len(fence)
+            and not fence_match.group(2).strip()
+        ):
+            fence = None
+        flags.append(in_code)
+    return flags
+
+
 def blocking_findings(findings: "list[dict]") -> "list[dict]":
     """The open P0/P1 findings that drive a review's assessment: those in the
     review's main findings, NOT the ones listed under its heading for
@@ -592,26 +618,10 @@ def parse_review_findings(review_text: str, review_round: int) -> "tuple[list[di
     current_block_section = ""
     current_block_pre = False
     pre_level: "int | None" = None  # heading level of the open pre-existing section
-    fence: "str | None" = None  # the run that opened the current code block
+    review_lines = review_text.splitlines()
+    code_flags = _code_block_flags(review_lines)
 
-    for line in review_text.splitlines():
-        # Fenced code blocks: a heading inside one is an example, not a section.
-        # A block closes on a run of the same character, at least as long as its
-        # opener, with nothing after it.
-        fence_match = _FENCE.match(line)
-        in_code = fence is not None
-        if fence is None:
-            if fence_match:
-                fence = fence_match.group(1)
-                in_code = True
-        elif (
-            fence_match
-            and fence_match.group(1)[0] == fence[0]
-            and len(fence_match.group(1)) >= len(fence)
-            and not fence_match.group(2).strip()
-        ):
-            fence = None
-
+    for line, in_code in zip(review_lines, code_flags):
         heading_match = None if in_code else _ANY_HEADING.match(line)
         heading_level = len(heading_match.group(1)) if heading_match else 0
         if heading_match:
@@ -635,7 +645,7 @@ def parse_review_findings(review_text: str, review_round: int) -> "tuple[list[di
 
         # Check for block start — trust the severity pattern; don't apply
         # skip heuristics here (they're for the uncertainty scanner only)
-        sev_match = _BLOCK_START.search(line)
+        sev_match = None if in_code else _BLOCK_START.search(line)
         if sev_match:
             # Flush previous block
             if current_block is not None:
@@ -730,8 +740,8 @@ def parse_review_findings(review_text: str, review_round: int) -> "tuple[list[di
     # severity markers) and partial failures (some findings but others missed).
     parse_uncertain = False
     severity_line_count = 0
-    for line in review_text.splitlines():
-        if _should_skip_line(line):
+    for line, in_code in zip(review_lines, code_flags):
+        if in_code or _should_skip_line(line):
             continue
         if _BLOCK_START.search(line):
             severity_line_count += 1

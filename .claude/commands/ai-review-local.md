@@ -491,6 +491,15 @@ with their severity shown inline, never in the P0/P1 groups. Omit severity group
 have zero findings. The full review with details is already
 displayed in Step 6 — this summary helps the user quickly assess what needs attention.
 
+**Before any option that submits**, in every case below, check the pre-existing P0/P1
+findings: those under the latest review's "Pre-existing defects" heading, and those
+still `open` in `review-state.json` from an earlier round (the script keeps them open
+even when the latest review does not repeat them, since the change does not have to
+resolve them). List each one and give it its ruling: confirm that its `TODO.md` row
+exists, or add the row when there is none (Priority `High` for a wrong result on
+ordinary data). The state file does not record rulings; they are reported to the
+maintainer with the PR.
+
 Then use AskUserQuestion, tailored to the severity:
 
 **If no findings at all** (clean review):
@@ -498,10 +507,6 @@ Then use AskUserQuestion, tailored to the severity:
 Review passed with no findings. Suggested next steps:
 - /submit-pr — commit and open a pull request
 ```
-Before offering this, read `review-state.json`: a pre-existing P0/P1 from an earlier
-round stays `open` there even when the latest review does not repeat it. List any such
-finding and confirm its `TODO.md` row exists (or add it) first. The state file does not
-record rulings; they are reported to the maintainer with the PR.
 
 **When any P0/P1 finding sits in the main findings** (whatever the assessment label):
 ```
@@ -516,11 +521,7 @@ tracked / did not reproduce, with the evidence). The change is ready to submit w
 every P0/P1 finding has a ruling and none that the change must fix is open, even if
 the assessment label is still ⚠️ or ⛔.
 
-**With P2/P3 findings only in the main findings**: first check every P0/P1 under the
-"Pre-existing defects" heading. Each needs its ruling before submitting: confirm that
-the `TODO.md` row the review cites exists, or add the row when the review says there is
-none (Priority `High` for a wrong result on ordinary data). The script keeps such a
-finding open across rounds, since the change does not have to resolve it. Then:
+**With P2/P3 findings only in the main findings** (after the check above):
 ```
 Options:
 1. Address findings before submitting

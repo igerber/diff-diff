@@ -1777,6 +1777,29 @@ class TestPreExistingFindings:
         assert "(pre-existing; not a previous P1+ finding)" in rows[1]
         assert "(pre-existing; not a previous P1+ finding)" not in rows[0]
 
+    def test_code_block_examples_are_not_findings(self, review_mod):
+        text = (
+            "## Methodology\n"
+            "Example of the report format:\n"
+            "```\n"
+            "**P0 — Sample report only.** Text. `diff_diff/x.py:L1`\n"
+            "- **P1**\n"
+            "```\n"
+            "  - **P1 — Real main finding.** Body. `diff_diff/a.py:L2`\n"
+        )
+        findings, uncertain = review_mod.parse_review_findings(text, 1)
+        assert uncertain is False
+        assert [(f["severity"], f["location"]) for f in findings] == [("P1", "diff_diff/a.py:L2")]
+
+    @pytest.mark.parametrize("prefix", ["  - ", "    * ", "   1. ", "  "])
+    def test_indented_findings_are_parsed(self, review_mod, prefix):
+        text = (
+            f"## Code Quality\n{prefix}**P1** Defect the diff adds. Location: `diff_diff/a.py:2`\n"
+        )
+        findings, uncertain = review_mod.parse_review_findings(text, 1)
+        assert uncertain is False
+        assert [(f["severity"], f["section"]) for f in findings] == [("P1", "Code Quality")]
+
     def test_omitted_pre_existing_finding_stays_open(self, review_mod):
         previous, _ = review_mod.parse_review_findings(self.REVIEW, 1)
         follow_up = "## Methodology\n- **P2** Missing test for the new option. Location: `tests/test_a.py:5`\n"

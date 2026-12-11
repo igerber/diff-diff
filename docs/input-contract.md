@@ -40,7 +40,7 @@ clause changes only by editing this page in the PR that changes the behavior.
 | IC-12 | `datetime64` and `Period` time columns are refused. | Planned |
 | IC-13 | String time labels are refused. | Planned |
 | IC-14 | Labels are points on a time axis: event-time horizons and `anticipation` are differences between labels. Unevenly spaced periods give a warning. What an estimator does with a missing period is methodology (REGISTRY.md). | Planned |
-| IC-15 | Never-treated units are marked `0` or `+inf` in the cohort column; a missing cohort value is refused. `0` always means never-treated. A cohort of `0` is refused when the time axis has labels below `0`. Finite cohort labels below `0` are refused. | Planned |
+| IC-15 | Never-treated units are marked `0` or `+inf` in the cohort column; a missing cohort value is refused. `0` always means never-treated. A cohort of `0` is refused when the time axis has labels below `0`. Finite cohort labels below `0` are refused until time and cohort labels are mapped at entry (the `TODO.md` row for IC-11 to IC-15); from then on they are supported. | Planned |
 | IC-16 | Objects built by hand, mutated after `fit`, produced by subclasses that override internals, or unpickled from another version are out of contract, except the pickle migrations `docs/migration-4.0.md` documents. | n/a |
 
 IC-10 to IC-14 apply to fit paths that do arithmetic on time or cohort labels (`t - g`,

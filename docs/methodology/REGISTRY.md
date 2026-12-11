@@ -59,26 +59,29 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
 - **Inference from a standard error is all-or-nothing.** When a standard error is
   exactly zero or not finite, the t-statistic, p-value and confidence interval computed
   from it are all NaN (`safe_inference()` in `diff_diff.utils`). None of these fields is
-  computed on its own. A p-value that is the rank of a statistic within a reference set
-  (`permutation_test`, the in-space placebo of `SyntheticControl`) is not a function of a
-  standard error; it follows the reference-set, tie and validity rules of its own method.
+  computed on its own. This rule covers the fields `safe_inference()` returns. A p-value
+  that a method obtains by ranking a statistic within a reference set (permutation,
+  placebo and bootstrap tests) follows the reference-set, tie and validity rules in that
+  method's own section.
 - **Convention: units of the outcome.** For linear estimators, multiplying the outcome by
   `c > 0` multiplies point estimates and standard errors by `c` and leaves t-statistics
   and p-values unchanged, up to floating-point rounding. A tolerance or threshold
   expressed in the outcome's units is a defect. Nonlinear fits (`WooldridgeDiD` with a
   Poisson or logit link) are excluded. Known breaches (absolute solver, bisection and
   demeaning tolerances) are tracked in `TODO.md`.
-- **Known limitation (tracked in `TODO.md`): level of the outcome.** Adding a constant to
-  the outcome should leave point estimates and standard errors unchanged. Precision is
-  lost as `abs(mean(y)) / sd(y)` grows, and nothing warns about it today.
+- **Known limitation (tracked in `TODO.md`): level of the outcome.** For linear
+  estimators, adding a constant to the outcome should leave point estimates and standard
+  errors unchanged. Precision is lost as `abs(mean(y)) / sd(y)` grows, and nothing warns
+  about it today. Nonlinear fits are excluded, as above.
 - **Known limitation (tracked in `TODO.md`): standard errors at rounding level.** On an
   outcome with no noise, a standard error can come out as rounding residue instead of
   exactly zero. Inference is then finite and meaningless, with no warning. Intended
   behavior for inference computed from a standard error (analytical and bootstrap): the
   point estimate is returned and every inference field is NaN, with a warning. Intended
-  behavior for rank-based p-values: a statistic within rounding of the
-  observed one counts as a tie, so the p-value does not change when the outcome is
-  rescaled or shifted or the rows are reordered.
+  behavior for p-values that count how many reference statistics are at least as extreme
+  as the observed one: a difference at rounding level does not decide the count, so the
+  p-value of a linear fit does not change when the outcome is rescaled or shifted or the
+  rows are reordered.
 
 ---
 
