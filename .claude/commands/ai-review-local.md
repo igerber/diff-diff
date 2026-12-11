@@ -493,14 +493,20 @@ with their severity shown inline, never in the P0/P1 groups. Omit severity group
 have zero findings. The full review with details is already
 displayed in Step 6 — this summary helps the user quickly assess what needs attention.
 
-**Before any option that submits**, in every case below, check the pre-existing P0/P1
-findings: those under the latest review's "Pre-existing defects" heading, and those
-still `open` in `review-state.json` from an earlier round (the script keeps them open
-even when the latest review does not repeat them, since the change does not have to
-resolve them). List each one and give it its ruling: confirm that its `TODO.md` row
+**In every round, rule on the pre-existing P0/P1 findings the review lists, in that
+round.** Read them from the review text (the section under its "Pre-existing defects"
+heading, however that heading is written). For each one: confirm that its `TODO.md` row
 exists, or add the row when there is none (Priority `High` for a wrong result on
-ordinary data). The state file does not record rulings; they are reported to the
-maintainer with the PR.
+ordinary data), and report the ruling in this round's summary. Do not leave this for
+the round that submits: a later review may not repeat the finding.
+
+**Before any option that submits**, as a second check, list the pre-existing P0/P1
+findings still `open` in `review-state.json` from earlier rounds and confirm each has
+its row. This is a backstop, not the record: the script's mark comes from a line
+matcher. A finding under a heading it does not recognise (an underlined or bold
+heading, a section with a code example in it) is marked `addressed` once a later
+review omits it, like any other finding. The state file does not record rulings; they
+are reported to the maintainer with the PR.
 
 Then use AskUserQuestion, tailored to the severity:
 

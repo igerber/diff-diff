@@ -1808,6 +1808,26 @@ class TestPreExistingFindings:
         assert uncertain is False
         assert [(f["severity"], f["section"]) for f in findings] == [("P1", "Code Quality")]
 
+    @pytest.mark.parametrize(
+        "section",
+        [
+            "Pre-existing defects\n--------------------\n",
+            "## **Pre-existing defects**\n",
+            "## Pre-existing defects\n```\n## Example\n```\n",
+        ],
+    )
+    def test_unrecognised_section_falls_back_to_the_default_merge(self, review_mod, section):
+        """Known limit of the line matcher (tracked in TODO.md): under a heading
+        it does not recognise the finding is unmarked, and an omitted finding
+        is then `addressed` like any other. The review command therefore rules
+        on pre-existing findings in the round they appear, from the text."""
+        text = section + "- **P1** Old defect. Location: `diff_diff/b.py:1`\n"
+        findings, uncertain = review_mod.parse_review_findings(text, 1)
+        assert uncertain is False
+        assert [(f["severity"], f["pre_existing"]) for f in findings] == [("P1", False)]
+        merged = review_mod.merge_findings(findings, [])
+        assert [f["status"] for f in merged] == ["addressed"]
+
     def test_omitted_pre_existing_finding_stays_open(self, review_mod):
         previous, _ = review_mod.parse_review_findings(self.REVIEW, 1)
         follow_up = "## Methodology\n- **P2** Missing test for the new option. Location: `tests/test_a.py:5`\n"
