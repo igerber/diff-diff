@@ -1777,49 +1777,70 @@ class TestPreExistingFindings:
         assert "(pre-existing; not a previous P1+ finding)" in rows[1]
         assert "(pre-existing; not a previous P1+ finding)" not in rows[0]
 
-    def test_code_block_examples_are_not_findings(self, review_mod):
+    # Code blocks are looked at for ONE thing (a "Pre-existing defects" heading
+    # inside one does not open the section). Findings are parsed wherever they
+    # appear, so a code block that is tracked wrongly can only add blockers.
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            # plain fence, sample finding inside, real indented finding after
+            "## Methodology\n```\n- **P0** Sample only. Location: `diff_diff/x.py:1`\n```\n"
+            "  - **P1** Real defect. Location: `diff_diff/a.py:2`\n",
+            # fence opened on the list-marker line
+            "## Code Quality\n- ```\n  - **P0** Sample only. Location: `diff_diff/x.py:1`\n  ```\n"
+            "- **P1** Real defect. Location: `diff_diff/a.py:2`\n",
+            # fence that is never closed: its list item just ends
+            "## Code Quality\n- Example:\n  ```\n  - **P0** Sample only. Location: `diff_diff/x.py:1`\n\n"
+            "## Maintainability\n- **P1** Real defect. Location: `diff_diff/a.py:2`\n",
+            # fence nested in a list, indented four spaces and more
+            "## Code Quality\n- Notes:\n    - nested item\n\n        ```\n"
+            "        - **P0** Sample only. Location: `diff_diff/x.py:1`\n        ```\n"
+            "  - **P1** Real defect. Location: `diff_diff/a.py:2`\n",
+        ],
+    )
+    def test_a_code_block_never_hides_a_finding(self, review_mod, text):
+        findings, uncertain = review_mod.parse_review_findings(text, 1)
+        assert uncertain is False
+        blocking = review_mod.blocking_findings(findings)
+        # The real P1 is parsed and blocking. The quoted sample is counted too:
+        # over-reporting is the accepted direction (tracked in TODO.md).
+        assert [(f["severity"], f["location"]) for f in blocking] == [
+            ("P0", "diff_diff/x.py:1"),
+            ("P1", "diff_diff/a.py:2"),
+        ]
+        # ...and the real P1 stays open across a re-review that repeats it.
+        again, _ = review_mod.parse_review_findings(text, 2)
+        merged = review_mod.merge_findings(findings, again)
+        assert [f["status"] for f in merged if f["severity"] == "P1"] == ["open"]
+
+    @pytest.mark.parametrize("opener", ["- ```", "> ```", "1. ~~~", "    - ```markdown"])
+    def test_heading_in_a_code_block_opened_after_a_marker(self, review_mod, opener):
         text = (
             "## Methodology\n"
-            "Example of the report format:\n"
-            "```\n"
-            "**P0 — Sample report only.** Text. `diff_diff/x.py:L1`\n"
-            "- **P1**\n"
-            "```\n"
-            "  - **P1 — Real main finding.** Body. `diff_diff/a.py:L2`\n"
-        )
-        findings, uncertain = review_mod.parse_review_findings(text, 1)
-        assert uncertain is False
-        assert [(f["severity"], f["location"]) for f in findings] == [("P1", "diff_diff/a.py:L2")]
-
-    def test_code_block_does_not_supply_a_findings_summary_or_location(self, review_mod):
-        text = (
-            "## Code Quality\n"
-            "- **P1** Real defect in the new branch. Location: `diff_diff/a.py:2`\n"
-            "  Example of a report:\n"
+            f"{opener}\n"
+            "## Pre-existing defects\n"
             "  ```\n"
-            "  **Impact:** Example impact text only.\n"
-            "  **Location:** `diff_diff/example.py:99`\n"
-            "  ```\n"
+            "  ~~~\n"
+            "- **P1** Defect the diff adds. Location: `diff_diff/a.py:2`\n"
         )
-        findings, uncertain = review_mod.parse_review_findings(text, 1)
-        assert uncertain is False
-        assert len(findings) == 1
-        assert findings[0]["summary"].startswith("Real defect in the new branch")
-        assert findings[0]["location"] == "diff_diff/a.py:2"
+        findings, _ = review_mod.parse_review_findings(text, 1)
+        assert [f["pre_existing"] for f in findings] == [False]
 
-    def test_code_block_nested_in_a_list_is_not_a_finding(self, review_mod):
+    def test_heading_in_an_unclosed_code_block_still_closes_the_section(self, review_mod):
         text = (
+            "## Pre-existing defects (not introduced by this PR)\n"
+            "- **P1** Old defect in tracked code. Location: `diff_diff/b.py:1`\n"
+            "```\n"
+            "example with no closing fence\n\n"
             "## Code Quality\n"
-            "- Notes:\n"
-            "    - nested item\n\n"
-            "        ```\n"
-            "        **P0 — Sample only.** Text `diff_diff/x.py:L1`\n"
-            "        ```\n"
-            "  - **P1** Real defect. Location: `diff_diff/a.py:2`\n"
+            "- **P1** Defect the diff adds. Location: `diff_diff/a.py:2`\n"
         )
-        findings, uncertain = review_mod.parse_review_findings(text, 1)
-        assert uncertain is False
-        assert [(f["severity"], f["location"]) for f in findings] == [("P1", "diff_diff/a.py:2")]
+        findings, _ = review_mod.parse_review_findings(text, 1)
+        assert [(f["location"], f["pre_existing"]) for f in findings] == [
+            ("diff_diff/b.py:1", True),
+            ("diff_diff/a.py:2", False),
+        ]
 
     @pytest.mark.parametrize("prefix", ["  - ", "    * ", "   1. ", "  "])
     def test_indented_findings_are_parsed(self, review_mod, prefix):

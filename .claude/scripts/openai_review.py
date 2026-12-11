@@ -552,35 +552,42 @@ def _should_skip_line(line: str) -> bool:
 # not rely on, under a heading that begins with these words (it says for each
 # whether a tracking row exists). Findings there keep their severity but do not drive
 # the review's assessment, so they are marked and counted separately.
-# Headings may be indented by up to three spaces (CommonMark); a heading inside a
-# fenced code block is an example, not a section boundary. A fence may sit at any
-# indentation (inside a nested list item).
+# Headings may be indented by up to three spaces (CommonMark).
+#
+# Fenced code blocks matter for ONE thing: a "Pre-existing defects" heading inside
+# one is an example and does not open the section. Nothing else looks at them:
+# findings are parsed wherever they appear, and any heading closes the section.
+# So a code block that is tracked wrongly can only make the parser report more
+# blocking findings, never hide one or move one out of the blocker count. To keep
+# it that way the opener is matched liberally (after list markers or block-quote
+# marks, at any indentation) and the closer strictly (a bare run of the same
+# character, at least as long); a block never closed runs to the end of the text.
 _PRE_EXISTING_HEADING = re.compile(r"^ {0,3}(#{1,6})\s+pre-existing defects\b", re.IGNORECASE)
 _ANY_HEADING = re.compile(r"^ {0,3}(#{1,6})\s+\S")
-_FENCE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
+_FENCE_OPEN = re.compile(r"^[\s>]*(?:(?:[-*+]|\d+[.)])\s+)*(`{3,}|~{3,})")
+_FENCE_CLOSE = re.compile(r"^\s*(`{3,}|~{3,})\s*$")
 
 
 def _code_block_flags(lines: "list[str]") -> "list[bool]":
     """For each line, whether it opens, closes or sits inside a fenced code
-    block. A block closes on a run of the same character, at least as long as
-    its opener, with nothing after it. Text inside a block is an example: it
-    holds no headings and no findings."""
+    block (see the note above on how little depends on this)."""
     flags: "list[bool]" = []
     fence: "str | None" = None  # the run that opened the current block
     for line in lines:
-        fence_match = _FENCE.match(line)
         in_code = fence is not None
         if fence is None:
-            if fence_match:
-                fence = fence_match.group(1)
+            open_match = _FENCE_OPEN.match(line)
+            if open_match:
+                fence = open_match.group(1)
                 in_code = True
-        elif (
-            fence_match
-            and fence_match.group(1)[0] == fence[0]
-            and len(fence_match.group(1)) >= len(fence)
-            and not fence_match.group(2).strip()
-        ):
-            fence = None
+        else:
+            close_match = _FENCE_CLOSE.match(line)
+            if (
+                close_match
+                and close_match.group(1)[0] == fence[0]
+                and len(close_match.group(1)) >= len(fence)
+            ):
+                fence = None
         flags.append(in_code)
     return flags
 
@@ -623,16 +630,18 @@ def parse_review_findings(review_text: str, review_round: int) -> "tuple[list[di
     code_flags = _code_block_flags(review_lines)
 
     for line, in_code in zip(review_lines, code_flags):
-        heading_match = None if in_code else _ANY_HEADING.match(line)
+        heading_match = _ANY_HEADING.match(line)
         heading_level = len(heading_match.group(1)) if heading_match else 0
         if heading_match:
-            if _PRE_EXISTING_HEADING.match(line):
+            # Only a heading outside a code block opens the section; any heading
+            # of the same or a higher level closes it.
+            if not in_code and _PRE_EXISTING_HEADING.match(line):
                 pre_level = heading_level
             elif pre_level is not None and heading_level <= pre_level:
                 pre_level = None
 
         # Detect section headings
-        if heading_level in (2, 3):
+        if heading_level in (2, 3) and not in_code:
             # Flush current block
             if current_block is not None:
                 blocks.append(
@@ -646,7 +655,7 @@ def parse_review_findings(review_text: str, review_round: int) -> "tuple[list[di
 
         # Check for block start — trust the severity pattern; don't apply
         # skip heuristics here (they're for the uncertainty scanner only)
-        sev_match = None if in_code else _BLOCK_START.search(line)
+        sev_match = _BLOCK_START.search(line)
         if sev_match:
             # Flush previous block
             if current_block is not None:
@@ -666,9 +675,8 @@ def parse_review_findings(review_text: str, review_round: int) -> "tuple[list[di
             current_block_section = current_section
             current_block_pre = pre_level is not None
             current_block = [line]
-        elif current_block is not None and not in_code:
-            # Continuation line — append to current block. Code-block lines are
-            # left out: an example's Impact/Location labels are not the finding's.
+        elif current_block is not None:
+            # Continuation line — append to current block
             current_block.append(line)
 
     # Flush final block
@@ -738,8 +746,8 @@ def parse_review_findings(review_text: str, review_round: int) -> "tuple[list[di
     # severity markers) and partial failures (some findings but others missed).
     parse_uncertain = False
     severity_line_count = 0
-    for line, in_code in zip(review_lines, code_flags):
-        if in_code or _should_skip_line(line):
+    for line in review_lines:
+        if _should_skip_line(line):
             continue
         if _BLOCK_START.search(line):
             severity_line_count += 1
