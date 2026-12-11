@@ -65,8 +65,9 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
   method's own section.
 - **Convention: units of the outcome.** For linear estimators, multiplying the outcome by
   `c > 0` multiplies point estimates and standard errors by `c` and leaves t-statistics
-  and p-values unchanged, up to floating-point rounding. A tolerance or threshold
-  expressed in the outcome's units is a defect. Nonlinear fits (`WooldridgeDiD` with a
+  and p-values unchanged, up to floating-point rounding. A fixed absolute tolerance or
+  threshold, one that does not scale with the outcome, is a defect; a tolerance defined
+  relative to the outcome's scale is not. Nonlinear fits (`WooldridgeDiD` with a
   Poisson or logit link) are excluded. Known breaches (absolute solver, bisection and
   demeaning tolerances) are tracked in `TODO.md`.
 - **Known limitation (tracked in `TODO.md`): level of the outcome.** For linear

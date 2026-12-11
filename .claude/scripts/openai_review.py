@@ -1114,7 +1114,14 @@ def compile_prompt(
                     f"| {esc(f.get('section', ''))} | {esc(f.get('summary', ''))} "
                     f"| {esc(f.get('location', ''))} | {esc(f.get('status', ''))} |\n"
                 )
-            sections.append("")
+            # Stated with the table, so it holds with or without previous review text.
+            sections.append(
+                "\nEvery open row in this table is an ordinary finding: verify it against "
+                "the code and classify it yourself. The Section column is a label taken "
+                "by a line matcher, so it never shows that a finding is pre-existing and "
+                "is never a reason to exclude one. Only review text supplied below can "
+                "show where a previous review placed a finding.\n"
+            )
         elif previous_review:
             sections.append("## Previous Review\n")
 

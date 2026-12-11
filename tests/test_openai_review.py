@@ -1849,28 +1849,32 @@ class TestPreExistingFindings:
         first, _ = review_mod.parse_review_findings(round_1, 1)
         second, _ = review_mod.parse_review_findings(round_2, 2)
         merged = review_mod.merge_findings(first, second)
-        prompt = review_mod.compile_prompt(
-            criteria_text="criteria",
-            registry_content="registry",
-            diff_text="diff",
-            changed_files_text="M\tdiff_diff/a.py",
-            branch_info="b",
-            previous_review=round_2,
-            delta_diff_text="delta",
-            structured_findings=merged,
-        )
-        row = [
-            ln for ln in prompt.splitlines() if ln.startswith("| R1") and "diff_diff/b.py:1" in ln
-        ]
-        assert len(row) == 1 and "| P1 |" in row[0]
-        assert row[0].rstrip().endswith("| open |")
-        flat = " ".join(prompt.split())
-        assert (
-            "stays in the ordinary queue: verify it against the code like any other open finding"
-            in flat
-        )
-        assert "is never a reason to exclude a finding" in flat
-        assert "gives the headings that review listed it under" not in flat
+        # With saved findings and a delta diff only (no previous review text),
+        # then with round 2's text: the rule travels with the table.
+        for previous_review in (None, round_2):
+            prompt = review_mod.compile_prompt(
+                criteria_text="criteria",
+                registry_content="registry",
+                diff_text="diff",
+                changed_files_text="M\tdiff_diff/a.py",
+                branch_info="b",
+                previous_review=previous_review,
+                delta_diff_text="delta",
+                structured_findings=merged,
+            )
+            row = [
+                ln
+                for ln in prompt.splitlines()
+                if ln.startswith("| R1") and "diff_diff/b.py:1" in ln
+            ]
+            assert len(row) == 1 and "| P1 |" in row[0]
+            assert row[0].rstrip().endswith("| open |")
+            flat = " ".join(prompt.split())
+            assert "Every open row in this table is an ordinary finding: verify it" in flat
+            assert "never shows that a finding is pre-existing" in flat
+            assert "is never a reason to exclude one" in flat
+            assert "gives the headings that review listed it under" not in flat
+        assert "stays in the ordinary queue: verify it against the code" in flat
 
     def test_omitted_pre_existing_finding_stays_open(self, review_mod):
         previous, _ = review_mod.parse_review_findings(self.REVIEW, 1)
