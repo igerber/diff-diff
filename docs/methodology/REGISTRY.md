@@ -7596,6 +7596,8 @@ where the kernel `K` is path-dependent:
 - **Cluster CR1**: `K_ij = 1{cluster_i = cluster_j}` → per-cluster sum + outer product, with `G / (G-1) * (n-1) / (n - p_2)` finite-sample multiplier (the 4.0 default at `unit`, or an explicit `cluster=` column).
 - **Conley**: `K_ij = kernel(d_ij / cutoff) * 1{cluster_i = cluster_j}` (cross-sectional) or panel-block decomposed (`conley_time` / `conley_unit` / `conley_lag_cutoff` set). No finite-sample multiplier — matches `conleyreg` convention.
 
+- **Note:** `X_1` / `X_10` span the full stage-1 two-way fixed-effect space: an intercept plus unit and time dummies with the first level of each dropped (the same basis as `TwoStageDiD`). Without the intercept the basis omits the constant direction, and the sandwich then depended on which unit and period appeared first in the input, so permuting rows changed the SE (on a 4-unit, 2-period panel the CR1 SE moved from 0.882 to 0.588). Point estimates were never affected. Pinned by `TestSpilloverDiDRowOrderInvariance` in `tests/test_spillover.py`.
+
 The correction applies unconditionally (no opt-out kwarg). Point estimates (`tau_total`, `delta_j`, event-study `tau_k` / `delta_jk`) are byte-identical to the pre-Wave-D path; SE values shift upward by 1-few percent.
 
 - **Note (documented synthesis):** no R / Stata software combines all three ingredients (Butts (2021) §3.1 IF construction for spillover-aware DiD + Gardner (2022) §4 two-stage GMM sandwich + Conley (1999) spatial kernel). `did2s` (Gardner) implements GMM with HC1/cluster but no Conley. `conleyreg` / `acreg` implement Conley but no two-stage correction. Wave D is the documented synthesis.

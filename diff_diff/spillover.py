@@ -1659,9 +1659,13 @@ def _build_butts_fe_design_csr(
 ) -> Tuple[sparse.csr_matrix, sparse.csr_matrix]:
     """Build sparse FE design matrices for Wave D Gardner GMM correction.
 
-    Column layout: ``[unit_1, ..., unit_{U-1}, time_1, ..., time_{T-1}]``.
-    Drops the first unit dummy AND the first time dummy for identification
-    (mirrors ``TwoStageDiD._build_fe_design`` at ``two_stage.py:2046``).
+    Column layout: ``[intercept, unit_1, ..., unit_{U-1}, time_1, ...,
+    time_{T-1}]``. Drops the first unit dummy AND the first time dummy for
+    identification, with an intercept, so the column space is the full
+    two-way fixed-effect span whatever level comes first (mirrors
+    ``TwoStageDiD._build_fe_design``). Without the intercept the basis
+    omits the constant direction, and the GMM sandwich then depends on
+    which unit and period appear first in the data.
 
     Parameters
     ----------
@@ -1675,9 +1679,9 @@ def _build_butts_fe_design_csr(
 
     Returns
     -------
-    X_1 : sparse.csr_matrix, shape (n, (U-1) + (T-1))
+    X_1 : sparse.csr_matrix, shape (n, 1 + (U-1) + (T-1))
         Full-sample FE design with identification dropping.
-    X_10 : sparse.csr_matrix, shape (n, (U-1) + (T-1))
+    X_10 : sparse.csr_matrix, shape (n, 1 + (U-1) + (T-1))
         Same column space as ``X_1`` but with ``~omega_0_mask`` rows zeroed.
         Sharing column space is required for the Gardner cross-moment
         ``gamma_hat = (X_10' X_10)^{-1} (X_1' X_2)``.
@@ -1707,25 +1711,31 @@ def _build_butts_fe_design_csr(
     n = unit_codes.shape[0]
     n_units = int(unit_codes.max()) + 1 if n > 0 else 0
     n_times = int(time_codes.max()) + 1 if n > 0 else 0
-    n_fe_cols = max(n_units - 1, 0) + max(n_times - 1, 0)
+    n_intercept = 1 if n > 0 else 0
+    n_fe_cols = n_intercept + max(n_units - 1, 0) + max(n_times - 1, 0)
 
     def _build(mask: Optional[np.ndarray]) -> sparse.csr_matrix:
+        # Intercept (col 0): spans the constant, which the drop-first
+        # dummies alone do not.
+        i_rows = np.arange(n) if mask is None else np.flatnonzero(mask)
+        i_cols = np.zeros(len(i_rows), dtype=np.int64)
+
         # Unit dummies (drop unit_code == 0 for identification).
         u_keep = unit_codes > 0
         if mask is not None:
             u_keep = u_keep & mask
         u_rows = np.flatnonzero(u_keep)
-        u_cols = unit_codes[u_keep] - 1
+        u_cols = n_intercept + unit_codes[u_keep] - 1
 
         # Time dummies (drop time_code == 0 for identification).
         t_keep = time_codes > 0
         if mask is not None:
             t_keep = t_keep & mask
         t_rows = np.flatnonzero(t_keep)
-        t_cols = (max(n_units - 1, 0)) + (time_codes[t_keep] - 1)
+        t_cols = n_intercept + max(n_units - 1, 0) + (time_codes[t_keep] - 1)
 
-        rows = np.concatenate([u_rows, t_rows])
-        cols = np.concatenate([u_cols, t_cols])
+        rows = np.concatenate([i_rows, u_rows, t_rows])
+        cols = np.concatenate([i_cols, u_cols, t_cols])
         data = np.ones(len(rows), dtype=np.float64)
         return sparse.csr_matrix((data, (rows, cols)), shape=(n, n_fe_cols))
 
@@ -3331,8 +3341,10 @@ class SpilloverDiD(BaseEstimator):
             survey_weights_fit_gamma = survey_weights_fit
 
         # Build stage-1 FE designs on the fit sample. Column space:
-        # [unit_1, ..., unit_{U-1}, time_1, ..., time_{T-1}] (drop-first
-        # identification, matches `TwoStageDiD._build_fe_design`).
+        # [intercept, unit_1, ..., unit_{U-1}, time_1, ..., time_{T-1}]
+        # (drop-first identification plus an intercept, so the span is the
+        # full two-way FE space regardless of row order; matches
+        # `TwoStageDiD._build_fe_design`).
         #
         # Wave E.3 (this PR): the stage-1 FE design + gamma_hat solve + Psi
         # construction stays on the FIT SAMPLE (post-finite_mask) to keep

@@ -1,4 +1,11 @@
 ### Fixed
+- **SpilloverDiD standard errors no longer depend on row order**: the stage-1
+  fixed-effect basis used by the GMM-corrected sandwich had no intercept, so
+  it omitted the constant direction and the result depended on which unit
+  and period came first in the data. On a 4-unit, 2-period panel, moving one
+  unit's rows to the front changed the default CR1 SE from 0.882 to 0.588.
+  The basis now includes an intercept, as in `TwoStageDiD`, on every variance
+  path (HC1, CR1, Conley, survey). Point estimates are unchanged.
 - **dCDH no longer claims R parity for its multi-switch filter**: the
   `drop_larger_lower` docstring and the drop warning said the default matches
   R `DIDmultiplegtDYN`. It does not: Python drops every group whose treatment
