@@ -38,10 +38,14 @@ from diff_diff._base import BaseEstimator
 from diff_diff.results_base import Diagnostic, _validate_vcov_subblock
 
 # Absolute error tolerance requested from scipy.stats.multivariate_normal.cdf
-# (randomized Genz QMC integration). SciPy >= 1.15 accepts ``rng``, so the
+# (randomized Genz QMC integration). SciPy >= 1.16 accepts ``rng``, so the
 # integration is seeded there and repeated calls agree; older releases cannot
 # be seeded and NIS power moves by about the requested error between calls.
 _NIS_CDF_ABSEPS = 1e-5
+# Shortfall of power below the target that PreTrendsPowerResults.power_adequate
+# attributes to integration error when the tested violation is at least the
+# MDV. Well above the error measured at the MDV on unseeded releases (1.2e-5).
+_ADEQUACY_BAND = 1e-3
 _MVN_CDF_SUPPORTS_RNG = "rng" in inspect.signature(stats.multivariate_normal.cdf).parameters
 
 
@@ -538,18 +542,20 @@ class PreTrendsPowerResults(Diagnostic):
     def power_adequate(self) -> bool:
         """Whether power at the tested violation meets the target power.
 
-        Decided as ``abs(violation_magnitude) >= mdv``. Power rises with the
-        size of the violation along its direction under both pretest forms,
-        so this is the same statement as ``power >= target_power``, but it
-        does not depend on the integration error of the NIS power: a fit at
-        the default ``M`` (the MDV) is adequate on every call. An infinite
-        MDV (the target is not reached) gives ``False``; when the MDV is NaN
-        the power is compared with the target directly.
+        ``power >= target_power``, except that a power just below the target
+        (within ``_ADEQUACY_BAND``) counts as adequate when the tested
+        violation is at least the MDV (``abs(violation_magnitude) >= mdv``).
+        Power rises with the size of the violation along its direction, so
+        at or beyond the MDV the power is at least the target and a small
+        shortfall is integration error of the NIS power: a fit at the
+        default ``M`` (the MDV) is adequate on every call. Outside that band
+        the computed power decides, so a wrong or infinite MDV cannot
+        overturn it.
         """
-        mdv = float(self.mdv)
-        if np.isnan(mdv):
-            return bool(self.power >= self.target_power)
-        return bool(abs(float(self.violation_magnitude)) >= mdv)
+        if self.power >= self.target_power:
+            return True
+        near = self.power >= self.target_power - _ADEQUACY_BAND
+        return bool(near and abs(float(self.violation_magnitude)) >= float(self.mdv))
 
     def summary(self) -> str:
         """
@@ -2061,6 +2067,11 @@ class PreTrendsPower(BaseEstimator):
         # Find non-centrality parameter for target power
         # We need: P(ncx2 > critical_value) = target_power
         # Use inverse: find lambda such that ncx2.cdf(cv, df, lambda) = 1 - target_power
+
+        # The test rejects with probability alpha under no violation, so a
+        # target at or below alpha is met at M = 0.
+        if self.target_power <= self.alpha:
+            return 0.0
 
         def power_minus_target(nc):
             if nc <= 0:

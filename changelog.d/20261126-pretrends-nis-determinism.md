@@ -1,9 +1,12 @@
 ### Fixed
 - **`PreTrendsPower` NIS determinism and `power_adequate`**: the NIS box
-  integration (`scipy.stats.multivariate_normal.cdf`) is seeded on SciPy >= 1.15,
-  so repeated NIS power and MDV calls return identical values.
-  `PreTrendsPowerResults.power_adequate` now compares the violation with the
-  MDV (`abs(violation_magnitude) >= mdv`), which agrees with `power >=
-  target_power` but does not depend on the integration error: a default fit,
+  integration (`scipy.stats.multivariate_normal.cdf`) is seeded on SciPy >= 1.16,
+  so repeated NIS power and MDV calls return identical values. A default fit,
   evaluated at the MDV, previously reported adequate or inadequate power at
-  random (and still could on SciPy 1.10 to 1.14 with a tolerance alone).
+  random: `PreTrendsPowerResults.power_adequate` now also counts a power less
+  than `1e-3` below the target as adequate when the tested violation is at
+  least the MDV, which holds on every SciPy release.
+- **`PreTrendsPower(pretest_form="wald")` MDV for a target at or below
+  `alpha`**: now `0` (the test rejects with probability `alpha` under no
+  violation); it was a meaningless positive value, and the summary reported
+  power above the target as "below target".
