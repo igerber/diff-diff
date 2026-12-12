@@ -393,7 +393,8 @@ The AI reviewer's overall verdict is not the gate. Every P0 and P1 finding gets 
    pre-existing, when the affected path warns or raises and a `TODO.md` row with
    Priority `High` names the location and the condition. The message names the condition
    and says the result may be wrong or is not computed; it fires on the affected inputs;
-   a test asserts it, and that test, run in CI, is the check that it fires. Never for a
+   a test asserts it. That test runs in the default CI suite (not marked `slow`, not
+   skipped), and the ruling checks that it passed on the PR head. Never for a
    P0, data corruption or a security issue; adding the warning or error and the row is
    often the cheapest fix of a P1.
 3. **Otherwise, caused, worsened, relied on, taught or pinned by the PR:** fixed in the

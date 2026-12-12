@@ -49,14 +49,14 @@ pre-existing. All of these must hold:
 
 - Loud: in the code as checked out, the affected path warns or raises. The message names
   the condition and says the result may be wrong or is not computed, it fires on the
-  affected inputs, and a test asserts it.
+  affected inputs, and a test that is not marked `slow` or skipped asserts it.
 - Tracked: a `TODO.md` row with Priority `High` names the location and the condition. A
   row the diff itself adds counts.
 
 Rate the finding by the behavior as checked out: with the warning or error in place, the
-result is not silent. Report it at P3 and cite the row. If either condition is missing,
-the finding keeps its severity; say which one is missing. Data corruption and security
-issues are never lowered this way.
+result is not silent. Report it at P3 and cite the row and the test. If either condition
+is missing, the finding keeps its severity; say which one is missing. Data corruption and
+security issues are never lowered this way.
 
 ## Input Boundary
 
