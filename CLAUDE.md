@@ -118,8 +118,10 @@ wording will cause a P1 finding ("undocumented methodology deviation").
 
 **Tracking-file map** — for deferring P2/P3 items, and for P0/P1 findings ruled
 non-blocking under CONTRIBUTING.md "AI review: what blocks a merge" (pre-existing, or
-input the contract does not guarantee). A P0/P1 the PR itself introduces cannot be
-deferred:
+input the contract does not guarantee). A P0, or a silent P1, that the PR itself
+introduces cannot be deferred; a P1 that warns or raises on the affected inputs (asserted
+by a test) and has a `High` row naming its location and condition does not block, whether
+the PR introduces it or not:
 
 - **Shippable** (clear path, no external blocker) → a row in `TODO.md` under
   **Actionable Backlog**, in the matching sub-section (`Methodology / correctness`,
@@ -141,7 +143,7 @@ deferred:
   go in `docs/dev-status.md`, not a backlog row.
 - **Priority**: `High` is a wrong result on ordinary data and is fixed before other
   backlog work; its Issue cell states the reproduction ("reproduced on main at
-  `<sha>`"). Otherwise `Medium` or `Low`.
+  `<sha>`", or the PR that introduces it). Otherwise `Medium` or `Low`.
 
 The AI reviewer's deviation-grep resolves on a row's `Location` + reason text in EITHER
 `TODO.md` or `DEFERRED.md`. The two files use different table shapes — Actionable rows
