@@ -230,7 +230,14 @@ event-study test on the direct-effect dynamics), design effect and
 heterogeneity apply. Goodman-Bacon is excluded, because spillover
 identifies off far-away controls, not TWFE 2x2 comparisons.
 
-The reference period is ``-1 - anticipation``, as in ``TwoStageDiD``.
+The reference period is labeled ``-1 - anticipation``. Direct event time is
+measured from the anticipation-adjusted onset ``g - anticipation`` (``g`` the
+first treatment period), so the reference row refers to calendar period
+``g - 1 - 2 * anticipation``. ``TwoStageDiD`` uses the same label but measures
+event time from ``g``, so its reference is calendar period
+``g - 1 - anticipation``. The two coincide when ``anticipation = 0``; with
+anticipation, the SpilloverDiD reference row can refer to a period before the
+first observed one.
 ``horizon_max`` bins event times into endpoint pools instead of dropping
 rows, unlike ``TwoStageDiD``'s filtering, so no observations are silently
 lost. Under ``event_study=True``, ``horizon_max`` must be ``None`` or at
@@ -263,7 +270,9 @@ Survey designs
 --------------
 
 ``survey_design=`` is supported with HC1, CR1 (``cluster=<col>``) and Conley
-variance. Replicate-weight designs are not supported (see `Limitations`_).
+variance, for probability weights (``weight_type="pweight"``); ``fweight``
+and ``aweight`` designs raise ``ValueError``. Replicate-weight designs are not
+supported (see `Limitations`_).
 
 HC1 and CR1 (Binder linearization)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
