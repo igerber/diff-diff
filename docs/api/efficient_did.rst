@@ -10,7 +10,13 @@ This module implements the efficiency-bound-attaining estimator that:
 2. **Optimally weights** across comparison groups and baselines via the
    inverse covariance matrix Ω*
 3. **Supports two PT assumptions**: PT-All (overidentified, tighter SEs) and
-   PT-Post (just-identified, matches CS for post-treatment effects)
+   PT-Post (just-identified, matches CS for post-treatment effects). Under
+   PT-All the never-treated comparison enters as one moment, against the first
+   period; a post-treatment cell with no other moment coincides with PT-Post
+   when PT-Post's baseline ``g - 1 - anticipation`` is also the first period
+   (a cohort adopting in the second period, say), and ``hausman_pretest`` is
+   inconclusive when every post-treatment cell does. A cohort with no pre-treatment period is
+   dropped with a warning under either assumption
 4. **Uses EIF-based inference** for analytical standard errors and multiplier
    bootstrap
 

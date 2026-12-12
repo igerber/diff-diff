@@ -306,19 +306,41 @@ class TestFitNormalization:
 
 
 class TestHausmanPretestNormalization:
-    def test_uint64_matches_int_result(self, small_panel):
+    def test_uint64_matches_int_result(self):
         """``EfficientDiD.hausman_pretest`` uses ``anticipation`` in its OWN
         event-time arithmetic (``e < -ant``). Without normalization,
         ``-np.uint64(1)`` silently WRAPS to 2**64-1 (no OverflowError) and
         the pretest degrades to an all-NaN inconclusive result — so the pin
         must compare against the Python-int result, not just assert no
-        exception."""
+        exception.
+
+        The panel has six periods and cohorts at 2 and 4, so with
+        ``anticipation=1`` PT-All keeps moments PT-Post does not use and the
+        statistic is defined. (On the four-period ``small_panel`` cohort 1 has
+        no pre-treatment period and cohort 2 is left with the one moment
+        PT-Post uses: see ``test_coinciding_fits_are_inconclusive``.)"""
+        panel = generate_staggered_data(n_units=60, n_periods=6, seed=1)
         kwargs = dict(_PANEL_FIT_KWARGS)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            r_int = EfficientDiD.hausman_pretest(small_panel, anticipation=1, **kwargs)
-            r_u64 = EfficientDiD.hausman_pretest(small_panel, anticipation=np.uint64(1), **kwargs)
+            r_int = EfficientDiD.hausman_pretest(panel, anticipation=1, **kwargs)
+            r_u64 = EfficientDiD.hausman_pretest(panel, anticipation=np.uint64(1), **kwargs)
         assert np.isfinite(r_int.statistic) and np.isfinite(r_int.p_value)
         assert r_u64.statistic == r_int.statistic
         assert r_u64.p_value == r_int.p_value
         assert r_u64.df == r_int.df
+
+    def test_coinciding_fits_are_inconclusive(self, small_panel):
+        """Periods 0-3, cohorts 1 and 2, ``anticipation=1``: cohort 1 has no
+        pre-treatment period and is dropped under both assumptions; cohort 2 is
+        left with the never-treated moment at period 0, which is exactly
+        PT-Post's. PT-All and PT-Post are then the same estimator, there is
+        nothing to test, and the pretest says so instead of reporting a
+        statistic."""
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            pretest = EfficientDiD.hausman_pretest(
+                small_panel, anticipation=1, **dict(_PANEL_FIT_KWARGS)
+            )
+        assert np.isnan(pretest.statistic) and np.isnan(pretest.p_value)
+        assert pretest.att_all == pytest.approx(pretest.att_post, rel=1e-10)
