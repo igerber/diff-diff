@@ -12,6 +12,7 @@ from event_study_surface_builders import calendar_surface
 
 from diff_diff import TwoWayFixedEffects, generate_did_data
 from diff_diff.pretrends import (
+    _MVN_CDF_SUPPORTS_RNG,
     PreTrendsPower,
     PreTrendsPowerCurve,
     PreTrendsPowerResults,
@@ -979,6 +980,10 @@ class TestPrePeriodsParameterTWFE:
 class TestNISDeterminismAndPowerAdequate:
     """NIS box integration is deterministic and at-MDV fits report adequate power."""
 
+    @pytest.mark.skipif(
+        not _MVN_CDF_SUPPORTS_RNG,
+        reason="SciPy < 1.15 cannot seed multivariate_normal.cdf",
+    )
     def test_nis_fit_and_power_at_are_deterministic(self, twfe_long_pre_results):
         pt = PreTrendsPower(alpha=0.05, power=0.80, pretest_form="nis")
         runs = [pt.fit(twfe_long_pre_results) for _ in range(5)]
@@ -1006,10 +1011,12 @@ class TestNISDeterminismAndPowerAdequate:
         assert under.power_adequate is False
         assert "below target" in under.summary()
 
-    def test_power_adequate_respects_tolerance_bounds(self):
-        base = dict(
-            mdv=0.5,
-            violation_magnitude=0.5,
+    @staticmethod
+    def _stored(power, mdv, M, pretest_form="nis"):
+        return PreTrendsPowerResults(
+            power=power,
+            mdv=mdv,
+            violation_magnitude=M,
             violation_type="linear",
             alpha=0.05,
             target_power=0.80,
@@ -1020,14 +1027,38 @@ class TestNISDeterminismAndPowerAdequate:
             pre_period_effects=np.zeros(2),
             pre_period_ses=np.ones(2),
             vcov=np.eye(2),
-            pretest_form="nis",
+            pretest_form=pretest_form,
         )
-        # Within NIS integration error (1e-5) -> adequate
-        assert PreTrendsPowerResults(power=0.80 - 5e-6, **base).power_adequate is True
-        # Clearly below target -> not adequate
-        assert PreTrendsPowerResults(power=0.799, **base).power_adequate is False
-        # Non-finite power -> not adequate
-        assert PreTrendsPowerResults(power=float("nan"), **base).power_adequate is False
+
+    def test_power_adequate_compares_violation_with_mdv(self):
+        # At the MDV: adequate even if the reported power is a hair below
+        # the target (integration error), on either side of zero.
+        assert self._stored(0.80 - 2e-5, 0.5, 0.5).power_adequate is True
+        assert self._stored(0.80 - 2e-5, 0.5, -0.5).power_adequate is True
+        assert self._stored(0.95, 0.5, 0.75).power_adequate is True
+        # Below the MDV: not adequate even if the power is a hair above.
+        assert self._stored(0.80 + 2e-5, 0.5, 0.4999).power_adequate is False
+        # Target unreachable: never adequate.
+        assert self._stored(0.30, float("inf"), 3.0).power_adequate is False
+        # No MDV: falls back to the power.
+        assert self._stored(0.81, float("nan"), 1.0).power_adequate is True
+        assert self._stored(0.79, float("nan"), 1.0).power_adequate is False
+        assert self._stored(float("nan"), float("nan"), 1.0).power_adequate is False
+
+    @pytest.mark.parametrize("pretest_form", ["nis", "wald"])
+    @pytest.mark.parametrize("violation_type", ["linear", "constant", "last_period"])
+    def test_power_adequate_agrees_with_power_away_from_target(
+        self, twfe_long_pre_results, pretest_form, violation_type
+    ):
+        pt = PreTrendsPower(
+            alpha=0.05, power=0.80, pretest_form=pretest_form, violation_type=violation_type
+        )
+        mdv = pt.fit(twfe_long_pre_results).mdv
+        assert np.isfinite(mdv) and mdv > 0
+        for factor in (0.25, 0.5, 0.9, 1.1, 2.0, 4.0):
+            res = pt.fit(twfe_long_pre_results, M=factor * mdv)
+            assert res.power_adequate is (factor >= 1.0)
+            assert res.power_adequate is bool(res.power >= 0.80)
 
     def test_unreachable_mdv_fallback_is_not_adequate(self):
         # Huge SE so MDV=inf and M=None falls back to max(ses) with low power

@@ -37,9 +37,10 @@ from scipy import optimize, stats
 from diff_diff._base import BaseEstimator
 from diff_diff.results_base import Diagnostic, _validate_vcov_subblock
 
-# Absolute error tolerance for scipy.stats.multivariate_normal.cdf (randomized
-# Genz QMC integration in scipy >= 1.15). Shared with power_adequate so an
-# at-MDV evaluation does not flip below target_power due to integration noise.
+# Absolute error tolerance requested from scipy.stats.multivariate_normal.cdf
+# (randomized Genz QMC integration). SciPy >= 1.15 accepts ``rng``, so the
+# integration is seeded there and repeated calls agree; older releases cannot
+# be seeded and NIS power moves by about the requested error between calls.
 _NIS_CDF_ABSEPS = 1e-5
 _MVN_CDF_SUPPORTS_RNG = "rng" in inspect.signature(stats.multivariate_normal.cdf).parameters
 
@@ -535,9 +536,20 @@ class PreTrendsPowerResults(Diagnostic):
 
     @property
     def power_adequate(self) -> bool:
-        """Check if power meets the target threshold (within numerical tolerance)."""
-        tol = _NIS_CDF_ABSEPS if self.pretest_form == "nis" else 1e-12
-        return bool(self.power + tol >= self.target_power)
+        """Whether power at the tested violation meets the target power.
+
+        Decided as ``abs(violation_magnitude) >= mdv``. Power rises with the
+        size of the violation along its direction under both pretest forms,
+        so this is the same statement as ``power >= target_power``, but it
+        does not depend on the integration error of the NIS power: a fit at
+        the default ``M`` (the MDV) is adequate on every call. An infinite
+        MDV (the target is not reached) gives ``False``; when the MDV is NaN
+        the power is compared with the target directly.
+        """
+        mdv = float(self.mdv)
+        if np.isnan(mdv):
+            return bool(self.power >= self.target_power)
+        return bool(abs(float(self.violation_magnitude)) >= mdv)
 
     def summary(self) -> str:
         """
