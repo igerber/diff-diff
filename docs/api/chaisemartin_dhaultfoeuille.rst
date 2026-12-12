@@ -79,9 +79,11 @@ The estimator:
   explicit. The ``Note (TWFE diagnostic sample contract)`` in the
   *ChaisemartinDHaultfoeuille* section of the :doc:`Methodology Registry </methodology/REGISTRY>` gives the
   rationale.
-- You want a Python implementation whose point estimates match R
-  ``DIDmultiplegtDYN`` at ``l = 1`` on cell-aggregated input where each
-  group's treatment changes at most once (the :doc:`Methodology Registry </methodology/REGISTRY>` documents the
+- You want a Python implementation whose dynamic horizon-one point estimate
+  (``L_max >= 1``, ``event_study_effects[1]``) matches R ``DIDmultiplegtDYN``
+  on cell-aggregated input where each group's treatment changes at most once
+  (the default ``DID_M`` uses period-based stable controls and can differ
+  slightly; the :doc:`Methodology Registry </methodology/REGISTRY>` documents the
   deviations on individual-level inputs with uneven cell sizes)
 
 .. note::

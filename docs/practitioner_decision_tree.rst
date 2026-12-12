@@ -193,8 +193,10 @@ assumption — also handle non-absorbing treatment, under stronger assumptions.)
    estimator, equivalently `DID_1` (horizon `l = 1`) of their dynamic companion
    paper (NBER WP 29873). It is the standard method for *non-absorbing* or
    *reversible* treatments. The paper authors maintain the R reference
-   package `DIDmultiplegtDYN`; on markets whose treatment switches at most
-   once, the Python point estimates match it.
+   package `DIDmultiplegtDYN`. Its horizon-one point estimate corresponds to
+   the dynamic result ``fit(..., L_max=1).event_study_effects[1]["effect"]``
+   on the same sample of markets; the default ``DID_M`` above uses
+   period-based stable controls and can differ slightly.
 
 .. warning::
 
@@ -204,8 +206,8 @@ assumption — also handle non-absorbing treatment, under stronger assumptions.)
    (``by_path=k`` or ``paths_of_interest=``) and the descriptive Design-2
    analysis (``design2=True``) require it. Keeping them emits a warning about
    the analytical standard error for multi-switch groups. R `DIDmultiplegtDYN`
-   keeps on-off markets by default, so with binary reversals its estimates
-   match ``drop_larger_lower=False``, not the default.
+   keeps on-off markets by default, so with binary reversals it estimates on
+   the sample that ``drop_larger_lower=False`` keeps, not the default one.
 
 .. note::
 

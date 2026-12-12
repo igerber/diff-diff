@@ -111,6 +111,7 @@ class TestPatterns:
             "As of 4.0 cluster defaults to unit",
             "as of the ``4.0`` release",
             "the default as of 4.0, is unit",
+            "The default as of 4.0 is unit",
         ],
     )
     def test_fires(self, text):
