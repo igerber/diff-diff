@@ -2122,8 +2122,10 @@ class PreTrendsPower(BaseEstimator):
 
         Solves ``_compute_power_nis(M, weights, vcov) = target_power`` for M
         via a doubling expansion to bracket the root, then ``brentq`` bisect.
-        Non-convergence cap at ``M_high = 1000`` returns ``np.inf`` (matches
-        the Wald path's existing 1000-cap fallback).
+        The search runs on ``m = M / scale``, with ``scale`` the smallest
+        ``sigma_t / abs(weights_t)`` over the nonzero weights, so the doubling
+        cap (``m = 1000``) and the root tolerance do not depend on the units
+        of the outcome. A target not reached at the cap returns ``np.inf``.
 
         Parameters
         ----------
@@ -2139,8 +2141,18 @@ class PreTrendsPower(BaseEstimator):
             ``relative_times``, this is Roth's gamma at the target power.
         """
 
-        def power_minus_target(M: float) -> float:
-            return self._compute_power_nis(M, weights, vcov)[0] - self.target_power
+        # Standard-error scale of the violation: M = scale * m shifts the
+        # most precisely tested coefficient by m of its standard errors.
+        sigma = np.sqrt(np.clip(np.diag(vcov), 0.0, None))
+        usable = (np.abs(weights) > 0) & (sigma > 0)
+        scale = 1.0
+        if np.any(usable):
+            candidate = float(np.min(sigma[usable] / np.abs(weights[usable])))
+            if np.isfinite(candidate) and candidate > 0:
+                scale = candidate
+
+        def power_minus_target(m: float) -> float:
+            return self._compute_power_nis(scale * m, weights, vcov)[0] - self.target_power
 
         # Boundary short-circuit: if the NIS size under the null
         # (≈ 1 - (1-α)^K under independence) already meets target_power,
@@ -2151,34 +2163,26 @@ class PreTrendsPower(BaseEstimator):
         if power_minus_target(0.0) >= 0:
             return 0.0
 
-        # Doubling expansion to find an upper bound where power >= target.
-        # Cap M_high at 1000 to avoid pathological infinite doubling on
-        # numerically extreme Σ_22, but the cap itself does NOT mean
-        # "unreachable" — explicitly check power at the capped endpoint
-        # before returning inf (codex R2 P0 fix: previously the cap
-        # short-circuited to inf even when power(M_high) >= target,
-        # producing silently wrong MDV=inf for finite-root cases like
-        # vcov=[[50000]] where MDV lies between 512 and 1024).
-        M_high = 1.0
-        while power_minus_target(M_high) < 0 and M_high < 1000:
-            M_high *= 2
+        # Doubling expansion (in standard-error units) to find an upper bound
+        # where power >= target, capped at m = 1000. The cap does not by
+        # itself mean "unreachable": power at the final endpoint decides.
+        m_high = 1.0
+        while power_minus_target(m_high) < 0 and m_high < 1000:
+            m_high *= 2
 
-        # Defensive: if the doubling exited because M_high*2 would exceed 1000,
-        # the LAST value M_high actually reached might be either above or below
-        # target. Evaluate explicitly at the final M_high to decide.
-        if power_minus_target(M_high) < 0:
+        if power_minus_target(m_high) < 0:
             # Power at the cap still fails to reach target_power.
             # Genuinely unreachable in the practical range.
             return np.inf
 
-        # Bisect on [0, M_high]. Both sign-change endpoints verified above.
+        # Bisect on [0, m_high]. Both sign-change endpoints verified above.
         try:
-            mdv = float(optimize.brentq(power_minus_target, 0.0, M_high))
+            m_root = float(optimize.brentq(power_minus_target, 0.0, m_high))
         except ValueError:
             # Defensive fallback. Should be unreachable.
-            mdv = float(M_high)
+            m_root = float(m_high)
 
-        return mdv
+        return scale * m_root
 
     def fit(
         self,
@@ -2365,7 +2369,7 @@ class PreTrendsPower(BaseEstimator):
 
         # Create M grid if not provided
         if M_grid is None:
-            max_M = min(2.5 * mdv if np.isfinite(mdv) else 10 * np.max(ses), 100)
+            max_M = 2.5 * mdv if np.isfinite(mdv) else 10 * np.max(ses)
             M_grid = np.linspace(0, max_M, n_points)
         else:
             _validate_violation_magnitude(M_grid)

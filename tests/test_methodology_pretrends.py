@@ -43,7 +43,7 @@ import os
 import numpy as np
 import pandas as pd
 import pytest
-from scipy import stats
+from scipy import optimize, stats
 
 from diff_diff.pretrends import (
     PreTrendsPower,
@@ -270,36 +270,33 @@ class TestPretrendsHandCalculation:
         assert np.isfinite(accept_prob), "MC fallback did not engage"
         assert 0.0 <= accept_prob <= 1.0, f"MC accept_prob={accept_prob} out of [0, 1]"
 
-    def test_mdv_nis_nonconvergence_cap_returns_inf(self):
-        """NIS MDV returns ∞ when target power is unreachable in M ≤ 1000.
+    def test_mdv_nis_large_standard_error_is_found(self):
+        """NIS MDV scales with the standard error instead of stopping at a cap.
 
-        With K=1 and σ = 1e4, the per-period acceptance prob remains very
-        close to 1-α even at M=1000 (since δ/σ = 0.1 is still small relative
-        to z=1.96). Power stays below target=0.99 throughout the doubling
-        expansion → 1000-cap fires → return ∞.
-
-        The Wald path's 1000-cap is on the noncentrality parameter and is
-        structurally impossible to trigger for any finite target_power < 1
-        on a finite-Σ scalar problem (ncx2.sf(cv, K, nc=1000) → 1 quickly),
-        so we test the cap only on the NIS path.
+        With K=1 and sigma = 1e4, power is 1 - [Phi(z - M/sigma) - Phi(-z - M/sigma)],
+        so the MDV is sigma times the unit-free shift solving power = 0.99. The
+        search runs in standard-error units; it used to double M itself up to
+        an absolute cap of 1000 and returned inf here.
         """
         pt = PreTrendsPower(alpha=0.05, power=0.99, pretest_form="nis")
         weights = np.array([1.0])
-        vcov = np.array([[1e8]])  # σ = 1e4
+        vcov = np.array([[1e8]])  # sigma = 1e4
+        z = stats.norm.ppf(0.975)
+        shift = optimize.brentq(
+            lambda d: 1.0 - (stats.norm.cdf(z - d) - stats.norm.cdf(-z - d)) - 0.99,
+            0.0,
+            50.0,
+            xtol=1e-15,
+        )
         mdv = pt._compute_mdv_nis(weights, vcov)
-        assert np.isinf(mdv), f"NIS MDV cap should return ∞, got {mdv}"
+        assert mdv == pytest.approx(1e4 * shift, rel=1e-9)
 
     def test_mdv_nis_finite_root_at_doubling_endpoint(self):
-        """NIS MDV returns a finite root even when M_high lands at the 1024 cap.
+        """NIS MDV returns the finite root for sigma ~ 224 (vcov=[[50000]]).
 
-        Concrete counter-example from R2 codex review: with σ ≈ 224
-        (vcov=[[50000]]) and target_power=0.8, the doubling expansion
-        sweeps M_high = 1, 2, 4, ..., 512, 1024. Power(M=512) ≈ 0.36 < 0.8
-        and power(M=1024) ≈ 0.997 > 0.8, so the root sits in [512, 1024].
-        Pre-fix the cap-check fired on the >=1000 condition and returned
-        inf even though brentq could have bracketed the finite root.
-        Post-fix the cap-check only triggers when power(M_high) is still
-        below target — finite-root cases pass through to brentq.
+        With target_power=0.8 the root lies in (512, 1024) in outcome units,
+        beyond the absolute cap an earlier search applied to M itself. The
+        search now runs in standard-error units, where the root is about 2.8.
         """
         pt = PreTrendsPower(alpha=0.05, power=0.8, pretest_form="nis")
         weights = np.array([1.0])
