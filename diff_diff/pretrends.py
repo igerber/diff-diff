@@ -2124,8 +2124,9 @@ class PreTrendsPower(BaseEstimator):
         via a doubling expansion to bracket the root, then ``brentq`` bisect.
         The search runs on ``m = M / scale``, with ``scale`` the smallest
         ``sigma_t / abs(weights_t)`` over the nonzero weights, so the doubling
-        cap (``m = 1000``) and the root tolerance do not depend on the units
-        of the outcome. A target not reached at the cap returns ``np.inf``.
+        cap (``m = 1024``, the first doubling past 1000) and the root tolerance
+        do not depend on the units of the outcome. A target not reached at the
+        cap returns ``np.inf``.
 
         Parameters
         ----------
@@ -2174,7 +2175,7 @@ class PreTrendsPower(BaseEstimator):
             return 0.0
 
         # Doubling expansion (in standard-error units) to find an upper bound
-        # where power >= target, capped at m = 1000. The cap does not by
+        # where power >= target, stopping at m = 1024. The cap does not by
         # itself mean "unreachable": power at the final endpoint decides.
         m_high = 1.0
         while power_minus_target(m_high) < 0 and m_high < 1000:
