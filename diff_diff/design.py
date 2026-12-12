@@ -1756,7 +1756,9 @@ def _rounding_problem(
     if not untreated.noiseless:
         return None
     outcome = fit_kwargs.get("outcome")
-    shift = 2.0 ** math.ceil(math.log2(max(untreated.magnitude, 1.0)))
+    # A power of two at the window's own magnitude: the check does not depend
+    # on the outcome's units (magnitude > 0 here, else rule 1 has applied).
+    shift = 2.0 ** math.ceil(math.log2(untreated.magnitude))
     shifted = data.copy()
     shifted[outcome] = shifted[outcome].to_numpy(dtype=np.float64) + shift
     try:

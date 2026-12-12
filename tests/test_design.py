@@ -2702,21 +2702,22 @@ class TestTreatedUnitsNoiselessOutcome:
     rounding-level standard errors; its fits are lost, never scored."""
 
     @staticmethod
-    def common_trend(level):
+    def common_trend(level, scale=1.0):
         panel = dates_panel()
-        panel["y"] = level + 3.0 * panel["period"]
+        panel["y"] = (level + 3.0 * panel["period"]) * scale
         return panel
 
     @pytest.mark.parametrize("declared", [True, False])
+    @pytest.mark.parametrize("scale", [1.0, 1e-15])
     @pytest.mark.parametrize("level", [20.0, 1024.0])
     @pytest.mark.parametrize(
         "estimator",
         [DifferenceInDifferences(cluster="unit"), TwoWayFixedEffects(), ImputationDiD()],
         ids=lambda e: type(e).__name__,
     )
-    def test_noiseless_panel_is_refused_by_name(self, declared, level, estimator):
+    def test_noiseless_panel_is_refused_by_name(self, declared, level, scale, estimator):
         """Without the rule these fits rejected in 37% to 100% of windows."""
-        panel = self.common_trend(level)
+        panel = self.common_trend(level, scale)
         kwargs = {} if declared else {"cohort_periods": [36], "n_treated": 5}
         runner = run_dates if declared else run
         with pytest.raises(ValueError, match="at the rounding level of the outcome"):
@@ -2841,14 +2842,15 @@ class TestTreatedUnitsNoiselessOutcome:
             assert first["estimate"] == pytest.approx(direct.att, rel=1e-12)
             assert first["se"] == pytest.approx(direct.se, rel=1e-12)
 
+    @pytest.mark.parametrize("scale", [1.0, 1e-15])
     @pytest.mark.parametrize("declared", [True, False])
-    def test_an_additive_window_with_genuine_variance_is_scored(self, declared):
+    def test_an_additive_window_with_genuine_variance_is_scored(self, declared, scale):
         """The outcome is exactly unit plus period effects, but a DiD with a
         covariate and no unit effects has genuine sampling variation on it
         (SE 0.11 to 0.75): every fit is scored, and the most recent placebo
-        date gives the same estimate and SE as a direct fit."""
+        date gives the same estimate and SE as a direct fit, in any units."""
         panel = dates_panel()
-        panel["y"] = 20.0 + panel["unit"] + 3.0 * panel["period"]
+        panel["y"] = (20.0 + panel["unit"] + 3.0 * panel["period"]) * scale
         panel["x"] = ((panel["unit"] + 1) * panel["period"]).astype(float)
         estimator = DifferenceInDifferences(cluster="unit")
         kwargs = {} if declared else {"cohort_periods": [36], "n_treated": 5}
@@ -2872,7 +2874,7 @@ class TestTreatedUnitsNoiselessOutcome:
             first = cell.simulation_results[0]
             assert first["estimate"] == pytest.approx(direct.att, rel=1e-10)
             assert first["se"] == pytest.approx(direct.se, rel=1e-10)
-            assert first["se"] > 0.1
+            assert first["se"] == pytest.approx(0.11422 * scale, rel=1e-4)
 
     def test_declared_mde_check_withholds_an_effect_it_cannot_inject(self):
         """At a level of 2**34 the MDE (about 0.3) cannot be added exactly: the
