@@ -6,7 +6,3 @@
   random: `PreTrendsPowerResults.power_adequate` now also counts a power less
   than `1e-3` below the target as adequate when the tested violation is at
   least the MDV, which holds on every SciPy release.
-- **`PreTrendsPower(pretest_form="wald")` MDV for a target at or below
-  `alpha`**: now `0` (the test rejects with probability `alpha` under no
-  violation); it was a meaningless positive value, and the summary reported
-  power above the target as "below target".

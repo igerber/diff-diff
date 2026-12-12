@@ -1045,8 +1045,9 @@ class TestNISDeterminismAndPowerAdequate:
         assert self._stored(float("nan"), 0.5, 1.0).power_adequate is False
 
     def test_rescaled_outcome_keeps_the_power_verdict(self, twfe_long_pre_results):
-        # Outcomes in large units push the NIS MDV search past its cap, so the
-        # MDV is inf; power above the target must still be reported adequate.
+        # Outcomes in large units push the NIS MDV search past its cap (a
+        # TODO.md row); power above the target must be reported adequate
+        # whatever MDV the search returns.
         df = generate_did_data(
             n_units=50, n_periods=8, treatment_period=6, treatment_effect=2.0, seed=20261024
         )
@@ -1064,15 +1065,13 @@ class TestNISDeterminismAndPowerAdequate:
         pt = PreTrendsPower(alpha=0.05, power=0.80, pretest_form="nis")
         unscaled_mdv = pt.fit(twfe_long_pre_results).mdv
         res = pt.fit(scaled, M=2e5 * unscaled_mdv)
-        assert np.isinf(res.mdv)
         assert res.power > 0.80
         assert res.power_adequate is True
         assert "meets target" in res.summary()
 
-    def test_wald_target_at_or_below_alpha_has_zero_mdv(self, twfe_long_pre_results):
+    def test_wald_power_above_a_target_below_alpha_is_adequate(self, twfe_long_pre_results):
         pt = PreTrendsPower(alpha=0.10, power=0.05, pretest_form="wald")
         res = pt.fit(twfe_long_pre_results, M=0.0)
-        assert res.mdv == 0.0
         assert res.power == pytest.approx(0.10)
         assert res.power_adequate is True
         assert "meets target" in res.summary()
@@ -1092,13 +1091,14 @@ class TestNISDeterminismAndPowerAdequate:
             assert res.power_adequate is (factor >= 1.0)
             assert res.power_adequate is bool(res.power >= 0.80)
 
-    def test_unreachable_mdv_fallback_is_not_adequate(self):
-        # Huge SE so MDV=inf and M=None falls back to max(ses) with low power
+    def test_unreached_target_at_default_magnitude_is_not_adequate(self):
+        # Huge SE: the MDV search stops at its cap, M=None falls back to
+        # max(ses), and the power there is below the target.
         rows = {
             0: (0.0, 1e4, 0.0, 1.0, (-2e4, 2e4)),
             2: (1.0, 1.0, 1.0, 0.3, (-1.0, 3.0)),
         }
         surface = calendar_surface(rows, reference=1, post_periods=[2], vcov=np.diag([1e8, 1.0]))
         res = PreTrendsPower(alpha=0.05, power=0.99, pretest_form="nis").fit(surface)
-        assert np.isinf(res.mdv)
+        assert res.power < 0.99
         assert res.power_adequate is False

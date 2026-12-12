@@ -2068,11 +2068,6 @@ class PreTrendsPower(BaseEstimator):
         # We need: P(ncx2 > critical_value) = target_power
         # Use inverse: find lambda such that ncx2.cdf(cv, df, lambda) = 1 - target_power
 
-        # The test rejects with probability alpha under no violation, so a
-        # target at or below alpha is met at M = 0.
-        if self.target_power <= self.alpha:
-            return 0.0
-
         def power_minus_target(nc):
             if nc <= 0:
                 return self.alpha - self.target_power
