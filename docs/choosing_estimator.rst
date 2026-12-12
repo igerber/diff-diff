@@ -1137,3 +1137,15 @@ estimation. The depth of support varies by estimator and variance method:
 For the full walkthrough with code examples, see the
 `survey tutorial <https://github.com/igerber/diff-diff/blob/main/docs/tutorials/16_survey_did.ipynb>`_.
 For deferred work and remaining limitations, see ``docs/survey-roadmap.md``.
+
+Additional Resources
+--------------------
+
+- `Which Difference-in-Differences Estimator Should I Use?
+  <https://credible-answers.github.io/Which-Difference-in-Differences-estimator-should-I-use/>`_
+  (Credible Answers) - a companion guide built on de Chaisemartin and
+  D'Haultfœuille's textbook *Causal Inference with Differences-in-Differences*.
+  It classifies designs by treatment type (binary or nonbinary, absorbing or
+  reversible, staggered or not) and by which control units are available, then
+  summarizes the estimators available for each design, their assumptions, and
+  their Stata, R, and Python implementations where they exist.
