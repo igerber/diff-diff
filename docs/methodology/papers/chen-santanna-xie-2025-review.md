@@ -168,7 +168,7 @@ Because the model is overidentified under PT-All, its validity is directly testa
 ## Implementation Notes
 
 ### Map to the diff-diff `EfficientDiD` classes
-- **`efficient_did_weights.py`** — no-covariate path (§4.1, pp. 21–22): closed-form efficient weights from the inverse of the **sample unconditional** analog of `Ω*` (the §4.1 reduction of Theorem 3.2 / Eqs 3.12–3.13 with `X` dropped and within-group sample covariances replacing the conditional ones), generated outcomes, per-baseline influence functions, enumeration of valid `(g', t_pre)` triples (the `H^{g,t}` index of Lemma 2.1).
+- **`efficient_did_weights.py`** — no-covariate path (§4.1, pp. 21–22): closed-form efficient weights from the inverse of the **sample unconditional** analog of `Ω*` (the §4.1 reduction of Theorem 3.2 / Eqs 3.12–3.13 with `X` dropped and within-group sample covariances replacing the conditional ones), generated outcomes, per-baseline influence functions, enumeration of valid `(g', t_pre)` triples (restricted to the noncollinear stack of Eq 3.11: the never-treated comparison enters once, as `(∞, period_1)`) (the `H^{g,t}` index of Lemma 2.1).
 - **`efficient_did_covariates.py`** — covariate DR path (§4): sieve propensity-ratio estimation (Eqs 4.1–4.2), inverse-propensity sieve, Nadaraya–Watson kernel `Ω*(X)` (Eq 3.12), DR generated outcomes (Eq 4.4), EIF for analytical SEs.
 - **`efficient_did.py`** — `EfficientDiD` estimator: PT-All (overidentified) vs PT-Post (`Corollary 3.2`, reduces to standard single-baseline / Callaway–Sant'Anna) selection, the Hausman pretest (Theorem A.1), survey/cluster inference on the EIF.
 - **`efficient_did_bootstrap.py`** — multiplier bootstrap perturbing the stored EIF values (the bootstrap SE option of Theorem 4.1, p. 21).

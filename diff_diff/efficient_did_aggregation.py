@@ -37,7 +37,13 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
-from diff_diff.utils import safe_inference
+from diff_diff.utils import (
+    event_time_bucket,
+    exact_label,
+    label_minus,
+    safe_inference,
+    se_is_roundoff,
+)
 
 if TYPE_CHECKING:
     from diff_diff.survey import ResolvedSurveyDesign
@@ -96,11 +102,157 @@ def _compute_se_from_eif(
     return float(np.sqrt(np.mean(eif**2) / n_units))
 
 
+def overall_att_cells(
+    group_time_effects: Dict[Tuple[Any, Any], Dict[str, Any]], anticipation: int
+) -> List[Tuple[Any, Any]]:
+    """The group-time cells that enter the overall ATT: post-anticipation
+    (``t >= g - anticipation``, compared exactly) with a finite effect.
+
+    The single definition: the overall aggregate uses it, and a fit records its
+    result in the aggregation kit, so that anything derived from the overall
+    ATT afterwards (``aggregate("total")``) counts the cells that estimate was
+    actually built from instead of re-deriving the set.
+    """
+    return [
+        (g, t)
+        for (g, t) in group_time_effects
+        if exact_label(t) >= label_minus(g, anticipation)
+        and np.isfinite(group_time_effects[(g, t)]["effect"])
+    ]
+
+
+def _exact_integer_bits(label: Any) -> Optional[int]:
+    """How many bits of integer magnitude the label's own type holds exactly, or
+    ``None`` for a type this module does not reason about."""
+    if isinstance(label, (bool, np.bool_)):
+        return None
+    if isinstance(label, np.floating):
+        return int(np.finfo(type(label)).nmant) + 1
+    if isinstance(label, float):
+        return 53
+    if isinstance(label, np.integer):
+        info = np.iinfo(type(label))
+        return int(info.bits) - (1 if info.min < 0 else 0)
+    if isinstance(label, int):
+        return 10**6  # Python integers do not overflow
+    return None
+
+
+def _survives_in(label: Any, float_type: Any) -> bool:
+    """Whether ``label`` keeps its exact value when converted to ``float_type``."""
+    try:
+        with np.errstate(over="ignore", invalid="ignore"):
+            converted = float_type(label)
+    except (OverflowError, TypeError, ValueError):
+        return False
+    if not np.isfinite(float(converted)):
+        return False
+    if isinstance(label, (int, np.integer)):
+        return int(converted) == int(label)
+    return float(converted) == float(label)
+
+
+def native_selection_was_exact(cells: List[Tuple[Any, Any]], anticipation: int) -> bool:
+    """Whether ``t >= g - anticipation``, evaluated natively on these labels, is
+    certain to have given the exact answer under any NumPy.
+
+    A sufficient condition, deliberately not an emulation of historical NumPy
+    arithmetic (whose scalar promotion rules changed between NumPy 1 and 2 and
+    differ by type). Native evaluation can go wrong in two ways, and both are
+    ruled out:
+
+    - **a label is converted to another label's type and changes.** When two
+      scalars meet, either may be converted to the other's type: NumPy 2 turns
+      a Python number into the NumPy scalar's type (a Python ``float`` next to
+      a ``float32`` is rounded to ``float32``), and an integer that meets a
+      float becomes a float. So every label has to keep its exact value in the
+      narrowest floating type found among the labels (a Python ``float`` counts
+      as ``float64``), and integer labels have to stay below ``2**53``;
+    - **the subtraction rounds, overflows or wraps.** With ``anticipation ==
+      0`` nothing is subtracted. Otherwise every label has to be integral with
+      ``|label| + anticipation + 1`` below ``2**53``, below what its own type
+      holds exactly and below what the narrowest floating type holds exactly
+      (``2**11`` for ``float16``, ``2**24`` for ``float32``), and an unsigned
+      cohort not below ``anticipation``.
+    """
+    labels = [label for cell in cells for label in cell]
+    narrowest = None
+    for label in labels:
+        if isinstance(label, np.floating):
+            candidate: Any = type(label)
+        elif isinstance(label, float):
+            candidate = np.float64
+        else:
+            continue
+        if narrowest is None or np.finfo(candidate).nmant < np.finfo(narrowest).nmant:
+            narrowest = candidate
+    float_bits = 53 if narrowest is None else int(np.finfo(narrowest).nmant) + 1
+
+    for g, t in cells:
+        for label, is_cohort in ((g, True), (t, False)):
+            bits = _exact_integer_bits(label)
+            if bits is None or not np.isfinite(float(label)):
+                return False
+            if narrowest is not None and not _survives_in(label, narrowest):
+                return False
+            is_integer_type = isinstance(label, (int, np.integer))
+            if is_integer_type and abs(int(label)) >= 2**53:
+                return False
+            if anticipation == 0:
+                continue
+            if not (is_integer_type or float(label).is_integer()):
+                return False
+            value = int(label)
+            if abs(value) + anticipation + 1 >= 2 ** min(bits, float_bits, 53):
+                return False
+            if is_cohort and isinstance(label, np.unsignedinteger) and value < anticipation:
+                return False
+    return True
+
+
+def recover_overall_att_cells(
+    group_time_effects: Dict[Tuple[Any, Any], Dict[str, Any]], anticipation: int
+) -> List[Tuple[Any, Any]]:
+    """The cells a stored overall ATT was built from, for a kit with no record.
+
+    Results saved before fits recorded ``overall_cells`` selected the
+    post-anticipation cells with native label arithmetic. When that arithmetic
+    was certainly exact (``native_selection_was_exact``: no label changes when
+    converted to another label's type, and the subtraction neither rounds,
+    overflows nor wraps), the stored ATT was built from exactly the cells the
+    exact rule selects, and those are returned. Integer period and cohort
+    labels of ordinary size, which almost every panel has, are in this case.
+
+    For other labels (fractional ones with anticipation, labels of mixed
+    precision that do not all fit the narrowest floating type among them,
+    labels near the limits of their dtype) the historical verdict on a cell at
+    the cut-off depended on the label types and on the NumPy that ran the fit.
+    It is not reconstructed: the saved result's ATT, standard error and interval
+    may belong to a set of cells that can no longer be identified with
+    certainty, and scaling them by a count that might be another set's would be
+    silently wrong. A ``ValueError`` asks for a refit instead.
+    """
+    cells = [
+        gt for gt in group_time_effects if np.isfinite(float(group_time_effects[gt]["effect"]))
+    ]
+    if not native_selection_was_exact(cells, anticipation):
+        raise ValueError(
+            "aggregate('total') needs the group-time cells the overall ATT was built "
+            "from. This result was saved by an earlier release, which did not record "
+            "them, and for its period and cohort labels (fractional labels with "
+            "anticipation, labels of mixed precision such as a Python float next to "
+            "float32 labels, or labels near the limits of their dtype) that release's "
+            "label arithmetic depended on the NumPy version, so the cells cannot be "
+            "identified with certainty. Refit the model to obtain the total."
+        )
+    return overall_att_cells(group_time_effects, anticipation)
+
+
 class _EfficientAggregationMixin:
     """EIF-based aggregation methods shared by the fit (overall) and post-fit paths.
 
     Not intended for standalone use.  A host class must expose exactly the
-    five attributes declared below — this is the ``_EDiDKitAggregator``
+    six attributes declared below — this is the ``_EDiDKitAggregator``
     contract (``efficient_did_results.py``): the post-fit path constructs a
     fresh throwaway host per ``aggregate()`` call, so the ONE mutation these
     methods perform (``_note_replicate_n_valid`` lowers ``self._survey_df``
@@ -127,6 +279,28 @@ class _EfficientAggregationMixin:
     _survey_df: Optional[float]
     _unit_resolved_survey: Optional["ResolvedSurveyDesign"]
     _unit_level_weights: Optional[np.ndarray]
+    #: Magnitude of the outcomes (``utils.outcome_scale``); None on a kit saved
+    #: before the roundoff guard existed, which then behaves as it did.
+    _score_scale: Optional[float]
+    #: Statistics whose standard error was residue, for one consolidated warning.
+    _roundoff_notes: List[str]
+
+    def _gate_se(self, se: float, n_units: int, what: str) -> float:
+        """A standard error that is floating-point residue becomes exactly 0.
+
+        ``safe_inference`` then returns NaN for the t-statistic, p-value and
+        confidence interval together. The test is on the reported standard
+        error (``utils.se_is_roundoff``), so it holds for every variance engine
+        this class dispatches to. ``what`` names the statistic for the
+        consolidated warning (``_roundoff_notes``, read by the host).
+        """
+        scale = getattr(self, "_score_scale", None)
+        if scale is None or not se_is_roundoff(se, scale, n_units):
+            return se
+        notes = getattr(self, "_roundoff_notes", None)
+        if notes is not None:
+            notes.append(what)
+        return 0.0
 
     # -- Survey SE helpers ----------------------------------------------------
 
@@ -264,8 +438,13 @@ class _EfficientAggregationMixin:
         unit_cohorts: np.ndarray,
         cluster_indices: Optional[np.ndarray] = None,
         n_clusters: Optional[int] = None,
+        keepers: Optional[List[Tuple[Any, Any]]] = None,
     ) -> Tuple[float, float]:
         """Compute overall ATT with WIF-adjusted SE.
+
+        ``keepers`` are the cells to aggregate (``overall_att_cells``); a caller
+        that already selected them (the fit, which also records them in the
+        aggregation kit) passes them in, otherwise they are selected here.
 
         Parameters
         ----------
@@ -281,11 +460,8 @@ class _EfficientAggregationMixin:
             Cohort assignment for each unit.
         """
         # Filter to post-treatment effects
-        keepers = [
-            (g, t)
-            for (g, t) in group_time_effects
-            if t >= g - self.anticipation and np.isfinite(group_time_effects[(g, t)]["effect"])
-        ]
+        if keepers is None:
+            keepers = overall_att_cells(group_time_effects, self.anticipation)
         if not keepers:
             return np.nan, np.nan
 
@@ -342,7 +518,7 @@ class _EfficientAggregationMixin:
             agg_eif_total = agg_eif + wif
             se = self._eif_se(agg_eif_total, n_units, cluster_indices, n_clusters)
 
-        return overall_att, se
+        return overall_att, self._gate_se(se, n_units, "the overall ATT")
 
     def _aggregate_event_study(
         self,
@@ -391,9 +567,8 @@ class _EfficientAggregationMixin:
         for (g, t), data in group_time_effects.items():
             if not np.isfinite(data["effect"]):
                 continue
-            raw_e = t - g
-            e = int(raw_e)
-            if raw_e != e:
+            e, fractional = event_time_bucket(t, g)
+            if fractional:
                 _has_fractional = True
             if e not in effects_by_e:
                 effects_by_e[e] = []
@@ -416,7 +591,7 @@ class _EfficientAggregationMixin:
                 if not np.isfinite(data["effect"]):
                     continue
                 if g in groups_at_e:
-                    e = int(t - g)
+                    e = event_time_bucket(t, g)[0]
                     if e not in balanced:
                         balanced[e] = []
                     balanced[e].append(((g, t), data["effect"], cohort_fractions.get(g, 0.0)))
@@ -484,6 +659,7 @@ class _EfficientAggregationMixin:
             else:
                 agg_eif = agg_eif + wif_e
                 agg_se = self._eif_se(agg_eif, n_units, cluster_indices, n_clusters)
+            agg_se = self._gate_se(agg_se, n_units, "an event-study horizon")
 
             t_stat, p_val, ci = safe_inference(
                 agg_eff, agg_se, alpha=self.alpha, df=self._survey_df
@@ -550,7 +726,7 @@ class _EfficientAggregationMixin:
                 (gg, t)
                 for (gg, t) in group_time_effects
                 if gg == g
-                and t >= g - self.anticipation
+                and exact_label(t) >= label_minus(g, self.anticipation)
                 and np.isfinite(group_time_effects[(gg, t)]["effect"])
             ]
             if not g_gts:
@@ -564,6 +740,7 @@ class _EfficientAggregationMixin:
             for k, gt in enumerate(g_gts):
                 agg_eif += w[k] * eif_by_gt[gt]
             agg_se = self._eif_se(agg_eif, n_units, cluster_indices, n_clusters)
+            agg_se = self._gate_se(agg_se, n_units, "a group effect")
 
             df_used = self._survey_df
             t_stat, p_val, ci = safe_inference(agg_eff, agg_se, alpha=self.alpha, df=df_used)

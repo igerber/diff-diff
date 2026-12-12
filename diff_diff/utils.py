@@ -3,9 +3,11 @@ Utility functions for difference-in-differences estimation.
 """
 
 import inspect
+import math
 import os
 import warnings
 from dataclasses import dataclass, field
+from fractions import Fraction
 from typing import Any, Dict, Iterable, List, Literal, Optional, Tuple, Union
 
 import numpy as np
@@ -373,6 +375,146 @@ def compute_p_value(t_stat: float, df: Optional[int] = None, two_sided: bool = T
         p_value *= 2
 
     return float(p_value)
+
+
+def exact_label(label):
+    """A period or cohort label as an exact Python number.
+
+    ``int`` for an integral label (any integer dtype, or a float holding an
+    integer), ``fractions.Fraction`` for a fractional one (a float is a dyadic
+    rational, so the conversion loses nothing), and the float itself for
+    ``inf`` (the never-treated sentinel). Differences and comparisons of these
+    are exact whatever dtypes the labels came in, which native arithmetic on
+    the labels is not: ``7 - (-2**53 + 2)`` rounds in ``float64``, an ``int64``
+    label above ``2**53`` is rounded when it meets a float, and ``(g - 1) - a``
+    need not equal ``g - (1 + a)``.
+    """
+    if isinstance(label, (bool, np.bool_, int, np.integer)):
+        return int(label)
+    value = float(label)
+    if not np.isfinite(value):
+        return value
+    if value.is_integer():
+        return int(value)
+    return Fraction(value)
+
+
+def label_minus(label, k):
+    """``label - k`` exactly, for an integer ``k`` (see ``exact_label``)."""
+    return exact_label(label) - int(k)
+
+
+def event_time_bucket(t, g):
+    """Relative time ``t - g``, bucketed by truncation toward zero, exactly.
+
+    Returns ``(bucket, fractional)``: the integer bucket ``trunc(t - g)`` of the
+    exact difference, and whether that difference had a fractional part (the
+    bucket then pools a fractional horizon, which callers warn about).
+    """
+    exact = exact_label(t) - exact_label(g)
+    bucket = math.trunc(exact)
+    return bucket, exact != bucket
+
+
+def matching_period(target, periods):
+    """The label in ``periods`` exactly equal to ``target``, or ``None``.
+
+    ``target`` is an exact number (``exact_label`` / ``label_minus``); the
+    period labels are compared after the same conversion, so a period that is
+    merely the nearest float to the target does not match.
+    """
+    for period in periods:
+        if exact_label(period) == target:
+            return period
+    return None
+
+
+#: A standard error is floating-point residue when ``se * sqrt(n)`` is at or
+#: below this multiple of the outcome scale (``se_is_roundoff``). 1e4 machine
+#: epsilons, about 2.2e-12: residue measured on exactly noiseless panels stays
+#: below 3e-13 of the scale (1.1e-14 with outcomes of order one), while sampling
+#: noise as small as 1e-9 of the scale gives values near 1e-9.
+ROUNDOFF_SE_RTOL = 1e4 * float(np.finfo(np.float64).eps)
+
+
+def outcome_scale(values, unit_weights=None) -> float:
+    """Largest finite magnitude among the outcomes that carry weight: the scale
+    that floating-point residue in statistics computed from them is
+    proportional to. 0.0 when there is no finite value.
+
+    ``values`` has one row per unit (any number of columns) when
+    ``unit_weights`` is given; rows with weight 0 are left out, since they
+    contribute to no estimate and must not set the scale.
+    """
+    arr = np.asarray(values, dtype=float)
+    if unit_weights is not None:
+        arr = arr[np.asarray(unit_weights) > 0]
+    finite = arr[np.isfinite(arr)]
+    return float(np.abs(finite).max()) if finite.size else 0.0
+
+
+def se_is_roundoff(se, scale, n, rtol=None) -> bool:
+    """Whether a standard error is floating-point residue rather than an estimate.
+
+    On data with no sampling variation in some statistic (a deterministic panel,
+    or contributions that cancel exactly within every sampling unit) that
+    statistic's standard error is 0 in exact arithmetic. In floating point it
+    comes out around ``eps * scale / sqrt(n)`` instead, and a t-statistic built
+    on it is noise that can look significant. ``safe_inference`` gates an
+    exactly zero standard error; this is the companion test for one that is
+    zero up to roundoff.
+
+    The test is ``se * sqrt(n) <= rtol * scale``. ``se * sqrt(n)`` is the root
+    mean square of the per-unit contributions the standard error was built
+    from, so the comparison is between the typical contribution and the
+    magnitude of the outcomes; roundoff in a difference or a mean of outcomes
+    is proportional to that magnitude, not to the size of the differences. It is
+    applied to the standard error that is about to be reported, so it does not
+    depend on how that standard error was computed (unit-level, cluster sums,
+    linearization, replicate weights, a bootstrap distribution).
+
+    **Using it in an estimator.** Compute ``scale = outcome_scale(y, weights)``
+    once per fit. Pass every standard error through this test just before it is
+    reported, per effect and per aggregate, on the analytical and the bootstrap
+    path alike. When it is residue, report an analytical standard error of 0 (so
+    that ``safe_inference`` returns NaN for the t-statistic, p-value and
+    confidence interval together) and NaN bootstrap statistics, as the
+    bootstrap helpers do for a constant distribution. Warn once per fit. An
+    estimator whose numerical error is larger than roundoff (an iterative solve
+    with its own tolerance, say) passes a matching ``rtol``.
+
+    Parameters
+    ----------
+    se : float
+        The standard error about to be reported.
+    scale : float
+        Magnitude of the outcomes, from ``outcome_scale``.
+    n : int
+        Number of units the standard error is based on.
+    rtol : float, optional
+        Relative threshold. ``None`` (default) reads the module constant
+        ``ROUNDOFF_SE_RTOL`` at call time, so setting
+        ``diff_diff.utils.ROUNDOFF_SE_RTOL = 0.0`` turns the test off.
+
+    Returns
+    -------
+    bool
+        True for a finite, positive standard error at or below the threshold.
+        False for 0 (already gated by ``safe_inference``), for a non-finite
+        value (a different failure, reported as NaN elsewhere) and when the
+        scale or ``n`` is not positive and finite.
+    """
+    if rtol is None:
+        rtol = ROUNDOFF_SE_RTOL
+    try:
+        se = float(se)
+    except (TypeError, ValueError):
+        return False
+    if not (np.isfinite(se) and se > 0):
+        return False
+    if not (np.isfinite(scale) and scale > 0 and n is not None and n > 0):
+        return False
+    return se * float(np.sqrt(n)) <= rtol * scale
 
 
 def safe_inference(effect, se, alpha=0.05, df=None):

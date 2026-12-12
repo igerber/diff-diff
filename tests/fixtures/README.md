@@ -77,6 +77,35 @@ nothing independent remains to disagree with. The ImputationDiD
 4.0 flip to `"cluster"` (item 7a) the contract tests fit those lanes with
 `df_convention="residual"` explicitly, so the oracle numbers are untouched.
 
+**EfficientDiD re-baseline (`provenance.rebaselines.EfficientDiD`).** The
+EfficientDiD arms no longer hold the original capture. Three corrections to the
+ESTIMATOR moved its numbers: PT-All stacks one never-treated moment instead of
+one per baseline, covariate-path scores are centred as in the paper's Eq 3.10,
+and PT-All drops a cohort with no pre-treatment period. None of them touches
+the aggregation layer this fixture pins, so the arms were re-baselined from the
+current public API (`fit()` + `results.aggregate()`) by
+`tests/_recapture_v4_edid_oracles.py`, once per weight backend:
+
+- on the parent of the corrections, its `--check` reproduced every stored
+  EfficientDiD leaf at the contract tolerances on both backends (largest
+  relative difference 5.7e-13), which is the evidence that the routine captures
+  what the original oracle captured;
+- it rewrites numeric leaves only (`effect / se / t_stat / p_value / ci_lo /
+  ci_hi` and the `overall` six) and refuses to write if a row label set, a
+  null pattern or any other estimator's subtree would change; `ref_labels`,
+  counts, `df_used` and `event_study_df` are carried over verbatim;
+- the analytic section agrees across backends at rtol 1e-12; bootstrap point
+  estimates are equal across backends except on `covariates_all` (Cholesky vs
+  LU ridge solve), and `stratified_psu_survey_all` is identical in every leaf.
+
+For these arms the fixture is therefore a regression pin of the corrected
+estimator, with the aggregation equivalence established by the original capture
+plus the pre-correction `--check`. A future change to the EfficientDiD
+estimator repeats the same two steps (`--check` before, `--write` after). Each
+re-baseline is a round of two writes, one per backend: the first carries
+`--new-round` (implied when the fixture was last written at another commit),
+the second joins it, and the cross-backend checks run once both have written.
+
 ## `v4_twfe_event_study_oracles.json` - TWFE event-study decoupling oracles (4.0 PR 4c-i)
 
 Numeric reference for `tests/test_twfe_event_study_decoupling.py`, captured by

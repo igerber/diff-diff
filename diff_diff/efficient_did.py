@@ -34,6 +34,7 @@ from diff_diff.efficient_did_aggregation import (
     _cluster_aggregate,
     _compute_se_from_eif,
     _EfficientAggregationMixin,
+    overall_att_cells,
 )
 from diff_diff.efficient_did_bootstrap import (
     EDiDBootstrapResults,
@@ -53,6 +54,7 @@ from diff_diff.efficient_did_covariates import (
     estimate_inverse_propensity_sieve,
     estimate_outcome_regression,
     estimate_propensity_ratio_sieve,
+    treated_scale_vector,
 )
 from diff_diff.efficient_did_results import EfficientDiDResults, HausmanPretestResult
 from diff_diff.efficient_did_weights import (
@@ -65,7 +67,13 @@ from diff_diff.efficient_did_weights import (
 )
 from diff_diff.utils import (
     ClusterArg,
+    event_time_bucket,
+    exact_label,
+    label_minus,
+    matching_period,
+    outcome_scale,
     safe_inference,
+    se_is_roundoff,
     validate_anticipation,
     validate_cluster,
     validate_n_bootstrap,
@@ -124,6 +132,8 @@ def _build_edid_aggregation_kit(
     alpha: float,
     anticipation: int,
     bootstrap_results: Optional[EDiDBootstrapResults] = None,
+    score_scale: Optional[float] = None,
+    overall_cells: Optional[List[Tuple[Any, Any]]] = None,
 ) -> Optional[AggregationKit]:
     """Bundle the retained EIF payload + bookkeeping for post-fit aggregate().
 
@@ -181,6 +191,11 @@ def _build_edid_aggregation_kit(
             "unit_level_weights": unit_level_weights,
             "resolved_survey_unit": resolved_survey_unit,
             "df_survey": df_survey,
+            # outcome magnitude for the roundoff guard on re-aggregated scores
+            "score_scale": score_scale,
+            # the cells the stored overall ATT was built from (aggregate("total")
+            # counts these; absent on kits saved by earlier releases)
+            "overall_cells": None if overall_cells is None else list(overall_cells),
         },
         influence=eif_by_gt,
         alpha=alpha,
@@ -190,32 +205,111 @@ def _build_edid_aggregation_kit(
     )
 
 
+class _NoEstimableCells(ValueError):
+    """No group-time cell could be estimated (every cohort was dropped)."""
+
+
+#: A ``float64`` column holds exact integers below ``2**53``.
+_FLOAT_LABEL_BITS = 53
+
+
+def _normalize_label_column(labels: "pd.Series", name: str) -> "pd.Series":
+    """One label column as ``int64`` or ``float64``, and nothing else.
+
+    - integer labels (signed, unsigned, any width, pandas nullable without
+      missing values, booleans) become ``int64``;
+    - floating labels become ``float64``;
+    - a floating column that already holds magnitudes beyond its own dtype's
+      exact integer range (``2**53`` for ``float64``, ``2**24`` for ``float32``)
+      is refused: which integers it stood for is no longer recoverable.
+
+    Two dtypes instead of a dozen keeps comparisons within a column exact and
+    gives ``utils.exact_label`` values it converts without loss. Signed and
+    widened labels compare and hash equal to the originals, so result keys are
+    unchanged. Non-numeric dtypes are returned as they came.
+    """
+    dtype = labels.dtype
+    integral = pd.api.types.is_integer_dtype(dtype) or pd.api.types.is_bool_dtype(dtype)
+    if integral and not labels.isna().any():
+        if pd.api.types.is_unsigned_integer_dtype(dtype):
+            if len(labels) and int(labels.max()) > np.iinfo(np.int64).max:
+                raise ValueError(
+                    f"Column '{name}' holds unsigned values above the int64 range; "
+                    "period and cohort labels must fit in a signed 64-bit integer."
+                )
+        return labels.astype(np.int64)
+    if integral or pd.api.types.is_float_dtype(dtype):
+        # (a nullable integer column with missing values lands here as float64)
+        if pd.api.types.is_float_dtype(dtype):
+            # pandas nullable floats (Float32/Float64) carry their NumPy dtype
+            exact_bits = np.finfo(getattr(dtype, "numpy_dtype", dtype)).nmant + 1
+        else:
+            exact_bits = _FLOAT_LABEL_BITS
+        values = labels.astype(np.float64)
+        finite = values.to_numpy()[np.isfinite(values.to_numpy())]
+        if finite.size and np.abs(finite).max() >= 2.0**exact_bits:
+            raise ValueError(
+                f"Column '{name}' is floating point ({dtype}) and holds labels of "
+                f"magnitude 2**{exact_bits} or more, where that dtype no longer "
+                "represents every integer and period arithmetic is not exact. Use an "
+                "integer dtype (0 for never-treated units) or re-index the periods."
+            )
+        return values
+    return labels
+
+
+def _normalize_label_columns(
+    time_labels: "pd.Series", cohort_labels: "pd.Series", time_name: str, cohort_name: str
+) -> Tuple["pd.Series", "pd.Series"]:
+    """Both label columns as ``int64`` or ``float64`` (``_normalize_label_column``).
+
+    Nothing more is needed for correctness: every difference and every
+    cross-column comparison of labels the estimator makes goes through
+    ``utils.exact_label`` / ``label_minus`` / ``event_time_bucket`` /
+    ``matching_period``, which compute on exact Python numbers. Label
+    arithmetic is therefore exact by construction, for any mix of the two
+    dtypes and for fractional labels, with no condition on magnitudes to check.
+    """
+    return (
+        _normalize_label_column(pd.to_numeric(time_labels), time_name),
+        _normalize_label_column(pd.to_numeric(cohort_labels), cohort_name),
+    )
+
+
+def _label_like(value: Any, like: Any) -> Any:
+    """``value`` (an exact number) in the type of the label ``like``, for messages."""
+    return float(value) if isinstance(like, (float, np.floating)) else value
+
+
+def _cohort_label_array(labels: "pd.Series", name: str = "first_treat") -> np.ndarray:
+    """Per-unit cohort labels as an ``int64`` or ``float64`` array that compares
+    exactly with the fitted cohort labels (see ``_normalize_label_columns``)."""
+    return np.asarray(_normalize_label_column(pd.to_numeric(labels), name))
+
+
 def _hausman_quadratic_form(
     delta: np.ndarray,
-    cov_post: np.ndarray,
-    cov_all: np.ndarray,
+    V: np.ndarray,
 ) -> Tuple[float, int, float, int, bool]:
-    """Hausman statistic from the event-study delta and the two ES covariances.
+    """Hausman statistic ``H = delta' V^+ delta`` for a given variance of ``delta``.
 
-    Implements the Theorem A.1 test statistic of Chen, Sant'Anna & Xie (2025,
-    arXiv:2506.17729v1).  The variance-difference matrix is
-
-        V = aCov(ES_post) - aCov(ES_all) = cov_post - cov_all
-
-    (restricted minus efficient, PSD under H0 because the efficient estimator has
-    the smaller variance), and the statistic is ``H = delta' V^+ delta`` with
-    ``delta = ES_post - ES_all``.  ``V`` is inverted by Moore-Penrose pseudoinverse
-    and the number of strictly positive eigenvalues is used as the chi-square
-    degrees of freedom -- a finite-sample safeguard for a non-PSD ``V`` that equals
-    ``|E|`` (the number of post-treatment horizons) when ``V`` is well-conditioned.
+    ``delta = ES_post - ES_all`` is the event-study contrast of Theorem A.1 of
+    Chen, Sant'Anna & Xie (2025, arXiv:2506.17729v1) and ``V`` the estimated
+    variance of that contrast.  The estimator passes the covariance of the
+    paired influence-function differences (see ``EfficientDiD.hausman_pretest``
+    for why, and the REGISTRY Hausman Note); the theorem's
+    ``aCov(ES_post) - aCov(ES_all)`` is the same matrix asymptotically when the
+    PT-All estimator is efficient.  ``V`` is inverted by Moore-Penrose
+    pseudoinverse and the number of strictly positive eigenvalues is the
+    chi-square degrees of freedom, so a horizon at which the two estimators
+    coincide (a zero row and column) drops out instead of dividing by zero.
 
     Parameters
     ----------
     delta : ndarray, shape (|E|,)
         Event-study difference ``ES_post - ES_all`` (restricted minus efficient).
-    cov_post, cov_all : ndarray, shape (|E|, |E|)
-        Estimator-scale covariances of the restricted (PT-Post) and efficient
-        (PT-All) event-study vectors.
+    V : ndarray, shape (|E|, |E|)
+        Estimator-scale variance of ``delta``.
 
     Returns
     -------
@@ -227,14 +321,14 @@ def _hausman_quadratic_form(
     p_value : float
         Upper-tail ``chi2(effective_rank)`` p-value; NaN when ``H`` is NaN.
     n_negative : int
-        Number of substantially negative eigenvalues of ``V`` (efficiency-reversal
-        diagnostic).
+        Number of substantially negative eigenvalues of ``V``.  Zero for the
+        positive semidefinite matrix the estimator passes; reported for callers
+        that pass an indefinite one.
     finite_ok : bool
         False when ``V`` contains non-finite entries.
     """
     from scipy.stats import chi2
 
-    V = cov_post - cov_all
     if not np.all(np.isfinite(V)):
         return np.nan, 0, np.nan, 0, False
 
@@ -342,15 +436,15 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
     omega_ridge : float, default ``OMEGA_RIDGE_DEFAULT`` (1e-6)
         Relative ridge for the Omega* inversion behind the efficient
         weights: solves ``(Omega* + omega_ridge * max(trace/H, 0) * I) x = 1``
-        instead of inverting the numerically singular Omega* that PT-All's
-        telescoping overidentified moments produce. Stabilizes per-cell
-        ATT(g,t) against floating-point-level input/BLAS changes (1-ulp
-        stability ~1e-9 vs ~1e-4 for the legacy pseudoinverse) without
-        changing overall-ATT bias/RMSE/coverage (see REGISTRY.md).
-        ``omega_ridge=0`` restores the exact legacy inv/pinv code path
-        bit-for-bit - including its per-cell condition-number warnings and
-        the slow O(n^2 H^2) conditional-Omega* loops, so expect the legacy
-        runtime as well.
+        instead of inverting Omega* directly. With covariates the
+        kernel-smoothed Omega*(X) that PT-All's overidentified moments
+        produce is badly conditioned, and pre-treatment cells hold one
+        exactly degenerate pair. Stabilizes per-cell ATT(g,t) against
+        floating-point-level input/BLAS changes (1-ulp stability ~1e-10 vs
+        ~2e-8 without it) without changing overall-ATT bias/RMSE/coverage
+        (see REGISTRY.md). ``omega_ridge=0`` selects the unregularised
+        inv/pinv code path - including its per-cell condition-number
+        warnings and the slow O(n^2 H^2) conditional-Omega* loops.
 
     Examples
     --------
@@ -611,6 +705,45 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
         df = data.copy()
         df[time] = pd.to_numeric(df[time])
         df[first_treat] = pd.to_numeric(df[first_treat])
+        # Labels are differenced and compared across the two columns below
+        # (g - anticipation, g - 1 - anticipation, t - g). Each column is put in
+        # int64 or float64 here; the arithmetic itself is done exactly, by the
+        # utils.exact_label helpers, at every site.
+        df[time], df[first_treat] = _normalize_label_columns(
+            df[time], df[first_treat], time, first_treat
+        )
+
+        # A period label has to be a finite number: an infinite one would be
+        # carried as a period (relative times of inf), a missing one cannot be
+        # placed at all.
+        if pd.api.types.is_numeric_dtype(df[time]) and not np.all(
+            np.isfinite(df[time].to_numpy(dtype=float, na_value=np.nan))
+        ):
+            raise ValueError(
+                f"Column '{time}' has missing or infinite values; every period label "
+                "must be a finite number."
+            )
+
+        # A cohort label is 0 or inf (never treated) or a positive period label.
+        # A missing or negative one satisfies neither the treated (g > 0) nor
+        # the never-treated mask, so its units would sit in the sample while
+        # belonging to no group (the ContinuousDiD / DMLDiD guard).
+        _n_missing = int(pd.isna(df[first_treat]).sum())
+        if _n_missing:
+            raise ValueError(
+                f"{_n_missing} row(s) have missing '{first_treat}' values. Valid values "
+                "are 0 or inf (never-treated) or a positive treatment period; such units "
+                "would otherwise be silently excluded from both treated and control pools."
+            )
+        _n_negative = int((df[first_treat] < 0).sum())
+        if _n_negative:
+            raise ValueError(
+                f"{_n_negative} row(s) have negative '{first_treat}' values (including "
+                "-inf). Valid values are 0 or inf (never-treated) or a positive treatment "
+                "period; such units would otherwise be silently excluded from both treated "
+                "and control pools. If the periods are labelled with negative numbers, "
+                "re-index them so that every treatment period is positive."
+            )
 
         # Normalize never-treated: inf -> 0 internally, keep track
         df["_never_treated"] = (df[first_treat] == 0) | (df[first_treat] == np.inf)
@@ -682,8 +815,8 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             treatment_groups = [g for g in treatment_groups if g != last_g]
             if not treatment_groups:
                 raise ValueError("Only one treatment cohort; cannot use last_cohort control.")
-            effective_last = last_g - self.anticipation
-            time_periods = [t for t in time_periods if t < effective_last]
+            effective_last = label_minus(last_g, self.anticipation)
+            time_periods = [t for t in time_periods if exact_label(t) < effective_last]
             if len(time_periods) < 2:
                 raise ValueError(
                     "Fewer than 2 time periods remain after trimming for last_cohort control."
@@ -752,9 +885,9 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
 
         # Build cohort masks and fractions
         unit_info_indexed = unit_info.set_index(unit)
-        unit_cohorts = unit_info_indexed.reindex(all_units)[first_treat].values.astype(
-            float
-        )  # 0 = never-treated
+        # 0 = never-treated. Integer labels stay integers: a float copy would
+        # merge distinct cohorts above 2**53.
+        unit_cohorts = _cohort_label_array(unit_info_indexed.reindex(all_units)[first_treat])
 
         cohort_masks: Dict[float, np.ndarray] = {}
         for g in treatment_groups:
@@ -774,6 +907,12 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             assert self._unit_resolved_survey is not None
             unit_level_weights = self._unit_resolved_survey.weights
         self._unit_level_weights = unit_level_weights
+        # Scale against which a standard error counts as floating-point residue
+        # (utils.se_is_roundoff), over the units that carry weight; read by the
+        # aggregation mixin and the bootstrap. _roundoff_notes collects the
+        # statistics gated during this fit for one consolidated warning.
+        self._score_scale = outcome_scale(outcome_wide, unit_level_weights)
+        self._roundoff_notes = []
 
         cohort_fractions: Dict[float, float] = {}
         if unit_level_weights is not None:
@@ -891,6 +1030,9 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                 se_gt = self._compute_survey_eif_se(eif_vals)
             else:
                 se_gt = _compute_se_from_eif(eif_vals, n_units, unit_cluster_indices, n_clusters)
+            # A cell with no sampling variation has an SE that is roundoff, not
+            # zero: gate it (SE 0, NaN inference below).
+            se_gt = self._gate_se(se_gt, n_units, "cell")
             t_stat, p_val, ci = safe_inference(att_gt, se_gt, alpha=self.alpha, df=self._survey_df)
             return {
                 "effect": att_gt,
@@ -908,10 +1050,12 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             # PT-Post assumption (parallel trends only from g-1 onward),
             # matching the Callaway-Sant'Anna estimator exactly.
             if self.pt_assumption == "post":
-                effective_base = g - 1 - self.anticipation
-                if effective_base not in period_to_col:
+                # the period exactly equal to g - (1 + anticipation), if any
+                _exact_base = label_minus(g, 1 + self.anticipation)
+                effective_base = matching_period(_exact_base, time_periods)
+                if effective_base is None:
                     warnings.warn(
-                        f"Cohort g={g} dropped: baseline period {effective_base} "
+                        f"Cohort g={g} dropped: baseline period {_label_like(_exact_base, g)} "
                         f"(g-1-anticipation) is not in the data.",
                         UserWarning,
                         stacklevel=2,
@@ -920,6 +1064,20 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                 effective_p1_col = period_to_col[effective_base]
             else:
                 effective_p1_col = period_1_col
+                # PT-All measures every moment from the universal baseline Y_1.
+                # A cohort already treated (or anticipating) at period_1 has no
+                # untreated baseline, so nothing identifies its effects. Same
+                # outcome as PT-Post's missing-baseline drop above.
+                _exact_start = label_minus(g, self.anticipation)
+                if _exact_start <= exact_label(period_1):
+                    warnings.warn(
+                        f"Cohort g={g} dropped: no pre-treatment period (its "
+                        f"treatment start, g - anticipation = {_label_like(_exact_start, g)}, "
+                        f"is not after the first period {period_1}).",
+                        UserWarning,
+                        stacklevel=2,
+                    )
+                    continue
 
             # Guard: skip cohorts with zero survey weight (all units zero-weighted)
             if cohort_fractions[g] <= 0:
@@ -935,21 +1093,26 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             # the CallawaySantAnna implementation. Users filter to t >= g for
             # post-treatment effects; pre-treatment cells are clearly labeled by
             # their (g, t) coordinates in the results object.
+            _cohort_pairs: Optional[List[Tuple[Any, Any]]] = None
             for t in time_periods:
                 # Skip period_1 — it's the universal reference baseline,
                 # not a target period
                 if t == period_1:
                     continue
 
-                # Enumerate valid comparison pairs
-                pairs = enumerate_valid_triples(
-                    target_g=g,
-                    treatment_groups=treatment_groups,
-                    time_periods=time_periods,
-                    period_1=period_1,
-                    pt_assumption=self.pt_assumption,
-                    anticipation=self.anticipation,
-                )
+                # Valid comparison pairs: the same list for every period of a
+                # cohort (it depends on g only under PT-Post and on nothing under
+                # PT-All), so it is enumerated once per cohort.
+                if _cohort_pairs is None:
+                    _cohort_pairs = enumerate_valid_triples(
+                        target_g=g,
+                        treatment_groups=treatment_groups,
+                        time_periods=time_periods,
+                        period_1=period_1,
+                        pt_assumption=self.pt_assumption,
+                        anticipation=self.anticipation,
+                    )
+                pairs = list(_cohort_pairs)
 
                 # Filter out comparison pairs with zero survey weight
                 if unit_level_weights is not None and pairs:
@@ -974,8 +1137,9 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                 # moment, collapsing pre-treatment placebos to a
                 # deterministic 0 and silently disabling the pre-trend
                 # diagnostic. Dropping the pair restores data-driven
-                # placebos. NOT applied at omega_ridge=0 (bit-identical
-                # legacy behavior).
+                # placebos. NOT applied at omega_ridge=0, whose
+                # pre-treatment cells therefore go through the
+                # pseudoinverse (TODO.md tracks dropping it there too).
                 if self.omega_ridge > 0 and pairs:
                     pairs = [(gp, tpre) for gp, tpre in pairs if not (gp == g and tpre == t)]
 
@@ -1136,9 +1300,15 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                     else:
                         att_gt = np.nan
 
-                    # EIF with per-unit weights (Remark 4.2: plug-in valid)
-                    # Center on scalar ATT, not per-pair means (ensures mean(EIF) ≈ 0)
-                    eif_vals = compute_eif_cov(per_unit_w, gen_out, att_gt, n_units)
+                    # EIF with per-unit weights (Remark 4.2: plug-in valid),
+                    # centred on (G_g / pi_g) ATT as in Eq 3.10.
+                    eif_vals = compute_eif_cov(
+                        per_unit_w,
+                        gen_out,
+                        att_gt,
+                        n_units,
+                        treated_scale_vector(cohort_masks[g], cohort_fractions[g]),
+                    )
                     eif_by_gt[(g, t)] = eif_vals
                 else:
                     # No-covariates path (closed-form). Ridge path uses the
@@ -1241,20 +1411,22 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                 f"{len(_ill_conditioned_cells)} of {len(stored_cond)} (g, t) cells "
                 f"(max cond {_max_cond:.2e} at (g={_max_g}, t={_max_t})); the "
                 f"omega_ridge={self.omega_ridge:g} regularization handled these "
-                f"cells (expected under PT-All, whose overidentified moment set "
-                f"contains telescoping near-duplicate moments). Set omega_ridge=0 "
-                f"to restore the legacy pseudoinverse path.",
+                f"cells (their moments are collinear, as with duplicated or "
+                f"perfectly correlated periods). Set omega_ridge=0 for the "
+                f"unregularised pseudoinverse path.",
                 UserWarning,
                 stacklevel=2,
             )
 
         if not group_time_effects:
-            raise ValueError(
+            raise _NoEstimableCells(
                 "Could not estimate any group-time effects. "
                 "Check data has sufficient observations."
             )
 
         # ----- Aggregation -----
+        # selected once: aggregated here, recorded in the kit below
+        overall_cells = overall_att_cells(group_time_effects, self.anticipation)
         overall_att, overall_se = self._aggregate_overall(
             group_time_effects,
             eif_by_gt,
@@ -1263,10 +1435,30 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             unit_cohorts,
             cluster_indices=unit_cluster_indices,
             n_clusters=n_clusters,
+            keepers=overall_cells,
         )
         overall_t, overall_p, overall_ci = safe_inference(
             overall_att, overall_se, alpha=self.alpha, df=self._survey_df
         )
+        # Under the bootstrap the published inference is the bootstrap's, which
+        # reports its own residue (efficient_did_bootstrap._stats).
+        if self._roundoff_notes and self.n_bootstrap == 0:
+            _n_cells = sum(1 for note in self._roundoff_notes if note == "cell")
+            _parts = []
+            if _n_cells:
+                _parts.append(f"{_n_cells} of {len(group_time_effects)} group-time cells")
+            if "the overall ATT" in self._roundoff_notes:
+                _parts.append("the overall ATT")
+            warnings.warn(
+                f"No sampling variation in {' and '.join(_parts)}: the standard error "
+                "there is floating-point roundoff relative to the outcome scale (a "
+                "deterministic or noiseless panel, or contributions that cancel "
+                "exactly). It is reported as 0 and the t-statistic, p-value and "
+                "confidence interval as NaN. Post-fit aggregates with no sampling "
+                "variation are treated the same way.",
+                UserWarning,
+                stacklevel=2,
+            )
         # M-023 kit snapshot: the post-overall ``_survey_df`` is the kit's
         # named seed for every post-fit aggregate() recompute. Since 4.0 no
         # fit-time ES/group aggregation runs after it (the legacy
@@ -1303,6 +1495,7 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                 n_clusters=n_clusters,
                 resolved_survey=self._unit_resolved_survey,
                 unit_level_weights=self._unit_level_weights,
+                score_scale=self._score_scale,
             )
             # Update estimates with bootstrap inference
             overall_se = bootstrap_results.overall_att_se
@@ -1419,6 +1612,8 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             unit_level_weights=self._unit_level_weights,
             resolved_survey_unit=self._unit_resolved_survey,
             df_survey=_survey_df_post_overall,
+            score_scale=self._score_scale,
+            overall_cells=overall_cells,
             alpha=self.alpha,
             anticipation=self.anticipation,
             bootstrap_results=bootstrap_results,
@@ -1489,6 +1684,24 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
         but PT-All is more efficient.  Rejection suggests PT-All is too
         strong; use PT-Post instead.
 
+        The statistic is ``H = delta' V^+ delta`` with ``delta`` the
+        post-treatment event-study contrast (PT-Post minus PT-All) and ``V``
+        the covariance of the paired influence-function differences, i.e. the
+        variance of ``delta`` itself.  Theorem A.1 writes ``V`` as
+        ``aCov(ES_post) - aCov(ES_all)``; the two agree asymptotically when
+        PT-All is efficient, and the paired form stays valid when it is not
+        exactly so in the sample (``omega_ridge``, estimated weights,
+        ``cluster=``); it is the alternative the paper's footnote 21
+        describes.  ``V`` is positive semidefinite by construction and the
+        degrees of freedom are its effective rank (at most the number of
+        post-treatment horizons); the result is ``"inconclusive"`` (NaN
+        statistic) when the two fits coincide everywhere.
+
+        Both sides aggregate only the group-time cells that both fits
+        estimate.  On a panel with gaps in its periods PT-Post can drop a
+        cohort PT-All keeps; the pretest then leaves that cohort out of both
+        sides and warns.
+
         Parameters
         ----------
         data, outcome, unit, time, first_treat, covariates
@@ -1541,16 +1754,87 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             covariates=covariates,
         )
 
-        edid_all = cls(pt_assumption="all", alpha=alpha, **common_kwargs)
-        result_all = edid_all.fit(**fit_kwargs, store_eif=True)
+        # A side with no estimable cell (PT-Post when no cohort has its
+        # g - 1 - anticipation baseline among the periods, say) leaves nothing
+        # to compare: that is an inconclusive pretest, not an error. Any other
+        # failure of a fit propagates.
+        fits: Dict[str, Any] = {}
+        for assumption in ("all", "post"):
+            try:
+                fits[assumption] = cls(pt_assumption=assumption, alpha=alpha, **common_kwargs).fit(
+                    **fit_kwargs, store_eif=True
+                )
+            except _NoEstimableCells:
+                fits[assumption] = None
+        if fits["all"] is None or fits["post"] is None:
+            missing = " and ".join(
+                {"all": "PT-All", "post": "PT-Post"}[a] for a in ("all", "post") if fits[a] is None
+            )
+            warnings.warn(
+                f"Hausman pretest: no group-time effect can be estimated under {missing} "
+                "on this panel (see the cohort warnings above), so there is nothing to "
+                "compare. Returning an inconclusive result.",
+                UserWarning,
+                stacklevel=2,
+            )
+            return HausmanPretestResult(
+                statistic=np.nan,
+                p_value=np.nan,
+                df=0,
+                reject=False,
+                alpha=alpha,
+                att_all=np.nan if fits["all"] is None else fits["all"].att,
+                att_post=np.nan if fits["post"] is None else fits["post"].att,
+                recommendation="inconclusive",
+                gt_details=None,
+            )
+        result_all, result_post = fits["all"], fits["post"]
 
-        edid_post = cls(pt_assumption="post", alpha=alpha, **common_kwargs)
-        result_post = edid_post.fit(**fit_kwargs, store_eif=True)
+        eif_all = result_all.influence_functions
+        eif_post = result_post.influence_functions
+        assert eif_all is not None and eif_post is not None
 
-        # Find common (g,t) pairs — PT-Post pairs are a subset of PT-All
-        common_gts = sorted(
-            set(result_all.group_time_effects.keys()) & set(result_post.group_time_effects.keys())
-        )
+        def _usable(res: Any, eifs: Dict) -> set:
+            return {
+                gt
+                for gt, d in res.group_time_effects.items()
+                if np.isfinite(d["effect"]) and gt in eifs and np.all(np.isfinite(eifs[gt]))
+            }
+
+        # The two sides must aggregate the SAME cells with the same cohort
+        # weights, or the contrast compares two different estimands. On a
+        # regular panel they estimate the same post-treatment cells; with gaps
+        # in the periods (or a cohort adopting off the grid) PT-Post can drop a
+        # cohort PT-All keeps, so the comparison is restricted to common cells.
+        usable_all = _usable(result_all, eif_all)
+        usable_post = _usable(result_post, eif_post)
+        common_gts = sorted(usable_all & usable_post)
+        common_set = set(common_gts)
+
+        def _post_cohorts(cells: set) -> set:
+            return {g for (g, t) in cells if exact_label(t) >= exact_label(g)}
+
+        only_all = sorted(_post_cohorts(usable_all) - _post_cohorts(common_set))
+        only_post = sorted(_post_cohorts(usable_post) - _post_cohorts(common_set))
+        if only_all or only_post:
+
+            def _labels(values: List) -> str:
+                return ", ".join(
+                    str(int(v)) if float(v).is_integer() else str(float(v)) for v in values
+                )
+
+            parts = []
+            if only_all:
+                parts.append(f"cohort(s) {_labels(only_all)} are estimated under PT-All only")
+            if only_post:
+                parts.append(f"cohort(s) {_labels(only_post)} are estimated under PT-Post only")
+            warnings.warn(
+                "Hausman pretest: PT-All and PT-Post do not estimate the same cohorts "
+                f"on this panel ({'; '.join(parts)}). The pretest compares only the "
+                "group-time cells both estimate, so it does not speak to the others.",
+                UserWarning,
+                stacklevel=2,
+            )
 
         def _nan_result() -> HausmanPretestResult:
             return HausmanPretestResult(
@@ -1568,16 +1852,20 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
         if not common_gts:
             return _nan_result()
 
-        eif_all = result_all.influence_functions
-        eif_post = result_post.influence_functions
-        assert eif_all is not None and eif_post is not None
         n_units = len(next(iter(eif_all.values())))
 
         # --- Aggregate to post-treatment ES(e) per Theorem A.1 ---
         # Derive cohort fractions from data for proper weights
         all_units_list = sorted(data[unit].unique())
-        unit_cohorts = (
-            data.groupby(unit)[first_treat].first().reindex(all_units_list).values.astype(float)
+        # the same label representation the two fits used
+        _, cohort_labels = _normalize_label_columns(
+            data[time], data[first_treat], time, first_treat
+        )
+        unit_cohorts = np.asarray(
+            pd.Series(cohort_labels.to_numpy())
+            .groupby(data[unit].to_numpy())
+            .first()
+            .reindex(all_units_list)
         )
         cohort_fractions: Dict[float, float] = {}
         for g in set(result_all.groups) | set(result_post.groups):
@@ -1590,9 +1878,8 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             by_e: Dict[int, List[Tuple[Tuple, float, float, np.ndarray]]] = {}
             _has_fractional = False
             for (g, t), d in gt_effects.items():
-                raw_e = t - g
-                e = int(raw_e)
-                if raw_e != e:
+                e, fractional = event_time_bucket(t, g)
+                if fractional:
                     _has_fractional = True
                 if e < -ant:
                     continue
@@ -1647,10 +1934,16 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             return result
 
         es_all = _aggregate_es(
-            result_all.group_time_effects, eif_all, result_all.groups, anticipation
+            {gt: d for gt, d in result_all.group_time_effects.items() if gt in common_set},
+            eif_all,
+            result_all.groups,
+            anticipation,
         )
         es_post = _aggregate_es(
-            result_post.group_time_effects, eif_post, result_post.groups, anticipation
+            {gt: d for gt, d in result_post.group_time_effects.items() if gt in common_set},
+            eif_post,
+            result_post.groups,
+            anticipation,
         )
 
         # Find common post-treatment horizons
@@ -1685,24 +1978,42 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                 unique_cl, cl_idx = np.unique(cl_idx, return_inverse=True)
                 n_cl = len(unique_cl)
 
-        # Compute full covariance matrices
+        # Variance of delta = ES_post - ES_all, from the paired influence-function
+        # differences. Both estimators are asymptotically linear in the same
+        # units, so this is the variance of the contrast whatever the PT-All
+        # weights are. Theorem A.1 writes it as aCov(ES_post) - aCov(ES_all),
+        # which is the same matrix only when PT-All is exactly efficient; the
+        # ridge, estimated weights and cluster aggregation all break that
+        # identity in a finite sample (REGISTRY, Hausman Note).
+        eif_diff_mat = eif_post_mat - eif_all_mat
         if cl_idx is not None and n_cl is not None:
-
-            def _eif_cov(eif_mat: np.ndarray) -> np.ndarray:
-                centered = _cluster_aggregate(eif_mat, cl_idx, n_cl)
-                correction = n_cl / (n_cl - 1) if n_cl > 1 else 1.0
-                return correction * (centered.T @ centered) / (n_units**2)
-
-            cov_all = _eif_cov(eif_all_mat)
-            cov_post = _eif_cov(eif_post_mat)
+            centered = _cluster_aggregate(eif_diff_mat, cl_idx, n_cl)
+            correction = n_cl / (n_cl - 1) if n_cl > 1 else 1.0
+            cov_delta = correction * (centered.T @ centered) / (n_units**2)
         else:
             with np.errstate(over="ignore", invalid="ignore"):
-                cov_all = (eif_all_mat.T @ eif_all_mat) / (n_units**2)
-                cov_post = (eif_post_mat.T @ eif_post_mat) / (n_units**2)
+                cov_delta = (eif_diff_mat.T @ eif_diff_mat) / (n_units**2)
 
-        H, effective_rank, p_value, n_negative, finite_ok = _hausman_quadratic_form(
-            delta, cov_post, cov_all
-        )
+        # A contrast with no sampling variation (deterministic data) has a
+        # covariance that is roundoff, not zero: no test can be built on it.
+        _diag = np.diag(cov_delta)
+        if np.all(np.isfinite(_diag)) and _diag.size:
+            _contrast_se = float(np.sqrt(max(float(_diag.max()), 0.0)))
+            # the scale of the outcomes the two fits actually used (periods a
+            # fit discards, e.g. under control_group="last_cohort", play no part)
+            _kit = getattr(result_all, "_aggregation_kit", None)
+            _scale = None if _kit is None else _kit.bookkeeping.get("score_scale")
+            if _scale is not None and se_is_roundoff(_contrast_se, _scale, n_units):
+                warnings.warn(
+                    "Hausman pretest: the contrast between PT-Post and PT-All has no "
+                    "sampling variation (its standard error is floating-point roundoff "
+                    "relative to the outcome scale). Returning an inconclusive result.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+                return _nan_result()
+
+        H, effective_rank, p_value, _, finite_ok = _hausman_quadratic_form(delta, cov_delta)
         if not finite_ok:
             warnings.warn(
                 "Hausman covariance matrix contains non-finite values. " "The test is unreliable.",
@@ -1710,14 +2021,6 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                 stacklevel=2,
             )
             return _nan_result()
-        if n_negative > 0:
-            warnings.warn(
-                f"Hausman variance-difference matrix V has {n_negative} "
-                "substantially negative eigenvalue(s). The test may be "
-                "unreliable (finite-sample efficiency reversal).",
-                UserWarning,
-                stacklevel=2,
-            )
         if effective_rank == 0:
             return _nan_result()
         reject = p_value < alpha
