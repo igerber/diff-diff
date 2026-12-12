@@ -78,7 +78,7 @@ Basic usage::
                       time='period', first_treat='first_treat')
     results.print_summary()
 
-    # The event-study surface is always computed (3.9, row M-024);
+    # The event-study surface is always computed;
     # view it post-fit as the unified container:
     es = results.aggregate('event_study')
     simple = results.aggregate('simple')

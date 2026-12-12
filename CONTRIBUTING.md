@@ -109,6 +109,12 @@ The documentation site's information architecture is machine-enforced; a red
    autosummary entry in `docs/api/index.rst`, else `:class:` cross-references
    to it render as dead text.
 
+Published `.rst` pages describe current behaviour only: no plan ledger ids,
+milestone or PR names, pointers to unpublished files (`TODO.md`, `DEFERRED.md`,
+paper reviews) or "queued / follow-up" promises; version history a reader needs
+goes in a `.. versionchanged::` box (CI-enforced by
+`tests/test_docs_internal_language.py`; patterns in `tests/_internal_language.py`).
+
 ### Changelog fragments (CI-enforced by `tests/test_changelog_fragments.py`)
 
 Release notes are per-PR fragment files under `changelog.d/` so that parallel

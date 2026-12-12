@@ -107,8 +107,8 @@ dict; its slope is the baseline (zero in deviation form).
    reason, and any cohort left without cells. Stata's ``jwdid`` performs
    the same reduction silently, reporting only a smaller ``N``.
 
-See ``docs/methodology/REGISTRY.md`` → ``## WooldridgeDiD (ETWFE)`` →
-"Heterogeneous cohort trends" for the full normalization contract.
+See "Heterogeneous cohort trends" in the *WooldridgeDiD (ETWFE)* section of
+the :doc:`Methodology Registry </methodology/REGISTRY>` for the full normalization contract.
 
 .. autoclass:: diff_diff.wooldridge_results.WooldridgeDiDResults
    :no-index:
@@ -232,8 +232,8 @@ opt-in):
   fields (t-stat / p-value / conf-int) are fail-closed to ``NaN``
   with a ``UserWarning`` documenting the conditional-on-shares
   limitation (paper W2025 Section 7.5). Raises on
-  ``survey_design is not None`` (design-consistent cohort totals
-  pending follow-up).
+  ``survey_design is not None`` (design-consistent cohort totals are
+  not implemented).
 
 Comparison with Other Staggered Estimators
 ------------------------------------------

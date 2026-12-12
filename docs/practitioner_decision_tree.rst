@@ -199,9 +199,9 @@ assumption — also handle non-absorbing treatment, under stronger assumptions.)
 
    By default, the estimator drops markets whose treatment switches more than
    once before estimation (``drop_larger_lower=True``, matching the R reference).
-   Each drop emits a warning. If your design has many multi-switch markets and
-   you need them all, raise this with the diff-diff maintainers - explicit
-   multi-switch handling is a planned extension.
+   Each drop emits a warning. Explicit multi-switch handling is not
+   implemented; if your design has many multi-switch markets and you need
+   them all, raise this with the diff-diff maintainers.
 
 .. note::
 
@@ -209,9 +209,8 @@ assumption — also handle non-absorbing treatment, under stronger assumptions.)
    ``results.placebo_effect``. The placebo inference fields (SE, p-value, CI)
    are intentionally ``NaN`` for the single-lag path and stay ``NaN`` even
    when ``n_bootstrap > 0``. The dynamic companion paper Section 3.7.3 derives
-   the cohort-recentered analytical variance for ``DID_l`` only; an
-   influence-function derivation for the single-lag placebo is a planned
-   extension. Dynamic placebos (``L_max >= 1``) do have valid analytical SE.
+   the cohort-recentered analytical variance for ``DID_l`` only, and no
+   influence-function derivation exists for the single-lag placebo. Dynamic placebos (``L_max >= 1``) do have valid analytical SE.
 
 .. tip::
 

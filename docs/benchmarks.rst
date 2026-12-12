@@ -64,7 +64,7 @@ where no runnable R reference exists:
    * - Clustered CR1 ``K_reference`` (shared linalg)
      - Stata ``reghdfe``
      - Disconnected-panel absorbed-FE rank convention
-   * - ``LWDiD`` (validation arm precommitted; estimator in review, PR #588)
+   * - ``LWDiD``
      - Stata ``lwdid`` (authors' package)
      - Lee & Wooldridge (2025, 2026); small-N exact + RI + event-study bootstrap
 
@@ -156,7 +156,7 @@ registry note (benchmark SE gate is Monte Carlo-bounded).
 .. refresh-table-end: summary
 
 The ``MultiPeriodDiD`` row above is the committed 2026-07 snapshot, run on the
-3.7.0 wheel through the ``MultiPeriodDiD`` class removed at the 4.0 cut; the
+3.7.0 wheel through the ``MultiPeriodDiD`` class (removed in 4.0); the
 live arm is the ``TwoWayFixedEffects`` event-study mode (``spec="within"``),
 which runs the same shared core.
 
@@ -202,7 +202,7 @@ TWFE Event-Study Results
 **Data**: 200 units, 8 periods (4 pre, 4 post), true ATT = 3.0 (small scale)
 
 The table below is the committed 2026-07 snapshot, run on the 3.7.0 wheel
-through the ``MultiPeriodDiD`` class removed at the 4.0 cut; the live arm is
+through the ``MultiPeriodDiD`` class (removed in 4.0); the live arm is
 ``TwoWayFixedEffects().fit(..., event_study=True, spec="within")``, which
 runs the same shared core.
 
@@ -919,7 +919,8 @@ comparisons match to machine precision (differences < 1e-10).
    TWFE absorbs unit fixed effects. A5 (subpopulation) validates ATT/SE but
    df differs: ``subpopulation()`` preserves all strata (df=397) while R's
    ``subset()`` drops empty strata (df=199). This is a documented deviation
-   (see REGISTRY.md); the diff-diff approach is conservative per Lumley (2004).
+   (see the "Survey Data Support" section of the :doc:`Methodology Registry </methodology/REGISTRY>`); the
+   diff-diff approach is conservative per Lumley (2004).
 
 Survey Estimator Validation
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~

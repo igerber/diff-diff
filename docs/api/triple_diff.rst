@@ -29,18 +29,24 @@ TripleDifference
 
 Main estimator class for Triple Difference designs.
 
-Since 3.9 this class serves BOTH triple-difference designs (ledger row M-013):
-the 2x2x2 design, and the staggered-adoption design that the
-``StaggeredTripleDifference`` class owned through 3.x (removed at 4.0).
-``first_treat=`` selects the staggered engine; mixing the two designs' parameters
-raises rather than guessing. The estimation core is unchanged - the staggered
-numbers are identical to the removed class's.
+This class serves BOTH triple-difference designs: the 2x2x2 design and the
+staggered-adoption design. ``first_treat=`` selects the staggered engine; mixing
+the two designs' parameters raises rather than guessing.
+
+.. versionchanged:: 4.0
+   ``StaggeredTripleDifference`` was removed: its design is
+   ``TripleDifference(...).fit(..., first_treat=...)``, with identical numbers.
+   In the 2x2x2 design the post-treatment indicator is ``post=``; passing
+   ``time=`` there raises ``ValueError``, because ``time=`` is only the
+   calendar-period column of the staggered design. The fit-time
+   ``aggregate=`` / ``balance_e=`` keywords were removed in favour of
+   post-fit ``res.aggregate(...)``.
 
 .. code-block:: python
 
    from diff_diff import TripleDifference, generate_ddd_data, generate_staggered_ddd_data
 
-   # 2x2x2 design (unchanged) - columns: outcome, group, partition, time
+   # 2x2x2 design - columns: outcome, group, partition, time
    df = generate_ddd_data(n_per_cell=100, treatment_effect=2.0, seed=42)
    ddd = TripleDifference(estimation_method="dr")
    res = ddd.fit(df, outcome="outcome", group="group", partition="partition", post="time")
@@ -60,12 +66,11 @@ numbers are identical to the removed class's.
    cohorts = res.aggregate("group")
    eq414 = res.aggregate("simple", weights="event_time")  # paper Eq. 4.14 overall
 
-Both designs return ONE :class:`~diff_diff.TripleDifferenceResults` (4.0, row M-014):
+Both designs return ONE :class:`~diff_diff.TripleDifferenceResults`:
 ``res.design`` is ``"2x2x2"`` or ``"staggered"``, the canonical ``att`` / ``se`` /
 ``t_stat`` / ``p_value`` / ``conf_int`` are populated in both, and the staggered
-design's event-study and cohort surfaces are post-fit through ``aggregate()`` (the
-3.x fit-time ``aggregate=`` / ``balance_e=`` keywords were removed at 4.0, rows
-M-140 / M-141; ``balance_e`` is a keyword of ``aggregate()``). ``cluster=`` gives
+design's event-study and cohort surfaces are post-fit through ``aggregate()``
+(``balance_e`` is a keyword of ``aggregate()``). ``cluster=`` gives
 Liang-Zeger CR1 in 2x2x2 mode and raises in staggered mode, where unit-level
 clustering is available through ``n_bootstrap > 0``.
 

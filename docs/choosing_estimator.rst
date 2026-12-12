@@ -46,8 +46,7 @@ Start here and follow the questions:
 
    - **No** → Use :class:`~diff_diff.TwoWayFixedEffects`
    - **Yes** → Use :class:`~diff_diff.TwoWayFixedEffects` with
-     ``event_study=True`` (``spec="pooled"`` runs the design of the
-     ``MultiPeriodDiD`` class removed at the 4.0 cut)
+     ``event_study=True``
 
 6. **Is your treated group small?** (Few treated units, many controls)
 
@@ -207,8 +206,8 @@ Use :class:`~diff_diff.TwoWayFixedEffects` with ``event_study=True`` when:
 - All treated units receive treatment at the same time (simultaneous adoption)
 
 The default ``spec="within"`` estimates the unit-FE event study;
-``spec="pooled"`` runs the pooled design of the ``MultiPeriodDiD`` class
-removed at the 4.0 cut and is the only spec valid for repeated
+``spec="pooled"`` runs the pooled design (treatment-group dummy plus period
+dummies, no unit fixed effects) and is the only spec valid for repeated
 cross-sections.
 
 .. code-block:: python
@@ -327,14 +326,15 @@ integration on placebos, and survey support via Taylor-series linearization.
    so inference fields stay ``NaN`` even when ``n_bootstrap > 0``. The
    point estimate is meaningful for visual pre-trends inspection.
    Multi-horizon dynamic placebos ``DID^{pl}_l`` (``L_max >= 1``) have
-   valid analytical SE and bootstrap SE via the placebo IF. See
-   ``docs/methodology/REGISTRY.md`` for the full contract.
+   valid analytical SE and bootstrap SE via the placebo IF. The
+   *ChaisemartinDHaultfoeuille* section of the :doc:`Methodology Registry </methodology/REGISTRY>` gives the
+   full contract.
 
 .. note::
 
    ``ChaisemartinDHaultfoeuille`` supports ``survey_design`` with pweight
    and strata/PSU/FPC via Taylor Series Linearization. Replicate weights
-   are not yet supported.
+   are not supported.
 
 Synthetic DiD
 ~~~~~~~~~~~~~
@@ -471,8 +471,8 @@ Use :class:`~diff_diff.EfficientDiD` when:
    bound asymptotically under the paper's regularity conditions (a growing
    sieve; degree 1 reproduces a linear working model, and ``sieve_k_max=1``
    forces all covariate-path sieves to degree 1). Pass column
-   names to the ``covariates`` parameter on ``fit()``. See
-   ``docs/methodology/REGISTRY.md`` for the full contract.
+   names to the ``covariates`` parameter on ``fit()``. The *EfficientDiD*
+   section of the :doc:`Methodology Registry </methodology/REGISTRY>` gives the full contract.
 
 .. code-block:: python
 
@@ -584,7 +584,7 @@ with clean controls and apply Q-weights to reweight the stacked regression.
                      time='period', first_treat='first_treat')
    results.print_summary()
 
-   # The event-study surface is always computed (3.9); view it post-fit:
+   # The event-study surface is always computed; view it post-fit:
    es = results.aggregate('event_study')
 
 .. note::
@@ -873,7 +873,7 @@ differences helps interpret results and choose appropriate inference.
      - Two SE regimes per :doc:`api/had`. **Unweighted**: continuous-dose paths use the CCT-2014 robust SE from the in-house ``lprobust`` port; mass-point uses a 2SLS sandwich. **``survey_design=SurveyDesign(weights="col", ...)``** (the sole weighting entry as of the 3.7.0 ``survey=`` / ``weights=`` removal): both paths compose Binder (1983) Taylor-series linearization (``variance_formula="survey_binder_tsl"`` / ``"survey_binder_tsl_2sls"``); the mass-point survey path rejects ``vcov_type="classical"`` (requires ``vcov_type="hc1"``), and ``survey_design=`` + ``cluster=`` is rejected outright (route weighted clustering via ``SurveyDesign(weights=, psu=)``; a bare ``cluster=`` gives unweighted CR1). Per-horizon CIs are pointwise; sup-t bands available on the event-study path via ``cband=True`` whenever ``survey_design=`` or ``cluster=`` is supplied.
    * - ``RegressionDiscontinuity``
      - Robust bias-corrected (CCT 2014, NN variance)
-     - Sharp, fuzzy, and covariate-adjusted RD with rdrobust-4.0.0-parity inference (fuzzy via ``fit(..., takeup=...)``: local Wald ratio with a linearized bias correction, first-stage block, and a weak-first-stage warning; covariates via ``fit(..., covariates=[...])``: same estimand, precision only, covariate-aware bandwidths). Canonical ``att``/``se``/``conf_int`` are the ROBUST bias-corrected row (``att`` = bias-corrected estimate, CI centered on it); the conventional estimate rdrobust prints as its headline is ``att_conventional`` with its own inference row. Only ``vcov_type="nn"`` in this release; cluster-robust RD variance is a documented follow-up.
+     - Sharp, fuzzy, and covariate-adjusted RD with rdrobust-4.0.0-parity inference (fuzzy via ``fit(..., takeup=...)``: local Wald ratio with a linearized bias correction, first-stage block, and a weak-first-stage warning; covariates via ``fit(..., covariates=[...])``: same estimand, precision only, covariate-aware bandwidths). Canonical ``att``/``se``/``conf_int`` are the ROBUST bias-corrected row (``att`` = bias-corrected estimate, CI centered on it); the conventional estimate rdrobust prints as its headline is ``att_conventional`` with its own inference row. Only ``vcov_type="nn"`` is available; cluster-robust RD variance is not implemented.
    * - ``SunAbraham``
      - Cluster-robust (unit level)
      - Clusters at unit level by default. Specify ``cluster`` to override. Use ``n_bootstrap`` for pairs bootstrap inference.
@@ -1114,7 +1114,7 @@ estimation. The depth of support varies by estimator and variance method:
 - **Full**: All weight types (pweight/fweight/aweight) + strata/PSU/FPC + Taylor Series Linearization variance
 - **Full (pweight only)**: Full TSL with strata/PSU/FPC, but only ``pweight`` accepted (``fweight``/``aweight`` rejected because composition changes weight semantics)
 - **Via bootstrap**: Strata/PSU/FPC supported only with bootstrap variance (``TROP``, which uses bootstrap by default)
-- **Full (method-specific)**: ``SyntheticDiD`` supports strata/PSU/FPC on all three variance methods via method-specific survey paths — see the note below and the ``Note (survey support matrix)`` in REGISTRY.md §SyntheticDiD
+- **Full (method-specific)**: ``SyntheticDiD`` supports strata/PSU/FPC on all three variance methods via method-specific survey paths — see the note below and the ``Note (survey support matrix)`` in the *SyntheticDiD* section of the :doc:`Methodology Registry </methodology/REGISTRY>`
 - **pweight only** (Weights column): Only ``pweight`` accepted; ``fweight``/``aweight`` raise an error
 - **Diagnostic**: Weighted descriptive statistics only (no inference)
 - **--**: Not supported
@@ -1132,11 +1132,10 @@ estimation. The depth of support varies by estimator and variance method:
    leave-one-out with stratum aggregation (Rust & Rao 1996).
    Replicate-weight designs are rejected. See the
    ``Note (survey support matrix)`` and the per-method composition notes
-   in REGISTRY.md §SyntheticDiD.
+   in the *SyntheticDiD* section of the :doc:`Methodology Registry </methodology/REGISTRY>`.
 
 For the full walkthrough with code examples, see the
 `survey tutorial <https://github.com/igerber/diff-diff/blob/main/docs/tutorials/16_survey_did.ipynb>`_.
-For deferred work and remaining limitations, see ``docs/survey-roadmap.md``.
 
 Additional Resources
 --------------------

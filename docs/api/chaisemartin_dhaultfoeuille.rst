@@ -75,10 +75,11 @@ The estimator:
   sample (matching :func:`twowayfeweights`); when ``fit()`` drops groups
   via the ragged-panel or ``drop_larger_lower`` filters, a ``UserWarning``
   is emitted to make the divergence from the post-filter ``DID_M`` sample
-  explicit. See REGISTRY.md ``ChaisemartinDHaultfoeuille`` ``Note (TWFE
-  diagnostic sample contract)`` for the rationale.
+  explicit. The ``Note (TWFE diagnostic sample contract)`` in the
+  *ChaisemartinDHaultfoeuille* section of the :doc:`Methodology Registry </methodology/REGISTRY>` gives the
+  rationale.
 - You want a Python implementation that matches R ``DIDmultiplegtDYN`` at
-  ``l = 1`` on cell-aggregated input (see REGISTRY.md for documented
+  ``l = 1`` on cell-aggregated input (the :doc:`Methodology Registry </methodology/REGISTRY>` documents the
   deviations on individual-level inputs with uneven cell sizes)
 
 The remaining staggered estimators in diff-diff (:class:`~diff_diff.CallawaySantAnna`,
@@ -107,11 +108,10 @@ assumption) also support non-absorbing treatment.
 - This is a documented deviation from R ``DIDmultiplegtDYN``, which
   supports unbalanced panels with missing-treatment-before-first-switch
   handling. **Workaround:** pre-process your panel to back-fill the
-  baseline (or drop late-entry groups before fitting), or use R until
-  this restriction is lifted. See the
-  ``Note (deviation from R DIDmultiplegtDYN)`` block in
-  ``docs/methodology/REGISTRY.md`` for the rationale and the exact
-  defensive guards that make terminal missingness safe.
+  baseline (or drop late-entry groups before fitting), or use R. The
+  ``Note (deviation from R DIDmultiplegtDYN)`` in the :doc:`Methodology Registry </methodology/REGISTRY>` gives the
+  rationale and the exact defensive guards that make terminal missingness
+  safe.
 
 **References:**
 
@@ -226,7 +226,8 @@ Per-period decomposition::
             f"({cell['n_10_t']} joiners, {cell['n_00_t']} stable_0 controls)"
         )
 
-Multiplier bootstrap inference::
+Multiplier bootstrap inference (the ``Note (bootstrap inference surface)`` in the
+:doc:`Methodology Registry </methodology/REGISTRY>` gives the full contract)::
 
     est = ChaisemartinDHaultfoeuille(
         n_bootstrap=999, bootstrap_weights="rademacher", seed=42,
@@ -238,8 +239,7 @@ Multiplier bootstrap inference::
     # When n_bootstrap > 0, the top-level overall_*/joiners_*/leavers_*
     # p-value and conf_int fields hold percentile-based bootstrap
     # inference (not normal-theory recomputations from the bootstrap SE).
-    # The t-stat is computed from the SE in both cases. See REGISTRY.md
-    # `Note (bootstrap inference surface)` for the full contract.
+    # The t-stat is computed from the SE in both cases.
     print(f"Top-level p-value (bootstrap): {results.p_value:.4f}")
     print(f"Top-level CI (bootstrap):     {results.conf_int}")
     print(f"bootstrap_results.overall_se: {results.bootstrap_results.overall_se:.3f}")

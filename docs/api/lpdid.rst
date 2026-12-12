@@ -34,17 +34,17 @@ estimand is a strictly non-negatively-weighted average of cohort effects.
    placebo/pooled-pre inference (the package builds placebo samples with a
    different window construction) and full-panel Eq. 13 inference (the two
    implementations' boundary/re-entry sample conventions differ there; the
-   subsample is what makes the samples coincide) - see
-   ``docs/methodology/REGISTRY.md``, LPDiD Deviation 4.
-   The Appendix-C exit-event dynamics and the non-absorbing RA path remain
-   planned follow-ups.
+   subsample is what makes the samples coincide) - see Deviation 4 in the
+   *LPDiD* section of the :doc:`Methodology Registry </methodology/REGISTRY>`.
+   The Appendix-C exit-event dynamics and the non-absorbing
+   regression-adjustment path are not implemented.
    Complex-survey designs (probability weights + stratified-PSU
    Taylor-linearization standard errors with optional finite-population
    correction and lonely-PSU handling) are supported on the variance-weighted
    default path via the ``survey_design`` argument to ``fit()`` (pass a
    :class:`~diff_diff.SurveyDesign`); ``df = n_PSU - n_strata``. The
    reweighted / regression-adjustment path, replicate-weight designs, and
-   non-pweight (fweight/aweight) types are not yet supported with a survey
+   non-pweight (fweight/aweight) types are not supported with a survey
    design.
    Covariates and absorbed fixed
    effects are supported; under ``reweight=False`` they enter by direct
@@ -55,7 +55,8 @@ estimand is a strictly non-negatively-weighted average of cohort effects.
    ``reweight=False``, which emits the warning). The ``time`` column must be
    numeric with integer-spaced periods (long differences use ``t-1`` / ``t+h``
    arithmetic on the labels); map irregular or datetime periods to consecutive
-   integers first. See ``docs/methodology/REGISTRY.md`` for the full contract.
+   integers first. The *LPDiD* section of the :doc:`Methodology Registry </methodology/REGISTRY>` gives the full
+   contract.
 
 **When to use LPDiD:**
 

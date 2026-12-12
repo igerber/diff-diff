@@ -1,0 +1,20 @@
+### Documentation
+- **Published pages describe current behaviour only**: removed internal
+  process language from the `.rst` pages on Read the Docs (plan ledger ids,
+  milestone and PR names, pointers to unpublished tracking files and paper
+  reviews, "queued / follow-up" promises, source line references), across
+  34 pages. Limits are stated as what is not supported and what happens;
+  version history a reader needs moved into `versionchanged` boxes; raw
+  Methodology Registry paths became links.
+- **SpilloverDiD API page restructured**: the development-log section became
+  Variance estimation, Event-study mode, Survey designs and Limitations, with
+  every formula, reduction property and restriction kept. Two stale entries
+  were removed (`DiagnosticReport` already runs on Conley x survey fits), and
+  the limits list now also names `vcov_type="hc3"` and `covariates=`, which
+  raise.
+
+### Testing
+- **Internal-language guard for the `.rst` pages**: new
+  `tests/test_docs_internal_language.py`, run in the docs-tests lane, fails on
+  the removed vocabulary. Its pattern table, `tests/_internal_language.py`, is
+  shared with the tutorial conventions guard.
