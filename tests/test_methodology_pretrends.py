@@ -294,9 +294,10 @@ class TestPretrendsHandCalculation:
     def test_mdv_nis_finite_root_at_doubling_endpoint(self):
         """NIS MDV returns the finite root for sigma ~ 224 (vcov=[[50000]]).
 
-        With target_power=0.8 the root lies in (512, 1024) in outcome units,
-        beyond the absolute cap an earlier search applied to M itself. The
-        search now runs in standard-error units, where the root is about 2.8.
+        With target_power=0.8 the root is about 626 in outcome units. An earlier
+        search doubled M itself from 512 to 1024 and then checked the cap of
+        1000 on that endpoint, returning inf. The search now runs in
+        standard-error units, where the root is about 2.8.
         """
         pt = PreTrendsPower(alpha=0.05, power=0.8, pretest_form="nis")
         weights = np.array([1.0])

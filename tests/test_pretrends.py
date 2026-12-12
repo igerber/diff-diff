@@ -1123,6 +1123,24 @@ class TestNISDeterminismAndPowerAdequate:
 
         monkeypatch.setattr(PreTrendsPower, "_compute_power_nis", fake)
 
+    def test_infinite_mdv_falls_back_to_the_largest_standard_error(
+        self, twfe_long_pre_results, monkeypatch
+    ):
+        # An infinite MDV is not trusted by the band: the default fit evaluates
+        # one standard error and the computed power (about 17%) decides.
+        monkeypatch.setattr(
+            PreTrendsPower, "_compute_mdv_nis", lambda self, weights, vcov: float("inf")
+        )
+        pt = PreTrendsPower(alpha=0.05, power=0.80, pretest_form="nis", violation_type="constant")
+        res = pt.fit(twfe_long_pre_results, pre_periods=[4])
+        se = float(np.sqrt(res.vcov[0, 0]))
+        z = stats.norm.ppf(0.975)
+        expected = 1.0 - (stats.norm.cdf(z - 1.0) - stats.norm.cdf(-z - 1.0))
+        assert np.isinf(res.mdv)
+        assert res.violation_magnitude == pytest.approx(se, rel=1e-12)
+        assert res.power == pytest.approx(expected, abs=1e-6)
+        assert res.power_adequate is False
+
     def test_mdv_search_evaluates_a_doubling_endpoint_once(self, monkeypatch):
         # Power reaches the target exactly at M = 1 (a doubling endpoint): the
         # first evaluation there is just above the target, later ones just

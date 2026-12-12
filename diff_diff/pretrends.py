@@ -546,11 +546,12 @@ class PreTrendsPowerResults(Diagnostic):
         (within ``_ADEQUACY_BAND``) counts as adequate when the tested
         violation is at least the MDV (``abs(violation_magnitude) >= mdv``).
         Power rises with the size of the violation along its direction, so
-        at or beyond the MDV the power is at least the target and a small
-        shortfall is integration error of the NIS power: a fit at the
-        default ``M`` (the MDV) is adequate on every call. Outside that band
-        the computed power decides, so a wrong or infinite MDV cannot
-        overturn it.
+        at or beyond the MDV the power is at least the target and a shortfall
+        inside the band is treated as integration error of the NIS power: a
+        fit at the default ``M`` is adequate whenever the MDV is finite. When
+        the search returns an infinite MDV, ``fit()`` evaluates the largest
+        pre-period standard error instead and the computed power decides, as
+        it does everywhere outside the band.
         """
         if self.power >= self.target_power:
             return True
