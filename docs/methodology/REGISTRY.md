@@ -8,6 +8,8 @@ This document provides the academic foundations and key implementation requireme
 
 ## Table of Contents
 
+- [Numerical conventions (all estimators)](#numerical-conventions-all-estimators)
+
 1. [Core DiD Estimators](#core-did-estimators)
    - [DifferenceInDifferences](#differenceindifferences)
    - [MultiPeriodDiD](#multiperioddid) *(archived - class removed at 4.0)*
@@ -48,6 +50,43 @@ This document provides the academic foundations and key implementation requireme
    - [DesignDiagnosis](#designdiagnosis)
 
 **Archived sections.** Sections marked *archived* are the methodology record of classes removed at the 4.0 cut (ledger rows M-010, M-013, M-015 - [M-090], cut item 9): each opens with an archive Note naming the surviving surface that runs the same estimation core, and the body is kept verbatim in the removed class's vocabulary. They are not live entry points.
+
+## Numerical conventions (all estimators)
+
+These hold across estimators and are stated once here. Which form of input data is
+accepted or refused is a separate question, answered by `docs/input-contract.md`.
+
+- **Inference from a standard error is all-or-nothing.** When a standard error is
+  exactly zero or not finite, the t-statistic, p-value and confidence interval computed
+  from it are all NaN (`safe_inference()` in `diff_diff.utils`). None of these fields is
+  computed on its own. This rule covers the fields `safe_inference()` returns. A p-value
+  that a method obtains by ranking a statistic within a reference set (permutation,
+  placebo and bootstrap tests) follows the reference-set, tie and validity rules in that
+  method's own section.
+- **Convention: units of the outcome.** For linear estimators, multiplying the outcome by
+  `c > 0` multiplies point estimates and standard errors by `c` and leaves t-statistics
+  and p-values unchanged, up to floating-point rounding, while the inputs and the
+  rescaled results stay in the `float64` normal range. A cutoff is a defect when
+  rescaling the outcome can move a quantity across it: a fixed nonzero cutoff on a
+  quantity that changes scale with the outcome (a residual, a change in a coefficient, a
+  variance). A comparison with exactly zero, a tolerance defined relative to the
+  outcome's scale, and a fixed cutoff on a unit-free quantity such as a t-statistic or a
+  ratio are not.
+  Nonlinear fits (`WooldridgeDiD` with a Poisson or logit link) are excluded. Known
+  breaches (absolute solver, bisection and demeaning tolerances) are tracked in `TODO.md`.
+- **Known limitation (tracked in `TODO.md`): level of the outcome.** For linear
+  estimators, adding a constant to the outcome should leave point estimates and standard
+  errors unchanged. Precision is lost as `abs(mean(y)) / sd(y)` grows, and nothing warns
+  about it today. Nonlinear fits are excluded, as above.
+- **Known limitation (tracked in `TODO.md`): standard errors at rounding level.** On an
+  outcome with no noise, a standard error can come out as rounding residue instead of
+  exactly zero. Inference is then finite and meaningless, with no warning. Intended
+  behavior for inference computed from a standard error (analytical and bootstrap): the
+  point estimate is returned and every inference field is NaN, with a warning. Intended
+  behavior for p-values that count how many reference statistics are at least as extreme
+  as the observed one: a difference at rounding level does not decide the count, so the
+  p-value of a linear fit does not change when the outcome is rescaled or shifted or the
+  rows are reordered.
 
 ---
 

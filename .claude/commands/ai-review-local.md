@@ -304,7 +304,9 @@ Check for existing review state and generate delta diff if applicable. **Validat
 stored state matches the current branch and base** before reusing — stale state from a
 different branch can contaminate re-review context.
 
-**If `--force-fresh` is set**, delete prior state but still seed a new baseline:
+**If `--force-fresh` is set**, delete prior state but still seed a new baseline. First
+note every P0/P1 in `review-state.json` and its ruling (Step 7, "A reset drops the saved
+findings"): the deletion below removes the only saved list of them.
 ```bash
 rm -f .claude/reviews/review-state.json
 rm -f .claude/reviews/local-review-latest.md
@@ -446,6 +448,20 @@ Parse the review output to extract ALL findings. For each finding, capture:
 - Severity (P0/P1/P2/P3)
 - Section (Methodology, Code Quality, etc.)
 - One-line summary of the issue
+- Whether it sits under a heading that begins "Pre-existing defects" (the review's
+  list of defects that predate this change and that the change does not rely on).
+  Read this from the review text. The script's `pre_existing` mark in
+  `review-state.json` only keeps such a finding open across rounds; it comes from a
+  line matcher and exempts nothing. When it is not clear which section a finding
+  sits in, treat it as a main finding.
+
+**The review's overall assessment is not the gate.** Every P0/P1 finding gets a ruling
+under CONTRIBUTING.md "AI review: what blocks a merge": verified by running it, then
+either fixed in this change (caused, worsened, relied on, taught or pinned by it) or
+ruled non-blocking (input the contract does not guarantee, a small discrepancy that
+needs a constructed input, or pre-existing) and tracked. Findings under the
+"Pre-existing defects" heading keep their severity but start out in the non-blocking
+group. Each is still verified first; one that is confirmed needs its `TODO.md` row.
 
 Note: The script handles writing `review-state.json` automatically (finding tracking
 across rounds). The skill does NOT need to write JSON — just pass `--review-state`
@@ -469,10 +485,52 @@ Present a **findings summary** showing every finding, grouped by severity:
 ### P3 — Informational (no action required)
 1. [Maintainability] <one-line summary> — <file:line>
 2. [Tech Debt] <one-line summary> — <file:line>
+
+### Pre-existing defects (not introduced by this change)
+1. [P1] <one-line summary> — <file:line>
 ```
 
-Omit severity groups that have zero findings. The full review with details is already
+Findings under the review's "Pre-existing defects" heading go in the last group only,
+with their severity shown inline, never in the P0/P1 groups. Omit severity groups that
+have zero findings. The full review with details is already
 displayed in Step 6 — this summary helps the user quickly assess what needs attention.
+
+**In every round, rule on the pre-existing P0/P1 findings the review lists, in that
+round.** Read them from the review text (the section under its "Pre-existing defects"
+heading, however that heading is written). For each one, verify it first, as for any
+P0/P1 finding:
+- It does not reproduce: close it with the evidence in this round's summary. No
+  `TODO.md` row.
+- It is confirmed and the change does not cause, worsen or rely on it: confirm that its
+  `TODO.md` row exists, or add the row when there is none (Priority `High` for a wrong
+  result on ordinary data).
+- It is confirmed and the change does cause, worsen or rely on it: it is a main finding
+  whatever heading it sits under, and is fixed in this change.
+
+Report the ruling in this round's summary. Do not leave this for the round that
+submits: a later review may not repeat the finding.
+
+**Before any option that submits** (the clean-review menu included), list every P0/P1
+finding in `review-state.json`, from every round and whatever its status, and state the
+ruling for each: fixed in this change (say which change fixed it), non-blocking and
+tracked (name the `TODO.md` row), or did not reproduce (the evidence). A finding with
+no ruling yet gets one now. Do not offer submission while a P0/P1 finding lacks a
+ruling or a fix it requires is not in.
+
+`addressed` in the state file is not a ruling. It means only that the latest review did
+not repeat the finding. That also happens to a finding that was left for manual
+handling and never fixed, and to a pre-existing finding under a heading the script's
+line matcher does not recognise (an underlined or bold heading, a section with a code
+example in it). The state file lists the findings; it does not record rulings, which
+are reported to the maintainer with the PR.
+
+**A reset drops the saved findings.** `--force-fresh`, a rebase (the last reviewed
+commit is no longer an ancestor of HEAD) and a failed state validation all delete
+`review-state.json` in Step 4. Nothing preserves the earlier rounds' findings or their
+rulings (known limit, tracked in `TODO.md`). Before a reset you choose (`--force-fresh`,
+a rebase), list every P0/P1 in the state file with its ruling, or "no ruling yet", and
+bring that list to this check by hand: a P0/P1 from before the reset still needs its
+ruling, even when the fresh review does not repeat it.
 
 Then use AskUserQuestion, tailored to the severity:
 
@@ -482,15 +540,32 @@ Review passed with no findings. Suggested next steps:
 - /submit-pr — commit and open a pull request
 ```
 
-**For ⛔ or ⚠️ (P0/P1 findings)**:
+**When any P0/P1 finding sits in the main findings** (whatever the assessment label):
 ```
 Options:
-1. Enter plan mode to address findings (Recommended)
+1. Verify and rule on each P0/P1 finding, then enter plan mode for those the change must fix (Recommended)
 2. Re-run with --full-registry for deeper methodology context
 3. Skip — I'll address these manually
 ```
 
-**For ✅ with P2/P3 findings only**:
+Report the ruling for every P0/P1 finding (fix in this change / non-blocking and
+tracked / did not reproduce, with the evidence). The change is ready to submit when
+every P0/P1 finding has a ruling and none that the change must fix is open, even if
+the assessment label is still ⚠️ or ⛔.
+
+**Once the rulings are in and no P0/P1 finding is one the change must fix** (each was
+ruled non-blocking and tracked, or did not reproduce), offer submission in the same
+round; do not wait for a review with no P0/P1:
+```
+Every P0/P1 finding has a ruling and none requires a fix in this change.
+Options:
+1. Proceed to /submit-pr
+2. Address the remaining P2/P3 findings first
+```
+When a ruling does require a fix, make it and re-run the review; this menu applies
+to the new round's findings.
+
+**With P2/P3 findings only in the main findings** (after the check above):
 ```
 Options:
 1. Address findings before submitting

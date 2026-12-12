@@ -116,7 +116,10 @@ wording will cause a P1 finding ("undocumented methodology deviation").
 | `- **Deviation from R:** <text>` | Intentional differences from R packages | `- **Deviation from R:** R's fixest uses t-distribution at all levels` |
 | `**Note (deviation from R):** <text>` | Combined form, inline within edge case bullets | See SyntheticDiD section in REGISTRY.md |
 
-**Tracking-file map** — for deferring P2/P3 items only (P0/P1 cannot be deferred):
+**Tracking-file map** — for deferring P2/P3 items, and for P0/P1 findings ruled
+non-blocking under CONTRIBUTING.md "AI review: what blocks a merge" (pre-existing, or
+input the contract does not guarantee). A P0/P1 the PR itself introduces cannot be
+deferred:
 
 - **Shippable** (clear path, no external blocker) → a row in `TODO.md` under
   **Actionable Backlog**, in the matching sub-section (`Methodology / correctness`,
@@ -136,6 +139,9 @@ wording will cause a P1 finding ("undocumented methodology deviation").
   `M-xxx` id.
 - **Monitoring / current-state notes** (module sizes, tooling posture, platform quirks)
   go in `docs/dev-status.md`, not a backlog row.
+- **Priority**: `High` is a wrong result on ordinary data and is fixed before other
+  backlog work; its Issue cell states the reproduction ("reproduced on main at
+  `<sha>`"). Otherwise `Medium` or `Low`.
 
 The AI reviewer's deviation-grep resolves on a row's `Location` + reason text in EITHER
 `TODO.md` or `DEFERRED.md`. The two files use different table shapes — Actionable rows
@@ -145,7 +151,7 @@ TODO.md → Actionable Backlog:
 
 | Issue | Location | Origin | Effort | Priority |
 |-------|----------|--------|--------|----------|
-| Description of the work item | `file.py` | #NNN | Quick/Mid/Heavy | Medium/Low |
+| Description of the work item | `file.py` | #NNN | Quick/Mid/Heavy | High/Medium/Low |
 
 DEFERRED.md (blocker sections):
 
@@ -209,7 +215,7 @@ When adding new functionality, the source of truth is:
 |------|----------|
 | `docs/methodology/REGISTRY.md` | Academic foundations, equations, edge cases — **consult before methodology changes** |
 | `docs/v4-design.md` + `docs/v4-deprecations.yaml` | 4.0 program design spec + CI-enforced deprecation ledger — **consult before any 4.0-program PR**; deviations must edit both in the same diff |
-| `docs/input-contract.md` | Input contract: which data and objects estimators guarantee, refuse, or leave out of contract (numbered `IC-xx` clauses, with a gap table of where main falls short) — **consult before adding input validation or guards**; engineering boundary, not methodology |
+| `docs/input-contract.md` | Input contract: which data and objects estimators guarantee, refuse, or leave out of contract (numbered `IC-xx` clauses; open work is tracked as `TODO.md` rows that cite the clause) — **consult before adding input validation or guards**; engineering boundary, not methodology |
 | `docs/doc-deps.yaml` | Source-to-documentation dependency map — **consult when any source file changes** |
 | `CONTRIBUTING.md` | Documentation requirements, test writing guidelines, implementation guidelines |
 | `.claude/memory.md` | Debugging patterns, tolerances, API conventions (git-tracked) |
