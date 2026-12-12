@@ -1890,6 +1890,59 @@ class TestHausmanCalibration:
         assert not any("no estimated sampling variation" in str(w.message) for w in caught)
         assert plain.df == 2 and plain.reject
 
+    def test_untestable_contrast_warns_even_when_no_direction_is_retained(self):
+        """Periods 0-2, adoption at 2, 32 + 32 clusters of four units whose
+        cluster sums of the paired score differences are all zero: the cluster
+        covariance has rank 0, yet the contrast is not zero. That used to return
+        "inconclusive" silently, exactly as coinciding fits do; it now warns."""
+        import itertools
+
+        rows = []
+        unit = 0
+        cl = 0
+        for treated in (1, 0):
+            for _ in range(32):
+                for a, b in itertools.product((-1, 1), repeat=2):
+                    path = (0.0, a + 1.0 * treated, b + a + 2.0 * treated)
+                    for t, y in enumerate(path):
+                        rows.append(
+                            {
+                                "unit": unit,
+                                "time": t,
+                                "first_treat": 2 if treated else 0,
+                                "y": y,
+                                "cl": cl,
+                            }
+                        )
+                    unit += 1
+                cl += 1
+        df = pd.DataFrame(rows)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = EfficientDiD.hausman_pretest(df, "y", "unit", "time", "first_treat", cluster="cl")
+        assert any("no estimated sampling variation" in str(w.message) for w in caught)
+        assert res.recommendation == "inconclusive" and res.df == 0
+
+    def test_coinciding_fits_are_inconclusive_without_the_untestable_warning(self):
+        """Periods 1-3, adoption at 2: every post-treatment cell has only the
+        never-treated moment, whose baseline is PT-Post's, so the two fits
+        coincide and the pretest is inconclusive with no warning about an
+        untestable contrast."""
+        rng = np.random.default_rng(3)
+        rows = []
+        for u in range(200):
+            g = 2 if u < 100 else 0
+            level = rng.normal()
+            for t in (1, 2, 3):
+                y = level + 0.3 * t + rng.normal() + (2.0 if g and t >= g else 0.0)
+                rows.append({"unit": u, "time": t, "first_treat": g, "y": y})
+        df = pd.DataFrame(rows)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = EfficientDiD.hausman_pretest(df, "y", "unit", "time", "first_treat")
+        assert not any("no estimated sampling variation" in str(w.message) for w in caught)
+        assert res.recommendation == "inconclusive" and np.isnan(res.statistic)
+
     @pytest.mark.parametrize("scale", [1e-4, 1e-8, 1e6])
     def test_rank_rule_does_not_depend_on_outcome_units(self, scale):
         """A near-collinear panel with a small pre-period gap for the treated

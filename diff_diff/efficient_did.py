@@ -1900,13 +1900,13 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                 stacklevel=2,
             )
             return _nan_result()
-        if effective_rank == 0:
-            return _nan_result()
         _es_values = [es_all[e][0] for e in common_e] + [es_post[e][0] for e in common_e]
         _contrast_scale = max(
             float(np.max(np.abs(_es_values))),
             float(np.sqrt(_scale)) if _scale_arg is not None else 0.0,
         )
+        # checked before the rank-zero return: with every direction discarded a
+        # material contrast must still warn, while coinciding fits stay quiet
         if _hausman_untestable_contrast(delta, cov_delta, _scale_arg, _contrast_scale):
             warnings.warn(
                 "Hausman pretest: part of the PT-Post minus PT-All contrast lies in a "
@@ -1915,6 +1915,8 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                 UserWarning,
                 stacklevel=2,
             )
+            return _nan_result()
+        if effective_rank == 0:
             return _nan_result()
         reject = p_value < alpha
 
