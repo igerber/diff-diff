@@ -8,7 +8,7 @@ reader and go stale; this guard keeps them from growing back. The pattern
 tables live in ``tests/_internal_language.py`` (shared with the notebook
 guard in ``tests/test_tutorial_conventions.py``).
 
-Scope: ``docs/*.rst`` and ``docs/api/*.rst``. ``docs/methodology/REGISTRY.md``
+Scope: ``docs/*.rst``, ``docs/api/*.rst`` and ``docs/tutorials/index.rst``. ``docs/methodology/REGISTRY.md``
 (an internal methodology record) and ``docs/migration-4.0.md`` (version
 specific by design) are markdown and out of scope. Version history that a
 reader needs belongs in ``.. versionchanged::`` / ``.. deprecated::`` boxes.
@@ -30,17 +30,24 @@ PATTERNS = JARGON_PATTERNS + RST_EXTRA_PATTERNS
 
 
 def _rst_pages() -> List[Path]:
-    return sorted(DOCS.glob("*.rst")) + sorted((DOCS / "api").glob("*.rst"))
+    return (
+        sorted(DOCS.glob("*.rst"))
+        + sorted((DOCS / "api").glob("*.rst"))
+        + [DOCS / "tutorials" / "index.rst"]
+    )
 
 
 def find_internal_language(text: str) -> List[str]:
-    """Return ``"line N: rule ('match')"`` for every pattern hit in ``text``."""
+    """Return ``"line N: rule ('match')"`` for every pattern hit in ``text``.
+
+    Patterns run over the whole text, so a phrase wrapped across lines
+    (``PR`` at a line end, ``#397`` on the next) still matches.
+    """
     findings = []
-    for lineno, line in enumerate(text.splitlines(), start=1):
-        for label, pattern in PATTERNS:
-            m = pattern.search(line)
-            if m:
-                findings.append(f"line {lineno}: {label} ({m.group(0)!r})")
+    for label, pattern in PATTERNS:
+        for m in pattern.finditer(text):
+            lineno = text.count("\n", 0, m.start()) + 1
+            findings.append(f"line {lineno}: {label} ({m.group(0)!r})")
     return findings
 
 
@@ -57,6 +64,7 @@ class TestPublishedPages:
         assert len(pages) > 20, f"only {len(pages)} .rst pages found under docs/"
         assert DOCS / "index.rst" in pages
         assert any(p.parent.name == "api" for p in pages)
+        assert all(p.exists() for p in pages)
 
     def test_no_internal_language(self):
         failures = []
@@ -89,6 +97,10 @@ class TestPatterns:
             "Not in this PR.",
             "queued for a follow-up PR",
             "the count form is queued",
+            "shipped in PR\n   #397",
+            "the Phase\n1c contract",
+            "exit-event dynamics remain planned follow-ups",
+            "a planned extension",
         ],
     )
     def test_fires(self, text):

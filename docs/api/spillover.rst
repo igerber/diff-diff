@@ -187,8 +187,8 @@ where ``K`` is the path-dependent kernel matrix (identity for HC1,
 block-indicator for cluster, spatial kernel for Conley). The variance is a
 documented synthesis of Butts (2021) Section 3.1, Gardner (2022) Section 4
 and Conley (1999); no reference software combines all three ingredients.
-Point estimates are unaffected by the correction; standard errors rise by
-one to a few percent, depending on the first-stage residual variance.
+Point estimates are unaffected by the correction; only the standard errors
+change.
 
 Event-study mode
 ----------------
@@ -221,12 +221,15 @@ aggregate effect, use ``event_study=False``).
 
 The scalar ``att`` is a share-weighted average of the post-treatment
 ``tau_k``, with its SE from linear-combination inference on the
-post-treatment block of the variance matrix. Per-event-time SEs include the
-GMM first-stage correction described above. When ``survey_design=`` is
-supplied, the per-horizon shares are **survey-weight totals** rather than
-raw observation counts (``share_k = sum_i w_i * 1{K_direct_i = k AND
-treated_i = 1}``), and the same vector enters both the ``att`` point
-estimate and ``Var(att) = w' V_subset w``. Without this, the linear
+post-treatment block of the variance matrix. The weights are
+``a_k = s_k / sum_j s_j``, summing over the post-treatment horizons
+included in the fit, where ``s_k`` is the horizon's count of treated
+observations. Per-event-time SEs include the GMM first-stage correction
+described above. When ``survey_design=`` is supplied, ``s_k`` is a
+**survey-weight total** rather than a raw observation count
+(``s_k = sum_i w_i * 1{K_direct_i = k AND treated_i = 1}``), and the same
+normalized vector ``a`` enters both the ``att`` point estimate
+(``att = a' tau``) and ``Var(att) = a' V_subset a``. Without this, the linear
 combination would mix unweighted aggregation shares with weighted WLS
 horizon coefficients and target the wrong estimand. The *SpilloverDiD*
 section of the :doc:`Methodology Registry </methodology/REGISTRY>` gives
@@ -305,10 +308,11 @@ Reduction properties:
 
 - Per-period sum: the meat is ``sum_t`` of per-period within-stratum
   stratified-Conley sandwiches on per-period PSU totals.
-- Single stratum (H = 1, FPC = inf): reduces to ``sum_t`` of the plain
-  Conley sandwich on per-period PSU totals (NOT on time-collapsed PSU
-  totals - the per-period loop preserves the ``conley_lag_cutoff = 0``
-  meaning).
+- Single stratum (H = 1, FPC = inf): reduces to ``sum_t`` of
+  ``G_t / (G_t - 1)`` times the Conley sandwich on per-period PSU totals
+  centered at their period mean, where ``G_t`` is the number of PSUs in
+  period ``t`` (per-period totals, NOT time-collapsed PSU totals - the
+  per-period loop preserves the ``conley_lag_cutoff = 0`` meaning).
 - All PSUs singleton + ``lonely_psu="remove"``: ``df_survey = 0`` and the
   variance is NaN, as on the HC1 / CR1 path; a ``UserWarning`` reports
   ``df_survey = 0``.
@@ -347,7 +351,8 @@ strata-only, with no ``cluster=``) raise ``NotImplementedError``; see
    documented R deviation that mirrors R ``conleyreg``). The serial kernel
    is always Bartlett, as in the no-survey panel-block path. The FPC for the
    serial term uses the panel-wide ``n_h_panel = |unique PSUs in stratum h
-   across active sample|``, NOT the per-period ``n_h_t``: the serial sum is
+   across the full design|`` (PSUs with zero scores after a subpopulation
+   restriction or dropped rows still count), NOT the per-period ``n_h_t``: the serial sum is
    a PANEL-level construct (a standalone Newey-West composition on stratified
    clusters, deliberately NOT by analogy to the spatial term's per-period
    FPC). No reference software combines panel-block Conley + Binder
@@ -355,7 +360,7 @@ strata-only, with no ``cluster=``) raise ``NotImplementedError``; see
 
 Reduction properties:
 
-- ``conley_lag_cutoff = 0`` or ``None``: identical (ATT and scalar SE) to
+- ``conley_lag_cutoff = 0``: identical (ATT and scalar SE) to
   the spatial-only Conley × survey sandwich above; the serial term is
   skipped when ``L = 0``.
 - A single period (``T = 1``): the serial term is zero (no cross-period
@@ -411,8 +416,10 @@ Reduction properties:
 - Rows dropped with a warning and rows outside the subpopulation are treated
   identically: both are zero-padded.
 - Subpopulation compared with subsetting the data first: ``df_survey``
-  matches the full domain (``n_psu_full - n_strata_full``) regardless of how
-  many rows the subpopulation mask excludes. The SE may differ from
+  is that of the full design (by the usual rules: ``n_psu - n_strata``,
+  ``n_psu - 1`` without strata; each observation is its own PSU when there
+  is no effective PSU),
+  regardless of how many rows the subpopulation mask excludes. The SE may differ from
   ``fit(data[mask], ..., survey_design=plain_design)`` by design: the
   subpopulation keeps the zero-padded PSU layout, while subsetting drops
   PSUs entirely.

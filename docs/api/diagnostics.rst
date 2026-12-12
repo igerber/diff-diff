@@ -14,8 +14,9 @@ the 0/1 post dummy the permutation and leave-one-out tests need is derived as
 ``data[time].isin(post_periods)``.
 
 .. versionchanged:: 4.0
-   ``time`` no longer accepts a 0/1 post dummy, and ``post_periods`` is required
-   for every ``test_type``.
+   ``post_periods`` is required for every ``test_type``, and the post dummy is
+   always derived from it. A 0/1 column passed as ``time`` still works with
+   ``post_periods=[1]`` and gives the same numbers.
 
 .. autofunction:: diff_diff.run_placebo_test
 

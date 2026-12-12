@@ -79,8 +79,8 @@ Example
    print(f"NIS box probability (accept H0): {pt_results.nis_box_probability:.4f}")
 
    # Select the Wald (noncentral-χ²) acceptance-region form instead of the
-   # default NIS box probability. Both forms use the actual relative times,
-   # so on irregular pre-period grids the Wald MDV is also in Roth's γ units.
+   # default NIS box probability. Both forms build the linear violation from
+   # the same per-period offsets, so their MDVs are on the same scale.
    pt_wald = PreTrendsPower(
        alpha=0.05, power=0.80, violation_type='linear', pretest_form='wald'
    )
