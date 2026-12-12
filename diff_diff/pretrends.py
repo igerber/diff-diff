@@ -2151,8 +2151,18 @@ class PreTrendsPower(BaseEstimator):
             if np.isfinite(candidate) and candidate > 0:
                 scale = candidate
 
+        # Each point is integrated once. On SciPy < 1.16 the integration
+        # cannot be seeded, so a second evaluation of the same point can land
+        # on the other side of the target; the bracket checks below and
+        # brentq's own endpoint checks then disagree. Caching keeps them
+        # consistent.
+        evaluated: Dict[float, float] = {}
+
         def power_minus_target(m: float) -> float:
-            return self._compute_power_nis(scale * m, weights, vcov)[0] - self.target_power
+            if m not in evaluated:
+                power = self._compute_power_nis(scale * m, weights, vcov)[0]
+                evaluated[m] = power - self.target_power
+            return evaluated[m]
 
         # Boundary short-circuit: if the NIS size under the null
         # (≈ 1 - (1-α)^K under independence) already meets target_power,
@@ -2175,12 +2185,9 @@ class PreTrendsPower(BaseEstimator):
             # Genuinely unreachable in the practical range.
             return np.inf
 
-        # Bisect on [0, m_high]. Both sign-change endpoints verified above.
-        try:
-            m_root = float(optimize.brentq(power_minus_target, 0.0, m_high))
-        except ValueError:
-            # Defensive fallback. Should be unreachable.
-            m_root = float(m_high)
+        # Bisect on [0, m_high]. The endpoint signs checked above are cached,
+        # so brentq sees the same sign change.
+        m_root = float(optimize.brentq(power_minus_target, 0.0, m_high))
 
         return scale * m_root
 

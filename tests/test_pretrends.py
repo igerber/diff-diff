@@ -1086,6 +1086,71 @@ class TestNISDeterminismAndPowerAdequate:
         assert res.power_adequate is True
         assert "meets target" in res.summary()
 
+    @pytest.mark.parametrize("pretest_form", ["nis", "wald"])
+    def test_power_curve_rescales_with_the_outcome(self, twfe_long_pre_results, pretest_form):
+        df = generate_did_data(
+            n_units=50, n_periods=8, treatment_period=6, treatment_effect=2.0, seed=20261024
+        )
+        df["outcome"] = df["outcome"] * 1e5
+        scaled = TwoWayFixedEffects().fit(
+            df,
+            outcome="outcome",
+            treatment="treated",
+            time="period",
+            event_study=True,
+            spec="pooled",
+            post_periods=[6, 7],
+            reference_period=5,
+        )
+        pt = PreTrendsPower(alpha=0.05, power=0.80, pretest_form=pretest_form)
+        base = pt.power_curve(twfe_long_pre_results)
+        big = pt.power_curve(scaled)
+        # rel / abs 1e-4: SciPy < 1.16 cannot seed the NIS integration.
+        assert big.M_values[-1] == pytest.approx(2.5 * big.mdv, rel=1e-12)
+        np.testing.assert_allclose(big.M_values, 1e5 * base.M_values, rtol=1e-4)
+        np.testing.assert_allclose(big.powers, base.powers, atol=1e-4)
+
+    @staticmethod
+    def _flipping_power(monkeypatch, power_at):
+        # Repeated evaluations of the same magnitude return ``power_at(M, k)``
+        # for the k-th call, mimicking unseeded integration noise.
+        calls = {}
+
+        def fake(self, M, weights, vcov):
+            k = calls.get(M, 0)
+            calls[M] = k + 1
+            return power_at(M, k), float("nan"), float("nan"), 1.96
+
+        monkeypatch.setattr(PreTrendsPower, "_compute_power_nis", fake)
+
+    def test_mdv_search_evaluates_a_doubling_endpoint_once(self, monkeypatch):
+        # Power reaches the target exactly at M = 1 (a doubling endpoint): the
+        # first evaluation there is just above the target, later ones just
+        # below. Evaluating it twice used to return inf.
+        def power_at(M, k):
+            if M < 1.0:
+                return 0.5
+            return 0.8 + 1e-6 if k == 0 else 0.8 - 1e-6
+
+        self._flipping_power(monkeypatch, power_at)
+        pt = PreTrendsPower(alpha=0.05, power=0.80, pretest_form="nis")
+        mdv = pt._compute_mdv_nis(np.array([1.0]), np.array([[1.0]]))
+        assert mdv == pytest.approx(1.0, abs=1e-9)
+
+    def test_mdv_search_evaluates_the_null_endpoint_once(self, monkeypatch):
+        # Power at M = 0 is just below the target on the first evaluation and
+        # just above on later ones. Evaluating it twice used to return the
+        # upper bracket end (1.0) instead of a root near 0.
+        def power_at(M, k):
+            if M == 0.0:
+                return 0.2 - 1e-6 if k == 0 else 0.2 + 1e-6
+            return 0.9
+
+        self._flipping_power(monkeypatch, power_at)
+        pt = PreTrendsPower(alpha=0.05, power=0.20, pretest_form="nis")
+        mdv = pt._compute_mdv_nis(np.array([1.0]), np.array([[1.0]]))
+        assert 0.0 <= mdv < 1e-9
+
     def test_wald_power_above_a_target_below_alpha_is_adequate(self, twfe_long_pre_results):
         pt = PreTrendsPower(alpha=0.10, power=0.05, pretest_form="wald")
         res = pt.fit(twfe_long_pre_results, M=0.0)

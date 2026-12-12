@@ -13,4 +13,6 @@
   was multiplied by `1e5`, and the default fit then reported 35% power), and its
   absolute root tolerance made the MDV inexact in tiny units (79.91% power at the
   reported MDV after multiplying by `9e-11`). The automatic `power_curve` grid no
-  longer stops at an absolute ceiling of 100.
+  longer stops at an absolute ceiling of 100. Each magnitude is integrated once,
+  so on SciPy < 1.16 the search no longer returns `inf` or its bracket end when
+  two evaluations of the same magnitude disagree.
