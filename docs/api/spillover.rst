@@ -196,10 +196,14 @@ contribute (the serial term is unchanged). Without a
 survey design, HC1 scales it by ``n / (n - p_2)`` and CR1 by
 ``G / (G - 1) * (n - 1) / (n - p_2)`` (``n`` observations, ``p_2`` stage-2
 columns, ``G`` clusters); the Conley path applies no finite-sample
-multiplier. A saturated stage-2 design (``n - p_2 <= 0``) gives NaN
-inference with a warning. The survey paths are described under
-`Survey designs`_. The variance is a
-documented synthesis of Butts (2021) Section 3.1, Gardner (2022) Section 4
+multiplier. Without a survey design, a saturated stage-2 design
+(``n - p_2 <= 0``, with ``p_2`` the effective rank after all-zero
+columns are dropped) gives NaN inference
+with a warning. Survey fits use the survey degrees of freedom instead of
+``n - p_2``, so a saturated stage-2 design can still report finite
+inference there; they get NaN inference when ``df_survey`` is zero. The
+survey paths are described under `Survey designs`_. The variance is a
+documented synthesis of Butts (2021) Section 3.1, Gardner (2022) Section 3.3
 and Conley (1999); no reference software combines all three ingredients.
 The correction leaves the point estimates unchanged; it changes the
 estimated covariance and every inference quantity derived from it (standard
@@ -270,7 +274,7 @@ HC1 and CR1 (Binder linearization)
    Binder Taylor series linearization for influence-function representations
    of smooth functionals, explicitly derived for TwoStageDiD in the paper's
    Appendix - with the GMM first-stage correction (Butts 2021 §3.1 +
-   Gardner 2022 §4) applied to SpilloverDiD's ring-indicator stage-2 design.
+   Gardner 2022 §3.3) applied to SpilloverDiD's ring-indicator stage-2 design.
    The composition is mechanical: SpilloverDiD's per-observation influence
    function ``psi_i = gamma_hat' * X_{10,i} * eps_{10,i} - X_{2,i} * eps_{2,i}``
    is aggregated to PSU level and passed to the Binder linearization meat.
@@ -307,7 +311,7 @@ GMM first-stage correction).
 
    This composes Conley (1999) spatial HAC with the Binder linearization of
    Gerber (2026, arXiv:2605.04124) Proposition 1 and the GMM first-stage
-   correction (Butts 2021 §3.1 + Gardner 2022 §4) on SpilloverDiD's
+   correction (Butts 2021 §3.1 + Gardner 2022 §3.3) on SpilloverDiD's
    ring-indicator stage-2 design. The composition is **panel-aware**: it
    preserves the library's ``conley_lag_cutoff = 0`` meaning ("within-period
    spatial only, exclude cross-period pairs") by looping over periods and
@@ -483,7 +487,7 @@ Not supported:
   the influence-function outer product ``Psi' Psi``). Use
   ``vcov_type="hc1"`` for heteroskedasticity-robust SEs with the GMM
   correction, or combine it with ``cluster=<col>`` for CR1 with the GMM
-  correction; both always apply the Butts §3.1 + Gardner §4 + Conley 1999
+  correction; both always apply the Butts §3.1 + Gardner §3.3 + Conley 1999
   synthesis.
 - **``vcov_type="hc2"`` / ``"hc2_bm"``** (Bell-McCaffrey / CR2) raise
   ``NotImplementedError`` at construction. Stage-2 inference uses one
