@@ -2746,6 +2746,73 @@ class TestTreatedUnitsNoiselessOutcome:
         assert 0 < len(cell.simulation_results) < N_DATES
         assert result.size_controlled["did"] is False
 
+    @staticmethod
+    def explained_panel(noise):
+        """An outcome exactly explained by a covariate, or by a categorical
+        column, plus unit and period effects: the raw two-way check alone
+        would see noise."""
+        panel = dates_panel()
+        panel["x"] = ((panel["unit"] * panel["period"]) % 17).astype(float)
+        panel["z"] = ((panel["unit"] + panel["period"]) % 5).astype(str)
+        panel["y_cov"] = 20.0 + 3.0 * panel["x"]
+        panel["y_fe"] = 20.0 + 3.0 * panel["z"].astype(int) + 0.5 * panel["period"]
+        if noise:
+            draws = np.random.default_rng(1).normal(0.0, noise, len(panel))
+            panel["y_cov"] += draws
+            panel["y_fe"] += draws
+        return panel
+
+    REGRESSORS = [
+        ("y_cov", {"covariates": ["x"]}),
+        ("y_fe", {"fixed_effects": ["z"]}),
+        ("y_fe", {"absorb": ["z"]}),
+    ]
+
+    @pytest.mark.parametrize("declared", [True, False])
+    @pytest.mark.parametrize("outcome,fit_kwargs", REGRESSORS, ids=["covariates", "fe", "absorb"])
+    def test_a_fit_made_exact_by_its_regressors_is_refused(self, declared, outcome, fit_kwargs):
+        """Without partialling the candidate's own regressors these fits
+        rejected in about a third of the windows (SE near 1e-14)."""
+        panel = self.explained_panel(0.0)
+        panel["y"] = panel[outcome]
+        kwargs = {} if declared else {"cohort_periods": [36], "n_treated": 5}
+        runner = run_dates if declared else run
+        with pytest.raises(ValueError, match="no variation beyond unit and period effects and"):
+            runner(
+                panel,
+                {"did": DifferenceInDifferences(cluster="unit")},
+                estimator_kwargs=fit_kwargs,
+                **kwargs,
+            )
+
+    @pytest.mark.parametrize("declared", [True, False])
+    @pytest.mark.parametrize("outcome,fit_kwargs", REGRESSORS, ids=["covariates", "fe", "absorb"])
+    def test_the_same_fit_with_small_noise_is_scored(self, declared, outcome, fit_kwargs):
+        panel = self.explained_panel(1e-6)
+        panel["y"] = panel[outcome]
+        kwargs = {} if declared else {"cohort_periods": [36], "n_treated": 5}
+        runner = run_dates if declared else run
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", UserWarning)
+            result = runner(
+                panel,
+                {"did": DifferenceInDifferences(cluster="unit")},
+                estimator_kwargs=fit_kwargs,
+                **kwargs,
+            )
+        cell = result.power_results["did"][0]
+        assert len(cell.simulation_results) == cell.n_simulations
+
+    def test_declared_mde_check_withholds_an_effect_it_cannot_inject(self):
+        """At a level of 2**34 the MDE (about 0.3) cannot be added exactly: the
+        completed diagnosis is returned with the MDE withheld."""
+        panel = dates_panel()
+        panel["y"] = 2.0**34 + np.random.default_rng(3).normal(0.0, 0.25, len(panel))
+        with pytest.warns(UserWarning, match="the effect to be checked cannot be injected"):
+            result = run_dates(panel, {"did": DifferenceInDifferences(cluster="unit")}, power=0.8)
+        assert result.size_controlled["did"] is True
+        assert np.isnan(result.mde["did"])
+
     def test_is_noiseless(self):
         grid = 5.0 + np.arange(4.0)[:, None] * 0.5 + np.arange(6.0)[None, :] * 3.3
         assert _is_noiseless(grid.ravel(), 4)

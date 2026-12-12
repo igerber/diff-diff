@@ -821,7 +821,7 @@ class _PlaceboFit:
     def fit(self, data: pd.DataFrame, **kwargs: Any) -> Any:
         self.n_fits += 1
         try:
-            if data.attrs.get(_NOISELESS_KEY, False):
+            if _fits_a_noiseless_window(data, kwargs):
                 self.n_noiseless += 1
                 raise ValueError(_NOISELESS_MESSAGE)
             result = self._estimator.fit(data, **kwargs)
@@ -1667,38 +1667,114 @@ def _untreated_rows(
 _INJECTION_RTOL = 1e-6
 
 
-# A placebo window whose outcome departs from unit plus period effects by no
-# more than this fraction of its magnitude has no noise: exactly additive
-# windows measure at most a few times 1e-15 (rounding of the means), noise
-# with a standard deviation of 1e-8 on a level of 20 about 1e-9.
+# A placebo window whose outcome departs from unit effects, period effects
+# and the candidate's covariates by no more than this fraction of its
+# magnitude has no noise: exactly explained windows measure at most a few
+# times 1e-15 (rounding of the projection), noise with a standard deviation
+# of 1e-8 on a level of 20 about 1e-9.
 _NOISELESS_RTOL = 1e-12
-_NOISELESS_KEY = "_placebo_noiseless"
+_PARTIAL_MAX_SWEEPS = 1000
+# Frame attribute set by the placebo generators: (outcome before any
+# injected effect, number of units) of the unit-major, balanced window.
+_UNTREATED_KEY = "_placebo_untreated_outcome"
 _NOISELESS_MESSAGE = (
     "the outcome in this placebo window has no variation beyond unit and period "
-    "effects, so its standard errors are rounding residue and size and power are "
-    "undefined"
+    "effects and the covariates, so its standard errors are rounding residue and "
+    "size and power are undefined"
 )
 
 
 def _noiseless_refusal(where: str) -> str:
     return (
-        f"The outcome has no variation beyond unit and period effects in {where}: "
-        f"every fit's standard error would be rounding residue, so size and power "
-        f"are undefined on this data. diagnose_design needs an outcome with noise."
+        f"The outcome has no variation beyond unit and period effects and the "
+        f"covariates in {where}: every fit's standard error would be rounding "
+        f"residue, so size and power are undefined on this data. diagnose_design "
+        f"needs an outcome with noise."
     )
 
 
-def _is_noiseless(values: np.ndarray, n_units: int) -> bool:
-    """Whether a unit-major window is exactly unit effects plus period effects.
+class _Untreated:
+    """A placebo window's outcome before any injected effect, carried in the
+    frame's ``attrs``. Compared by identity and not copied when pandas copies
+    ``attrs``: an array there would break pandas' own comparison of ``attrs``."""
 
-    A fit on such a window has residuals at rounding level, so its standard
-    error, p-value and interval are rounding residue (REGISTRY.md, "Numerical
-    conventions (all estimators)"). Tested on the outcome before any effect is
-    injected: an injected effect is fitted exactly by the treatment term.
+    __slots__ = ("values", "n_units")
+
+    def __init__(self, values: np.ndarray, n_units: int) -> None:
+        self.values = values.copy()
+        self.n_units = n_units
+
+    def __deepcopy__(self, memo: Dict[int, Any]) -> "_Untreated":
+        return self
+
+
+def _is_noiseless(
+    values: np.ndarray,
+    n_units: int,
+    covariates: Optional[np.ndarray] = None,
+    groups: Sequence[np.ndarray] = (),
+) -> bool:
+    """Whether a unit-major, balanced window is exactly explained by unit
+    effects, period effects, the effects of any further grouping (fixed
+    effects or absorbed columns) and, linearly, the given covariates.
+
+    A fit that conditions on those has residuals at rounding level, so its
+    standard error, p-value and interval are rounding residue (REGISTRY.md,
+    "Numerical conventions (all estimators)"). Tested on the outcome before any
+    effect is injected: an injected effect is fitted exactly by the treatment
+    term. The partialling is by alternating projections; a window on which it
+    does not converge is treated as having noise (scored, as before the check).
     """
-    grid = np.asarray(values, dtype=np.float64).reshape(n_units, -1)
-    residual = grid - grid.mean(axis=1, keepdims=True) - grid.mean(axis=0) + grid.mean()
-    return bool(np.max(np.abs(residual)) <= _NOISELESS_RTOL * np.max(np.abs(grid)))
+    outcome = np.asarray(values, dtype=np.float64)
+    n_rows = outcome.size
+    codes = [np.repeat(np.arange(n_units), n_rows // n_units)]
+    codes.append(np.tile(np.arange(n_rows // n_units), n_units))
+    codes.extend(np.asarray(group) for group in groups)
+    columns = [outcome]
+    if covariates is not None and covariates.size:
+        columns.extend(np.asarray(covariates, dtype=np.float64).reshape(n_rows, -1).T)
+    matrix = np.column_stack(columns)
+    counts = [np.bincount(code).astype(np.float64) for code in codes]
+    scale = float(np.max(np.abs(outcome)))
+    for _ in range(_PARTIAL_MAX_SWEEPS if len(codes) > 2 else 1):
+        before = matrix.copy()
+        for code, count in zip(codes, counts):
+            for j in range(matrix.shape[1]):
+                matrix[:, j] -= (np.bincount(code, weights=matrix[:, j]) / count)[code]
+        if np.max(np.abs(matrix - before)) <= 1e-3 * _NOISELESS_RTOL * scale:
+            break
+    else:
+        if len(codes) > 2:
+            return False
+    residual = matrix[:, 0]
+    if matrix.shape[1] > 1:
+        design = matrix[:, 1:]
+        coefficients, *_ = np.linalg.lstsq(design, residual, rcond=None)
+        residual = residual - design @ coefficients
+    return bool(np.max(np.abs(residual)) <= _NOISELESS_RTOL * scale)
+
+
+def _fits_a_noiseless_window(data: pd.DataFrame, fit_kwargs: Dict[str, Any]) -> bool:
+    """Whether ``data`` is a placebo window with no noise for this candidate:
+    the regressors it adds through ``covariates``, ``fixed_effects`` and
+    ``absorb`` are partialled out with the unit and period effects."""
+    untreated = data.attrs.get(_UNTREATED_KEY)
+    if untreated is None:
+        return False
+    values, n_units = untreated.values, untreated.n_units
+    try:
+        names = list(fit_kwargs.get("covariates") or [])
+        covariates = data[names].to_numpy(dtype=np.float64) if names else None
+        groups = [
+            pd.factorize(data[column])[0]
+            for key in ("fixed_effects", "absorb")
+            for column in (fit_kwargs.get(key) or [])
+        ]
+    except (KeyError, TypeError, ValueError):
+        return False  # the candidate's own fit reports the problem
+    if any((group < 0).any() for group in groups):
+        return False
+    return _is_noiseless(values, n_units, covariates, groups)
 
 
 class _InexactEffect(ValueError):
@@ -1952,10 +2028,10 @@ def _make_placebo_generator(
         ever_treated = first_treat_rows > 0
         active = ever_treated & (time_tiled >= first_treat_rows)
         values = frame.iloc[:, outcome_position].to_numpy(dtype=float, copy=True)
-        noiseless = _is_noiseless(values, n_units)
+        untreated = _Untreated(values, n_units)
         if treatment_effect != 0.0:
             frame[outcome] = _inject(values, active, treatment_effect, outcome)
-        frame.attrs[_NOISELESS_KEY] = noiseless
+        frame.attrs[_UNTREATED_KEY] = untreated
         frame[_FIRST_TREAT_COLUMN] = first_treat_rows
         frame[_TREATED_COLUMN] = ever_treated.astype(int)
         if common:
@@ -2023,7 +2099,7 @@ def _preflight(
     n_noiseless = 0
     for replicate_seed in _replicate_seeds(seed, _PREFLIGHT_ATTEMPTS):
         frame = data_generator(treatment_effect=0.0, seed=replicate_seed)
-        if frame.attrs.get(_NOISELESS_KEY, False):
+        if _fits_a_noiseless_window(frame, fit_kwargs):
             n_noiseless += 1
             continue
         try:
@@ -2077,7 +2153,8 @@ def _warn_noiseless(adapter: _PlaceboFit, stacklevel: int) -> None:
     if adapter.n_noiseless:
         warnings.warn(
             f"{adapter.n_noiseless} of {adapter.n_fits} fits were on placebo windows "
-            f"whose outcome has no variation beyond unit and period effects; they "
+            f"whose outcome has no variation beyond unit and period effects and the "
+            f"covariates; they "
             f"are counted as lost, because their standard errors would be rounding "
             f"residue.",
             UserWarning,
@@ -2521,10 +2598,10 @@ def _make_date_frames(
         out = panel.iloc[(unit_offsets + offsets[None, :]).ravel()].reset_index(drop=True)
         post_rows = np.tile(offsets >= position, n_units)
         values = out.iloc[:, outcome_position].to_numpy(dtype=float, copy=True)
-        noiseless = _is_noiseless(values, n_units)
+        untreated = _Untreated(values, n_units)
         if treatment_effect != 0.0:
             out[outcome] = _inject(values, treated_rows & post_rows, treatment_effect, outcome)
-        out.attrs[_NOISELESS_KEY] = noiseless
+        out.attrs[_UNTREATED_KEY] = untreated
         first_treat_rows = np.zeros(len(out), dtype=first_treat_dtype)
         first_treat_rows[treated_rows] = periods[position]
         out[_FIRST_TREAT_COLUMN] = first_treat_rows
@@ -2576,7 +2653,7 @@ def _preflight_dates(
     n_noiseless = 0
     for position in positions:
         window = frame(int(position))
-        if window.attrs.get(_NOISELESS_KEY, False):
+        if _fits_a_noiseless_window(window, fit_kwargs):
             n_noiseless += 1
             continue
         try:
@@ -2718,9 +2795,17 @@ def _run_dates_mde(
     notes: List[str] = []
     passed = True
     for sign, side in ((1.0, "positive"), (-1.0, "negative")):
-        cell, adapter, _lo, _hi = _run_dates_cell(
-            estimator, sign * checked, frame, positions, fit_kwargs, alpha
-        )
+        try:
+            cell, adapter, _lo, _hi = _run_dates_cell(
+                estimator, sign * checked, frame, positions, fit_kwargs, alpha
+            )
+        except _InexactEffect as exc:
+            warnings.warn(
+                f"MDE not reported: the effect to be checked cannot be injected ({exc})",
+                UserWarning,
+                stacklevel=3,
+            )
+            return nan
         if cell.n_simulations == 0:
             share = nan
         else:

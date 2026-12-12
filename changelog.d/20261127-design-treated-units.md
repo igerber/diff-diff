@@ -73,10 +73,12 @@
   labels failed with `first_treat=` and in a lock's rerun. Both conversions
   are exact; unsigned periods beyond the `int64` range are refused.
 - **`diagnose_design` no longer scores placebo windows that have no noise.**
-  On an outcome that is exactly unit effects plus period effects, standard
+  When unit effects, period effects and a candidate's own `covariates`,
+  `fixed_effects` or `absorb` columns explain the outcome exactly, standard
   errors are rounding residue and no-effect rejection rates came out anywhere
-  between 0% and 100% (37% to 100% measured, in both modes). Fits on such
-  windows are now counted as lost with a warning that names the condition, and
-  a panel with no noise in any window is refused. An MDE search step at an
-  effect too small to add to the outcome exactly withholds the MDE with a
-  warning instead of raising.
+  between 0% and 100% (37% to 100% measured, in both modes). That candidate's
+  fits on such windows are now counted as lost with a warning that names the
+  condition, and a panel with no noise in any window is refused. An effect too
+  small to add to the outcome exactly, in the MDE search or in the injected
+  check of the MDE with `treated_units`, withholds the MDE with a warning
+  instead of raising.
