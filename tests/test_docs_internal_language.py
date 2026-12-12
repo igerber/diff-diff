@@ -132,6 +132,7 @@ class TestPatterns:
             "since the 2020 paper; rddensity 3.0 and rdrobust 4.0.0",
             "validated against did 2.1.2 and fixest 0.12.1 as of v2.0.2.",
             "the R package as of version 2.3.3 of DIDmultiplegtDYN",
+            "Results reproduce the R estimates as of 2.3.3 using the example.",
         ],
     )
     def test_quiet(self, text):

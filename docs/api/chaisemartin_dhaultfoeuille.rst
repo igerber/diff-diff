@@ -81,9 +81,9 @@ The estimator:
   rationale.
 - You want a Python implementation whose dynamic horizon-one point estimate
   (``L_max >= 1``, ``event_study_effects[1]``) matches R ``DIDmultiplegtDYN``
-  on cell-aggregated input where each group's treatment changes at most once
-  (the default ``DID_M`` uses period-based stable controls and can differ
-  slightly; the :doc:`Methodology Registry </methodology/REGISTRY>` documents the
+  on balanced, cell-aggregated input where each group's treatment changes
+  at most once (the default ``DID_M`` uses period-based stable controls, so
+  its estimate can differ from ``DID_1``; the :doc:`Methodology Registry </methodology/REGISTRY>` documents the
   deviations on individual-level inputs with uneven cell sizes)
 
 .. note::
@@ -93,10 +93,10 @@ The estimator:
    than once, so a binary ``0 -> 1 -> 0`` group is removed. R's default drops
    only the periods after a group's treatment has been both above and below
    its first-period value, which never happens with binary treatment, so R
-   keeps such groups. With binary on/off treatment, construct the estimator
-   with ``drop_larger_lower=False`` to estimate on the same groups as R; it
-   emits a warning about the analytical standard error for multi-switch
-   groups.
+   keeps such groups. ``drop_larger_lower=False`` turns off the multi-switch
+   filter so that such groups are kept; it emits a warning about the
+   analytical standard error for multi-switch groups. Python's other sample
+   rules still apply (see the panel requirements below).
 
 The remaining staggered estimators in diff-diff (:class:`~diff_diff.CallawaySantAnna`,
 :class:`~diff_diff.SunAbraham`, :class:`~diff_diff.ImputationDiD`,

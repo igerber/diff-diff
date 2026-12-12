@@ -43,7 +43,7 @@ RST_EXTRA_PATTERNS: Tuple[Tuple[str, "re.Pattern[str]"], ...] = (
     (
         "inline release history",
         re.compile(
-            r"\b(?:[Ss]ince\s+(?:``)?v?\d+\.\d+|[Aa]s\s+of\s+the\s+(?:``)?v?\d+\.\d+|As\s+of\s+(?:``)?v?\d+\.\d+|as\s+of\s+(?:``)?v?\d+\.\d+(?:\.\d+)?(?:``)?(?:,|\s+[a-z]))"
+            r"\b(?:[Ss]ince\s+(?:``)?v?\d+\.\d+|[Aa]s\s+of\s+the\s+(?:``)?v?\d+\.\d+|As\s+of\s+(?:``)?v?\d+\.\d+|as\s+of\s+(?:``)?v?\d+\.\d+(?:\.\d+)?(?:``)?,|as\s+of\s+(?:``)?v?\d+\.\d+(?![.\d])(?:``)?\s+[a-z])"
         ),
     ),
     ("planned-work promise", re.compile(r"\bplanned\s+(?:follow-ups?|extensions?)\b")),

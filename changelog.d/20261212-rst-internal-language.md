@@ -4,8 +4,7 @@
   R `DIDmultiplegtDYN`. It does not: Python drops every group whose treatment
   changes more than once, while R's default keeps binary `0 -> 1 -> 0` groups.
   The texts and the published guides now describe the difference;
-  `drop_larger_lower=False` estimates on the same groups as R with binary
-  treatment. Behaviour is unchanged.
+  `drop_larger_lower=False` turns the filter off. Behaviour is unchanged.
 
 ### Documentation
 - **Published pages describe current behaviour only**: removed internal

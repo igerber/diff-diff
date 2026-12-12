@@ -190,13 +190,16 @@ assumption — also handle non-absorbing treatment, under stronger assumptions.)
 .. note::
 
    **Academic term:** This is the de Chaisemartin & D'Haultfœuille (2020) `DID_M`
-   estimator, equivalently `DID_1` (horizon `l = 1`) of their dynamic companion
-   paper (NBER WP 29873). It is the standard method for *non-absorbing* or
-   *reversible* treatments. The paper authors maintain the R reference
-   package `DIDmultiplegtDYN`. Its horizon-one point estimate corresponds to
-   the dynamic result ``fit(..., L_max=1).event_study_effects[1]["effect"]``
-   on the same sample of markets; the default ``DID_M`` above uses
-   period-based stable controls and can differ slightly.
+   estimator; their dynamic companion paper (NBER WP 29873) defines the
+   horizon-one effect `DID_1` (``fit(..., L_max=1).event_study_effects[1]``).
+   It is the standard method for *non-absorbing* or *reversible* treatments.
+   The two use different control markets: `DID_M` compares with any market
+   whose treatment did not change between the two periods, `DID_1` with
+   markets that share the switcher's first-period treatment and have not yet
+   switched, so their estimates can differ. The paper authors maintain the R
+   reference package `DIDmultiplegtDYN`, whose horizon-one estimate is
+   `DID_1`; its point estimates match Python's `DID_1` on balanced panels
+   without reversals, where both keep the same markets.
 
 .. warning::
 
@@ -206,8 +209,8 @@ assumption — also handle non-absorbing treatment, under stronger assumptions.)
    (``by_path=k`` or ``paths_of_interest=``) and the descriptive Design-2
    analysis (``design2=True``) require it. Keeping them emits a warning about
    the analytical standard error for multi-switch groups. R `DIDmultiplegtDYN`
-   keeps on-off markets by default, so with binary reversals it estimates on
-   the sample that ``drop_larger_lower=False`` keeps, not the default one.
+   keeps on-off markets by default; ``drop_larger_lower=False`` turns off
+   Python's multi-switch filter so that they are kept here too.
 
 .. note::
 

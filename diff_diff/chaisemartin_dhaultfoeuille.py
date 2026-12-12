@@ -470,8 +470,9 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         below its first-period value; with binary treatment R therefore
         keeps ``0 -> 1 -> 0`` groups, which this filter removes. Setting
         to ``False`` keeps multi-switch groups and emits a warning about
-        the analytical standard error for them; with binary treatment it
-        estimates on the same groups as R's default.
+        the analytical standard error for them. Python's other sample
+        rules (such as dropping groups with interior period gaps) still
+        apply.
     by_path : int, optional, default=None
         If set to a positive integer ``k``, disaggregate the per-horizon
         event study by the observed treatment trajectory in the window
