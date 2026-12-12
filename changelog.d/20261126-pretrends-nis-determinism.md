@@ -3,6 +3,6 @@
   integration (`scipy.stats.multivariate_normal.cdf`) is seeded on SciPy >= 1.16,
   so repeated NIS power and MDV calls return identical values. A default fit,
   evaluated at the MDV, previously reported adequate or inadequate power at
-  random: `PreTrendsPowerResults.power_adequate` now also counts a power less
-  than `1e-3` below the target as adequate when the tested violation is at
+  random: `PreTrendsPowerResults.power_adequate` now also counts a power at
+  most `1e-3` below the target as adequate when the tested violation is at
   least the MDV, which holds on every SciPy release.

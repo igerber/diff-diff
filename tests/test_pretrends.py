@@ -12,6 +12,7 @@ from event_study_surface_builders import calendar_surface
 
 from diff_diff import TwoWayFixedEffects, generate_did_data
 from diff_diff.pretrends import (
+    _ADEQUACY_BAND,
     _MVN_CDF_SUPPORTS_RNG,
     PreTrendsPower,
     PreTrendsPowerCurve,
@@ -1037,6 +1038,10 @@ class TestNISDeterminismAndPowerAdequate:
         # Just below the target at or beyond the MDV: integration error.
         assert self._stored(0.80 - 2e-5, 0.5, 0.5).power_adequate is True
         assert self._stored(0.80 - 2e-5, 0.5, -0.5).power_adequate is True
+        # The band includes its lower endpoint.
+        edge = 0.80 - _ADEQUACY_BAND
+        assert self._stored(edge, 0.5, 0.5).power_adequate is True
+        assert self._stored(np.nextafter(edge, 0.0), 0.5, 0.5).power_adequate is False
         # Just below the target short of the MDV, or clearly below: not adequate.
         assert self._stored(0.80 - 2e-5, 0.5, 0.4999).power_adequate is False
         assert self._stored(0.79, 0.5, 0.6).power_adequate is False
