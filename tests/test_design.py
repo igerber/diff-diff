@@ -31,6 +31,7 @@ from diff_diff.design import (
     _data_fingerprint,
     _encode_cell,
     _failed_cell,
+    _is_noiseless,
     _json_value,
     _lock_digest,
     _make_placebo_generator,
@@ -1541,6 +1542,20 @@ class TestReconcile:
         assert isinstance(reconciliation, DesignReconciliationResults)
         assert isinstance(reconciliation, Diagnostic)
 
+    @pytest.mark.parametrize("keys", [{"unit": np.float16}, {"period": np.uint8}])
+    def test_unit_and_period_keys_of_any_width(self, keys):
+        """Half-precision unit labels and unsigned periods are read exactly in
+        the fingerprint and the timing checks."""
+        panel = make_panel(seed=90).astype(keys)
+        lock = run(
+            panel, {"cs": CallawaySantAnna()}, cohort_periods=[6], n_treated=10, n_simulations=4
+        ).lock(progress=False)
+        frame = analysis_frame(make_panel(seed=90)).astype(keys)
+        reconciliation = self.reconcile(lock, first_treat="g", data=frame)
+        assert {item: statuses(reconciliation)[item] for item in self.DATA} == {
+            item: "match" for item in self.DATA
+        }
+
     def test_never_treated_coded_inf_is_not_a_cohort(self, staggered):
         panel, lock = staggered
         frame = analysis_frame(panel)
@@ -2573,12 +2588,14 @@ class TestTreatedUnitsInputForms:
 
     @pytest.mark.parametrize("declared", [True, False])
     def test_an_effect_the_outcome_cannot_hold_is_refused(self, declared):
-        """At a level of 2**53 float64 addition erases an effect of 1: the fits
-        would be scored against an effect never applied."""
+        """At a level of 2**40 float64 addition rounds an effect of 1e-5 to
+        another amount: the fits would be scored against an effect never
+        applied. (At 2**53 the window itself has no measurable noise and is
+        refused earlier.)"""
         panel = dates_panel()
         rng = np.random.default_rng(4)
-        panel["y"] = (rng.integers(0, 2, len(panel)) * 4 + 2**53 + 4).astype(np.int64)
-        kwargs = {"effect_sizes": [1.0]}
+        panel["y"] = (rng.integers(0, 2, len(panel)) * 4 + 2**40).astype(np.int64)
+        kwargs = {"effect_sizes": [1e-5]}
         if not declared:
             kwargs.update(cohort_periods=[38], n_treated=5)
         runner = run_dates if declared else run
@@ -2678,6 +2695,79 @@ class TestTreatedUnitsInputForms:
         np.testing.assert_allclose(units_estimates(other, "e"), units_estimates(reference, "e"))
         assert other.size_controlled == reference.size_controlled
         np.testing.assert_allclose(other.mde["e"], reference.mde["e"], rtol=1e-12)
+
+
+class TestTreatedUnitsNoiselessOutcome:
+    """A placebo window whose outcome is exactly unit plus period effects has
+    rounding-level standard errors; its fits are lost, never scored."""
+
+    @staticmethod
+    def common_trend(level):
+        panel = dates_panel()
+        panel["y"] = level + 3.0 * panel["period"]
+        return panel
+
+    @pytest.mark.parametrize("declared", [True, False])
+    @pytest.mark.parametrize("level", [20.0, 1024.0])
+    @pytest.mark.parametrize(
+        "estimator",
+        [DifferenceInDifferences(cluster="unit"), TwoWayFixedEffects(), ImputationDiD()],
+        ids=lambda e: type(e).__name__,
+    )
+    def test_noiseless_panel_is_refused_by_name(self, declared, level, estimator):
+        """Without the rule these fits rejected in 37% to 100% of windows."""
+        panel = self.common_trend(level)
+        kwargs = {} if declared else {"cohort_periods": [36], "n_treated": 5}
+        runner = run_dates if declared else run
+        with pytest.raises(ValueError, match="no variation beyond unit and period effects"):
+            runner(panel, [estimator], **kwargs)
+
+    @pytest.mark.parametrize("declared", [True, False])
+    def test_small_genuine_noise_is_scored(self, declared):
+        panel = self.common_trend(20.0)
+        panel["y"] += np.random.default_rng(1).normal(0.0, 1e-6, len(panel))
+        kwargs = {} if declared else {"cohort_periods": [36], "n_treated": 5}
+        runner = run_dates if declared else run
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", UserWarning)
+            result = runner(panel, {"did": DifferenceInDifferences(cluster="unit")}, **kwargs)
+        cell = result.power_results["did"][0]
+        assert len(cell.simulation_results) == cell.n_simulations
+
+    def test_noiseless_windows_are_lost_and_named(self):
+        """Noise only in the last six periods: the earlier windows are lost,
+        the warning names why, and the verdict fails on the lost share."""
+        panel = self.common_trend(20.0)
+        late = panel["period"] > 34
+        panel.loc[late, "y"] += np.random.default_rng(1).normal(0.0, 1.0, int(late.sum()))
+        with pytest.warns(UserWarning, match="no variation beyond unit and period effects"):
+            result = run_dates(panel, {"did": DifferenceInDifferences(cluster="unit")})
+        cell = result.power_results["did"][0]
+        assert 0 < len(cell.simulation_results) < N_DATES
+        assert result.size_controlled["did"] is False
+
+    def test_is_noiseless(self):
+        grid = 5.0 + np.arange(4.0)[:, None] * 0.5 + np.arange(6.0)[None, :] * 3.3
+        assert _is_noiseless(grid.ravel(), 4)
+        assert _is_noiseless(np.full(24, 7.0), 4)
+        noisy = grid + np.random.default_rng(0).normal(0.0, 1e-8, grid.shape)
+        assert not _is_noiseless(noisy.ravel(), 4)
+
+    def test_mde_search_withholds_an_effect_it_cannot_inject(self):
+        """With noise of 1e-9 the search tries effects the outcome cannot hold:
+        the MDE is withheld with a warning instead of the call raising."""
+        panel = make_panel()
+        panel["y"] = 20.0 + 3.0 * panel["period"]
+        panel["y"] += np.random.default_rng(2).normal(0.0, 1e-9, len(panel))
+        with pytest.warns(UserWarning, match="search reached an effect too small"):
+            result = run(
+                panel,
+                {"did": DifferenceInDifferences(cluster="unit")},
+                n_treated=10,
+                n_simulations=60,
+                power=0.8,
+            )
+        assert np.isnan(result.mde["did"])
 
 
 class TestTreatedUnitsFailurePolicy:

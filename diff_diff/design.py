@@ -811,6 +811,7 @@ class _PlaceboFit:
         self.n_fits = 0
         self.n_nan = 0
         self.n_raised = 0
+        self.n_noiseless = 0
         self.errors: Dict[str, int] = {}
 
     @property
@@ -820,6 +821,9 @@ class _PlaceboFit:
     def fit(self, data: pd.DataFrame, **kwargs: Any) -> Any:
         self.n_fits += 1
         try:
+            if data.attrs.get(_NOISELESS_KEY, False):
+                self.n_noiseless += 1
+                raise ValueError(_NOISELESS_MESSAGE)
             result = self._estimator.fit(data, **kwargs)
         except _DATA_DEPENDENT_ERRORS as exc:
             self.n_raised += 1
@@ -1580,6 +1584,8 @@ def _with_exact_keys(data: pd.DataFrame, unit: str, time: str) -> pd.DataFrame:
     before it; input contract IC-07, IC-10). Both conversions are exact; an
     unsigned period beyond ``int64`` is refused.
     """
+    if not (isinstance(data.get(unit), pd.Series) and isinstance(data.get(time), pd.Series)):
+        return data  # a missing or duplicated label is reported by the caller
     changes: Dict[str, Any] = {}
     if data[unit].dtype == np.float16:
         changes[unit] = data[unit].astype(np.float64)
@@ -1661,6 +1667,44 @@ def _untreated_rows(
 _INJECTION_RTOL = 1e-6
 
 
+# A placebo window whose outcome departs from unit plus period effects by no
+# more than this fraction of its magnitude has no noise: exactly additive
+# windows measure at most a few times 1e-15 (rounding of the means), noise
+# with a standard deviation of 1e-8 on a level of 20 about 1e-9.
+_NOISELESS_RTOL = 1e-12
+_NOISELESS_KEY = "_placebo_noiseless"
+_NOISELESS_MESSAGE = (
+    "the outcome in this placebo window has no variation beyond unit and period "
+    "effects, so its standard errors are rounding residue and size and power are "
+    "undefined"
+)
+
+
+def _noiseless_refusal(where: str) -> str:
+    return (
+        f"The outcome has no variation beyond unit and period effects in {where}: "
+        f"every fit's standard error would be rounding residue, so size and power "
+        f"are undefined on this data. diagnose_design needs an outcome with noise."
+    )
+
+
+def _is_noiseless(values: np.ndarray, n_units: int) -> bool:
+    """Whether a unit-major window is exactly unit effects plus period effects.
+
+    A fit on such a window has residuals at rounding level, so its standard
+    error, p-value and interval are rounding residue (REGISTRY.md, "Numerical
+    conventions (all estimators)"). Tested on the outcome before any effect is
+    injected: an injected effect is fitted exactly by the treatment term.
+    """
+    grid = np.asarray(values, dtype=np.float64).reshape(n_units, -1)
+    residual = grid - grid.mean(axis=1, keepdims=True) - grid.mean(axis=0) + grid.mean()
+    return bool(np.max(np.abs(residual)) <= _NOISELESS_RTOL * np.max(np.abs(grid)))
+
+
+class _InexactEffect(ValueError):
+    """An effect that float64 addition would round away or change."""
+
+
 def _inject(values: np.ndarray, rows: np.ndarray, effect: float, name: str) -> np.ndarray:
     """Add ``effect`` to ``values`` on ``rows``, refusing a sum that loses it.
 
@@ -1671,7 +1715,7 @@ def _inject(values: np.ndarray, rows: np.ndarray, effect: float, name: str) -> n
     before = values[rows]
     after = before + effect
     if after.size and np.max(np.abs((after - before) - effect)) > _INJECTION_RTOL * abs(effect):
-        raise ValueError(
+        raise _InexactEffect(
             f"An effect of {effect:g} cannot be added to '{name}' exactly: the "
             f"outcome's level (up to {np.max(np.abs(before)):g}) is too large for an "
             f"effect of that size in float64. Recentre the outcome (subtract its "
@@ -1907,9 +1951,11 @@ def _make_placebo_generator(
         first_treat_rows = np.repeat(first_treat_by_unit, n_periods)
         ever_treated = first_treat_rows > 0
         active = ever_treated & (time_tiled >= first_treat_rows)
+        values = frame.iloc[:, outcome_position].to_numpy(dtype=float, copy=True)
+        noiseless = _is_noiseless(values, n_units)
         if treatment_effect != 0.0:
-            values = frame.iloc[:, outcome_position].to_numpy(dtype=float, copy=True)
             frame[outcome] = _inject(values, active, treatment_effect, outcome)
+        frame.attrs[_NOISELESS_KEY] = noiseless
         frame[_FIRST_TREAT_COLUMN] = first_treat_rows
         frame[_TREATED_COLUMN] = ever_treated.astype(int)
         if common:
@@ -1974,8 +2020,12 @@ def _preflight(
     """Refuse an estimator that cannot fit any of the first placebo replicates."""
     first_error: Optional[str] = None
     name = type(estimator).__name__
+    n_noiseless = 0
     for replicate_seed in _replicate_seeds(seed, _PREFLIGHT_ATTEMPTS):
         frame = data_generator(treatment_effect=0.0, seed=replicate_seed)
+        if frame.attrs.get(_NOISELESS_KEY, False):
+            n_noiseless += 1
+            continue
         try:
             result = _clone(estimator).fit(frame, **fit_kwargs)
         except _DATA_DEPENDENT_ERRORS as exc:
@@ -1992,6 +2042,8 @@ def _preflight(
             return
         if first_error is None:
             first_error = "non-finite inference"
+    if n_noiseless == _PREFLIGHT_ATTEMPTS:
+        raise ValueError(_noiseless_refusal(f"the first {_PREFLIGHT_ATTEMPTS} placebo replicates"))
     raise ValueError(
         f"Estimator '{label}' ({name}) could not be fitted on any of the first "
         f"{_PREFLIGHT_ATTEMPTS} placebo replicates of this design. First problem: "
@@ -2018,6 +2070,19 @@ def _failed_cell(effect: float, alpha: float, name: str, n_simulations: int) -> 
         estimator_name=name,
         n_simulation_failures=n_simulations,
     )
+
+
+def _warn_noiseless(adapter: _PlaceboFit, stacklevel: int) -> None:
+    """Name the windows lost for having no noise (re-emitted with the label)."""
+    if adapter.n_noiseless:
+        warnings.warn(
+            f"{adapter.n_noiseless} of {adapter.n_fits} fits were on placebo windows "
+            f"whose outcome has no variation beyond unit and period effects; they "
+            f"are counted as lost, because their standard errors would be rounding "
+            f"residue.",
+            UserWarning,
+            stacklevel=stacklevel,
+        )
 
 
 def _run_cell(
@@ -2051,7 +2116,9 @@ def _run_cell(
     except RuntimeError as exc:
         if "All simulations failed" not in str(exc):
             raise
+        _warn_noiseless(adapter, stacklevel=3)
         return _failed_cell(effect, alpha, name, n_simulations), adapter
+    _warn_noiseless(adapter, stacklevel=3)
     return dataclasses.replace(cell, estimator_name=name), adapter
 
 
@@ -2107,6 +2174,13 @@ def _run_mde(
             estimator_kwargs=fit_kwargs,
             progress=False,
         )
+    except _InexactEffect as exc:
+        warnings.warn(
+            f"MDE not reported: the search reached an effect too small for the outcome ({exc})",
+            UserWarning,
+            stacklevel=3,
+        )
+        return None, nan
     except RuntimeError as exc:
         if "All simulations failed" not in str(exc):
             raise
@@ -2446,9 +2520,11 @@ def _make_date_frames(
         offsets = np.arange(position - n_pre, position + n_post)
         out = panel.iloc[(unit_offsets + offsets[None, :]).ravel()].reset_index(drop=True)
         post_rows = np.tile(offsets >= position, n_units)
+        values = out.iloc[:, outcome_position].to_numpy(dtype=float, copy=True)
+        noiseless = _is_noiseless(values, n_units)
         if treatment_effect != 0.0:
-            values = out.iloc[:, outcome_position].to_numpy(dtype=float, copy=True)
             out[outcome] = _inject(values, treated_rows & post_rows, treatment_effect, outcome)
+        out.attrs[_NOISELESS_KEY] = noiseless
         first_treat_rows = np.zeros(len(out), dtype=first_treat_dtype)
         first_treat_rows[treated_rows] = periods[position]
         out[_FIRST_TREAT_COLUMN] = first_treat_rows
@@ -2497,9 +2573,14 @@ def _preflight_dates(
     """
     first_error: Optional[str] = None
     name = type(estimator).__name__
+    n_noiseless = 0
     for position in positions:
+        window = frame(int(position))
+        if window.attrs.get(_NOISELESS_KEY, False):
+            n_noiseless += 1
+            continue
         try:
-            result = _clone(estimator).fit(frame(int(position)), **fit_kwargs)
+            result = _clone(estimator).fit(window, **fit_kwargs)
         except _DATA_DEPENDENT_ERRORS as exc:
             if first_error is None:
                 first_error = f"{type(exc).__name__}: {exc}"
@@ -2514,6 +2595,8 @@ def _preflight_dates(
             return
         if first_error is None:
             first_error = "non-finite inference"
+    if n_noiseless == len(positions):
+        raise ValueError(_noiseless_refusal(f"all {len(positions)} placebo dates"))
     raise ValueError(
         f"Estimator '{label}' ({name}) could not be fitted on any of the "
         f"{len(positions)} placebo dates of this design. First problem: "
@@ -2558,6 +2641,7 @@ def _run_dates_cell(
     n_attempted = len(positions)
     n_scored = len(estimates)
     n_lost = n_attempted - n_scored
+    _warn_noiseless(adapter, stacklevel=3)
     if n_attempted and n_lost / n_attempted > _MAX_LOST_SHARE:
         warnings.warn(
             f"{n_lost}/{n_attempted} placebo dates ({n_lost / n_attempted:.1%}) failed "
@@ -4206,6 +4290,7 @@ def _design_checks(
             selected = _select_columns(data, lock.data_columns)
             by_name = {str(column): column for column in selected.columns}
             lock_unit, lock_time = by_name[str(lock.unit)], by_name[str(lock.time)]
+            selected = _with_exact_keys(selected, lock_unit, lock_time)
             rows = selected.loc[selected[lock_time].isin(lock.time_periods)]
             realized["data_sha256"], _ = _data_fingerprint(rows, lock_unit, lock_time)
         except (KeyError, ValueError) as exc:
@@ -4214,7 +4299,15 @@ def _design_checks(
         requested = timing if (first_treat is not None or treatment is not None) else ()
         try:
             _realized_design(
-                data, unit, time, first_treat, treatment, post, requested, realized, problems
+                _with_exact_keys(data, unit, time),
+                unit,
+                time,
+                first_treat,
+                treatment,
+                post,
+                requested,
+                realized,
+                problems,
             )
         except (KeyError, TypeError, ValueError) as exc:
             # reconcile() does not raise because of what the analysis frame
