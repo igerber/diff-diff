@@ -35,7 +35,7 @@ import pandas as pd
 from scipy import optimize, stats
 
 from diff_diff._base import BaseEstimator
-from diff_diff.results_base import Diagnostic, _validate_vcov_subblock, event_time_post_start
+from diff_diff.results_base import Diagnostic, _validate_vcov_subblock
 
 # Absolute error tolerance requested from scipy.stats.multivariate_normal.cdf
 # (randomized Genz QMC integration). SciPy >= 1.16 accepts ``rng``, so the
@@ -1800,7 +1800,8 @@ class PreTrendsPower(BaseEstimator):
         # anticipation=k, true pre-periods are t < -k. The container's
         # anticipation provenance field carries the fit's value (None on a
         # hand-built container -> 0).
-        _pre_cutoff = event_time_post_start(surface)
+        _ant = int(surface.anticipation or 0)
+        _pre_cutoff = -_ant
         keep = (
             (~surface.is_reference)
             & np.isfinite(surface.se)

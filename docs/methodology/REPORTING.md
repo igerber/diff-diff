@@ -354,9 +354,8 @@ what is reconciled.
   `SpilloverDiD`, whose event time is already measured from
   `g - anticipation`, so every estimable lead `k < 0` enters the
   parallel-trends family and only `k >= 0` enters post-effect
-  heterogeneity. The event-study plot, `HonestDiD` and `PreTrendsPower`
-  apply the same split for `SpilloverDiD` (shared helper
-  `results_base.event_time_post_start`).
+  heterogeneity. The event-study plot applies the same split for
+  `SpilloverDiD` (shared helper `results_base.event_time_post_start`).
 
 - **Note:** Survey-design threading for fit-faithful Bacon replay.
   `DiagnosticReport(survey_design=...)` and

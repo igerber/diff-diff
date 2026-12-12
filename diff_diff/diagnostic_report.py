@@ -1052,6 +1052,14 @@ class DiagnosticReport:
                     # route the generic staggered-estimator message points
                     # at (SpilloverDiD has no post-fit aggregation). Emit an
                     # estimator-accurate remediation for this family.
+                    if name == "SpilloverDiDResults" and getattr(r, "event_study_effects", None):
+                        return (
+                            "This event-study fit estimates no leads: every "
+                            "pre-period falls in the omitted reference bin "
+                            "(event time -1). Re-fit with horizon_max >= 2 "
+                            "or None, on a panel with periods before the "
+                            "reference period."
+                        )
                     if name == "SpilloverDiDResults":
                         return (
                             "No pre-period event-study coefficients are exposed "

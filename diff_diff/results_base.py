@@ -156,7 +156,8 @@ _ANTICIPATION_ADJUSTED_EVENT_TIME = frozenset({"SpilloverDiDResults"})
 def event_time_post_start(obj: Any) -> int:
     """First event time that may carry treatment or anticipation effects.
 
-    Event times below this value are clean pre-periods. ``obj`` is a fitted
+    Event times below this value are clean pre-periods. Used by the
+    event-study plot; ``DiagnosticReport`` applies the same rule. ``obj`` is a fitted
     results object or an :class:`EventStudyResults` surface (identified by
     its ``source``). Most anticipation-aware producers label anticipation
     periods ``[-anticipation, -1]``, so the split is ``-anticipation``;

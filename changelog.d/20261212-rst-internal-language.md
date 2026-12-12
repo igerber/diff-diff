@@ -11,14 +11,15 @@
   `horizon_max < 1 + anticipation` raised). Fits with `anticipation=0` are
   unchanged. A fit in which no treated row survives stage 1 now raises an
   identification error instead of an internal numpy error.
-- **SpilloverDiD diagnostics with anticipation**: `DiagnosticReport`, the
-  event-study plot, `HonestDiD` and `PreTrendsPower` split SpilloverDiD's
+- **SpilloverDiD diagnostics with anticipation**: `DiagnosticReport` and the
+  event-study plot split SpilloverDiD's
   pre/post periods at event time `-anticipation`, although SpilloverDiD
   already measures event time from `g - anticipation`. The parallel-trends
   test dropped estimable leads in `[-anticipation, -1]` (and could report a
   verdict from a subset of them), heterogeneity counted those leads as
   post-treatment effects, and the plot left them unshaded. The split is now
-  at `0` for SpilloverDiD.
+  at `0` for SpilloverDiD, and a fit whose leads all fall in the omitted
+  reference bin gets a skip reason that names `horizon_max`.
 - **SpilloverDiD standard errors no longer depend on row order**: the stage-1
   fixed-effect basis used by the GMM-corrected sandwich had no intercept, so
   it omitted the constant direction and the result depended on which unit

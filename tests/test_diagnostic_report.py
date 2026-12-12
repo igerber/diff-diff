@@ -2924,9 +2924,9 @@ class TestSpilloverDiDDiagnosticReportRouting:
 
 class TestSpilloverDiDAnticipationPrePostSplit:
     """SpilloverDiD measures event time from ``g - anticipation``, so its
-    anticipation periods already sit at ``k >= 0``. Reporting, plotting and
-    the surface consumers (HonestDiD, PreTrendsPower) split pre/post at 0,
-    not at ``-anticipation``: every estimable lead is a pre-period."""
+    anticipation periods already sit at ``k >= 0``. DiagnosticReport and the
+    event-study plot split pre/post at 0, not at ``-anticipation``: every
+    estimable lead is a pre-period."""
 
     @staticmethod
     def _panel():
@@ -3004,10 +3004,19 @@ class TestSpilloverDiDAnticipationPrePostSplit:
         res = self._fit(self._panel(), 3)
         assert event_time_post_start(res) == 0
         assert event_time_post_start(build_event_study_surface(res)) == 0
-        out = _extract_plot_data(res, None, None, None, None)
-        pre, post = out[3], out[4]
-        assert -2 in pre and -3 in pre
-        assert min(post) == 0
+        for obj in (res, build_event_study_surface(res)):
+            out = _extract_plot_data(obj, None, None, None, None)
+            pre, post = out[3], out[4]
+            assert -2 in pre and -3 in pre
+            assert min(post) == 0
+
+    def test_no_leads_skip_names_horizon_max(self):
+        df = self._panel()
+        schema = self._schema(self._fit(df, 1), df)
+        pt = schema["parallel_trends"]
+        assert pt["status"] == "skipped"
+        assert "horizon_max >= 2" in pt["reason"]
+        assert "Re-fit with SpilloverDiD(..., event_study=True)" not in pt["reason"]
 
     def test_other_producers_keep_the_anticipation_shift(self):
         from diff_diff.results_base import event_time_post_start
