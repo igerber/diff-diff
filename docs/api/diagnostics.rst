@@ -8,10 +8,17 @@ Placebo tests and diagnostic tools for validating DiD assumptions.
 run_placebo_test
 ----------------
 
-Main dispatcher for running different types of placebo tests. Since 4.0 ``time`` is
-the calendar period column only and ``post_periods`` is required for every
-``test_type``: the 0/1 post dummy the permutation and leave-one-out tests need is
-derived as ``data[time].isin(post_periods)`` (ledger row M-156).
+Main dispatcher for running different types of placebo tests. ``time`` is the
+calendar period column and ``post_periods`` is required for every ``test_type``:
+the 0/1 post dummy the permutation and leave-one-out tests need is derived as
+``data[time].isin(post_periods)``.
+
+.. versionchanged:: 4.0
+   ``post_periods`` is required for every ``test_type``, and the post dummy is
+   always derived from it. For the permutation, leave-one-out and fake-group
+   tests, a 0/1 column passed as ``time`` still works with
+   ``post_periods=[1]`` and gives the same numbers; the fake-timing test
+   needs at least two pre-treatment periods.
 
 .. autofunction:: diff_diff.run_placebo_test
 
@@ -124,7 +131,7 @@ run_all_placebo_tests
 ---------------------
 
 Run comprehensive suite of diagnostic tests. ``time`` is the calendar column and the
-post dummy is derived from ``post_periods`` (ledger row M-157); a malformed
+post dummy is derived from ``post_periods``; a malformed
 ``post_periods`` or ``time`` column raises ``ValueError`` before any test runs instead of
 being recorded as an error dict.
 

@@ -46,7 +46,8 @@ horizon ``predict_het + survey_design`` continues to work unchanged.
 The estimator:
 
 1. Aggregates individual-level panel data to ``(group, time)`` cells
-2. Drops multi-switch groups by default (matches R ``DIDmultiplegtDYN``)
+2. Drops multi-switch groups by default (``drop_larger_lower=True``; see the note below on how
+   this differs from R ``DIDmultiplegtDYN``)
 3. Excludes singleton-baseline groups from the variance computation only (footnote 15 of the dynamic paper)
 4. Computes per-period joiner (``DID_{+,t}``) and leaver (``DID_{-,t}``)
    contributions via Theorem 3 of the AER 2020 paper
@@ -75,11 +76,27 @@ The estimator:
   sample (matching :func:`twowayfeweights`); when ``fit()`` drops groups
   via the ragged-panel or ``drop_larger_lower`` filters, a ``UserWarning``
   is emitted to make the divergence from the post-filter ``DID_M`` sample
-  explicit. See REGISTRY.md ``ChaisemartinDHaultfoeuille`` ``Note (TWFE
-  diagnostic sample contract)`` for the rationale.
-- You want a Python implementation that matches R ``DIDmultiplegtDYN`` at
-  ``l = 1`` on cell-aggregated input (see REGISTRY.md for documented
+  explicit. The ``Note (TWFE diagnostic sample contract)`` in the
+  *ChaisemartinDHaultfoeuille* section of the :doc:`Methodology Registry </methodology/REGISTRY>` gives the
+  rationale.
+- You want a Python implementation whose dynamic horizon-one point estimate
+  (``L_max >= 1``, ``event_study_effects[1]``) matches R ``DIDmultiplegtDYN``
+  on balanced, cell-aggregated input where each group's treatment changes
+  at most once (the default ``DID_M`` uses period-based stable controls, so
+  its estimate can differ from ``DID_1``; the :doc:`Methodology Registry </methodology/REGISTRY>` documents the
   deviations on individual-level inputs with uneven cell sizes)
+
+.. note::
+
+   The default multi-switch filter differs from R ``DIDmultiplegtDYN``.
+   ``drop_larger_lower=True`` drops every group whose treatment changes more
+   than once, so a binary ``0 -> 1 -> 0`` group is removed. R's default drops
+   only the periods after a group's treatment has been both above and below
+   its first-period value, which never happens with binary treatment, so R
+   keeps such groups. ``drop_larger_lower=False`` turns off the multi-switch
+   filter so that such groups are kept; it emits a warning about the
+   analytical standard error for multi-switch groups. Python's other sample
+   rules still apply (see the panel requirements below).
 
 The remaining staggered estimators in diff-diff (:class:`~diff_diff.CallawaySantAnna`,
 :class:`~diff_diff.SunAbraham`, :class:`~diff_diff.ImputationDiD`,
@@ -107,11 +124,10 @@ assumption) also support non-absorbing treatment.
 - This is a documented deviation from R ``DIDmultiplegtDYN``, which
   supports unbalanced panels with missing-treatment-before-first-switch
   handling. **Workaround:** pre-process your panel to back-fill the
-  baseline (or drop late-entry groups before fitting), or use R until
-  this restriction is lifted. See the
-  ``Note (deviation from R DIDmultiplegtDYN)`` block in
-  ``docs/methodology/REGISTRY.md`` for the rationale and the exact
-  defensive guards that make terminal missingness safe.
+  baseline (or drop late-entry groups before fitting), or use R. The
+  ``Note (deviation from R DIDmultiplegtDYN)`` in the :doc:`Methodology Registry </methodology/REGISTRY>` gives the
+  rationale and the exact defensive guards that make terminal missingness
+  safe.
 
 **References:**
 
@@ -226,7 +242,8 @@ Per-period decomposition::
             f"({cell['n_10_t']} joiners, {cell['n_00_t']} stable_0 controls)"
         )
 
-Multiplier bootstrap inference::
+Multiplier bootstrap inference (the ``Note (bootstrap inference surface)`` in the
+:doc:`Methodology Registry </methodology/REGISTRY>` gives the full contract)::
 
     est = ChaisemartinDHaultfoeuille(
         n_bootstrap=999, bootstrap_weights="rademacher", seed=42,
@@ -238,8 +255,7 @@ Multiplier bootstrap inference::
     # When n_bootstrap > 0, the top-level overall_*/joiners_*/leavers_*
     # p-value and conf_int fields hold percentile-based bootstrap
     # inference (not normal-theory recomputations from the bootstrap SE).
-    # The t-stat is computed from the SE in both cases. See REGISTRY.md
-    # `Note (bootstrap inference surface)` for the full contract.
+    # The t-stat is computed from the SE in both cases.
     print(f"Top-level p-value (bootstrap): {results.p_value:.4f}")
     print(f"Top-level CI (bootstrap):     {results.conf_int}")
     print(f"bootstrap_results.overall_se: {results.bootstrap_results.overall_se:.3f}")

@@ -305,7 +305,7 @@ ChaisemartinDHaultfoeuille(
     seed: int | None = None,
     placebo: bool = True,                        # Auto-compute single-lag placebo
     twfe_diagnostic: bool = True,                # Auto-compute Theorem 1 TWFE decomposition
-    drop_larger_lower: bool = True,              # Drop multi-switch groups (matches R DIDmultiplegtDYN)
+    drop_larger_lower: bool = True,              # Drop whole multi-switch groups (R DIDmultiplegtDYN keeps binary on-off groups)
     by_path: int | None = None,                  # Top-k per-path event study; requires drop_larger_lower=False, L_max>=1; supports binary or integer-coded discrete D (D in Z); composes with survey_design (analytical TSL + replicate-weight; multiplier bootstrap n_bootstrap>0 still gated under survey) and heterogeneity (per-path predict_het, mirrors R did_multiplegt_dyn(..., by_path, predict_het); composes with placebo=True for per-path placebo predict_het on backward horizons — survey_design + placebo + heterogeneity warns and falls back to forward-horizon-only heterogeneity until the pre-period cell allocator is derived); mutex with paths_of_interest
     paths_of_interest: list[tuple[int, ...]] | None = None,  # User-specified path subset, alternative to by_path=k (Python-only API; mutex with by_path; composes with survey_design, heterogeneity, and placebo same as by_path=k)
     rank_deficient_action: str = "warn",         # Used by TWFE diagnostic OLS

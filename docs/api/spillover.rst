@@ -58,8 +58,8 @@ SpilloverDiDResults
 Results container with per-ring spillover-effect table.
 
 Inference df: ``df_convention`` echoes the estimator's knob and ``inference_df``
-the df the reported t / p / CI used (``G - 1`` on the clustered lanes under the
-4.0 default, the residual df under ``"residual"`` and on ``cluster=False`` /
+the df the reported t / p / CI used (``G - 1`` on the clustered lanes by
+default, the residual df under ``"residual"`` and on ``cluster=False`` /
 Conley fits, ``None`` under ``"normal"``; the survey design df takes precedence).
 
 .. autoclass:: diff_diff.SpilloverDiDResults
@@ -165,361 +165,350 @@ Estimator Comparison
      - ``D=0`` (untreated)
      - N/A (single stage)
    * - Conley spatial-HAC SE
-     - Yes (Wave D GMM-corrected sandwich)
-     - Not yet supported
+     - Yes (GMM-corrected sandwich)
+     - No
      - Yes
    * - Cluster-robust SE
-     - Yes (HC1 + CR1, Wave D GMM-corrected sandwich)
+     - Yes (HC1 + CR1, GMM-corrected sandwich)
      - Yes (GMM sandwich + clusters)
      - Yes
 
-Restrictions and follow-ups
----------------------------
+Variance estimation
+-------------------
 
-The current implementation has the following documented restrictions
-and planned follow-up enhancements:
+Stage-2 standard errors include the Gardner GMM correction for the
+uncertainty of the stage-1 fixed-effect estimates. It applies on all three
+variance paths (the default CR1 clustered at ``unit`` or at an explicit
+``cluster=``, HC1 via ``cluster=False``, and Conley) and in both
+``event_study=False`` and ``event_study=True`` modes. The influence function
+is ``psi_i = gamma_hat' * X_{10,i} * eps_{10,i} - X_{2,i} * eps_{2,i}`` with
+``gamma_hat = (X_10' X_10)^{-1} (X_1' X_2)``. The unscaled meat is
+``Psi' K Psi``, where ``K`` is the path-dependent kernel matrix (identity for
+HC1, block-indicator for cluster). The Conley meat is
+``meat_spatial + meat_serial``: the spatial kernel within each period, plus,
+when ``conley_lag_cutoff = L > 0``, within-unit Bartlett terms
+``1 - |t-s|/(L+1)`` for ``0 < |t-s| <= L`` (skipped at ``L = 0``), where
+``t`` and ``s`` are positions in the sorted list of observed periods, not
+raw period labels. The Conley path does not cluster by default; without a
+survey design, an explicit ``cluster=`` multiplies the spatial kernel by
+``1{cluster_i = cluster_j}``, so only same-cluster pairs within a period
+contribute (the serial term is unchanged). Without a
+survey design, HC1 scales it by ``n / (n - p_2)`` and CR1 by
+``G / (G - 1) * (n - 1) / (n - p_2)`` (``n`` observations, ``p_2`` stage-2
+columns, ``G`` clusters); the Conley path applies no finite-sample
+multiplier. A saturated stage-2 design (``n - p_2 <= 0``) gives NaN
+inference with a warning. The survey paths are described under
+`Survey designs`_. The variance is a
+documented synthesis of Butts (2021) Section 3.1, Gardner (2022) Section 4
+and Conley (1999); no reference software combines all three ingredients.
+The correction leaves the point estimates unchanged; it changes the
+estimated covariance and every inference quantity derived from it (standard
+errors, t-statistics, p-values and confidence intervals).
 
-- **Gardner GMM first-stage correction at stage 2** — SHIPPED in Wave D.
-  Stage-2 variance now applies the influence-function-based correction
-  for stage-1 FE estimation uncertainty across all three ``vcov_type``
-  paths (the default CR1 at ``unit`` since 4.0 or an explicit ``cluster=``,
-  HC1 via ``cluster=False``, Conley) on both ``event_study=False`` AND
-  ``event_study=True``. The IF formula is
-  ``psi_i = gamma_hat' * X_{10,i} * eps_{10,i} - X_{2,i} * eps_{2,i}``
-  with ``gamma_hat = (X_10' X_10)^{-1} (X_1' X_2)``; the meat is
-  ``Psi' K Psi`` where ``K`` is the path-dependent kernel matrix
-  (identity for HC1, block-indicator for cluster, spatial kernel for
-  Conley). Documented synthesis of Butts (2021) Section 3.1 + Gardner
-  (2022) Section 4 + Conley (1999); no reference software combines all
-  three ingredients. Point estimates unchanged; SE values shift upward
-  by 1-few percent depending on first-stage residual variance.
-- **Event-study mode** — ``event_study=True`` is SHIPPED in Wave C.
-  The per-event-time × ring decomposition (Butts Section 5 / Table 2)
-  emits per-event-time direct effects ``tau_k`` and per-(ring,
-  event-time) spillover effects ``delta_jk`` as a ``att_dynamic``
-  DataFrame plus MultiIndex ``spillover_effects``. The
-  ``event_study_effects: Dict[int, Dict]`` alias mirrors
-  ``TwoStageDiD``'s schema for ``plot_event_study`` consumption (the
-  plotter reads the ``reference_period`` attribute, else the row's
-  ``is_reference`` key; since 4.0 the reference row carries
-  ``is_reference: True`` and no ``n_obs``, and the event-study frames a
-  boolean ``is_reference`` column with NaN ``n_obs`` there - [M-093]).
-  ``to_dataframe(level='event_study')`` returns the unified
-  ``EVENT_STUDY_SCHEMA`` table of the direct effects (``level='simple'``,
-  the default, is the one-row headline frame; an aggregate-mode fit
-  raises). ``DiagnosticReport`` routing for
-  ``SpilloverDiDResults`` is wired: parallel-trends (event-study on
-  the direct-effect dynamics), design-effect, and heterogeneity apply;
-  Goodman-Bacon is excluded (spillover identifies off far-away
-  controls, not TWFE 2x2 comparisons). Reference
-  period ``-1 - anticipation`` (TwoStageDiD parity). ``horizon_max``
-  bins event-times into endpoint pools (no row drop — divergence
-  from TwoStageDiD's filtering semantic, intentional per
-  ``feedback_no_silent_failures``). ``horizon_max`` must be ``>=1`` or
-  ``None`` under ``event_study=True``; ``horizon_max=0`` is rejected
-  (the single bin ``k=0`` leaves no event-time pair to anchor the
-  reference period — for a single aggregate effect, use
-  ``event_study=False`` instead). Scalar ``att`` becomes a
-  share-weighted average of post-treatment ``tau_k`` with SE
-  from linear-combination inference on the post-treatment vcov block.
-  Per-event-time SEs apply the Wave D Gardner GMM first-stage
-  uncertainty correction (see the "Gardner GMM first-stage correction"
-  entry above). Wave E.1 amendment: when ``survey_design=`` is supplied,
-  the per-horizon shares are **survey-weight totals** rather than raw
-  observation counts (``share_k = sum_i w_i * 1{K_direct_i = k AND
-  treated_i = 1}``); the same vector enters both the ``att`` point
-  estimate and ``Var(att) = w' V_subset w``. Without this, the
-  lincom would mix unweighted aggregation shares with weighted WLS
-  horizon coefficients and target the wrong estimand. See the registry
-  "Variance (Wave E.1)" subsection for the full survey-aggregation
-  contract.
-- **Survey-design integration (Wave E.1 — HC1 / CR1 via Binder TSL).**
-  SHIPPED in Wave E.1. ``survey_design=`` is now supported on
-  ``vcov_type ∈ {"hc1"}`` and CR1 (``cluster=<col>``) paths.
+Event-study mode
+----------------
 
-  .. note::
+``event_study=True`` runs the per-event-time × ring decomposition (Butts
+Section 5 / Table 2). It returns per-event-time direct effects ``tau_k`` and
+per-(ring, event-time) spillover effects ``delta_jk`` as an ``att_dynamic``
+DataFrame plus a MultiIndex ``spillover_effects``. The
+``event_study_effects: Dict[int, Dict]`` alias mirrors ``TwoStageDiD``'s
+schema for ``plot_event_study`` (the plotter reads the ``reference_period``
+attribute, else the row's ``is_reference`` key; the reference row carries
+``is_reference: True`` and no ``n_obs``, and the event-study frames carry a
+boolean ``is_reference`` column with NaN ``n_obs`` on that row).
+``to_dataframe(level='event_study')`` returns the unified
+``EVENT_STUDY_SCHEMA`` table of the direct effects (``level='simple'``, the
+default, is the one-row headline frame; an aggregate-mode fit raises).
 
-     Wave E.1 composes Gerber (2026, arXiv:2605.04124) Proposition 1 —
-     Binder Taylor Series Linearization for IF representations of smooth
-     functionals; explicitly derived for TwoStageDiD in the paper's
-     Appendix — with the Wave D Gardner GMM first-stage uncertainty
-     correction (Butts 2021 §3.1 + Gardner 2022 §4) applied to
-     SpilloverDiD's ring-indicator stage-2 design. The composition is
-     mechanical: SpilloverDiD's per-obs IF
-     ``psi_i = gamma_hat' * X_{10,i} * eps_{10,i} - X_{2,i} * eps_{2,i}``
-     is aggregated to PSU level, then passed to the audited Binder TSL
-     meat helper. Survey weights enter via Hájek normalization at the
-     gamma_hat solve, eps construction, and bread inversion. Degrees of
-     freedom for the t-distribution lookup use
-     ``ResolvedSurveyDesign.df_survey`` (4-way branch: PSU+strata →
-     ``n_PSU - n_strata``; PSU only → ``n_PSU - 1``; strata only →
-     ``n_obs - n_strata``; neither → ``n_obs - 1``). No reference
-     software combines all ingredients.
+``DiagnosticReport`` supports ``SpilloverDiDResults``: parallel trends (an
+event-study test on the direct-effect dynamics), design effect and
+heterogeneity apply. Goodman-Bacon is excluded, because spillover
+identifies off far-away controls, not TWFE 2x2 comparisons.
 
-  Restrictions:
+The reference period is ``-1 - anticipation``, as in ``TwoStageDiD``.
+``horizon_max`` bins event times into endpoint pools instead of dropping
+rows, unlike ``TwoStageDiD``'s filtering, so no observations are silently
+lost. Under ``event_study=True``, ``horizon_max`` must be ``None`` or at
+least ``1 + anticipation``, so that the reference period falls inside the
+binning window ``[-horizon_max, +horizon_max]``; otherwise ``fit()`` raises
+``ValueError``. In particular ``horizon_max=0`` is rejected, because the
+single bin ``k = 0`` leaves no event-time pair to anchor the reference
+period (for a single aggregate effect, use ``event_study=False``).
 
-  - Replicate-weight variance (BRR / Fay / JK1 / JKn / SDR) raises
-    ``NotImplementedError``; per Gerber (2026) Appendix A, the
-    IF-reweighting shortcut does not apply because ``gamma_hat`` is
-    weight-sensitive — follow-up requires per-replicate full re-fit.
-  - Singleton-stratum ``lonely_psu="remove"`` with all strata singletons
-    saturates ``df_survey = 0`` and the meat helper NaN-fails; SE /
-    t-stat / p-value / CI all NaN-propagate (no silent fallback to HC1).
-  - ``cluster=<col> + survey_design.psu`` with **different groupings**
-    emits a ``UserWarning`` and uses PSU as the cluster (mirrors
-    ``TwoStageDiD._resolve_effective_cluster``). When the two groupings
-    are identical, no warning fires; PSU still takes precedence
-    (inference is unchanged either way).
-  - ``SurveyDesign.subpopulation()`` and warn-and-drop full-design
-    retention SHIPPED in Wave E.3 — see "Survey-design integration
-    (Wave E.3)" entry below.
-- **Survey-design integration (Wave E.2 — Conley × survey via
-  stratified-Conley sandwich on PSU totals).** SHIPPED in Wave E.2.
-  ``vcov_type="conley" + survey_design=`` is now supported via a
-  per-stratum Conley sandwich applied to PSU-aggregated Wave D Gardner
-  GMM influence functions.
+The scalar ``att`` is a share-weighted average of the post-treatment
+``tau_k``, with its SE from linear-combination inference on the
+post-treatment block of the variance matrix. The weights are
+``a_k = s_k / sum_j s_j``, summing over the post-treatment horizons
+included in the fit, where ``s_k`` is the number of stage-2 estimation-sample
+observations in the horizon-``k`` direct-effect column. Horizons are the
+**binned** direct event times, so with ``horizon_max`` an endpoint bin pools
+every event time beyond it. Per-event-time SEs include the GMM first-stage
+correction described above. When ``survey_design=`` is supplied, ``s_k`` is
+a **survey-weight total** rather than a raw observation count
+(``s_k = sum_i w_i * 1{observation i is in the horizon-k direct column}``,
+over the same sample), and the same
+normalized vector ``a`` enters both the ``att`` point estimate
+(``att = a' tau``) and ``Var(att) = a' V_subset a``. Without this, the linear
+combination would mix unweighted aggregation shares with weighted WLS
+horizon coefficients and target the wrong estimand. The *SpilloverDiD*
+section of the :doc:`Methodology Registry </methodology/REGISTRY>` gives
+the full survey-aggregation contract.
 
-  .. note::
+Survey designs
+--------------
 
-     Wave E.2 composes Conley (1999) spatial-HAC with Gerber (2026,
-     arXiv:2605.04124) Proposition 1 Binder TSL (the Wave E.1 foundation)
-     and the Wave D Gardner GMM first-stage uncertainty correction
-     (Butts 2021 §3.1 + Gardner 2022 §4) applied to SpilloverDiD's
-     ring-indicator stage-2 design. The composition is **panel-aware** —
-     it preserves the library's existing ``conley_lag_cutoff = 0``
-     semantic ("within-period spatial only, exclude cross-period pairs")
-     by looping over periods and aggregating Psi to PSU totals WITHIN
-     each period (not over the whole panel). For each period ``t``,
-     ``S_psu_t[g] = sum_{i in PSU g, time t} psi_i``; per-PSU centroids
-     are panel-constant (mean of per-observation ``conley_coords``);
-     for each stratum the within-stratum sandwich is
-     ``M_h_t = (1 - f_h) * n_h/(n_h-1) * sum_{j,k in PSUs_h}
-     K(d(centroid_j, centroid_k) / cutoff) *
-     (S_psu_t[j] - S_bar_h_t)(S_psu_t[k] - S_bar_h_t)'``, where K is the
-     Bartlett kernel (SpilloverDiD currently exposes Bartlett only and
-     hardcodes it at the fit-call site; the survey helper's ``kernel``
-     parameter can also take ``"uniform"``, but exposing that on the
-     SpilloverDiD constructor is a separate follow-up). Cross-stratum
-     kernel weights are exactly zero by sampling design (strata are
-     exact independence partitions). Total meat is ``sum_t sum_h M_h_t``.
-     Cross-period spatial pairs are excluded by construction. No
-     reference software combines all three ingredients on a two-stage
-     influence function.
+``survey_design=`` is supported with HC1, CR1 (``cluster=<col>``) and Conley
+variance. Replicate-weight designs are not supported (see `Limitations`_).
 
-  Reduction semantics:
+HC1 and CR1 (Binder linearization)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-  - Per-period sum invariant: ``sum_t`` of per-period within-stratum
-    stratified-Conley sandwiches on per-period PSU totals. Pinned at
-    ``tests/test_spillover.py::TestSpilloverDiDWaveE2ConleySurveyDesign::test_b_panel_aware_per_period_sum_invariant``
-    (pure unit test on the orchestrator + helper composition).
-  - Single stratum (H = 1, FPC = inf): reduces to ``sum_t`` plain
-    Conley sandwich on per-period PSU totals (NOT on time-collapsed
-    PSU totals — the per-period loop preserves ``lag_cutoff = 0``
-    semantics).
-  - All PSUs singleton + ``lonely_psu="remove"``: ``df_survey = 0`` and
-    the stratified-Conley meat NaN-fails (matches Wave E.1 saturation
-    behaviour, with ``UserWarning`` template "Wave E.2 stratified-Conley
-    sandwich: df_survey = 0...").
+.. note::
 
-  Restrictions:
+   This path composes Gerber (2026, arXiv:2605.04124) Proposition 1 -
+   Binder Taylor series linearization for influence-function representations
+   of smooth functionals, explicitly derived for TwoStageDiD in the paper's
+   Appendix - with the GMM first-stage correction (Butts 2021 §3.1 +
+   Gardner 2022 §4) applied to SpilloverDiD's ring-indicator stage-2 design.
+   The composition is mechanical: SpilloverDiD's per-observation influence
+   function ``psi_i = gamma_hat' * X_{10,i} * eps_{10,i} - X_{2,i} * eps_{2,i}``
+   is aggregated to PSU level and passed to the Binder linearization meat.
+   Survey weights ``w_i`` enter three places: the ``gamma_hat`` solve,
+   ``gamma_hat = (X_10' W X_10)^{-1} (X_1' W X_2)``; both residual terms of
+   ``psi_i`` (``w_i * eps_{10,i}`` and ``w_i * eps_{2,i}``), before PSU
+   aggregation; and the bread ``(X_2' W X_2)^{-1}``. Degrees of freedom for
+   the t-distribution use ``ResolvedSurveyDesign.df_survey`` (PSU + strata →
+   ``n_PSU - n_strata``; PSU only → ``n_PSU - 1``; strata only →
+   ``n_obs - n_strata``; neither → ``n_obs - 1``). No reference software
+   combines all these ingredients.
 
-  - Replicate-weight variance (BRR / Fay / JK1 / JKn / SDR) raises
-    ``NotImplementedError`` (inherits Wave E.1 gate; per-replicate refit
-    is separate follow-up scope).
-  - ``cluster=<col> + survey_design.psu + vcov_type="conley"``:
-    ``cluster=<col>`` is coerced to PSU per Wave E.1's warn-and-use-PSU
-    pattern; the Conley cluster product kernel becomes a no-op after
-    PSU aggregation.
-  - The LinearRegression-side ``vcov_type="conley" + survey_design=``
-    gate at ``diff_diff/linalg.py`` remains a separate roadmap (not Wave E)
-    — weighted spatial-HAC under probability sampling is an open
-    methodological question; no canonical extension of Conley (1999) exists
-    for the combination.
-  - DiagnosticReport routing for ``SpilloverDiDResults(vcov_type="conley",
-    survey_design=)`` is queued for a follow-up (the
-    ``_APPLICABILITY`` / ``_PT_METHOD`` wiring must register the new
-    combination first).
-- **Survey-design integration (Wave E.2 follow-up —
-  ``conley_lag_cutoff > 0`` panel-block composition).** SHIPPED in
-  Wave E.2 follow-up. ``vcov_type="conley" + conley_lag_cutoff > 0 +
-  survey_design=`` is now supported by adding a within-PSU serial
-  Bartlett HAC term to the Wave E.2 spatial sandwich, **provided the
-  survey design has an effective PSU** (either explicit
-  ``survey_design.psu`` or a ``cluster=<col>`` argument that gets
-  injected as the effective PSU per Wave E.1's
-  ``_inject_cluster_as_psu`` routing). No-effective-PSU survey designs
-  (weights-only / strata-only WITHOUT a cluster fallback) raise
-  ``NotImplementedError`` at ``SpilloverDiD.fit`` post-resolution —
-  see the Restrictions list below.
+Behaviour:
 
-  .. note::
+- When every stratum is a singleton and ``lonely_psu="remove"``,
+  ``df_survey`` saturates at 0 and the variance cannot be computed: SE,
+  t-stat, p-value and CI are all NaN (no silent fallback to HC1).
+- ``cluster=<col>`` with a ``survey_design.psu`` that groups observations
+  **differently** emits a ``UserWarning`` and uses the PSU as the cluster
+  (as ``TwoStageDiD`` does). When the two groupings are identical, no
+  warning fires; the PSU still takes precedence, and inference is unchanged
+  either way.
+- Subpopulation designs and rows dropped with a warning keep the full
+  survey design; see `Subpopulations and dropped rows`_.
 
-     Wave E.2 follow-up composes Wave E.2's panel-aware stratified-Conley
-     spatial sandwich with within-PSU serial Bartlett HAC over time
-     (Newey-West 1987 form, kernel weights ``1 - |t-s|/(L+1)`` for
-     ``|t-s| <= L, t != s``). The composition is
-     ``meat = meat_spatial + meat_serial`` with disjoint index sets,
-     exactly matching the no-survey panel-block decomposition at
-     ``diff_diff.conley._compute_conley_meat`` (Conley 1999 + Newey-West
-     1987 separable form, NOT Driscoll-Kraay 2D-HAC). For each stratum
-     ``h``: ``meat_serial_h = FPC_h_panel * sum_{g in stratum h}
-     sum_{|t-s| <= L, t != s, both periods present for PSU g}
-     K_serial(|t-s|/(L+1)) * S_centered_t[g] @ S_centered_s[g]'`` where
-     ``S_centered_t[g] = S_psu_t[g] - S_bar_h(g)_t`` is per-period
-     within-stratum centered (Binder TSL form — matches the spatial
-     helper's centering exactly), and ``|t-s|`` uses panel-wide dense
-     time codes (matches ``conley.py:940`` documented R deviation that
-     mirrors R ``conleyreg``). Serial Bartlett kernel is hardcoded
-     regardless of ``conley_kernel`` (mirrors ``conley.py:951-965``;
-     ``conley_kernel`` governs spatial kernel only). FPC for serial uses
-     panel-wide ``n_h_panel = |unique PSUs in stratum h across active
-     sample|``, NOT per-period ``n_h_t`` (the serial sum is a PANEL-level
-     construct; standalone Newey-West composition on stratified clusters,
-     deliberately NOT by analogy to the cross-sectional Wave E.2 spatial
-     FPC convention). No reference software combines panel-block Conley +
-     Binder TSL + Gardner GMM correction on a two-stage influence
-     function.
+Conley spatial HAC with a survey design
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-  Reduction semantics:
+``vcov_type="conley"`` with ``survey_design=`` uses a per-stratum Conley
+sandwich applied to PSU-aggregated influence functions (which include the
+GMM first-stage correction).
 
-  - ``conley_lag_cutoff = 0`` or ``None``: **bit-identical** to shipped
-    Wave E.2 ATT and scalar SE (orchestrator skips the serial helper
-    invocation when ``L = 0`` so meat_serial does not contribute; the
-    test_a2 mock-spy independently asserts the helper isn't invoked).
-  - ``conley_time is None`` or ``T = 1``: serial helper short-circuits to
-    zero meat (no cross-period pairs possible).
-  - Single stratum (H = 1, FPC = inf) with ``L > 0``: serial reduces to
-    Newey-West Bartlett HAC on per-period within-stratum-CENTERED per-PSU
-    score sequences (NOT raw scores — Binder TSL centering is retained at
-    H=1 because the survey path always subtracts the per-period stratum
-    mean before the kernel application; the panel-wide ``G/(G-1)``
-    survey factor replaces FPC).
-  - Bandwidth → 0 with ``L > 0``: spatial reduces to per-period
-    within-stratum HC sandwich; serial term unchanged (separable form).
-  - All PSUs singleton + ``lonely_psu="remove"`` with ``L > 0``: meat
-    NaN-fails on the saturation diagnostic (template "Wave E.2
-    stratified-Conley sandwich" covers both spatial-only and panel-block
-    cases).
+.. note::
 
-  Centering asymmetry vs no-survey reference:
+   This composes Conley (1999) spatial HAC with the Binder linearization of
+   Gerber (2026, arXiv:2605.04124) Proposition 1 and the GMM first-stage
+   correction (Butts 2021 §3.1 + Gardner 2022 §4) on SpilloverDiD's
+   ring-indicator stage-2 design. The composition is **panel-aware**: it
+   preserves the library's ``conley_lag_cutoff = 0`` meaning ("within-period
+   spatial only, exclude cross-period pairs") by looping over periods and
+   aggregating Psi to PSU totals WITHIN each period (not over the whole
+   panel). For each period ``t``,
+   ``S_psu_t[g] = sum_{i in PSU g, time t} psi_i``; per-PSU centroids are
+   panel-constant (mean of per-observation ``conley_coords``); for each
+   stratum the within-stratum sandwich is
+   ``M_h_t = (1 - f_h_t) * n_h_t/(n_h_t-1) * sum_{j,k in PSUs_h}
+   K(d(centroid_j, centroid_k) / cutoff) *
+   (S_psu_t[j] - S_bar_h_t)(S_psu_t[k] - S_bar_h_t)'``, where ``n_h_t`` is
+   the number of PSUs of stratum ``h`` observed in period ``t``,
+   ``f_h_t = n_h_t / N_h`` its sampling fraction (zero without an FPC), and
+   K is the Bartlett kernel (SpilloverDiD uses the Bartlett kernel only).
+   With ``lonely_psu="adjust"``, a singleton stratum contributes its score
+   centered at the period mean over all PSUs, with no FPC factor.
+   Cross-stratum kernel weights are exactly zero by sampling design (strata
+   are exact independence partitions). Total meat is ``sum_t sum_h M_h_t``.
+   Cross-period spatial pairs are excluded by construction. No reference
+   software combines all three ingredients on a two-stage influence
+   function.
 
-  - The no-survey panel-block path at ``conley.py:949-965`` uses RAW
-    scores for the serial term (no centering) because it assumes
-    ``E[scores] = 0`` under correct specification. The survey-weighted
-    Binder TSL form estimates the within-stratum mean and centers
-    explicitly (textbook stratified-cluster sandwich); raw scores in the
-    survey case would inflate variance by twice the squared per-period
-    stratum mean and would NOT reduce to the cross-sectional Wave E.2
-    form at ``lag = 0``.
+Reduction properties:
 
-  Restrictions:
+- Per-period sum: the meat is ``sum_t`` of per-period within-stratum
+  stratified-Conley sandwiches on per-period PSU totals.
+- Single stratum (H = 1, FPC = inf): reduces to ``sum_t`` of
+  ``G_t / (G_t - 1)`` times the Conley sandwich on per-period PSU totals
+  centered at their period mean, where ``G_t`` is the number of PSUs in
+  period ``t`` (per-period totals, NOT time-collapsed PSU totals - the
+  per-period loop preserves the ``conley_lag_cutoff = 0`` meaning).
+- All PSUs singleton + ``lonely_psu="remove"``: ``df_survey = 0`` and the
+  variance is NaN, as on the HC1 / CR1 path; a ``UserWarning`` reports
+  ``df_survey = 0``.
 
-  - **Requires an effective PSU** — either explicit ``survey_design.psu``
-    OR ``cluster=<col>`` injected as the effective PSU per Wave E.1's
-    ``_inject_cluster_as_psu``. No-effective-PSU survey designs
-    (weights-only / strata-only WITHOUT a cluster fallback) raise
-    ``NotImplementedError`` post-resolution at ``SpilloverDiD.fit``
-    because the pseudo-PSU = obs-index fallback would silently zero
-    the serial sum (each pseudo-PSU appears in exactly one period).
-    Tracked as a follow-up in ``DEFERRED.md``.
-  - Replicate-weight variance (BRR / Fay / JK1 / JKn / SDR) raises
-    ``NotImplementedError`` (inherits Wave E.1 gate).
-  - DiagnosticReport routing for the panel-block case is queued for the
-    same Wave F follow-up as the Wave E.2 cross-sectional case.
-- **Survey-design integration (Wave E.3 — `SurveyDesign.subpopulation()`
-  / warn-and-drop full-design retention via zero-pad scores).** SHIPPED
-  in Wave E.3. ``SurveyDesign.subpopulation()``-derived designs AND
-  warn-and-drop fits now preserve the full-domain resolved survey
-  design: ``n_psu`` / ``n_strata`` / ``df_survey`` and the Binder TSL
-  per-stratum centering reflect the FULL domain rather than the
-  post-``finite_mask`` fit sample.
+Behaviour:
 
-  .. note::
+- ``cluster=<col>`` together with ``survey_design.psu`` is coerced to the
+  PSU, by the same warn-and-use-PSU rule as the HC1 / CR1 path; the Conley
+  cluster product kernel then has no effect after PSU aggregation.
 
-     Wave E.3 adopts the canonical zero-pad convention from R
-     ``survey::svyrecvar`` applied to a ``subset()`` design (Lumley
-     2010 §2.5 "Domains and subpopulations") — the same convention
-     already established in ``diff_diff/imputation.py:2175-2183``
-     (PreTrendsImputation lead regression) and
-     ``diff_diff/prep.py:1401-1432`` (DCDH cell variance). The
-     ``gamma_hat`` / ``Psi`` construction stays on SURVEY-FINITE-MASK
-     inputs (``X_1_sparse_fit``, ``X_10_sparse_fit``, ``eps_10_fit``
-     built on ``survey_finite_mask = finite_mask & survey_weights > 0``;
-     ``X_2_kept_gamma``, ``eps_2_fit_gamma``,
-     ``survey_weights_fit_gamma`` projected from the fit-sample frame
-     down to ``survey_finite_mask``) so the drop-first stage-1 FE
-     column space excludes zero-weight subpop rows — critical because
-     ``_build_butts_fe_design_csr`` re-factorizes inputs via
-     ``pd.factorize`` and drops the first unit / time code; including
-     zero-weight subpop rows in the factorize input would change which
-     unit/time code sorts first and silently shift ``gamma_hat``. The full-domain zero-pad
-     invariant is delivered by a new optional
-     ``score_pad_mask=survey_finite_mask`` kwarg on
-     ``_compute_gmm_corrected_meat``, where
-     ``survey_finite_mask = finite_mask & (survey_weights > 0)``
-     under the survey path (= ``finite_mask`` on the no-survey
-     path). The survey-path subset removes zero-weight subpop rows
-     from the FE basis-construction sample so the drop-first
-     identification is invariant to which units the subpop mask
-     excluded; warn-and-dropped rows (NaN ``y_tilde``) are also
-     excluded since ``finite_mask`` is False for them. The helper
-     zero-pads the resulting survey-finite-mask ``Psi`` back to
-     full panel length AFTER construction but BEFORE kernel dispatch
-     via ``Psi_padded[score_pad_mask] = Psi``. Kernel-dispatch arrays
-     (``cluster_ids``, ``conley_coords``, ``conley_time``,
-     ``conley_unit``, ``resolved_survey``) are passed at FULL
-     length so the meat helpers (Binder TSL / stratified-Conley /
-     serial Bartlett) see the full-domain PSU / strata / centroid
-     / time geometry. The stage-2 OLS solve still runs on
-     fit-sample-aligned ``X_2_kept`` / ``y_tilde_fit`` (active
-     sample). No reference software combines all four ingredients
-     (Conley + Binder TSL + Gardner GMM + R
-     ``svyrecvar``-style zero-pad) on a two-stage influence function.
+Conley with serial correlation (``conley_lag_cutoff > 0``)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-  Reduction semantics:
+``vcov_type="conley"`` with ``conley_lag_cutoff > 0`` and ``survey_design=``
+adds a within-PSU serial Bartlett HAC term to the spatial sandwich above,
+**provided the survey design has an effective PSU**: either an explicit
+``survey_design.psu`` or a ``cluster=<col>`` argument, which is then used as
+the PSU. Survey designs without an effective PSU (weights-only or
+strata-only, with no ``cluster=``) raise ``NotImplementedError``; see
+`Limitations`_.
 
-  - When ``finite_mask.all() == True`` AND all weights ``> 0`` (no
-    zero-pad needed): bit-identical to shipped Wave E.2 /
-    E.2-follow-up baseline.
-  - A2 invariant: warn-and-drop and subpopulation drops are treated
-    identically (both apply the zero-pad mechanism).
-  - Subpopulation parity vs upstream-subset: ``df_survey`` matches the
-    full domain (``n_psu_full - n_strata_full``) regardless of how
-    many rows the subpopulation mask excludes. SE may differ from
-    ``fit(data[mask], ..., survey_design=plain_design)`` by design
-    (subpopulation retains zero-padded PSU geometry; subset drops
-    PSUs entirely).
+.. note::
 
-  Restrictions:
+   The spatial sandwich is combined with within-PSU serial Bartlett HAC over
+   time (Newey-West 1987 form, kernel weights ``1 - |t-s|/(L+1)`` for
+   ``|t-s| <= L, t != s``). The composition is
+   ``meat = meat_spatial + meat_serial`` with disjoint index sets, exactly
+   matching the library's no-survey panel-block Conley decomposition
+   (Conley 1999 + Newey-West 1987 separable form, NOT Driscoll-Kraay
+   2D-HAC). For each stratum ``h``: ``meat_serial_h = FPC_h_panel *
+   sum_{g in stratum h} sum_{|t-s| <= L, t != s, both periods present for
+   PSU g} K_serial(|t-s|/(L+1)) * S_centered_t[g] @ S_centered_s[g]'``,
+   where ``S_centered_t[g] = S_psu_t[g] - S_bar_h(g)_t`` is centered within
+   stratum per period (the Binder linearization form, the same centering as
+   the spatial term), and ``|t-s|`` uses panel-wide dense time codes (the
+   documented R deviation that mirrors R ``conleyreg``). The serial kernel
+   is always Bartlett, as in the no-survey panel-block path. The FPC for the
+   serial term uses the panel-wide ``n_h_panel = |unique PSUs in stratum h
+   across the full design|`` (PSUs with zero scores after a subpopulation
+   restriction or dropped rows still count), NOT the per-period ``n_h_t``:
+   ``FPC_h_panel = (1 - n_h_panel / N_h) * n_h_panel / (n_h_panel - 1)``,
+   with sampling fraction ``n_h_panel / N_h`` set to zero when no FPC is
+   supplied. A single-PSU stratum gets no FPC factor: it contributes no
+   serial term under ``lonely_psu="remove"`` or ``"certainty"``, and under
+   ``"adjust"`` its scores are centered at the panel-wide PSU mean and
+   added unscaled. The serial sum is
+   a PANEL-level construct (a standalone Newey-West composition on stratified
+   clusters, deliberately NOT by analogy to the spatial term's per-period
+   FPC). No reference software combines panel-block Conley + Binder
+   linearization + the GMM correction on a two-stage influence function.
 
-  - Replicate-weight variance + subpopulation continues to raise
-    ``NotImplementedError`` at the Wave E.1 gate
-    (``spillover.py:2400``).
-  - TwoStageDiD's analogous ``finite_mask + design-subset`` pattern at
-    ``two_stage.py:567-601`` is NOT yet adopted to Wave E.3 — separate
-    parity follow-up tracked in ``DEFERRED.md``.
-- **Count-of-treated-in-ring** — only the "nearest-treated ring"
-  specification is implemented. The "count" form re-introduces
-  functional-form dependence (paper Section 3.2 end) and is queued.
-- **Data-driven d_bar selection** — Butts (2021b) / Butts (2023) JUE
-  Insight propose cross-validation under stronger parallel-trends
-  assumptions. Not in this PR.
-- **HC2 / HC2_BM (Bell-McCaffrey / CR2) variance** — stage-2 inference
-  uses one fallback df per fit (the ``df_convention``-resolved df: t(G-1)
-  on clustered lanes by default, the residual df otherwise) rather than
-  per-coefficient DOF. ``vcov_type="hc2"`` / ``"hc2_bm"`` require
-  per-coefficient BM / CR2 DOF and raise ``NotImplementedError``.
-  Routing stage 2 through ``LinearRegression`` (which supplies the
-  per-coefficient DOF metadata) is queued.
-- **`vcov_type="classical"` (Wave D restriction)** — raises
-  ``NotImplementedError``. The Wave D Gardner GMM first-stage
-  uncertainty correction has not been derived for the classical
-  homoskedastic variance (different meat structure
-  ``sigma_hat^2 * (X_10' X_10)`` vs the Wave D IF outer product
-  ``Psi' Psi``). Use ``vcov_type="hc1"`` for heteroskedasticity-robust
-  SE with the GMM correction, or combine with ``cluster=<col>`` for
-  CR1 with the GMM correction; both apply the Wave D synthesis
-  (Butts §3.1 + Gardner §4 + Conley 1999) unconditionally.
+Reduction properties:
+
+- ``conley_lag_cutoff = 0``: identical (ATT and scalar SE) to
+  the spatial-only Conley × survey sandwich above; the serial term is
+  skipped when ``L = 0``.
+- A single period (``T = 1``): the serial term is zero (no cross-period
+  pairs are possible).
+- Single stratum (H = 1, FPC = inf) with ``L > 0``: the serial term reduces
+  to Newey-West Bartlett HAC on per-period within-stratum-CENTERED per-PSU
+  score sequences (NOT raw scores - the Binder centering is kept at H = 1
+  because the survey path always subtracts the per-period stratum mean
+  before applying the kernel; the panel-wide ``G/(G-1)`` survey factor
+  replaces the FPC).
+- Bandwidth → 0 with ``L > 0``: when distinct PSUs have distinct centroids,
+  the spatial term reduces to a per-period within-stratum HC sandwich; PSUs
+  whose centroids coincide keep kernel weight 1 at every bandwidth, so their
+  cross-products stay in the sum. The serial term is unchanged (separable
+  form).
+- All PSUs singleton + ``lonely_psu="remove"`` with ``L > 0``: the variance
+  is NaN, with the same ``df_survey = 0`` warning as the spatial-only case.
+
+Centering compared with the no-survey path: the no-survey panel-block Conley
+variance uses RAW scores for the serial term (no centering), because it
+assumes ``E[scores] = 0`` under correct specification. The survey-weighted
+Binder form centers explicitly, as the textbook stratified-cluster sandwich
+does: each PSU's period-``t`` total is centered at the mean over the PSUs of
+its stratum observed in period ``t``, the same centering as the spatial
+term. A stratum-period with fewer than two observed PSUs contributes zero to
+the serial sum. A singleton stratum under ``lonely_psu="adjust"`` is
+centered instead at the panel-wide mean of all PSU-period totals, with no
+FPC factor.
+
+Subpopulations and dropped rows
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Designs derived with ``SurveyDesign.subpopulation()``, and fits that drop
+rows with a warning, keep the full-domain survey design: ``n_psu``,
+``n_strata``, ``df_survey`` and the per-stratum centering of the Binder
+linearization reflect the FULL domain, not the rows left in the fit sample.
+
+.. note::
+
+   This adopts the zero-pad convention of R ``survey::svyrecvar`` applied to
+   a ``subset()`` design (Lumley 2010 §2.5 "Domains and subpopulations"),
+   which diff-diff also uses for the ImputationDiD pre-trend lead regression
+   and dCDH cell variances. Rows with zero survey weight and rows dropped as
+   non-finite are excluded when estimating the stage-1 fixed effects and the
+   influence function, so the stage-1 fixed-effect estimates do not depend
+   on the excluded units. The influence-function scores are then
+   zero-padded back to the full design, so the variance (Binder,
+   stratified-Conley or serial Bartlett) sees the full-domain PSU, strata,
+   centroid and time layout. The stage-2 regression runs on the active
+   sample. No reference software combines all four ingredients (Conley +
+   Binder linearization + GMM correction + ``svyrecvar``-style zero-padding)
+   on a two-stage influence function.
+
+Reduction properties:
+
+- When no rows are dropped and all weights are ``> 0`` (no zero-padding
+  needed): identical to the same fit without the zero-pad step.
+- Rows dropped with a warning and rows outside the subpopulation are treated
+  identically: both are zero-padded.
+- Subpopulation compared with subsetting the data first: ``df_survey``
+  is that of the full design (by the usual rules: ``n_psu - n_strata``,
+  ``n_psu - 1`` without strata; each observation is its own PSU when there
+  is no effective PSU), regardless of how many rows the subpopulation mask
+  excludes. The SE may differ from
+  ``fit(data[mask], ..., survey_design=plain_design)`` by design: the
+  subpopulation keeps the zero-padded PSU layout, while subsetting drops
+  PSUs entirely.
+
+Limitations
+-----------
+
+Not supported:
+
+- **Replicate-weight variance** (BRR / Fay / JK1 / JKn / SDR) raises
+  ``NotImplementedError`` on every variance path, including with
+  subpopulations. Per Gerber (2026) Appendix A, the influence-function
+  reweighting shortcut does not apply because ``gamma_hat`` is
+  weight-sensitive; correct support needs a full re-fit per replicate.
+- **``vcov_type="classical"``** raises ``NotImplementedError``. The GMM
+  first-stage correction has not been derived for the classical
+  homoskedastic variance (its meat is ``sigma_hat^2 * (X_10' X_10)``, not
+  the influence-function outer product ``Psi' Psi``). Use
+  ``vcov_type="hc1"`` for heteroskedasticity-robust SEs with the GMM
+  correction, or combine it with ``cluster=<col>`` for CR1 with the GMM
+  correction; both always apply the Butts §3.1 + Gardner §4 + Conley 1999
+  synthesis.
+- **``vcov_type="hc2"`` / ``"hc2_bm"``** (Bell-McCaffrey / CR2) raise
+  ``NotImplementedError`` at construction. Stage-2 inference uses one
+  fallback df per fit (the ``df_convention``-resolved df: t(G-1) on
+  clustered lanes by default, the residual df otherwise), while these
+  require per-coefficient BM / CR2 degrees of freedom. ``vcov_type="hc3"``
+  is not implemented for the two-stage variance either.
+- **``covariates=``** in ``fit()`` raises ``NotImplementedError``. Covariate
+  effects would have to be estimated on the untreated-and-unexposed
+  subsample at stage 1; adding them only at stage 2 would bias
+  ``tau_total`` and ``delta_j``.
+- **Conley with ``conley_lag_cutoff > 0`` and a survey design without an
+  effective PSU** (weights-only or strata-only, with no ``cluster=``) raises
+  ``NotImplementedError``: treating each observation as its own PSU would
+  silently zero the serial sum, since each such pseudo-PSU appears in
+  exactly one period.
+- **Count-of-treated rings.** Only the "nearest-treated ring" specification
+  is implemented. The "count" form re-introduces functional-form dependence
+  (paper Section 3.2, end).
+- **Data-driven d_bar selection.** Butts (2021b) / Butts (2023) JUE Insight
+  propose cross-validation under stronger parallel-trends assumptions; it is
+  not implemented.
+- **Conley × survey outside SpilloverDiD.** The generic
+  ``LinearRegression(vcov_type="conley", survey_design=...)`` raises
+  ``NotImplementedError``: weighted spatial HAC under probability sampling
+  is an open methodological question, with no canonical extension of
+  Conley (1999) for the general regression case.
+
+Data requirements
+~~~~~~~~~~~~~~~~~
+
 - **Balanced panel required** — every unit must observe every period.
   An unbalanced (unit, time) Ω₀ bipartite graph can produce disconnected
   FE components and unidentified stage-1 residuals on treated rows.

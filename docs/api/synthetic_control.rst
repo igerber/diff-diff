@@ -182,7 +182,7 @@ weights, then the final weights are re-estimated on the validation-window predic
 predictor is **re-aggregated** over each window (a separate ``dataprep`` per window, as
 ADH 2015's CV does), so it must **span both windows** — the default per-period outcome lags
 (single-period) are rejected; pass spanning covariate / multi-period ``special_predictors``
-(see ``docs/methodology/REGISTRY.md`` §SyntheticControl).
+(see the *SyntheticControl* section of the :doc:`Methodology Registry </methodology/REGISTRY>`).
 ``v_method="inverse_variance"`` uses the closed-form ``v_h = 1/Var(X_h)`` (variance over
 donors+treated; no search), applied to the **raw** predictors — it intentionally bypasses
 ``standardize`` (inverse-variance weighting *is* the unit-variance rescaling). ``v_method="custom"`` takes a user-supplied ``custom_v``
@@ -200,8 +200,8 @@ must be ``None`` unless ``v_method="cv"``.
    ``predictor_window`` / ``special_predictors`` periods to where a variable is observed.
    Predictor rows support only **equal-weight** linear combinations (``mean``, ``sum``,
    per-period lags); ADH (2010) §2.3's general weighted form ``Σ_s k_s Y_is`` with
-   arbitrary ``k_s`` (and non-linear ops such as ``median``) is not accepted in this
-   release. See ``docs/methodology/REGISTRY.md`` §SyntheticControl for all deviation labels.
+   arbitrary ``k_s`` (and non-linear ops such as ``median``) is not accepted. The
+   *SyntheticControl* section of the :doc:`Methodology Registry </methodology/REGISTRY>` lists all deviations.
 
 Example Usage
 -------------

@@ -126,7 +126,7 @@ Plotting functions and plot builders:
 Diagnostics
 -----------
 
-The diagnostic family (4.0, spec section 3.5): tools that assess a design or
+The diagnostic family: tools that assess a design or
 an identifying assumption rather than estimate a treatment effect - design
 decompositions and weight audits, placebo tests, RD plots and manipulation
 tests. Class-backed members return :class:`~diff_diff.Diagnostic`-marked

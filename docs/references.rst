@@ -52,7 +52,7 @@ Wild Cluster Bootstrap
 
 - **Davidson, R., & Flachaire, E. (2008).** "The Wild Bootstrap, Tamed at Last." *Journal of Econometrics*, 146(1), 162-169. https://doi.org/10.1016/j.jeconom.2008.08.003
 
-  Wild bootstrap for heteroskedastic regression. Cited as an ingredient — the within-cluster mean-zero requirement on the multipliers (the canonical ``η_g`` centering that makes the wild bootstrap recover heteroskedasticity-robust inference) is the analog applied within each stratum in :func:`diff_diff.bootstrap_utils.apply_stratum_centering`. The paper does NOT cover stratified-survey designs directly; the stratification extension is the library synthesis (see REGISTRY § "Note (Stute stratified survey-bootstrap calibration)").
+  Wild bootstrap for heteroskedastic regression. Cited as an ingredient — the within-cluster mean-zero requirement on the multipliers (the canonical ``η_g`` centering that makes the wild bootstrap recover heteroskedasticity-robust inference) is the analog applied within each stratum in :func:`diff_diff.bootstrap_utils.apply_stratum_centering`. The paper does NOT cover stratified-survey designs directly; the stratification extension is the library synthesis (see "Note (Stute stratified survey-bootstrap calibration)" in the :doc:`Methodology Registry </methodology/REGISTRY>`).
 
 - **Kreiss, J.-P., & Lahiri, S. N. (2012).** "Bootstrap Methods for Time Series." In *Time Series Analysis: Methods and Applications* (Vol. 30, pp. 3-26). Elsevier. https://doi.org/10.1016/B978-0-444-53858-1.00001-6
 
@@ -64,7 +64,7 @@ Wild Cluster Bootstrap
 
 - **Djogbenou, A. A., MacKinnon, J. G., & Nielsen, M. Ø. (2019).** "Asymptotic Theory and Wild Bootstrap Inference with Clustered Errors." *Journal of Econometrics*, 212(2), 393-412. https://doi.org/10.1016/j.jeconom.2019.04.035
 
-  Theorem 2 establishes empirical-process consistency of the cluster wild bootstrap for nonlinear smooth-functional consumers of per-obs residuals — the theoretical anchor for the stratified Stute CvM survey-bootstrap in :func:`diff_diff.had_pretests.stute_test` / :func:`stute_joint_pretest` (Phase 4.5 C strata extension).
+  Theorem 2 establishes empirical-process consistency of the cluster wild bootstrap for nonlinear smooth-functional consumers of per-obs residuals — the theoretical anchor for the stratified Stute CvM survey-bootstrap in :func:`diff_diff.had_pretests.stute_test` / :func:`stute_joint_pretest` (the stratified-design extension).
 
 - **Hlávka, Z., & Hušková, M. (2020).** "Multivariate Tests of Independence and the Wild Bootstrap." *Computational Statistics & Data Analysis*, 152, 107048. https://doi.org/10.1016/j.csda.2020.107048
 
@@ -75,7 +75,7 @@ Nonparametric Bias-Corrected Inference
 
 - **Calonico, S., Cattaneo, M. D., & Titiunik, R. (2014).** "Robust Nonparametric Confidence Intervals for Regression-Discontinuity Designs." *Econometrica*, 82(6), 2295-2326. https://doi.org/10.3982/ECTA11757
 
-  Source of the bias-combined design matrix used by the in-house ``lprobust`` port that backs ``HeterogeneousAdoptionDiD`` Phase 1c (continuous-dose paths) for the bias-corrected weighted-robust SE.
+  Source of the bias-combined design matrix used by the in-house ``lprobust`` port that backs the continuous-dose paths of ``HeterogeneousAdoptionDiD`` for the bias-corrected weighted-robust SE.
 
 - **Calonico, S., Cattaneo, M. D., & Titiunik, R. (2015).** "Optimal Data-Driven Regression Discontinuity Plots." *Journal of the American Statistical Association*, 110(512), 1753-1769. https://doi.org/10.1080/01621459.2015.1017578
 
@@ -109,7 +109,7 @@ Nonparametric Bias-Corrected Inference
 
 - **Feir, D., Lemieux, T., & Marmer, V. (2016).** "Weak Identification in Fuzzy Regression Discontinuity Designs." *Journal of Business & Economic Statistics*, 34(2), 185-196. https://doi.org/10.1080/07350015.2015.1024836
 
-  The weak-identification analysis behind :class:`diff_diff.RegressionDiscontinuity`'s fuzzy weak-first-stage warning (CCT 2014 cites the working-paper version); FLM's weak-IV-robust confidence sets are a documented follow-up seam.
+  The weak-identification analysis behind :class:`diff_diff.RegressionDiscontinuity`'s fuzzy weak-first-stage warning (CCT 2014 cites the working-paper version); FLM's weak-IV-robust confidence sets are not implemented.
 
 Survey-Design Inference (Taylor-Series Linearization)
 -----------------------------------------------------
@@ -120,19 +120,19 @@ Survey-Design Inference (Taylor-Series Linearization)
 
 - **Gerber, I. (2026).** "Design-Based Variance Estimation for Modern Heterogeneity-Robust Difference-in-Differences Estimators." *arXiv:2605.04124* (stat.ME). https://arxiv.org/abs/2605.04124
 
-  Proposition 1 shows that the influence-function representations of 15 modern DiD estimators (including TwoStageDiD, explicitly derived in the Appendix) satisfy Binder's (1983) smoothness conditions, so standard stratified-cluster Taylor linearization produces design-consistent SEs. SpilloverDiD's Wave E.1 survey-design integration composes this result with the Wave D Gardner GMM first-stage uncertainty correction; see ``docs/methodology/REGISTRY.md`` SpilloverDiD section "Variance (Wave E.1)".
+  Proposition 1 shows that the influence-function representations of 15 modern DiD estimators (including TwoStageDiD, explicitly derived in the Appendix) satisfy Binder's (1983) smoothness conditions, so standard stratified-cluster Taylor linearization produces design-consistent SEs. SpilloverDiD's survey-design variance composes this result with the Gardner GMM first-stage uncertainty correction; see :doc:`api/spillover` and the *SpilloverDiD* section of the :doc:`Methodology Registry </methodology/REGISTRY>`.
 
 - **Lumley, T. (2004).** "Analysis of Complex Survey Samples." *Journal of Statistical Software*, 9(8), 1-19. https://doi.org/10.18637/jss.v009.i08
 
-  Companion paper for the R ``survey`` package; defines the ``svydesign`` / ``svyglm`` / ``svrepdesign`` interface that diff-diff's survey path is cross-validated against (``tests/test_survey_r_crossvalidation.py``). The Lumley (2010) book below is the longer treatment.
+  Companion paper for the R ``survey`` package; defines the ``svydesign`` / ``svyglm`` / ``svrepdesign`` interface that diff-diff's survey path is cross-validated against. The Lumley (2010) book below is the longer treatment.
 
 - **Korn, E. L. & Graubard, B. I. (1990).** "Simultaneous Testing of Regression Coefficients with Complex Survey Data: Use of Bonferroni t Statistics." *The American Statistician*, 44(4), 270-276. https://doi.org/10.1080/00031305.1990.10475737
 
-  Source for the survey degrees-of-freedom convention ``df = n_PSU - n_strata`` used for t-based inference on the TSL path (``ResolvedSurveyDesign.df_survey``; REGISTRY.md ``## Survey Data Support`` -> "Survey Degrees of Freedom").
+  Source for the survey degrees-of-freedom convention ``df = n_PSU - n_strata`` used for t-based inference on the TSL path (``ResolvedSurveyDesign.df_survey``; "Survey Degrees of Freedom" in the "Survey Data Support" section of the :doc:`Methodology Registry </methodology/REGISTRY>`).
 
 - **Solon, G., Haider, S. J. & Wooldridge, J. M. (2015).** "What Are We Weighting For?" *Journal of Human Resources*, 50(2), 301-316. https://doi.org/10.3368/jhr.50.2.301
 
-  The "when to weight" framework distinguishing precision, endogenous-sampling, and population-effect motivations for survey weights; cited in REGISTRY.md ``## Survey Data Support`` -> "Weighted Estimation".
+  The "when to weight" framework distinguishing precision, endogenous-sampling, and population-effect motivations for survey weights; cited under "Weighted Estimation" in the "Survey Data Support" section of the :doc:`Methodology Registry </methodology/REGISTRY>`.
 
 - **Deville, J.-C. & Särndal, C.-E. (1992).** "Calibration Estimators in Survey Sampling." *Journal of the American Statistical Association*, 87(418), 376-382. https://doi.org/10.1080/01621459.1992.10475217
 
@@ -140,7 +140,7 @@ Survey-Design Inference (Taylor-Series Linearization)
 
 - **Sarig, T., Galili, T. & Eilat, R. (2023).** "balance - a Python package for balancing biased data samples." *arXiv:2307.06024* (stat.CO). https://arxiv.org/abs/2307.06024
 
-  Meta's ``balance`` package, the recommended upstream calibration companion. Its ``balance.interop.diff_diff`` adapter (balance >= 0.21) hands raked samples to diff-diff's survey-aware estimators; Tutorial 26 (``docs/tutorials/26_composition_drift_calibration.ipynb``) demonstrates the workflow, and ``tests/test_balance_interop_contract.py`` pins the consumed surface.
+  Meta's ``balance`` package, the recommended upstream calibration companion. Its ``balance.interop.diff_diff`` adapter (balance >= 0.21) hands raked samples to diff-diff's survey-aware estimators; :doc:`Tutorial 26 <tutorials/26_composition_drift_calibration>` demonstrates the workflow.
 
 Placebo Tests and DiD Diagnostics
 ---------------------------------
@@ -260,7 +260,7 @@ Multi-Period and Staggered Adoption
 
 - **Conley, T. G. (1999).** "GMM Estimation with Cross Sectional Dependence." *Journal of Econometrics*, 92(1), 1-45. https://doi.org/10.1016/S0304-4076(98)00084-0
 
-  Primary source for the Conley spatial-HAC variance estimator. Equations 5-9 derive the spatial-kernel cross-product meat. Our ``diff_diff/conley.py`` implements the practitioner specializations (Bartlett / uniform kernels with haversine / euclidean metrics) cited in our ``SpilloverDiD`` Wave A/D Conley path and composed with Binder TSL + Gardner GMM in Wave E.2 (``_compute_stratified_conley_meat`` at ``diff_diff/two_stage.py``).
+  Primary source for the Conley spatial-HAC variance estimator. Equations 5-9 derive the spatial-kernel cross-product meat. diff-diff's Conley variance implements the practitioner specializations (Bartlett / uniform kernels with haversine / euclidean metrics); ``SpilloverDiD`` uses it on its Conley path and composes it with Binder TSL and the Gardner GMM correction for survey designs (:doc:`api/spillover`).
 
 - **de Chaisemartin, C., & D'Haultfœuille, X. (2020).** "Two-Way Fixed Effects Estimators with Heterogeneous Treatment Effects." *American Economic Review*, 110(9), 2964-2996. https://doi.org/10.1257/aer.20181169
 
@@ -272,11 +272,11 @@ Multi-Period and Staggered Adoption
 
 - **Newey, W. K., & West, K. D. (1987).** "A Simple, Positive Semi-Definite, Heteroskedasticity and Autocorrelation Consistent Covariance Matrix." *Econometrica*, 55(3), 703-708. https://doi.org/10.2307/1913610
 
-  Primary source for the Bartlett serial-HAC kernel weights `1 - |t-s|/(L+1)` used in time-series and panel HAC variance estimators. Our ``diff_diff/conley.py`` panel-block path at L949-965 hardcodes this kernel for the within-unit serial component (mirrors R ``conleyreg::time_dist``); SpilloverDiD's Wave E.2 follow-up composes the same kernel weights with Binder/Gerber TSL + Wave D Gardner GMM correction for the panel-block survey case (``_compute_stratified_serial_bartlett_meat`` at ``diff_diff/two_stage.py``; see REGISTRY section "Variance (Wave E.2 follow-up)").
+  Primary source for the Bartlett serial-HAC kernel weights `1 - |t-s|/(L+1)` used in time-series and panel HAC variance estimators. diff-diff's panel-block Conley variance always uses this kernel for the within-unit serial component (mirroring R ``conleyreg::time_dist``); ``SpilloverDiD`` composes the same kernel weights with Binder/Gerber TSL and the Gardner GMM correction for the panel-block survey case (:doc:`api/spillover`).
 
 - **Lumley, T. (2010).** *Complex Surveys: A Guide to Analysis Using R.* Hoboken, NJ: John Wiley & Sons. https://doi.org/10.1002/9780470580066
 
-  Authoritative reference for the R ``survey`` package. §2.5 "Domains and subpopulations" documents the ``svyrecvar(subset(design, mask))`` zero-pad convention: subpopulation analyses preserve the full survey design (strata / PSU / FPC) and treat out-of-domain observations as zero-score padding rows rather than physically subsetting the design. SpilloverDiD's Wave E.3 adopts this convention at the ``_compute_gmm_corrected_meat`` boundary, matching the existing in-library precedents at ``diff_diff/imputation_aggregation.py::_compute_lead_coefficients`` (PreTrendsImputation lead regression) and ``diff_diff/prep.py:1401-1432`` (DCDH cell variance); see REGISTRY section "Variance (Wave E.3)".
+  Authoritative reference for the R ``survey`` package. §2.5 "Domains and subpopulations" documents the ``svyrecvar(subset(design, mask))`` zero-pad convention: subpopulation analyses preserve the full survey design (strata / PSU / FPC) and treat out-of-domain observations as zero-score padding rows rather than physically subsetting the design. ``SpilloverDiD`` adopts this convention for subpopulation designs and dropped rows (:doc:`api/spillover`), as do the ImputationDiD pre-trend lead regression and the dCDH cell variance.
 
 - **Wing, C., Freedman, S. M., & Hollingsworth, A. (2024).** "Stacked Difference-in-Differences." *NBER Working Paper* 32054. https://www.nber.org/papers/w32054
 
@@ -299,29 +299,29 @@ Multi-Period and Staggered Adoption
   Reference implementation: the ``twfeweights`` R package (v0.9.0) by Brantly
   Callaway, MIT License, Copyright (c) 2023 Brantly Callaway.
 
-  Source for the 8-step practitioner workflow surfaced via ``diff_diff.get_llm_guide("practitioner")`` and the README ``## Practitioner Workflow`` section. See ``docs/methodology/REGISTRY.md`` for the diff-diff renumbering and per-step deviations.
+  Source for the 8-step practitioner workflow surfaced via ``diff_diff.get_llm_guide("practitioner")`` and the README ``## Practitioner Workflow`` section. The :doc:`Methodology Registry </methodology/REGISTRY>` documents the diff-diff renumbering and per-step deviations.
 
 Double/Debiased Machine Learning
 --------------------------------
 
 - **Chang, N.-C. (2020).** "Double/Debiased Machine Learning for Difference-in-Differences Models." *The Econometrics Journal*, 23(2), 177-191. https://doi.org/10.1093/ectj/utaa001
 
-  Neyman-orthogonal DiD scores with DML2 cross-fitting for ML first stages. The Case 1 (repeated outcomes) score pair ``chang_panel_score`` / ``chang_panel_score_augmented`` and the Case 2 (repeated cross sections) family ``chang_rcs_score`` / ``chang_rcs_lambda_slope`` / ``chang_rcs_score_augmented`` ship in ``diff_diff/_dr_scores.py`` (consumed by the shipped ``DMLDiD`` estimator, ``panel=True``/``False``); paper review on file at ``docs/methodology/papers/chang-2020-review.md``. The DoubleML parity anchors are committed at ``benchmarks/doubleml/chang_case1_parity.py`` (2-period) and ``benchmarks/doubleml/chang_staggered_parity.py`` (staggered per-cell); the Case 2 lane has no parity oracle — ``benchmarks/doubleml/chang_rcs_characterization.py`` documents the divergence from DoubleML's Sant'Anna-Zhao-style RCS score.
+  Neyman-orthogonal DiD scores with DML2 cross-fitting for ML first stages, used by the ``DMLDiD`` estimator for Case 1 (repeated outcomes, ``panel=True``) and Case 2 (repeated cross sections, ``panel=False``). The panel lane is validated against DoubleML on two-period and staggered (per-cell) designs; the repeated-cross-section lane has no parity oracle, and its divergence from DoubleML's Sant'Anna-Zhao-style RCS score is documented.
 
 - **Caetano, C., Callaway, B., Payne, S., & Sant'Anna, H. (2026).** "Difference-in-differences with 'bad controls'." arXiv:2608.03881 (v2, with Supplementary Appendix v1). https://arxiv.org/abs/2608.03881
 
-  Identification with covariates that treatment can affect. Approach 1 (parallel trends given the pre-treatment bad control, Theorem 1 / Proposition 3) is computable by passing the bad control in ``CallawaySantAnna`` / ``DMLDiD`` ``covariates`` on the panel lane; the covariate-unconfoundedness approach (Theorem 2) ships as the ``DMLDiD`` bad-control lane - ``fit(..., bad_control=, bad_control_covariates=)`` - with the Neyman-orthogonal doubly-robust score ``ccps_panel_score`` / ``ccps_panel_score_augmented`` (Equations 10-11, Algorithm 1) in ``diff_diff/_dr_scores.py`` and the per-cell ``ATT_X(g,t)`` pre-test (Remark 6). Paper review on file at ``docs/methodology/papers/caetano-2026-review.md`` (a deliberate exception to the published-source rule); black-box parity against the authors' GPL-3 R package ``badcontrols`` (executed only, never read) at ``benchmarks/R/generate_badcontrols_golden.R`` / ``tests/test_dml_did_bad_controls_parity.py``.
+  Identification with covariates that treatment can affect. Approach 1 (parallel trends given the pre-treatment bad control, Theorem 1 / Proposition 3) is computable by passing the bad control in ``CallawaySantAnna`` / ``DMLDiD`` ``covariates`` on the panel lane; the covariate-unconfoundedness approach (Theorem 2) is the ``DMLDiD`` bad-control lane - ``fit(..., bad_control=, bad_control_covariates=)`` - with the Neyman-orthogonal doubly-robust score (Equations 10-11, Algorithm 1) and the per-cell ``ATT_X(g,t)`` pre-test (Remark 6). Validated against the authors' R package ``badcontrols`` as a black box.
 
 - **Chernozhukov, V., Chetverikov, D., Demirer, M., Duflo, E., Hansen, C., Newey, W., & Robins, J. (2018).** "Double/Debiased Machine Learning for Treatment and Structural Parameters." *The Econometrics Journal*, 21(1), C1-C68. https://doi.org/10.1111/ectj.12097
 
-  The DML2 cross-fitting algorithm and Neyman-orthogonality framework that ``diff_diff/_crossfit.py`` implements at the fold level (unit/cluster-level replayable K-fold assignment, out-of-fold nuisance prediction).
+  The DML2 cross-fitting algorithm and Neyman-orthogonality framework that diff-diff's cross-fitting implements at the fold level (unit/cluster-level replayable K-fold assignment, out-of-fold nuisance prediction).
 
 Local Projections DiD
 ---------------------
 
 - **Dube, A., Girardi, D., Jordà, Ò., & Taylor, A. M. (2025).** "A Local Projections Approach to Difference-in-Differences." *Journal of Applied Econometrics*, 40(7), 741-758. https://doi.org/10.1002/jae.70000 (Open Access; NBER Working Paper 31184; FRBSF Working Paper 2023-12.)
 
-  Primary source for the ``LPDiD`` estimator: per-horizon long-difference local-projection regressions estimated on a "clean control" sample, yielding non-negatively-weighted event-study and pooled ATTs (variance-weighted by default; reweighted regression or regression adjustment for the equally-weighted ATT; premean-differenced base periods; covariates; non-absorbing extension). Reference Stata package ``lpdid`` (SSC s459273); R ``alexCardazzi/lpdid``. Paper review on file at ``docs/methodology/papers/dube-2025-review.md``.
+  Primary source for the ``LPDiD`` estimator: per-horizon long-difference local-projection regressions estimated on a "clean control" sample, yielding non-negatively-weighted event-study and pooled ATTs (variance-weighted by default; reweighted regression or regression adjustment for the equally-weighted ATT; premean-differenced base periods; covariates; non-absorbing extension). Reference Stata package ``lpdid`` (SSC s459273); R ``alexCardazzi/lpdid``.
 
 - **Jordà, Ò. (2005).** "Estimation and Inference of Impulse Responses by Local Projections." *American Economic Review*, 95(1), 161-182. https://doi.org/10.1257/0002828053828518
 
@@ -332,33 +332,33 @@ Rolling-Transformation DiD (Lee-Wooldridge)
 
 - **Lee, S. J., & Wooldridge, J. M. (2025).** "A Simple Transformation Approach to Difference-in-Differences Estimation for Panel Data." SSRN Working Paper No. 4516518 (61-page revision, cover page June 8, 2026). https://ssrn.com/abstract=4516518 | https://doi.org/10.2139/ssrn.4516518
 
-  Estimation core for the ``LWDiD`` estimator: unit-specific rolling demeaning/detrending converts panel DiD into per-(cohort, period) cross-sectional treatment-effects problems (RA, IPW, doubly robust IPWRA, matching), with contributing-treated-unit weighted event-study aggregation (simplifying to cohort-size weights in balanced panels) and influence-function multiplier-bootstrap inference. Paper review on file at ``docs/methodology/papers/lee-wooldridge-2025-review.md``.
+  Estimation core for the ``LWDiD`` estimator: unit-specific rolling demeaning/detrending converts panel DiD into per-(cohort, period) cross-sectional treatment-effects problems (RA, IPW, doubly robust IPWRA, matching), with contributing-treated-unit weighted event-study aggregation (simplifying to cohort-size weights in balanced panels) and influence-function multiplier-bootstrap inference.
 
 - **Lee, S. J., & Wooldridge, J. M. (2026).** "Simple Approaches to Inference with Difference-in-Differences Estimators with Small Cross-Sectional Sample Sizes." SSRN Working Paper No. 5325686 (36 pages, cover page February 3, 2026). https://ssrn.com/abstract=5325686 | https://doi.org/10.2139/ssrn.5325686
 
-  Exact small-sample inference layer: collapsed cross-sectional regressions with exact ``t`` reference distributions (valid down to a single treated unit), HC3 and randomization-inference alternatives, and the composite-outcome aggregate regression for staggered designs. Reference Stata package ``lwdid`` (Hur, Lee & Wooldridge; SSC s459672), whose MIT-licensed ancillary datasets back ``load_prop99()`` and ``load_walmart()``. Paper review on file at ``docs/methodology/papers/lee-wooldridge-2026-review.md``.
+  Exact small-sample inference layer: collapsed cross-sectional regressions with exact ``t`` reference distributions (valid down to a single treated unit), HC3 and randomization-inference alternatives, and the composite-outcome aggregate regression for staggered designs. Reference Stata package ``lwdid`` (Hur, Lee & Wooldridge; SSC s459672), whose MIT-licensed ancillary datasets back ``load_prop99()`` and ``load_walmart()``.
 
 Causal Duration DiD
 -------------------
 
 - **Deaner, B., & Ku, H. (2026).** "Causal Duration Analysis with Diff-in-Diff." arXiv:2405.05220v2 (working paper revision, May 2026). https://arxiv.org/abs/2405.05220v2
 
-  Primary source for the ``DurationDiD`` estimator: two-group, common-timing difference-in-differences for a binary absorbing outcome under a restriction on the groups' untreated hazards (common dynamics or proportional hazards, Theorem 1), the whole-individual pooled bootstrap with centered pointwise and simultaneous bands (Appendix B, Algorithm 1), and the fixed-anchor pre-treatment specification test (Algorithm 2). Paper review on file at ``docs/methodology/papers/deaner-ku-2026-review.md``.
+  Primary source for the ``DurationDiD`` estimator: two-group, common-timing difference-in-differences for a binary absorbing outcome under a restriction on the groups' untreated hazards (common dynamics or proportional hazards, Theorem 1), the whole-individual pooled bootstrap with centered pointwise and simultaneous bands (Appendix B, Algorithm 1), and the fixed-anchor pre-treatment specification test (Algorithm 2).
 
 Changes-in-Changes / Distributional DiD
 ---------------------------------------
 
 - **Athey, S., & Imbens, G. W. (2006).** "Identification and Inference in Nonlinear Difference-in-Differences Models." *Econometrica*, 74(2), 431-497. https://doi.org/10.1111/j.1468-0262.2006.00668.x
 
-  Primary source for the ``ChangesInChanges`` (alias ``CiC``) estimator and its ``method="qdid"`` QDiD comparison estimator: nonlinear DiD recovering the treated group's full counterfactual outcome distribution and quantile treatment effects in the 2x2 design, with the quantile-DiD comparison estimator the paper formalizes alongside it. Point estimation matches the R ``qte`` package (v1.3.1, Callaway) exactly; bootstrap inference follows the same package's conventions. Paper review on file at ``docs/methodology/papers/athey-imbens-2006-review.md``; companion reviews: ``melly-santangelo-2015-review.md`` (covariates - implemented in qte's simplified form, see below), ``callaway-li-oka-2018-review.md`` (panel QTT, deferred), ``ciaccio-2024-review.md`` (staggered, deferred).
+  Primary source for the ``ChangesInChanges`` (alias ``CiC``) estimator and its ``method="qdid"`` QDiD comparison estimator: nonlinear DiD recovering the treated group's full counterfactual outcome distribution and quantile treatment effects in the 2x2 design, with the quantile-DiD comparison estimator the paper formalizes alongside it. Point estimation matches the R ``qte`` package (v1.3.1, Callaway) exactly; bootstrap inference follows the same package's conventions. Covariates are implemented in qte's simplified form of Melly & Santangelo (2015) (see below); panel QTT (Callaway, Li & Oka 2018) and staggered designs (Ciaccio 2024) are not implemented.
 
 - **Melly, B., & Santangelo, G. (2015).** "The Changes-in-Changes Model with Covariates." *Working paper*, Bern University and European Commission - JRC. https://sites.google.com/site/blaisemelly/home/computer-programs/cic_stata
 
-  Reference for conditional (covariate) changes-in-changes: per-cell quantile-regression conditional CDFs composed into a conditional CiC and integrated over the treated covariate distribution. ``ChangesInChanges``/``QDiD`` implement the simplified form of this pipeline that the R ``qte`` package ships as ``xformla`` (fixed 99-tau grid, per-observation imputation, treated pre-period integration); the paper's full estimator (monotonized CDFs, exchangeable bootstrap, uniform bands, specification test) is documented-deferred. The conditional-support diagnostic warning cites this paper's Assumption 4. Paper review on file at ``docs/methodology/papers/melly-santangelo-2015-review.md``.
+  Reference for conditional (covariate) changes-in-changes: per-cell quantile-regression conditional CDFs composed into a conditional CiC and integrated over the treated covariate distribution. ``ChangesInChanges`` (both methods) implements the simplified form of this pipeline that the R ``qte`` package ships as ``xformla`` (fixed 99-tau grid, per-observation imputation, treated pre-period integration); the paper's full estimator (monotonized CDFs, exchangeable bootstrap, uniform bands, specification test) is not implemented. The conditional-support diagnostic warning cites this paper's Assumption 4.
 
 - **Koenker, R., & Bassett, G. (1978).** "Regression Quantiles." *Econometrica*, 46(1), 33-50. https://doi.org/10.2307/1913643
 
-  Source of the linear quantile-regression check-function objective that the covariate CiC/QDiD branch solves (as a linear program via ``scipy.optimize.linprog``/HiGHS, matching R ``quantreg::rq``'s Barrodale-Roberts solutions; see the solver Note in ``docs/methodology/REGISTRY.md``).
+  Source of the linear quantile-regression check-function objective that the covariate CiC/QDiD branch solves (as a linear program via ``scipy.optimize.linprog``/HiGHS, matching R ``quantreg::rq``'s Barrodale-Roberts solutions; see the solver Note in the *ChangesInChanges* section of the :doc:`Methodology Registry </methodology/REGISTRY>`).
 
 Continuous Treatment DiD
 ------------------------
@@ -381,7 +381,7 @@ Power Analysis
 
 - **Burlig, F., Preonas, L., & Woerman, M. (2020).** "Panel Data and Experimental Design." *Journal of Development Economics*, 144, 102458. https://doi.org/10.1016/j.jdeveco.2020.102458
 
-  Essential reference for power analysis in panel DiD designs. Derives serial-correlation-robust (SCR) variance formulas (their Eq. 2) and shows that serial correlation can *raise or lower* the MDE depending on the cross-period covariance. The library's analytical panel-power path implements the **within-unit equicorrelated special case** of Eq. 2 — ``Var = σ²(1/n_T+1/n_C)(1/m+1/r)(1−ρ)`` (lineage: Frison & Pocock 1992 → McKenzie 2012 → Burlig et al.); the fully general SCR form with independent pre/post/cross-period covariances is not yet implemented. See ``docs/methodology/REGISTRY.md`` ``## PowerAnalysis``.
+  Essential reference for power analysis in panel DiD designs. Derives serial-correlation-robust (SCR) variance formulas (their Eq. 2) and shows that serial correlation can *raise or lower* the MDE depending on the cross-period covariance. The library's analytical panel-power path implements the **within-unit equicorrelated special case** of Eq. 2 — ``Var = σ²(1/n_T+1/n_C)(1/m+1/r)(1−ρ)`` (lineage: Frison & Pocock 1992 → McKenzie 2012 → Burlig et al.); the fully general SCR form with independent pre/post/cross-period covariances is not implemented. See the *PowerAnalysis* section of the :doc:`Methodology Registry </methodology/REGISTRY>`.
 
 - **Djimeu, E. W., & Houndolo, D.-G. (2016).** "Power Calculation for Causal Inference in Social Science: Sample Size and Minimum Detectable Effect Determination." *Journal of Development Effectiveness*, 8(4), 508-527. https://doi.org/10.1080/19439342.2016.1244555
 
@@ -398,7 +398,7 @@ Design Diagnosis
 
 - **Bertrand, M., Duflo, E., & Mullainathan, S. (2004).** "How Much Should We Trust Differences-in-Differences Estimates?" *The Quarterly Journal of Economics*, 119(1), 249-275. https://doi.org/10.1162/003355304772839588
 
-  Source for placebo assignment on real untreated data, resampling whole units, the rejection rate under no effect, and power by adding a known effect to the placebo-treated observations, as implemented in ``diagnose_design``. See ``docs/methodology/REGISTRY.md`` ``## DesignDiagnosis``.
+  Source for placebo assignment on real untreated data, resampling whole units, the rejection rate under no effect, and power by adding a known effect to the placebo-treated observations, as implemented in ``diagnose_design``. See the *DesignDiagnosis* section of the :doc:`Methodology Registry </methodology/REGISTRY>`.
 
 - **Mizushima, Y., & Powell, D. (2025).** "Inference with Modern Difference-in-Differences Methods." SSRN working paper 5221387. https://papers.ssrn.com/sol3/papers.cfm?abstract_id=5221387
 

@@ -64,7 +64,7 @@ where no runnable R reference exists:
    * - Clustered CR1 ``K_reference`` (shared linalg)
      - Stata ``reghdfe``
      - Disconnected-panel absorbed-FE rank convention
-   * - ``LWDiD`` (validation arm precommitted; estimator in review, PR #588)
+   * - ``LWDiD``
      - Stata ``lwdid`` (authors' package)
      - Lee & Wooldridge (2025, 2026); small-N exact + RI + event-study bootstrap
 
@@ -156,7 +156,7 @@ registry note (benchmark SE gate is Monte Carlo-bounded).
 .. refresh-table-end: summary
 
 The ``MultiPeriodDiD`` row above is the committed 2026-07 snapshot, run on the
-3.7.0 wheel through the ``MultiPeriodDiD`` class removed at the 4.0 cut; the
+3.7.0 wheel through the ``MultiPeriodDiD`` class (removed in 4.0); the
 live arm is the ``TwoWayFixedEffects`` event-study mode (``spec="within"``),
 which runs the same shared core.
 
@@ -202,7 +202,7 @@ TWFE Event-Study Results
 **Data**: 200 units, 8 periods (4 pre, 4 post), true ATT = 3.0 (small scale)
 
 The table below is the committed 2026-07 snapshot, run on the 3.7.0 wheel
-through the ``MultiPeriodDiD`` class removed at the 4.0 cut; the live arm is
+through the ``MultiPeriodDiD`` class (removed in 4.0); the live arm is
 ``TwoWayFixedEffects().fit(..., event_study=True, spec="within")``, which
 runs the same shared core.
 
@@ -333,14 +333,14 @@ Callaway-Sant'Anna Results
 2. **Never-treated coding**: R's ``did`` package requires ``first_treat=Inf``
    for never-treated units. diff-diff accepts ``first_treat=0``. The benchmark
    converts 0 to Inf for R compatibility.
-3. **Standard errors**: As of v2.0.2, analytical SEs match R's ``did`` package
-   exactly (0.0% difference). The weight influence function (wif) formula was
-   corrected to match R's implementation, achieving numerical equivalence across
-   all dataset scales.
+3. **Standard errors**: analytical SEs match R's ``did`` package
+   exactly (0.0% difference). The weight influence function (wif) formula
+   matches R's implementation, giving numerical equivalence across all dataset
+   scales.
 
 **Event study per-event-time validation:**
 
-As of v2.1.0, event study SEs include the WIF adjustment matching R's
+Event study SEs include the WIF adjustment matching R's
 ``did::aggte(..., type="dynamic")``. Validation targets:
 
 - Per-event-time point estimates: match R's ``aggte(..., type="dynamic")`` to <1e-10
@@ -757,8 +757,8 @@ Results Comparison
 1. **Point estimates match exactly**: The overall ATT of -0.039951 is identical
    between diff-diff and R's ``did`` package, validating the core estimation logic.
 
-2. **Standard errors match exactly**: As of v2.0.2, analytical SEs use the corrected
-   weight influence function formula, achieving 0.0% difference from R's ``did``
+2. **Standard errors match exactly**: analytical SEs use R's weight
+   influence function formula, achieving 0.0% difference from R's ``did``
    package. Both point estimates and standard errors are numerically equivalent.
 
 3. **Performance**: diff-diff is ~5x faster than R on this real-world dataset
@@ -919,7 +919,8 @@ comparisons match to machine precision (differences < 1e-10).
    TWFE absorbs unit fixed effects. A5 (subpopulation) validates ATT/SE but
    df differs: ``subpopulation()`` preserves all strata (df=397) while R's
    ``subset()`` drops empty strata (df=199). This is a documented deviation
-   (see REGISTRY.md); the diff-diff approach is conservative per Lumley (2004).
+   (see the "Survey Data Support" section of the :doc:`Methodology Registry </methodology/REGISTRY>`); the
+   diff-diff approach is conservative per Lumley (2004).
 
 Survey Estimator Validation
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~

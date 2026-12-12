@@ -43,13 +43,13 @@ naming them (``covs_drop=True``, R's default).
 
 .. note::
 
-   **Scope of this release.** Sharp, fuzzy, and covariate-adjusted
-   designs with the nearest-neighbor variance estimator (rdrobust's
-   default), plus the ``RDPlot`` and ``RDDensityTest`` diagnostics
-   below. Cluster-robust variance, weights, kink estimands,
-   weak-IV-robust fuzzy inference, and a packaged covariate-balance
-   helper are documented follow-ups - see the methodology registry for
-   the full deviations and seams list.
+   **Scope.** Sharp, fuzzy, and covariate-adjusted designs with the
+   nearest-neighbor variance estimator (rdrobust's default), plus the
+   ``RDPlot`` and ``RDDensityTest`` diagnostics below. Cluster-robust
+   variance, weights, kink estimands, weak-IV-robust fuzzy inference, and a
+   packaged covariate-balance helper are not implemented; the
+   *RegressionDiscontinuity* section of the :doc:`Methodology Registry </methodology/REGISTRY>` lists the full
+   deviations.
 
 **RD plots** (``RDPlot``; Calonico, Cattaneo & Titiunik 2015, parity with
 R's ``rdplot()``): the standard exploratory companion - per-side global
