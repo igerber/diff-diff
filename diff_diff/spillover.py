@@ -1840,9 +1840,11 @@ class SpilloverDiD(BaseEstimator):
         ``|K| > horizon_max`` out of the stage-2 sample. The endpoint-pool
         semantic honors the library's no-silent-data-drop policy
         (``feedback_no_silent_failures``). When ``None``, the helper
-        auto-detects the bin set from observed K values. If ``ref_period
-        = -1 - anticipation`` falls outside ``[-horizon_max, +horizon_max]``
-        the fit raises ``ValueError``.
+        auto-detects the bin set from observed K values. Event time is
+        measured from the anticipation-adjusted onset ``g - anticipation``
+        and the reference period is ``-1`` on that clock (calendar period
+        ``g - 1 - anticipation``, the period ``TwoStageDiD`` uses, which
+        labels it ``-1 - anticipation``).
     rank_deficient_action : {"warn", "error", "silent"}, default="warn"
         Action when the stage-2 design is rank-deficient.
 
@@ -2367,8 +2369,7 @@ class SpilloverDiD(BaseEstimator):
                 )
             # Reject horizon_max=0 under event_study=True (PR #456 R4 fix).
             # H=0 puts the entire panel into a single k=0 bin and the
-            # reference period -1-anticipation always falls outside [-0, +0],
-            # so the ref_period guard below would reject it anyway. We
+            # reference period -1 falls outside [-0, +0]. We
             # surface a clearer error explaining the right alternative:
             # users wanting "one aggregate effect" should use
             # event_study=False (Wave B static spec); event-study mode
@@ -2392,21 +2393,9 @@ class SpilloverDiD(BaseEstimator):
                     UserWarning,
                     stacklevel=2,
                 )
-        # Lock the ref_period × horizon_max compatibility: the reference period
-        # must fall inside the binning window or silently floor would change
-        # identification (rejected per `feedback_no_silent_failures`).
-        if self.event_study and self.horizon_max is not None:
-            ref_period_check = -1 - self.anticipation
-            if ref_period_check < -self.horizon_max:
-                raise ValueError(
-                    f"Reference period (-1 - anticipation = {ref_period_check}) "
-                    f"falls outside the binning window [-{self.horizon_max}, "
-                    f"+{self.horizon_max}]. Either reduce anticipation "
-                    f"(currently {self.anticipation}) or increase horizon_max "
-                    f"(currently {self.horizon_max}) so the reference period "
-                    f"falls inside the window. Silently shifting the reference "
-                    f"to -horizon_max would change identification."
-                )
+        # The reference period (-1 on the anticipation-adjusted clock) lies
+        # inside [-horizon_max, +horizon_max] for every horizon_max >= 1, and
+        # horizon_max=0 is rejected above, so no further window check is needed.
         if covariates is not None and len(covariates) > 0:
             raise NotImplementedError(
                 "SpilloverDiD does not yet support covariates= in Wave B MVP. "
@@ -2966,8 +2955,12 @@ class SpilloverDiD(BaseEstimator):
             # Apply horizon binning (NaN-preserving).
             K_direct_binned = _apply_horizon_binning(K_direct_raw, self.horizon_max)
             K_spill_binned = _apply_horizon_binning(K_spill_raw, self.horizon_max)
-            # Reference period: mirror TwoStageDiD's convention.
-            ref_period = -1 - int(self.anticipation)
+            # Reference period: -1 on the anticipation-adjusted clock (K is
+            # measured from g - anticipation), i.e. calendar g - 1 -
+            # anticipation, the same period TwoStageDiD omits (which it
+            # labels -1 - anticipation on its unadjusted clock). Subtracting
+            # anticipation here as well would shift the reference twice.
+            ref_period = -1
             # Event-time grid:
             #   - With horizon_max: [-H, ..., +H].
             #   - With None: auto-detect from observed finite K values across

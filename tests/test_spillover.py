@@ -3377,7 +3377,9 @@ class TestSpilloverDiDEventStudyAPI:
 
 
 class TestSpilloverDiDEventStudyReferencePeriod:
-    """Reference period mirrors TwoStageDiD: ref = -1 - anticipation."""
+    """Reference period is -1 on the anticipation-adjusted clock (event time
+    measured from g - anticipation), i.e. calendar g - 1 - anticipation, the
+    period TwoStageDiD omits (it labels it -1 - anticipation)."""
 
     def test_reference_period_default_anticipation(self):
         df = generate_butts_staggered_dgp(seed=42)
@@ -3387,7 +3389,28 @@ class TestSpilloverDiDEventStudyReferencePeriod:
     def test_reference_period_with_anticipation_shifts(self):
         df = generate_butts_staggered_dgp(seed=42)
         res = _fit_event_study(df, horizon_max=4, anticipation=2)
-        assert res.reference_period == -3
+        assert res.reference_period == -1
+
+    def test_anticipation_equals_shifted_onsets(self):
+        """anticipation=a is the same fit as anticipation=0 with every onset
+        moved a periods earlier, reference row included. A reference of
+        -1 - anticipation on the adjusted clock (the old convention) shifted
+        the reference twice and broke this."""
+        # Move the time axis up one period first, so no shifted onset becomes
+        # 0 (which first_treat reads as never-treated).
+        df = generate_butts_staggered_dgp(seed=7)
+        df["time"] = df["time"] + 1
+        df["first_treat"] = df["first_treat"] + 1
+        shifted = df.copy()
+        shifted["first_treat"] = shifted["first_treat"] - 1
+        r1 = _fit_event_study(df, horizon_max=3, anticipation=1)
+        r0 = _fit_event_study(shifted, horizon_max=3, anticipation=0)
+        assert r1.reference_period == r0.reference_period == -1
+        assert r1.att == pytest.approx(r0.att, rel=1e-12, abs=1e-14)
+        assert r1.se == pytest.approx(r0.se, rel=1e-10)
+        pd.testing.assert_frame_equal(
+            r1.spillover_effects, r0.spillover_effects, check_exact=False, rtol=1e-10
+        )
 
     def test_reference_row_appears_in_att_dynamic(self):
         df = generate_butts_staggered_dgp(seed=42)
@@ -3466,24 +3489,18 @@ class TestSpilloverDiDEventStudyValidation:
         with pytest.raises(ValueError, match="non-negative integer"):
             est.fit(df, outcome="y", unit="unit", time="time", first_treat="first_treat")
 
-    def test_ref_period_outside_window_raises(self):
+    def test_anticipation_with_horizon_max_one_fits(self):
+        """The reference (-1 on the adjusted clock) lies inside [-1, +1] for
+        any anticipation, so horizon_max=1 no longer conflicts with it."""
         df = generate_butts_staggered_dgp(seed=1)
-        est = SpilloverDiD(
-            rings=[0.0, 50.0, 200.0],
-            d_bar=200.0,
-            conley_coords=("lat", "lon"),
-            event_study=True,
-            horizon_max=1,
-            anticipation=2,  # ref=-3 outside [-1,+1]
-        )
-        with pytest.raises(ValueError, match="falls outside the binning window"):
-            est.fit(df, outcome="y", unit="unit", time="time", first_treat="first_treat")
+        res = _fit_event_study(df, horizon_max=1, anticipation=2)
+        assert res.reference_period == -1
 
     def test_horizon_max_none_with_anticipation_works(self):
         df = generate_butts_staggered_dgp(seed=1)
-        # horizon_max=None auto-detects H; ref=-3 with anticipation=2 always fits.
+        # horizon_max=None auto-detects H; the reference is -1 for any anticipation.
         res = _fit_event_study(df, horizon_max=None, anticipation=2)
-        assert res.reference_period == -3
+        assert res.reference_period == -1
 
     def test_horizon_max_zero_with_event_study_raises(self):
         """PR #456 R5 P1: horizon_max=0 is rejected under event_study=True

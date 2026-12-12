@@ -230,29 +230,25 @@ event-study test on the direct-effect dynamics), design effect and
 heterogeneity apply. Goodman-Bacon is excluded, because spillover
 identifies off far-away controls, not TWFE 2x2 comparisons.
 
-The reference period is labeled ``-1 - anticipation``. Direct event time is
-measured from the anticipation-adjusted onset ``g - anticipation`` (``g`` the
-first treatment period), so the reference row refers to calendar period
-``g - 1 - 2 * anticipation``. ``TwoStageDiD`` uses the same label but measures
-event time from ``g``, so its reference is calendar period
-``g - 1 - anticipation``. Without binning they coincide when
-``anticipation = 0``; with anticipation, the SpilloverDiD reference row can
-refer to a period before the first observed one. With ``horizon_max``, event
-times are clipped to ``[-horizon_max, +horizon_max]`` first, so when the
-reference label is the lower endpoint (``horizon_max = 1 + anticipation``) the
-omitted reference bin pools every observed period at or before calendar
-``g - 1 - 2 * anticipation``. For example, with adoption at period 4,
-``anticipation = 1`` and periods 0-4, label ``-2`` omits period 1 without
-binning and periods 0-1 with ``horizon_max = 2``, while ``TwoStageDiD``
-omits period 2.
+Direct event time is measured from the anticipation-adjusted onset
+``g - anticipation`` (``g`` the first treatment period), and the reference
+period is ``-1`` on that clock: calendar period ``g - 1 - anticipation``, the
+last period before the anticipation window. ``TwoStageDiD`` omits the same
+calendar period but measures event time from ``g``, so it labels it
+``-1 - anticipation``; with anticipation, every SpilloverDiD event-time label
+is ``anticipation`` lower than the ``TwoStageDiD`` label for the same period.
+For example, with adoption at period 4 and ``anticipation = 1``, both omit
+period 2, which SpilloverDiD labels ``-1`` and ``TwoStageDiD`` labels ``-2``.
+
 ``horizon_max`` bins event times into endpoint pools instead of dropping
 rows, unlike ``TwoStageDiD``'s filtering, so no observations are silently
-lost. Under ``event_study=True``, ``horizon_max`` must be ``None`` or at
-least ``1 + anticipation``, so that the reference period falls inside the
-binning window ``[-horizon_max, +horizon_max]``; otherwise ``fit()`` raises
-``ValueError``. In particular ``horizon_max=0`` is rejected, because the
-single bin ``k = 0`` leaves no event-time pair to anchor the reference
-period (for a single aggregate effect, use ``event_study=False``).
+lost. Event times are clipped to ``[-horizon_max, +horizon_max]`` before the
+reference is omitted, so with ``horizon_max = 1`` the omitted reference bin
+pools every period at or before calendar ``g - 1 - anticipation``. Under
+``event_study=True``, ``horizon_max`` must be ``None`` or ``>= 1``;
+``horizon_max=0`` is rejected, because the single bin ``k = 0`` leaves no
+event-time pair to anchor the reference period (for a single aggregate
+effect, use ``event_study=False``).
 
 The scalar ``att`` is a share-weighted average of the post-treatment
 ``tau_k``, with its SE from linear-combination inference on the

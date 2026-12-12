@@ -1,4 +1,13 @@
 ### Fixed
+- **SpilloverDiD event-study reference period with anticipation**: the
+  reference was `-1 - anticipation` on a clock already measured from
+  `g - anticipation`, so anticipation shifted it twice (calendar
+  `g - 1 - 2 * anticipation`). It is now `-1` on that clock, calendar
+  `g - 1 - anticipation`, the period `TwoStageDiD` omits. With
+  `anticipation > 0`, `reference_period` is now `-1`, the leads are
+  normalized to that period, and `horizon_max >= 1` is accepted for any
+  anticipation (previously `horizon_max < 1 + anticipation` raised). Fits
+  with `anticipation=0` are unchanged.
 - **SpilloverDiD standard errors no longer depend on row order**: the stage-1
   fixed-effect basis used by the GMM-corrected sandwich had no intercept, so
   it omitted the constant direction and the result depended on which unit
