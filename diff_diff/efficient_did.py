@@ -195,9 +195,16 @@ class _NoEstimableCells(ValueError):
     """No group-time cell could be estimated (every cohort was dropped)."""
 
 
+#: Relative size, against the variance of the two estimators themselves, below
+#: which an eigenvalue of the contrast's variance is floating-point residue of
+#: coinciding fits rather than sampling variation: ``(1e4 * eps)**2``.
+_HAUSMAN_RESIDUE_REL = (1e4 * np.finfo(float).eps) ** 2
+
+
 def _hausman_quadratic_form(
     delta: np.ndarray,
     V: np.ndarray,
+    scale: Optional[float] = None,
 ) -> Tuple[float, int, float, int, bool]:
     """Hausman statistic ``H = delta' V^+ delta`` for a given variance of ``delta``.
 
@@ -218,6 +225,13 @@ def _hausman_quadratic_form(
         Event-study difference ``ES_post - ES_all`` (restricted minus efficient).
     V : ndarray, shape (|E|, |E|)
         Estimator-scale variance of ``delta``.
+    scale : float, optional
+        Largest variance of the two estimators being contrasted (same units as
+        ``V``). Eigenvalues of ``V`` at or below ``_HAUSMAN_RESIDUE_REL * scale``
+        are floating-point residue of coinciding fits and do not count, so the
+        rank rule moves with the outcome's units (REGISTRY, "Numerical
+        conventions"). Without it an absolute ``1e-15`` floor applies, kept only
+        for direct calls on a bare matrix.
 
     Returns
     -------
@@ -242,7 +256,11 @@ def _hausman_quadratic_form(
 
     eigvals = np.linalg.eigvalsh(V)
     max_eigval = float(np.max(np.abs(eigvals))) if len(eigvals) > 0 else 0.0
-    tol = max(1e-10 * max_eigval, 1e-15)
+    if scale is None:
+        floor = 1e-15
+    else:
+        floor = _HAUSMAN_RESIDUE_REL * max(float(scale), 0.0)
+    tol = max(1e-10 * max_eigval, floor)
 
     n_negative = int(np.sum(eigvals < -tol))
     effective_rank = int(np.sum(eigvals > tol))
@@ -1829,7 +1847,17 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             with np.errstate(over="ignore", invalid="ignore"):
                 cov_delta = (eif_diff_mat.T @ eif_diff_mat) / (n_units**2)
 
-        H, effective_rank, p_value, _, finite_ok = _hausman_quadratic_form(delta, cov_delta)
+        # Scale for the rank rule: the larger of the two estimators' own
+        # variances, which change with the outcome's units exactly as cov_delta
+        # does (an absolute floor would turn a rejection into "inconclusive" when
+        # the outcome is rescaled).
+        with np.errstate(over="ignore", invalid="ignore"):
+            _var_all = np.sum(eif_all_mat**2, axis=0) / (n_units**2)
+            _var_post = np.sum(eif_post_mat**2, axis=0) / (n_units**2)
+        _scale = float(np.max(np.concatenate([_var_all, _var_post]))) if len(common_e) else 0.0
+        H, effective_rank, p_value, _, finite_ok = _hausman_quadratic_form(
+            delta, cov_delta, scale=_scale if np.isfinite(_scale) else None
+        )
         if not finite_ok:
             warnings.warn(
                 "Hausman covariance matrix contains non-finite values. " "The test is unreliable.",

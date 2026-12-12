@@ -57,9 +57,12 @@ class HausmanPretestResult:
     alpha: float
     """Significance level used."""
     att_all: float
-    """Overall ATT under PT-All."""
+    """Overall ATT of the PT-All fit, over every cohort that fit estimates. Not
+    restricted to the common cells: the statistic and ``gt_details`` compare only
+    the group-time cells both fits estimate, which can exclude a cohort here."""
     att_post: float
-    """Overall ATT under PT-Post."""
+    """Overall ATT of the PT-Post fit, over every cohort that fit estimates (see
+    ``att_all``)."""
     recommendation: str
     """``"pt_all"`` if fail to reject, ``"pt_post"`` if reject, ``"inconclusive"`` if test unavailable."""
     gt_details: Optional[pd.DataFrame] = None

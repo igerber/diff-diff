@@ -15,8 +15,8 @@
   never-treated comparison now enters as a single moment, for which the formula
   is exact. On the paper's HRS application the fit is within 0.002 published standard errors
   of every Table 6 estimate (0.0257 before).
-- **`EfficientDiD` standard errors with `covariates=` no longer grow with the
-  size of the effect.** Per-unit scores were centred on the scalar ATT where
+- **`EfficientDiD` standard errors with `covariates=` no longer grow with a
+  constant effect.** Per-unit scores were centred on the scalar ATT where
   the paper's Eq 3.10 subtracts `(G_g / pi_g) ATT(g, t)`. The two centrings
   share a mean but differ unit by unit, adding `ATT^2 (1 - pi_g) / pi_g` to the
   variance: on a noiseless constant-effect panel with an ATT of 2 and 100 + 100
@@ -24,7 +24,9 @@
   `CallawaySantAnna(estimation_method="dr")` give 0; with an ATT of 10 and unit
   noise, 0.72 against 0.21. Analytical and bootstrap standard errors, event-study
   and group aggregates and the Hausman pretest were all affected, under PT-All
-  and PT-Post. Point estimates were not.
+  and PT-Post. Point estimates were not. A constant effect now leaves the
+  standard error unchanged; effect heterogeneity across units still adds
+  variance, as it should.
 - **`EfficientDiD` no longer estimates a cohort that has no pre-treatment
   period under `pt_assumption="all"`.** A cohort with
   `g - anticipation <=` the first period has no untreated baseline. PT-Post
@@ -49,7 +51,9 @@
   and 4.6% now); with treatment assigned by cluster the pretest now rejects 6.4%
   of the time. The estimated variance is positive semidefinite by construction,
   so the negative-eigenvalue warning is gone and the degrees of freedom are its
-  effective rank. On staggered designs the
+  effective rank. The rank cutoff is now relative to the two estimators' own
+  variances instead of an absolute `1e-15`, so rescaling the outcome no longer
+  turns a rejection into an inconclusive result. On staggered designs the
   pretest is conservative (about 3% rejections at the 5% level in simulation),
   as the old form also was; see the REGISTRY Hausman Note.
 - **`EfficientDiD.hausman_pretest` compares the same cells on both sides.** When

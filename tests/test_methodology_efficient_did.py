@@ -1780,6 +1780,7 @@ class TestHausmanCalibration:
         assert paired > 0
         assert difference == pytest.approx(paired, rel=1e-10)
 
+    @pytest.mark.slow
     def test_null_distribution_has_nominal_size(self):
         """600 seeded panels on which PT-All holds. With the difference-of-variances
         form and the redundant never-treated moments the statistic was 2/3 of a
@@ -1825,6 +1826,28 @@ class TestHausmanCalibration:
         assert ridged.statistic == pytest.approx(exact.statistic, rel=1e-8)
         assert ridged.p_value == pytest.approx(exact.p_value, rel=1e-8)
 
+    @pytest.mark.parametrize("scale", [1e-4, 1e-8, 1e6])
+    def test_rank_rule_does_not_depend_on_outcome_units(self, scale):
+        """A near-collinear panel with a small pre-period gap for the treated
+        cohort. The contrast's variance scales with the square of the outcome's
+        units; an absolute eigenvalue floor of 1e-15 dropped it at a scale of 1e-4
+        and returned df=0, "inconclusive". The rank rule is relative to the two
+        estimators' own variances, so the test is the same in any units."""
+        df = self._collinear_panel(6, eps=1e-4)
+        df.loc[np.isfinite(df["first_treat"]) & (df["time"] == 1), "y"] += 4e-5
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            base = EfficientDiD.hausman_pretest(df, "y", "unit", "time", "first_treat")
+            scaled = EfficientDiD.hausman_pretest(
+                df.assign(y=df["y"] * scale), "y", "unit", "time", "first_treat"
+            )
+        assert base.df == 1 and np.isfinite(base.statistic)
+        assert scaled.df == base.df
+        assert scaled.statistic == pytest.approx(base.statistic, rel=1e-8)
+        assert scaled.p_value == pytest.approx(base.p_value, rel=1e-8)
+        assert scaled.recommendation == base.recommendation
+
+    @pytest.mark.slow
     def test_null_distribution_with_nearly_collinear_periods(self):
         """300 seeded null panels where the ridge binds. The difference-of-variances
         form gave a statistic in only 260 of them, with mean 0.51 and 1.9%
@@ -1876,6 +1899,7 @@ class TestHausmanCalibration:
         assert clustered.df == plain.df
         assert clustered.statistic == pytest.approx(plain.statistic * (n - 1) / n, rel=1e-9)
 
+    @pytest.mark.slow
     def test_clustered_null_distribution_has_nominal_size(self):
         """200 seeded null panels with shocks shared within 40 clusters of 6 units.
         The contrast's variance is taken from cluster sums of the paired
