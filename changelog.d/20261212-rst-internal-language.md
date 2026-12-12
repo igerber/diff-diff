@@ -5,7 +5,7 @@
   `g - 1 - 2 * anticipation`). It is now `-1` on that clock, calendar
   `g - 1 - anticipation`, the period `TwoStageDiD` omits. With
   `anticipation > 0`, `reference_period` is now `-1`, the stage-2 regression
-  omits that period's dummy instead (shown as a zero reference row), and
+  omits that event-time bin's dummy instead (shown as a zero reference row), and
   `horizon_max >= 1` is accepted for any anticipation (previously
   `horizon_max < 1 + anticipation` raised). Fits with `anticipation=0` are
   unchanged. A fit in which no treated row survives stage 1 now raises an

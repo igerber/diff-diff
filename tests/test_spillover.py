@@ -9257,3 +9257,28 @@ class TestSpilloverDiDNoTreatedInStage2:
             warnings.simplefilter("ignore")
             with pytest.raises(ValueError, match="No treated observation remains"):
                 est.fit(self._panel(), outcome="out", unit="unit", time="time", **kw)
+
+    def test_survey_fit_names_the_support_cause(self):
+        """All-positive survey weights: the error names the missing stage-1
+        support, not the survey subpopulation filter."""
+        df = self._panel()
+        df["w"] = 1.0
+        est = SpilloverDiD(
+            rings=[0.0, 2.0],
+            conley_coords=("x", "y0"),
+            conley_metric="euclidean",
+            event_study=True,
+            anticipation=2,
+            horizon_max=1,
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            with pytest.raises(ValueError, match="No treated observation remains"):
+                est.fit(
+                    df,
+                    outcome="out",
+                    unit="unit",
+                    time="time",
+                    first_treat="ft",
+                    survey_design=SurveyDesign(weights="w"),
+                )

@@ -2902,7 +2902,11 @@ class SpilloverDiD(BaseEstimator):
         # error on this edge case (matches the documented R svyrecvar(subset())
         # convention: domain estimation requires the domain to contain
         # identifying variation).
-        if resolved_survey is not None and int(D_it[survey_finite_mask].sum()) == 0:
+        if (
+            resolved_survey is not None
+            and survey_weights is not None
+            and int(D_it[survey_weights > 0].sum()) == 0
+        ):
             raise ValueError(
                 "SurveyDesign.subpopulation() (or zero-weight survey design) "
                 "removes EVERY treated observation from the effective "
@@ -2913,10 +2917,12 @@ class SpilloverDiD(BaseEstimator):
                 "Either expand the subpopulation mask to include treated units "
                 "or verify the survey weight column."
             )
-        if resolved_survey is None and int(D_it[finite_mask].sum()) == 0:
+        if int(D_it[survey_finite_mask].sum()) == 0:
             # Every treated unit lost its stage-1 unit fixed effect (no
             # untreated-and-unexposed row), so stage 2 has no treated row
             # left; without this check the empty design fails inside numpy.
+            # Checked after the survey-weight check above, so a subpopulation
+            # that excludes every treated unit gets that error instead.
             raise ValueError(
                 "No treated observation remains in the stage-2 sample: every "
                 "treated unit has no untreated-and-unexposed (Omega_0) row, so "
