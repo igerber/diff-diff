@@ -142,7 +142,7 @@ Basic OLS (follows Stata ``jwdid y, ivar(unit) tvar(time) gvar(cohort)``)::
     print(r.to_dataframe(level='group'))
     print(r.summary())
 
-Since 4.0 ``to_dataframe(level='event_study')`` is the library-wide unified
+``to_dataframe(level='event_study')`` is the library-wide unified
 event-study table (``event_time, att, se, t_stat, p_value, conf_int_lower,
 conf_int_upper, cband_lower, cband_upper, n, df, is_reference, estimand``)
 followed by the ``cohort_trends`` and ``aggregation_weights`` configuration

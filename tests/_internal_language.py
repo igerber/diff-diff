@@ -40,5 +40,6 @@ RST_EXTRA_PATTERNS: Tuple[Tuple[str, "re.Pattern[str]"], ...] = (
     ("PR scoping", re.compile(r"\bNot\s+in\s+this\s+PR\b")),
     ("future-PR promise", re.compile(r"\bfollow-up\s+PR\b")),
     ("queued-work promise", re.compile(r"\bqueued\b")),
+    ("inline release history", re.compile(r"\b(?:[Ss]ince|[Aa]s\s+of\s+the)\s+v?\d+\.\d+")),
     ("planned-work promise", re.compile(r"\bplanned\s+(?:follow-ups?|extensions?)\b")),
 )

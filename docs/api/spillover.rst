@@ -182,9 +182,15 @@ variance paths (the default CR1 clustered at ``unit`` or at an explicit
 ``cluster=``, HC1 via ``cluster=False``, and Conley) and in both
 ``event_study=False`` and ``event_study=True`` modes. The influence function
 is ``psi_i = gamma_hat' * X_{10,i} * eps_{10,i} - X_{2,i} * eps_{2,i}`` with
-``gamma_hat = (X_10' X_10)^{-1} (X_1' X_2)``; the meat is ``Psi' K Psi``,
-where ``K`` is the path-dependent kernel matrix (identity for HC1,
-block-indicator for cluster, spatial kernel for Conley). The variance is a
+``gamma_hat = (X_10' X_10)^{-1} (X_1' X_2)``. The unscaled meat is
+``Psi' K Psi``, where ``K`` is the path-dependent kernel matrix (identity for
+HC1, block-indicator for cluster, spatial kernel for Conley). Without a
+survey design, HC1 scales it by ``n / (n - p_2)`` and CR1 by
+``G / (G - 1) * (n - 1) / (n - p_2)`` (``n`` observations, ``p_2`` stage-2
+columns, ``G`` clusters); the Conley path applies no finite-sample
+multiplier. A saturated stage-2 design (``n - p_2 <= 0``) gives NaN
+inference with a warning. The survey paths are described under
+`Survey designs`_. The variance is a
 documented synthesis of Butts (2021) Section 3.1, Gardner (2022) Section 4
 and Conley (1999); no reference software combines all three ingredients.
 The correction leaves the point estimates unchanged; it changes the
@@ -224,11 +230,14 @@ The scalar ``att`` is a share-weighted average of the post-treatment
 ``tau_k``, with its SE from linear-combination inference on the
 post-treatment block of the variance matrix. The weights are
 ``a_k = s_k / sum_j s_j``, summing over the post-treatment horizons
-included in the fit, where ``s_k`` is the horizon's count of treated
-observations. Per-event-time SEs include the GMM first-stage correction
-described above. When ``survey_design=`` is supplied, ``s_k`` is a
-**survey-weight total** rather than a raw observation count
-(``s_k = sum_i w_i * 1{K_direct_i = k AND treated_i = 1}``), and the same
+included in the fit, where ``s_k`` is the number of stage-2 estimation-sample
+observations in the horizon-``k`` direct-effect column. Horizons are the
+**binned** direct event times, so with ``horizon_max`` an endpoint bin pools
+every event time beyond it. Per-event-time SEs include the GMM first-stage
+correction described above. When ``survey_design=`` is supplied, ``s_k`` is
+a **survey-weight total** rather than a raw observation count
+(``s_k = sum_i w_i * 1{observation i is in the horizon-k direct column}``,
+over the same sample), and the same
 normalized vector ``a`` enters both the ``att`` point estimate
 (``att = a' tau``) and ``Var(att) = a' V_subset a``. Without this, the linear
 combination would mix unweighted aggregation shares with weighted WLS
@@ -255,8 +264,10 @@ HC1 and CR1 (Binder linearization)
    The composition is mechanical: SpilloverDiD's per-observation influence
    function ``psi_i = gamma_hat' * X_{10,i} * eps_{10,i} - X_{2,i} * eps_{2,i}``
    is aggregated to PSU level and passed to the Binder linearization meat.
-   Survey weights enter via Hájek normalization at the ``gamma_hat`` solve,
-   the residual construction and the bread inversion. Degrees of freedom for
+   Survey weights ``w_i`` enter three places: the ``gamma_hat`` solve,
+   ``gamma_hat = (X_10' W X_10)^{-1} (X_1' W X_2)``; both residual terms of
+   ``psi_i`` (``w_i * eps_{10,i}`` and ``w_i * eps_{2,i}``), before PSU
+   aggregation; and the bread ``(X_2' W X_2)^{-1}``. Degrees of freedom for
    the t-distribution use ``ResolvedSurveyDesign.df_survey`` (PSU + strata →
    ``n_PSU - n_strata``; PSU only → ``n_PSU - 1``; strata only →
    ``n_obs - n_strata``; neither → ``n_obs - 1``). No reference software
@@ -295,10 +306,14 @@ GMM first-stage correction).
    ``S_psu_t[g] = sum_{i in PSU g, time t} psi_i``; per-PSU centroids are
    panel-constant (mean of per-observation ``conley_coords``); for each
    stratum the within-stratum sandwich is
-   ``M_h_t = (1 - f_h) * n_h/(n_h-1) * sum_{j,k in PSUs_h}
+   ``M_h_t = (1 - f_h_t) * n_h_t/(n_h_t-1) * sum_{j,k in PSUs_h}
    K(d(centroid_j, centroid_k) / cutoff) *
-   (S_psu_t[j] - S_bar_h_t)(S_psu_t[k] - S_bar_h_t)'``, where K is the
-   Bartlett kernel (SpilloverDiD uses the Bartlett kernel only).
+   (S_psu_t[j] - S_bar_h_t)(S_psu_t[k] - S_bar_h_t)'``, where ``n_h_t`` is
+   the number of PSUs of stratum ``h`` observed in period ``t``,
+   ``f_h_t = n_h_t / N_h`` its sampling fraction (zero without an FPC), and
+   K is the Bartlett kernel (SpilloverDiD uses the Bartlett kernel only).
+   With ``lonely_psu="adjust"``, a singleton stratum contributes its score
+   centered at the period mean over all PSUs, with no FPC factor.
    Cross-stratum kernel weights are exactly zero by sampling design (strata
    are exact independence partitions). Total meat is ``sum_t sum_h M_h_t``.
    Cross-period spatial pairs are excluded by construction. No reference
@@ -372,18 +387,24 @@ Reduction properties:
   because the survey path always subtracts the per-period stratum mean
   before applying the kernel; the panel-wide ``G/(G-1)`` survey factor
   replaces the FPC).
-- Bandwidth → 0 with ``L > 0``: the spatial term reduces to a per-period
-  within-stratum HC sandwich; the serial term is unchanged (separable form).
+- Bandwidth → 0 with ``L > 0``: when distinct PSUs have distinct centroids,
+  the spatial term reduces to a per-period within-stratum HC sandwich; PSUs
+  whose centroids coincide keep kernel weight 1 at every bandwidth, so their
+  cross-products stay in the sum. The serial term is unchanged (separable
+  form).
 - All PSUs singleton + ``lonely_psu="remove"`` with ``L > 0``: the variance
   is NaN, with the same ``df_survey = 0`` warning as the spatial-only case.
 
 Centering compared with the no-survey path: the no-survey panel-block Conley
 variance uses RAW scores for the serial term (no centering), because it
 assumes ``E[scores] = 0`` under correct specification. The survey-weighted
-Binder form estimates the within-stratum mean and centers explicitly (the
-textbook stratified-cluster sandwich); raw scores in the survey case would
-inflate the variance by twice the squared per-period stratum mean and would
-NOT reduce to the spatial-only form at ``L = 0``.
+Binder form centers explicitly, as the textbook stratified-cluster sandwich
+does: each PSU's period-``t`` total is centered at the mean over the PSUs of
+its stratum observed in period ``t``, the same centering as the spatial
+term. A stratum-period with fewer than two observed PSUs contributes zero to
+the serial sum. A singleton stratum under ``lonely_psu="adjust"`` is
+centered instead at the panel-wide mean of all PSU-period totals, with no
+FPC factor.
 
 Subpopulations and dropped rows
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -419,8 +440,8 @@ Reduction properties:
 - Subpopulation compared with subsetting the data first: ``df_survey``
   is that of the full design (by the usual rules: ``n_psu - n_strata``,
   ``n_psu - 1`` without strata; each observation is its own PSU when there
-  is no effective PSU),
-  regardless of how many rows the subpopulation mask excludes. The SE may differ from
+  is no effective PSU), regardless of how many rows the subpopulation mask
+  excludes. The SE may differ from
   ``fit(data[mask], ..., survey_design=plain_design)`` by design: the
   subpopulation keeps the zero-padded PSU layout, while subsetting drops
   PSUs entirely.
