@@ -77,9 +77,11 @@
   effects, or a candidate's own model (covariates, fixed effects, absorbed
   columns) explains it exactly, standard errors are rounding residue and
   no-effect rejection rates came out anywhere between 0% and 100% (37% to
-  100% measured, in both modes). Such fits, recognised from the window or
-  from a standard error at most `1e-12` of the outcome's magnitude, are now
-  counted as lost with a warning that names the cause, and a panel where every
-  fit is of that kind is refused. An effect too small to add to the outcome
+  100% measured, in both modes). Such fits, recognised from a standard error
+  at most `1e-12` of the outcome's magnitude or, on a window with no noise
+  beyond unit and period effects, from a standard error that moves when a
+  constant is added to the outcome, are now counted as lost with a warning
+  that names the cause, and a panel where every fit is of that kind is
+  refused. An effect too small to add to the outcome
   exactly, in the MDE search or in the injected check of the MDE with
   `treated_units`, withholds the MDE with a warning instead of raising.

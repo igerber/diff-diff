@@ -2841,6 +2841,39 @@ class TestTreatedUnitsNoiselessOutcome:
             assert first["estimate"] == pytest.approx(direct.att, rel=1e-12)
             assert first["se"] == pytest.approx(direct.se, rel=1e-12)
 
+    @pytest.mark.parametrize("declared", [True, False])
+    def test_an_additive_window_with_genuine_variance_is_scored(self, declared):
+        """The outcome is exactly unit plus period effects, but a DiD with a
+        covariate and no unit effects has genuine sampling variation on it
+        (SE 0.11 to 0.75): every fit is scored, and the most recent placebo
+        date gives the same estimate and SE as a direct fit."""
+        panel = dates_panel()
+        panel["y"] = 20.0 + panel["unit"] + 3.0 * panel["period"]
+        panel["x"] = ((panel["unit"] + 1) * panel["period"]).astype(float)
+        estimator = DifferenceInDifferences(cluster="unit")
+        kwargs = {} if declared else {"cohort_periods": [36], "n_treated": 5}
+        runner = run_dates if declared else run
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", UserWarning)
+            result = runner(
+                panel, {"did": estimator}, estimator_kwargs={"covariates": ["x"]}, **kwargs
+            )
+        cell = result.power_results["did"][0]
+        assert len(cell.simulation_results) == cell.n_simulations
+        if declared:
+            units = result._units_cells["did"]
+            assert len(units.simulation_results) == units.n_simulations
+            window = panel.loc[panel["period"].between(35, 40)].copy()
+            window["d"] = window["unit"].isin(DECLARED).astype(int)
+            window["post"] = (window["period"] >= 39).astype(int)
+            direct = DifferenceInDifferences(cluster="unit").fit(
+                window, outcome="y", treatment="d", post="post", covariates=["x"]
+            )
+            first = cell.simulation_results[0]
+            assert first["estimate"] == pytest.approx(direct.att, rel=1e-10)
+            assert first["se"] == pytest.approx(direct.se, rel=1e-10)
+            assert first["se"] > 0.1
+
     def test_declared_mde_check_withholds_an_effect_it_cannot_inject(self):
         """At a level of 2**34 the MDE (about 0.3) cannot be added exactly: the
         completed diagnosis is returned with the MDE withheld."""

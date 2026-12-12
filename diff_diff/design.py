@@ -821,13 +821,9 @@ class _PlaceboFit:
     def fit(self, data: pd.DataFrame, **kwargs: Any) -> Any:
         self.n_fits += 1
         try:
-            problem = _rounding_problem(data)
-            if problem is not None:
-                self.n_noiseless += 1
-                raise ValueError(problem)
             result = self._estimator.fit(data, **kwargs)
             if _has_scalar_inference(result) and _has_finite_inference(result):
-                problem = _rounding_problem(data, result)
+                problem = _rounding_problem(data, result, self._estimator, kwargs)
                 if problem is not None:
                     self.n_noiseless += 1
                     raise ValueError(problem)
@@ -1673,18 +1669,20 @@ def _untreated_rows(
 _INJECTION_RTOL = 1e-6
 
 
-# Two rules keep fits whose inference is float64 rounding residue out of every
-# rate. (1) A placebo window whose outcome departs from unit plus period
-# effects by at most _NOISELESS_RTOL of its largest magnitude has no noise:
-# exactly additive windows measure at most a few times 1e-15, noise with a
-# standard deviation of 1e-8 on a level of 20 about 1e-9. (2) A fit whose
-# standard error is at most _ROUNDING_SE_RTOL of the window's largest outcome
-# magnitude cannot be told apart from rounding residue, whatever the
-# estimator's model: fits made exact by their own regressors measured at most
-# 1e-14 (100 times below the threshold); exactly additive windows are caught
-# by rule 1 whatever their rounding.
+# Two rules, applied to each fitted result, keep fits whose inference is
+# float64 rounding residue out of every rate (see _rounding_problem). (1) A
+# fit whose standard error is at most _ROUNDING_SE_RTOL of the window's
+# largest outcome magnitude cannot be told apart from rounding residue: fits
+# made exact by their own regressors measured at most 1e-14. (2) On a window
+# whose outcome departs from unit plus period effects by at most
+# _NOISELESS_RTOL of that magnitude (exactly additive windows measure a few
+# times 1e-15, noise with a standard deviation of 1e-8 on a level of 20 about
+# 1e-9), rounding can exceed rule 1's threshold, so the fit is repeated with a
+# constant added to the outcome and lost if its standard error moves by more
+# than _SHIFT_SE_RTOL.
 _NOISELESS_RTOL = 1e-12
 _ROUNDING_SE_RTOL = 1e-12
+_SHIFT_SE_RTOL = 1e-6
 # Frame attribute set by the placebo generators (see _Untreated).
 _UNTREATED_KEY = "_placebo_untreated_outcome"
 _NOISELESS_MESSAGE = (
@@ -1731,17 +1729,43 @@ def _is_noiseless(values: np.ndarray, n_units: int) -> bool:
     return bool(np.max(np.abs(residual)) <= _NOISELESS_RTOL * np.max(np.abs(grid)))
 
 
-def _rounding_problem(data: pd.DataFrame, result: Any = None) -> Optional[str]:
-    """Why a fit on this placebo window is rounding residue, else None. Without
-    a result only the window is checked (rule 1); with one, its standard error
-    too (rule 2). Frames that are not placebo windows are never flagged."""
+def _is_noiseless_window(data: pd.DataFrame) -> bool:
+    untreated = data.attrs.get(_UNTREATED_KEY)
+    return isinstance(untreated, _Untreated) and untreated.noiseless
+
+
+def _rounding_problem(
+    data: pd.DataFrame, result: Any, estimator: Any, fit_kwargs: Dict[str, Any]
+) -> Optional[str]:
+    """Why a fit on this placebo window is rounding residue, else None. Frames
+    that are not placebo windows are never flagged.
+
+    Rule 2: a standard error at most _ROUNDING_SE_RTOL of the outcome's
+    magnitude. Rule 1: on a window whose outcome is exactly unit plus period
+    effects, whether the inference is degenerate depends on the candidate's
+    model (a DiD without unit effects has genuine variance there), so the fit
+    is repeated with a constant added to the outcome: a genuine standard error
+    does not move, rounding residue does.
+    """
     untreated = data.attrs.get(_UNTREATED_KEY)
     if not isinstance(untreated, _Untreated):
         return None
-    if untreated.noiseless:
-        return _NOISELESS_MESSAGE
-    if result is not None and abs(float(result.se)) <= _ROUNDING_SE_RTOL * untreated.magnitude:
+    se = abs(float(result.se))
+    if se <= _ROUNDING_SE_RTOL * untreated.magnitude:
         return _ROUNDING_SE_MESSAGE
+    if not untreated.noiseless:
+        return None
+    outcome = fit_kwargs.get("outcome")
+    shift = 2.0 ** math.ceil(math.log2(max(untreated.magnitude, 1.0)))
+    shifted = data.copy()
+    shifted[outcome] = shifted[outcome].to_numpy(dtype=np.float64) + shift
+    try:
+        repeat = _clone(estimator).fit(shifted, **fit_kwargs)
+        repeat_se = abs(float(repeat.se))
+    except _DATA_DEPENDENT_ERRORS:
+        return _NOISELESS_MESSAGE
+    if not np.isfinite(repeat_se) or abs(repeat_se - se) > _SHIFT_SE_RTOL * se:
+        return _NOISELESS_MESSAGE
     return None
 
 
@@ -2067,9 +2091,6 @@ def _preflight(
     n_noiseless = 0
     for replicate_seed in _replicate_seeds(seed, _PREFLIGHT_ATTEMPTS):
         frame = data_generator(treatment_effect=0.0, seed=replicate_seed)
-        if _rounding_problem(frame) is not None:
-            n_noiseless += 1
-            continue
         try:
             result = _clone(estimator).fit(frame, **fit_kwargs)
         except _DATA_DEPENDENT_ERRORS as exc:
@@ -2083,9 +2104,12 @@ def _preflight(
                 f"p_value and a two-element conf_int."
             )
         if _has_finite_inference(result):
-            if _rounding_problem(frame, result) is None:
+            if _rounding_problem(frame, result, estimator, fit_kwargs) is None:
                 return
             n_noiseless += 1
+            continue
+        if _is_noiseless_window(frame):
+            n_noiseless += 1  # zero variance: NaN inference on a window with no noise
             continue
         if first_error is None:
             first_error = "non-finite inference"
@@ -2623,9 +2647,6 @@ def _preflight_dates(
     n_noiseless = 0
     for position in positions:
         window = frame(int(position))
-        if _rounding_problem(window) is not None:
-            n_noiseless += 1
-            continue
         try:
             result = _clone(estimator).fit(window, **fit_kwargs)
         except _DATA_DEPENDENT_ERRORS as exc:
@@ -2639,9 +2660,12 @@ def _preflight_dates(
                 f"p_value and a two-element conf_int."
             )
         if _has_finite_inference(result):
-            if _rounding_problem(window, result) is None:
+            if _rounding_problem(window, result, estimator, fit_kwargs) is None:
                 return
             n_noiseless += 1
+            continue
+        if _is_noiseless_window(window):
+            n_noiseless += 1  # zero variance: NaN inference on a window with no noise
             continue
         if first_error is None:
             first_error = "non-finite inference"
