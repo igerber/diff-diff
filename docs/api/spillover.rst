@@ -228,25 +228,31 @@ default, is the one-row headline frame; an aggregate-mode fit raises).
 ``DiagnosticReport`` supports ``SpilloverDiDResults``: parallel trends (an
 event-study test on the direct-effect dynamics), design effect and
 heterogeneity apply. Goodman-Bacon is excluded, because spillover
-identifies off far-away controls, not TWFE 2x2 comparisons.
+identifies off far-away controls, not TWFE 2x2 comparisons. Because direct
+event time is already measured from ``g - anticipation`` (below), every
+estimable lead ``k < 0`` enters the parallel-trends test and only ``k >= 0``
+enters heterogeneity, whatever the ``anticipation`` value; the event-study
+plot shades the same pre-periods.
 
 Direct event time is measured from the anticipation-adjusted onset
 ``g - anticipation`` (``g`` the first treatment period), and the reference
 period is ``-1`` on that clock: calendar period ``g - 1 - anticipation``, the
-last period before the anticipation window. ``TwoStageDiD`` omits the same
-calendar period but measures event time from ``g``, so it labels it
-``-1 - anticipation``; with anticipation, a raw (unbinned) SpilloverDiD
-direct event time is ``anticipation`` lower than the ``TwoStageDiD`` label
-for the same period. Endpoint binning can make the binned labels coincide,
-and the spillover-ring series use their own exposure clock.
-For example, with adoption at period 4 and ``anticipation = 1``, both omit
-period 2, which SpilloverDiD labels ``-1`` and ``TwoStageDiD`` labels ``-2``.
+last period before the anticipation window (the reference row is listed even
+when no observation falls in that bin). ``TwoStageDiD`` measures event time
+from ``g``, so for raw (unbinned) direct event times
+``K_SpilloverDiD = K_TwoStageDiD + anticipation``. For example, with adoption
+at period 4 and ``anticipation = 1``, period 2 is ``-1`` in SpilloverDiD and
+``-2`` in ``TwoStageDiD``, and both omit it when no binning applies. Binning
+changes this: SpilloverDiD pools endpoints (below), while ``TwoStageDiD``
+filters horizons, so the omitted periods can differ. The spillover-ring series
+use their own exposure clock.
 
 ``horizon_max`` bins event times into endpoint pools instead of dropping
 rows, unlike ``TwoStageDiD``'s filtering, so no observations are silently
 lost. Event times are clipped to ``[-horizon_max, +horizon_max]`` before the
 reference is omitted, so with ``horizon_max = 1`` the omitted reference bin
-pools every period at or before calendar ``g - 1 - anticipation``. Under
+pools every period at or before calendar ``g - 1 - anticipation`` (periods 0
+to 2 on a panel starting at 0, in the example above). Under
 ``event_study=True``, ``horizon_max`` must be ``None`` or ``>= 1``;
 ``horizon_max=0`` is rejected, because the single bin ``k = 0`` leaves no
 event-time pair to anchor the reference period (for a single aggregate

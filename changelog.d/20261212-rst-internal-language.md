@@ -3,13 +3,22 @@
   reference was `-1 - anticipation` on a clock already measured from
   `g - anticipation`, so anticipation shifted it twice (calendar
   `g - 1 - 2 * anticipation`). It is now `-1` on that clock, calendar
-  `g - 1 - anticipation`, the period `TwoStageDiD` omits. With
+  `g - 1 - anticipation`, the period `TwoStageDiD`'s unbinned event study
+  also omits. With
   `anticipation > 0`, `reference_period` is now `-1`, the stage-2 regression
   omits that event-time bin's dummy instead (shown as a zero reference row), and
   `horizon_max >= 1` is accepted for any anticipation (previously
   `horizon_max < 1 + anticipation` raised). Fits with `anticipation=0` are
   unchanged. A fit in which no treated row survives stage 1 now raises an
   identification error instead of an internal numpy error.
+- **SpilloverDiD diagnostics with anticipation**: `DiagnosticReport`, the
+  event-study plot, `HonestDiD` and `PreTrendsPower` split SpilloverDiD's
+  pre/post periods at event time `-anticipation`, although SpilloverDiD
+  already measures event time from `g - anticipation`. The parallel-trends
+  test dropped estimable leads in `[-anticipation, -1]` (and could report a
+  verdict from a subset of them), heterogeneity counted those leads as
+  post-treatment effects, and the plot left them unshaded. The split is now
+  at `0` for SpilloverDiD.
 - **SpilloverDiD standard errors no longer depend on row order**: the stage-1
   fixed-effect basis used by the GMM-corrected sandwich had no intercept, so
   it omitted the constant direction and the result depended on which unit

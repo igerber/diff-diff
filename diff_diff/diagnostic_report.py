@@ -59,7 +59,11 @@ from diff_diff._reporting_helpers import (  # noqa: E402 (top-level import)
     render_design_reconciliation,
     results_design,
 )
-from diff_diff.results_base import Diagnostic, _coverage_pct
+from diff_diff.results_base import (
+    _ANTICIPATION_ADJUSTED_EVENT_TIME,
+    Diagnostic,
+    _coverage_pct,
+)
 
 DIAGNOSTIC_REPORT_SCHEMA_VERSION = "3.0"
 
@@ -4087,6 +4091,9 @@ def _pre_post_boundary(results: Any) -> int:
     regardless of the ``anticipation`` value stored on the result.
     """
     if type(results).__name__ == "WooldridgeDiDResults":
+        return 0
+    if type(results).__name__ in _ANTICIPATION_ADJUSTED_EVENT_TIME:
+        # SpilloverDiD measures event time from g - anticipation already.
         return 0
     anticipation = getattr(results, "anticipation", 0)
     try:

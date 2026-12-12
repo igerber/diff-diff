@@ -348,6 +348,16 @@ what is reconciled.
   silently dropped it; CI review on PR #878). This
   mirrors the guidance in `practitioner._parallel_trends_step(staggered=True)`.
 
+- **Note:** the anticipation-aware pre/post boundary is `-anticipation`
+  for producers that label the anticipation periods `[-anticipation, -1]`.
+  It is `0` for `WooldridgeDiD` (anticipation cells are placebos) and for
+  `SpilloverDiD`, whose event time is already measured from
+  `g - anticipation`, so every estimable lead `k < 0` enters the
+  parallel-trends family and only `k >= 0` enters post-effect
+  heterogeneity. The event-study plot, `HonestDiD` and `PreTrendsPower`
+  apply the same split for `SpilloverDiD` (shared helper
+  `results_base.event_time_post_start`).
+
 - **Note:** Survey-design threading for fit-faithful Bacon replay.
   `DiagnosticReport(survey_design=...)` and
   `BusinessReport(survey_design=...)` accept the original

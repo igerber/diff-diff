@@ -1843,8 +1843,9 @@ class SpilloverDiD(BaseEstimator):
         auto-detects the bin set from observed K values. Event time is
         measured from the anticipation-adjusted onset ``g - anticipation``
         and the reference period is ``-1`` on that clock (calendar period
-        ``g - 1 - anticipation``, the period ``TwoStageDiD`` uses, which
-        labels it ``-1 - anticipation``).
+        ``g - 1 - anticipation``; ``TwoStageDiD`` labels that period
+        ``-1 - anticipation``, so raw SpilloverDiD event times are
+        ``anticipation`` higher than ``TwoStageDiD``'s).
     rank_deficient_action : {"warn", "error", "silent"}, default="warn"
         Action when the stage-2 design is rank-deficient.
 

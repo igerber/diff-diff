@@ -27,7 +27,12 @@ from scipy import optimize
 
 from diff_diff._base import BaseEstimator
 from diff_diff.aggregation import resolve_inference_df
-from diff_diff.results_base import Diagnostic, _coverage_pct, _validate_vcov_subblock
+from diff_diff.results_base import (
+    Diagnostic,
+    _coverage_pct,
+    _validate_vcov_subblock,
+    event_time_post_start,
+)
 from diff_diff.utils import _get_critical_value
 
 # =============================================================================
@@ -1028,7 +1033,7 @@ def _extract_container_params(
         # the clean pre-period set is e < -k and beta_post starts at -k.
         # Splitting at 0 would misclassify anticipated effects as
         # pre-trend coefficients. Mirrors the native CS branch.
-        _post_start = -int(surface.anticipation or 0)
+        _post_start = event_time_post_start(surface)
         pre_times = sorted(t for t in rel_times if t < _post_start)
         post_times = sorted(t for t in rel_times if t >= _post_start)
 
@@ -1315,7 +1320,7 @@ def _extract_event_study_params(
                 # is e < -k and beta_post starts at -k. Splitting at 0
                 # would misclassify anticipated effects as pre-trend
                 # coefficients. Mirrors the container branch.
-                _post_start = -int(getattr(results, "anticipation", 0) or 0)
+                _post_start = event_time_post_start(results)
                 pre_times = [t for t in rel_times if t < _post_start]
                 post_times = [t for t in rel_times if t >= _post_start]
 

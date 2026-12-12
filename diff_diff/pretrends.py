@@ -34,7 +34,7 @@ import pandas as pd
 from scipy import optimize, stats
 
 from diff_diff._base import BaseEstimator
-from diff_diff.results_base import Diagnostic, _validate_vcov_subblock
+from diff_diff.results_base import Diagnostic, _validate_vcov_subblock, event_time_post_start
 
 
 def _compute_nis_acceptance_prob(
@@ -1755,8 +1755,7 @@ class PreTrendsPower(BaseEstimator):
         # anticipation=k, true pre-periods are t < -k. The container's
         # anticipation provenance field carries the fit's value (None on a
         # hand-built container -> 0).
-        _ant = int(surface.anticipation or 0)
-        _pre_cutoff = -_ant
+        _pre_cutoff = event_time_post_start(surface)
         keep = (
             (~surface.is_reference)
             & np.isfinite(surface.se)
