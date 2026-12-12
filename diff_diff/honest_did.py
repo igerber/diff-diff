@@ -3824,7 +3824,7 @@ def _score_planned_intervals(
     rates ``diagnose_design`` reports). The MDE is set from the effect's side
     alone, so the target is reached for every effect larger than it.
     """
-    from diff_diff.design import _size_controlled
+    from diff_diff.design import _planned_mde, _size_controlled
 
     scored = np.isfinite(ci_lb) & np.isfinite(ci_ub)
     a = np.asarray(ci_lb, dtype=float)[scored]
@@ -3853,10 +3853,7 @@ def _score_planned_intervals(
     # (a + theta > 0) and for a negative one (b - theta < 0); the larger of
     # the two, and never below zero. Power counts exclusions on either side,
     # so it is at least that share: the target holds above the MDE.
-    k = max(int(np.ceil(power * n - 1e-9)), 1)
-    positive = float(np.sort(-a)[k - 1])
-    negative = float(np.sort(b)[k - 1])
-    row["mde"] = max(positive, negative, 0.0)
+    row["mde"] = _planned_mde(a, b, power)
     if effect_size is not None:
         row["power"] = float(np.mean((a + effect_size > 0.0) | (b + effect_size < 0.0)))
     return row

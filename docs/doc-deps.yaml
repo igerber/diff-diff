@@ -1499,6 +1499,9 @@ sources:
       - path: docs/methodology/papers/blair-2019-review.md
         type: methodology
         note: "Diagnosand vocabulary (bias, RMSE, power, coverage); reconciling the planned and the realized design (DesignLock.reconcile)"
+      - path: docs/methodology/papers/doudchenko-2019-review.md
+        type: methodology
+        note: "Placebo dates for declared treated units (diagnose_design treated_units)"
       - path: docs/methodology/REPORTING.md
         section: "Design reconciliation"
         type: methodology

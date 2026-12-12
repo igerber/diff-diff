@@ -53,4 +53,6 @@
       ~DesignDiagnosisResults.data_columns
       ~DesignDiagnosisResults.time_periods
       ~DesignDiagnosisResults.event_study_results
+      ~DesignDiagnosisResults.treated_units
+      ~DesignDiagnosisResults.n_pre
 

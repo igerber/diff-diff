@@ -27,7 +27,8 @@ estimator fails the size check when its no-effect rejection rate is above
 ``alpha + 1.96 * sqrt(alpha * (1 - alpha) / R)`` - the nominal level plus a Monte
 Carlo allowance for the ``R`` replicates scored - or when it loses more than 10%
 of its replicates. Its power is then not meaningful and no minimum detectable
-effect is reported for it.
+effect is reported for it. (When the treated units are declared, ``R`` is
+replaced by a smaller effective count: see *Declared treated units* below.)
 
 Candidates are estimator instances, so two configurations of one estimator can
 be compared. With few units, ``CallawaySantAnna(vcov_type="jackknife")`` (the
@@ -40,6 +41,92 @@ corrects it.
 test inference - size and power - on your panel's own error structure. They do
 not test parallel trends: a design that passes the size check can still be
 biased if treatment goes to units on a different trend.
+
+**Declared treated units (experimental).** When you already know which units
+will be treated (the markets of a planned campaign, say), pass them as
+``treated_units`` with ``n_pre``, the number of baseline periods the analysis
+will use. The declared units are kept, every other unit of the panel is a
+control, and a placebo adoption date is moved through the history: each period
+with ``n_pre`` earlier periods and as many periods from it onward as your
+declared adoption period has is used once, and every estimator is fitted on
+that window alone (Doudchenko, Gilinson, Taylor and Wernerfelt 2019 score a
+candidate unit this way). ``cohort_periods`` is still a period of the panel, not
+the future launch date: pass the period that begins the last stretch of the
+panel as long as the campaign. This mode is experimental: its arguments, its
+checks and what it reports may change in a later release while the placebo
+event study and the design lock for declared units are built.
+
+One call runs two checks, and an estimator passes the size check only if it
+passes both. ``summary()`` prints each rejection rate, the rate above which each
+check fails, and which one failed.
+
+- **The placebo-date check** uses the declared units at every placebo date.
+  Because the set is fixed, a rejection under no effect reflects how *this set*
+  moved relative to its controls before treatment as well as the estimator's
+  standard errors, so it bears on parallel trends in the pre-period, which
+  random assignment cannot. It is lenient: placebo dates one period apart reuse
+  almost the same data, so the check counts them as the number of dates divided
+  by the window length (``n_pre`` plus the post periods) and fails only a
+  rejection rate well above ``alpha``. It rules out gross over-rejection, not a
+  rejection rate of, say, 12% against a nominal 5%. Too short a history is
+  refused: the placebo dates must number at least twice the window length.
+- **The random-units check** draws, ``n_simulations`` times, one placebo date
+  and as many units as you declared, at random, and fits the same window with
+  those units as the placebo-treated ones. Parallel trends holds by
+  construction there, so this check is about the standard errors at your number
+  of treated units. With very few treated units, standard errors that assume
+  many are too small; that is the usual reason an estimator fails here, and it
+  then needs inference built for few treated units (the cluster jackknife of
+  ``CallawaySantAnna`` is one candidate to diagnose the same way). An estimator
+  that clusters on a column other than ``unit`` is refused in this mode: random
+  units would not reproduce the clusters your declared units occupy. The random
+  units are typical sets of that size, so declared units that differ from the
+  others (more variable outcomes, say) can reject more often than either check
+  shows, in particular with standard errors that are not robust to such
+  differences. ``n_simulations`` must be large enough
+  for a test that rejects twice as often as it should to be able to fail: at
+  least 81 at ``alpha=0.05``. ``seed`` fixes these draws; the placebo dates are
+  enumerated, not drawn.
+
+Two more things differ in what is reported:
+
+- **The minimum detectable effect is the larger of the two directions**: the
+  effect that at least ``power`` of the placebo dates detect whichever sign it
+  has. A set whose placebo estimates lean one way detects effects of that sign
+  more easily and of the other sign less easily; the reported value is the less
+  favourable one, and it is reported only after the effect has really been
+  injected with each sign. This is a library choice: Doudchenko et al. average
+  the two directions.
+- ``power_se`` **and** ``power_ci`` **are not reported** (NaN) for the
+  placebo-date cells: the dates are enumerated and dependent, so the Monte
+  Carlo standard error of a rate over independent draws does not apply.
+
+**The history has to resemble the campaign period.** Both checks and the
+minimum detectable effect pool every placebo date. If the outcome has become
+more (or less) variable recently, the pooled value can be far from what the
+campaign will have. ``summary()`` therefore also shows the minimum detectable
+effect read from the more recent half of the placebo dates, next to the reported
+one. It applies no rule to the gap: a large one says the history may not
+resemble the campaign period, and diagnosing only the recent part of the panel
+is then the better guide (Doudchenko et al. compare lookback lengths for the
+same reason).
+
+**The declared units are taken as given.** If you chose them by comparing
+candidate sets on this same history (keeping the set with the smallest minimum
+detectable effect, say), the rejection rates and the minimum detectable effect
+are in-sample and optimistic, even though both checks pass. Choose the set on
+one part of the history and diagnose it on another: pass ``diagnose_design``
+only the rows of the periods that the choice did not use. Chen, Longfils and
+Remy (2021) split the pre-period the same way, because "if the pairing data
+... is reused for the RMSE evaluation, RMSE may be under-estimated".
+
+One adoption period only. ``event_study=True``, ``lock()`` and planned pre-trend
+or sensitivity power are not yet supported for declared units, and
+``resample_units=True`` is refused. Which of the two checks failed is shown by
+``summary()`` and is not yet a field of the results. What each estimator
+estimates inside the window is set by its own configuration: for
+``StackedDiD``, ``kappa_post`` one less than the number of post periods covers
+the declared post window.
 
 **Planned pre-trend power.** With ``event_study=True`` the diagnosis also keeps,
 for each ``CallawaySantAnna`` and ``StackedDiD`` estimator, a placebo event

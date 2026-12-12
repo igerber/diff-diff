@@ -1,0 +1,2785 @@
+{
+ "cells": {
+  "S1_T104_K20_CallawaySantAnna": {
+   "fails_placebo_date_check": {
+    "mc_error": 0.0,
+    "n": 100,
+    "share": 0.0
+   },
+   "fails_random_units_check": {
+    "mc_error": 0.04624932431938871,
+    "n": 100,
+    "share": 0.31
+   },
+   "fails_with_dates_counted_singly": {
+    "mc_error": 0.03469870314579494,
+    "n": 100,
+    "share": 0.14
+   },
+   "gate_a_variance_bound": {
+    "bootstrap_se": 0.007496895518115359,
+    "holds": true,
+    "mean_rate": 0.06348314606741573,
+    "n": 100,
+    "n_effective": 5.5625,
+    "ratio": 0.06332435577781198,
+    "variance": 0.000676822511186859
+   },
+   "gate_b_minimum_detectable_effect": {
+    "applies": true,
+    "holds": true,
+    "mde": {
+     "mc_error": 0.004266929377764044,
+     "mean": 0.8857801643215409,
+     "n": 69
+    },
+    "n_reported": 69,
+    "n_with_realized_power": 69,
+    "realized_power_negative": {
+     "mc_error": 0.03359440370603762,
+     "mean": 0.8046376811594202,
+     "n": 69
+    },
+    "realized_power_positive": {
+     "mc_error": 0.030995933049738644,
+     "mean": 0.8110144927536231,
+     "n": 69
+    }
+   },
+   "gate_c_over_rejection_withheld": {
+    "applies": false,
+    "holds": null,
+    "over_rejects": null
+   },
+   "gate_d_sound_designs_pass": {
+    "applies": false,
+    "holds": null,
+    "near_nominal": false
+   },
+   "gated": true,
+   "histories_losing_a_date": 0,
+   "histories_with_realized_rate": 100,
+   "larger_direction_against_average": {
+    "all": {
+     "average_against_the_lean": {
+      "mc_error": 0.02866369736461656,
+      "mean": 0.838695652173913,
+      "n": 69
+     },
+     "average_with_the_lean": {
+      "mc_error": 0.03705694028061503,
+      "mean": 0.7466666666666667,
+      "n": 69
+     },
+     "larger_against_the_lean": {
+      "mc_error": 0.027169132856055475,
+      "mean": 0.8514492753623187,
+      "n": 69
+     },
+     "larger_over_average": {
+      "mc_error": 0.0015486292391575823,
+      "mean": 1.0175068270703154,
+      "n": 69
+     },
+     "larger_with_the_lean": {
+      "mc_error": 0.03599304055415983,
+      "mean": 0.7642028985507245,
+      "n": 69
+     },
+     "n": 69
+    },
+    "most_leaning_quarter": {
+     "average_against_the_lean": {
+      "mc_error": 0.05307535646655883,
+      "mean": 0.8766666666666666,
+      "n": 18
+     },
+     "average_with_the_lean": {
+      "mc_error": 0.0766368228358867,
+      "mean": 0.7066666666666667,
+      "n": 18
+     },
+     "larger_against_the_lean": {
+      "mc_error": 0.05128133064685557,
+      "mean": 0.8877777777777778,
+      "n": 18
+     },
+     "larger_over_average": {
+      "mc_error": 0.0037969651891055166,
+      "mean": 1.0223694753351715,
+      "n": 18
+     },
+     "larger_with_the_lean": {
+      "mc_error": 0.07251086113020995,
+      "mean": 0.7394444444444446,
+      "n": 18
+     },
+     "n": 18
+    }
+   },
+   "n_continuations": 100,
+   "n_declared": 20,
+   "n_draws": 500,
+   "n_histories": 100,
+   "placebo_date_rate": {
+    "mc_error": 0.0026015812714325474,
+    "mean": 0.06348314606741573,
+    "n": 100
+   },
+   "random_units_rate": {
+    "mc_error": 0.0012139658690890494,
+    "mean": 0.06368,
+    "n": 100
+   },
+   "realized_false_positive_rate": {
+    "mc_error": 0.011646545419222828,
+    "mean": 0.0688,
+    "n": 100
+   },
+   "realized_false_positive_rate_failing_dates_check": {
+    "mc_error": null,
+    "mean": null,
+    "n": 0
+   },
+   "realized_false_positive_rate_when_not": {
+    "mc_error": 0.026289168125586345,
+    "mean": 0.082258064516129,
+    "n": 31
+   },
+   "realized_false_positive_rate_when_size_controlled": {
+    "mc_error": 0.012144140104323764,
+    "mean": 0.06275362318840581,
+    "n": 69
+   },
+   "size_controlled": {
+    "mc_error": 0.04624932431938871,
+    "n": 100,
+    "share": 0.69
+   }
+  },
+  "S1_T104_K20_DifferenceInDifferences": {
+   "fails_placebo_date_check": {
+    "mc_error": 0.0,
+    "n": 200,
+    "share": 0.0
+   },
+   "fails_random_units_check": {
+    "mc_error": 0.014658615214269049,
+    "n": 200,
+    "share": 0.045
+   },
+   "fails_with_dates_counted_singly": {
+    "mc_error": 0.02559052559053839,
+    "n": 200,
+    "share": 0.155
+   },
+   "gate_a_variance_bound": {
+    "bootstrap_se": 0.016985583650323682,
+    "holds": true,
+    "mean_rate": 0.05589887640449438,
+    "n": 200,
+    "n_effective": 5.5625,
+    "ratio": 0.18314183158800162,
+    "variance": 0.0017375572471624626
+   },
+   "gate_b_minimum_detectable_effect": {
+    "applies": true,
+    "holds": true,
+    "mde": {
+     "mc_error": 0.0027322972478245997,
+     "mean": 0.5990928395037354,
+     "n": 191
+    },
+    "n_reported": 191,
+    "n_with_realized_power": 191,
+    "realized_power_negative": {
+     "mc_error": 0.011424779841793003,
+     "mean": 0.8049214659685864,
+     "n": 191
+    },
+    "realized_power_positive": {
+     "mc_error": 0.010110591281896515,
+     "mean": 0.8190052356020943,
+     "n": 191
+    }
+   },
+   "gate_c_over_rejection_withheld": {
+    "applies": false,
+    "holds": null,
+    "over_rejects": null
+   },
+   "gate_d_sound_designs_pass": {
+    "applies": true,
+    "holds": true,
+    "near_nominal": true
+   },
+   "gated": true,
+   "histories_losing_a_date": 0,
+   "histories_with_realized_rate": 200,
+   "larger_direction_against_average": {
+    "all": {
+     "average_against_the_lean": {
+      "mc_error": 0.007500812803980875,
+      "mean": 0.8739267015706808,
+      "n": 191
+     },
+     "average_with_the_lean": {
+      "mc_error": 0.012074740422132284,
+      "mean": 0.7118324607329842,
+      "n": 191
+     },
+     "larger_against_the_lean": {
+      "mc_error": 0.006914818117904579,
+      "mean": 0.8859685863874347,
+      "n": 191
+     },
+     "larger_over_average": {
+      "mc_error": 0.0016012196612916008,
+      "mean": 1.0275776317580936,
+      "n": 191
+     },
+     "larger_with_the_lean": {
+      "mc_error": 0.01130516073615775,
+      "mean": 0.737958115183246,
+      "n": 191
+     },
+     "n": 191
+    },
+    "most_leaning_quarter": {
+     "average_against_the_lean": {
+      "mc_error": 0.013314342637102142,
+      "mean": 0.91375,
+      "n": 48
+     },
+     "average_with_the_lean": {
+      "mc_error": 0.02639685085809643,
+      "mean": 0.6108333333333333,
+      "n": 48
+     },
+     "larger_against_the_lean": {
+      "mc_error": 0.012103034806883893,
+      "mean": 0.9233333333333333,
+      "n": 48
+     },
+     "larger_over_average": {
+      "mc_error": 0.004068740179261721,
+      "mean": 1.0414294937086648,
+      "n": 48
+     },
+     "larger_with_the_lean": {
+      "mc_error": 0.02496449532618781,
+      "mean": 0.6547916666666667,
+      "n": 48
+     },
+     "n": 48
+    }
+   },
+   "n_continuations": 100,
+   "n_declared": 20,
+   "n_draws": 500,
+   "n_histories": 200,
+   "placebo_date_rate": {
+    "mc_error": 0.002947505086647403,
+    "mean": 0.05589887640449438,
+    "n": 200
+   },
+   "random_units_rate": {
+    "mc_error": 0.0006693576760540379,
+    "mean": 0.052510000000000015,
+    "n": 200
+   },
+   "realized_false_positive_rate": {
+    "mc_error": 0.003493639230856112,
+    "mean": 0.05355000000000001,
+    "n": 200
+   },
+   "realized_false_positive_rate_failing_dates_check": {
+    "mc_error": null,
+    "mean": null,
+    "n": 0
+   },
+   "realized_false_positive_rate_when_not": {
+    "mc_error": 0.012108052620946316,
+    "mean": 0.05222222222222222,
+    "n": 9
+   },
+   "realized_false_positive_rate_when_size_controlled": {
+    "mc_error": 0.0036186625119497937,
+    "mean": 0.05361256544502617,
+    "n": 191
+   },
+   "size_controlled": {
+    "mc_error": 0.014658615214269054,
+    "n": 200,
+    "share": 0.955
+   }
+  },
+  "S1_T104_K5_CallawaySantAnna": {
+   "fails_placebo_date_check": {
+    "mc_error": 0.0,
+    "n": 100,
+    "share": 0.0
+   },
+   "fails_random_units_check": {
+    "mc_error": 0.0,
+    "n": 100,
+    "share": 1.0
+   },
+   "fails_with_dates_counted_singly": {
+    "mc_error": 0.0407308237088326,
+    "n": 100,
+    "share": 0.79
+   },
+   "gate_a_variance_bound": {
+    "bootstrap_se": 0.00939129864087597,
+    "holds": true,
+    "mean_rate": 0.1244943820224719,
+    "n": 100,
+    "n_effective": 5.5625,
+    "ratio": 0.06412701925293754,
+    "variance": 0.0012565498438494272
+   },
+   "gate_b_minimum_detectable_effect": {
+    "applies": false,
+    "holds": null,
+    "mde": {
+     "mc_error": null,
+     "mean": null,
+     "n": 0
+    },
+    "n_reported": 0,
+    "n_with_realized_power": 0,
+    "realized_power_negative": {
+     "mc_error": null,
+     "mean": null,
+     "n": 0
+    },
+    "realized_power_positive": {
+     "mc_error": null,
+     "mean": null,
+     "n": 0
+    }
+   },
+   "gate_c_over_rejection_withheld": {
+    "applies": true,
+    "holds": true,
+    "over_rejects": true
+   },
+   "gate_d_sound_designs_pass": {
+    "applies": false,
+    "holds": null,
+    "near_nominal": null
+   },
+   "gated": true,
+   "histories_losing_a_date": 0,
+   "histories_with_realized_rate": 100,
+   "larger_direction_against_average": {
+    "all": {
+     "average_against_the_lean": {
+      "mc_error": null,
+      "mean": null,
+      "n": 0
+     },
+     "average_with_the_lean": {
+      "mc_error": null,
+      "mean": null,
+      "n": 0
+     },
+     "larger_against_the_lean": {
+      "mc_error": null,
+      "mean": null,
+      "n": 0
+     },
+     "larger_over_average": {
+      "mc_error": null,
+      "mean": null,
+      "n": 0
+     },
+     "larger_with_the_lean": {
+      "mc_error": null,
+      "mean": null,
+      "n": 0
+     },
+     "n": 0
+    }
+   },
+   "n_continuations": 100,
+   "n_declared": 5,
+   "n_draws": 500,
+   "n_histories": 100,
+   "placebo_date_rate": {
+    "mc_error": 0.003544784681541923,
+    "mean": 0.1244943820224719,
+    "n": 100
+   },
+   "random_units_rate": {
+    "mc_error": 0.0018132352914672222,
+    "mean": 0.13016,
+    "n": 100
+   },
+   "realized_false_positive_rate": {
+    "mc_error": 0.02002953374949657,
+    "mean": 0.17360000000000003,
+    "n": 100
+   },
+   "realized_false_positive_rate_failing_dates_check": {
+    "mc_error": null,
+    "mean": null,
+    "n": 0
+   },
+   "realized_false_positive_rate_when_not": {
+    "mc_error": 0.02002953374949657,
+    "mean": 0.17360000000000003,
+    "n": 100
+   },
+   "realized_false_positive_rate_when_size_controlled": {
+    "mc_error": null,
+    "mean": null,
+    "n": 0
+   },
+   "size_controlled": {
+    "mc_error": 0.0,
+    "n": 100,
+    "share": 0.0
+   }
+  },
+  "S1_T104_K5_CallawaySantAnnaJackknife": {
+   "fails_placebo_date_check": {
+    "mc_error": 0.0,
+    "n": 40,
+    "share": 0.0
+   },
+   "fails_random_units_check": {
+    "mc_error": 0.06602556323122129,
+    "n": 40,
+    "share": 0.225
+   },
+   "fails_with_dates_counted_singly": {
+    "mc_error": 0.07541551564499178,
+    "n": 40,
+    "share": 0.35
+   },
+   "gate_a_variance_bound": {
+    "bootstrap_se": 0.012766028238442395,
+    "holds": true,
+    "mean_rate": 0.08426966292134831,
+    "n": 40,
+    "n_effective": 5.5625,
+    "ratio": 0.06813486445388284,
+    "variance": 0.0009452315979269644
+   },
+   "gate_b_minimum_detectable_effect": {
+    "applies": false,
+    "holds": null,
+    "mde": {
+     "mc_error": 0.016838887045331128,
+     "mean": 1.671832049345887,
+     "n": 31
+    },
+    "n_reported": 31,
+    "n_with_realized_power": 31,
+    "realized_power_negative": {
+     "mc_error": 0.03659454326263361,
+     "mean": 0.8283870967741935,
+     "n": 31
+    },
+    "realized_power_positive": {
+     "mc_error": 0.041179960036011015,
+     "mean": 0.8580645161290323,
+     "n": 31
+    }
+   },
+   "gate_c_over_rejection_withheld": {
+    "applies": false,
+    "holds": null,
+    "over_rejects": null
+   },
+   "gate_d_sound_designs_pass": {
+    "applies": false,
+    "holds": null,
+    "near_nominal": null
+   },
+   "gated": false,
+   "histories_losing_a_date": 0,
+   "histories_with_realized_rate": 40,
+   "larger_direction_against_average": {
+    "all": {
+     "average_against_the_lean": {
+      "mc_error": 0.0378338188590891,
+      "mean": 0.8400000000000001,
+      "n": 31
+     },
+     "average_with_the_lean": {
+      "mc_error": 0.04298020420519938,
+      "mean": 0.8193548387096773,
+      "n": 31
+     },
+     "larger_against_the_lean": {
+      "mc_error": 0.035862302658842896,
+      "mean": 0.8567741935483871,
+      "n": 31
+     },
+     "larger_over_average": {
+      "mc_error": 0.003442480067502974,
+      "mean": 1.0228135047745952,
+      "n": 31
+     },
+     "larger_with_the_lean": {
+      "mc_error": 0.041848379347013645,
+      "mean": 0.8296774193548387,
+      "n": 31
+     },
+     "n": 31
+    },
+    "most_leaning_quarter": {
+     "average_against_the_lean": {
+      "mc_error": 0.04780914437337574,
+      "mean": 0.8600000000000001,
+      "n": 8
+     },
+     "average_with_the_lean": {
+      "mc_error": 0.08174437507952982,
+      "mean": 0.855,
+      "n": 8
+     },
+     "larger_against_the_lean": {
+      "mc_error": 0.03605551275463988,
+      "mean": 0.8899999999999999,
+      "n": 8
+     },
+     "larger_over_average": {
+      "mc_error": 0.009899148790983928,
+      "mean": 1.0341329133852333,
+      "n": 8
+     },
+     "larger_with_the_lean": {
+      "mc_error": 0.08211490207542807,
+      "mean": 0.8600000000000001,
+      "n": 8
+     },
+     "n": 8
+    }
+   },
+   "n_continuations": 25,
+   "n_declared": 5,
+   "n_draws": 200,
+   "n_histories": 40,
+   "placebo_date_rate": {
+    "mc_error": 0.004861151092917613,
+    "mean": 0.08426966292134831,
+    "n": 40
+   },
+   "random_units_rate": {
+    "mc_error": 0.0028243872718765853,
+    "mean": 0.07412500000000001,
+    "n": 40
+   },
+   "realized_false_positive_rate": {
+    "mc_error": 0.01141186966411592,
+    "mean": 0.039,
+    "n": 40
+   },
+   "realized_false_positive_rate_failing_dates_check": {
+    "mc_error": null,
+    "mean": null,
+    "n": 0
+   },
+   "realized_false_positive_rate_when_not": {
+    "mc_error": 0.014054567378526131,
+    "mean": 0.035555555555555556,
+    "n": 9
+   },
+   "realized_false_positive_rate_when_size_controlled": {
+    "mc_error": 0.014248184189157999,
+    "mean": 0.04,
+    "n": 31
+   },
+   "size_controlled": {
+    "mc_error": 0.06602556323122129,
+    "n": 40,
+    "share": 0.775
+   }
+  },
+  "S1_T104_K5_DifferenceInDifferences": {
+   "fails_placebo_date_check": {
+    "mc_error": 0.012995191418367026,
+    "n": 200,
+    "share": 0.035
+   },
+   "fails_random_units_check": {
+    "mc_error": 0.0,
+    "n": 200,
+    "share": 1.0
+   },
+   "fails_with_dates_counted_singly": {
+    "mc_error": 0.03311910324872942,
+    "n": 200,
+    "share": 0.675
+   },
+   "gate_a_variance_bound": {
+    "bootstrap_se": 0.015877971692226024,
+    "holds": true,
+    "mean_rate": 0.1198314606741573,
+    "n": 200,
+    "n_effective": 5.5625,
+    "ratio": 0.15205181334162543,
+    "variance": 0.0028830904934976616
+   },
+   "gate_b_minimum_detectable_effect": {
+    "applies": false,
+    "holds": null,
+    "mde": {
+     "mc_error": null,
+     "mean": null,
+     "n": 0
+    },
+    "n_reported": 0,
+    "n_with_realized_power": 0,
+    "realized_power_negative": {
+     "mc_error": null,
+     "mean": null,
+     "n": 0
+    },
+    "realized_power_positive": {
+     "mc_error": null,
+     "mean": null,
+     "n": 0
+    }
+   },
+   "gate_c_over_rejection_withheld": {
+    "applies": true,
+    "holds": true,
+    "over_rejects": true
+   },
+   "gate_d_sound_designs_pass": {
+    "applies": false,
+    "holds": null,
+    "near_nominal": null
+   },
+   "gated": true,
+   "histories_losing_a_date": 0,
+   "histories_with_realized_rate": 200,
+   "larger_direction_against_average": {
+    "all": {
+     "average_against_the_lean": {
+      "mc_error": null,
+      "mean": null,
+      "n": 0
+     },
+     "average_with_the_lean": {
+      "mc_error": null,
+      "mean": null,
+      "n": 0
+     },
+     "larger_against_the_lean": {
+      "mc_error": null,
+      "mean": null,
+      "n": 0
+     },
+     "larger_over_average": {
+      "mc_error": null,
+      "mean": null,
+      "n": 0
+     },
+     "larger_with_the_lean": {
+      "mc_error": null,
+      "mean": null,
+      "n": 0
+     },
+     "n": 0
+    }
+   },
+   "n_continuations": 100,
+   "n_declared": 5,
+   "n_draws": 500,
+   "n_histories": 200,
+   "placebo_date_rate": {
+    "mc_error": 0.003796768687645892,
+    "mean": 0.1198314606741573,
+    "n": 200
+   },
+   "random_units_rate": {
+    "mc_error": 0.0010727729063239404,
+    "mean": 0.11795,
+    "n": 200
+   },
+   "realized_false_positive_rate": {
+    "mc_error": 0.004032879939077665,
+    "mean": 0.1188,
+    "n": 200
+   },
+   "realized_false_positive_rate_failing_dates_check": {
+    "mc_error": 0.026726124191242435,
+    "mean": 0.13999999999999999,
+    "n": 7
+   },
+   "realized_false_positive_rate_when_not": {
+    "mc_error": 0.004032879939077665,
+    "mean": 0.1188,
+    "n": 200
+   },
+   "realized_false_positive_rate_when_size_controlled": {
+    "mc_error": null,
+    "mean": null,
+    "n": 0
+   },
+   "size_controlled": {
+    "mc_error": 0.0,
+    "n": 200,
+    "share": 0.0
+   }
+  },
+  "S1_T52_K20_DifferenceInDifferences": {
+   "fails_placebo_date_check": {
+    "mc_error": 0.0,
+    "n": 200,
+    "share": 0.0
+   },
+   "fails_random_units_check": {
+    "mc_error": 0.01971991379291502,
+    "n": 200,
+    "share": 0.085
+   },
+   "fails_with_dates_counted_singly": {
+    "mc_error": 0.023385358667337135,
+    "n": 200,
+    "share": 0.125
+   },
+   "gate_a_variance_bound": {
+    "bootstrap_se": 0.01831687475410039,
+    "holds": true,
+    "mean_rate": 0.05513513513513514,
+    "n": 200,
+    "n_effective": 2.3125,
+    "ratio": 0.16516877642125463,
+    "variance": 0.0037208687704409563
+   },
+   "gate_b_minimum_detectable_effect": {
+    "applies": true,
+    "holds": true,
+    "mde": {
+     "mc_error": 0.004282232132026826,
+     "mean": 0.6226096424788964,
+     "n": 183
+    },
+    "n_reported": 183,
+    "n_with_realized_power": 183,
+    "realized_power_negative": {
+     "mc_error": 0.011039963528503125,
+     "mean": 0.8231693989071037,
+     "n": 183
+    },
+    "realized_power_positive": {
+     "mc_error": 0.009805513109126548,
+     "mean": 0.8383606557377048,
+     "n": 183
+    }
+   },
+   "gate_c_over_rejection_withheld": {
+    "applies": false,
+    "holds": null,
+    "over_rejects": null
+   },
+   "gate_d_sound_designs_pass": {
+    "applies": true,
+    "holds": true,
+    "near_nominal": true
+   },
+   "gated": true,
+   "histories_losing_a_date": 0,
+   "histories_with_realized_rate": 200,
+   "larger_direction_against_average": {
+    "all": {
+     "average_against_the_lean": {
+      "mc_error": 0.008225458541779458,
+      "mean": 0.8790163934426228,
+      "n": 183
+     },
+     "average_with_the_lean": {
+      "mc_error": 0.01198890577853745,
+      "mean": 0.6999999999999998,
+      "n": 183
+     },
+     "larger_against_the_lean": {
+      "mc_error": 0.0076404338334712316,
+      "mean": 0.9027868852459017,
+      "n": 183
+     },
+     "larger_over_average": {
+      "mc_error": 0.003264270105304794,
+      "mean": 1.0587437708236098,
+      "n": 183
+     },
+     "larger_with_the_lean": {
+      "mc_error": 0.010162923869957574,
+      "mean": 0.7587431693989071,
+      "n": 183
+     },
+     "n": 183
+    },
+    "most_leaning_quarter": {
+     "average_against_the_lean": {
+      "mc_error": 0.009802341879479677,
+      "mean": 0.9297826086956522,
+      "n": 46
+     },
+     "average_with_the_lean": {
+      "mc_error": 0.023243322651658457,
+      "mean": 0.5786956521739132,
+      "n": 46
+     },
+     "larger_against_the_lean": {
+      "mc_error": 0.007017022540580415,
+      "mean": 0.9580434782608696,
+      "n": 46
+     },
+     "larger_over_average": {
+      "mc_error": 0.006883545058935043,
+      "mean": 1.103202979690121,
+      "n": 46
+     },
+     "larger_with_the_lean": {
+      "mc_error": 0.02130801999309286,
+      "mean": 0.6910869565217391,
+      "n": 46
+     },
+     "n": 46
+    }
+   },
+   "n_continuations": 100,
+   "n_declared": 20,
+   "n_draws": 500,
+   "n_histories": 200,
+   "placebo_date_rate": {
+    "mc_error": 0.004313275304476261,
+    "mean": 0.05513513513513514,
+    "n": 200
+   },
+   "random_units_rate": {
+    "mc_error": 0.0007361873805604674,
+    "mean": 0.05426000000000002,
+    "n": 200
+   },
+   "realized_false_positive_rate": {
+    "mc_error": 0.003164652449421285,
+    "mean": 0.054900000000000004,
+    "n": 200
+   },
+   "realized_false_positive_rate_failing_dates_check": {
+    "mc_error": null,
+    "mean": null,
+    "n": 0
+   },
+   "realized_false_positive_rate_when_not": {
+    "mc_error": 0.010077553940595183,
+    "mean": 0.04470588235294118,
+    "n": 17
+   },
+   "realized_false_positive_rate_when_size_controlled": {
+    "mc_error": 0.00332872308870517,
+    "mean": 0.05584699453551914,
+    "n": 183
+   },
+   "size_controlled": {
+    "mc_error": 0.019719913792915014,
+    "n": 200,
+    "share": 0.915
+   }
+  },
+  "S1_T52_K5_DifferenceInDifferences": {
+   "fails_placebo_date_check": {
+    "mc_error": 0.009899494936611665,
+    "n": 200,
+    "share": 0.02
+   },
+   "fails_random_units_check": {
+    "mc_error": 0.0,
+    "n": 200,
+    "share": 1.0
+   },
+   "fails_with_dates_counted_singly": {
+    "mc_error": 0.03456696399743547,
+    "n": 200,
+    "share": 0.395
+   },
+   "gate_a_variance_bound": {
+    "bootstrap_se": 0.014536188891526377,
+    "holds": true,
+    "mean_rate": 0.11918918918918919,
+    "n": 200,
+    "n_effective": 2.3125,
+    "ratio": 0.17483876533596265,
+    "variance": 0.007937349273761062
+   },
+   "gate_b_minimum_detectable_effect": {
+    "applies": false,
+    "holds": null,
+    "mde": {
+     "mc_error": null,
+     "mean": null,
+     "n": 0
+    },
+    "n_reported": 0,
+    "n_with_realized_power": 0,
+    "realized_power_negative": {
+     "mc_error": null,
+     "mean": null,
+     "n": 0
+    },
+    "realized_power_positive": {
+     "mc_error": null,
+     "mean": null,
+     "n": 0
+    }
+   },
+   "gate_c_over_rejection_withheld": {
+    "applies": true,
+    "holds": true,
+    "over_rejects": true
+   },
+   "gate_d_sound_designs_pass": {
+    "applies": false,
+    "holds": null,
+    "near_nominal": null
+   },
+   "gated": true,
+   "histories_losing_a_date": 0,
+   "histories_with_realized_rate": 200,
+   "larger_direction_against_average": {
+    "all": {
+     "average_against_the_lean": {
+      "mc_error": null,
+      "mean": null,
+      "n": 0
+     },
+     "average_with_the_lean": {
+      "mc_error": null,
+      "mean": null,
+      "n": 0
+     },
+     "larger_against_the_lean": {
+      "mc_error": null,
+      "mean": null,
+      "n": 0
+     },
+     "larger_over_average": {
+      "mc_error": null,
+      "mean": null,
+      "n": 0
+     },
+     "larger_with_the_lean": {
+      "mc_error": null,
+      "mean": null,
+      "n": 0
+     },
+     "n": 0
+    }
+   },
+   "n_continuations": 100,
+   "n_declared": 5,
+   "n_draws": 500,
+   "n_histories": 200,
+   "placebo_date_rate": {
+    "mc_error": 0.006299741770009728,
+    "mean": 0.11918918918918919,
+    "n": 200
+   },
+   "random_units_rate": {
+    "mc_error": 0.0009304497210580942,
+    "mean": 0.11772000000000002,
+    "n": 200
+   },
+   "realized_false_positive_rate": {
+    "mc_error": 0.005676080465183362,
+    "mean": 0.1292,
+    "n": 200
+   },
+   "realized_false_positive_rate_failing_dates_check": {
+    "mc_error": 0.04173328008516305,
+    "mean": 0.155,
+    "n": 4
+   },
+   "realized_false_positive_rate_when_not": {
+    "mc_error": 0.005676080465183362,
+    "mean": 0.1292,
+    "n": 200
+   },
+   "realized_false_positive_rate_when_size_controlled": {
+    "mc_error": null,
+    "mean": null,
+    "n": 0
+   },
+   "size_controlled": {
+    "mc_error": 0.0,
+    "n": 200,
+    "share": 0.0
+   }
+  },
+  "S2_T104_K20_CallawaySantAnna": {
+   "fails_placebo_date_check": {
+    "mc_error": 0.0,
+    "n": 100,
+    "share": 0.0
+   },
+   "fails_random_units_check": {
+    "mc_error": 0.04142463035441596,
+    "n": 100,
+    "share": 0.22
+   },
+   "fails_with_dates_counted_singly": {
+    "mc_error": 0.027129319932501072,
+    "n": 100,
+    "share": 0.08
+   },
+   "gate_a_variance_bound": {
+    "bootstrap_se": 0.012945663173282202,
+    "holds": true,
+    "mean_rate": 0.05528089887640448,
+    "n": 100,
+    "n_effective": 5.5625,
+    "ratio": 0.09037196221730118,
+    "variance": 0.0008484797476086455
+   },
+   "gate_b_minimum_detectable_effect": {
+    "applies": true,
+    "holds": true,
+    "mde": {
+     "mc_error": 0.003065028985383195,
+     "mean": 0.6330843909720156,
+     "n": 78
+    },
+    "n_reported": 78,
+    "n_with_realized_power": 78,
+    "realized_power_negative": {
+     "mc_error": 0.015429816216139577,
+     "mean": 0.8342307692307693,
+     "n": 78
+    },
+    "realized_power_positive": {
+     "mc_error": 0.018677877360911668,
+     "mean": 0.8012820512820513,
+     "n": 78
+    }
+   },
+   "gate_c_over_rejection_withheld": {
+    "applies": false,
+    "holds": null,
+    "over_rejects": null
+   },
+   "gate_d_sound_designs_pass": {
+    "applies": false,
+    "holds": null,
+    "near_nominal": false
+   },
+   "gated": true,
+   "histories_losing_a_date": 0,
+   "histories_with_realized_rate": 100,
+   "larger_direction_against_average": {
+    "all": {
+     "average_against_the_lean": {
+      "mc_error": 0.014303207439007566,
+      "mean": 0.868974358974359,
+      "n": 78
+     },
+     "average_with_the_lean": {
+      "mc_error": 0.018595891596498475,
+      "mean": 0.731025641025641,
+      "n": 78
+     },
+     "larger_against_the_lean": {
+      "mc_error": 0.0132860852449262,
+      "mean": 0.882820512820513,
+      "n": 78
+     },
+     "larger_over_average": {
+      "mc_error": 0.0020035255424923123,
+      "mean": 1.0248666411020206,
+      "n": 78
+     },
+     "larger_with_the_lean": {
+      "mc_error": 0.017536103357828937,
+      "mean": 0.7526923076923077,
+      "n": 78
+     },
+     "n": 78
+    },
+    "most_leaning_quarter": {
+     "average_against_the_lean": {
+      "mc_error": 0.026406488437104754,
+      "mean": 0.9075000000000001,
+      "n": 20
+     },
+     "average_with_the_lean": {
+      "mc_error": 0.04102165666802687,
+      "mean": 0.6365000000000001,
+      "n": 20
+     },
+     "larger_against_the_lean": {
+      "mc_error": 0.025736263581916757,
+      "mean": 0.9194999999999999,
+      "n": 20
+     },
+     "larger_over_average": {
+      "mc_error": 0.00413895190886142,
+      "mean": 1.028920671226942,
+      "n": 20
+     },
+     "larger_with_the_lean": {
+      "mc_error": 0.03888985796620474,
+      "mean": 0.6679999999999999,
+      "n": 20
+     },
+     "n": 20
+    }
+   },
+   "n_continuations": 100,
+   "n_declared": 20,
+   "n_draws": 500,
+   "n_histories": 100,
+   "placebo_date_rate": {
+    "mc_error": 0.0029128675692668307,
+    "mean": 0.05528089887640448,
+    "n": 100
+   },
+   "random_units_rate": {
+    "mc_error": 0.0011145248568630744,
+    "mean": 0.06116000000000001,
+    "n": 100
+   },
+   "realized_false_positive_rate": {
+    "mc_error": 0.004580547362642825,
+    "mean": 0.0622,
+    "n": 100
+   },
+   "realized_false_positive_rate_failing_dates_check": {
+    "mc_error": null,
+    "mean": null,
+    "n": 0
+   },
+   "realized_false_positive_rate_when_not": {
+    "mc_error": 0.008260802022747664,
+    "mean": 0.061818181818181835,
+    "n": 22
+   },
+   "realized_false_positive_rate_when_size_controlled": {
+    "mc_error": 0.005416158029111248,
+    "mean": 0.0623076923076923,
+    "n": 78
+   },
+   "size_controlled": {
+    "mc_error": 0.04142463035441595,
+    "n": 100,
+    "share": 0.78
+   }
+  },
+  "S2_T104_K20_DifferenceInDifferences": {
+   "fails_placebo_date_check": {
+    "mc_error": 0.0,
+    "n": 200,
+    "share": 0.0
+   },
+   "fails_random_units_check": {
+    "mc_error": 0.013856406460551017,
+    "n": 200,
+    "share": 0.04
+   },
+   "fails_with_dates_counted_singly": {
+    "mc_error": 0.02559052559053839,
+    "n": 200,
+    "share": 0.155
+   },
+   "gate_a_variance_bound": {
+    "bootstrap_se": 0.02296100696873788,
+    "holds": true,
+    "mean_rate": 0.0495505617977528,
+    "n": 200,
+    "n_effective": 5.5625,
+    "ratio": 0.2504466097393581,
+    "variance": 0.0021204241127363876
+   },
+   "gate_b_minimum_detectable_effect": {
+    "applies": true,
+    "holds": true,
+    "mde": {
+     "mc_error": 0.0042395274386907425,
+     "mean": 0.7703778919551736,
+     "n": 192
+    },
+    "n_reported": 192,
+    "n_with_realized_power": 192,
+    "realized_power_negative": {
+     "mc_error": 0.012267993419278044,
+     "mean": 0.8410937500000001,
+     "n": 192
+    },
+    "realized_power_positive": {
+     "mc_error": 0.0139689798609524,
+     "mean": 0.8301562499999999,
+     "n": 192
+    }
+   },
+   "gate_c_over_rejection_withheld": {
+    "applies": false,
+    "holds": null,
+    "over_rejects": null
+   },
+   "gate_d_sound_designs_pass": {
+    "applies": true,
+    "holds": true,
+    "near_nominal": true
+   },
+   "gated": true,
+   "histories_losing_a_date": 0,
+   "histories_with_realized_rate": 200,
+   "larger_direction_against_average": {
+    "all": {
+     "average_against_the_lean": {
+      "mc_error": 0.010372331479747973,
+      "mean": 0.8870833333333333,
+      "n": 192
+     },
+     "average_with_the_lean": {
+      "mc_error": 0.015545203727942731,
+      "mean": 0.7290104166666665,
+      "n": 192
+     },
+     "larger_against_the_lean": {
+      "mc_error": 0.009462823534534821,
+      "mean": 0.9048437500000001,
+      "n": 192
+     },
+     "larger_over_average": {
+      "mc_error": 0.0020950806205701595,
+      "mean": 1.038629598449232,
+      "n": 192
+     },
+     "larger_with_the_lean": {
+      "mc_error": 0.014360856264170373,
+      "mean": 0.7664062500000001,
+      "n": 192
+     },
+     "n": 192
+    },
+    "most_leaning_quarter": {
+     "average_against_the_lean": {
+      "mc_error": 0.017404649897698767,
+      "mean": 0.9204166666666665,
+      "n": 48
+     },
+     "average_with_the_lean": {
+      "mc_error": 0.03558320253434861,
+      "mean": 0.6733333333333333,
+      "n": 48
+     },
+     "larger_against_the_lean": {
+      "mc_error": 0.014783923155416098,
+      "mean": 0.9406250000000002,
+      "n": 48
+     },
+     "larger_over_average": {
+      "mc_error": 0.004039490388506836,
+      "mean": 1.0630943183405048,
+      "n": 48
+     },
+     "larger_with_the_lean": {
+      "mc_error": 0.03346030780763321,
+      "mean": 0.7399999999999999,
+      "n": 48
+     },
+     "n": 48
+    }
+   },
+   "n_continuations": 100,
+   "n_declared": 20,
+   "n_draws": 500,
+   "n_histories": 200,
+   "placebo_date_rate": {
+    "mc_error": 0.003256089765912779,
+    "mean": 0.0495505617977528,
+    "n": 200
+   },
+   "random_units_rate": {
+    "mc_error": 0.0006457744367157761,
+    "mean": 0.05311000000000001,
+    "n": 200
+   },
+   "realized_false_positive_rate": {
+    "mc_error": 0.00604006618320424,
+    "mean": 0.05505,
+    "n": 200
+   },
+   "realized_false_positive_rate_failing_dates_check": {
+    "mc_error": null,
+    "mean": null,
+    "n": 0
+   },
+   "realized_false_positive_rate_when_not": {
+    "mc_error": 0.04046327700167506,
+    "mean": 0.07125000000000001,
+    "n": 8
+   },
+   "realized_false_positive_rate_when_size_controlled": {
+    "mc_error": 0.0060855883780867375,
+    "mean": 0.05437500000000001,
+    "n": 192
+   },
+   "size_controlled": {
+    "mc_error": 0.013856406460551024,
+    "n": 200,
+    "share": 0.96
+   }
+  },
+  "S2_T104_K5_CallawaySantAnna": {
+   "fails_placebo_date_check": {
+    "mc_error": 0.014,
+    "n": 100,
+    "share": 0.02
+   },
+   "fails_random_units_check": {
+    "mc_error": 0.0,
+    "n": 100,
+    "share": 1.0
+   },
+   "fails_with_dates_counted_singly": {
+    "mc_error": 0.0407308237088326,
+    "n": 100,
+    "share": 0.79
+   },
+   "gate_a_variance_bound": {
+    "bootstrap_se": 0.015145080820061904,
+    "holds": true,
+    "mean_rate": 0.13022471910112357,
+    "n": 100,
+    "n_effective": 5.5625,
+    "ratio": 0.09983766301116775,
+    "variance": 0.002032941458519037
+   },
+   "gate_b_minimum_detectable_effect": {
+    "applies": false,
+    "holds": null,
+    "mde": {
+     "mc_error": null,
+     "mean": null,
+     "n": 0
+    },
+    "n_reported": 0,
+    "n_with_realized_power": 0,
+    "realized_power_negative": {
+     "mc_error": null,
+     "mean": null,
+     "n": 0
+    },
+    "realized_power_positive": {
+     "mc_error": null,
+     "mean": null,
+     "n": 0
+    }
+   },
+   "gate_c_over_rejection_withheld": {
+    "applies": true,
+    "holds": true,
+    "over_rejects": true
+   },
+   "gate_d_sound_designs_pass": {
+    "applies": false,
+    "holds": null,
+    "near_nominal": null
+   },
+   "gated": true,
+   "histories_losing_a_date": 0,
+   "histories_with_realized_rate": 100,
+   "larger_direction_against_average": {
+    "all": {
+     "average_against_the_lean": {
+      "mc_error": null,
+      "mean": null,
+      "n": 0
+     },
+     "average_with_the_lean": {
+      "mc_error": null,
+      "mean": null,
+      "n": 0
+     },
+     "larger_against_the_lean": {
+      "mc_error": null,
+      "mean": null,
+      "n": 0
+     },
+     "larger_over_average": {
+      "mc_error": null,
+      "mean": null,
+      "n": 0
+     },
+     "larger_with_the_lean": {
+      "mc_error": null,
+      "mean": null,
+      "n": 0
+     },
+     "n": 0
+    }
+   },
+   "n_continuations": 100,
+   "n_declared": 5,
+   "n_draws": 500,
+   "n_histories": 100,
+   "placebo_date_rate": {
+    "mc_error": 0.004508815208587548,
+    "mean": 0.13022471910112357,
+    "n": 100
+   },
+   "random_units_rate": {
+    "mc_error": 0.0017306400987828613,
+    "mean": 0.13206,
+    "n": 100
+   },
+   "realized_false_positive_rate": {
+    "mc_error": 0.006827425383974356,
+    "mean": 0.1282,
+    "n": 100
+   },
+   "realized_false_positive_rate_failing_dates_check": {
+    "mc_error": 0.0,
+    "mean": 0.08,
+    "n": 2
+   },
+   "realized_false_positive_rate_when_not": {
+    "mc_error": 0.006827425383974356,
+    "mean": 0.1282,
+    "n": 100
+   },
+   "realized_false_positive_rate_when_size_controlled": {
+    "mc_error": null,
+    "mean": null,
+    "n": 0
+   },
+   "size_controlled": {
+    "mc_error": 0.0,
+    "n": 100,
+    "share": 0.0
+   }
+  },
+  "S2_T104_K5_DifferenceInDifferences": {
+   "fails_placebo_date_check": {
+    "mc_error": 0.01918332609325088,
+    "n": 200,
+    "share": 0.08
+   },
+   "fails_random_units_check": {
+    "mc_error": 0.0,
+    "n": 200,
+    "share": 1.0
+   },
+   "fails_with_dates_counted_singly": {
+    "mc_error": 0.034139420030223126,
+    "n": 200,
+    "share": 0.63
+   },
+   "gate_a_variance_bound": {
+    "bootstrap_se": 0.028586016394232656,
+    "holds": true,
+    "mean_rate": 0.12415730337078651,
+    "n": 200,
+    "n_effective": 5.5625,
+    "ratio": 0.2799777493080442,
+    "variance": 0.005473333083800521
+   },
+   "gate_b_minimum_detectable_effect": {
+    "applies": false,
+    "holds": null,
+    "mde": {
+     "mc_error": null,
+     "mean": null,
+     "n": 0
+    },
+    "n_reported": 0,
+    "n_with_realized_power": 0,
+    "realized_power_negative": {
+     "mc_error": null,
+     "mean": null,
+     "n": 0
+    },
+    "realized_power_positive": {
+     "mc_error": null,
+     "mean": null,
+     "n": 0
+    }
+   },
+   "gate_c_over_rejection_withheld": {
+    "applies": true,
+    "holds": true,
+    "over_rejects": true
+   },
+   "gate_d_sound_designs_pass": {
+    "applies": false,
+    "holds": null,
+    "near_nominal": null
+   },
+   "gated": true,
+   "histories_losing_a_date": 0,
+   "histories_with_realized_rate": 200,
+   "larger_direction_against_average": {
+    "all": {
+     "average_against_the_lean": {
+      "mc_error": null,
+      "mean": null,
+      "n": 0
+     },
+     "average_with_the_lean": {
+      "mc_error": null,
+      "mean": null,
+      "n": 0
+     },
+     "larger_against_the_lean": {
+      "mc_error": null,
+      "mean": null,
+      "n": 0
+     },
+     "larger_over_average": {
+      "mc_error": null,
+      "mean": null,
+      "n": 0
+     },
+     "larger_with_the_lean": {
+      "mc_error": null,
+      "mean": null,
+      "n": 0
+     },
+     "n": 0
+    }
+   },
+   "n_continuations": 100,
+   "n_declared": 5,
+   "n_draws": 500,
+   "n_histories": 200,
+   "placebo_date_rate": {
+    "mc_error": 0.005231315840111606,
+    "mean": 0.12415730337078651,
+    "n": 200
+   },
+   "random_units_rate": {
+    "mc_error": 0.0010942405181484504,
+    "mean": 0.11957000000000001,
+    "n": 200
+   },
+   "realized_false_positive_rate": {
+    "mc_error": 0.0096144259282418,
+    "mean": 0.136,
+    "n": 200
+   },
+   "realized_false_positive_rate_failing_dates_check": {
+    "mc_error": 0.02893779247512383,
+    "mean": 0.12625,
+    "n": 16
+   },
+   "realized_false_positive_rate_when_not": {
+    "mc_error": 0.0096144259282418,
+    "mean": 0.136,
+    "n": 200
+   },
+   "realized_false_positive_rate_when_size_controlled": {
+    "mc_error": null,
+    "mean": null,
+    "n": 0
+   },
+   "size_controlled": {
+    "mc_error": 0.0,
+    "n": 200,
+    "share": 0.0
+   }
+  },
+  "S2_T52_K20_DifferenceInDifferences": {
+   "fails_placebo_date_check": {
+    "mc_error": 0.004987484335815001,
+    "n": 200,
+    "share": 0.005
+   },
+   "fails_random_units_check": {
+    "mc_error": 0.016792855623746664,
+    "n": 200,
+    "share": 0.06
+   },
+   "fails_with_dates_counted_singly": {
+    "mc_error": 0.022978250586152115,
+    "n": 200,
+    "share": 0.12
+   },
+   "gate_a_variance_bound": {
+    "bootstrap_se": 0.03486636699887128,
+    "holds": true,
+    "mean_rate": 0.04554054054054055,
+    "n": 200,
+    "n_effective": 2.3125,
+    "ratio": 0.2486284538207979,
+    "variance": 0.004673311774357544
+   },
+   "gate_b_minimum_detectable_effect": {
+    "applies": true,
+    "holds": true,
+    "mde": {
+     "mc_error": 0.00632893379128176,
+     "mean": 0.786260112471461,
+     "n": 187
+    },
+    "n_reported": 187,
+    "n_with_realized_power": 187,
+    "realized_power_negative": {
+     "mc_error": 0.016266231773388172,
+     "mean": 0.8008021390374331,
+     "n": 187
+    },
+    "realized_power_positive": {
+     "mc_error": 0.014623787456660878,
+     "mean": 0.8514438502673797,
+     "n": 187
+    }
+   },
+   "gate_c_over_rejection_withheld": {
+    "applies": false,
+    "holds": null,
+    "over_rejects": null
+   },
+   "gate_d_sound_designs_pass": {
+    "applies": true,
+    "holds": true,
+    "near_nominal": true
+   },
+   "gated": true,
+   "histories_losing_a_date": 0,
+   "histories_with_realized_rate": 200,
+   "larger_direction_against_average": {
+    "all": {
+     "average_against_the_lean": {
+      "mc_error": 0.014467310689249616,
+      "mean": 0.8237433155080215,
+      "n": 187
+     },
+     "average_with_the_lean": {
+      "mc_error": 0.01945188129065216,
+      "mean": 0.7326737967914441,
+      "n": 187
+     },
+     "larger_against_the_lean": {
+      "mc_error": 0.01312578167907254,
+      "mean": 0.8604812834224599,
+      "n": 187
+     },
+     "larger_over_average": {
+      "mc_error": 0.004224132190935965,
+      "mean": 1.073788486779989,
+      "n": 187
+     },
+     "larger_with_the_lean": {
+      "mc_error": 0.017330894052269563,
+      "mean": 0.7917647058823529,
+      "n": 187
+     },
+     "n": 187
+    },
+    "most_leaning_quarter": {
+     "average_against_the_lean": {
+      "mc_error": 0.023647170961263723,
+      "mean": 0.8808510638297872,
+      "n": 47
+     },
+     "average_with_the_lean": {
+      "mc_error": 0.042209621350450297,
+      "mean": 0.6540425531914893,
+      "n": 47
+     },
+     "larger_against_the_lean": {
+      "mc_error": 0.020864416423535724,
+      "mean": 0.9246808510638298,
+      "n": 47
+     },
+     "larger_over_average": {
+      "mc_error": 0.009367233643991942,
+      "mean": 1.1304306469296093,
+      "n": 47
+     },
+     "larger_with_the_lean": {
+      "mc_error": 0.037006334241421926,
+      "mean": 0.7704255319148935,
+      "n": 47
+     },
+     "n": 47
+    }
+   },
+   "n_continuations": 100,
+   "n_declared": 20,
+   "n_draws": 500,
+   "n_histories": 200,
+   "placebo_date_rate": {
+    "mc_error": 0.004833896861931139,
+    "mean": 0.04554054054054055,
+    "n": 200
+   },
+   "random_units_rate": {
+    "mc_error": 0.0007227804353944182,
+    "mean": 0.05299,
+    "n": 200
+   },
+   "realized_false_positive_rate": {
+    "mc_error": 0.006120620678283959,
+    "mean": 0.05875,
+    "n": 200
+   },
+   "realized_false_positive_rate_failing_dates_check": {
+    "mc_error": null,
+    "mean": 0.02,
+    "n": 1
+   },
+   "realized_false_positive_rate_when_not": {
+    "mc_error": 0.003846153846153847,
+    "mean": 0.016153846153846154,
+    "n": 13
+   },
+   "realized_false_positive_rate_when_size_controlled": {
+    "mc_error": 0.006486523953310388,
+    "mean": 0.06171122994652407,
+    "n": 187
+   },
+   "size_controlled": {
+    "mc_error": 0.01743201078476031,
+    "n": 200,
+    "share": 0.935
+   }
+  },
+  "S2_T52_K5_DifferenceInDifferences": {
+   "fails_placebo_date_check": {
+    "mc_error": 0.014658615214269049,
+    "n": 200,
+    "share": 0.045
+   },
+   "fails_random_units_check": {
+    "mc_error": 0.0,
+    "n": 200,
+    "share": 1.0
+   },
+   "fails_with_dates_counted_singly": {
+    "mc_error": 0.03500714212842859,
+    "n": 200,
+    "share": 0.43
+   },
+   "gate_a_variance_bound": {
+    "bootstrap_se": 0.0240431648871655,
+    "holds": true,
+    "mean_rate": 0.12256756756756758,
+    "n": 200,
+    "n_effective": 2.3125,
+    "ratio": 0.2583938311217905,
+    "variance": 0.012016822608293478
+   },
+   "gate_b_minimum_detectable_effect": {
+    "applies": false,
+    "holds": null,
+    "mde": {
+     "mc_error": null,
+     "mean": null,
+     "n": 0
+    },
+    "n_reported": 0,
+    "n_with_realized_power": 0,
+    "realized_power_negative": {
+     "mc_error": null,
+     "mean": null,
+     "n": 0
+    },
+    "realized_power_positive": {
+     "mc_error": null,
+     "mean": null,
+     "n": 0
+    }
+   },
+   "gate_c_over_rejection_withheld": {
+    "applies": true,
+    "holds": true,
+    "over_rejects": true
+   },
+   "gate_d_sound_designs_pass": {
+    "applies": false,
+    "holds": null,
+    "near_nominal": null
+   },
+   "gated": true,
+   "histories_losing_a_date": 0,
+   "histories_with_realized_rate": 200,
+   "larger_direction_against_average": {
+    "all": {
+     "average_against_the_lean": {
+      "mc_error": null,
+      "mean": null,
+      "n": 0
+     },
+     "average_with_the_lean": {
+      "mc_error": null,
+      "mean": null,
+      "n": 0
+     },
+     "larger_against_the_lean": {
+      "mc_error": null,
+      "mean": null,
+      "n": 0
+     },
+     "larger_over_average": {
+      "mc_error": null,
+      "mean": null,
+      "n": 0
+     },
+     "larger_with_the_lean": {
+      "mc_error": null,
+      "mean": null,
+      "n": 0
+     },
+     "n": 0
+    }
+   },
+   "n_continuations": 100,
+   "n_declared": 5,
+   "n_draws": 500,
+   "n_histories": 200,
+   "placebo_date_rate": {
+    "mc_error": 0.007751394264354471,
+    "mean": 0.12256756756756758,
+    "n": 200
+   },
+   "random_units_rate": {
+    "mc_error": 0.0011247994796170263,
+    "mean": 0.12048,
+    "n": 200
+   },
+   "realized_false_positive_rate": {
+    "mc_error": 0.008349537344628547,
+    "mean": 0.12760000000000002,
+    "n": 200
+   },
+   "realized_false_positive_rate_failing_dates_check": {
+    "mc_error": 0.03613247231446466,
+    "mean": 0.15000000000000002,
+    "n": 9
+   },
+   "realized_false_positive_rate_when_not": {
+    "mc_error": 0.008349537344628547,
+    "mean": 0.12760000000000002,
+    "n": 200
+   },
+   "realized_false_positive_rate_when_size_controlled": {
+    "mc_error": null,
+    "mean": null,
+    "n": 0
+   },
+   "size_controlled": {
+    "mc_error": 0.0,
+    "n": 200,
+    "share": 0.0
+   }
+  },
+  "S3_T104_K20_DifferenceInDifferences": {
+   "fails_placebo_date_check": {
+    "mc_error": 0.007035623639735145,
+    "n": 200,
+    "share": 0.01
+   },
+   "fails_random_units_check": {
+    "mc_error": 0.017432010784760317,
+    "n": 200,
+    "share": 0.065
+   },
+   "fails_with_dates_counted_singly": {
+    "mc_error": 0.022558257911461158,
+    "n": 200,
+    "share": 0.115
+   },
+   "gate_a_variance_bound": {
+    "bootstrap_se": 0.039891896694364194,
+    "holds": true,
+    "mean_rate": 0.0452808988764045,
+    "n": 200,
+    "n_effective": 5.5625,
+    "ratio": 0.28389214998691825,
+    "variance": 0.002206347987887931
+   },
+   "gate_b_minimum_detectable_effect": {
+    "applies": false,
+    "holds": null,
+    "mde": {
+     "mc_error": 0.006784320113838681,
+     "mean": 0.8794229731537764,
+     "n": 185
+    },
+    "n_reported": 185,
+    "n_with_realized_power": 185,
+    "realized_power_negative": {
+     "mc_error": 0.010637569021089298,
+     "mean": 0.8172432432432433,
+     "n": 185
+    },
+    "realized_power_positive": {
+     "mc_error": 0.011891210855405395,
+     "mean": 0.8202702702702702,
+     "n": 185
+    }
+   },
+   "gate_c_over_rejection_withheld": {
+    "applies": false,
+    "holds": null,
+    "over_rejects": null
+   },
+   "gate_d_sound_designs_pass": {
+    "applies": false,
+    "holds": null,
+    "near_nominal": null
+   },
+   "gated": false,
+   "histories_losing_a_date": 0,
+   "histories_with_realized_rate": 200,
+   "larger_direction_against_average": {
+    "all": {
+     "average_against_the_lean": {
+      "mc_error": 0.008128886419620786,
+      "mean": 0.8666486486486485,
+      "n": 185
+     },
+     "average_with_the_lean": {
+      "mc_error": 0.012889062254898609,
+      "mean": 0.7254054054054053,
+      "n": 185
+     },
+     "larger_against_the_lean": {
+      "mc_error": 0.007648920616508154,
+      "mean": 0.8830810810810811,
+      "n": 185
+     },
+     "larger_over_average": {
+      "mc_error": 0.002034204175481189,
+      "mean": 1.03484597574381,
+      "n": 185
+     },
+     "larger_with_the_lean": {
+      "mc_error": 0.012292419068323172,
+      "mean": 0.7544324324324325,
+      "n": 185
+     },
+     "n": 185
+    },
+    "most_leaning_quarter": {
+     "average_against_the_lean": {
+      "mc_error": 0.01307135473176324,
+      "mean": 0.9000000000000001,
+      "n": 47
+     },
+     "average_with_the_lean": {
+      "mc_error": 0.02972502424140815,
+      "mean": 0.6325531914893617,
+      "n": 47
+     },
+     "larger_against_the_lean": {
+      "mc_error": 0.01103167247282034,
+      "mean": 0.9161702127659577,
+      "n": 47
+     },
+     "larger_over_average": {
+      "mc_error": 0.004737257280256657,
+      "mean": 1.0426209497843444,
+      "n": 47
+     },
+     "larger_with_the_lean": {
+      "mc_error": 0.029625269992339297,
+      "mean": 0.6674468085106384,
+      "n": 47
+     },
+     "n": 47
+    }
+   },
+   "n_continuations": 100,
+   "n_declared": 20,
+   "n_draws": 500,
+   "n_histories": 200,
+   "placebo_date_rate": {
+    "mc_error": 0.003321406319533889,
+    "mean": 0.0452808988764045,
+    "n": 200
+   },
+   "random_units_rate": {
+    "mc_error": 0.0007673107774205498,
+    "mean": 0.05266,
+    "n": 200
+   },
+   "realized_false_positive_rate": {
+    "mc_error": 0.003275382136591625,
+    "mean": 0.04645,
+    "n": 200
+   },
+   "realized_false_positive_rate_failing_dates_check": {
+    "mc_error": 0.010000000000000002,
+    "mean": 0.12,
+    "n": 2
+   },
+   "realized_false_positive_rate_when_not": {
+    "mc_error": 0.011607332110789228,
+    "mean": 0.06066666666666667,
+    "n": 15
+   },
+   "realized_false_positive_rate_when_size_controlled": {
+    "mc_error": 0.003408225381936046,
+    "mean": 0.04529729729729729,
+    "n": 185
+   },
+   "size_controlled": {
+    "mc_error": 0.01862458053218917,
+    "n": 200,
+    "share": 0.925
+   }
+  },
+  "S3_T52_K20_DifferenceInDifferences": {
+   "fails_placebo_date_check": {
+    "mc_error": 0.0,
+    "n": 200,
+    "share": 0.0
+   },
+   "fails_random_units_check": {
+    "mc_error": 0.017432010784760317,
+    "n": 200,
+    "share": 0.065
+   },
+   "fails_with_dates_counted_singly": {
+    "mc_error": 0.023385358667337135,
+    "n": 200,
+    "share": 0.125
+   },
+   "gate_a_variance_bound": {
+    "bootstrap_se": 0.02078592518826808,
+    "holds": true,
+    "mean_rate": 0.0527027027027027,
+    "n": 200,
+    "n_effective": 2.3125,
+    "ratio": 0.20462190612155848,
+    "variance": 0.004417632354614564
+   },
+   "gate_b_minimum_detectable_effect": {
+    "applies": false,
+    "holds": null,
+    "mde": {
+     "mc_error": 0.010164772934752252,
+     "mean": 0.9097166845078312,
+     "n": 187
+    },
+    "n_reported": 187,
+    "n_with_realized_power": 187,
+    "realized_power_negative": {
+     "mc_error": 0.009219663773985837,
+     "mean": 0.8405347593582888,
+     "n": 187
+    },
+    "realized_power_positive": {
+     "mc_error": 0.010019555819987187,
+     "mean": 0.8375935828877005,
+     "n": 187
+    }
+   },
+   "gate_c_over_rejection_withheld": {
+    "applies": false,
+    "holds": null,
+    "over_rejects": null
+   },
+   "gate_d_sound_designs_pass": {
+    "applies": false,
+    "holds": null,
+    "near_nominal": null
+   },
+   "gated": false,
+   "histories_losing_a_date": 0,
+   "histories_with_realized_rate": 200,
+   "larger_direction_against_average": {
+    "all": {
+     "average_against_the_lean": {
+      "mc_error": 0.00938488707992639,
+      "mean": 0.8526737967914438,
+      "n": 187
+     },
+     "average_with_the_lean": {
+      "mc_error": 0.01095365898459668,
+      "mean": 0.7454545454545455,
+      "n": 187
+     },
+     "larger_against_the_lean": {
+      "mc_error": 0.008764899661057746,
+      "mean": 0.8796256684491979,
+      "n": 187
+     },
+     "larger_over_average": {
+      "mc_error": 0.0037469380821427917,
+      "mean": 1.0626491058224026,
+      "n": 187
+     },
+     "larger_with_the_lean": {
+      "mc_error": 0.009534295323873827,
+      "mean": 0.7985026737967915,
+      "n": 187
+     },
+     "n": 187
+    },
+    "most_leaning_quarter": {
+     "average_against_the_lean": {
+      "mc_error": 0.018089785540406713,
+      "mean": 0.8925531914893614,
+      "n": 47
+     },
+     "average_with_the_lean": {
+      "mc_error": 0.021985014856156938,
+      "mean": 0.6729787234042554,
+      "n": 47
+     },
+     "larger_against_the_lean": {
+      "mc_error": 0.015668302378097583,
+      "mean": 0.924468085106383,
+      "n": 47
+     },
+     "larger_over_average": {
+      "mc_error": 0.009726466050549401,
+      "mean": 1.09964915384961,
+      "n": 47
+     },
+     "larger_with_the_lean": {
+      "mc_error": 0.019731053305444377,
+      "mean": 0.7597872340425532,
+      "n": 47
+     },
+     "n": 47
+    }
+   },
+   "n_continuations": 100,
+   "n_declared": 20,
+   "n_draws": 500,
+   "n_histories": 200,
+   "placebo_date_rate": {
+    "mc_error": 0.004699804439875431,
+    "mean": 0.0527027027027027,
+    "n": 200
+   },
+   "random_units_rate": {
+    "mc_error": 0.0007314716356557131,
+    "mean": 0.052430000000000004,
+    "n": 200
+   },
+   "realized_false_positive_rate": {
+    "mc_error": 0.004368938730188454,
+    "mean": 0.04775,
+    "n": 200
+   },
+   "realized_false_positive_rate_failing_dates_check": {
+    "mc_error": null,
+    "mean": null,
+    "n": 0
+   },
+   "realized_false_positive_rate_when_not": {
+    "mc_error": 0.027928126971462342,
+    "mean": 0.07692307692307693,
+    "n": 13
+   },
+   "realized_false_positive_rate_when_size_controlled": {
+    "mc_error": 0.004242984719411929,
+    "mean": 0.04572192513368984,
+    "n": 187
+   },
+   "size_controlled": {
+    "mc_error": 0.01743201078476031,
+    "n": 200,
+    "share": 0.935
+   }
+  },
+  "S4_T104_K20_DifferenceInDifferences": {
+   "fails_placebo_date_check": {
+    "mc_error": 0.011039701082909808,
+    "n": 200,
+    "share": 0.025
+   },
+   "fails_random_units_check": {
+    "mc_error": 0.013856406460551017,
+    "n": 200,
+    "share": 0.04
+   },
+   "fails_with_dates_counted_singly": {
+    "mc_error": 0.02559052559053839,
+    "n": 200,
+    "share": 0.155
+   },
+   "gate_a_variance_bound": {
+    "bootstrap_se": 0.06097736490992328,
+    "holds": true,
+    "mean_rate": 0.05078651685393258,
+    "n": 200,
+    "n_effective": 5.5625,
+    "ratio": 0.4031923016168601,
+    "variance": 0.0034942545069749703
+   },
+   "gate_b_minimum_detectable_effect": {
+    "applies": false,
+    "holds": null,
+    "mde": {
+     "mc_error": 0.007032857095768713,
+     "mean": 0.9071748999816241,
+     "n": 187
+    },
+    "n_reported": 187,
+    "n_with_realized_power": 187,
+    "realized_power_negative": {
+     "mc_error": 0.012702873019246889,
+     "mean": 0.8436363636363636,
+     "n": 187
+    },
+    "realized_power_positive": {
+     "mc_error": 0.011880543773139582,
+     "mean": 0.8716577540106952,
+     "n": 187
+    }
+   },
+   "gate_c_over_rejection_withheld": {
+    "applies": false,
+    "holds": null,
+    "over_rejects": null
+   },
+   "gate_d_sound_designs_pass": {
+    "applies": false,
+    "holds": null,
+    "near_nominal": null
+   },
+   "gated": false,
+   "histories_losing_a_date": 0,
+   "histories_with_realized_rate": 200,
+   "larger_direction_against_average": {
+    "all": {
+     "average_against_the_lean": {
+      "mc_error": 0.01859055629742768,
+      "mean": 0.6276470588235293,
+      "n": 187
+     },
+     "average_with_the_lean": {
+      "mc_error": 0.010146806069746222,
+      "mean": 0.8849197860962568,
+      "n": 187
+     },
+     "larger_against_the_lean": {
+      "mc_error": 0.01351715941155883,
+      "mean": 0.7866844919786097,
+      "n": 187
+     },
+     "larger_over_average": {
+      "mc_error": 0.008582141674896309,
+      "mean": 1.1576939160039559,
+      "n": 187
+     },
+     "larger_with_the_lean": {
+      "mc_error": 0.008231664033292108,
+      "mean": 0.9286096256684491,
+      "n": 187
+     },
+     "n": 187
+    },
+    "most_leaning_quarter": {
+     "average_against_the_lean": {
+      "mc_error": 0.03535757970696339,
+      "mean": 0.4576595744680851,
+      "n": 47
+     },
+     "average_with_the_lean": {
+      "mc_error": 0.009532439360488745,
+      "mean": 0.9465957446808511,
+      "n": 47
+     },
+     "larger_against_the_lean": {
+      "mc_error": 0.024916101075847626,
+      "mean": 0.7914893617021275,
+      "n": 47
+     },
+     "larger_over_average": {
+      "mc_error": 0.011392111150160556,
+      "mean": 1.3203718886326454,
+      "n": 47
+     },
+     "larger_with_the_lean": {
+      "mc_error": 0.0024083981890768032,
+      "mean": 0.9927659574468084,
+      "n": 47
+     },
+     "n": 47
+    }
+   },
+   "n_continuations": 100,
+   "n_declared": 20,
+   "n_draws": 500,
+   "n_histories": 200,
+   "placebo_date_rate": {
+    "mc_error": 0.004179865133574868,
+    "mean": 0.05078651685393258,
+    "n": 200
+   },
+   "random_units_rate": {
+    "mc_error": 0.0006523367351915742,
+    "mean": 0.05213000000000001,
+    "n": 200
+   },
+   "realized_false_positive_rate": {
+    "mc_error": 0.006775101289828602,
+    "mean": 0.05995000000000001,
+    "n": 200
+   },
+   "realized_false_positive_rate_failing_dates_check": {
+    "mc_error": 0.06407807737440317,
+    "mean": 0.21600000000000003,
+    "n": 5
+   },
+   "realized_false_positive_rate_when_not": {
+    "mc_error": 0.03591986478803244,
+    "mean": 0.09692307692307692,
+    "n": 13
+   },
+   "realized_false_positive_rate_when_size_controlled": {
+    "mc_error": 0.006796397543757211,
+    "mean": 0.05737967914438503,
+    "n": 187
+   },
+   "size_controlled": {
+    "mc_error": 0.01743201078476031,
+    "n": 200,
+    "share": 0.935
+   }
+  },
+  "S4_T52_K20_DifferenceInDifferences": {
+   "fails_placebo_date_check": {
+    "mc_error": 0.008595056718835542,
+    "n": 200,
+    "share": 0.015
+   },
+   "fails_random_units_check": {
+    "mc_error": 0.01804161855266872,
+    "n": 200,
+    "share": 0.07
+   },
+   "fails_with_dates_counted_singly": {
+    "mc_error": 0.024535688292770596,
+    "n": 200,
+    "share": 0.14
+   },
+   "gate_a_variance_bound": {
+    "bootstrap_se": 0.04686884529283007,
+    "holds": true,
+    "mean_rate": 0.056891891891891894,
+    "n": 200,
+    "n_effective": 2.3125,
+    "ratio": 0.27349970358237574,
+    "variance": 0.0063458086634780924
+   },
+   "gate_b_minimum_detectable_effect": {
+    "applies": false,
+    "holds": null,
+    "mde": {
+     "mc_error": 0.009122897035928215,
+     "mean": 0.9044301806438247,
+     "n": 184
+    },
+    "n_reported": 184,
+    "n_with_realized_power": 184,
+    "realized_power_negative": {
+     "mc_error": 0.014629851109583812,
+     "mean": 0.8410326086956522,
+     "n": 184
+    },
+    "realized_power_positive": {
+     "mc_error": 0.012100986898321696,
+     "mean": 0.8643478260869566,
+     "n": 184
+    }
+   },
+   "gate_c_over_rejection_withheld": {
+    "applies": false,
+    "holds": null,
+    "over_rejects": null
+   },
+   "gate_d_sound_designs_pass": {
+    "applies": false,
+    "holds": null,
+    "near_nominal": null
+   },
+   "gated": false,
+   "histories_losing_a_date": 0,
+   "histories_with_realized_rate": 200,
+   "larger_direction_against_average": {
+    "all": {
+     "average_against_the_lean": {
+      "mc_error": 0.01968729896180108,
+      "mean": 0.6543478260869565,
+      "n": 184
+     },
+     "average_with_the_lean": {
+      "mc_error": 0.012463510195922968,
+      "mean": 0.8583152173913043,
+      "n": 184
+     },
+     "larger_against_the_lean": {
+      "mc_error": 0.014467559474540951,
+      "mean": 0.7980434782608696,
+      "n": 184
+     },
+     "larger_over_average": {
+      "mc_error": 0.009228284856004354,
+      "mean": 1.1535100845729627,
+      "n": 184
+     },
+     "larger_with_the_lean": {
+      "mc_error": 0.010954661403222083,
+      "mean": 0.9073369565217391,
+      "n": 184
+     },
+     "n": 184
+    },
+    "most_leaning_quarter": {
+     "average_against_the_lean": {
+      "mc_error": 0.04015629253663433,
+      "mean": 0.47282608695652184,
+      "n": 46
+     },
+     "average_with_the_lean": {
+      "mc_error": 0.012856142628200052,
+      "mean": 0.9356521739130433,
+      "n": 46
+     },
+     "larger_against_the_lean": {
+      "mc_error": 0.027305517067798674,
+      "mean": 0.8030434782608695,
+      "n": 46
+     },
+     "larger_over_average": {
+      "mc_error": 0.015179650541980897,
+      "mean": 1.325099769462971,
+      "n": 46
+     },
+     "larger_with_the_lean": {
+      "mc_error": 0.003710258150446296,
+      "mean": 0.9860869565217389,
+      "n": 46
+     },
+     "n": 46
+    }
+   },
+   "n_continuations": 100,
+   "n_declared": 20,
+   "n_draws": 500,
+   "n_histories": 200,
+   "placebo_date_rate": {
+    "mc_error": 0.005632853922958633,
+    "mean": 0.056891891891891894,
+    "n": 200
+   },
+   "random_units_rate": {
+    "mc_error": 0.0007499651583196831,
+    "mean": 0.053770000000000005,
+    "n": 200
+   },
+   "realized_false_positive_rate": {
+    "mc_error": 0.007103894289074954,
+    "mean": 0.060950000000000004,
+    "n": 200
+   },
+   "realized_false_positive_rate_failing_dates_check": {
+    "mc_error": 0.1390843069668338,
+    "mean": 0.39333333333333337,
+    "n": 3
+   },
+   "realized_false_positive_rate_when_not": {
+    "mc_error": 0.0452282982029319,
+    "mean": 0.113125,
+    "n": 16
+   },
+   "realized_false_positive_rate_when_size_controlled": {
+    "mc_error": 0.0066078255529426816,
+    "mean": 0.05641304347826087,
+    "n": 184
+   },
+   "size_controlled": {
+    "mc_error": 0.019183326093250873,
+    "n": 200,
+    "share": 0.92
+   }
+  },
+  "S5_T104_K5_DifferenceInDifferencesDefault": {
+   "fails_placebo_date_check": {
+    "mc_error": 0.004987484335815001,
+    "n": 200,
+    "share": 0.005
+   },
+   "fails_random_units_check": {
+    "mc_error": 0.004987484335815001,
+    "n": 200,
+    "share": 0.005
+   },
+   "fails_with_dates_counted_singly": {
+    "mc_error": 0.034955328635273904,
+    "n": 200,
+    "share": 0.425
+   },
+   "gate_a_variance_bound": {
+    "bootstrap_se": 0.015466833816850115,
+    "holds": true,
+    "mean_rate": 0.09033707865168542,
+    "n": 200,
+    "n_effective": 5.5625,
+    "ratio": 0.16471485465496316,
+    "variance": 0.002433376324876497
+   },
+   "gate_b_minimum_detectable_effect": {
+    "applies": false,
+    "holds": null,
+    "mde": {
+     "mc_error": 0.011361862564066459,
+     "mean": 2.164642339788118,
+     "n": 198
+    },
+    "n_reported": 198,
+    "n_with_realized_power": 198,
+    "realized_power_negative": {
+     "mc_error": 0.010305302829947563,
+     "mean": 0.8236868686868687,
+     "n": 198
+    },
+    "realized_power_positive": {
+     "mc_error": 0.010666557611402755,
+     "mean": 0.8153535353535354,
+     "n": 198
+    }
+   },
+   "gate_c_over_rejection_withheld": {
+    "applies": false,
+    "holds": null,
+    "over_rejects": null
+   },
+   "gate_d_sound_designs_pass": {
+    "applies": false,
+    "holds": null,
+    "near_nominal": null
+   },
+   "gated": false,
+   "histories_losing_a_date": 0,
+   "histories_with_realized_rate": 200,
+   "larger_direction_against_average": {
+    "all": {
+     "average_against_the_lean": {
+      "mc_error": 0.008011328521667107,
+      "mean": 0.8737878787878788,
+      "n": 198
+     },
+     "average_with_the_lean": {
+      "mc_error": 0.01160074070762668,
+      "mean": 0.7209595959595959,
+      "n": 198
+     },
+     "larger_against_the_lean": {
+      "mc_error": 0.007511108728061955,
+      "mean": 0.887979797979798,
+      "n": 198
+     },
+     "larger_over_average": {
+      "mc_error": 0.001857548590384945,
+      "mean": 1.0320181185942785,
+      "n": 198
+     },
+     "larger_with_the_lean": {
+      "mc_error": 0.010777446004329188,
+      "mean": 0.7510606060606061,
+      "n": 198
+     },
+     "n": 198
+    },
+    "most_leaning_quarter": {
+     "average_against_the_lean": {
+      "mc_error": 0.010281308580256162,
+      "mean": 0.9238,
+      "n": 50
+     },
+     "average_with_the_lean": {
+      "mc_error": 0.024591752392098567,
+      "mean": 0.6148,
+      "n": 50
+     },
+     "larger_against_the_lean": {
+      "mc_error": 0.008944089371975076,
+      "mean": 0.9404,
+      "n": 50
+     },
+     "larger_over_average": {
+      "mc_error": 0.004343076737325423,
+      "mean": 1.051660273743104,
+      "n": 50
+     },
+     "larger_with_the_lean": {
+      "mc_error": 0.02356373900547974,
+      "mean": 0.6674,
+      "n": 50
+     },
+     "n": 50
+    }
+   },
+   "n_continuations": 100,
+   "n_declared": 5,
+   "n_draws": 500,
+   "n_histories": 200,
+   "placebo_date_rate": {
+    "mc_error": 0.003488105735837502,
+    "mean": 0.09033707865168542,
+    "n": 200
+   },
+   "random_units_rate": {
+    "mc_error": 0.0007124982588359223,
+    "mean": 0.03113,
+    "n": 200
+   },
+   "realized_false_positive_rate": {
+    "mc_error": 0.004615343375347256,
+    "mean": 0.09515000000000001,
+    "n": 200
+   },
+   "realized_false_positive_rate_failing_dates_check": {
+    "mc_error": null,
+    "mean": 0.13,
+    "n": 1
+   },
+   "realized_false_positive_rate_when_not": {
+    "mc_error": 0.04,
+    "mean": 0.09,
+    "n": 2
+   },
+   "realized_false_positive_rate_when_size_controlled": {
+    "mc_error": 0.004653126904682079,
+    "mean": 0.0952020202020202,
+    "n": 198
+   },
+   "size_controlled": {
+    "mc_error": 0.007035623639735147,
+    "n": 200,
+    "share": 0.99
+   }
+  }
+ },
+ "meta": {
+  "alpha": 0.05,
+  "complete": true,
+  "configured_cells": {
+   "S1_T104_K20_CallawaySantAnna": {
+    "continuations": 100,
+    "draws": 500,
+    "gated": true,
+    "histories": 100
+   },
+   "S1_T104_K20_DifferenceInDifferences": {
+    "continuations": 100,
+    "draws": 500,
+    "gated": true,
+    "histories": 200
+   },
+   "S1_T104_K5_CallawaySantAnna": {
+    "continuations": 100,
+    "draws": 500,
+    "gated": true,
+    "histories": 100
+   },
+   "S1_T104_K5_CallawaySantAnnaJackknife": {
+    "continuations": 25,
+    "draws": 200,
+    "gated": false,
+    "histories": 40
+   },
+   "S1_T104_K5_DifferenceInDifferences": {
+    "continuations": 100,
+    "draws": 500,
+    "gated": true,
+    "histories": 200
+   },
+   "S1_T52_K20_DifferenceInDifferences": {
+    "continuations": 100,
+    "draws": 500,
+    "gated": true,
+    "histories": 200
+   },
+   "S1_T52_K5_DifferenceInDifferences": {
+    "continuations": 100,
+    "draws": 500,
+    "gated": true,
+    "histories": 200
+   },
+   "S2_T104_K20_CallawaySantAnna": {
+    "continuations": 100,
+    "draws": 500,
+    "gated": true,
+    "histories": 100
+   },
+   "S2_T104_K20_DifferenceInDifferences": {
+    "continuations": 100,
+    "draws": 500,
+    "gated": true,
+    "histories": 200
+   },
+   "S2_T104_K5_CallawaySantAnna": {
+    "continuations": 100,
+    "draws": 500,
+    "gated": true,
+    "histories": 100
+   },
+   "S2_T104_K5_DifferenceInDifferences": {
+    "continuations": 100,
+    "draws": 500,
+    "gated": true,
+    "histories": 200
+   },
+   "S2_T52_K20_DifferenceInDifferences": {
+    "continuations": 100,
+    "draws": 500,
+    "gated": true,
+    "histories": 200
+   },
+   "S2_T52_K5_DifferenceInDifferences": {
+    "continuations": 100,
+    "draws": 500,
+    "gated": true,
+    "histories": 200
+   },
+   "S3_T104_K20_DifferenceInDifferences": {
+    "continuations": 100,
+    "draws": 500,
+    "gated": false,
+    "histories": 200
+   },
+   "S3_T52_K20_DifferenceInDifferences": {
+    "continuations": 100,
+    "draws": 500,
+    "gated": false,
+    "histories": 200
+   },
+   "S4_T104_K20_DifferenceInDifferences": {
+    "continuations": 100,
+    "draws": 500,
+    "gated": false,
+    "histories": 200
+   },
+   "S4_T52_K20_DifferenceInDifferences": {
+    "continuations": 100,
+    "draws": 500,
+    "gated": false,
+    "histories": 200
+   },
+   "S5_T104_K5_DifferenceInDifferencesDefault": {
+    "continuations": 100,
+    "draws": 500,
+    "gated": false,
+    "histories": 200
+   }
+  },
+  "diff_diff_version": "4.1.0",
+  "gate_c_has_a_cell": true,
+  "gate_d_has_a_cell": true,
+  "n_post": 4,
+  "n_pre": 12,
+  "n_units": 50,
+  "power": 0.8,
+  "script": "benchmarks/python/placebo_dates_size_check.py",
+  "seeding": "SeedSequence([20261127, cell index, m]).spawn(2): history, diagnosis"
+ }
+}

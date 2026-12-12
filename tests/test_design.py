@@ -34,6 +34,7 @@ from diff_diff.design import (
     _json_value,
     _lock_digest,
     _make_placebo_generator,
+    _outcome_as_float,
     _size_controlled,
 )
 from diff_diff.power import SimulationPowerResults
@@ -1946,3 +1947,1013 @@ class TestFit:
         for text in (fitted.summary(), declared.summary()):
             assert "say when the design was fixed" in text.replace("\n", " ")
             assert "pre-specified" not in text
+
+
+# ---------------------------------------------------------------------------
+# Declared treated units: placebo dates and the random-units check
+# ---------------------------------------------------------------------------
+
+DECLARED = [0, 1, 2, 3, 4]
+# make_panel(n_periods=40) has periods 1..40; adoption period 39 leaves two
+# post periods, and with n_pre=4 the placebo dates are periods 5..39 (35).
+N_DATES = 35
+# Draws of the random-units check in these tests (the minimum at alpha = 0.05
+# is 81), and a seed at which the fixtures below pass that check.
+N_DRAWS = 90
+DATES_SEED = 7
+
+
+def dates_panel(seed=50, slope=0.0, **kwargs):
+    panel = make_panel(n_units=20, n_periods=40, seed=seed, **kwargs)
+    if slope:
+        declared = panel["unit"].isin(DECLARED)
+        panel.loc[declared, "y"] += slope * panel.loc[declared, "period"]
+    return panel
+
+
+def run_dates(panel, estimators, **kwargs):
+    kwargs.setdefault("cohort_periods", [39])
+    kwargs.setdefault("treated_units", DECLARED)
+    kwargs.setdefault("n_pre", 4)
+    kwargs.setdefault("n_simulations", N_DRAWS)
+    kwargs.setdefault("seed", DATES_SEED)
+    kwargs.setdefault("progress", False)
+    return diagnose_design(panel, "y", "unit", "period", estimators, **kwargs)
+
+
+def hand_fit(panel, date, treated=DECLARED, n_pre=4, n_post=2, effect=0.0):
+    """Fit DifferenceInDifferences by hand on the window of one placebo date."""
+    periods = np.sort(panel["period"].unique())
+    position = int(np.searchsorted(periods, date))
+    window = periods[position - n_pre : position + n_post]
+    frame = panel[panel["period"].isin(window)].copy()
+    frame["d"] = frame["unit"].isin(list(treated)).astype(int)
+    frame["post"] = (frame["period"] >= date).astype(int)
+    frame.loc[(frame["d"] == 1) & (frame["post"] == 1), "y"] += effect
+    return DifferenceInDifferences().fit(
+        frame, outcome="y", treatment="d", post="post", unit="unit"
+    )
+
+
+def hand_fits(panel, dates, effect=0.0):
+    return [hand_fit(panel, date, effect=effect) for date in dates]
+
+
+def units_estimates(result, label):
+    return np.array([r["estimate"] for r in result._units_cells[label].simulation_results])
+
+
+class TestTreatedUnits:
+    def test_cells_equal_a_hand_loop_over_the_dates(self):
+        panel = dates_panel()
+        result = run_dates(panel, [DifferenceInDifferences()], effect_sizes=[0.7])
+        dates = list(range(39, 4, -1))  # most recent first
+        assert len(dates) == N_DATES
+        for index, effect in enumerate([0.0, 0.7]):
+            cell = result.power_results["DifferenceInDifferences"][index]
+            fits = hand_fits(panel, dates, effect=effect)
+            rows = cell.simulation_results
+            np.testing.assert_allclose([r["estimate"] for r in rows], [f.att for f in fits])
+            np.testing.assert_allclose([r["se"] for r in rows], [f.se for f in fits])
+            np.testing.assert_allclose([r["p_value"] for r in rows], [f.p_value for f in fits])
+            assert [r["rejected"] for r in rows] == [bool(f.p_value < 0.05) for f in fits]
+            covered = [f.conf_int[0] <= effect <= f.conf_int[1] for f in fits]
+            np.testing.assert_allclose(cell.coverage, np.mean(covered))
+            np.testing.assert_allclose(
+                cell.rejection_rate, np.mean([f.p_value < 0.05 for f in fits])
+            )
+            np.testing.assert_allclose(cell.mean_estimate, np.mean([f.att for f in fits]))
+            np.testing.assert_allclose(cell.std_estimate, np.std([f.att for f in fits], ddof=1))
+            np.testing.assert_allclose(cell.mean_se, np.mean([f.se for f in fits]))
+            assert cell.n_simulations == N_DATES
+            assert cell.n_simulation_failures == 0
+            assert cell.true_effect == effect
+            assert cell.estimator_name == "DifferenceInDifferences"
+
+    def test_every_date_is_used_whatever_n_simulations_is(self):
+        panel = dates_panel()
+        for n_simulations in (81, 200):
+            result = run_dates(panel, [DifferenceInDifferences()], n_simulations=n_simulations)
+            assert result.power_results["DifferenceInDifferences"][0].n_simulations == N_DATES
+            assert result._units_cells["DifferenceInDifferences"].n_simulations == n_simulations
+
+    def test_power_se_and_interval_are_not_reported(self):
+        result = run_dates(dates_panel(), [DifferenceInDifferences()], effect_sizes=[1.0])
+        for cell in result.power_results["DifferenceInDifferences"]:
+            assert np.isnan(cell.power_se)
+            assert np.all(np.isnan(cell.power_ci))
+            assert np.isfinite(cell.power)
+
+    def test_all_eight_shift_by_exactly_the_injected_effect(self):
+        candidates = [cls() for cls in ALL_EIGHT if cls is not StackedDiD]
+        candidates.append(StackedDiD(kappa_pre=3, kappa_post=1))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            result = run_dates(dates_panel(seed=51), candidates, effect_sizes=[2.0])
+        assert len(result.power_results) == 8
+        for label, cells in result.power_results.items():
+            assert cells[0].n_simulations == N_DATES, label
+            np.testing.assert_allclose(
+                estimates(result, label, 1) - estimates(result, label, 0), 2.0, atol=1e-10
+            )
+            null_se = [r["se"] for r in cells[0].simulation_results]
+            shifted_se = [r["se"] for r in cells[1].simulation_results]
+            np.testing.assert_allclose(shifted_se, null_se, rtol=1e-10)
+            assert result._units_cells[label].n_simulations == N_DRAWS, label
+
+    def test_mde_is_the_larger_direction_read_from_the_intervals(self):
+        panel = dates_panel(slope=0.05)  # the declared units drift upward
+        result = run_dates(panel, [DifferenceInDifferences()], power=0.8)
+        fits = hand_fits(panel, list(range(39, 4, -1)))
+        lower = np.array([f.conf_int[0] for f in fits])
+        upper = np.array([f.conf_int[1] for f in fits])
+        k = int(np.ceil(0.8 * N_DATES))
+        positive = np.sort(-lower)[k - 1]
+        negative = np.sort(upper)[k - 1]
+        assert negative > positive  # an upward lean makes negative effects harder
+        assert result.size_controlled["DifferenceInDifferences"] is True
+        np.testing.assert_allclose(
+            result.mde["DifferenceInDifferences"], negative * (1 + 1e-6), rtol=1e-12
+        )
+        assert result.mde_results == {}
+        assert result.power_results["DifferenceInDifferences"][0].mean_estimate > 0.1
+
+    def test_mde_is_withheld_when_the_size_check_fails(self):
+        result = run_dates(dates_panel(seed=51, slope=1.0), [DifferenceInDifferences()], power=0.8)
+        assert result._size_checks["DifferenceInDifferences"]["dates"] is False
+        assert result.size_controlled["DifferenceInDifferences"] is False
+        assert np.isnan(result.mde["DifferenceInDifferences"])
+        assert result.power_results["DifferenceInDifferences"][0].rejection_rate > 0.5
+
+    def test_no_mde_without_power(self):
+        result = run_dates(dates_panel(), [DifferenceInDifferences()])
+        assert np.isnan(result.mde["DifferenceInDifferences"])
+
+    def test_tuple_and_array_are_accepted(self):
+        panel = dates_panel()
+        reference = run_dates(panel, [DifferenceInDifferences()])
+        for declared in (tuple(DECLARED), np.array(DECLARED)):
+            other = run_dates(panel, [DifferenceInDifferences()], treated_units=declared)
+            np.testing.assert_allclose(
+                estimates(other, "DifferenceInDifferences"),
+                estimates(reference, "DifferenceInDifferences"),
+            )
+            assert other.treated_units == DECLARED
+
+    def test_string_unit_identifiers(self):
+        panel = dates_panel()
+        named = panel.assign(unit=panel["unit"].map(lambda u: f"m{u:02d}"))
+        result = run_dates(
+            named,
+            [DifferenceInDifferences()],
+            treated_units=["m00", "m01", "m02", "m03", "m04"],
+        )
+        reference = run_dates(panel, [DifferenceInDifferences()])
+        np.testing.assert_allclose(
+            estimates(result, "DifferenceInDifferences"),
+            estimates(reference, "DifferenceInDifferences"),
+        )
+        # The random units are drawn by position in the sorted units, so the
+        # draws do not depend on how the units are named.
+        np.testing.assert_allclose(
+            units_estimates(result, "DifferenceInDifferences"),
+            units_estimates(reference, "DifferenceInDifferences"),
+        )
+
+    @pytest.mark.parametrize("as_array", [False, True])
+    def test_timestamp_unit_identifiers(self, as_array):
+        panel = dates_panel()
+        stamps = pd.Timestamp("2020-01-01") + pd.to_timedelta(panel["unit"], unit="D")
+        named = panel.assign(unit=stamps)
+        declared = [pd.Timestamp("2020-01-01") + pd.Timedelta(days=u) for u in DECLARED]
+        treated = np.array(declared, dtype="datetime64[ns]") if as_array else declared
+        result = run_dates(named, [DifferenceInDifferences()], treated_units=treated)
+        reference = run_dates(panel, [DifferenceInDifferences()])
+        assert result.treated_units == declared
+        assert result.n_treated == 5
+        for read in (estimates, units_estimates):
+            np.testing.assert_allclose(
+                read(result, "DifferenceInDifferences"),
+                read(reference, "DifferenceInDifferences"),
+            )
+        # A timestamp that is not a unit is named, whichever container holds it.
+        missing = pd.Timestamp("2021-06-01")
+        other = np.array([missing], dtype="datetime64[ns]") if as_array else [missing]
+        with pytest.raises(ValueError, match="not units of the untreated panel"):
+            run_dates(named, [DifferenceInDifferences()], treated_units=other)
+
+    def test_identifiers_are_matched_exactly(self):
+        """A declared identifier is never coerced into another unit's."""
+        big = 2**53
+        panel = dates_panel()
+        # Units 0..17 keep their ids; the last two get adjacent large integers.
+        ids = panel["unit"].map(lambda u: {18: big, 19: big + 1}.get(u, u))
+        named = panel.assign(unit=ids).sort_values(["unit", "period"])
+        exact = run_dates(named, [DifferenceInDifferences()], treated_units=[1, big])
+        assert exact.treated_units == [1, big]
+        # A float 1.0 is unit 1; mixing it with a large integer must not turn
+        # 2**53 into its neighbour, which a common float type would do.
+        mixed = run_dates(named, [DifferenceInDifferences()], treated_units=[1.0, big])
+        assert mixed.treated_units == [1, big]
+        np.testing.assert_allclose(
+            estimates(mixed, "DifferenceInDifferences"),
+            estimates(exact, "DifferenceInDifferences"),
+        )
+        other = run_dates(named, [DifferenceInDifferences()], treated_units=[1, big + 1])
+        assert other.treated_units == [1, big + 1]
+        assert not np.allclose(
+            estimates(other, "DifferenceInDifferences"),
+            estimates(exact, "DifferenceInDifferences"),
+        )
+        # Two spellings of one unit are a duplicate, not two units.
+        with pytest.raises(ValueError, match="duplicates"):
+            run_dates(named, [DifferenceInDifferences()], treated_units=[1, 1.0])
+        # A value that equals no identifier exactly is unknown.
+        with pytest.raises(ValueError, match="not units of the untreated panel: 1.5"):
+            run_dates(named, [DifferenceInDifferences()], treated_units=[1.5, big])
+        with pytest.raises(ValueError, match="not units of the untreated panel"):
+            run_dates(named, [DifferenceInDifferences()], treated_units=[[1, 2], big])
+
+    def test_row_order_invariant(self):
+        panel = dates_panel()
+        shuffled = run_dates(panel.sample(frac=1.0, random_state=3), [DifferenceInDifferences()])
+        ordered = run_dates(panel, [DifferenceInDifferences()])
+        for read in (estimates, units_estimates):
+            np.testing.assert_allclose(
+                read(shuffled, "DifferenceInDifferences"),
+                read(ordered, "DifferenceInDifferences"),
+            )
+
+    def test_truncation_at_the_earliest_real_adoption(self):
+        panel = make_panel(n_units=20, n_periods=50, seed=52)
+        panel["ft"] = np.where(panel["unit"] == 19, 41, 0)
+        clean = panel[panel["period"] < 41].drop(columns="ft")
+        poisoned = panel.copy()
+        poisoned.loc[poisoned["period"] >= 41, "y"] = np.nan
+        result = run_dates(poisoned, [DifferenceInDifferences()], first_treat="ft")
+        reference = run_dates(clean, [DifferenceInDifferences()])
+        assert result.n_periods == 40
+        assert result.n_dropped == 20 * 10
+        assert result.power_results["DifferenceInDifferences"][0].n_simulations == N_DATES
+        for read in (estimates, units_estimates):
+            np.testing.assert_allclose(
+                read(result, "DifferenceInDifferences"),
+                read(reference, "DifferenceInDifferences"),
+            )
+
+    def test_results_record_the_declared_design(self):
+        result = run_dates(dates_panel(), [DifferenceInDifferences()], power=0.8)
+        assert result.treated_units == DECLARED
+        assert result.n_pre == 4
+        assert result.n_treated == 5
+        assert result.treatment_fraction is None
+        assert result.resample_units is False
+        assert result.seed == DATES_SEED
+        assert result.event_study is False
+        payload = result.to_dict()
+        assert payload["treated_units"] == DECLARED
+        assert payload["n_pre"] == 4
+        assert payload["seed"] == DATES_SEED
+        json.dumps(payload)
+        np.testing.assert_allclose(result._n_effective["DifferenceInDifferences"], N_DATES / 6)
+        assert result._size_checks["DifferenceInDifferences"] == {"dates": True, "units": True}
+
+    def test_recent_half_of_the_dates_is_shown_next_to_the_mde(self):
+        panel = dates_panel()
+        result = run_dates(panel, [DifferenceInDifferences()], power=0.8)
+        label = "DifferenceInDifferences"
+        fits = hand_fits(panel, list(range(39, 21, -1)))  # the 18 most recent dates
+        lower = np.array([f.conf_int[0] for f in fits])
+        upper = np.array([f.conf_int[1] for f in fits])
+        k = int(np.ceil(0.8 * 18))
+        expected = max(np.sort(-lower)[k - 1], np.sort(upper)[k - 1]) * (1 + 1e-6)
+        np.testing.assert_allclose(result._recent_mde[label], expected, rtol=1e-12)
+        text = result.summary()
+        assert "Does the history resemble the campaign period?" in text
+        assert f"{result.mde[label]:.4g}" in text and f"{expected:.4g}" in text
+        assert "not checked by injection" in text
+        # Nothing is shown when no MDE is reported.
+        for other in (
+            run_dates(panel, [DifferenceInDifferences()]),
+            run_dates(dates_panel(seed=51, slope=1.0), [DifferenceInDifferences()], power=0.8),
+        ):
+            assert other._recent_mde == {}
+            assert "Does the history resemble" not in other.summary()
+
+    def test_a_late_jump_in_variability_shows_in_the_recent_half(self):
+        """The pooled MDE assumes the history resembles the campaign period;
+        when the outcome turns much noisier near the end it is far too small,
+        and the recent-half value says so."""
+        panel = dates_panel()
+        rng = np.random.default_rng(0)
+        late = panel["period"] > 34  # six of the 35 placebo windows reach these periods
+        panel.loc[late, "y"] += 9.0 * rng.normal(size=int(late.sum()))
+        result = run_dates(panel, [DifferenceInDifferences()], power=0.8)
+        label = "DifferenceInDifferences"
+        assert result.size_controlled[label] is True
+        assert result._recent_mde[label] > 2.0 * result.mde[label]
+        calm = run_dates(dates_panel(), [DifferenceInDifferences()], power=0.8)
+        assert 0.8 < calm._recent_mde[label] / calm.mde[label] < 1.25
+
+    def test_summary_shows_both_checks(self):
+        text = run_dates(dates_panel(), [DifferenceInDifferences()], power=0.8).summary()
+        assert "Design Diagnosis (declared treated units; experimental)" in text
+        assert "Declared treated units:          5" in text
+        assert "Periods per fit (pre + post):    4 + 2" in text
+        assert f"Seed (random-units draws):       {DATES_SEED}" in text
+        assert "Checks behind 'Size OK'" in text
+        assert "Placebo-date check" in text
+        assert "Random-units check (5 units drawn at random" in text
+        dates_bound = 0.05 + 1.96 * np.sqrt(0.05 * 0.95 / (N_DATES / 6))
+        units_bound = 0.05 + 1.96 * np.sqrt(0.05 * 0.95 / N_DRAWS)
+        assert f"{dates_bound:.1%}" in text
+        assert f"{units_bound:.1%}" in text
+        assert "'Size OK' needs both" in text
+        assert "Experimental: this mode may change" in text
+        assert "chosen by comparing sets on this" in text
+        assert "Units resampled:" not in text
+        assert "assigned at random, so these runs test inference" not in text
+        checks = text[text.index("Checks behind") :]
+        assert all(len(line) <= 78 for line in checks.splitlines())
+
+    def test_random_assignment_summary_is_unchanged(self):
+        text = run(make_panel(seed=53), [DifferenceInDifferences()]).summary()
+        assert "placebo assignments on the supplied panel" in text
+        assert "assigned at random" in text
+        assert "Seed:" in text
+        assert "Checks behind 'Size OK'" not in text
+        assert "experimental" not in text
+
+    def test_pickle_round_trip(self):
+        import pickle
+
+        result = run_dates(dates_panel(), [DifferenceInDifferences()], power=0.8)
+        copy_ = pickle.loads(pickle.dumps(result))
+        pd.testing.assert_frame_equal(copy_.to_dataframe(), result.to_dataframe())
+        assert copy_.treated_units == DECLARED
+        assert copy_.summary() == result.summary()
+
+    def test_pickle_from_before_the_fields_existed(self):
+        result = run(make_panel(seed=54), [DifferenceInDifferences()])
+        state = dict(result.__dict__)
+        for name in (
+            "treated_units",
+            "n_pre",
+            "_n_effective",
+            "_units_cells",
+            "_size_checks",
+            "_recent_mde",
+        ):
+            del state[name]
+        old = DesignDiagnosisResults.__new__(DesignDiagnosisResults)
+        old.__setstate__(state)
+        assert old.treated_units is None
+        assert old.n_pre is None
+        assert old._n_effective == {}
+        assert old._units_cells == {}
+        assert old._size_checks == {}
+        assert old._recent_mde == {}
+        assert old.summary() == result.summary()
+
+    def test_lock_is_not_yet_supported(self):
+        result = run_dates(dates_panel(), [DifferenceInDifferences()])
+        with pytest.raises(NotImplementedError, match="does not yet support"):
+            result.lock()
+
+    def test_planning_consumers_are_not_yet_supported(self):
+        from diff_diff import HonestDiD, PreTrendsPower
+
+        result = run_dates(dates_panel(), [CallawaySantAnna()])
+        with pytest.raises(NotImplementedError, match="not yet supported"):
+            PreTrendsPower().fit(result)
+        with pytest.raises(NotImplementedError, match="not yet supported"):
+            HonestDiD().power_by_M(result)
+
+    def test_default_resampling_under_random_assignment_is_unchanged(self):
+        panel = make_panel(seed=55)
+        assert run(panel, [DifferenceInDifferences()]).resample_units is True
+        assert run(panel, [DifferenceInDifferences()], resample_units=True).resample_units is True
+        assert run(panel, [DifferenceInDifferences()], resample_units=False).resample_units is False
+        np.testing.assert_allclose(
+            estimates(run(panel, [DifferenceInDifferences()]), "DifferenceInDifferences"),
+            estimates(
+                run(panel, [DifferenceInDifferences()], resample_units=True),
+                "DifferenceInDifferences",
+            ),
+        )
+
+
+class TestTreatedUnitsRandomUnitsCheck:
+    """The check that assigns the same number of units at random."""
+
+    label = "DifferenceInDifferences"
+
+    def test_draws_equal_a_hand_loop(self):
+        from diff_diff.design import _replicate_seeds
+
+        panel = dates_panel()
+        result = run_dates(panel, [DifferenceInDifferences()])
+        cell = result._units_cells[self.label]
+        positions = np.arange(38, 3, -1)  # the placebo dates, most recent first
+        periods = np.arange(1, 41)
+        fits = []
+        for draw_seed in _replicate_seeds(DATES_SEED, N_DRAWS):
+            rng = np.random.default_rng(draw_seed)
+            position = int(positions[rng.integers(len(positions))])
+            chosen = rng.choice(20, size=5, replace=False)
+            fits.append(hand_fit(panel, periods[position], treated=chosen))
+        rows = cell.simulation_results
+        np.testing.assert_allclose([r["estimate"] for r in rows], [f.att for f in fits])
+        np.testing.assert_allclose([r["p_value"] for r in rows], [f.p_value for f in fits])
+        np.testing.assert_allclose(cell.rejection_rate, np.mean([f.p_value < 0.05 for f in fits]))
+        assert cell.n_simulations == N_DRAWS
+        assert cell.n_simulation_failures == 0
+        assert cell.true_effect == 0.0
+
+    def test_every_estimator_sees_the_same_draws(self):
+        result = run_dates(
+            dates_panel(), {"a": DifferenceInDifferences(), "b": DifferenceInDifferences()}
+        )
+        np.testing.assert_allclose(units_estimates(result, "a"), units_estimates(result, "b"))
+
+    def test_seed_fixes_the_draws_and_only_the_draws(self):
+        panel = dates_panel()
+        first = run_dates(panel, [DifferenceInDifferences()], seed=3)
+        again = run_dates(panel, [DifferenceInDifferences()], seed=3)
+        other = run_dates(panel, [DifferenceInDifferences()], seed=4)
+        np.testing.assert_allclose(
+            units_estimates(first, self.label), units_estimates(again, self.label)
+        )
+        pd.testing.assert_frame_equal(first.to_dataframe(), again.to_dataframe())
+        assert not np.allclose(
+            units_estimates(first, self.label), units_estimates(other, self.label)
+        )
+        # The placebo dates are enumerated: their cells do not depend on the seed.
+        np.testing.assert_allclose(estimates(first, self.label), estimates(other, self.label))
+
+    def test_seed_none_is_resolved_and_recorded(self):
+        panel = dates_panel()
+        result = run_dates(panel, [DifferenceInDifferences()], seed=None)
+        assert isinstance(result.seed, int)
+        again = run_dates(panel, [DifferenceInDifferences()], seed=result.seed)
+        np.testing.assert_allclose(
+            units_estimates(result, self.label), units_estimates(again, self.label)
+        )
+
+    def test_progress_reports_the_random_units_cell(self, capsys):
+        run_dates(dates_panel(), [DifferenceInDifferences()], progress=True)
+        out = capsys.readouterr().out
+        assert "random units: rejection rate" in out
+        assert f"({N_DRAWS} draws scored, 0 lost)" in out
+
+    def test_minimum_number_of_draws(self):
+        from diff_diff.design import _min_units_draws, _units_draws_suffice
+
+        assert _min_units_draws(0.05) == 81
+        assert _min_units_draws(0.10) == 38
+        assert _min_units_draws(0.01) == 423
+        # 81 draws: at most 8 may be lost, and 73 scored put the bound below 10%.
+        assert _units_draws_suffice(0.05, 81) and not _units_draws_suffice(0.05, 80)
+        for alpha in (0.01, 0.05, 0.10, 0.20, 0.40):
+            need = _min_units_draws(alpha)
+            assert _units_draws_suffice(alpha, need) is True
+            assert _units_draws_suffice(alpha, need - 1) is False
+        for n_simulations in (1, 80):
+            with pytest.raises(ValueError, match="n_simulations must be at least 81"):
+                run_dates(dates_panel(), [DifferenceInDifferences()], n_simulations=n_simulations)
+        run_dates(dates_panel(), [DifferenceInDifferences()], n_simulations=81)
+
+
+class TestTreatedUnitsRefusals:
+    @pytest.mark.parametrize(
+        "kwargs, error, match",
+        [
+            ({"n_treated": 3}, ValueError, "exactly one of treatment_fraction, n_treated"),
+            ({"treatment_fraction": 0.2}, ValueError, "exactly one"),
+            ({"treated_units": "abc"}, TypeError, "list, tuple or array"),
+            ({"treated_units": pd.Index(DECLARED)}, TypeError, r"list\(\.\.\.\)"),
+            ({"treated_units": []}, ValueError, "empty"),
+            ({"treated_units": [0, 0, 1]}, ValueError, "duplicates"),
+            ({"treated_units": [0, 99]}, ValueError, "not units of the untreated panel: 99"),
+            ({"treated_units": list(range(20))}, ValueError, "must stay untreated"),
+            ({"n_pre": None}, ValueError, "needs n_pre"),
+            ({"n_pre": 2.5}, ValueError, "n_pre must be an integer"),
+            ({"n_pre": True}, ValueError, "n_pre must be an integer"),
+            ({"n_pre": 1}, ValueError, "at least 2"),
+            ({"n_pre": 39}, ValueError, "leaves no placebo date"),
+            ({"n_pre": 20}, ValueError, "Too few periods.*holds 19 placebo"),
+            ({"n_simulations": 50}, ValueError, "n_simulations must be at least 81"),
+            ({"cohort_periods": [30, 39]}, NotImplementedError, "several adoption periods"),
+            ({"resample_units": True}, ValueError, "resample_units=True cannot"),
+            ({"event_study": True}, NotImplementedError, "event_study=True is not yet"),
+            ({"alpha": 0.5}, ValueError, "alpha must be below 0.5"),
+        ],
+    )
+    def test_refusals(self, kwargs, error, match):
+        with pytest.raises(error, match=match):
+            run_dates(dates_panel(), [DifferenceInDifferences()], **kwargs)
+
+    def test_cluster_above_the_unit_is_refused(self):
+        """Random units would spread treatment over more clusters than the
+        declared units occupy, so the check could pass inference that fails
+        for them (three treated regions, say)."""
+        panel = dates_panel()
+        panel["region"] = panel["unit"] // 4  # five regions of four units
+        with pytest.raises(ValueError, match="clusters on column 'region'.*treated_units"):
+            run_dates(
+                panel,
+                [DifferenceInDifferences(cluster="region")],
+                treated_units=[0, 1, 2, 3],
+            )
+        # Clustering on the unit column, and StackedDiD's cluster mode, are accepted.
+        run_dates(panel, [DifferenceInDifferences(cluster="unit")])
+        run_dates(panel, [StackedDiD(kappa_pre=3, kappa_post=1, cluster="unit")])
+
+    @pytest.mark.parametrize(
+        "alpha, match",
+        [
+            (1e-8, "n_simulations must be at least 426844441"),
+            (0.499999999, "Too few periods"),
+        ],
+    )
+    def test_extreme_alpha_is_refused_at_once(self, alpha, match):
+        import time
+
+        started = time.perf_counter()
+        with pytest.raises(ValueError, match=match):
+            run_dates(dates_panel(), [DifferenceInDifferences(alpha=alpha)], alpha=alpha)
+        assert time.perf_counter() - started < 5.0
+
+    def test_n_pre_without_treated_units(self):
+        with pytest.raises(ValueError, match="n_pre applies only with treated_units"):
+            run(make_panel(seed=56), [DifferenceInDifferences()], n_pre=3)
+
+    def test_non_positive_placebo_date(self):
+        panel = dates_panel(first_period=-10)  # periods -10..29
+        with pytest.raises(ValueError, match="not a finite positive period.*later part|part of"):
+            run_dates(panel, [DifferenceInDifferences()], cohort_periods=[28])
+
+    def test_larger_alpha_needs_more_dates(self):
+        from diff_diff.design import _min_dates
+
+        assert _min_dates(0.05, 6) == 12
+        assert _min_dates(0.05, 16) == 32
+        assert _min_dates(0.2, 16) == 110
+        with pytest.raises(ValueError, match="at least 41 are needed"):
+            run_dates(dates_panel(), [DifferenceInDifferences(alpha=0.2)], alpha=0.2)
+
+    @pytest.mark.parametrize("declared", [True, False])
+    def test_alpha_must_equal_the_estimators_own(self, declared):
+        """A level that is only close moves fits with a p-value between the
+        two across the threshold while their intervals stay the same."""
+        panel = dates_panel()
+        runner = run_dates if declared else run
+        with pytest.raises(ValueError, match="alpha"):
+            runner(panel, [DifferenceInDifferences(alpha=0.05)], alpha=0.0500004)
+        result = runner(panel, [DifferenceInDifferences(alpha=0.05)], alpha=0.05)
+        assert result.alpha == 0.05
+
+
+# Call order of the stubbed fit in the tests below: the pre-flight (one call
+# when the most recent date fits), one call per placebo date for each effect,
+# the draws of the random-units check, then the two injected runs that check
+# the MDE.
+FIRST_DRAW = 1 + N_DATES + 1
+FIRST_CHECK = FIRST_DRAW + N_DRAWS
+
+
+class TestTreatedUnitsInputForms:
+    """The outcome is fitted as float64 in every placebo fit, and identifiers
+    of any float width are found."""
+
+    @staticmethod
+    def count_panel():
+        panel = dates_panel()
+        rng = np.random.default_rng(3)
+        panel["y"] = rng.integers(30, 60, len(panel)).astype(float)
+        return panel
+
+    @pytest.mark.parametrize("declared", [True, False])
+    @pytest.mark.parametrize("dtype", ["uint8", "Int64", "int64"])
+    def test_integer_outcome_scores_as_its_float_values(self, declared, dtype):
+        """CallawaySantAnna subtracts outcomes in their own dtype, so an
+        unsigned outcome wrapped on a decline in the no-effect fits only."""
+        panel = self.count_panel()
+        kwargs = {"power": 0.8}
+        if not declared:
+            kwargs.update(cohort_periods=[38], n_treated=5, n_simulations=100)
+        runner = run_dates if declared else run
+        reference = runner(panel, {"cs": CallawaySantAnna()}, **kwargs)
+        other = runner(panel.astype({"y": dtype}), {"cs": CallawaySantAnna()}, **kwargs)
+        np.testing.assert_allclose(
+            estimates(other, "cs"), estimates(reference, "cs"), rtol=1e-12, atol=1e-12
+        )
+        if declared:
+            np.testing.assert_allclose(
+                units_estimates(other, "cs"),
+                units_estimates(reference, "cs"),
+                rtol=1e-12,
+                atol=1e-12,
+            )
+        assert other.size_controlled == reference.size_controlled
+
+    @pytest.mark.parametrize("dtype", ["int64", "Int64", "uint64"])
+    def test_outcome_float64_cannot_hold_is_refused(self, dtype):
+        """An integer is compared with its float64 value as an integer:
+        2**53 + 1 is refused, 2**53 + 2 (exactly representable) is not."""
+        panel = dates_panel()
+        counts = (panel["y"].round() - panel["y"].round().min()).astype(np.int64) * 2
+        inexact = panel.assign(y=(counts + 2**53 + 1).astype(dtype))
+        with pytest.raises(ValueError, match="float64 cannot hold exactly"):
+            run_dates(inexact, [DifferenceInDifferences(cluster="unit")])
+        exact = (counts + 2**53 + 2).astype(dtype)
+        np.testing.assert_array_equal(
+            _outcome_as_float(exact, "y"), [float(c) + 2.0**53 + 2 for c in counts]
+        )
+
+    @pytest.mark.parametrize("declared", [True, False])
+    def test_an_effect_the_outcome_cannot_hold_is_refused(self, declared):
+        """At a level of 2**53 float64 addition erases an effect of 1: the fits
+        would be scored against an effect never applied."""
+        panel = dates_panel()
+        rng = np.random.default_rng(4)
+        panel["y"] = (rng.integers(0, 2, len(panel)) * 4 + 2**53 + 4).astype(np.int64)
+        kwargs = {"effect_sizes": [1.0]}
+        if not declared:
+            kwargs.update(cohort_periods=[38], n_treated=5)
+        runner = run_dates if declared else run
+        with pytest.raises(ValueError, match="cannot be added to 'y' exactly"):
+            runner(panel, [DifferenceInDifferences(cluster="unit")], **kwargs)
+
+    @pytest.mark.parametrize("declared", [True, False])
+    @pytest.mark.parametrize(
+        "dtype", [pd.SparseDtype("int64", 2049), pd.SparseDtype("float16", 2049)]
+    )
+    def test_sparse_outcome_matches_dense(self, declared, dtype):
+        """The fill value is read as given (to_dense would cast 2049 to 2048
+        in float16)."""
+        panel = dates_panel()
+        rng = np.random.default_rng(5)
+        panel["y"] = (rng.integers(0, 3, len(panel)) + 2048).astype(float)
+        kwargs = {"effect_sizes": [1.0]}
+        if not declared:
+            kwargs.update(cohort_periods=[38], n_treated=5)
+        runner = run_dates if declared else run
+        estimator = {"did": DifferenceInDifferences(cluster="unit")}
+        reference = runner(panel, estimator, **kwargs)
+        other = runner(panel.astype({"y": dtype}), estimator, **kwargs)
+        for cell in (0, 1):
+            np.testing.assert_array_equal(
+                estimates(other, "did", cell), estimates(reference, "did", cell)
+            )
+
+    def test_sparse_values_float64_cannot_hold_are_refused(self):
+        big = 2**53 + 1
+        stored = pd.Series(pd.arrays.SparseArray([0, big], dtype=pd.SparseDtype("int64", 0)))
+        filled = pd.Series(pd.arrays.SparseArray([big, 3], dtype=pd.SparseDtype("int64", big)))
+        for column in (stored, filled):
+            with pytest.raises(ValueError, match="float64 cannot hold exactly"):
+                _outcome_as_float(column, "y")
+        # A fill value beyond every NumPy integer type is checked as an integer.
+        exact = pd.Series(pd.arrays.SparseArray([1.0, 2.0], dtype=pd.SparseDtype("float64", 2**64)))
+        exact = exact.reindex(range(3), fill_value=2**64)
+        np.testing.assert_array_equal(_outcome_as_float(exact, "y"), [1.0, 2.0, 2.0**64])
+        inexact = pd.Series(
+            pd.arrays.SparseArray([1.0, 2.0], dtype=pd.SparseDtype("float64", 2**64 + 1))
+        ).reindex(range(3), fill_value=2**64 + 1)
+        with pytest.raises(ValueError, match="float64 cannot hold exactly"):
+            _outcome_as_float(inexact, "y")
+
+    def test_extreme_integers_that_float64_holds(self):
+        column = pd.Series(np.array([-(2**63), 0, 2**62], dtype=np.int64))
+        np.testing.assert_array_equal(_outcome_as_float(column, "y"), [-(2.0**63), 0.0, 2.0**62])
+        top = pd.Series(np.array([2**64 - 1], dtype=np.uint64))
+        with pytest.raises(ValueError, match="float64 cannot hold exactly"):
+            _outcome_as_float(top, "y")
+
+    @pytest.mark.parametrize(
+        "estimator",
+        [
+            DifferenceInDifferences(cluster="unit"),
+            CallawaySantAnna(),
+            ImputationDiD(),
+            StackedDiD(),
+        ],
+        ids=lambda e: type(e).__name__,
+    )
+    def test_float16_identifiers(self, estimator):
+        panel = dates_panel()
+        reference = run_dates(panel, {"e": estimator}, power=0.8)
+        half = panel.astype({"unit": np.float16})
+        declared = [np.float16(u) for u in DECLARED]
+        other = run_dates(half, {"e": estimator}, treated_units=declared, power=0.8)
+        assert other.treated_units == reference.treated_units
+        np.testing.assert_allclose(estimates(other, "e"), estimates(reference, "e"))
+        np.testing.assert_allclose(units_estimates(other, "e"), units_estimates(reference, "e"))
+        assert other.size_controlled == reference.size_controlled
+        np.testing.assert_allclose(other.mde["e"], reference.mde["e"], rtol=1e-12)
+
+
+class TestTreatedUnitsFailurePolicy:
+    """Both loops exclude and count lost fits as the random-assignment loop does."""
+
+    label = "TwoWayFixedEffects"
+
+    def test_lost_dates_are_excluded_and_counted(self, monkeypatch):
+        _stub_fit(
+            monkeypatch,
+            lambda i, make: _with_nan_inference(make()) if 2 <= i <= 4 else make(),
+        )
+        result = run_dates(dates_panel(), [TwoWayFixedEffects()])
+        cell = result.power_results[self.label][0]
+        assert cell.n_simulations == N_DATES - 3
+        assert cell.n_simulation_failures == 3
+        assert result.n_nan_inference[self.label] == [3]
+        np.testing.assert_allclose(result._n_effective[self.label], (N_DATES - 3) / 6)
+        assert result._size_checks[self.label]["dates"] is True  # 8.6% lost
+        assert result.size_controlled[self.label] is True
+
+    def test_more_than_a_tenth_of_the_dates_lost(self, monkeypatch):
+        def behaviour(i, make):
+            if 2 <= i <= 7:
+                raise ValueError("no fit on this window")
+            return make()
+
+        _stub_fit(monkeypatch, behaviour)
+        with pytest.warns(UserWarning, match=r"6/35 placebo dates \(17.1%\) failed"):
+            result = run_dates(dates_panel(), [TwoWayFixedEffects()], power=0.8)
+        cell = result.power_results[self.label][0]
+        assert cell.n_simulations == N_DATES - 6
+        assert result.n_nan_inference[self.label] == [0]  # raised, not NaN
+        assert result._size_checks[self.label] == {"dates": False, "units": True}
+        assert result.size_controlled[self.label] is False
+        assert np.isnan(result.mde[self.label])
+
+    def test_every_fit_lost_is_two_failed_cells(self, monkeypatch):
+        _stub_fit(monkeypatch, lambda i, make: make() if i == 1 else _with_nan_inference(make()))
+        with pytest.warns(UserWarning, match="35/35 placebo dates"):
+            result = run_dates(dates_panel(), [TwoWayFixedEffects()], power=0.8)
+        cell = result.power_results[self.label][0]
+        assert cell.n_simulations == 0
+        assert cell.n_simulation_failures == N_DATES  # the dates attempted, not n_simulations
+        assert np.isnan(cell.rejection_rate)
+        units = result._units_cells[self.label]
+        assert units.n_simulations == 0
+        assert units.n_simulation_failures == N_DRAWS
+        assert np.isnan(units.rejection_rate)
+        assert result._size_checks[self.label] == {"dates": False, "units": False}
+        assert result.size_controlled[self.label] is False
+        assert np.isnan(result.mde[self.label])
+        assert np.isnan(result._n_effective[self.label])
+        text = " ".join(result.summary().split())
+        assert "none of its random-units draws could be fitted" in text
+        assert "rejects too often" not in text
+
+    def test_more_than_a_tenth_of_the_draws_lost(self, monkeypatch):
+        def behaviour(i, make):
+            if FIRST_DRAW <= i < FIRST_DRAW + 14:
+                raise ValueError("no fit on this draw")
+            return make()
+
+        _stub_fit(monkeypatch, behaviour)
+        with pytest.warns(UserWarning, match=r"14/90 simulations \(15.6%\) failed"):
+            result = run_dates(dates_panel(), [TwoWayFixedEffects()], power=0.8)
+        units = result._units_cells[self.label]
+        assert units.n_simulations == N_DRAWS - 14
+        assert units.n_simulation_failures == 14
+        assert result._size_checks[self.label] == {"dates": True, "units": False}
+        assert result.size_controlled[self.label] is False
+        assert np.isnan(result.mde[self.label])
+        text = " ".join(result.summary().split())
+        assert "more than 10% of its random-units draws were lost (14 of 90)" in text
+        assert "rejects too often" not in text
+
+    def test_all_draws_lost(self, monkeypatch):
+        _stub_fit(
+            monkeypatch,
+            lambda i, make: (
+                _with_nan_inference(make()) if FIRST_DRAW <= i < FIRST_CHECK else make()
+            ),
+        )
+        with pytest.warns(UserWarning):
+            result = run_dates(dates_panel(), [TwoWayFixedEffects()], power=0.8)
+        units = result._units_cells[self.label]
+        assert units.n_simulations == 0
+        assert units.n_simulation_failures == N_DRAWS
+        for value in (units.rejection_rate, units.power, units.coverage, units.mean_estimate):
+            assert np.isnan(value)
+        assert result._size_checks[self.label] == {"dates": True, "units": False}
+        assert np.isnan(result.mde[self.label])
+        text = " ".join(result.summary().split())
+        assert "none of its random-units draws could be fitted" in text
+
+    def test_preflight_moves_on_from_dates_that_do_not_fit(self, monkeypatch):
+        def behaviour(i, make):
+            if i <= 3:  # the three most recent dates, tried by the pre-flight
+                raise ValueError("no fit on this window")
+            return make()
+
+        _stub_fit(monkeypatch, behaviour)
+        result = run_dates(dates_panel(), [TwoWayFixedEffects()])
+        assert result.power_results[self.label][0].n_simulations == N_DATES
+
+    def test_an_estimator_that_fits_no_date_is_refused(self, monkeypatch):
+        def behaviour(i, make):
+            raise ValueError("never fits")
+
+        _stub_fit(monkeypatch, behaviour)
+        with pytest.raises(ValueError, match="could not be fitted on any of the 35 placebo dates"):
+            run_dates(dates_panel(), [TwoWayFixedEffects()])
+
+    def test_type_error_propagates(self, monkeypatch):
+        def behaviour(i, make):
+            if i > 1:
+                raise TypeError("a bug, not a data problem")
+            return make()
+
+        _stub_fit(monkeypatch, behaviour)
+        with pytest.raises(TypeError, match="a bug"):
+            run_dates(dates_panel(), [TwoWayFixedEffects()])
+
+    def test_mde_is_withheld_when_injected_fits_are_lost(self, monkeypatch):
+        _stub_fit(
+            monkeypatch,
+            lambda i, make: (
+                _with_nan_inference(make()) if FIRST_CHECK <= i < FIRST_CHECK + 6 else make()
+            ),
+        )
+        with pytest.warns(UserWarning, match="MDE not reported"):
+            result = run_dates(dates_panel(), [TwoWayFixedEffects()], power=0.8)
+        assert result.size_controlled[self.label] is True
+        assert np.isnan(result.mde[self.label])
+
+    def test_mde_is_withheld_when_the_injected_effect_is_not_detected(self, monkeypatch):
+        def behaviour(i, make):
+            result = make()
+            if i >= FIRST_CHECK:  # the interval rule and the p-value rule disagree
+                result.p_value = 0.5
+            return result
+
+        _stub_fit(monkeypatch, behaviour)
+        with pytest.warns(UserWarning, match="MDE not reported.*0.0% for a positive effect"):
+            result = run_dates(dates_panel(), [TwoWayFixedEffects()], power=0.8)
+        assert result.size_controlled[self.label] is True
+        assert np.isnan(result.mde[self.label])
+
+    def test_wrong_sign_rejections_do_not_count(self, monkeypatch):
+        def behaviour(i, make):
+            result = make()
+            if FIRST_CHECK <= i < FIRST_CHECK + N_DATES:  # the positive run
+                result.att = -abs(result.att)
+                result.p_value = 0.0
+            return result
+
+        _stub_fit(monkeypatch, behaviour)
+        with pytest.warns(UserWarning, match="MDE not reported"):
+            result = run_dates(dates_panel(), [TwoWayFixedEffects()], power=0.8)
+        assert result.size_controlled[self.label] is True
+        assert np.isnan(result.mde[self.label])
+
+    def test_tied_interval_endpoints_still_report(self, monkeypatch):
+        checked = 1.0 * (1 + 1e-6)
+
+        def behaviour(i, make):
+            result = make()
+            if i < FIRST_CHECK:  # every no-effect interval is [-1, 1]
+                result.att, result.se, result.p_value = 0.0, 0.5, 1.0
+                result.conf_int = (-1.0, 1.0)
+            else:
+                sign = 1.0 if i < FIRST_CHECK + N_DATES else -1.0
+                result.att, result.se, result.p_value = sign * checked, 0.5, 0.0
+                result.conf_int = (sign * checked - 1.0, sign * checked + 1.0)
+            return result
+
+        _stub_fit(monkeypatch, behaviour)
+        result = run_dates(dates_panel(), [TwoWayFixedEffects()], power=0.8)
+        np.testing.assert_allclose(result.mde[self.label], checked, rtol=1e-12)
+
+    def test_seeded_bootstrap_inference_goes_through_the_injected_check(self):
+        """With bootstrap inference the interval and the p-value follow
+        different rules, so the value read from the intervals need not be
+        detected at the target power; the injected check withholds it then."""
+        estimator = CallawaySantAnna(n_bootstrap=199, seed=19)
+        # The shares differ between the Rust and the pure-Python bootstrap
+        # draws; on both, one direction misses the target.
+        with pytest.warns(UserWarning, match="MDE not reported: when an effect of"):
+            result = run_dates(
+                dates_panel(),
+                [estimator],
+                treated_units=list(range(10)),
+                n_simulations=100,
+                power=0.8,
+            )
+        assert result._size_checks["CallawaySantAnna"] == {"dates": True, "units": True}
+        assert result.size_controlled["CallawaySantAnna"] is True
+        assert np.isnan(result.mde["CallawaySantAnna"])
+        # Seeded, so the run is reproducible.
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            again = run_dates(
+                dates_panel(),
+                [CallawaySantAnna(n_bootstrap=199, seed=19)],
+                treated_units=list(range(10)),
+                n_simulations=100,
+                power=0.8,
+            )
+        np.testing.assert_allclose(
+            estimates(again, "CallawaySantAnna"), estimates(result, "CallawaySantAnna")
+        )
+
+    def test_gapped_calendar(self):
+        panel = dates_panel()
+        gapped = panel.assign(period=panel["period"] * 2)  # 2, 4, ..., 80
+        result = run_dates(gapped, [DifferenceInDifferences()], cohort_periods=[78])
+        assert result.power_results["DifferenceInDifferences"][0].n_simulations == N_DATES
+        with pytest.raises(ValueError, match="'StackedDiD'.*any of the 35 placebo dates"):
+            run_dates(gapped, [StackedDiD(kappa_pre=3, kappa_post=1)], cohort_periods=[78])
+
+    def test_a_gap_near_the_end_loses_dates_without_refusing(self):
+        panel = dates_panel()
+        # Periods 1..38, 40, 41: the two most recent windows span the gap.
+        late_gap = panel.assign(
+            period=panel["period"].where(panel["period"] < 39, panel["period"] + 1)
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            result = run_dates(
+                late_gap,
+                {
+                    "stacked": StackedDiD(kappa_pre=3, kappa_post=1),
+                    "eff": EfficientDiD(pt_assumption="post"),
+                },
+                cohort_periods=[40],
+            )
+        stacked = result.power_results["stacked"][0]
+        assert stacked.n_simulation_failures >= 1
+        assert stacked.n_simulations + stacked.n_simulation_failures == N_DATES
+        eff = result.power_results["eff"][0]
+        assert eff.n_simulations + eff.n_simulation_failures == N_DATES
+        for label in ("stacked", "eff"):
+            units = result._units_cells[label]
+            assert units.n_simulations + units.n_simulation_failures == N_DRAWS
+
+
+class TestTreatedUnitsWarnings:
+    def test_unseeded_bootstrap_warning(self):
+        with pytest.warns(
+            UserWarning,
+            match="fixes the random-units draws only.*minimum detectable effect may withhold",
+        ):
+            run_dates(dates_panel(), [CallawaySantAnna(n_bootstrap=20)])
+
+    def test_no_lock_warning_for_an_unlockable_parameter(self):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            run_dates(dates_panel(), [CallawaySantAnna(epv_threshold=np.inf)])
+        assert not any("design lock" in str(w.message) for w in caught)
+
+
+class TestSizeGateWithEffectiveCount:
+    def test_lost_share_is_taken_over_the_dates(self):
+        # 5 of 100 dates lost is 5%, whatever the effective count.
+        assert _size_controlled(0.05, 95, 5, 0.05, n_effective=9.0) is True
+        assert _size_controlled(0.05, 85, 15, 0.05, n_effective=9.0) is False
+
+    def test_bound_uses_the_effective_count(self):
+        assert _size_controlled(0.12, 89, 0, 0.05) is False
+        assert _size_controlled(0.12, 89, 0, 0.05, n_effective=89 / 16) is True
+        bound = 0.05 + 1.96 * np.sqrt(0.05 * 0.95 / (89 / 16))
+        assert _size_controlled(bound - 1e-9, 89, 0, 0.05, n_effective=89 / 16) is True
+        assert _size_controlled(bound + 1e-9, 89, 0, 0.05, n_effective=89 / 16) is False
+
+    def test_a_bound_of_one_half_or_more_fails(self):
+        # alpha = 0.10 over two effective draws gives a bound of 0.516.
+        assert _size_controlled(0.0, 32, 0, 0.10, n_effective=2.0) is False
+        assert _size_controlled(0.0, 32, 0, 0.10, n_effective=3.0) is True
+        # Without an effective count or a ceiling the rule is unchanged.
+        assert _size_controlled(0.0, 2, 0, 0.10) is True
+
+    def test_ceiling_on_the_bound(self):
+        # 73 scored draws put the bound just below 2 * alpha, 72 just above.
+        assert _size_controlled(0.0, 73, 0, 0.05, max_bound=0.10) is True
+        assert _size_controlled(0.0, 72, 0, 0.05, max_bound=0.10) is False
+        assert _size_controlled(0.0, 72, 0, 0.05) is True
+        # An explicit ceiling replaces the default one of an effective count.
+        assert _size_controlled(0.0, 32, 0, 0.10, n_effective=2.0, max_bound=0.6) is True
+
+    def test_effective_dates(self):
+        from diff_diff.design import _effective_dates
+
+        assert _effective_dates(89, 16) == 89 / 16
+        assert _effective_dates(10, 16) == 1.0
+        assert np.isnan(_effective_dates(0, 16))
+
+    def test_planned_mde_helper(self):
+        from diff_diff.design import _planned_mde
+
+        lower = np.array([-1.0, -2.0, -3.0, -4.0, -5.0])
+        upper = np.array([1.5, 1.0, 0.5, 2.0, 3.0])
+        # k = 4 of 5: the fourth smallest of -lower (4) and of upper (2).
+        assert _planned_mde(lower, upper, 0.8) == 4.0
+        assert _planned_mde(-upper, -lower, 0.8) == 4.0
+        assert _planned_mde(np.array([1.0]), np.array([2.0]), 0.8) == 2.0
