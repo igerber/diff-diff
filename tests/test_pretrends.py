@@ -9,9 +9,12 @@ import numpy as np
 import pandas as pd
 import pytest
 from event_study_surface_builders import calendar_surface
+from scipy import optimize, stats
 
 from diff_diff import TwoWayFixedEffects, generate_did_data
 from diff_diff.pretrends import (
+    _ADEQUACY_BAND,
+    _MVN_CDF_SUPPORTS_RNG,
     PreTrendsPower,
     PreTrendsPowerCurve,
     PreTrendsPowerResults,
@@ -908,6 +911,16 @@ class TestPreTrendsPowerResultsPowerAt:
 # =============================================================================
 
 
+def _one_period_nis_shift(alpha, power):
+    # Shift, in standard errors, at which one-period NIS power equals ``power``.
+    z = stats.norm.ppf(1 - alpha / 2)
+
+    def gap(d):
+        return 1.0 - (stats.norm.cdf(z - d) - stats.norm.cdf(-z - d)) - power
+
+    return optimize.brentq(gap, 0.0, 50.0, xtol=1e-15)
+
+
 @pytest.fixture(scope="module")
 def twfe_long_pre_results():
     """TWFE pooled event study with a long pre window (declared pre 0-4, reference
@@ -974,3 +987,232 @@ class TestPrePeriodsParameterTWFE:
         pt = PreTrendsPower()
         with pytest.raises(ValueError):
             pt.fit(twfe_long_pre_results, pre_periods=[4, 6])
+
+
+class TestNISDeterminismAndPowerAdequate:
+    """NIS box integration is deterministic and at-MDV fits report adequate power."""
+
+    @pytest.mark.skipif(
+        not _MVN_CDF_SUPPORTS_RNG,
+        reason="SciPy < 1.16 cannot seed multivariate_normal.cdf",
+    )
+    def test_nis_fit_and_power_at_are_deterministic(self, twfe_long_pre_results):
+        pt = PreTrendsPower(alpha=0.05, power=0.80, pretest_form="nis")
+        runs = [pt.fit(twfe_long_pre_results) for _ in range(5)]
+
+        mdvs = [r.mdv for r in runs]
+        powers = [r.power for r in runs]
+        probs = [r.nis_box_probability for r in runs]
+        assert len(set(mdvs)) == 1
+        assert len(set(powers)) == 1
+        assert len(set(probs)) == 1
+
+        at_vals = [runs[0].power_at(0.2) for _ in range(5)]
+        assert len(set(at_vals)) == 1
+
+    def test_default_fit_at_mdv_is_consistently_adequate(self, twfe_long_pre_results):
+        pt = PreTrendsPower(alpha=0.05, power=0.80, pretest_form="nis")
+        for _ in range(10):
+            res = pt.fit(twfe_long_pre_results)
+            assert res.power_adequate is True
+            assert "meets target" in res.summary()
+            assert "below target" not in res.summary()
+
+        # Explicit underpowered M stays inadequate
+        under = pt.fit(twfe_long_pre_results, M=0.5 * res.mdv)
+        assert under.power_adequate is False
+        assert "below target" in under.summary()
+
+    @staticmethod
+    def _stored(power, mdv, M, pretest_form="nis"):
+        return PreTrendsPowerResults(
+            power=power,
+            mdv=mdv,
+            violation_magnitude=M,
+            violation_type="linear",
+            alpha=0.05,
+            target_power=0.80,
+            n_pre_periods=2,
+            test_statistic=float("nan"),
+            critical_value=1.96,
+            noncentrality=float("nan"),
+            pre_period_effects=np.zeros(2),
+            pre_period_ses=np.ones(2),
+            vcov=np.eye(2),
+            pretest_form=pretest_form,
+        )
+
+    def test_power_adequate_rule(self):
+        # Power meets the target: adequate, whatever the MDV says.
+        assert self._stored(0.9063, float("inf"), 50_000.0).power_adequate is True
+        assert self._stored(0.80, 0.5, 0.4).power_adequate is True
+        # Just below the target at or beyond the MDV: integration error.
+        assert self._stored(0.80 - 2e-5, 0.5, 0.5).power_adequate is True
+        assert self._stored(0.80 - 2e-5, 0.5, -0.5).power_adequate is True
+        # The band includes its lower endpoint.
+        edge = 0.80 - _ADEQUACY_BAND
+        assert self._stored(edge, 0.5, 0.5).power_adequate is True
+        assert self._stored(np.nextafter(edge, 0.0), 0.5, 0.5).power_adequate is False
+        # Just below the target short of the MDV, or clearly below: not adequate.
+        assert self._stored(0.80 - 2e-5, 0.5, 0.4999).power_adequate is False
+        assert self._stored(0.79, 0.5, 0.6).power_adequate is False
+        assert self._stored(0.80 - 2e-5, float("inf"), 3.0).power_adequate is False
+        assert self._stored(0.80 - 2e-5, float("nan"), 1.0).power_adequate is False
+        assert self._stored(float("nan"), 0.5, 1.0).power_adequate is False
+
+    def test_rescaled_outcome_keeps_the_power_verdict(self, twfe_long_pre_results):
+        # Multiplying the outcome by 1e5 multiplies the MDV by 1e5 and keeps
+        # the power verdict at a proportionally scaled magnitude.
+        df = generate_did_data(
+            n_units=50, n_periods=8, treatment_period=6, treatment_effect=2.0, seed=20261024
+        )
+        df["outcome"] = df["outcome"] * 1e5
+        scaled = TwoWayFixedEffects().fit(
+            df,
+            outcome="outcome",
+            treatment="treated",
+            time="period",
+            event_study=True,
+            spec="pooled",
+            post_periods=[6, 7],
+            reference_period=5,
+        )
+        pt = PreTrendsPower(alpha=0.05, power=0.80, pretest_form="nis")
+        unscaled_mdv = pt.fit(twfe_long_pre_results).mdv
+        # rel=1e-4: SciPy < 1.16 cannot seed the integration (about 5e-6 here).
+        assert pt.fit(scaled).mdv == pytest.approx(1e5 * unscaled_mdv, rel=1e-4)
+        res = pt.fit(scaled, M=2e5 * unscaled_mdv)
+        assert res.power > 0.80
+        assert res.power_adequate is True
+        assert "meets target" in res.summary()
+
+    @pytest.mark.parametrize("pretest_form", ["nis", "wald"])
+    def test_power_curve_rescales_with_the_outcome(self, twfe_long_pre_results, pretest_form):
+        df = generate_did_data(
+            n_units=50, n_periods=8, treatment_period=6, treatment_effect=2.0, seed=20261024
+        )
+        df["outcome"] = df["outcome"] * 1e5
+        scaled = TwoWayFixedEffects().fit(
+            df,
+            outcome="outcome",
+            treatment="treated",
+            time="period",
+            event_study=True,
+            spec="pooled",
+            post_periods=[6, 7],
+            reference_period=5,
+        )
+        pt = PreTrendsPower(alpha=0.05, power=0.80, pretest_form=pretest_form)
+        base = pt.power_curve(twfe_long_pre_results)
+        big = pt.power_curve(scaled)
+        # rel / abs 1e-4: SciPy < 1.16 cannot seed the NIS integration.
+        assert big.M_values[-1] == pytest.approx(2.5 * big.mdv, rel=1e-12)
+        np.testing.assert_allclose(big.M_values, 1e5 * base.M_values, rtol=1e-4)
+        np.testing.assert_allclose(big.powers, base.powers, atol=1e-4)
+
+    @staticmethod
+    def _flipping_power(monkeypatch, power_at):
+        # Repeated evaluations of the same magnitude return ``power_at(M, k)``
+        # for the k-th call, mimicking unseeded integration noise.
+        calls = {}
+
+        def fake(self, M, weights, vcov):
+            k = calls.get(M, 0)
+            calls[M] = k + 1
+            return power_at(M, k), float("nan"), float("nan"), 1.96
+
+        monkeypatch.setattr(PreTrendsPower, "_compute_power_nis", fake)
+
+    def test_mdv_search_evaluates_a_doubling_endpoint_once(self, monkeypatch):
+        # Power reaches the target exactly at M = 1 (a doubling endpoint): the
+        # first evaluation there is just above the target, later ones just
+        # below. Evaluating it twice used to return inf.
+        def power_at(M, k):
+            if M < 1.0:
+                return 0.5
+            return 0.8 + 1e-6 if k == 0 else 0.8 - 1e-6
+
+        self._flipping_power(monkeypatch, power_at)
+        pt = PreTrendsPower(alpha=0.05, power=0.80, pretest_form="nis")
+        mdv = pt._compute_mdv_nis(np.array([1.0]), np.array([[1.0]]))
+        assert mdv == pytest.approx(1.0, abs=1e-9)
+
+    def test_mdv_search_evaluates_the_null_endpoint_once(self, monkeypatch):
+        # Power at M = 0 is just below the target on the first evaluation and
+        # just above on later ones. Evaluating it twice used to return the
+        # upper bracket end (1.0) instead of a root near 0.
+        def power_at(M, k):
+            if M == 0.0:
+                return 0.2 - 1e-6 if k == 0 else 0.2 + 1e-6
+            return 0.9
+
+        self._flipping_power(monkeypatch, power_at)
+        pt = PreTrendsPower(alpha=0.05, power=0.20, pretest_form="nis")
+        mdv = pt._compute_mdv_nis(np.array([1.0]), np.array([[1.0]]))
+        assert 0.0 <= mdv < 1e-9
+
+    def test_wald_power_above_a_target_below_alpha_is_adequate(self, twfe_long_pre_results):
+        pt = PreTrendsPower(alpha=0.10, power=0.05, pretest_form="wald")
+        res = pt.fit(twfe_long_pre_results, M=0.0)
+        assert res.power == pytest.approx(0.10)
+        assert res.power_adequate is True
+        assert "meets target" in res.summary()
+
+    @pytest.mark.parametrize("pretest_form", ["nis", "wald"])
+    @pytest.mark.parametrize("violation_type", ["linear", "constant", "last_period"])
+    def test_power_adequate_agrees_with_power_away_from_target(
+        self, twfe_long_pre_results, pretest_form, violation_type
+    ):
+        pt = PreTrendsPower(
+            alpha=0.05, power=0.80, pretest_form=pretest_form, violation_type=violation_type
+        )
+        mdv = pt.fit(twfe_long_pre_results).mdv
+        assert np.isfinite(mdv) and mdv > 0
+        for factor in (0.25, 0.5, 0.9, 1.1, 2.0, 4.0):
+            res = pt.fit(twfe_long_pre_results, M=factor * mdv)
+            assert res.power_adequate is (factor >= 1.0)
+            assert res.power_adequate is bool(res.power >= 0.80)
+
+    def test_huge_standard_error_gets_its_mdv(self):
+        # One pre-period with standard error 1e4: the search runs in
+        # standard-error units, so the MDV is found (it used to stop at an
+        # absolute cap of 1000 and report inf) and the default fit is adequate.
+        rows = {
+            0: (0.0, 1e4, 0.0, 1.0, (-2e4, 2e4)),
+            2: (1.0, 1.0, 1.0, 0.3, (-1.0, 3.0)),
+        }
+        surface = calendar_surface(rows, reference=1, post_periods=[2], vcov=np.diag([1e8, 1.0]))
+        res = PreTrendsPower(alpha=0.05, power=0.99, pretest_form="nis").fit(surface)
+        assert res.mdv == pytest.approx(1e4 * _one_period_nis_shift(0.05, 0.99), rel=1e-9)
+        assert res.power == pytest.approx(0.99, abs=1e-9)
+        assert res.power_adequate is True
+
+    @pytest.mark.parametrize("scale", [1.0, 9e-11, 1e-11, 1e5, 1e8])
+    def test_one_period_mdv_matches_closed_form_at_any_outcome_scale(self, scale):
+        # One tested pre-period: NIS power is 1 - [Phi(z - M/se) - Phi(-z - M/se)],
+        # so the MDV is se times a unit-free shift, whatever the outcome units.
+        df = generate_did_data(
+            n_units=50, n_periods=8, treatment_period=6, treatment_effect=2.0, seed=20261024
+        )
+        df["outcome"] = df["outcome"] * scale
+        fitted = TwoWayFixedEffects().fit(
+            df,
+            outcome="outcome",
+            treatment="treated",
+            time="period",
+            event_study=True,
+            spec="pooled",
+            post_periods=[6, 7],
+            reference_period=5,
+        )
+        pt = PreTrendsPower(alpha=0.05, power=0.80, pretest_form="nis", violation_type="constant")
+        res = pt.fit(fitted, pre_periods=[4])
+        se = float(np.sqrt(res.vcov[0, 0]))
+        assert res.mdv == pytest.approx(se * _one_period_nis_shift(0.05, 0.80), rel=1e-9)
+        assert res.power == pytest.approx(0.80, abs=1e-9)
+        assert res.power_adequate is True
+        # A magnitude with exact power 0.7991 is reported below the target.
+        short = se * _one_period_nis_shift(0.05, 0.7991)
+        below = pt.fit(fitted, M=short, pre_periods=[4])
+        assert below.power == pytest.approx(0.7991, abs=1e-9)
+        assert below.power_adequate is False

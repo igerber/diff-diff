@@ -25,6 +25,7 @@ https://github.com/jonathandroth/pretrends - R package implementation
 diff_diff.honest_did - Sensitivity analysis for parallel trends violations
 """
 
+import inspect
 import warnings
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Literal, Optional, Tuple
@@ -35,6 +36,17 @@ from scipy import optimize, stats
 
 from diff_diff._base import BaseEstimator
 from diff_diff.results_base import Diagnostic, _validate_vcov_subblock
+
+# Absolute error tolerance requested from scipy.stats.multivariate_normal.cdf
+# (randomized Genz QMC integration). SciPy >= 1.16 accepts ``rng``, so the
+# integration is seeded there and repeated calls agree; older releases cannot
+# be seeded and NIS power moves by about the requested error between calls.
+_NIS_CDF_ABSEPS = 1e-5
+# Shortfall of power below the target that PreTrendsPowerResults.power_adequate
+# attributes to integration error when the tested violation is at least the
+# MDV. Well above the error measured at the MDV on unseeded releases (1.2e-5).
+_ADEQUACY_BAND = 1e-3
+_MVN_CDF_SUPPORTS_RNG = "rng" in inspect.signature(stats.multivariate_normal.cdf).parameters
 
 
 def _compute_nis_acceptance_prob(
@@ -64,15 +76,29 @@ def _compute_nis_acceptance_prob(
 
     accept_prob: float
     try:
-        accept_prob = float(
-            stats.multivariate_normal.cdf(
-                upper,
-                lower_limit=lower,
-                mean=np.zeros(len(weights)),
-                cov=vcov,
-                allow_singular=True,
+        if _MVN_CDF_SUPPORTS_RNG:
+            accept_prob = float(
+                stats.multivariate_normal.cdf(
+                    upper,
+                    lower_limit=lower,
+                    mean=np.zeros(len(weights)),
+                    cov=vcov,
+                    allow_singular=True,
+                    abseps=_NIS_CDF_ABSEPS,
+                    rng=np.random.default_rng(0),
+                )
             )
-        )
+        else:
+            accept_prob = float(
+                stats.multivariate_normal.cdf(
+                    upper,
+                    lower_limit=lower,
+                    mean=np.zeros(len(weights)),
+                    cov=vcov,
+                    allow_singular=True,
+                    abseps=_NIS_CDF_ABSEPS,
+                )
+            )
     except (ValueError, np.linalg.LinAlgError):
         accept_prob = float("nan")
 
@@ -514,8 +540,22 @@ class PreTrendsPowerResults(Diagnostic):
 
     @property
     def power_adequate(self) -> bool:
-        """Check if power meets the target threshold."""
-        return bool(self.power >= self.target_power)
+        """Whether power at the tested violation meets the target power.
+
+        ``power >= target_power``, except that a power just below the target
+        (within ``_ADEQUACY_BAND``) counts as adequate when the tested
+        violation is at least the MDV (``abs(violation_magnitude) >= mdv``).
+        Power rises with the size of the violation along its direction, so
+        at or beyond the MDV the power is at least the target and a small
+        shortfall is integration error of the NIS power: a fit at the
+        default ``M`` (the MDV) is adequate on every call. Outside that band
+        the computed power decides, so a wrong or infinite MDV cannot
+        overturn it.
+        """
+        if self.power >= self.target_power:
+            return True
+        near = self.power >= self.target_power - _ADEQUACY_BAND
+        return bool(near and abs(float(self.violation_magnitude)) >= float(self.mdv))
 
     def summary(self) -> str:
         """
@@ -2082,8 +2122,11 @@ class PreTrendsPower(BaseEstimator):
 
         Solves ``_compute_power_nis(M, weights, vcov) = target_power`` for M
         via a doubling expansion to bracket the root, then ``brentq`` bisect.
-        Non-convergence cap at ``M_high = 1000`` returns ``np.inf`` (matches
-        the Wald path's existing 1000-cap fallback).
+        The search runs on ``m = M / scale``, with ``scale`` the smallest
+        ``sigma_t / abs(weights_t)`` over the nonzero weights, so the doubling
+        cap (``m = 1024``, the first doubling past 1000) and the root tolerance
+        do not depend on the units of the outcome. A target not reached at the
+        cap returns ``np.inf``.
 
         Parameters
         ----------
@@ -2099,8 +2142,28 @@ class PreTrendsPower(BaseEstimator):
             ``relative_times``, this is Roth's gamma at the target power.
         """
 
-        def power_minus_target(M: float) -> float:
-            return self._compute_power_nis(M, weights, vcov)[0] - self.target_power
+        # Standard-error scale of the violation: M = scale * m shifts the
+        # most precisely tested coefficient by m of its standard errors.
+        sigma = np.sqrt(np.clip(np.diag(vcov), 0.0, None))
+        usable = (np.abs(weights) > 0) & (sigma > 0)
+        scale = 1.0
+        if np.any(usable):
+            candidate = float(np.min(sigma[usable] / np.abs(weights[usable])))
+            if np.isfinite(candidate) and candidate > 0:
+                scale = candidate
+
+        # Each point is integrated once. On SciPy < 1.16 the integration
+        # cannot be seeded, so a second evaluation of the same point can land
+        # on the other side of the target; the bracket checks below and
+        # brentq's own endpoint checks then disagree. Caching keeps them
+        # consistent.
+        evaluated: Dict[float, float] = {}
+
+        def power_minus_target(m: float) -> float:
+            if m not in evaluated:
+                power = self._compute_power_nis(scale * m, weights, vcov)[0]
+                evaluated[m] = power - self.target_power
+            return evaluated[m]
 
         # Boundary short-circuit: if the NIS size under the null
         # (≈ 1 - (1-α)^K under independence) already meets target_power,
@@ -2111,34 +2174,23 @@ class PreTrendsPower(BaseEstimator):
         if power_minus_target(0.0) >= 0:
             return 0.0
 
-        # Doubling expansion to find an upper bound where power >= target.
-        # Cap M_high at 1000 to avoid pathological infinite doubling on
-        # numerically extreme Σ_22, but the cap itself does NOT mean
-        # "unreachable" — explicitly check power at the capped endpoint
-        # before returning inf (codex R2 P0 fix: previously the cap
-        # short-circuited to inf even when power(M_high) >= target,
-        # producing silently wrong MDV=inf for finite-root cases like
-        # vcov=[[50000]] where MDV lies between 512 and 1024).
-        M_high = 1.0
-        while power_minus_target(M_high) < 0 and M_high < 1000:
-            M_high *= 2
+        # Doubling expansion (in standard-error units) to find an upper bound
+        # where power >= target, stopping at m = 1024. The cap does not by
+        # itself mean "unreachable": power at the final endpoint decides.
+        m_high = 1.0
+        while power_minus_target(m_high) < 0 and m_high < 1000:
+            m_high *= 2
 
-        # Defensive: if the doubling exited because M_high*2 would exceed 1000,
-        # the LAST value M_high actually reached might be either above or below
-        # target. Evaluate explicitly at the final M_high to decide.
-        if power_minus_target(M_high) < 0:
+        if power_minus_target(m_high) < 0:
             # Power at the cap still fails to reach target_power.
             # Genuinely unreachable in the practical range.
             return np.inf
 
-        # Bisect on [0, M_high]. Both sign-change endpoints verified above.
-        try:
-            mdv = float(optimize.brentq(power_minus_target, 0.0, M_high))
-        except ValueError:
-            # Defensive fallback. Should be unreachable.
-            mdv = float(M_high)
+        # Bisect on [0, m_high]. The endpoint signs checked above are cached,
+        # so brentq sees the same sign change.
+        m_root = float(optimize.brentq(power_minus_target, 0.0, m_high))
 
-        return mdv
+        return scale * m_root
 
     def fit(
         self,
@@ -2325,7 +2377,7 @@ class PreTrendsPower(BaseEstimator):
 
         # Create M grid if not provided
         if M_grid is None:
-            max_M = min(2.5 * mdv if np.isfinite(mdv) else 10 * np.max(ses), 100)
+            max_M = 2.5 * mdv if np.isfinite(mdv) else 10 * np.max(ses)
             M_grid = np.linspace(0, max_M, n_points)
         else:
             _validate_violation_magnitude(M_grid)
