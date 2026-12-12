@@ -198,8 +198,7 @@ assumption — also handle non-absorbing treatment, under stronger assumptions.)
 .. warning::
 
    By default, the estimator drops markets whose treatment switches more than
-   once before estimation (``drop_larger_lower=True``, matching the R reference).
-   Each drop emits a warning. To keep multi-switch markets, construct the
+   once before estimation (``drop_larger_lower=True``). Each drop emits a warning. To keep multi-switch markets, construct the
    estimator with ``drop_larger_lower=False``: per-path event studies
    (``by_path=k`` or ``paths_of_interest=``) and the descriptive Design-2
    analysis (``design2=True``) require it. With multi-switch groups included,

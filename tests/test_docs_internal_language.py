@@ -105,6 +105,9 @@ class TestPatterns:
             "Since 4.0 the default is cluster",
             "the sole entry as of the 3.7.0 removal",
             "since\n3.9 this class serves both designs",
+            "As of 4.0, cluster defaults to unit",
+            "As of v2.0.2, analytical SEs match",
+            "Since ``4.0`` the default is cluster",
         ],
     )
     def test_fires(self, text):
@@ -121,7 +124,7 @@ class TestPatterns:
             "a follow-up survey wave; planned adoption dates",
             "Lumley (2010) §2.5; the L2 norm; L1-penalized",
             ".. versionchanged:: 4.0",
-            "as of v2.0.2 the benchmark ran on R did 2.1.2",
+            "(0.0% difference) as of v2.0.2.",
             "since the 2020 paper; rddensity 3.0 and rdrobust 4.0.0",
         ],
     )

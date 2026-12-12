@@ -184,7 +184,10 @@ variance paths (the default CR1 clustered at ``unit`` or at an explicit
 is ``psi_i = gamma_hat' * X_{10,i} * eps_{10,i} - X_{2,i} * eps_{2,i}`` with
 ``gamma_hat = (X_10' X_10)^{-1} (X_1' X_2)``. The unscaled meat is
 ``Psi' K Psi``, where ``K`` is the path-dependent kernel matrix (identity for
-HC1, block-indicator for cluster, spatial kernel for Conley). Without a
+HC1, block-indicator for cluster). The Conley meat is
+``meat_spatial + meat_serial``: the spatial kernel within each period, plus,
+when ``conley_lag_cutoff = L > 0``, within-unit Bartlett terms
+``1 - |t-s|/(L+1)`` for ``0 < |t-s| <= L`` (skipped at ``L = 0``). Without a
 survey design, HC1 scales it by ``n / (n - p_2)`` and CR1 by
 ``G / (G - 1) * (n - 1) / (n - p_2)`` (``n`` observations, ``p_2`` stage-2
 columns, ``G`` clusters); the Conley path applies no finite-sample

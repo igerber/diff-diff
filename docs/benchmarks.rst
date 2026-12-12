@@ -333,14 +333,14 @@ Callaway-Sant'Anna Results
 2. **Never-treated coding**: R's ``did`` package requires ``first_treat=Inf``
    for never-treated units. diff-diff accepts ``first_treat=0``. The benchmark
    converts 0 to Inf for R compatibility.
-3. **Standard errors**: As of v2.0.2, analytical SEs match R's ``did`` package
-   exactly (0.0% difference). The weight influence function (wif) formula was
-   corrected to match R's implementation, achieving numerical equivalence across
-   all dataset scales.
+3. **Standard errors**: analytical SEs match R's ``did`` package
+   exactly (0.0% difference). The weight influence function (wif) formula
+   matches R's implementation, giving numerical equivalence across all dataset
+   scales.
 
 **Event study per-event-time validation:**
 
-As of v2.1.0, event study SEs include the WIF adjustment matching R's
+Event study SEs include the WIF adjustment matching R's
 ``did::aggte(..., type="dynamic")``. Validation targets:
 
 - Per-event-time point estimates: match R's ``aggte(..., type="dynamic")`` to <1e-10
@@ -757,8 +757,8 @@ Results Comparison
 1. **Point estimates match exactly**: The overall ATT of -0.039951 is identical
    between diff-diff and R's ``did`` package, validating the core estimation logic.
 
-2. **Standard errors match exactly**: As of v2.0.2, analytical SEs use the corrected
-   weight influence function formula, achieving 0.0% difference from R's ``did``
+2. **Standard errors match exactly**: analytical SEs use R's weight
+   influence function formula, achieving 0.0% difference from R's ``did``
    package. Both point estimates and standard errors are numerically equivalent.
 
 3. **Performance**: diff-diff is ~5x faster than R on this real-world dataset
