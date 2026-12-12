@@ -9214,3 +9214,46 @@ class TestSpilloverDiDRowOrderInvariance:
             ses.append(r.se)
         assert np.isfinite(ses[0])
         assert ses[1] == pytest.approx(ses[0], rel=1e-10)
+
+
+class TestSpilloverDiDNoTreatedInStage2:
+    """When anticipation removes every treated unit's untreated rows, stage 2
+    has no treated row; fit() raises an identification error instead of an
+    internal numpy error. horizon_max=1 with anticipation=2 is newly accepted
+    under the -1 reference convention, so it is covered explicitly."""
+
+    @staticmethod
+    def _panel() -> pd.DataFrame:
+        rows = []
+        for u, x, ft in [("A", 0.0, 3), ("B", 0.5, 3), ("C", 500.0, np.inf), ("D", 600.0, np.inf)]:
+            for t in range(1, 6):
+                treated = bool(np.isfinite(ft) and t >= ft)
+                rows.append(
+                    {
+                        "unit": u,
+                        "time": t,
+                        "x": x,
+                        "y0": 0.0,
+                        "ft": ft,
+                        "D": int(treated),
+                        "out": float(t) + (2.0 if treated else 0.0) + 0.1 * ord(u),
+                    }
+                )
+        return pd.DataFrame(rows)
+
+    @pytest.mark.parametrize("horizon_max", [1, None])
+    @pytest.mark.parametrize("entry", ["first_treat", "treatment"])
+    def test_raises_identification_error(self, horizon_max, entry):
+        kw = {"first_treat": "ft"} if entry == "first_treat" else {"treatment": "D"}
+        est = SpilloverDiD(
+            rings=[0.0, 2.0],
+            conley_coords=("x", "y0"),
+            conley_metric="euclidean",
+            event_study=True,
+            anticipation=2,
+            horizon_max=horizon_max,
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            with pytest.raises(ValueError, match="No treated observation remains"):
+                est.fit(self._panel(), outcome="out", unit="unit", time="time", **kw)

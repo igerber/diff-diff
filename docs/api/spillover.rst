@@ -235,8 +235,10 @@ Direct event time is measured from the anticipation-adjusted onset
 period is ``-1`` on that clock: calendar period ``g - 1 - anticipation``, the
 last period before the anticipation window. ``TwoStageDiD`` omits the same
 calendar period but measures event time from ``g``, so it labels it
-``-1 - anticipation``; with anticipation, every SpilloverDiD event-time label
-is ``anticipation`` lower than the ``TwoStageDiD`` label for the same period.
+``-1 - anticipation``; with anticipation, a raw (unbinned) SpilloverDiD
+direct event time is ``anticipation`` lower than the ``TwoStageDiD`` label
+for the same period. Endpoint binning can make the binned labels coincide,
+and the spillover-ring series use their own exposure clock.
 For example, with adoption at period 4 and ``anticipation = 1``, both omit
 period 2, which SpilloverDiD labels ``-1`` and ``TwoStageDiD`` labels ``-2``.
 

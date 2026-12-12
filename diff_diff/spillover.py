@@ -2913,6 +2913,19 @@ class SpilloverDiD(BaseEstimator):
                 "Either expand the subpopulation mask to include treated units "
                 "or verify the survey weight column."
             )
+        if resolved_survey is None and int(D_it[finite_mask].sum()) == 0:
+            # Every treated unit lost its stage-1 unit fixed effect (no
+            # untreated-and-unexposed row), so stage 2 has no treated row
+            # left; without this check the empty design fails inside numpy.
+            raise ValueError(
+                "No treated observation remains in the stage-2 sample: every "
+                "treated unit has no untreated-and-unexposed (Omega_0) row, so "
+                "its unit fixed effect is unidentified and its rows were "
+                f"dropped. With anticipation={self.anticipation}, a unit's "
+                "untreated periods end at first_treat - anticipation; provide "
+                "earlier periods for the treated units, reduce anticipation, "
+                "or tighten d_bar."
+            )
 
         # Step 13: build stage-2 design.
         ring_labels = [_ring_label(list(self.rings), j) for j in range(K)]
