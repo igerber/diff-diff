@@ -92,9 +92,9 @@ a `TODO.md` row lowers it only when the finding is also loud (Severity Exception
 
 ## Pre-existing Defects
 
-A defect in code the diff does not change keeps its full severity. This includes a
-contract clause the library does not yet meet. Report one when reviewing the diff brings
-it up; do not search for them. Where it counts depends on the diff:
+A defect in code the diff does not change keeps its full severity, unless it is tracked
+and loud (Severity Exceptions). This includes a contract clause the library does not yet
+meet. Report one when reviewing the diff brings it up; do not search for them. Where it counts depends on the diff:
 
 - The diff relies on it for a result it reports, extends it to new inputs or callers,
   presents the affected output as correct in documentation, or asserts it in a test or a
