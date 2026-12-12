@@ -503,7 +503,7 @@ P0/P1 finding:
   `TODO.md` row.
 - It is confirmed and the change does not cause, worsen or rely on it: confirm that its
   `TODO.md` row exists, or add the row when there is none (Priority `High` for a wrong
-  result on ordinary data).
+  result, or a supported fit that fails, on ordinary data).
 - It is confirmed and the change does cause, worsen or rely on it: it is a main finding
   whatever heading it sits under, and is fixed in this change.
 
