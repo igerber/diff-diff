@@ -2588,13 +2588,13 @@ class TestTreatedUnitsInputForms:
 
     @pytest.mark.parametrize("declared", [True, False])
     def test_an_effect_the_outcome_cannot_hold_is_refused(self, declared):
-        """At a level of 2**40 float64 addition rounds an effect of 1e-5 to
+        """At a level of 2**36 float64 addition rounds an effect of 1e-5 to
         another amount: the fits would be scored against an effect never
         applied. (At 2**53 the window itself has no measurable noise and is
         refused earlier.)"""
         panel = dates_panel()
         rng = np.random.default_rng(4)
-        panel["y"] = (rng.integers(0, 2, len(panel)) * 4 + 2**40).astype(np.int64)
+        panel["y"] = (rng.integers(0, 2, len(panel)) * 4 + 2**36).astype(np.int64)
         kwargs = {"effect_sizes": [1e-5]}
         if not declared:
             kwargs.update(cohort_periods=[38], n_treated=5)
@@ -2719,7 +2719,7 @@ class TestTreatedUnitsNoiselessOutcome:
         panel = self.common_trend(level)
         kwargs = {} if declared else {"cohort_periods": [36], "n_treated": 5}
         runner = run_dates if declared else run
-        with pytest.raises(ValueError, match="no variation beyond unit and period effects"):
+        with pytest.raises(ValueError, match="at the rounding level of the outcome"):
             runner(panel, [estimator], **kwargs)
 
     @pytest.mark.parametrize("declared", [True, False])
@@ -2740,7 +2740,7 @@ class TestTreatedUnitsNoiselessOutcome:
         panel = self.common_trend(20.0)
         late = panel["period"] > 34
         panel.loc[late, "y"] += np.random.default_rng(1).normal(0.0, 1.0, int(late.sum()))
-        with pytest.warns(UserWarning, match="no variation beyond unit and period effects"):
+        with pytest.warns(UserWarning, match="standard error at the rounding level"):
             result = run_dates(panel, {"did": DifferenceInDifferences(cluster="unit")})
         cell = result.power_results["did"][0]
         assert 0 < len(cell.simulation_results) < N_DATES
@@ -2771,13 +2771,14 @@ class TestTreatedUnitsNoiselessOutcome:
     @pytest.mark.parametrize("declared", [True, False])
     @pytest.mark.parametrize("outcome,fit_kwargs", REGRESSORS, ids=["covariates", "fe", "absorb"])
     def test_a_fit_made_exact_by_its_regressors_is_refused(self, declared, outcome, fit_kwargs):
-        """Without partialling the candidate's own regressors these fits
-        rejected in about a third of the windows (SE near 1e-14)."""
+        """The window has noise, but the candidate's own regressors explain it
+        exactly: unguarded, these fits rejected in about a third of the windows
+        (SE near 1e-14). The rule reads each fit's own standard error."""
         panel = self.explained_panel(0.0)
         panel["y"] = panel[outcome]
         kwargs = {} if declared else {"cohort_periods": [36], "n_treated": 5}
         runner = run_dates if declared else run
-        with pytest.raises(ValueError, match="no variation beyond unit and period effects and"):
+        with pytest.raises(ValueError, match="at the rounding level of the outcome"):
             runner(
                 panel,
                 {"did": DifferenceInDifferences(cluster="unit")},
@@ -2788,7 +2789,7 @@ class TestTreatedUnitsNoiselessOutcome:
     @pytest.mark.parametrize("declared", [True, False])
     @pytest.mark.parametrize("outcome,fit_kwargs", REGRESSORS, ids=["covariates", "fe", "absorb"])
     def test_the_same_fit_with_small_noise_is_scored(self, declared, outcome, fit_kwargs):
-        panel = self.explained_panel(1e-6)
+        panel = self.explained_panel(1e-4)
         panel["y"] = panel[outcome]
         kwargs = {} if declared else {"cohort_periods": [36], "n_treated": 5}
         runner = run_dates if declared else run
@@ -2802,6 +2803,43 @@ class TestTreatedUnitsNoiselessOutcome:
             )
         cell = result.power_results["did"][0]
         assert len(cell.simulation_results) == cell.n_simulations
+
+    @pytest.mark.parametrize("declared", [True, False])
+    def test_baseline_covariates_are_not_mistaken_for_an_exact_fit(self, declared):
+        """CallawaySantAnna adjusts outcome changes for baseline covariates, so
+        on the outcome a contemporaneous covariate explains exactly its fits
+        have genuine sampling variation: they are scored, and a placebo window
+        gives the same estimate as a direct fit on it."""
+        panel = self.explained_panel(0.0)
+        panel["y"] = panel["y_cov"]
+        estimator = CallawaySantAnna(estimation_method="reg")
+        kwargs = {} if declared else {"cohort_periods": [36], "n_treated": 5}
+        runner = run_dates if declared else run
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            result = runner(
+                panel, {"cs": estimator}, estimator_kwargs={"covariates": ["x"]}, **kwargs
+            )
+        cell = result.power_results["cs"][0]
+        assert len(cell.simulation_results) == cell.n_simulations
+        assert all(row["se"] > 1.0 for row in cell.simulation_results)
+        if declared:
+            # The most recent placebo date, 39: four periods before, two after.
+            window = panel.loc[panel["period"].between(35, 40)].copy()
+            window["g"] = np.where(window["unit"].isin(DECLARED), 39, 0)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                direct = CallawaySantAnna(estimation_method="reg").fit(
+                    window,
+                    outcome="y",
+                    unit="unit",
+                    time="period",
+                    first_treat="g",
+                    covariates=["x"],
+                )
+            first = cell.simulation_results[0]
+            assert first["estimate"] == pytest.approx(direct.att, rel=1e-12)
+            assert first["se"] == pytest.approx(direct.se, rel=1e-12)
 
     def test_declared_mde_check_withholds_an_effect_it_cannot_inject(self):
         """At a level of 2**34 the MDE (about 0.3) cannot be added exactly: the

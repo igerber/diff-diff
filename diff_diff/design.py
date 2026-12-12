@@ -821,10 +821,16 @@ class _PlaceboFit:
     def fit(self, data: pd.DataFrame, **kwargs: Any) -> Any:
         self.n_fits += 1
         try:
-            if _fits_a_noiseless_window(data, kwargs):
+            problem = _rounding_problem(data)
+            if problem is not None:
                 self.n_noiseless += 1
-                raise ValueError(_NOISELESS_MESSAGE)
+                raise ValueError(problem)
             result = self._estimator.fit(data, **kwargs)
+            if _has_scalar_inference(result) and _has_finite_inference(result):
+                problem = _rounding_problem(data, result)
+                if problem is not None:
+                    self.n_noiseless += 1
+                    raise ValueError(problem)
         except _DATA_DEPENDENT_ERRORS as exc:
             self.n_raised += 1
             message = f"{type(exc).__name__}: {exc}"
@@ -1667,114 +1673,76 @@ def _untreated_rows(
 _INJECTION_RTOL = 1e-6
 
 
-# A placebo window whose outcome departs from unit effects, period effects
-# and the candidate's covariates by no more than this fraction of its
-# magnitude has no noise: exactly explained windows measure at most a few
-# times 1e-15 (rounding of the projection), noise with a standard deviation
-# of 1e-8 on a level of 20 about 1e-9.
+# Two rules keep fits whose inference is float64 rounding residue out of every
+# rate. (1) A placebo window whose outcome departs from unit plus period
+# effects by at most _NOISELESS_RTOL of its largest magnitude has no noise:
+# exactly additive windows measure at most a few times 1e-15, noise with a
+# standard deviation of 1e-8 on a level of 20 about 1e-9. (2) A fit whose
+# standard error is at most _ROUNDING_SE_RTOL of the window's largest outcome
+# magnitude cannot be told apart from rounding residue, whatever the
+# estimator's model: fits made exact by their own regressors measured at most
+# 1e-14 (100 times below the threshold); exactly additive windows are caught
+# by rule 1 whatever their rounding.
 _NOISELESS_RTOL = 1e-12
-_PARTIAL_MAX_SWEEPS = 1000
-# Frame attribute set by the placebo generators: (outcome before any
-# injected effect, number of units) of the unit-major, balanced window.
+_ROUNDING_SE_RTOL = 1e-12
+# Frame attribute set by the placebo generators (see _Untreated).
 _UNTREATED_KEY = "_placebo_untreated_outcome"
 _NOISELESS_MESSAGE = (
     "the outcome in this placebo window has no variation beyond unit and period "
-    "effects and the covariates, so its standard errors are rounding residue and "
-    "size and power are undefined"
+    "effects, so its standard errors are rounding residue and size and power are "
+    "undefined"
+)
+_ROUNDING_SE_MESSAGE = (
+    "the fit's standard error is at the rounding level of the outcome (at most "
+    "1e-12 of its magnitude), so its inference is rounding residue"
 )
 
 
 def _noiseless_refusal(where: str) -> str:
     return (
-        f"The outcome has no variation beyond unit and period effects and the "
-        f"covariates in {where}: every fit's standard error would be rounding "
-        f"residue, so size and power are undefined on this data. diagnose_design "
-        f"needs an outcome with noise."
+        f"Every fit's standard error in {where} is at the rounding level of the "
+        f"outcome (the outcome has no variation beyond what the estimator's model "
+        f"explains exactly, or too little to tell apart from float64 rounding), so "
+        f"size and power are undefined on this data. diagnose_design needs an "
+        f"outcome with noise; an outcome far from zero can be recentred first."
     )
 
 
 class _Untreated:
-    """A placebo window's outcome before any injected effect, carried in the
-    frame's ``attrs``. Compared by identity and not copied when pandas copies
-    ``attrs``: an array there would break pandas' own comparison of ``attrs``."""
+    """What the rounding rules need from a placebo window, computed from its
+    outcome before any injected effect and carried in the frame's ``attrs``.
+    Compared by identity and not copied when pandas copies ``attrs``."""
 
-    __slots__ = ("values", "n_units")
+    __slots__ = ("noiseless", "magnitude")
 
     def __init__(self, values: np.ndarray, n_units: int) -> None:
-        self.values = values.copy()
-        self.n_units = n_units
+        self.noiseless = _is_noiseless(values, n_units)
+        self.magnitude = float(np.max(np.abs(values))) if values.size else 0.0
 
     def __deepcopy__(self, memo: Dict[int, Any]) -> "_Untreated":
         return self
 
 
-def _is_noiseless(
-    values: np.ndarray,
-    n_units: int,
-    covariates: Optional[np.ndarray] = None,
-    groups: Sequence[np.ndarray] = (),
-) -> bool:
-    """Whether a unit-major, balanced window is exactly explained by unit
-    effects, period effects, the effects of any further grouping (fixed
-    effects or absorbed columns) and, linearly, the given covariates.
-
-    A fit that conditions on those has residuals at rounding level, so its
-    standard error, p-value and interval are rounding residue (REGISTRY.md,
-    "Numerical conventions (all estimators)"). Tested on the outcome before any
-    effect is injected: an injected effect is fitted exactly by the treatment
-    term. The partialling is by alternating projections; a window on which it
-    does not converge is treated as having noise (scored, as before the check).
-    """
-    outcome = np.asarray(values, dtype=np.float64)
-    n_rows = outcome.size
-    codes = [np.repeat(np.arange(n_units), n_rows // n_units)]
-    codes.append(np.tile(np.arange(n_rows // n_units), n_units))
-    codes.extend(np.asarray(group) for group in groups)
-    columns = [outcome]
-    if covariates is not None and covariates.size:
-        columns.extend(np.asarray(covariates, dtype=np.float64).reshape(n_rows, -1).T)
-    matrix = np.column_stack(columns)
-    counts = [np.bincount(code).astype(np.float64) for code in codes]
-    scale = float(np.max(np.abs(outcome)))
-    for _ in range(_PARTIAL_MAX_SWEEPS if len(codes) > 2 else 1):
-        before = matrix.copy()
-        for code, count in zip(codes, counts):
-            for j in range(matrix.shape[1]):
-                matrix[:, j] -= (np.bincount(code, weights=matrix[:, j]) / count)[code]
-        if np.max(np.abs(matrix - before)) <= 1e-3 * _NOISELESS_RTOL * scale:
-            break
-    else:
-        if len(codes) > 2:
-            return False
-    residual = matrix[:, 0]
-    if matrix.shape[1] > 1:
-        design = matrix[:, 1:]
-        coefficients, *_ = np.linalg.lstsq(design, residual, rcond=None)
-        residual = residual - design @ coefficients
-    return bool(np.max(np.abs(residual)) <= _NOISELESS_RTOL * scale)
+def _is_noiseless(values: np.ndarray, n_units: int) -> bool:
+    """Whether a unit-major, balanced window is exactly unit effects plus
+    period effects (rule 1 above)."""
+    grid = np.asarray(values, dtype=np.float64).reshape(n_units, -1)
+    residual = grid - grid.mean(axis=1, keepdims=True) - grid.mean(axis=0) + grid.mean()
+    return bool(np.max(np.abs(residual)) <= _NOISELESS_RTOL * np.max(np.abs(grid)))
 
 
-def _fits_a_noiseless_window(data: pd.DataFrame, fit_kwargs: Dict[str, Any]) -> bool:
-    """Whether ``data`` is a placebo window with no noise for this candidate:
-    the regressors it adds through ``covariates``, ``fixed_effects`` and
-    ``absorb`` are partialled out with the unit and period effects."""
+def _rounding_problem(data: pd.DataFrame, result: Any = None) -> Optional[str]:
+    """Why a fit on this placebo window is rounding residue, else None. Without
+    a result only the window is checked (rule 1); with one, its standard error
+    too (rule 2). Frames that are not placebo windows are never flagged."""
     untreated = data.attrs.get(_UNTREATED_KEY)
-    if untreated is None:
-        return False
-    values, n_units = untreated.values, untreated.n_units
-    try:
-        names = list(fit_kwargs.get("covariates") or [])
-        covariates = data[names].to_numpy(dtype=np.float64) if names else None
-        groups = [
-            pd.factorize(data[column])[0]
-            for key in ("fixed_effects", "absorb")
-            for column in (fit_kwargs.get(key) or [])
-        ]
-    except (KeyError, TypeError, ValueError):
-        return False  # the candidate's own fit reports the problem
-    if any((group < 0).any() for group in groups):
-        return False
-    return _is_noiseless(values, n_units, covariates, groups)
+    if not isinstance(untreated, _Untreated):
+        return None
+    if untreated.noiseless:
+        return _NOISELESS_MESSAGE
+    if result is not None and abs(float(result.se)) <= _ROUNDING_SE_RTOL * untreated.magnitude:
+        return _ROUNDING_SE_MESSAGE
+    return None
 
 
 class _InexactEffect(ValueError):
@@ -2099,7 +2067,7 @@ def _preflight(
     n_noiseless = 0
     for replicate_seed in _replicate_seeds(seed, _PREFLIGHT_ATTEMPTS):
         frame = data_generator(treatment_effect=0.0, seed=replicate_seed)
-        if _fits_a_noiseless_window(frame, fit_kwargs):
+        if _rounding_problem(frame) is not None:
             n_noiseless += 1
             continue
         try:
@@ -2115,7 +2083,10 @@ def _preflight(
                 f"p_value and a two-element conf_int."
             )
         if _has_finite_inference(result):
-            return
+            if _rounding_problem(frame, result) is None:
+                return
+            n_noiseless += 1
+            continue
         if first_error is None:
             first_error = "non-finite inference"
     if n_noiseless == _PREFLIGHT_ATTEMPTS:
@@ -2152,11 +2123,10 @@ def _warn_noiseless(adapter: _PlaceboFit, stacklevel: int) -> None:
     """Name the windows lost for having no noise (re-emitted with the label)."""
     if adapter.n_noiseless:
         warnings.warn(
-            f"{adapter.n_noiseless} of {adapter.n_fits} fits were on placebo windows "
-            f"whose outcome has no variation beyond unit and period effects and the "
-            f"covariates; they "
-            f"are counted as lost, because their standard errors would be rounding "
-            f"residue.",
+            f"{adapter.n_noiseless} of {adapter.n_fits} fits had a standard error at "
+            f"the rounding level of the outcome (the window has no noise the model "
+            f"does not explain exactly, or too little to tell apart from float64 "
+            f"rounding); they are counted as lost.",
             UserWarning,
             stacklevel=stacklevel,
         )
@@ -2653,7 +2623,7 @@ def _preflight_dates(
     n_noiseless = 0
     for position in positions:
         window = frame(int(position))
-        if _fits_a_noiseless_window(window, fit_kwargs):
+        if _rounding_problem(window) is not None:
             n_noiseless += 1
             continue
         try:
@@ -2669,7 +2639,10 @@ def _preflight_dates(
                 f"p_value and a two-element conf_int."
             )
         if _has_finite_inference(result):
-            return
+            if _rounding_problem(window, result) is None:
+                return
+            n_noiseless += 1
+            continue
         if first_error is None:
             first_error = "non-finite inference"
     if n_noiseless == len(positions):
