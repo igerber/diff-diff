@@ -44,6 +44,20 @@ Two things are P2 or P3, not P0/P1:
   names the condition. That is a requirement of the feature, not a crash. It is P1 only
   when it refuses data an ordinary applied user passes.
 
+A P1 that is tracked and loud is P3, whether the diff introduces it or it is
+pre-existing. All of these must hold:
+
+- Loud: in the code as checked out, the affected path warns or raises. The message names
+  the condition and says the result may be wrong or is not computed, it fires on the
+  affected inputs, and a test that is not marked `slow` or skipped asserts it.
+- Tracked: a `TODO.md` row with Priority `High` names the location and the condition. A
+  row the diff itself adds counts.
+
+Rate the finding by the behavior as checked out: with the warning or error in place, the
+result is not silent. Report it at P3 and cite the row and the test. If either condition
+is missing, the finding keeps its severity; say which one is missing. Data corruption and
+security issues are never lowered this way.
+
 ## Input Boundary
 
 `docs/input-contract.md` decides which form of input data the library guarantees correct
@@ -73,14 +87,14 @@ The contract is about the form of data. It never lowers the severity of a wrong 
 from a documented feature (covariates, weights, survey designs, clustering) on ordinary
 data. The units and level of the outcome and standard errors at rounding level are
 methodology, not input form (REGISTRY.md, "Numerical conventions"). Lines the diff
-itself adds to the contract or to `TODO.md` do not lower the severity of behavior the
-same diff changes.
+itself adds to the contract do not lower the severity of behavior the same diff changes;
+a `TODO.md` row lowers it only when the finding is also loud (Severity Exceptions).
 
 ## Pre-existing Defects
 
-A defect in code the diff does not change keeps its full severity. This includes a
-contract clause the library does not yet meet. Report one when reviewing the diff brings
-it up; do not search for them. Where it counts depends on the diff:
+A defect in code the diff does not change keeps its full severity, unless it is tracked
+and loud (Severity Exceptions). This includes a contract clause the library does not yet
+meet. Report one when reviewing the diff brings it up; do not search for them. Where it counts depends on the diff:
 
 - The diff relies on it for a result it reports, extends it to new inputs or callers,
   presents the affected output as correct in documentation, or asserts it in a test or a
@@ -163,9 +177,10 @@ A finding is MITIGATED (does not count toward the assessment) if:
 - It is about a choice between valid numerical approaches
 - It is listed under "Pre-existing defects (not introduced by this PR)"
 
-Tracking never mitigates a P0 or P1 that the diff introduces or changes: silent wrong
-output, a NaN/inference inconsistency, data corruption, a security issue, a missing
-assumption check, incorrect variance/SE, or an undocumented methodology deviation.
+Tracking alone never mitigates a P0 or P1 that the diff introduces or changes: silent
+wrong output, a NaN/inference inconsistency, data corruption, a security issue, a missing
+assumption check, incorrect variance/SE, or an undocumented methodology deviation. A P1
+that is both tracked and loud is P3 (Severity Exceptions).
 
 When the assessment is ⚠️ or ⛔, include a "Path to Approval" section listing specific,
 enumerated changes that would move the assessment to ✅. Each item must be concrete and

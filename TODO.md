@@ -4,7 +4,7 @@ The actionable backlog: work with a clear implementation path and no external bl
 **Pull from here, top row first** — rows are priority-ordered (higher priority first)
 within each section. Effort (`Quick` ≤1 day · `Mid` 3-10 CI rounds · `Heavy`
 derivation-free but large) is noted per row; `Priority` is carried from the originating
-PR review (`High` = a wrong result on ordinary data, fixed before other backlog work;
+PR review (`High` = a wrong result, or a supported fit that fails, on ordinary data, fixed before other backlog work;
 otherwise `Medium` or `Low`); the `Origin` column points to the originating PR number
 or review tag.
 
