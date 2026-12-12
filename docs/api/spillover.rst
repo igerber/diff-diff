@@ -435,10 +435,15 @@ linearization reflect the FULL domain, not the rows left in the fit sample.
    This adopts the zero-pad convention of R ``survey::svyrecvar`` applied to
    a ``subset()`` design (Lumley 2010 §2.5 "Domains and subpopulations"),
    which diff-diff also uses for the ImputationDiD pre-trend lead regression
-   and dCDH cell variances. Rows with zero survey weight and rows dropped as
-   non-finite are excluded when estimating the stage-1 fixed effects and the
-   influence function, so the stage-1 fixed-effect estimates do not depend
-   on the excluded units. The influence-function scores are then
+   and dCDH cell variances. Rows with zero survey weight make no direct
+   contribution to the weighted stage-1 fit or the influence function, and
+   rows whose stage-1 residual is undefined (a unit or period absent from
+   the untreated-and-unexposed sample; non-finite outcomes are rejected up
+   front) are dropped from stage 2 with a warning. Exposure is still
+   computed from every treated unit in the data, including units with zero
+   weight, so an excluded treated unit can change which retained rows are
+   exposed and therefore which rows identify the fixed effects. The
+   influence-function scores are then
    zero-padded back to the full design, so the variance (Binder,
    stratified-Conley or serial Bartlett) sees the full-domain PSU, strata,
    centroid and time layout. The stage-2 regression runs on the active

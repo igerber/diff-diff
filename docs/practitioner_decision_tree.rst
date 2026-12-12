@@ -193,10 +193,11 @@ assumption — also handle non-absorbing treatment, under stronger assumptions.)
    estimator; their dynamic companion paper (NBER WP 29873) defines the
    horizon-one effect `DID_1` (``fit(..., L_max=1).event_study_effects[1]``).
    It is the standard method for *non-absorbing* or *reversible* treatments.
-   The two use different control markets: `DID_M` compares with any market
-   whose treatment did not change between the two periods, `DID_1` with
-   markets that share the switcher's first-period treatment and have not yet
-   switched, so their estimates can differ. The paper authors maintain the R
+   The two use different control markets: `DID_M` compares markets that
+   switch on (``0 -> 1``) with markets untreated in both periods, and markets
+   that switch off (``1 -> 0``) with markets treated in both periods; `DID_1`
+   compares with markets that share the switcher's first-period treatment
+   and have not yet switched. Their estimates can therefore differ. The paper authors maintain the R
    reference package `DIDmultiplegtDYN`, whose horizon-one estimate is
    `DID_1`; its point estimates match Python's `DID_1` on balanced panels
    without reversals, where both keep the same markets.
