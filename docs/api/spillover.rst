@@ -235,9 +235,16 @@ measured from the anticipation-adjusted onset ``g - anticipation`` (``g`` the
 first treatment period), so the reference row refers to calendar period
 ``g - 1 - 2 * anticipation``. ``TwoStageDiD`` uses the same label but measures
 event time from ``g``, so its reference is calendar period
-``g - 1 - anticipation``. The two coincide when ``anticipation = 0``; with
-anticipation, the SpilloverDiD reference row can refer to a period before the
-first observed one.
+``g - 1 - anticipation``. Without binning they coincide when
+``anticipation = 0``; with anticipation, the SpilloverDiD reference row can
+refer to a period before the first observed one. With ``horizon_max``, event
+times are clipped to ``[-horizon_max, +horizon_max]`` first, so when the
+reference label is the lower endpoint (``horizon_max = 1 + anticipation``) the
+omitted reference bin pools every observed period at or before calendar
+``g - 1 - 2 * anticipation``. For example, with adoption at period 4,
+``anticipation = 1`` and periods 0-4, label ``-2`` omits period 1 without
+binning and periods 0-1 with ``horizon_max = 2``, while ``TwoStageDiD``
+omits period 2.
 ``horizon_max`` bins event times into endpoint pools instead of dropping
 rows, unlike ``TwoStageDiD``'s filtering, so no observations are silently
 lost. Under ``event_study=True``, ``horizon_max`` must be ``None`` or at

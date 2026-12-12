@@ -113,7 +113,8 @@ Published `.rst` pages describe current behaviour only: no plan ledger ids,
 milestone or PR names, pointers to unpublished files (`TODO.md`, `DEFERRED.md`,
 paper reviews) or "queued / follow-up" promises; version history a reader needs
 goes in a `.. versionchanged::` box (CI-enforced by
-`tests/test_docs_internal_language.py`; patterns in `tests/_internal_language.py`).
+`tests/test_docs_internal_language.py` on the `.rst` source; text that autodoc
+renders from docstrings is not scanned; patterns in `tests/_internal_language.py`).
 
 ### Changelog fragments (CI-enforced by `tests/test_changelog_fragments.py`)
 
