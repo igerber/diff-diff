@@ -201,6 +201,44 @@ class _NoEstimableCells(ValueError):
 _HAUSMAN_RESIDUE_REL = (1e4 * np.finfo(float).eps) ** 2
 
 
+def _hausman_rank_tol(max_eigval: float, scale: Optional[float]) -> float:
+    """Eigenvalue cutoff for the Hausman variance (see ``_hausman_quadratic_form``)."""
+    floor = 1e-15 if scale is None else _HAUSMAN_RESIDUE_REL * max(float(scale), 0.0)
+    return max(1e-10 * max_eigval, floor)
+
+
+def _hausman_untestable_contrast(
+    delta: np.ndarray,
+    V: np.ndarray,
+    scale: Optional[float],
+    contrast_scale: float,
+) -> bool:
+    """True when ``delta`` has a material component in a direction ``V`` discards.
+
+    The pseudoinverse in ``_hausman_quadratic_form`` tests ``delta`` only in the
+    directions ``V`` retains. A direction whose variance falls below the rank
+    cutoff carries no usable sampling variation, so a contrast there cannot be
+    tested; ignoring it would let the statistic speak for a comparison it never
+    examined. The component counts as material when it exceeds both
+    ``10 * sqrt(eigenvalue)`` (ten of its own standard deviations) and
+    floating-point residue of the contrast, ``1e4 * eps * contrast_scale`` with
+    ``contrast_scale`` on the outcome's scale (the event-study estimates and the
+    estimators' standard deviations), so the rule does not depend on units.
+    """
+    if not (np.all(np.isfinite(V)) and np.all(np.isfinite(delta))) or len(delta) == 0:
+        return False
+    eigvals, eigvecs = np.linalg.eigh(V)
+    max_eigval = float(np.max(np.abs(eigvals)))
+    tol = _hausman_rank_tol(max_eigval, scale)
+    discarded = eigvals <= tol
+    if not np.any(discarded):
+        return False
+    proj = np.abs(eigvecs[:, discarded].T @ delta)
+    sd = np.sqrt(np.clip(eigvals[discarded], 0.0, None))
+    residue = 1e4 * np.finfo(float).eps * max(float(contrast_scale), 0.0)
+    return bool(np.any((proj > 10.0 * sd) & (proj > residue)))
+
+
 def _hausman_quadratic_form(
     delta: np.ndarray,
     V: np.ndarray,
@@ -256,11 +294,7 @@ def _hausman_quadratic_form(
 
     eigvals = np.linalg.eigvalsh(V)
     max_eigval = float(np.max(np.abs(eigvals))) if len(eigvals) > 0 else 0.0
-    if scale is None:
-        floor = 1e-15
-    else:
-        floor = _HAUSMAN_RESIDUE_REL * max(float(scale), 0.0)
-    tol = max(1e-10 * max_eigval, floor)
+    tol = _hausman_rank_tol(max_eigval, scale)
 
     n_negative = int(np.sum(eigvals < -tol))
     effective_rank = int(np.sum(eigvals > tol))
@@ -1855,8 +1889,9 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             _var_all = np.sum(eif_all_mat**2, axis=0) / (n_units**2)
             _var_post = np.sum(eif_post_mat**2, axis=0) / (n_units**2)
         _scale = float(np.max(np.concatenate([_var_all, _var_post]))) if len(common_e) else 0.0
+        _scale_arg = _scale if np.isfinite(_scale) else None
         H, effective_rank, p_value, _, finite_ok = _hausman_quadratic_form(
-            delta, cov_delta, scale=_scale if np.isfinite(_scale) else None
+            delta, cov_delta, scale=_scale_arg
         )
         if not finite_ok:
             warnings.warn(
@@ -1866,6 +1901,20 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             )
             return _nan_result()
         if effective_rank == 0:
+            return _nan_result()
+        _es_values = [es_all[e][0] for e in common_e] + [es_post[e][0] for e in common_e]
+        _contrast_scale = max(
+            float(np.max(np.abs(_es_values))),
+            float(np.sqrt(_scale)) if _scale_arg is not None else 0.0,
+        )
+        if _hausman_untestable_contrast(delta, cov_delta, _scale_arg, _contrast_scale):
+            warnings.warn(
+                "Hausman pretest: part of the PT-Post minus PT-All contrast lies in a "
+                "direction with no estimated sampling variation, so the test cannot "
+                "assess it. Returning an inconclusive result.",
+                UserWarning,
+                stacklevel=2,
+            )
             return _nan_result()
         reject = p_value < alpha
 

@@ -68,7 +68,7 @@ import pandas as pd
 import pytest
 
 from diff_diff import CallawaySantAnna, EfficientDiD
-from diff_diff.efficient_did import _hausman_quadratic_form
+from diff_diff.efficient_did import _hausman_quadratic_form, _hausman_untestable_contrast
 from diff_diff.efficient_did_covariates import (
     _silverman_bandwidth,
     estimate_inverse_propensity_sieve,
@@ -942,6 +942,26 @@ class TestHausmanStatistic:
         # Only the positive-variance direction contributes: 0.3^2 / (0.09 - 0.04).
         assert H == pytest.approx(0.3**2 / (0.09 - 0.04), rel=1e-9)
         assert p == pytest.approx(float(chi2.sf(H, df=1)), rel=1e-9)
+
+    def test_contrast_in_a_discarded_direction_is_untestable(self):
+        """The statistic covers only the directions ``V`` retains; a material
+        contrast in a direction with no variance is flagged, a zero one is not,
+        and a component within its own sampling noise is not."""
+        V = np.diag([0.05, 0.0])
+        assert _hausman_untestable_contrast(np.array([0.3, 0.2]), V, 0.09, 0.3)
+        assert not _hausman_untestable_contrast(np.array([0.3, 0.0]), V, 0.09, 0.3)
+        # a tiny but positive variance below the cutoff, contrast within 10 SD
+        V_small = np.diag([0.05, 1e-13])
+        assert not _hausman_untestable_contrast(np.array([0.3, 2e-6]), V_small, 0.09, 0.3)
+        assert _hausman_untestable_contrast(np.array([0.3, 2e-5]), V_small, 0.09, 0.3)
+        # the rule moves with the outcome's units
+        c = 1e-6
+        assert _hausman_untestable_contrast(
+            c * np.array([0.3, 0.2]), c**2 * V, c**2 * 0.09, c * 0.3
+        )
+        assert not _hausman_untestable_contrast(
+            c * np.array([0.3, 1e-14]), c**2 * V, c**2 * 0.09, c * 0.3
+        )
 
     def test_negative_definite_v_is_reported_and_gives_no_statistic(self):
         # A variance with no positive eigenvalue supports no test: n_negative > 0,
@@ -1826,6 +1846,50 @@ class TestHausmanCalibration:
         assert ridged.statistic == pytest.approx(exact.statistic, rel=1e-8)
         assert ridged.p_value == pytest.approx(exact.p_value, rel=1e-8)
 
+    def test_contrast_with_no_cluster_variation_is_inconclusive(self):
+        """64 clusters of eight units, periods 0-4, adoption at 3. Within every
+        cluster the two horizon contrasts cancel to (-1, 1) with no variation
+        across clusters, so the cluster-level variance has a zero direction that
+        carries a contrast of about 1.41. The test of the retained direction gave
+        p = 0.999996 and recommended PT-All; the pretest now warns and is
+        inconclusive. The unit-level test of the same panel is unaffected."""
+        import itertools
+
+        rows = []
+        unit = 0
+        cl = 0
+        for treated in (1, 0):
+            for k in range(32):
+                b = 1 if k % 2 == 0 else -1
+                for a, c, e in itertools.product((-1, 1), repeat=3):
+                    path = (0, a + 2 * treated, b + treated, c + 2 * treated, a + e + 2 * treated)
+                    for t, y in enumerate(path):
+                        rows.append(
+                            {
+                                "unit": unit,
+                                "time": t,
+                                "first_treat": 3 if treated else 0,
+                                "y": float(y),
+                                "cl": cl,
+                            }
+                        )
+                    unit += 1
+                cl += 1
+        df = pd.DataFrame(rows)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            clustered = EfficientDiD.hausman_pretest(
+                df, "y", "unit", "time", "first_treat", cluster="cl"
+            )
+        assert any("no estimated sampling variation" in str(w.message) for w in caught)
+        assert clustered.recommendation == "inconclusive"
+        assert np.isnan(clustered.statistic) and np.isnan(clustered.p_value)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            plain = EfficientDiD.hausman_pretest(df, "y", "unit", "time", "first_treat")
+        assert not any("no estimated sampling variation" in str(w.message) for w in caught)
+        assert plain.df == 2 and plain.reject
+
     @pytest.mark.parametrize("scale", [1e-4, 1e-8, 1e6])
     def test_rank_rule_does_not_depend_on_outcome_units(self, scale):
         """A near-collinear panel with a small pre-period gap for the treated
@@ -1834,14 +1898,15 @@ class TestHausmanCalibration:
         and returned df=0, "inconclusive". The rank rule is relative to the two
         estimators' own variances, so the test is the same in any units."""
         df = self._collinear_panel(6, eps=1e-4)
-        df.loc[np.isfinite(df["first_treat"]) & (df["time"] == 1), "y"] += 4e-5
+        # treated cohort only (never-treated units are labelled 0)
+        df.loc[(df["first_treat"] == 2) & (df["time"] == 1), "y"] += 4e-5
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             base = EfficientDiD.hausman_pretest(df, "y", "unit", "time", "first_treat")
             scaled = EfficientDiD.hausman_pretest(
                 df.assign(y=df["y"] * scale), "y", "unit", "time", "first_treat"
             )
-        assert base.df == 1 and np.isfinite(base.statistic)
+        assert base.df == 1 and base.reject and base.recommendation == "pt_post"
         assert scaled.df == base.df
         assert scaled.statistic == pytest.approx(base.statistic, rel=1e-8)
         assert scaled.p_value == pytest.approx(base.p_value, rel=1e-8)

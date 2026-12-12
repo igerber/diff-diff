@@ -54,7 +54,10 @@
   effective rank. The rank cutoff is now relative to the two estimators' own
   variances instead of an absolute `1e-15`, so rescaling the outcome no longer
   moves the rank (on a near-collinear panel the absolute cutoff turned a
-  rejection into an inconclusive result at outcome scale `1e-4`). On staggered designs the
+  rejection into an inconclusive result at outcome scale `1e-4`). A contrast
+  in a direction with no estimated sampling variation is no longer ignored:
+  the pretest warns and is inconclusive (it recommended PT-All at
+  `p = 0.999996` on a clustered panel whose untested contrast was 1.4). On staggered designs the
   pretest is conservative (about 3% rejections at the 5% level in simulation),
   as the old form also was; see the REGISTRY Hausman Note.
 - **`EfficientDiD.hausman_pretest` compares the same cells on both sides.** When
