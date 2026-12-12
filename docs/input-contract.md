@@ -1,0 +1,52 @@
+# Input contract
+
+This page states which form of input data the estimators guarantee correct results for,
+which they refuse, and which carries no guarantee. It is an engineering boundary, decided
+once here instead of separately in each estimator. It is not methodology: what an
+estimator computes, including numerical conventions, is in
+`docs/methodology/REGISTRY.md`.
+
+| Term | Meaning |
+|------|---------|
+| **Guaranteed** | The estimator returns results that meet its documented methodology. |
+| **Refused** | The estimator raises before estimation, naming the column and the problem: `TypeError` for a column dtype, `ValueError` for data values or structure. Never silent, never partial. |
+| **Out of contract** | No guarantee of any kind. Behavior may change without notice and is not a defect. |
+
+**Default.** A form of data this page does not name carries no guarantee. Whether a
+feature (covariates, weights, survey designs, clustering) is supported is decided by the
+API reference and `docs/methodology/REGISTRY.md`, not here.
+
+**Status.** "Holds" means the clause held on main for the 9 estimators probed when it was
+written. "Planned" means this is the target and main does not meet it everywhere yet; the
+open work is a `TODO.md` row that cites the clause. Planned clauses are enforced by one
+shared validation step that every estimator calls, not by guards in each estimator.
+
+Clause IDs are permanent: a retired clause keeps its ID, and IDs are never reused. A
+clause changes only by editing this page in the PR that changes the behavior.
+
+## Clauses
+
+| ID | Clause | Status |
+|----|--------|--------|
+| IC-01 | Outcomes of any real numeric dtype are converted to `float64` exactly; a value `float64` cannot hold is refused. | Planned |
+| IC-02 | Non-numeric outcomes (string, object, categorical, datetime, timedelta) are refused. Digit strings are not coerced. | Planned |
+| IC-03 | Non-finite outcomes (`NaN`, `pd.NA`, `+/-inf`) are refused. Rows are never dropped on the user's behalf. | Planned |
+| IC-04 to IC-06 | Retired here. Units and level of the outcome and rounding-level standard errors are numerical conventions: see REGISTRY.md, "Numerical conventions (all estimators)". | - |
+| IC-07 | Unit identifiers are labels only: for a unit column of a single type (integers of any width, floats or strings), results do not depend on their values, dtype or ordering. A column that mixes types, such as integers and strings in one `object` column, is not covered. This holds when identifiers are compared in the unit column's own dtype; an argument that names units in a different dtype is not covered. Seeded resampling draws from the same distribution after relabelling, not the same draws. | Holds |
+| IC-08 | Row order is irrelevant (same note on seeded resampling). | Holds |
+| IC-09 | Duplicate unit-time rows are refused where the grain is one row per unit and calendar period. Not covered: fits that take a 0/1 post indicator, and estimators that aggregate several rows per cell. | Planned |
+| IC-10 | Integer labels of any width, and `float64` columns holding integers, are accepted. | Planned |
+| IC-11 | Time labels and treated-cohort labels above `2**53` in magnitude, or spanning more than `2**53` together, are refused. The never-treated markers of IC-15 are set aside before this check. The magnitude bound holds until labels are mapped at entry (the `TODO.md` row for IC-11 to IC-15); a span above `2**53` stays refused. | Planned |
+| IC-12 | `datetime64` and `Period` time columns are refused until they are mapped to a period index at a declared frequency (same `TODO.md` row); from then on they are supported. | Planned |
+| IC-13 | String time labels are refused. | Planned |
+| IC-14 | Labels are points on a time axis: event-time horizons and `anticipation` are differences between labels. Unevenly spaced periods give a warning. What an estimator does with a missing period is methodology (REGISTRY.md). | Planned |
+| IC-15 | Never-treated units are marked `0` or `+inf` in the cohort column; a missing cohort value is refused. `0` always means never-treated. A cohort of `0` is refused when the time axis has labels below `0`. Finite cohort labels below `0` are refused until time and cohort labels are mapped at entry (the `TODO.md` row for IC-11 to IC-15); from then on they are supported. | Planned |
+| IC-16 | Objects built by hand, mutated after `fit`, produced by subclasses that override internals, or unpickled from another version are out of contract, except the pickle migrations `docs/migration-4.0.md` documents. | n/a |
+
+IC-10 to IC-14 apply to fit paths that do arithmetic on time or cohort labels (`t - g`,
+event-time horizons, an `anticipation` window). A path that only sorts labels and matches
+them against periods the caller names, such as the event-study mode of
+`TwoWayFixedEffects`, keeps its existing support for integer, date and string labels.
+
+`LWDiD` documents its own cohort and time-label convention in REGISTRY.md; IC-12 and
+IC-15 do not apply to it.

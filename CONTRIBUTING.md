@@ -382,3 +382,25 @@ same PR. Incremental fixes across review rounds are how a pattern bug survives:
 each round looks resolved, and the next reviewer finds the sibling you missed.
 If the same class of finding comes back a third time, stop patching sites and
 name the invariant instead.
+
+## AI review: what blocks a merge
+
+The AI reviewer's overall verdict is not the gate. Every P0 and P1 finding gets a ruling:
+
+1. **Verify it.** A claimed wrong result is reproduced by running it. A finding that does
+   not reproduce is closed with the evidence.
+2. **Caused, worsened, relied on, taught or pinned by the PR:** fixed in the PR. This
+   rule comes first. It covers a PR that turns an error into a silent wrong answer, adds
+   support for an input and gets it wrong, or documents something as handled that is
+   not, whatever the input contract says about that input.
+3. **Otherwise, input the contract refuses, leaves out or does not name, or a small
+   discrepancy that needs a constructed input:** does not block. Fixed if cheap,
+   otherwise a `TODO.md` row.
+4. **Otherwise, pre-existing** (reproduces on main; the PR does not touch it): does not
+   block. It gets a `TODO.md` row before the merge, Priority `High` when it is a wrong
+   result on ordinary data.
+5. **Unclear which applies:** the maintainer decides.
+
+A PR is ready when every P0/P1 finding has a ruling and none under 2 is open. How the
+reviewer grades a diff is in `.github/codex/prompts/pr_review.md`; which input the
+library answers for is in `docs/input-contract.md`.

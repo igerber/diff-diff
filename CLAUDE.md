@@ -116,7 +116,10 @@ wording will cause a P1 finding ("undocumented methodology deviation").
 | `- **Deviation from R:** <text>` | Intentional differences from R packages | `- **Deviation from R:** R's fixest uses t-distribution at all levels` |
 | `**Note (deviation from R):** <text>` | Combined form, inline within edge case bullets | See SyntheticDiD section in REGISTRY.md |
 
-**Tracking-file map** — for deferring P2/P3 items only (P0/P1 cannot be deferred):
+**Tracking-file map** — for deferring P2/P3 items, and for P0/P1 findings ruled
+non-blocking under CONTRIBUTING.md "AI review: what blocks a merge" (pre-existing, or
+input the contract does not guarantee). A P0/P1 the PR itself introduces cannot be
+deferred:
 
 - **Shippable** (clear path, no external blocker) → a row in `TODO.md` under
   **Actionable Backlog**, in the matching sub-section (`Methodology / correctness`,
@@ -136,6 +139,9 @@ wording will cause a P1 finding ("undocumented methodology deviation").
   `M-xxx` id.
 - **Monitoring / current-state notes** (module sizes, tooling posture, platform quirks)
   go in `docs/dev-status.md`, not a backlog row.
+- **Priority**: `High` is a wrong result on ordinary data and is fixed before other
+  backlog work; its Issue cell states the reproduction ("reproduced on main at
+  `<sha>`"). Otherwise `Medium` or `Low`.
 
 The AI reviewer's deviation-grep resolves on a row's `Location` + reason text in EITHER
 `TODO.md` or `DEFERRED.md`. The two files use different table shapes — Actionable rows
@@ -145,7 +151,7 @@ TODO.md → Actionable Backlog:
 
 | Issue | Location | Origin | Effort | Priority |
 |-------|----------|--------|--------|----------|
-| Description of the work item | `file.py` | #NNN | Quick/Mid/Heavy | Medium/Low |
+| Description of the work item | `file.py` | #NNN | Quick/Mid/Heavy | High/Medium/Low |
 
 DEFERRED.md (blocker sections):
 
@@ -209,6 +215,7 @@ When adding new functionality, the source of truth is:
 |------|----------|
 | `docs/methodology/REGISTRY.md` | Academic foundations, equations, edge cases — **consult before methodology changes** |
 | `docs/v4-design.md` + `docs/v4-deprecations.yaml` | 4.0 program design spec + CI-enforced deprecation ledger — **consult before any 4.0-program PR**; deviations must edit both in the same diff |
+| `docs/input-contract.md` | Input contract: which data and objects estimators guarantee, refuse, or leave out of contract (numbered `IC-xx` clauses; open work is tracked as `TODO.md` rows that cite the clause) — **consult before adding input validation or guards**; engineering boundary, not methodology |
 | `docs/doc-deps.yaml` | Source-to-documentation dependency map — **consult when any source file changes** |
 | `CONTRIBUTING.md` | Documentation requirements, test writing guidelines, implementation guidelines |
 | `.claude/memory.md` | Debugging patterns, tolerances, API conventions (git-tracked) |
@@ -249,9 +256,9 @@ Before calling `ExitPlanMode`, ALWAYS offer all three review options via
 `AskUserQuestion`, with the `(Recommended)` tag chosen ADAPTIVELY from the
 plan's complexity and risk (not a fixed default) — set exactly one:
 - **Dual review** — the campaign-selected engine (two blind reviewers, Claude @
-  Opus + codex `gpt-6.1-sol`, then merge/verify; Campaign 1, run with gpt-5.6-sol,
+  Opus + codex `gpt-6.2-sol`, then merge/verify; Campaign 1, run with gpt-5.6-sol,
   was exploratory / NON-GATING but showed dual catching 7/9 must-catch plan
-  defects vs 1/9 single; gpt-6.1-sol is carried over from the 2026-10 code-review
+  defects vs 1/9 single; gpt-6.2-sol is carried over from the 2026-11 code-review
   campaign and not re-validated by plan-review-eval). Recommend for SUBSTANTIVE /
   high-risk plans:
   estimator, methodology, variance/inference, or `docs/methodology/REGISTRY.md`
@@ -265,7 +272,7 @@ plan's complexity and risk (not a fixed default) — set exactly one:
 (`.claude/skills/plan-review/`) in the chosen mode. Its Review phase snapshots
 the plan via the tested helper (confirm the printed `plan_path` — the ingress
 file is shared per-worktree), runs the reviewers (dual = Opus reviewer + codex
-`gpt-6.1-sol` + merge/verify; single = the Opus reviewer alone), writes the
+`gpt-6.2-sol` + merge/verify; single = the Opus reviewer alone), writes the
 review to the helper-derived `review_path`, and runs `plan_snapshot.py persist`
 (which re-verifies the live plan against the recorded snapshot — exit 3 = plan
 changed mid-review, not persisted, re-review — stamps `plan:`/`plan_sha256:`
