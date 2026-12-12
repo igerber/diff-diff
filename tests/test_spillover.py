@@ -9282,3 +9282,39 @@ class TestSpilloverDiDNoTreatedInStage2:
                     first_treat="ft",
                     survey_design=SurveyDesign(weights="w"),
                 )
+
+    def test_mixed_cause_names_the_subpopulation(self):
+        """Early adopter has no stage-1 support (anticipation); the later
+        adopter would support the fit but has zero survey weight. The error
+        names both remedies."""
+        rows = []
+        for u, x, ft in [("A", 0.0, 3), ("B", 0.5, 5), ("C", 500.0, np.inf), ("D", 600.0, np.inf)]:
+            for t in range(1, 6):
+                treated = bool(np.isfinite(ft) and t >= ft)
+                rows.append(
+                    {
+                        "unit": u,
+                        "time": t,
+                        "x": x,
+                        "y0": 0.0,
+                        "ft": ft,
+                        "out": float(t) + (2.0 if treated else 0.0) + 0.1 * ord(u),
+                        "w": 0.0 if u == "B" else 1.0,
+                    }
+                )
+        df = pd.DataFrame(rows)
+        est = SpilloverDiD(
+            rings=[0.0, 2.0], conley_coords=("x", "y0"), conley_metric="euclidean", anticipation=2
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            with pytest.raises(ValueError, match="No treated observation remains") as exc:
+                est.fit(
+                    df,
+                    outcome="out",
+                    unit="unit",
+                    time="time",
+                    first_treat="ft",
+                    survey_design=SurveyDesign(weights="w"),
+                )
+        assert "positive-weight sample" in str(exc.value)

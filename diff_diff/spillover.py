@@ -2924,13 +2924,22 @@ class SpilloverDiD(BaseEstimator):
             # Checked after the survey-weight check above, so a subpopulation
             # that excludes every treated unit gets that error instead.
             raise ValueError(
-                "No treated observation remains in the stage-2 sample: every "
-                "treated unit has no untreated-and-unexposed (Omega_0) row, so "
-                "its unit fixed effect is unidentified and its rows were "
+                "No treated observation remains in the stage-2 sample: no "
+                "treated unit in the estimation sample has an untreated-and-"
+                "unexposed (Omega_0) row, so their unit fixed effects are "
+                "unidentified and their rows were "
                 f"dropped. With anticipation={self.anticipation}, a unit's "
                 "untreated periods end at first_treat - anticipation; provide "
                 "earlier periods for the treated units, reduce anticipation, "
                 "or tighten d_bar."
+                + (
+                    " Under a survey design, treated units with zero weight "
+                    "(e.g. outside SurveyDesign.subpopulation()) do not count; "
+                    "keep a treated unit that has untreated periods in the "
+                    "positive-weight sample."
+                    if resolved_survey is not None
+                    else ""
+                )
             )
 
         # Step 13: build stage-2 design.
