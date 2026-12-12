@@ -22,8 +22,9 @@ where parallel trends holds (true effect 5.0). Its claims:
    restriction at M = 0, whose interval contains the truth.
 
 The default (NIS) power is a multivariate-normal box probability computed by a
-randomised integration routine, so power and MDV move at about 1e-6 between
-identical calls; nothing is pinned tighter than 1e-3.
+randomised integration routine (seeded on SciPy >= 1.16; on older releases
+power and MDV move at about 1e-6 between identical calls), so nothing is pinned
+tighter than 1e-3.
 """
 
 from __future__ import annotations
