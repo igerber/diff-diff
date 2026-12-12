@@ -53,7 +53,8 @@
   so the negative-eigenvalue warning is gone and the degrees of freedom are its
   effective rank. The rank cutoff is now relative to the two estimators' own
   variances instead of an absolute `1e-15`, so rescaling the outcome no longer
-  turns a rejection into an inconclusive result. On staggered designs the
+  moves the rank (on a near-collinear panel the absolute cutoff turned a
+  rejection into an inconclusive result at outcome scale `1e-4`). On staggered designs the
   pretest is conservative (about 3% rejections at the 5% level in simulation),
   as the old form also was; see the REGISTRY Hausman Note.
 - **`EfficientDiD.hausman_pretest` compares the same cells on both sides.** When
