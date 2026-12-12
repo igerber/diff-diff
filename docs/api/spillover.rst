@@ -436,10 +436,11 @@ linearization reflect the FULL domain, not the rows left in the fit sample.
    a ``subset()`` design (Lumley 2010 §2.5 "Domains and subpopulations"),
    which diff-diff also uses for the ImputationDiD pre-trend lead regression
    and dCDH cell variances. Rows with zero survey weight make no direct
-   contribution to the weighted stage-1 fit or the influence function, and
-   rows whose stage-1 residual is undefined (a unit or period absent from
-   the untreated-and-unexposed sample; non-finite outcomes are rejected up
-   front) are dropped from stage 2 with a warning. Exposure is still
+   contribution to the weighted stage-1 fit or the influence function. A
+   unit with no positive-weight untreated-and-unexposed row has an undefined
+   stage-1 residual, and its rows are dropped from stage 2 with a warning; a
+   period with no such row makes ``fit()`` raise ``ValueError`` (non-finite
+   outcomes are rejected up front). Exposure is still
    computed from every treated unit in the data, including units with zero
    weight, so an excluded treated unit can change which retained rows are
    exposed and therefore which rows identify the fixed effects. The

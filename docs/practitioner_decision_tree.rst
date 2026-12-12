@@ -199,8 +199,10 @@ assumption — also handle non-absorbing treatment, under stronger assumptions.)
    compares with markets that share the switcher's first-period treatment
    and have not yet switched. Their estimates can therefore differ. The paper authors maintain the R
    reference package `DIDmultiplegtDYN`, whose horizon-one estimate is
-   `DID_1`; its point estimates match Python's `DID_1` on balanced panels
-   without reversals, where both keep the same markets.
+   `DID_1`. Its point estimates match Python's `DID_1` when both use the same
+   markets, controls and cell weights, as on a balanced panel with one row
+   per market-period, no weights, and at most one treatment change per
+   market.
 
 .. warning::
 

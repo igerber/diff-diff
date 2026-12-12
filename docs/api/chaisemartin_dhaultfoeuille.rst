@@ -81,8 +81,8 @@ The estimator:
   rationale.
 - You want a Python implementation whose dynamic horizon-one point estimate
   (``L_max >= 1``, ``event_study_effects[1]``) matches R ``DIDmultiplegtDYN``
-  on balanced, cell-aggregated input where each group's treatment changes
-  at most once (the default ``DID_M`` uses period-based stable controls, so
+  on balanced, unweighted, cell-aggregated input where each group's
+  treatment changes at most once (the default ``DID_M`` uses period-based stable controls, so
   its estimate can differ from ``DID_1``; the :doc:`Methodology Registry </methodology/REGISTRY>` documents the
   deviations on individual-level inputs with uneven cell sizes)
 
