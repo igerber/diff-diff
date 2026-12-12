@@ -2577,7 +2577,7 @@ say) can reject more often than either check shows, in particular with
 standard errors that are not robust to such differences. Everything pools the
 whole history, so it assumes the outcome behaves in the campaign as it did
 before: `summary()` also prints the MDE read from the more recent half of the
-placebo dates, and a large gap to the reported one means the history may not
+scored placebo dates, and a large gap to the reported one means the history may not
 resemble the campaign period (diagnose the recent part of the panel then). The
 declared units are taken as given: if they were chosen by comparing candidate
 sets on the same history, the rates and the MDE are in-sample and optimistic,

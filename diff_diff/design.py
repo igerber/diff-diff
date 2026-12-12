@@ -337,7 +337,7 @@ class DesignDiagnosisResults(Diagnostic):
         default_factory=dict, repr=False, compare=False
     )
     # Declared treated units only. Per label with a reported MDE, the same
-    # value read from the more recent half of the placebo dates.
+    # value read from the more recent half of the scored placebo dates.
     _recent_mde: Dict[str, float] = field(default_factory=dict, repr=False, compare=False)
 
     def __setstate__(self, state: Dict[str, Any]) -> None:
@@ -708,8 +708,9 @@ def _size_check_lines(diagnosis: "DesignDiagnosisResults", width: int) -> List[s
                 "-" * width,
                 "The MDE pools every placebo date, so it assumes the outcome behaves in the",
                 "campaign as it did over the whole history. The same value read from the",
-                "more recent half of the dates (not checked by injection) is shown next to",
-                "it; a large gap says the history may not resemble the campaign period.",
+                "more recent half of the scored dates (not checked by injection) is shown",
+                "next to it; a large gap says the history may not resemble the campaign",
+                "period.",
                 f"{'Estimator':<26}{'MDE (all dates)':>18}{'Recent half':>14}{'Ratio':>8}",
             ]
         )
@@ -1570,6 +1571,26 @@ def _validate_estimator_kwargs(resolved: Dict[str, Any], estimator_kwargs: Dict[
             )
 
 
+def _with_exact_keys(data: pd.DataFrame, unit: str, time: str) -> pd.DataFrame:
+    """The panel with unit and period labels in a form every fit can use.
+
+    Half-precision unit labels are widened to ``float64`` (pandas cannot index
+    or group them), and unsigned integer periods are held as ``int64`` (an
+    estimator that subtracts an adoption period would wrap on event times
+    before it; input contract IC-07, IC-10). Both conversions are exact; an
+    unsigned period beyond ``int64`` is refused.
+    """
+    changes: Dict[str, Any] = {}
+    if data[unit].dtype == np.float16:
+        changes[unit] = data[unit].astype(np.float64)
+    if pd.api.types.is_unsigned_integer_dtype(data[time].dtype):
+        periods = data[time].to_numpy(dtype=np.uint64)
+        if periods.size and periods.max() > np.iinfo(np.int64).max:
+            raise ValueError(f"'{time}' has unsigned periods beyond the int64 range; shift them.")
+        changes[time] = periods.astype(np.int64)
+    return data.assign(**changes) if changes else data
+
+
 def _untreated_rows(
     data: pd.DataFrame,
     outcome: str,
@@ -1600,6 +1621,7 @@ def _untreated_rows(
         )
     if data[time].isna().any() or data[unit].isna().any():
         raise ValueError(f"'{unit}' and '{time}' must not contain missing values.")
+    data = _with_exact_keys(data, unit, time)
 
     n_dropped = 0
     panel = data
@@ -2668,7 +2690,7 @@ def _run_dates_estimator(
     whether both size checks passed, the reported MDE (NaN when not reported),
     the effective number of placebo dates, the no-effect cell of the
     random-units check, the verdict of each check, and the MDE read from the
-    more recent half of the placebo dates (NaN when no MDE is reported).
+    more recent half of the scored placebo dates (NaN when no MDE is reported).
     Warnings are re-emitted with the label.
     """
     cells: List[Any] = []
@@ -3058,7 +3080,7 @@ def diagnose_design(
     they assume that the outcome behaves in the campaign as it did over the
     whole history. If its variability has changed recently, the pooled value
     can be far from what the campaign will have. ``summary()`` therefore also
-    shows the value read from the more recent half of the placebo dates; a
+    shows the value read from the more recent half of the scored placebo dates; a
     large gap says the history may not resemble the campaign period, and
     passing only the recent part of the panel is then the better diagnosis.
 

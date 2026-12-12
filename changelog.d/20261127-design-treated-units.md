@@ -25,7 +25,7 @@
     and `power_ci` are NaN for the placebo-date cells.
   - Everything pools the whole history, so it assumes the outcome behaves in
     the campaign as it did before. `summary()` also shows the `mde` read from
-    the more recent half of the placebo dates; a large gap to the reported one
+    the more recent half of the scored placebo dates; a large gap to the reported one
     says the history may not resemble the campaign period.
   - The declared units are taken as given: if they were chosen by comparing
     sets on the same history, the rates and `mde` are in-sample and optimistic.
@@ -66,3 +66,9 @@
   values and its fill value are checked as given; densifying first would cast
   the fill value to the storage type (a fill of 2049 stored as `float16`
   becomes 2048).
+- **`diagnose_design` holds unsigned integer periods as `int64` and widens
+  `float16` unit labels before any other step.** `StackedDiD` subtracts the
+  adoption period in the period column's own dtype, so with `uint8` periods
+  event time -1 wrapped to 255 and every placebo fit failed; `float16` unit
+  labels failed with `first_treat=` and in a lock's rerun. Both conversions
+  are exact; unsigned periods beyond the `int64` range are refused.

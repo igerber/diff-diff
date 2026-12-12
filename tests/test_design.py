@@ -2624,6 +2624,32 @@ class TestTreatedUnitsInputForms:
         with pytest.raises(ValueError, match="float64 cannot hold exactly"):
             _outcome_as_float(inexact, "y")
 
+    @pytest.mark.parametrize("declared", [True, False])
+    def test_unsigned_periods_fit_as_signed(self, declared):
+        """StackedDiD subtracts the adoption period in the period column's own
+        dtype; unsigned periods made event time -1 wrap to 255."""
+        estimator = {"s": StackedDiD(kappa_pre=3, kappa_post=1)}
+        panel = dates_panel() if declared else make_panel()
+        runner = run_dates if declared else run
+        reference = runner(panel, estimator)
+        other = runner(panel.astype({"period": "uint8"}), estimator)
+        np.testing.assert_array_equal(estimates(other, "s"), estimates(reference, "s"))
+        assert other.size_controlled == reference.size_controlled
+
+    def test_float16_units_with_first_treat_and_lock(self):
+        """Half-precision unit labels are widened before truncation, and the
+        lock's rerun matches the panel's fingerprint."""
+        panel = make_panel()
+        panel["ft"] = 0
+        half = panel.astype({"unit": np.float16})
+        estimators = [DifferenceInDifferences(), CallawaySantAnna()]
+        reference = run(panel, estimators, first_treat="ft")
+        result = run(half, estimators, first_treat="ft")
+        assert result.size_controlled == reference.size_controlled
+        assert result.data_sha256 == reference.data_sha256
+        lock = result.lock("DifferenceInDifferences", data=half)
+        assert lock.rerun_results is not None
+
     def test_extreme_integers_that_float64_holds(self):
         column = pd.Series(np.array([-(2**63), 0, 2**62], dtype=np.int64))
         np.testing.assert_array_equal(_outcome_as_float(column, "y"), [-(2.0**63), 0.0, 2.0**62])

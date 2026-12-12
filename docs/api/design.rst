@@ -105,7 +105,7 @@ Two more things differ in what is reported:
 minimum detectable effect pool every placebo date. If the outcome has become
 more (or less) variable recently, the pooled value can be far from what the
 campaign will have. ``summary()`` therefore also shows the minimum detectable
-effect read from the more recent half of the placebo dates, next to the reported
+effect read from the more recent half of the scored placebo dates, next to the reported
 one. It applies no rule to the gap: a large one says the history may not
 resemble the campaign period, and diagnosing only the recent part of the panel
 is then the better guide (Doudchenko et al. compare lookback lengths for the
