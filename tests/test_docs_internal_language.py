@@ -64,6 +64,7 @@ class TestPublishedPages:
         assert len(pages) > 20, f"only {len(pages)} .rst pages found under docs/"
         assert DOCS / "index.rst" in pages
         assert any(p.parent.name == "api" for p in pages)
+        assert DOCS / "tutorials" / "index.rst" in pages
         assert all(p.exists() for p in pages)
 
     def test_no_internal_language(self):

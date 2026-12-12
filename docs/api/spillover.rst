@@ -187,8 +187,9 @@ where ``K`` is the path-dependent kernel matrix (identity for HC1,
 block-indicator for cluster, spatial kernel for Conley). The variance is a
 documented synthesis of Butts (2021) Section 3.1, Gardner (2022) Section 4
 and Conley (1999); no reference software combines all three ingredients.
-Point estimates are unaffected by the correction; only the standard errors
-change.
+The correction leaves the point estimates unchanged; it changes the
+estimated covariance and every inference quantity derived from it (standard
+errors, t-statistics, p-values and confidence intervals).
 
 Event-study mode
 ----------------
