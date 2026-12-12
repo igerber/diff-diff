@@ -229,10 +229,12 @@ identifies off far-away controls, not TWFE 2x2 comparisons.
 The reference period is ``-1 - anticipation``, as in ``TwoStageDiD``.
 ``horizon_max`` bins event times into endpoint pools instead of dropping
 rows, unlike ``TwoStageDiD``'s filtering, so no observations are silently
-lost. Under ``event_study=True``, ``horizon_max`` must be ``>= 1`` or
-``None``; ``horizon_max=0`` is rejected, because the single bin ``k = 0``
-leaves no event-time pair to anchor the reference period (for a single
-aggregate effect, use ``event_study=False``).
+lost. Under ``event_study=True``, ``horizon_max`` must be ``None`` or at
+least ``1 + anticipation``, so that the reference period falls inside the
+binning window ``[-horizon_max, +horizon_max]``; otherwise ``fit()`` raises
+``ValueError``. In particular ``horizon_max=0`` is rejected, because the
+single bin ``k = 0`` leaves no event-time pair to anchor the reference
+period (for a single aggregate effect, use ``event_study=False``).
 
 The scalar ``att`` is a share-weighted average of the post-treatment
 ``tau_k``, with its SE from linear-combination inference on the
@@ -376,7 +378,13 @@ strata-only, with no ``cluster=``) raise ``NotImplementedError``; see
    is always Bartlett, as in the no-survey panel-block path. The FPC for the
    serial term uses the panel-wide ``n_h_panel = |unique PSUs in stratum h
    across the full design|`` (PSUs with zero scores after a subpopulation
-   restriction or dropped rows still count), NOT the per-period ``n_h_t``: the serial sum is
+   restriction or dropped rows still count), NOT the per-period ``n_h_t``:
+   ``FPC_h_panel = (1 - n_h_panel / N_h) * n_h_panel / (n_h_panel - 1)``,
+   with sampling fraction ``n_h_panel / N_h`` set to zero when no FPC is
+   supplied. A single-PSU stratum gets no FPC factor: it contributes no
+   serial term under ``lonely_psu="remove"`` or ``"certainty"``, and under
+   ``"adjust"`` its scores are centered at the panel-wide PSU mean and
+   added unscaled. The serial sum is
    a PANEL-level construct (a standalone Newey-West composition on stratified
    clusters, deliberately NOT by analogy to the spatial term's per-period
    FPC). No reference software combines panel-block Conley + Binder
@@ -429,9 +437,8 @@ linearization reflect the FULL domain, not the rows left in the fit sample.
    which diff-diff also uses for the ImputationDiD pre-trend lead regression
    and dCDH cell variances. Rows with zero survey weight and rows dropped as
    non-finite are excluded when estimating the stage-1 fixed effects and the
-   influence function, so the fixed-effect normalization (which drops the
-   first unit and time level) does not depend on which units the
-   subpopulation excluded. The influence-function scores are then
+   influence function, so the stage-1 fixed-effect estimates do not depend
+   on the excluded units. The influence-function scores are then
    zero-padded back to the full design, so the variance (Binder,
    stratified-Conley or serial Bartlett) sees the full-domain PSU, strata,
    centroid and time layout. The stage-2 regression runs on the active
