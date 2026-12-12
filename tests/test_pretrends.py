@@ -1059,6 +1059,11 @@ class TestNISDeterminismAndPowerAdequate:
         assert self._stored(0.80 - 2e-5, float("inf"), 3.0).power_adequate is False
         assert self._stored(0.80 - 2e-5, float("nan"), 1.0).power_adequate is False
         assert self._stored(float("nan"), 0.5, 1.0).power_adequate is False
+        # Wald power has no integration error: the band does not apply, so a
+        # rank-deficient covariance's near-zero MDV cannot be certified.
+        assert self._stored(0.80 - 2e-5, 0.5, 0.5, "wald").power_adequate is False
+        assert self._stored(0.80 - 2.5e-15, 1.5e-8, 1.5e-8, "wald").power_adequate is False
+        assert self._stored(0.80, 0.5, 0.5, "wald").power_adequate is True
 
     def test_rescaled_outcome_keeps_the_power_verdict(self, twfe_long_pre_results):
         # Multiplying the outcome by 1e5 multiplies the MDV by 1e5 and keeps

@@ -3,10 +3,10 @@
   integration (`scipy.stats.multivariate_normal.cdf`) is seeded on SciPy >= 1.16,
   so repeated NIS power and MDV calls return identical values. A default fit,
   evaluated at the MDV, previously reported adequate or inadequate power at
-  random: `PreTrendsPowerResults.power_adequate` now also counts a power at
-  most `1e-3` below the target as adequate when the tested violation is at
-  least the MDV, so a default fit with a finite MDV is adequate on every SciPy
-  release.
+  random: `PreTrendsPowerResults.power_adequate` now also counts an NIS power
+  at most `1e-3` below the target as adequate when the tested violation is at
+  least the MDV, so a default NIS fit with a finite MDV is adequate on every
+  SciPy release. Wald keeps the direct comparison.
 - **`PreTrendsPower` NIS MDV in large or tiny outcome units**: the NIS MDV
   search now runs in standard-error units. It doubled the violation magnitude
   itself up to an absolute cap of 1000, so an outcome in large units reported an

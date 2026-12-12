@@ -542,19 +542,23 @@ class PreTrendsPowerResults(Diagnostic):
     def power_adequate(self) -> bool:
         """Whether power at the tested violation meets the target power.
 
-        ``power >= target_power``, except that a power just below the target
-        (within ``_ADEQUACY_BAND``) counts as adequate when the tested
-        violation is at least the MDV (``abs(violation_magnitude) >= mdv``).
+        ``power >= target_power``, except that for the NIS pretest a power just
+        below the target (within ``_ADEQUACY_BAND``) counts as adequate when
+        the tested violation is at least the MDV
+        (``abs(violation_magnitude) >= mdv``). Wald power is a closed form with
+        no integration error and always uses the direct comparison.
         Power rises with the size of the violation along its direction, so
         at or beyond the MDV the power is at least the target and a shortfall
-        inside the band is treated as integration error of the NIS power: a
-        fit at the default ``M`` is adequate whenever the MDV is finite. When
+        inside the band is treated as integration error of the NIS power: an
+        NIS fit at the default ``M`` is adequate whenever the MDV is finite. When
         the search returns an infinite MDV, ``fit()`` evaluates the largest
         pre-period standard error instead and the computed power decides, as
         it does everywhere outside the band.
         """
         if self.power >= self.target_power:
             return True
+        if self.pretest_form != "nis":
+            return False
         near = self.power >= self.target_power - _ADEQUACY_BAND
         return bool(near and abs(float(self.violation_magnitude)) >= float(self.mdv))
 
