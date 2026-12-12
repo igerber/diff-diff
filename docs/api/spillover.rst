@@ -187,7 +187,12 @@ is ``psi_i = gamma_hat' * X_{10,i} * eps_{10,i} - X_{2,i} * eps_{2,i}`` with
 HC1, block-indicator for cluster). The Conley meat is
 ``meat_spatial + meat_serial``: the spatial kernel within each period, plus,
 when ``conley_lag_cutoff = L > 0``, within-unit Bartlett terms
-``1 - |t-s|/(L+1)`` for ``0 < |t-s| <= L`` (skipped at ``L = 0``). Without a
+``1 - |t-s|/(L+1)`` for ``0 < |t-s| <= L`` (skipped at ``L = 0``), where
+``t`` and ``s`` are positions in the sorted list of observed periods, not
+raw period labels. The Conley path does not cluster by default; without a
+survey design, an explicit ``cluster=`` multiplies the spatial kernel by
+``1{cluster_i = cluster_j}``, so only same-cluster pairs within a period
+contribute (the serial term is unchanged). Without a
 survey design, HC1 scales it by ``n / (n - p_2)`` and CR1 by
 ``G / (G - 1) * (n - 1) / (n - p_2)`` (``n`` observations, ``p_2`` stage-2
 columns, ``G`` clusters); the Conley path applies no finite-sample

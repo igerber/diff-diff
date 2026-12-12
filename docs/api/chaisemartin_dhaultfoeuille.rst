@@ -46,7 +46,8 @@ horizon ``predict_het + survey_design`` continues to work unchanged.
 The estimator:
 
 1. Aggregates individual-level panel data to ``(group, time)`` cells
-2. Drops multi-switch groups by default (matches R ``DIDmultiplegtDYN``)
+2. Drops multi-switch groups by default (``drop_larger_lower=True``; see the note below on how
+   this differs from R ``DIDmultiplegtDYN``)
 3. Excludes singleton-baseline groups from the variance computation only (footnote 15 of the dynamic paper)
 4. Computes per-period joiner (``DID_{+,t}``) and leaver (``DID_{-,t}``)
    contributions via Theorem 3 of the AER 2020 paper
@@ -78,9 +79,22 @@ The estimator:
   explicit. The ``Note (TWFE diagnostic sample contract)`` in the
   *ChaisemartinDHaultfoeuille* section of the :doc:`Methodology Registry </methodology/REGISTRY>` gives the
   rationale.
-- You want a Python implementation that matches R ``DIDmultiplegtDYN`` at
-  ``l = 1`` on cell-aggregated input (the :doc:`Methodology Registry </methodology/REGISTRY>` documents the
+- You want a Python implementation whose point estimates match R
+  ``DIDmultiplegtDYN`` at ``l = 1`` on cell-aggregated input where each
+  group's treatment changes at most once (the :doc:`Methodology Registry </methodology/REGISTRY>` documents the
   deviations on individual-level inputs with uneven cell sizes)
+
+.. note::
+
+   The default multi-switch filter differs from R ``DIDmultiplegtDYN``.
+   ``drop_larger_lower=True`` drops every group whose treatment changes more
+   than once, so a binary ``0 -> 1 -> 0`` group is removed. R's default drops
+   only the periods after a group's treatment has been both above and below
+   its first-period value, which never happens with binary treatment, so R
+   keeps such groups. With binary on/off treatment, construct the estimator
+   with ``drop_larger_lower=False`` to estimate on the same groups as R; it
+   emits a warning about the analytical standard error for multi-switch
+   groups.
 
 The remaining staggered estimators in diff-diff (:class:`~diff_diff.CallawaySantAnna`,
 :class:`~diff_diff.SunAbraham`, :class:`~diff_diff.ImputationDiD`,

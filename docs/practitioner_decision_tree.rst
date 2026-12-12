@@ -192,8 +192,9 @@ assumption — also handle non-absorbing treatment, under stronger assumptions.)
    **Academic term:** This is the de Chaisemartin & D'Haultfœuille (2020) `DID_M`
    estimator, equivalently `DID_1` (horizon `l = 1`) of their dynamic companion
    paper (NBER WP 29873). It is the standard method for *non-absorbing* or
-   *reversible* treatments. The Python implementation matches the R
-   `DIDmultiplegtDYN` reference package maintained by the paper authors.
+   *reversible* treatments. The paper authors maintain the R reference
+   package `DIDmultiplegtDYN`; on markets whose treatment switches at most
+   once, the Python point estimates match it.
 
 .. warning::
 
@@ -201,9 +202,10 @@ assumption — also handle non-absorbing treatment, under stronger assumptions.)
    once before estimation (``drop_larger_lower=True``). Each drop emits a warning. To keep multi-switch markets, construct the
    estimator with ``drop_larger_lower=False``: per-path event studies
    (``by_path=k`` or ``paths_of_interest=``) and the descriptive Design-2
-   analysis (``design2=True``) require it. With multi-switch groups included,
-   the main analytical standard error can be inconsistent with the point
-   estimate.
+   analysis (``design2=True``) require it. Keeping them emits a warning about
+   the analytical standard error for multi-switch groups. R `DIDmultiplegtDYN`
+   keeps on-off markets by default, so with binary reversals its estimates
+   match ``drop_larger_lower=False``, not the default.
 
 .. note::
 

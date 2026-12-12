@@ -108,6 +108,9 @@ class TestPatterns:
             "As of 4.0, cluster defaults to unit",
             "As of v2.0.2, analytical SEs match",
             "Since ``4.0`` the default is cluster",
+            "As of 4.0 cluster defaults to unit",
+            "as of the ``4.0`` release",
+            "the default as of 4.0, is unit",
         ],
     )
     def test_fires(self, text):
@@ -126,6 +129,8 @@ class TestPatterns:
             ".. versionchanged:: 4.0",
             "(0.0% difference) as of v2.0.2.",
             "since the 2020 paper; rddensity 3.0 and rdrobust 4.0.0",
+            "validated against did 2.1.2 and fixest 0.12.1 as of v2.0.2.",
+            "the R package as of version 2.3.3 of DIDmultiplegtDYN",
         ],
     )
     def test_quiet(self, text):

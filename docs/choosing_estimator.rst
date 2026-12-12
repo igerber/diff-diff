@@ -314,9 +314,10 @@ integration on placebos, and survey support via Taylor-series linearization.
 .. note::
 
    By default, the estimator drops groups whose treatment switches more
-   than once before estimation (``drop_larger_lower=True``). This is required for the analytical
-   variance formula to be consistent with the point estimate. Each drop
-   emits an explicit warning.
+   than once before estimation (``drop_larger_lower=True``). Each drop
+   emits an explicit warning. R ``DIDmultiplegtDYN`` keeps binary on-off
+   groups by default; ``drop_larger_lower=False`` keeps them here too, with a
+   warning about the analytical standard error.
 
 .. note::
 
