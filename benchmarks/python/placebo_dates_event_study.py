@@ -635,18 +635,9 @@ def summarize(cell, records, config):
             planned_rate=_mean([row["rate"] for row in rows]),
             null_above_1_5_alpha=bool(size["mean"] is not None and size["mean"] > 1.5 * ALPHA),
         )
-        if len(sized) < MIN_HISTORIES:
-            entry["verdict"] = "too few to judge"
-        else:
-            size_ok = size["mean"] <= bound["mean"] + 1.96 * (size["mc_error"] or 0.0)
-            power_ok = True
-            if len(powered) >= MIN_HISTORIES:
-                smaller = min((p_plus, p_minus), key=lambda s: s["mean"])
-                power_ok = _not_below(smaller, 0.75)
-            else:
-                entry["power_verdict"] = "too few to judge"
-            entry["verdict"] = "holds" if (size_ok and power_ok) else "fails"
-            sensitivity_holds = sensitivity_holds and size_ok and power_ok
+        entry["verdict"] = _sensitivity_row_verdict(size, bound, p_plus, p_minus)
+        if entry["verdict"] == "fails":
+            sensitivity_holds = False
         if method == "relative_magnitude":
             coverage = max(coverage, len(powered))
         sensitivity["rows"][f"{method}_M{m:g}"] = entry
@@ -655,27 +646,64 @@ def summarize(cell, records, config):
         sensitivity["holds"] = bool(sensitivity_holds and coverage >= n / 2)
     out["sensitivity_power_check"] = sensitivity
 
-    # Effective-count check: histories losing no date.
+    # Effective-count check: per indicator, histories losing none of its dates.
     effective: Dict[str, Any] = dict(applies=EFFECTIVE_COUNT in checks, indicators={}, holds=None)
-    complete = [r for r in planned if r["n_excluded"] == 0 and "sensitivity" in r]
-    if len(complete) >= 2:
-        n_eff = complete[0]["n_effective"]
-        assert all(r["n_effective"] == n_eff for r in complete)
-        seed_base = [BASE_SEED, 99, list(CELLS).index(cell)]
-        indicators = {"pretest": [r["pretest_rate"] for r in complete]}
-        for j, (method, m) in enumerate(SENSITIVITY_ROWS):
-            indicators[f"{method}_M{m:g}"] = [r["sensitivity"][j]["rate"] for r in complete]
-        for k, (name, rates) in enumerate(indicators.items()):
+    seed_base = [BASE_SEED, 99, list(CELLS).index(cell)]
+    complete_counts = []
+    for k, (name, rates, n_eff) in enumerate(_effective_count_samples(planned)):
+        complete_counts.append(len(rates))
+        if len(rates) >= 2:
             effective["indicators"][name] = _variance_ratio(
                 rates, n_eff, np.random.SeedSequence(seed_base + [k])
             )
     if effective["applies"]:
         effective["holds"] = bool(
-            len(complete) >= MIN_HISTORIES
+            min(complete_counts) >= MIN_HISTORIES
+            and len(effective["indicators"]) == len(complete_counts)
             and all(v["holds"] for v in effective["indicators"].values())
         )
     out["effective_count_check"] = effective
     return out
+
+
+def _sensitivity_row_verdict(size, bound, p_plus, p_minus) -> str:
+    """Verdict of one ``power_by_M`` row: size, then power in its weaker sign.
+
+    "too few to judge" when fewer than ``MIN_HISTORIES`` histories measured
+    the row's size, or (size holding) its power in both signs; such a row
+    neither passes nor fails the cell.
+    """
+    if size["n"] < MIN_HISTORIES:
+        return "too few to judge"
+    if size["mean"] > bound["mean"] + 1.96 * (size["mc_error"] or 0.0):
+        return "fails"
+    if min(p_plus["n"], p_minus["n"]) < MIN_HISTORIES:
+        return "too few to judge"
+    smaller = min((p_plus, p_minus), key=lambda s: s["mean"])
+    return "holds" if _not_below(smaller, 0.75) else "fails"
+
+
+def _effective_count_samples(planned):
+    """Per indicator: (name, rates, effective count) over complete histories.
+
+    A history is complete for an indicator when none of its placebo dates was
+    lost for it: no date excluded from the event study for the pre-test rate,
+    and in addition none lost by that ``power_by_M`` row for a sensitivity
+    rate, so every rate is computed over the same number of dates.
+    """
+    base = [r for r in planned if r["n_excluded"] == 0 and "sensitivity" in r]
+    samples = []
+    pretest = [r["pretest_rate"] for r in base]
+    n_eff = base[0]["n_effective"] if base else float("nan")
+    assert all(r["n_effective"] == n_eff for r in base)
+    samples.append(("pretest", pretest, n_eff))
+    for j, (method, m) in enumerate(SENSITIVITY_ROWS):
+        rows = [r["sensitivity"][j] for r in base if r["sensitivity"][j]["n_lost"] == 0]
+        counts = {row["n_scored"] for row in rows}
+        assert len(counts) <= 1, counts
+        row_eff = _effective_dates(counts.pop(), WINDOW) if rows else float("nan")
+        samples.append((f"{method}_M{m:g}", [row["rate"] for row in rows], row_eff))
+    return samples
 
 
 def main():

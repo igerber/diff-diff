@@ -498,6 +498,30 @@ def _counted_mdv(lo: np.ndarray, hi: np.ndarray, empty: np.ndarray, target: floa
     return float(candidates.max()) if candidates.size else 0.0
 
 
+def _counted_default_magnitude(
+    lo: np.ndarray, hi: np.ndarray, empty: np.ndarray, mdv: float, fallback: float
+) -> float:
+    """The magnitude ``fit`` evaluates by default when the counted MDV is finite.
+
+    Power reaches the target on every magnitude above the MDV but not
+    necessarily at it, and is constant on the gap between the MDV and the
+    next interval end. The default is the middle of that gap (twice the MDV
+    when no end lies above it), not the next float above the MDV: a shift
+    that close to an interval end can round back onto it when it is applied
+    to the reported intervals, so the date would accept although the count
+    has it rejecting. ``fallback`` is used when the MDV is 0 and no end lies
+    above it (power is then the same at every magnitude).
+    """
+    points = _counted_breakpoints(lo, hi, empty)
+    larger = points[points > mdv]
+    if larger.size:
+        middle = mdv + (float(larger[0]) - mdv) / 2.0
+        if mdv < middle < float(larger[0]):
+            return float(middle)
+        return float(np.nextafter(mdv, np.inf))
+    return 2.0 * mdv if mdv > 0.0 else float(fallback)
+
+
 def _counted_power_above(lo: np.ndarray, hi: np.ndarray, empty: np.ndarray, M: float) -> float:
     """Counted power just above ``M >= 0`` (on the gap that starts at ``M``)."""
     points = _counted_breakpoints(lo, hi, empty)
@@ -757,16 +781,7 @@ class PreTrendsPowerResults(Diagnostic):
                 "(each date's reported intervals; weaker direction; includes its",
                 "placebo lean).",
             ]
-        just_above_mdv = (
-            counted
-            and np.isfinite(self.mdv)
-            and float(self.violation_magnitude) == float(np.nextafter(self.mdv, np.inf))
-        )
-        described = (
-            f"violations just above {magnitude(self.mdv)}"
-            if just_above_mdv
-            else f"violations of magnitude {magnitude(self.violation_magnitude, '.3f')}"
-        )
+        described = f"violations of magnitude {magnitude(self.violation_magnitude, '.3f')}"
         # Dispatch on pretest_form: NIS reports the MVN box acceptance
         # probability, Wald reports the noncentral-chi-squared noncentrality.
         if self.pretest_form == "nis":
@@ -786,6 +801,11 @@ class PreTrendsPowerResults(Diagnostic):
         if self.power_adequate:
             lines.append(f"✓ Power ({self.power:.0%}) meets target ({self.target_power:.0%}).")
             lines.append(f"  The pre-trends test would detect {described}.")
+            if counted and np.isfinite(self.mdv):
+                lines.append(
+                    f"  Power stays at or above {self.target_power:.0%} for every violation "
+                    f"strictly above {magnitude(self.mdv)}."
+                )
         else:
             lines.append(f"✗ Power ({self.power:.0%}) below target ({self.target_power:.0%}).")
             if counted and np.isfinite(self.mdv):
@@ -2424,9 +2444,12 @@ class PreTrendsPower(BaseEstimator):
         M : float, optional
             Specific violation magnitude to evaluate. If None, evaluates at
             a default magnitude based on the data. For counted planned power
-            (declared treated units) the default is the next float above the
-            MDV: power reaches the target on every magnitude above the MDV but
-            not necessarily at it, where an interval end is not an exclusion.
+            (declared treated units) the default lies strictly above the MDV:
+            power reaches the target on every magnitude above the MDV but not
+            necessarily at it, where an interval end is not an exclusion. It is
+            the middle of the stretch above the MDV on which power is constant
+            (twice the MDV when no interval end lies above it), so applying it
+            to the reported intervals gives the counted verdict of every date.
         pre_periods : list of int, optional
             Explicit list of pre-treatment periods to use for power analysis.
             If None, attempts to infer from results.pre_periods. Use this when
@@ -2471,9 +2494,13 @@ class PreTrendsPower(BaseEstimator):
             if M is None:
                 # Power reaches the target on every magnitude above the MDV,
                 # not necessarily at it (an interval end is not an
-                # exclusion), so the default is the next float above it and
-                # power is exact there, as ``power_at`` reports it.
-                M = float(np.nextafter(mdv, np.inf)) if np.isfinite(mdv) else float(np.max(ses))
+                # exclusion): evaluate well inside the stretch above it.
+                fallback = float(np.max(ses))
+                M = (
+                    _counted_default_magnitude(lo, hi, empty, mdv, fallback)
+                    if np.isfinite(mdv)
+                    else fallback
+                )
             power = _counted_power(lo, hi, empty, M)
             nan = float("nan")
             return PreTrendsPowerResults(

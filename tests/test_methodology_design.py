@@ -695,6 +695,44 @@ class TestPlaceboDatesEventStudyScript:
             assert after.att[i] - before.att[i] == pytest.approx(expected, abs=1e-10), e
             assert after.se[i] == pytest.approx(before.se[i], rel=1e-10), e
 
+    def test_sensitivity_row_without_power_evidence_is_not_judged(self, event_study_script):
+        script = event_study_script
+        size = dict(mean=0.05, mc_error=0.01, n=100)
+        bound = dict(mean=0.2, mc_error=0.0, n=100)
+        none = dict(mean=None, mc_error=None, n=0)
+        strong = dict(mean=0.8, mc_error=0.01, n=100)
+        weak = dict(mean=0.6, mc_error=0.01, n=100)
+        verdict = script._sensitivity_row_verdict
+        assert verdict(size, bound, none, none) == "too few to judge"
+        assert verdict(size, bound, strong, dict(strong, n=9)) == "too few to judge"
+        assert verdict(size, bound, strong, strong) == "holds"
+        assert verdict(size, bound, strong, weak) == "fails"
+        assert verdict(dict(size, mean=0.3), bound, none, none) == "fails"
+        assert verdict(dict(size, n=9), bound, strong, strong) == "too few to judge"
+
+    def test_effective_count_uses_each_rows_own_dates(self, event_study_script):
+        script = event_study_script
+        n_rows = len(script.SENSITIVITY_ROWS)
+
+        def history(lost_by_first_row):
+            rows = [dict(rate=0.1, n_scored=60, n_lost=0) for _ in range(n_rows)]
+            if lost_by_first_row:
+                rows[0] = dict(rate=0.2, n_scored=59, n_lost=1)
+            n_eff = script._effective_dates(60, script.WINDOW)
+            return dict(n_excluded=0, n_effective=n_eff, pretest_rate=0.3, sensitivity=rows)
+
+        planned = [history(False), history(True), dict(history(False), n_excluded=1)]
+        samples = {
+            name: (rates, n_eff) for name, rates, n_eff in script._effective_count_samples(planned)
+        }
+        assert samples["pretest"][0] == [0.3, 0.3]
+        first = next(name for name in samples if name != "pretest")
+        assert samples[first][0] == [0.1]
+        assert samples[first][1] == script._effective_dates(60, script.WINDOW)
+        for name, (rates, _) in samples.items():
+            if name not in ("pretest", first):
+                assert rates == [0.1, 0.1], name
+
     def test_formula_comparison_needs_all_four_rates(self, event_study_script):
         complete = dict(
             formula_realized_plus=0.9,

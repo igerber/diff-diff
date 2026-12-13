@@ -29,6 +29,7 @@ from diff_diff.design import (
 from diff_diff.honest_did import _score_planned_intervals
 from diff_diff.pretrends import (
     _acceptance_intervals,
+    _counted_default_magnitude,
     _counted_mdv,
     _counted_power,
     _counted_power_above,
@@ -495,7 +496,7 @@ class TestCountedPlanning:
         result = PreTrendsPower(violation_type="linear").fit(surface)
         lo, hi, empty = result.planned_intervals
         assert result.mdv == _counted_mdv(lo, hi, empty, 0.8)
-        assert result.violation_magnitude == np.nextafter(result.mdv, np.inf)
+        assert result.violation_magnitude > result.mdv
         assert result.power >= result.target_power and result.power_adequate
         assert result.power == _counted_power_above(lo, hi, empty, result.mdv)
         assert result.power == result.power_at(result.violation_magnitude)
@@ -505,11 +506,11 @@ class TestCountedPlanning:
         assert result.covariance_source == "placebo_draws"
         text = result.summary()
         assert f"counted over {N_DATES} placebo dates" in text
-        assert f"violations just above {result.mdv:.3f}" in text
+        assert f"strictly above {result.mdv!r}" in text
 
     def test_default_power_is_power_at_the_stored_magnitude(self):
         # At the MDV itself power can be below target (an interval end is not
-        # an exclusion); the default reports the magnitude just above it.
+        # an exclusion); the default reports a magnitude above it.
         panel = panel_ar1(n_units=50, periods=range(1, 18), seed=3)
         diagnosis = run_declared(panel, cohort_periods=[16], treated_units=list(range(20)))
         assert diagnosis.size_controlled[LABEL]
@@ -523,7 +524,7 @@ class TestCountedPlanning:
         assert list(curve.powers) == [at_mdv.power, default.power]
         assert default.to_dict()["violation_magnitude"] == default.violation_magnitude
         assert f"strictly above {default.mdv!r}" in at_mdv.summary()
-        assert f"violations just above {default.mdv!r}" in default.summary()
+        assert f"for every violation strictly above {default.mdv!r}" in default.summary()
         # The printed threshold round-trips to the stored one.
         assert default.power_at(float(repr(default.mdv))) == at_mdv.power
         text = default.summary()
@@ -550,6 +551,34 @@ class TestCountedPlanning:
         assert "0.0000" not in small.summary()
         never = dataclasses.replace(small, mdv=float("inf"))
         assert "No finite violation reaches 80% power" in never.summary()
+
+    def test_default_magnitude_survives_shifting_the_intervals(self):
+        # One date, interval [-0.07, 0.07], weight 3: the next float above the
+        # MDV rounds back onto the interval end when the shift is applied.
+        ci_lo, ci_hi, weights = np.array([[-0.07]]), np.array([[0.07]]), np.array([3.0])
+        lo, hi, empty = _acceptance_intervals(ci_lo, ci_hi, weights)
+        mdv = _counted_mdv(lo, hi, empty, 0.8)
+        nudged = np.nextafter(mdv, np.inf)
+        assert ci_lo[0, 0] + nudged * weights[0] == 0.0  # the rounding the default avoids
+
+        def shifted_power(m):
+            def share(x):
+                shifted_lo, shifted_hi = ci_lo + x * weights, ci_hi + x * weights
+                return np.mean(np.any((shifted_lo > 0) | (shifted_hi < 0), axis=1))
+
+            return min(share(m), share(-m))
+
+        default = _counted_default_magnitude(lo, hi, empty, mdv, fallback=1.0)
+        assert default == 2.0 * mdv
+        assert _counted_power(lo, hi, empty, default) == shifted_power(default) == 1.0
+
+    def test_default_magnitude_is_inside_the_gap_above_the_mdv(self):
+        lo, hi, empty = _intervals([(-1.0, 1.0), (-2.0, 2.0), (-3.0, 3.0)])
+        mdv = _counted_mdv(lo, hi, empty, 0.6)
+        assert mdv == 2.0
+        assert _counted_default_magnitude(lo, hi, empty, mdv, fallback=9.0) == 2.5
+        none_move = np.array([-np.inf]), np.array([np.inf]), np.array([False])
+        assert _counted_default_magnitude(*none_move, 0.0, fallback=9.0) == 9.0
 
     def test_explicit_m_is_exact_and_symmetric(self, surface):
         planner = PreTrendsPower(violation_type="linear")
