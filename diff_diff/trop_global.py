@@ -1036,8 +1036,11 @@ class TROPGlobalMixin:
 
         # Stratified bootstrap pools (shared by Rust and Python paths)
         unit_ever_treated = data.groupby(unit)[treatment].max()
-        treated_units = np.array(unit_ever_treated[unit_ever_treated == 1].index.tolist())
-        control_units = np.array(unit_ever_treated[unit_ever_treated == 0].index.tolist())
+        # Keep the unit index's dtype: rebuilding each pool from a Python list infers
+        # it per stratum (int64 vs uint64), and their concatenation in the Python
+        # bootstrap would then cast to float64 and merge IDs above 2**53 (IC-07).
+        treated_units = unit_ever_treated[unit_ever_treated == 1].index.to_numpy()
+        control_units = unit_ever_treated[unit_ever_treated == 0].index.to_numpy()
         n_treated_units = len(treated_units)
         n_control_units = len(control_units)
 

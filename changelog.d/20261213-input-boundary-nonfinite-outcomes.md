@@ -36,6 +36,11 @@
   dropped a pre-treatment period from the unit distances (draws 18.9994 and 19,
   SE 0.0004, where the full calendar gives 11 and 19, SE 5.66). Each refit now
   uses the full sample's period index.
+- **`TROP(method="global")` Python bootstrap keeps large unit IDs distinct.**
+  With a `uint64` unit column whose treated IDs fit in `int64` and whose
+  control IDs do not (such as `2**63` and `2**63 + 1`), the resampling pools
+  were combined through `float64`, which merged the two controls and left the
+  standard error NaN. The pools now keep the unit column's dtype.
 - **`TROP(method="global")` with every treated pre-period outcome missing**
   returns NaN effects and inference with a warning instead of raising
   "All weights are zero".

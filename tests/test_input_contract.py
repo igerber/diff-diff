@@ -1673,6 +1673,38 @@ def test_trop_bootstrap_draw_keeps_the_full_calendar(monkeypatch, method):
     np.testing.assert_allclose(res.se, 8.0 / np.sqrt(2.0), atol=1e-5)
 
 
+@pytest.mark.parametrize("ids", [[0, 1, 2, 3], [0, 1, 2**63, 2**63 + 1]])
+@pytest.mark.parametrize("method", ["local", "global"])
+def test_trop_bootstrap_keeps_large_uint64_unit_ids_distinct(monkeypatch, method, ids):
+    # Treated IDs 0 and 1 alone would infer int64, controls above 2**63 uint64; a
+    # float64 cast of the pooled IDs would merge the two controls (IC-07). The
+    # missing final outcome routes a Rust-enabled fit to the Python refits.
+    rows = []
+    for k, u in enumerate(ids):
+        for t in range(4):
+            d = int(k < 2 and t >= 2)
+            y = 1.5 * k + t + (2.0 if k == 0 else 6.0) * d
+            rows.append(dict(unit=u, time=t, outcome=None if (k, t) == (0, 3) else y, treated=d))
+    df = pd.DataFrame(rows).astype({"unit": "uint64", "outcome": "float64"})
+    # Both draws keep both controls; one doubles treated unit 0 (effect 2), the
+    # other treated unit 1 (effect 6).
+    draws = (np.array([[0, 1], [0, 1]]), np.array([[0, 0], [1, 1]]))
+    module = diff_diff.trop_global if method == "global" else diff_diff.trop_local
+    monkeypatch.setattr(module, "stratified_bootstrap_indices", lambda *a: draws)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        res = diff_diff.TROP(
+            method=method,
+            lambda_time_grid=[0.0],
+            lambda_unit_grid=[0.0],
+            lambda_nn_grid=[np.inf],
+            n_bootstrap=2,
+            seed=0,
+        ).fit(df, outcome="outcome", treatment="treated", unit="unit", time="time")
+    np.testing.assert_allclose(np.sort(res.bootstrap_distribution), [2.0, 6.0], atol=1e-5)
+    np.testing.assert_allclose(res.se, 4.0 / np.sqrt(2.0), atol=1e-5)
+
+
 @pytest.mark.parametrize("method", ["local", "global"])
 def test_trop_no_observed_treated_pre_period_gives_nan_not_an_error(method):
     # Every treated pre-period outcome is missing: no unit has a distance to the

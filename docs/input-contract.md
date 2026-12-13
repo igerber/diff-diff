@@ -61,5 +61,6 @@ ChainedDiD). This qualifies two clauses for it. Under IC-01, a column that needs
 converting may hold missing values (`NaN`, `pd.NA`, `None`, `pd.NaT`), which become
 `NaN`; under IC-03, missing outcomes are accepted. Infinite outcomes are refused in
 every dtype. Rows are never dropped: the unit keeps its other dates and stays in the
-population counts. Since this reading is the method rather than an approximation, a
-fit with missing outcomes gives no warning.
+population counts. Since this reading is the method rather than an approximation, it
+gives no dedicated IC-03 warning; its own warnings, such as those on pair support,
+still apply.
