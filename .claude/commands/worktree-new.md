@@ -263,11 +263,12 @@ Try to open the worktree as a session in AgentSpire:
   Branch: <branch>
   ```
 - Any other exit, or the command is not there: say so in one line, and print the line
-  to paste, as before:
+  to paste, as before, with the path quoted for the shell (`printf '%q' "$WORKTREE_PATH"`)
+  so that a path with spaces still works:
   ```
   Worktree ready: $WORKTREE_PATH
   Branch: <branch>
 
   To start working:
-    cd $WORKTREE_PATH && source .venv/bin/activate && claude
+    cd -- <quoted path> && source .venv/bin/activate && claude
   ```
