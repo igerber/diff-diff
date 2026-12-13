@@ -153,8 +153,8 @@ def test_frozen_public_r_outputs_detect_native_numerical_drift(name):
     import hashlib
     import json
 
-    if not FROZEN.exists():
-        pytest.skip("frozen cdid reference record not present")
+    # benchmarks/ is present here (module-level guard), so a missing record is a failure.
+    assert FROZEN.exists(), f"frozen cdid reference record missing: {FROZEN}"
     tool = comparator()
     frozen = json.loads(FROZEN.read_text())
     case = frozen["cases"][name]

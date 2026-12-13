@@ -151,8 +151,9 @@ class ChainedDiD(BaseEstimator):
         diagnostics. Low EPV alone does not exclude a pair.
     Notes
     -----
-    Treatment is binary and absorbing with zero anticipation. Treatment
-    dates must be stored numeric dates with a preceding date. Never-treated
+    Treatment is binary and absorbing with zero anticipation. Dates are
+    integer-valued numbers; treatment dates must be stored dates with a
+    preceding date. Never-treated
     units are marked 0 or +inf; 0 is refused when time labels go below 0.
     Reference cells (g, b), with b the stored date before g, have effect 0
     and NaN inference.
@@ -270,6 +271,15 @@ class ChainedDiD(BaseEstimator):
             ):
                 raise ValueError(f"Column {col!r} must contain finite numeric values")
             values = data[col].to_numpy(dtype=float)
+            # Interim guard until labels are mapped at entry (IC-11..IC-15): event-time
+            # horizons are label differences, which float arithmetic splits for fractional
+            # labels (0.1 - 0.0 != 0.3 - 0.2).
+            finite = np.isfinite(values)
+            if col in (time, first_treat) and (values[finite] != np.floor(values[finite])).any():
+                raise ValueError(
+                    f"Column {col!r} must hold integer-valued dates; recode fractional "
+                    "dates as consecutive integers (for example quarters as 0, 1, 2, ...)."
+                )
             # +inf is the documented never-treated marker (IC-15); no other column takes it.
             allowed = np.isposinf(values) if col == first_treat else np.zeros(len(values), bool)
             if not (np.isfinite(values) | allowed).all():

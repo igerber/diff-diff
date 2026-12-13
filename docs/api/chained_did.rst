@@ -51,7 +51,8 @@ Assumptions and scope
 - Treatment is binary and absorbing, with no anticipation. Controls are
   never-treated units: ``first_treat`` is the treatment date, or ``0`` or
   ``np.inf`` for never-treated units. Use ``np.inf`` when time labels go below
-  0. Every treatment date needs a preceding stored date, which is the cohort's
+  0. Dates must be integer-valued (recode fractional dates such as quarters as
+  consecutive integers); gaps between dates are allowed. Every treatment date needs a preceding stored date, which is the cohort's
   reference date.
 - Parallel trends are assumed from the reference date onwards (conditional on
   covariates when given). Trends before it are left free, so a non-zero

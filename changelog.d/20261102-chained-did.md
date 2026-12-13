@@ -7,7 +7,8 @@
   identity-weighted GMM, under parallel trends from the period before
   treatment. Missing outcomes (`NaN`, or `pd.NA`/`None` in nullable and
   `object` columns) mark unobserved unit-dates and are kept; `first_treat`
-  takes `0` or `np.inf` for never-treated units. Pairs need at least 20
+  takes `0` or `np.inf` for never-treated units; dates must be
+  integer-valued (gaps allowed). Pairs need at least 20
   observed units per arm and control effective sample size 20; failed pair
   propensity fits are excluded with a warning and recorded reasons. Analytical
   unit-level or CR1 cluster inference; post-fit `aggregate("simple")` and

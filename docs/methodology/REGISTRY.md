@@ -1481,7 +1481,7 @@ The multiplier bootstrap uses random weights w_i with E[w]=0 and Var(w)=1:
 
 Full maintainer paper review (equation-level detail, printed inconsistencies, gaps): `docs/methodology/papers/bellego-2025-review.md`.
 
-**Scope (experimental):** binary absorbing treatment, never-treated controls (`first_treat` 0 or `+inf`), zero anticipation, static complete covariates, parallel trends after treatment (PT-post), unbalanced panels in which units are observed at arbitrary subsets of dates.
+**Scope (experimental):** integer-valued numeric dates (gaps allowed; fractional labels are refused because event-time horizons are label differences and float subtraction would split equal horizons), binary absorbing treatment, never-treated controls (`first_treat` 0 or `+inf`), zero anticipation, static complete covariates, parallel trends after treatment (PT-post), unbalanced panels in which units are observed at arbitrary subsets of dates.
 
 **Estimator:**
 - For each cohort `g` and each pair of stored dates `s < t`, the pair moment uses the cohort and never-treated units observed at both dates: the treated mean change minus the odds-weighted control mean change, `p/(1-p)` normalised to sum to one (the paper's two-step IPW estimator, p. 21, after the two `1/n` factors cancel).

@@ -311,7 +311,7 @@ chained.fit(
     data: pd.DataFrame,
     outcome: str,                  # NaN / pd.NA / None = unobserved unit-date (row kept); +/-inf refused
     unit: str,
-    time: str,                     # Numeric dates
+    time: str,                     # Integer-valued numeric dates (gaps allowed; fractional labels refused)
     first_treat: str,              # Treatment date; 0 or np.inf = never-treated (use np.inf when time labels go below 0)
     covariates: list[str] | None = None,  # Static, complete, numeric; per-pair propensity logit
 ) -> ChainedDiDResults

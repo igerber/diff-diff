@@ -738,3 +738,10 @@ def test_non_numeric_outcome_is_a_type_error():
     data = rotating_panel()
     with pytest.raises(TypeError, match="ChainedDiD: outcome column 'y'"):
         fit(data.assign(y=data.y.astype(str)))
+
+
+@pytest.mark.parametrize("column", ["t", "g"])
+def test_fractional_dates_are_refused(column):
+    data = rotating_panel().assign(t=lambda d: d.t / 10, g=lambda d: d.g / 10)
+    with pytest.raises(ValueError, match=f"'{column}' must hold integer-valued dates"):
+        fit(data if column == "t" else data.assign(t=rotating_panel().t))
