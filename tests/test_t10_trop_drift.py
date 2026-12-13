@@ -115,5 +115,5 @@ def test_notebook_builds_the_same_data():
     # notebook's generator call in step with it.
     assert notebook_calls(NB, "generate_factor_data") == [
         dict(seed=42, **DESIGN),
-        dict(seed="<seed>", **DESIGN),
+        dict(seed="<range(12)>", **DESIGN),
     ]

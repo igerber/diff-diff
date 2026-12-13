@@ -136,5 +136,5 @@ def test_notebook_builds_the_same_data():
     # notebook's generator call in step with it.
     assert notebook_calls(NB, "generate_staggered_data") == [
         DGP,
-        dict(DGP, n_units=200, n_periods=8, seed="<seed>"),
+        dict(DGP, n_units=200, n_periods=8, seed="<range(10)>"),
     ]

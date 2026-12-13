@@ -8,7 +8,6 @@ checks the numbers the prose quotes against the committed outputs.
 from __future__ import annotations
 
 import io
-import json
 import warnings
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -19,7 +18,7 @@ import pandas as pd
 import pytest
 
 from diff_diff import CallawaySantAnna, WooldridgeDiD, generate_staggered_data, load_mpdta
-from tests._tutorial_drift import assert_quotes_in_rendered, notebook_calls
+from tests._tutorial_drift import _read_notebook, assert_quotes_in_rendered, notebook_calls
 
 NB = "docs/tutorials/16_wooldridge_etwfe.ipynb"
 TRUE_ATT = 2.0
@@ -178,15 +177,14 @@ def test_notebook_builds_the_same_data():
 def test_real_data_cells_skip_on_synthetic_fallback():
     # Without the canonical data the loader returns a marked synthetic panel; the
     # real-data cells must say so and fit nothing.
-    import diff_diff.datasets as datasets_mod
-
-    nb = json.loads((Path(__file__).resolve().parents[1] / NB).read_text())
+    nb = _read_notebook(NB)
     cells = ["".join(c["source"]) for c in nb["cells"] if c["cell_type"] == "code"]
     start = next(i for i, c in enumerate(cells) if c.startswith("mpdta = load_mpdta()"))
     real = [c for c in cells[start:] if "mpdta" in c]
     assert len(real) == 4
 
-    fallback = datasets_mod._construct_mpdta_data()
+    # Only the provenance marker matters to the skip branch.
+    fallback = pd.DataFrame({"countyreal": [1], "year": [2003]})
     fallback.attrs["source"] = "synthetic_fallback"
     estimator = MagicMock(side_effect=AssertionError("fitted on synthetic data"))
     namespace = {"load_mpdta": lambda: fallback.copy(), "WooldridgeDiD": estimator}

@@ -136,8 +136,9 @@ def notebook_calls(nb_relpath: str, func_name: str) -> list:
     does: the test re-derives the numbers from its own call, so a changed generator
     argument in the notebook (say ``dynamic_effects=True``) would otherwise pass while
     the committed outputs went stale. Arguments are resolved statically: literals,
-    names bound to a literal (or a ``dict(...)`` of literals) at the top level of a
-    code cell, and ``**name`` for such a dict. Anything else is returned as its
+    names bound to a literal (or a ``dict(...)`` of literals) earlier in the notebook,
+    ``**name`` for such a dict, and loop variables, reported as their iterable
+    (``"<range(12)>"``). Anything else is returned as its
     source text in angle brackets, which no literal compares equal to.
     """
     import ast
@@ -152,6 +153,7 @@ def notebook_calls(nb_relpath: str, func_name: str) -> list:
         trees.append(ast.parse(src))
 
     constants: dict = {}
+    calls: list = []
 
     def value(node):
         if isinstance(node, ast.Name) and node.id in constants:
@@ -168,32 +170,41 @@ def notebook_calls(nb_relpath: str, func_name: str) -> list:
         except ValueError:
             return f"<{ast.unparse(node)}>"
 
-    calls = []
-    for tree in trees:
-        for stmt in tree.body:
-            if (
-                isinstance(stmt, ast.Assign)
-                and len(stmt.targets) == 1
-                and isinstance(stmt.targets[0], ast.Name)
-            ):
-                resolved = value(stmt.value)
-                if not (isinstance(resolved, str) and resolved.startswith("<")):
-                    constants[stmt.targets[0].id] = resolved
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
-            if name != func_name:
-                continue
-            kwargs: dict = {}
-            for kw in node.keywords:
-                if kw.arg is None:
-                    expanded = value(kw.value)
-                    if isinstance(expanded, dict):
-                        kwargs.update(expanded)
-                    else:
-                        kwargs["**"] = expanded
+    class Visitor(ast.NodeVisitor):
+        # Visits statements in order, so each call sees the bindings made before it.
+        def visit_Assign(self, node):
+            self.visit(node.value)
+            if len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+                resolved = value(node.value)
+                if isinstance(resolved, str) and resolved.startswith("<"):
+                    constants.pop(node.targets[0].id, None)
                 else:
-                    kwargs[kw.arg] = value(kw.value)
-            calls.append(kwargs)
+                    constants[node.targets[0].id] = resolved
+
+        def visit_For(self, node):
+            # A loop variable is reported as its iterable, e.g. "<range(12)>".
+            self.visit(node.iter)
+            if isinstance(node.target, ast.Name):
+                constants[node.target.id] = f"<{ast.unparse(node.iter)}>"
+            for stmt in node.body + node.orelse:
+                self.visit(stmt)
+
+        def visit_Call(self, node):
+            name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
+            if name == func_name:
+                kwargs: dict = {}
+                for kw in node.keywords:
+                    if kw.arg is None:
+                        expanded = value(kw.value)
+                        if isinstance(expanded, dict):
+                            kwargs.update(expanded)
+                        else:
+                            kwargs["**"] = expanded
+                    else:
+                        kwargs[kw.arg] = value(kw.value)
+                calls.append(kwargs)
+            self.generic_visit(node)
+
+    for tree in trees:
+        Visitor().visit(tree)
     return calls
