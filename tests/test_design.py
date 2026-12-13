@@ -2913,6 +2913,54 @@ class TestTreatedUnitsNoiselessOutcome:
         assert np.isfinite(result.mde["did"])
         assert not any("MDE not reported" in str(w.message) for w in record)
 
+    @pytest.mark.parametrize("declared", [True, False])
+    def test_an_aborted_mde_run_still_names_its_rounding_losses(self, declared, monkeypatch):
+        """One fit lost to the rounding rule, then an effect the outcome cannot
+        hold: the MDE is withheld and both causes are named."""
+        from diff_diff import design
+
+        original_check = design._rounding_problem
+        original_inject = design._inject
+        state = {"mde": False, "flagged": False, "injections": 0}
+
+        def flag_the_first(data, result, estimator, fit_kwargs):
+            if state["mde"] and not state["flagged"]:
+                state["flagged"] = True
+                return design._ROUNDING_SE_MESSAGE
+            return original_check(data, result, estimator, fit_kwargs)
+
+        def inject(values, rows, effect, name):
+            if state["mde"]:
+                state["injections"] += 1
+                if state["injections"] > 3:
+                    raise design._InexactEffect("stubbed: cannot be added exactly")
+            return original_inject(values, rows, effect, name)
+
+        stage = "_run_dates_mde" if declared else "_run_mde"
+        original_stage = getattr(design, stage)
+
+        def staged(*args, **kwargs):
+            state["mde"] = True
+            try:
+                return original_stage(*args, **kwargs)
+            finally:
+                state["mde"] = False
+
+        monkeypatch.setattr(design, "_rounding_problem", flag_the_first)
+        monkeypatch.setattr(design, "_inject", inject)
+        monkeypatch.setattr(design, stage, staged)
+        estimators = {"did": DifferenceInDifferences(cluster="unit")}
+        with pytest.warns(UserWarning) as record:
+            if declared:
+                result = run_dates(dates_panel(), estimators, power=0.8)
+            else:
+                result = run(make_panel(), estimators, n_treated=10, n_simulations=60, power=0.8)
+        messages = [str(w.message) for w in record]
+        assert state["flagged"]
+        assert np.isnan(result.mde["did"])
+        assert any("1 of" in m and "standard error at the rounding level" in m for m in messages)
+        assert any("MDE not reported" in m and "stubbed" in m for m in messages)
+
     def test_declared_mde_check_withholds_an_effect_it_cannot_inject(self):
         """At a level of 2**34 the MDE (about 0.3) cannot be added exactly: the
         completed diagnosis is returned with the MDE withheld."""

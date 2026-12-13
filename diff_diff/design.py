@@ -2248,6 +2248,7 @@ def _run_mde(
             progress=False,
         )
     except _InexactEffect as exc:
+        _warn_noiseless(adapter, stacklevel=3)
         warnings.warn(
             f"MDE not reported: the search reached an effect too small for the outcome ({exc})",
             UserWarning,
@@ -2705,7 +2706,11 @@ def _run_dates_cell(
     lower: List[float] = []
     upper: List[float] = []
     for position in positions:
-        data = frame(int(position), effect)
+        try:
+            data = frame(int(position), effect)
+        except _InexactEffect:
+            _warn_noiseless(adapter, stacklevel=3)  # losses so far, before the abort
+            raise
         try:
             result = adapter.fit(data, **fit_kwargs)
         except _DATA_DEPENDENT_ERRORS:

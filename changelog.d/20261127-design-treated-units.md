@@ -73,11 +73,11 @@
   labels failed with `first_treat=` and in a lock's rerun. Both conversions
   are exact; unsigned periods beyond the `int64` range are refused.
 - **`diagnose_design` no longer scores placebo fits whose inference is
-  rounding residue.** When the outcome has no noise beyond unit and period
-  effects, or a candidate's own model (covariates, fixed effects, absorbed
-  columns) explains it exactly, standard errors are rounding residue and
-  no-effect rejection rates came out anywhere between 0% and 100% (37% to
-  100% measured, in both modes). Such fits, recognised from a standard error
+  rounding residue.** When a candidate's model fits the outcome exactly (for
+  example unit and period effects on an outcome with no other variation, or
+  covariates, fixed effects or absorbed columns that explain it), standard
+  errors are rounding residue and no-effect rejection rates came out anywhere
+  between 0% and 100% (37% to 100% measured, in both modes). Such fits, recognised from a standard error
   at most `1e-12` of the outcome's magnitude or, on a window with no noise
   beyond unit and period effects, from a standard error that moves when a
   constant is added to the outcome, are now counted as lost with a warning
