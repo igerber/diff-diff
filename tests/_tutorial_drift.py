@@ -181,6 +181,10 @@ def notebook_calls(nb_relpath: str, func_name: str) -> list:
                 else:
                     constants[node.targets[0].id] = resolved
 
+        def visit_AnnAssign(self, node):
+            if node.value is not None:
+                self.visit_Assign(ast.Assign(targets=[node.target], value=node.value))
+
         def visit_For(self, node):
             # A loop variable is reported as its iterable, e.g. "<range(12)>".
             self.visit(node.iter)
