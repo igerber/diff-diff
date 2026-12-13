@@ -697,18 +697,37 @@ class TestPlaceboDatesEventStudyScript:
 
     def test_sensitivity_row_without_power_evidence_is_not_judged(self, event_study_script):
         script = event_study_script
-        size = dict(mean=0.05, mc_error=0.01, n=100)
-        bound = dict(mean=0.2, mc_error=0.0, n=100)
+        size = dict(mean=-0.15, mc_error=0.01, n=100)  # null rate minus bound
         none = dict(mean=None, mc_error=None, n=0)
         strong = dict(mean=0.8, mc_error=0.01, n=100)
         weak = dict(mean=0.6, mc_error=0.01, n=100)
         verdict = script._sensitivity_row_verdict
-        assert verdict(size, bound, none, none) == "too few to judge"
-        assert verdict(size, bound, strong, dict(strong, n=9)) == "too few to judge"
-        assert verdict(size, bound, strong, strong) == "holds"
-        assert verdict(size, bound, strong, weak) == "fails"
-        assert verdict(dict(size, mean=0.3), bound, none, none) == "fails"
-        assert verdict(dict(size, n=9), bound, strong, strong) == "too few to judge"
+        assert verdict(size, none, none) == "too few to judge"
+        assert verdict(size, strong, dict(strong, n=9)) == "too few to judge"
+        assert verdict(size, strong, strong) == "holds"
+        assert verdict(size, strong, weak) == "fails"
+        assert verdict(dict(size, mean=0.1), none, none) == "fails"
+        assert verdict(dict(size, n=9), strong, strong) == "too few to judge"
+
+    def test_sensitivity_size_check_is_paired(self, event_study_script):
+        # Histories scoring different numbers of dates have different bounds;
+        # the excess over each history's own bound carries their variation.
+        script = event_study_script
+        rows = []
+        for n_dates, rate in ((93, 0.205), (84, 0.215)):
+            bound = script._size_bound(
+                script.ALPHA, script._effective_dates(n_dates, script.WINDOW)
+            )
+            rows += [dict(realized_null=rate, bound=bound)] * 5
+        excess = script._null_excess(rows)
+        assert excess["n"] == 10 and excess["mean"] > 0
+        assert excess["mean"] > 1.96 * excess["mc_error"]
+        strong = dict(mean=0.8, mc_error=0.01, n=100)
+        assert script._sensitivity_row_verdict(excess, strong, strong) == "fails"
+        # The unpaired rule (rates' own error only) would have passed it.
+        rates = script._mean([r["realized_null"] for r in rows])
+        bounds = script._mean([r["bound"] for r in rows])
+        assert rates["mean"] <= bounds["mean"] + 1.96 * rates["mc_error"]
 
     def test_effective_count_uses_each_rows_own_dates(self, event_study_script):
         script = event_study_script

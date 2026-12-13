@@ -651,7 +651,9 @@ def summarize(cell, records, config):
             planned_rate=_mean([row["rate"] for row in rows]),
             null_above_1_5_alpha=bool(size["mean"] is not None and size["mean"] > 1.5 * ALPHA),
         )
-        entry["verdict"] = _sensitivity_row_verdict(size, bound, p_plus, p_minus)
+        excess = _null_excess(sized)
+        entry["null_excess"] = excess
+        entry["verdict"] = _sensitivity_row_verdict(excess, p_plus, p_minus)
         entry["n_powered"] = len(powered)
         sensitivity["rows"][f"{method}_M{m:g}"] = entry
     if sensitivity["applies"]:
@@ -680,16 +682,27 @@ def summarize(cell, records, config):
     return out
 
 
-def _sensitivity_row_verdict(size, bound, p_plus, p_minus) -> str:
+def _null_excess(sized):
+    """Mean and Monte Carlo error of each history's null rate minus its bound.
+
+    Paired per history: histories scoring different numbers of dates have
+    different bounds, and the uncertainty of the excess includes theirs.
+    """
+    return _mean([row["realized_null"] - row["bound"] for row in sized])
+
+
+def _sensitivity_row_verdict(excess, p_plus, p_minus) -> str:
     """Verdict of one ``power_by_M`` row: size, then power in its weaker sign.
 
+    Size holds when the mean excess of the null rejection rate over each
+    history's own bound is not above 0 by more than 1.96 Monte Carlo errors.
     "too few to judge" when fewer than ``MIN_HISTORIES`` histories measured
     the row's size, or (size holding) its power in both signs; such a row
     neither passes nor fails the cell.
     """
-    if size["n"] < MIN_HISTORIES:
+    if excess["n"] < MIN_HISTORIES:
         return "too few to judge"
-    if size["mean"] > bound["mean"] + 1.96 * (size["mc_error"] or 0.0):
+    if excess["mean"] > 1.96 * (excess["mc_error"] or 0.0):
         return "fails"
     if min(p_plus["n"], p_minus["n"]) < MIN_HISTORIES:
         return "too few to judge"
