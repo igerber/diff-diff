@@ -238,7 +238,7 @@ def _numeric_to_float64(
             if not dense.dtype.isnative:
                 dense = dense.astype(dense.dtype.newbyteorder("="))
             inner = dense.dtype
-            values = dense.astype(np.float64)
+            values = dense.astype(np.float64, copy=False)
         else:
             # Nullable and Arrow columns: convert the non-null entries only, since
             # pandas < 2 casts pd.NA before applying na_value and raises.
