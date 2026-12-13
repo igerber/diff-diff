@@ -1684,9 +1684,9 @@ sources:
     docs:
       - path: docs/input-contract.md
         type: design_spec
-        note: "the shared entry check enforces the clauses marked Holds; a behavior change edits the clause in the same PR"
+        note: "the shared entry check enforces IC-01 and IC-02 (later slices add clauses); a behavior change edits the clause in the same PR"
       - path: docs/methodology/REGISTRY.md
-        section: "RegressionDiscontinuity, RDPlot, DurationDiD (outcome dtype notes)"
+        section: "RegressionDiscontinuity, RDPlot, DurationDiD, DMLDiD, ChangesInChanges (outcome dtype and missing-outcome notes)"
         type: methodology
 
   diff_diff/results_base.py:
