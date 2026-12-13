@@ -22,8 +22,16 @@
   only. The guidance now names the designs that still raise: replicate
   weights, `lonely_psu='adjust'` with singleton strata, `trends_lin=True`
   under survey weighting on the event-study path (all `NotImplementedError`),
-  and a non-pweight `weight_type` or a zero weight on a retained unit
-  (`ValueError`).
+  and a non-pweight `weight_type` or a weight that is zero or varies
+  within a retained unit (`ValueError`). The event-study guidance also
+  states that on a staggered panel the fit resolves the survey design on
+  the kept last cohort only, so survey SEs, bands and pretest p-values
+  follow the full design only on panels that need no cohort exclusion.
+- **`ChangesInChanges` heavy-ties warning scoped**: the statement that the
+  estimate is one endpoint of the Athey-Imbens Section 4 discrete-outcome
+  bounds now appears only on unconditional CiC fits; QDiD and covariate
+  fits get a generic caution (a QDiD estimate can fall outside the CiC
+  bounds).
 
 ### Testing
 - **Runtime-text guard**: `tests/test_runtime_text_internal_language.py`

@@ -472,6 +472,33 @@ class TestWarnings:
         with pytest.warns(UserWarning, match="ties"):
             cls(n_bootstrap=0).fit(df, outcome="y", treatment="treated", time="post")
 
+    @staticmethod
+    def _binary_2x2():
+        # Binary outcome, 20 rows per cell; success counts 16/4/7/10 in
+        # control-pre / control-post / treated-pre / treated-post order.
+        rows = []
+        for g, t, s in [(0, 0, 16), (0, 1, 4), (1, 0, 7), (1, 1, 10)]:
+            for i in range(20):
+                rows.append({"y": float(i < s), "treated": g, "post": t})
+        return pd.DataFrame(rows)
+
+    def test_ties_warning_endpoint_claim_scoped_to_unconditional_cic(self):
+        df = self._binary_2x2()
+        with pytest.warns(UserWarning, match="endpoint of those bounds") as rec:
+            cic = ChangesInChanges(n_bootstrap=0).fit(
+                df, outcome="y", treatment="treated", time="post"
+            )
+        assert any("ties" in str(w.message) for w in rec)
+        # QDiD lands outside the discrete CiC bounds here, so its warning
+        # must not describe the estimate as a bounds endpoint.
+        with pytest.warns(UserWarning, match="ties") as rec:
+            qdid = QDiD(n_bootstrap=0).fit(df, outcome="y", treatment="treated", time="post")
+        ties = [str(w.message) for w in rec if "ties" in str(w.message)]
+        assert ties and all("endpoint of those bounds" not in m for m in ties)
+        assert "no point-identification guarantee" in ties[0]
+        assert cic.att == pytest.approx(0.15)
+        assert qdid.att == pytest.approx(0.80)
+
     def test_qdid_non_monotone_warns(self):
         # Crossing quantile curves: control shrinks spread strongly over time
         # while the treated-pre distribution is wide.

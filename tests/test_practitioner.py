@@ -1271,7 +1271,7 @@ class TestHADDispatch:
                 "Step-3 text must name each design that still raises "
                 "(replicate weights, lonely_psu='adjust' singleton strata)."
             )
-            assert "zero weight" in text, raw
+            assert "zero or varies within a retained unit" in text, raw
             assert "notimplementederror" in text and "valueerror" in text, (
                 "Step-3 text must name the exceptions raised so agents can "
                 "match them in error-handling paths."
@@ -1281,6 +1281,20 @@ class TestHADDispatch:
             assert "weights=" not in raw, raw
             code = step_3_steps[0].get("code", "")
             assert "weights=" not in code and "Phase" not in code, code
+
+    def test_had_event_study_survey_guidance_names_cohort_exclusion_scope(
+        self, mock_had_event_study_results
+    ):
+        # The staggered filter keeps the last cohort and re-resolves the
+        # survey design on the kept rows (no domain estimation), so the
+        # event-study step-3 and step-6 guidance must scope survey inference
+        # to panels that need no cohort exclusion.
+        output = practitioner_next_steps(mock_had_event_study_results, verbose=False)
+        for baker_step in (3, 6):
+            steps = [s for s in output["next_steps"] if s["baker_step"] == baker_step]
+            assert steps, baker_step
+            text = " ".join(s.get("why", "") for s in steps)
+            assert "need no cohort exclusion" in text, (baker_step, text)
 
     def test_had_step_3_pretest_assumption_labels_correct(self, mock_had_results):
         # Per docs/methodology/REGISTRY.md and diff_diff/had_pretests.py
