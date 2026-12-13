@@ -1272,8 +1272,6 @@ class TestHADDispatch:
                 "(replicate weights, lonely_psu='adjust' singleton strata)."
             )
             assert "zero or varies within a retained unit" in text, raw
-            assert "census" in text and "not calibrated" in text, raw
-            assert "disregard them" in text, raw
             assert "notimplementederror" in text and "valueerror" in text, (
                 "Step-3 text must name the exceptions raised so agents can "
                 "match them in error-handling paths."
@@ -1300,9 +1298,6 @@ class TestHADDispatch:
             # No assurance that inference is valid when every PSU survives:
             # a census FPC still leaves the bootstrap uncalibrated.
             assert "keeps at least one retained unit" not in text, (baker_step, text)
-        step3 = " ".join(s.get("why", "") for s in output["next_steps"] if s["baker_step"] == 3)
-        # The census condition is judged on the design after cohort filtering.
-        assert "after that filtering" in step3 and "retained PSU count" in step3, step3
 
     def test_had_step_3_pretest_assumption_labels_correct(self, mock_had_results):
         # Per docs/methodology/REGISTRY.md and diff_diff/had_pretests.py

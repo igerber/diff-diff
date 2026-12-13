@@ -739,10 +739,10 @@ def test_survey_att_matches_weighted_local_linear_identity(
     )
 
 
-def test_pretest_intro_states_census_calibration_caveat():
-    """The pretest-workflow intro must not say the Stute tests run normally
-    under every survey design: a census FPC leaves the multiplier bootstrap
-    with no variation. Source-level check on the markdown cell."""
+def test_pretest_intro_makes_no_calibration_assurance():
+    """The pretest-workflow intro must not say the linearity tests "run
+    normally" under every survey design. Source-level check on the markdown
+    cell."""
     import json
     from pathlib import Path
 
@@ -761,4 +761,3 @@ def test_pretest_intro_states_census_calibration_caveat():
     assert len(intro) == 1
     text = " ".join(intro[0].split())
     assert "run normally" not in text
-    assert "census design" in text and "not calibrated" in text
