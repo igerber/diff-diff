@@ -10,7 +10,8 @@ One pattern table, shared by the guards that scan published surfaces:
 - ``RST_EXTRA_PATTERNS`` - forms checked on the ``.rst`` pages only: pointers
   to paper reviews and memory files, line-range references, promises of
   future work, and "the 4.0 default". "The 4.0 default" stays ``.rst``-only
-  while a tutorial still prints it in a label whose output is pinned; the
+  while tutorial 23's code builds a "CR1 at unit (4.0 default)" label that
+  ``tests/test_t23_spillover_tva_drift.py`` pins in the cell source; the
   other rows here have hits in notebooks that are not yet rewritten.
 
 A reader of the docs cannot resolve any of these: the ledger, the tracking
