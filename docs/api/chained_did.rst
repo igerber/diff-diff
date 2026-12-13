@@ -59,8 +59,10 @@ Assumptions and scope
 - Parallel trends are assumed from the reference date onwards (conditional on
   covariates when given). Trends before it are left free, so a non-zero
   pre-treatment estimate does not contradict the assumption.
-- Whether an outcome is observed must be unrelated to the outcome change and
-  covariates within each cohort (the paper's Missing Trends At Random). No
+- Whether a unit is observed at both dates of a pair must be unrelated to its
+  outcome change over that pair and to the covariates, within each cohort (the
+  paper's Missing Trends At Random). Equal observation rates at each date are
+  not enough. No
   attrition correction is fitted.
 - Every treated unit needs comparable never-treated units: covariate values
   among the treated must also occur among the controls (overlap). The
