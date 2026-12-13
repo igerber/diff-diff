@@ -481,9 +481,10 @@ class TROP(TROPLocalMixin, TROPGlobalMixin, BaseEstimator):
 
         # IC-03 exemption (REGISTRY.md, TROP): a missing outcome cell is masked.
         # Counted from the caller's rows, not the reindexed panel, whose NaN also
-        # marks structurally absent rows.
+        # marks structurally absent rows. A missing treatment value is refused later
+        # with its own error, so the count waits for a complete treatment column.
         _missing_y = data[outcome].isna().to_numpy()
-        if _missing_y.any():
+        if _missing_y.any() and not data[treatment].isna().any():
             _treated_rows = (pd.to_numeric(data[treatment], errors="coerce") > 0).to_numpy()
             _n_tr = int(np.count_nonzero(_missing_y & _treated_rows))
             _n_co = int(np.count_nonzero(_missing_y & ~_treated_rows))

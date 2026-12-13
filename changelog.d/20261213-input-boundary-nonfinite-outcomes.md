@@ -26,8 +26,9 @@
   distant controls get zero kernel weight. A bootstrap with a missing outcome
   cell, or with a zero kernel weight on an observed control, now runs the
   guarded Python refits. These leave out the treated cells a resample cannot
-  support, and count the draw as failed only when no estimable treated cell
-  remains. Support lost only through a draw's recomputed weights is not yet
+  support, and count the draw as failed when its ATT is undefined: no
+  estimable treated cell remains, or the estimable cells have zero survey
+  weight. Support lost only through a draw's recomputed weights is not yet
   caught on the Rust path.
 - **`TROP` Python bootstrap refits keep the full calendar.** A resample with
   no row for some period (possible on an unbalanced panel) was refit on a

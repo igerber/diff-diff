@@ -1490,6 +1490,21 @@ TROP_UNIFORM = dict(
 TROP_KW = dict(outcome="outcome", treatment="treated", unit="unit", time="time")
 
 
+@pytest.mark.parametrize("method", ["local", "global"])
+def test_trop_missing_treatment_is_refused_before_the_ic03_count(method):
+    # A missing outcome on a row whose nullable treatment is also missing: the fit
+    # reports the missing treatment, not a TypeError from the IC-03 warning's count.
+    label, ctor, data, kw = RECIPES["TROP"][0]
+    bad = data.copy()
+    bad[kw["outcome"]] = bad[kw["outcome"]].astype("float64")
+    bad[kw["treatment"]] = bad[kw["treatment"]].astype("Int64")
+    row = bad.index[0]
+    bad.loc[row, kw["outcome"]] = np.nan
+    bad.loc[row, kw["treatment"]] = pd.NA
+    with pytest.raises(ValueError, match="have missing treatment values"):
+        _fit("TROP", {**ctor, "method": method}, bad, kw)
+
+
 class TestTROPMissingControlSupport:
     """IC-03: a period with no observed control outcome identifies no effect."""
 
