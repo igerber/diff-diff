@@ -77,18 +77,21 @@ def check_inputs(
     column = data[outcome]
     if isinstance(column, pd.DataFrame):  # duplicated label: out of contract
         return data
-    if column.dtype == np.float64:
-        return data  # native float64: passed on as it is (refusing NaN/inf is IC-03)
     dtype = column.dtype
+    if isinstance(dtype, np.dtype) and dtype.kind == "f" and dtype.itemsize == 8:
+        if dtype.type is np.float64 and dtype.isnative:
+            return data  # canonical float64: passed on (refusing NaN/inf is IC-03)
+        # The same 64-bit values in another byte order, or as an 8-byte
+        # longdouble (Apple silicon), which compares equal to float64 but keeps
+        # a type numpy.linalg refuses: cast to canonical float64, NaN/inf kept
+        # as for float64 until IC-03.
+        out = data.copy(deep=False)
+        out[outcome] = column.to_numpy().astype(np.float64)
+        return out
     if isinstance(dtype, np.dtype) and not dtype.isnative:
         # Non-native byte order: the same values in native order (pandas and most
         # estimators cannot read a non-native buffer).
         column = pd.Series(column.to_numpy().astype(dtype.newbyteorder("=")), index=column.index)
-        if column.dtype == np.float64:
-            # NaN/inf kept, as for native float64, until IC-03.
-            out = data.copy(deep=False)
-            out[outcome] = column.to_numpy()
-            return out
     converted = _outcome_to_float64(column, owner=owner, name=outcome)
     # A converted column is never handed on with a missing or infinite value.
     # (A float64 column is passed on as it is; refusing its NaN/inf is IC-03.)

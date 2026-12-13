@@ -1119,6 +1119,31 @@ class TestEncodedArrowAndByteOrder:
         with pytest.raises(ValueError, match=_missing_error(1, float("nan"))):
             check_inputs(df, owner="Est", outcome="y")
 
+    @pytest.mark.parametrize("order", ["=", "S"])
+    def test_longdouble_becomes_canonical_float64(self, order):
+        # On Apple silicon longdouble is 8 bytes and compares equal to float64,
+        # but numpy.linalg refuses its scalar type.
+        dtype = np.dtype(np.longdouble).newbyteorder(order)
+        out = check_inputs(
+            pd.DataFrame({"y": np.array([1.0, 2.5], dtype=dtype)}), owner="Est", outcome="y"
+        )
+        assert out["y"].to_numpy().dtype.type is np.float64
+        np.testing.assert_array_equal(out["y"].to_numpy(), [1.0, 2.5])
+
+    @pytest.mark.parametrize("order", ["=", "S"])
+    @pytest.mark.parametrize("name", ["TwoStageDiD", "TROP"])
+    def test_longdouble_outcome_matches_float64_in_public_fit(self, name, order):
+        label, ctor, data, kw = RECIPES[name][0]
+        col = _outcome_column(kw)
+        expected = _extract(_fit(name, ctor, data.assign(**{col: data[col].astype(float)}), kw))
+        dtype = np.dtype(np.longdouble).newbyteorder(order)
+        got = _extract(
+            _fit(name, ctor, data.assign(**{col: data[col].to_numpy().astype(dtype)}), kw)
+        )
+        assert got.keys() == expected.keys()
+        for key in expected:
+            np.testing.assert_array_equal(got[key], expected[key], err_msg=key)
+
     def test_big_endian_float64_is_made_native_with_nan_kept(self):
         df = pd.DataFrame({"y": np.array([1.0, np.nan, 2.0], dtype=">f8")})
         out = check_inputs(df, owner="Est", outcome="y")
