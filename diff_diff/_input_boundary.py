@@ -118,15 +118,7 @@ def _outcome_to_float64(column: pd.Series, *, owner: str, name: Hashable) -> np.
     if isinstance(dtype, np.dtype) and dtype.kind == "O":
         return _object_to_float64(column, owner=owner, name=name)
     if _is_encoded_arrow(dtype):
-        # Run-end or dictionary encoding, possibly nested: read the logical
-        # values as Python scalars and check each, as in an object column.
-        values = column.array.__arrow_array__().to_pylist()
-        return _object_to_float64(
-            pd.Series(values, index=column.index, dtype=object),
-            owner=owner,
-            name=name,
-            container=str(dtype),
-        )
+        return _encoded_arrow_to_float64(column, owner=owner, name=name)
     inner = _inner_dtype(dtype)
     kind = getattr(inner, "kind", "")
     if kind == "c":
@@ -150,7 +142,56 @@ def _is_encoded_arrow(dtype: Any) -> bool:
         return False
     import pyarrow as pa  # present whenever an ArrowDtype column exists
 
-    kind = dtype.pyarrow_dtype
+    return _is_encoding(pa, dtype.pyarrow_dtype)
+
+
+def _encoded_arrow_to_float64(column: pd.Series, *, owner: str, name: Hashable) -> np.ndarray:
+    """Run-end or dictionary encoding, possibly nested.
+
+    The innermost value type is classified first (IC-02), then the column is
+    decoded with Arrow's kernels and converted like a plain Arrow column. Where
+    Arrow has no kernel for a nesting, the values are read as Python scalars
+    and checked like an object column.
+    """
+    import pyarrow as pa
+    import pyarrow.compute as pc
+
+    dtype = column.dtype
+    leaf = dtype.pyarrow_dtype
+    while _is_encoding(pa, leaf):
+        leaf = leaf.value_type
+    if not (pa.types.is_integer(leaf) or pa.types.is_floating(leaf) or pa.types.is_boolean(leaf)):
+        if pa.types.is_decimal(leaf):
+            hint = _decimal_hint(name)
+        elif pa.types.is_temporal(leaf):
+            hint = _ENCODE
+        else:
+            hint = f"Convert it first, for example pd.to_numeric(data['{name}'])."
+        raise TypeError(_dtype_message(owner, name, dtype, hint))
+    data = pa.chunked_array(column.array.__arrow_array__())
+    try:
+        chunks = []
+        for chunk in data.chunks:
+            while _is_encoding(pa, chunk.type):
+                if pa.types.is_dictionary(chunk.type):
+                    chunk = chunk.dictionary_decode()
+                else:
+                    chunk = pc.run_end_decode(chunk)
+            chunks.append(chunk)
+        decoded = pa.chunked_array(chunks, type=leaf)
+    except (pa.ArrowNotImplementedError, pa.ArrowInvalid, pa.ArrowTypeError):
+        values = data.to_pylist()
+        return _object_to_float64(
+            pd.Series(values, index=column.index, dtype=object),
+            owner=owner,
+            name=name,
+            container=str(dtype),
+        )
+    plain = pd.Series(pd.arrays.ArrowExtensionArray(decoded), index=column.index)
+    return _outcome_to_float64(plain, owner=owner, name=name)
+
+
+def _is_encoding(pa: Any, kind: Any) -> bool:
     is_ree = getattr(pa.types, "is_run_end_encoded", lambda _: False)(kind)
     return bool(is_ree or pa.types.is_dictionary(kind))
 

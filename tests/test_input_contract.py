@@ -1038,7 +1038,7 @@ class TestEncodedArrowAndByteOrder:
         with pytest.raises(ValueError, match=_exact_error(repr(2**53 + 1))):
             check_inputs(df, owner="Est", outcome="y")
 
-    @pytest.mark.parametrize("how", ["ree", "ree-of-dictionary"])
+    @pytest.mark.parametrize("how", HOWS)
     def test_encoded_arrow_outcome_matches_float64_in_public_fit(self, how):
         label, ctor, data, kw = RECIPES["DifferenceInDifferences"][0]
         expected = _fit("DifferenceInDifferences", ctor, data, kw)
@@ -1047,6 +1047,23 @@ class TestEncodedArrowAndByteOrder:
         got = _fit("DifferenceInDifferences", ctor, data.assign(outcome=encoded), kw)
         assert got.att == expected.att
         assert got.se == expected.se
+
+    @pytest.mark.parametrize("how", ["ree", "dictionary"])
+    def test_encoded_non_numeric_arrow_keeps_the_dtype_refusal(self, how):
+        pa = pytest.importorskip("pyarrow")
+        import pyarrow.compute as pc
+
+        if how == "ree" and not hasattr(pc, "run_end_encode"):
+            pytest.skip("pyarrow < 12 has no run-end encoding")
+        cases = [
+            (pa.array([None, None], pa.string()), TO_NUMERIC),
+            (pa.array([2147483647], pa.date32()), "Encode it as a number first."),
+        ]
+        for arr, hint in cases:
+            enc = pc.run_end_encode(arr) if how == "ree" else arr.dictionary_encode()
+            series = pd.Series(pd.arrays.ArrowExtensionArray(pa.chunked_array([enc])))
+            with pytest.raises(TypeError, match=_dtype_error(series.dtype, hint)):
+                check_inputs(pd.DataFrame({"y": series}), owner="Est", outcome="y")
 
     def test_big_endian_float64_is_made_native_with_nan_kept(self):
         df = pd.DataFrame({"y": np.array([1.0, np.nan, 2.0], dtype=">f8")})
