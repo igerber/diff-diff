@@ -737,3 +737,28 @@ def test_survey_att_matches_weighted_local_linear_identity(
         survey_overall_result.att,
         manual_att - survey_overall_result.att,
     )
+
+
+def test_pretest_intro_states_census_calibration_caveat():
+    """The pretest-workflow intro must not say the Stute tests run normally
+    under every survey design: a census FPC leaves the multiplier bootstrap
+    with no variation. Source-level check on the markdown cell."""
+    import json
+    from pathlib import Path
+
+    nb_path = (
+        Path(__file__).resolve().parents[1] / "docs" / "tutorials" / "22_had_survey_design.ipynb"
+    )
+    if not nb_path.exists():
+        pytest.skip("tutorial 22 not present (isolated-install CI)")
+    nb = json.loads(nb_path.read_text(encoding="utf-8"))
+    intro = [
+        "".join(c["source"])
+        for c in nb["cells"]
+        if c["cell_type"] == "markdown"
+        and "## Pretest workflow under the survey design" in "".join(c["source"])
+    ]
+    assert len(intro) == 1
+    text = " ".join(intro[0].split())
+    assert "run normally" not in text
+    assert "census design" in text and "not calibrated" in text
