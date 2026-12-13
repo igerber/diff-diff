@@ -13,7 +13,7 @@
   propensity fits are excluded with a warning and recorded reasons. Analytical
   unit-level or CR1 cluster inference; post-fit `aggregate("simple")` and
   `aggregate("event_study")`. Matches `CallawaySantAnna` IPW with a universal
-  base on balanced panels where every pair is supported and its propensity
+  base on balanced panels on a regular calendar where every pair is supported and its propensity
   trimming does not bind (ChainedDiD does not trim), and R `cdid` 1.4.0.0 on 8 of 9 reference fixtures
   (the incomplete continuous-covariate fixture uses a different propensity
   criterion). Identity weighting ignores pair precision, so sparse designs can

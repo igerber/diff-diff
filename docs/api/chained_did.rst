@@ -52,7 +52,8 @@ Assumptions and scope
   never-treated units: ``first_treat`` is the treatment date, or ``0`` or
   ``np.inf`` for never-treated units. Use ``np.inf`` when time labels go below
   0. Dates must be integer-valued: put fractional dates and treatment dates on
-  one fixed integer grid (for example tenths of a year times 10), keeping the
+  one fixed integer grid (for example quarters as ``4 * year + quarter`` with
+  quarter counted from 0, or tenths of a year times 10), keeping the
   gaps, since event times are date differences. Gaps are allowed. Every treatment date needs a preceding stored date, which is the cohort's
   reference date.
 - Parallel trends are assumed from the reference date onwards (conditional on

@@ -279,7 +279,7 @@ class ChainedDiD(BaseEstimator):
                 raise ValueError(
                     f"Column {col!r} must hold integer-valued dates; put dates and "
                     "treatment dates on one fixed integer grid that keeps the gaps "
-                    "(for example 2020.25 as 20201 in quarters, or 0.1 as 1 in tenths)."
+                    "(for example quarters as 4 * year + quarter, quarter counted from 0, or 0.1 as 1 in tenths)."
                 )
             # +inf is the documented never-treated marker (IC-15); no other column takes it.
             allowed = np.isposinf(values) if col == first_treat else np.zeros(len(values), bool)
