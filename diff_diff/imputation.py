@@ -69,7 +69,9 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
 
     Unbiased for staggered Difference-in-Differences under parallel trends (in
     all periods) and no anticipation, with unrestricted treatment-effect
-    heterogeneity. For an unweighted fit it is the efficient linear unbiased
+    heterogeneity, provided the untreated observations link every treated unit
+    and period (the fit does not detect every case in which they do not). For an
+    unweighted fit it is the efficient linear unbiased
     estimator under spherical errors (equal variance, uncorrelated across units
     and periods; Theorem 1); with ``survey_design=`` weights the untreated model
     is fitted by weighted least squares and that result does not apply as stated.

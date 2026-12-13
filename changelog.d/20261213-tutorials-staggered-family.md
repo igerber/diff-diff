@@ -4,8 +4,9 @@
   `16_wooldridge_etwfe`). Each states what it estimates and assumes before the first
   fit, checks its estimates against a stated truth, and is committed with executed
   outputs and a drift test. Corrections of substance:
-  - `10`: the fits did not converge at the default iteration cap; they now do, and the
-    cap is explained. The claim that TROP recovers the effect where Synthetic DiD is
+  - `10`: the fits did not converge at the default iteration cap; the tutorial's fits
+    now converge, and the cap is explained. The bootstrap interval is described as
+    conditional on the selected tuning parameters. The claim that TROP recovers the effect where Synthetic DiD is
     biased, which the notebook's own numbers contradicted, is replaced by a comparison
     across 12 simulated panels: DiD is unreliable under factor confounding, and TROP
     and Synthetic DiD have similar errors in that design. The time weights are

@@ -93,8 +93,11 @@ def test_bootstrap_agrees_with_analytical(data):
         .se
         for w in ("rademacher", "mammen", "webb")
     ]
-    assert min(ses) == pytest.approx(0.0361, abs=1e-4)
-    assert max(ses) == pytest.approx(0.0368, abs=1e-4)
+    # The two backends draw different multiplier weights: compare with the analytical
+    # standard error rather than pinning the draws.
+    for se in ses:
+        assert se == pytest.approx(0.0362, rel=0.03)
+    assert_quotes_in_rendered(NB, ["0.0361 to 0.0368"])
 
 
 def test_weights_and_conditioning(results):

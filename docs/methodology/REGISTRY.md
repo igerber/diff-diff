@@ -4893,6 +4893,7 @@ Q(λ) = Σ_{j,s: D_js=0} [τ̂_js^loocv(λ)]²
 
 *Standard errors:*
 - Block bootstrap preserving panel structure (Algorithm 3)
+- **Note:** Each bootstrap resample is refitted with the tuning parameters (`lambda_time`, `lambda_unit`, `lambda_nn`) selected by LOOCV on the original data; cross-validation is not repeated per resample, although Algorithm 3 recomputes the estimator, tuning included. The bootstrap interval is therefore conditional on the selected penalties and does not reflect tuning uncertainty (both `method="local"` and `method="global"`).
 
 *Edge cases:*
 - Rank selection: implicit via nuclear-norm soft-thresholding (paper Section 5.3 + Appendix); `TROPResults.effective_rank` reports the diagnostic. No discrete `rank_selection` constructor parameter (cv / ic / elbow) is exposed — earlier prose claiming "automatic via cross-validation, information criterion, or elbow" was an overclaim, corrected in the 2026-05-24 methodology-promotion PR. See the Requirements checklist Rank-selection bullet below.

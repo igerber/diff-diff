@@ -108,9 +108,11 @@ def test_control_groups_agree(two_cohorts):
 
 
 def test_bootstrap_agrees_with_analytical(results, data):
+    # The two backends draw different multiplier weights: compare with the analytical
+    # standard errors, and pin the exact values only in the committed output.
     boot = ContinuousDiD(n_bootstrap=999, seed=42).fit(data, **FIT)
-    assert boot.se == pytest.approx(0.164, abs=1e-3)
-    assert boot.overall_acrt_se == pytest.approx(0.096, abs=1e-3)
+    assert boot.se == pytest.approx(results.se, rel=0.06)
+    assert boot.overall_acrt_se == pytest.approx(results.overall_acrt_se, rel=0.06)
     assert_quotes_in_rendered(NB, ["0.157 and 0.164", "0.097\nand 0.096"])
 
 
