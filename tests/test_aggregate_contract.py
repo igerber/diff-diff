@@ -22,6 +22,15 @@ quintets) match the backend-matched oracle at the replay-parity tolerances
 (``rtol=1e-13, atol=1e-13`` on att/se/t/CI, ``atol=2/n_bootstrap`` on the
 count-statistic p-values). Drift here means a regression, not a design change.
 
+One exception to "captured on the unmodified tree": the EfficientDiD arms were
+re-baselined by ``tests/_recapture_v4_edid_oracles.py`` after three corrections
+to that ESTIMATOR (one never-treated moment under PT-All, Eq 3.10 score
+centring on the covariate path, cohorts without a pre-treatment period). The
+routine reproduced the original capture on the pre-correction tree before it
+rewrote anything, so the aggregation equivalence those arms certified still
+stands; see ``provenance.rebaselines`` in the fixture and
+``tests/fixtures/README.md``.
+
 Since 4.0 the fit-time keywords are gone outright: ``fit(aggregate=...)`` /
 ``fit(balance_e=...)`` raise Python's native ``TypeError`` (pinned per
 estimator below), and bootstrapped Imputation/TwoStage/ContinuousDiD fits
