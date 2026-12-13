@@ -122,8 +122,9 @@ sources:
       - path: docs/methodology/REGISTRY.md
         section: "ChainedDiD"
         type: methodology
-      - path: docs/tutorials/34_chained_did.ipynb
+      - path: docs/tutorials/35_chained_did.ipynb
         type: tutorial
+        note: "drift-locked at tests/test_t35_chained_did_drift.py"
       - path: diff_diff/guides/llms.txt
         type: user_guide
       - path: diff_diff/guides/llms-full.txt
