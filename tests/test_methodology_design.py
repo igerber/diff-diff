@@ -335,3 +335,303 @@ class TestLockRerunEvidence:
         recorded = [s["lock_matches_rerun"] for s in evidence.values() if s["lock_matches_rerun"]]
         assert len(recorded) == 4  # not the specification search: one estimator per call
         assert all(all(flags) for flags in recorded)
+
+
+# ---------------------------------------------------------------------------
+# Declared treated units: placebo dates (Doudchenko et al. 2019, in shape)
+# and the random-units check
+# ---------------------------------------------------------------------------
+
+HALF = list(range(20))
+FEW = list(range(5))
+
+
+def diagnose_dates(panel, estimators=None, **kwargs):
+    kwargs.setdefault("cohort_periods", [58])
+    kwargs.setdefault("treated_units", HALF)
+    kwargs.setdefault("n_pre", 6)
+    kwargs.setdefault("n_simulations", 100)
+    kwargs.setdefault("seed", 7)
+    kwargs.setdefault("progress", False)
+    estimators = estimators or [DifferenceInDifferences(cluster="unit")]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return diagnose_design(panel, "y", "unit", "period", estimators, **kwargs)
+
+
+def with_trend(panel, slope, units=HALF):
+    out = panel.copy()
+    declared = out["unit"].isin(units)
+    out.loc[declared, "y"] += slope * out.loc[declared, "period"]
+    return out
+
+
+class TestPlaceboDates:
+    """Moving a placebo date through the history of a declared set.
+
+    40 units x 60 periods, AR(1) errors with rho = 0.3, six baseline periods
+    and three post periods per fit (52 placebo dates), unit-clustered
+    DifferenceInDifferences, 100 random-units draws.
+    """
+
+    label = "DifferenceInDifferences"
+
+    @pytest.mark.parametrize("seed", [4, 5])
+    def test_a_set_on_its_own_trend_fails_the_date_check_only(self, seed):
+        """What the placebo dates add: random assignment makes parallel trends
+        hold by construction, so the random-units check cannot see a declared
+        set that drifts away; the placebo dates of that set can."""
+        panel = with_trend(ar1_panel(40, 60, 0.3, seed=seed), slope=0.15)
+        result = diagnose_dates(panel, power=0.8)
+        assert result.power_results[self.label][0].rejection_rate > 0.5
+        assert result._size_checks[self.label] == {"dates": False, "units": True}
+        assert result.size_controlled[self.label] is False
+        assert np.isnan(result.mde[self.label])
+
+    @pytest.mark.parametrize("seed", [4, 5])
+    def test_few_declared_units_fail_the_random_units_check_only(self, seed):
+        """Mizushima & Powell, in shape: with five treated units the default
+        cluster-robust test over-rejects. The placebo dates of one set, a
+        handful of independent looks, cannot show that; the random-units check
+        does, and the minimum detectable effect is withheld."""
+        result = diagnose_dates(ar1_panel(40, 60, 0.3, seed=seed), treated_units=FEW, power=0.8)
+        assert result._size_checks[self.label] == {"dates": True, "units": False}
+        assert result._units_cells[self.label].rejection_rate > 0.10
+        assert result.size_controlled[self.label] is False
+        assert np.isnan(result.mde[self.label])
+        text = " ".join(result.summary().split())
+        assert "rejects too often when 5 units are treated at random" in text
+
+    @pytest.mark.parametrize("seed", [4, 5])
+    def test_a_set_that_moves_with_its_controls_passes_both(self, seed):
+        result = diagnose_dates(ar1_panel(40, 60, 0.3, seed=seed), power=0.8)
+        assert result._size_checks[self.label] == {"dates": True, "units": True}
+        assert result.size_controlled[self.label] is True
+        assert result._units_cells[self.label].rejection_rate < 0.08
+        assert np.isfinite(result.mde[self.label])
+
+    @pytest.mark.parametrize("seed", [4, 5])
+    def test_the_reported_mde_is_detected_in_both_directions(self, seed):
+        panel = ar1_panel(40, 60, 0.3, seed=seed)
+        mde = diagnose_dates(panel, power=0.8).mde[self.label]
+        cells = diagnose_dates(panel, effect_sizes=[mde, -mde]).power_results[self.label]
+        assert cells[1].power >= 0.8
+        assert cells[2].power >= 0.8
+        # Near the multiplier of a correctly sized two-sided test at 80% power.
+        assert 2.5 < mde / cells[0].mean_se < 3.6
+
+    def test_just_below_the_mde_one_direction_falls_short(self):
+        panel = ar1_panel(40, 60, 0.3, seed=4)
+        mde = diagnose_dates(panel, power=0.8).mde[self.label]
+        below = 0.9 * mde
+        cells = diagnose_dates(panel, effect_sizes=[below, -below]).power_results[self.label]
+        assert min(cells[1].power, cells[2].power) < 0.8
+
+    def test_level_differences_and_common_shocks_do_not_matter(self):
+        """Unit effects and period shocks difference out of every window."""
+        panel = ar1_panel(40, 60, 0.3, seed=4)
+        rng = np.random.default_rng(0)
+        shifted = panel.copy()
+        shifted["y"] += rng.normal(scale=5.0, size=40)[shifted["unit"].to_numpy()]
+        shifted["y"] += rng.normal(scale=5.0, size=60)[shifted["period"].to_numpy() - 1]
+        first = diagnose_dates(panel)
+        second = diagnose_dates(shifted)
+        for read in (
+            lambda r: r.power_results[self.label][0],
+            lambda r: r._units_cells[self.label],
+        ):
+            np.testing.assert_allclose(
+                [row["estimate"] for row in read(second).simulation_results],
+                [row["estimate"] for row in read(first).simulation_results],
+                atol=1e-10,
+            )
+            assert read(second).rejection_rate == read(first).rejection_rate
+
+
+# Simulation artifact (generated by benchmarks/python/placebo_dates_size_check.py)
+DATES_EVIDENCE = (
+    Path(__file__).resolve().parents[1] / "benchmarks" / "data" / "placebo_dates_size_check.json"
+)
+# cell -> (histories, declared units, random-units draws, continuations, gated)
+DATES_CELLS = {
+    **{
+        f"{s}_T{t}_K{k}_DifferenceInDifferences": (200, k, 500, 100, True)
+        for s in ("S1", "S2")
+        for t in (52, 104)
+        for k in (5, 20)
+    },
+    **{
+        f"{s}_T{t}_K20_DifferenceInDifferences": (200, 20, 500, 100, False)
+        for s in ("S3", "S4")
+        for t in (52, 104)
+    },
+    **{
+        f"{s}_T104_K{k}_CallawaySantAnna": (100, k, 500, 100, True)
+        for s in ("S1", "S2")
+        for k in (5, 20)
+    },
+    "S1_T104_K5_CallawaySantAnnaJackknife": (40, 5, 200, 25, False),
+    "S5_T104_K5_DifferenceInDifferencesDefault": (200, 5, 500, 100, False),
+}
+
+
+@pytest.fixture(scope="module")
+def dates_evidence():
+    # Skip, not fail, when the file is absent (see ``evidence`` above).
+    if not DATES_EVIDENCE.exists():
+        pytest.skip(
+            "benchmarks/data/placebo_dates_size_check.json is absent; regenerate it with "
+            "`python benchmarks/python/placebo_dates_size_check.py --output "
+            "benchmarks/data/placebo_dates_size_check.json`."
+        )
+    return json.loads(DATES_EVIDENCE.read_text())
+
+
+class TestPlaceboDatesEvidence:
+    """The numbers the declared-units Notes of REGISTRY quote from the simulation."""
+
+    @staticmethod
+    def cells(payload, declared=None, estimator=None, scenarios=("S1", "S2")):
+        return {
+            name: cell
+            for name, cell in payload["cells"].items()
+            if name.split("_")[0] in scenarios
+            and (declared is None or cell["n_declared"] == declared)
+            and (estimator is None or name.endswith("_" + estimator))
+        }
+
+    def test_cells_and_their_configuration(self, dates_evidence):
+        assert dates_evidence["meta"]["complete"] is True
+        assert set(dates_evidence["cells"]) == set(DATES_CELLS)
+        for name, (histories, declared, draws, continuations, gated) in DATES_CELLS.items():
+            cell = dates_evidence["cells"][name]
+            assert cell["n_histories"] == histories, name
+            assert cell["n_declared"] == declared, name
+            assert cell["n_draws"] == draws, name
+            assert cell["n_continuations"] == continuations, name
+            assert cell["gated"] is gated, name
+
+    def test_gate_a_variance_bound(self, dates_evidence):
+        """The effective count bounds the variance of the placebo-date rate."""
+        for name, cell in dates_evidence["cells"].items():
+            gate = cell["gate_a_variance_bound"]
+            assert cell["histories_losing_a_date"] == 0, name
+            assert gate["ratio"] <= 1.0 + 1.96 * gate["bootstrap_se"], name
+            assert gate["holds"] is True, name
+            assert gate["ratio"] <= (0.28 if cell["gated"] else 0.41) + 1e-3, name
+        persistent = self.cells(dates_evidence, scenarios=("S2",))
+        assert max(c["gate_a_variance_bound"]["ratio"] for c in persistent.values()) > 0.25
+
+    def test_gate_b_reported_mde_is_detected(self, dates_evidence):
+        gated = {n: c for n, c in self.cells(dates_evidence, declared=20).items() if c["gated"]}
+        assert len(gated) == 6
+        for name, cell in gated.items():
+            gate = cell["gate_b_minimum_detectable_effect"]
+            n = cell["n_histories"]
+            assert gate["applies"] is True and gate["holds"] is True, name
+            assert gate["n_reported"] >= n / 2 and gate["n_with_realized_power"] >= n / 2, name
+            for side in ("realized_power_positive", "realized_power_negative"):
+                assert 0.80 <= gate[side]["mean"] <= 0.86, (name, side)
+
+    def test_gate_c_over_rejecting_tests_are_withheld(self, dates_evidence):
+        assert dates_evidence["meta"]["gate_c_has_a_cell"] is True
+        few = {n: c for n, c in self.cells(dates_evidence, declared=5).items() if c["gated"]}
+        assert len(few) == 6
+        assert sum(c["n_histories"] for c in few.values()) == 1000
+        for name, cell in few.items():
+            gate = cell["gate_c_over_rejection_withheld"]
+            assert gate["over_rejects"] is True and gate["holds"] is True, name
+            assert cell["histories_with_realized_rate"] == cell["n_histories"], name
+            assert 0.119 <= round(cell["realized_false_positive_rate"]["mean"], 3) <= 0.174, name
+            # The placebo-date check alone passes nearly all of them ...
+            assert cell["fails_placebo_date_check"]["share"] <= 0.08, name
+            # ... the random-units check fails every one, and nothing is reported.
+            assert cell["fails_random_units_check"]["share"] == 1.0, name
+            assert cell["size_controlled"]["share"] == 0.0, name
+            assert cell["gate_b_minimum_detectable_effect"]["n_reported"] == 0, name
+
+    def test_gate_d_near_nominal_designs_pass(self, dates_evidence):
+        assert dates_evidence["meta"]["gate_d_has_a_cell"] is True
+        did = self.cells(dates_evidence, declared=20, estimator="DifferenceInDifferences")
+        assert len(did) == 4
+        for name, cell in did.items():
+            gate = cell["gate_d_sound_designs_pass"]
+            assert gate["applies"] is True and gate["holds"] is True, name
+            assert cell["random_units_rate"]["mean"] <= 0.06, name
+            assert 0.915 <= cell["size_controlled"]["share"] <= 0.96, name
+            passed = cell["realized_false_positive_rate_when_size_controlled"]["mean"]
+            assert 0.054 <= round(passed, 3) <= 0.062, name
+            # Counting every date as its own draw would fail far more of them.
+            assert 0.12 <= cell["fails_with_dates_counted_singly"]["share"] <= 0.16, name
+            assert cell["fails_placebo_date_check"]["share"] <= 0.005, name
+
+    def test_a_candidate_near_the_threshold_passes_by_chance(self, dates_evidence):
+        cs = self.cells(dates_evidence, declared=20, estimator="CallawaySantAnna")
+        assert sorted(round(c["size_controlled"]["share"], 2) for c in cs.values()) == [0.69, 0.78]
+        for name, cell in cs.items():
+            gate = cell["gate_d_sound_designs_pass"]
+            assert gate["near_nominal"] is False and gate["applies"] is False, name
+            assert 0.061 <= round(cell["random_units_rate"]["mean"], 3) <= 0.064, name
+            assert 0.062 <= round(cell["realized_false_positive_rate"]["mean"], 3) <= 0.069, name
+
+    def test_jackknife_with_five_declared_units(self, dates_evidence):
+        cell = dates_evidence["cells"]["S1_T104_K5_CallawaySantAnnaJackknife"]
+        assert round(cell["random_units_rate"]["mean"], 3) == 0.074
+        assert cell["size_controlled"]["share"] == 31 / 40
+        assert round(cell["realized_false_positive_rate"]["mean"], 3) == 0.039
+        # The rule under which summary() names it as an example.
+        assert cell["size_controlled"]["share"] >= 0.5
+        assert cell["realized_false_positive_rate"]["mean"] <= 1.5 * 0.05
+
+    def test_unsound_sets(self, dates_evidence):
+        cells = self.cells(dates_evidence, scenarios=("S3", "S4"))
+        assert len(cells) == 4
+        failed = 0
+        for name, cell in cells.items():
+            assert cell["fails_placebo_date_check"]["share"] <= 0.025, name
+            those = cell["realized_false_positive_rate_failing_dates_check"]
+            failed += those["n"]
+            if those["n"]:
+                assert 0.12 <= round(those["mean"], 2) <= 0.39, name
+        assert failed == 10
+
+    def test_declared_units_that_differ_from_the_others_can_pass_both(self, dates_evidence):
+        """A limit of the two checks, on record: the random units are typical
+        sets, so a declared set that is more variable than the rest, with
+        standard errors that are not robust to that, passes while it rejects
+        about twice as often as it should."""
+        cell = dates_evidence["cells"]["S5_T104_K5_DifferenceInDifferencesDefault"]
+        assert round(cell["random_units_rate"]["mean"], 3) == 0.031
+        assert round(cell["placebo_date_rate"]["mean"], 3) == 0.090
+        assert cell["size_controlled"]["share"] == 0.99
+        passed = cell["realized_false_positive_rate_when_size_controlled"]
+        assert passed["n"] == 198
+        assert round(passed["mean"], 3) == 0.095
+
+    def test_larger_direction_against_the_average(self, dates_evidence):
+        def compared(cell):
+            return cell["larger_direction_against_average"]
+
+        trends = self.cells(dates_evidence, scenarios=("S4",))
+        for name, cell in trends.items():
+            both = compared(cell)["all"]
+            assert 1.15 <= both["larger_over_average"]["mean"] <= 1.16, name
+            assert 0.785 <= both["larger_against_the_lean"]["mean"] <= 0.80, name
+            assert 0.625 <= both["average_against_the_lean"]["mean"] <= 0.655, name
+            quarter = compared(cell)["most_leaning_quarter"]
+            assert 0.455 <= quarter["average_against_the_lean"]["mean"] <= 0.475, name
+            assert quarter["larger_against_the_lean"]["mean"] >= 0.79, name
+        no_lean = {
+            n: c
+            for n, c in self.cells(
+                dates_evidence, declared=20, scenarios=("S1", "S2", "S3")
+            ).items()
+        }
+        assert len(no_lean) == 8
+        for name, cell in no_lean.items():
+            both = compared(cell)["all"]
+            assert 1.018 <= round(both["larger_over_average"]["mean"], 3) <= 1.074, name
+            # Less power in the direction of the set's mean placebo estimate.
+            assert both["larger_with_the_lean"]["mean"] < both["larger_against_the_lean"]["mean"]
+            assert 0.738 <= round(both["larger_with_the_lean"]["mean"], 3) <= 0.80, name
+            assert 0.70 <= round(both["average_with_the_lean"]["mean"], 3) <= 0.75, name

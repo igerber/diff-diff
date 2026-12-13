@@ -185,7 +185,7 @@ Nielsen's 210 DMAs with a few excluded; more than one year of daily revenue; a 6
 ### Relation to Existing diff-diff Estimators
 - The paper's estimator is a ratio estimator on within-pair differences for a randomized paired design; the library has no such estimator, and the paper has no difference-in-differences content.
 - What transfers is the protocol: build the candidate designs on one block of pre-treatment periods and compute their power on a disjoint block (which the paper then also uses to choose among the candidates, so it is not an independent assessment of the design finally chosen), with the stated reason that reuse "can lead to overestimating the power of the design due to overfitting" (p.3).
-- `diagnose_design` (`diff_diff/design.py`) reports placebo rejection rates on the supplied untreated panel for randomly drawn treated units (after optional unit resampling), and optionally searches for a minimum detectable effect when a target power is supplied and the estimator passes its size check. It has no notion of a design built from one block of periods and scored on another.
+- `diagnose_design` (`diff_diff/design.py`) reports placebo rejection rates on the supplied untreated panel for randomly drawn treated units (after optional unit resampling), and optionally searches for a minimum detectable effect when a target power is supplied and the estimator passes its size check. With `treated_units` (experimental) it scores a declared set of treated units by placebo adoption dates instead. In neither mode does it have a notion of a design built from one block of periods and scored on another.
 
 ---
 

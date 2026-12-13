@@ -2537,12 +2537,63 @@ check.declared                               # True
 
 **Parameters:** `data`, `outcome`, `unit`, `time`, `estimators` (list, or dict
 `{label: estimator}` to compare variants of one class), `cohort_periods`
-(required), `treatment_fraction` or `n_treated` (exactly one), `effect_sizes`,
-`n_simulations=500`, `alpha=0.05`, `power=None`, `first_treat=None`,
-`resample_units=True`, `estimator_kwargs=None`, `seed=None`, `progress=True`.
+(required), `treatment_fraction`, `n_treated` or `treated_units` (exactly one),
+`effect_sizes`, `n_simulations=500`, `alpha=0.05`, `power=None`,
+`first_treat=None`, `resample_units=None` (resampled under random assignment,
+never with `treated_units`), `estimator_kwargs=None`, `seed=None`,
+`progress=True`, `event_study=False`, `treated_units=None`, `n_pre=None`.
 
 **What it does not test:** placebo treatment is assigned at random, so the runs
 test inference (size, power) on the panel's error structure, not parallel trends.
+
+**Declared treated units (experimental):** when the treated units are known,
+pass `treated_units=[...]` (values of `unit`) with `n_pre=` (baseline periods
+per fit) and one adoption period. `cohort_periods=[P]` is still a period of the
+panel: the one that begins the last stretch as long as the planned campaign.
+Every other unit is a control, and each period where `n_pre` earlier periods
+and the post window fit is used once as a placebo adoption date (Doudchenko,
+Gilinson, Taylor & Wernerfelt 2019). One call runs two checks and
+`size_controlled` (and so `mde`) needs both: the placebo-date check (the
+declared units at every date; it reflects how that set behaved before
+treatment as well as inference, and is lenient, because dates sharing data
+count as dates / window length, so only a rejection rate well above `alpha`
+fails) and the random-units check (`n_simulations` draws of a placebo date and
+of as many units as were declared; it tests the standard errors at that number
+of treated units, and fails default standard errors when very few units are
+treated). `summary()` prints both rates, both thresholds and which check
+failed; that detail is not in `to_dict()` or `to_dataframe()` yet. `seed`
+fixes the random-units draws. `n_simulations` must be at least 81 at
+`alpha=0.05` (more at a smaller `alpha`). `mde` is the larger of the two
+directions (the effect detected whichever sign it has; a library choice,
+checked by really injecting it with each sign) and `mde_results` is empty;
+`power_se` and `power_ci` are NaN for the placebo-date cells. A history with
+fewer placebo dates than twice the window length is refused. Not yet supported
+there (`NotImplementedError`): several adoption periods, `event_study=True`,
+`lock()`, `PreTrendsPower` and `HonestDiD.power_by_M` on the result.
+`resample_units=True` is refused, and so is an estimator whose `cluster` names
+a column other than `unit`. Limit of the two checks: random units are typical
+sets, so declared units that differ from the others (more variable outcomes,
+say) can reject more often than either check shows, in particular with
+standard errors that are not robust to such differences. Everything pools the
+whole history, so it assumes the outcome behaves in the campaign as it did
+before: `summary()` also prints the MDE read from the more recent half of the
+scored placebo dates, and a large gap to the reported one means the history may not
+resemble the campaign period (diagnose the recent part of the panel then). The
+declared units are taken as given: if they were chosen by comparing candidate
+sets on the same history, the rates and the MDE are in-sample and optimistic,
+so choose on one part of the history and diagnose the chosen set on the rest. The mode is experimental: arguments, checks and
+reported fields may change in a later release.
+
+```python
+result = diagnose_design(
+    panel, outcome="sales", unit="market", time="week",
+    estimators=[CallawaySantAnna()],
+    cohort_periods=[101],                       # weeks 101-104 stand in for the campaign
+    treated_units=["A", "B", "C", "D", "E"],    # the markets that will be treated
+    n_pre=12, power=0.8, seed=1,
+)
+result.print_summary()
+```
 
 **Lock rerun:** with more than one estimator, `result.lock(label, data=panel)`
 reruns only the chosen estimator on the same panel with new placebo draws and
@@ -2609,8 +2660,8 @@ asymptotic inference with very few treated units) shows inflated power.
 non-zero `anticipation`, `vcov_type="conley"`, an estimator `alpha` different from `alpha`,
 DifferenceInDifferences / TwoWayFixedEffects under a staggered declaration, and
 the fit keywords `formula`, `survey_design`, `post_periods` and the column-role
-names, and (with the default `resample_units=True`) an estimator whose
-`cluster` names a column other than `unit`.
+names, and (when units are resampled, the default under random assignment) an
+estimator whose `cluster` names a column other than `unit`.
 
 ## Pre-Trends Power Analysis
 

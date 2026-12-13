@@ -412,6 +412,10 @@ Design Diagnosis
 
   Source of the diagnosand vocabulary (bias, RMSE, power, coverage) that ``diagnose_design`` reports.
 
+- **Doudchenko, N., Gilinson, D., Taylor, S., & Wernerfelt, N. (2019).** "Designing Experiments with Synthetic Controls." Working paper.
+
+  Undated working paper (2019 from citations in later work). Source of the placebo used when the treated units are declared (``diagnose_design(treated_units=...)``): a simulated launch date moved through the history of fixed units, with the false-positive rate and power counted over those dates. The size rule and the minimum detectable effect reported there are library choices; see ``docs/methodology/REGISTRY.md`` ``## DesignDiagnosis``.
+
 MMM Calibration Interop
 -----------------------
 
