@@ -127,3 +127,88 @@ def assert_quotes_in_rendered(
         f"seed) or the drift-test constants were updated without "
         f"updating the tutorial. Missing: {missing}"
     )
+
+
+def notebook_calls(nb_relpath: str, func_name: str) -> list:
+    """Return the keyword arguments of every call to ``func_name`` in the notebook's code.
+
+    Lets a drift test check that the notebook still builds its data the way the test
+    does: the test re-derives the numbers from its own call, so a changed generator
+    argument in the notebook (say ``dynamic_effects=True``) would otherwise pass while
+    the committed outputs went stale. Arguments are resolved statically: literals,
+    names bound to a literal (or a ``dict(...)`` of literals) earlier in the notebook,
+    ``**name`` for such a dict, and loop variables, reported as their iterable
+    (``"<range(12)>"``). Anything else is returned as its
+    source text in angle brackets, which no literal compares equal to.
+    """
+    import ast
+
+    nb = _read_notebook(nb_relpath)
+    trees = []
+    for cell in nb["cells"]:
+        if cell["cell_type"] != "code":
+            continue
+        src = cell["source"]
+        src = "".join(src) if isinstance(src, list) else src
+        trees.append(ast.parse(src))
+
+    constants: dict = {}
+    calls: list = []
+
+    def value(node):
+        if isinstance(node, ast.Name) and node.id in constants:
+            return constants[node.id]
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "dict"
+            and not node.args
+        ):
+            return {kw.arg: value(kw.value) for kw in node.keywords}
+        try:
+            return ast.literal_eval(node)
+        except ValueError:
+            return f"<{ast.unparse(node)}>"
+
+    class Visitor(ast.NodeVisitor):
+        # Visits statements in order, so each call sees the bindings made before it.
+        def visit_Assign(self, node):
+            self.visit(node.value)
+            if len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+                resolved = value(node.value)
+                if isinstance(resolved, str) and resolved.startswith("<"):
+                    constants.pop(node.targets[0].id, None)
+                else:
+                    constants[node.targets[0].id] = resolved
+
+        def visit_AnnAssign(self, node):
+            if node.value is not None:
+                self.visit_Assign(ast.Assign(targets=[node.target], value=node.value))
+
+        def visit_For(self, node):
+            # A loop variable is reported as its iterable, e.g. "<range(12)>".
+            self.visit(node.iter)
+            if isinstance(node.target, ast.Name):
+                constants[node.target.id] = f"<{ast.unparse(node.iter)}>"
+            for stmt in node.body + node.orelse:
+                self.visit(stmt)
+
+        def visit_Call(self, node):
+            name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
+            if name == func_name:
+                kwargs: dict = {}
+                for kw in node.keywords:
+                    if kw.arg is None:
+                        expanded = value(kw.value)
+                        if isinstance(expanded, dict):
+                            kwargs.update(expanded)
+                        else:
+                            kwargs["**"] = expanded
+                    else:
+                        kwargs[kw.arg] = value(kw.value)
+                calls.append(kwargs)
+            self.generic_visit(node)
+
+    for tree in trees:
+        Visitor().visit(tree)
+    return calls

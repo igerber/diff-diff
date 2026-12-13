@@ -36,6 +36,7 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
+from . import _input_boundary
 from ._base import BaseEstimator
 from ._rdrobust_port import (
     _covs_gamma,
@@ -511,6 +512,9 @@ class RDPlot(BaseEstimator):
         # parameters are outcome/running.
         outcome_col = outcome
         running_col = running
+        # Input contract (docs/input-contract.md): one shared entry check.
+        data = _input_boundary.check_inputs(data, owner=type(self).__name__, outcome=outcome)
+
         if covariates is not None:
             if isinstance(covariates, str):
                 # A bare string would iterate characters; fail closed.

@@ -72,6 +72,7 @@ from typing import Any, ClassVar, Dict, List, Literal, Optional, Tuple, Union, o
 import numpy as np
 import pandas as pd
 
+from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
 from diff_diff.aggregation import AggregationMixin, AggregationResult, resolve_inference_df
 from diff_diff.bootstrap_chunking import (
@@ -3193,6 +3194,9 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
         # ---- mode selection ----
         # The panel shape is the only selector (two distinct periods ->
         # "overall"; more -> "event_study"); there is no mode keyword.
+        # Input contract (docs/input-contract.md): one shared entry check.
+        data = _input_boundary.check_inputs(data, owner=type(self).__name__, outcome=outcome)
+
         mode = _infer_aggregate_mode(data, time_col)
 
         # ---- covariates= future-work trap (TODO L73) ----

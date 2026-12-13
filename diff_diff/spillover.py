@@ -32,6 +32,7 @@ import numpy as np
 import pandas as pd
 from scipy import sparse
 
+from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
 from diff_diff.conley import (
     _CONLEY_EARTH_RADIUS_KM,
@@ -2453,6 +2454,9 @@ class SpilloverDiD(BaseEstimator):
                 "combine with cluster=<col> for CR1 with the GMM correction. "
                 "Future PR may extend Wave D to the classical path."
             )
+
+        # Input contract (docs/input-contract.md): one shared entry check.
+        data = _input_boundary.check_inputs(data, owner=type(self).__name__, outcome=outcome)
 
         # Step 0: defensive copy so the caller's DataFrame is never mutated.
         data = data.copy(deep=False)

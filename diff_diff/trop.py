@@ -26,6 +26,7 @@ import pandas as pd
 
 logger = logging.getLogger(__name__)
 
+from diff_diff import _input_boundary
 from diff_diff._backend import (
     HAS_RUST_BACKEND,
     _rust_loocv_grid_search,
@@ -468,6 +469,9 @@ class TROP(TROPLocalMixin, TROPGlobalMixin, BaseEstimator):
             If required columns are missing or non-pweight survey design.
         """
         # Validate inputs
+        # Input contract (docs/input-contract.md): one shared entry check.
+        data = _input_boundary.check_inputs(data, owner=type(self).__name__, outcome=outcome)
+
         required_cols = [outcome, treatment, unit, time]
         missing = [c for c in required_cols if c not in data.columns]
         if missing:

@@ -31,6 +31,7 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
+from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
 from diff_diff.aggregation import AggregationKit
 from diff_diff.imputation_aggregation import (  # noqa: F401 (compat re-exports)
@@ -67,10 +68,14 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
     """
     Borusyak-Jaravel-Spiess (2024) imputation DiD estimator.
 
-    This is the efficient estimator for staggered Difference-in-Differences
-    under parallel trends. It produces shorter confidence intervals than
-    Callaway-Sant'Anna (~50% shorter) and Sun-Abraham (2-3.5x shorter)
-    under homogeneous treatment effects.
+    Unbiased for staggered Difference-in-Differences under parallel trends (in
+    all periods) and no anticipation, with unrestricted treatment-effect
+    heterogeneity, provided the untreated observations link every treated unit
+    and period (the fit does not detect every case in which they do not). For an
+    unweighted fit it is the efficient linear unbiased
+    estimator under spherical errors (equal variance, uncorrelated across units
+    and periods; Theorem 1); with ``survey_design=`` weights the untreated model
+    is fitted by weighted least squares and that result does not apply as stated.
 
     The estimation procedure:
     1. Run OLS on untreated observations to estimate unit + time fixed effects
@@ -329,6 +334,9 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
         user_cluster = None if self.cluster is False else self.cluster
 
         # Validate inputs
+        # Input contract (docs/input-contract.md): one shared entry check.
+        data = _input_boundary.check_inputs(data, owner=type(self).__name__, outcome=outcome)
+
         required_cols = [outcome, unit, time, first_treat]
         if covariates:
             required_cols.extend(covariates)

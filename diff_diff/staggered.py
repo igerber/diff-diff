@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 import pandas as pd
 
+from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
 from diff_diff.aggregation import (
     AggregationKit,
@@ -2072,6 +2073,9 @@ class CallawaySantAnna(
         # locally so it never reaches a column lookup ([M-080]).
         validate_cluster(self.cluster)
         user_cluster = None if self.cluster is False else self.cluster
+
+        # Input contract (docs/input-contract.md): one shared entry check.
+        data = _input_boundary.check_inputs(data, owner=type(self).__name__, outcome=outcome)
 
         # Cluster jackknife: the configurations it does not cover fail closed
         # before any estimation. ``_jackknife_data`` pins the caller's frame,

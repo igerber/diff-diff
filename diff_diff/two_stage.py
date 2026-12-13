@@ -18,7 +18,7 @@ References
 Gardner, J. (2022). Two-stage differences in differences.
     arXiv:2207.05943.
 Butts, K. & Gardner, J. (2022). did2s: Two-Stage
-    Difference-in-Differences. R Journal, 14(1), 162-173.
+    Difference-in-Differences. R Journal, 14(3), 162-173.
 """
 
 import dataclasses
@@ -30,6 +30,7 @@ import pandas as pd
 from scipy import sparse
 from scipy.sparse.linalg import factorized as sparse_factorized
 
+from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
 from diff_diff.aggregation import AggregationKit
 from diff_diff.conley import (
@@ -1320,7 +1321,7 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
     Gardner, J. (2022). Two-stage differences in differences.
         arXiv:2207.05943.
     Butts, K. & Gardner, J. (2022). did2s: Two-Stage
-        Difference-in-Differences. R Journal, 14(1), 162-173.
+        Difference-in-Differences. R Journal, 14(3), 162-173.
     """
 
     def __init__(
@@ -1424,6 +1425,9 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
         user_cluster = None if self.cluster is False else self.cluster
 
         # ---- Data validation ----
+        # Input contract (docs/input-contract.md): one shared entry check.
+        data = _input_boundary.check_inputs(data, owner=type(self).__name__, outcome=outcome)
+
         required_cols = [outcome, unit, time, first_treat]
         if covariates:
             required_cols.extend(covariates)

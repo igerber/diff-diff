@@ -3549,7 +3549,9 @@ the finite-dimensional `p_0` is handled by the variance correction below.
   simple aggregation's empty-post-treatment branch NaNs the overall ATT behind
   its own UserWarning; per-cell pre-treatment estimates stay reported.
 - Missing data: per-cell complete cases (see the weighting-split Note); the
-  paper does not address missing data.
+  paper does not address missing data. Outcome exclusions apply to
+  a native `float64` column; a missing or infinite value in a numeric outcome
+  column of another dtype raises `ValueError` at entry (input contract IC-01).
 
 **Reference implementation(s):**
 - Python (2-period anchor): `doubleml.DoubleMLDID` via
@@ -4893,6 +4895,7 @@ Q(λ) = Σ_{j,s: D_js=0} [τ̂_js^loocv(λ)]²
 
 *Standard errors:*
 - Block bootstrap preserving panel structure (Algorithm 3)
+- **Note:** Each bootstrap resample is refitted with the tuning parameters (`lambda_time`, `lambda_unit`, `lambda_nn`) selected by LOOCV on the original data; cross-validation is not repeated per resample, although Algorithm 3 recomputes the estimator, tuning included. The bootstrap interval is therefore conditional on the selected penalties and does not reflect tuning uncertainty (both `method="local"` and `method="global"`).
 
 *Edge cases:*
 - Rank selection: implicit via nuclear-norm soft-thresholding (paper Section 5.3 + Appendix); `TROPResults.effective_rank` reports the diagnostic. No discrete `rank_selection` constructor parameter (cv / ic / elbow) is exposed — earlier prose claiming "automatic via cross-validation, information criterion, or elbow" was an overclaim, corrected in the 2026-05-24 methodology-promotion PR. See the Requirements checklist Rank-selection bullet below.
@@ -5571,8 +5574,15 @@ per-side and comb chains.
   (off), and the `+1e-8` floor (rdbwselect.R:374-375).
 - **Deviation from R:** missing/non-numeric rows are dropped WITH a
   `UserWarning` naming the count (`fit()`), where R's `complete.cases`
-  filter drops silently (no-silent-failures policy). The private port
-  layer rejects non-finite inputs outright.
+  filter drops missing rows silently (no-silent-failures policy); R's filter
+  keeps infinite values, which this port drops with the same warning. This
+  covers rows with a missing or infinite outcome, a missing or non-numeric running or covariate
+  value, and (fuzzy) a missing or non-numeric take-up value. An outcome
+  column that is not numeric is refused with `TypeError` before any row is
+  dropped (input contract IC-02). A "missing outcome" here is a `NaN` in
+  a native `float64` column; a missing or infinite value in a numeric outcome column
+  of any other dtype is refused with `ValueError` (IC-01).
+  The private port layer rejects non-finite inputs outright.
 - **Deviation from R:** `b=` without `h=` is ignored WITH a warning
   (R ignores it silently). `h`+`b`+`rho` warns that rho takes precedence
   (R applies `b = h/rho` silently).
@@ -5867,10 +5877,16 @@ reports the selected pair alongside `J_IMSE`, `J_MV`, the implied scale
   `Inf`, and R crashes opaquely inside `seq()` on the zero jump. A clear
   `ValueError` naming the side is raised instead (>= 2 distinct running
   values per side required).
-- **Note (missing rows warned; deviation from R):** rows with missing or
-  non-numeric outcome/running/covariate values are dropped WITH a
-  `UserWarning` reporting the count (R's `complete.cases` drops silently) -
-  the same contract as `RegressionDiscontinuity.fit()`.
+- **Note (missing rows warned; deviation from R):** rows with a missing or
+  infinite outcome, or a missing or non-numeric running/covariate value, are
+  dropped WITH a `UserWarning` reporting the count (R's `complete.cases` drops
+  missing rows silently and keeps infinite values) - the same contract as
+  `RegressionDiscontinuity.fit()`. An outcome
+  column that is not numeric is refused with `TypeError` (input contract
+  IC-02). The outcome rows dropped above are those with `NaN` or `+/-inf` in
+  a native `float64` outcome column; in any other numeric outcome dtype
+  (`float32`, big-endian `float64`, nullable, Arrow, Sparse, `object`) a missing or infinite value raises
+  `ValueError` at entry instead (IC-01).
 - **Note (defensive warning, noncontinuous outcomes):** the
   spacings/concomitant selectors assume a CONTINUOUSLY distributed outcome
   (CCT 2015 Theorems 3-4; Remarks 1-2 route noncontinuous outcomes to the
@@ -6165,7 +6181,10 @@ where `Q1` is the R type-1 quantile - the paper's eq. (35)/(A.1) inf-based ceili
 
 *Edge cases:*
 - Empty cell -> `ValueError` (Assumption 5.1(ii)).
-- NA rows in used columns -> dropped with a counting `UserWarning`.
+- NA rows in used columns -> dropped with a counting `UserWarning`. For the
+  outcome this covers a `NaN` in a native `float64` column; a missing or infinite
+  value in a numeric outcome column of any other dtype is refused with
+  `ValueError` at entry (input contract IC-01).
 - Panel mode: duplicate (unit, period) rows -> `ValueError`; group indicator varying within unit -> `ValueError`; units missing a period -> dropped with `UserWarning` (matches qte's `makeBalancedPanel`).
 - `unit=` supplied with `panel=False` -> documented-ignore (qte `idname` precedent).
 - Requested quantiles at/outside the interior range -> NaN inference, finite points, one warning.
@@ -6244,7 +6263,11 @@ individuals stay in the estimand (their effects are zero under the assumptions).
   baseline, `tstar`, one post-date); missing cells, late entry, dropout,
   datetime/object/string/boolean/complex `time`, NaN identifiers/cells, and
   non-real binary columns all raise. Binary columns must have real numeric or
-  boolean dtype, with values 0/1; numeric strings are not coerced.
+  boolean dtype, with values 0/1; numeric strings are not coerced. The outcome
+  passes the shared input check first (input contract IC-01/IC-02): an
+  `object` outcome column holding only real numbers is converted to `float64`,
+  and a non-numeric outcome raises `TypeError`. The treatment column keeps the
+  rule above.
   Baseline survival and survival at `tstar` must be positive in both groups.
 - **Bootstrap validity:** independent individuals with arbitrary serial
   dependence within a history (Section 3.2); `n_bootstrap=0` gives point
