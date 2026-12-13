@@ -164,24 +164,6 @@ Plotting preserves stored intervals when selecting an existing structural
 reference explicitly. Selecting a different reference is unsupported because
 chained event studies retain their fitted cohort reference dates.
 
-Implementation and validation
------------------------------
-
-The methodology is specified in ``docs/methodology/chained-did-pseudocode.md``.
-The V01-V16 matrix and its scope are in ``chained-did-proposal.md``. The native
-qualification runner is ``benchmarks/python/validate_chained_did.py``; its
-manifest records source hashes, settings, analytic targets, failures and Monte
-Carlo uncertainty. ``benchmarks/R/benchmark_chained_did.R`` refuses an unmatched
-R/package environment and performs no installation. Reference agreement is
-not inferred from a missing or refused comparison.
-
-The current cdid 1.4.0.0 comparison passes eight fixtures and retains the known
-incomplete continuous-covariate criterion mismatch. A fresh ten-case sparse-grid
-rerun (2,000 replications per case) has no fit failures, but coverage 0.9395 and
-0.9345 in two cases falls below the encoded 0.94 bar (Monte Carlo SE about 0.005).
-The review-remediation record retains these failures and the precision cost;
-the revision does not claim that every coverage gate passed.
-
 .. autoclass:: diff_diff.ChainedDiD
    :no-index:
    :members:
@@ -198,19 +180,3 @@ Reference
 Bellégo, C., Benatia, D., and Dortet-Bernadet, V. (2025).
 "The chained difference-in-differences." *Journal of Econometrics*.
 https://doi.org/10.1016/j.jeconom.2024.105783
-
-Methodology and validation records
-----------------------------------
-
-.. toctree::
-   :maxdepth: 1
-
-   ../methodology/chained-did-proposal
-   ../methodology/chained-did-pseudocode
-   ../methodology/chained-did-validation
-   ../methodology/chained-did-validation-followup
-   ../methodology/chained-did-review-remediation
-   ../methodology/chained-did-oracle-diagnostic
-
-The fixed implementation specification is the `maintainer paper review <https://github.com/igerber/diff-diff/blob/ebe064b41e83d0d95a924c1e7dd0db8ebfc7a433/docs/methodology/papers/bellego-2025-review.md>`_
-and the `accepted policy comment <https://github.com/igerber/diff-diff/pull/887#issuecomment-7175894148>`_.

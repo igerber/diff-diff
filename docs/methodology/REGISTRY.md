@@ -16,6 +16,7 @@ This document provides the academic foundations and key implementation requireme
    - [TwoWayFixedEffects](#twowayfixedeffects)
 2. [Modern Staggered Estimators](#modern-staggered-estimators)
    - [CallawaySantAnna](#callawaysantanna)
+   - [ChainedDiD](#chaineddid)
    - [ChaisemartinDHaultfoeuille](#chaisemartindhaultfoeuille)
    - [ContinuousDiD](#continuousdid)
    - [SunAbraham](#sunabraham)
@@ -1472,6 +1473,60 @@ The multiplier bootstrap uses random weights w_i with E[w]=0 and Var(w)=1:
 - **Note (`summary(alpha=)` never recomputes stored inference, ledger row M-146):** `CallawaySantAnnaResults.summary`/`print_summary` — and the sibling staggered-family results classes (StaggeredTripleDiffResults, ChaisemartinDHaultfoeuilleResults, ImputationDiDResults, EfficientDiDResults, TwoStageDiDResults, StackedDiDResults, SunAbrahamResults) — reject an `alpha` different from the fit-time value via the shared `results_base._require_fit_alpha` guard (the DMLDiDResults/EventStudyResults precedent). Previously the requested alpha relabeled the confidence-interval header while the FIT-TIME stored intervals were printed — silent coverage mislabeling (bootstrap percentile intervals cannot be reconstructed from the SE at all); `alpha=0.0` was additionally swallowed by a falsy-`or` default and now raises. Re-fit at the desired alpha instead. The guard is now FAMILY-WIDE: the non-staggered summaries adopted it too (DiDResults incl. SpilloverDiDResults by inheritance, the since-removed MultiPeriodDiDResults, SyntheticDiDResults, TripleDifferenceResults, TROPResults, ContinuousDiDResults, SyntheticControlResults), closing the audit row this sentence used to track.
 - **Note (SyntheticControl summary-alpha posture):** `SyntheticControlResults.summary(alpha=)` applies the same guard although the class prints no alpha-based Wald interval (`se`/`t_stat`/`p_value`/`conf_int` NaN by design; the displayed Firpo-Possebom confidence set is keyed on its own stored `gamma`): the previously dead `alpha` parameter now raises on a non-fit value, with a class-accurate message, instead of silently doing nothing.
 - **Note (TROP summary-alpha posture):** `TROPResults.summary(alpha=)` applies the guard purely by the family-wide never-recompute contract - its stored interval is a t interval at the fit alpha around a bootstrap SE and WOULD be arithmetically reconstructible; the tailored error message states the uniform-contract rationale rather than a non-reconstructibility claim.
+---
+
+## ChainedDiD
+
+**Primary source:** Bellégo, C., Benatia, D. & Dortet-Bernadet, V. (2025). The chained difference-in-differences. *Journal of Econometrics*, 248, 105783. doi:10.1016/j.jeconom.2024.105783. Equation, assumption and page numbers in this section and in the paper review follow arXiv:2301.01085v4.
+
+Full maintainer paper review (equation-level detail, printed inconsistencies, gaps): `docs/methodology/papers/bellego-2025-review.md`.
+
+**Scope (experimental):** binary absorbing treatment, never-treated controls (`first_treat` 0 or `+inf`), zero anticipation, static complete covariates, parallel trends after treatment (PT-post), unbalanced panels in which units are observed at arbitrary subsets of dates.
+
+**Estimator:**
+- For each cohort `g` and each pair of stored dates `s < t`, the pair moment uses the cohort and never-treated units observed at both dates: the treated mean change minus the odds-weighted control mean change, `p/(1-p)` normalised to sum to one (the paper's two-step IPW estimator, p. 21, after the two `1/n` factors cancel).
+- Every supported pair of a cohort enters one stacked system. A design row has `+1` at `t`, `-1` at `s`, and the column of the cohort reference date `b_g` (the last stored date before `g`) dropped. Effects `theta(t) - theta(b_g)` are recovered with identity weighting through an SVD pseudoinverse.
+- A target is reported only when its contrast lies in the row space of the cohort's design; otherwise it is NaN with `skip_reason="unsupported_target"`. A minimum-norm coordinate is never reported as an effect.
+- Reported pre-period cells `(g, t)` with `t < b_g` are the direct `(t, b_g)` pair comparisons, sign-flipped; when that pair is not supported the cell is `unsupported_direct_pre_comparison`. Earlier parameters stay free in the recovery system, so PT-all is not imposed.
+- Overall `att` (`aggregate("simple")`) weights post-treatment cells by cohort mass over all registry units, as `CallawaySantAnna`'s simple aggregation does; `aggregate("event_study")` averages cells at exactly `t - g = e`.
+
+**Inference:** analytical only. Unit contributions are O(1/n); the covariance is their cross-product (HC0), or the CR1 cluster sum with `K/(K-1)` when `cluster` is set. Aggregates add the estimated cohort-share term.
+
+- **Note:** The paper's proposed estimator is optimal GMM; identity GMM is its named variant, and is what this implementation fits. The covariance `L Q'Q L'` (equivalently `L Cov(d_hat) L'` with `L` the recovery map, or the cross-product of recovered unit contributions) is derived for identity weighting in the paper review; the paper prints only the optimal-weighting variance. Identity weighting ignores pair precision, and no efficiency claim is made.
+- **Note:** Deviation from the paper: the propensity logit is fitted separately on each observed pair, using the cohort and never-treated units observed at both dates. The paper fits one logit per cohort on all cohort and never-treated units. The influence function is derived from the per-pair joint score equations (logit score and both normalised means, sign `psi^G - psi^C`, propensity Jacobian with the observed-pair weighted control mass); it is not the paper's printed cohort-score influence function.
+- **Note:** Sampling and missing data: units are iid draws (Assumption 8); outcomes may be missing under Missing Trends At Random (Assumption 9, Eq. 25: observation independent of the change and covariates within each cohort). The per-pair construction needs exactly this condition. No observation-probability or attrition correction is fitted, and the treatment IPW does not repair other attrition. A missing outcome marks the unit as unobserved at that date: its other rows stay in use, and the unit stays in the registry masses and cluster counts. This is a documented exception to IC-03 in `docs/input-contract.md`.
+- **Note:** Pair eligibility (a library choice; the paper sets no rule): a pair needs at least 20 observed units in each arm and a control effective sample size (`(sum w)^2 / sum w^2` of the odds weights) of at least 20. A pair whose propensity fit fails (a solver error or warning, a rank-deficient or constant covariate, or fitted probabilities at 0 or 1) is excluded. Excluded pairs keep their counts and reasons in `diagnostics["excluded_links"]`, and a warning reports pairs rejected by these rules or a failed fit; pairs with no treated or no control observation at both dates are recorded only. Low events per variable warns at `epv_threshold` (default 10). These thresholds do not qualify inference.
+- **Note:** Reference cells `(g, b_g)` carry effect 0 and NaN standard error and inference, matching `CallawaySantAnna` and the event-study container. With `cluster` set and fewer than two clusters, every standard error is NaN.
+- **Note:** Clustering, CR1 and normal pointwise intervals are library choices; the paper assumes iid units and describes multiplier-bootstrap inference. Every supplied unit counts toward `n_clusters`.
+- **Note:** The headline `att` follows the library's simple-aggregation convention (cell-mass weights over post-treatment cells, as `CallawaySantAnna`). It is not one of the paper's summary parameters `theta_S`, `theta_D` or `theta_C`, which can differ from it.
+- **Note:** A summary whose constituent cell is unsupported is NaN with the reason recorded; it is not renormalised over the remaining cells.
+- **Note:** Not implemented: optimal or precision-aware GMM weighting, simultaneous bands, the multiplier bootstrap, PT-all, not-yet-treated controls, outcome-regression and doubly robust moments, observation-probability corrections, anticipation, time-varying covariates and survey designs.
+- **Deviation from R:** cdid defaults to optimal weighting and fits a response-calibrated pair score; this implementation fits identity GMM and an unweighted per-pair logit. On incomplete continuous covariates the two scores differ, so that cdid fixture is a recorded mismatch. Cluster covariance applies the CR1 factor `K/(K-1)`, which the reference comparison reconciles explicitly.
+
+*Printed inconsistencies in arXiv v4* (review section "Printed Inconsistencies"; each disposition checked against the code):
+
+| Review item | Disposition |
+| --- | --- |
+| 1: Assumption 3 increment range | Post-treatment increments start at the reference-to-treatment link; no endpoint beyond the stored calendar. |
+| 2: influence-function sign/superscript | Treated contribution minus control contribution, including the control propensity correction. |
+| 3: propensity-correction denominator | Observed-pair weighted control mass in the joint score Jacobian. |
+| 4: bootstrap scaling | No bootstrap; contributions are O(1/n), so no further `n` factor. |
+| 5: band half-width | No simultaneous bands; pointwise half-width is the normal quantile times SE. |
+| 6: Table 2 reference | Each cohort is anchored at its preceding stored date. |
+| 7: Proposition 1 arithmetic | No efficiency claim or threshold is taken from the example. |
+| 8: `theta_D(e)` indexing | Cells at exactly `t - g = e`, including `e = 0`; cohort-share uncertainty retained. |
+| 9: assumption ranges | Only stored endpoint pairs; selection corrections out of scope. |
+| 10: not-yet-treated propensity conditioning | Not-yet-treated controls unsupported. |
+| 11: simulation population size | Not replicated. |
+| 12: simulation indexing | Not replicated. |
+| 13: summary bootstrap | No bootstrap; aggregate covariance includes the estimated-weight term. |
+| 14: selection-correction centring | Selection correction unsupported. |
+
+- **Validation:**
+  - Balanced panels: equal to `CallawaySantAnna(estimation_method="ipw", base_period="universal", control_group="never_treated")` to `1e-12` on cells, overall and event study, with and without covariates and clustering (`tests/test_methodology_chained_did.py`). Independent checks there cover the identity-recovery linear map and HC0 under sparse support, CR1 aggregation with the cohort-share term, and row-space support.
+  - R cdid 1.4.0.0 (commit 5f554b84): 8 of 9 fixtures agree to about `7e-15`; the incomplete continuous-covariate fixture differs by design (see Deviation from R). The pinned R outputs are re-checked on every test run (`tests/test_chained_did_reference.py`). The Docker image used was upgraded in place from an earlier cdid image and has not been rebuilt clean from `benchmarks/environments/chained_did/Dockerfile`.
+  - Contributor-run simulations, reported on PR #887 and not reproducible from the repository: a ten-case sparse-support grid at 2,000 replications gave pointwise coverage 0.9345-0.9585, with two cases below 0.94; keeping thin pairs in the 20/190 case raised the estimator SD to 0.094, against about 0.043 in comparable cases that exclude them. Tracked in `TODO.md`.
+
 ---
 
 ## ChaisemartinDHaultfoeuille
@@ -7392,11 +7447,11 @@ mde   = mde_0 * (1 + 1e-6), reported only if, with +mde and with -mde really inj
 
 **Reference Period Normalization**
 
-ChainedDiD event-study containers retain their fitted cohort references.
-Explicitly selecting an existing structural reference preserves stored intervals,
-including unavailable intervals. Selecting a different reference raises
-an error because the plotter cannot refit that inference. The general explicit
-normalisation behaviour below continues to apply to other producers.
+- **Note:** A `ChainedDiD` event-study container keeps its fitted cohort references.
+  Selecting that structural reference explicitly keeps the stored intervals, including
+  unavailable ones. Selecting a different reference raises, because the plotter cannot
+  refit ChainedDiD inference. The explicit normalisation described below applies to
+  every other producer.
 
 Normalization only occurs when `reference_period` is **explicitly specified** by the user:
 
@@ -8757,19 +8812,3 @@ estimator-focused:
 - **v1.2** (2026-03-24): Added Survey-Aware Bootstrap section (Phase 6)
 - **v1.1** (2026-03-20): Added Survey Data Support section
 - **v1.0** (2025-01-19): Initial registry with 12 estimators
-
-
-## ChainedDiD
-
-- **Reference:** Bellégo, Benatia and Dortet-Bernadet, doi:10.1016/j.jeconom.2024.105783.
-- **Implementation:** `chained_did.py` constructs all supported pairwise IPW moments and recovers supported post-treatment contrasts with identity GMM. `chained_did_results.py` retains original-unit contributions in the shared AggregationKit.
-- **Note:** Experimental restricted implementation: binary absorbing treatment, never-treated controls, zero anticipation, static complete covariates and PT-post. Earlier profile parameters remain unrestricted; reported pre-period cells are separate direct comparisons.
-- **Note:** Baseline sampling preserves the joint covariate/actual-change law within each cohort for every used pair; no conditional observation correction is fitted. Treatment IPW does not repair arbitrary attrition.
-- **Note:** Pairs require at least 20 observed units per arm and control ESS at least 20; excluded candidates and failed pair logits retain counts and reasons. Low EPV warns under the exposed epv_threshold. These thresholds do not qualify inference. Identity GMM ignores pair precision; sparse pairs can worsen precision and produce anti-conservative intervals.
-- **Note:** Mixed event-study diagnostic rows exclude structural reference identities; `get_aggregation_weights_df(level)` exposes constituent cohort/date weights and skip_reason. Per-cell values are plain dicts; the per-cell table uses effect and skip_reason.
-- **Note:** The full catalogue identity metric is retained. Support is a contrast row-space condition; minimum-norm coordinates are never reported as supported effects. No covariance inverse, regularisation or optimal-efficiency claim.
-- **Note:** Link contributions include the pair propensity-score Jacobian and both mean normalisations. Stored contributions are O(1/n); covariance is estimator-scale. Post-fit cohort-share uncertainty and shared controls remain in joint inference.
-- **Note:** Every supplied unit remains in registry masses and cluster counts. Missing-outcome rows retain dates/units. Summaries fail closed when a scheduled cell is unsupported, rather than renormalising to a different target.
-- **Note:** Deviation from the paper: the propensity logit is fitted separately on each observed pair, using the cohort and never-treated units observed at both dates. The paper's printed influence function corresponds to one fit per cohort on all cohort and never-treated units. The implemented influence function is derived from the per-pair joint score equations.
-- **Deviation from R:** Identity GMM is fixed rather than cdid's default optimal weighting. The per-pair unweighted logit differs from cdid's response-calibrated pair score, so the incomplete continuous-covariate fixture is a recorded mismatch. Cluster covariance applies the declared K/(K-1) CR1 factor, which the reference harness reconciles explicitly. Simultaneous bands, PT-all, NYT, OR/DR, observation corrections and survey designs are not implemented.
-- **Validation:** Current policy and fresh evidence are recorded in `chained-did-review-remediation.md#maintainer-target-revision-1-december-2026`; the results below are historical. Independent hand/stratum and multiplier-covariance tests; planned V01-V16 gates in `chained-did-proposal.md`. The Python qualification manifest records executed scenarios separately. The pinned R environment is now executed: eight fixtures agree, while incomplete continuous covariates use a different propensity-score criterion. Fresh qualification still misses four n=1,000 coverage limits; see `chained-did-validation-followup.md`. The same-panel Gaussian oracle diagnostic in `chained-did-oracle-diagnostic.md` separates covariance-estimation failure from precision loss; its successful design-weight prototype remains benchmark-only and does not qualify production inference.
