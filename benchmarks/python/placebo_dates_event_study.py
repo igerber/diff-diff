@@ -528,7 +528,7 @@ def summarize(cell, records, config):
         checks=checks,
         histories_with_surface=len(with_surface),
         histories_planned=len(planned),
-        planning_errors=[r["planning_error"] for r in with_surface if "planning_error" in r],
+        planning_errors=_planning_errors(records),
         n_dates=_mean([r["n_dates"] for r in with_surface]),
         n_effective=_mean([r["n_effective"] for r in with_surface]),
         lean=_mean([r["lean"] for r in with_surface]),
@@ -712,6 +712,18 @@ def _sensitivity_cell(rows, powered_ids, n_histories):
     no_failure = not any(entry["verdict"] == "fails" for entry in rows.values())
     enough = coverage >= max(n_histories / 2, MIN_HISTORIES)
     return bool(no_failure and enough), coverage
+
+
+def _planning_errors(records):
+    """Every planning exception of a cell: a whole history's, or one row's."""
+    errors = []
+    for i, r in enumerate(records):
+        if "planning_error" in r:
+            errors.append(dict(history=i, error=r["planning_error"]))
+        for row in r.get("sensitivity", []):
+            if "error" in row:
+                errors.append(dict(history=i, method=row["method"], M=row["M"], error=row["error"]))
+    return errors
 
 
 def _failed_row(method, m, exc):

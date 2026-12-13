@@ -740,8 +740,13 @@ class TestPlaceboDatesEventStudyScript:
         # A history whose planning failed still counts for the pre-test rate.
         assert samples["pretest"][0] == [0.3, 0.3, 0.3, 0.3]
         first = next(name for name in samples if name != "pretest")
-        # A later row that raised does not drop this row's complete history.
+        # A later row that raised does not drop this row's complete history,
+        # and its exception is reported.
         assert samples[first][0] == [0.1, 0.1]
+        errors = script._planning_errors(planned + [dict(planning_error="ValueError: x")])
+        method, m = script.SENSITIVITY_ROWS[1]
+        assert dict(history=4, method=method, M=m, error="ValueError: no draw") in errors
+        assert errors[-1] == dict(history=5, error="ValueError: x")
         assert samples[first][1] == script._effective_dates(60, script.WINDOW)
         for name, (rates, _) in samples.items():
             if name not in ("pretest", first):
