@@ -9,18 +9,17 @@ from __future__ import annotations
 import pytest
 
 from diff_diff import CallawaySantAnna, ImputationDiD, TwoStageDiD, generate_staggered_data
-from tests._tutorial_drift import assert_quotes_in_rendered
+from tests._tutorial_drift import assert_quotes_in_rendered, notebook_calls
 
 NB = "docs/tutorials/12_two_stage_did.ipynb"
 TRUE_ATT = 2.0
+DGP = dict(n_units=300, n_periods=10, treatment_effect=TRUE_ATT, dynamic_effects=False, seed=42)
 FIT = dict(outcome="outcome", unit="unit", time="period", first_treat="first_treat")
 
 
 @pytest.fixture(scope="module")
 def data():
-    return generate_staggered_data(
-        n_units=300, n_periods=10, treatment_effect=TRUE_ATT, dynamic_effects=False, seed=42
-    )
+    return generate_staggered_data(**DGP)
 
 
 @pytest.fixture(scope="module")
@@ -84,3 +83,9 @@ def test_anticipation(data):
     fit = TwoStageDiD(anticipation=1).fit(data, **FIT)
     assert fit.att == pytest.approx(1.674, abs=1e-3)
     assert_quotes_in_rendered(NB, ["ATT, one period anticipated: 1.674"])
+
+
+def test_notebook_builds_the_same_data():
+    # The numbers above are re-derived from the test's own panel; this keeps the
+    # notebook's generator call in step with it.
+    assert notebook_calls(NB, "generate_staggered_data") == [DGP]

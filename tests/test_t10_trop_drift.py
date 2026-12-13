@@ -11,7 +11,7 @@ from __future__ import annotations
 import pytest
 
 from diff_diff import TROP, DifferenceInDifferences, SyntheticDiD, generate_factor_data
-from tests._tutorial_drift import assert_quotes_in_rendered
+from tests._tutorial_drift import assert_quotes_in_rendered, notebook_calls
 
 NB = "docs/tutorials/10_trop.ipynb"
 TRUE_ATT = 2.0
@@ -108,3 +108,12 @@ def test_rendered_numbers():
             "global     2.036",
         ],
     )
+
+
+def test_notebook_builds_the_same_data():
+    # The numbers above are re-derived from the test's own panel; this keeps the
+    # notebook's generator call in step with it.
+    assert notebook_calls(NB, "generate_factor_data") == [
+        dict(seed=42, **DESIGN),
+        dict(seed="<seed>", **DESIGN),
+    ]

@@ -10,18 +10,17 @@ import numpy as np
 import pytest
 
 from diff_diff import CallawaySantAnna, ImputationDiD, SunAbraham, generate_staggered_data
-from tests._tutorial_drift import assert_quotes_in_rendered
+from tests._tutorial_drift import assert_quotes_in_rendered, notebook_calls
 
 NB = "docs/tutorials/11_imputation_did.ipynb"
 TRUE_ATT = 2.0
+DGP = dict(n_units=300, n_periods=10, treatment_effect=TRUE_ATT, dynamic_effects=False, seed=42)
 FIT = dict(outcome="outcome", unit="unit", time="period", first_treat="first_treat")
 
 
 @pytest.fixture(scope="module")
 def data():
-    return generate_staggered_data(
-        n_units=300, n_periods=10, treatment_effect=TRUE_ATT, dynamic_effects=False, seed=42
-    )
+    return generate_staggered_data(**DGP)
 
 
 @pytest.fixture(scope="module")
@@ -104,3 +103,9 @@ def test_aux_partition_moves_only_the_se(data):
     atts = [f.att for f in fits.values()]
     assert max(atts) - min(atts) < 1e-12
     assert abs(fits["horizon"].se - fits["cohort_horizon"].se) < 5e-4
+
+
+def test_notebook_builds_the_same_data():
+    # The numbers above are re-derived from the test's own panel; this keeps the
+    # notebook's generator call in step with it.
+    assert notebook_calls(NB, "generate_staggered_data") == [DGP]

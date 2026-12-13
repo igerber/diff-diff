@@ -127,3 +127,73 @@ def assert_quotes_in_rendered(
         f"seed) or the drift-test constants were updated without "
         f"updating the tutorial. Missing: {missing}"
     )
+
+
+def notebook_calls(nb_relpath: str, func_name: str) -> list:
+    """Return the keyword arguments of every call to ``func_name`` in the notebook's code.
+
+    Lets a drift test check that the notebook still builds its data the way the test
+    does: the test re-derives the numbers from its own call, so a changed generator
+    argument in the notebook (say ``dynamic_effects=True``) would otherwise pass while
+    the committed outputs went stale. Arguments are resolved statically: literals,
+    names bound to a literal (or a ``dict(...)`` of literals) at the top level of a
+    code cell, and ``**name`` for such a dict. Anything else is returned as its
+    source text in angle brackets, which no literal compares equal to.
+    """
+    import ast
+
+    nb = _read_notebook(nb_relpath)
+    trees = []
+    for cell in nb["cells"]:
+        if cell["cell_type"] != "code":
+            continue
+        src = cell["source"]
+        src = "".join(src) if isinstance(src, list) else src
+        trees.append(ast.parse(src))
+
+    constants: dict = {}
+
+    def value(node):
+        if isinstance(node, ast.Name) and node.id in constants:
+            return constants[node.id]
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "dict"
+            and not node.args
+        ):
+            return {kw.arg: value(kw.value) for kw in node.keywords}
+        try:
+            return ast.literal_eval(node)
+        except ValueError:
+            return f"<{ast.unparse(node)}>"
+
+    calls = []
+    for tree in trees:
+        for stmt in tree.body:
+            if (
+                isinstance(stmt, ast.Assign)
+                and len(stmt.targets) == 1
+                and isinstance(stmt.targets[0], ast.Name)
+            ):
+                resolved = value(stmt.value)
+                if not (isinstance(resolved, str) and resolved.startswith("<")):
+                    constants[stmt.targets[0].id] = resolved
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
+            if name != func_name:
+                continue
+            kwargs: dict = {}
+            for kw in node.keywords:
+                if kw.arg is None:
+                    expanded = value(kw.value)
+                    if isinstance(expanded, dict):
+                        kwargs.update(expanded)
+                    else:
+                        kwargs["**"] = expanded
+                else:
+                    kwargs[kw.arg] = value(kw.value)
+            calls.append(kwargs)
+    return calls

@@ -47,4 +47,8 @@
 
 ### Testing
 - Drift tests for tutorials 10 to 15 and `16_wooldridge_etwfe`; their entries leave
-  the tutorial-conventions ratchet.
+  the tutorial-conventions ratchet. Each also checks that the notebook still calls its
+  data generator with the test's arguments (new helper `notebook_calls` in
+  `tests/_tutorial_drift.py`). Tutorial 16's real-data checks load the committed,
+  checksum-matched `mpdta` file through the loader, so they run offline, and a test
+  runs its real-data cells on the synthetic fallback and asserts they fit nothing.

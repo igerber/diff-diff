@@ -12,26 +12,27 @@ import numpy as np
 import pytest
 
 from diff_diff import CallawaySantAnna, ContinuousDiD, generate_continuous_did_data
-from tests._tutorial_drift import assert_quotes_in_rendered
+from tests._tutorial_drift import assert_quotes_in_rendered, notebook_calls
 
 NB = "docs/tutorials/14_continuous_did.ipynb"
 FIT = dict(outcome="outcome", unit="unit", time="period", first_treat="first_treat", dose="dose")
 BINARY = dict(outcome="outcome", unit="unit", time="period", first_treat="first_treat")
 
 
+SETTINGS: Dict[str, Any] = dict(
+    n_units=500,
+    n_periods=4,
+    cohort_periods=[2],
+    never_treated_frac=0.3,
+    att_function="linear",
+    att_intercept=1.0,
+    att_slope=2.0,
+    seed=42,
+)
+
+
 def panel(**kwargs):
-    settings: Dict[str, Any] = dict(
-        n_units=500,
-        n_periods=4,
-        cohort_periods=[2],
-        never_treated_frac=0.3,
-        att_function="linear",
-        att_intercept=1.0,
-        att_slope=2.0,
-        seed=42,
-    )
-    settings.update(kwargs)
-    return generate_continuous_did_data(**settings)
+    return generate_continuous_did_data(**dict(SETTINGS, **kwargs))
 
 
 @pytest.fixture(scope="module")
@@ -130,3 +131,13 @@ def test_binary_comparison(results, data, two_cohorts):
     assert continuous_two.att == pytest.approx(4.707, abs=5e-4)
     assert binary_two.att == pytest.approx(4.674, abs=5e-4)
     assert_quotes_in_rendered(NB, ["4.71 against 4.67"])
+
+
+def test_notebook_builds_the_same_data():
+    # The numbers above are re-derived from the test's own panel; this keeps the
+    # notebook's generator call in step with it.
+    assert notebook_calls(NB, "generate_continuous_did_data") == [
+        SETTINGS,
+        dict(SETTINGS, n_periods=6, cohort_periods=[3, 5]),
+        dict(SETTINGS, att_function="log"),
+    ]

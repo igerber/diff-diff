@@ -7,26 +7,30 @@ checks the numbers the prose quotes against the committed outputs.
 
 from __future__ import annotations
 
+import io
+import json
 import warnings
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 import numpy as np
 import pandas as pd
 import pytest
 
 from diff_diff import CallawaySantAnna, WooldridgeDiD, generate_staggered_data, load_mpdta
-from tests._tutorial_drift import assert_quotes_in_rendered
+from tests._tutorial_drift import assert_quotes_in_rendered, notebook_calls
 
 NB = "docs/tutorials/16_wooldridge_etwfe.ipynb"
 TRUE_ATT = 2.0
+DGP = dict(n_units=300, n_periods=10, treatment_effect=TRUE_ATT, dynamic_effects=False, seed=42)
 FIT = dict(outcome="outcome", unit="unit", time="period", first_treat="first_treat")
 MPDTA = dict(outcome="lemp", unit="countyreal", time="year", first_treat="first_treat")
 
 
 @pytest.fixture(scope="module")
 def data():
-    return generate_staggered_data(
-        n_units=300, n_periods=10, treatment_effect=TRUE_ATT, dynamic_effects=False, seed=42
-    )
+    return generate_staggered_data(**DGP)
 
 
 @pytest.fixture(scope="module")
@@ -40,12 +44,24 @@ def results_never(data):
 
 
 @pytest.fixture(scope="module")
-def mpdta():
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        frame = load_mpdta()
-    if frame.attrs.get("source") != "callaway_santanna_mpdta":
-        pytest.skip("canonical mpdta data not available")
+def mpdta(tmp_path_factory):
+    # Feed the committed canonical CSV (its digest is the loader's pin) through the
+    # loader, so the real-data checks run offline too.
+    import diff_diff.datasets as datasets_mod
+
+    fixture = Path(__file__).resolve().parents[1] / "benchmarks/data/real/mpdta.csv"
+    if not fixture.exists():
+        pytest.skip("benchmarks/data/real/mpdta.csv not available")
+    response = MagicMock()
+    response.__enter__ = lambda self: self
+    response.__exit__ = lambda self, *a: False
+    response.read.return_value = fixture.read_bytes()
+    with (
+        patch.object(datasets_mod, "_CACHE_DIR", tmp_path_factory.mktemp("cache")),
+        patch("diff_diff.datasets.urlopen", return_value=response),
+    ):
+        frame = load_mpdta(force_download=True)
+    assert frame.attrs["source"] == "callaway_santanna_mpdta"
     return frame
 
 
@@ -151,3 +167,32 @@ def test_mpdta(mpdta):
     assert_quotes_in_rendered(
         NB, ["-0.048 (SE 0.013)", "from 0.013\nto 0.019", "[-0.087, -0.009] over 29 states"]
     )
+
+
+def test_notebook_builds_the_same_data():
+    # The numbers above are re-derived from the test's own panel; this keeps the
+    # notebook's generator call in step with it.
+    assert notebook_calls(NB, "generate_staggered_data") == [DGP]
+
+
+def test_real_data_cells_skip_on_synthetic_fallback():
+    # Without the canonical data the loader returns a marked synthetic panel; the
+    # real-data cells must say so and fit nothing.
+    import diff_diff.datasets as datasets_mod
+
+    nb = json.loads((Path(__file__).resolve().parents[1] / NB).read_text())
+    cells = ["".join(c["source"]) for c in nb["cells"] if c["cell_type"] == "code"]
+    start = next(i for i, c in enumerate(cells) if c.startswith("mpdta = load_mpdta()"))
+    real = [c for c in cells[start:] if "mpdta" in c]
+    assert len(real) == 4
+
+    fallback = datasets_mod._construct_mpdta_data()
+    fallback.attrs["source"] = "synthetic_fallback"
+    estimator = MagicMock(side_effect=AssertionError("fitted on synthetic data"))
+    namespace = {"load_mpdta": lambda: fallback.copy(), "WooldridgeDiD": estimator}
+    out = io.StringIO()
+    with redirect_stdout(out):
+        for cell in real:
+            exec(cell, namespace)
+    assert "skipping the real-data fits" in out.getvalue()
+    estimator.assert_not_called()
