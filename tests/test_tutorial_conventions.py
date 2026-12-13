@@ -118,14 +118,14 @@ _EM_DASH = "—"
 # Rules each notebook violated when the guard was introduced. See the module
 # docstring: entries are deleted as notebooks are repaired, never added.
 KNOWN_VIOLATIONS: Dict[str, FrozenSet[str]] = {
-    "16_survey_did": frozenset({REMOVED_NAME, JARGON, EM_DASH, MATPLOTLIB_GUARD, DRIFT_TEST}),
+    "16_survey_did": frozenset({EM_DASH, MATPLOTLIB_GUARD, DRIFT_TEST}),
     "17_brand_awareness_survey": frozenset({EM_DASH, MATPLOTLIB_GUARD, DRIFT_TEST}),
     "18_geo_experiments": frozenset({EM_DASH, DRIFT_TEST}),
-    "19_dcdh_marketing_pulse": frozenset({EXECUTED, JARGON}),
+    "19_dcdh_marketing_pulse": frozenset({EXECUTED}),
     "20_had_brand_campaign": frozenset({EXECUTED, MATPLOTLIB_GUARD}),
-    "21_had_pretest_workflow": frozenset({JARGON, EM_DASH}),
-    "22_had_survey_design": frozenset({EXECUTED, JARGON, EM_DASH, MATPLOTLIB_GUARD}),
-    "23_spillover_tva": frozenset({EXECUTED, JARGON, EM_DASH}),
+    "21_had_pretest_workflow": frozenset({EM_DASH}),
+    "22_had_survey_design": frozenset({EXECUTED, EM_DASH, MATPLOTLIB_GUARD}),
+    "23_spillover_tva": frozenset({EXECUTED, EM_DASH}),
     "25_synthetic_control_policy": frozenset({EM_DASH}),
     "26_composition_drift_calibration": frozenset({MATPLOTLIB_GUARD}),
     "32_dml_did": frozenset({REMOVED_NAME, EM_DASH}),
@@ -569,12 +569,29 @@ class TestRules:
         assert check_jargon(_nb(_md(text)))
 
     @pytest.mark.parametrize(
+        "text, label",
+        [
+            ("see DEFERRED.md", "tracking-file pointer"),
+            ("details in docs/survey-roadmap.md", "unpublished roadmap pointer"),
+            ("see docs/dev-status.md", "unpublished page"),
+            ("the class at the 4.0 cut", "release-program name"),
+            ("the default as of `3.7.0` is unit", "inline release history"),
+            ("the class was removed in `4.0`", "removal history"),
+        ],
+    )
+    def test_jargon_rule_labels(self, text, label):
+        findings = check_jargon(_nb(_md(text)))
+        assert any(f.split(": ", 1)[1].startswith(label + " (") for f in findings), findings
+
+    @pytest.mark.parametrize(
         "text",
         [
             "the M-estimator and ATT-012 are fine",
             "a two-phase rollout; a wave of adoption",
             "run `python script.py` and read model.py for details",
             "PR is short for parallel trends here",
+            "Outliers were removed at 3.5 standard deviations",
+            "Since 0.25 lies inside the interval, the test does not reject",
         ],
     )
     def test_jargon_quiet(self, text):
