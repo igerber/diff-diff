@@ -1,13 +1,17 @@
 """Independent algebraic checks of chained DiD estimating equations."""
 
+import warnings
+from itertools import combinations
+
 import numpy as np
 import pandas as pd
 import pytest
 from scipy.optimize import root
 from scipy.special import expit
 
-from diff_diff import ChainedDiD
+from diff_diff import CallawaySantAnna, ChainedDiD
 from diff_diff.bootstrap_chunking import iter_weight_blocks
+from tests.conftest import assert_nan_inference
 
 
 def binary_covariate_panel():
@@ -236,3 +240,185 @@ def test_overidentified_catalogue_matches_independent_graph_laplacian_solution()
     np.testing.assert_allclose(
         result.vcov[np.ix_(columns, columns)], (expected_q.T @ expected_q)[1:, 1:], atol=1e-12
     )
+
+
+# ---------------------------------------------------------------------------
+# Independent oracles (kept from the removed benchmark diagnostics, inlined)
+# ---------------------------------------------------------------------------
+
+
+def staggered_panel(seed=1, n=1500):
+    """Balanced staggered panel, dates 1..6, cohorts {0,3,4,5}, static x1."""
+    rng = np.random.default_rng(seed)
+    t = np.arange(1, 7)
+    g = rng.choice([0, 3, 4, 5], n)
+    x1 = rng.normal(size=n)
+    a = rng.normal(size=n)
+    treated = (t[None, :] >= g[:, None]) & (g[:, None] > 0)
+    y = a[:, None] + 0.5 * t + 0.3 * x1[:, None] * t + treated + rng.normal(size=(n, 6))
+    return pd.DataFrame(
+        {
+            "id": np.repeat(np.arange(n), 6),
+            "t": np.tile(t, n),
+            "g": np.repeat(g, 6),
+            "x1": np.repeat(x1, 6),
+            "cl": np.repeat(np.arange(n) % 50, 6),
+            "y": y.ravel(),
+        }
+    )
+
+
+@pytest.mark.parametrize("covariates", [None, ["x1"]])
+@pytest.mark.parametrize("cluster", [None, "cl"])
+def test_balanced_panel_equals_callaway_santanna_ipw_with_universal_base(covariates, cluster):
+    data = staggered_panel()
+    chained = ChainedDiD(cluster=cluster).fit(data, "y", "id", "t", "g", covariates=covariates)
+    cs = CallawaySantAnna(
+        estimation_method="ipw",
+        base_period="universal",
+        control_group="never_treated",
+        cluster=cluster,
+    ).fit(data, "y", "id", "t", "g", covariates=covariates)
+    references = {(g, g - 1) for g in (3, 4, 5)}
+    for key, cell in chained.group_time_effects.items():
+        if key in references:
+            continue
+        other = cs.group_time_effects[key]
+        np.testing.assert_allclose(cell["effect"], other["effect"], rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(cell["se"], other["se"], rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose([chained.att, chained.se], [cs.att, cs.se], rtol=1e-12, atol=1e-12)
+    ours = chained.aggregate("event_study").to_dataframe().set_index("event_time")
+    theirs = cs.aggregate("event_study").to_dataframe().set_index("event_time")
+    estimated = ours.index[~ours.is_reference.astype(bool)]
+    np.testing.assert_allclose(
+        ours.loc[estimated, ["att", "se"]].to_numpy(),
+        theirs.loc[estimated, ["att", "se"]].to_numpy(),
+        rtol=1e-12,
+        atol=1e-12,
+    )
+
+
+def sparse_panel(n, sparse_treated, seed, sparse_controls=19):
+    """Cohorts 0/3 at dates 2 and 3; the first units per arm also have date 1."""
+    rng = np.random.default_rng(seed)
+    rows = []
+    for i in range(n):
+        g = 3 if i % 2 else 0
+        intercept = rng.normal()
+        sparse = i // 2 < (sparse_treated if g else sparse_controls)
+        for t in (1, 2, 3, 4):
+            if (t == 1 and not sparse) or (t == 4 and sparse and sparse_treated > 0):
+                continue
+            rows.append((i, t, g, intercept + t + rng.normal() + float(g > 0 and t >= g)))
+    return pd.DataFrame(rows, columns=["id", "t", "g", "y"])
+
+
+def identity_recovery_oracle(data):
+    """Independent identity-GMM recovery of ATT(3,3) and its HC0 variance.
+
+    Builds the unweighted difference-in-mean-change pairs that pass the 20-unit
+    rule, the anchored design matrix, and the minimum-norm linear map, without
+    any ChainedDiD code.
+    """
+    units = data.id.drop_duplicates().to_numpy()
+    times = sorted(data.t.unique())
+    y = data.pivot(index="id", columns="t", values="y").reindex(index=units, columns=times)
+    y = y.to_numpy()
+    treated = data.drop_duplicates("id").set_index("id").loc[units, "g"].to_numpy() == 3
+    columns = [t for t in times if t != 2]
+    rows, estimates, contributions = [], [], []
+    for s, t in combinations(range(len(times)), 2):
+        observed = np.isfinite(y[:, s]) & np.isfinite(y[:, t])
+        target, control = observed & treated, observed & ~treated
+        if min(target.sum(), control.sum()) < 20:
+            continue
+        delta = y[:, t] - y[:, s]
+        mt, mc = delta[target].mean(), delta[control].mean()
+        q = np.zeros(len(units))
+        q[target] = (delta[target] - mt) / target.sum()
+        q[control] = -(delta[control] - mc) / control.sum()
+        rows.append([float(u == times[t]) - float(u == times[s]) for u in columns])
+        estimates.append(mt - mc)
+        contributions.append(q)
+    loading = np.array([float(t == 3) for t in columns]) @ np.linalg.pinv(np.array(rows))
+    q = np.column_stack(contributions) @ loading
+    return float(loading @ np.array(estimates)), float(q @ q)
+
+
+@pytest.mark.parametrize("n,k,c", [(400, 0, 19), (400, 1, 19), (400, 2, 19), (4000, 50, 190)])
+def test_independent_linear_map_matches_native_point_and_hc0_under_sparse_support(n, k, c):
+    data = sparse_panel(n, k, 123, c)
+    point, variance = identity_recovery_oracle(data)
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="ChainedDiD:", category=UserWarning)
+        cell = ChainedDiD().fit(data, "y", "id", "t", "g").group_time_effects[3, 3]
+    assert abs(cell["effect"] - point) < 1e-11
+    assert abs(cell["se"] ** 2 - variance) < 1e-11
+
+
+def test_target_outside_the_pair_row_space_is_reported_unavailable():
+    data = pd.DataFrame(
+        [
+            (i, t, 3 if i < 20 else 0, (i + 1) * t + (i < 20 and t >= 3))
+            for i in range(40)
+            for t in (1, 2, 3)
+        ],
+        columns=["id", "t", "g", "y"],
+    )
+    data.loc[data.t == 3, "y"] = np.nan
+    cell = ChainedDiD().fit(data, "y", "id", "t", "g").group_time_effects[3, 3]
+    assert cell["skip_reason"] == "unsupported_target"
+    assert np.isnan(cell["effect"]) and np.isnan(cell["se"])
+    assert_nan_inference(cell)
+
+
+def two_cohort_cluster_panel(seed=42, n=600, clusters=30):
+    """Two treated cohorts with different effects; cohorts drawn independently of clusters."""
+    rng = np.random.default_rng(seed)
+    g = rng.choice([0, 2, 3], n)
+    cl = rng.integers(0, clusters, n)
+    t = np.arange(1, 5)
+    effect = np.where(g == 2, 1.0, 3.0)[:, None] * ((t[None, :] >= g[:, None]) & (g[:, None] > 0))
+    y = rng.normal(size=(n, 1)) + 0.5 * t + effect + rng.normal(size=(n, 4))
+    y[rng.random((n, 4)) < 0.25] = np.nan
+    return pd.DataFrame(
+        {
+            "id": np.repeat(np.arange(n), 4),
+            "t": np.tile(t, n),
+            "g": np.repeat(g, 4),
+            "cl": np.repeat(cl, 4),
+            "y": y.ravel(),
+        }
+    )
+
+
+def test_cluster_aggregation_matches_independent_cohort_share_influence():
+    data = two_cohort_cluster_panel()
+    native = ChainedDiD(cluster="cl").fit(data, "y", "id", "t", "g")
+    registry = data.drop_duplicates("id")
+    membership, labels = registry.g.to_numpy(), registry.cl.to_numpy()
+    keys = [k for k in native.group_time_effects if k[1] >= k[0]]
+    effects = np.array([native.group_time_effects[k]["effect"] for k in keys])
+    indicators = np.column_stack([membership == g for g, _ in keys]).astype(float)
+    mass = indicators.sum(axis=0)
+    weights = mass / mass.sum()
+    estimate = weights @ effects
+    q = dict(zip(native.vcov_index, native.influence_functions.T))
+    share = indicators @ (effects - estimate) / mass.sum()
+    contribution = np.column_stack([q[k] for k in keys]) @ weights + share
+    codes, unique = pd.factorize(labels)
+    sums, share_sums = np.zeros(len(unique)), np.zeros(len(unique))
+    np.add.at(sums, codes, contribution)
+    np.add.at(share_sums, codes, share)
+    # The fixture must make the cohort-share term matter within clusters.
+    assert np.abs(share_sums).max() > 1e-3
+    se = np.sqrt(len(unique) / (len(unique) - 1) * sums @ sums)
+    assert native.att == pytest.approx(estimate, rel=1e-12)
+    assert native.se == pytest.approx(se, rel=1e-10)
+
+
+def test_single_cluster_leaves_every_cell_without_inference():
+    data = staggered_panel(n=400).assign(one=0)
+    result = ChainedDiD(cluster="one").fit(data, "y", "id", "t", "g")
+    for cell in result.group_time_effects.values():
+        assert np.isnan(cell["se"])

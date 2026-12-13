@@ -12,10 +12,10 @@ import pandas as pd
 from scipy.optimize import root
 from scipy.special import expit
 
-from benchmarks.python.validate_chained_did import generate_data
 from diff_diff import ChainedDiD
 
 IMAGE = "diff-diff-cdid-reference:1.4.0.0"
+FROZEN_REFERENCE = Path("benchmarks/data/chained_did/reference-validation-1.4.0.0.json")
 
 
 def validate_environment(expected, actual):
@@ -139,6 +139,58 @@ def rotating(windows=((0, 1), (1, 2), (2, 3))):
     return data
 
 
+def generate_data(n: int, observation: str, seed: int, *, clusters: int = 0) -> tuple:
+    """Generate the two-cohort reference fixtures (binary X, AR(.5) errors).
+
+    Cohort probabilities at each X are proportional to (1, exp(-.2+.7X),
+    exp(-.4-.4X)). Untreated changes are linear in X, with a pre-reference
+    cohort jump. Cohort 2 effects are (t-1)*(1+.5X), cohort 3 effects
+    (t-2)*(1.5+.5X). The draw order is fixed: the frozen reference records pin
+    each fixture by its CSV hash.
+    """
+    if observation not in ("balanced", "rotating", "intermittent", "cohort_dependent"):
+        raise ValueError("Unknown observation design")
+    rng = np.random.default_rng(seed)
+    x = rng.choice(np.array([0.0, 1.0]), n)
+    utilities = np.column_stack([np.ones(n), np.exp(-0.2 + 0.7 * x), np.exp(-0.4 - 0.4 * x)])
+    prob = utilities / utilities.sum(axis=1)[:, None]
+    group_index = (rng.random(n)[:, None] > np.cumsum(prob, axis=1)).sum(axis=1)
+    cohort = np.array([0, 2, 3])[group_index]
+    t = np.arange(5)
+    error = rng.normal(size=(n, 5))
+    for j in range(1, 5):
+        error[:, j] = 0.5 * error[:, j - 1] + np.sqrt(0.75) * error[:, j]
+    cluster_ids = np.arange(n) % clusters if clusters else np.arange(n)
+    if clusters:
+        error += rng.normal(size=(clusters, 5))[cluster_ids]
+    y = rng.normal(scale=2, size=(n, 1)) + 0.5 * t + 0.4 * x[:, None] * t + error
+    for g, base_effect in ((2, 1), (3, 1.5)):
+        member = cohort == g
+        y[member] += 2 * (t >= g - 1)
+        y[member] += np.maximum(t - g + 1, 0) * (base_effect + 0.5 * x[member, None])
+    observed = np.ones((n, 5), dtype=bool)
+    if observation in ("rotating", "cohort_dependent"):
+        if observation == "rotating":
+            window = rng.integers(0, 4, n)
+        else:
+            rates = np.array([[0.4, 0.3, 0.2, 0.1], [0.1, 0.2, 0.3, 0.4], [0.25, 0.25, 0.25, 0.25]])
+            window = (rng.random(n)[:, None] > np.cumsum(rates[group_index], axis=1)).sum(axis=1)
+        observed = (t[None, :] == window[:, None]) | (t[None, :] == window[:, None] + 1)
+    elif observation == "intermittent":
+        observed = rng.random((n, 5)) < 0.7
+    data = pd.DataFrame(
+        {
+            "id": np.repeat(np.arange(n), 5),
+            "t": np.tile(t, n),
+            "g": np.repeat(cohort, 5),
+            "x": np.repeat(x, 5),
+            "y": np.where(observed, y, np.nan).ravel(),
+            "cluster": np.repeat(cluster_ids, 5),
+        }
+    )
+    return data, None
+
+
 def fixtures():
     result = {
         "rotating": rotating(),
@@ -256,11 +308,14 @@ def main():
     parser.add_argument(
         "--output",
         type=Path,
-        default=Path("benchmarks/data/chained_did/reference-validation-1.4.0.0.json"),
+        required=True,
+        help="Report path. The committed reference record is refused.",
     )
     parser.add_argument("--workspace", type=Path, required=True)
     args = parser.parse_args()
     root = Path.cwd().resolve()
+    if args.output.resolve() == (root / FROZEN_REFERENCE).resolve():
+        parser.error("--output must not overwrite the committed reference record")
     args.workspace.mkdir(parents=True, exist_ok=True)
     work = args.workspace.resolve()
     script = root / "benchmarks/R/benchmark_chained_did.R"
@@ -297,7 +352,6 @@ def main():
             for p in [
                 script,
                 probe,
-                root / "benchmarks/python/validate_chained_did.py",
                 root / "diff_diff/chained_did.py",
                 root / "diff_diff/chained_did_results.py",
                 Path(__file__).resolve(),
