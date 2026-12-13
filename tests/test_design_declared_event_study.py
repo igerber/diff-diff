@@ -601,6 +601,7 @@ class TestCountedPlanning:
         tiny_curve = dataclasses.replace(curve, mdv=4e-05, M_values=curve.M_values * 1e-4)
         assert "4e-05" in tiny_curve.summary() and "0.0000 " not in tiny_curve.summary()
         assert "mdv=4e-05" in repr(tiny_curve)
+        assert "mdv=4e-05" in repr(tiny)
         # The target line follows the curve's own target.
         curve_90 = PreTrendsPower(violation_type="linear", power=0.9).power_curve(surface)
         ax = plot_pretrends_power(curve_90, show=False)

@@ -661,10 +661,12 @@ class PreTrendsPowerResults(Diagnostic):
     )
 
     def __repr__(self) -> str:
-        return (
-            f"PreTrendsPowerResults(power={self.power:.3f}, "
-            f"mdv={self.mdv:.4f}, M={self.violation_magnitude:.4f})"
-        )
+        if self.planned_intervals is not None:
+            # Counted thresholds are exact: print them so they round-trip.
+            mdv, m = repr(float(self.mdv)), repr(float(self.violation_magnitude))
+        else:
+            mdv, m = f"{self.mdv:.4f}", f"{self.violation_magnitude:.4f}"
+        return f"PreTrendsPowerResults(power={self.power:.3f}, mdv={mdv}, M={m})"
 
     @property
     def is_informative(self) -> bool:
@@ -727,9 +729,9 @@ class PreTrendsPowerResults(Diagnostic):
     def power_adequate(self) -> bool:
         """Whether power at the tested violation meets the target power.
 
-        ``power >= target_power``, except that for the NIS pretest a power just
-        below the target (within ``_ADEQUACY_BAND``) counts as adequate when
-        the tested violation is at least the MDV
+        ``power >= target_power``, except that for formula-based NIS power a
+        power just below the target (within ``_ADEQUACY_BAND``) counts as
+        adequate when the tested violation is at least the MDV
         (``abs(violation_magnitude) >= mdv``). Wald power is a closed form with
         no integration error and always uses the direct comparison.
         Power rises with the size of the violation along its direction, so
@@ -738,7 +740,10 @@ class PreTrendsPowerResults(Diagnostic):
         NIS fit at the default ``M`` is adequate whenever the MDV is finite. When
         the search returns an infinite MDV, ``fit()`` evaluates the largest
         pre-period standard error instead and the computed power decides, as
-        it does everywhere outside the band.
+        it does everywhere outside the band. Counted planned power (declared
+        treated units, ``planned_intervals`` set) always uses the direct
+        comparison: it is exact, and at the MDV itself it can be below the
+        target (it reaches it on every magnitude above the MDV).
         """
         if self.power >= self.target_power:
             return True
