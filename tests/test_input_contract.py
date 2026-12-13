@@ -1097,6 +1097,28 @@ class TestEncodedArrowAndByteOrder:
         with pytest.raises(TypeError, match=_dtype_error(series.dtype, self.DECODE_FIRST)):
             check_inputs(pd.DataFrame({"y": series}), owner="Est", outcome="y")
 
+    @pytest.mark.parametrize("dtype", [">i8", ">u8", "<i8", "<u8"])
+    def test_non_native_64bit_integers_keep_the_exactness_check(self, dtype):
+        df = pd.DataFrame({"y": np.array([0, 2**53], dtype=dtype)})
+        out = check_inputs(df, owner="Est", outcome="y")
+        np.testing.assert_array_equal(out["y"].to_numpy(), [0.0, 2.0**53])
+        bad = pd.DataFrame({"y": np.array([0, 2**53 + 1], dtype=dtype)})
+        with pytest.raises(ValueError, match=_exact_error(repr(2**53 + 1))):
+            check_inputs(bad, owner="Est", outcome="y")
+
+    @pytest.mark.parametrize("dtype", [">i2", ">u4", ">f4", ">f2"])
+    def test_non_native_narrow_dtypes_convert(self, dtype):
+        df = pd.DataFrame({"y": np.array([0, 3], dtype=dtype)}, index=[5, 7])
+        out = check_inputs(df, owner="Est", outcome="y")
+        assert out["y"].dtype == np.float64
+        assert list(out.index) == [5, 7]
+        np.testing.assert_array_equal(out["y"].to_numpy(), [0.0, 3.0])
+
+    def test_non_native_float32_nan_is_refused_like_native(self):
+        df = pd.DataFrame({"y": np.array([1.0, np.nan], dtype=">f4")})
+        with pytest.raises(ValueError, match=_missing_error(1, float("nan"))):
+            check_inputs(df, owner="Est", outcome="y")
+
     def test_big_endian_float64_is_made_native_with_nan_kept(self):
         df = pd.DataFrame({"y": np.array([1.0, np.nan, 2.0], dtype=">f8")})
         out = check_inputs(df, owner="Est", outcome="y")
