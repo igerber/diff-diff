@@ -154,7 +154,8 @@ class ChainedDiD(BaseEstimator):
     Treatment is binary and absorbing with zero anticipation. Treatment
     dates must be stored numeric dates with a preceding date. Never-treated
     units are marked 0 or +inf; 0 is refused when time labels go below 0.
-    Reference cells (g, g-1) have effect 0 and NaN inference.
+    Reference cells (g, b), with b the stored date before g, have effect 0
+    and NaN inference.
     No optimal GMM weighting, survey weights or simultaneous bands are offered.
     Pairs need at least 20 observed units per arm and control effective sample
     size at least 20. Failed propensity fits exclude the affected pair.

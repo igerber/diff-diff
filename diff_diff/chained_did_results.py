@@ -307,7 +307,7 @@ class ChainedDiDResults(BaseResults, AggregationMixin):
         lines.extend(
             [
                 rule,
-                "Reference cells (g, g-1) are 0 by construction and carry no inference.",
+                "Reference cells (the date before treatment) are 0 and carry no inference.",
                 "Pre-reference cells are direct comparisons; PT-post is maintained.",
                 "Signif. codes: '***' 0.001, '**' 0.01, '*' 0.05, '.' 0.1",
                 "=" * 85,

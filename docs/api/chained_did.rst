@@ -59,6 +59,10 @@ Assumptions and scope
 - Whether an outcome is observed must be unrelated to the outcome change and
   covariates within each cohort (the paper's Missing Trends At Random). No
   attrition correction is fitted.
+- Every treated unit needs comparable never-treated units: covariate values
+  among the treated must also occur among the controls (overlap). The
+  propensity logit can fit well when they do not, so check the covariate
+  ranges yourself.
 - Covariates are optional, numeric, complete and constant within units. A
   propensity logit is fitted for each pair of dates on the units observed at
   both; the paper fits one per cohort.
@@ -85,7 +89,8 @@ Results and inference
 ``group_time_effects[(g, t)]`` holds ``effect``, ``se``, ``t_stat``,
 ``p_value``, ``conf_int``, ``n_treated``, ``n_control`` and ``skip_reason``
 (``None`` when estimable). Cells before the reference date are direct
-comparisons with it. The reference cell ``(g, g-1)`` is 0 with no inference.
+comparisons with it. The reference cell, at the stored date before ``g``, is 0
+with no inference.
 ``to_dataframe()`` gives one row per cell; its ``skip_reason`` is missing for
 an estimable cell (test with ``pd.isna``).
 

@@ -317,7 +317,7 @@ chained.fit(
 ) -> ChainedDiDResults
 ```
 
-Never-treated controls only, binary absorbing treatment, no anticipation, parallel trends from the reference date `g-1` onwards (earlier trends free; pre-period cells are direct comparisons with the reference date). For each cohort, every pair of dates with at least 20 observed units per arm and control effective sample size at least 20 gives a normalised IPW comparison; failed propensity fits exclude the pair (one warning, reasons in `diagnostics["excluded_links"]`). Pair comparisons are chained with identity GMM; an effect no chain reaches is NaN with `skip_reason="unsupported_target"`. Identity weighting ignores pair precision: sparse designs can widen intervals or under-cover. Not offered: optimal weighting, bootstrap, simultaneous bands, not-yet-treated controls, OR/DR, survey designs.
+Never-treated controls only, binary absorbing treatment, no anticipation, parallel trends from the reference date (the stored date before `g`) onwards (earlier trends free; pre-period cells are direct comparisons with the reference date). For each cohort, every pair of dates with at least 20 observed units per arm and control effective sample size at least 20 gives a normalised IPW comparison; failed propensity fits exclude the pair (one warning, reasons in `diagnostics["excluded_links"]`). Pair comparisons are chained with identity GMM; an effect no chain reaches is NaN with `skip_reason="unsupported_target"`. Identity weighting ignores pair precision: sparse designs can widen intervals or under-cover. Not offered: optimal weighting, bootstrap, simultaneous bands, not-yet-treated controls, OR/DR, survey designs.
 
 ### ChaisemartinDHaultfoeuille
 
@@ -1669,7 +1669,7 @@ Returned by `ChainedDiD.fit()`.
 
 | Attribute | Type | Description |
 |-----------|------|-------------|
-| `group_time_effects` | `dict[(g,t), dict]` | Plain-dict cells `{effect, se, t_stat, p_value, conf_int, n_treated, n_control, skip_reason}`; `skip_reason` is `None` when estimable. Reference cells `(g, g-1)` are 0 with NaN inference |
+| `group_time_effects` | `dict[(g,t), dict]` | Plain-dict cells `{effect, se, t_stat, p_value, conf_int, n_treated, n_control, skip_reason}`; `skip_reason` is `None` when estimable. Reference cells (the stored date before `g`) are 0 with NaN inference |
 | `att`, `se`, `t_stat`, `p_value`, `conf_int` | | Post-treatment cells averaged with cohort-size weights (the `CallawaySantAnna` simple convention, not the paper's own summary parameters); NaN when a required cell is unsupported |
 | `groups`, `time_periods` | `list` | Treated cohorts; stored dates |
 | `n_obs` | `int` | Observed (non-missing) outcomes |

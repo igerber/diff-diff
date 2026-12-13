@@ -31,7 +31,8 @@ it instead. The committed record is frozen: its `source_hashes` describe the
 run that produced it, so they name a fixture script that has since been folded
 into the comparator and a comparator hash from before that change. The fixture
 CSVs are unchanged and `tests/test_chained_did_reference.py` re-checks native
-results against the frozen R outputs on every test run.
+results against the frozen R outputs whenever the test suite runs from a full
+checkout (jobs that copy only `tests/` skip it).
 
 The comparator mounts the source read-only, writes inputs/outputs into its
 declared workspace under the caller's UID, and never publishes an image or
