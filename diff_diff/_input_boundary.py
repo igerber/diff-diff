@@ -63,7 +63,7 @@ def check_inputs(
     ValueError
         An outcome value cannot be represented exactly in ``float64`` (IC-01), or
         a numeric column that needs converting holds a missing or infinite value
-        (``NaN``, ``+/-inf``, ``pd.NA``, ``None``, ``pd.NaT``). A ``float64``
+        (``NaN``, ``+/-inf``, ``pd.NA``, ``None``, ``pd.NaT``). A native ``float64``
         column is passed on as it is until IC-03 is enforced.
     """
     if not isinstance(data, pd.DataFrame) or outcome is None:

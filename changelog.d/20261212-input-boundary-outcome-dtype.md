@@ -44,7 +44,8 @@
   - `RegressionDiscontinuity` and `RDPlot` refuse an outcome column that is
     not numeric. Before, they parsed digit strings and fitted, and dropped
     the values that did not parse with a warning. Rows with a `NaN` or
-    infinite outcome in a `float64` column are still dropped with a warning.
+    infinite outcome in a native `float64` column are still dropped with a
+    warning.
   - A non-numeric or complex outcome in `DurationDiD` or `DMLDiD` raises
     `TypeError` instead of `ValueError`. `DMLDiD` also refuses an integer
     outcome that `float64` cannot hold exactly, which it used to round.
