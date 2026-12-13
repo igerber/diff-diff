@@ -1106,6 +1106,15 @@ class TestEncodedArrowAndByteOrder:
         with pytest.raises(ValueError, match=_exact_error(repr(2**53 + 1))):
             check_inputs(bad, owner="Est", outcome="y")
 
+    @pytest.mark.parametrize("dtype", [">i8", ">u8", "<i8", "<u8"])
+    def test_non_native_sparse_integers_keep_the_exactness_check(self, dtype):
+        ok = pd.arrays.SparseArray(np.array([0, 1, 2**53], dtype=dtype), fill_value=0)
+        out = check_inputs(pd.DataFrame({"y": ok}), owner="Est", outcome="y")
+        np.testing.assert_array_equal(out["y"].to_numpy(), [0.0, 1.0, 2.0**53])
+        bad = pd.arrays.SparseArray(np.array([0, 1, 2**53 + 1], dtype=dtype), fill_value=0)
+        with pytest.raises(ValueError, match=_exact_error(repr(2**53 + 1))):
+            check_inputs(pd.DataFrame({"y": bad}), owner="Est", outcome="y")
+
     @pytest.mark.parametrize("dtype", [">i2", ">u4", ">f4", ">f2"])
     def test_non_native_narrow_dtypes_convert(self, dtype):
         df = pd.DataFrame({"y": np.array([0, 3], dtype=dtype)}, index=[5, 7])

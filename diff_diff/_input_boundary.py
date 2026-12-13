@@ -229,9 +229,16 @@ def _inner_dtype(dtype: Any) -> Any:
 def _numeric_to_float64(
     column: pd.Series, inner: np.dtype, *, owner: str, name: Hashable
 ) -> np.ndarray:
+    dense: Optional[np.ndarray] = None
     with np.errstate(over="ignore", invalid="ignore"):
         if isinstance(column.dtype, np.dtype):
-            values = column.to_numpy(dtype="float64")
+            # Read through numpy in native byte order (a Sparse column's stored
+            # values can be non-native too); pandas cannot index such a buffer.
+            dense = column.to_numpy()
+            if not dense.dtype.isnative:
+                dense = dense.astype(dense.dtype.newbyteorder("="))
+            inner = dense.dtype
+            values = dense.astype(np.float64)
         else:
             # Nullable and Arrow columns: convert the non-null entries only, since
             # pandas < 2 casts pd.NA before applying na_value and raises.
@@ -242,14 +249,20 @@ def _numeric_to_float64(
         # A value that rounds to 2**53 may itself be 2**53 + 1, so >= is needed.
         large = np.flatnonzero(np.abs(values) >= _INT_EXACT_LIMIT)
         if large.size:
-            originals = column.iloc[large].to_numpy(dtype=object)
+            if dense is not None:
+                originals = dense[large].astype(object)
+            else:
+                originals = column.iloc[large].to_numpy(dtype=object)
             for original, as_float in zip(originals, values[large]):
                 if not np.isfinite(as_float) or int(as_float) != int(original):
                     raise ValueError(_exactness_message(owner, name, int(original)))
     elif inner.kind == "f" and inner.itemsize > 8:
         # longdouble (80-bit on x86_64), dense or Sparse: narrowing must not
         # round any value.
-        originals = np.asarray(column.to_numpy(dtype=inner, na_value=np.nan))
+        if dense is not None:
+            originals = dense
+        else:
+            originals = np.asarray(column.to_numpy(dtype=inner, na_value=np.nan))
         with np.errstate(over="ignore", invalid="ignore"):
             back = values.astype(inner)
         changed = (back != originals) & ~np.isnan(originals)

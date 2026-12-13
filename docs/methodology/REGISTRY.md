@@ -3549,8 +3549,8 @@ the finite-dimensional `p_0` is handled by the variance correction below.
   simple aggregation's empty-post-treatment branch NaNs the overall ATT behind
   its own UserWarning; per-cell pre-treatment estimates stay reported.
 - Missing data: per-cell complete cases (see the weighting-split Note); the
-  paper does not address missing data. Outcome exclusions apply to a
-  `float64` outcome column; a missing or infinite value in a numeric outcome
+  paper does not address missing data. Outcome exclusions apply to
+  a dense 64-bit float column (`float64` in either byte order, or a 64-bit `longdouble`); a missing or infinite value in a numeric outcome
   column of another dtype raises `ValueError` at entry (input contract IC-01).
 
 **Reference implementation(s):**
@@ -5577,8 +5577,8 @@ per-side and comb chains.
   missing or infinite outcome, a missing or non-numeric running or covariate
   value, and (fuzzy) a missing or non-numeric take-up value. An outcome
   column that is not numeric is refused with `TypeError` before any row is
-  dropped (input contract IC-02). A "missing outcome" here is a `NaN` in a
-  `float64` column; a missing or infinite value in a numeric outcome column
+  dropped (input contract IC-02). A "missing outcome" here is a `NaN` in
+  a dense 64-bit float column (`float64` in either byte order, or a 64-bit `longdouble`); a missing or infinite value in a numeric outcome column
   of any other dtype is refused with `ValueError` (IC-01).
   The private port layer rejects non-finite inputs outright.
 - **Deviation from R:** `b=` without `h=` is ignored WITH a warning
@@ -5881,8 +5881,8 @@ reports the selected pair alongside `J_IMSE`, `J_MV`, the implied scale
   silently) - the same contract as `RegressionDiscontinuity.fit()`. An outcome
   column that is not numeric is refused with `TypeError` (input contract
   IC-02), and a missing or infinite value in a numeric outcome column that is
-  not `float64` is refused with `ValueError` (IC-01); a `NaN` in a `float64`
-  outcome is dropped as above.
+  not dense 64-bit float column (`float64` in either byte order, or a 64-bit `longdouble`) is refused with `ValueError` (IC-01); a `NaN` in such a
+  column is dropped as above.
 - **Note (defensive warning, noncontinuous outcomes):** the
   spacings/concomitant selectors assume a CONTINUOUSLY distributed outcome
   (CCT 2015 Theorems 3-4; Remarks 1-2 route noncontinuous outcomes to the
@@ -6178,7 +6178,7 @@ where `Q1` is the R type-1 quantile - the paper's eq. (35)/(A.1) inf-based ceili
 *Edge cases:*
 - Empty cell -> `ValueError` (Assumption 5.1(ii)).
 - NA rows in used columns -> dropped with a counting `UserWarning`. For the
-  outcome this covers a `NaN` in a `float64` column; a missing or infinite
+  outcome this covers a `NaN` in a dense 64-bit float column (`float64` in either byte order, or a 64-bit `longdouble`); a missing or infinite
   value in a numeric outcome column of any other dtype is refused with
   `ValueError` at entry (input contract IC-01).
 - Panel mode: duplicate (unit, period) rows -> `ValueError`; group indicator varying within unit -> `ValueError`; units missing a period -> dropped with `UserWarning` (matches qte's `makeBalancedPanel`).
