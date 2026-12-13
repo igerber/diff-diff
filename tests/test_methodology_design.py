@@ -752,6 +752,15 @@ class TestPlaceboDatesEventStudyScript:
             if name not in ("pretest", first):
                 assert rates == [0.1, 0.1], name
 
+    def test_zero_mdv_keeps_realized_power(self, event_study_script):
+        record = dict(mdv=0.0, formula_mdv=0.4, realized_no_violation=0.85)
+        event_study_script._zero_mdv_rates(record)
+        assert record["realized_plus"] == record["realized_minus"] == 0.85
+        assert "formula_realized_plus" not in record
+        record = dict(mdv=0.0, formula_mdv=None, realized_no_violation=None)
+        event_study_script._zero_mdv_rates(record)
+        assert record["realized_plus"] is None  # lost runs stay lost
+
     def test_formula_error_keeps_the_history(self, event_study_script):
         script = event_study_script
 

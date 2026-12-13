@@ -443,6 +443,7 @@ def one_history(task):
         for sign, suffix in ((1.0, "plus"), (-1.0, "minus")):
             if (source, sign) in shift_runs:
                 record[f"{prefix}_{suffix}"] = _rate(shifted[(source, sign)], n_cont)
+    _zero_mdv_rates(record)
     for j, row in enumerate(rows):
         if "error" in row:
             continue
@@ -713,6 +714,18 @@ def _sensitivity_cell(rows, powered_ids, n_histories):
     no_failure = not any(entry["verdict"] == "fails" for entry in rows.values())
     enough = coverage >= max(n_histories / 2, MIN_HISTORIES)
     return bool(no_failure and enough), coverage
+
+
+def _zero_mdv_rates(record):
+    """Realized power at an MDV of 0 is the no-violation rejection rate.
+
+    No shifted run is needed (the shift is 0), so both signs reuse the
+    no-violation continuations and the history keeps its realized power.
+    """
+    for mdv_key, prefix in (("mdv", "realized"), ("formula_mdv", "formula_realized")):
+        if record.get(mdv_key) == 0.0:
+            record[f"{prefix}_plus"] = record["realized_no_violation"]
+            record[f"{prefix}_minus"] = record["realized_no_violation"]
 
 
 def _formula_mdv(planner, surface, weights):

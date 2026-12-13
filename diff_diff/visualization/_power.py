@@ -447,6 +447,9 @@ def plot_pretrends_power(
     PreTrendsPower : Main class for pre-trends power analysis
     plot_sensitivity : Plot HonestDiD sensitivity analysis
     """
+    # Counted power (declared treated units) is a step function: its points
+    # are shown without a joining line and the MDV is not interpolated.
+    counted = False
     # Extract data from results if provided
     if results is not None:
         if isinstance(results, pd.DataFrame):
@@ -456,6 +459,7 @@ def plot_pretrends_power(
             powers = results["power"].tolist()
         elif hasattr(results, "M_values") and hasattr(results, "powers"):
             # PreTrendsPowerCurve
+            counted = bool(getattr(results, "counted", False))
             M_values = results.M_values.tolist()
             powers = results.powers.tolist()
             if mdv is None:
@@ -493,6 +497,7 @@ def plot_pretrends_power(
             show_target_line=show_target_line,
             show_grid=show_grid,
             show=show,
+            counted=counted,
         )
 
     return _render_pretrends_power_mpl(
@@ -513,6 +518,7 @@ def plot_pretrends_power(
         show_grid=show_grid,
         ax=ax,
         show=show,
+        counted=counted,
     )
 
 
@@ -535,6 +541,7 @@ def _render_pretrends_power_mpl(
     show_grid,
     ax,
     show,
+    counted=False,
 ):
     """Render pre-trends power curve with matplotlib."""
     from diff_diff.visualization._common import _require_matplotlib
@@ -547,7 +554,9 @@ def _render_pretrends_power_mpl(
         fig = ax.get_figure()
 
     # Plot power curve if we have powers
-    if powers is not None:
+    if powers is not None and counted:
+        ax.plot(M_values, powers, color=color, linestyle="none", marker="o", label="Power")
+    elif powers is not None:
         ax.plot(M_values, powers, color=color, linewidth=linewidth, label="Power")
 
     # Add target power line
@@ -569,11 +578,12 @@ def _render_pretrends_power_mpl(
             linestyle=":",
             linewidth=1.5,
             alpha=0.7,
-            label=f"MDV = {mdv:.3f}",
+            label=f"MDV = {mdv!r}" if counted else f"MDV = {mdv:.3f}",
         )
 
-        # Mark intersection point if we have powers
-        if powers is not None:
+        # Mark intersection point if we have powers (not for counted power,
+        # where interpolating across a jump would misstate it)
+        if powers is not None and not counted:
             M_arr = np.array(M_values)
             power_arr = np.array(powers)
             if M_arr.min() <= mdv <= M_arr.max():
@@ -615,6 +625,7 @@ def _render_pretrends_power_plotly(
     show_target_line,
     show_grid,
     show,
+    counted=False,
 ):
     """Render pre-trends power curve with plotly."""
     from diff_diff.visualization._common import _plotly_default_layout, _require_plotly
@@ -628,7 +639,7 @@ def _render_pretrends_power_plotly(
             go.Scatter(
                 x=M_values,
                 y=powers,
-                mode="lines",
+                mode="markers" if counted else "lines",
                 line=dict(color=color, width=linewidth),
                 name="Power",
             )
@@ -649,7 +660,7 @@ def _render_pretrends_power_plotly(
             line_dash="dot",
             line_color=mdv_color,
             opacity=0.7,
-            annotation_text=f"MDV = {mdv:.3f}",
+            annotation_text=f"MDV = {mdv!r}" if counted else f"MDV = {mdv:.3f}",
         )
 
     _plotly_default_layout(fig, title=title, xlabel=xlabel, ylabel=ylabel)

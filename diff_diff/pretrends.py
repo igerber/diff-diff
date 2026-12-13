@@ -1020,6 +1020,11 @@ class PreTrendsPowerCurve(Diagnostic):
         compute the curve. NIS and Wald curves can differ materially under
         correlated Σ_22; persisting the form prevents callers from
         misinterpreting a serialized/plotted curve.
+    counted : bool
+        Whether the powers are counted over placebo dates (declared treated
+        units). Counted power is a step function of ``M`` that jumps at the
+        dates' interval ends, so plots show the evaluated points without
+        joining them.
     """
 
     M_values: np.ndarray
@@ -1029,6 +1034,7 @@ class PreTrendsPowerCurve(Diagnostic):
     target_power: float
     violation_type: str
     pretest_form: Literal["nis", "wald"] = "wald"
+    counted: bool = False
 
     def __repr__(self) -> str:
         return f"PreTrendsPowerCurve(n_points={len(self.M_values)}, " f"mdv={self.mdv:.4f})"
@@ -1105,8 +1111,20 @@ class PreTrendsPowerCurve(Diagnostic):
         if ax is None:
             fig, ax = plt.subplots(figsize=(10, 6))
 
-        # Plot power curve
-        ax.plot(self.M_values, self.powers, color=color, linewidth=2, label="Power", **kwargs)
+        # Plot power curve. Counted power jumps at interval ends: show the
+        # evaluated points, not a line that would interpolate across a jump.
+        if self.counted:
+            ax.plot(
+                self.M_values,
+                self.powers,
+                color=color,
+                linestyle="none",
+                marker="o",
+                label="Power",
+                **kwargs,
+            )
+        else:
+            ax.plot(self.M_values, self.powers, color=color, linewidth=2, label="Power", **kwargs)
 
         # Target power line
         if show_target:
@@ -1127,7 +1145,7 @@ class PreTrendsPowerCurve(Diagnostic):
                 linestyle=":",
                 linewidth=1.5,
                 alpha=0.7,
-                label=f"MDV = {self.mdv:.3f}",
+                label=f"MDV = {self.mdv!r}" if self.counted else f"MDV = {self.mdv:.3f}",
             )
 
         ax.set_xlabel("Violation Magnitude (M)")
@@ -2664,6 +2682,7 @@ class PreTrendsPower(BaseEstimator):
                 target_power=self.target_power,
                 violation_type=self.violation_type,
                 pretest_form=self.pretest_form,
+                counted=True,
             )
         if _is_placebo_surface(results):
             tested = _planned_pre_periods(results, pre_periods)

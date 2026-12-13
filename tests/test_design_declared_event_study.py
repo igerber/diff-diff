@@ -552,6 +552,25 @@ class TestCountedPlanning:
         never = dataclasses.replace(small, mdv=float("inf"))
         assert "No finite violation reaches 80% power" in never.summary()
 
+    def test_counted_curve_plots_points_not_a_line(self, surface):
+        pytest.importorskip("matplotlib")
+        import matplotlib
+
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+
+        from diff_diff.visualization import plot_pretrends_power
+
+        curve = PreTrendsPower(violation_type="linear").power_curve(surface, n_points=7)
+        assert curve.counted
+        for ax in (plot_pretrends_power(curve, show=False), curve.plot()):
+            line = ax.lines[0]
+            assert line.get_linestyle() == "None" and line.get_marker() == "o"
+            assert not ax.collections  # no interpolated point at the MDV
+            labels = ax.get_legend_handles_labels()[1]
+            assert f"MDV = {curve.mdv!r}" in labels
+            plt.close(ax.get_figure())
+
     def test_default_magnitude_survives_shifting_the_intervals(self):
         # One date, interval [-0.07, 0.07], weight 3: the next float above the
         # MDV rounds back onto the interval end when the shift is applied.
