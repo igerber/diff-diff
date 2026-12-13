@@ -1059,14 +1059,21 @@ class PreTrendsPowerCurve(Diagnostic):
         return "\n".join(lines)
 
     def to_dataframe(self) -> pd.DataFrame:
-        """Convert to DataFrame with M, power, and pretest_form columns."""
-        return pd.DataFrame(
+        """Convert to DataFrame with M, power, and pretest_form columns.
+
+        A counted curve (declared treated units) also has a ``counted``
+        column, so ``plot_pretrends_power`` draws the exported frame as points.
+        """
+        frame = pd.DataFrame(
             {
                 "M": self.M_values,
                 "power": self.powers,
                 "pretest_form": self.pretest_form,
             }
         )
+        if self.counted:
+            frame["counted"] = True
+        return frame
 
     def plot(
         self,
@@ -1114,15 +1121,11 @@ class PreTrendsPowerCurve(Diagnostic):
         # Plot power curve. Counted power jumps at interval ends: show the
         # evaluated points, not a line that would interpolate across a jump.
         if self.counted:
-            ax.plot(
-                self.M_values,
-                self.powers,
-                color=color,
-                linestyle="none",
-                marker="o",
-                label="Power",
-                **kwargs,
-            )
+            style = dict(kwargs)
+            style.setdefault("marker", "o")
+            if "linestyle" not in style and "ls" not in style:
+                style["linestyle"] = "none"
+            ax.plot(self.M_values, self.powers, color=color, label="Power", **style)
         else:
             ax.plot(self.M_values, self.powers, color=color, linewidth=2, label="Power", **kwargs)
 

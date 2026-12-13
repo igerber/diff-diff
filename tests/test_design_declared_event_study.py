@@ -563,12 +563,31 @@ class TestCountedPlanning:
 
         curve = PreTrendsPower(violation_type="linear").power_curve(surface, n_points=7)
         assert curve.counted
-        for ax in (plot_pretrends_power(curve, show=False), curve.plot()):
+        exported = curve.to_dataframe()
+        assert exported["counted"].all()
+        for ax in (
+            plot_pretrends_power(curve, show=False),
+            plot_pretrends_power(exported, mdv=curve.mdv, show=False),
+            curve.plot(),
+        ):
             line = ax.lines[0]
             assert line.get_linestyle() == "None" and line.get_marker() == "o"
             assert not ax.collections  # no interpolated point at the MDV
             labels = ax.get_legend_handles_labels()[1]
             assert f"MDV = {curve.mdv!r}" in labels
+            plt.close(ax.get_figure())
+        try:
+            import plotly  # noqa: F401
+        except ImportError:
+            pass
+        else:
+            for source in (curve, exported):
+                fig = plot_pretrends_power(source, mdv=curve.mdv, backend="plotly", show=False)
+                assert fig.data[0].mode == "markers"
+        # Styling arguments are accepted; the default stays points only.
+        for style in (dict(marker="x"), dict(linestyle="none"), dict(ls="none")):
+            ax = curve.plot(**style)
+            assert ax.lines[0].get_linestyle() == "None"
             plt.close(ax.get_figure())
 
     def test_default_magnitude_survives_shifting_the_intervals(self):

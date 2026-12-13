@@ -457,6 +457,7 @@ def plot_pretrends_power(
                 raise ValueError("DataFrame must have 'M' and 'power' columns")
             M_values = results["M"].tolist()
             powers = results["power"].tolist()
+            counted = "counted" in results.columns and bool(results["counted"].any())
         elif hasattr(results, "M_values") and hasattr(results, "powers"):
             # PreTrendsPowerCurve
             counted = bool(getattr(results, "counted", False))
