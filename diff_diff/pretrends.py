@@ -1103,7 +1103,8 @@ class PreTrendsPowerCurve(Diagnostic):
         target_color : str
             Color for target power horizontal line.
         **kwargs
-            Additional arguments passed to plt.plot().
+            Additional arguments passed to plt.plot(). For a counted curve
+            the points are not joined: ``linestyle`` / ``ls`` are ignored.
 
         Returns
         -------
@@ -1121,11 +1122,13 @@ class PreTrendsPowerCurve(Diagnostic):
         # Plot power curve. Counted power jumps at interval ends: show the
         # evaluated points, not a line that would interpolate across a jump.
         if self.counted:
-            style = dict(kwargs)
+            # Points only: a line style is ignored (a line would interpolate
+            # across a jump); other styling, a marker included, is kept.
+            style = {k: v for k, v in kwargs.items() if k not in ("linestyle", "ls")}
             style.setdefault("marker", "o")
-            if "linestyle" not in style and "ls" not in style:
-                style["linestyle"] = "none"
-            ax.plot(self.M_values, self.powers, color=color, label="Power", **style)
+            ax.plot(
+                self.M_values, self.powers, color=color, linestyle="none", label="Power", **style
+            )
         else:
             ax.plot(self.M_values, self.powers, color=color, linewidth=2, label="Power", **kwargs)
 

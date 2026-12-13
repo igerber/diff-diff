@@ -565,6 +565,14 @@ class TestCountedPlanning:
         assert curve.counted
         exported = curve.to_dataframe()
         assert exported["counted"].all()
+        # An empty slice keeps its mode; a non-Boolean column is not the flag.
+        ax = plot_pretrends_power(exported.iloc[:0], mdv=curve.mdv, show=False)
+        assert ax.lines[0].get_linestyle() == "None"
+        plt.close(ax.get_figure())
+        other = exported.assign(counted="yes")
+        ax = plot_pretrends_power(other, mdv=curve.mdv, show=False)
+        assert ax.lines[0].get_linestyle() == "-"
+        plt.close(ax.get_figure())
         for ax in (
             plot_pretrends_power(curve, show=False),
             plot_pretrends_power(exported, mdv=curve.mdv, show=False),
@@ -585,7 +593,13 @@ class TestCountedPlanning:
                 fig = plot_pretrends_power(source, mdv=curve.mdv, backend="plotly", show=False)
                 assert fig.data[0].mode == "markers"
         # Styling arguments are accepted; the default stays points only.
-        for style in (dict(marker="x"), dict(linestyle="none"), dict(ls="none")):
+        for style in (
+            dict(marker="x"),
+            dict(linestyle="none"),
+            dict(ls="none"),
+            dict(linestyle="-", marker="s"),
+            dict(ls="--"),
+        ):
             ax = curve.plot(**style)
             assert ax.lines[0].get_linestyle() == "None"
             plt.close(ax.get_figure())

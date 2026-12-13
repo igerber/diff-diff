@@ -457,7 +457,12 @@ def plot_pretrends_power(
                 raise ValueError("DataFrame must have 'M' and 'power' columns")
             M_values = results["M"].tolist()
             powers = results["power"].tolist()
-            counted = "counted" in results.columns and bool(results["counted"].any())
+            # The Boolean column a counted curve's to_dataframe() writes.
+            counted = (
+                "counted" in results.columns
+                and pd.api.types.is_bool_dtype(results["counted"])
+                and bool(results["counted"].all())
+            )
         elif hasattr(results, "M_values") and hasattr(results, "powers"):
             # PreTrendsPowerCurve
             counted = bool(getattr(results, "counted", False))
@@ -587,7 +592,7 @@ def _render_pretrends_power_mpl(
         if powers is not None and not counted:
             M_arr = np.array(M_values)
             power_arr = np.array(powers)
-            if M_arr.min() <= mdv <= M_arr.max():
+            if M_arr.size and M_arr.min() <= mdv <= M_arr.max():
                 power_at_mdv = np.interp(mdv, M_arr, power_arr)
                 ax.scatter([mdv], [power_at_mdv], color=mdv_color, s=50, zorder=5)
 
