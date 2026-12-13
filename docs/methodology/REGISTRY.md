@@ -7376,8 +7376,9 @@ R(x)        = share of dates i with A_i empty or x outside A_i
 power(M)    = min(R(|M|), R(-|M|))                    (weaker direction)
 MDV         = smallest M0 >= 0 with power(M) >= target for every M > M0,
               read exactly from the ends of the A_i (no search)
-fit default = M = middle of the constant-power stretch above the MDV
-              (2 * MDV above the last interval end), power exact there;
+fit default = M = middle of the first gap between interval ends above
+              the MDV wider than 1e-9 relative (2 * last end if none),
+              power exact there;
               MDV = inf -> M = max(se)
 ```
   `critical_value`, `test_statistic` and `noncentrality` are NaN (no common cutoff), `nis_box_probability = 1 - power`, `power_adequate` is `power >= target` without the tolerance band of the formula path, `power_at` is exact, and `PreTrendsPower.alpha` must equal the diagnosis `alpha` (the intervals were built at it). The Wald form is refused. `power_by_pre_periods` counts per `K`; its `power_no_violation` and `placebo_rejection_rate` are the same counted rate and no row is withheld for disagreement. Why: the count uses the test as it will be run (each fit's own reference distribution, its own standard errors) and keeps the declared set's lean before treatment, which the centred formula assumes away. Cost: the count is noisy with few effective dates. In the benchmark, realized power in each history's weaker direction at the counted MDV averaged 0.79 to 0.83 in every cell; at Roth's formula MDV on the same covariance and the same histories it averaged 0.79 (20 typical units), 0.77 (persistent errors), 0.72 (sets that lean, 0.25 spreads), 0.78 (35 periods), 0.76 (`StackedDiD`), and 0.87 to 0.90 with 5 declared units, where the formula's MDV was 11% to 24% larger than the counted one. Benchmarked for universal-base `CallawaySantAnna` and `StackedDiD`; the default `base_period="varying"` is not.

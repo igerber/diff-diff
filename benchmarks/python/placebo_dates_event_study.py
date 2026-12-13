@@ -607,8 +607,6 @@ def summarize(cell, records, config):
 
     # Sensitivity power check: power_by_M rows.
     sensitivity: Dict[str, Any] = dict(applies=SENSITIVITY_POWER in checks, rows={}, holds=None)
-    sensitivity_holds = True
-    coverage = 0
     for j, (method, m) in enumerate(SENSITIVITY_ROWS):
         rows = [
             r["sensitivity"][j]
@@ -636,21 +634,19 @@ def summarize(cell, records, config):
             null_above_1_5_alpha=bool(size["mean"] is not None and size["mean"] > 1.5 * ALPHA),
         )
         entry["verdict"] = _sensitivity_row_verdict(size, bound, p_plus, p_minus)
-        if entry["verdict"] == "fails":
-            sensitivity_holds = False
-        if method == "relative_magnitude":
-            coverage = max(coverage, len(powered))
+        entry["n_powered"] = len(powered)
         sensitivity["rows"][f"{method}_M{m:g}"] = entry
     if sensitivity["applies"]:
+        holds, coverage = _sensitivity_cell(sensitivity["rows"], n)
         sensitivity["coverage"] = coverage
-        sensitivity["holds"] = bool(sensitivity_holds and coverage >= n / 2)
+        sensitivity["holds"] = holds
     out["sensitivity_power_check"] = sensitivity
 
     # Effective-count check: per indicator, histories losing none of its dates.
     effective: Dict[str, Any] = dict(applies=EFFECTIVE_COUNT in checks, indicators={}, holds=None)
     seed_base = [BASE_SEED, 99, list(CELLS).index(cell)]
     complete_counts = []
-    for k, (name, rates, n_eff) in enumerate(_effective_count_samples(planned)):
+    for k, (name, rates, n_eff) in enumerate(_effective_count_samples(with_surface)):
         complete_counts.append(len(rates))
         if len(rates) >= 2:
             effective["indicators"][name] = _variance_ratio(
@@ -683,20 +679,43 @@ def _sensitivity_row_verdict(size, bound, p_plus, p_minus) -> str:
     return "holds" if _not_below(smaller, 0.75) else "fails"
 
 
-def _effective_count_samples(planned):
+def _sensitivity_cell(rows, n_histories):
+    """Whether the sensitivity power check holds for a cell, and its coverage.
+
+    No row may fail, and at least half the histories must have realized power
+    in both signs on a ``relative_magnitude`` row whose verdict is "holds":
+    an inconclusive row supplies no coverage.
+    """
+    if any(entry["verdict"] == "fails" for entry in rows.values()):
+        holds = False
+    else:
+        holds = True
+    coverage = max(
+        [
+            entry["n_powered"]
+            for name, entry in rows.items()
+            if name.startswith("relative_magnitude") and entry["verdict"] == "holds"
+        ],
+        default=0,
+    )
+    return bool(holds and coverage >= n_histories / 2), coverage
+
+
+def _effective_count_samples(histories):
     """Per indicator: (name, rates, effective count) over complete histories.
 
     A history is complete for an indicator when none of its placebo dates was
-    lost for it: no date excluded from the event study for the pre-test rate,
-    and in addition none lost by that ``power_by_M`` row for a sensitivity
-    rate, so every rate is computed over the same number of dates.
+    lost for it: no date excluded from the event study for the pre-test rate
+    (whether or not its planning succeeded), and in addition none lost by
+    that ``power_by_M`` row for a sensitivity rate, so every rate is computed
+    over the same number of dates.
     """
-    base = [r for r in planned if r["n_excluded"] == 0 and "sensitivity" in r]
+    complete = [r for r in histories if r["n_excluded"] == 0]
     samples = []
-    pretest = [r["pretest_rate"] for r in base]
-    n_eff = base[0]["n_effective"] if base else float("nan")
-    assert all(r["n_effective"] == n_eff for r in base)
-    samples.append(("pretest", pretest, n_eff))
+    n_eff = complete[0]["n_effective"] if complete else float("nan")
+    assert all(r["n_effective"] == n_eff for r in complete)
+    samples.append(("pretest", [r["pretest_rate"] for r in complete], n_eff))
+    base = [r for r in complete if "sensitivity" in r]
     for j, (method, m) in enumerate(SENSITIVITY_ROWS):
         rows = [r["sensitivity"][j] for r in base if r["sensitivity"][j]["n_lost"] == 0]
         counts = {row["n_scored"] for row in rows}

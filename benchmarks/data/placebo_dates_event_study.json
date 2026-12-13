@@ -146,6 +146,7 @@
        "mean": 0.2034447468067273,
        "n": 88
       },
+      "n_powered": 88,
       "n_size_passing": 88,
       "null_above_1_5_alpha": false,
       "planned_rate": {
@@ -181,6 +182,7 @@
        "mean": 0.2034447468067273,
        "n": 88
       },
+      "n_powered": 88,
       "n_size_passing": 88,
       "null_above_1_5_alpha": false,
       "planned_rate": {
@@ -216,6 +218,7 @@
        "mean": 0.20344474680672733,
        "n": 83
       },
+      "n_powered": 83,
       "n_size_passing": 83,
       "null_above_1_5_alpha": true,
       "planned_rate": {
@@ -444,6 +447,7 @@
        "mean": 0.2034447468067273,
        "n": 48
       },
+      "n_powered": 48,
       "n_size_passing": 48,
       "null_above_1_5_alpha": false,
       "planned_rate": {
@@ -479,6 +483,7 @@
        "mean": 0.2034447468067273,
        "n": 48
       },
+      "n_powered": 48,
       "n_size_passing": 48,
       "null_above_1_5_alpha": false,
       "planned_rate": {
@@ -514,6 +519,7 @@
        "mean": 0.2034447468067273,
        "n": 48
       },
+      "n_powered": 48,
       "n_size_passing": 48,
       "null_above_1_5_alpha": true,
       "planned_rate": {
@@ -746,6 +752,7 @@
        "mean": 0.2034447468067273,
        "n": 13
       },
+      "n_powered": 13,
       "n_size_passing": 13,
       "null_above_1_5_alpha": false,
       "planned_rate": {
@@ -781,6 +788,7 @@
        "mean": 0.2034447468067273,
        "n": 13
       },
+      "n_powered": 13,
       "n_size_passing": 13,
       "null_above_1_5_alpha": false,
       "planned_rate": {
@@ -816,6 +824,7 @@
        "mean": null,
        "n": 0
       },
+      "n_powered": 0,
       "n_size_passing": 0,
       "null_above_1_5_alpha": false,
       "planned_rate": {
@@ -1058,6 +1067,7 @@
        "mean": 0.35205628614547974,
        "n": 95
       },
+      "n_powered": 95,
       "n_size_passing": 95,
       "null_above_1_5_alpha": false,
       "planned_rate": {
@@ -1093,6 +1103,7 @@
        "mean": 0.35205628614547974,
        "n": 95
       },
+      "n_powered": 95,
       "n_size_passing": 95,
       "null_above_1_5_alpha": false,
       "planned_rate": {
@@ -1128,6 +1139,7 @@
        "mean": 0.3520562861454798,
        "n": 93
       },
+      "n_powered": 93,
       "n_size_passing": 93,
       "null_above_1_5_alpha": true,
       "planned_rate": {
@@ -1363,6 +1375,7 @@
        "mean": 0.20344474680672733,
        "n": 91
       },
+      "n_powered": 91,
       "n_size_passing": 91,
       "null_above_1_5_alpha": false,
       "planned_rate": {
@@ -1398,6 +1411,7 @@
        "mean": 0.20344474680672733,
        "n": 91
       },
+      "n_powered": 91,
       "n_size_passing": 91,
       "null_above_1_5_alpha": false,
       "planned_rate": {
@@ -1433,6 +1447,7 @@
        "mean": 0.20344474680672733,
        "n": 85
       },
+      "n_powered": 85,
       "n_size_passing": 85,
       "null_above_1_5_alpha": true,
       "planned_rate": {
@@ -1667,6 +1682,7 @@
        "mean": 0.2034447468067273,
        "n": 16
       },
+      "n_powered": 16,
       "n_size_passing": 16,
       "null_above_1_5_alpha": false,
       "planned_rate": {
@@ -1702,6 +1718,7 @@
        "mean": 0.2034447468067273,
        "n": 16
       },
+      "n_powered": 16,
       "n_size_passing": 16,
       "null_above_1_5_alpha": false,
       "planned_rate": {
@@ -1737,6 +1754,7 @@
        "mean": null,
        "n": 0
       },
+      "n_powered": 0,
       "n_size_passing": 0,
       "null_above_1_5_alpha": false,
       "planned_rate": {
@@ -1978,6 +1996,7 @@
        "mean": 0.2034447468067273,
        "n": 90
       },
+      "n_powered": 90,
       "n_size_passing": 90,
       "null_above_1_5_alpha": false,
       "planned_rate": {
@@ -2013,6 +2032,7 @@
        "mean": 0.2034447468067273,
        "n": 90
       },
+      "n_powered": 90,
       "n_size_passing": 90,
       "null_above_1_5_alpha": false,
       "planned_rate": {
@@ -2048,6 +2068,7 @@
        "mean": 0.20344474680672733,
        "n": 85
       },
+      "n_powered": 85,
       "n_size_passing": 85,
       "null_above_1_5_alpha": true,
       "planned_rate": {
@@ -2278,6 +2299,7 @@
        "mean": 0.2034447468067273,
        "n": 18
       },
+      "n_powered": 18,
       "n_size_passing": 18,
       "null_above_1_5_alpha": false,
       "planned_rate": {
@@ -2313,6 +2335,7 @@
        "mean": 0.2034447468067273,
        "n": 18
       },
+      "n_powered": 18,
       "n_size_passing": 18,
       "null_above_1_5_alpha": false,
       "planned_rate": {
@@ -2348,6 +2371,7 @@
        "mean": null,
        "n": 0
       },
+      "n_powered": 0,
       "n_size_passing": 0,
       "null_above_1_5_alpha": false,
       "planned_rate": {

@@ -721,17 +721,36 @@ class TestPlaceboDatesEventStudyScript:
             n_eff = script._effective_dates(60, script.WINDOW)
             return dict(n_excluded=0, n_effective=n_eff, pretest_rate=0.3, sensitivity=rows)
 
-        planned = [history(False), history(True), dict(history(False), n_excluded=1)]
+        unplanned = {k: v for k, v in history(False).items() if k != "sensitivity"}
+        planned = [history(False), history(True), dict(history(False), n_excluded=1), unplanned]
         samples = {
             name: (rates, n_eff) for name, rates, n_eff in script._effective_count_samples(planned)
         }
-        assert samples["pretest"][0] == [0.3, 0.3]
+        # A history whose planning failed still counts for the pre-test rate.
+        assert samples["pretest"][0] == [0.3, 0.3, 0.3]
         first = next(name for name in samples if name != "pretest")
         assert samples[first][0] == [0.1]
         assert samples[first][1] == script._effective_dates(60, script.WINDOW)
         for name, (rates, _) in samples.items():
             if name not in ("pretest", first):
                 assert rates == [0.1, 0.1], name
+
+    def test_inconclusive_rows_supply_no_coverage(self, event_study_script):
+        cell = event_study_script._sensitivity_cell
+
+        def row(verdict, n_powered):
+            return dict(verdict=verdict, n_powered=n_powered)
+
+        inconclusive = {
+            "relative_magnitude_M0.5": row("too few to judge", 5),
+            "relative_magnitude_M1": row("too few to judge", 5),
+            "smoothness_M0": row("too few to judge", 0),
+        }
+        assert cell(inconclusive, 10) == (False, 0)
+        judged = dict(inconclusive, **{"relative_magnitude_M1": row("holds", 60)})
+        assert cell(judged, 100) == (True, 60)
+        assert cell(dict(judged, smoothness_M0=row("fails", 60)), 100) == (False, 60)
+        assert cell(judged, 130) == (False, 60)
 
     def test_formula_comparison_needs_all_four_rates(self, event_study_script):
         complete = dict(
