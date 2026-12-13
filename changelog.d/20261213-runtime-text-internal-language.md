@@ -24,9 +24,10 @@
   under survey weighting on the event-study path (all `NotImplementedError`),
   and a non-pweight `weight_type` or a weight that is zero or varies
   within a retained unit (`ValueError`). The event-study guidance also
-  states that on a staggered panel the fit resolves the survey design on
-  the kept last cohort only, so survey SEs, bands and pretest p-values
-  follow the full design only on panels that need no cohort exclusion.
+  states that on a staggered panel the fit keeps the last cohort plus
+  never-treated units and resolves the survey design on those rows, so
+  when that drops whole PSUs or strata, survey SEs, bands and pretest
+  p-values no longer follow the full design.
 - **`ChangesInChanges` heavy-ties warning scoped**: the statement that the
   estimate is one endpoint of the Athey-Imbens Section 4 discrete-outcome
   bounds now appears only on unconditional CiC fits; QDiD and covariate

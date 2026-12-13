@@ -473,11 +473,11 @@ class TestWarnings:
             cls(n_bootstrap=0).fit(df, outcome="y", treatment="treated", time="post")
 
     @staticmethod
-    def _binary_2x2():
-        # Binary outcome, 20 rows per cell; success counts 16/4/7/10 in
+    def _binary_2x2(counts=(16, 4, 7, 10)):
+        # Binary outcome, 20 rows per cell; success counts in
         # control-pre / control-post / treated-pre / treated-post order.
         rows = []
-        for g, t, s in [(0, 0, 16), (0, 1, 4), (1, 0, 7), (1, 1, 10)]:
+        for (g, t), s in zip([(0, 0), (0, 1), (1, 0), (1, 1)], counts):
             for i in range(20):
                 rows.append({"y": float(i < s), "treated": g, "post": t})
         return pd.DataFrame(rows)
@@ -498,6 +498,19 @@ class TestWarnings:
         assert "no point-identification guarantee" in ties[0]
         assert cic.att == pytest.approx(0.15)
         assert qdid.att == pytest.approx(0.80)
+
+    def test_ties_warning_allows_coincident_bounds(self):
+        # Counts 4/12/20/10: the Section 4 bounds coincide at -0.50, so the
+        # ATT is point-identified; the warning must not claim otherwise.
+        df = self._binary_2x2(counts=(4, 12, 20, 10))
+        with pytest.warns(UserWarning, match="ties") as rec:
+            cic = ChangesInChanges(n_bootstrap=0).fit(
+                df, outcome="y", treatment="treated", time="post"
+            )
+        ties = [str(w.message) for w in rec if "ties" in str(w.message)]
+        assert "only where the bounds coincide" in ties[0]
+        assert "partially identified" not in ties[0]
+        assert cic.att == pytest.approx(-0.50)
 
     def test_qdid_non_monotone_warns(self):
         # Crossing quantile curves: control shrinks spread strongly over time

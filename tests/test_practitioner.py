@@ -1287,14 +1287,14 @@ class TestHADDispatch:
     ):
         # The staggered filter keeps the last cohort and re-resolves the
         # survey design on the kept rows (no domain estimation), so the
-        # event-study step-3 and step-6 guidance must scope survey inference
-        # to panels that need no cohort exclusion.
+        # event-study step-3 and step-6 guidance must say that dropping whole
+        # PSUs or strata loses the full design.
         output = practitioner_next_steps(mock_had_event_study_results, verbose=False)
         for baker_step in (3, 6):
             steps = [s for s in output["next_steps"] if s["baker_step"] == baker_step]
             assert steps, baker_step
             text = " ".join(s.get("why", "") for s in steps)
-            assert "need no cohort exclusion" in text, (baker_step, text)
+            assert "drops whole PSUs or strata" in text, (baker_step, text)
 
     def test_had_step_3_pretest_assumption_labels_correct(self, mock_had_results):
         # Per docs/methodology/REGISTRY.md and diff_diff/had_pretests.py

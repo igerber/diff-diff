@@ -663,9 +663,10 @@ def _check_ties(cells: Dict[str, np.ndarray], kind: str, has_covariates: bool) -
     if max_share > _TIE_SHARE_WARN:
         if kind == "cic" and not has_covariates:
             detail = (
-                " With discrete outcomes CiC is only partially identified (Section 4 "
-                "bounds, not implemented) and the continuous formula delivers one "
-                "endpoint of those bounds, not a point estimate."
+                " With discrete outcomes the CiC model identifies bounds on the ATT "
+                "(Athey-Imbens Section 4; computing them is not implemented), and the "
+                "continuous formula delivers one endpoint of those bounds - a point "
+                "estimate of the ATT only where the bounds coincide."
             )
         else:
             detail = (
