@@ -120,9 +120,8 @@ only the rows of the periods that the choice did not use. Chen, Longfils and
 Remy (2021) split the pre-period the same way, because "if the pairing data
 ... is reused for the RMSE evaluation, RMSE may be under-estimated".
 
-One adoption period only. ``event_study=True``, ``lock()`` and planned pre-trend
-or sensitivity power are not yet supported for declared units, and
-``resample_units=True`` is refused. Which of the two checks failed is shown by
+One adoption period only. ``lock()`` is not yet supported for declared units,
+and ``resample_units=True`` is refused. Which of the two checks failed is shown by
 ``summary()`` and is not yet a field of the results. What each estimator
 estimates inside the window is set by its own configuration: for
 ``StackedDiD``, ``kappa_post`` one less than the number of post periods covers
@@ -175,6 +174,28 @@ diagnosis. On small panels this happens for ``method="smoothness"`` at
 ``M = 0``, whose interval is built from each fit's own estimated covariance.
 These are powers when parallel trends hold; ``method="combined"`` is not
 planned. Keeping the draws costs about 3 KB per replicate on the diagnosis.
+
+**Planning for declared units.** With ``treated_units`` and ``event_study=True``
+the placebo event study is recorded from the no-effect fit of the declared
+units at every placebo date, laid out like the fit at the declared adoption
+period (the random-units draws record none). There is no surface when that fit
+fails, when more than 10% of the dates are lost, or when fewer usable dates
+are left than twice the window length or the covariance needs. Planned
+pre-trend power is then counted over the dates, with no formula: each date's
+pre-trend test, as its fit reports it (a pre-period rejects when its pointwise
+confidence interval excludes zero, the date when any tested pre-period does),
+accepts a trend violation of size ``M`` exactly on an interval of ``M``.
+Planned power at ``M`` is the share of dates that reject, in the weaker of the
+two directions, and the smallest detectable violation is read exactly from
+those intervals. The count uses the test as it will be run and keeps the
+declared set's own lean before treatment; it is noisy with few effective dates
+(dates sharing data count as dates / window length). ``PreTrendsPower`` must
+use the diagnosis ``alpha``, and only the default pre-test form is planned.
+``HonestDiD.power_by_M`` scores each date's robust interval, with the
+effective number of dates in its size rule. Both report nothing, and say why,
+when the estimator failed either size check of the diagnosis: with one or a
+few treated units, default standard errors over-reject, and a synthetic-control
+design is usually the better tool.
 
 **Design lock.** :meth:`~diff_diff.DesignDiagnosisResults.lock` records one
 estimator and its configuration as a :class:`~diff_diff.DesignLock`. Comparing

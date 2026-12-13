@@ -35,7 +35,7 @@ rejection rate (which need not be ``alpha``: few treated units over-reject).
 
 A cell is ``<scenario>_T<periods>_K<declared>_<estimator key>``; ``CELLS``
 gives each its histories, random-units draws and continuations, and whether it
-is gated. Per history: ``diagnose_design(treated_units=..., power=0.8,
+is checked (otherwise only reported). Per history: ``diagnose_design(treated_units=..., power=0.8,
 n_simulations=<draws>, seed=<from the history's seed sequence>)``; then the
 process is continued for ``n_post`` periods and the same estimator is fitted
 on the last ``n_pre`` periods plus each continuation, with no effect and, when
@@ -45,30 +45,30 @@ history uses its no-effect continuation fits alone (kept when at most 10% of
 them are lost); its realized power also needs at most 10% lost in each
 injected run.
 
-Stop rules (the PR that adds the mode is gated on all four):
+Checks (the PR that adds the mode requires all four to pass):
 
-  Gate A  Every gated cell, over the histories that lose no placebo date:
+  Effective-count check  Every checked cell, over the histories that lose no placebo date:
           with ``v`` the sample variance of the placebo-date rejection rate,
           ``p`` its mean and ``n_effective`` the dates over the window length,
           ``v / (p (1 - p) / n_effective)`` must not exceed 1 by more than
           1.96 bootstrap standard errors (2,000 resamples of histories).
-  Gate B  Gated cells with 20 declared: at least half the histories report an
+  MDE check  Checked cells with 20 declared: at least half the histories report an
           MDE, at least half have realized power for it, and the smaller of
           the two per-direction mean realized powers must not fall below 0.75
           by more than 1.96 of its Monte Carlo standard errors.
-  Gate C  Gated cells with 5 declared whose mean realized false-positive rate
+  Over-rejection check  Checked cells with 5 declared whose mean realized false-positive rate
           exceeds ``1.5 * alpha``: the share of histories with
           ``size_controlled`` true must not exceed 0.10 by more than 1.96
-          Monte Carlo standard errors. The gate fails if fewer than half the
+          Monte Carlo standard errors. The check fails if fewer than half the
           histories of such a cell have a realized false-positive rate, or if
-          no gated 5-declared cell exceeds ``1.5 * alpha``.
-  Gate D  Gated cells with 20 declared whose estimator is near nominal there
+          no checked 5-declared cell exceeds ``1.5 * alpha``.
+  Sound-design check  Checked cells with 20 declared whose estimator is near nominal there
           (mean random-units rate at most ``alpha + 0.01``): the share of
           histories with ``size_controlled`` true must not fall below 0.80 by
           more than 1.96 Monte Carlo standard errors. An estimator whose rate
           is further above ``alpha`` is borderline for a rule that fails
           anything above ``alpha`` plus 1.96 Monte Carlo standard errors: it
-          passes or fails by chance, and its cell is reported, not gated.
+          passes or fails by chance, and its cell is reported, not checked.
 
 The S3, S4 and S5 cells and the jackknife cell are reported only. S5 records a
 limit of the two checks: the random-units check draws typical sets, so a
@@ -119,7 +119,7 @@ N_PRE, N_POST = 12, 4
 WINDOW = N_PRE + N_POST
 ALPHA, POWER = 0.05, 0.80
 MAX_LOST = 0.10
-# Gate D counts an estimator as near nominal when its mean random-units
+# The sound-design check counts an estimator as near nominal when its mean random-units
 # rejection rate is within this distance above alpha.
 NEAR_NOMINAL = 0.01
 BASE_SEED = 20261127
@@ -141,8 +141,8 @@ ESTIMATORS = {
 }
 
 
-def _cell(histories, draws=500, continuations=100, gated=True):
-    return dict(histories=histories, draws=draws, continuations=continuations, gated=gated)
+def _cell(histories, draws=500, continuations=100, checked=True):
+    return dict(histories=histories, draws=draws, continuations=continuations, checked=checked)
 
 
 # cell -> its configuration. The order is part of the seeding (cell index).
@@ -153,13 +153,15 @@ for _s in ("S1", "S2"):
             CELLS[f"{_s}_T{_t}_K{_k}_DifferenceInDifferences"] = _cell(200)
 for _s in ("S3", "S4"):
     for _t in (52, 104):
-        CELLS[f"{_s}_T{_t}_K20_DifferenceInDifferences"] = _cell(200, gated=False)
+        CELLS[f"{_s}_T{_t}_K20_DifferenceInDifferences"] = _cell(200, checked=False)
 for _s in ("S1", "S2"):
     for _k in (5, 20):
         CELLS[f"{_s}_T104_K{_k}_CallawaySantAnna"] = _cell(100)
-CELLS["S1_T104_K5_CallawaySantAnnaJackknife"] = _cell(40, draws=200, continuations=25, gated=False)
+CELLS["S1_T104_K5_CallawaySantAnnaJackknife"] = _cell(
+    40, draws=200, continuations=25, checked=False
+)
 # Appended last, so that the seeds of the cells above do not depend on it.
-CELLS["S5_T104_K5_DifferenceInDifferencesDefault"] = _cell(200, gated=False)
+CELLS["S5_T104_K5_DifferenceInDifferencesDefault"] = _cell(200, checked=False)
 
 
 def parse_cell(cell):
@@ -386,13 +388,13 @@ def _share(flags):
 def summarize(cell, records, config):
     scenario, _n_periods, n_treated, _estimator = parse_cell(cell)
     n = len(records)
-    gated = bool(config["gated"])
+    checked = bool(config["checked"])
     out: Dict[str, Any] = dict(
         n_histories=n,
         n_declared=n_treated,
         n_draws=config["draws"],
         n_continuations=config["continuations"],
-        gated=gated,
+        checked=checked,
     )
     rates = np.array([r["rate"] for r in records])
     out["placebo_date_rate"] = _mean(rates[np.isfinite(rates)])
@@ -417,10 +419,10 @@ def summarize(cell, records, config):
         [r["realized_fpr"] for r in scored if not r["passes_dates"]]
     )
 
-    # Gate A: the variance bound, on histories that lose no placebo date.
+    # Effective-count check: the variance bound, on histories that lose no placebo date.
     complete = [r for r in records if r["n_lost"] == 0]
     out["histories_losing_a_date"] = n - len(complete)
-    gate_a: Dict[str, Any] = dict(n=len(complete), holds=None)
+    effective_count: Dict[str, Any] = dict(n=len(complete), holds=None)
     if len(complete) > 1:
         complete_rates = np.array([r["rate"] for r in complete])
         n_effective = complete[0]["n_scored"] / WINDOW
@@ -441,7 +443,7 @@ def summarize(cell, records, config):
         )
         value = float(ratio(complete_rates))
         error = float(np.nanstd(boot, ddof=1))
-        gate_a.update(
+        effective_count.update(
             n_effective=float(n_effective),
             variance=float(complete_rates.var(ddof=1)),
             mean_rate=float(complete_rates.mean()),
@@ -449,15 +451,15 @@ def summarize(cell, records, config):
             bootstrap_se=error,
             holds=bool(np.isfinite(value) and value <= 1.0 + 1.96 * error),
         )
-    out["gate_a_variance_bound"] = gate_a
+    out["effective_count_check"] = effective_count
 
-    # Gate B: the reported MDE against the campaign really run.
+    # MDE check: the reported MDE against the campaign really run.
     reported = [r for r in records if np.isfinite(r["mde"])]
     powered = [r for r in reported if "power_positive" in r]
     positive = _mean([r["power_positive"] for r in powered])
     negative = _mean([r["power_negative"] for r in powered])
-    gate_b: Dict[str, Any] = dict(
-        applies=gated and n_treated == 20,
+    mde: Dict[str, Any] = dict(
+        applies=checked and n_treated == 20,
         n_reported=len(reported),
         n_with_realized_power=len(powered),
         mde=_mean([r["mde"] for r in reported]),
@@ -465,41 +467,45 @@ def summarize(cell, records, config):
         realized_power_negative=negative,
         holds=None,
     )
-    if gate_b["applies"]:
+    if mde["applies"]:
         holds = len(reported) >= n / 2 and len(powered) >= n / 2
         if holds and positive["mc_error"] is not None and negative["mc_error"] is not None:
             smaller = min((positive, negative), key=lambda item: item["mean"])
             holds = smaller["mean"] >= 0.75 - 1.96 * smaller["mc_error"]
         else:
             holds = False
-        gate_b["holds"] = bool(holds)
-    out["gate_b_minimum_detectable_effect"] = gate_b
+        mde["holds"] = bool(holds)
+    out["mde_check"] = mde
 
-    # Gate C: an over-rejecting test is not passed.
+    # Over-rejection check: an over-rejecting test is not passed.
     realized = out["realized_false_positive_rate"]
     controlled = out["size_controlled"]
-    gate_c: Dict[str, Any] = dict(applies=gated and n_treated == 5, over_rejects=None, holds=None)
-    if gate_c["applies"]:
+    over_rejection: Dict[str, Any] = dict(
+        applies=checked and n_treated == 5, over_rejects=None, holds=None
+    )
+    if over_rejection["applies"]:
         enough = len(scored) >= n / 2
         over = bool(enough and realized["mean"] is not None and realized["mean"] > 1.5 * ALPHA)
-        gate_c["over_rejects"] = over
+        over_rejection["over_rejects"] = over
         if not enough:
-            gate_c["holds"] = False
+            over_rejection["holds"] = False
         elif over:
-            gate_c["holds"] = bool(controlled["share"] <= 0.10 + 1.96 * controlled["mc_error"])
-    out["gate_c_over_rejection_withheld"] = gate_c
+            over_rejection["holds"] = bool(
+                controlled["share"] <= 0.10 + 1.96 * controlled["mc_error"]
+            )
+    out["over_rejection_check"] = over_rejection
 
-    # Gate D: a sound design is not refused.
+    # Sound-design check: a sound design is not refused.
     units_mean = out["random_units_rate"]["mean"]
     near_nominal = bool(units_mean is not None and units_mean <= ALPHA + NEAR_NOMINAL)
-    gate_d: Dict[str, Any] = dict(
-        applies=gated and n_treated == 20 and near_nominal,
-        near_nominal=near_nominal if gated and n_treated == 20 else None,
+    sound_design: Dict[str, Any] = dict(
+        applies=checked and n_treated == 20 and near_nominal,
+        near_nominal=near_nominal if checked and n_treated == 20 else None,
         holds=None,
     )
-    if gate_d["applies"]:
-        gate_d["holds"] = bool(controlled["share"] >= 0.80 - 1.96 * controlled["mc_error"])
-    out["gate_d_sound_designs_pass"] = gate_d
+    if sound_design["applies"]:
+        sound_design["holds"] = bool(controlled["share"] >= 0.80 - 1.96 * controlled["mc_error"])
+    out["sound_design_check"] = sound_design
 
     # Larger direction against the average of the two (Doudchenko et al.).
     compared = [r for r in powered if "power_positive_at_average" in r and r["lean"] != 0.0]
@@ -538,9 +544,9 @@ def summarize(cell, records, config):
     return out
 
 
-def gate_c_has_a_cell(cells):
-    """Gate C needs at least one gated 5-declared cell that over-rejects."""
-    return any(c["gate_c_over_rejection_withheld"]["over_rejects"] for c in cells.values())
+def over_rejection_check_has_a_cell(cells):
+    """The over-rejection check needs at least one checked 5-declared cell that over-rejects."""
+    return any(c["over_rejection_check"]["over_rejects"] for c in cells.values())
 
 
 def main():
@@ -576,9 +582,9 @@ def main():
                     configured_cells=dict(CELLS),
                     complete=set(cells) == set(CELLS)
                     and all(cells[c]["n_histories"] == CELLS[c]["histories"] for c in CELLS),
-                    gate_c_has_a_cell=gate_c_has_a_cell(cells),
-                    gate_d_has_a_cell=any(
-                        c["gate_d_sound_designs_pass"]["applies"] for c in cells.values()
+                    over_rejection_check_has_a_cell=over_rejection_check_has_a_cell(cells),
+                    sound_design_check_has_a_cell=any(
+                        c["sound_design_check"]["applies"] for c in cells.values()
                     ),
                 ),
                 cells=cells,

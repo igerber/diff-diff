@@ -452,7 +452,7 @@ class TestPlaceboDates:
 DATES_EVIDENCE = (
     Path(__file__).resolve().parents[1] / "benchmarks" / "data" / "placebo_dates_size_check.json"
 )
-# cell -> (histories, declared units, random-units draws, continuations, gated)
+# cell -> (histories, declared units, random-units draws, continuations, checked)
 DATES_CELLS = {
     **{
         f"{s}_T{t}_K{k}_DifferenceInDifferences": (200, k, 500, 100, True)
@@ -503,44 +503,44 @@ class TestPlaceboDatesEvidence:
     def test_cells_and_their_configuration(self, dates_evidence):
         assert dates_evidence["meta"]["complete"] is True
         assert set(dates_evidence["cells"]) == set(DATES_CELLS)
-        for name, (histories, declared, draws, continuations, gated) in DATES_CELLS.items():
+        for name, (histories, declared, draws, continuations, checked) in DATES_CELLS.items():
             cell = dates_evidence["cells"][name]
             assert cell["n_histories"] == histories, name
             assert cell["n_declared"] == declared, name
             assert cell["n_draws"] == draws, name
             assert cell["n_continuations"] == continuations, name
-            assert cell["gated"] is gated, name
+            assert cell["checked"] is checked, name
 
-    def test_gate_a_variance_bound(self, dates_evidence):
+    def test_effective_count_check(self, dates_evidence):
         """The effective count bounds the variance of the placebo-date rate."""
         for name, cell in dates_evidence["cells"].items():
-            gate = cell["gate_a_variance_bound"]
+            check = cell["effective_count_check"]
             assert cell["histories_losing_a_date"] == 0, name
-            assert gate["ratio"] <= 1.0 + 1.96 * gate["bootstrap_se"], name
-            assert gate["holds"] is True, name
-            assert gate["ratio"] <= (0.28 if cell["gated"] else 0.41) + 1e-3, name
+            assert check["ratio"] <= 1.0 + 1.96 * check["bootstrap_se"], name
+            assert check["holds"] is True, name
+            assert check["ratio"] <= (0.28 if cell["checked"] else 0.41) + 1e-3, name
         persistent = self.cells(dates_evidence, scenarios=("S2",))
-        assert max(c["gate_a_variance_bound"]["ratio"] for c in persistent.values()) > 0.25
+        assert max(c["effective_count_check"]["ratio"] for c in persistent.values()) > 0.25
 
-    def test_gate_b_reported_mde_is_detected(self, dates_evidence):
-        gated = {n: c for n, c in self.cells(dates_evidence, declared=20).items() if c["gated"]}
-        assert len(gated) == 6
-        for name, cell in gated.items():
-            gate = cell["gate_b_minimum_detectable_effect"]
+    def test_reported_mde_is_detected(self, dates_evidence):
+        checked = {n: c for n, c in self.cells(dates_evidence, declared=20).items() if c["checked"]}
+        assert len(checked) == 6
+        for name, cell in checked.items():
+            check = cell["mde_check"]
             n = cell["n_histories"]
-            assert gate["applies"] is True and gate["holds"] is True, name
-            assert gate["n_reported"] >= n / 2 and gate["n_with_realized_power"] >= n / 2, name
+            assert check["applies"] is True and check["holds"] is True, name
+            assert check["n_reported"] >= n / 2 and check["n_with_realized_power"] >= n / 2, name
             for side in ("realized_power_positive", "realized_power_negative"):
-                assert 0.80 <= gate[side]["mean"] <= 0.86, (name, side)
+                assert 0.80 <= check[side]["mean"] <= 0.86, (name, side)
 
-    def test_gate_c_over_rejecting_tests_are_withheld(self, dates_evidence):
-        assert dates_evidence["meta"]["gate_c_has_a_cell"] is True
-        few = {n: c for n, c in self.cells(dates_evidence, declared=5).items() if c["gated"]}
+    def test_over_rejecting_tests_are_withheld(self, dates_evidence):
+        assert dates_evidence["meta"]["over_rejection_check_has_a_cell"] is True
+        few = {n: c for n, c in self.cells(dates_evidence, declared=5).items() if c["checked"]}
         assert len(few) == 6
         assert sum(c["n_histories"] for c in few.values()) == 1000
         for name, cell in few.items():
-            gate = cell["gate_c_over_rejection_withheld"]
-            assert gate["over_rejects"] is True and gate["holds"] is True, name
+            check = cell["over_rejection_check"]
+            assert check["over_rejects"] is True and check["holds"] is True, name
             assert cell["histories_with_realized_rate"] == cell["n_histories"], name
             assert 0.119 <= round(cell["realized_false_positive_rate"]["mean"], 3) <= 0.174, name
             # The placebo-date check alone passes nearly all of them ...
@@ -548,15 +548,15 @@ class TestPlaceboDatesEvidence:
             # ... the random-units check fails every one, and nothing is reported.
             assert cell["fails_random_units_check"]["share"] == 1.0, name
             assert cell["size_controlled"]["share"] == 0.0, name
-            assert cell["gate_b_minimum_detectable_effect"]["n_reported"] == 0, name
+            assert cell["mde_check"]["n_reported"] == 0, name
 
-    def test_gate_d_near_nominal_designs_pass(self, dates_evidence):
-        assert dates_evidence["meta"]["gate_d_has_a_cell"] is True
+    def test_near_nominal_designs_pass(self, dates_evidence):
+        assert dates_evidence["meta"]["sound_design_check_has_a_cell"] is True
         did = self.cells(dates_evidence, declared=20, estimator="DifferenceInDifferences")
         assert len(did) == 4
         for name, cell in did.items():
-            gate = cell["gate_d_sound_designs_pass"]
-            assert gate["applies"] is True and gate["holds"] is True, name
+            check = cell["sound_design_check"]
+            assert check["applies"] is True and check["holds"] is True, name
             assert cell["random_units_rate"]["mean"] <= 0.06, name
             assert 0.915 <= cell["size_controlled"]["share"] <= 0.96, name
             passed = cell["realized_false_positive_rate_when_size_controlled"]["mean"]
@@ -569,8 +569,8 @@ class TestPlaceboDatesEvidence:
         cs = self.cells(dates_evidence, declared=20, estimator="CallawaySantAnna")
         assert sorted(round(c["size_controlled"]["share"], 2) for c in cs.values()) == [0.69, 0.78]
         for name, cell in cs.items():
-            gate = cell["gate_d_sound_designs_pass"]
-            assert gate["near_nominal"] is False and gate["applies"] is False, name
+            check = cell["sound_design_check"]
+            assert check["near_nominal"] is False and check["applies"] is False, name
             assert 0.061 <= round(cell["random_units_rate"]["mean"], 3) <= 0.064, name
             assert 0.062 <= round(cell["realized_false_positive_rate"]["mean"], 3) <= 0.069, name
 
@@ -635,3 +635,192 @@ class TestPlaceboDatesEvidence:
             assert both["larger_with_the_lean"]["mean"] < both["larger_against_the_lean"]["mean"]
             assert 0.738 <= round(both["larger_with_the_lean"]["mean"], 3) <= 0.80, name
             assert 0.70 <= round(both["average_with_the_lean"]["mean"], 3) <= 0.75, name
+
+
+# ---------------------------------------------------------------------------
+# Placebo event study of declared treated units
+# (benchmarks/python/placebo_dates_event_study.py)
+# ---------------------------------------------------------------------------
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+EVENT_STUDY_SCRIPT = REPO_ROOT / "benchmarks" / "python" / "placebo_dates_event_study.py"
+_THREAD_VARIABLES = (
+    "OMP_NUM_THREADS",
+    "OPENBLAS_NUM_THREADS",
+    "VECLIB_MAXIMUM_THREADS",
+    "MKL_NUM_THREADS",
+)
+
+
+@pytest.fixture(scope="module")
+def event_study_script():
+    import importlib
+    import os
+    import sys
+
+    if not EVENT_STUDY_SCRIPT.exists():
+        pytest.skip("benchmarks/python/placebo_dates_event_study.py is absent.")
+    saved = {name: os.environ.get(name) for name in _THREAD_VARIABLES}
+    sys.path.insert(0, str(REPO_ROOT))
+    try:
+        return importlib.import_module("benchmarks.python.placebo_dates_event_study")
+    finally:
+        sys.path.remove(str(REPO_ROOT))
+        for name, value in saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+
+class TestPlaceboDatesEventStudyScript:
+    def test_pre_shift_moves_universal_base_coefficients_exactly(self, event_study_script):
+        """The injected violation moves coefficient e by exactly s * MDV * w_e."""
+        module = event_study_script
+        rng = np.random.default_rng(0)
+        values = rng.normal(size=(module.WINDOW, module.N_UNITS))
+        treated = list(range(10))
+        adoption = 1 + module.N_PRE
+        base = module.fit_event_study("CallawaySantAnna", values, 1, treated, adoption)
+        shift = {e: -0.3 * (e + 1) for e in range(-module.N_PRE, -1)}
+        moved = module.fit_event_study(
+            "CallawaySantAnna", values, 1, treated, adoption, pre_shift=shift
+        )
+        assert base is not None and moved is not None
+        before, after = base[0], moved[0]
+        for i, e in enumerate(np.asarray(before.event_time).tolist()):
+            if before.is_reference[i]:
+                continue
+            expected = shift.get(int(e), 0.0)
+            assert after.att[i] - before.att[i] == pytest.approx(expected, abs=1e-10), e
+            assert after.se[i] == pytest.approx(before.se[i], rel=1e-10), e
+
+    def test_formula_comparison_needs_all_four_rates(self, event_study_script):
+        complete = dict(
+            formula_realized_plus=0.9,
+            formula_realized_minus=0.8,
+            realized_plus=0.85,
+            realized_minus=0.75,
+        )
+        missing = {k: v for k, v in complete.items() if k != "realized_minus"}
+        lost = {**complete, "realized_plus": None}
+        out = event_study_script._formula_comparison([complete, missing, lost])
+        assert out["formula_n_with_realized_power"] == 1
+        assert out["formula_realized_weaker"]["mean"] == 0.8
+        assert out["counted_realized_weaker"]["mean"] == 0.75
+
+
+EVENT_STUDY_EVIDENCE = REPO_ROOT / "benchmarks" / "data" / "placebo_dates_event_study.json"
+_ALL_CHECKS = ["covariance", "pretrend_power", "sensitivity_power", "effective_count"]
+# cell -> (histories, continuations, checks)
+EVENT_STUDY_CELLS = {
+    "S1_T104_K20_CallawaySantAnna": (100, 200, _ALL_CHECKS),
+    "S2_T104_K20_CallawaySantAnna": (100, 200, _ALL_CHECKS),
+    "S1_T104_K5_CallawaySantAnna": (100, 200, ["covariance"]),
+    "S2_T104_K5_CallawaySantAnna": (100, 200, ["covariance"]),
+    "S4_T104_K20_CallawaySantAnna": (100, 200, ["covariance", "pretrend_power"]),
+    "S1_T35_K20_CallawaySantAnna": (100, 200, ["covariance"]),
+    "S5_T104_K5_CallawaySantAnna": (100, 200, []),
+    "S1_T104_K20_StackedDiD": (50, 100, []),
+}
+
+
+@pytest.fixture(scope="module")
+def event_study_evidence():
+    # Skip, not fail, when the file is absent (see ``evidence`` above).
+    if not EVENT_STUDY_EVIDENCE.exists():
+        pytest.skip(
+            "benchmarks/data/placebo_dates_event_study.json is absent; regenerate it with "
+            "`python benchmarks/python/placebo_dates_event_study.py --output "
+            "benchmarks/data/placebo_dates_event_study.json`."
+        )
+    return json.loads(EVENT_STUDY_EVIDENCE.read_text())
+
+
+class TestPlaceboDatesEventStudyEvidence:
+    """The numbers the declared-units planning Notes of REGISTRY quote."""
+
+    @staticmethod
+    def mean(entry):
+        return entry["mean"]
+
+    def test_cells_and_their_configuration(self, event_study_evidence):
+        payload = event_study_evidence
+        assert payload["meta"]["complete"] is True
+        assert set(payload["cells"]) == set(EVENT_STUDY_CELLS)
+        for name, (histories, continuations, checks) in EVENT_STUDY_CELLS.items():
+            cell = payload["cells"][name]
+            assert cell["n_histories"] == histories, name
+            assert cell["n_continuations"] == continuations, name
+            assert cell["checks"] == checks, name
+            assert cell["histories_with_surface"] == histories, name
+            assert cell["planning_errors"] == [], name
+
+    def test_every_check_passes(self, event_study_evidence):
+        for name, (_, _, checks) in EVENT_STUDY_CELLS.items():
+            cell = event_study_evidence["cells"][name]
+            for check in checks:
+                assert cell[f"{check}_check"]["holds"] is True, (name, check)
+
+    def test_covariance(self, event_study_evidence):
+        for name, cell in event_study_evidence["cells"].items():
+            check = cell["covariance_check"]
+            assert 0.955 <= check["median"] <= 1.027, name
+            assert check["share_within"] >= 0.95, name
+        short = event_study_evidence["cells"]["S1_T35_K20_CallawaySantAnna"]["covariance_check"]
+        assert round(short["median"], 2) == 1.03 and round(short["share_within"], 2) == 0.95
+        assert round(short["min"], 2) == 0.60 and round(short["max"], 2) == 1.40
+
+    def test_counted_mdv_against_the_formula(self, event_study_evidence):
+        formula = {}
+        for name, cell in event_study_evidence["cells"].items():
+            check = cell["pretrend_power_check"]
+            counted = self.mean(check["counted_realized_weaker"])
+            assert 0.79 <= round(counted, 2) <= 0.83, name
+            formula[name] = round(self.mean(check["formula_realized_weaker"]), 2)
+            ratio = self.mean(check["formula_mdv"]) / self.mean(check["mdv"])
+            if cell["n_declared"] == 5:
+                assert 1.10 <= ratio <= 1.24, name
+        assert formula == {
+            "S1_T104_K20_CallawaySantAnna": 0.79,
+            "S2_T104_K20_CallawaySantAnna": 0.77,
+            "S4_T104_K20_CallawaySantAnna": 0.72,
+            "S1_T35_K20_CallawaySantAnna": 0.78,
+            "S1_T104_K20_StackedDiD": 0.76,
+            "S1_T104_K5_CallawaySantAnna": 0.9,
+            "S2_T104_K5_CallawaySantAnna": 0.87,
+            "S5_T104_K5_CallawaySantAnna": 0.89,
+        }
+
+    def test_withholding(self, event_study_evidence):
+        for name, cell in event_study_evidence["cells"].items():
+            share = self.mean(cell["withheld_share"])
+            if cell["n_declared"] == 5:
+                assert 0.82 <= round(share, 2) <= 0.87, name
+                assert self.mean(cell["withheld_by_units_check"]) >= 0.8, name
+            else:
+                assert 0.04 <= round(share, 2) <= 0.12, name
+        report = event_study_evidence["cells"]["S1_T104_K5_CallawaySantAnna"]["withholding_report"]
+        assert round(self.mean(report["planned_no_violation_not_withheld"]), 3) == 0.515
+        assert round(self.mean(report["realized_no_violation_not_withheld"]), 3) == 0.485
+        report = event_study_evidence["cells"]["S1_T104_K20_CallawaySantAnna"]["withholding_report"]
+        assert round(self.mean(report["planned_no_violation_not_withheld"]), 3) == 0.265
+        assert round(self.mean(report["realized_no_violation_not_withheld"]), 3) == 0.262
+
+    def test_sensitivity_rows(self, event_study_evidence):
+        for name, cell in event_study_evidence["cells"].items():
+            for row_name, row in cell["sensitivity_power_check"]["rows"].items():
+                if row["verdict"] == "too few to judge":
+                    continue
+                assert row["verdict"] == "holds", (name, row_name)
+                assert self.mean(row["realized_null"]) <= 0.11, (name, row_name)
+                assert round(self.mean(row["mean_bound"]), 2) in (0.20, 0.35), (name, row_name)
+                for side in ("realized_plus", "realized_minus"):
+                    assert 0.775 <= self.mean(row[side]) <= 0.855, (name, row_name, side)
+
+    def test_effective_count(self, event_study_evidence):
+        for name, cell in event_study_evidence["cells"].items():
+            for indicator, entry in cell["effective_count_check"]["indicators"].items():
+                assert entry["holds"] is True, (name, indicator)
+                if not entry["exempt"]:
+                    assert entry["ratio"] <= 0.31, (name, indicator)

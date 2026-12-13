@@ -2569,9 +2569,18 @@ fixes the random-units draws. `n_simulations` must be at least 81 at
 directions (the effect detected whichever sign it has; a library choice,
 checked by really injecting it with each sign) and `mde_results` is empty;
 `power_se` and `power_ci` are NaN for the placebo-date cells. A history with
-fewer placebo dates than twice the window length is refused. Not yet supported
-there (`NotImplementedError`): several adoption periods, `event_study=True`,
-`lock()`, `PreTrendsPower` and `HonestDiD.power_by_M` on the result.
+fewer placebo dates than twice the window length is refused. With
+`event_study=True` the placebo event study is recorded over the placebo dates
+(the no-effect fit at each date), and `PreTrendsPower` counts planned power
+over them: each date's pre-trend test, as its fit reports it (a pre-period
+rejects when its pointwise interval excludes 0), accepts a violation of size
+`M` on an interval of `M`, power is the share of dates that reject in the
+weaker direction, and the MDV is exact (no Roth formula; the set's placebo
+lean is included). `PreTrendsPower.alpha` must equal the diagnosis `alpha`;
+the Wald form is refused. `HonestDiD.power_by_M` scores each date's robust
+interval with the effective count. Both raise `ValueError`, with the cause,
+when the estimator failed either size check. Not yet supported there
+(`NotImplementedError`): several adoption periods and `lock()`.
 `resample_units=True` is refused, and so is an estimator whose `cluster` names
 a column other than `unit`. Limit of the two checks: random units are typical
 sets, so declared units that differ from the others (more variable outcomes,

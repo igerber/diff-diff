@@ -33,7 +33,13 @@ has not been run: a :class:`~diff_diff.DesignDiagnosisResults` from
 number of pre-periods tested. Planned power is reported for a set of
 pre-periods only when the pre-trend test over that set rejected, in the
 placebo draws, at the rate the formula assumes; it is available for
-``pretest_form="nis"`` only. See :doc:`design` for the details.
+``pretest_form="nis"`` only. For a diagnosis with declared treated units
+(``treated_units=``) planned power is instead counted over the placebo dates:
+each date's pre-trend test, as its fit reports it, accepts a violation on an
+interval of its size, power is the share of dates that reject (weaker
+direction) and the MDV is exact; ``critical_value`` is then NaN. It is not
+reported when the estimator failed a size check of the diagnosis.
+See :doc:`design` for the details.
 
 PreTrendsPower
 --------------

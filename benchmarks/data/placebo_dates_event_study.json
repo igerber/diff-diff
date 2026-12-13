@@ -1,0 +1,2520 @@
+{
+ "cells": {
+  "S1_T104_K20_CallawaySantAnna": {
+   "checks": [
+    "covariance",
+    "pretrend_power",
+    "sensitivity_power",
+    "effective_count"
+   ],
+   "covariance_check": {
+    "applies": true,
+    "holds": true,
+    "max": 1.3674550669710346,
+    "median": 0.9997802961862954,
+    "median_max_corr_difference": 0.14961921580209334,
+    "min": 0.7743905098917061,
+    "n": 100,
+    "share_within": 0.99
+   },
+   "effective_count_check": {
+    "applies": true,
+    "holds": true,
+    "indicators": {
+     "pretest": {
+      "bootstrap_se": 0.03122489302439403,
+      "exempt": false,
+      "holds": true,
+      "mean_rate": 0.2667741935483871,
+      "n": 100,
+      "n_effective": 7.75,
+      "ratio": 0.2608537797265574
+     },
+     "relative_magnitude_M0.5": {
+      "exempt": true,
+      "holds": true,
+      "mean_rate": 0.0,
+      "n": 100,
+      "n_effective": 7.75
+     },
+     "relative_magnitude_M1": {
+      "exempt": true,
+      "holds": true,
+      "mean_rate": 0.0,
+      "n": 100,
+      "n_effective": 7.75
+     },
+     "smoothness_M0": {
+      "bootstrap_se": 0.041445061121884764,
+      "exempt": false,
+      "holds": true,
+      "mean_rate": 0.10602150537634408,
+      "n": 100,
+      "n_effective": 7.75,
+      "ratio": 0.25000911944218795
+     }
+    }
+   },
+   "histories_planned": 100,
+   "histories_with_surface": 100,
+   "lean": {
+    "mc_error": 0.001982746788958473,
+    "mean": 0.03545714864432783,
+    "n": 100
+   },
+   "n_continuations": 200,
+   "n_dates": {
+    "mc_error": 0.0,
+    "mean": 93.0,
+    "n": 100
+   },
+   "n_declared": 20,
+   "n_effective": {
+    "mc_error": 0.0,
+    "mean": 7.75,
+    "n": 100
+   },
+   "n_histories": 100,
+   "n_periods": 104,
+   "planning_errors": [],
+   "pretrend_power_check": {
+    "applies": true,
+    "counted_realized_weaker": {
+     "mc_error": 0.003935781490131791,
+     "mean": 0.8007954545454546,
+     "n": 88
+    },
+    "formula_mdv": {
+     "mc_error": 0.00173638262081224,
+     "mean": 0.1379393332610126,
+     "n": 88
+    },
+    "formula_n_with_realized_power": 88,
+    "formula_realized_minus": {
+     "mc_error": 0.007678202963614026,
+     "mean": 0.8060227272727274,
+     "n": 88
+    },
+    "formula_realized_plus": {
+     "mc_error": 0.006969772393224625,
+     "mean": 0.8141477272727274,
+     "n": 88
+    },
+    "formula_realized_weaker": {
+     "mc_error": 0.007505410717285745,
+     "mean": 0.7919318181818181,
+     "n": 88
+    },
+    "holds": true,
+    "mdv": {
+     "mc_error": 0.0007507159455916707,
+     "mean": 0.13845846143755294,
+     "n": 88
+    },
+    "n_not_withheld": 88,
+    "n_reported_mdv": 88,
+    "n_with_realized_power": 88,
+    "realized_in_own_weaker_sign": {
+     "mc_error": 0.0042354269900192806,
+     "mean": 0.8203409090909091,
+     "n": 88
+    },
+    "realized_minus": {
+     "mc_error": 0.004001604925248299,
+     "mean": 0.8157954545454547,
+     "n": 88
+    },
+    "realized_plus": {
+     "mc_error": 0.0043900712737322085,
+     "mean": 0.8205113636363638,
+     "n": 88
+    }
+   },
+   "sensitivity_power_check": {
+    "applies": true,
+    "coverage": 88,
+    "holds": true,
+    "rows": {
+     "relative_magnitude_M0.5": {
+      "mde": {
+       "mc_error": 0.009239384606478565,
+       "mean": 1.6711407373986924,
+       "n": 88
+      },
+      "mean_bound": {
+       "mc_error": 0.0,
+       "mean": 0.2034447468067273,
+       "n": 88
+      },
+      "n_size_passing": 88,
+      "null_above_1_5_alpha": false,
+      "planned_rate": {
+       "mc_error": 0.0,
+       "mean": 0.0,
+       "n": 88
+      },
+      "realized_minus": {
+       "mc_error": 0.007217772963766167,
+       "mean": 0.8098863636363638,
+       "n": 88
+      },
+      "realized_null": {
+       "mc_error": 0.0,
+       "mean": 0.0,
+       "n": 88
+      },
+      "realized_plus": {
+       "mc_error": 0.006661333190303072,
+       "mean": 0.8160795454545454,
+       "n": 88
+      },
+      "verdict": "holds"
+     },
+     "relative_magnitude_M1": {
+      "mde": {
+       "mc_error": 0.01750732723100746,
+       "mean": 2.5340037794246304,
+       "n": 88
+      },
+      "mean_bound": {
+       "mc_error": 0.0,
+       "mean": 0.2034447468067273,
+       "n": 88
+      },
+      "n_size_passing": 88,
+      "null_above_1_5_alpha": false,
+      "planned_rate": {
+       "mc_error": 0.0,
+       "mean": 0.0,
+       "n": 88
+      },
+      "realized_minus": {
+       "mc_error": 0.00852280346535082,
+       "mean": 0.8052840909090908,
+       "n": 88
+      },
+      "realized_null": {
+       "mc_error": 0.0,
+       "mean": 0.0,
+       "n": 88
+      },
+      "realized_plus": {
+       "mc_error": 0.008278374061046883,
+       "mean": 0.8080113636363637,
+       "n": 88
+      },
+      "verdict": "holds"
+     },
+     "smoothness_M0": {
+      "mde": {
+       "mc_error": 0.006234211521559967,
+       "mean": 0.9982351128452864,
+       "n": 83
+      },
+      "mean_bound": {
+       "mc_error": 3.0650905723196994e-18,
+       "mean": 0.20344474680672733,
+       "n": 83
+      },
+      "n_size_passing": 83,
+      "null_above_1_5_alpha": true,
+      "planned_rate": {
+       "mc_error": 0.004753318325126817,
+       "mean": 0.09677419354838711,
+       "n": 83
+      },
+      "realized_minus": {
+       "mc_error": 0.004897352793067304,
+       "mean": 0.8118674698795182,
+       "n": 83
+      },
+      "realized_null": {
+       "mc_error": 0.0023258652531054722,
+       "mean": 0.10759036144578313,
+       "n": 83
+      },
+      "realized_plus": {
+       "mc_error": 0.004889891854373472,
+       "mean": 0.8206626506024097,
+       "n": 83
+      },
+      "verdict": "holds"
+     }
+    }
+   },
+   "withheld_by_dates_check": {
+    "mc_error": 0.0,
+    "mean": 0.0,
+    "n": 100
+   },
+   "withheld_by_units_check": {
+    "mc_error": 0.03265986323710904,
+    "mean": 0.12,
+    "n": 100
+   },
+   "withheld_formula_comparison": {
+    "counted_realized_weaker": {
+     "mc_error": 0.014652972256835678,
+     "mean": 0.8258333333333333,
+     "n": 12
+    },
+    "formula_n_with_realized_power": 12,
+    "formula_realized_minus": {
+     "mc_error": 0.018004979670338234,
+     "mean": 0.8508333333333332,
+     "n": 12
+    },
+    "formula_realized_plus": {
+     "mc_error": 0.02433555147631887,
+     "mean": 0.8404166666666667,
+     "n": 12
+    },
+    "formula_realized_weaker": {
+     "mc_error": 0.021992021050803633,
+     "mean": 0.8291666666666669,
+     "n": 12
+    }
+   },
+   "withheld_share": {
+    "mc_error": 0.03265986323710904,
+    "mean": 0.12,
+    "n": 100
+   },
+   "withholding_report": {
+    "causes": [
+     "it rejects too often when 20 units are treated at random (10.0% against a bound ",
+     "it rejects too often when 20 units are treated at random (11.0% against a bound ",
+     "it rejects too often when 20 units are treated at random (12.0% against a bound "
+    ],
+    "n_withheld": 12,
+    "planned_no_violation_not_withheld": {
+     "mc_error": 0.008787651115667532,
+     "mean": 0.2652737047898338,
+     "n": 88
+    },
+    "realized_no_violation_not_withheld": {
+     "mc_error": 0.003747639254067338,
+     "mean": 0.26198863636363634,
+     "n": 88
+    },
+    "realized_no_violation_withheld": {
+     "mc_error": 0.011792476415070755,
+     "mean": 0.27875,
+     "n": 12
+    }
+   }
+  },
+  "S1_T104_K20_StackedDiD": {
+   "checks": [],
+   "covariance_check": {
+    "applies": false,
+    "holds": null,
+    "max": 1.1866644967874111,
+    "median": 1.0051353308249227,
+    "median_max_corr_difference": 0.18983910331533643,
+    "min": 0.7387034775613894,
+    "n": 50,
+    "share_within": 0.98
+   },
+   "effective_count_check": {
+    "applies": false,
+    "holds": null,
+    "indicators": {
+     "pretest": {
+      "bootstrap_se": 0.036779595015517294,
+      "exempt": false,
+      "holds": true,
+      "mean_rate": 0.216989247311828,
+      "n": 50,
+      "n_effective": 7.75,
+      "ratio": 0.2201444753275428
+     },
+     "relative_magnitude_M0.5": {
+      "exempt": true,
+      "holds": true,
+      "mean_rate": 0.0,
+      "n": 50,
+      "n_effective": 7.75
+     },
+     "relative_magnitude_M1": {
+      "exempt": true,
+      "holds": true,
+      "mean_rate": 0.0,
+      "n": 50,
+      "n_effective": 7.75
+     },
+     "smoothness_M0": {
+      "bootstrap_se": 0.025809818527879263,
+      "exempt": false,
+      "holds": true,
+      "mean_rate": 0.09440860215053762,
+      "n": 50,
+      "n_effective": 7.75,
+      "ratio": 0.16524918670837158
+     }
+    }
+   },
+   "histories_planned": 50,
+   "histories_with_surface": 50,
+   "lean": {
+    "mc_error": 0.0028493932913467137,
+    "mean": 0.032898108162566116,
+    "n": 50
+   },
+   "n_continuations": 100,
+   "n_dates": {
+    "mc_error": 0.0,
+    "mean": 93.0,
+    "n": 50
+   },
+   "n_declared": 20,
+   "n_effective": {
+    "mc_error": 0.0,
+    "mean": 7.75,
+    "n": 50
+   },
+   "n_histories": 50,
+   "n_periods": 104,
+   "planning_errors": [],
+   "pretrend_power_check": {
+    "applies": false,
+    "counted_realized_weaker": {
+     "mc_error": 0.005616538816231192,
+     "mean": 0.7941666666666666,
+     "n": 48
+    },
+    "formula_mdv": {
+     "mc_error": 0.002036052848172932,
+     "mean": 0.13908355045822188,
+     "n": 48
+    },
+    "formula_n_with_realized_power": 48,
+    "formula_realized_minus": {
+     "mc_error": 0.010228576686341499,
+     "mean": 0.7831250000000001,
+     "n": 48
+    },
+    "formula_realized_plus": {
+     "mc_error": 0.01027433792509544,
+     "mean": 0.7860416666666667,
+     "n": 48
+    },
+    "formula_realized_weaker": {
+     "mc_error": 0.01039727805521459,
+     "mean": 0.7606250000000001,
+     "n": 48
+    },
+    "holds": null,
+    "mdv": {
+     "mc_error": 0.0007131763270457463,
+     "mean": 0.14628893295100587,
+     "n": 48
+    },
+    "n_not_withheld": 48,
+    "n_reported_mdv": 48,
+    "n_with_realized_power": 48,
+    "realized_in_own_weaker_sign": {
+     "mc_error": 0.00590437678244921,
+     "mean": 0.8222916666666666,
+     "n": 48
+    },
+    "realized_minus": {
+     "mc_error": 0.006532334559639024,
+     "mean": 0.8166666666666668,
+     "n": 48
+    },
+    "realized_plus": {
+     "mc_error": 0.005778299155872061,
+     "mean": 0.82125,
+     "n": 48
+    }
+   },
+   "sensitivity_power_check": {
+    "applies": false,
+    "holds": null,
+    "rows": {
+     "relative_magnitude_M0.5": {
+      "mde": {
+       "mc_error": 0.013360057668767886,
+       "mean": 1.6880371381220944,
+       "n": 48
+      },
+      "mean_bound": {
+       "mc_error": 0.0,
+       "mean": 0.2034447468067273,
+       "n": 48
+      },
+      "n_size_passing": 48,
+      "null_above_1_5_alpha": false,
+      "planned_rate": {
+       "mc_error": 0.0,
+       "mean": 0.0,
+       "n": 48
+      },
+      "realized_minus": {
+       "mc_error": 0.010364051516168146,
+       "mean": 0.80375,
+       "n": 48
+      },
+      "realized_null": {
+       "mc_error": 0.00020833333333333335,
+       "mean": 0.00020833333333333335,
+       "n": 48
+      },
+      "realized_plus": {
+       "mc_error": 0.009594649116391211,
+       "mean": 0.8093750000000001,
+       "n": 48
+      },
+      "verdict": "holds"
+     },
+     "relative_magnitude_M1": {
+      "mde": {
+       "mc_error": 0.02804563163273928,
+       "mean": 2.5636458643085978,
+       "n": 48
+      },
+      "mean_bound": {
+       "mc_error": 0.0,
+       "mean": 0.2034447468067273,
+       "n": 48
+      },
+      "n_size_passing": 48,
+      "null_above_1_5_alpha": false,
+      "planned_rate": {
+       "mc_error": 0.0,
+       "mean": 0.0,
+       "n": 48
+      },
+      "realized_minus": {
+       "mc_error": 0.012372129654937405,
+       "mean": 0.80125,
+       "n": 48
+      },
+      "realized_null": {
+       "mc_error": 0.0,
+       "mean": 0.0,
+       "n": 48
+      },
+      "realized_plus": {
+       "mc_error": 0.010253149201973002,
+       "mean": 0.8041666666666667,
+       "n": 48
+      },
+      "verdict": "holds"
+     },
+     "smoothness_M0": {
+      "mde": {
+       "mc_error": 0.00921198566104685,
+       "mean": 1.0186249221966985,
+       "n": 48
+      },
+      "mean_bound": {
+       "mc_error": 0.0,
+       "mean": 0.2034447468067273,
+       "n": 48
+      },
+      "n_size_passing": 48,
+      "null_above_1_5_alpha": true,
+      "planned_rate": {
+       "mc_error": 0.0062696772635594915,
+       "mean": 0.09408602150537633,
+       "n": 48
+      },
+      "realized_minus": {
+       "mc_error": 0.0075146994445763945,
+       "mean": 0.8185416666666665,
+       "n": 48
+      },
+      "realized_null": {
+       "mc_error": 0.004735544758605551,
+       "mean": 0.09791666666666667,
+       "n": 48
+      },
+      "realized_plus": {
+       "mc_error": 0.008424095713688242,
+       "mean": 0.8135416666666666,
+       "n": 48
+      },
+      "verdict": "holds"
+     }
+    }
+   },
+   "withheld_by_dates_check": {
+    "mc_error": 0.0,
+    "mean": 0.0,
+    "n": 50
+   },
+   "withheld_by_units_check": {
+    "mc_error": 0.027994168488950606,
+    "mean": 0.04,
+    "n": 50
+   },
+   "withheld_formula_comparison": {
+    "counted_realized_weaker": {
+     "mc_error": 0.010000000000000009,
+     "mean": 0.76,
+     "n": 2
+    },
+    "formula_n_with_realized_power": 2,
+    "formula_realized_minus": {
+     "mc_error": 0.08499999999999996,
+     "mean": 0.765,
+     "n": 2
+    },
+    "formula_realized_plus": {
+     "mc_error": 0.010000000000000009,
+     "mean": 0.76,
+     "n": 2
+    },
+    "formula_realized_weaker": {
+     "mc_error": 0.03499999999999997,
+     "mean": 0.7150000000000001,
+     "n": 2
+    }
+   },
+   "withheld_share": {
+    "mc_error": 0.027994168488950606,
+    "mean": 0.04,
+    "n": 50
+   },
+   "withholding_report": {
+    "causes": [
+     "it rejects too often when 20 units are treated at random (10.0% against a bound "
+    ],
+    "n_withheld": 2,
+    "planned_no_violation_not_withheld": {
+     "mc_error": 0.010180559275979018,
+     "mean": 0.21841397849462366,
+     "n": 48
+    },
+    "realized_no_violation_not_withheld": {
+     "mc_error": 0.005530380310880865,
+     "mean": 0.225,
+     "n": 48
+    },
+    "realized_no_violation_withheld": {
+     "mc_error": 0.020000000000000004,
+     "mean": 0.21000000000000002,
+     "n": 2
+    }
+   }
+  },
+  "S1_T104_K5_CallawaySantAnna": {
+   "checks": [
+    "covariance"
+   ],
+   "covariance_check": {
+    "applies": true,
+    "holds": true,
+    "max": 1.255659488570245,
+    "median": 1.0069029782352126,
+    "median_max_corr_difference": 0.15255168151747456,
+    "min": 0.8062574725717793,
+    "n": 100,
+    "share_within": 1.0
+   },
+   "effective_count_check": {
+    "applies": false,
+    "holds": null,
+    "indicators": {
+     "pretest": {
+      "bootstrap_se": 0.03527983006926553,
+      "exempt": false,
+      "holds": true,
+      "mean_rate": 0.4964516129032258,
+      "n": 100,
+      "n_effective": 7.75,
+      "ratio": 0.22730626001730744
+     },
+     "relative_magnitude_M0.5": {
+      "bootstrap_se": 0.010766156612375946,
+      "exempt": false,
+      "holds": true,
+      "mean_rate": 0.0013978494623655912,
+      "n": 100,
+      "n_effective": 7.75,
+      "ratio": 0.0863029747491899
+     },
+     "relative_magnitude_M1": {
+      "bootstrap_se": 0.0007017374479047404,
+      "exempt": false,
+      "holds": true,
+      "mean_rate": 0.00010752688172043012,
+      "n": 100,
+      "n_effective": 7.75,
+      "ratio": 0.08334229487041615
+     },
+     "smoothness_M0": {
+      "bootstrap_se": 0.017165733341081763,
+      "exempt": false,
+      "holds": true,
+      "mean_rate": 0.5273118279569893,
+      "n": 100,
+      "n_effective": 7.75,
+      "ratio": 0.13071985607079797
+     }
+    }
+   },
+   "histories_planned": 100,
+   "histories_with_surface": 100,
+   "lean": {
+    "mc_error": 0.0021391899984727005,
+    "mean": 0.04142935083952201,
+    "n": 100
+   },
+   "n_continuations": 200,
+   "n_dates": {
+    "mc_error": 0.0,
+    "mean": 93.0,
+    "n": 100
+   },
+   "n_declared": 5,
+   "n_effective": {
+    "mc_error": 0.0,
+    "mean": 7.75,
+    "n": 100
+   },
+   "n_histories": 100,
+   "n_periods": 104,
+   "planning_errors": [],
+   "pretrend_power_check": {
+    "applies": false,
+    "counted_realized_weaker": {
+     "mc_error": 0.010151709176835463,
+     "mean": 0.8280769230769232,
+     "n": 13
+    },
+    "formula_mdv": {
+     "mc_error": 0.0034984198763790527,
+     "mean": 0.22912891301016147,
+     "n": 13
+    },
+    "formula_n_with_realized_power": 13,
+    "formula_realized_minus": {
+     "mc_error": 0.007587426014833486,
+     "mean": 0.9123076923076923,
+     "n": 13
+    },
+    "formula_realized_plus": {
+     "mc_error": 0.005756395979652223,
+     "mean": 0.9034615384615385,
+     "n": 13
+    },
+    "formula_realized_weaker": {
+     "mc_error": 0.005575817750764783,
+     "mean": 0.895,
+     "n": 13
+    },
+    "holds": null,
+    "mdv": {
+     "mc_error": 0.0035338297986151333,
+     "mean": 0.19374482888310018,
+     "n": 13
+    },
+    "n_not_withheld": 13,
+    "n_reported_mdv": 13,
+    "n_with_realized_power": 13,
+    "realized_in_own_weaker_sign": {
+     "mc_error": 0.00772109996149413,
+     "mean": 0.84,
+     "n": 13
+    },
+    "realized_minus": {
+     "mc_error": 0.010286813910726932,
+     "mean": 0.8561538461538464,
+     "n": 13
+    },
+    "realized_plus": {
+     "mc_error": 0.011733396090920566,
+     "mean": 0.8430769230769232,
+     "n": 13
+    }
+   },
+   "sensitivity_power_check": {
+    "applies": false,
+    "holds": null,
+    "rows": {
+     "relative_magnitude_M0.5": {
+      "mde": {
+       "mc_error": 0.040538416316639604,
+       "mean": 2.6602241006204497,
+       "n": 13
+      },
+      "mean_bound": {
+       "mc_error": 0.0,
+       "mean": 0.2034447468067273,
+       "n": 13
+      },
+      "n_size_passing": 13,
+      "null_above_1_5_alpha": false,
+      "planned_rate": {
+       "mc_error": 0.000827129859387924,
+       "mean": 0.000827129859387924,
+       "n": 13
+      },
+      "realized_minus": {
+       "mc_error": 0.011671244523098156,
+       "mean": 0.8200000000000001,
+       "n": 13
+      },
+      "realized_null": {
+       "mc_error": 0.0003846153846153846,
+       "mean": 0.0003846153846153846,
+       "n": 13
+      },
+      "realized_plus": {
+       "mc_error": 0.01676573122740978,
+       "mean": 0.8050000000000002,
+       "n": 13
+      },
+      "verdict": "holds"
+     },
+     "relative_magnitude_M1": {
+      "mde": {
+       "mc_error": 0.07375115934473345,
+       "mean": 4.0511965262104095,
+       "n": 13
+      },
+      "mean_bound": {
+       "mc_error": 0.0,
+       "mean": 0.2034447468067273,
+       "n": 13
+      },
+      "n_size_passing": 13,
+      "null_above_1_5_alpha": false,
+      "planned_rate": {
+       "mc_error": 0.0,
+       "mean": 0.0,
+       "n": 13
+      },
+      "realized_minus": {
+       "mc_error": 0.01673261115708252,
+       "mean": 0.801923076923077,
+       "n": 13
+      },
+      "realized_null": {
+       "mc_error": 0.0,
+       "mean": 0.0,
+       "n": 13
+      },
+      "realized_plus": {
+       "mc_error": 0.018210093219668964,
+       "mean": 0.7926923076923076,
+       "n": 13
+      },
+      "verdict": "holds"
+     },
+     "smoothness_M0": {
+      "mde": {
+       "mc_error": null,
+       "mean": null,
+       "n": 0
+      },
+      "mean_bound": {
+       "mc_error": null,
+       "mean": null,
+       "n": 0
+      },
+      "n_size_passing": 0,
+      "null_above_1_5_alpha": false,
+      "planned_rate": {
+       "mc_error": null,
+       "mean": null,
+       "n": 0
+      },
+      "realized_minus": {
+       "mc_error": null,
+       "mean": null,
+       "n": 0
+      },
+      "realized_null": {
+       "mc_error": null,
+       "mean": null,
+       "n": 0
+      },
+      "realized_plus": {
+       "mc_error": null,
+       "mean": null,
+       "n": 0
+      },
+      "verdict": "too few to judge"
+     }
+    }
+   },
+   "withheld_by_dates_check": {
+    "mc_error": 0.019694638556693237,
+    "mean": 0.04,
+    "n": 100
+   },
+   "withheld_by_units_check": {
+    "mc_error": 0.03588702812826367,
+    "mean": 0.85,
+    "n": 100
+   },
+   "withheld_formula_comparison": {
+    "counted_realized_weaker": {
+     "mc_error": 0.004802276739055133,
+     "mean": 0.8117816091954024,
+     "n": 87
+    },
+    "formula_n_with_realized_power": 87,
+    "formula_realized_minus": {
+     "mc_error": 0.004343134657997413,
+     "mean": 0.8971264367816092,
+     "n": 87
+    },
+    "formula_realized_plus": {
+     "mc_error": 0.00390291264666293,
+     "mean": 0.8989080459770118,
+     "n": 87
+    },
+    "formula_realized_weaker": {
+     "mc_error": 0.00402738713975279,
+     "mean": 0.8860344827586207,
+     "n": 87
+    }
+   },
+   "withheld_share": {
+    "mc_error": 0.03379976689896311,
+    "mean": 0.87,
+    "n": 100
+   },
+   "withholding_report": {
+    "causes": [
+     "it rejects too often when 5 units are treated at random (10.0% against a bound o",
+     "it rejects too often when 5 units are treated at random (11.0% against a bound o",
+     "it rejects too often when 5 units are treated at random (12.0% against a bound o",
+     "it rejects too often when 5 units are treated at random (13.0% against a bound o",
+     "it rejects too often when 5 units are treated at random (14.0% against a bound o",
+     "it rejects too often when 5 units are treated at random (15.0% against a bound o",
+     "it rejects too often when 5 units are treated at random (16.0% against a bound o",
+     "it rejects too often when 5 units are treated at random (17.0% against a bound o",
+     "it rejects too often when 5 units are treated at random (18.0% against a bound o",
+     "it rejects too often when 5 units are treated at random (19.0% against a bound o",
+     "it rejects too often when 5 units are treated at random (20.0% against a bound o",
+     "it rejects too often when 5 units are treated at random (22.0% against a bound o",
+     "it rejects too often when 5 units are treated at random (24.0% against a bound o",
+     "the declared units reject too often at the placebo dates (21.5% against a bound ",
+     "the declared units reject too often at the placebo dates (25.8% against a bound "
+    ],
+    "n_withheld": 87,
+    "planned_no_violation_not_withheld": {
+     "mc_error": 0.016310055668263396,
+     "mean": 0.5153019023986765,
+     "n": 13
+    },
+    "realized_no_violation_not_withheld": {
+     "mc_error": 0.012148408390813194,
+     "mean": 0.4853846153846154,
+     "n": 13
+    },
+    "realized_no_violation_withheld": {
+     "mc_error": 0.0034348620863068773,
+     "mean": 0.49660919540229875,
+     "n": 87
+    }
+   }
+  },
+  "S1_T35_K20_CallawaySantAnna": {
+   "checks": [
+    "covariance"
+   ],
+   "covariance_check": {
+    "applies": true,
+    "holds": true,
+    "max": 1.397258715834061,
+    "median": 1.0257195106091825,
+    "median_max_corr_difference": 0.25689739546896706,
+    "min": 0.5993756832703744,
+    "n": 100,
+    "share_within": 0.95
+   },
+   "effective_count_check": {
+    "applies": false,
+    "holds": null,
+    "indicators": {
+     "pretest": {
+      "bootstrap_se": 0.025937978968667622,
+      "exempt": false,
+      "holds": true,
+      "mean_rate": 0.27249999999999996,
+      "n": 100,
+      "n_effective": 2.0,
+      "ratio": 0.23368079738078795
+     },
+     "relative_magnitude_M0.5": {
+      "exempt": true,
+      "holds": true,
+      "mean_rate": 0.0,
+      "n": 100,
+      "n_effective": 2.0
+     },
+     "relative_magnitude_M1": {
+      "exempt": true,
+      "holds": true,
+      "mean_rate": 0.0,
+      "n": 100,
+      "n_effective": 2.0
+     },
+     "smoothness_M0": {
+      "bootstrap_se": 0.020487739084308877,
+      "exempt": false,
+      "holds": true,
+      "mean_rate": 0.11958333333333333,
+      "n": 100,
+      "n_effective": 2.0,
+      "ratio": 0.16566875154249486
+     }
+    }
+   },
+   "histories_planned": 100,
+   "histories_with_surface": 100,
+   "lean": {
+    "mc_error": 0.008120813452463894,
+    "mean": 0.1468298164187128,
+    "n": 100
+   },
+   "n_continuations": 200,
+   "n_dates": {
+    "mc_error": 0.0,
+    "mean": 24.0,
+    "n": 100
+   },
+   "n_declared": 20,
+   "n_effective": {
+    "mc_error": 0.0,
+    "mean": 2.0,
+    "n": 100
+   },
+   "n_histories": 100,
+   "n_periods": 35,
+   "planning_errors": [],
+   "pretrend_power_check": {
+    "applies": false,
+    "counted_realized_weaker": {
+     "mc_error": 0.006948649310133685,
+     "mean": 0.8344736842105263,
+     "n": 95
+    },
+    "formula_mdv": {
+     "mc_error": 0.0029285585407946664,
+     "mean": 0.13738666305653957,
+     "n": 95
+    },
+    "formula_n_with_realized_power": 95,
+    "formula_realized_minus": {
+     "mc_error": 0.012085864977598157,
+     "mean": 0.7922631578947369,
+     "n": 95
+    },
+    "formula_realized_plus": {
+     "mc_error": 0.012484386429478219,
+     "mean": 0.7921052631578945,
+     "n": 95
+    },
+    "formula_realized_weaker": {
+     "mc_error": 0.012813564010218078,
+     "mean": 0.7764736842105262,
+     "n": 95
+    },
+    "holds": null,
+    "mdv": {
+     "mc_error": 0.0016594736860900908,
+     "mean": 0.14834593941114363,
+     "n": 95
+    },
+    "n_not_withheld": 95,
+    "n_reported_mdv": 95,
+    "n_with_realized_power": 95,
+    "realized_in_own_weaker_sign": {
+     "mc_error": 0.0071813478498080185,
+     "mean": 0.8462105263157896,
+     "n": 95
+    },
+    "realized_minus": {
+     "mc_error": 0.006428804088889315,
+     "mean": 0.8511578947368421,
+     "n": 95
+    },
+    "realized_plus": {
+     "mc_error": 0.00700146908444824,
+     "mean": 0.8465263157894737,
+     "n": 95
+    }
+   },
+   "sensitivity_power_check": {
+    "applies": false,
+    "holds": null,
+    "rows": {
+     "relative_magnitude_M0.5": {
+      "mde": {
+       "mc_error": 0.019737002755937254,
+       "mean": 1.708527601813046,
+       "n": 95
+      },
+      "mean_bound": {
+       "mc_error": 1.1451076156840861e-17,
+       "mean": 0.35205628614547974,
+       "n": 95
+      },
+      "n_size_passing": 95,
+      "null_above_1_5_alpha": false,
+      "planned_rate": {
+       "mc_error": 0.0,
+       "mean": 0.0,
+       "n": 95
+      },
+      "realized_minus": {
+       "mc_error": 0.011127173579420988,
+       "mean": 0.8168947368421051,
+       "n": 95
+      },
+      "realized_null": {
+       "mc_error": 0.00012544492632105418,
+       "mean": 0.00031578947368421053,
+       "n": 95
+      },
+      "realized_plus": {
+       "mc_error": 0.010828427755008082,
+       "mean": 0.8177894736842104,
+       "n": 95
+      },
+      "verdict": "holds"
+     },
+     "relative_magnitude_M1": {
+      "mde": {
+       "mc_error": 0.037563530296142456,
+       "mean": 2.5751126728286073,
+       "n": 95
+      },
+      "mean_bound": {
+       "mc_error": 1.1451076156840861e-17,
+       "mean": 0.35205628614547974,
+       "n": 95
+      },
+      "n_size_passing": 95,
+      "null_above_1_5_alpha": false,
+      "planned_rate": {
+       "mc_error": 0.0,
+       "mean": 0.0,
+       "n": 95
+      },
+      "realized_minus": {
+       "mc_error": 0.014112072364911068,
+       "mean": 0.7940526315789473,
+       "n": 95
+      },
+      "realized_null": {
+       "mc_error": 0.0,
+       "mean": 0.0,
+       "n": 95
+      },
+      "realized_plus": {
+       "mc_error": 0.014068233304388758,
+       "mean": 0.800842105263158,
+       "n": 95
+      },
+      "verdict": "holds"
+     },
+     "smoothness_M0": {
+      "mde": {
+       "mc_error": 0.012708228732636988,
+       "mean": 1.0729160002406584,
+       "n": 93
+      },
+      "mean_bound": {
+       "mc_error": 5.787437586309695e-18,
+       "mean": 0.3520562861454798,
+       "n": 93
+      },
+      "n_size_passing": 93,
+      "null_above_1_5_alpha": true,
+      "planned_rate": {
+       "mc_error": 0.00909542827337672,
+       "mean": 0.11603942652329749,
+       "n": 93
+      },
+      "realized_minus": {
+       "mc_error": 0.007443254964635693,
+       "mean": 0.8511827956989247,
+       "n": 93
+      },
+      "realized_null": {
+       "mc_error": 0.0021795610473941164,
+       "mean": 0.10870967741935485,
+       "n": 93
+      },
+      "realized_plus": {
+       "mc_error": 0.00760816492929257,
+       "mean": 0.8519892473118279,
+       "n": 93
+      },
+      "verdict": "holds"
+     }
+    }
+   },
+   "withheld_by_dates_check": {
+    "mc_error": 0.0,
+    "mean": 0.0,
+    "n": 100
+   },
+   "withheld_by_units_check": {
+    "mc_error": 0.021904291355759033,
+    "mean": 0.05,
+    "n": 100
+   },
+   "withheld_formula_comparison": {
+    "counted_realized_weaker": {
+     "mc_error": 0.019557607215607963,
+     "mean": 0.8699999999999999,
+     "n": 5
+    },
+    "formula_n_with_realized_power": 5,
+    "formula_realized_minus": {
+     "mc_error": 0.05025932749251625,
+     "mean": 0.796,
+     "n": 5
+    },
+    "formula_realized_plus": {
+     "mc_error": 0.06489221833163047,
+     "mean": 0.759,
+     "n": 5
+    },
+    "formula_realized_weaker": {
+     "mc_error": 0.06168468205316454,
+     "mean": 0.7550000000000001,
+     "n": 5
+    }
+   },
+   "withheld_share": {
+    "mc_error": 0.021904291355759033,
+    "mean": 0.05,
+    "n": 100
+   },
+   "withholding_report": {
+    "causes": [
+     "it rejects too often when 20 units are treated at random (10.0% against a bound ",
+     "it rejects too often when 20 units are treated at random (11.0% against a bound "
+    ],
+    "n_withheld": 5,
+    "planned_no_violation_not_withheld": {
+     "mc_error": 0.015809032512920717,
+     "mean": 0.2771929824561403,
+     "n": 95
+    },
+    "realized_no_violation_not_withheld": {
+     "mc_error": 0.0028919155548041767,
+     "mean": 0.26542105263157895,
+     "n": 95
+    },
+    "realized_no_violation_withheld": {
+     "mc_error": 0.016046806535881215,
+     "mean": 0.265,
+     "n": 5
+    }
+   }
+  },
+  "S2_T104_K20_CallawaySantAnna": {
+   "checks": [
+    "covariance",
+    "pretrend_power",
+    "sensitivity_power",
+    "effective_count"
+   ],
+   "covariance_check": {
+    "applies": true,
+    "holds": true,
+    "max": 1.4083115821222592,
+    "median": 0.9560298649511377,
+    "median_max_corr_difference": 0.12134518214461923,
+    "min": 0.7125118087518697,
+    "n": 100,
+    "share_within": 0.98
+   },
+   "effective_count_check": {
+    "applies": true,
+    "holds": true,
+    "indicators": {
+     "pretest": {
+      "bootstrap_se": 0.0431486443585768,
+      "exempt": false,
+      "holds": true,
+      "mean_rate": 0.21053763440860213,
+      "n": 100,
+      "n_effective": 7.75,
+      "ratio": 0.30736481130049803
+     },
+     "relative_magnitude_M0.5": {
+      "bootstrap_se": 0.00269505648735907,
+      "exempt": false,
+      "holds": true,
+      "mean_rate": 0.0011827956989247312,
+      "n": 100,
+      "n_effective": 7.75,
+      "ratio": 0.0750045399630931
+     },
+     "relative_magnitude_M1": {
+      "exempt": true,
+      "holds": true,
+      "mean_rate": 0.0,
+      "n": 100,
+      "n_effective": 7.75
+     },
+     "smoothness_M0": {
+      "bootstrap_se": 0.028982245604233813,
+      "exempt": false,
+      "holds": true,
+      "mean_rate": 0.10129032258064516,
+      "n": 100,
+      "n_effective": 7.75,
+      "ratio": 0.19650757389344164
+     }
+    }
+   },
+   "histories_planned": 100,
+   "histories_with_surface": 100,
+   "lean": {
+    "mc_error": 0.00419434210782667,
+    "mean": 0.059667480028926814,
+    "n": 100
+   },
+   "n_continuations": 200,
+   "n_dates": {
+    "mc_error": 0.0,
+    "mean": 93.0,
+    "n": 100
+   },
+   "n_declared": 20,
+   "n_effective": {
+    "mc_error": 0.0,
+    "mean": 7.75,
+    "n": 100
+   },
+   "n_histories": 100,
+   "n_periods": 104,
+   "planning_errors": [],
+   "pretrend_power_check": {
+    "applies": true,
+    "counted_realized_weaker": {
+     "mc_error": 0.0045250476572332495,
+     "mean": 0.8048901098901098,
+     "n": 91
+    },
+    "formula_mdv": {
+     "mc_error": 0.0021346019459631115,
+     "mean": 0.1276948638284467,
+     "n": 91
+    },
+    "formula_n_with_realized_power": 91,
+    "formula_realized_minus": {
+     "mc_error": 0.009747069664177746,
+     "mean": 0.7869780219780219,
+     "n": 91
+    },
+    "formula_realized_plus": {
+     "mc_error": 0.009972277719150293,
+     "mean": 0.7873076923076924,
+     "n": 91
+    },
+    "formula_realized_weaker": {
+     "mc_error": 0.009884189653926494,
+     "mean": 0.7696703296703298,
+     "n": 91
+    },
+    "holds": true,
+    "mdv": {
+     "mc_error": 0.0008628754639468087,
+     "mean": 0.13319073646216525,
+     "n": 91
+    },
+    "n_not_withheld": 91,
+    "n_reported_mdv": 91,
+    "n_with_realized_power": 91,
+    "realized_in_own_weaker_sign": {
+     "mc_error": 0.0049577370953520356,
+     "mean": 0.8236263736263735,
+     "n": 91
+    },
+    "realized_minus": {
+     "mc_error": 0.004794079804301797,
+     "mean": 0.8231318681318678,
+     "n": 91
+    },
+    "realized_plus": {
+     "mc_error": 0.004895347786770715,
+     "mean": 0.8224725274725276,
+     "n": 91
+    }
+   },
+   "sensitivity_power_check": {
+    "applies": true,
+    "coverage": 91,
+    "holds": true,
+    "rows": {
+     "relative_magnitude_M0.5": {
+      "mde": {
+       "mc_error": 0.005687378516543461,
+       "mean": 1.0421758441865483,
+       "n": 91
+      },
+      "mean_bound": {
+       "mc_error": 2.9256945571472508e-18,
+       "mean": 0.20344474680672733,
+       "n": 91
+      },
+      "n_size_passing": 91,
+      "null_above_1_5_alpha": false,
+      "planned_rate": {
+       "mc_error": 0.00035448422545196744,
+       "mean": 0.0011816140848398915,
+       "n": 91
+      },
+      "realized_minus": {
+       "mc_error": 0.0065448404668132015,
+       "mean": 0.8052747252747253,
+       "n": 91
+      },
+      "realized_null": {
+       "mc_error": 0.000279926346879748,
+       "mean": 0.0013186813186813187,
+       "n": 91
+      },
+      "realized_plus": {
+       "mc_error": 0.0065021152494448425,
+       "mean": 0.8066483516483515,
+       "n": 91
+      },
+      "verdict": "holds"
+     },
+     "relative_magnitude_M1": {
+      "mde": {
+       "mc_error": 0.009825271377758855,
+       "mean": 1.4964973671138635,
+       "n": 91
+      },
+      "mean_bound": {
+       "mc_error": 2.9256945571472508e-18,
+       "mean": 0.20344474680672733,
+       "n": 91
+      },
+      "n_size_passing": 91,
+      "null_above_1_5_alpha": false,
+      "planned_rate": {
+       "mc_error": 0.0,
+       "mean": 0.0,
+       "n": 91
+      },
+      "realized_minus": {
+       "mc_error": 0.00800634484536336,
+       "mean": 0.8013186813186813,
+       "n": 91
+      },
+      "realized_null": {
+       "mc_error": 7.72711469220842e-05,
+       "mean": 0.00010989010989010989,
+       "n": 91
+      },
+      "realized_plus": {
+       "mc_error": 0.00787917111541264,
+       "mean": 0.8007692307692307,
+       "n": 91
+      },
+      "verdict": "holds"
+     },
+     "smoothness_M0": {
+      "mde": {
+       "mc_error": 0.004403605727373882,
+       "mean": 0.7948567360641512,
+       "n": 85
+      },
+      "mean_bound": {
+       "mc_error": 3.0283815765640486e-18,
+       "mean": 0.20344474680672733,
+       "n": 85
+      },
+      "n_size_passing": 85,
+      "null_above_1_5_alpha": true,
+      "planned_rate": {
+       "mc_error": 0.004053667331067024,
+       "mean": 0.09222011385199239,
+       "n": 85
+      },
+      "realized_minus": {
+       "mc_error": 0.004753956127592538,
+       "mean": 0.8070588235294117,
+       "n": 85
+      },
+      "realized_null": {
+       "mc_error": 0.002531593092389489,
+       "mean": 0.10800000000000001,
+       "n": 85
+      },
+      "realized_plus": {
+       "mc_error": 0.005094040664183064,
+       "mean": 0.807294117647059,
+       "n": 85
+      },
+      "verdict": "holds"
+     }
+    }
+   },
+   "withheld_by_dates_check": {
+    "mc_error": 0.0,
+    "mean": 0.0,
+    "n": 100
+   },
+   "withheld_by_units_check": {
+    "mc_error": 0.028762349126466143,
+    "mean": 0.09,
+    "n": 100
+   },
+   "withheld_formula_comparison": {
+    "counted_realized_weaker": {
+     "mc_error": 0.01780380039884674,
+     "mean": 0.8044444444444445,
+     "n": 9
+    },
+    "formula_n_with_realized_power": 9,
+    "formula_realized_minus": {
+     "mc_error": 0.02892759159618297,
+     "mean": 0.7616666666666667,
+     "n": 9
+    },
+    "formula_realized_plus": {
+     "mc_error": 0.025630927498716163,
+     "mean": 0.7650000000000001,
+     "n": 9
+    },
+    "formula_realized_weaker": {
+     "mc_error": 0.027442420078285484,
+     "mean": 0.7494444444444445,
+     "n": 9
+    }
+   },
+   "withheld_share": {
+    "mc_error": 0.028762349126466143,
+    "mean": 0.09,
+    "n": 100
+   },
+   "withholding_report": {
+    "causes": [
+     "it rejects too often when 20 units are treated at random (10.0% against a bound ",
+     "it rejects too often when 20 units are treated at random (11.0% against a bound ",
+     "it rejects too often when 20 units are treated at random (12.0% against a bound "
+    ],
+    "n_withheld": 9,
+    "planned_no_violation_not_withheld": {
+     "mc_error": 0.00866354060712834,
+     "mean": 0.21245421245421245,
+     "n": 91
+    },
+    "realized_no_violation_not_withheld": {
+     "mc_error": 0.00273502774503131,
+     "mean": 0.2264285714285714,
+     "n": 91
+    },
+    "realized_no_violation_withheld": {
+     "mc_error": 0.011266277661485136,
+     "mean": 0.2138888888888889,
+     "n": 9
+    }
+   }
+  },
+  "S2_T104_K5_CallawaySantAnna": {
+   "checks": [
+    "covariance"
+   ],
+   "covariance_check": {
+    "applies": true,
+    "holds": true,
+    "max": 1.3065417178190826,
+    "median": 0.9902886484548152,
+    "median_max_corr_difference": 0.12755390283102763,
+    "min": 0.5873380030815504,
+    "n": 100,
+    "share_within": 0.98
+   },
+   "effective_count_check": {
+    "applies": false,
+    "holds": null,
+    "indicators": {
+     "pretest": {
+      "bootstrap_se": 0.04395383798577427,
+      "exempt": false,
+      "holds": true,
+      "mean_rate": 0.4250537634408603,
+      "n": 100,
+      "n_effective": 7.75,
+      "ratio": 0.3043252865576047
+     },
+     "relative_magnitude_M0.5": {
+      "bootstrap_se": 0.021810790351562012,
+      "exempt": false,
+      "holds": true,
+      "mean_rate": 0.003978494623655914,
+      "n": 100,
+      "n_effective": 7.75,
+      "ratio": 0.12633299095568337
+     },
+     "relative_magnitude_M1": {
+      "bootstrap_se": 0.0018927228286583987,
+      "exempt": false,
+      "holds": true,
+      "mean_rate": 0.0006451612903225806,
+      "n": 100,
+      "n_effective": 7.75,
+      "ratio": 0.0791756601956731
+     },
+     "smoothness_M0": {
+      "bootstrap_se": 0.025354349354827117,
+      "exempt": false,
+      "holds": true,
+      "mean_rate": 0.5237634408602151,
+      "n": 100,
+      "n_effective": 7.75,
+      "ratio": 0.1487952427672482
+     }
+    }
+   },
+   "histories_planned": 100,
+   "histories_with_surface": 100,
+   "lean": {
+    "mc_error": 0.004196340311874384,
+    "mean": 0.060884609547691045,
+    "n": 100
+   },
+   "n_continuations": 200,
+   "n_dates": {
+    "mc_error": 0.0,
+    "mean": 93.0,
+    "n": 100
+   },
+   "n_declared": 5,
+   "n_effective": {
+    "mc_error": 0.0,
+    "mean": 7.75,
+    "n": 100
+   },
+   "n_histories": 100,
+   "n_periods": 104,
+   "planning_errors": [],
+   "pretrend_power_check": {
+    "applies": false,
+    "counted_realized_weaker": {
+     "mc_error": 0.011123127183186088,
+     "mean": 0.828125,
+     "n": 16
+    },
+    "formula_mdv": {
+     "mc_error": 0.006750748573591771,
+     "mean": 0.21794370079870612,
+     "n": 16
+    },
+    "formula_n_with_realized_power": 16,
+    "formula_realized_minus": {
+     "mc_error": 0.011989578808281802,
+     "mean": 0.885,
+     "n": 16
+    },
+    "formula_realized_plus": {
+     "mc_error": 0.012795466319495097,
+     "mean": 0.881875,
+     "n": 16
+    },
+    "formula_realized_weaker": {
+     "mc_error": 0.011796616305110549,
+     "mean": 0.8678125000000001,
+     "n": 16
+    },
+    "holds": null,
+    "mdv": {
+     "mc_error": 0.004190310655919168,
+     "mean": 0.19688574267410242,
+     "n": 16
+    },
+    "n_not_withheld": 16,
+    "n_reported_mdv": 16,
+    "n_with_realized_power": 16,
+    "realized_in_own_weaker_sign": {
+     "mc_error": 0.011629871291205244,
+     "mean": 0.8409375,
+     "n": 16
+    },
+    "realized_minus": {
+     "mc_error": 0.012611998255629437,
+     "mean": 0.84375,
+     "n": 16
+    },
+    "realized_plus": {
+     "mc_error": 0.010154727449977832,
+     "mean": 0.8428125,
+     "n": 16
+    }
+   },
+   "sensitivity_power_check": {
+    "applies": false,
+    "holds": null,
+    "rows": {
+     "relative_magnitude_M0.5": {
+      "mde": {
+       "mc_error": 0.021484323743525928,
+       "mean": 1.662650821513938,
+       "n": 16
+      },
+      "mean_bound": {
+       "mc_error": 0.0,
+       "mean": 0.2034447468067273,
+       "n": 16
+      },
+      "n_size_passing": 16,
+      "null_above_1_5_alpha": false,
+      "planned_rate": {
+       "mc_error": 0.0010836367941261494,
+       "mean": 0.0020161290322580645,
+       "n": 16
+      },
+      "realized_minus": {
+       "mc_error": 0.013420046805059958,
+       "mean": 0.8146875,
+       "n": 16
+      },
+      "realized_null": {
+       "mc_error": 0.0010206207261596577,
+       "mean": 0.0025,
+       "n": 16
+      },
+      "realized_plus": {
+       "mc_error": 0.01448935492870542,
+       "mean": 0.8084374999999999,
+       "n": 16
+      },
+      "verdict": "holds"
+     },
+     "relative_magnitude_M1": {
+      "mde": {
+       "mc_error": 0.038431870567774015,
+       "mean": 2.407039439229134,
+       "n": 16
+      },
+      "mean_bound": {
+       "mc_error": 0.0,
+       "mean": 0.2034447468067273,
+       "n": 16
+      },
+      "n_size_passing": 16,
+      "null_above_1_5_alpha": false,
+      "planned_rate": {
+       "mc_error": 0.0,
+       "mean": 0.0,
+       "n": 16
+      },
+      "realized_minus": {
+       "mc_error": 0.01548436711654693,
+       "mean": 0.8106249999999999,
+       "n": 16
+      },
+      "realized_null": {
+       "mc_error": 0.0003125,
+       "mean": 0.0003125,
+       "n": 16
+      },
+      "realized_plus": {
+       "mc_error": 0.01763914178515119,
+       "mean": 0.8053125,
+       "n": 16
+      },
+      "verdict": "holds"
+     },
+     "smoothness_M0": {
+      "mde": {
+       "mc_error": null,
+       "mean": null,
+       "n": 0
+      },
+      "mean_bound": {
+       "mc_error": null,
+       "mean": null,
+       "n": 0
+      },
+      "n_size_passing": 0,
+      "null_above_1_5_alpha": false,
+      "planned_rate": {
+       "mc_error": null,
+       "mean": null,
+       "n": 0
+      },
+      "realized_minus": {
+       "mc_error": null,
+       "mean": null,
+       "n": 0
+      },
+      "realized_null": {
+       "mc_error": null,
+       "mean": null,
+       "n": 0
+      },
+      "realized_plus": {
+       "mc_error": null,
+       "mean": null,
+       "n": 0
+      },
+      "verdict": "too few to judge"
+     }
+    }
+   },
+   "withheld_by_dates_check": {
+    "mc_error": 0.019694638556693237,
+    "mean": 0.04,
+    "n": 100
+   },
+   "withheld_by_units_check": {
+    "mc_error": 0.036845294917747066,
+    "mean": 0.84,
+    "n": 100
+   },
+   "withheld_formula_comparison": {
+    "counted_realized_weaker": {
+     "mc_error": 0.004681459774796357,
+     "mean": 0.8051190476190475,
+     "n": 84
+    },
+    "formula_n_with_realized_power": 84,
+    "formula_realized_minus": {
+     "mc_error": 0.008104534670678672,
+     "mean": 0.859761904761905,
+     "n": 84
+    },
+    "formula_realized_plus": {
+     "mc_error": 0.008647320128104324,
+     "mean": 0.859642857142857,
+     "n": 84
+    },
+    "formula_realized_weaker": {
+     "mc_error": 0.008604552875746324,
+     "mean": 0.8452380952380952,
+     "n": 84
+    }
+   },
+   "withheld_share": {
+    "mc_error": 0.036845294917747066,
+    "mean": 0.84,
+    "n": 100
+   },
+   "withholding_report": {
+    "causes": [
+     "it rejects too often when 5 units are treated at random (10.0% against a bound o",
+     "it rejects too often when 5 units are treated at random (11.0% against a bound o",
+     "it rejects too often when 5 units are treated at random (12.0% against a bound o",
+     "it rejects too often when 5 units are treated at random (13.0% against a bound o",
+     "it rejects too often when 5 units are treated at random (14.0% against a bound o",
+     "it rejects too often when 5 units are treated at random (15.0% against a bound o",
+     "it rejects too often when 5 units are treated at random (16.0% against a bound o",
+     "it rejects too often when 5 units are treated at random (17.0% against a bound o",
+     "it rejects too often when 5 units are treated at random (18.0% against a bound o",
+     "it rejects too often when 5 units are treated at random (19.0% against a bound o",
+     "it rejects too often when 5 units are treated at random (20.0% against a bound o"
+    ],
+    "n_withheld": 84,
+    "planned_no_violation_not_withheld": {
+     "mc_error": 0.020151580696581992,
+     "mean": 0.40793010752688175,
+     "n": 16
+    },
+    "realized_no_violation_not_withheld": {
+     "mc_error": 0.00727259410389443,
+     "mean": 0.424375,
+     "n": 16
+    },
+    "realized_no_violation_withheld": {
+     "mc_error": 0.0035070941019942144,
+     "mean": 0.42892857142857144,
+     "n": 84
+    }
+   }
+  },
+  "S4_T104_K20_CallawaySantAnna": {
+   "checks": [
+    "covariance",
+    "pretrend_power"
+   ],
+   "covariance_check": {
+    "applies": true,
+    "holds": true,
+    "max": 1.2818508445407728,
+    "median": 0.9880172189786233,
+    "median_max_corr_difference": 0.1573660830781156,
+    "min": 0.8173486330250356,
+    "n": 100,
+    "share_within": 1.0
+   },
+   "effective_count_check": {
+    "applies": false,
+    "holds": null,
+    "indicators": {
+     "pretest": {
+      "bootstrap_se": 0.03181576482070565,
+      "exempt": false,
+      "holds": true,
+      "mean_rate": 0.25709677419354837,
+      "n": 100,
+      "n_effective": 7.75,
+      "ratio": 0.2682271584843158
+     },
+     "relative_magnitude_M0.5": {
+      "bootstrap_se": 0.0013883809703088008,
+      "exempt": false,
+      "holds": true,
+      "mean_rate": 0.00021505376344086024,
+      "n": 100,
+      "n_effective": 7.75,
+      "ratio": 0.16670251667025168
+     },
+     "relative_magnitude_M1": {
+      "exempt": true,
+      "holds": true,
+      "mean_rate": 0.0,
+      "n": 100,
+      "n_effective": 7.75
+     },
+     "smoothness_M0": {
+      "bootstrap_se": 0.030898991077740502,
+      "exempt": false,
+      "holds": true,
+      "mean_rate": 0.11021505376344086,
+      "n": 100,
+      "n_effective": 7.75,
+      "ratio": 0.1791200636532594
+     }
+    }
+   },
+   "histories_planned": 100,
+   "histories_with_surface": 100,
+   "lean": {
+    "mc_error": 0.017473672089277463,
+    "mean": 0.25064834734802205,
+    "n": 100
+   },
+   "n_continuations": 200,
+   "n_dates": {
+    "mc_error": 0.0,
+    "mean": 93.0,
+    "n": 100
+   },
+   "n_declared": 20,
+   "n_effective": {
+    "mc_error": 0.0,
+    "mean": 7.75,
+    "n": 100
+   },
+   "n_histories": 100,
+   "n_periods": 104,
+   "planning_errors": [],
+   "pretrend_power_check": {
+    "applies": true,
+    "counted_realized_weaker": {
+     "mc_error": 0.005141596782921849,
+     "mean": 0.7938333333333333,
+     "n": 90
+    },
+    "formula_mdv": {
+     "mc_error": 0.002129514536390928,
+     "mean": 0.15995643235985524,
+     "n": 90
+    },
+    "formula_n_with_realized_power": 90,
+    "formula_realized_minus": {
+     "mc_error": 0.01081651275870003,
+     "mean": 0.7742222222222223,
+     "n": 90
+    },
+    "formula_realized_plus": {
+     "mc_error": 0.00996962546043403,
+     "mean": 0.796611111111111,
+     "n": 90
+    },
+    "formula_realized_weaker": {
+     "mc_error": 0.009655246385853423,
+     "mean": 0.7248333333333333,
+     "n": 90
+    },
+    "holds": true,
+    "mdv": {
+     "mc_error": 0.0016930791867861927,
+     "mean": 0.1769371232852341,
+     "n": 90
+    },
+    "n_not_withheld": 90,
+    "n_reported_mdv": 90,
+    "n_with_realized_power": 90,
+    "realized_in_own_weaker_sign": {
+     "mc_error": 0.004948202362144164,
+     "mean": 0.7981666666666668,
+     "n": 90
+    },
+    "realized_minus": {
+     "mc_error": 0.0070369888514897555,
+     "mean": 0.8348888888888888,
+     "n": 90
+    },
+    "realized_plus": {
+     "mc_error": 0.007591082388909106,
+     "mean": 0.8484999999999999,
+     "n": 90
+    }
+   },
+   "sensitivity_power_check": {
+    "applies": false,
+    "holds": null,
+    "rows": {
+     "relative_magnitude_M0.5": {
+      "mde": {
+       "mc_error": 0.016158764295457744,
+       "mean": 1.963176360325091,
+       "n": 90
+      },
+      "mean_bound": {
+       "mc_error": 0.0,
+       "mean": 0.2034447468067273,
+       "n": 90
+      },
+      "n_size_passing": 90,
+      "null_above_1_5_alpha": false,
+      "planned_rate": {
+       "mc_error": 0.00023894862604540028,
+       "mean": 0.00023894862604540026,
+       "n": 90
+      },
+      "realized_minus": {
+       "mc_error": 0.0067851646163417335,
+       "mean": 0.8097222222222222,
+       "n": 90
+      },
+      "realized_null": {
+       "mc_error": 0.0,
+       "mean": 0.0,
+       "n": 90
+      },
+      "realized_plus": {
+       "mc_error": 0.007614379589259938,
+       "mean": 0.804,
+       "n": 90
+      },
+      "verdict": "holds"
+     },
+     "relative_magnitude_M1": {
+      "mde": {
+       "mc_error": 0.026994071750727048,
+       "mean": 2.949398523994622,
+       "n": 90
+      },
+      "mean_bound": {
+       "mc_error": 0.0,
+       "mean": 0.2034447468067273,
+       "n": 90
+      },
+      "n_size_passing": 90,
+      "null_above_1_5_alpha": false,
+      "planned_rate": {
+       "mc_error": 0.0,
+       "mean": 0.0,
+       "n": 90
+      },
+      "realized_minus": {
+       "mc_error": 0.00841321678513055,
+       "mean": 0.7967777777777779,
+       "n": 90
+      },
+      "realized_null": {
+       "mc_error": 0.0,
+       "mean": 0.0,
+       "n": 90
+      },
+      "realized_plus": {
+       "mc_error": 0.009371165003751403,
+       "mean": 0.7907222222222221,
+       "n": 90
+      },
+      "verdict": "holds"
+     },
+     "smoothness_M0": {
+      "mde": {
+       "mc_error": 0.009712277813376203,
+       "mean": 1.1310903382627426,
+       "n": 85
+      },
+      "mean_bound": {
+       "mc_error": 3.0283815765640486e-18,
+       "mean": 0.20344474680672733,
+       "n": 85
+      },
+      "n_size_passing": 85,
+      "null_above_1_5_alpha": true,
+      "planned_rate": {
+       "mc_error": 0.004149122011664082,
+       "mean": 0.1025932953826692,
+       "n": 85
+      },
+      "realized_minus": {
+       "mc_error": 0.004978947274915306,
+       "mean": 0.8199999999999998,
+       "n": 85
+      },
+      "realized_null": {
+       "mc_error": 0.0023624980983671224,
+       "mean": 0.10552941176470587,
+       "n": 85
+      },
+      "realized_plus": {
+       "mc_error": 0.004381690209885092,
+       "mean": 0.8211764705882354,
+       "n": 85
+      },
+      "verdict": "holds"
+     }
+    }
+   },
+   "withheld_by_dates_check": {
+    "mc_error": 0.0,
+    "mean": 0.0,
+    "n": 100
+   },
+   "withheld_by_units_check": {
+    "mc_error": 0.03015113445777636,
+    "mean": 0.1,
+    "n": 100
+   },
+   "withheld_formula_comparison": {
+    "counted_realized_weaker": {
+     "mc_error": 0.016653327995729064,
+     "mean": 0.7870000000000001,
+     "n": 10
+    },
+    "formula_n_with_realized_power": 10,
+    "formula_realized_minus": {
+     "mc_error": 0.02286494162589434,
+     "mean": 0.7985,
+     "n": 10
+    },
+    "formula_realized_plus": {
+     "mc_error": 0.044103413826041986,
+     "mean": 0.808,
+     "n": 10
+    },
+    "formula_realized_weaker": {
+     "mc_error": 0.030031927455071314,
+     "mean": 0.7254999999999999,
+     "n": 10
+    }
+   },
+   "withheld_share": {
+    "mc_error": 0.03015113445777636,
+    "mean": 0.1,
+    "n": 100
+   },
+   "withholding_report": {
+    "causes": [
+     "it rejects too often when 20 units are treated at random (10.0% against a bound ",
+     "it rejects too often when 20 units are treated at random (11.0% against a bound ",
+     "it rejects too often when 20 units are treated at random (14.0% against a bound "
+    ],
+    "n_withheld": 10,
+    "planned_no_violation_not_withheld": {
+     "mc_error": 0.008653502843723343,
+     "mean": 0.25364396654719235,
+     "n": 90
+    },
+    "realized_no_violation_not_withheld": {
+     "mc_error": 0.004205619007795328,
+     "mean": 0.26494444444444454,
+     "n": 90
+    },
+    "realized_no_violation_withheld": {
+     "mc_error": 0.01308094458023239,
+     "mean": 0.27999999999999997,
+     "n": 10
+    }
+   }
+  },
+  "S5_T104_K5_CallawaySantAnna": {
+   "checks": [],
+   "covariance_check": {
+    "applies": false,
+    "holds": null,
+    "max": 1.257255355133155,
+    "median": 0.9965061239920417,
+    "median_max_corr_difference": 0.16223378691208165,
+    "min": 0.7523668315224493,
+    "n": 100,
+    "share_within": 1.0
+   },
+   "effective_count_check": {
+    "applies": false,
+    "holds": null,
+    "indicators": {
+     "pretest": {
+      "bootstrap_se": 0.028237673169751475,
+      "exempt": false,
+      "holds": true,
+      "mean_rate": 0.5503225806451613,
+      "n": 100,
+      "n_effective": 7.75,
+      "ratio": 0.1940206423300665
+     },
+     "relative_magnitude_M0.5": {
+      "bootstrap_se": 0.002762175678533437,
+      "exempt": false,
+      "holds": true,
+      "mean_rate": 0.0012903225806451613,
+      "n": 100,
+      "n_effective": 7.75,
+      "ratio": 0.0741697770121543
+     },
+     "relative_magnitude_M1": {
+      "exempt": true,
+      "holds": true,
+      "mean_rate": 0.0,
+      "n": 100,
+      "n_effective": 7.75
+     },
+     "smoothness_M0": {
+      "bootstrap_se": 0.014589728611783414,
+      "exempt": false,
+      "holds": true,
+      "mean_rate": 0.7950537634408602,
+      "n": 100,
+      "n_effective": 7.75,
+      "ratio": 0.12629491546062965
+     }
+    }
+   },
+   "histories_planned": 100,
+   "histories_with_surface": 100,
+   "lean": {
+    "mc_error": 0.002087656415709291,
+    "mean": 0.03535882399148638,
+    "n": 100
+   },
+   "n_continuations": 200,
+   "n_dates": {
+    "mc_error": 0.0,
+    "mean": 93.0,
+    "n": 100
+   },
+   "n_declared": 5,
+   "n_effective": {
+    "mc_error": 0.0,
+    "mean": 7.75,
+    "n": 100
+   },
+   "n_histories": 100,
+   "n_periods": 104,
+   "planning_errors": [],
+   "pretrend_power_check": {
+    "applies": false,
+    "counted_realized_weaker": {
+     "mc_error": 0.010361126443416788,
+     "mean": 0.8233333333333334,
+     "n": 18
+    },
+    "formula_mdv": {
+     "mc_error": 0.012684312542816522,
+     "mean": 0.546115748990407,
+     "n": 18
+    },
+    "formula_n_with_realized_power": 18,
+    "formula_realized_minus": {
+     "mc_error": 0.00838220960776434,
+     "mean": 0.8916666666666667,
+     "n": 18
+    },
+    "formula_realized_plus": {
+     "mc_error": 0.008126239361372219,
+     "mean": 0.9130555555555557,
+     "n": 18
+    },
+    "formula_realized_weaker": {
+     "mc_error": 0.00832352363795731,
+     "mean": 0.8883333333333333,
+     "n": 18
+    },
+    "holds": null,
+    "mdv": {
+     "mc_error": 0.013087223115437198,
+     "mean": 0.44111055025399704,
+     "n": 18
+    },
+    "n_not_withheld": 18,
+    "n_reported_mdv": 18,
+    "n_with_realized_power": 18,
+    "realized_in_own_weaker_sign": {
+     "mc_error": 0.009103815028630936,
+     "mean": 0.8322222222222222,
+     "n": 18
+    },
+    "realized_minus": {
+     "mc_error": 0.010621782267258299,
+     "mean": 0.8297222222222222,
+     "n": 18
+    },
+    "realized_plus": {
+     "mc_error": 0.00979570734316523,
+     "mean": 0.8441666666666667,
+     "n": 18
+    }
+   },
+   "sensitivity_power_check": {
+    "applies": false,
+    "holds": null,
+    "rows": {
+     "relative_magnitude_M0.5": {
+      "mde": {
+       "mc_error": 0.08018613131517649,
+       "mean": 6.197479069901367,
+       "n": 18
+      },
+      "mean_bound": {
+       "mc_error": 0.0,
+       "mean": 0.2034447468067273,
+       "n": 18
+      },
+      "n_size_passing": 18,
+      "null_above_1_5_alpha": false,
+      "planned_rate": {
+       "mc_error": 0.0008195870257706515,
+       "mean": 0.0011947431302270013,
+       "n": 18
+      },
+      "realized_minus": {
+       "mc_error": 0.014015760399592826,
+       "mean": 0.7922222222222223,
+       "n": 18
+      },
+      "realized_null": {
+       "mc_error": 0.0002777777777777778,
+       "mean": 0.0002777777777777778,
+       "n": 18
+      },
+      "realized_plus": {
+       "mc_error": 0.012368590305438647,
+       "mean": 0.7991666666666667,
+       "n": 18
+      },
+      "verdict": "holds"
+     },
+     "relative_magnitude_M1": {
+      "mde": {
+       "mc_error": 0.15635656601771053,
+       "mean": 9.424384903553209,
+       "n": 18
+      },
+      "mean_bound": {
+       "mc_error": 0.0,
+       "mean": 0.2034447468067273,
+       "n": 18
+      },
+      "n_size_passing": 18,
+      "null_above_1_5_alpha": false,
+      "planned_rate": {
+       "mc_error": 0.0,
+       "mean": 0.0,
+       "n": 18
+      },
+      "realized_minus": {
+       "mc_error": 0.014486019855082008,
+       "mean": 0.7825,
+       "n": 18
+      },
+      "realized_null": {
+       "mc_error": 0.0,
+       "mean": 0.0,
+       "n": 18
+      },
+      "realized_plus": {
+       "mc_error": 0.015674151088517652,
+       "mean": 0.7788888888888889,
+       "n": 18
+      },
+      "verdict": "holds"
+     },
+     "smoothness_M0": {
+      "mde": {
+       "mc_error": null,
+       "mean": null,
+       "n": 0
+      },
+      "mean_bound": {
+       "mc_error": null,
+       "mean": null,
+       "n": 0
+      },
+      "n_size_passing": 0,
+      "null_above_1_5_alpha": false,
+      "planned_rate": {
+       "mc_error": null,
+       "mean": null,
+       "n": 0
+      },
+      "realized_minus": {
+       "mc_error": null,
+       "mean": null,
+       "n": 0
+      },
+      "realized_null": {
+       "mc_error": null,
+       "mean": null,
+       "n": 0
+      },
+      "realized_plus": {
+       "mc_error": null,
+       "mean": null,
+       "n": 0
+      },
+      "verdict": "too few to judge"
+     }
+    }
+   },
+   "withheld_by_dates_check": {
+    "mc_error": 0.03265986323710904,
+    "mean": 0.12,
+    "n": 100
+   },
+   "withheld_by_units_check": {
+    "mc_error": 0.03861229196653691,
+    "mean": 0.82,
+    "n": 100
+   },
+   "withheld_formula_comparison": {
+    "counted_realized_weaker": {
+     "mc_error": 0.005186556640279812,
+     "mean": 0.7998170731707316,
+     "n": 82
+    },
+    "formula_n_with_realized_power": 82,
+    "formula_realized_minus": {
+     "mc_error": 0.0041545088891806695,
+     "mean": 0.901280487804878,
+     "n": 82
+    },
+    "formula_realized_plus": {
+     "mc_error": 0.0046827237296618055,
+     "mean": 0.8997560975609756,
+     "n": 82
+    },
+    "formula_realized_weaker": {
+     "mc_error": 0.0043676702688148165,
+     "mean": 0.8890853658536586,
+     "n": 82
+    }
+   },
+   "withheld_share": {
+    "mc_error": 0.03861229196653691,
+    "mean": 0.82,
+    "n": 100
+   },
+   "withholding_report": {
+    "causes": [
+     "it rejects too often when 5 units are treated at random (10.0% against a bound o",
+     "it rejects too often when 5 units are treated at random (11.0% against a bound o",
+     "it rejects too often when 5 units are treated at random (12.0% against a bound o",
+     "it rejects too often when 5 units are treated at random (13.0% against a bound o",
+     "it rejects too often when 5 units are treated at random (14.0% against a bound o",
+     "it rejects too often when 5 units are treated at random (15.0% against a bound o",
+     "it rejects too often when 5 units are treated at random (16.0% against a bound o",
+     "it rejects too often when 5 units are treated at random (17.0% against a bound o",
+     "it rejects too often when 5 units are treated at random (18.0% against a bound o",
+     "it rejects too often when 5 units are treated at random (19.0% against a bound o",
+     "it rejects too often when 5 units are treated at random (24.0% against a bound o"
+    ],
+    "n_withheld": 82,
+    "planned_no_violation_not_withheld": {
+     "mc_error": 0.019087867752294454,
+     "mean": 0.522700119474313,
+     "n": 18
+    },
+    "realized_no_violation_not_withheld": {
+     "mc_error": 0.007689744559286301,
+     "mean": 0.5655555555555556,
+     "n": 18
+    },
+    "realized_no_violation_withheld": {
+     "mc_error": 0.003867109917210367,
+     "mean": 0.551219512195122,
+     "n": 82
+    }
+   }
+  }
+ },
+ "meta": {
+  "alpha": 0.05,
+  "complete": true,
+  "configured_cells": {
+   "S1_T104_K20_CallawaySantAnna": {
+    "checks": [
+     "covariance",
+     "pretrend_power",
+     "sensitivity_power",
+     "effective_count"
+    ],
+    "continuations": 200,
+    "histories": 100
+   },
+   "S1_T104_K20_StackedDiD": {
+    "checks": [],
+    "continuations": 100,
+    "histories": 50
+   },
+   "S1_T104_K5_CallawaySantAnna": {
+    "checks": [
+     "covariance"
+    ],
+    "continuations": 200,
+    "histories": 100
+   },
+   "S1_T35_K20_CallawaySantAnna": {
+    "checks": [
+     "covariance"
+    ],
+    "continuations": 200,
+    "histories": 100
+   },
+   "S2_T104_K20_CallawaySantAnna": {
+    "checks": [
+     "covariance",
+     "pretrend_power",
+     "sensitivity_power",
+     "effective_count"
+    ],
+    "continuations": 200,
+    "histories": 100
+   },
+   "S2_T104_K5_CallawaySantAnna": {
+    "checks": [
+     "covariance"
+    ],
+    "continuations": 200,
+    "histories": 100
+   },
+   "S4_T104_K20_CallawaySantAnna": {
+    "checks": [
+     "covariance",
+     "pretrend_power"
+    ],
+    "continuations": 200,
+    "histories": 100
+   },
+   "S5_T104_K5_CallawaySantAnna": {
+    "checks": [],
+    "continuations": 200,
+    "histories": 100
+   }
+  },
+  "diff_diff_version": "4.1.0",
+  "n_post": 4,
+  "n_pre": 8,
+  "n_units": 50,
+  "power": 0.8,
+  "script": "benchmarks/python/placebo_dates_event_study.py",
+  "seeding": "SeedSequence([20261213, cell index, m]).spawn(3): history, diagnosis, continuations"
+ }
+}

@@ -1133,7 +1133,9 @@ section is the API-reference index.
   equivalence test (alternative framing of the PT test).
 - `PreTrendsPower().fit(diagnose_design(..., event_study=True))` - the same
   analysis for a design that has not been run (planned pre-trend power);
-  `power_by_pre_periods` tabulates it by number of pre-periods tested
+  `power_by_pre_periods` tabulates it by number of pre-periods tested;
+  with `treated_units=` it is counted over the placebo dates (no formula)
+  and raises `ValueError` with the cause when a size check failed
 - `HonestDiD(...).power_by_M(diagnose_design(..., event_study=True))` -
   planned power of the sensitivity analysis, by `M`, counted on the placebo
   draws (rate at which the robust interval excludes zero with no effect,

@@ -3538,7 +3538,11 @@ class HonestDiD(BaseEstimator):
             ``placebo_rejection_rate`` exceeds ``alpha`` by more than 1.96
             Monte Carlo standard errors. An interval that excludes zero too
             often when nothing happened has no meaningful power. One warning
-            lists the rows concerned.
+            lists the rows concerned. For a diagnosis with declared treated
+            units the draws are the placebo dates, the Monte Carlo error uses
+            the effective number of dates (scored dates over the window
+            length, at least 1), and the bound is capped at 0.5 (a row whose
+            bound reaches the cap fails the rule).
 
         Raises
         ------
@@ -3547,14 +3551,21 @@ class HonestDiD(BaseEstimator):
         ValueError
             If ``method="combined"`` (its interval is not supported by the
             paper, so no planned number is reported for it), if an argument is
-            invalid, if the placebo event study does not carry its draws, or
-            if this analysis could not be computed on any draw.
+            invalid, if the placebo event study does not carry its draws, if
+            this analysis could not be computed on any draw, or, with
+            declared treated units, if the candidate failed the random-units
+            or placebo-date check of the diagnosis (the message names the
+            check and its cause).
 
         Notes
         -----
-        These are powers when parallel trends hold in the placebo draws; under
-        ``method="smoothness"`` a linear difference in trends between treated
-        and never-treated units does not change them. Effects that differ
+        Under random assignment these are powers when parallel trends hold in
+        the placebo draws; under ``method="smoothness"`` a linear difference
+        in trends between treated and never-treated units does not change
+        them. With declared treated units the placebo dates keep the declared
+        set's own historical trend difference from its controls (even when
+        both size checks pass), and under ``method="relative_magnitude"`` that
+        difference enters the bound. Effects that differ
         across treated units would change the standard errors, as in the rest
         of the diagnosis.
 
@@ -3568,9 +3579,11 @@ class HonestDiD(BaseEstimator):
         from diff_diff.design import (
             _DATA_DEPENDENT_ERRORS,
             _PLACEBO_ESTIMAND,
+            _PLACEBO_WINDOW,
             _placebo_draw_record,
             _reemit,
             _resolve_event_study,
+            _size_withheld_message,
         )
         from diff_diff.results_base import EventStudyResults
 
@@ -3582,6 +3595,10 @@ class HonestDiD(BaseEstimator):
                 f"event studies; got {type(results).__name__}. For a fitted model "
                 "use sensitivity_analysis."
             )
+        withheld_message = _size_withheld_message(surface, "sensitivity")
+        if withheld_message is not None:
+            raise ValueError(withheld_message)
+        window = getattr(surface, _PLACEBO_WINDOW, None)
         if self.method == "combined":
             raise ValueError(
                 "power_by_M does not plan method='combined': the library's "
@@ -3614,10 +3631,12 @@ class HonestDiD(BaseEstimator):
         draws, n_lost = _placebo_draw_record(surface)
 
         if progress:
-            print(
-                f"  power_by_M: method={self.method}, {len(draws)} placebo draws, "
-                f"{M_values.size} values of M"
+            source = (
+                f"{len(draws)} placebo dates (window {window})"
+                if window is not None
+                else f"{len(draws)} placebo draws"
             )
+            print(f"  power_by_M: method={self.method}, {source}, {M_values.size} values of M")
         rows: List[Dict[str, Any]] = []
         errors: Dict[str, int] = {}
         captured: List[warnings.WarningMessage] = []
@@ -3637,7 +3656,7 @@ class HonestDiD(BaseEstimator):
                     ci_ub[position] = fitted.ci_ub
             captured.extend(caught)
             row = _score_planned_intervals(
-                ci_lb, ci_ub, n_lost, self.alpha, float(power), effect_size
+                ci_lb, ci_ub, n_lost, self.alpha, float(power), effect_size, window=window
             )
             row = {"M": float(M), **row}
             rows.append(row)
@@ -3674,7 +3693,14 @@ class HonestDiD(BaseEstimator):
                 f"fails the size check at alpha={self.alpha:g} on the placebo "
                 f"draws: {'; '.join(parts)}. An interval that excludes zero too "
                 "often when no effect is present, or that could not be computed "
-                "on more than 10% of the replicates, has no meaningful power.",
+                "on more than 10% of the replicates, has no meaningful power."
+                + (
+                    " With declared treated units the dates are dependent and the "
+                    "bound uses their effective number; a row also fails when that "
+                    "bound reaches 50% (too few effective dates for the check)."
+                    if window is not None
+                    else ""
+                ),
                 UserWarning,
                 stacklevel=2,
             )
@@ -3809,6 +3835,7 @@ def _score_planned_intervals(
     alpha: float,
     power: float,
     effect_size: Optional[float],
+    window: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Score one row of ``HonestDiD.power_by_M`` from the draws' no-effect intervals.
 
@@ -3823,8 +3850,12 @@ def _score_planned_intervals(
     (the rule of ``HonestDiDResults.is_significant`` and of the rejection
     rates ``diagnose_design`` reports). The MDE is set from the effect's side
     alone, so the target is reached for every effect larger than it.
+
+    ``window`` marks placebo dates of declared treated units: the dates are
+    dependent, so the size rule uses the effective number of the scored dates
+    (``_effective_dates``) and its ceiling on the bound.
     """
-    from diff_diff.design import _planned_mde, _size_controlled
+    from diff_diff.design import _effective_dates, _planned_mde, _size_controlled
 
     scored = np.isfinite(ci_lb) & np.isfinite(ci_ub)
     a = np.asarray(ci_lb, dtype=float)[scored]
@@ -3845,7 +3876,8 @@ def _score_planned_intervals(
     rate = float(np.mean((a > 0.0) | (b < 0.0)))
     row["placebo_rejection_rate"] = rate
     row["ci_width"] = float(np.mean(b - a))
-    if not _size_controlled(rate, n, lost, alpha):
+    n_effective = None if window is None else _effective_dates(n, window)
+    if not _size_controlled(rate, n, lost, alpha, n_effective=n_effective):
         return row
     row["size_controlled"] = True
     # The smallest magnitude from which the share of intervals lying on the
