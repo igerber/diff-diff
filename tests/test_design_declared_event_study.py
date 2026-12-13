@@ -679,6 +679,9 @@ class TestCountedPlanning:
         for call in ("fit", "power_curve", "power_by_pre_periods"):
             with pytest.raises(ValueError, match="alpha=0.05"):
                 getattr(PreTrendsPower(alpha=0.10), call)(surface)
+            # Compared exactly: the intervals were built at the diagnosis level.
+            with pytest.raises(ValueError, match="alpha=0.05"):
+                getattr(PreTrendsPower(alpha=0.0500000000005), call)(surface)
 
     def test_wald_is_refused(self, surface):
         for call in ("fit", "power_curve", "power_by_pre_periods"):

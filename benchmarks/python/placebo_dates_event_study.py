@@ -335,8 +335,9 @@ def one_history(task):
             if np.isfinite(planned.mdv):
                 plus, minus = _directional_power_above(lo, hi, empty, planned.mdv)
                 record["planned_plus"], record["planned_minus"] = plus, minus
-            _, _, vcov, _, relative_times, _ = planner._extract_pre_period_params(surface, None)
-            record["formula_mdv"] = float(planner._compute_mdv(weights, vcov))
+            record["formula_mdv"], formula_error = _formula_mdv(planner, surface, weights)
+            if formula_error is not None:
+                record["formula_error"] = formula_error
             rows = []
             for method, m in SENSITIVITY_ROWS:
                 # A row that raises is recorded as such; the others still count.
@@ -372,7 +373,7 @@ def one_history(task):
         launch = first + N_PRE
         shift_runs = {}
         for source, mdv in (("counted", record["mdv"]), ("formula", record["formula_mdv"])):
-            if np.isfinite(mdv) and mdv > 0:
+            if mdv is not None and np.isfinite(mdv) and mdv > 0:
                 for sign in (1.0, -1.0):
                     shift_runs[(source, sign)] = {
                         e: sign * mdv * w for e, w in zip(labels, weights) if e < -1
@@ -580,7 +581,7 @@ def summarize(cell, records, config):
         n_reported_mdv=len(usable),
         n_with_realized_power=len(realized),
         mdv=_mean([r["mdv"] for r in usable]),
-        formula_mdv=_mean([r["formula_mdv"] for r in usable]),
+        formula_mdv=_mean([r.get("formula_mdv") for r in usable]),
         realized_plus=plus,
         realized_minus=minus,
         realized_in_own_weaker_sign=weaker,
@@ -714,12 +715,27 @@ def _sensitivity_cell(rows, powered_ids, n_histories):
     return bool(no_failure and enough), coverage
 
 
+def _formula_mdv(planner, surface, weights):
+    """Roth's formula MDV on the surface's covariance (comparison only).
+
+    Returns ``(value, None)``, or ``(None, message)`` when it raises: the
+    counted planning and the sensitivity rows of the history still count.
+    """
+    try:
+        _, _, vcov, _, _, _ = planner._extract_pre_period_params(surface, None)
+        return float(planner._compute_mdv(weights, vcov)), None
+    except _DATA_DEPENDENT_ERRORS as exc:
+        return None, f"{type(exc).__name__}: {exc}"
+
+
 def _planning_errors(records):
     """Every planning exception of a cell: a whole history's, or one row's."""
     errors = []
     for i, r in enumerate(records):
         if "planning_error" in r:
             errors.append(dict(history=i, error=r["planning_error"]))
+        if "formula_error" in r:
+            errors.append(dict(history=i, formula=True, error=r["formula_error"]))
         for row in r.get("sensitivity", []):
             if "error" in row:
                 errors.append(dict(history=i, method=row["method"], M=row["M"], error=row["error"]))

@@ -752,6 +752,21 @@ class TestPlaceboDatesEventStudyScript:
             if name not in ("pretest", first):
                 assert rates == [0.1, 0.1], name
 
+    def test_formula_error_keeps_the_history(self, event_study_script):
+        script = event_study_script
+
+        class Raising:
+            def _extract_pre_period_params(self, surface, pre_periods):
+                return None, None, np.eye(2), None, None, None
+
+            def _compute_mdv(self, weights, vcov):
+                raise np.linalg.LinAlgError("singular")
+
+        value, error = script._formula_mdv(Raising(), None, np.ones(2))
+        assert value is None and error == "LinAlgError: singular"
+        errors = script._planning_errors([dict(formula_error=error)])
+        assert errors == [dict(history=0, formula=True, error=error)]
+
     def test_sensitivity_coverage_counts_distinct_histories(self, event_study_script):
         cell = event_study_script._sensitivity_cell
         names = ("relative_magnitude_M0.5", "relative_magnitude_M1", "smoothness_M0")

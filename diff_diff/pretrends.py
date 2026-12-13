@@ -2714,7 +2714,7 @@ class PreTrendsPower(BaseEstimator):
         if message is not None:
             raise ValueError(message)
         level = float(results.alpha)
-        if not np.isclose(float(self.alpha), level, rtol=0.0, atol=1e-12):
+        if float(self.alpha) != level:
             raise ValueError(
                 f"Planned power for declared treated units is counted from the "
                 f"placebo fits' intervals at alpha={level:g}; set "
