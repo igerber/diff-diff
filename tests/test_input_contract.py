@@ -1023,7 +1023,28 @@ class TestEncodedArrowAndByteOrder:
             )
         return pd.Series(pd.arrays.ArrowExtensionArray(pa.chunked_array([enc])))
 
-    HOWS = ["ree", "dictionary", "ree-of-dictionary", "dictionary-of-ree"]
+    HOWS = ["ree", "dictionary"]
+    NESTED = ["ree-of-dictionary", "dictionary-of-ree"]
+    DECODE_FIRST = (
+        "Nested encodings and extension value types are not supported; decode it "
+        "first, for example data['y'].astype('float64[pyarrow]')."
+    )
+
+    @pytest.mark.parametrize("how", NESTED)
+    def test_nested_encoding_is_refused_with_a_decode_hint(self, how):
+        series = self._encoded([1.0, 1.0, 2.5], how)
+        with pytest.raises(TypeError, match=_dtype_error(series.dtype, self.DECODE_FIRST)):
+            check_inputs(pd.DataFrame({"y": series}), owner="Est", outcome="y")
+
+    def test_extension_value_type_is_refused_with_a_decode_hint(self):
+        pa = pytest.importorskip("pyarrow")
+        if not hasattr(pa, "bool8"):
+            pytest.skip("pyarrow has no bool8 extension type")
+        values = pa.ExtensionArray.from_storage(pa.bool8(), pa.array([0, 2], pa.int8()))
+        arr = pa.DictionaryArray.from_arrays(pa.array([0, 1, 0], pa.int32()), values)
+        series = pd.Series(pd.arrays.ArrowExtensionArray(pa.chunked_array([arr])))
+        with pytest.raises(TypeError, match=_dtype_error(series.dtype, self.DECODE_FIRST)):
+            check_inputs(pd.DataFrame({"y": series}), owner="Est", outcome="y")
 
     @pytest.mark.parametrize("how", HOWS)
     def test_encoded_arrow_numeric_converts(self, how):
