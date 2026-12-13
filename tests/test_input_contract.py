@@ -1251,7 +1251,7 @@ class TestMissingOutcomeUnobserved:
 
     @pytest.mark.parametrize("dtype", ["Float64", "Int64", object])
     def test_unobserved_passes_missing_as_nan(self, dtype):
-        values = [1, None, 3] if dtype != object else [1, None, pd.NA]
+        values = [1, None, 3] if isinstance(dtype, str) else [1, None, pd.NA]
         out = check_inputs(
             _frame(values, dtype), owner="Est", outcome="y", missing_outcome="unobserved"
         )
