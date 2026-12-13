@@ -54,3 +54,11 @@ them against periods the caller names, such as the event-study mode of
 
 `LWDiD` documents its own cohort and time-label convention in REGISTRY.md; IC-12 and
 IC-15 do not apply to it.
+
+`ChainedDiD` reads a missing outcome as an unobserved unit-date: its method is built
+for panels in which units are observed at different subsets of dates (REGISTRY.md,
+ChainedDiD). This qualifies two clauses for it. Under IC-01, a column that needs
+converting may hold missing values (`NaN`, `pd.NA`, `None`, `pd.NaT`), which become
+`NaN`; under IC-03, missing outcomes are accepted. Infinite outcomes are refused in
+every dtype. Rows are never dropped: the unit keeps its other dates and stays in the
+population counts.

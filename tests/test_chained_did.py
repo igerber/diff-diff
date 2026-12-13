@@ -713,3 +713,28 @@ def test_to_dict_is_detached_from_the_fitted_results():
     assert len(result.diagnostics["links"]) == links
     assert result.epv_diagnostics[first]["pairs"][0]["epv"] == epv
     assert result.groups == [2] and result.to_dict()["diagnostics"]["gmm_weighting"] == "identity"
+
+
+@pytest.mark.parametrize("dtype", ["Float64", "Int64"])
+def test_nullable_missing_outcomes_fit_like_float_nan(dtype):
+    data = rotating_panel()
+    data["y"] = data.y.round()
+    expected = fit(data)
+    nullable = fit(data.assign(y=data.y.astype(dtype)))
+    assert nullable.att == expected.att and nullable.se == expected.se
+    np.testing.assert_array_equal(nullable.vcov, expected.vcov)
+
+
+@pytest.mark.parametrize("dtype", ["float64", "Float64"])
+@pytest.mark.parametrize("bad", [np.inf, -np.inf])
+def test_infinite_outcomes_are_refused_in_either_float_dtype(dtype, bad):
+    data = rotating_panel()
+    data.loc[0, "y"] = bad
+    with pytest.raises(ValueError, match="nfinite"):
+        fit(data.assign(y=data.y.astype(dtype)))
+
+
+def test_non_numeric_outcome_is_a_type_error():
+    data = rotating_panel()
+    with pytest.raises(TypeError, match="ChainedDiD: outcome column 'y'"):
+        fit(data.assign(y=data.y.astype(str)))

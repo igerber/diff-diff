@@ -10,6 +10,7 @@ import pandas as pd
 from pandas.api.types import is_bool_dtype, is_complex_dtype, is_numeric_dtype
 from scipy.special import expit
 
+from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
 from diff_diff.aggregation import AggregationKit
 from diff_diff.chained_did_results import _NO_OBSERVATION_REASONS, ChainedDiDResults
@@ -206,9 +207,11 @@ class ChainedDiD(BaseEstimator):
         Parameters
         ----------
         data : pandas.DataFrame
-            Long panel. NaN outcomes and absent unit-date rows are unobserved.
-            Every supplied unit remains in population accounting, including
-            units with zero or one finite outcome. Infinity is invalid.
+            Long panel. Missing outcomes (NaN, or ``pd.NA``/``None`` in a
+            nullable or object column) and absent unit-date rows are
+            unobserved. Every supplied unit remains in population accounting,
+            including units with zero or one finite outcome. Infinity is
+            invalid.
         outcome, unit, time, first_treat : str
             Column names. Cohort membership is supplied, never inferred from
             missing outcomes. Every treated date requires a preceding date.
@@ -225,6 +228,8 @@ class ChainedDiD(BaseEstimator):
 
         Raises
         ------
+        TypeError
+            The outcome column is not numeric.
         ValueError
             Invalid data, unsupported timing, or non-finite outcome changes or
             outcome moments. A failed pair propensity fit excludes that pair
@@ -232,6 +237,10 @@ class ChainedDiD(BaseEstimator):
         """
         self.is_fitted_, self.results_ = False, None
         self._validate_parameters()
+        # Missing outcomes are unobserved unit-dates here (documented IC-01/IC-03 exception).
+        data = _input_boundary.check_inputs(
+            data, owner="ChainedDiD", outcome=outcome, missing_outcome="unobserved"
+        )
         covariates = [] if covariates is None else covariates
         if not isinstance(covariates, list) or any(not isinstance(c, str) for c in covariates):
             raise ValueError("covariates must be a list of column names")
@@ -269,8 +278,6 @@ class ChainedDiD(BaseEstimator):
                         "or 0 or +inf for never-treated units"
                     )
                 raise ValueError(f"Column {col!r} must contain finite numeric values")
-        if not is_numeric_dtype(data[outcome]) or is_complex_dtype(data[outcome]):
-            raise ValueError("Outcomes must be numeric, with NaN allowed for missing values")
         outcomes = data[outcome].to_numpy(dtype=float, na_value=np.nan)
         if np.isinf(outcomes).any():
             raise ValueError("Infinite outcomes are not allowed")

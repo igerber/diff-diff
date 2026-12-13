@@ -132,6 +132,9 @@ sources:
         type: user_guide
       - path: docs/references.rst
         type: user_guide
+      - path: docs/input-contract.md
+        type: design_spec
+        note: "ChainedDiD exception paragraph (IC-01/IC-03 missing outcomes; IC-15 +inf marker)"
 
   # ── Base estimators ──────��───────────────────────────────────────────
 
@@ -1711,9 +1714,9 @@ sources:
     docs:
       - path: docs/input-contract.md
         type: design_spec
-        note: "the shared entry check enforces IC-01 and IC-02 (later slices add clauses); a behavior change edits the clause in the same PR"
+        note: "the shared entry check enforces IC-01 and IC-02 (later slices add clauses); a behavior change edits the clause in the same PR; missing_outcome='unobserved' is the ChainedDiD exception paragraph"
       - path: docs/methodology/REGISTRY.md
-        section: "RegressionDiscontinuity, RDPlot, DurationDiD, DMLDiD, ChangesInChanges (outcome dtype and missing-outcome notes)"
+        section: "RegressionDiscontinuity, RDPlot, DurationDiD, DMLDiD, ChangesInChanges, ChainedDiD (outcome dtype and missing-outcome notes)"
         type: methodology
 
   diff_diff/results_base.py:
