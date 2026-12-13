@@ -255,8 +255,8 @@ warning and NaN inference. Use classical exact inference there.
 **PSM inference** — ``estimation_method='psm'`` reports the matched ATT
 point estimate with NaN inference: no valid matching variance estimator
 is currently implemented (the naive matched-pairs formula ignores
-matched-control reuse and first-stage matching uncertainty; an
-Abadie-Imbens variance is tracked in ``DEFERRED.md``). The contract is
+matched-control reuse and first-stage matching uncertainty, and an
+Abadie-Imbens variance is not implemented). The contract is
 enforced on every route: PSM requires ``covariates`` (there is no
 propensity score without them), rejects ``n_bootstrap > 0`` in BOTH
 common-timing and staggered designs (the standard bootstrap is invalid
@@ -378,7 +378,7 @@ transformation is applied. Eight requirements are enforced:
    ``CallawaySantAnna`` offers an estimation-time offset. (4)
    ``compute_honest_did`` does not accept LWDiD event studies — admitting
    the transformation-based pre-period placebos as Rambachan–Roth inputs is
-   a deferred methodology decision (see DEFERRED.md).
+   an open methodology question.
 
 .. note::
 

@@ -59,8 +59,10 @@ TwoWayFixedEffects (alias: ``TWFE``)
 Panel DiD with unit and time fixed effects. ``fit(..., event_study=True,
 spec="pooled" | "within", post_periods=, reference_period=)`` is the
 event-study mode with period-specific treatment effects, returning an
-:class:`~diff_diff.EventStudyResults` (``spec="pooled"`` runs the pooled
-design of the ``MultiPeriodDiD`` class removed at the 4.0 cut).
+:class:`~diff_diff.EventStudyResults`.
+
+.. versionchanged:: 4.0
+   The ``MultiPeriodDiD`` class was removed; ``spec="pooled"`` runs its design.
 
 .. module:: diff_diff.twfe
 

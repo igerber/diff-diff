@@ -18,18 +18,19 @@ Two scope tiers are exposed:
   running variable.
 - **HAD-scoped public wrappers** (``mse_optimal_bandwidth``,
   ``bias_corrected_local_linear``) - the configuration is hard-coded to
-  HAD Phase 1b/1c (``p=1``, ``deriv=0``, ``interior=False``, ``vce="nn"``)
+  the configuration ``HeterogeneousAdoptionDiD`` uses (``p=1``, ``deriv=0``,
+  ``interior=False``, ``vce="nn"``)
   and only those settings are parity-tested against R ``nprobust``. Other
   settings (``hc0``/``hc1``/``hc2``/``hc3`` variance, interior evaluation,
   higher polynomial orders) require dropping to the private
   ``diff_diff._nprobust_port`` module and accepting that parity has not
-  been verified outside the HAD configuration. See ``docs/methodology/REGISTRY.md``
-  ``HeterogeneousAdoptionDiD`` section for the full Phase 1b/1c contract.
+  been verified outside the HAD configuration. The *HeterogeneousAdoptionDiD*
+  section of the :doc:`Methodology Registry </methodology/REGISTRY>` gives the full contract.
 
 The selector and bias correction are ports of the Calonico-Cattaneo-Farrell
 (2018) plug-in bandwidth and Calonico-Cattaneo-Titiunik (2014) robust-bias
 correction from the R ``nprobust`` package; methodology context lives in
-:doc:`had` and ``docs/methodology/REGISTRY.md``.
+:doc:`had` and the :doc:`Methodology Registry </methodology/REGISTRY>`.
 
 Kernels
 -------

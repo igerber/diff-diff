@@ -26,8 +26,8 @@ This module implements the efficiency-bound-attaining estimator that:
    under the paper's regularity conditions (degree 1 reproduces a linear
    working model, and ``sieve_k_max=1`` forces all covariate-path sieves to
    degree 1). Pass column names to the ``covariates``
-   parameter on ``fit()``. See ``docs/methodology/REGISTRY.md`` for the full
-   contract.
+   parameter on ``fit()``. The *EfficientDiD* section of the
+   :doc:`Methodology Registry </methodology/REGISTRY>` gives the full contract.
 
 **When to use EfficientDiD:**
 
@@ -122,7 +122,7 @@ Basic usage::
     # Aggregate post-fit - recomputed from retained EIFs, no refit:
     print(results.aggregate('event_study').to_dataframe())
     print(results.aggregate('group').to_dataframe())
-    print(results.aggregate('total').to_dataframe())  # estimator-owned total (3.10)
+    print(results.aggregate('total').to_dataframe())  # estimator-owned total
 
 PT-Post mode (matches CS for post-treatment ATT)::
 

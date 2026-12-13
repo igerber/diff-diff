@@ -151,8 +151,7 @@ Event Study Design
 
 Examine treatment effects over time with the TwoWayFixedEffects
 event-study mode (the default ``spec="within"`` adds unit fixed effects;
-``spec="pooled"`` runs the pooled design of the ``MultiPeriodDiD`` class
-removed at the 4.0 cut):
+``spec="pooled"`` runs the pooled design without them):
 
 .. code-block:: python
 

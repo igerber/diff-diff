@@ -294,8 +294,8 @@ Performance Issues
 .. code-block:: python
 
    # TWFE already handles unit + time FE via within-transformation
-   # (post= is the 0/1 post-treatment dummy; the 3.x time= alias for it
-   # raises since 4.0 - time= is the event-study calendar column)
+   # (post= is the 0/1 post-treatment dummy; time= is the event-study
+   # calendar column and is not accepted as the post dummy)
    twfe = TwoWayFixedEffects()
    results = twfe.fit(data, outcome='y', treatment='treated',
                       unit='unit_id', post='post')
@@ -501,7 +501,7 @@ post-treatment dose ``D_{g,F}`` (the dose at the first treated period
 panel column carries structural pre-period zeros (HAD requires
 ``D_{g,t} = 0`` for ``t < F``), so ``had_data['dose'].min()`` is always
 zero on a valid HAD panel and tells you nothing about the resolved
-design. ``_detect_design`` then resolves on ``D_{g,F}`` and picks Design
+design. Design auto-detection resolves on ``D_{g,F}`` and picks Design
 1' (``continuous_at_zero``, targets WAS) when EITHER
 ``D_{g,F}.min() == 0`` exactly OR ``D_{g,F}.min()`` is a small positive
 value below ``0.01 * median(|D_{g,F}|)`` (the small-share-of-treated
@@ -561,7 +561,7 @@ instead of ``continuous_at_zero`` or ``continuous_near_d_lower``.
 
 **Cause:** ``mass_point`` is a distinct Design 1 estimator path from the
 dCDH 2026 paper (Section 3.2.4), not a fallback from the continuous
-local-linear fits. ``_detect_design()`` resolves to ``mass_point`` when the
+local-linear fits. Design auto-detection resolves to ``mass_point`` when the
 modal fraction at ``d.min()`` exceeds 2%, signalling a heavy point mass at
 the dose-support boundary. On this path both the point estimate and the SE
 differ from the continuous paths: the estimator uses the Wald-IV
@@ -636,10 +636,8 @@ silently report a ``V_HC1``-targeted variance under a ``classical`` label.
    # `HeterogeneousAdoptionDiD()` is NOT a workaround. Use:
    est = HeterogeneousAdoptionDiD(vcov_type='hc1')
 
-A classical-aligned IF derivation is queued for a follow-up release; until
-then, ``vcov_type='hc1'`` is the
-recommended path for survey + mass-point fits. See :doc:`api/had` for the
-full SE-regime contract.
+``vcov_type='hc1'`` is the recommended path for survey + mass-point fits.
+See :doc:`api/had` for the full SE-regime contract.
 
 "Panel-only event-study restriction"
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

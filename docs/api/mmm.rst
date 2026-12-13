@@ -104,7 +104,7 @@ Example
 Deriving totals from a fitted aggregation
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The primary route (3.10) is ``results.aggregate('total')`` - the
+The primary route is ``results.aggregate('total')`` - the
 estimator-owned total incremental outcome on CallawaySantAnna, EfficientDiD,
 ImputationDiD, and TwoStageDiD (panel non-survey fits): its single row is
 already ``C x overall`` over the estimator's finite-masked complete-case

@@ -129,12 +129,12 @@ Accessing dose-response curves (always computed by ``fit()``)::
     dose_table = results.aggregate('dose')      # ATT(d) + ACRT(d) rows
     overall = results.aggregate('simple')       # att + acrt overall rows
 
-Event study aggregation (post-fit, row M-025)::
+Event study aggregation (post-fit)::
 
     # Dynamic effects (binarized ATT by relative period). On an analytical
     # fit aggregate('event_study') recomputes from the retained kit; on a
     # bootstrapped fit (n_bootstrap > 0) the percentile event study is
-    # computed at fit and aggregate('event_study') relays it (4.0).
+    # computed at fit and aggregate('event_study') relays it.
     est_es = ContinuousDiD(seed=42)
     results_es = est_es.fit(data, outcome='outcome', unit='unit',
                             time='period', first_treat='first_treat',

@@ -12,6 +12,10 @@ on:
       # Tutorial conventions guard: notebook diffs already trigger via
       # docs/**; this entry covers a diff that touches only the guard.
       - 'tests/test_tutorial_conventions.py'
+      # Internal-language guard for the .rst pages and the pattern table it
+      # shares with the tutorial guard.
+      - 'tests/test_docs_internal_language.py'
+      - 'tests/_internal_language.py'
       - 'tests/test_v4_matrix.py'
       - 'tests/test_naming_guard.py'
       # Diagnostic-family roster guard (M-090): README-only diffs otherwise
@@ -57,6 +61,10 @@ on:
       # Tutorial conventions guard: notebook diffs already trigger via
       # docs/**; this entry covers a diff that touches only the guard.
       - 'tests/test_tutorial_conventions.py'
+      # Internal-language guard for the .rst pages and the pattern table it
+      # shares with the tutorial guard.
+      - 'tests/test_docs_internal_language.py'
+      - 'tests/_internal_language.py'
       - 'tests/test_v4_matrix.py'
       - 'tests/test_naming_guard.py'
       # Diagnostic-family roster guard (M-090): README-only diffs otherwise
@@ -145,6 +153,13 @@ jobs:
         # notebook. Parses the notebook JSON - nothing is executed. Runs here
         # because the main test matrix does not trigger on docs-only diffs.
         run: PYTHONPATH=. DIFF_DIFF_BACKEND=python pytest tests/test_tutorial_conventions.py -v
+
+      - name: Run internal-language guard
+        # Static scan of docs/*.rst and docs/api/*.rst for internal process
+        # vocabulary (ledger ids, milestone names, PR numbers, pointers to
+        # unpublished tracking files, release narration). Runs here because
+        # the main test matrix does not trigger on docs-only diffs.
+        run: PYTHONPATH=. DIFF_DIFF_BACKEND=python pytest tests/test_docs_internal_language.py -v
 
       - name: Run v4 deprecation-matrix enforcement
         # Asserts every docs/v4-deprecations.yaml row's status against reality

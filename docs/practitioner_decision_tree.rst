@@ -190,18 +190,30 @@ assumption — also handle non-absorbing treatment, under stronger assumptions.)
 .. note::
 
    **Academic term:** This is the de Chaisemartin & D'Haultfœuille (2020) `DID_M`
-   estimator, equivalently `DID_1` (horizon `l = 1`) of their dynamic companion
-   paper (NBER WP 29873). It is the standard method for *non-absorbing* or
-   *reversible* treatments. The Python implementation matches the R
-   `DIDmultiplegtDYN` reference package maintained by the paper authors.
+   estimator; their dynamic companion paper (NBER WP 29873) defines the
+   horizon-one effect `DID_1` (``fit(..., L_max=1).event_study_effects[1]``).
+   It is the standard method for *non-absorbing* or *reversible* treatments.
+   The two use different control markets: `DID_M` compares markets that
+   switch on (``0 -> 1``) with markets untreated in both periods, and markets
+   that switch off (``1 -> 0``) with markets treated in both periods; `DID_1`
+   compares with markets that share the switcher's first-period treatment
+   and have not yet switched. Their estimates can therefore differ. The paper authors maintain the R
+   reference package `DIDmultiplegtDYN`, whose horizon-one estimate is
+   `DID_1`. Its point estimates match Python's `DID_1` when both use the same
+   markets, controls and cell weights, as on a balanced panel with one row
+   per market-period, no weights, and at most one treatment change per
+   market.
 
 .. warning::
 
    By default, the estimator drops markets whose treatment switches more than
-   once before estimation (``drop_larger_lower=True``, matching the R reference).
-   Each drop emits a warning. If your design has many multi-switch markets and
-   you need them all, raise this with the diff-diff maintainers - explicit
-   multi-switch handling is a planned extension.
+   once before estimation (``drop_larger_lower=True``). Each drop emits a warning. To keep multi-switch markets, construct the
+   estimator with ``drop_larger_lower=False``: per-path event studies
+   (``by_path=k`` or ``paths_of_interest=``) and the descriptive Design-2
+   analysis (``design2=True``) require it. Keeping them emits a warning about
+   the analytical standard error for multi-switch groups. R `DIDmultiplegtDYN`
+   keeps on-off markets by default; ``drop_larger_lower=False`` turns off
+   Python's multi-switch filter so that they are kept here too.
 
 .. note::
 
@@ -209,9 +221,8 @@ assumption — also handle non-absorbing treatment, under stronger assumptions.)
    ``results.placebo_effect``. The placebo inference fields (SE, p-value, CI)
    are intentionally ``NaN`` for the single-lag path and stay ``NaN`` even
    when ``n_bootstrap > 0``. The dynamic companion paper Section 3.7.3 derives
-   the cohort-recentered analytical variance for ``DID_l`` only; an
-   influence-function derivation for the single-lag placebo is a planned
-   extension. Dynamic placebos (``L_max >= 1``) do have valid analytical SE.
+   the cohort-recentered analytical variance for ``DID_l`` only, and no
+   influence-function derivation exists for the single-lag placebo. Dynamic placebos (``L_max >= 1``) do have valid analytical SE.
 
 .. tip::
 

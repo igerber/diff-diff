@@ -54,20 +54,19 @@ Unit Remains Untreated" (arXiv:2405.04465v6), which:
      the CR1 2SLS sandwich on the mass-point path; for weighted clustering
      use ``survey_design=SurveyDesign(weights='<weight_col>',
      psu='<cluster_col>')`` (which composes Binder-TSL through the PSU).
-     ``hc2`` / ``hc2_bm`` raise ``NotImplementedError`` pending a
-     2SLS-specific leverage derivation.
+     ``hc2`` / ``hc2_bm`` raise ``NotImplementedError``: they need a
+     2SLS-specific leverage derivation, which has not been worked out.
 
-   The deprecated ``weights=`` / ``survey=`` aliases were removed on
-   ``HeterogeneousAdoptionDiD.fit`` in 3.7.0 and on all 7 pretest helpers in
-   3.7.x — passing them raises ``TypeError``; ``survey_design=`` is the sole
-   weighting entry on every HAD surface. Migration: array-in helpers
+   ``survey_design=`` is the sole weighting entry on every HAD surface:
+   ``HeterogeneousAdoptionDiD.fit`` and all 7 pretest helpers raise
+   ``TypeError`` on the old ``weights=`` / ``survey=`` arguments. Array-in helpers
    (``stute_test``, ``yatchew_hr_test``, ``stute_joint_pretest``) take the
    pweight-only shortcut ``survey_design=make_pweight_design(weights)``;
    data-in surfaces use ``survey_design=SurveyDesign(weights="col_name",
    ...)`` against ``data``. ``qug_test`` is the exception: the QUG step has
-   no survey-aware migration target (Phase 4.5 C0 decision; see methodology
-   REGISTRY) and permanently raises ``NotImplementedError`` on
-   ``survey_design=``. The composite workflow ``did_had_pretest_workflow``
+   no survey-aware counterpart (see the *HeterogeneousAdoptionDiD* section of
+   the :doc:`Methodology Registry </methodology/REGISTRY>`) and always
+   raises ``NotImplementedError`` on ``survey_design=``. The composite workflow ``did_had_pretest_workflow``
    handles this by skipping QUG under survey dispatch and emitting a
    ``UserWarning``.
 
@@ -79,8 +78,7 @@ Unit Remains Untreated" (arXiv:2405.04465v6), which:
    for weighted clustering pass
    ``survey_design=SurveyDesign(weights='<weight_col>', psu='<cluster_col>')``
    (which takes the survey Binder-TSL branch, not the bare-cluster branch).
-   Joint cross-horizon analytical covariance is not computed in this
-   release; tracked in ``DEFERRED.md``.
+   Joint cross-horizon analytical covariance is not computed.
 
    **Mass-point ``vcov_type="classical"`` deviation.** The mass-point
    ``survey_design=SurveyDesign(...)`` paths (static and event-study)
@@ -94,8 +92,7 @@ Unit Remains Untreated" (arXiv:2405.04465v6), which:
    would silently report a ``V_HC1``-targeted variance under a
    ``classical`` label. Use ``vcov_type="hc1"``
    explicitly (the constructor default ``vcov_type="classical"``
-   triggers the guard); a
-   classical-aligned IF derivation is queued for a follow-up PR.
+   triggers the guard).
 
    **``cluster=`` + ``survey_design=`` deviation.** On both designs,
    ``cluster=`` + ``survey_design=SurveyDesign(...)`` (static and
@@ -113,9 +110,8 @@ Unit Remains Untreated" (arXiv:2405.04465v6), which:
 .. tip::
 
    For an end-to-end walkthrough of the survey-aware HAD workflow on a
-   BRFSS-shape stratified household-survey panel - including the now-
-   supported ``SurveyDesign(strata=...)`` path through the Stute pretest
-   family (lifted in PR #432, 2026-05) - see
+   BRFSS-shape stratified household-survey panel - including the
+   ``SurveyDesign(strata=...)`` path through the Stute pretest family - see
    `Tutorial 22: Survey-Weighted HAD
    <../tutorials/22_had_survey_design.ipynb>`_.
 
@@ -160,11 +156,14 @@ et al. (2026). The composite orchestrator
 does NOT pick the HAD design path (``continuous_at_zero`` /
 ``continuous_near_d_lower`` / ``mass_point``); that is auto-detected inside
 :meth:`HeterogeneousAdoptionDiD.fit` from the dose support. The workflow has
-two modes selected from the panel shape (row M-139; the former
-``aggregate=`` override was removed at 4.0): a two-period
-first-differenced sample runs the single-period tests; a multi-period panel
-(three or more periods) runs the joint multi-period tests. Both modes return
-a unified :class:`~diff_diff.HADPretestReport`.
+two modes selected from the panel shape: a two-period first-differenced
+sample runs the single-period tests; a multi-period panel (three or more
+periods) runs the joint multi-period tests. Both modes return a unified
+:class:`~diff_diff.HADPretestReport`.
+
+.. versionchanged:: 4.0
+   The ``aggregate=`` override was removed; the mode always follows the
+   panel shape.
 
 .. autofunction:: diff_diff.did_had_pretest_workflow
 

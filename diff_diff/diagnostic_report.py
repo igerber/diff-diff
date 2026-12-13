@@ -59,7 +59,11 @@ from diff_diff._reporting_helpers import (  # noqa: E402 (top-level import)
     render_design_reconciliation,
     results_design,
 )
-from diff_diff.results_base import Diagnostic, _coverage_pct
+from diff_diff.results_base import (
+    _ANTICIPATION_ADJUSTED_EVENT_TIME,
+    Diagnostic,
+    _coverage_pct,
+)
 
 DIAGNOSTIC_REPORT_SCHEMA_VERSION = "3.0"
 
@@ -1048,6 +1052,14 @@ class DiagnosticReport:
                     # route the generic staggered-estimator message points
                     # at (SpilloverDiD has no post-fit aggregation). Emit an
                     # estimator-accurate remediation for this family.
+                    if name == "SpilloverDiDResults" and getattr(r, "event_study_effects", None):
+                        return (
+                            "This event-study fit estimates no leads: every "
+                            "pre-period falls in the omitted reference bin "
+                            "(event time -1). Re-fit with horizon_max >= 2 "
+                            "or None, on a panel with periods before the "
+                            "reference period."
+                        )
                     if name == "SpilloverDiDResults":
                         return (
                             "No pre-period event-study coefficients are exposed "
@@ -4087,6 +4099,9 @@ def _pre_post_boundary(results: Any) -> int:
     regardless of the ``anticipation`` value stored on the result.
     """
     if type(results).__name__ == "WooldridgeDiDResults":
+        return 0
+    if type(results).__name__ in _ANTICIPATION_ADJUSTED_EVENT_TIME:
+        # SpilloverDiD measures event time from g - anticipation already.
         return 0
     anticipation = getattr(results, "anticipation", 0)
     try:

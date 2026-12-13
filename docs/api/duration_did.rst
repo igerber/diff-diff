@@ -60,8 +60,8 @@ retried or silently dropped.
    fitted pre-treatment date cannot be repaired by a shorter horizon (change
    ``method`` or the fitting window); a violation at a later post date admits
    an explicit refit on the dates before the first invalid post date; a
-   violation at the first post date admits no valid shorter horizon. See
-   ``docs/methodology/REGISTRY.md`` for the full contract.
+   violation at the first post date admits no valid shorter horizon. The
+   *DurationDiD* section of the :doc:`Methodology Registry </methodology/REGISTRY>` gives the full contract.
 
 **When to use DurationDiD:**
 
