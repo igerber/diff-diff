@@ -1731,6 +1731,48 @@ def test_trop_missing_treated_outcome_keeps_the_rust_bootstrap(monkeypatch, meth
     np.testing.assert_allclose(via_rust.se, via_python.se, rtol=1e-10)
 
 
+@pytest.mark.parametrize("method", ["local", "global"])
+def test_trop_weighted_draw_with_no_observed_treated_mass_is_a_failed_draw(monkeypatch, method):
+    # Treated effects 2, 3, 4, 8 with survey weights 0, 1.2, 1.2, 1.2, and unit 1's
+    # post outcome missing. The draw [0, 0, 1, 1] observes only unit 0, which has
+    # zero weight, so its ATT is undefined; it must fail, not enter the SE as NaN.
+    effects = [2, 3, 4, 8]
+    rows = []
+    for u in range(8):
+        treated = u < 4
+        for t in range(4):
+            d = int(treated and t == 3)
+            w = (0.0 if u == 0 else 1.2) if treated else 1.0
+            y = 0.5 * u + t + (effects[u] if d else 0)
+            rows.append(dict(unit=u, time=t, outcome=y, treated=d, w=w))
+    df = pd.DataFrame(rows).astype({"outcome": "Float64"})
+    df.loc[(df["unit"] == 1) & (df["time"] == 3), "outcome"] = pd.NA
+    draws = (np.tile(np.arange(4), (3, 1)), np.array([[0, 0, 1, 1], [2, 2, 2, 2], [3, 3, 3, 3]]))
+    module = diff_diff.trop_global if method == "global" else diff_diff.trop_local
+    monkeypatch.setattr(module, "stratified_bootstrap_indices", lambda *a: draws)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        res = diff_diff.TROP(
+            method=method,
+            lambda_time_grid=[0.0],
+            lambda_unit_grid=[0.0],
+            lambda_nn_grid=[np.inf],
+            n_bootstrap=3,
+            seed=0,
+        ).fit(
+            df,
+            outcome="outcome",
+            treatment="treated",
+            unit="unit",
+            time="time",
+            survey_design=diff_diff.SurveyDesign(weights="w"),
+        )
+    np.testing.assert_allclose(np.sort(res.bootstrap_distribution), [4.0, 8.0], atol=1e-5)
+    np.testing.assert_allclose(res.se, 4.0 / np.sqrt(2.0), atol=1e-5)
+    texts = [str(w.message) for w in caught]
+    assert any("Only 2/3 bootstrap iterations succeeded" in t for t in texts), texts
+
+
 @pytest.mark.parametrize("ids", [[0, 1, 2, 3], [0, 1, 2**63, 2**63 + 1]])
 @pytest.mark.parametrize("method", ["local", "global"])
 def test_trop_bootstrap_keeps_large_uint64_unit_ids_distinct(monkeypatch, method, ids):
@@ -1749,6 +1791,8 @@ def test_trop_bootstrap_keeps_large_uint64_unit_ids_distinct(monkeypatch, method
     draws = (np.array([[0, 1], [0, 1]]), np.array([[0, 0], [1, 1]]))
     module = diff_diff.trop_global if method == "global" else diff_diff.trop_local
     monkeypatch.setattr(module, "stratified_bootstrap_indices", lambda *a: draws)
+    # The pools are combined in the Python refits; Rust would bypass them.
+    monkeypatch.setattr(module, "HAS_RUST_BACKEND", False)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         res = diff_diff.TROP(

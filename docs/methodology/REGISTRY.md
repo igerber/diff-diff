@@ -5138,7 +5138,10 @@ For global method, LOOCV works as follows:
   control: a control cell's outcome is missing (including a treated unit's
   pre-period), or an observed control cell has zero kernel weight (an underflowed
   or infinite-distance weight). A missing treated outcome alone removes no control
-  cell, so it keeps the Rust refits, which skip it as the Python refits do. Each
+  cell, so an unweighted fit keeps the Rust refits, which skip it as the Python
+  refits do; under survey weights it runs the Python refits, since a draw's
+  observed treated cells can all carry zero weight, and the Rust refits would
+  count that draw as a success with a NaN effect. Each
   Python refit keeps the
   full sample's period index, so a draw with no row for some period keeps the
   original calendar and pre/post split. If no observed control cell carries

@@ -62,16 +62,26 @@ def _estimable_treated_cells(
     return cells & same & has_period[:, np.newaxis] & has_unit[np.newaxis, :]
 
 
-def _support_can_be_lost(control_mask: np.ndarray, Y: np.ndarray, weights: np.ndarray) -> bool:
+def _support_can_be_lost(
+    control_mask: np.ndarray,
+    Y: np.ndarray,
+    weights: np.ndarray,
+    survey_weighted: bool = False,
+) -> bool:
     """True when a bootstrap resample could leave a treated cell without support.
 
     A missing outcome in a control cell, or a zero weight on an observed control
     cell (an underflowed or infinite-distance kernel weight), means a resample can
     drop the only positively-weighted control that identifies a cell. The Rust
     refits lack the support guard, so those bootstraps run the guarded Python
-    refits. A missing treated outcome removes no control cell: both paths skip it.
+    refits. A missing treated outcome removes no control cell: both paths skip it,
+    except under survey weights, where a draw's observed treated cells can all
+    carry zero weight; the Rust refits count that draw as a success with a NaN
+    effect, so it also runs the guarded Python refits.
     """
     if np.any(control_mask & ~np.isfinite(Y)):
+        return True
+    if survey_weighted and not np.all(np.isfinite(Y)):
         return True
     return bool(np.any(control_mask & (weights <= 0)))
 
@@ -1077,7 +1087,9 @@ class TROPGlobalMixin:
                 support_weights = self._compute_global_weights(
                     Y, D, lambda_time, lambda_unit, treated_periods, Y.shape[1], Y.shape[0]
                 )
-                if _support_can_be_lost(D == 0, Y, support_weights):
+                if _support_can_be_lost(
+                    D == 0, Y, support_weights, survey_weighted=unit_weight_arr is not None
+                ):
                     # The Rust refit lacks the control-support guard that
                     # _extract_posthoc_tau applies: a resample can lose a cell's
                     # only positively-weighted control. Use the guarded Python loop.

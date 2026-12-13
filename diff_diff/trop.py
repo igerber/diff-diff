@@ -937,7 +937,9 @@ class TROP(TROPLocalMixin, TROPGlobalMixin, BaseEstimator):
             # control cell's outcome is missing (input contract IC-03), or (d) an
             # observed control cell has zero weight in some treated cell's kernel,
             # for the same reason. A missing treated outcome removes no control
-            # cell, and both paths skip it.
+            # cell, and both paths skip it, except under survey weights: a draw's
+            # observed treated cells can then all carry zero weight, which the
+            # Rust refits count as a success with a NaN effect.
             # Fully observed balanced panels keep the Rust happy path: the
             # stratified resample always re-draws the control stratum, so support
             # is preserved.
@@ -945,6 +947,7 @@ class TROP(TROPLocalMixin, TROPGlobalMixin, BaseEstimator):
                 n_no_support > 0
                 or np.any(missing_mask)
                 or np.any((D == 0) & ~np.isfinite(Y))
+                or (unit_weight_arr is not None and not np.all(np.isfinite(Y)))
                 or zero_weight_control
             ),
         )

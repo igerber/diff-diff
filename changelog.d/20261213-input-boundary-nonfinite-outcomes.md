@@ -25,8 +25,11 @@
   (global) where the guarded refits give 0.545, on an 8-unit panel whose
   distant controls get zero kernel weight. A bootstrap with a missing control
   outcome (including a treated unit's pre-period), or with a zero kernel weight
-  on an observed control, now runs the guarded Python refits; a missing treated
-  outcome alone keeps the Rust bootstrap, which skips it as the refits do. These leave out the treated cells a resample cannot
+  on an observed control, now runs the guarded Python refits, as does a missing
+  treated outcome under survey weights (a draw whose observed treated cells all
+  have zero weight fails there instead of making the SE NaN). In an unweighted
+  fit a missing treated outcome alone keeps the Rust bootstrap, which skips it
+  as the refits do. These leave out the treated cells a resample cannot
   support, and count the draw as failed when its ATT is undefined: no
   estimable treated cell remains, or the estimable cells have zero survey
   weight. Support lost only through a draw's recomputed weights is not yet
