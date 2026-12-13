@@ -154,7 +154,7 @@ def test_failed_refit_clears_estimator_state_and_existing_results_are_detached()
 
 
 def test_plotting_accepts_retained_canonical_event_study():
-    import matplotlib.pyplot as plt
+    plt = pytest.importorskip("matplotlib.pyplot")
 
     result = fit(rotating_panel())
     ax = diff_diff.plot_event_study(result.aggregate("event_study"), show=False)

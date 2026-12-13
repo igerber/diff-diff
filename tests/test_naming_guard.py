@@ -1502,7 +1502,6 @@ CONSUMER_ALLOWLIST = {
     **{
         ("groups", f): _CS_GROUPS_READER
         for f in (
-            "diff_diff/chained_did.py",
             "diff_diff/chained_did_results.py",
             "diff_diff/continuous_did_results.py",
             "diff_diff/efficient_did.py",
