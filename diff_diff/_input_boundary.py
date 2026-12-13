@@ -77,8 +77,12 @@ def check_inputs(
     column = data[outcome]
     if isinstance(column, pd.DataFrame):  # duplicated label: out of contract
         return data
-    if column.dtype == np.float64:
-        return data
+    if (
+        isinstance(column.dtype, np.dtype)
+        and column.dtype.kind == "f"
+        and column.dtype.itemsize == 8
+    ):
+        return data  # float64 in either byte order: passed on as it is (IC-03 later)
     converted = _outcome_to_float64(column, owner=owner, name=outcome)
     # A converted column is never handed on with a missing or infinite value.
     # (A float64 column is passed on as it is; refusing its NaN/inf is IC-03.)
@@ -107,6 +111,9 @@ def _outcome_to_float64(column: pd.Series, *, owner: str, name: Hashable) -> np.
         raise TypeError(_dtype_message(owner, name, dtype, hint))
     if isinstance(dtype, np.dtype) and dtype.kind == "O":
         return _object_to_float64(column, owner=owner, name=name)
+    decoded = _decoded_arrow(column)
+    if decoded is not None:
+        return _outcome_to_float64(decoded, owner=owner, name=name)
     inner = _inner_dtype(dtype)
     kind = getattr(inner, "kind", "")
     if kind == "c":
@@ -121,6 +128,31 @@ def _outcome_to_float64(column: pd.Series, *, owner: str, name: Hashable) -> np.
     if arrow_dtype is not None and isinstance(dtype, arrow_dtype) and "decimal" in str(dtype):
         raise TypeError(_dtype_message(owner, name, dtype, _decimal_hint(name)))
     raise TypeError(_dtype_message(owner, name, dtype, to_numeric))
+
+
+def _decoded_arrow(column: pd.Series) -> Optional[pd.Series]:
+    """A run-end- or dictionary-encoded Arrow column decoded to its value type.
+
+    ``None`` for any other column. pandas reports ``numpy_dtype=object`` for an
+    encoded Arrow column, so it is decoded before it is classified.
+    """
+    arrow_dtype = getattr(pd, "ArrowDtype", None)  # pandas >= 1.5
+    if arrow_dtype is None or not isinstance(column.dtype, arrow_dtype):
+        return None
+    import pyarrow as pa  # present whenever an ArrowDtype column exists
+    import pyarrow.compute as pc
+
+    kind = column.dtype.pyarrow_dtype
+    is_ree = getattr(pa.types, "is_run_end_encoded", lambda _: False)(kind)
+    if not (is_ree or pa.types.is_dictionary(kind)):
+        return None
+    data = pa.chunked_array(pa.array(column.array))
+    if is_ree:
+        chunks = [pc.run_end_decode(chunk) for chunk in data.chunks]
+    else:
+        chunks = [chunk.dictionary_decode() for chunk in data.chunks]
+    decoded = pa.chunked_array(chunks, type=kind.value_type)
+    return pd.Series(pd.arrays.ArrowExtensionArray(decoded), index=column.index)
 
 
 def _inner_dtype(dtype: Any) -> Any:
@@ -277,10 +309,18 @@ def _missing_message(owner: str, name: Hashable, count: int, marker: Any) -> str
     )
 
 
+def _bits(value: Any) -> int:
+    """Bit length of the larger of a rational's numerator and denominator."""
+    return max(abs(int(value.numerator)).bit_length(), abs(int(value.denominator)).bit_length())
+
+
 def _exactness_message(owner: str, name: Hashable, value: Any) -> str:
-    if isinstance(value, int) and value.bit_length() > 1000:
+    if isinstance(value, numbers.Rational) and _bits(value) > 1000:
         # repr would exceed Python's integer-to-string digit limit, or be huge.
-        shown = f"an integer of {value.bit_length()} bits"
+        if isinstance(value, int):
+            shown = f"an integer of {_bits(value)} bits"
+        else:
+            shown = f"a fraction with a {_bits(value)}-bit term"
     else:
         shown = repr(value)
     if len(shown) > 40:

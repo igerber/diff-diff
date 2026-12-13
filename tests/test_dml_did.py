@@ -318,15 +318,22 @@ class TestInputValidation:
         # after the float64 cast the difference is FINITE and correct - proves
         # wrap-prevention, not overflow (the overflow case is the float64 test
         # below). +/-2**62 are exact in float64, so the input boundary accepts them.
+        # The values sit on a NEVER-TREATED unit at 2000 and 2003, so the
+        # (base 2000, t 2003) control difference forms 2**62 - (-2**62); the
+        # int64 fit must match the same frame cast to float64 exactly.
         df = data.copy()
-        df["y"] = df["y"].astype(np.int64)
-        u0 = df["unit"] == 0
-        df.loc[u0 & (df["time"] == 2000), "y"] = -(2**62)
-        df.loc[u0 & (df["time"] == 2003), "y"] = 2**62
+        df["y"] = df["y"].round().astype(np.int64)
+        never = df.loc[df["first_treat"] == 0, "unit"].iloc[0]
+        u = df["unit"] == never
+        df.loc[u & (df["time"] == 2000), "y"] = -(2**62)
+        df.loc[u & (df["time"] == 2003), "y"] = 2**62
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             res = DMLDiD(seed=0).fit(df, **FIT_KW, **COV)
+            ref = DMLDiD(seed=0).fit(df.assign(y=df["y"].astype(np.float64)), **FIT_KW, **COV)
         assert np.isfinite(res.att)
+        assert res.att == ref.att
+        assert res.se == ref.se or (np.isnan(res.se) and np.isnan(ref.se))
 
     def test_int64_outcome_not_exact_in_float64_refused(self, data):
         # The int64 extremes are not exact in float64; the input boundary

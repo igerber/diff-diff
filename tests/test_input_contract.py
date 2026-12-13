@@ -996,3 +996,50 @@ def test_refusal_without_arrow_dtype(monkeypatch):
     dtype = pd.StringDtype(storage="python")
     with pytest.raises(TypeError, match=_dtype_error(dtype, TO_NUMERIC)):
         check_inputs(_frame(["1", "2"], dtype), owner="Est", outcome="y")
+
+
+class TestEncodedArrowAndByteOrder:
+    """Local review, post-#934 round: encoded Arrow, byte order, huge fractions."""
+
+    @staticmethod
+    def _encoded(pa, values, how):
+        import pyarrow.compute as pc
+
+        arr = pa.array(values)
+        enc = pc.run_end_encode(arr) if how == "ree" else arr.dictionary_encode()
+        return pd.Series(pd.arrays.ArrowExtensionArray(pa.chunked_array([enc])))
+
+    @pytest.mark.parametrize("how", ["ree", "dictionary"])
+    def test_encoded_arrow_numeric_converts(self, how):
+        pa = pytest.importorskip("pyarrow")
+        out = check_inputs(
+            pd.DataFrame({"y": self._encoded(pa, [1.0, 1.0, 2.5], how)}), owner="Est", outcome="y"
+        )
+        np.testing.assert_array_equal(out["y"].to_numpy(), [1.0, 1.0, 2.5])
+
+    @pytest.mark.parametrize("how", ["ree", "dictionary"])
+    def test_encoded_arrow_integer_exactness_still_checked(self, how):
+        pa = pytest.importorskip("pyarrow")
+        df = pd.DataFrame({"y": self._encoded(pa, [2**53 + 1, 0], how)})
+        with pytest.raises(ValueError, match=_exact_error(repr(2**53 + 1))):
+            check_inputs(df, owner="Est", outcome="y")
+
+    def test_encoded_arrow_outcome_matches_float64_in_public_fit(self):
+        pa = pytest.importorskip("pyarrow")
+        label, ctor, data, kw = RECIPES["DifferenceInDifferences"][0]
+        expected = _fit("DifferenceInDifferences", ctor, data, kw)
+        encoded = self._encoded(pa, data["outcome"].astype(float).tolist(), "ree")
+        encoded.index = data.index
+        got = _fit("DifferenceInDifferences", ctor, data.assign(outcome=encoded), kw)
+        assert got.att == expected.att
+        assert got.se == expected.se
+
+    def test_big_endian_float64_is_passed_on_like_native(self):
+        df = pd.DataFrame({"y": np.array([1.0, np.nan, 2.0], dtype=">f8")})
+        assert check_inputs(df, owner="Est", outcome="y") is df
+
+    def test_huge_fraction_is_named_without_repr(self):
+        value = Fraction(10**5000, 3)
+        shown = f"a fraction with a {(10**5000).bit_length()}-bit term"
+        with pytest.raises(ValueError, match=_exact_error(shown)):
+            check_inputs(_frame([value, 1], object), owner="Est", outcome="y")
