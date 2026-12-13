@@ -19,4 +19,5 @@
   "default as of 3.7.0 is ..." form, release history written with single backticks,
   and "the 4.0 default" (on the `.rst` pages), and it now applies its patterns for
   tracking files, unpublished pages and release history to the tutorial notebooks too.
-  The notebooks repaired here leave the tutorial-conventions ratchet.
+  The notebooks repaired here lose their internal-language entries in the
+  tutorial-conventions ratchet.
