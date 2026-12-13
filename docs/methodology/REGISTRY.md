@@ -5118,8 +5118,9 @@ For global method, LOOCV works as follows:
     cells (the local method's connected-component guard, `_treated_cell_is_estimable`;
     e.g. a period with no observed control outcome); only those τ̂ values are averaged
   - Local loop skips NaN outcomes entirely (no model fit, no tau appended)
-  - `n_treated_obs` in results reflects valid (finite) count, not total D==1 count
-  - `df_trop = max(1, n_valid_treated - 1)` uses valid count
+  - `n_treated_obs` in results counts the estimable treated cells (finite outcome
+    and identified control support), not the total D==1 count
+  - `df_trop = max(1, n_valid_treated - 1)` uses that estimable count
   - Warning issued when n_valid_treated < total treated count
 - **All NaN**: When all treated outcomes are NaN:
   - ATT = NaN, warning issued

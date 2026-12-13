@@ -30,7 +30,9 @@
     unrelated convergence warning, and `RegressionDiscontinuity`, `RDPlot`,
     `ChangesInChanges` and `DMLDiD` with a dropped-rows warning. A
     `float32` or `float16` outcome with `NaN` used to be handled as
-    `float64` is (except in `TROP`, which raised), and is now refused too.
+    `float64` is (except in `TROP`, which raised); it now follows the same
+    IC-03 rules as native `float64` (refused, except by the estimators that
+    accept missing outcomes).
     A big-endian `float64` or Apple-silicon `longdouble` outcome, which
     used to raise an unrelated error in many estimators, now fits as native
     `float64` when its values are finite. A native `float64` outcome with
