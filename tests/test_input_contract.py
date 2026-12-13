@@ -1026,8 +1026,10 @@ class TestEncodedArrowAndByteOrder:
     HOWS = ["ree", "dictionary"]
     NESTED = ["ree-of-dictionary", "dictionary-of-ree"]
     DECODE_FIRST = (
-        "Nested encodings and extension value types are not supported; decode it "
-        "first, for example data['y'].astype('float64[pyarrow]')."
+        "Nested Arrow encodings and Arrow extension types are not supported; convert "
+        "it to a plain numeric or boolean column first, using the extension's own "
+        "definition of its values (a generic cast can change them; for example "
+        "arrow.bool8 stores true as any nonzero byte)."
     )
 
     @pytest.mark.parametrize("how", NESTED)
@@ -1085,6 +1087,15 @@ class TestEncodedArrowAndByteOrder:
             series = pd.Series(pd.arrays.ArrowExtensionArray(pa.chunked_array([enc])))
             with pytest.raises(TypeError, match=_dtype_error(series.dtype, hint)):
                 check_inputs(pd.DataFrame({"y": series}), owner="Est", outcome="y")
+
+    def test_plain_arrow_extension_type_is_refused(self):
+        pa = pytest.importorskip("pyarrow")
+        if not hasattr(pa, "bool8"):
+            pytest.skip("pyarrow has no bool8 extension type")
+        arr = pa.ExtensionArray.from_storage(pa.bool8(), pa.array([0, 2, 1], pa.int8()))
+        series = pd.Series(pd.arrays.ArrowExtensionArray(pa.chunked_array([arr])))
+        with pytest.raises(TypeError, match=_dtype_error(series.dtype, self.DECODE_FIRST)):
+            check_inputs(pd.DataFrame({"y": series}), owner="Est", outcome="y")
 
     def test_big_endian_float64_is_made_native_with_nan_kept(self):
         df = pd.DataFrame({"y": np.array([1.0, np.nan, 2.0], dtype=">f8")})

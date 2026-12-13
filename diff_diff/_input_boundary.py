@@ -119,6 +119,8 @@ def _outcome_to_float64(column: pd.Series, *, owner: str, name: Hashable) -> np.
         return _object_to_float64(column, owner=owner, name=name)
     if _is_encoded_arrow(dtype):
         return _encoded_arrow_to_float64(column, owner=owner, name=name)
+    if _is_arrow_extension(dtype):
+        raise TypeError(_dtype_message(owner, name, dtype, _ARROW_UNSUPPORTED))
     inner = _inner_dtype(dtype)
     kind = getattr(inner, "kind", "")
     if kind == "c":
@@ -157,10 +159,7 @@ def _encoded_arrow_to_float64(column: pd.Series, *, owner: str, name: Hashable) 
 
     dtype = column.dtype
     value_type = dtype.pyarrow_dtype.value_type
-    decode_first = (
-        "Nested encodings and extension value types are not supported; decode it "
-        f"first, for example data['{name}'].astype('float64[pyarrow]')."
-    )
+    decode_first = _ARROW_UNSUPPORTED
     extension = getattr(pa, "BaseExtensionType", pa.ExtensionType)
     if _is_encoding(pa, value_type) or isinstance(value_type, extension):
         raise TypeError(_dtype_message(owner, name, dtype, decode_first))
@@ -189,6 +188,25 @@ def _encoded_arrow_to_float64(column: pd.Series, *, owner: str, name: Hashable) 
         raise TypeError(_dtype_message(owner, name, dtype, decode_first)) from None
     plain = pd.Series(pd.arrays.ArrowExtensionArray(decoded), index=column.index)
     return _outcome_to_float64(plain, owner=owner, name=name)
+
+
+_ARROW_UNSUPPORTED = (
+    "Nested Arrow encodings and Arrow extension types are not supported; convert "
+    "it to a plain numeric or boolean column first, using the extension's own "
+    "definition of its values (a generic cast can change them; for example "
+    "arrow.bool8 stores true as any nonzero byte)."
+)
+
+
+def _is_arrow_extension(dtype: Any) -> bool:
+    """A plain (unencoded) Arrow column whose type is an extension type."""
+    arrow_dtype = getattr(pd, "ArrowDtype", None)  # pandas >= 1.5
+    if arrow_dtype is None or not isinstance(dtype, arrow_dtype):
+        return False
+    import pyarrow as pa
+
+    extension = getattr(pa, "BaseExtensionType", pa.ExtensionType)
+    return isinstance(dtype.pyarrow_dtype, extension)
 
 
 def _is_encoding(pa: Any, kind: Any) -> bool:

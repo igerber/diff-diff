@@ -16,8 +16,8 @@
     and Arrow numeric dtypes. An `object` column that holds only real numbers
     (exact fractions included) is converted too; `DurationDiD` used to refuse
     one. A run-end- or dictionary-encoded Arrow column over a plain numeric
-    type is decoded; a nested encoding is refused with a hint to decode it
-    first. A value `float64` cannot hold exactly, such as the integer
+    type is decoded; a nested encoding or an Arrow extension type (such as
+    `arrow.bool8`) is refused with `TypeError`. A value `float64` cannot hold exactly, such as the integer
     `2**53 + 1`, raises `ValueError`.
   - A missing or infinite value (`NaN`, `+/-inf`, `pd.NA`, `None` or
     `pd.NaT`) in a numeric outcome column that is not `float64` (`float32`,
