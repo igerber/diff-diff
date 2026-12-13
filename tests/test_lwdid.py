@@ -212,7 +212,7 @@ class TestLWDiDInputValidation:
                 "treat": [0, 1, 0, 0],
             }
         )
-        with pytest.raises(ValueError, match="missing values"):
+        with pytest.raises(ValueError, match="missing or non-finite value"):
             LWDiD().fit(df, outcome="y", unit="unit", time="time", treatment="treat")
 
     def test_nan_in_treatment_raises(self):

@@ -2075,7 +2075,37 @@ class CallawaySantAnna(
         user_cluster = None if self.cluster is False else self.cluster
 
         # Input contract (docs/input-contract.md): one shared entry check.
-        data = _input_boundary.check_inputs(data, owner=type(self).__name__, outcome=outcome)
+        data = _input_boundary.check_inputs(
+            data, owner=type(self).__name__, outcome=outcome, missing_outcome="unobserved"
+        )
+        # IC-03 exemption (REGISTRY.md, CallawaySantAnna): missing outcomes are
+        # accepted and handled by the estimation route, so say which route.
+        if isinstance(data, pd.DataFrame) and outcome in data.columns:
+            _n_missing = int(data[outcome].isna().sum())
+            if _n_missing:
+                if not self.panel:
+                    _route = (
+                        "with panel=False, a (group, time) cell that holds one is not "
+                        "estimated (its ATT(g,t) is NaN)"
+                    )
+                elif self.allow_unbalanced_panel:
+                    _route = (
+                        "with allow_unbalanced_panel=True, if the rows with an observed "
+                        "outcome form an unbalanced panel, the other rows are dropped and "
+                        "the fit uses the repeated-cross-section route; otherwise a unit "
+                        "is left out of each (group, time) cell that needs one of them"
+                    )
+                else:
+                    _route = (
+                        "a unit is left out of each (group, time) cell that needs one of " "them"
+                    )
+                warnings.warn(
+                    f"CallawaySantAnna: outcome column '{outcome}' has {_n_missing} "
+                    f"missing value(s); they are treated as unobserved: {_route}. "
+                    "See docs/input-contract.md, IC-03.",
+                    UserWarning,
+                    stacklevel=2,
+                )
 
         # Cluster jackknife: the configurations it does not cover fail closed
         # before any estimation. ``_jackknife_data`` pins the caller's frame,
@@ -4168,6 +4198,18 @@ class CallawaySantAnna(
                 return None, 0.0, n_gt, n_ct, None, None, None, "zero_weight_mass"
             if np.sum(sw_ct) <= 0 or np.sum(sw_cs) <= 0:
                 return None, 0.0, n_gt, n_ct, None, None, None, "zero_weight_mass"
+
+        # A missing outcome (input contract IC-03) in any of the four slices leaves
+        # the cell unestimated, on every estimation method: the regression, IPW
+        # and DR nuisance fits would otherwise propagate it (reg/ipw) or abort the
+        # whole fit (dr). Same skip reason the non-finite-ATT path records.
+        if not (
+            np.all(np.isfinite(y_gt))
+            and np.all(np.isfinite(y_gs))
+            and np.all(np.isfinite(y_ct))
+            and np.all(np.isfinite(y_cs))
+        ):
+            return None, 0.0, n_gt, n_ct, None, None, None, "non_finite_regression"
 
         # Get covariates if specified
         obs_covariates = precomputed.get("obs_covariates")

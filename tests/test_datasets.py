@@ -717,7 +717,7 @@ class TestLegacyLoaderProvenance:
         ck_long["post"] = (ck_long["period"] == "emp_post").astype(int)
 
         # Without the documented dropna the estimator rejects the frame outright.
-        with pytest.raises(ValueError, match="missing values"):
+        with pytest.raises(ValueError, match="missing or non-finite value"):
             DifferenceInDifferences().fit(
                 ck_long, outcome="employment", treatment="treated", post="post"
             )

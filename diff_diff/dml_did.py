@@ -2798,7 +2798,21 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
         validate_cluster(self.cluster)
         user_cluster = None if self.cluster is False else self.cluster
         # Input contract (docs/input-contract.md): one shared entry check.
-        data = _input_boundary.check_inputs(data, owner=type(self).__name__, outcome=outcome)
+        data = _input_boundary.check_inputs(
+            data, owner=type(self).__name__, outcome=outcome, missing_outcome="unobserved"
+        )
+        # IC-03 exemption (REGISTRY.md, DMLDiD): complete cases per cell.
+        if isinstance(data, pd.DataFrame) and outcome in data.columns:
+            _n_missing = int(data[outcome].isna().sum())
+            if _n_missing:
+                warnings.warn(
+                    f"DMLDiD: outcome column '{outcome}' has {_n_missing} missing "
+                    "value(s); they are treated as unobserved: each (group, time) cell "
+                    "uses only the units or rows whose outcomes it needs are observed. "
+                    "See docs/input-contract.md, IC-03.",
+                    UserWarning,
+                    stacklevel=2,
+                )
 
         df, covariates, w_names = self._validate_and_prepare(
             data,

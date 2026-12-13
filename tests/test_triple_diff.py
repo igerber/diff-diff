@@ -488,7 +488,7 @@ class TestInputValidation:
         data.loc[0, "outcome"] = np.nan
 
         ddd = TripleDifference()
-        with pytest.raises(ValueError, match="contains missing values"):
+        with pytest.raises(ValueError, match="missing or non-finite value"):
             ddd.fit(
                 data,
                 outcome="outcome",

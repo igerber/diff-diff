@@ -470,12 +470,32 @@ class TROP(TROPLocalMixin, TROPGlobalMixin, BaseEstimator):
         """
         # Validate inputs
         # Input contract (docs/input-contract.md): one shared entry check.
-        data = _input_boundary.check_inputs(data, owner=type(self).__name__, outcome=outcome)
+        data = _input_boundary.check_inputs(
+            data, owner=type(self).__name__, outcome=outcome, missing_outcome="unobserved"
+        )
 
         required_cols = [outcome, treatment, unit, time]
         missing = [c for c in required_cols if c not in data.columns]
         if missing:
             raise ValueError(f"Missing columns: {missing}")
+
+        # IC-03 exemption (REGISTRY.md, TROP): a missing outcome cell is masked.
+        # Counted from the caller's rows, not the reindexed panel, whose NaN also
+        # marks structurally absent rows.
+        _missing_y = data[outcome].isna().to_numpy()
+        if _missing_y.any():
+            _treated_rows = (pd.to_numeric(data[treatment], errors="coerce") > 0).to_numpy()
+            _n_tr = int(np.count_nonzero(_missing_y & _treated_rows))
+            _n_co = int(np.count_nonzero(_missing_y & ~_treated_rows))
+            warnings.warn(
+                f"TROP: outcome column '{outcome}' has {_n_tr + _n_co} missing "
+                f"value(s) ({_n_tr} in treated cells, {_n_co} in control cells); they "
+                "are treated as unobserved: a treated cell with a missing outcome gets "
+                "no effect (NaN in treatment_effects) and a control cell with one is "
+                "left out of the fit. See docs/input-contract.md, IC-03.",
+                UserWarning,
+                stacklevel=2,
+            )
 
         # Resolve survey design
         from diff_diff.survey import (
@@ -751,6 +771,10 @@ class TROP(TROPLocalMixin, TROPGlobalMixin, BaseEstimator):
         nonconverg_tracker: list = []
         n_fits_attempted = 0
         n_no_support = 0
+        # A zero weight on an observed control cell (underflowed or
+        # infinite-distance kernel weight) lets a bootstrap resample drop a cell's
+        # only positively-weighted control; see force_python below.
+        zero_weight_control = False
 
         for t, i in treated_observations:
             unit_id = idx_to_unit[i]
@@ -766,6 +790,10 @@ class TROP(TROPLocalMixin, TROPGlobalMixin, BaseEstimator):
             weight_matrix = self._compute_observation_weights(
                 Y, D, i, t, lambda_time, lambda_unit, control_unit_idx, n_units, n_periods
             )
+            if not zero_weight_control:
+                zero_weight_control = bool(
+                    np.any(control_mask & np.isfinite(Y) & (weight_matrix <= 0))
+                )
 
             # Guard against a treated cell with no positively-weighted, observed
             # control support. Under non_absorbing with lambda_unit>0, a unit that
@@ -904,10 +932,19 @@ class TROP(TROPLocalMixin, TROPGlobalMixin, BaseEstimator):
             # point fit already trimmed a cell (n_no_support>0); or (b) the panel
             # is unbalanced (has missing cells) -- a bootstrap resample can then
             # lose a cell's only control support even if the original fit was
-            # fully estimable, and Rust would contaminate that draw's SE. Balanced
-            # panels keep the Rust happy path: the stratified resample always
-            # re-draws the control stratum, so support is preserved.
-            force_python=bool(n_no_support > 0 or np.any(missing_mask)),
+            # fully estimable, and Rust would contaminate that draw's SE; (c) any
+            # outcome cell is missing (input contract IC-03), or (d) an observed
+            # control cell has zero weight in some treated cell's kernel, for the
+            # same reason.
+            # Fully observed balanced panels keep the Rust happy path: the
+            # stratified resample always re-draws the control stratum, so support
+            # is preserved.
+            force_python=bool(
+                n_no_support > 0
+                or np.any(missing_mask)
+                or not np.all(np.isfinite(Y))
+                or zero_weight_control
+            ),
         )
 
         # Compute test statistics

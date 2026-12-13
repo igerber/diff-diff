@@ -1396,7 +1396,22 @@ class LPDiD(BaseEstimator):
         self.is_fitted_ = False
         self._fit_meta = None
         # Input contract (docs/input-contract.md): one shared entry check.
-        data = _input_boundary.check_inputs(data, owner=type(self).__name__, outcome=outcome)
+        data = _input_boundary.check_inputs(
+            data, owner=type(self).__name__, outcome=outcome, missing_outcome="unobserved"
+        )
+        # IC-03 exemption (REGISTRY.md, LPDiD): a missing outcome is unobserved; the
+        # row still supplies treatment and timing.
+        if isinstance(data, pd.DataFrame) and outcome in data.columns:
+            _n_missing = int(data[outcome].isna().sum())
+            if _n_missing:
+                warnings.warn(
+                    f"LPDiD: outcome column '{outcome}' has {_n_missing} missing "
+                    "value(s); they are treated as unobserved: a long difference or "
+                    "pre-mean baseline that needs one is skipped, while the row still "
+                    "supplies treatment and timing. See docs/input-contract.md, IC-03.",
+                    UserWarning,
+                    stacklevel=2,
+                )
 
         # `survey_design` (complex-survey design: probability weights + optional
         # strata/PSU/FPC) is a fit()-time data-binding threaded through as a local,

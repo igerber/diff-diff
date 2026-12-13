@@ -1715,9 +1715,9 @@ sources:
     docs:
       - path: docs/input-contract.md
         type: design_spec
-        note: "the shared entry check enforces IC-01 and IC-02 (later slices add clauses); a behavior change edits the clause in the same PR; missing_outcome='unobserved' is the ChainedDiD exception paragraph"
+        note: "the shared entry check enforces IC-01 to IC-03 (later slices add clauses); a behavior change edits the clause in the same PR; missing_outcome='unobserved' marks the estimators that accept missing outcomes (IC-03)"
       - path: docs/methodology/REGISTRY.md
-        section: "RegressionDiscontinuity, RDPlot, DurationDiD, DMLDiD, ChangesInChanges, ChainedDiD (outcome dtype and missing-outcome notes)"
+        section: "Numerical conventions, CallawaySantAnna, TROP, LPDiD, RegressionDiscontinuity, RDPlot, DurationDiD, DMLDiD, ChangesInChanges, ChainedDiD (outcome dtype and missing-outcome notes)"
         type: methodology
 
   diff_diff/results_base.py:

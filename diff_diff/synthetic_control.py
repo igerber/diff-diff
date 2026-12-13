@@ -289,7 +289,12 @@ class SyntheticControl(BaseEstimator):
 
         # --- column validation ---
         # Input contract (docs/input-contract.md): one shared entry check.
-        data = _input_boundary.check_inputs(data, owner=type(self).__name__, outcome=outcome)
+        data = _input_boundary.check_inputs(
+            data,
+            owner=type(self).__name__,
+            outcome=outcome,
+            out_of_sample=_outside_selected_units(data, treatment, unit, treated_unit, donor_pool),
+        )
 
         required = [outcome, treatment, unit, time]
         if predictors:
@@ -734,6 +739,43 @@ def _check_balanced(
             "Panel has duplicate (unit, time) rows; synthetic control requires "
             "exactly one observation per unit-period."
         )
+
+
+def _outside_selected_units(
+    data: Any,
+    treatment: str,
+    unit: str,
+    treated_unit: Optional[Any],
+    donor_pool: Optional[List[Any]],
+) -> Optional[np.ndarray]:
+    """Rows of units the fit leaves out, for the IC-03 outcome check.
+
+    The fit uses only the treated unit and the donors: ``donor_pool`` when given,
+    else every never-treated unit. A missing outcome on any other unit (an
+    ever-treated unit other than ``treated_unit``, or a never-treated unit left out
+    of ``donor_pool``) never enters the match, so it is not refused. Conservative:
+    a unit whose treatment status cannot be read here counts as selected, and any
+    failure returns ``None`` (every row is checked).
+    """
+    if treated_unit is None and donor_pool is None:
+        return None
+    try:
+        status = pd.to_numeric(data[treatment], errors="coerce")
+        ever = status.groupby(data[unit]).max()
+        units = data[unit]
+        if treated_unit is not None:
+            selected = units == treated_unit
+        else:
+            selected = units.map(ever).fillna(1).to_numpy() != 0
+            selected = pd.Series(selected, index=data.index)
+        if donor_pool is not None:
+            selected = selected | units.isin(list(donor_pool))
+        else:
+            selected = selected | (units.map(ever) == 0)
+        outside = ~selected.to_numpy(dtype=bool)
+    except (KeyError, TypeError, ValueError):
+        return None
+    return outside if outside.any() else None
 
 
 def _resolve_treated_and_donors(
