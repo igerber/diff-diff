@@ -97,7 +97,16 @@ def test_bootstrap_agrees_with_analytical(data):
     # standard error rather than pinning the draws.
     for se in ses:
         assert se == pytest.approx(0.0362, rel=0.03)
-    assert_quotes_in_rendered(NB, ["0.0361 to 0.0368"])
+    assert_quotes_in_rendered(NB, ["0.0361 to 0.0368"], surface="markdown")
+    assert_quotes_in_rendered(
+        NB,
+        [
+            "Bootstrap, rademacher    1.980   0.0362",
+            "Bootstrap, mammen        1.980   0.0368",
+            "Bootstrap, webb          1.980   0.0361",
+        ],
+        surface="output",
+    )
 
 
 def test_weights_and_conditioning(results):
