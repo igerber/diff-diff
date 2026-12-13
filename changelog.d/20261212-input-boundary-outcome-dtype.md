@@ -23,8 +23,8 @@
   - A missing or infinite value (`NaN`, `+/-inf`, `pd.NA`, `None` or
     `pd.NaT`) in a numeric outcome column that is not a dense numpy 64-bit float
     (`float32`, nullable, Arrow, Sparse or `object`, including their 64-bit
-    float forms) raises `ValueError` naming the
-    count, instead of being passed on. Before, most of these inputs raised an
+    float forms) raises `ValueError`, instead of being passed on; the
+    message gives the count when the column is otherwise valid. Before, most of these inputs raised an
     unrelated error, and some fitted with the rows dropped: `LPDiD` with no warning, `BaconDecomposition` with only an
     unrelated convergence warning, and `RegressionDiscontinuity`, `RDPlot`,
     `ChangesInChanges` and `DMLDiD` with a dropped-rows warning. A

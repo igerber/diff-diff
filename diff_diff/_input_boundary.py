@@ -300,6 +300,16 @@ def _object_to_float64(
     values = np.full(len(items), np.nan, dtype=np.float64)
     inexact: Optional[ValueError] = None
     for position, item in enumerate(items):
+        if inexact is not None and (
+            item is None
+            or item is pd.NA
+            or item is pd.NaT
+            or (
+                isinstance(item, (_REAL_SCALARS, numbers.Rational))
+                and not isinstance(item, (np.timedelta64, np.datetime64))
+            )
+        ):
+            continue  # already refused: only a non-numeric value can still change the error
         try:
             value = _scalar_to_float(item, owner=owner, name=name, container=container)
         except ValueError as error:
