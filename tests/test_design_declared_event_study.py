@@ -594,6 +594,16 @@ class TestCountedPlanning:
 
         assert _counted_power(lo, hi, empty, default) == shifted_power(default) >= 0.8
 
+    def test_default_magnitude_with_subnormal_ends(self):
+        tiny = 1e-315
+        lo, hi, empty = _intervals(
+            [(-tiny, tiny)] * 20 + [(-np.nextafter(tiny, 1.0), np.nextafter(tiny, 1.0))] * 5
+        )
+        mdv = _counted_mdv(lo, hi, empty, 0.8)
+        default = _counted_default_magnitude(lo, hi, empty, mdv, fallback=1.0)
+        assert default > mdv
+        assert _counted_power(lo, hi, empty, default) >= 0.8
+
     def test_default_magnitude_is_inside_the_gap_above_the_mdv(self):
         lo, hi, empty = _intervals([(-1.0, 1.0), (-2.0, 2.0), (-3.0, 3.0)])
         mdv = _counted_mdv(lo, hi, empty, 0.6)

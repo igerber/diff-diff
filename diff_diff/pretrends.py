@@ -525,8 +525,11 @@ def _counted_default_magnitude(
     # first gap wide enough that its middle is far from both ends in relative
     # terms (ends a few floats apart, from different dates, are skipped).
     for left, right in zip(ends[:-1], ends[1:]):
-        if right - left > _DEFAULT_GAP_REL * right:
-            return left + (right - left) / 2.0
+        middle = left + (right - left) / 2.0
+        # The middle must lie strictly inside (halving can round onto an end
+        # for subnormal magnitudes).
+        if right - left > _DEFAULT_GAP_REL * right and left < middle < right:
+            return middle
     last = ends[-1]
     return 2.0 * last if last > 0.0 else float(fallback)
 

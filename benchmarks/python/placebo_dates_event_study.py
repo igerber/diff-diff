@@ -339,9 +339,14 @@ def one_history(task):
             record["formula_mdv"] = float(planner._compute_mdv(weights, vcov))
             rows = []
             for method, m in SENSITIVITY_ROWS:
-                table = HonestDiD(method=method).power_by_M(  # type: ignore[arg-type]
-                    surface, M_grid=[m], power=POWER, progress=False
-                )
+                # A row that raises is recorded as such; the others still count.
+                try:
+                    table = HonestDiD(method=method).power_by_M(  # type: ignore[arg-type]
+                        surface, M_grid=[m], power=POWER, progress=False
+                    )
+                except _DATA_DEPENDENT_ERRORS as exc:
+                    rows.append(_failed_row(method, m, exc))
+                    continue
                 row = table.iloc[0].to_dict()
                 rows.append(
                     dict(
@@ -395,6 +400,8 @@ def one_history(task):
                     None if pre_s is None else bool(np.any((pre_s[1] > 0) | (pre_s[2] < 0)))
                 )
             for j, row in enumerate(rows):
+                if "error" in row:
+                    continue
                 for key, effect in (("null", 0.0), ("plus", row["mde"]), ("minus", -row["mde"])):
                     if key != "null" and not (row["size_controlled"] and np.isfinite(row["mde"])):
                         continue
@@ -436,6 +443,8 @@ def one_history(task):
             if (source, sign) in shift_runs:
                 record[f"{prefix}_{suffix}"] = _rate(shifted[(source, sign)], n_cont)
     for j, row in enumerate(rows):
+        if "error" in row:
+            continue
         row["realized_null"] = _rate(honest[j]["null"], n_cont)
         if honest[j]["plus"]:
             row["realized_plus"] = _rate(honest[j]["plus"], n_cont)
@@ -607,13 +616,20 @@ def summarize(cell, records, config):
 
     # Sensitivity power check: power_by_M rows.
     sensitivity: Dict[str, Any] = dict(applies=SENSITIVITY_POWER in checks, rows={}, holds=None)
+    powered_ids: Dict[str, set] = {}
     for j, (method, m) in enumerate(SENSITIVITY_ROWS):
-        rows = [
-            r["sensitivity"][j]
-            for r in planned
+        indexed = [
+            (i, r["sensitivity"][j])
+            for i, r in enumerate(planned)
             if not r["withheld"] and "sensitivity" in r and r["sensitivity"][j]["size_controlled"]
         ]
+        rows = [row for _, row in indexed]
         sized = [row for row in rows if row.get("realized_null") is not None]
+        powered_ids[f"{method}_M{m:g}"] = {
+            i
+            for i, row in indexed
+            if row.get("realized_plus") is not None and row.get("realized_minus") is not None
+        }
         powered = [
             row
             for row in rows
@@ -637,7 +653,7 @@ def summarize(cell, records, config):
         entry["n_powered"] = len(powered)
         sensitivity["rows"][f"{method}_M{m:g}"] = entry
     if sensitivity["applies"]:
-        holds, coverage = _sensitivity_cell(sensitivity["rows"], n)
+        holds, coverage = _sensitivity_cell(sensitivity["rows"], powered_ids, n)
         sensitivity["coverage"] = coverage
         sensitivity["holds"] = holds
     out["sensitivity_power_check"] = sensitivity
@@ -679,26 +695,37 @@ def _sensitivity_row_verdict(size, bound, p_plus, p_minus) -> str:
     return "holds" if _not_below(smaller, 0.75) else "fails"
 
 
-def _sensitivity_cell(rows, n_histories):
+def _sensitivity_cell(rows, powered_ids, n_histories):
     """Whether the sensitivity power check holds for a cell, and its coverage.
 
-    No row may fail, and at least half the histories must have realized power
-    in both signs on a ``relative_magnitude`` row whose verdict is "holds":
-    an inconclusive row supplies no coverage.
+    Coverage is the number of distinct histories with realized power in both
+    signs on at least one ``relative_magnitude`` row whose verdict is
+    "holds" (an inconclusive row supplies none). The check holds when no row
+    fails and coverage is at least half the histories and at least
+    ``MIN_HISTORIES``.
     """
-    if any(entry["verdict"] == "fails" for entry in rows.values()):
-        holds = False
-    else:
-        holds = True
-    coverage = max(
-        [
-            entry["n_powered"]
-            for name, entry in rows.items()
-            if name.startswith("relative_magnitude") and entry["verdict"] == "holds"
-        ],
-        default=0,
+    covered: set = set()
+    for name, entry in rows.items():
+        if name.startswith("relative_magnitude") and entry["verdict"] == "holds":
+            covered |= powered_ids[name]
+    coverage = len(covered)
+    no_failure = not any(entry["verdict"] == "fails" for entry in rows.values())
+    enough = coverage >= max(n_histories / 2, MIN_HISTORIES)
+    return bool(no_failure and enough), coverage
+
+
+def _failed_row(method, m, exc):
+    """Record of a ``power_by_M`` row that raised: excluded from every check."""
+    return dict(
+        method=method,
+        M=m,
+        error=f"{type(exc).__name__}: {exc}",
+        rate=None,
+        n_scored=0,
+        n_lost=None,
+        size_controlled=False,
+        mde=float("nan"),
     )
-    return bool(holds and coverage >= n_histories / 2), coverage
 
 
 def _effective_count_samples(histories):
@@ -717,7 +744,11 @@ def _effective_count_samples(histories):
     samples.append(("pretest", [r["pretest_rate"] for r in complete], n_eff))
     base = [r for r in complete if "sensitivity" in r]
     for j, (method, m) in enumerate(SENSITIVITY_ROWS):
-        rows = [r["sensitivity"][j] for r in base if r["sensitivity"][j]["n_lost"] == 0]
+        rows = [
+            r["sensitivity"][j]
+            for r in base
+            if "error" not in r["sensitivity"][j] and r["sensitivity"][j]["n_lost"] == 0
+        ]
         counts = {row["n_scored"] for row in rows}
         assert len(counts) <= 1, counts
         row_eff = _effective_dates(counts.pop(), WINDOW) if rows else float("nan")

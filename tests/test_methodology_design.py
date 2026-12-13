@@ -722,35 +722,53 @@ class TestPlaceboDatesEventStudyScript:
             return dict(n_excluded=0, n_effective=n_eff, pretest_rate=0.3, sensitivity=rows)
 
         unplanned = {k: v for k, v in history(False).items() if k != "sensitivity"}
-        planned = [history(False), history(True), dict(history(False), n_excluded=1), unplanned]
+        failed = history(False)
+        failed["sensitivity"] = [failed["sensitivity"][0]] + [
+            script._failed_row(method, m, ValueError("no draw"))
+            for method, m in script.SENSITIVITY_ROWS[1:]
+        ]
+        planned = [
+            history(False),
+            history(True),
+            dict(history(False), n_excluded=1),
+            unplanned,
+            failed,
+        ]
         samples = {
             name: (rates, n_eff) for name, rates, n_eff in script._effective_count_samples(planned)
         }
         # A history whose planning failed still counts for the pre-test rate.
-        assert samples["pretest"][0] == [0.3, 0.3, 0.3]
+        assert samples["pretest"][0] == [0.3, 0.3, 0.3, 0.3]
         first = next(name for name in samples if name != "pretest")
-        assert samples[first][0] == [0.1]
+        # A later row that raised does not drop this row's complete history.
+        assert samples[first][0] == [0.1, 0.1]
         assert samples[first][1] == script._effective_dates(60, script.WINDOW)
         for name, (rates, _) in samples.items():
             if name not in ("pretest", first):
                 assert rates == [0.1, 0.1], name
 
-    def test_inconclusive_rows_supply_no_coverage(self, event_study_script):
+    def test_sensitivity_coverage_counts_distinct_histories(self, event_study_script):
         cell = event_study_script._sensitivity_cell
+        names = ("relative_magnitude_M0.5", "relative_magnitude_M1", "smoothness_M0")
 
-        def row(verdict, n_powered):
-            return dict(verdict=verdict, n_powered=n_powered)
+        def rows(*verdicts):
+            return {name: dict(verdict=v) for name, v in zip(names, verdicts)}
 
-        inconclusive = {
-            "relative_magnitude_M0.5": row("too few to judge", 5),
-            "relative_magnitude_M1": row("too few to judge", 5),
-            "smoothness_M0": row("too few to judge", 0),
+        ids = {
+            names[0]: set(range(49)),
+            names[1]: set(range(49, 98)),
+            names[2]: set(range(100)),
         }
-        assert cell(inconclusive, 10) == (False, 0)
-        judged = dict(inconclusive, **{"relative_magnitude_M1": row("holds", 60)})
-        assert cell(judged, 100) == (True, 60)
-        assert cell(dict(judged, smoothness_M0=row("fails", 60)), 100) == (False, 60)
-        assert cell(judged, 130) == (False, 60)
+        # Rows qualifying different histories add up.
+        assert cell(rows("holds", "holds", "holds"), ids, 100) == (True, 98)
+        # An inconclusive row supplies no coverage.
+        assert cell(rows("holds", "too few to judge", "holds"), ids, 100) == (False, 49)
+        too_few = "too few to judge"
+        assert cell(rows(too_few, too_few, too_few), ids, 10) == (False, 0)
+        # A failed row fails the cell; an empty cell does not pass.
+        assert cell(rows("holds", "holds", "fails"), ids, 100) == (False, 98)
+        empty = {name: set() for name in names}
+        assert cell(rows("holds", "holds", "holds"), empty, 0) == (False, 0)
 
     def test_formula_comparison_needs_all_four_rates(self, event_study_script):
         complete = dict(
