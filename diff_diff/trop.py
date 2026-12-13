@@ -933,17 +933,18 @@ class TROP(TROPLocalMixin, TROPGlobalMixin, BaseEstimator):
             # point fit already trimmed a cell (n_no_support>0); or (b) the panel
             # is unbalanced (has missing cells) -- a bootstrap resample can then
             # lose a cell's only control support even if the original fit was
-            # fully estimable, and Rust would contaminate that draw's SE; (c) any
-            # outcome cell is missing (input contract IC-03), or (d) an observed
-            # control cell has zero weight in some treated cell's kernel, for the
-            # same reason.
+            # fully estimable, and Rust would contaminate that draw's SE; (c) a
+            # control cell's outcome is missing (input contract IC-03), or (d) an
+            # observed control cell has zero weight in some treated cell's kernel,
+            # for the same reason. A missing treated outcome removes no control
+            # cell, and both paths skip it.
             # Fully observed balanced panels keep the Rust happy path: the
             # stratified resample always re-draws the control stratum, so support
             # is preserved.
             force_python=bool(
                 n_no_support > 0
                 or np.any(missing_mask)
-                or not np.all(np.isfinite(Y))
+                or np.any((D == 0) & ~np.isfinite(Y))
                 or zero_weight_control
             ),
         )

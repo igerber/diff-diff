@@ -33,6 +33,7 @@ source / Abadie-Gardeazabal (2003) App. B. See ``docs/methodology/REGISTRY.md``
 
 import itertools
 import warnings
+from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from typing import Any, Dict, List, Optional, Tuple, cast
 
@@ -288,6 +289,10 @@ class SyntheticControl(BaseEstimator):
             )
 
         # --- column validation ---
+        # The donor pool is read twice (the IC-03 mask below, then donor
+        # resolution), so a one-shot iterator is materialised once here.
+        if isinstance(donor_pool, Iterator):
+            donor_pool = list(donor_pool)
         # Input contract (docs/input-contract.md): one shared entry check.
         data = _input_boundary.check_inputs(
             data,

@@ -89,7 +89,7 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
   p-value of a linear fit does not change when the outcome is rescaled or shifted or the
   rows are reordered.
 
-- **Note (input contract IC-03, missing outcomes):** every estimator refuses a missing or infinite outcome at entry with `ValueError` (`diff_diff/_input_boundary.py`), except that `ChainedDiD`, `CallawaySantAnna`, `ChangesInChanges`, `DMLDiD`, `LPDiD`, `RDPlot`, `RegressionDiscontinuity` and `TROP` accept missing values, each documenting its handling in its own section. `ChainedDiD` reads a missing outcome as an unobserved unit-date, which is its method, and gives no dedicated IC-03 warning (its pair-support warnings still apply); the other seven warn whenever a fit uses one. Infinite outcomes are refused everywhere. Under a survey design `ChaisemartinDHaultfoeuille` also accepts a missing outcome on a zero-weight (out-of-sample) row, and `SyntheticControl` on a unit outside the treated unit and its donors. See `docs/input-contract.md`.
+- **Note (input contract IC-03, missing outcomes):** every estimator refuses a missing or infinite outcome at entry with `ValueError` (`diff_diff/_input_boundary.py`), except that `ChainedDiD`, `CallawaySantAnna`, `ChangesInChanges`, `DMLDiD`, `LPDiD`, `RDPlot`, `RegressionDiscontinuity` and `TROP` accept missing values, each documenting its handling in its own section. `ChainedDiD` reads a missing outcome as an unobserved unit-date, which is its method, and gives no dedicated IC-03 warning (its pair-support warnings still apply); the other seven warn whenever a fit uses one. Infinite outcomes are refused everywhere. Under a survey design `ChaisemartinDHaultfoeuille` also accepts a missing outcome on a zero-weight (out-of-sample) row. `SyntheticControl` accepts a missing outcome on a unit outside the treated unit and its donors. See `docs/input-contract.md`.
 
 ---
 
@@ -5135,8 +5135,11 @@ For global method, LOOCV works as follows:
   to each draw, and a resample that leaves no estimable treated cell is a failed
   draw. The Rust refits do not, so a bootstrap runs the Python refits when the full
   sample shows that a resample could drop a cell's only positively-weighted
-  control: an outcome cell is missing, or an observed control cell has zero kernel
-  weight (an underflowed or infinite-distance weight). Each Python refit keeps the
+  control: a control cell's outcome is missing (including a treated unit's
+  pre-period), or an observed control cell has zero kernel weight (an underflowed
+  or infinite-distance weight). A missing treated outcome alone removes no control
+  cell, so it keeps the Rust refits, which skip it as the Python refits do. Each
+  Python refit keeps the
   full sample's period index, so a draw with no row for some period keeps the
   original calendar and pre/post split. If no observed control cell carries
   weight (for global, when every treated pre-period outcome is missing), no

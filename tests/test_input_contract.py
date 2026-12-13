@@ -1673,6 +1673,64 @@ def test_trop_bootstrap_draw_keeps_the_full_calendar(monkeypatch, method):
     np.testing.assert_allclose(res.se, 8.0 / np.sqrt(2.0), atol=1e-5)
 
 
+@pytest.mark.parametrize("lambda_nn", [np.inf, 0.1])
+@pytest.mark.parametrize("method", ["local", "global"])
+def test_trop_missing_treated_outcome_keeps_the_rust_bootstrap(monkeypatch, method, lambda_nn):
+    # A missing treated outcome removes no control cell, so a resample cannot lose
+    # support through it: the Rust bootstrap still runs, and matches the guarded
+    # Python refits draw for draw.
+    import diff_diff.trop_global as trop_global
+    import diff_diff.trop_local as trop_local
+
+    module = trop_local if method == "local" else trop_global
+    if not module.HAS_RUST_BACKEND:
+        pytest.skip("Rust backend not built")
+    name = "_rust_bootstrap_trop_variance" + ("" if method == "local" else "_global")
+    rust = getattr(module, name)
+    rng = np.random.default_rng(0)
+    rows = []
+    for u in range(10):
+        for t in range(6):
+            d = int(u < 3 and t >= 4)
+            y = u * 0.3 + t + 2 * d + rng.normal(0, 0.5)
+            rows.append(dict(unit=u, time=t, outcome=y, treated=d))
+    df = pd.DataFrame(rows)
+    df.loc[(df["unit"] == 0) & (df["time"] == 5), "outcome"] = np.nan
+    ctor = dict(
+        method=method,
+        n_bootstrap=40,
+        seed=3,
+        lambda_time_grid=[0.5],
+        lambda_unit_grid=[0.5],
+        lambda_nn_grid=[lambda_nn],
+    )
+    kw = dict(outcome="outcome", treatment="treated", unit="unit", time="time")
+
+    def fit():
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return diff_diff.TROP(**ctor).fit(df, **kw)
+
+    calls = []
+
+    def spy(*args, **kwargs):
+        calls.append(1)
+        return rust(*args, **kwargs)
+
+    monkeypatch.setattr(module, name, spy)
+    via_rust = fit()
+    assert calls == [1]
+    monkeypatch.setattr(module, "HAS_RUST_BACKEND", False)
+    via_python = fit()
+    assert via_rust.att == via_python.att
+    np.testing.assert_allclose(
+        np.sort(via_rust.bootstrap_distribution),
+        np.sort(via_python.bootstrap_distribution),
+        rtol=1e-10,
+    )
+    np.testing.assert_allclose(via_rust.se, via_python.se, rtol=1e-10)
+
+
 @pytest.mark.parametrize("ids", [[0, 1, 2, 3], [0, 1, 2**63, 2**63 + 1]])
 @pytest.mark.parametrize("method", ["local", "global"])
 def test_trop_bootstrap_keeps_large_uint64_unit_ids_distinct(monkeypatch, method, ids):
@@ -1837,6 +1895,12 @@ class TestSyntheticControlUnselectedUnits:
         bad = df.copy()
         bad.loc[(bad["unit"] == 7) & (bad["period"] == 2), "y"] = np.nan
         assert self._att(bad, donor_pool=pool) == self._att(df[df["unit"] != 7], donor_pool=pool)
+
+    def test_one_shot_donor_iterator_fits_like_its_list(self):
+        # The pool is read for the IC-03 mask and again for donor resolution.
+        df = self._panel()
+        pool = [1, 2, 3, 4, 5, 6]
+        assert self._att(df, donor_pool=iter(pool)) == self._att(df, donor_pool=pool)
 
     @pytest.mark.parametrize("unit_with_nan", [0, 3])
     def test_missing_outcome_on_a_used_unit_is_refused(self, unit_with_nan):

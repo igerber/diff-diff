@@ -23,9 +23,10 @@
   could fit a resample that had lost a treated cell's only positively-weighted
   control, giving a wrong standard error with no warning: 2.24 (local) and 2.68
   (global) where the guarded refits give 0.545, on an 8-unit panel whose
-  distant controls get zero kernel weight. A bootstrap with a missing outcome
-  cell, or with a zero kernel weight on an observed control, now runs the
-  guarded Python refits. These leave out the treated cells a resample cannot
+  distant controls get zero kernel weight. A bootstrap with a missing control
+  outcome (including a treated unit's pre-period), or with a zero kernel weight
+  on an observed control, now runs the guarded Python refits; a missing treated
+  outcome alone keeps the Rust bootstrap, which skips it as the refits do. These leave out the treated cells a resample cannot
   support, and count the draw as failed when its ATT is undefined: no
   estimable treated cell remains, or the estimable cells have zero survey
   weight. Support lost only through a draw's recomputed weights is not yet

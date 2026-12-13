@@ -65,12 +65,13 @@ def _estimable_treated_cells(
 def _support_can_be_lost(control_mask: np.ndarray, Y: np.ndarray, weights: np.ndarray) -> bool:
     """True when a bootstrap resample could leave a treated cell without support.
 
-    A missing outcome cell, or a zero weight on an observed control cell (an
-    underflowed or infinite-distance kernel weight), means a resample can drop
-    the only positively-weighted control that identifies a cell. The Rust refits
-    lack the support guard, so those bootstraps run the guarded Python refits.
+    A missing outcome in a control cell, or a zero weight on an observed control
+    cell (an underflowed or infinite-distance kernel weight), means a resample can
+    drop the only positively-weighted control that identifies a cell. The Rust
+    refits lack the support guard, so those bootstraps run the guarded Python
+    refits. A missing treated outcome removes no control cell: both paths skip it.
     """
-    if not np.all(np.isfinite(Y)):
+    if np.any(control_mask & ~np.isfinite(Y)):
         return True
     return bool(np.any(control_mask & (weights <= 0)))
 
