@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 
+from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
 from diff_diff.results import _format_survey_block
 from diff_diff.results_base import Diagnostic
@@ -542,6 +543,9 @@ class BaconDecomposition(BaseEstimator):
             If required columns are missing or data validation fails.
         """
         # Validate inputs
+        # Input contract (docs/input-contract.md): one shared entry check.
+        data = _input_boundary.check_inputs(data, owner=type(self).__name__, outcome=outcome)
+
         required_cols = [outcome, unit, time, first_treat]
         missing = [c for c in required_cols if c not in data.columns]
         if missing:

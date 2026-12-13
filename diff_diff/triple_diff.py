@@ -33,6 +33,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 
+from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
 from diff_diff._deprecation import (
     NOT_SUPPLIED,
@@ -468,6 +469,9 @@ class TripleDifference(
         # ---- Step 1: staggered mode ---------------------------------------
         # Raw sentinels forwarded: the 2x2x2 `time=` check must not run, because
         # `time=` is the calendar column on this path.
+        # Input contract (docs/input-contract.md): one shared entry check.
+        data = _input_boundary.check_inputs(data, owner=type(self).__name__, outcome=outcome)
+
         if first_treat is not NOT_SUPPLIED:
             return self._fit_staggered(
                 data,

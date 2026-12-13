@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     from diff_diff.bacon import BaconDecompositionResults
     from diff_diff.survey import SurveyDesign
 
+from diff_diff import _input_boundary
 from diff_diff._deprecation import NOT_SUPPLIED, require_arg
 from diff_diff.estimators import DifferenceInDifferences
 from diff_diff.linalg import LinearRegression
@@ -273,6 +274,9 @@ class TwoWayFixedEffects(DifferenceInDifferences):
         # labels inference from THIS fit only (see the matching reset in
         # DifferenceInDifferences.fit).
         self._bootstrap_results = None
+
+        # Input contract (docs/input-contract.md): one shared entry check.
+        data = _input_boundary.check_inputs(data, owner=type(self).__name__, outcome=outcome)
 
         # --- Mode routing (rows M-010 / M-082; v4-design section 4.1) ---
         # The spec value set is mode-independent: event_study=False with

@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 
+from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
 from diff_diff.linalg import (
     LinearRegression,
@@ -406,6 +407,9 @@ class DifferenceInDifferences(BaseEstimator):
             raise ValueError(
                 "Must provide either 'formula' or all of 'outcome', 'treatment', and 'post'"
             )
+
+        # Input contract (docs/input-contract.md): one shared entry check.
+        data = _input_boundary.check_inputs(data, owner=type(self).__name__, outcome=outcome)
 
         # Validate inputs
         self._validate_data(data, outcome, treatment, time, covariates)

@@ -111,6 +111,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 
+from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
 from diff_diff._rdrobust_port import (
     BWSELECT_OPTIONS,
@@ -760,6 +761,9 @@ class RegressionDiscontinuity(BaseEstimator):
         outcome_col = outcome
         running_col = running
         treatment_col = takeup
+        # Input contract (docs/input-contract.md): one shared entry check.
+        data = _input_boundary.check_inputs(data, owner=type(self).__name__, outcome=outcome)
+
         cols = [outcome_col, running_col]
         if treatment_col is not None:
             cols.append(treatment_col)

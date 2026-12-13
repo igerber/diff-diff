@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 from numpy.linalg import LinAlgError
 
+from diff_diff import _input_boundary
 from diff_diff.bootstrap_utils import generate_rao_wu_weights
 from diff_diff.estimators import DifferenceInDifferences
 from diff_diff.linalg import solve_ols
@@ -381,6 +382,9 @@ class SyntheticDiD(DifferenceInDifferences):
             raise ValueError("Must provide 'outcome', 'treatment', 'unit', and 'time'")
 
         # Check columns exist
+        # Input contract (docs/input-contract.md): one shared entry check.
+        data = _input_boundary.check_inputs(data, owner=type(self).__name__, outcome=outcome)
+
         required_cols = [outcome, treatment, unit, time]
         if covariates:
             required_cols.extend(covariates)

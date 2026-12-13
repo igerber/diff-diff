@@ -5571,8 +5571,14 @@ per-side and comb chains.
   (off), and the `+1e-8` floor (rdbwselect.R:374-375).
 - **Deviation from R:** missing/non-numeric rows are dropped WITH a
   `UserWarning` naming the count (`fit()`), where R's `complete.cases`
-  filter drops silently (no-silent-failures policy). The private port
-  layer rejects non-finite inputs outright.
+  filter drops silently (no-silent-failures policy). This covers rows with a
+  missing or infinite outcome, a missing or non-numeric running or covariate
+  value, and (fuzzy) a missing or non-numeric take-up value. An outcome
+  column that is not numeric is refused with `TypeError` before any row is
+  dropped (input contract IC-02). A "missing outcome" here is a `NaN` in a
+  `float64` column; a missing or infinite value in a numeric outcome column
+  of any other dtype is refused with `ValueError` (IC-01).
+  The private port layer rejects non-finite inputs outright.
 - **Deviation from R:** `b=` without `h=` is ignored WITH a warning
   (R ignores it silently). `h`+`b`+`rho` warns that rho takes precedence
   (R applies `b = h/rho` silently).
@@ -5867,10 +5873,14 @@ reports the selected pair alongside `J_IMSE`, `J_MV`, the implied scale
   `Inf`, and R crashes opaquely inside `seq()` on the zero jump. A clear
   `ValueError` naming the side is raised instead (>= 2 distinct running
   values per side required).
-- **Note (missing rows warned; deviation from R):** rows with missing or
-  non-numeric outcome/running/covariate values are dropped WITH a
-  `UserWarning` reporting the count (R's `complete.cases` drops silently) -
-  the same contract as `RegressionDiscontinuity.fit()`.
+- **Note (missing rows warned; deviation from R):** rows with a missing or
+  infinite outcome, or a missing or non-numeric running/covariate value, are
+  dropped WITH a `UserWarning` reporting the count (R's `complete.cases` drops
+  silently) - the same contract as `RegressionDiscontinuity.fit()`. An outcome
+  column that is not numeric is refused with `TypeError` (input contract
+  IC-02), and a missing or infinite value in a numeric outcome column that is
+  not `float64` is refused with `ValueError` (IC-01); a `NaN` in a `float64`
+  outcome is dropped as above.
 - **Note (defensive warning, noncontinuous outcomes):** the
   spacings/concomitant selectors assume a CONTINUOUSLY distributed outcome
   (CCT 2015 Theorems 3-4; Remarks 1-2 route noncontinuous outcomes to the
@@ -6165,7 +6175,10 @@ where `Q1` is the R type-1 quantile - the paper's eq. (35)/(A.1) inf-based ceili
 
 *Edge cases:*
 - Empty cell -> `ValueError` (Assumption 5.1(ii)).
-- NA rows in used columns -> dropped with a counting `UserWarning`.
+- NA rows in used columns -> dropped with a counting `UserWarning`. For the
+  outcome this covers a `NaN` in a `float64` column; a missing or infinite
+  value in a numeric outcome column of any other dtype is refused with
+  `ValueError` at entry (input contract IC-01).
 - Panel mode: duplicate (unit, period) rows -> `ValueError`; group indicator varying within unit -> `ValueError`; units missing a period -> dropped with `UserWarning` (matches qte's `makeBalancedPanel`).
 - `unit=` supplied with `panel=False` -> documented-ignore (qte `idname` precedent).
 - Requested quantiles at/outside the interior range -> NaN inference, finite points, one warning.
@@ -6244,7 +6257,11 @@ individuals stay in the estimand (their effects are zero under the assumptions).
   baseline, `tstar`, one post-date); missing cells, late entry, dropout,
   datetime/object/string/boolean/complex `time`, NaN identifiers/cells, and
   non-real binary columns all raise. Binary columns must have real numeric or
-  boolean dtype, with values 0/1; numeric strings are not coerced.
+  boolean dtype, with values 0/1; numeric strings are not coerced. The outcome
+  passes the shared input check first (input contract IC-01/IC-02): an
+  `object` outcome column holding only real numbers is converted to `float64`,
+  and a non-numeric outcome raises `TypeError`. The treatment column keeps the
+  rule above.
   Baseline survival and survival at `tstar` must be positive in both groups.
 - **Bootstrap validity:** independent individuals with arbitrary serial
   dependence within a history (Section 3.2); `n_bootstrap=0` gives point

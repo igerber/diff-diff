@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 
+from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
 from diff_diff.aggregation import AggregationKit, BootstrapReplaySpec
 from diff_diff.efficient_did_aggregation import (
@@ -626,6 +627,9 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             )
 
         # Resolve survey design if provided
+        # Input contract (docs/input-contract.md): one shared entry check.
+        data = _input_boundary.check_inputs(data, owner=type(self).__name__, outcome=outcome)
+
         from diff_diff.survey import _resolve_survey_for_fit, build_unit_first_row_index
 
         resolved_survey, survey_weights, survey_weight_type, survey_metadata = (

@@ -1679,6 +1679,16 @@ sources:
         type: tutorial
         note: "aggregate('total') container route taught end-to-end"
 
+  diff_diff/_input_boundary.py:
+    drift_risk: high
+    docs:
+      - path: docs/input-contract.md
+        type: design_spec
+        note: "the shared entry check enforces the clauses marked Holds; a behavior change edits the clause in the same PR"
+      - path: docs/methodology/REGISTRY.md
+        section: "RegressionDiscontinuity, RDPlot, DurationDiD (outcome dtype notes)"
+        type: methodology
+
   diff_diff/results_base.py:
     drift_risk: low
     docs:

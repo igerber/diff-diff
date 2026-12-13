@@ -290,7 +290,8 @@ class TestInputValidation:
     def test_non_numeric_outcome_and_covariate(self, data):
         df = data.copy()
         df["y"] = "not-a-number"
-        with pytest.raises(ValueError, match="'y'"):
+        # A non-numeric outcome is refused by the shared input boundary (IC-02).
+        with pytest.raises(TypeError, match="outcome column 'y' has dtype"):
             DMLDiD().fit(df, **FIT_KW, **COV)
         df = data.copy()
         df["x1"] = "abc"
@@ -300,7 +301,8 @@ class TestInputValidation:
     def test_complex_columns_rejected(self, data):
         df = data.copy()
         df["y"] = df["y"].astype(complex)
-        with pytest.raises(ValueError, match="complex"):
+        # A complex outcome is refused by the shared input boundary (IC-02).
+        with pytest.raises(TypeError, match="has dtype complex128"):
             DMLDiD().fit(df, **FIT_KW, **COV)
 
     def test_bool_outcome_fits_finite(self, data):
@@ -312,18 +314,28 @@ class TestInputValidation:
         assert np.isfinite(res.att)
 
     def test_int64_extreme_outcome_no_silent_wrap(self, data):
-        # int64 opposite-sign extremes: after the float64 cast the difference
-        # is FINITE (~1.8e19) and correct — proves wrap-prevention, not
-        # overflow (the overflow case is the float64 test below).
+        # int64 opposite-sign values whose difference (2**63) overflows int64:
+        # after the float64 cast the difference is FINITE and correct - proves
+        # wrap-prevention, not overflow (the overflow case is the float64 test
+        # below). +/-2**62 are exact in float64, so the input boundary accepts them.
         df = data.copy()
         df["y"] = df["y"].astype(np.int64)
         u0 = df["unit"] == 0
-        df.loc[u0 & (df["time"] == 2000), "y"] = np.iinfo(np.int64).min + 2
-        df.loc[u0 & (df["time"] == 2003), "y"] = np.iinfo(np.int64).max - 2
+        df.loc[u0 & (df["time"] == 2000), "y"] = -(2**62)
+        df.loc[u0 & (df["time"] == 2003), "y"] = 2**62
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             res = DMLDiD(seed=0).fit(df, **FIT_KW, **COV)
         assert np.isfinite(res.att)
+
+    def test_int64_outcome_not_exact_in_float64_refused(self, data):
+        # The int64 extremes are not exact in float64; the input boundary
+        # refuses them instead of rounding (IC-01).
+        df = data.copy()
+        df["y"] = df["y"].astype(np.int64)
+        df.loc[df["unit"] == 0, "y"] = np.iinfo(np.int64).max - 2
+        with pytest.raises(ValueError, match="which float64 cannot represent exactly"):
+            DMLDiD(seed=0).fit(df, **FIT_KW, **COV)
 
     def test_float64_extreme_outcome_dY_overflow_drops_with_warning(self, data):
         # Two FINITE opposite-sign float64 extremes overflow dY to inf in the
