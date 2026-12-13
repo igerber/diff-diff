@@ -156,9 +156,12 @@ registry note (benchmark SE gate is Monte Carlo-bounded).
 .. refresh-table-end: summary
 
 The ``MultiPeriodDiD`` row above is the committed 2026-07 snapshot, run on the
-3.7.0 wheel through the ``MultiPeriodDiD`` class (removed in 4.0); the
-live arm is the ``TwoWayFixedEffects`` event-study mode (``spec="within"``),
-which runs the same shared core.
+3.7.0 wheel through the ``MultiPeriodDiD`` class; the live arm is the
+``TwoWayFixedEffects`` event-study mode (``spec="within"``), which runs the
+same shared core.
+
+.. versionchanged:: 4.0
+   The ``TwoWayFixedEffects`` event-study mode replaces the ``MultiPeriodDiD`` class.
 
 Basic DiD Results
 ~~~~~~~~~~~~~~~~~
@@ -202,9 +205,12 @@ TWFE Event-Study Results
 **Data**: 200 units, 8 periods (4 pre, 4 post), true ATT = 3.0 (small scale)
 
 The table below is the committed 2026-07 snapshot, run on the 3.7.0 wheel
-through the ``MultiPeriodDiD`` class (removed in 4.0); the live arm is
+through the ``MultiPeriodDiD`` class; the live arm is
 ``TwoWayFixedEffects().fit(..., event_study=True, spec="within")``, which
 runs the same shared core.
+
+.. versionchanged:: 4.0
+   The ``TwoWayFixedEffects`` event-study mode replaces the ``MultiPeriodDiD`` class.
 
 .. refresh-table-start: accuracy_multiperiod
 
