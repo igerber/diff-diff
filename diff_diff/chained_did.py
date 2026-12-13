@@ -277,8 +277,9 @@ class ChainedDiD(BaseEstimator):
             finite = np.isfinite(values)
             if col in (time, first_treat) and (values[finite] != np.floor(values[finite])).any():
                 raise ValueError(
-                    f"Column {col!r} must hold integer-valued dates; recode fractional "
-                    "dates as consecutive integers (for example quarters as 0, 1, 2, ...)."
+                    f"Column {col!r} must hold integer-valued dates; put dates and "
+                    "treatment dates on one fixed integer grid that keeps the gaps "
+                    "(for example 2020.25 as 20201 in quarters, or 0.1 as 1 in tenths)."
                 )
             # +inf is the documented never-treated marker (IC-15); no other column takes it.
             allowed = np.isposinf(values) if col == first_treat else np.zeros(len(values), bool)
