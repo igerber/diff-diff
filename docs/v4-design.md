@@ -115,7 +115,8 @@ Derived from `diff_diff.__all__` at v3.8.0 (24 estimator classes) plus the
 three estimators added in 3.10-3.12 (27). 27 -> 24 at 4.0, of which Bacon is
 re-homed to the diagnostic family (section 3.5): 23 estimators + 1 diagnostic
 entry point. (Amended 2026-10-18; the original "24 -> 21" counted the v3.8.0
-roster only.)
+roster only.) Estimators added after the cut join the table with their release
+and are counted on top of the 23.
 
 | Class | Fate |
 |---|---|
@@ -130,6 +131,7 @@ roster only.)
 | SyntheticDiD, SyntheticControl, TROP, ContinuousDiD, HeterogeneousAdoptionDiD, RegressionDiscontinuity, SpilloverDiD, ChaisemartinDHaultfoeuille | Keep |
 | LWDiD (added 3.10), DMLDiD (added 3.11), DurationDiD (added 3.12) | Keep - born on the 4.0 vocabulary (no rename rows); LWDiD's results-contract gaps were closed by the cut's PR 1 [M-151]..[M-153] (section 5) |
 | BaconDecomposition | Keep - moves into the diagnostic family (section 3.5) |
+| ChainedDiD (added 4.2) | Keep - experimental; born on the 4.0 vocabulary |
 
 ### 3.2 Final alias table
 

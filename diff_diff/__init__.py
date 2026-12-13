@@ -340,13 +340,12 @@ SCM = SyntheticControl
 
 __version__ = "4.1.0"
 __all__ = [
-    "ChainedDiD",
-    "ChainedDiDResults",
     # Estimators
     "DifferenceInDifferences",
     "TwoWayFixedEffects",
     "SyntheticDiD",
     "CallawaySantAnna",
+    "ChainedDiD",
     "ChaisemartinDHaultfoeuille",
     "ChangesInChanges",
     "ContinuousDiD",
@@ -378,6 +377,7 @@ __all__ = [
     "DiDResults",
     "SyntheticDiDResults",
     "CallawaySantAnnaResults",
+    "ChainedDiDResults",
     "CSBootstrapResults",
     "GroupTimeEffect",
     "ChangesInChangesResults",

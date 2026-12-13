@@ -6,7 +6,8 @@ claim that the library ships ESTIMATORS plus a DIAGNOSTIC FAMILY, on every
 catalogue that used to file ``BaconDecomposition`` as an estimator:
 
 1. ``docs/api/index.rst`` - the Estimators autosummary contains the 23
-   spec-3.1 estimator classes plus experimental ChainedDiD; ``BaconDecomposition``, ``RDPlot`` and
+   spec-3.1 estimator classes plus those added since (ChainedDiD, 4.2);
+   ``BaconDecomposition``, ``RDPlot`` and
    ``RDDensityTest`` are catalogued under Diagnostics; the ``bacon`` module
    page sits in the Diagnostics & Inference toctree; no stub is referenced
    from two ``:toctree:`` autosummary blocks (the ``-W`` build would warn).
@@ -56,7 +57,7 @@ pytestmark = pytest.mark.skipif(
 
 THIS_TEST_REF = "tests/test_v4_diagnostic_family_docs.py"
 
-# The 23 cut estimators of spec section 3.1, plus experimental ChainedDiD.
+# The 23 cut estimators of spec section 3.1, plus estimators added since (ChainedDiD, 4.2).
 ESTIMATOR_ROSTER = {
     "DifferenceInDifferences",
     "TwoWayFixedEffects",

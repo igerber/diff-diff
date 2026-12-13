@@ -292,6 +292,33 @@ jk_res.aggregate('event_study')        # jackknife SEs, t(H-1)
   `CallawaySantAnna(vcov_type='jackknife')` (unit-level; a non-unit `cluster=`
   needs `resample_units=False`).
 
+### ChainedDiD
+
+Bellégo, Benatia & Dortet-Bernadet (2025) chained difference-in-differences (experimental): group-time ATTs from panels in which units are observed at different subsets of dates.
+
+```python
+ChainedDiD(
+    alpha: float = 0.05,
+    cluster: str | None | False = None,  # Unit-constant cluster column: CR1 (K/(K-1)) on the unit contributions. None/False -> unit-level HC0
+    epv_threshold: float = 10,           # Warn when a pair's propensity logit has fewer events per covariate
+)
+```
+
+**fit() parameters:**
+
+```python
+chained.fit(
+    data: pd.DataFrame,
+    outcome: str,                  # NaN / pd.NA / None = unobserved unit-date (row kept); +/-inf refused
+    unit: str,
+    time: str,                     # Numeric dates
+    first_treat: str,              # Treatment date; 0 or np.inf = never-treated (use np.inf when time labels go below 0)
+    covariates: list[str] | None = None,  # Static, complete, numeric; per-pair propensity logit
+) -> ChainedDiDResults
+```
+
+Never-treated controls only, binary absorbing treatment, no anticipation, parallel trends from the reference date `g-1` onwards (earlier trends free; pre-period cells are direct comparisons with the reference date). For each cohort, every pair of dates with at least 20 observed units per arm and control effective sample size at least 20 gives a normalised IPW comparison; failed propensity fits exclude the pair (one warning, reasons in `diagnostics["excluded_links"]`). Pair comparisons are chained with identity GMM; an effect no chain reaches is NaN with `skip_reason="unsupported_target"`. Identity weighting ignores pair precision: sparse designs can widen intervals or under-cover. Not offered: optimal weighting, bootstrap, simultaneous bands, not-yet-treated controls, OR/DR, survey designs.
+
 ### ChaisemartinDHaultfoeuille
 
 de Chaisemartin & D'Haultfœuille (2020/2022) estimator for **non-absorbing (reversible) treatments**. The most general library estimator for treatments that switch on AND off over time (allows dynamic/carryover effects + joiner/leaver decomposition); `LPDiD` (`non_absorbing="first_entry"`/`"effect_stabilization"`) and `TROP` (`non_absorbing=True`, no-dynamic-effects) also handle non-absorbing treatment under stronger assumptions. Ships `DID_M` (= `DID_1` at horizon `l = 1`) plus the full multi-horizon event study `DID_l` for `l = 1..L_max` from the dynamic companion paper (NBER WP 29873). Includes normalized estimator `DID^n_l`, cost-benefit aggregate `delta`, dynamic placebos `DID^{pl}_l`, and sup-t simultaneous confidence bands.
@@ -1635,6 +1662,25 @@ bootstrap (percentile inference; re-emits the fit-time bootstrap warnings;
 fails closed only for pre-replay legacy pickles and cross-weight-backend
 artifacts) - `"simple"` and, where supported, `"total"` relay
 the stored bootstrap inference with a NaN df column (the per-level rule).
+
+### ChainedDiDResults
+
+Returned by `ChainedDiD.fit()`.
+
+| Attribute | Type | Description |
+|-----------|------|-------------|
+| `group_time_effects` | `dict[(g,t), dict]` | Plain-dict cells `{effect, se, t_stat, p_value, conf_int, n_treated, n_control, skip_reason}`; `skip_reason` is `None` when estimable. Reference cells `(g, g-1)` are 0 with NaN inference |
+| `att`, `se`, `t_stat`, `p_value`, `conf_int` | | Post-treatment cells averaged with cohort-size weights (the `CallawaySantAnna` simple convention, not the paper's own summary parameters); NaN when a required cell is unsupported |
+| `groups`, `time_periods` | `list` | Treated cohorts; stored dates |
+| `n_obs` | `int` | Observed (non-missing) outcomes |
+| `n_units` | `int` | Every supplied unit, including units with no observed change |
+| `cluster_name`, `n_clusters` | | `None` without clustering |
+| `vcov`, `vcov_index` | | Joint covariance of all cells |
+| `influence_functions` | `ndarray` | O(1/n) unit contributions |
+| `diagnostics` | `dict` | `catalogue`, `links`, `excluded_links`, `pair_support`, `rank`, `gmm_weighting` |
+| `epv_diagnostics` | `dict | None` | Per-cell minimum events per variable over contributing pairs |
+
+**Methods:** `aggregate("simple"|"event_study")` (event study returns `EventStudyResults`), `get_aggregation_weights_df(level)`, `summary()`, `print_summary()`, `to_dataframe(level="group_time")` (`skip_reason` missing for estimable cells; test with `pd.isna`), `to_dict()`.
 
 ### SunAbrahamResults
 

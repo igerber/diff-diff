@@ -1,33 +1,23 @@
 ### Added
 
-- Add experimental native Python `ChainedDiD` for overlapping incomplete
-  panels: never-treated controls, PT-post, normalised IPW and fixed
-  identity-weighted GMM. Results include explicit support diagnostics,
-  original-unit population accounting, full joint covariance, analytical
-  unit/cluster inference and canonical post-fit aggregation. The pinned R
-  comparison agrees on eight fixtures, with a documented propensity-fitting
-  difference for incomplete continuous covariates. Fresh simulation coverage
-  qualification remains incomplete. This does not implement conditional
-  attrition correction or the complete `cdid` feature set.
-
-- Require at least 20 observed units per arm and control ESS at least 20 for
-  chained comparisons. Exclude failed pair logits with reasons and continue
-  using remaining supported paths; the exclusion warning counts reasons and
-  quotes the most frequent propensity failure. Outcome overflow raises with or
-  without covariates. Restore the EPV check with `epv_threshold=10`: one warning
-  per fit summarises retained low-EPV pairs, and contributing-pair
-  `epv_diagnostics` is exposed for each estimable cell.
-- Align the unreleased result API: plain-dict cells, `effect` and `skip_reason`
-  in per-cell tables, `get_aggregation_weights_df(level)` with `skip_reason`,
-  and standard group/time/observation/cluster metadata. Table `skip_reason`
-  columns hold `None` for estimable cells on pandas 2 and 3; `n_obs` counts
-  observed outcomes. Replace attribute access
-  such as `cell.effect` with `cell["effect"]`; the old weights method is removed.
-- Document the reference/free-pre-period construction, identity sandwich,
-  clustering and per-pair propensity fit as explicit library choices. Retained
-  thin pairs still cost precision; optimal weighting remains follow-up work.
-
-- Add a reproducible same-panel Gaussian diagnostic comparing native HC0 with
-  known covariance and benchmark-only design precision weighting. Preserve the
-  production metric and failed qualification gates; the prototype's bounded
-  simulation agreement is not general inference qualification.
+- **`ChainedDiD` (experimental)**: Bellégo, Benatia & Dortet-Bernadet (2025)
+  chained difference-in-differences for panels in which units are observed at
+  different subsets of dates. For each cohort, never-treated IPW comparisons
+  over every observed pair of dates are chained into group-time ATTs with
+  identity-weighted GMM, under parallel trends from the period before
+  treatment. Missing outcomes (`NaN`, or `pd.NA`/`None` in nullable and
+  `object` columns) mark unobserved unit-dates and are kept; `first_treat`
+  takes `0` or `np.inf` for never-treated units. Pairs need at least 20
+  observed units per arm and control effective sample size 20; failed pair
+  propensity fits are excluded with a warning and recorded reasons. Analytical
+  unit-level or CR1 cluster inference; post-fit `aggregate("simple")` and
+  `aggregate("event_study")`. Matches `CallawaySantAnna` IPW with a universal
+  base on balanced panels, and R `cdid` 1.4.0.0 on 8 of 9 reference fixtures
+  (the incomplete continuous-covariate fixture uses a different propensity
+  criterion). Identity weighting ignores pair precision, so sparse designs can
+  give wide or under-covering intervals; optimal weighting, bootstrap and
+  simultaneous bands, not-yet-treated controls and survey designs are not
+  offered.
+- **Input boundary**: `check_inputs` gains `missing_outcome="unobserved"`,
+  used by `ChainedDiD`: converted missing outcomes pass on as `NaN`, infinite
+  values are still refused. Other estimators are unchanged.
