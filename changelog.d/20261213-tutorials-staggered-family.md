@@ -5,7 +5,7 @@
   fit, checks its estimates against a stated truth, and is committed with executed
   outputs and a drift test. Corrections of substance:
   - `10`: the fits did not converge at the default iteration cap; the tutorial raises
-    the cap and explains it. The bootstrap interval is described as
+    the cap, loosens the tolerance and explains both. The bootstrap interval is described as
     conditional on the selected tuning parameters. The claim that TROP recovers the effect where Synthetic DiD is
     biased, which the notebook's own numbers contradicted, is replaced by a comparison
     across 12 simulated panels: DiD is unreliable under factor confounding, and TROP
