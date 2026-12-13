@@ -153,6 +153,7 @@ class TestPatterns:
             "outliers removed in the first step; removed at random",
             "Outliers were removed at 3.5 standard deviations",
             "this alias will be removed in 5.0",
+            "this alias will be\n    removed in 5.0",
             "a follow-up regression on the residuals",
             "unpickled from a pre-3.9 release carries no kit",
             "Group effects are not stored on 4.0 fits",

@@ -2676,7 +2676,8 @@ def _fit_mass_point_2sls(
             f"require a 2SLS-specific leverage derivation "
             f"`x_i' (Z'WX)^{{-1}}(...)(X'WZ)^{{-1}} x_i` that differs "
             f"from the OLS leverage `x_i' (X'WX)^{{-1}} x_i`, which is "
-            f"not derived. Use vcov_type='hc1' or 'classical'."
+            f"not derived. Use vcov_type='hc1' (or 'classical' on an "
+            f"unweighted fit; survey-weighted fits require 'hc1')."
         )
 
     k = 2  # intercept + dose

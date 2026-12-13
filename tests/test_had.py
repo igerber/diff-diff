@@ -489,7 +489,9 @@ class TestMassPointUnsupportedVcov:
         d, dy = _dgp_mass_point(500, seed=0)
         panel = _make_panel(d, dy)
         est = HeterogeneousAdoptionDiD(design="mass_point", vcov_type="hc2")
-        with pytest.raises(NotImplementedError, match="Use vcov_type='hc1' or 'classical'"):
+        with pytest.raises(
+            NotImplementedError, match="Use vcov_type='hc1' \\(or 'classical' on an unweighted fit"
+        ):
             est.fit(panel, "outcome", "dose", "period", "unit")
 
     def test_vcov_type_ignored_on_continuous(self):

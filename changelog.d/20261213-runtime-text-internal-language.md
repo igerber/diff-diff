@@ -27,7 +27,9 @@
   states that on a staggered panel the fit keeps the last cohort plus
   never-treated units and resolves the survey design on those rows, so
   when that drops whole PSUs or strata, survey SEs, bands and pretest
-  p-values no longer follow the full design.
+  p-values no longer follow the full design. Both step-3 paths also say
+  that under a census design (FPC equal to the sampled PSU count in every
+  stratum) the Stute p-values are not calibrated.
 - **`ChangesInChanges` heavy-ties warning corrected**: it no longer says
   the estimate is one endpoint of the Athey-Imbens Section 4
   discrete-outcome bounds (a QDiD estimate can fall outside them, and the

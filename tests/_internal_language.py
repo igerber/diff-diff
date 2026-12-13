@@ -29,6 +29,11 @@ from typing import Tuple
 # A release number: major >= 1, so a decimal like 0.25 is not read as one.
 _VERSION = r"(?:``|`)?v?[1-9]\d*\.\d+"
 
+# "will be removed in 5.0" is a forward-looking deprecation notice, also when a
+# line wrap puts indentation between "be" and "removed". ``re`` lookbehinds are
+# fixed-width, so one lookbehind per gap width (1-24 whitespace characters).
+_NOT_AFTER_BE = "".join(r"(?<!\bbe\s{%d})" % n for n in range(1, 25))
+
 JARGON_PATTERNS: Tuple[Tuple[str, "re.Pattern[str]"], ...] = (
     ("deprecation-ledger id", re.compile(r"(?<![\w-])M-\d{3}(?!\d)")),
     ("PR number", re.compile(r"\bPR\s+#\d+")),
@@ -69,7 +74,8 @@ JARGON_PATTERNS: Tuple[Tuple[str, "re.Pattern[str]"], ...] = (
         # ("removed at 4.0.", "removed at the 3.7 release"), so a quantity
         # such as "removed at 3.5 standard deviations" stays quiet.
         re.compile(
-            r"(?<!be\s)\bremoved\s+(?:in\s+(?:the\s+)?"
+            _NOT_AFTER_BE
+            + r"\bremoved\s+(?:in\s+(?:the\s+)?"
             + _VERSION
             + r"|at\s+(?:the\s+)?"
             + _VERSION
