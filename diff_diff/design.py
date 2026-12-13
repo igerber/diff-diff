@@ -2264,6 +2264,7 @@ def _run_mde(
         )
         return None, nan
     found = dataclasses.replace(found, estimator_name=name)
+    _warn_noiseless(adapter, stacklevel=3)
     if adapter.n_fits and adapter.n_lost / adapter.n_fits > _MAX_LOST_SHARE:
         warnings.warn(
             f"MDE not reported: more than {_MAX_LOST_SHARE:.0%} of the "

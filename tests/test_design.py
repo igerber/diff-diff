@@ -2861,10 +2861,10 @@ class TestTreatedUnitsNoiselessOutcome:
                 panel, {"did": estimator}, estimator_kwargs={"covariates": ["x"]}, **kwargs
             )
         cell = result.power_results["did"][0]
-        assert len(cell.simulation_results) == cell.n_simulations
+        assert len(cell.simulation_results) == (N_DATES if declared else 20)
         if declared:
             units = result._units_cells["did"]
-            assert len(units.simulation_results) == units.n_simulations
+            assert len(units.simulation_results) == N_DRAWS
             window = panel.loc[panel["period"].between(35, 40)].copy()
             window["d"] = window["unit"].isin(DECLARED).astype(int)
             window["post"] = (window["period"] >= 39).astype(int)
@@ -2872,9 +2872,46 @@ class TestTreatedUnitsNoiselessOutcome:
                 window, outcome="y", treatment="d", post="post", covariates=["x"]
             )
             first = cell.simulation_results[0]
-            assert first["estimate"] == pytest.approx(direct.att, rel=1e-10)
-            assert first["se"] == pytest.approx(direct.se, rel=1e-10)
-            assert first["se"] == pytest.approx(0.11422 * scale, rel=1e-4)
+            assert first["estimate"] / scale == pytest.approx(direct.att / scale, rel=1e-10, abs=0)
+            assert first["se"] / scale == pytest.approx(direct.se / scale, rel=1e-10, abs=0)
+            assert first["se"] / scale == pytest.approx(0.11422, rel=1e-4, abs=0)
+
+    def test_mde_search_names_a_few_rounding_losses(self, monkeypatch):
+        """A search that succeeds with under 10% of its fits lost to the
+        rounding rule still says so."""
+        from diff_diff import design
+
+        original_check = design._rounding_problem
+        original_search = design._run_mde
+        state = {"searching": False, "n": 0}
+
+        def every_twentieth_in_the_search(data, result, estimator, fit_kwargs):
+            if state["searching"]:
+                state["n"] += 1
+                if state["n"] % 20 == 0:
+                    return design._ROUNDING_SE_MESSAGE
+            return original_check(data, result, estimator, fit_kwargs)
+
+        def search(*args, **kwargs):
+            state["searching"] = True
+            try:
+                return original_search(*args, **kwargs)
+            finally:
+                state["searching"] = False
+
+        monkeypatch.setattr(design, "_rounding_problem", every_twentieth_in_the_search)
+        monkeypatch.setattr(design, "_run_mde", search)
+        with pytest.warns(UserWarning, match="standard error at the rounding level") as record:
+            result = run(
+                make_panel(),
+                {"did": DifferenceInDifferences(cluster="unit")},
+                n_treated=10,
+                n_simulations=60,
+                power=0.8,
+            )
+        assert state["n"] >= 20
+        assert np.isfinite(result.mde["did"])
+        assert not any("MDE not reported" in str(w.message) for w in record)
 
     def test_declared_mde_check_withholds_an_effect_it_cannot_inject(self):
         """At a level of 2**34 the MDE (about 0.3) cannot be added exactly: the
