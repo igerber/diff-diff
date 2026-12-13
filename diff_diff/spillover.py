@@ -1659,9 +1659,13 @@ def _build_butts_fe_design_csr(
 ) -> Tuple[sparse.csr_matrix, sparse.csr_matrix]:
     """Build sparse FE design matrices for Wave D Gardner GMM correction.
 
-    Column layout: ``[unit_1, ..., unit_{U-1}, time_1, ..., time_{T-1}]``.
-    Drops the first unit dummy AND the first time dummy for identification
-    (mirrors ``TwoStageDiD._build_fe_design`` at ``two_stage.py:2046``).
+    Column layout: ``[intercept, unit_1, ..., unit_{U-1}, time_1, ...,
+    time_{T-1}]``. Drops the first unit dummy AND the first time dummy for
+    identification, with an intercept, so the column space is the full
+    two-way fixed-effect span whatever level comes first (mirrors
+    ``TwoStageDiD._build_fe_design``). Without the intercept the basis
+    omits the constant direction, and the GMM sandwich then depends on
+    which unit and period appear first in the data.
 
     Parameters
     ----------
@@ -1675,9 +1679,9 @@ def _build_butts_fe_design_csr(
 
     Returns
     -------
-    X_1 : sparse.csr_matrix, shape (n, (U-1) + (T-1))
+    X_1 : sparse.csr_matrix, shape (n, 1 + (U-1) + (T-1))
         Full-sample FE design with identification dropping.
-    X_10 : sparse.csr_matrix, shape (n, (U-1) + (T-1))
+    X_10 : sparse.csr_matrix, shape (n, 1 + (U-1) + (T-1))
         Same column space as ``X_1`` but with ``~omega_0_mask`` rows zeroed.
         Sharing column space is required for the Gardner cross-moment
         ``gamma_hat = (X_10' X_10)^{-1} (X_1' X_2)``.
@@ -1707,25 +1711,31 @@ def _build_butts_fe_design_csr(
     n = unit_codes.shape[0]
     n_units = int(unit_codes.max()) + 1 if n > 0 else 0
     n_times = int(time_codes.max()) + 1 if n > 0 else 0
-    n_fe_cols = max(n_units - 1, 0) + max(n_times - 1, 0)
+    n_intercept = 1 if n > 0 else 0
+    n_fe_cols = n_intercept + max(n_units - 1, 0) + max(n_times - 1, 0)
 
     def _build(mask: Optional[np.ndarray]) -> sparse.csr_matrix:
+        # Intercept (col 0): spans the constant, which the drop-first
+        # dummies alone do not.
+        i_rows = np.arange(n) if mask is None else np.flatnonzero(mask)
+        i_cols = np.zeros(len(i_rows), dtype=np.int64)
+
         # Unit dummies (drop unit_code == 0 for identification).
         u_keep = unit_codes > 0
         if mask is not None:
             u_keep = u_keep & mask
         u_rows = np.flatnonzero(u_keep)
-        u_cols = unit_codes[u_keep] - 1
+        u_cols = n_intercept + unit_codes[u_keep] - 1
 
         # Time dummies (drop time_code == 0 for identification).
         t_keep = time_codes > 0
         if mask is not None:
             t_keep = t_keep & mask
         t_rows = np.flatnonzero(t_keep)
-        t_cols = (max(n_units - 1, 0)) + (time_codes[t_keep] - 1)
+        t_cols = n_intercept + max(n_units - 1, 0) + (time_codes[t_keep] - 1)
 
-        rows = np.concatenate([u_rows, t_rows])
-        cols = np.concatenate([u_cols, t_cols])
+        rows = np.concatenate([i_rows, u_rows, t_rows])
+        cols = np.concatenate([i_cols, u_cols, t_cols])
         data = np.ones(len(rows), dtype=np.float64)
         return sparse.csr_matrix((data, (rows, cols)), shape=(n, n_fe_cols))
 
@@ -1830,9 +1840,12 @@ class SpilloverDiD(BaseEstimator):
         ``|K| > horizon_max`` out of the stage-2 sample. The endpoint-pool
         semantic honors the library's no-silent-data-drop policy
         (``feedback_no_silent_failures``). When ``None``, the helper
-        auto-detects the bin set from observed K values. If ``ref_period
-        = -1 - anticipation`` falls outside ``[-horizon_max, +horizon_max]``
-        the fit raises ``ValueError``.
+        auto-detects the bin set from observed K values. Event time is
+        measured from the anticipation-adjusted onset ``g - anticipation``
+        and the reference period is ``-1`` on that clock (calendar period
+        ``g - 1 - anticipation``; ``TwoStageDiD`` labels that period
+        ``-1 - anticipation``, so raw SpilloverDiD event times are
+        ``anticipation`` higher than ``TwoStageDiD``'s).
     rank_deficient_action : {"warn", "error", "silent"}, default="warn"
         Action when the stage-2 design is rank-deficient.
 
@@ -2357,8 +2370,7 @@ class SpilloverDiD(BaseEstimator):
                 )
             # Reject horizon_max=0 under event_study=True (PR #456 R4 fix).
             # H=0 puts the entire panel into a single k=0 bin and the
-            # reference period -1-anticipation always falls outside [-0, +0],
-            # so the ref_period guard below would reject it anyway. We
+            # reference period -1 falls outside [-0, +0]. We
             # surface a clearer error explaining the right alternative:
             # users wanting "one aggregate effect" should use
             # event_study=False (Wave B static spec); event-study mode
@@ -2382,21 +2394,9 @@ class SpilloverDiD(BaseEstimator):
                     UserWarning,
                     stacklevel=2,
                 )
-        # Lock the ref_period × horizon_max compatibility: the reference period
-        # must fall inside the binning window or silently floor would change
-        # identification (rejected per `feedback_no_silent_failures`).
-        if self.event_study and self.horizon_max is not None:
-            ref_period_check = -1 - self.anticipation
-            if ref_period_check < -self.horizon_max:
-                raise ValueError(
-                    f"Reference period (-1 - anticipation = {ref_period_check}) "
-                    f"falls outside the binning window [-{self.horizon_max}, "
-                    f"+{self.horizon_max}]. Either reduce anticipation "
-                    f"(currently {self.anticipation}) or increase horizon_max "
-                    f"(currently {self.horizon_max}) so the reference period "
-                    f"falls inside the window. Silently shifting the reference "
-                    f"to -horizon_max would change identification."
-                )
+        # The reference period (-1 on the anticipation-adjusted clock) lies
+        # inside [-horizon_max, +horizon_max] for every horizon_max >= 1, and
+        # horizon_max=0 is rejected above, so no further window check is needed.
         if covariates is not None and len(covariates) > 0:
             raise NotImplementedError(
                 "SpilloverDiD does not yet support covariates= in Wave B MVP. "
@@ -2903,7 +2903,11 @@ class SpilloverDiD(BaseEstimator):
         # error on this edge case (matches the documented R svyrecvar(subset())
         # convention: domain estimation requires the domain to contain
         # identifying variation).
-        if resolved_survey is not None and int(D_it[survey_finite_mask].sum()) == 0:
+        if (
+            resolved_survey is not None
+            and survey_weights is not None
+            and int(D_it[survey_weights > 0].sum()) == 0
+        ):
             raise ValueError(
                 "SurveyDesign.subpopulation() (or zero-weight survey design) "
                 "removes EVERY treated observation from the effective "
@@ -2913,6 +2917,30 @@ class SpilloverDiD(BaseEstimator):
                 "remain in the weighted sample after the subpopulation filter. "
                 "Either expand the subpopulation mask to include treated units "
                 "or verify the survey weight column."
+            )
+        if int(D_it[survey_finite_mask].sum()) == 0:
+            # Every treated unit lost its stage-1 unit fixed effect (no
+            # untreated-and-unexposed row), so stage 2 has no treated row
+            # left; without this check the empty design fails inside numpy.
+            # Checked after the survey-weight check above, so a subpopulation
+            # that excludes every treated unit gets that error instead.
+            raise ValueError(
+                "No treated observation remains in the stage-2 sample: no "
+                "treated unit in the estimation sample has an untreated-and-"
+                "unexposed (Omega_0) row, so their unit fixed effects are "
+                "unidentified and their rows were "
+                f"dropped. With anticipation={self.anticipation}, a unit's "
+                "untreated periods end at first_treat - anticipation; provide "
+                "earlier periods for the treated units, reduce anticipation, "
+                "or tighten d_bar."
+                + (
+                    " Under a survey design, treated units with zero weight "
+                    "(e.g. outside SurveyDesign.subpopulation()) do not count; "
+                    "keep a treated unit that has untreated periods in the "
+                    "positive-weight sample."
+                    if resolved_survey is not None
+                    else ""
+                )
             )
 
         # Step 13: build stage-2 design.
@@ -2956,8 +2984,12 @@ class SpilloverDiD(BaseEstimator):
             # Apply horizon binning (NaN-preserving).
             K_direct_binned = _apply_horizon_binning(K_direct_raw, self.horizon_max)
             K_spill_binned = _apply_horizon_binning(K_spill_raw, self.horizon_max)
-            # Reference period: mirror TwoStageDiD's convention.
-            ref_period = -1 - int(self.anticipation)
+            # Reference period: -1 on the anticipation-adjusted clock (K is
+            # measured from g - anticipation), i.e. calendar g - 1 -
+            # anticipation, the same period TwoStageDiD omits (which it
+            # labels -1 - anticipation on its unadjusted clock). Subtracting
+            # anticipation here as well would shift the reference twice.
+            ref_period = -1
             # Event-time grid:
             #   - With horizon_max: [-H, ..., +H].
             #   - With None: auto-detect from observed finite K values across
@@ -3331,8 +3363,10 @@ class SpilloverDiD(BaseEstimator):
             survey_weights_fit_gamma = survey_weights_fit
 
         # Build stage-1 FE designs on the fit sample. Column space:
-        # [unit_1, ..., unit_{U-1}, time_1, ..., time_{T-1}] (drop-first
-        # identification, matches `TwoStageDiD._build_fe_design`).
+        # [intercept, unit_1, ..., unit_{U-1}, time_1, ..., time_{T-1}]
+        # (drop-first identification plus an intercept, so the span is the
+        # full two-way FE space regardless of row order; matches
+        # `TwoStageDiD._build_fe_design`).
         #
         # Wave E.3 (this PR): the stage-1 FE design + gamma_hat solve + Psi
         # construction stays on the FIT SAMPLE (post-finite_mask) to keep

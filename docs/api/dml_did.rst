@@ -27,8 +27,9 @@ learners satisfy Chang's rate conditions (Assumption 3.1(f) for Case 1 /
 nuisance at :math:`o_p(n^{-1/4})` in the :math:`L_2` norm, plus a product
 remainder bound). Cross-fitting removes overfitting bias but cannot
 substitute for the rate conditions, and the reported fold losses do not
-verify them; slow learners silently invalidate normal inference (see the REGISTRY
-DMLDiD "First-stage rate condition" assumption bullet).
+verify them; slow learners silently invalidate normal inference (see the
+"First-stage rate condition" assumption in the *DMLDiD* section of the
+:doc:`Methodology Registry </methodology/REGISTRY>`).
 
 Covariates are **required**: Chang's estimator exists for the
 conditional-on-covariates setting. For an unconditional staggered DiD use
@@ -126,10 +127,9 @@ covariate; a zero value does not establish the converse). Restrictions: panel la
 ``cluster=`` only (``survey_design=`` raises), ``anticipation=0`` and
 ``base_period='varying'`` only. The headline ``att`` keeps the CS
 "simple" weighting, not the paper's Remark 4 overall. Validated against
-the authors' R package ``badcontrols`` as a tolerance-based black box
-(``tests/test_dml_did_bad_controls_parity.py``) plus the paper's
-Supplementary DGPs 1 and 4; see ``docs/methodology/REGISTRY.md`` "DMLDiD"
-> "Bad-control extension (CCPS 2026)" for every convention.
+the authors' R package ``badcontrols`` as a tolerance-based black box, plus
+the paper's Supplementary DGPs 1 and 4; "Bad-control extension (CCPS 2026)" in
+the *DMLDiD* section of the :doc:`Methodology Registry </methodology/REGISTRY>` gives every convention.
 
 **Aggregation.** ``DMLDiD`` writes the CallawaySantAnna per-cell
 influence-function payload and inherits the CS aggregation and
@@ -138,7 +138,7 @@ multiplier-bootstrap machinery: event-study / group / simple aggregations
 **post-fit** via ``results.aggregate(...)``,
 with sup-t uniform bands and bootstrap replay on bootstrapped fits.
 
-See ``docs/methodology/REGISTRY.md`` "DMLDiD" for the full equations,
+See the *DMLDiD* section of the :doc:`Methodology Registry </methodology/REGISTRY>` for the full equations,
 implementation Notes (global :math:`\hat p` convention, D-stratified
 folds, pooled fold weighting, trimming policy, skip-reason vocabulary)
 and the DoubleML parity anchors.
@@ -278,7 +278,8 @@ Restrictions
   + ``cluster=`` and replicate + ``n_bootstrap > 0`` are rejected. This
   is a documented LIBRARY EXTENSION of Chang (2020), which assumes
   i.i.d. sampling — on the weighted-λ RCS lane Theorem 2's coverage
-  claim does not carry over (REGISTRY DMLDiD Notes). Bare ``cluster=``
+  claim does not carry over (see the *DMLDiD* Notes in the
+  :doc:`Methodology Registry </methodology/REGISTRY>`). Bare ``cluster=``
   (constructor) keeps the kernels unweighted and affects folds, variance
   and df only. ``aggregate('total')`` fails closed on declared-survey
   fits.

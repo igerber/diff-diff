@@ -147,6 +147,28 @@ def _coverage_level(alpha: float) -> Union[int, float]:
     return int(level) if level == int(level) else level
 
 
+#: Producers whose event time is measured from ``g - anticipation``: the
+#: anticipation periods already carry event times ``>= 0``, so the pre/post
+#: split stays at 0 whatever ``anticipation`` the fit recorded.
+_ANTICIPATION_ADJUSTED_EVENT_TIME = frozenset({"SpilloverDiDResults"})
+
+
+def event_time_post_start(obj: Any) -> int:
+    """First event time that may carry treatment or anticipation effects.
+
+    Event times below this value are clean pre-periods. Used by the
+    event-study plot; ``DiagnosticReport`` applies the same rule. ``obj`` is a fitted
+    results object or an :class:`EventStudyResults` surface (identified by
+    its ``source``). Most anticipation-aware producers label anticipation
+    periods ``[-anticipation, -1]``, so the split is ``-anticipation``;
+    producers in ``_ANTICIPATION_ADJUSTED_EVENT_TIME`` split at 0.
+    """
+    name = obj.source if isinstance(obj, EventStudyResults) else type(obj).__name__
+    if name in _ANTICIPATION_ADJUSTED_EVENT_TIME:
+        return 0
+    return -int(getattr(obj, "anticipation", 0) or 0)
+
+
 def _coverage_pct(alpha: float) -> str:
     """Display form of ``_coverage_level``: ``'95'``, ``'97.5'`` (no ``%``)."""
     return f"{_coverage_level(alpha):g}"

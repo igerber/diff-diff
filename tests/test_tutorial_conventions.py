@@ -27,6 +27,8 @@ from typing import Dict, FrozenSet, List, Tuple
 
 import pytest
 
+from tests._internal_language import JARGON_PATTERNS
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TUTORIALS_DIR = REPO_ROOT / "docs" / "tutorials"
 TESTS_DIR = REPO_ROOT / "tests"
@@ -98,15 +100,9 @@ _REMOVED_IDENTIFIERS: FrozenSet[str] = frozenset(
     {"QDiD", "QDiDResults", "EventStudy", "SDDD", "CDiD", "Stacked", "Gardner"}
 )
 
-# Internal vocabulary that has no meaning to a reader of the docs.
-_JARGON_PATTERNS: Tuple[Tuple[str, "re.Pattern[str]"], ...] = (
-    ("deprecation-ledger id", re.compile(r"(?<![\w-])M-\d{3}(?!\d)")),
-    ("PR number", re.compile(r"\bPR #\d+")),
-    ("phase name", re.compile(r"\bPhase \d")),
-    ("wave name", re.compile(r"\bWave [A-Z]\b")),
-    ("scratch path", re.compile(r"_scratch/")),
-    ("file:line reference", re.compile(r"\.py:\d+")),
-)
+# Internal vocabulary that has no meaning to a reader of the docs (shared
+# with the .rst guard, tests/test_docs_internal_language.py).
+_JARGON_PATTERNS = JARGON_PATTERNS
 
 # Fallback only, for a code cell that does not parse: any ignore filter.
 _IGNORE_FILTER_TEXT = re.compile(
@@ -724,7 +720,11 @@ class TestWorkflowPins:
     @pytest.mark.parametrize("trigger", ["push:", "pull_request:"])
     def test_docs_tests_triggers_on_notebooks_and_this_file(self, trigger):
         block = self._trigger_block(self._text("docs-tests.yml"), trigger)
-        for entry in ("docs/**", "tests/test_tutorial_conventions.py"):
+        for entry in (
+            "docs/**",
+            "tests/test_tutorial_conventions.py",
+            "tests/_internal_language.py",
+        ):
             assert f"'{entry}'" in block, (
                 f"docs-tests.yml {trigger} paths filter is missing {entry!r} - "
                 "a diff touching only it would not run the tutorial conventions guard"

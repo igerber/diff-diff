@@ -2922,6 +2922,111 @@ class TestSpilloverDiDDiagnosticReportRouting:
         assert schema["target_parameter"]["headline_attribute"] == "att"
 
 
+class TestSpilloverDiDAnticipationPrePostSplit:
+    """SpilloverDiD measures event time from ``g - anticipation``, so its
+    anticipation periods already sit at ``k >= 0``. DiagnosticReport and the
+    event-study plot split pre/post at 0, not at ``-anticipation``: every
+    estimable lead is a pre-period."""
+
+    @staticmethod
+    def _panel():
+        rng = np.random.default_rng(0)
+        rows = []
+        for u in range(12):
+            treated = u < 6
+            x = float(u) if treated else 1000.0 + 10.0 * u
+            for t in range(6):
+                y = (
+                    0.1 * t
+                    + 0.05 * u
+                    + (0.8 if treated and t == 1 else 0.0)  # pre-trend violation at k=-2
+                    + (1.0 if treated and t >= 3 else 0.0)
+                    + rng.normal(0, 0.1)
+                )
+                rows.append(
+                    {
+                        "unit": u,
+                        "time": t,
+                        "x": x,
+                        "y0": 0.0,
+                        "ft": 5 if treated else np.inf,
+                        "out": y,
+                    }
+                )
+        return pd.DataFrame(rows)
+
+    def _fit(self, df, horizon_max):
+        from diff_diff import SpilloverDiD
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return SpilloverDiD(
+                rings=[0.0, 20.0],
+                conley_coords=("x", "y0"),
+                conley_metric="euclidean",
+                vcov_type="hc1",
+                event_study=True,
+                anticipation=2,
+                horizon_max=horizon_max,
+            ).fit(df, outcome="out", unit="unit", time="time", first_treat="ft")
+
+    def _schema(self, res, df):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return DiagnosticReport(
+                res, data=df, outcome="out", unit="unit", time="time", first_treat="ft"
+            ).to_dict()
+
+    @pytest.mark.parametrize("horizon_max,expected", [(2, [-2]), (3, [-3, -2])])
+    def test_pretrends_family_uses_every_lead(self, horizon_max, expected):
+        df = self._panel()
+        schema = self._schema(self._fit(df, horizon_max), df)
+        pt = schema["parallel_trends"]
+        assert pt["status"] == "ran"
+        assert sorted(p["period"] for p in pt["per_period"]) == expected
+        assert pt["verdict"] == "clear_violation"
+
+    def test_heterogeneity_uses_nonnegative_event_times_only(self):
+        df = self._panel()
+        res = self._fit(df, 3)
+        schema = self._schema(res, df)
+        post = [
+            k
+            for k, v in res.event_study_effects.items()
+            if k >= 0 and not v.get("is_reference") and np.isfinite(v["effect"])
+        ]
+        assert schema["heterogeneity"]["n_effects"] == len(post) == 3
+
+    def test_plot_and_surface_split_at_zero(self):
+        from diff_diff.results_base import build_event_study_surface, event_time_post_start
+        from diff_diff.visualization._event_study import _extract_plot_data
+
+        res = self._fit(self._panel(), 3)
+        assert event_time_post_start(res) == 0
+        assert event_time_post_start(build_event_study_surface(res)) == 0
+        for obj in (res, build_event_study_surface(res)):
+            out = _extract_plot_data(obj, None, None, None, None)
+            pre, post = out[3], out[4]
+            assert -2 in pre and -3 in pre
+            assert min(post) == 0
+
+    def test_no_leads_skip_names_horizon_max(self):
+        df = self._panel()
+        schema = self._schema(self._fit(df, 1), df)
+        pt = schema["parallel_trends"]
+        assert pt["status"] == "skipped"
+        assert "horizon_max >= 2" in pt["reason"]
+        assert "Re-fit with SpilloverDiD(..., event_study=True)" not in pt["reason"]
+
+    def test_other_producers_keep_the_anticipation_shift(self):
+        from diff_diff.results_base import event_time_post_start
+
+        class _Res:
+            anticipation = 2
+
+        assert event_time_post_start(_Res()) == -2
+
+
 # ---------------------------------------------------------------------------
 # Public API exposure
 # ---------------------------------------------------------------------------
