@@ -424,3 +424,26 @@ def test_single_cluster_leaves_every_cell_without_inference():
     result = ChainedDiD(cluster="one").fit(data, "y", "id", "t", "g")
     for cell in result.group_time_effects.values():
         assert np.isnan(cell["se"])
+
+
+def test_clustered_intervals_differ_from_callaway_santanna_with_equal_estimates_and_ses():
+    # Documented in REGISTRY: normal intervals here, t(G-1) in CallawaySantAnna.
+    rows, unit = [], 0
+    for cluster in range(3):
+        for g in (2, 0):
+            for _ in range(10):
+                change = float(cluster + 1) if g else 0.0
+                rows += [(unit, 1, g, cluster, 0.0), (unit, 2, g, cluster, change)]
+                unit += 1
+    data = pd.DataFrame(rows, columns=["id", "t", "g", "cl", "y"])
+    chained = ChainedDiD(cluster="cl").fit(data, "y", "id", "t", "g")
+    cs = CallawaySantAnna(
+        estimation_method="ipw",
+        base_period="universal",
+        control_group="never_treated",
+        cluster="cl",
+    ).fit(data, "y", "id", "t", "g")
+    np.testing.assert_allclose([chained.att, chained.se], [2, 1 / np.sqrt(3)], rtol=1e-12)
+    np.testing.assert_allclose([cs.att, cs.se], [2, 1 / np.sqrt(3)], rtol=1e-12)
+    np.testing.assert_allclose(chained.conf_int, [0.8684, 3.1316], atol=1e-4)
+    np.testing.assert_allclose(cs.conf_int, [-0.4841, 4.4841], atol=1e-4)

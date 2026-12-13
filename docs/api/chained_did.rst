@@ -87,7 +87,9 @@ outcomes are refused.
 A pair of dates enters only if at least 20 units are observed at both in each
 arm and the control weights have an effective sample size of at least 20. A
 pair whose propensity fit fails is left out. One warning counts the pairs left
-out by reason, and ``diagnostics["excluded_links"]`` lists each of them. An
+out for too few units, low control effective sample size or a failed fit;
+``diagnostics["excluded_links"]`` lists every excluded pair, including pairs
+with no observed units in one arm, which do not trigger the warning. An
 effect that no remaining chain of pairs reaches is reported as ``NaN`` with
 ``skip_reason="unsupported_target"``, and a summary that needs it is ``NaN``
 too, rather than being averaged over the remaining cells.
