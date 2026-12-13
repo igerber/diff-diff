@@ -350,7 +350,7 @@ def plot_pretrends_power(
     M_values: Optional[List[float]] = None,
     powers: Optional[List[float]] = None,
     mdv: Optional[float] = None,
-    target_power: float = 0.80,
+    target_power: Optional[float] = None,
     figsize: Tuple[float, float] = (10, 6),
     title: str = "Pre-Trends Test Power Curve",
     xlabel: str = "Violation Magnitude (M)",
@@ -384,8 +384,9 @@ def plot_pretrends_power(
         Power values (y-axis). Required if results is None.
     mdv : float, optional
         Minimum detectable violation to mark on the plot.
-    target_power : float, default=0.80
-        Target power level to show as horizontal line.
+    target_power : float, optional
+        Target power level to show as horizontal line. Defaults to the
+        target of ``results`` (a curve or a single result), else 0.80.
     figsize : tuple, default=(10, 6)
         Figure size (width, height) in inches.
     title : str
@@ -476,6 +477,8 @@ def plot_pretrends_power(
             # Single PreTrendsPowerResults
             if mdv is None:
                 mdv = results.mdv
+            if target_power is None:
+                target_power = results.target_power
             if np.isfinite(mdv):
                 M_values = [0, mdv * 0.5, mdv, mdv * 1.5, mdv * 2]
             else:
@@ -485,6 +488,8 @@ def plot_pretrends_power(
             raise TypeError(f"Cannot extract power curve data from {type(results).__name__}")
     elif M_values is None or powers is None:
         raise ValueError("Must provide either 'results' or both 'M_values' and 'powers'")
+    if target_power is None:
+        target_power = 0.80
 
     if backend == "plotly":
         return _render_pretrends_power_plotly(

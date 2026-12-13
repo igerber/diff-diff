@@ -16,6 +16,12 @@
   - Both raise `ValueError`, naming the failed check and its cause, when the
     estimator failed a size check of the diagnosis.
 
+### Fixed
+- `plot_pretrends_power` draws the target-power line at the target of the
+  curve or result it is given (it drew 80% for a curve planned at another
+  target unless `target_power` was passed again); 0.80 remains the default
+  for raw values and DataFrames.
+
 ### Internal
 - **Design-stage benchmarks name their checks**: the pass/fail conditions of
   `benchmarks/python/placebo_dates_size_check.py` (and its committed JSON) are

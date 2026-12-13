@@ -592,6 +592,14 @@ class TestCountedPlanning:
             for source in (curve, exported):
                 fig = plot_pretrends_power(source, mdv=curve.mdv, backend="plotly", show=False)
                 assert fig.data[0].mode == "markers"
+        # The target line follows the curve's own target.
+        curve_90 = PreTrendsPower(violation_type="linear", power=0.9).power_curve(surface)
+        ax = plot_pretrends_power(curve_90, show=False)
+        assert "Target power (90%)" in ax.get_legend_handles_labels()[1]
+        plt.close(ax.get_figure())
+        ax = plot_pretrends_power(curve_90.to_dataframe(), show=False)
+        assert "Target power (80%)" in ax.get_legend_handles_labels()[1]
+        plt.close(ax.get_figure())
         # Styling arguments are accepted; the default stays points only.
         for style in (
             dict(marker="x"),
