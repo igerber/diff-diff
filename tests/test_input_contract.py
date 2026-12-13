@@ -999,44 +999,81 @@ def test_refusal_without_arrow_dtype(monkeypatch):
 
 
 class TestEncodedArrowAndByteOrder:
-    """Local review, post-#934 round: encoded Arrow, byte order, huge fractions."""
+    """Local review, post-#934 rounds: encoded Arrow, byte order, huge fractions."""
 
     @staticmethod
-    def _encoded(pa, values, how):
+    def _encoded(values, how):
+        pa = pytest.importorskip("pyarrow")
         import pyarrow.compute as pc
 
+        if "ree" in how and not hasattr(pc, "run_end_encode"):
+            pytest.skip("pyarrow < 12 has no run-end encoding")
         arr = pa.array(values)
-        enc = pc.run_end_encode(arr) if how == "ree" else arr.dictionary_encode()
+        if how == "ree":
+            enc = pc.run_end_encode(arr)
+        elif how == "dictionary":
+            enc = arr.dictionary_encode()
+        elif how == "ree-of-dictionary":
+            enc = pa.RunEndEncodedArray.from_arrays(
+                pa.array(np.arange(1, len(values) + 1), pa.int32()), arr.dictionary_encode()
+            )
+        else:  # dictionary-of-ree
+            enc = pa.DictionaryArray.from_arrays(
+                pa.array(np.arange(len(values)), pa.int32()), pc.run_end_encode(arr)
+            )
         return pd.Series(pd.arrays.ArrowExtensionArray(pa.chunked_array([enc])))
 
-    @pytest.mark.parametrize("how", ["ree", "dictionary"])
+    HOWS = ["ree", "dictionary", "ree-of-dictionary", "dictionary-of-ree"]
+
+    @pytest.mark.parametrize("how", HOWS)
     def test_encoded_arrow_numeric_converts(self, how):
-        pa = pytest.importorskip("pyarrow")
         out = check_inputs(
-            pd.DataFrame({"y": self._encoded(pa, [1.0, 1.0, 2.5], how)}), owner="Est", outcome="y"
+            pd.DataFrame({"y": self._encoded([1.0, 1.0, 2.5], how)}), owner="Est", outcome="y"
         )
         np.testing.assert_array_equal(out["y"].to_numpy(), [1.0, 1.0, 2.5])
 
-    @pytest.mark.parametrize("how", ["ree", "dictionary"])
+    @pytest.mark.parametrize("how", HOWS)
     def test_encoded_arrow_integer_exactness_still_checked(self, how):
-        pa = pytest.importorskip("pyarrow")
-        df = pd.DataFrame({"y": self._encoded(pa, [2**53 + 1, 0], how)})
+        df = pd.DataFrame({"y": self._encoded([2**53 + 1, 0], how)})
         with pytest.raises(ValueError, match=_exact_error(repr(2**53 + 1))):
             check_inputs(df, owner="Est", outcome="y")
 
-    def test_encoded_arrow_outcome_matches_float64_in_public_fit(self):
-        pa = pytest.importorskip("pyarrow")
+    @pytest.mark.parametrize("how", ["ree", "ree-of-dictionary"])
+    def test_encoded_arrow_outcome_matches_float64_in_public_fit(self, how):
         label, ctor, data, kw = RECIPES["DifferenceInDifferences"][0]
         expected = _fit("DifferenceInDifferences", ctor, data, kw)
-        encoded = self._encoded(pa, data["outcome"].astype(float).tolist(), "ree")
+        encoded = self._encoded(data["outcome"].astype(float).tolist(), how)
         encoded.index = data.index
         got = _fit("DifferenceInDifferences", ctor, data.assign(outcome=encoded), kw)
         assert got.att == expected.att
         assert got.se == expected.se
 
-    def test_big_endian_float64_is_passed_on_like_native(self):
+    def test_big_endian_float64_is_made_native_with_nan_kept(self):
         df = pd.DataFrame({"y": np.array([1.0, np.nan, 2.0], dtype=">f8")})
-        assert check_inputs(df, owner="Est", outcome="y") is df
+        out = check_inputs(df, owner="Est", outcome="y")
+        assert out["y"].dtype == np.float64  # native order
+        np.testing.assert_array_equal(out["y"].to_numpy(), [1.0, np.nan, 2.0])
+        assert df["y"].dtype == np.dtype(">f8")  # caller untouched
+
+    @pytest.mark.parametrize("name", ["ImputationDiD", "SunAbraham", "TwoWayFixedEffects"])
+    def test_big_endian_outcome_matches_native_in_public_fit(self, name):
+        label, ctor, data, kw = RECIPES[name][0]
+        col = _outcome_column(kw)
+        expected = _extract(_fit(name, ctor, data.assign(**{col: data[col].astype(float)}), kw))
+        swapped = data.assign(**{col: data[col].to_numpy().astype(">f8")})
+        got = _extract(_fit(name, ctor, swapped, kw))
+        assert got.keys() == expected.keys()
+        for key in expected:
+            np.testing.assert_array_equal(got[key], expected[key], err_msg=key)
+
+    def test_rd_nan_handled_the_same_in_either_byte_order(self):
+        label, ctor, data, kw = RECIPES["RegressionDiscontinuity"][0]
+        native = data.assign(y=data["y"].astype(float))
+        native.loc[native.index[0], "y"] = np.nan
+        swapped = native.assign(y=native["y"].to_numpy().astype(">f8"))
+        for frame in (native, swapped):
+            with pytest.warns(UserWarning, match="Dropping 1 row"):
+                diff_diff.RegressionDiscontinuity(**ctor).fit(frame, **kw)
 
     def test_huge_fraction_is_named_without_repr(self):
         value = Fraction(10**5000, 3)

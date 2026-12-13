@@ -77,12 +77,18 @@ def check_inputs(
     column = data[outcome]
     if isinstance(column, pd.DataFrame):  # duplicated label: out of contract
         return data
+    if column.dtype == np.float64:
+        return data  # native float64: passed on as it is (refusing NaN/inf is IC-03)
     if (
         isinstance(column.dtype, np.dtype)
         and column.dtype.kind == "f"
         and column.dtype.itemsize == 8
     ):
-        return data  # float64 in either byte order: passed on as it is (IC-03 later)
+        # float64 in the other byte order: same values in native order, NaN/inf
+        # kept as for native float64 until IC-03.
+        out = data.copy(deep=False)
+        out[outcome] = column.to_numpy().astype(np.float64)
+        return out
     converted = _outcome_to_float64(column, owner=owner, name=outcome)
     # A converted column is never handed on with a missing or infinite value.
     # (A float64 column is passed on as it is; refusing its NaN/inf is IC-03.)
@@ -111,9 +117,16 @@ def _outcome_to_float64(column: pd.Series, *, owner: str, name: Hashable) -> np.
         raise TypeError(_dtype_message(owner, name, dtype, hint))
     if isinstance(dtype, np.dtype) and dtype.kind == "O":
         return _object_to_float64(column, owner=owner, name=name)
-    decoded = _decoded_arrow(column)
-    if decoded is not None:
-        return _outcome_to_float64(decoded, owner=owner, name=name)
+    if _is_encoded_arrow(dtype):
+        # Run-end or dictionary encoding, possibly nested: read the logical
+        # values as Python scalars and check each, as in an object column.
+        values = column.array.__arrow_array__().to_pylist()
+        return _object_to_float64(
+            pd.Series(values, index=column.index, dtype=object),
+            owner=owner,
+            name=name,
+            container=str(dtype),
+        )
     inner = _inner_dtype(dtype)
     kind = getattr(inner, "kind", "")
     if kind == "c":
@@ -130,29 +143,16 @@ def _outcome_to_float64(column: pd.Series, *, owner: str, name: Hashable) -> np.
     raise TypeError(_dtype_message(owner, name, dtype, to_numeric))
 
 
-def _decoded_arrow(column: pd.Series) -> Optional[pd.Series]:
-    """A run-end- or dictionary-encoded Arrow column decoded to its value type.
-
-    ``None`` for any other column. pandas reports ``numpy_dtype=object`` for an
-    encoded Arrow column, so it is decoded before it is classified.
-    """
+def _is_encoded_arrow(dtype: Any) -> bool:
+    """A run-end- or dictionary-encoded Arrow dtype (pandas reports numpy_dtype=object)."""
     arrow_dtype = getattr(pd, "ArrowDtype", None)  # pandas >= 1.5
-    if arrow_dtype is None or not isinstance(column.dtype, arrow_dtype):
-        return None
+    if arrow_dtype is None or not isinstance(dtype, arrow_dtype):
+        return False
     import pyarrow as pa  # present whenever an ArrowDtype column exists
-    import pyarrow.compute as pc
 
-    kind = column.dtype.pyarrow_dtype
+    kind = dtype.pyarrow_dtype
     is_ree = getattr(pa.types, "is_run_end_encoded", lambda _: False)(kind)
-    if not (is_ree or pa.types.is_dictionary(kind)):
-        return None
-    data = pa.chunked_array(pa.array(column.array))
-    if is_ree:
-        chunks = [pc.run_end_decode(chunk) for chunk in data.chunks]
-    else:
-        chunks = [chunk.dictionary_decode() for chunk in data.chunks]
-    decoded = pa.chunked_array(chunks, type=kind.value_type)
-    return pd.Series(pd.arrays.ArrowExtensionArray(decoded), index=column.index)
+    return bool(is_ree or pa.types.is_dictionary(kind))
 
 
 def _inner_dtype(dtype: Any) -> Any:
