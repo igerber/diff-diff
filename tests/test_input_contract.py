@@ -795,6 +795,11 @@ class TestWrapperDtypes:
         with pytest.raises(ValueError, match=_missing_error(count, marker)):
             check_inputs(_frame(values, object), owner="Est", outcome="y")
 
+    @pytest.mark.parametrize("values", [[2**53 + 1, "bad"], ["bad", 2**53 + 1]])
+    def test_non_numeric_wins_over_inexact_in_either_order(self, values):
+        with pytest.raises(TypeError, match="outcome column 'y' has dtype object"):
+            check_inputs(_frame(values, object), owner="Est", outcome="y")
+
     def test_sparse_missing_fill_is_refused(self):
         arr = pd.arrays.SparseArray([1.0, pd.NA, pd.NA], dtype=pd.SparseDtype("float64", pd.NA))
         with pytest.raises(ValueError, match=_missing_error(2, pd.NA)):

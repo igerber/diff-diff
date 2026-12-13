@@ -298,10 +298,19 @@ def _object_to_float64(
 ) -> np.ndarray:
     items = column.to_numpy(dtype=object)
     values = np.full(len(items), np.nan, dtype=np.float64)
+    inexact: Optional[ValueError] = None
     for position, item in enumerate(items):
-        value = _scalar_to_float(item, owner=owner, name=name, container=container)
+        try:
+            value = _scalar_to_float(item, owner=owner, name=name, container=container)
+        except ValueError as error:
+            # Keep scanning: a non-numeric value anywhere in the column takes
+            # precedence (IC-02 TypeError), whatever the row order.
+            inexact = inexact or error
+            continue
         if value is not None:
             values[position] = value
+    if inexact is not None:
+        raise inexact
     return values
 
 

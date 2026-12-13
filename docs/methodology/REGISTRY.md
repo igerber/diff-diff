@@ -5573,8 +5573,9 @@ per-side and comb chains.
   (off), and the `+1e-8` floor (rdbwselect.R:374-375).
 - **Deviation from R:** missing/non-numeric rows are dropped WITH a
   `UserWarning` naming the count (`fit()`), where R's `complete.cases`
-  filter drops silently (no-silent-failures policy). This covers rows with a
-  missing or infinite outcome, a missing or non-numeric running or covariate
+  filter drops missing rows silently (no-silent-failures policy); R's filter
+  keeps infinite values, which this port drops with the same warning. This
+  covers rows with a missing or infinite outcome, a missing or non-numeric running or covariate
   value, and (fuzzy) a missing or non-numeric take-up value. An outcome
   column that is not numeric is refused with `TypeError` before any row is
   dropped (input contract IC-02). A "missing outcome" here is a `NaN` in
@@ -5878,7 +5879,8 @@ reports the selected pair alongside `J_IMSE`, `J_MV`, the implied scale
 - **Note (missing rows warned; deviation from R):** rows with a missing or
   infinite outcome, or a missing or non-numeric running/covariate value, are
   dropped WITH a `UserWarning` reporting the count (R's `complete.cases` drops
-  silently) - the same contract as `RegressionDiscontinuity.fit()`. An outcome
+  missing rows silently and keeps infinite values) - the same contract as
+  `RegressionDiscontinuity.fit()`. An outcome
   column that is not numeric is refused with `TypeError` (input contract
   IC-02). The outcome rows dropped above are those with `NaN` or `+/-inf` in
   a dense 64-bit float outcome column (`float64` in either byte order, or a
