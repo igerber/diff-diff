@@ -789,8 +789,9 @@ class TestWrapperDtypes:
         ],
     )
     def test_missing_markers_in_object_columns_are_refused(self, values, count, marker):
-        # A float NaN is a value and passes (IC-03 is a later slice); None, pd.NA
-        # and pd.NaT mark a value missing and are refused.
+        # Every missing marker (None, pd.NA, pd.NaT, float NaN) is refused in an
+        # object column (IC-01). Only a dense 64-bit float column passes NaN on,
+        # and IC-03 governs that.
         with pytest.raises(ValueError, match=_missing_error(count, marker)):
             check_inputs(_frame(values, object), owner="Est", outcome="y")
 
