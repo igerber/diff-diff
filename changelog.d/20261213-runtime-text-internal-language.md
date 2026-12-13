@@ -22,7 +22,8 @@
   only. The guidance now names the designs that still raise: replicate
   weights, `lonely_psu='adjust'` with singleton strata, `trends_lin=True`
   under survey weighting on the event-study path (all `NotImplementedError`),
-  and a non-pweight `weight_type` (`ValueError`).
+  and a non-pweight `weight_type` or a zero weight on a retained unit
+  (`ValueError`).
 
 ### Testing
 - **Runtime-text guard**: `tests/test_runtime_text_internal_language.py`

@@ -1271,6 +1271,7 @@ class TestHADDispatch:
                 "Step-3 text must name each design that still raises "
                 "(replicate weights, lonely_psu='adjust' singleton strata)."
             )
+            assert "zero weight" in text, raw
             assert "notimplementederror" in text and "valueerror" in text, (
                 "Step-3 text must name the exceptions raised so agents can "
                 "match them in error-handling paths."

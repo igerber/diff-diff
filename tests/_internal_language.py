@@ -73,7 +73,7 @@ JARGON_PATTERNS: Tuple[Tuple[str, "re.Pattern[str]"], ...] = (
             + _VERSION
             + r"|at\s+(?:the\s+)?"
             + _VERSION
-            + r"(?:\.\d+)?(?:``|`)?(?=\s*[.,;:)]|\s+release))"
+            + r"(?:\.\d+)?(?:``|`)?(?=\s*[.,;:)]|\s+release|\s*$))"
         ),
     ),
     ("version default", re.compile(r"(?<![\d.])\b(?:the\s+)?\d+\.\d+\s+default\b")),

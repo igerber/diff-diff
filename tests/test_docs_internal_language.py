@@ -129,6 +129,7 @@ class TestPatterns:
             "propensity influence functions are a follow-up",
             "the fit-time keyword was removed at 4.0.",
             "(the alias was removed at 4.0)",
+            "this keyword was removed at 4.0",
             "planned for the Bootstrap + Survey Interaction phase",
             "Phase-3 configuration: covariates",
             "SpilloverDiD Wave-D GMM meat",
