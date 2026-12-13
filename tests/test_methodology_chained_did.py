@@ -281,9 +281,11 @@ def test_balanced_panel_equals_callaway_santanna_ipw_with_universal_base(covaria
     ).fit(data, "y", "id", "t", "g", covariates=covariates)
     references = {(g, g - 1) for g in (3, 4, 5)}
     for key, cell in chained.group_time_effects.items():
-        if key in references:
-            continue
         other = cs.group_time_effects[key]
+        if key in references:
+            assert cell["effect"] == 0 and other["effect"] == 0
+            assert np.isnan(cell["se"]) and np.isnan(other["se"])
+            continue
         np.testing.assert_allclose(cell["effect"], other["effect"], rtol=1e-12, atol=1e-12)
         np.testing.assert_allclose(cell["se"], other["se"], rtol=1e-12, atol=1e-12)
     np.testing.assert_allclose([chained.att, chained.se], [cs.att, cs.se], rtol=1e-12, atol=1e-12)

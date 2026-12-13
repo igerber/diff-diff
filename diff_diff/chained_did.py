@@ -12,7 +12,7 @@ from scipy.special import expit
 
 from diff_diff._base import BaseEstimator
 from diff_diff.aggregation import AggregationKit
-from diff_diff.chained_did_results import ChainedDiDResults
+from diff_diff.chained_did_results import _NO_OBSERVATION_REASONS, ChainedDiDResults
 from diff_diff.linalg import solve_logit
 from diff_diff.utils import ClusterArg, safe_inference, validate_cluster
 
@@ -151,7 +151,9 @@ class ChainedDiD(BaseEstimator):
     Notes
     -----
     Treatment is binary and absorbing with zero anticipation. Treatment
-    dates must be positive stored numeric dates; 0 denotes never treated.
+    dates must be stored numeric dates with a preceding date. Never-treated
+    units are marked 0 or +inf; 0 is refused when time labels go below 0.
+    Reference cells (g, g-1) have effect 0 and NaN inference.
     No optimal GMM weighting, survey weights or simultaneous bands are offered.
     Pairs need at least 20 observed units per arm and control effective sample
     size at least 20. Failed propensity fits exclude the affected pair.
@@ -210,6 +212,8 @@ class ChainedDiD(BaseEstimator):
         outcome, unit, time, first_treat : str
             Column names. Cohort membership is supplied, never inferred from
             missing outcomes. Every treated date requires a preceding date.
+            ``first_treat`` is 0 or +inf for never-treated units; use +inf
+            when time labels go below 0.
         covariates : list of str or None
             Complete static numeric covariates, with an automatically added
             intercept. Omit for unconditional differences in mean changes.
@@ -253,8 +257,17 @@ class ChainedDiD(BaseEstimator):
                 not is_numeric_dtype(data[col])
                 or is_complex_dtype(data[col])
                 or is_bool_dtype(data[col])
-                or not np.isfinite(data[col].to_numpy(dtype=float)).all()
             ):
+                raise ValueError(f"Column {col!r} must contain finite numeric values")
+            values = data[col].to_numpy(dtype=float)
+            # +inf is the documented never-treated marker (IC-15); no other column takes it.
+            allowed = np.isposinf(values) if col == first_treat else np.zeros(len(values), bool)
+            if not (np.isfinite(values) | allowed).all():
+                if col == first_treat:
+                    raise ValueError(
+                        f"Column {col!r} must contain finite numeric treatment dates, "
+                        "or 0 or +inf for never-treated units"
+                    )
                 raise ValueError(f"Column {col!r} must contain finite numeric values")
         if not is_numeric_dtype(data[outcome]) or is_complex_dtype(data[outcome]):
             raise ValueError("Outcomes must be numeric, with NaN allowed for missing values")
@@ -266,20 +279,29 @@ class ChainedDiD(BaseEstimator):
             raise ValueError("Cohort, covariates and cluster must be constant within each unit")
         registry = grouped[static].first()
         times = sorted(data[time].unique().tolist())
-        cohorts = sorted(registry[first_treat].unique().tolist())
+        # Interim per-estimator guard for IC-15 until the shared input boundary maps labels:
+        # 0 and +inf both mark never-treated units, and 0 is refused when it could also be
+        # an adoption date. Only cohort membership is normalised; the caller's frame and any
+        # cluster column (which may be the same column) keep their raw values.
+        raw_cohorts = registry[first_treat].to_numpy()
+        if (raw_cohorts == 0).any() and times[0] < 0:
+            raise ValueError(
+                f"Column {first_treat!r} uses 0 for never-treated units while time labels go "
+                "below 0, so 0 could also be an adoption date. Mark never-treated units with "
+                "+inf instead."
+            )
+        memberships = np.where(np.isposinf(raw_cohorts), 0, raw_cohorts)
+        cohorts = sorted(set(memberships.tolist()))
         if 0 not in cohorts or len(cohorts) < 2:
             raise ValueError("At least one treated cohort and never-treated controls are required")
         cohorts.remove(0)
-        if any(g <= 0 or g not in times or g == times[0] for g in cohorts):
-            raise ValueError(
-                "Each positive treatment date must be stored and have a preceding date"
-            )
+        if any(g not in times or g == times[0] for g in cohorts):
+            raise ValueError("Each treatment date must be a stored date with a preceding date")
         y = (
             data.pivot(index=unit, columns=time, values=outcome)
             .reindex(index=registry.index, columns=times)
             .to_numpy(dtype=float, na_value=np.nan)
         )
-        memberships = registry[first_treat].to_numpy()
         x = registry[covariates].to_numpy(dtype=float) if covariates else None
         n = len(registry)
         cells, influence, catalogue, link_info, ranks = {}, {}, [], [], {}
@@ -422,11 +444,7 @@ class ChainedDiD(BaseEstimator):
                         "pairs": used_epv,
                     }
                 influence[g, label] = contribution
-        rejected = [
-            row
-            for row in excluded_links
-            if row["reason"] not in ("no_treated_observations", "no_control_observations")
-        ]
+        rejected = [row for row in excluded_links if row["reason"] not in _NO_OBSERVATION_REASONS]
         if rejected:
             reasons = Counter(row["reason"] for row in rejected)
             message = (
@@ -501,8 +519,10 @@ class ChainedDiD(BaseEstimator):
         )
         covariance = result._covariance(result.influence_functions)
         result.vcov = covariance
-        for k, cell in enumerate(cells.values()):
-            cell["se"] = float(np.sqrt(covariance[k, k]))
+        references = {(g, times[times.index(g) - 1]) for g in cohorts}
+        for k, (key, cell) in enumerate(cells.items()):
+            # A reference cell is 0 by construction and carries no inference (as CallawaySantAnna).
+            cell["se"] = np.nan if key in references else float(np.sqrt(covariance[k, k]))
             cell["t_stat"], cell["p_value"], cell["conf_int"] = safe_inference(
                 cell["effect"], cell["se"], self.alpha
             )

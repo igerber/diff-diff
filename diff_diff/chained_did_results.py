@@ -8,24 +8,33 @@ import numpy as np
 import pandas as pd
 
 from diff_diff.aggregation import AggregationKit, AggregationMixin, AggregationResult
+from diff_diff.results import _get_significance_stars
 from diff_diff.results_base import (
     _SUMMARY_ALPHA_MESSAGE,
     BaseResults,
     EventStudyResults,
+    _coverage_pct,
     _require_fit_alpha,
 )
 from diff_diff.utils import safe_inference
 
+# Excluded-pair reasons that only record an unobserved pair; fit warnings and the summary
+# count every other reason as a rejection.
+_NO_OBSERVATION_REASONS = ("no_treated_observations", "no_control_observations")
 
-def _cell_table(rows, columns):
-    """Build a cell table whose ``skip_reason`` is None for estimable cells."""
-    table = pd.DataFrame(rows, columns=columns)
-    # pandas 3 infers a mixed str/None column as str and stores None as NaN. Object dtype
-    # keeps the documented None on every pandas version, matching the cell dictionaries.
-    table["skip_reason"] = pd.Series(
-        [row["skip_reason"] for row in rows], index=table.index, dtype=object
-    )
-    return table
+_CELL_COLUMNS = (
+    "group",
+    "time",
+    "effect",
+    "se",
+    "t_stat",
+    "p_value",
+    "conf_int_lower",
+    "conf_int_upper",
+    "n_treated",
+    "n_control",
+    "skip_reason",
+)
 
 
 @dataclass
@@ -132,8 +141,8 @@ class ChainedDiDResults(BaseResults, AggregationMixin):
         """Return constituent cell weights, including intended unavailable cells.
 
         ``level`` is ``'simple'`` or ``'event_study'``. Columns are ``label``,
-        ``group``, ``time``, ``weight`` and cell ``skip_reason`` (object dtype;
-        None when the cell is estimable). Unsupported cells keep their intended
+        ``group``, ``time``, ``weight`` and cell ``skip_reason`` (missing when
+        the cell is estimable; test with ``pd.isna``). Unsupported cells keep their intended
         weights; the corresponding summary remains unavailable. Mixed event rows
         exclude structural reference identities. The returned table is detached
         from the fitted results.
@@ -146,7 +155,7 @@ class ChainedDiDResults(BaseResults, AggregationMixin):
             }
         else:
             raise ValueError("level must be 'simple' or 'event_study'")
-        return _cell_table(
+        return pd.DataFrame(
             [
                 {
                     "label": label,
@@ -158,7 +167,7 @@ class ChainedDiDResults(BaseResults, AggregationMixin):
                 for label, keys in summaries.items()
                 for (g, t), weight in zip(keys, self._cell_weights(keys))
             ],
-            ["label", "group", "time", "weight", "skip_reason"],
+            columns=["label", "group", "time", "weight", "skip_reason"],
         )
 
     def _overall(self):
@@ -228,59 +237,117 @@ class ChainedDiDResults(BaseResults, AggregationMixin):
         )
 
     def summary(self, alpha: Optional[float] = None) -> str:
-        """Describe the fixed fit-time target and pointwise inference."""
-        _require_fit_alpha(alpha, self.alpha, message=_SUMMARY_ALPHA_MESSAGE)
-        return (
-            f"Chained DiD (identity GMM, PT-post, never-treated controls)\n"
-            f"ATT: {self.att:.6g}, SE: {self.se:.6g}, units: {self.n_units}\n"
-            f"Pointwise normal intervals, alpha={self.alpha}; no attrition correction."
+        """Format the fit-time results.
+
+        Parameters
+        ----------
+        alpha : float, optional
+            Accepted for signature uniformity. A value different from the
+            fit-time ``alpha`` raises ValueError; re-fit at the desired alpha.
+
+        Returns
+        -------
+        str
+            Formatted summary.
+        """
+        alpha = _require_fit_alpha(alpha, self.alpha, message=_SUMMARY_ALPHA_MESSAGE)
+        excluded = [
+            row
+            for row in self.diagnostics.get("excluded_links", [])
+            if row["reason"] not in _NO_OBSERVATION_REASONS
+        ]
+        rule = "-" * 85
+        lines = [
+            "=" * 85,
+            "Chained Difference-in-Differences Results (experimental)".center(85),
+            "=" * 85,
+            "",
+            f"{'Observed outcomes:':<30} {self.n_obs:>10}",
+            f"{'Units:':<30} {self.n_units:>10}",
+            f"{'Treatment cohorts:':<30} {len(self.groups):>10}",
+            f"{'Time periods:':<30} {len(self.time_periods):>10}",
+            f"{'Control group:':<30} {'never_treated':>10}",
+            f"{'Weighting:':<30} {'identity GMM':>10}",
+            f"{'Excluded pairs:':<30} {len(excluded):>10}",
+        ]
+        if self.cluster_name is not None:
+            lines.append(
+                f"{'Clusters (' + str(self.cluster_name) + '):':<30} {self.n_clusters:>10}"
+            )
+        lines.extend(
+            [
+                "",
+                rule,
+                "Overall Average Treatment Effect on the Treated".center(85),
+                rule,
+                f"{'Parameter':<15} {'Estimate':>12} {'Std. Err.':>12} {'t-stat':>10} "
+                f"{'P>|t|':>10} {'Sig.':>6}",
+                rule,
+                f"{'ATT':<15} {self.att:>12.4f} {self.se:>12.4f} {self.t_stat:>10.3f} "
+                f"{self.p_value:>10.4f} {_get_significance_stars(self.p_value):>6}",
+                rule,
+                "",
+                f"{_coverage_pct(alpha)}% Confidence Interval: "
+                f"[{self.conf_int[0]:.4f}, {self.conf_int[1]:.4f}]",
+                "",
+                rule,
+                "Group-Time Effects".center(85),
+                rule,
+                f"{'Cohort':>8} {'Time':>8} {'Estimate':>12} {'Std. Err.':>12} {'P>|t|':>10} "
+                f"{'Sig.':>5}  {'Note'}",
+                rule,
+            ]
         )
+        for (g, t), cell in self.group_time_effects.items():
+            lines.append(
+                f"{str(g):>8} {str(t):>8} {cell['effect']:>12.4f} {cell['se']:>12.4f} "
+                f"{cell['p_value']:>10.4f} {_get_significance_stars(cell['p_value']):>5}  "
+                f"{cell['skip_reason'] or ''}".rstrip()
+            )
+        lines.extend(
+            [
+                rule,
+                "Reference cells (g, g-1) are 0 by construction and carry no inference.",
+                "Pre-reference cells are direct comparisons; PT-post is maintained.",
+                "Signif. codes: '***' 0.001, '**' 0.01, '*' 0.05, '.' 0.1",
+                "=" * 85,
+            ]
+        )
+        return "\n".join(lines)
 
     def print_summary(self) -> None:
         """Print the fit-time summary."""
         print(self.summary())
 
+    def _cell_records(self):
+        return [
+            {
+                "group": g,
+                "time": t,
+                "effect": cell["effect"],
+                "se": cell["se"],
+                "t_stat": cell["t_stat"],
+                "p_value": cell["p_value"],
+                "conf_int_lower": cell["conf_int"][0],
+                "conf_int_upper": cell["conf_int"][1],
+                "n_treated": cell["n_treated"],
+                "n_control": cell["n_control"],
+                "skip_reason": cell["skip_reason"],
+            }
+            for (g, t), cell in self.group_time_effects.items()
+        ]
+
     def to_dataframe(self, level: str = "group_time") -> pd.DataFrame:
         """Return per-cell records or the canonical aggregate table.
 
-        The per-cell ``skip_reason`` column has object dtype and holds None for
-        an estimable cell on every supported pandas version.
+        The per-cell ``skip_reason`` column is missing for an estimable cell
+        (test with ``pd.isna``).
         """
         if level in self._AGGREGATE_SUPPORTED:
             return self.aggregate(level).to_dataframe()
         if level != "group_time":
             raise ValueError("level must be 'group_time', 'simple' or 'event_study'")
-        return _cell_table(
-            [
-                {
-                    "group": g,
-                    "time": t,
-                    "effect": cell["effect"],
-                    "se": cell["se"],
-                    "t_stat": cell["t_stat"],
-                    "p_value": cell["p_value"],
-                    "conf_int_lower": cell["conf_int"][0],
-                    "conf_int_upper": cell["conf_int"][1],
-                    "n_treated": cell["n_treated"],
-                    "n_control": cell["n_control"],
-                    "skip_reason": cell["skip_reason"],
-                }
-                for (g, t), cell in self.group_time_effects.items()
-            ],
-            [
-                "group",
-                "time",
-                "effect",
-                "se",
-                "t_stat",
-                "p_value",
-                "conf_int_lower",
-                "conf_int_upper",
-                "n_treated",
-                "n_control",
-                "skip_reason",
-            ],
-        )
+        return pd.DataFrame(self._cell_records(), columns=list(_CELL_COLUMNS))
 
     def to_dict(self) -> Dict[str, Any]:
         """Serialise canonical inference and explicit cell support.
@@ -306,7 +373,7 @@ class ChainedDiDResults(BaseResults, AggregationMixin):
                 {"group": g, "time": t, **copy.deepcopy(diag)}
                 for (g, t), diag in (self.epv_diagnostics or {}).items()
             ],
-            "group_time_effects": self.to_dataframe().to_dict(orient="records"),
+            "group_time_effects": self._cell_records(),
             "vcov_index": self.vcov_index,
             "vcov": self.vcov.tolist() if self.vcov is not None else None,
             "diagnostics": copy.deepcopy(self.diagnostics),
