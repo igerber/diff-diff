@@ -20,7 +20,8 @@
 - `plot_pretrends_power` draws the target-power line at the target of the
   curve or result it is given (it drew 80% for a curve planned at another
   target unless `target_power` was passed again); 0.80 remains the default
-  for raw values and DataFrames.
+  for raw values and DataFrames. Given a single `PreTrendsPowerResults`, it
+  now also draws that result's evaluated power at its violation magnitude.
 
 ### Internal
 - **Design-stage benchmarks name their checks**: the pass/fail conditions of

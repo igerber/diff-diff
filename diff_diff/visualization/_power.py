@@ -451,6 +451,8 @@ def plot_pretrends_power(
     # Counted power (declared treated units) is a step function: its points
     # are shown without a joining line and the MDV is not interpolated.
     counted = False
+    # A single result's own evaluated (M, power), drawn as one point.
+    point = None
     # Extract data from results if provided
     if results is not None:
         if isinstance(results, pd.DataFrame):
@@ -476,6 +478,8 @@ def plot_pretrends_power(
         elif hasattr(results, "mdv") and hasattr(results, "power"):
             # Single PreTrendsPowerResults
             counted = getattr(results, "planned_intervals", None) is not None
+            if np.isfinite(results.power) and np.isfinite(results.violation_magnitude):
+                point = (abs(float(results.violation_magnitude)), float(results.power))
             if mdv is None:
                 mdv = results.mdv
             if target_power is None:
@@ -510,6 +514,7 @@ def plot_pretrends_power(
             show_grid=show_grid,
             show=show,
             counted=counted,
+            point=point,
         )
 
     return _render_pretrends_power_mpl(
@@ -531,6 +536,7 @@ def plot_pretrends_power(
         ax=ax,
         show=show,
         counted=counted,
+        point=point,
     )
 
 
@@ -554,6 +560,7 @@ def _render_pretrends_power_mpl(
     ax,
     show,
     counted=False,
+    point=None,
 ):
     """Render pre-trends power curve with matplotlib."""
     from diff_diff.visualization._common import _require_matplotlib
@@ -570,6 +577,15 @@ def _render_pretrends_power_mpl(
         ax.plot(M_values, powers, color=color, linestyle="none", marker="o", label="Power")
     elif powers is not None:
         ax.plot(M_values, powers, color=color, linewidth=linewidth, label="Power")
+    if point is not None:
+        ax.plot(
+            [point[0]],
+            [point[1]],
+            color=color,
+            linestyle="none",
+            marker="o",
+            label=f"Power at M ({point[1]:.0%})",
+        )
 
     # Add target power line
     if show_target_line:
@@ -638,6 +654,7 @@ def _render_pretrends_power_plotly(
     show_grid,
     show,
     counted=False,
+    point=None,
 ):
     """Render pre-trends power curve with plotly."""
     from diff_diff.visualization._common import _plotly_default_layout, _require_plotly
@@ -654,6 +671,17 @@ def _render_pretrends_power_plotly(
                 mode="markers" if counted else "lines",
                 line=dict(color=color, width=linewidth),
                 name="Power",
+            )
+        )
+
+    if point is not None:
+        fig.add_trace(
+            go.Scatter(
+                x=[point[0]],
+                y=[point[1]],
+                mode="markers",
+                marker=dict(color=color),
+                name=f"Power at M ({point[1]:.0%})",
             )
         )
 

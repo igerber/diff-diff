@@ -598,6 +598,19 @@ class TestCountedPlanning:
         ax = plot_pretrends_power(tiny, show=False)
         assert "MDV = 4e-05" in ax.get_legend_handles_labels()[1]
         plt.close(ax.get_figure())
+        # A single fit shows its own evaluated power as a point.
+        ax = plot_pretrends_power(scaled, show=False)
+        (dot,) = [ln for ln in ax.lines if ln.get_marker() == "o"]
+        assert list(dot.get_xdata()) == [scaled.violation_magnitude]
+        assert list(dot.get_ydata()) == [scaled.power]
+        plt.close(ax.get_figure())
+        try:
+            import plotly  # noqa: F401
+        except ImportError:
+            pass
+        else:
+            fig = plot_pretrends_power(scaled, backend="plotly", show=False)
+            assert [t.y[0] for t in fig.data if t.mode == "markers"] == [scaled.power]
         tiny_curve = dataclasses.replace(curve, mdv=4e-05, M_values=curve.M_values * 1e-4)
         assert "4e-05" in tiny_curve.summary() and "0.0000 " not in tiny_curve.summary()
         assert "mdv=4e-05" in repr(tiny_curve)
