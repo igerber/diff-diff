@@ -245,14 +245,30 @@ Windows drop `--features` entirely.
 If this step fails, the Rust extension was likely still built successfully by pip
 in step 5. Report it and continue — this is not an error.
 
-### 7. Report
+### 7. Open the session, or report the line
 
-Print:
+Try to open the worktree as a session in AgentSpire:
 
+```bash
+"$HOME/.agentspire/bin/agentspire" new-session \
+  --dir "$WORKTREE_PATH" \
+  --start-line 'source .venv/bin/activate && claude' \
+  --name "<name>"
 ```
-Worktree ready: $WORKTREE_PATH
-Branch: <branch>
 
-To start working:
-  cd $WORKTREE_PATH && source .venv/bin/activate && claude
-```
+- Exit 0: report what it printed (the session was opened, or AgentSpire is asking the
+  user to confirm it in its window), then:
+  ```
+  Worktree ready: $WORKTREE_PATH
+  Branch: <branch>
+  ```
+- Any other exit, or the command is not there: say so in one line, and print the line
+  to paste, as before, with the path quoted for the shell (`printf '%q' "$WORKTREE_PATH"`)
+  so that a path with spaces still works:
+  ```
+  Worktree ready: $WORKTREE_PATH
+  Branch: <branch>
+
+  To start working:
+    cd -- <quoted path> && source .venv/bin/activate && claude
+  ```

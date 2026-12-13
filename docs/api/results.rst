@@ -59,15 +59,16 @@ Results from SyntheticDiD estimation.
 Results-contract foundations
 ----------------------------
 
-Shared bases introduced by the 4.0 API-unification program.
-``BaseResults`` is the estimator-results base;
+Shared result bases. ``BaseResults`` is the estimator-results base;
 ``Diagnostic`` marks diagnostic result containers (which carry no
 inference row); ``EventStudyResults`` is the unified per-event-time
-representation. The removed ``MultiPeriodDiDResults.period_effects`` dict has
-no successor attribute (its planned compatibility view, ledger M-016, was
-retired at 4.0): ``EventStudyResults.to_dataframe()`` - one row per
-``event_time``, reference row included - and the columnar arrays are the
-per-period route.
+representation. Per-period effects are read from
+``EventStudyResults.to_dataframe()`` - one row per ``event_time``, reference
+row included - or from the columnar arrays.
+
+.. versionchanged:: 4.0
+   ``MultiPeriodDiDResults.period_effects`` was removed with no successor
+   attribute; use ``EventStudyResults.to_dataframe()``.
 
 .. autoclass:: diff_diff.BaseResults
    :no-index:

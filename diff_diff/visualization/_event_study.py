@@ -888,7 +888,9 @@ def _extract_plot_data(
                 # [e=-k, -1] carries anticipated TREATMENT effects
                 # (REGISTRY contract; HonestDiD/pretrends apply the same
                 # boundary), so pre-shading covers e < -k only.
-                _post_start = -int(surface.anticipation or 0)
+                from diff_diff.results_base import event_time_post_start
+
+                _post_start = event_time_post_start(surface)
                 derived_pre = [p for p in periods if p < _post_start]
                 derived_post = [p for p in periods if p >= _post_start]
             elif surface.post_periods is not None:
@@ -1104,7 +1106,9 @@ def _extract_plot_data(
         # Anticipation-aware split, mirroring the container branch: with
         # anticipation=k the window [e=-k, -1] carries anticipated
         # treatment effects, so pre-shading covers e < -k only.
-        _post_start = -int(getattr(results, "anticipation", 0) or 0)
+        from diff_diff.results_base import event_time_post_start
+
+        _post_start = event_time_post_start(results)
         if pre_periods is None:
             pre_periods = [p for p in periods if p < _post_start]
 

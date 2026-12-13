@@ -109,6 +109,13 @@ The documentation site's information architecture is machine-enforced; a red
    autosummary entry in `docs/api/index.rst`, else `:class:` cross-references
    to it render as dead text.
 
+Published `.rst` pages describe current behaviour only: no plan ledger ids,
+milestone or PR names, pointers to unpublished files (`TODO.md`, `DEFERRED.md`,
+paper reviews) or "queued / follow-up" promises; version history a reader needs
+goes in a `.. versionchanged::` box (CI-enforced by
+`tests/test_docs_internal_language.py` on the `.rst` source; text that autodoc
+renders from docstrings is not scanned; patterns in `tests/_internal_language.py`).
+
 ### Changelog fragments (CI-enforced by `tests/test_changelog_fragments.py`)
 
 Release notes are per-PR fragment files under `changelog.d/` so that parallel
@@ -382,3 +389,33 @@ same PR. Incremental fixes across review rounds are how a pattern bug survives:
 each round looks resolved, and the next reviewer finds the sibling you missed.
 If the same class of finding comes back a third time, stop patching sites and
 name the invariant instead.
+
+## AI review: what blocks a merge
+
+The AI reviewer's overall verdict is not the gate. Every P0 and P1 finding gets a ruling:
+
+1. **Verify it.** A claimed wrong result is reproduced by running it. A finding that does
+   not reproduce is closed with the evidence.
+2. **Tracked and loud:** a P1 does not block, whether the PR causes it or it is
+   pre-existing, when the affected path warns or raises and a `TODO.md` row with
+   Priority `High` names the location and the condition. The message names the condition
+   and says the result may be wrong or is not computed; it fires on the affected inputs;
+   a test asserts it. That test runs in the default CI suite (not marked `slow`, not
+   skipped), and the ruling checks that it passed on the PR head. Never for a
+   P0, data corruption or a security issue; adding the warning or error and the row is
+   often the cheapest fix of a P1.
+3. **Otherwise, caused, worsened, relied on, taught or pinned by the PR:** fixed in the
+   PR. This rule comes before 4 and 5. It covers a PR that turns an error into a silent
+   wrong answer, adds support for an input and gets it wrong, or documents something as
+   handled that is not, whatever the input contract says about that input.
+4. **Otherwise, input the contract refuses, leaves out or does not name, or a small
+   discrepancy that needs a constructed input:** does not block. Fixed if cheap,
+   otherwise a `TODO.md` row.
+5. **Otherwise, pre-existing** (reproduces on main; the PR does not touch it): does not
+   block. It gets a `TODO.md` row before the merge, Priority `High` when it is a wrong
+   result, or a supported fit that fails, on ordinary data.
+6. **Unclear which applies:** the maintainer decides.
+
+A PR is ready when every P0/P1 finding has a ruling and none under 3 is open. How the
+reviewer grades a diff is in `.github/codex/prompts/pr_review.md`; which input the
+library answers for is in `docs/input-contract.md`.

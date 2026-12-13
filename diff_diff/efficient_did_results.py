@@ -49,15 +49,20 @@ class HausmanPretestResult:
     p_value: float
     """Chi-squared p-value."""
     df: int
-    """Degrees of freedom (effective rank of V)."""
+    """Degrees of freedom: the effective rank of V, the covariance of the
+    event-study contrast. At most the number of post-treatment horizons; smaller
+    when the contrasts at several horizons are linearly dependent or zero."""
     reject: bool
     """True if p_value < alpha."""
     alpha: float
     """Significance level used."""
     att_all: float
-    """Overall ATT under PT-All."""
+    """Overall ATT of the PT-All fit, over every cohort that fit estimates. Not
+    restricted to the common cells: the statistic and ``gt_details`` compare only
+    the group-time cells both fits estimate, which can exclude a cohort here."""
     att_post: float
-    """Overall ATT under PT-Post."""
+    """Overall ATT of the PT-Post fit, over every cohort that fit estimates (see
+    ``att_all``)."""
     recommendation: str
     """``"pt_all"`` if fail to reject, ``"pt_post"`` if reject, ``"inconclusive"`` if test unavailable."""
     gt_details: Optional[pd.DataFrame] = None
@@ -180,7 +185,17 @@ class EfficientDiDResults(BaseResults, AggregationMixin):
     group_effects : dict, optional
         ``{group: effect_dict}``
     efficient_weights : dict, optional
-        ``{(g, t): ndarray}`` — diagnostic: weight vector per target.
+        ``{(g, t): ndarray}`` — diagnostic: weight vector per target. Under
+        PT-All the first entry is the weight on the never-treated moment (the
+        long difference-in-differences against the first period) and the
+        rest follow the finite comparison cohorts in ascending order, each
+        with its baselines in ascending order; a cell with one entry is
+        just-identified. This layout holds for fits made from the release
+        that introduced the single never-treated moment on; a result saved by
+        an earlier release keeps its longer vector (one never-treated entry
+        per baseline) and its old inference, since post-fit ``aggregate()``
+        recomputes from the stored influence functions. Refit to pick up the
+        corrections.
     omega_condition_numbers : dict, optional
         ``{(g, t): float}`` — diagnostic: Omega* condition numbers.
     cluster_name : str or None

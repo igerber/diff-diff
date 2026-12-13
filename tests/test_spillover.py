@@ -3377,7 +3377,9 @@ class TestSpilloverDiDEventStudyAPI:
 
 
 class TestSpilloverDiDEventStudyReferencePeriod:
-    """Reference period mirrors TwoStageDiD: ref = -1 - anticipation."""
+    """Reference period is -1 on the anticipation-adjusted clock (event time
+    measured from g - anticipation), i.e. calendar g - 1 - anticipation, the
+    period TwoStageDiD omits (it labels it -1 - anticipation)."""
 
     def test_reference_period_default_anticipation(self):
         df = generate_butts_staggered_dgp(seed=42)
@@ -3387,7 +3389,28 @@ class TestSpilloverDiDEventStudyReferencePeriod:
     def test_reference_period_with_anticipation_shifts(self):
         df = generate_butts_staggered_dgp(seed=42)
         res = _fit_event_study(df, horizon_max=4, anticipation=2)
-        assert res.reference_period == -3
+        assert res.reference_period == -1
+
+    def test_anticipation_equals_shifted_onsets(self):
+        """anticipation=a is the same fit as anticipation=0 with every onset
+        moved a periods earlier, reference row included. A reference of
+        -1 - anticipation on the adjusted clock (the old convention) shifted
+        the reference twice and broke this."""
+        # Move the time axis up one period first, so no shifted onset becomes
+        # 0 (which first_treat reads as never-treated).
+        df = generate_butts_staggered_dgp(seed=7)
+        df["time"] = df["time"] + 1
+        df["first_treat"] = df["first_treat"] + 1
+        shifted = df.copy()
+        shifted["first_treat"] = shifted["first_treat"] - 1
+        r1 = _fit_event_study(df, horizon_max=3, anticipation=1)
+        r0 = _fit_event_study(shifted, horizon_max=3, anticipation=0)
+        assert r1.reference_period == r0.reference_period == -1
+        assert r1.att == pytest.approx(r0.att, rel=1e-12, abs=1e-14)
+        assert r1.se == pytest.approx(r0.se, rel=1e-10)
+        pd.testing.assert_frame_equal(
+            r1.spillover_effects, r0.spillover_effects, check_exact=False, rtol=1e-10
+        )
 
     def test_reference_row_appears_in_att_dynamic(self):
         df = generate_butts_staggered_dgp(seed=42)
@@ -3466,24 +3489,18 @@ class TestSpilloverDiDEventStudyValidation:
         with pytest.raises(ValueError, match="non-negative integer"):
             est.fit(df, outcome="y", unit="unit", time="time", first_treat="first_treat")
 
-    def test_ref_period_outside_window_raises(self):
+    def test_anticipation_with_horizon_max_one_fits(self):
+        """The reference (-1 on the adjusted clock) lies inside [-1, +1] for
+        any anticipation, so horizon_max=1 no longer conflicts with it."""
         df = generate_butts_staggered_dgp(seed=1)
-        est = SpilloverDiD(
-            rings=[0.0, 50.0, 200.0],
-            d_bar=200.0,
-            conley_coords=("lat", "lon"),
-            event_study=True,
-            horizon_max=1,
-            anticipation=2,  # ref=-3 outside [-1,+1]
-        )
-        with pytest.raises(ValueError, match="falls outside the binning window"):
-            est.fit(df, outcome="y", unit="unit", time="time", first_treat="first_treat")
+        res = _fit_event_study(df, horizon_max=1, anticipation=2)
+        assert res.reference_period == -1
 
     def test_horizon_max_none_with_anticipation_works(self):
         df = generate_butts_staggered_dgp(seed=1)
-        # horizon_max=None auto-detects H; ref=-3 with anticipation=2 always fits.
+        # horizon_max=None auto-detects H; the reference is -1 for any anticipation.
         res = _fit_event_study(df, horizon_max=None, anticipation=2)
-        assert res.reference_period == -3
+        assert res.reference_period == -1
 
     def test_horizon_max_zero_with_event_study_raises(self):
         """PR #456 R5 P1: horizon_max=0 is rejected under event_study=True
@@ -9110,3 +9127,194 @@ class TestSummaryAlphaContract:
         with pytest.raises(ValueError, match="never recomputes"):
             result.summary(alpha=0.10)
         assert result.summary(alpha=result.alpha) == result.summary()
+
+
+class TestSpilloverDiDRowOrderInvariance:
+    """The GMM sandwich's stage-1 FE basis includes an intercept, so it spans
+    the full two-way FE space whichever unit and period appear first. Without
+    it, moving unit C's rows to the front changed the default CR1 SE on this
+    panel from 0.882 to 0.588."""
+
+    @staticmethod
+    def _panel() -> pd.DataFrame:
+        rows = []
+        for u, x, (y0, y1) in [
+            ("A", 0.0, (0.0, 5.0)),
+            ("B", 1.0, (0.0, 2.0)),
+            ("C", 20.0, (0.0, 2.0)),
+            ("D", 30.0, (0.0, 0.0)),
+        ]:
+            for t, y in ((0, y0), (1, y1)):
+                rows.append(
+                    {
+                        "unit": u,
+                        "time": t,
+                        "x": x,
+                        "y0": 0.0,
+                        "D": int(u == "A" and t == 1),
+                        "out": y,
+                        "w": 1.0,
+                    }
+                )
+        return pd.DataFrame(rows)
+
+    @staticmethod
+    def _fit(df, survey=False, **kw):
+        est = SpilloverDiD(
+            rings=[0.0, 2.0], conley_coords=("x", "y0"), conley_metric="euclidean", **kw
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return est.fit(
+                df,
+                outcome="out",
+                unit="unit",
+                time="time",
+                treatment="D",
+                survey_design=SurveyDesign(weights="w", psu="unit") if survey else None,
+            )
+
+    @pytest.mark.parametrize(
+        "kw, survey, expected_se",
+        [
+            ({}, False, 0.8819171036881969),  # CR1 at unit
+            ({"cluster": False}, False, 0.5773502691896258),  # HC1
+            ({}, True, 0.816496580927726),  # Binder, unit PSUs
+            ({"vcov_type": "conley", "conley_cutoff_km": 5.0, "conley_lag_cutoff": 1}, False, None),
+        ],
+    )
+    def test_se_invariant_to_row_order(self, kw, survey, expected_se):
+        df = self._panel()
+        moved = pd.concat([df[df.unit == "C"], df[df.unit != "C"]], ignore_index=True)
+        shuffled = df.sample(frac=1, random_state=11).reset_index(drop=True)
+        base = self._fit(df, survey, **kw)
+        assert base.att == pytest.approx(4.0, abs=1e-12)
+        if expected_se is not None:
+            assert base.se == pytest.approx(expected_se, rel=1e-10)
+        for other in (moved, shuffled):
+            r = self._fit(other, survey, **kw)
+            assert r.att == pytest.approx(base.att, abs=1e-12)
+            assert r.se == pytest.approx(base.se, rel=1e-10)
+
+    def test_butts_dgp_shuffle_conley_with_lags(self):
+        df = _make_butts_2period_dgp(seed=42)
+        shuffled = df.sample(frac=1, random_state=3).reset_index(drop=True)
+        ses = []
+        for d in (df, shuffled):
+            est = SpilloverDiD(
+                rings=[0.0, 100.0],
+                conley_coords=("lat", "lon"),
+                vcov_type="conley",
+                conley_cutoff_km=200.0,
+                conley_lag_cutoff=1,
+            )
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                r = est.fit(d, outcome="y", unit="unit", time="time", treatment="D")
+            ses.append(r.se)
+        assert np.isfinite(ses[0])
+        assert ses[1] == pytest.approx(ses[0], rel=1e-10)
+
+
+class TestSpilloverDiDNoTreatedInStage2:
+    """When anticipation removes every treated unit's untreated rows, stage 2
+    has no treated row; fit() raises an identification error instead of an
+    internal numpy error. horizon_max=1 with anticipation=2 is newly accepted
+    under the -1 reference convention, so it is covered explicitly."""
+
+    @staticmethod
+    def _panel() -> pd.DataFrame:
+        rows = []
+        for u, x, ft in [("A", 0.0, 3), ("B", 0.5, 3), ("C", 500.0, np.inf), ("D", 600.0, np.inf)]:
+            for t in range(1, 6):
+                treated = bool(np.isfinite(ft) and t >= ft)
+                rows.append(
+                    {
+                        "unit": u,
+                        "time": t,
+                        "x": x,
+                        "y0": 0.0,
+                        "ft": ft,
+                        "D": int(treated),
+                        "out": float(t) + (2.0 if treated else 0.0) + 0.1 * ord(u),
+                    }
+                )
+        return pd.DataFrame(rows)
+
+    @pytest.mark.parametrize("horizon_max", [1, None])
+    @pytest.mark.parametrize("entry", ["first_treat", "treatment"])
+    def test_raises_identification_error(self, horizon_max, entry):
+        kw = {"first_treat": "ft"} if entry == "first_treat" else {"treatment": "D"}
+        est = SpilloverDiD(
+            rings=[0.0, 2.0],
+            conley_coords=("x", "y0"),
+            conley_metric="euclidean",
+            event_study=True,
+            anticipation=2,
+            horizon_max=horizon_max,
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            with pytest.raises(ValueError, match="No treated observation remains"):
+                est.fit(self._panel(), outcome="out", unit="unit", time="time", **kw)
+
+    def test_survey_fit_names_the_support_cause(self):
+        """All-positive survey weights: the error names the missing stage-1
+        support, not the survey subpopulation filter."""
+        df = self._panel()
+        df["w"] = 1.0
+        est = SpilloverDiD(
+            rings=[0.0, 2.0],
+            conley_coords=("x", "y0"),
+            conley_metric="euclidean",
+            event_study=True,
+            anticipation=2,
+            horizon_max=1,
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            with pytest.raises(ValueError, match="No treated observation remains"):
+                est.fit(
+                    df,
+                    outcome="out",
+                    unit="unit",
+                    time="time",
+                    first_treat="ft",
+                    survey_design=SurveyDesign(weights="w"),
+                )
+
+    def test_mixed_cause_names_the_subpopulation(self):
+        """Early adopter has no stage-1 support (anticipation); the later
+        adopter would support the fit but has zero survey weight. The error
+        names both remedies."""
+        rows = []
+        for u, x, ft in [("A", 0.0, 3), ("B", 0.5, 5), ("C", 500.0, np.inf), ("D", 600.0, np.inf)]:
+            for t in range(1, 6):
+                treated = bool(np.isfinite(ft) and t >= ft)
+                rows.append(
+                    {
+                        "unit": u,
+                        "time": t,
+                        "x": x,
+                        "y0": 0.0,
+                        "ft": ft,
+                        "out": float(t) + (2.0 if treated else 0.0) + 0.1 * ord(u),
+                        "w": 0.0 if u == "B" else 1.0,
+                    }
+                )
+        df = pd.DataFrame(rows)
+        est = SpilloverDiD(
+            rings=[0.0, 2.0], conley_coords=("x", "y0"), conley_metric="euclidean", anticipation=2
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            with pytest.raises(ValueError, match="No treated observation remains") as exc:
+                est.fit(
+                    df,
+                    outcome="out",
+                    unit="unit",
+                    time="time",
+                    first_treat="ft",
+                    survey_design=SurveyDesign(weights="w"),
+                )
+        assert "positive-weight sample" in str(exc.value)

@@ -24,6 +24,7 @@ from diff_diff.efficient_did_weights import (
     enumerate_valid_triples,
 )
 from diff_diff.survey import SurveyDesign
+from tests.conftest import assert_nan_inference
 
 # =============================================================================
 # Helpers
@@ -370,23 +371,149 @@ class TestOutputFormats:
 
 
 class TestNanInference:
-    """Test NaN propagation for undefined inference."""
+    """The single-moment cell and the defensive empty-pair branch."""
 
-    def test_nan_for_empty_pairs(self):
-        """When no valid pairs exist, ATT should be NaN with proper NaN inference."""
-        # Create a scenario with a single period (no pre-treatment baseline)
+    def test_two_period_panel_is_a_single_moment_with_full_inference(self):
+        """Two periods, adoption at 2: the only PT-All moment is the
+        never-treated one at period_1, which is also PT-Post's moment. The cell
+        is just-identified and carries a complete, finite inference quintet."""
         df = _make_simple_panel(n_periods=2, treat_period=2)
-        # Under PT-Post, baseline is g-1 = 1 = period_1, which IS the
-        # universal reference. The enumerate function skips period_1 as t_pre,
-        # so no valid pairs exist.
-        # Actually, under PT-Post, baseline = g - 1 = 1 and period_1 = 1.
-        # The valid pair would be (inf, 1), but period_1 is skipped.
-        # So we should get NaN for pre-treatment effects at least.
+        res_all = EfficientDiD(pt_assumption="all").fit(df, "y", "unit", "time", "first_treat")
+        res_post = EfficientDiD(pt_assumption="post").fit(df, "y", "unit", "time", "first_treat")
+        assert len(res_all.group_time_effects) == 1
+        ((key, cell),) = res_all.group_time_effects.items()
+        assert len(res_all.efficient_weights[key]) == 1
+        for field in ("effect", "se", "t_stat", "p_value"):
+            assert np.isfinite(cell[field]), field
+        assert all(np.isfinite(cell["conf_int"]))
+        assert cell["se"] > 0
+        ((_, post_cell),) = res_post.group_time_effects.items()
+        assert cell["effect"] == pytest.approx(post_cell["effect"], rel=1e-12)
+        assert cell["se"] == pytest.approx(post_cell["se"], rel=1e-12)
 
-        result = EfficientDiD(pt_assumption="all").fit(df, "y", "unit", "time", "first_treat")
-        # At minimum, all effects should have finite or NaN SE
-        for gt, d in result.group_time_effects.items():
-            assert np.isfinite(d["effect"]) or np.isnan(d["effect"])
+    def test_empty_pair_set_gives_nan_inference(self, monkeypatch):
+        """PT-All enumeration always returns the never-treated moment, so the
+        fit's empty-pair branch is defensive. Driven here by patching the
+        enumeration: the cell must be NaN in every field, never a zero SE."""
+        import diff_diff.efficient_did as ed_mod
+
+        monkeypatch.setattr(ed_mod, "enumerate_valid_triples", lambda *a, **k: [])
+        df = _make_simple_panel(n_periods=3, treat_period=2)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            res = EfficientDiD(pt_assumption="all").fit(df, "y", "unit", "time", "first_treat")
+        assert res.group_time_effects
+        for cell in res.group_time_effects.values():
+            assert np.isnan(cell["effect"])
+            assert np.isnan(cell["se"])
+            assert_nan_inference(cell)
+
+
+def _panel_with_cohorts(cohorts, n_periods=6, n_per_group=40, effect=2.0, seed=7):
+    """Balanced panel on periods 1..n_periods; ``cohorts`` lists first-treatment
+    periods (0 = never treated), ``n_per_group`` units each."""
+    rng = np.random.default_rng(seed)
+    rows = []
+    unit = 0
+    for g in cohorts:
+        for _ in range(n_per_group):
+            level = rng.normal()
+            for t in range(1, n_periods + 1):
+                y = level + 0.2 * t + rng.normal(0, 0.5)
+                if g > 0 and t >= g:
+                    y += effect
+                rows.append({"unit": unit, "time": t, "first_treat": g, "y": y})
+            unit += 1
+    return pd.DataFrame(rows)
+
+
+_KW = dict(outcome="y", unit="unit", time="time", first_treat="first_treat")
+
+
+class TestCohortWithoutPreTreatmentPeriod:
+    """A cohort with ``g - anticipation <= period_1`` has no untreated baseline:
+    ``Y_1`` is already a treated (or anticipating) outcome. PT-Post drops such a
+    cohort with a warning; PT-All used to estimate it silently, against a
+    baseline that was not one."""
+
+    @staticmethod
+    def _fit(df, assumption, **kwargs):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = EfficientDiD(pt_assumption=assumption, **kwargs).fit(df, **_KW)
+        return res, [str(w.message) for w in caught]
+
+    @pytest.mark.parametrize("assumption", ["all", "post"])
+    def test_cohort_treated_in_the_first_period_is_dropped_with_a_warning(self, assumption):
+        df = _panel_with_cohorts([1, 4, 0])
+        res, messages = self._fit(df, assumption)
+        assert any("Cohort g=1 dropped" in m for m in messages), messages
+        assert {int(g) for g, _ in res.group_time_effects} == {4}
+        # as under PT-Post, the cohort stays in the stored cohort list
+        assert sorted(int(g) for g in res.groups) == [1, 4]
+        assert np.isfinite(res.att) and abs(res.att - 2.0) < 0.3
+
+    def test_remaining_cohort_matches_a_fit_without_the_dropped_units(self):
+        """Without covariates or a survey design the dropped units touch nothing
+        but the cohort shares, which rescale Omega* uniformly."""
+        df = _panel_with_cohorts([1, 4, 0])
+        res, _ = self._fit(df, "all")
+        ref, messages = self._fit(df[df["first_treat"] != 1], "all")
+        assert not any("dropped" in m for m in messages)
+        assert set(res.group_time_effects) == set(ref.group_time_effects)
+        for key, cell in ref.group_time_effects.items():
+            assert res.group_time_effects[key]["effect"] == pytest.approx(cell["effect"], rel=1e-10)
+        assert res.att == pytest.approx(ref.att, rel=1e-10)
+
+    def test_anticipation_moves_the_boundary(self):
+        df = _panel_with_cohorts([2, 5, 0])
+        res0, messages0 = self._fit(df, "all")
+        assert not any("dropped" in m for m in messages0)
+        assert {int(g) for g, _ in res0.group_time_effects} == {2, 5}
+        res1, messages1 = self._fit(df, "all", anticipation=1)
+        assert any("Cohort g=2 dropped" in m for m in messages1), messages1
+        assert {int(g) for g, _ in res1.group_time_effects} == {5}
+
+    def test_hausman_pretest_compares_the_same_cohorts(self):
+        """With the cohort out of both fits the pretest equals the one on the
+        panel without its units; with PT-All still estimating it, the two sides
+        aggregate different cohorts."""
+        df = _panel_with_cohorts([1, 4, 0])
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            full = EfficientDiD.hausman_pretest(df, **_KW)
+            ref = EfficientDiD.hausman_pretest(df[df["first_treat"] != 1], **_KW)
+        assert np.isfinite(ref.statistic) and ref.df >= 1
+        assert full.df == ref.df
+        assert full.statistic == pytest.approx(ref.statistic, rel=1e-8)
+        assert full.att_all == pytest.approx(ref.att_all, rel=1e-10)
+
+    @pytest.mark.parametrize("assumption", ["all", "post"])
+    def test_every_cohort_dropped_raises(self, assumption):
+        df = _panel_with_cohorts([1, 0])
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            with pytest.raises(ValueError, match="Could not estimate any group-time effects"):
+                EfficientDiD(pt_assumption=assumption).fit(df, **_KW)
+
+    @pytest.mark.parametrize("assumption", ["all", "post"])
+    def test_unsigned_labels_fit_like_signed_ones(self, assumption):
+        """``uint64 - anticipation`` wraps around instead of going negative, which
+        bypassed every cohort-minus-anticipation guard and let an already
+        anticipating cohort serve as a comparison."""
+        df = _panel_with_cohorts([1, 4, 0])
+        unsigned = df.astype({"first_treat": np.uint64, "time": np.uint64})
+        signed, messages = self._fit(df, assumption, anticipation=2)
+        wrapped, messages_u = self._fit(unsigned, assumption, anticipation=2)
+        assert any("Cohort g=1 dropped" in m for m in messages)
+        assert sorted(m for m in messages_u if "dropped" in m) == sorted(
+            m for m in messages if "dropped" in m
+        )
+        assert wrapped.att == pytest.approx(signed.att, rel=1e-12)
+        assert wrapped.se == pytest.approx(signed.se, rel=1e-12)
+        assert {(int(g), int(t)) for g, t in wrapped.group_time_effects} == {
+            (int(g), int(t)) for g, t in signed.group_time_effects
+        }
 
 
 class TestPretreatment:
@@ -515,9 +642,10 @@ class TestOmegaRidge:
     def _duplicated_period_panel(n_units=120, seed=11):
         """Panel where period 3 duplicates period 2 exactly.
 
-        The never-treated moments for t_pre=2 and t_pre=3 become identical,
-        so every overidentified cell's Omega* is exactly singular
-        (cond > 1e12) WITHOUT being the all-zero matrix.
+        The same-cohort moments for t_pre=2 and t_pre=3 become identical
+        (the cohort adopts at 5, so both are valid baselines for it), so
+        every overidentified cell's Omega* is exactly singular (cond > 1e12)
+        WITHOUT being the all-zero matrix.
         """
         rng = np.random.default_rng(seed)
         n_periods = 6
@@ -738,7 +866,9 @@ class TestFusedConditionalPath:
                     if unit_weights is not None
                     else float(np.mean(scores))
                 )
-                out[(g, t)] = (att, scores - att)
+                # Eq 3.10 centring: (G_g / pi_g) ATT, not the scalar ATT.
+                scale = np.where(cohort_masks[g], 1.0 / cohort_fractions[g], 0.0)
+                out[(g, t)] = (att, scores - scale * att)
             return out
 
         df = self._cov_df()
@@ -893,7 +1023,10 @@ class TestFusedConditionalPath:
     def test_one_ulp_stability_conditional(self):
         """THE stability contract: a 1-ulp outcome perturbation moves
         per-cell and event-study ATTs and SEs by <= 1e-6 relative under the
-        default ridge (the legacy pseudoinverse path moves ~1e-4)."""
+        default ridge. (Without the ridge the same perturbation moved cells
+        by ~1e-4 on the moment set this contract was written for, which
+        stacked one never-treated moment per baseline, and moves them by
+        ~2e-8 on the current one.)"""
         df = self._cov_df()
         fit_kwargs = dict(covariates=["x1", "x2"])
         with warnings.catch_warnings():
@@ -1097,9 +1230,9 @@ class TestValidTriples:
 
     def test_pt_all_simple(self):
         """T=5, groups={3, inf}, target (3, 4), period_1=1.
-        Under PT-All: g'=inf with t_pre in {2,3,4,5} = 4 pairs,
+        Under PT-All: the one never-treated moment (inf, period_1),
         plus g'=3 (same-group) with t_pre in {2} (t_pre < g'=3) = 1 pair.
-        Total: 5 pairs."""
+        Total: 2 pairs."""
         pairs = enumerate_valid_triples(
             target_g=3,
             treatment_groups=[3],
@@ -1107,16 +1240,14 @@ class TestValidTriples:
             period_1=1,
             pt_assumption="all",
         )
-        expected = {(np.inf, 2), (np.inf, 3), (np.inf, 4), (np.inf, 5), (3, 2)}
-        actual = set(pairs)
-        assert actual == expected, f"Expected {expected}, got {actual}"
+        assert pairs == [(np.inf, 1), (3, 2)]
 
     def test_pt_all_staggered(self):
         """T=5, groups={3, 5, inf}, target (3, 4), period_1=1.
-        Under PT-All: g'=inf: t_pre in {2,3,4,5} = 4 pairs,
-        g'=5: t_pre in {2,3,4} (t_pre < 5) = 3 pairs,
-        g'=3: t_pre in {2} (t_pre < 3) = 1 pair.
-        Total: 8 pairs."""
+        Under PT-All: the one never-treated moment (inf, period_1),
+        g'=3: t_pre in {2} (t_pre < 3) = 1 pair,
+        g'=5: t_pre in {2,3,4} (t_pre < 5) = 3 pairs.
+        Total: 5 pairs."""
         pairs = enumerate_valid_triples(
             target_g=3,
             treatment_groups=[3, 5],
@@ -1124,18 +1255,7 @@ class TestValidTriples:
             period_1=1,
             pt_assumption="all",
         )
-        expected = {
-            (np.inf, 2),
-            (np.inf, 3),
-            (np.inf, 4),
-            (np.inf, 5),
-            (5, 2),
-            (5, 3),
-            (5, 4),
-            (3, 2),
-        }
-        actual = set(pairs)
-        assert actual == expected, f"Expected {expected}, got {actual}"
+        assert pairs == [(np.inf, 1), (3, 2), (5, 2), (5, 3), (5, 4)]
 
     def test_pt_post_single_pair(self):
         """PT-Post: only (inf, g-1)."""
@@ -1149,9 +1269,9 @@ class TestValidTriples:
         assert pairs == [(np.inf, 2)]
 
     def test_g2_has_valid_pairs_pt_all(self):
-        """When g=2, period_1=1, under PT-All: g'=inf gives t_pre in {2,3}
-        (no t_pre < g constraint), g'=2 has no valid t_pre (t_pre < 2, skip period_1).
-        So pairs should be non-empty."""
+        """When g=2, period_1=1, under PT-All: the never-treated moment
+        (inf, period_1) is always there, and g'=2 has no valid t_pre
+        (t_pre < 2, skip period_1). So the cell is just-identified."""
         pairs = enumerate_valid_triples(
             target_g=2,
             treatment_groups=[2],
@@ -1159,11 +1279,26 @@ class TestValidTriples:
             period_1=1,
             pt_assumption="all",
         )
-        # g'=inf: t_pre in {2, 3} (no constraint other than != period_1)
-        # g'=2: t_pre must be < 2 and != 1 -> empty
-        expected = {(np.inf, 2), (np.inf, 3)}
-        actual = set(pairs)
-        assert actual == expected, f"Expected {expected}, got {actual}"
+        assert pairs == [(np.inf, 1)]
+
+    def test_one_moment_placebo_cell_is_not_pt_post(self):
+        """Periods 1 to 3, adoption at 3. Under PT-All the placebo cell (3, 2)
+        keeps only the never-treated moment (the self-pair is dropped) and
+        compares period 2 with period 1; PT-Post's baseline for cohort 3 is
+        period 2, so its placebo there is 0. A one-entry weight vector therefore
+        does not by itself mean the cell equals PT-Post."""
+        df = _panel_with_cohorts([3, 0], n_periods=3, n_per_group=60, seed=3)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            fit_all = EfficientDiD(pt_assumption="all").fit(df, **_KW)
+            fit_post = EfficientDiD(pt_assumption="post").fit(df, **_KW)
+        assert len(fit_all.efficient_weights[(3, 2)]) == 1
+        placebo_all = fit_all.group_time_effects[(3, 2)]["effect"]
+        placebo_post = fit_post.group_time_effects[(3, 2)]["effect"]
+        assert placebo_post == 0.0
+        assert abs(placebo_all) > 0.05
+        # the post-treatment cell has a second moment (cohort 3 at baseline 2)
+        assert len(fit_all.efficient_weights[(3, 3)]) == 2
 
     def test_anticipation(self):
         """Anticipation shifts effective treatment boundary."""
@@ -1185,11 +1320,119 @@ class TestValidTriples:
         )
         # With anticipation=1, effective treatment is at g-1=3
         # so fewer pre-treatment baselines available
-        assert len(pairs_ant1) <= len(pairs_no_ant)
+        assert pairs_no_ant == [(np.inf, 1), (4, 2), (4, 3)]
+        assert pairs_ant1 == [(np.inf, 1), (4, 2)]
+
+    @pytest.mark.parametrize("anticipation", [0, 1, 2])
+    @pytest.mark.parametrize("groups", [[3], [3, 5], [2, 4, 6], [2.5, 4.0]])
+    def test_pt_all_pair_set_contract(self, groups, anticipation):
+        """PT-All stacks ONE never-treated moment, at period_1 and first, then
+        each finite cohort with every baseline strictly between period_1 and
+        its own (anticipation-adjusted) treatment start. Eq 3.12 is exact for
+        that set and for no set with a never-treated pair at another baseline."""
+        periods = [1, 2, 3, 4, 5, 6, 7]
+        for target in groups:
+            pairs = enumerate_valid_triples(
+                target_g=target,
+                treatment_groups=groups,
+                time_periods=periods,
+                period_1=1,
+                pt_assumption="all",
+                anticipation=anticipation,
+            )
+            assert pairs[0] == (np.inf, 1)
+            assert sum(np.isinf(gp) for gp, _ in pairs) == 1
+            finite = pairs[1:]
+            assert len(set(finite)) == len(finite)
+            assert set(finite) == {
+                (gp, s) for gp in groups for s in periods if 1 < s < gp - anticipation
+            }
+
+    @pytest.mark.parametrize("anticipation", [0, 1])
+    def test_pt_post_pair_is_unchanged(self, anticipation):
+        pairs = enumerate_valid_triples(
+            target_g=4,
+            treatment_groups=[4, 6],
+            time_periods=[1, 2, 3, 4, 5, 6],
+            period_1=1,
+            pt_assumption="post",
+            anticipation=anticipation,
+        )
+        assert pairs == [(np.inf, 3 - anticipation)]
 
 
 class TestHausmanPretest:
     """Hausman pretest for PT-All vs PT-Post."""
+
+    @staticmethod
+    def _gap_panel(seed=4, n=80):
+        """Periods 1, 3, 4, 5, 6 (period 2 missing); cohorts adopting at 3 (effect
+        6) and 4 (effect 2). PT-All holds. PT-Post needs period ``g - 1`` as its
+        baseline, so it drops cohort 3; PT-All keeps it."""
+        rng = np.random.default_rng(seed)
+        rows = []
+        unit = 0
+        for g, effect in ((3, 6.0), (4, 2.0), (0, 0.0)):
+            for _ in range(n):
+                level = rng.normal()
+                for t in (1, 3, 4, 5, 6):
+                    y = level + 0.2 * t + rng.normal(0, 0.5)
+                    if g and t >= g:
+                        y += effect
+                    rows.append({"unit": unit, "time": t, "first_treat": g, "y": y})
+                unit += 1
+        return pd.DataFrame(rows)
+
+    def test_pretest_compares_only_the_cells_both_fits_estimate(self):
+        """Aggregating each side over its own cohorts contrasted an event study of
+        cohorts 3 and 4 (about 4.2) with one of cohort 4 alone (about 2.3): a
+        difference of 1.9 between two different estimands, on a panel where
+        PT-All holds. Both sides now aggregate cohort 4 only, and say so."""
+        df = self._gap_panel()
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            pretest = EfficientDiD.hausman_pretest(df, **_KW)
+            all_fit = EfficientDiD(pt_assumption="all").fit(df, **_KW)
+            post_fit = EfficientDiD(pt_assumption="post").fit(df, **_KW)
+        messages = [str(w.message) for w in caught]
+        mismatch = [m for m in messages if "do not estimate the same cohorts" in m]
+        assert len(mismatch) == 1
+        assert "cohort(s) 3 are estimated under PT-All only" in mismatch[0]
+
+        details = pretest.gt_details.set_index("relative_period")
+        assert list(details.index) == [0, 1, 2]
+        for e in (0, 1, 2):
+            # one cohort per horizon, so each side's ES(e) is that cohort's cell
+            assert details.loc[e, "es_all"] == pytest.approx(
+                all_fit.group_time_effects[(4, 4 + e)]["effect"], rel=1e-12
+            )
+            assert details.loc[e, "es_post"] == pytest.approx(
+                post_fit.group_time_effects[(4, 4 + e)]["effect"], rel=1e-12
+            )
+        assert np.abs(details["delta"]).max() < 0.5
+        assert pretest.df >= 1 and np.isfinite(pretest.statistic)
+        assert pretest.p_value > 0.05 and pretest.recommendation == "pt_all"
+
+    def test_pretest_is_inconclusive_when_one_side_estimates_nothing(self):
+        """Cohort 3 alone on the gap panel: PT-All estimates it, PT-Post has no
+        period-2 baseline for it and so no cell at all. That used to raise out of
+        the pretest."""
+        df = self._gap_panel()
+        df = df[df["first_treat"] != 4]
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            pretest = EfficientDiD.hausman_pretest(df, **_KW)
+        messages = [str(w.message) for w in caught]
+        assert any("no group-time effect can be estimated under PT-Post" in m for m in messages)
+        assert np.isnan(pretest.statistic) and np.isnan(pretest.p_value)
+        assert pretest.df == 0 and pretest.reject is False
+        assert pretest.recommendation == "inconclusive"
+        assert np.isfinite(pretest.att_all) and np.isnan(pretest.att_post)
+
+    def test_other_fit_errors_still_propagate_from_the_pretest(self):
+        df = self._gap_panel()
+        with pytest.raises(ValueError, match="Missing columns"):
+            EfficientDiD.hausman_pretest(df, **{**_KW, "outcome": "no_such_column"})
 
     def test_hausman_homogeneous_trends_fail_to_reject(self):
         """DGP with homogeneous trends → fail to reject PT-All."""
@@ -2617,8 +2860,12 @@ class TestCovariatesEdgeCases:
         assert result.se > 0
 
     def test_eif_mean_approximately_zero(self):
-        """EIF with per-unit weights should have sample mean ≈ 0."""
-        from diff_diff.efficient_did_covariates import compute_eif_cov
+        """EIF with per-unit weights should have sample mean ≈ 0.
+
+        The scores are centred on ``(G_g / pi_g) ATT`` (Eq 3.10). ``G_g / pi_g``
+        averages to one over the sample, so the mean is zero, while each unit's
+        value differs from the scalar-centred one by ``ATT (G_g / pi_g - 1)``."""
+        from diff_diff.efficient_did_covariates import compute_eif_cov, treated_scale_vector
 
         rng = np.random.default_rng(42)
         n, H = 200, 3
@@ -2626,9 +2873,16 @@ class TestCovariatesEdgeCases:
         # Non-constant per-unit weights (each row sums to 1)
         raw_w = rng.exponential(1, (n, H))
         per_unit_w = raw_w / raw_w.sum(axis=1, keepdims=True)
-        att = float(np.mean(np.sum(per_unit_w * gen_out, axis=1)))
-        eif = compute_eif_cov(per_unit_w, gen_out, att, n)
+        scores = np.sum(per_unit_w * gen_out, axis=1)
+        att = float(np.mean(scores))
+        g_mask = rng.random(n) < 0.3
+        scale = treated_scale_vector(g_mask, float(g_mask.mean()))
+        assert float(np.mean(scale)) == pytest.approx(1.0, abs=1e-12)
+        eif = compute_eif_cov(per_unit_w, gen_out, att, n, scale)
         assert abs(np.mean(eif)) < 1e-10, f"EIF mean should be ≈ 0, got {np.mean(eif):.2e}"
+        np.testing.assert_allclose(eif, scores - scale * att, rtol=0, atol=1e-14)
+        # a cohort with no mass contributes no treated term
+        np.testing.assert_array_equal(treated_scale_vector(g_mask, 0.0), np.zeros(n))
 
 
 class TestCovariatesBootstrap:

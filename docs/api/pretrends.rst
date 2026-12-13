@@ -79,12 +79,8 @@ Example
    print(f"NIS box probability (accept H0): {pt_results.nis_box_probability:.4f}")
 
    # Select the Wald (noncentral-χ²) acceptance-region form instead of the
-   # default NIS box probability. Wald preserves the pre-PR-B acceptance-
-   # region math byte-identically; numerical-output bit-identity to pre-PR-B
-   # fitted results only holds on regular pre-period grids and on the
-   # legacy `relative_times=None` path. PR-B Step 4's `relative_times`
-   # threading applies to BOTH NIS and Wald, so on irregular grids the
-   # Wald MDV is also in Roth's γ units (see REGISTRY linear-pattern Note).
+   # default NIS box probability. Both forms build the linear violation from
+   # the same per-period offsets, so their MDVs are on the same scale.
    pt_wald = PreTrendsPower(
        alpha=0.05, power=0.80, violation_type='linear', pretest_form='wald'
    )

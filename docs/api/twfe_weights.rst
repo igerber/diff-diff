@@ -161,5 +161,5 @@ Validated against R ``twfeweights`` 0.9.0 output on three fixtures (``mpdta``
 plus two simulated panels). Goldens live at
 ``benchmarks/data/twfeweights_golden.json`` and are regenerated with
 ``Rscript benchmarks/R/generate_twfeweights_golden.R``; R is never needed to
-run the test suite. Tolerances and their rationale are in
-``docs/methodology/REGISTRY.md`` under "TWFE Weight Diagnostics".
+run the test suite. Tolerances and their rationale are in the
+"TWFE Weight Diagnostics" section of the :doc:`Methodology Registry </methodology/REGISTRY>`.

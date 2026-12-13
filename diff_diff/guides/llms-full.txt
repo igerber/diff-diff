@@ -305,7 +305,7 @@ ChaisemartinDHaultfoeuille(
     seed: int | None = None,
     placebo: bool = True,                        # Auto-compute single-lag placebo
     twfe_diagnostic: bool = True,                # Auto-compute Theorem 1 TWFE decomposition
-    drop_larger_lower: bool = True,              # Drop multi-switch groups (matches R DIDmultiplegtDYN)
+    drop_larger_lower: bool = True,              # Drop whole multi-switch groups (R DIDmultiplegtDYN keeps binary on-off groups)
     by_path: int | None = None,                  # Top-k per-path event study; requires drop_larger_lower=False, L_max>=1; supports binary or integer-coded discrete D (D in Z); composes with survey_design (analytical TSL + replicate-weight; multiplier bootstrap n_bootstrap>0 still gated under survey) and heterogeneity (per-path predict_het, mirrors R did_multiplegt_dyn(..., by_path, predict_het); composes with placebo=True for per-path placebo predict_het on backward horizons — survey_design + placebo + heterogeneity warns and falls back to forward-horizon-only heterogeneity until the pre-period cell allocator is derived); mutex with paths_of_interest
     paths_of_interest: list[tuple[int, ...]] | None = None,  # User-specified path subset, alternative to by_path=k (Python-only API; mutex with by_path; composes with survey_design, heterogeneity, and placebo same as by_path=k)
     rank_deficient_action: str = "warn",         # Used by TWFE diagnostic OLS
@@ -583,7 +583,7 @@ sp.fit(
 - `covariates=` raises `NotImplementedError` (planned follow-up). Gardner two-stage requires covariate effects estimated on the untreated-and-unexposed Omega_0 subsample at stage 1; appending raw covariates only at stage 2 silently biases `tau_total` / `delta_j` on panels with time-varying covariates.
 - `survey_design=` is **supported** (Wave E): design-based variance via Binder (1983) Taylor-series linearization for `vcov_type="hc1"` (HC1) and `cluster=<col>` (CR1), and for `vcov_type="conley"` via a panel-aware stratified-Conley sandwich on per-period PSU totals (`conley_lag_cutoff > 0` adds a within-PSU serial Bartlett HAC and requires an effective PSU — supply `survey_design.psu` or inject one via `cluster=<col>`). Accepts `pweight` with strata / PSU / FPC. Replicate-weight variance (BRR / Fay / JK1 / JKn / SDR) is NOT yet supported (`NotImplementedError`): per Gerber (2026) Appendix A the IF-reweighting shortcut does not apply because `gamma_hat` is weight-sensitive, so correct support requires a per-replicate full re-fit.
 - `vcov_type="classical"` raises `NotImplementedError` (Wave D restriction). Wave D GMM first-stage correction has not been derived for the homoskedastic meat structure `sigma_hat^2 * (X_10' X_10)`. Use `vcov_type="hc1"`, `vcov_type="conley"`, or pair with `cluster=<col>` for CR1 — all three apply the Wave D GMM correction.
-- `event_study=True` SHIPPED (Wave C): emits per-event-time `tau_k` and per-(ring, event-time) `delta_jk` as `att_dynamic: pd.DataFrame` (indexed by event-time `k`) plus MultiIndex `spillover_effects: pd.DataFrame` (levels `(ring_label, event_time)`). TwoStageDiD-compatible `event_study_effects: Dict[int, Dict]` alias also emitted for `plot_event_study` consumption — `_extract_plot_data` reads the `reference_period` attribute, else the row's `is_reference` key (4.0, M-093: the reference row carries `is_reference: True` and no `n_obs` in the dict; the frames carry a boolean `is_reference` column with NaN `n_obs` on the reference rows). (DiagnosticReport integration: WIRED — `SpilloverDiDResults` routes to parallel_trends (event-study on these direct-effect dynamics), design_effect, and heterogeneity; bacon excluded since spillover identifies off far-away controls, not TWFE 2x2 comparisons.) (schema: `{k: {"effect", "se", "n_obs", "t_stat", "p_value", "conf_int": (low, high)}}` mirroring `two_stage.py:1355-1389`). Reference period `ref_period = -1 - anticipation` (TwoStageDiD `two_stage.py:486` convention); reference row uses `coef=0.0, se=0.0, conf_int=(0.0, 0.0)` with `is_reference=True` (no `n_obs` key in the dict; `n_obs=NaN` in the frames - 4.0, M-093). Scalar `att` field becomes a sample-share-weighted average of post-treatment `tau_k` (`att = sum_{k>=0} w_k * tau_k` with `w_k = n_treated_at_k / total`) with SE from linear-combination inference `Var(att) = w' V_subset w` on the post-treatment vcov block — no separate fit. **Two-clock K_it:** direct-effect clock is `K_direct = t - effective_first_treat(i)` for ever-treated rows; spillover clock is `K_spill = t - earliest-in-range-cohort-onset(i)` (running min across activated cohorts, NaN pre-trigger). `K_spill >= 0` structurally; negative-k spillover cells are rectangularly emitted with `coef = NaN, n_obs = 0`. **`horizon_max` semantics:** bins event-times outside `[-H, +H]` into endpoint pools (no observations dropped — divergence from TwoStageDiD which filters; intentional, per `feedback_no_silent_failures`). With `horizon_max=None`, auto-detects bin set from observed K. **Validation:** `horizon_max < 0` raises `ValueError`; `ref_period < -horizon_max` (i.e., `anticipation > horizon_max - 1`) raises `ValueError` — silently floor-shifting the reference would change identification. **Reduce-to-aggregate:** under constant-tau DGP with `horizon_max=None`, the share-weighted scalar `att` reproduces Wave B's aggregate bit-identically. **Note:** `horizon_max=0` does NOT reduce to Wave B (binning collapses pre-treatment K values to `k=0`, making `D^0 = D_i` ever-treated indicator rather than `D_it`). Per-event-time SEs include the Wave D Gardner GMM first-stage correction (see next bullet).
+- `event_study=True` SHIPPED (Wave C): emits per-event-time `tau_k` and per-(ring, event-time) `delta_jk` as `att_dynamic: pd.DataFrame` (indexed by event-time `k`) plus MultiIndex `spillover_effects: pd.DataFrame` (levels `(ring_label, event_time)`). TwoStageDiD-compatible `event_study_effects: Dict[int, Dict]` alias also emitted for `plot_event_study` consumption — `_extract_plot_data` reads the `reference_period` attribute, else the row's `is_reference` key (4.0, M-093: the reference row carries `is_reference: True` and no `n_obs` in the dict; the frames carry a boolean `is_reference` column with NaN `n_obs` on the reference rows). (DiagnosticReport integration: WIRED — `SpilloverDiDResults` routes to parallel_trends (event-study on these direct-effect dynamics), design_effect, and heterogeneity; bacon excluded since spillover identifies off far-away controls, not TWFE 2x2 comparisons.) (schema: `{k: {"effect", "se", "n_obs", "t_stat", "p_value", "conf_int": (low, high)}}` mirroring `two_stage.py:1355-1389`). Reference period `ref_period = -1` on the anticipation-adjusted clock (event time from `g - anticipation`), i.e. calendar `g - 1 - anticipation` (TwoStageDiD labels that period `-1 - anticipation`, so raw SpilloverDiD event times are `anticipation` higher; binning can change which periods each omits); reference row uses `coef=0.0, se=0.0, conf_int=(0.0, 0.0)` with `is_reference=True` (no `n_obs` key in the dict; `n_obs=NaN` in the frames - 4.0, M-093). Scalar `att` field becomes a sample-share-weighted average of post-treatment `tau_k` (`att = sum_{k>=0} w_k * tau_k` with `w_k = n_treated_at_k / total`) with SE from linear-combination inference `Var(att) = w' V_subset w` on the post-treatment vcov block — no separate fit. **Two-clock K_it:** direct-effect clock is `K_direct = t - effective_first_treat(i)` for ever-treated rows; spillover clock is `K_spill = t - earliest-in-range-cohort-onset(i)` (running min across activated cohorts, NaN pre-trigger). `K_spill >= 0` structurally; negative-k spillover cells are rectangularly emitted with `coef = NaN, n_obs = 0`. **`horizon_max` semantics:** bins event-times outside `[-H, +H]` into endpoint pools (no observations dropped — divergence from TwoStageDiD which filters; intentional, per `feedback_no_silent_failures`). With `horizon_max=None`, auto-detects bin set from observed K. **Validation:** `horizon_max < 0` raises `ValueError`, and so does `horizon_max = 0` with `event_study=True`; the reference (`-1`) lies inside the binning window for every `horizon_max >= 1`. **Reduce-to-aggregate:** under constant-tau DGP with `horizon_max=None`, the share-weighted scalar `att` reproduces Wave B's aggregate bit-identically. **Note:** `horizon_max=0` does NOT reduce to Wave B (binning collapses pre-treatment K values to `k=0`, making `D^0 = D_i` ever-treated indicator rather than `D_it`). Per-event-time SEs include the Wave D Gardner GMM first-stage correction (see next bullet).
 - Stage-2 variance applies the Gardner GMM first-stage uncertainty correction across HC1 / Conley / cluster (Wave D, SHIPPED). The IF outer-product formula `psi_i = gamma_hat' X_{10,i} eps_{10,i} - X_{2,i} eps_{2,i}` is used unconditionally; kernel `K` is path-dependent (identity for HC1, block-indicator for cluster, spatial kernel for Conley). Documented synthesis of Butts (2021) §3.1 + Gardner (2022) §4 + Conley (1999); no reference software combines all three. Point estimates unchanged from Wave B/C; SE values shift upward by 1-few percent.
 - Only nearest-treated rings supported; `ring_method="count"` (count of treated neighbors in ring) not yet exposed
 
@@ -1072,7 +1072,7 @@ EfficientDiD(
     bootstrap_weights: str = "rademacher",   # "rademacher", "mammen", or "webb"
     seed: int | None = None,
     anticipation: int = 0,  # non-negative integer; bool rejected
-    omega_ridge: float = 1e-6,               # Ridge for the Omega* inversion behind the efficient weights (PT-All's overidentified moments make sample Omega* numerically singular); 0 = legacy exact-inverse/pseudoinverse path. See the Omega* ridge Note in the methodology registry.
+    omega_ridge: float = 1e-6,               # Ridge for the Omega* inversion behind the efficient weights (the covariate path's kernel Omega*(X) is badly conditioned, and pre-treatment cells hold an exactly degenerate pair); 0 = unregularised exact-inverse/pseudoinverse path. See the Omega* ridge Note in the methodology registry.
 )
 ```
 
@@ -1106,6 +1106,8 @@ es = results.aggregate('event_study')       # EventStudyResults container
 grp = results.aggregate('group')            # per-cohort AggregationResult
 print(grp.to_dataframe())
 ```
+
+**PT-All moments:** the never-treated comparison enters as ONE moment, the long difference-in-differences against the first period, followed by every finite cohort with each of its own pre-treatment baselines after the first period. `results.efficient_weights[(g, t)]` starts with the never-treated weight; a one-entry vector means the cell is just-identified. At a post-treatment cell it equals PT-Post when PT-Post's baseline `g - 1 - anticipation` is the first period; a pre-treatment (placebo) cell can also have one entry, and PT-Post's placebo there uses a different baseline. A cohort with no pre-treatment period (`g - anticipation <=` the first period) is dropped with a `UserWarning` under both assumptions and contributes no group-time cells. `EfficientDiD.hausman_pretest(data, ...)` compares PT-Post with PT-All (Theorem A.1), using the covariance of the paired influence-function differences as the variance of the contrast (the paper's footnote-21 alternative; valid under `omega_ridge` and `cluster=`; `df` is the effective rank of that covariance, at most the number of post-treatment horizons). Both sides aggregate only the group-time cells both fits estimate, with a `UserWarning` when period gaps make PT-Post drop a cohort PT-All keeps. It returns a NaN statistic when the two fits coincide, and is conservative on staggered designs. With `covariates=`, standard errors come from scores centred on `(G_g / pi_g) ATT(g, t)` (Eq 3.10), so adding a constant effect to every treated unit of a cell leaves them unchanged; heterogeneity of the effect across units still enters the variance, as it should.
 
 ### LPDiD
 
@@ -2537,12 +2539,63 @@ check.declared                               # True
 
 **Parameters:** `data`, `outcome`, `unit`, `time`, `estimators` (list, or dict
 `{label: estimator}` to compare variants of one class), `cohort_periods`
-(required), `treatment_fraction` or `n_treated` (exactly one), `effect_sizes`,
-`n_simulations=500`, `alpha=0.05`, `power=None`, `first_treat=None`,
-`resample_units=True`, `estimator_kwargs=None`, `seed=None`, `progress=True`.
+(required), `treatment_fraction`, `n_treated` or `treated_units` (exactly one),
+`effect_sizes`, `n_simulations=500`, `alpha=0.05`, `power=None`,
+`first_treat=None`, `resample_units=None` (resampled under random assignment,
+never with `treated_units`), `estimator_kwargs=None`, `seed=None`,
+`progress=True`, `event_study=False`, `treated_units=None`, `n_pre=None`.
 
 **What it does not test:** placebo treatment is assigned at random, so the runs
 test inference (size, power) on the panel's error structure, not parallel trends.
+
+**Declared treated units (experimental):** when the treated units are known,
+pass `treated_units=[...]` (values of `unit`) with `n_pre=` (baseline periods
+per fit) and one adoption period. `cohort_periods=[P]` is still a period of the
+panel: the one that begins the last stretch as long as the planned campaign.
+Every other unit is a control, and each period where `n_pre` earlier periods
+and the post window fit is used once as a placebo adoption date (Doudchenko,
+Gilinson, Taylor & Wernerfelt 2019). One call runs two checks and
+`size_controlled` (and so `mde`) needs both: the placebo-date check (the
+declared units at every date; it reflects how that set behaved before
+treatment as well as inference, and is lenient, because dates sharing data
+count as dates / window length, so only a rejection rate well above `alpha`
+fails) and the random-units check (`n_simulations` draws of a placebo date and
+of as many units as were declared; it tests the standard errors at that number
+of treated units, and fails default standard errors when very few units are
+treated). `summary()` prints both rates, both thresholds and which check
+failed; that detail is not in `to_dict()` or `to_dataframe()` yet. `seed`
+fixes the random-units draws. `n_simulations` must be at least 81 at
+`alpha=0.05` (more at a smaller `alpha`). `mde` is the larger of the two
+directions (the effect detected whichever sign it has; a library choice,
+checked by really injecting it with each sign) and `mde_results` is empty;
+`power_se` and `power_ci` are NaN for the placebo-date cells. A history with
+fewer placebo dates than twice the window length is refused. Not yet supported
+there (`NotImplementedError`): several adoption periods, `event_study=True`,
+`lock()`, `PreTrendsPower` and `HonestDiD.power_by_M` on the result.
+`resample_units=True` is refused, and so is an estimator whose `cluster` names
+a column other than `unit`. Limit of the two checks: random units are typical
+sets, so declared units that differ from the others (more variable outcomes,
+say) can reject more often than either check shows, in particular with
+standard errors that are not robust to such differences. Everything pools the
+whole history, so it assumes the outcome behaves in the campaign as it did
+before: `summary()` also prints the MDE read from the more recent half of the
+scored placebo dates, and a large gap to the reported one means the history may not
+resemble the campaign period (diagnose the recent part of the panel then). The
+declared units are taken as given: if they were chosen by comparing candidate
+sets on the same history, the rates and the MDE are in-sample and optimistic,
+so choose on one part of the history and diagnose the chosen set on the rest. The mode is experimental: arguments, checks and
+reported fields may change in a later release.
+
+```python
+result = diagnose_design(
+    panel, outcome="sales", unit="market", time="week",
+    estimators=[CallawaySantAnna()],
+    cohort_periods=[101],                       # weeks 101-104 stand in for the campaign
+    treated_units=["A", "B", "C", "D", "E"],    # the markets that will be treated
+    n_pre=12, power=0.8, seed=1,
+)
+result.print_summary()
+```
 
 **Lock rerun:** with more than one estimator, `result.lock(label, data=panel)`
 reruns only the chosen estimator on the same panel with new placebo draws and
@@ -2609,8 +2662,8 @@ asymptotic inference with very few treated units) shows inflated power.
 non-zero `anticipation`, `vcov_type="conley"`, an estimator `alpha` different from `alpha`,
 DifferenceInDifferences / TwoWayFixedEffects under a staggered declaration, and
 the fit keywords `formula`, `survey_design`, `post_periods` and the column-role
-names, and (with the default `resample_units=True`) an estimator whose
-`cluster` names a column other than `unit`.
+names, and (when units are resampled, the default under random assignment) an
+estimator whose `cluster` names a column other than `unit`.
 
 ## Pre-Trends Power Analysis
 

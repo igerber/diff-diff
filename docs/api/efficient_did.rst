@@ -10,7 +10,13 @@ This module implements the efficiency-bound-attaining estimator that:
 2. **Optimally weights** across comparison groups and baselines via the
    inverse covariance matrix Ω*
 3. **Supports two PT assumptions**: PT-All (overidentified, tighter SEs) and
-   PT-Post (just-identified, matches CS for post-treatment effects)
+   PT-Post (just-identified, matches CS for post-treatment effects). Under
+   PT-All the never-treated comparison enters as one moment, against the first
+   period; a post-treatment cell with no other moment coincides with PT-Post
+   when PT-Post's baseline ``g - 1 - anticipation`` is also the first period
+   (a cohort adopting in the second period, say), and ``hausman_pretest`` is
+   inconclusive when every post-treatment cell does. A cohort with no pre-treatment period is
+   dropped with a warning under either assumption
 4. **Uses EIF-based inference** for analytical standard errors and multiplier
    bootstrap
 
@@ -26,8 +32,8 @@ This module implements the efficiency-bound-attaining estimator that:
    under the paper's regularity conditions (degree 1 reproduces a linear
    working model, and ``sieve_k_max=1`` forces all covariate-path sieves to
    degree 1). Pass column names to the ``covariates``
-   parameter on ``fit()``. See ``docs/methodology/REGISTRY.md`` for the full
-   contract.
+   parameter on ``fit()``. The *EfficientDiD* section of the
+   :doc:`Methodology Registry </methodology/REGISTRY>` gives the full contract.
 
 **When to use EfficientDiD:**
 
@@ -122,7 +128,7 @@ Basic usage::
     # Aggregate post-fit - recomputed from retained EIFs, no refit:
     print(results.aggregate('event_study').to_dataframe())
     print(results.aggregate('group').to_dataframe())
-    print(results.aggregate('total').to_dataframe())  # estimator-owned total (3.10)
+    print(results.aggregate('total').to_dataframe())  # estimator-owned total
 
 PT-Post mode (matches CS for post-treatment ATT)::
 

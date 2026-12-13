@@ -463,14 +463,16 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         ``ChaisemartinDHaultfoeuille`` ``Note (TWFE diagnostic sample
         contract)`` for the full rationale.
     drop_larger_lower : bool, default=True
-        If ``True`` (default, matches R ``DIDmultiplegtDYN``), drops
-        groups whose treatment switches more than once (multi-switch
-        groups) before estimation. This is required for the analytical
-        variance formula to be consistent with the AER 2020 Theorem 3
-        point estimate — both formulas operate on the same post-drop
-        dataset. Setting to ``False`` is supported for diagnostic
-        comparison but produces an inconsistent estimator-variance
-        pairing for multi-switch groups; a warning is emitted.
+        If ``True`` (default), drops every group whose treatment
+        switches more than once (multi-switch groups) before estimation.
+        This differs from R ``DIDmultiplegtDYN``, whose default drops only
+        the periods after a group's treatment has been both above and
+        below its first-period value; with binary treatment R therefore
+        keeps ``0 -> 1 -> 0`` groups, which this filter removes. Setting
+        to ``False`` keeps multi-switch groups and emits a warning about
+        the analytical standard error for them. Python's other sample
+        rules (such as dropping groups with interior period gaps) still
+        apply.
     by_path : int, optional, default=None
         If set to a positive integer ``k``, disaggregate the per-horizon
         event study by the observed treatment trajectory in the window
@@ -4441,7 +4443,8 @@ def _drop_crossing_cells(
     if n_dropped > 0:
         warnings.warn(
             f"drop_larger_lower=True dropped {n_dropped} multi-switch group(s) "
-            f"matching R DIDmultiplegtDYN behavior. Examples: "
+            f"(groups whose treatment changes more than once; R "
+            f"DIDmultiplegtDYN keeps binary on-off groups). Examples: "
             f"{multi_switch_groups[:5]}"
             + (f" (and {n_dropped - 5} more)" if n_dropped > 5 else ""),
             UserWarning,

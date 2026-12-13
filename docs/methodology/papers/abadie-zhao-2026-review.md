@@ -232,7 +232,7 @@ Rows are indexed by `m_hi`. Estimators (Section 5.2.2, pp.27-28): RND assigns `m
 
 ### Relation to Existing diff-diff Estimators
 - The library has a `SyntheticControl` estimator (`diff_diff/synthetic_control.py`) for a GIVEN treated unit. The paper's designs choose the treated units and fit a synthetic treated unit as well as a synthetic control; neither is something that class does.
-- `diagnose_design` (`diff_diff/design.py`) assigns placebo treatment to units drawn at random (`n_treated` or `treatment_fraction`) at declared `cohort_periods` and scores estimators on those draws. The paper fixes one deterministic treated set; scoring a fixed treated set is not what `diagnose_design` does today.
+- `diagnose_design` (`diff_diff/design.py`) assigns placebo treatment to units drawn at random (`n_treated` or `treatment_fraction`) at declared `cohort_periods` and scores estimators on those draws. The paper fixes one deterministic treated set. `diagnose_design(treated_units=...)` (experimental) scores a declared treated set by moving a placebo adoption date through the history; it scores a set and does not choose one, and it fits DiD-family estimators, not the paper's weighted difference of means.
 - For each experimental period `t`, the paper's estimator (Equation 8) is the treated-weighted mean of outcomes across units minus the control-weighted mean across units; no pre-period difference is subtracted. The library's design-stage work scores difference-in-differences estimators; the paper supplies no result for a design followed by a difference-in-differences estimate.
 - The blank-period idea (periods held out from the design, used for the reference distribution) is the paper's device for inference after a data-driven choice of units.
 

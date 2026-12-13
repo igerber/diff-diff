@@ -28,9 +28,9 @@ unconditional fits, a warning fires when they appear violated).
    Point estimation matches the R ``qte`` package (v1.3.1) exactly - CiC via
    R type-1 (ceiling-order-statistic) quantiles, the paper's empirical-inverse
    convention, and QDiD via qte's additive type-7 form (see the labeled Note
-   in ``docs/methodology/REGISTRY.md`` on its finite-sample deviation from the
-   paper's transformation form). Inference is bootstrap-only in this release
-   (``n_bootstrap=200`` default, seedable): panel mode resamples units with
+   in the *ChangesInChanges* section of the :doc:`Methodology Registry </methodology/REGISTRY>` on its
+   finite-sample deviation from the paper's transformation form). Inference
+   is bootstrap-only (``n_bootstrap=200`` default, seedable): panel mode resamples units with
    both periods together, repeated cross-section mode draws a pooled row
    resample; SEs are replicate SDs with symmetric normal-approximation
    intervals, plus qte's sup-t critical value for uniform bands at a fixed
@@ -46,8 +46,7 @@ unconditional fits, a warning fires when they appear violated).
    solves ~40k small linear programs (typically tens of seconds; the same cost
    profile as ``qte::CiC``). Discrete-outcome bounds, analytical standard
    errors, staggered designs, and the full Melly-Santangelo covariate
-   estimator remain deferred - see ``docs/methodology/REGISTRY.md`` for the
-   documented scope.
+   estimator are not implemented; the :doc:`Methodology Registry </methodology/REGISTRY>` documents the scope.
 
 **When to use ChangesInChanges:**
 
@@ -92,8 +91,11 @@ ChangesInChangesResults
 -----------------------
 
 Results container shared by both methods (the ``method`` field records which
-produced it; the pre-3.9 name ``estimator`` and the ``QDiDResults`` alias were
-removed in 4.0).
+produced it).
+
+.. versionchanged:: 4.0
+   The ``estimator`` field (now ``method``) and the ``QDiDResults`` alias were
+   removed.
 
 .. autoclass:: diff_diff.changes_in_changes_results.ChangesInChangesResults
    :no-index:
