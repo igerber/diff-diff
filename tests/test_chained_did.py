@@ -466,7 +466,9 @@ def test_failed_pair_propensity_preserves_other_links_and_support_reasons():
 
 @pytest.mark.parametrize("infer_string", [False, True])
 def test_tables_mark_estimable_cells_missing_on_either_string_inference(infer_string):
-    if not hasattr(pd.options.future, "infer_string"):
+    try:
+        pd.get_option("future.infer_string")
+    except (AttributeError, KeyError):  # OptionError subclasses both (pandas >= 1.3)
         pytest.skip("this pandas has no string-inference option")
     with pd.option_context("future.infer_string", infer_string):
         for windows in (((0, 1), (1, 2), (2, 3)), ((1, 3),)):

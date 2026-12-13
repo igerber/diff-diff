@@ -65,6 +65,10 @@ Assumptions and scope
   among the treated must also occur among the controls (overlap). The
   propensity logit can fit well when they do not, so check the covariate
   ranges yourself.
+- With covariates, the propensity logit must be correctly specified in the
+  columns you supply: include the powers or interactions the selection needs
+  (for example both ``x`` and ``x**2``). A well-converged fit does not show
+  that it is.
 - Covariates are optional, numeric, complete and constant within units. A
   propensity logit is fitted for each pair of dates on the units observed at
   both; the paper fits one per cohort.
