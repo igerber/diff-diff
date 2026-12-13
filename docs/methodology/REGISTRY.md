@@ -3549,7 +3549,9 @@ the finite-dimensional `p_0` is handled by the variance correction below.
   simple aggregation's empty-post-treatment branch NaNs the overall ATT behind
   its own UserWarning; per-cell pre-treatment estimates stay reported.
 - Missing data: per-cell complete cases (see the weighting-split Note); the
-  paper does not address missing data.
+  paper does not address missing data. Outcome exclusions apply to a
+  `float64` outcome column; a missing or infinite value in a numeric outcome
+  column of another dtype raises `ValueError` at entry (input contract IC-01).
 
 **Reference implementation(s):**
 - Python (2-period anchor): `doubleml.DoubleMLDID` via

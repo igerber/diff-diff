@@ -16,6 +16,8 @@ Clauses enforced so far: IC-01 (numeric outcomes are converted to ``float64``
 exactly) and IC-02 (non-numeric outcomes are refused).
 """
 
+import numbers
+from fractions import Fraction
 from typing import Any, Hashable, Optional
 
 import numpy as np
@@ -215,6 +217,14 @@ def _scalar_to_float(item: Any, *, owner: str, name: Hashable, container: str) -
         if isinstance(item, (float, np.floating)) and np.isnan(item):
             return None
         return _exact_float(item, owner=owner, name=name)
+    elif isinstance(item, numbers.Rational):  # e.g. fractions.Fraction
+        try:
+            as_float = float(item)
+        except OverflowError:
+            raise ValueError(_exactness_message(owner, name, item)) from None
+        if Fraction(as_float) != item:
+            raise ValueError(_exactness_message(owner, name, item))
+        return as_float
     else:
         hint = f"Convert it first, for example pd.to_numeric(data['{name}'])."
     raise TypeError(
@@ -268,7 +278,11 @@ def _missing_message(owner: str, name: Hashable, count: int, marker: Any) -> str
 
 
 def _exactness_message(owner: str, name: Hashable, value: Any) -> str:
-    shown = repr(value)
+    if isinstance(value, int) and value.bit_length() > 1000:
+        # repr would exceed Python's integer-to-string digit limit, or be huge.
+        shown = f"an integer of {value.bit_length()} bits"
+    else:
+        shown = repr(value)
     if len(shown) > 40:
         shown = f"{shown[:20]}... ({len(shown)} characters)"
     return (

@@ -291,7 +291,10 @@ Restrictions
   cell is excluded from that cell only; on RCS fits the exclusion is
   row-level (a non-finite outcome or covariate on the row — there is no
   base-period covariate). One consolidated ``UserWarning`` reports the
-  drops.
+  drops. An outcome exclusion applies to a ``float64`` outcome column; a
+  missing or infinite value in a numeric outcome column of another dtype
+  (``float32``, nullable, Arrow, Sparse, ``object``) raises ``ValueError``
+  at entry (input contract IC-01).
 - **Degenerate cells skip loudly** — a cell that cannot be cross-fitted
   (fewer members than folds, a singleton treated/control stratum, or a
   fold-time learner ``ValueError``) is recorded as a NaN cell with a

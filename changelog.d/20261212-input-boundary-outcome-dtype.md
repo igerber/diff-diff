@@ -14,7 +14,7 @@
   - Numeric outcomes of any dtype are converted to `float64` exactly. That
     includes integers of any width, `bool`, and the pandas nullable, Sparse
     and Arrow numeric dtypes. An `object` column that holds only real numbers
-    is converted too; `DurationDiD` used to refuse one. A value `float64`
+    (exact fractions included) is converted too; `DurationDiD` used to refuse one. A value `float64`
     cannot hold exactly, such as the integer `2**53 + 1`, raises `ValueError`.
   - A missing or infinite value (`NaN`, `+/-inf`, `pd.NA`, `None` or
     `pd.NaT`) in a numeric outcome column that is not `float64` (`float32`,

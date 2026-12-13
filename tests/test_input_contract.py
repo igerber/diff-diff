@@ -16,6 +16,7 @@ import inspect
 import re
 import warnings
 from decimal import Decimal
+from fractions import Fraction
 
 import numpy as np
 import pandas as pd
@@ -158,11 +159,32 @@ class TestExactness:
         with pytest.raises(ValueError, match=_exact_error(repr(2**53 + 1))):
             check_inputs(_frame([2**53 + 1, 1], object), owner="Est", outcome="y")
 
-    def test_object_integer_too_large_for_float64(self):
-        shown = repr(10**400)
-        shown = f"{shown[:20]}... ({len(shown)} characters)"
+    @pytest.mark.parametrize("value", [10**400, 10**5000], ids=["1e400", "1e5000"])
+    def test_object_integer_too_large_for_float64(self, value):
+        # 10**5000 is past Python's integer-to-string digit limit: the message
+        # must not call repr on it.
+        shown = f"an integer of {value.bit_length()} bits"
         with pytest.raises(ValueError, match=_exact_error(shown)):
-            check_inputs(_frame([10**400, 1], object), owner="Est", outcome="y")
+            check_inputs(_frame([value, 1], object), owner="Est", outcome="y")
+
+    def test_exact_fractions_convert(self):
+        out = check_inputs(
+            _frame([Fraction(1, 2), Fraction(-3, 4), 2], object), owner="Est", outcome="y"
+        )
+        np.testing.assert_array_equal(out["y"].to_numpy(), [0.5, -0.75, 2.0])
+
+    def test_inexact_fraction_is_refused(self):
+        with pytest.raises(ValueError, match=_exact_error(repr(Fraction(1, 10)))):
+            check_inputs(_frame([Fraction(1, 10), 1], object), owner="Est", outcome="y")
+
+    def test_callaway_santanna_fraction_outcome_matches_float64(self):
+        panel = _staggered_panel()
+        kw = dict(outcome="outcome", unit="unit", time="time", first_treat="first_treat")
+        halves = panel["outcome"].map(lambda v: Fraction(int(v), 2))
+        got = _fit("CallawaySantAnna", {}, panel.assign(outcome=halves), kw)
+        expected = _fit("CallawaySantAnna", {}, panel.assign(outcome=panel["outcome"] / 2), kw)
+        assert got.att == expected.att
+        assert got.se == expected.se
 
     @pytest.mark.skipif(
         np.finfo(np.longdouble).nmant <= 52,
