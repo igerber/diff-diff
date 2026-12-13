@@ -16,10 +16,14 @@ estimator computes, including numerical conventions, is in
 feature (covariates, weights, survey designs, clustering) is supported is decided by the
 API reference and `docs/methodology/REGISTRY.md`, not here.
 
-**Status.** "Holds" means the clause held on main for the 9 estimators probed when it was
-written. "Planned" means this is the target and main does not meet it everywhere yet; the
-open work is a `TODO.md` row that cites the clause. Planned clauses are enforced by one
-shared validation step that every estimator calls, not by guards in each estimator.
+**Status.** "Holds" means main meets the clause. IC-01 and IC-02 are enforced by one
+shared entry check, `diff_diff/_input_boundary.py`, which the `fit` of every exported
+estimator that takes an outcome column calls before it reads the data;
+`tests/test_input_contract.py` runs each clause over all of those estimators, and a new
+estimator is enrolled automatically. IC-07 and IC-08 held for the 9 estimators probed
+when they were written. "Planned" means this is the target and main does not meet it
+everywhere yet; the open work is a `TODO.md` row that cites the clause. Planned clauses
+are added to the same shared check, not to guards in each estimator.
 
 Clause IDs are permanent: a retired clause keeps its ID, and IDs are never reused. A
 clause changes only by editing this page in the PR that changes the behavior.
@@ -28,8 +32,8 @@ clause changes only by editing this page in the PR that changes the behavior.
 
 | ID | Clause | Status |
 |----|--------|--------|
-| IC-01 | Outcomes of any real numeric dtype are converted to `float64` exactly; a value `float64` cannot hold is refused. | Planned |
-| IC-02 | Non-numeric outcomes (string, object, categorical, datetime, timedelta) are refused. Digit strings are not coerced. | Planned |
+| IC-01 | Outcomes of any real numeric dtype are converted to `float64` exactly: integers of any width, floats, `bool` (as 0/1), the pandas nullable, Sparse and Arrow numeric dtypes, and `object` columns that hold only real numbers (including exact rationals such as `fractions.Fraction`). A value that does not survive the round trip to `float64` and back is refused. A run-end- or dictionary-encoded Arrow column is decoded when it encodes a plain numeric type; a nested encoding, or an Arrow extension type (such as `arrow.bool8`) whether encoded or not, is refused with `TypeError`, since a generic cast can change its values. A numeric column that needs converting may not hold a missing or infinite value (`NaN`, `+/-inf`, `pd.NA`, `None` or `pd.NaT`): it is refused, not passed on. Only a native `float64` column is passed on as it is, and IC-03 governs its non-finite values; every other dtype is converted, including big-endian `float64` and a `longdouble` that is 64-bit (as on Apple silicon), which become native `float64`. | Holds |
+| IC-02 | Non-numeric outcomes are refused: string dtypes (digit strings are not coerced), categorical, datetime, timedelta, period, interval, complex, `Decimal`, and `object` columns that hold anything other than real numbers. A Sparse, nullable or Arrow column is classified by the values it holds, so a Sparse datetime or an Arrow decimal column is refused too. | Holds |
 | IC-03 | Non-finite outcomes (`NaN`, `pd.NA`, `+/-inf`) are refused. Rows are never dropped on the user's behalf. | Planned |
 | IC-04 to IC-06 | Retired here. Units and level of the outcome and rounding-level standard errors are numerical conventions: see REGISTRY.md, "Numerical conventions (all estimators)". | - |
 | IC-07 | Unit identifiers are labels only: for a unit column of a single type (integers of any width, floats or strings), results do not depend on their values, dtype or ordering. A column that mixes types, such as integers and strings in one `object` column, is not covered. This holds when identifiers are compared in the unit column's own dtype; an argument that names units in a different dtype is not covered. Seeded resampling draws from the same distribution after relabelling, not the same draws. | Holds |

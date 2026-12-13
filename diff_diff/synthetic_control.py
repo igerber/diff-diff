@@ -40,6 +40,7 @@ import numpy as np
 import pandas as pd
 from scipy.optimize import minimize
 
+from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
 from diff_diff.synthetic_control_results import (
     SyntheticControlResults,
@@ -287,6 +288,9 @@ class SyntheticControl(BaseEstimator):
             )
 
         # --- column validation ---
+        # Input contract (docs/input-contract.md): one shared entry check.
+        data = _input_boundary.check_inputs(data, owner=type(self).__name__, outcome=outcome)
+
         required = [outcome, treatment, unit, time]
         if predictors:
             required += list(predictors)

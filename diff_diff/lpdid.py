@@ -4,6 +4,7 @@ from typing import Dict, Iterable, Optional, Union
 import numpy as np
 import pandas as pd
 
+from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
 from diff_diff.linalg import InvalidClusterKAdjustment, _rank_guarded_inv, solve_ols
 from diff_diff.lpdid_results import LPDiDResults
@@ -1394,6 +1395,9 @@ class LPDiD(BaseEstimator):
         self.results_ = None
         self.is_fitted_ = False
         self._fit_meta = None
+        # Input contract (docs/input-contract.md): one shared entry check.
+        data = _input_boundary.check_inputs(data, owner=type(self).__name__, outcome=outcome)
+
         # `survey_design` (complex-survey design: probability weights + optional
         # strata/PSU/FPC) is a fit()-time data-binding threaded through as a local,
         # matching the library-wide convention; it is never stored on the instance and

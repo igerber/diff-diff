@@ -289,7 +289,8 @@ class TestFitValidation:
     def test_string_outcome_rejected(self):
         df = micro_panel()
         df["exited"] = df["exited"].map({0: "no", 1: "yes"})
-        with pytest.raises(ValueError, match="outcome column 'exited' must be a numeric 0/1"):
+        # The shared input boundary refuses a non-numeric outcome first (IC-02).
+        with pytest.raises(TypeError, match="outcome column 'exited' has dtype"):
             fit_quiet(DurationDiD(n_bootstrap=0), df, last_pre_period=3)
 
     def test_string_treatment_rejected(self):
@@ -301,10 +302,15 @@ class TestFitValidation:
     @pytest.mark.parametrize("col", ["exited", "treated"])
     def test_numeric_string_columns_rejected(self, col):
         # Object-dtype "0"/"1" is never coerced (REGISTRY: non-numeric binary
-        # columns raise).
+        # columns raise). The outcome is refused by the shared input boundary
+        # (IC-02, TypeError); the treatment by DurationDiD's own check.
         df = micro_panel()
         df[col] = df[col].astype(str)
-        with pytest.raises(ValueError, match=f"column '{col}' must be a numeric 0/1 column"):
+        if col == "exited":
+            expected = (TypeError, "outcome column 'exited' has dtype")
+        else:
+            expected = (ValueError, f"column '{col}' must be a numeric 0/1 column")
+        with pytest.raises(expected[0], match=expected[1]):
             fit_quiet(DurationDiD(n_bootstrap=0), df, last_pre_period=3)
 
     def test_bool_columns_accepted(self):
@@ -1509,9 +1515,12 @@ class TestRealInputs:
     def test_complex_columns_rejected_before_coercion(self, column, message, imaginary):
         data = micro_panel()
         data[column] = data[column].astype(complex) + imaginary * 1j
+        # A complex outcome is refused by the shared input boundary (IC-02,
+        # TypeError); the treatment and time columns by DurationDiD's own check.
+        error = TypeError if column == "exited" else ValueError
         with warnings.catch_warnings():
             warnings.simplefilter("error")
-            with pytest.raises(ValueError, match=message):
+            with pytest.raises(error, match=message):
                 DurationDiD(n_bootstrap=0).fit(data, **FIT_KW, last_pre_period=3)
 
     @pytest.mark.parametrize(

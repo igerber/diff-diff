@@ -28,6 +28,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 import numpy as np
 import pandas as pd
 
+from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
 from diff_diff.bootstrap_chunking import compute_block_size
 from diff_diff.duration_did_results import (
@@ -999,6 +1000,9 @@ class DurationDiD(BaseEstimator):
         # be mutated directly after construction (bypassing set_params).
         _validate_all_params(self.get_params())
         method = self.method
+        # Input contract (docs/input-contract.md): one shared entry check.
+        data = _input_boundary.check_inputs(data, owner=type(self).__name__, outcome=outcome)
+
         arranged = _validate_and_arrange(data, outcome, unit, time, treatment, last_pre_period)
         Y: np.ndarray = arranged["Y"]
         n_treated: int = arranged["n_treated"]

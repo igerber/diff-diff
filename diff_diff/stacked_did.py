@@ -25,6 +25,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 
+from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
 from diff_diff.balancing import BalanceError, entropy_balance
 from diff_diff.linalg import effective_cluster_count, solve_ols
@@ -532,6 +533,9 @@ class StackedDiD(BaseEstimator):
         self.anticipation = validate_anticipation(self.anticipation)
 
         # ---- Validate inputs ----
+        # Input contract (docs/input-contract.md): one shared entry check.
+        data = _input_boundary.check_inputs(data, owner=type(self).__name__, outcome=outcome)
+
         required_cols = [outcome, unit, time, first_treat]
         if population is not None:
             required_cols.append(population)

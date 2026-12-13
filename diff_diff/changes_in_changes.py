@@ -56,6 +56,7 @@ import pandas as pd
 from scipy import stats
 from scipy.optimize import linprog
 
+from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
 from diff_diff.bootstrap_utils import warn_bootstrap_failure_rate
 from diff_diff.changes_in_changes_results import ChangesInChangesResults
@@ -866,6 +867,9 @@ def _fit_distributional(
         raise ValueError(
             "Must provide either 'formula' or all of 'outcome', 'treatment', and 'time'"
         )
+
+    # Input contract (docs/input-contract.md): one shared entry check.
+    data = _input_boundary.check_inputs(data, owner=estimator_name, outcome=outcome)
 
     # ---- covariate validation ------------------------------------------------
     if isinstance(covariates, (str, bytes)):

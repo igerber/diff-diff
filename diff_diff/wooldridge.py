@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 import numpy as np
 import pandas as pd
 
+from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
 from diff_diff.linalg import (
     _absorbed_fe_vcov_scale,
@@ -1177,6 +1178,9 @@ class WooldridgeDiD(BaseEstimator):
         # locally so it never reaches a column lookup ([M-080]).
         validate_cluster(self.cluster)
         user_cluster = None if self.cluster is False else self.cluster
+
+        # Input contract (docs/input-contract.md): one shared entry check.
+        data = _input_boundary.check_inputs(data, owner=type(self).__name__, outcome=outcome)
 
         df = data.copy()
         df = _warn_and_fill_nan_cohort(df, cohort, stacklevel=2)

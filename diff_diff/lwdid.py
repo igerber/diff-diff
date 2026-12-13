@@ -24,6 +24,7 @@ import numpy as np
 import pandas as pd
 from scipy import linalg as scipy_linalg
 
+from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
 from diff_diff.linalg import _detect_rank_deficiency, solve_logit, solve_ols
 from diff_diff.lwdid_results import LWDiDResults
@@ -710,6 +711,9 @@ class LWDiD(BaseEstimator):
             or panel structure is invalid.
         """
         # --- Input validation ---
+        # Input contract (docs/input-contract.md): one shared entry check.
+        data = _input_boundary.check_inputs(data, owner=type(self).__name__, outcome=outcome)
+
         df = data.copy()
         # Fit-time re-check of the shared cluster contract ([M-155]); False is
         # an accepted no-op here (category b) and is normalized to None.
