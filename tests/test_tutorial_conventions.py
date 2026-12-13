@@ -590,6 +590,8 @@ class TestRules:
             "a two-phase rollout; a wave of adoption",
             "run `python script.py` and read model.py for details",
             "PR is short for parallel trends here",
+            "Outliers were removed at 3.5 standard deviations",
+            "Since 0.25 lies inside the interval, the test does not reject",
         ],
     )
     def test_jargon_quiet(self, text):

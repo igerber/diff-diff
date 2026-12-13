@@ -137,6 +137,8 @@ class TestPatterns:
             "rdrobust-4.0.0-parity inference",
             "the rdrobust 4.0.0 default bandwidth",
             "outliers removed in the first step; removed at random",
+            "Outliers were removed at 3.5 standard deviations",
+            "Since 0.25 lies inside the interval, the test does not reject",
             "run ``python script.py`` and read model.py",
             "a follow-up survey wave; planned adoption dates",
             "Lumley (2010) §2.5; the L2 norm; L1-penalized",

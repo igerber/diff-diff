@@ -24,7 +24,8 @@ from __future__ import annotations
 import re
 from typing import Tuple
 
-_VERSION = r"(?:``|`)?v?\d+\.\d+"
+# A release number: major >= 1, so a decimal like 0.25 is not read as one.
+_VERSION = r"(?:``|`)?v?[1-9]\d*\.\d+"
 
 JARGON_PATTERNS: Tuple[Tuple[str, "re.Pattern[str]"], ...] = (
     ("deprecation-ledger id", re.compile(r"(?<![\w-])M-\d{3}(?!\d)")),
@@ -57,7 +58,16 @@ JARGON_PATTERNS: Tuple[Tuple[str, "re.Pattern[str]"], ...] = (
             + r"(?:\.\d+)?(?:``|`)?\s+(?:is|are|was|were)\b)"
         ),
     ),
-    ("removal history", re.compile(r"\bremoved\s+(?:in|at)\s+(?:the\s+)?" + _VERSION)),
+    (
+        "removal history",
+        re.compile(
+            r"\bremoved\s+(?:in\s+(?:the\s+)?"
+            + _VERSION
+            + r"|at\s+(?:the\s+)?"
+            + _VERSION
+            + r"(?:\.\d+)?(?:``|`)?\s+release)"
+        ),
+    ),
 )
 
 RST_EXTRA_PATTERNS: Tuple[Tuple[str, "re.Pattern[str]"], ...] = (
