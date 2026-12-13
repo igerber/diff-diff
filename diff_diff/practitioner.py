@@ -2009,20 +2009,20 @@ def _handle_cic(results: Any):
                     "for staggered mean effects use CallawaySantAnna or "
                     "another heterogeneity-robust estimator. If the fit "
                     "warned about heavy ties (>10% duplicate outcome "
-                    "values within a cell), the outcome looks discrete: on "
-                    "an unconditional fit the continuous CiC formula "
-                    "delivers one endpoint of the Athey-Imbens Section 4 "
-                    "bounds, which is a point estimate of the ATT only "
-                    "where the bounds coincide (computing the bounds is "
-                    "not implemented); a covariate fit has no such "
-                    "guarantee - interpret accordingly."
+                    "values within a cell), the outcome looks discrete: the "
+                    "continuous CiC theory behind the estimate and its "
+                    "bootstrap inference does not apply, and with discrete "
+                    "outcomes the CiC model in general identifies only "
+                    "bounds on the ATT (Athey-Imbens Section 4; computing "
+                    "them is not implemented) - treat the estimate and its "
+                    "confidence interval with caution."
                 ),
                 code=(
                     "# 2x2-only. For staggered mean effects switch estimators:\n"
                     "# from diff_diff import CallawaySantAnna\n"
-                    "# Ties warning at fit? An unconditional CiC estimate is\n"
-                    "# one endpoint of the Athey-Imbens Section 4 bounds\n"
-                    "# (discrete outcomes), a point estimate only where they coincide."
+                    "# Ties warning at fit? With discrete outcomes the CiC model\n"
+                    "# in general identifies only bounds (Athey-Imbens\n"
+                    "# Section 4); treat the estimate with caution."
                 ),
                 priority="medium",
                 step_name="estimator_selection",

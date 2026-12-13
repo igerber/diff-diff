@@ -649,36 +649,22 @@ def _check_conditional_support(envelope_flags: np.ndarray) -> None:
         )
 
 
-def _check_ties(cells: Dict[str, np.ndarray], kind: str, has_covariates: bool) -> None:
-    """Warn on heavy ties (discrete-looking outcomes) in any outcome cell.
-
-    The bounds-endpoint statement applies to the unconditional CiC
-    estimator only; QDiD and covariate fits get the generic caution.
-    """
+def _check_ties(cells: Dict[str, np.ndarray]) -> None:
+    """Warn on heavy ties (discrete-looking outcomes) in any outcome cell."""
     max_share = 0.0
     for key in ("y00", "y01", "y10", "y11"):
         cell = cells[key]
         share = 1.0 - np.unique(cell).size / cell.size
         max_share = max(max_share, share)
     if max_share > _TIE_SHARE_WARN:
-        if kind == "cic" and not has_covariates:
-            detail = (
-                " With discrete outcomes the CiC model identifies bounds on the ATT "
-                "(Athey-Imbens Section 4; computing them is not implemented), and the "
-                "continuous formula delivers one endpoint of those bounds - a point "
-                "estimate of the ATT only where the bounds coincide."
-            )
-        else:
-            detail = (
-                " With discrete outcomes this estimate has no point-identification "
-                "guarantee (the Section 4 bounds-endpoint property holds for "
-                "unconditional CiC only); interpret it with caution."
-            )
         warnings.warn(
             f"Outcome has heavy ties (up to {max_share:.0%} duplicate values within a "
             "(group, period) cell), suggesting a discrete or mixed distribution. The "
-            "continuous CiC/QDiD machinery assumes continuously distributed outcomes "
-            "(Athey-Imbens Assumption 5.1(iii))." + detail,
+            "continuous CiC/QDiD machinery, including its bootstrap inference, assumes "
+            "continuously distributed outcomes (Athey-Imbens Assumption 5.1(iii)). With "
+            "discrete outcomes the CiC model in general identifies only bounds on the ATT "
+            "(Section 4; computing them is not implemented), so treat this estimate and "
+            "its confidence interval with caution.",
             UserWarning,
             stacklevel=2,
         )
@@ -1008,7 +994,7 @@ def _fit_distributional(
                     f"{_CELL_LABELS[key]} cell: {cells[key].size} row(s) with {k} "
                     f"covariate(s) (need at least k + 2 = {k + 2})."
                 )
-    _check_ties(cells, kind, covariates is not None)
+    _check_ties(cells)
     if kind == "cic":
         if covariates is None:
             _check_support(cells)

@@ -473,44 +473,40 @@ class TestWarnings:
             cls(n_bootstrap=0).fit(df, outcome="y", treatment="treated", time="post")
 
     @staticmethod
-    def _binary_2x2(counts=(16, 4, 7, 10)):
-        # Binary outcome, 20 rows per cell; success counts in
+    def _binary_2x2(counts, n=20):
+        # Binary outcome, n rows per cell; success counts in
         # control-pre / control-post / treated-pre / treated-post order.
         rows = []
         for (g, t), s in zip([(0, 0), (0, 1), (1, 0), (1, 1)], counts):
-            for i in range(20):
+            for i in range(n):
                 rows.append({"y": float(i < s), "treated": g, "post": t})
         return pd.DataFrame(rows)
 
-    def test_ties_warning_endpoint_claim_scoped_to_unconditional_cic(self):
-        df = self._binary_2x2()
-        with pytest.warns(UserWarning, match="endpoint of those bounds") as rec:
-            cic = ChangesInChanges(n_bootstrap=0).fit(
-                df, outcome="y", treatment="treated", time="post"
-            )
-        assert any("ties" in str(w.message) for w in rec)
-        # QDiD lands outside the discrete CiC bounds here, so its warning
-        # must not describe the estimate as a bounds endpoint.
+    @pytest.mark.parametrize(
+        "method, counts, n, expected_att",
+        [
+            # CiC at the lower Section 4 bound; QDiD outside the CiC bounds.
+            ("cic", (16, 4, 7, 10), 20, 0.15),
+            ("qdid", (16, 4, 7, 10), 20, 0.80),
+            # Coincident bounds (ATT point-identified at -0.50).
+            ("cic", (4, 12, 20, 10), 20, -0.50),
+            # Control CDFs tied across periods (Section 5.2): a one-count
+            # change in control-post moves the plug-in estimate by 0.5.
+            ("cic", (500, 500, 500, 600), 1000, 0.10),
+            ("cic", (500, 501, 500, 600), 1000, -0.40),
+        ],
+    )
+    def test_ties_warning_makes_no_bounds_endpoint_claim(self, method, counts, n, expected_att):
+        df = self._binary_2x2(counts, n)
+        cls = ChangesInChanges if method == "cic" else QDiD
         with pytest.warns(UserWarning, match="ties") as rec:
-            qdid = QDiD(n_bootstrap=0).fit(df, outcome="y", treatment="treated", time="post")
-        ties = [str(w.message) for w in rec if "ties" in str(w.message)]
-        assert ties and all("endpoint of those bounds" not in m for m in ties)
-        assert "no point-identification guarantee" in ties[0]
-        assert cic.att == pytest.approx(0.15)
-        assert qdid.att == pytest.approx(0.80)
-
-    def test_ties_warning_allows_coincident_bounds(self):
-        # Counts 4/12/20/10: the Section 4 bounds coincide at -0.50, so the
-        # ATT is point-identified; the warning must not claim otherwise.
-        df = self._binary_2x2(counts=(4, 12, 20, 10))
-        with pytest.warns(UserWarning, match="ties") as rec:
-            cic = ChangesInChanges(n_bootstrap=0).fit(
-                df, outcome="y", treatment="treated", time="post"
-            )
-        ties = [str(w.message) for w in rec if "ties" in str(w.message)]
-        assert "only where the bounds coincide" in ties[0]
+            res = cls(n_bootstrap=0).fit(df, outcome="y", treatment="treated", time="post")
+        ties = [str(w.message) for w in rec if "heavy ties" in str(w.message)]
+        assert len(ties) == 1
+        assert "in general identifies only bounds" in ties[0]
+        assert "endpoint" not in ties[0]
         assert "partially identified" not in ties[0]
-        assert cic.att == pytest.approx(-0.50)
+        assert res.att == pytest.approx(expected_att)
 
     def test_qdid_non_monotone_warns(self):
         # Crossing quantile curves: control shrinks spread strongly over time

@@ -28,11 +28,13 @@
   never-treated units and resolves the survey design on those rows, so
   when that drops whole PSUs or strata, survey SEs, bands and pretest
   p-values no longer follow the full design.
-- **`ChangesInChanges` heavy-ties warning scoped**: the statement that the
-  estimate is one endpoint of the Athey-Imbens Section 4 discrete-outcome
-  bounds now appears only on unconditional CiC fits; QDiD and covariate
-  fits get a generic caution (a QDiD estimate can fall outside the CiC
-  bounds).
+- **`ChangesInChanges` heavy-ties warning corrected**: it no longer says
+  the estimate is one endpoint of the Athey-Imbens Section 4
+  discrete-outcome bounds (a QDiD estimate can fall outside them, and the
+  plug-in CiC estimate can be inconsistent when control CDFs tie across
+  periods). It now says the continuous machinery and its bootstrap
+  inference assume continuous outcomes and that discrete outcomes in
+  general identify only bounds.
 
 ### Testing
 - **Runtime-text guard**: `tests/test_runtime_text_internal_language.py`
