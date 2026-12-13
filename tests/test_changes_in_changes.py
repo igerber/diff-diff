@@ -504,6 +504,7 @@ class TestWarnings:
         ties = [str(w.message) for w in rec if "heavy ties" in str(w.message)]
         assert len(ties) == 1
         assert "in general identifies only bounds" in ties[0]
+        assert "bootstrap inference" in ties[0] and "confidence interval" in ties[0]
         assert "endpoint" not in ties[0]
         assert "partially identified" not in ties[0]
         assert res.att == pytest.approx(expected_att)
