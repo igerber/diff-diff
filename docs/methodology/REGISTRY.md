@@ -5880,9 +5880,11 @@ reports the selected pair alongside `J_IMSE`, `J_MV`, the implied scale
   dropped WITH a `UserWarning` reporting the count (R's `complete.cases` drops
   silently) - the same contract as `RegressionDiscontinuity.fit()`. An outcome
   column that is not numeric is refused with `TypeError` (input contract
-  IC-02), and a missing or infinite value in a numeric outcome column that is
-  not dense 64-bit float column (`float64` in either byte order, or a 64-bit `longdouble`) is refused with `ValueError` (IC-01); a `NaN` in such a
-  column is dropped as above.
+  IC-02). The outcome rows dropped above are those with `NaN` or `+/-inf` in
+  a dense 64-bit float outcome column (`float64` in either byte order, or a
+  64-bit `longdouble`); in any other numeric outcome dtype (`float32`,
+  nullable, Arrow, Sparse, `object`) a missing or infinite value raises
+  `ValueError` at entry instead (IC-01).
 - **Note (defensive warning, noncontinuous outcomes):** the
   spacings/concomitant selectors assume a CONTINUOUSLY distributed outcome
   (CCT 2015 Theorems 3-4; Remarks 1-2 route noncontinuous outcomes to the
