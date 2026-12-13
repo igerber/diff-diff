@@ -78,23 +78,19 @@ def check_inputs(
     if isinstance(column, pd.DataFrame):  # duplicated label: out of contract
         return data
     dtype = column.dtype
-    if isinstance(dtype, np.dtype) and dtype.kind == "f" and dtype.itemsize == 8:
-        if dtype.type is np.float64 and dtype.isnative:
-            return data  # canonical float64: passed on (refusing NaN/inf is IC-03)
-        # The same 64-bit values in another byte order, or as an 8-byte
-        # longdouble (Apple silicon), which compares equal to float64 but keeps
-        # a type numpy.linalg refuses: cast to canonical float64, NaN/inf kept
-        # as for float64 until IC-03.
-        out = data.copy(deep=False)
-        out[outcome] = column.to_numpy().astype(np.float64)
-        return out
+    if isinstance(dtype, np.dtype) and dtype.type is np.float64 and dtype.isnative:
+        return data  # native float64: passed on as it is (refusing NaN/inf is IC-03)
+    # Anything else is converted below and must hold only finite values; that
+    # includes float64 in the other byte order and an 8-byte longdouble (Apple
+    # silicon), which compares equal to float64 but keeps a type numpy.linalg
+    # refuses.
     if isinstance(dtype, np.dtype) and not dtype.isnative:
         # Non-native byte order: the same values in native order (pandas and most
         # estimators cannot read a non-native buffer).
         column = pd.Series(column.to_numpy().astype(dtype.newbyteorder("=")), index=column.index)
     converted = _outcome_to_float64(column, owner=owner, name=outcome)
     # A converted column is never handed on with a missing or infinite value.
-    # (A float64 column is passed on as it is; refusing its NaN/inf is IC-03.)
+    # (A native float64 column is passed on as it is; refusing its NaN/inf is IC-03.)
     bad = ~np.isfinite(converted)
     count = int(np.count_nonzero(bad))
     if count:
@@ -238,7 +234,9 @@ def _numeric_to_float64(
             if not dense.dtype.isnative:
                 dense = dense.astype(dense.dtype.newbyteorder("="))
             inner = dense.dtype
-            values = dense.astype(np.float64, copy=False)
+            # copy=False only for true float64: an 8-byte longdouble compares
+            # equal to float64 and would keep its own scalar type.
+            values = dense.astype(np.float64, copy=dense.dtype.type is not np.float64)
         else:
             # Nullable and Arrow columns: convert the non-null entries only, since
             # pandas < 2 casts pd.NA before applying na_value and raises.
@@ -394,7 +392,9 @@ def _dtype_message(owner: str, name: Hashable, dtype: Any, hint: str) -> str:
 
 
 def _missing_message(owner: str, name: Hashable, count: int, marker: Any) -> str:
-    if isinstance(marker, np.generic):  # show nan, not np.float64(nan)
+    if isinstance(marker, np.floating):  # show nan, not np.longdouble('nan')
+        marker = float(marker)  # always NaN or +/-inf here, so nothing is lost
+    elif isinstance(marker, np.generic):
         marker = marker.item()
     return (
         f"{owner}: outcome column '{name}' has {count} missing or infinite value(s), "

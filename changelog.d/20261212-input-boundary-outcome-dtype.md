@@ -21,22 +21,20 @@
     `arrow.bool8`) is refused with `TypeError`. A value `float64` cannot hold exactly, such as the integer
     `2**53 + 1`, raises `ValueError`.
   - A missing or infinite value (`NaN`, `+/-inf`, `pd.NA`, `None` or
-    `pd.NaT`) in a numeric outcome column that is not a dense numpy 64-bit float
-    (`float32`, nullable, Arrow, Sparse or `object`, including their 64-bit
-    float forms) raises `ValueError`, instead of being passed on; the
+    `pd.NaT`) in a numeric outcome column that is not native `float64`
+    (`float32`, big-endian `float64`, a 64-bit `longdouble`, nullable,
+    Arrow, Sparse or `object`) raises `ValueError`, instead of being passed on; the
     message gives the count when the column is otherwise valid. Before, most of these inputs raised an
     unrelated error, and some fitted with the rows dropped: `LPDiD` with no warning, `BaconDecomposition` with only an
     unrelated convergence warning, and `RegressionDiscontinuity`, `RDPlot`,
     `ChangesInChanges` and `DMLDiD` with a dropped-rows warning. A
     `float32` or `float16` outcome with `NaN` used to be handled as
     `float64` is (except in `TROP`, which raised), and is now refused too.
-    A dense numpy 64-bit float outcome (`float64` in either byte order, or
-    a 64-bit `longdouble` as on Apple silicon) is passed to the estimator as
-    canonical `float64` with any `NaN` or `inf` kept, and each estimator
-    handles those values as it does for native `float64`. A big-endian
-    `float64` or Apple-silicon `longdouble` outcome used to raise an
-    unrelated error in many estimators. Refusing `NaN`/`inf` here is the
-    next step (IC-03).
+    A big-endian `float64` or Apple-silicon `longdouble` outcome, which
+    used to raise an unrelated error in many estimators, now fits as native
+    `float64` when its values are finite. A native `float64` outcome with
+    `NaN` or `inf` is handled as before; refusing it is the next step
+    (IC-03).
   - Non-numeric outcomes now raise `TypeError` naming the estimator, the
     column and a fix. This covers strings, including digit strings, and
     categorical, datetime, timedelta, complex, `Decimal` and mixed `object`

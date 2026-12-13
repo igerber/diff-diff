@@ -51,9 +51,9 @@ def _exact_error(shown):
 TO_NUMERIC = "Convert it first, for example pd.to_numeric(data['y'])."
 
 
-def _missing_error(count, marker):
+def _missing_error(count, marker, owner="Est"):
     return re.escape(
-        f"Est: outcome column 'y' has {count} missing or infinite value(s), "
+        f"{owner}: outcome column 'y' has {count} missing or infinite value(s), "
         f"such as {marker!r}. They are refused; drop or fix those rows before fitting"
     )
 
@@ -948,7 +948,11 @@ class TestArrowDtypes:
     def test_arrow_bool_binary_outcome_matches_float64(self, name):
         label, ctor, data, kw = RECIPES[name][0]
         col = _outcome_column(kw)
-        binary = data.assign(**{col: (data[col] > data[col].median())})
+        if name == "DurationDiD":
+            binary = data.assign(**{col: data[col].astype(bool)})
+        else:
+            binary = data.assign(**{col: (data[col] > data[col].median())})
+        assert binary[col].nunique() == 2  # both values reach the comparison
         expected = _extract(_fit(name, ctor, binary.assign(**{col: binary[col].astype(float)}), kw))
         got = _extract(
             _fit(name, ctor, binary.assign(**{col: binary[col].astype("bool[pyarrow]")}), kw)
@@ -1159,12 +1163,49 @@ class TestEncodedArrowAndByteOrder:
         for key in expected:
             np.testing.assert_array_equal(got[key], expected[key], err_msg=key)
 
-    def test_big_endian_float64_is_made_native_with_nan_kept(self):
-        df = pd.DataFrame({"y": np.array([1.0, np.nan, 2.0], dtype=">f8")})
+    def test_big_endian_float64_is_made_native(self):
+        df = pd.DataFrame({"y": np.array([1.0, 2.0], dtype=">f8")})
         out = check_inputs(df, owner="Est", outcome="y")
-        assert out["y"].dtype == np.float64  # native order
-        np.testing.assert_array_equal(out["y"].to_numpy(), [1.0, np.nan, 2.0])
+        assert out["y"].to_numpy().dtype.type is np.float64
+        assert out["y"].dtype.isnative
+        np.testing.assert_array_equal(out["y"].to_numpy(), [1.0, 2.0])
         assert df["y"].dtype == np.dtype(">f8")  # caller untouched
+
+    @pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf])
+    @pytest.mark.parametrize("order", [">", "S-longdouble", "=-longdouble"])
+    def test_non_native_64bit_float_refuses_non_finite(self, order, bad):
+        # Only a native float64 column passes NaN/inf on (IC-03 governs it); a
+        # 64-bit float that needs converting is refused like any other.
+        if order == ">":
+            dtype = np.dtype(">f8")
+        else:
+            dtype = np.dtype(np.longdouble).newbyteorder(order.split("-")[0])
+        df = pd.DataFrame({"y": np.array([1.0, bad], dtype=dtype)})
+        with pytest.raises(ValueError, match=_missing_error(1, np.float64(bad).item())):
+            check_inputs(df, owner="Est", outcome="y")
+
+    @pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf])
+    def test_imputation_big_endian_non_finite_outcome_is_refused(self, bad):
+        # CI review on #934: a big-endian NaN used to reach ImputationDiD, which
+        # silently dropped the cell (ATT 2.0 instead of 4.0).
+        rows = []
+        effects = {(0, 3): 10, (0, 4): 1, (1, 3): 2, (1, 4): 3}
+        for u in range(6):
+            for t in range(1, 5):
+                y = float(u + t + effects.get((u, t), 0))
+                rows.append({"unit": u, "time": t, "first_treat": 3 if u < 2 else 0, "y": y})
+        df = pd.DataFrame(rows)
+        kw = dict(outcome="y", unit="unit", time="time", first_treat="first_treat")
+        swapped = df.assign(y=df["y"].to_numpy().astype(">f8"))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            full = diff_diff.ImputationDiD().fit(swapped, **kw).att
+        np.testing.assert_allclose(full, 4.0, rtol=1e-9)
+        y = df["y"].to_numpy().copy()
+        y[(df["unit"] == 0).to_numpy() & (df["time"] == 3).to_numpy()] = bad
+        match = _missing_error(1, np.float64(bad).item(), owner="ImputationDiD")
+        with pytest.raises(ValueError, match=match):
+            diff_diff.ImputationDiD().fit(df.assign(y=y.astype(">f8")), **kw)
 
     @pytest.mark.parametrize("name", ["ImputationDiD", "SunAbraham", "TwoWayFixedEffects"])
     def test_big_endian_outcome_matches_native_in_public_fit(self, name):
@@ -1177,14 +1218,16 @@ class TestEncodedArrowAndByteOrder:
         for key in expected:
             np.testing.assert_array_equal(got[key], expected[key], err_msg=key)
 
-    def test_rd_nan_handled_the_same_in_either_byte_order(self):
+    def test_rd_nan_dropped_for_native_refused_for_big_endian(self):
         label, ctor, data, kw = RECIPES["RegressionDiscontinuity"][0]
         native = data.assign(y=data["y"].astype(float))
         native.loc[native.index[0], "y"] = np.nan
+        with pytest.warns(UserWarning, match="Dropping 1 row"):
+            diff_diff.RegressionDiscontinuity(**ctor).fit(native, **kw)
         swapped = native.assign(y=native["y"].to_numpy().astype(">f8"))
-        for frame in (native, swapped):
-            with pytest.warns(UserWarning, match="Dropping 1 row"):
-                diff_diff.RegressionDiscontinuity(**ctor).fit(frame, **kw)
+        match = _missing_error(1, float("nan"), owner="RegressionDiscontinuity")
+        with pytest.raises(ValueError, match=match):
+            diff_diff.RegressionDiscontinuity(**ctor).fit(swapped, **kw)
 
     def test_huge_fraction_is_named_without_repr(self):
         value = Fraction(10**5000, 3)
