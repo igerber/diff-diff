@@ -592,6 +592,15 @@ class TestCountedPlanning:
             for source in (curve, exported):
                 fig = plot_pretrends_power(source, mdv=curve.mdv, backend="plotly", show=False)
                 assert fig.data[0].mode == "markers"
+        # A small counted MDV is labelled exactly, not rounded to zero.
+        scaled = PreTrendsPower(violation_type="linear").fit(surface)
+        tiny = dataclasses.replace(scaled, mdv=4e-05)
+        ax = plot_pretrends_power(tiny, show=False)
+        assert "MDV = 4e-05" in ax.get_legend_handles_labels()[1]
+        plt.close(ax.get_figure())
+        tiny_curve = dataclasses.replace(curve, mdv=4e-05, M_values=curve.M_values * 1e-4)
+        assert "4e-05" in tiny_curve.summary() and "0.0000 " not in tiny_curve.summary()
+        assert "mdv=4e-05" in repr(tiny_curve)
         # The target line follows the curve's own target.
         curve_90 = PreTrendsPower(violation_type="linear", power=0.9).power_curve(surface)
         ax = plot_pretrends_power(curve_90, show=False)

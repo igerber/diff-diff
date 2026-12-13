@@ -2839,7 +2839,7 @@ plot_pretrends_power(
     M_values=None,
     powers=None,
     mdv=None,
-    target_power=0.80,
+    target_power=None,                 # default: the target of results; 0.80 for raw values
     figsize=(10, 6),
     ax=None,
     show=True,

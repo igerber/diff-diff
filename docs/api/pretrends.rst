@@ -187,7 +187,7 @@ Complete Example
    curve = pt.power_curve(results, n_points=50)
 
    # Plot power curve
-   ax = plot_pretrends_power(curve, target_power=0.80)
+   ax = plot_pretrends_power(curve)  # target line from the curve
    ax.figure.savefig('pretrends_power.png')
 
    # Integration with HonestDiD

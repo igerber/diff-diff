@@ -475,6 +475,7 @@ def plot_pretrends_power(
                 target_power = results.target_power
         elif hasattr(results, "mdv") and hasattr(results, "power"):
             # Single PreTrendsPowerResults
+            counted = getattr(results, "planned_intervals", None) is not None
             if mdv is None:
                 mdv = results.mdv
             if target_power is None:

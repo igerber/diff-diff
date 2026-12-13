@@ -1037,7 +1037,8 @@ class PreTrendsPowerCurve(Diagnostic):
     counted: bool = False
 
     def __repr__(self) -> str:
-        return f"PreTrendsPowerCurve(n_points={len(self.M_values)}, " f"mdv={self.mdv:.4f})"
+        mdv = repr(float(self.mdv)) if self.counted else f"{self.mdv:.4f}"
+        return f"PreTrendsPowerCurve(n_points={len(self.M_values)}, mdv={mdv})"
 
     def summary(self) -> str:
         """Return a formatted summary of the power curve."""
@@ -1049,12 +1050,16 @@ class PreTrendsPowerCurve(Diagnostic):
             f"{'Pretest form:':<28} {self.pretest_form}",
             f"{'Significance level (alpha):':<28} {self.alpha}",
             f"{'Target power:':<28} {self.target_power}",
-            f"{'Minimum detectable violation:':<28} {self.mdv:.4f}",
+            f"{'Minimum detectable violation:':<28} "
+            + (repr(float(self.mdv)) if self.counted else f"{self.mdv:.4f}"),
             "-" * 60,
             f"{'M':>12} {'Power':>10}",
         ]
+        # Counted thresholds are exact: print magnitudes without rounding
+        # a small one to zero.
+        m_spec = ">12.6g" if self.counted else ">12.4f"
         for m, p in zip(self.M_values, self.powers):
-            lines.append(f"{m:>12.4f} {p:>10.4f}")
+            lines.append(f"{format(m, m_spec)} {p:>10.4f}")
         lines.append("=" * 60)
         return "\n".join(lines)
 
