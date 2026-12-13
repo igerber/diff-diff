@@ -21,7 +21,7 @@
     `arrow.bool8`) is refused with `TypeError`. A value `float64` cannot hold exactly, such as the integer
     `2**53 + 1`, raises `ValueError`.
   - A missing or infinite value (`NaN`, `+/-inf`, `pd.NA`, `None` or
-    `pd.NaT`) in a numeric outcome column that is not `float64` (`float32`,
+    `pd.NaT`) in a numeric outcome column that is not a 64-bit float (`float32`,
     nullable, Arrow, Sparse or `object`) raises `ValueError` naming the
     count, instead of being passed on. Before, most of these inputs raised an
     unrelated error, and some fitted with the rows dropped: `LPDiD` with no warning, `BaconDecomposition` with only an
@@ -29,8 +29,9 @@
     `ChangesInChanges` and `DMLDiD` with a dropped-rows warning. A
     `float32` or `float16` outcome with `NaN` used to be handled as
     `float64` is (except in `TROP`, which raised), and is now refused too.
-    A `float64` outcome with `NaN` or `inf` is handled as before; refusing it
-    is the next step (IC-03).
+    A dense 64-bit float outcome (`float64` in either byte order, or a
+    64-bit `longdouble` as on Apple silicon) with `NaN` or `inf` is handled
+    as before; refusing it is the next step (IC-03).
   - Non-numeric outcomes now raise `TypeError` naming the estimator, the
     column and a fix. This covers strings, including digit strings, and
     categorical, datetime, timedelta, complex, `Decimal` and mixed `object`
