@@ -2717,9 +2717,9 @@ class PreTrendsPower(BaseEstimator):
         if float(self.alpha) != level:
             raise ValueError(
                 f"Planned power for declared treated units is counted from the "
-                f"placebo fits' intervals at alpha={level:g}; set "
-                f"PreTrendsPower(alpha={level:g}) or rerun diagnose_design at the "
-                f"level you want (got alpha={self.alpha:g})."
+                f"placebo fits' intervals at alpha={level!r}; set "
+                f"PreTrendsPower(alpha={level!r}) or rerun diagnose_design at the "
+                f"level you want (got alpha={float(self.alpha)!r})."
             )
         if self.pretest_form != "nis":
             raise ValueError(
