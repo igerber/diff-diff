@@ -261,6 +261,13 @@ Modern estimators for designs the basic toolkit cannot handle.
       lane, and reading the ATT_X pre-test.
 
 
+   .. grid-item-card:: Chained DiD: Incomplete Panels
+      :link: 35_chained_did
+      :link-type: doc
+
+      Recover effects from a panel in which no unit spans the full window,
+      and see what happens when a link in the chain is missing.
+
 .. toctree::
    :maxdepth: 1
    :caption: Advanced Methods
@@ -279,6 +286,7 @@ Modern estimators for designs the basic toolkit cannot handle.
    LWDiD Rolling Transformations <31_lwdid>
    Double ML DiD (Chang 2020) <32_dml_did>
    Bad Controls (Caetano et al.) <33_bad_controls>
+   Chained DiD: Incomplete Panels <35_chained_did>
 
 Study Design
 ------------

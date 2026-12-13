@@ -493,6 +493,7 @@ _RULE1_TIME = "rule-1 canonical calendar column (v4-design section 8 rule 1)"
 # carries the former StaggeredTripleDiffResults' `groups`.
 _CS_GROUPS_CLASSES = (
     "CallawaySantAnnaResults",
+    "ChainedDiDResults",
     "ContinuousDiDResults",
     "DMLDiDResults",
     "EfficientDiDResults",
@@ -512,6 +513,7 @@ _RULE1_TIME_SURFACES = (
     "BusinessReport.__init__[time]",
     "CallawaySantAnna.diagnose_propensity[time]",
     "CallawaySantAnna.fit[time]",
+    "ChainedDiD.fit[time]",
     "ChaisemartinDHaultfoeuille.fit[time]",
     "DMLDiD.fit[time]",
     # diagnose_design takes the calendar period column, and its results
@@ -1496,6 +1498,7 @@ CONSUMER_ALLOWLIST = {
     **{
         ("groups", f): _CS_GROUPS_READER
         for f in (
+            "diff_diff/chained_did_results.py",
             "diff_diff/continuous_did_results.py",
             "diff_diff/efficient_did.py",
             "diff_diff/efficient_did_results.py",

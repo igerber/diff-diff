@@ -21,6 +21,9 @@
 # Members resolve to the first entry (the primary module) for doc lookup.
 # ────────────���─────────────────────────────────────────────────────────
 groups:
+  chained_did:
+    - diff_diff/chained_did.py
+    - diff_diff/chained_did_results.py
   twfe_weights:
     - diff_diff/twfe_weights.py
     - diff_diff/twfe_weights_results.py
@@ -111,8 +114,36 @@ groups:
 # Source-to-docs mappings
 # ────────���─────────────────────────��───────────────────────────────────
 sources:
+  diff_diff/chained_did.py:
+    drift_risk: high
+    docs:
+      - path: docs/api/chained_did.rst
+        type: api_reference
+      - path: docs/methodology/REGISTRY.md
+        section: "ChainedDiD"
+        type: methodology
+      - path: docs/tutorials/35_chained_did.ipynb
+        type: tutorial
+        note: "drift-locked at tests/test_t35_chained_did_drift.py"
+      - path: diff_diff/guides/llms.txt
+        type: user_guide
+      - path: diff_diff/guides/llms-full.txt
+        type: user_guide
+      - path: README.md
+        type: user_guide
+      - path: docs/references.rst
+        type: user_guide
+      - path: docs/input-contract.md
+        type: design_spec
+        note: "ChainedDiD exception paragraph (IC-01/IC-03 missing outcomes; IC-15 +inf marker)"
 
   # ── Base estimators ──────��───────────────────────────────────────────
+
+  diff_diff/chained_did_results.py:
+    drift_risk: high
+    docs:
+      - path: docs/api/chained_did.rst
+        type: api_reference
 
   diff_diff/estimators.py:
     drift_risk: medium
@@ -1684,9 +1715,9 @@ sources:
     docs:
       - path: docs/input-contract.md
         type: design_spec
-        note: "the shared entry check enforces IC-01 and IC-02 (later slices add clauses); a behavior change edits the clause in the same PR"
+        note: "the shared entry check enforces IC-01 and IC-02 (later slices add clauses); a behavior change edits the clause in the same PR; missing_outcome='unobserved' is the ChainedDiD exception paragraph"
       - path: docs/methodology/REGISTRY.md
-        section: "RegressionDiscontinuity, RDPlot, DurationDiD, DMLDiD, ChangesInChanges (outcome dtype and missing-outcome notes)"
+        section: "RegressionDiscontinuity, RDPlot, DurationDiD, DMLDiD, ChangesInChanges, ChainedDiD (outcome dtype and missing-outcome notes)"
         type: methodology
 
   diff_diff/results_base.py:

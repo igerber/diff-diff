@@ -44,6 +44,8 @@ from diff_diff.business_report import (
     BusinessContext,
     BusinessReport,
 )
+from diff_diff.chained_did import ChainedDiD
+from diff_diff.chained_did_results import ChainedDiDResults
 from diff_diff.chaisemartin_dhaultfoeuille import (
     ChaisemartinDHaultfoeuille,
     TWFEWeightsResult,
@@ -343,6 +345,7 @@ __all__ = [
     "TwoWayFixedEffects",
     "SyntheticDiD",
     "CallawaySantAnna",
+    "ChainedDiD",
     "ChaisemartinDHaultfoeuille",
     "ChangesInChanges",
     "ContinuousDiD",
@@ -374,6 +377,7 @@ __all__ = [
     "DiDResults",
     "SyntheticDiDResults",
     "CallawaySantAnnaResults",
+    "ChainedDiDResults",
     "CSBootstrapResults",
     "GroupTimeEffect",
     "ChangesInChangesResults",
