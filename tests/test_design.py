@@ -2961,6 +2961,47 @@ class TestTreatedUnitsNoiselessOutcome:
         assert any("1 of" in m and "standard error at the rounding level" in m for m in messages)
         assert any("MDE not reported" in m and "stubbed" in m for m in messages)
 
+    def test_an_all_failed_search_step_names_its_rounding_losses(self, monkeypatch):
+        """Five distinct fit errors fill the error slots, then every further
+        fit of the search is lost to the rounding rule: the warning still
+        names the rounding losses."""
+        from diff_diff import design
+
+        original_check = design._rounding_problem
+        original_search = design._run_mde
+        state = {"searching": False, "n": 0}
+
+        def fail_in_the_search(data, result, estimator, fit_kwargs):
+            if state["searching"]:
+                state["n"] += 1
+                if state["n"] <= 5:
+                    raise ValueError(f"stubbed error {state['n']}")
+                return design._ROUNDING_SE_MESSAGE
+            return original_check(data, result, estimator, fit_kwargs)
+
+        def search(*args, **kwargs):
+            state["searching"] = True
+            try:
+                return original_search(*args, **kwargs)
+            finally:
+                state["searching"] = False
+
+        monkeypatch.setattr(design, "_rounding_problem", fail_in_the_search)
+        monkeypatch.setattr(design, "_run_mde", search)
+        with pytest.warns(UserWarning) as record:
+            result = run(
+                make_panel(),
+                {"did": DifferenceInDifferences(cluster="unit")},
+                n_treated=10,
+                n_simulations=60,
+                power=0.8,
+            )
+        messages = [str(w.message) for w in record]
+        assert state["n"] > 5
+        assert np.isnan(result.mde["did"])
+        assert any("lost every replicate" in m for m in messages)
+        assert any("standard error at the rounding level" in m for m in messages)
+
     def test_declared_mde_check_withholds_an_effect_it_cannot_inject(self):
         """At a level of 2**34 the MDE (about 0.3) cannot be added exactly: the
         completed diagnosis is returned with the MDE withheld."""

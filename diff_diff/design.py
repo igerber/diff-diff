@@ -2258,6 +2258,7 @@ def _run_mde(
     except RuntimeError as exc:
         if "All simulations failed" not in str(exc):
             raise
+        _warn_noiseless(adapter, stacklevel=3)
         warnings.warn(
             f"MDE not reported: a search step lost every replicate " f"({_lost_message(adapter)}).",
             UserWarning,
