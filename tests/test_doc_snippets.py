@@ -44,6 +44,7 @@ RST_FILES = [
     "api/diagnostic_report.rst",
     "api/estimators.rst",
     "api/lwdid.rst",
+    "api/chained_did.rst",
     "api/dml_did.rst",
     "api/mmm.rst",
     "api/triple_diff.rst",

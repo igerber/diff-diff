@@ -154,7 +154,7 @@ def test_failed_refit_clears_estimator_state_and_existing_results_are_detached()
 
 
 def test_plotting_accepts_retained_canonical_event_study():
-    import matplotlib.pyplot as plt
+    plt = pytest.importorskip("matplotlib.pyplot")
 
     result = fit(rotating_panel())
     ax = diff_diff.plot_event_study(result.aggregate("event_study"), show=False)
@@ -366,7 +366,8 @@ def test_constituent_weights_explain_simple_and_event_aggregates_without_renorma
     np.testing.assert_allclose(result.get_aggregation_weights_df().weight, [0.5, 0.5])
     unavailable = fit(rotating_panel(windows=((1, 3),))).get_aggregation_weights_df()
     np.testing.assert_allclose(unavailable.weight, [0.5, 0.5])
-    assert unavailable.skip_reason.tolist() == ["unsupported_target", None]
+    assert unavailable.skip_reason.iloc[0] == "unsupported_target"
+    assert pd.isna(unavailable.skip_reason.iloc[1])
     with pytest.raises(ValueError, match="simple.*event_study"):
         result.get_aggregation_weights_df("group")
 
@@ -464,27 +465,116 @@ def test_failed_pair_propensity_preserves_other_links_and_support_reasons():
 
 
 @pytest.mark.parametrize("infer_string", [False, True])
-def test_table_skip_reason_is_none_for_estimable_cells_on_either_string_inference(infer_string):
-    # pandas 3 infers mixed str/None columns as str and would store None as NaN.
-    if not hasattr(pd.options.future, "infer_string"):
+def test_tables_mark_estimable_cells_missing_on_either_string_inference(infer_string):
+    try:
+        pd.get_option("future.infer_string")
+    except (AttributeError, KeyError):  # OptionError subclasses both (pandas >= 1.3)
         pytest.skip("this pandas has no string-inference option")
     with pd.option_context("future.infer_string", infer_string):
         for windows in (((0, 1), (1, 2), (2, 3)), ((1, 3),)):
             result = fit(rotating_panel(windows=windows))
             cells = [cell["skip_reason"] for cell in result.group_time_effects.values()]
-            table = result.to_dataframe()
-            assert table.skip_reason.dtype == object
-            assert table.skip_reason.tolist() == cells
-            assert table.skip_reason.isna().tolist() == [reason is None for reason in cells]
-            records = result.to_dict()["group_time_effects"]
-            assert [row["skip_reason"] for row in records] == cells
             weights = result.get_aggregation_weights_df("event_study")
-            assert weights.skip_reason.dtype == object
-            assert weights.skip_reason.tolist() == [
+            expected = [
                 result.group_time_effects[g, t]["skip_reason"]
                 for g, t in zip(weights.group, weights.time)
             ]
+            for column, reasons in (
+                (result.to_dataframe().skip_reason, cells),
+                (weights.skip_reason, expected),
+            ):
+                assert column.isna().tolist() == [reason is None for reason in reasons]
+                assert [v for v in column if not pd.isna(v)] == [
+                    r for r in reasons if r is not None
+                ]
+            # Records keep None, which serialises as JSON null.
+            records = result.to_dict()["group_time_effects"]
+            assert [row["skip_reason"] for row in records] == cells
+            assert list(records[0]) == list(result.to_dataframe().columns)
     assert None in cells and "unsupported_target" in cells
+
+
+def test_summary_reports_fit_counts_overall_row_cells_and_rejected_pairs():
+    data = rotating_panel()
+    ids = data.loc[(data.g == 2) & (data.t == 0), "id"].unique()
+    data = data.loc[~data.id.isin(ids[1:])].copy()
+    with pytest.warns(UserWarning, match=r"pair\(s\) excluded"):
+        result = fit(data)
+    text = result.summary()
+    assert "Chained Difference-in-Differences Results (experimental)" in text
+    assert f"{'Units:':<30} {result.n_units:>10}" in text
+    assert f"{'Observed outcomes:':<30} {result.n_obs:>10}" in text
+    rejected = [
+        row
+        for row in result.diagnostics["excluded_links"]
+        if row["reason"] not in ("no_treated_observations", "no_control_observations")
+    ]
+    assert rejected
+    assert f"{'Excluded pairs:':<30} {len(rejected):>10}" in text
+    assert f"{'ATT':<15} {result.att:>12.4f} {result.se:>12.4f}" in text
+    assert "unsupported_direct_pre_comparison" in text
+
+
+def test_summary_renders_unavailable_overall_effect():
+    result = fit(rotating_panel(windows=((0, 1), (0, 3))))
+    assert np.isnan(result.att)
+    text = result.summary()
+    assert f"{'ATT':<15} {'nan':>12} {'nan':>12}" in text
+    assert "unsupported_target" in text
+
+
+def test_infinite_first_treat_marks_never_treated_units_like_zero():
+    data = rotating_panel()
+    marked = data.assign(g=np.where(data.g == 0, np.inf, data.g.astype(float)))
+    before = marked.copy()
+    zero, inf = fit(data.assign(g=data.g.astype(float))), fit(marked)
+    pd.testing.assert_frame_equal(marked, before)
+    assert list(zero.group_time_effects) == list(inf.group_time_effects)
+    for key, cell in zero.group_time_effects.items():
+        np.testing.assert_allclose(
+            [cell["effect"], cell["se"]],
+            [inf.group_time_effects[key]["effect"], inf.group_time_effects[key]["se"]],
+            rtol=1e-14,
+        )
+    np.testing.assert_allclose([zero.att, zero.se], [inf.att, inf.se], rtol=1e-14)
+    np.testing.assert_allclose(zero.vcov, inf.vcov, rtol=1e-14, atol=0)
+
+
+def test_infinite_first_treat_as_cluster_keeps_its_raw_labels():
+    data = rotating_panel()
+    data = data.assign(g=np.where(data.g == 0, np.inf, data.g.astype(float)))
+    result = diff_diff.ChainedDiD(cluster="g").fit(data, "y", "id", "t", "g")
+    assert result.n_clusters == 2
+
+
+def test_negative_infinite_or_missing_first_treat_is_refused():
+    data = rotating_panel().assign(g=lambda d: d.g.astype(float))
+    for bad in (-np.inf, np.nan):
+        broken = data.copy()
+        broken.loc[broken.g == 0, "g"] = bad
+        with pytest.raises(ValueError):
+            fit(broken)
+
+
+def test_zero_never_treated_marker_is_refused_with_negative_time_labels():
+    # Times -3..0: a 0 in first_treat could be an adoption date, so it is refused.
+    shifted = rotating_panel().assign(t=lambda d: d.t - 3, g=lambda d: d.g.astype(float) - 3)
+    shifted.loc[shifted.g == -3, "g"] = 0.0
+    with pytest.raises(ValueError, match=r"\+inf"):
+        fit(shifted)
+
+
+def test_infinite_marker_fits_negative_labels_like_shifted_positive_ones():
+    data = rotating_panel()
+    shifted = data.assign(t=data.t - 3, g=np.where(data.g == 0, np.inf, data.g - 3.0))
+    base, moved = fit(data), fit(shifted)
+    assert moved.groups == [-1.0]
+    for (g, t), cell in base.group_time_effects.items():
+        other = moved.group_time_effects[g - 3.0, t - 3]
+        np.testing.assert_allclose(
+            [cell["effect"], cell["se"]], [other["effect"], other["se"]], rtol=1e-12
+        )
+    np.testing.assert_allclose([base.att, base.se], [moved.att, moved.se], rtol=1e-12)
 
 
 def test_n_obs_counts_observed_outcomes_in_either_missing_data_layout():
@@ -625,3 +715,35 @@ def test_to_dict_is_detached_from_the_fitted_results():
     assert len(result.diagnostics["links"]) == links
     assert result.epv_diagnostics[first]["pairs"][0]["epv"] == epv
     assert result.groups == [2] and result.to_dict()["diagnostics"]["gmm_weighting"] == "identity"
+
+
+@pytest.mark.parametrize("dtype", ["Float64", "Int64"])
+def test_nullable_missing_outcomes_fit_like_float_nan(dtype):
+    data = rotating_panel()
+    data["y"] = data.y.round()
+    expected = fit(data)
+    nullable = fit(data.assign(y=data.y.astype(dtype)))
+    assert nullable.att == expected.att and nullable.se == expected.se
+    np.testing.assert_array_equal(nullable.vcov, expected.vcov)
+
+
+@pytest.mark.parametrize("dtype", ["float64", "Float64"])
+@pytest.mark.parametrize("bad", [np.inf, -np.inf])
+def test_infinite_outcomes_are_refused_in_either_float_dtype(dtype, bad):
+    data = rotating_panel()
+    data.loc[0, "y"] = bad
+    with pytest.raises(ValueError, match="nfinite"):
+        fit(data.assign(y=data.y.astype(dtype)))
+
+
+def test_non_numeric_outcome_is_a_type_error():
+    data = rotating_panel()
+    with pytest.raises(TypeError, match="ChainedDiD: outcome column 'y'"):
+        fit(data.assign(y=data.y.astype(str)))
+
+
+@pytest.mark.parametrize("column", ["t", "g"])
+def test_fractional_dates_are_refused(column):
+    data = rotating_panel().assign(t=lambda d: d.t / 10, g=lambda d: d.g / 10)
+    with pytest.raises(ValueError, match=f"'{column}' must hold integer-valued dates"):
+        fit(data if column == "t" else data.assign(t=rotating_panel().t))

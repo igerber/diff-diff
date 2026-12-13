@@ -13,7 +13,10 @@ import it without cycles. Estimator modules call it through the module attribute
 observe every call.
 
 Clauses enforced so far: IC-01 (numeric outcomes are converted to ``float64``
-exactly) and IC-02 (non-numeric outcomes are refused).
+exactly) and IC-02 (non-numeric outcomes are refused). A converted column is never
+handed on with a missing or infinite value, except that an estimator documented to
+read a missing outcome as unobserved (``missing_outcome="unobserved"``; ChainedDiD)
+receives its missing values as ``NaN``. Infinite values are refused either way.
 """
 
 import numbers
@@ -36,6 +39,7 @@ def check_inputs(
     *,
     owner: str,
     outcome: Optional[Hashable] = None,
+    missing_outcome: str = "refuse",
 ) -> Any:
     """Apply the input contract to ``data`` and return the frame the fit should use.
 
@@ -49,6 +53,14 @@ def check_inputs(
     outcome : hashable, optional
         Name of the outcome column. An absent column is left to the estimator's
         own missing-column check.
+    missing_outcome : {"refuse", "unobserved"}, default "refuse"
+        What a converted column may hold. ``"refuse"`` refuses every missing
+        value. ``"unobserved"`` is for an estimator whose methodology reads a
+        missing outcome as an unobserved unit-date (documented exceptions to
+        IC-01 and IC-03 in ``docs/input-contract.md``): ``pd.NA``, ``None``,
+        ``pd.NaT`` and ``NaN`` become ``NaN``. Infinite values are refused
+        under both settings. A native ``float64`` column is passed on as it is
+        under both settings.
 
     Returns
     -------
@@ -62,10 +74,15 @@ def check_inputs(
         The outcome column is not numeric (IC-02).
     ValueError
         An outcome value cannot be represented exactly in ``float64`` (IC-01), or
-        a numeric column that needs converting holds a missing or infinite value
-        (``NaN``, ``+/-inf``, ``pd.NA``, ``None``, ``pd.NaT``). A native ``float64``
-        column is passed on as it is until IC-03 is enforced.
+        a numeric column that needs converting holds an infinite value, or a missing
+        value (``NaN``, ``pd.NA``, ``None``, ``pd.NaT``) under
+        ``missing_outcome="refuse"``. A native ``float64`` column is passed on as it
+        is until IC-03 is enforced. Also raised for an unknown ``missing_outcome``.
     """
+    if missing_outcome not in ("refuse", "unobserved"):
+        raise ValueError(
+            f"missing_outcome must be 'refuse' or 'unobserved', got {missing_outcome!r}"
+        )
     if not isinstance(data, pd.DataFrame) or outcome is None:
         return data
     try:
@@ -89,9 +106,10 @@ def check_inputs(
         # estimators cannot read a non-native buffer).
         column = pd.Series(column.to_numpy().astype(dtype.newbyteorder("=")), index=column.index)
     converted = _outcome_to_float64(column, owner=owner, name=outcome)
-    # A converted column is never handed on with a missing or infinite value.
-    # (A native float64 column is passed on as it is; refusing its NaN/inf is IC-03.)
-    bad = ~np.isfinite(converted)
+    # A converted column is never handed on with an infinite value, nor with a missing
+    # one unless the estimator reads missing outcomes as unobserved. (A native float64
+    # column is passed on as it is; refusing its NaN/inf is IC-03.)
+    bad = np.isinf(converted) if missing_outcome == "unobserved" else ~np.isfinite(converted)
     count = int(np.count_nonzero(bad))
     if count:
         first = int(np.argmax(bad))

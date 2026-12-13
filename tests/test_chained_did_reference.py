@@ -3,12 +3,21 @@
 import copy
 import importlib
 import importlib.util
+from pathlib import Path
 
 import numpy as np
 import pytest
 
 from diff_diff import ChainedDiD
 from tests.test_chained_did import rotating_panel
+
+# The comparator is repo tooling, not wheel content: CI's Python-test jobs copy
+# tests/ to a temp directory, where benchmarks/ does not exist. In a full
+# checkout a missing comparator still fails loudly through comparator().
+ROOT = Path(__file__).resolve().parents[1]
+if not (ROOT / "benchmarks").is_dir():
+    pytest.skip("benchmarks/ not present (installed-wheel test layout)", allow_module_level=True)
+FROZEN = ROOT / "benchmarks/data/chained_did/reference-validation-1.4.0.0.json"
 
 
 def comparator():
@@ -143,13 +152,11 @@ def test_reference_environment_rejects_changed_missing_and_extra_packages():
 def test_frozen_public_r_outputs_detect_native_numerical_drift(name):
     import hashlib
     import json
-    from pathlib import Path
 
+    # benchmarks/ is present here (module-level guard), so a missing record is a failure.
+    assert FROZEN.exists(), f"frozen cdid reference record missing: {FROZEN}"
     tool = comparator()
-    root = Path(__file__).resolve().parents[1]
-    frozen = json.loads(
-        (root / "benchmarks/data/chained_did/reference-validation-1.4.0.0.json").read_text()
-    )
+    frozen = json.loads(FROZEN.read_text())
     case = frozen["cases"][name]
     data = tool.fixtures()[name]
     assert (

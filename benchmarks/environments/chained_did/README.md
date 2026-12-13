@@ -23,10 +23,20 @@ package/version/build against the manifest; it refuses a changed inventory.
 An intentional environment refresh therefore requires a separately reviewed
 manifest update, rather than silently relabelling a rebuilt image.
 
-Run `benchmarks/python/compare_chained_did.py` from the repository root. It
-mounts the source read-only, writes inputs/outputs into its declared workspace
-under the caller's UID, and never publishes an image or installs R packages
-into the host. Its nonzero exit retains failing comparisons rather than
-turning a mismatch into reference agreement.
+Run `benchmarks/python/compare_chained_did.py` from the repository root with a
+required `--output` path and `--workspace`. The committed record
+`benchmarks/data/chained_did/reference-validation-1.4.0.0.json` is refused as
+an output, so a reproduction run never overwrites it; compare a new report with
+it instead. The committed record is frozen: its `source_hashes` describe the
+run that produced it, so they name a fixture script that has since been folded
+into the comparator and a comparator hash from before that change. The fixture
+CSVs are unchanged and `tests/test_chained_did_reference.py` re-checks native
+results against the frozen R outputs whenever the test suite runs from a full
+checkout (jobs that copy only `tests/` skip it).
+
+The comparator mounts the source read-only, writes inputs/outputs into its
+declared workspace under the caller's UID, and never publishes an image or
+installs R packages into the host. Its nonzero exit retains failing
+comparisons rather than turning a mismatch into reference agreement.
 The report also retains the asserted public callback weight probe from
 `benchmarks/R/inspect_chained_did_weights.R`; that probe stops before estimation.

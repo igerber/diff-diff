@@ -267,6 +267,7 @@ ROSTER = _roster()
 DOCUMENTED = {
     "BaconDecomposition",
     "CallawaySantAnna",
+    "ChainedDiD",
     "ChaisemartinDHaultfoeuille",
     "ChangesInChanges",
     "ContinuousDiD",
@@ -393,6 +394,7 @@ def _recipes():
     return {
         "BaconDecomposition": [("default", {}, panel, sa_kw)],
         "CallawaySantAnna": [("default", {}, panel, sa_kw)],
+        "ChainedDiD": [("default", {}, panel, sa_kw)],
         "ChaisemartinDHaultfoeuille": [
             (
                 "default",
@@ -1234,3 +1236,45 @@ class TestEncodedArrowAndByteOrder:
         shown = f"a fraction with a {(10**5000).bit_length()}-bit term"
         with pytest.raises(ValueError, match=_exact_error(shown)):
             check_inputs(_frame([value, 1], object), owner="Est", outcome="y")
+
+
+# --------------------------------------------------------------------------- #
+# missing_outcome="unobserved": missing values pass as NaN, infinities do not
+# --------------------------------------------------------------------------- #
+
+
+class TestMissingOutcomeUnobserved:
+    @pytest.mark.parametrize("dtype", ["Float64", "Int64"])
+    def test_default_refuses_nullable_missing(self, dtype):
+        with pytest.raises(ValueError, match="missing or infinite"):
+            check_inputs(_frame([1, None, 3], dtype), owner="Est", outcome="y")
+
+    @pytest.mark.parametrize("dtype", ["Float64", "Int64", object])
+    def test_unobserved_passes_missing_as_nan(self, dtype):
+        values = [1, None, 3] if isinstance(dtype, str) else [1, None, pd.NA]
+        out = check_inputs(
+            _frame(values, dtype), owner="Est", outcome="y", missing_outcome="unobserved"
+        )
+        assert out["y"].dtype == np.float64
+        assert out["y"].isna().tolist() == [v is None or v is pd.NA for v in values]
+        assert out["y"].iloc[0] == 1.0
+
+    @pytest.mark.parametrize("bad", [np.inf, -np.inf])
+    @pytest.mark.parametrize("dtype", ["Float64", object])
+    def test_unobserved_still_refuses_converted_infinity(self, bad, dtype):
+        with pytest.raises(ValueError, match="missing or infinite"):
+            check_inputs(
+                _frame([1.0, bad, None], dtype),
+                owner="Est",
+                outcome="y",
+                missing_outcome="unobserved",
+            )
+
+    @pytest.mark.parametrize("mode", ["refuse", "unobserved"])
+    def test_native_float64_passes_unchanged(self, mode):
+        df = _frame([1.0, np.nan, np.inf], "float64")
+        assert check_inputs(df, owner="Est", outcome="y", missing_outcome=mode) is df
+
+    def test_unknown_mode_is_refused(self):
+        with pytest.raises(ValueError, match="missing_outcome"):
+            check_inputs(_frame([1.0], "float64"), owner="Est", outcome="y", missing_outcome="x")

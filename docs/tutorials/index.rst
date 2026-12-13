@@ -262,11 +262,11 @@ Modern estimators for designs the basic toolkit cannot handle.
 
 
    .. grid-item-card:: Chained DiD: Incomplete Panels
-      :link: 34_chained_did
+      :link: 35_chained_did
       :link-type: doc
 
-      Recover effects from overlapping two-date observations, inspect
-      unsupported targets and distinguish treatment IPW from attrition correction.
+      Recover effects from a panel in which no unit spans the full window,
+      and see what happens when a link in the chain is missing.
 
 .. toctree::
    :maxdepth: 1
@@ -286,7 +286,7 @@ Modern estimators for designs the basic toolkit cannot handle.
    LWDiD Rolling Transformations <31_lwdid>
    Double ML DiD (Chang 2020) <32_dml_did>
    Bad Controls (Caetano et al.) <33_bad_controls>
-   Chained DiD: Incomplete Panels <34_chained_did>
+   Chained DiD: Incomplete Panels <35_chained_did>
 
 Study Design
 ------------

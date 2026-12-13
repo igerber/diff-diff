@@ -71,7 +71,6 @@ ALL_RULES = (
 # while its file does not exist. Conform the notebook, then remove it here.
 PENDING: FrozenSet[str] = frozenset(
     {
-        "34_chained_did",
         "34_did_ovb",
     }
 )
