@@ -4,8 +4,9 @@
   60-unit, 6-period staggered panel whose outcome holds the integers 0 to 11,
   the overall ATT was 2.348 as `float64`, -63.73 as `uint8` and -16913.8 as
   `uint16`, with no warning. A `float16` outcome gave 2.3486, and a nullable
-  `Int64` or `bool` outcome raised an unrelated `TypeError`. Every outcome
-  dtype now gives the `float64` result.
+  `Int64` or `bool` outcome raised an unrelated `TypeError`. Each of these
+  dtypes now gives the `float64` result, as does any numeric outcome the
+  input check accepts (see Behavioral Changes for what it refuses).
 
 ### Behavioral Changes
 - **One shared input check runs at the start of every estimator's `fit`**
