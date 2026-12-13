@@ -213,7 +213,7 @@ class TestQUGTest:
 
     def test_methodology_pointer_in_message(self):
         """Phase 4.5 C0: the NotImplementedError must point users to (a) the
-        joint Stute alternative and (b) Phase 4.5 C, AND name the three
+        joint Stute alternative and (b) the survey-aware workflow, AND name the three
         methodology reasons (extreme order statistics not smooth, Exp(1)/Exp(1)
         independence breaks under clustering, EVT-under-sampling literature
         sparse). This locks the cross-surface parity audit (docstring vs error
@@ -228,7 +228,7 @@ class TestQUGTest:
         assert "extreme-value theory" in msg
         # Routing pointers
         assert "joint Stute" in msg
-        assert "Phase 4.5 C" in msg
+        assert "Phase 4.5" not in msg
         assert "did_had_pretest_workflow" in msg
         # REGISTRY pointer
         assert "REGISTRY.md" in msg
@@ -656,7 +656,7 @@ class TestCompositeWorkflow:
         assert "QUG and linearity diagnostics fail-to-reject" in report.verdict
         assert "Assumption 7" in report.verdict
         assert "pre-trends" in report.verdict
-        assert "paper step 2 deferred" in report.verdict
+        assert "paper step 2 needs an earlier pre-period" in report.verdict
         # Verdict must NOT claim unconditional TWFE safety.
         assert "TWFE safe" not in report.verdict
         assert report.n_obs == 200
@@ -1126,7 +1126,7 @@ class TestComposeVerdictLogic:
         assert "QUG and linearity diagnostics fail-to-reject" in verdict
         assert "Assumption 7" in verdict
         assert "pre-trends" in verdict
-        assert "paper step 2 deferred" in verdict
+        assert "paper step 2 needs an earlier pre-period" in verdict
         assert "TWFE safe" not in verdict
 
     def test_only_qug_rejects(self):
@@ -2328,7 +2328,7 @@ class TestMultiPeriodWorkflow:
         assert report.pretrends_joint is None
         assert report.homogeneity_joint is None
         # Phase 3 step-2 gap string STILL present on the overall path
-        assert "paper step 2 deferred" in report.verdict
+        assert "paper step 2 needs an earlier pre-period" in report.verdict
 
     def test_overall_battery_rejects_multi_period_on_supplied_path(self):
         """Registry/docstring contract: the overall battery is two-period only.
@@ -2367,7 +2367,7 @@ class TestMultiPeriodWorkflow:
         assert "TWFE admissible under Section 4" in report.verdict
         # The Phase 3 "paper step 2 deferred" string MUST NOT appear on
         # the event-study path - the gap is closed.
-        assert "paper step 2 deferred" not in report.verdict
+        assert "paper step 2 needs an earlier pre-period" not in report.verdict
 
     def test_event_study_pretrend_violation_flagged(self):
         """Strong pre-trend correlated with D -> pretrends_joint rejects."""
@@ -2493,8 +2493,8 @@ class TestMultiPeriodWorkflow:
             n_bootstrap=299,
             seed=61,
         )
-        assert "paper step 2 deferred" not in report.verdict
-        assert "deferred to Phase 3 follow-up" not in report.verdict
+        assert "paper step 2 needs an earlier pre-period" not in report.verdict
+        assert "paper step 2" not in report.verdict
 
     def test_first_treat_col_none_with_staggered_raises(self):
         """Inherited contract: staggered panel + no first_treat_col -> raises."""
@@ -3043,7 +3043,7 @@ class TestHADPretestWorkflowSurveyGuards:
                 seed=0,
             )
         assert "linearity-conditional verdict" in report.verdict
-        assert "QUG-under-survey deferred per Phase 4.5 C0" in report.verdict
+        assert "QUG is not run under survey designs" in report.verdict
 
     def test_workflow_qug_none_serializes_cleanly(self):
         """Phase 4.5 C: qug=None must propagate cleanly through summary,
@@ -5550,7 +5550,7 @@ class TestStuteStratifiedSurveyBootstrap:
         assert np.isfinite(report.homogeneity_joint.p_value)
         # Verdict carries the C0 deferral substring verbatim per
         # feedback_no_silent_failures.
-        assert "QUG-under-survey deferred per Phase 4.5 C0" in report.verdict
+        assert "QUG is not run under survey designs" in report.verdict
 
     def test_trivial_stratum_reduces_to_strata_none(self):
         """``SurveyDesign(weights, psu, strata="all_ones")`` (single

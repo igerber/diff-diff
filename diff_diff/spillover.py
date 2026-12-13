@@ -1906,8 +1906,8 @@ class SpilloverDiD(BaseEstimator):
                 "hc2 / hc2_bm require per-coefficient Bell-McCaffrey / CR2 "
                 "degrees of freedom for correct p-values and CIs. Routing "
                 "stage 2 through LinearRegression (which supplies the "
-                "per-coefficient DOF metadata) is queued as a follow-up "
-                "extension. Use vcov_type='hc1' or 'conley', or "
+                "per-coefficient DOF metadata) is not implemented. "
+                "Use vcov_type='hc1' or 'conley', or "
                 "leave default; combine with cluster=<col> for CR1."
             )
         if vcov_type == "hc3":
@@ -2106,14 +2106,13 @@ class SpilloverDiD(BaseEstimator):
             raise ValueError(
                 f"Unbalanced panel: {len(underbalanced)} unit(s) do not "
                 f"observe every period (panel has {n_unique_times} unique "
-                f"periods, affected units e.g. {sample}{suffix}). Wave B "
-                "MVP requires a balanced panel — an unbalanced (unit, time) "
+                f"periods, affected units e.g. {sample}{suffix}). "
+                "SpilloverDiD requires a balanced panel - an unbalanced (unit, time) "
                 "Omega_0 bipartite graph can produce unidentified residuals "
                 "for some treated rows even when every unit and every "
                 "period has at least one Omega_0 row. Balance the panel "
                 "(impute missing cells or drop affected units) before "
-                "fitting. Graph-connectivity-based identification is "
-                "queued as a follow-up extension."
+                "fitting."
             )
 
         # 5a. conley_coords is required ALWAYS — ring construction dereferences
@@ -2382,8 +2381,8 @@ class SpilloverDiD(BaseEstimator):
                     "horizon_max=0 is not supported when event_study=True: "
                     "the single bin k=0 leaves no event-time pair to anchor "
                     "the reference period against. For a single aggregate "
-                    "direct effect, use event_study=False (Wave B static "
-                    "spec); for the event-study decomposition, use "
+                    "direct effect, use event_study=False (the static "
+                    "specification); for the event-study decomposition, use "
                     "horizon_max>=1 or horizon_max=None (auto-detect)."
                 )
             if not self.event_study and self.horizon_max is not None:
@@ -2400,15 +2399,13 @@ class SpilloverDiD(BaseEstimator):
         # horizon_max=0 is rejected above, so no further window check is needed.
         if covariates is not None and len(covariates) > 0:
             raise NotImplementedError(
-                "SpilloverDiD does not yet support covariates= in Wave B MVP. "
+                "SpilloverDiD does not support covariates=. "
                 "The Gardner-style two-stage pattern requires covariate "
                 "effects to be estimated on the untreated-and-unexposed "
                 "subsample at stage 1 and subtracted from Y before stage 2 — "
                 "appending them only at stage 2 (without stage-1 "
                 "residualization) would silently bias tau_total / delta_j on "
-                "panels with time-varying covariates. The full covariate "
-                "path mirroring TwoStageDiD._fit_untreated_model is queued as "
-                "a follow-up extension. See DEFERRED.md."
+                "panels with time-varying covariates."
             )
         if self.vcov_type == "hc3":
             # Defense-in-depth mirror of the constructor guard (set_params
@@ -2428,8 +2425,8 @@ class SpilloverDiD(BaseEstimator):
                 "hc2 / hc2_bm require per-coefficient Bell-McCaffrey / CR2 "
                 "degrees of freedom for correct p-values and CIs. Routing "
                 "stage 2 through LinearRegression (which supplies the "
-                "per-coefficient DOF metadata) is queued as a follow-up "
-                "extension. Use vcov_type='hc1' or 'conley', or "
+                "per-coefficient DOF metadata) is not implemented. "
+                "Use vcov_type='hc1' or 'conley', or "
                 "leave default; combine with cluster=<col> for CR1."
             )
         if self.vcov_type == "classical":
@@ -2444,15 +2441,13 @@ class SpilloverDiD(BaseEstimator):
             # remediation message rather than silently HC1-ifying the
             # request (per `feedback_no_silent_failures`).
             raise NotImplementedError(
-                "SpilloverDiD does not support vcov_type='classical' under "
-                "the Wave D Gardner GMM first-stage uncertainty correction. "
-                "Wave D applies the GMM correction unconditionally and the "
-                "classical homoskedastic variance does not have a derived "
-                "IF outer-product form in the Wave D synthesis (Butts §3.1 "
-                "+ Gardner §4 + Conley 1999). Use vcov_type='hc1' for "
+                "SpilloverDiD does not support vcov_type='classical': the "
+                "variance always applies the Gardner GMM first-stage "
+                "uncertainty correction, and the classical homoskedastic "
+                "variance has no derived influence-function form under that "
+                "correction. Use vcov_type='hc1' for "
                 "heteroskedasticity-robust SE with the GMM correction, or "
-                "combine with cluster=<col> for CR1 with the GMM correction. "
-                "Future PR may extend Wave D to the classical path."
+                "combine with cluster=<col> for CR1 with the GMM correction."
             )
 
         # Input contract (docs/input-contract.md): one shared entry check.
@@ -2540,9 +2535,9 @@ class SpilloverDiD(BaseEstimator):
             if resolved_survey.weight_type != "pweight":
                 raise ValueError(
                     f"SpilloverDiD survey support requires weight_type='pweight', "
-                    f"got '{resolved_survey.weight_type}'. The Wave E.1 Binder "
-                    f"TSL variance assumes probability weights; see "
-                    f"docs/methodology/REGISTRY.md SpilloverDiD section."
+                    f"got '{resolved_survey.weight_type}'. The Binder "
+                    f"TSL variance assumes probability weights; see the "
+                    f"Methodology Registry, SpilloverDiD section."
                 )
             # Wave E.1: replicate-weight variance is deferred as separable
             # follow-up scope. Per Gerber (2026) Appendix A, the IF-reweighting
@@ -2555,8 +2550,8 @@ class SpilloverDiD(BaseEstimator):
                     "(BRR / Fay / JK1 / JKn / SDR). Per Gerber (2026) Appendix A, "
                     "the IF-reweighting shortcut does not apply because gamma_hat "
                     "is weight-sensitive; correct support requires per-replicate "
-                    "full re-fit of stage 1 and stage 2. Queued as a follow-up. "
-                    "See DEFERRED.md."
+                    "full re-fit of stage 1 and stage 2, which is not implemented. "
+                    "Use a Taylor-linearization design (weights, strata, psu, fpc)."
                 )
 
         # Step 2: convert binary treatment to per-unit first_treat if needed.
@@ -2916,8 +2911,8 @@ class SpilloverDiD(BaseEstimator):
                 "SurveyDesign.subpopulation() (or zero-weight survey design) "
                 "removes EVERY treated observation from the effective "
                 "estimating sample (survey_finite_mask = finite_mask & "
-                "survey_weights > 0). The Wave E.3 active-sample identification "
-                "support for tau_total requires at least one treated row to "
+                "survey_weights > 0). Identifying tau_total on the active "
+                "sample requires at least one treated row to "
                 "remain in the weighted sample after the subpopulation filter. "
                 "Either expand the subpopulation mask to include treated units "
                 "or verify the survey weight column."
@@ -3443,17 +3438,17 @@ class SpilloverDiD(BaseEstimator):
                 "SpilloverDiD(vcov_type='conley', conley_lag_cutoff > 0) "
                 "combined with a no-effective-PSU survey_design "
                 "(weights-only / strata-only WITHOUT a cluster fallback) "
-                "is not supported in Wave E.2 follow-up. Under no-effective-"
+                "is not supported. Under no-effective-"
                 "PSU survey designs the panel-block serial Bartlett HAC "
                 "would silently contribute zero (each pseudo-PSU = "
                 "obs-index appears in exactly one period, so the within-PSU "
                 "temporal sum has no cross-period pairs to accumulate). "
                 "Routing the serial loop to `conley_unit` would mix IF "
-                "allocators with the spatial term and is not derived in "
-                "this PR. Supply either an explicit `survey_design.psu`, "
-                "or `cluster=<col>` (which is injected as the effective "
-                "PSU per Wave E.1's `_inject_cluster_as_psu` routing), "
-                "or use `conley_lag_cutoff=0` (cross-sectional Wave E.2)."
+                "allocators with the spatial term and is not derived. "
+                "Supply either an explicit `survey_design.psu`, "
+                "or `cluster=<col>` (which is used as the effective "
+                "PSU), or use `conley_lag_cutoff=0` (cross-sectional "
+                "spatial HAC)."
             )
 
         # Derive the Wave D variance mode from the PUBLIC contract:
@@ -3577,7 +3572,7 @@ class SpilloverDiD(BaseEstimator):
         bread_kept, n_dropped, _, dropped = _rank_guarded_inv(A_22_kept, return_dropped=True)
         if n_dropped:
             warnings.warn(
-                "SpilloverDiD Wave D bread: A_22 = X_2' W X_2 is rank-deficient; "
+                "SpilloverDiD GMM bread: A_22 = X_2' W X_2 is rank-deficient; "
                 "rank-reducing to a finite SE on the identified subspace "
                 f"({n_dropped} redundant direction(s) dropped, NaN if rank 0).",
                 UserWarning,

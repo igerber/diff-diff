@@ -1243,7 +1243,8 @@ def _validate_had_panel(
                 f"first_treat={first_treat_col!r} contains value(s) "
                 f"{bad} outside the allowed set {{0, {t_post!r}}} for a "
                 f"two-period HAD panel. Staggered timing with multiple "
-                f"cohorts is Phase 2b."
+                f"cohorts needs a multi-period panel (the event-study "
+                f"mode keeps the last treatment cohort)."
             )
         # Within-unit consistency: every unit must have a single
         # first_treat value across its rows. Uses dropna=False so a unit
@@ -1882,9 +1883,9 @@ def _aggregate_unit_resolved_survey(
 
     if resolved.replicate_weights is not None:
         raise NotImplementedError(
-            "Replicate-weight SurveyDesign on HAD is deferred to Phase 4.5 C. "
+            "Replicate-weight SurveyDesign is not supported on HAD. "
             "Pass a SurveyDesign with weights/strata/psu/fpc (Taylor-series "
-            "linearization path) for this PR."
+            "linearization path)."
         )
 
     n_rows = int(data.shape[0])
@@ -2674,9 +2675,8 @@ def _fit_mass_point_2sls(
             f"HeterogeneousAdoptionDiD mass-point path. HC2 / HC2-BM "
             f"require a 2SLS-specific leverage derivation "
             f"`x_i' (Z'WX)^{{-1}}(...)(X'WZ)^{{-1}} x_i` that differs "
-            f"from the OLS leverage `x_i' (X'WX)^{{-1}} x_i`. Derivation "
-            f"+ R parity anchor are queued for a follow-up PR. Use "
-            f"vcov_type='hc1' or 'classical' for now."
+            f"from the OLS leverage `x_i' (X'WX)^{{-1}} x_i`, which is "
+            f"not derived. Use vcov_type='hc1' or 'classical'."
         )
 
     k = 2  # intercept + dose
@@ -3245,8 +3245,7 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
                     "estimator's weighted variant (weighted-OLS slope? per-PSU "
                     "slope?) is not derived from the paper. Use trends_lin=True "
                     "WITHOUT survey weights, or use survey weights WITHOUT "
-                    "trends_lin. Tracked in DEFERRED.md as a follow-up if user "
-                    "demand emerges."
+                    "trends_lin."
                 )
 
         # `survey_design=` is the sole public weighting entry. The fit body
@@ -3391,7 +3390,7 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
                     f"not supported on HeterogeneousAdoptionDiD's "
                     f"continuous path. Only ``weight_type='pweight'`` "
                     f"(sampling / inverse-probability weights) is "
-                    f"implemented in Phase 4.5 A. Frequency weights "
+                    f"implemented. Frequency weights "
                     f"(fweight) and analytic weights (aweight) would "
                     f"imply different estimands and are not yet derived."
                 )
@@ -3634,7 +3633,8 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
                     f"d_lower=float(d.min()) explicitly. Non-support-"
                     f"infimum thresholds identify a different (LATE-like "
                     f"for mass_point, off-support for continuous_near_"
-                    f"d_lower) estimand that is out of Phase 2a scope."
+                    f"d_lower) estimand that HeterogeneousAdoptionDiD does not "
+                    f"estimate."
                 )
             # Snap tolerance-accepted overrides back to the exact support
             # infimum. Float-rounding drift matters downstream: on the
@@ -3694,7 +3694,7 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
                 warnings.warn(
                     f"vcov_type={vcov_type_arg!r} is ignored on the "
                     f"'{resolved_design}' path (the continuous designs "
-                    f"use the CCT-2014 robust SE from Phase 1c). "
+                    f"use the CCT-2014 robust SE). "
                     f"vcov_type applies only to design='mass_point'.",
                     UserWarning,
                     stacklevel=2,
@@ -3744,9 +3744,7 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
                     f"vcov_type='cr1'. Pass cluster= alone "
                     f"(unweighted CR1), or "
                     f"survey_design=SurveyDesign(weights='<col>', psu='<cluster>') "
-                    f"to cluster through the survey (Binder-TSL) path. Combined "
-                    f"cluster-robust + survey inference is deferred to a "
-                    f"follow-up PR."
+                    f"to cluster through the survey (Binder-TSL) path."
                 )
             # Resolve the EFFECTIVE vcov family first (vcov_type_arg, with
             # HAD's implicit default "classical" when unset). Reject the
@@ -3777,8 +3775,7 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
                     "HC1-scale influence function, which targets V_HC1 "
                     "rather than the classical sandwich "
                     "V_cl = σ² · (Z'WX)^{-1}(Z'W²Z)(X'WZ)^{-1}. Use "
-                    "vcov_type='hc1' on the weighted path; a classical-"
-                    "aligned IF derivation is queued for a follow-up PR."
+                    "vcov_type='hc1' on the weighted path."
                 )
             # Phase 4.5 B: accept weights_unit (None on unweighted fits).
             # return_influence=True only on the survey path because
@@ -4160,7 +4157,7 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
                     f"HAD's weighted local-linear treats weights as "
                     f"sampling (probability) weights only. Replicate "
                     f"designs (BRR/Fay/JK1/JKn/SDR) and frequency / "
-                    f"analytic weights are deferred to Phase 4.5 C."
+                    f"analytic weights are not supported."
                 )
 
         # ---- Validate multi-period panel and apply staggered filter ----
@@ -4424,7 +4421,7 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
                 warnings.warn(
                     f"vcov_type={vcov_type_arg!r} is ignored on the "
                     f"'{resolved_design}' path (continuous designs use the "
-                    f"CCT-2014 robust SE from Phase 1c).",
+                    f"CCT-2014 robust SE).",
                     UserWarning,
                     stacklevel=3,
                 )

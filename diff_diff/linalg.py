@@ -4663,7 +4663,7 @@ class LinearRegression:
         if _fit_vcov_type == "conley" and _use_survey_vcov:
             raise NotImplementedError(
                 "LinearRegression(vcov_type='conley', survey_design=...) "
-                "is deferred — weighted spatial-HAC under probability "
+                "is not supported - weighted spatial-HAC under probability "
                 "sampling is an open methodological question; no "
                 "canonical extension of Conley (1999) exists for the "
                 "combination. The generic LinearRegression / "

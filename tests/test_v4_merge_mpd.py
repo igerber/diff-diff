@@ -53,7 +53,7 @@ from diff_diff.visualization import plot_event_study
 REMOVED_NAMES = ("MultiPeriodDiD", "MultiPeriodDiDResults", "PeriodEffect", "EventStudy")
 STATIC_TIME_MSG = (
     "TwoWayFixedEffects.fit: in static mode (event_study=False) time= is "
-    "the event-study calendar column only (4.0, row M-083); pass the 0/1 "
+    "the event-study calendar column only; pass the 0/1 "
     "post-treatment indicator as post=."
 )
 ES_WILD_MSG = (
@@ -75,8 +75,7 @@ ES_POST_PERIODS_MSG = (
     "event-study mode requires an explicit post_periods= (the "
     "post-treatment calendar periods): the treatment boundary is not "
     "observable from a time-invariant ever-treated treatment indicator, "
-    "and the pre-4.0 midpoint default (last half of the calendar) is "
-    "deliberately not carried into the merged mode."
+    "so there is no default."
 )
 
 

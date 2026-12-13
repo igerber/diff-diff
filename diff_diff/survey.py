@@ -1094,9 +1094,7 @@ def _resolve_pweight_only(resolved_survey, estimator_name):
     ):
         raise NotImplementedError(
             f"{estimator_name} does not yet support strata/PSU/FPC in "
-            "SurveyDesign. Use SurveyDesign(weights=...) only. Full "
-            "design-based bootstrap is planned for the Bootstrap + "
-            "Survey Interaction phase."
+            "SurveyDesign. Use SurveyDesign(weights=...) only."
         )
 
 

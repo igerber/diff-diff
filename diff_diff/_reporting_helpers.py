@@ -322,9 +322,7 @@ def describe_target_parameter(results: Any) -> Dict[str, Any]:
                 "``att`` is the simple-aggregation headline regardless "
                 "of aggregation choices; event-study and group tables are "
                 "produced post-fit via "
-                "``results.aggregate('event_study'/'group')`` (the legacy "
-                "``event_study_effects`` / ``group_effects`` fields are None "
-                "on every CallawaySantAnna fit since 4.0)."
+                "``results.aggregate('event_study'/'group')``."
             ),
             "aggregation": "simple",
             "headline_attribute": "att",
@@ -431,8 +429,7 @@ def describe_target_parameter(results: Any) -> Dict[str, Any]:
                 "``tau_hat_it = Y_it - Y_hat_it(0)`` and ``Y_hat_it(0)`` is "
                 "imputed from a unit+time fixed-effects model fitted on "
                 "untreated observations only (BJS 2024 Step 3). Post-fit "
-                "``results.aggregate('event_study'/'group')`` (3.9; the "
-                "fit-time ``aggregate`` kwarg was removed at 4.0) yields the "
+                "``results.aggregate('event_study'/'group')`` yields the "
                 "horizon / group tables and does NOT change ``att`` "
                 "— for the horizon or group estimand, consult the "
                 "event-study or group aggregate directly."
@@ -785,8 +782,9 @@ def describe_target_parameter(results: Any) -> Dict[str, Any]:
                 "the aggregate averages across cohorts with treated-share "
                 "weights. This is the per-group ``DID_{g,1}`` building "
                 "block averaged, NOT the per-period ``DID_M`` (the two can "
-                "differ by O(1%) on mixed-direction panels — see the "
-                "``Phase 2 DID_1 vs Phase 1 DID_M`` Note in REGISTRY.md)."
+                "differ by O(1%) on mixed-direction panels - see the "
+                "Methodology Registry note comparing ``DID_1`` and ``DID_M``, "
+                "ChaisemartinDHaultfoeuille section)."
             )
         else:
             # L_max >= 2: cost-benefit delta aggregate.

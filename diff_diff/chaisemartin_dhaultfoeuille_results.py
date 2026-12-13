@@ -1404,7 +1404,7 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
                 "Negative l = placebo (backward) horizon when "
                 "placebo=True. Under survey_design, only forward "
                 "horizons are computed (backward-horizon survey "
-                "heterogeneity is deferred — see REGISTRY note).",
+                "heterogeneity is not supported - see the Methodology Registry note).",
                 "",
             ]
         )

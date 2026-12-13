@@ -1031,15 +1031,13 @@ class _TwoStageAggregationMixin:
             if cluster_ids_full is None:
                 raise ValueError(
                     "_compute_gmm_variance: score_pad_mask requires "
-                    "cluster_ids_full to be co-supplied (Wave E.3 parity "
-                    "contract — score zero-pad expansion needs the "
+                    "cluster_ids_full to be co-supplied (score zero-pad expansion needs the "
                     "full-domain PSU labels to align with resolved_survey)."
                 )
             if resolved_survey is None:
                 raise ValueError(
                     "_compute_gmm_variance: score_pad_mask requires "
-                    "resolved_survey to be co-supplied (Wave E.3 parity "
-                    "contract — zero-pad only meaningful under a survey "
+                    "resolved_survey to be co-supplied (zero-pad only meaningful under a survey "
                     "design that retains full-domain dimensions)."
                 )
             n_full = int(len(score_pad_mask))
@@ -1072,7 +1070,7 @@ class _TwoStageAggregationMixin:
                 raise ValueError(
                     "_compute_gmm_variance: fit-sample unique cluster "
                     "labels are not a subset of full-domain cluster labels "
-                    "(Wave E.3 parity invariant violated). This should be "
+                    "(full-domain invariant violated). This should be "
                     "impossible under `_inject_cluster_as_psu` — please "
                     "file an issue with a minimal reproducer."
                 )

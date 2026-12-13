@@ -1109,8 +1109,7 @@ class WooldridgeDiD(BaseEstimator):
                 "weights); composing HC2 leverage and Bell-McCaffrey "
                 "Satterthwaite DOF with QMLE on canonical-link pseudo-"
                 "residuals needs derivation + R parity against "
-                "clubSandwich::vcovCR(glm(...)). Tracked in DEFERRED.md "
-                "(WooldridgeDiD logit/poisson vcov_type follow-up row). "
+                "clubSandwich::vcovCR(glm(...)). "
                 "Use vcov_type='hc1' (default) for non-OLS methods."
             )
         if cohort_trends and method != "ols":
@@ -1225,8 +1224,7 @@ class WooldridgeDiD(BaseEstimator):
                 "a full-dummy design with `dg_i · t` interactions whose "
                 "composition with the survey TSL variance has not been "
                 "validated against R-parity goldens. Use "
-                "cohort_trends=False (default) for survey designs, or "
-                "wait for the deferred follow-up tracked in DEFERRED.md."
+                "cohort_trends=False (default) for survey designs."
             )
 
         # 0d.ii Reject cohort_trends=True + control_group="never_treated".
@@ -1256,8 +1254,7 @@ class WooldridgeDiD(BaseEstimator):
                 "omitted reference - so the Section 8 trend specification is "
                 "unidentified on this branch. Use "
                 "control_group='not_yet_treated' (the default) for "
-                "cohort_trends=True, or wait for the deferred follow-up "
-                "tracked in DEFERRED.md."
+                "cohort_trends=True."
             )
 
         # 0d. Reject survey_design + non-hc1 analytical family. The survey-

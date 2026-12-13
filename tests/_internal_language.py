@@ -4,15 +4,16 @@ One pattern table, shared by the guards that scan published surfaces:
 
 - ``JARGON_PATTERNS`` - the base vocabulary: plan ledger ids, PR numbers,
   milestone names, scratch paths, ``file.py:123`` references, pointers to
-  unpublished tracking files and pages, and release narration ("since 3.9",
-  "removed in 4.0"). Used by ``tests/test_tutorial_conventions.py``
-  (notebooks) and ``tests/test_docs_internal_language.py`` (``.rst`` pages).
-- ``RST_EXTRA_PATTERNS`` - forms checked on the ``.rst`` pages only: pointers
-  to paper reviews and memory files, line-range references, promises of
-  future work, and "the 4.0 default". "The 4.0 default" stays ``.rst``-only
-  while tutorial 23's code builds a "CR1 at unit (4.0 default)" label that
-  ``tests/test_t23_spillover_tva_drift.py`` pins in the cell source; the
-  other rows here have hits in notebooks that are not yet rewritten.
+  unpublished tracking files and pages, release narration ("since 3.9",
+  "removed in 4.0", "the 4.0 default"), and promises of work in a later
+  release or follow-up. Used by ``tests/test_tutorial_conventions.py``
+  (notebooks), ``tests/test_docs_internal_language.py`` (``.rst`` pages) and
+  ``tests/test_runtime_text_internal_language.py`` (error, warning and
+  guidance strings in ``diff_diff``).
+- ``RST_EXTRA_PATTERNS`` - forms checked on the ``.rst`` pages and the
+  runtime strings, not the notebooks: pointers to paper reviews and memory
+  files, line-range references, and promises of future work. These rows
+  have hits in notebooks that are not yet rewritten.
 
 A reader of the docs cannot resolve any of these: the ledger, the tracking
 files and the paper reviews are not published, and milestone names and PR
@@ -31,11 +32,13 @@ _VERSION = r"(?:``|`)?v?[1-9]\d*\.\d+"
 JARGON_PATTERNS: Tuple[Tuple[str, "re.Pattern[str]"], ...] = (
     ("deprecation-ledger id", re.compile(r"(?<![\w-])M-\d{3}(?!\d)")),
     ("PR number", re.compile(r"\bPR\s+#\d+")),
-    ("phase name", re.compile(r"\bPhase\s+\d")),
-    ("wave name", re.compile(r"\bWave\s+[A-Z]\b")),
+    ("phase name", re.compile(r"\bPhase[\s-]+\d")),
+    ("wave name", re.compile(r"\bWave[\s-]+[A-Z]\b")),
     ("scratch path", re.compile(r"_scratch/")),
     ("file:line reference", re.compile(r"\.py:\d+")),
-    ("tracking-file pointer", re.compile(r"\b(?:TODO|DEFERRED)\.md\b")),
+    ("tracking-file pointer", re.compile(r"\b(?:TODO|DEFERRED|ROADMAP)\.md\b")),
+    ("ledger row", re.compile(r"\bledger\s+row\b")),
+    ("milestone scope", re.compile(r"\bMVP\b")),
     ("unpublished roadmap pointer", re.compile(r"survey-roadmap")),
     ("unpublished page", re.compile(r"\b(?:variance-conventions|dev-status)\.md\b")),
     ("release-program name", re.compile(r"\b4\.0\s+cut\b")),
@@ -61,13 +64,29 @@ JARGON_PATTERNS: Tuple[Tuple[str, "re.Pattern[str]"], ...] = (
     ),
     (
         "removal history",
+        # "removed in V" (but not "will be removed in V", a forward-looking
+        # deprecation notice), or "removed at V" when V ends the clause
+        # ("removed at 4.0.", "removed at the 3.7 release"), so a quantity
+        # such as "removed at 3.5 standard deviations" stays quiet.
         re.compile(
-            r"\bremoved\s+(?:in\s+(?:the\s+)?"
+            r"(?<!be\s)\bremoved\s+(?:in\s+(?:the\s+)?"
             + _VERSION
             + r"|at\s+(?:the\s+)?"
             + _VERSION
-            + r"(?:\.\d+)?(?:``|`)?\s+release)"
+            + r"(?:\.\d+)?(?:``|`)?(?=\s*[.,;:)]|\s+release))"
         ),
+    ),
+    ("version default", re.compile(r"(?<![\d.])\b(?:the\s+)?\d+\.\d+\s+default\b")),
+    (
+        "future-release promise",
+        re.compile(
+            r"\b(?:deferred|planned)\s+(?:to|for)\s+a\s+(?:future|later)\s+release\b"
+            r"|\bplanned\s+for\s+the\s+[\w+ ]+?\s+phase\b"
+        ),
+    ),
+    (
+        "follow-up promise",
+        re.compile(r"\bdeferred\s+(?:to\s+a\s+)?follow-up\b|\b(?:is|are)\s+a\s+follow-up\b"),
     ),
 )
 
@@ -79,5 +98,4 @@ RST_EXTRA_PATTERNS: Tuple[Tuple[str, "re.Pattern[str]"], ...] = (
     ("future-PR promise", re.compile(r"\bfollow-up\s+PR\b")),
     ("queued-work promise", re.compile(r"\bqueued\b")),
     ("planned-work promise", re.compile(r"\bplanned\s+(?:follow-ups?|extensions?)\b")),
-    ("version default", re.compile(r"(?<![\d.])\b(?:the\s+)?\d+\.\d+\s+default\b")),
 )

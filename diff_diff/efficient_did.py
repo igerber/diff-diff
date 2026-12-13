@@ -533,7 +533,7 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             raise ValueError(
                 f"EfficientDiD(vcov_type={vcov_type!r}) is not yet supported: "
                 f"spatial-HAC composition with EIF aggregation has no reference "
-                f"implementation today. See DEFERRED.md for the deferred follow-up row. "
+                f"implementation. "
                 f"Use vcov_type='hc1' (the default) with cluster=<col> for "
                 f"cluster-robust inference."
             )

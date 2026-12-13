@@ -403,8 +403,7 @@ def _prevalidate_frame(data, outcome, unit, time, treatment, cohort, cluster, co
                 f"Pre-period exclusions are defined relative to the "
                 f"earliest adoption, which would mislabel the samples used "
                 f"for later cohorts' transformations. Run the analysis per "
-                f"cohort, or see DEFERRED.md (cohort-relative sensitivity "
-                f"exclusions)."
+                f"cohort."
             )
 
 

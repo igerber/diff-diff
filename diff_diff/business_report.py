@@ -232,8 +232,7 @@ class BusinessReport:
                 "overall ATT. Build the report from the fitted "
                 "estimator's scalar results (e.g. a static "
                 "TwoWayFixedEffects fit); use the event-study surface "
-                "with HonestDiD, PreTrendsPower, or plot_event_study. "
-                "EventStudyResults admission is tracked in TODO.md."
+                "with HonestDiD, PreTrendsPower, or plot_event_study."
             )
         # DurationDiDResults (Deaner & Ku 2026) is rejected BY TYPE: the
         # narrative's parallel-trends framing does not describe a
@@ -249,8 +248,7 @@ class BusinessReport:
                 "narrative is keyed to mean-outcome parallel-trends estimators, "
                 "while DurationDiD identifies off an untreated-hazard "
                 "restriction on an absorbing outcome. Use results.summary(), "
-                "results.pretest, and results.aggregate('event_study') instead; "
-                "DurationDiD admission is tracked in TODO.md."
+                "results.pretest, and results.aggregate('event_study') instead."
             )
         # Marked diagnostic results are rejected BY TYPE (spec section
         # 3.5, ledger row M-091): BusinessReport's primary input is a
@@ -1490,7 +1488,7 @@ def _describe_assumption(estimator_name: str, results: Any = None) -> Dict[str, 
         if has_heterogeneity:
             active_parts.append("heterogeneity tests ``beta^{het}_l`` are reported per horizon")
         if active_parts:
-            phase3_clause = " Phase-3 configuration: " + "; ".join(active_parts) + "."
+            phase3_clause = " Active extensions: " + "; ".join(active_parts) + "."
             base_description = base_description + phase3_clause
         return {
             "parallel_trends_variant": "transition_based",

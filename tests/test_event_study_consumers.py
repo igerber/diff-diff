@@ -2035,9 +2035,9 @@ class TestTwoStageContainerRejection:
         surface = res.aggregate("event_study")
         assert surface.source == "TwoStageDiDResults"
         assert surface.vcov is not None  # the joint GMM covariance IS present
-        with pytest.raises(TypeError, match="DEFERRED pending a normalization"):
+        with pytest.raises(TypeError, match="no normalization is derived"):
             compute_honest_did(surface, M=1.0)
-        with pytest.raises(TypeError, match="DEFERRED pending a normalization"):
+        with pytest.raises(TypeError, match="no normalization is derived"):
             compute_pretrends_power(surface, M=1.0)
 
 

@@ -597,7 +597,7 @@ def _validate_had_inputs(
     if not (_at_zero or _at_d_min):
         raise ValueError(
             f"boundary={boundary!r} is not at a supported HAD estimand. "
-            f"The Phase 1b public wrapper accepts only boundary ~ 0 "
+            f"The public wrapper accepts only boundary ~ 0 "
             f"(Design 1') or boundary ~ d.min()={d_min!r} (Design 1 "
             f"continuous-near-d_lower). Off-support values would "
             f"silently target an undocumented limit. For interior or "
@@ -629,8 +629,8 @@ def _validate_had_inputs(
                 f"al. (2026) Section 3.2.4, Design 1 mass-point cases "
                 f"require the 2SLS sample-average estimator with "
                 f"instrument 1{{D_2 > d_lower}}, not the CCF "
-                f"nonparametric selector. That path is queued for "
-                f"Phase 2 (HeterogeneousAdoptionDiD). For continuous "
+                f"nonparametric selector; use "
+                f"HeterogeneousAdoptionDiD(design='mass_point'). For continuous "
                 f"near-d_lower designs (modal fraction <= "
                 f"{_MASS_POINT_THRESHOLD:.2f}), this wrapper is "
                 f"applicable."
@@ -776,10 +776,9 @@ def mse_optimal_bandwidth(
     """
     if weights is not None:
         raise NotImplementedError(
-            "weights= is not supported in Phase 1b of the MSE-optimal "
+            "weights= is not supported by the MSE-optimal "
             "bandwidth selector. nprobust::lpbwselect has no weight "
-            "argument, so there is no parity anchor. Weighted-data "
-            "support is queued for Phase 2+ (survey-design adaptation)."
+            "argument, so there is no parity anchor."
         )
 
     if kernel not in _KERNEL_NAME_TO_NPROBUST:
@@ -1134,10 +1133,10 @@ def bias_corrected_local_linear(
     # the hc-mode behavior has not been separately parity-tested.
     if vce != "nn":
         raise NotImplementedError(
-            f"vce={vce!r} is not supported on bias_corrected_local_linear "
-            "in Phase 1c. Only vce='nn' is golden-tested against R "
-            "nprobust::lprobust in this phase; hc0/hc1/hc2/hc3 are queued "
-            "for Phase 2+ pending dedicated R parity goldens. If you need "
+            f"vce={vce!r} is not supported on bias_corrected_local_linear"
+            ". Only vce='nn' is golden-tested against R "
+            "nprobust::lprobust; hc0/hc1/hc2/hc3 have no "
+            "dedicated R parity goldens. If you need "
             "the hc-mode port path for exploratory use, call "
             "diff_diff._nprobust_port.lprobust directly and accept that "
             "those paths are not separately parity-tested."

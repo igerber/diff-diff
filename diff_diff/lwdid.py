@@ -3968,8 +3968,7 @@ class LWDiD(BaseEstimator):
                 raise ValueError(
                     f"estimation_method='psm' accepts vcov_type='hc1' only "
                     f"(the accepted configuration; matching inference is "
-                    f"currently unavailable and reported as NaN - see "
-                    f"DEFERRED.md). Got vcov_type='{vcov_type}', which would "
+                    f"currently unavailable and reported as NaN). Got vcov_type='{vcov_type}', which would "
                     f"be silently inert."
                 )
             if cluster is not None:

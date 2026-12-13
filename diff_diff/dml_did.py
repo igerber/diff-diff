@@ -539,16 +539,14 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
                 raise NotImplementedError(
                     "bad_control requires anticipation=0: the paper's no-anticipation "
                     "assumption (MP-2) covers the bad control as well as the outcome "
-                    "and the limited-anticipation relaxation is not developed "
-                    "(DEFERRED.md)."
+                    "and the limited-anticipation relaxation is not developed."
                 )
             if self.base_period != "varying":
                 raise NotImplementedError(
                     "bad_control requires base_period='varying': under a universal "
                     "base a pre-period cell would read the bad control at t BEFORE "
                     "its base-period value, inverting the X_t / X_{t-1} ordering "
-                    "that covariate unconfoundedness (MP-5) conditions on "
-                    "(DEFERRED.md)."
+                    "that covariate unconfoundedness (MP-5) conditions on."
                 )
 
         # covariates are REQUIRED (Chang's estimator exists for the

@@ -1316,9 +1316,9 @@ class TestTripleDifferenceVcovType:
         with pytest.raises(ValueError, match="spatial-HAC"):
             TripleDifference(vcov_type="conley")
 
-    def test_reject_conley_at_init_deferred_pointer(self):
-        """Conley rejection cites the DEFERRED.md follow-up row."""
-        with pytest.raises(ValueError, match="DEFERRED"):
+    def test_reject_conley_at_init_names_supported_alternative(self):
+        """Conley rejection names the supported alternative."""
+        with pytest.raises(ValueError, match="vcov_type='hc1'"):
             TripleDifference(vcov_type="conley")
 
     def test_reject_unknown_vcov_type(self):

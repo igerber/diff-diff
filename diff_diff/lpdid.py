@@ -199,8 +199,7 @@ class LPDiD(BaseEstimator):
                 "LPDiD non-absorbing modes require gap-free panels within each unit's "
                 "observed span: the [t-L, t+h] window conditions cannot be verified across "
                 "an interior time gap. Fill or regularize the panel, or use the absorbing "
-                "path. (Interior-gap support for non-absorbing treatment is a deferred "
-                "follow-up.)"
+                "path. (Interior gaps are not supported for non-absorbing treatment.)"
             )
         if has_gap:
             panel["_observed"] = True
@@ -1519,13 +1518,13 @@ class LPDiD(BaseEstimator):
                 raise ValueError(
                     "LPDiD survey support requires weight_type='pweight' (probability "
                     f"weights); got '{resolved_panel.weight_type}'. Frequency (fweight) and "
-                    "analytic (aweight) weight types are a deferred follow-up."
+                    "analytic (aweight) weight types are not supported."
                 )
             if resolved_panel.uses_replicate_variance:
                 raise NotImplementedError(
                     "LPDiD does not yet support replicate-weight survey designs (BRR/Fay/"
                     "JK1/JKn/SDR); use a Taylor-linearization design (weights + optional "
-                    "strata/PSU/FPC). Replicate-weight support is a deferred follow-up."
+                    "strata/PSU/FPC)."
                 )
             _validate_unit_constant_survey(data, unit, survey_design)
             # Panel-level effective design for the REPORTED metadata: inject the unit

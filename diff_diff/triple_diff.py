@@ -535,12 +535,12 @@ class TripleDifference(
         if post is not NOT_SUPPLIED and time is not NOT_SUPPLIED:
             raise ValueError(
                 "TripleDifference.fit: got both post= and time=; in the 2x2x2 design "
-                "pass only post= (time= is the staggered calendar column, row M-085)."
+                "pass only post= (time= is the staggered calendar column)."
             )
         if time is not NOT_SUPPLIED:
             raise ValueError(
                 "TripleDifference.fit: in the 2x2x2 design time= is the staggered "
-                "calendar column only (4.0, row M-085); pass the 0/1 post-treatment "
+                "calendar column only; pass the 0/1 post-treatment "
                 "indicator as post=."
             )
         require_arg("TripleDifference.fit", "post", post)
@@ -2071,7 +2071,7 @@ class TripleDifference(
                 "influence-function decomposition could conceptually "
                 "apply (spatial aggregation of per-unit IFs) but requires "
                 "separate methodology work; no reference implementation "
-                "exists today. Tracked as a follow-up row in DEFERRED.md. Use "
+                "exists today. Use "
                 "vcov_type='hc1' (the default) with cluster=<col> for "
                 "cluster-robust inference today."
             )

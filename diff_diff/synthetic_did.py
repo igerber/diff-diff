@@ -225,8 +225,7 @@ class SyntheticDiD(DifferenceInDifferences):
                 "SyntheticDiD does not yet support vcov_type='conley' or any "
                 "conley_* kwargs. SyntheticDiD uses bootstrap/jackknife/placebo "
                 "variance (variance_method=...), not the analytical sandwich "
-                "routed through compute_robust_vcov. Tracked in DEFERRED.md as "
-                "a follow-up."
+                "routed through compute_robust_vcov."
             )
         if vcov_type is not None and vcov_type != "conley":
             raise TypeError(

@@ -326,12 +326,12 @@ class TwoWayFixedEffects(DifferenceInDifferences):
         if post is not NOT_SUPPLIED and time is not NOT_SUPPLIED:
             raise ValueError(
                 "TwoWayFixedEffects.fit: got both post= and time=; in static mode "
-                "pass only post= (time= is the event-study calendar column, row M-083)."
+                "pass only post= (time= is the event-study calendar column)."
             )
         if time is not NOT_SUPPLIED:
             raise ValueError(
                 "TwoWayFixedEffects.fit: in static mode (event_study=False) time= is "
-                "the event-study calendar column only (4.0, row M-083); pass the 0/1 "
+                "the event-study calendar column only; pass the 0/1 "
                 "post-treatment indicator as post=."
             )
         require_arg("TwoWayFixedEffects.fit", "post", post)
@@ -1126,9 +1126,7 @@ class TwoWayFixedEffects(DifferenceInDifferences):
                 "event-study mode requires an explicit post_periods= (the "
                 "post-treatment calendar periods): the treatment boundary "
                 "is not observable from a time-invariant ever-treated "
-                "treatment indicator, and the pre-4.0 midpoint default "
-                "(last half of the calendar) is deliberately not carried "
-                "into the merged mode."
+                "treatment indicator, so there is no default."
             )
         if len(set(post_periods)) != len(post_periods):
             # R10: fail at the front door - the container's own

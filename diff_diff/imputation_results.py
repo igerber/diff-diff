@@ -504,8 +504,7 @@ class ImputationDiDResults(BaseResults, AggregationMixin):
                 "survey_design: the realized-mass relay omits the survey "
                 "mass-uncertainty variance term, and design-aware "
                 "population-scale totals are not implemented (retained "
-                "weight scale differs by design family) - tracked in "
-                "DEFERRED.md. For an unweighted clustered fit, cluster= "
+                "weight scale differs by design family). For an unweighted clustered fit, cluster= "
                 "(without survey_design) supports totals."
             )
         mass = float(support) if support > 0 else float(np.nan)

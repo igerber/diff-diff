@@ -37,10 +37,9 @@ locked numpy default_rng) get exact pins.
 
 **Verdict-substring discipline** — both the overall and the event-study
 ``HADPretestReport.verdict`` terminate in ``_QUG_DEFERRED_SUFFIX``
-(``had_pretests.py:4300``: ``" (linearity-conditional verdict;
-QUG-under-survey deferred per Phase 4.5 C0)"``). The DIFFERENT message
-(``"(QUG step skipped - permanently deferred under survey designs per
-Phase 4.5 C0)"``, rendered by ``HADPretestReport.summary()``) is in the
+(``" (linearity-conditional verdict; QUG is not run under survey
+designs)"``). The DIFFERENT message (``"(QUG step skipped - not
+available under survey designs)"``, rendered by ``HADPretestReport.summary()``) is in the
 formatted ``report.summary()`` block, NOT in ``report.verdict``. Tests
 lock each substring on the correct field.
 """
@@ -84,12 +83,8 @@ WORKFLOW_SEED = 22
 N_BOOTSTRAP = 999
 
 # Substrings the notebook prose depends on.
-QUG_DEFERRED_SUFFIX_VERDICT = (
-    "linearity-conditional verdict; QUG-under-survey deferred per Phase 4.5 C0"
-)
-QUG_SKIP_SUMMARY_NOTE = (
-    "QUG step skipped - permanently deferred under survey designs per Phase 4.5 C0"
-)
+QUG_DEFERRED_SUFFIX_VERDICT = "linearity-conditional verdict; QUG is not run under survey designs"
+QUG_SKIP_SUMMARY_NOTE = "QUG step skipped - not available under survey designs"
 
 
 def _attach_brfss_survey_columns(

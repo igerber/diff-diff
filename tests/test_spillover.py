@@ -4998,7 +4998,7 @@ class TestSpilloverDiDWaveE1SurveyDesignHc1:
             replicate_weights=[f"rep_{r}" for r in range(4)],
             replicate_method="JK1",
         )
-        with pytest.raises(NotImplementedError, match="follow-up"):
+        with pytest.raises(NotImplementedError, match="not implemented"):
             self._fit(df_s, design=design)
 
     def test_j_non_pweight_rejected(self):
@@ -6198,7 +6198,7 @@ class TestSpilloverDiDWaveE2ConleySurveyDesign:
 
     def test_i_saturated_design_nan_fails(self):
         """All-singleton strata + lonely_psu='remove' -> df_survey = 0 ->
-        NaN meat + UserWarning matching 'Wave E.2 stratified-Conley'.
+        NaN meat + UserWarning matching 'SpilloverDiD stratified-Conley'.
         """
         from diff_diff import SurveyDesign
 
@@ -6217,7 +6217,7 @@ class TestSpilloverDiDWaveE2ConleySurveyDesign:
             fpc="N_h",
             lonely_psu="remove",
         )
-        with pytest.warns(UserWarning, match="Wave E.2 stratified-Conley"):
+        with pytest.warns(UserWarning, match="SpilloverDiD stratified-Conley"):
             res = self._fit(df_s, design=design)
         assert np.isnan(res.se)
         assert np.isnan(res.t_stat)
@@ -8975,7 +8975,7 @@ class TestSpilloverDiDBreadRankGuard:
                 warnings.simplefilter("always")
                 result = est.fit(df, outcome="y", unit="unit", time="time", treatment="D")
         msgs = [str(w.message) for w in caught]
-        assert any("SpilloverDiD Wave D bread" in m and "rank-deficient" in m for m in msgs), msgs
+        assert any("SpilloverDiD GMM bread" in m and "rank-deficient" in m for m in msgs), msgs
         assert est.is_fitted_ and np.isfinite(result.att)
 
     def test_dropped_ring_coefficient_propagates_nan_inference(self):

@@ -298,7 +298,7 @@ def _compute_gmm_corrected_meat(
             gamma_hat = np.column_stack([solve_XtX(Xt1_X2[:, j]) for j in range(Xt1_X2.shape[1])])
     except RuntimeError as exc:
         warnings.warn(
-            "SpilloverDiD Wave D GMM sandwich: sparse factorization of "
+            "SpilloverDiD GMM sandwich: sparse factorization of "
             f"(X_10' X_10) failed ({type(exc).__name__}); falling back to "
             "sparse LSMR. This may indicate a rank-deficient or "
             "near-singular Stage 1 design and SE estimates may be less "
@@ -307,7 +307,7 @@ def _compute_gmm_corrected_meat(
             stacklevel=2,
         )
         gamma_hat = _lsmr_certified_normal_solve(
-            XtX_10.tocsc(), Xt1_X2, context="SpilloverDiD Wave-D GMM meat"
+            XtX_10.tocsc(), Xt1_X2, context="SpilloverDiD GMM meat"
         )
 
     # 2. Psi = (X_10 @ gamma_hat) * eps_10[:, None] - X_2 * eps_2[:, None].
@@ -331,7 +331,7 @@ def _compute_gmm_corrected_meat(
         # Surface as a warning + return NaN meat so the downstream
         # safe_inference path NaN-propagates per `feedback_no_silent_failures`.
         warnings.warn(
-            "SpilloverDiD Wave D GMM sandwich: Psi matrix contains "
+            "SpilloverDiD GMM sandwich: Psi matrix contains "
             "non-finite values. Returning NaN meat; downstream inference "
             "will NaN-propagate. This usually indicates rank-deficient "
             "stage-1 FE design or non-finite residuals upstream.",
@@ -394,7 +394,7 @@ def _compute_gmm_corrected_meat(
         # denominator and emitting finite SE on an underdetermined fit.
         if n - p_2 <= 0:
             warnings.warn(
-                "SpilloverDiD Wave D HC1 sandwich: saturated stage-2 design "
+                "SpilloverDiD HC1 sandwich: saturated stage-2 design "
                 f"(n_obs={n}, effective_rank={p_2}, n-p_2={n - p_2} <= 0). "
                 "The HC1 finite-sample multiplier n/(n-p) is undefined. "
                 "Returning NaN meat so downstream inference NaN-propagates.",
@@ -425,7 +425,7 @@ def _compute_gmm_corrected_meat(
         # would be silently wrong.
         if n - p_2 <= 0:
             warnings.warn(
-                "SpilloverDiD Wave D CR1 sandwich: saturated stage-2 design "
+                "SpilloverDiD CR1 sandwich: saturated stage-2 design "
                 f"(n_obs={n}, effective_rank={p_2}, n-p_2={n - p_2} <= 0). "
                 "The CR1 finite-sample multiplier (n-1)/(n-p) is undefined. "
                 "Returning NaN meat so downstream inference NaN-propagates.",
@@ -594,7 +594,7 @@ def _compute_binder_tsl_meat(
     # treats n_psu < 2 with no strata as NaN).
     if resolved_survey.strata is None and G < 2:
         warnings.warn(
-            "SpilloverDiD Wave E.1 survey sandwich: df_survey is undefined "
+            "SpilloverDiD survey sandwich: df_survey is undefined "
             f"(single PSU, no strata; G={G}). Returning NaN meat so "
             "downstream inference NaN-propagates.",
             UserWarning,
@@ -613,7 +613,7 @@ def _compute_binder_tsl_meat(
     # silent NaN-VCV at two_stage.py:2003-2005 per `feedback_no_silent_failures`).
     if not _variance_computed and _legit_zero == 0:
         warnings.warn(
-            "SpilloverDiD Wave E.1 survey sandwich: df_survey = 0 "
+            "SpilloverDiD survey sandwich: df_survey = 0 "
             "(all strata removed by lonely_psu='remove' on single-PSU "
             "strata; no PSU contributed to the meat). Returning NaN meat "
             "so downstream inference NaN-propagates.",
@@ -817,7 +817,7 @@ def _compute_stratified_conley_meat(
     if strata_arr_full is None and len(np.unique(psu_arr)) < 2:
         G_total = len(np.unique(psu_arr))
         warnings.warn(
-            "SpilloverDiD Wave E.2 stratified-Conley sandwich: df_survey is "
+            "SpilloverDiD stratified-Conley sandwich: df_survey is "
             f"undefined (single PSU, no strata; G={G_total}). Returning NaN "
             "meat so downstream inference NaN-propagates.",
             UserWarning,
@@ -908,7 +908,7 @@ def _compute_stratified_conley_meat(
     # Wave E.2 survey-saturated NaN-fail per `feedback_no_silent_failures`.
     if not _variance_computed and _legit_zero == 0:
         warnings.warn(
-            "SpilloverDiD Wave E.2 stratified-Conley sandwich: df_survey = 0 "
+            "SpilloverDiD stratified-Conley sandwich: df_survey = 0 "
             "(all strata removed by lonely_psu='remove' on single-PSU "
             "strata; no PSU contributed to the meat). Returning NaN meat "
             "so downstream inference NaN-propagates.",
@@ -931,11 +931,11 @@ def _compute_stratified_conley_meat(
     _validate_meat_psd(
         meat,
         error_msg=(
-            "SpilloverDiD Wave E.2 stratified-Conley meat contains non-finite "
+            "SpilloverDiD stratified-Conley meat contains non-finite "
             "values; check Psi for NaN/Inf upstream of the sandwich."
         ),
         warning_template=(
-            f"SpilloverDiD Wave E.2 stratified-Conley meat with conley_kernel="
+            f"SpilloverDiD stratified-Conley meat with conley_kernel="
             f"{conley_kernel!r} has a materially negative eigenvalue "
             "({eigval:.2e}); the variance estimator is not guaranteed "
             "PSD on this design. Both supported kernels (radial bartlett and "
@@ -1193,7 +1193,7 @@ def _compute_stratified_serial_bartlett_meat(
             if N_h < n_h_panel:
                 raise ValueError(
                     f"FPC ({N_h}) is less than the number of PSUs "
-                    f"({n_h_panel}) in stratum (Wave E.2 follow-up serial helper). "
+                    f"({n_h_panel}) in stratum (panel-block serial term). "
                     "FPC must be >= n_PSU_panel."
                 )
             f_h_panel = n_h_panel / N_h
@@ -1532,7 +1532,7 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
                 survey_note = (
                     " Associated survey weights subsetted for stage-1 / "
                     "stage-2 OLS; full-domain survey design retained for "
-                    "variance estimation (Wave E.3 parity)."
+                    "variance estimation."
                 )
             warnings.warn(
                 f"{n_always_treated} unit(s) are treated in all observed periods "
@@ -2236,8 +2236,8 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
                 f"TwoStageDiD(vcov_type={vcov_type!r}) is not yet supported: "
                 "TwoStageDiD's GMM sandwich (_compute_gmm_variance) has no "
                 "spatial-HAC path today (the Conley machinery lives in the "
-                "separate SpilloverDiD helper). See DEFERRED.md for the deferred "
-                "follow-up row. Use vcov_type='hc1' (the default) with "
+                "separate SpilloverDiD estimator). "
+                "Use vcov_type='hc1' (the default) with "
                 "cluster=<col> for cluster-robust inference."
             )
         if vcov_type not in _accepted_vcov:

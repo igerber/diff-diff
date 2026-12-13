@@ -635,11 +635,10 @@ def _handle_imputation(results: Any):
             baker_step=7,
             label="Aggregate treatment-effect heterogeneity post-fit",
             why=(
-                "ImputationDiD aggregates post-fit from its panel-backed kit "
-                "(M-021) - no refit needed."
+                "ImputationDiD aggregates post-fit from its panel-backed kit - no refit needed."
                 if getattr(results, "bootstrap_results", None) is None
                 else "This fit is BOOTSTRAPPED: ImputationDiD aggregates post-fit "
-                "(M-021) - no refit needed; bootstrapped fits relay the "
+                "- no refit needed; bootstrapped fits relay the "
                 "percentile event-study/group surfaces computed at fit "
                 "(balance_e unavailable there - re-fit with n_bootstrap=0 "
                 "for a balanced window)."
@@ -688,11 +687,10 @@ def _handle_two_stage(results: Any):
             baker_step=7,
             label="Aggregate treatment-effect heterogeneity post-fit",
             why=(
-                "TwoStageDiD aggregates post-fit from its panel-backed kit "
-                "(M-022) - no refit needed."
+                "TwoStageDiD aggregates post-fit from its panel-backed kit - no refit needed."
                 if getattr(results, "bootstrap_results", None) is None
                 else "This fit is BOOTSTRAPPED: TwoStageDiD aggregates post-fit "
-                "(M-022) - no refit needed; bootstrapped fits relay the "
+                "- no refit needed; bootstrapped fits relay the "
                 "percentile event-study/group surfaces computed at fit "
                 "(balance_e unavailable there - re-fit with n_bootstrap=0 "
                 "for a balanced window)."
@@ -1077,7 +1075,7 @@ def _handle_efficient(results: Any):
             baker_step=7,
             label="Aggregate treatment-effect heterogeneity post-fit",
             why=(
-                "EfficientDiD aggregates post-fit from retained EIFs " "(M-023) - no refit needed."
+                "EfficientDiD aggregates post-fit from retained EIFs - no refit needed."
                 if getattr(results, "bootstrap_results", None) is None
                 else "This fit is BOOTSTRAPPED: the post-fit event-study/group "
                 "recompute levels REPLAY the fit-time multiplier "
@@ -1139,7 +1137,7 @@ def _handle_continuous(results: Any):
                 "HeterogeneousAdoptionDiD instead. HAD identifies a Weighted "
                 "Average Slope (WAS) at the dose support boundary by leveraging "
                 "dose variation across units. HAD's contract is panel-shape "
-                "dependent - and fit() selects the mode from it (M-027): the overall (single-period WAS) estimator is two-period "
+                "dependent - and fit() selects the mode from it: the overall (single-period WAS) estimator is two-period "
                 "only and hard-rejects multi-period panels at fit time; "
                 "multi-period panels fit the per-horizon event-study estimator. "
                 "Additionally, on staggered (multi-cohort) panels the event-"
@@ -1208,7 +1206,7 @@ def _handle_continuous(results: Any):
             baker_step=7,
             label="Aggregate post-fit (event study / dose / simple)",
             why=(
-                "Aggregate as a post-fit step (row M-025): "
+                "Aggregate as a post-fit step: "
                 "aggregate('event_study') recomputes the binarized event "
                 "study from the retained kit on analytic fits and relays "
                 "the percentile surface computed at fit on bootstrapped "
@@ -1285,8 +1283,8 @@ def _handle_triple_staggered(results: Any):
             why=(
                 "The staggered DDD identifying assumption is the triple-difference "
                 "cancellation across cohorts; the pre-treatment ATT(g, t) horizons are "
-                "its placebo check. Aggregate the event study post-fit - the fit-time "
-                "aggregate= keyword was removed at 4.0." + es_note
+                "its placebo check. Aggregate the event study post-fit with "
+                "results.aggregate('event_study')." + es_note
             ),
             code=(
                 "es = results.aggregate('event_study')\n"
@@ -1392,17 +1390,18 @@ def _handle_had(results: Any):
                 "and a 'joint pre-trends skipped (no earlier pre-period)' "
                 "verdict suffix - in that case step 2 stays uncovered "
                 "even on the event-study path. On supported survey-weighted "
-                "fits (pweight + PSU/FPC under survey_design= / survey= / "
-                "weights=) the workflow skips QUG with a UserWarning "
-                "(permanent Phase 4.5 C0 deferral - extreme order statistics "
-                "are not smooth functionals of the empirical CDF) and returns "
+                "fits (a pweight SurveyDesign passed as survey_design=, "
+                "with or without strata / PSU / FPC) the workflow skips "
+                "QUG with a UserWarning (extreme order statistics are not "
+                "smooth functionals of the empirical CDF, so there is no "
+                "calibrated survey-aware QUG test) and returns "
                 "a linearity-conditional verdict only - so step 1 coverage "
                 "is unweighted-only and the reported verdict on supported "
                 "weighted fits is conditional on QUG holding by assumption. "
-                "Stratified (SurveyDesign(strata=...)) and replicate-weight "
-                "(BRR/Fay/JK1/JKn/SDR) designs raise NotImplementedError on "
-                "the linearity kernels and have no pretest workflow path "
-                "yet - deferred to a follow-up. "
+                "Replicate-weight designs (BRR/Fay/JK1/JKn/SDR) and "
+                "SurveyDesign(lonely_psu='adjust') with singleton strata "
+                "raise NotImplementedError on the linearity tests, and a "
+                "non-pweight weight_type raises ValueError. "
                 "Assumptions 3 / 5 / 6 (uniform continuity at the "
                 "boundary, Design 1 sign / WAS_d_lower identification) "
                 "are NOT testable via pre-trends - the workflow vets only "
@@ -1418,7 +1417,7 @@ def _handle_had(results: Any):
                 "# verdict explicitly flags the Assumption 7 gap on the\n"
                 "# overall path; a multi-period panel (the event-study battery)\n"
                 "# panel adds joint Stute pre-trends + joint homogeneity-linearity.\n"
-                "# Passing survey_design= / weights= skips QUG (Phase 4.5 C0)\n"
+                "# Passing survey_design= skips QUG\n"
                 "# and returns a linearity-conditional verdict only."
             ),
             step_name="parallel_trends",
@@ -1502,7 +1501,7 @@ def _handle_had(results: Any):
                 "the single-period HAD handler, so the upstream fit was "
                 "two-period-only (the overall estimator hard-rejects more "
                 "than two periods; fit() selects the mode from the panel "
-                "shape, M-027). Use a distinct multi-period panel "
+                "shape). Use a distinct multi-period panel "
                 "`data_mp` for this step - the same panel that the "
                 "upstream fit ran on will not satisfy the event-study "
                 "path's period-count requirement."
@@ -1568,7 +1567,7 @@ def _handle_had_event_study(results: Any):
             why=(
                 "On multi-period unweighted panels, did_had_pretest_workflow "
                 "runs the event-study battery (selected from the panel "
-                "shape, M-139): QUG plus joint Stute "
+                "shape): QUG plus joint Stute "
                 "pre-trends plus joint homogeneity-linearity Stute. The "
                 "joint Stute pre-trends variant closes the paper Section "
                 "4.2 step-2 gap ONLY IF the panel carries at least one "
@@ -1579,17 +1578,17 @@ def _handle_had_event_study(results: Any):
                 "dropped), pretrends_joint=None, all_pass=False, and the "
                 "verdict carries 'joint pre-trends skipped (no earlier "
                 "pre-period)' - step 2 stays uncovered. On supported "
-                "survey-weighted fits (pweight + PSU/FPC under "
-                "survey_design= / survey= / weights=) the workflow skips "
-                "QUG with a UserWarning (permanent Phase 4.5 C0 deferral) "
+                "survey-weighted fits (a pweight SurveyDesign passed as "
+                "survey_design=, with or without strata / PSU / FPC) the "
+                "workflow skips QUG with a UserWarning "
                 "and returns a linearity-conditional verdict only - so "
                 "step 1 coverage is unweighted-only on the event-study "
                 "path too, and the weighted verdict is conditional on QUG "
-                "holding by assumption. Stratified (SurveyDesign("
-                "strata=...)) and replicate-weight (BRR/Fay/JK1/JKn/SDR) "
-                "designs raise NotImplementedError on the linearity "
-                "kernels and have no pretest workflow path on the "
-                "event-study path yet - deferred to a follow-up. "
+                "holding by assumption. Replicate-weight designs "
+                "(BRR/Fay/JK1/JKn/SDR), SurveyDesign(lonely_psu='adjust') "
+                "with singleton strata, and trends_lin=True combined with "
+                "survey weighting raise NotImplementedError; a non-pweight "
+                "weight_type raises ValueError. "
                 "The joint Stute pre-trends and joint "
                 "homogeneity-linearity tests themselves remain available "
                 "under supported survey weighting via PSU-level Mammen "
@@ -1664,8 +1663,8 @@ def _handle_had_event_study(results: Any):
             label="Use simultaneous (sup-t) confidence bands when reading multiple horizons",
             why=(
                 "Pointwise CIs over-reject when you read multiple horizons "
-                "as a joint pattern. On weighted fits (survey_design= or "
-                "weights=), fit(cband=True) constructs simultaneous (sup-t) "
+                "as a joint pattern. On weighted fits (survey_design=), "
+                "fit(cband=True) constructs simultaneous (sup-t) "
                 "bands across horizons via multiplier bootstrap. "
                 "results.cband_low / results.cband_high give the band "
                 "endpoints; results.cband_crit_value reports the sup-t "
@@ -1678,8 +1677,8 @@ def _handle_had_event_study(results: Any):
                 "# vcov_type='hc1' is REQUIRED on the mass-point design under\n"
                 "# survey_design= (the default classical sandwich raises\n"
                 "# NotImplementedError on the survey path because the\n"
-                "# Binder-TSL composition consumes the HC1-scale IF -\n"
-                "# see had.py:3646-3658). On the continuous designs the\n"
+                "# Binder-TSL composition consumes the HC1-scale IF).\n"
+                "# On the continuous designs the\n"
                 "# vcov_type kwarg is unused (CCT-2014 robust SE is the\n"
                 "# only formula), so passing vcov_type='hc1' is a no-op\n"
                 "# there and a safe default for the survey-aware example.\n"
@@ -1987,7 +1986,7 @@ def _handle_cic(results: Any):
                 why=(
                     "CiC in diff-diff is 2x2-only (the Athey-Imbens "
                     "Section 6 multi-group/multi-period extension is "
-                    "deferred; REGISTRY ChangesInChanges). Collapsing a "
+                    "not implemented). Collapsing a "
                     "staggered panel to a 2x2 discards timing variation - "
                     "for staggered mean effects use CallawaySantAnna or "
                     "another heterogeneity-robust estimator. If the fit "
@@ -1996,14 +1995,14 @@ def _handle_cic(results: Any):
                     "the continuous machinery silently delivers one "
                     "endpoint of the Athey-Imbens Section 4 bounds, not a "
                     "point estimate (discrete-outcome bounds are "
-                    "deferred) - interpret accordingly."
+                    "not implemented) - interpret accordingly."
                 ),
                 code=(
                     "# 2x2-only. For staggered mean effects switch estimators:\n"
                     "# from diff_diff import CallawaySantAnna\n"
                     "# Ties warning at fit? Point estimates are one endpoint\n"
                     "# of the Athey-Imbens Section 4 bounds (discrete\n"
-                    "# outcomes; deferred), not point identification."
+                    "# outcomes; not implemented), not point identification."
                 ),
                 priority="medium",
                 step_name="estimator_selection",

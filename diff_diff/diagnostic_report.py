@@ -531,8 +531,7 @@ class DiagnosticReport:
                 "keyed to scalar estimator results. Run it on the fitted "
                 "estimator's scalar results instead (e.g. a static "
                 "TwoWayFixedEffects fit, or the native results object of "
-                "the producing estimator). EventStudyResults admission is "
-                "tracked in TODO.md."
+                "the producing estimator)."
             )
         # DurationDiDResults (Deaner & Ku 2026) is rejected BY TYPE: the
         # battery is keyed to mean-outcome parallel-trends diagnostics, while
@@ -547,8 +546,7 @@ class DiagnosticReport:
                 "checks are keyed to mean-outcome parallel-trends diagnostics, "
                 "while DurationDiD identifies off an untreated-hazard "
                 "restriction on an absorbing outcome. Use results.pretest (the "
-                "Algorithm 2 hazard-restriction test) and results.summary(); "
-                "DurationDiD admission is tracked in TODO.md."
+                "Algorithm 2 hazard-restriction test) and results.summary()."
             )
         # Marked diagnostic results (spec section 3.5, ledger row M-091)
         # are rejected BY TYPE — except Bacon, whose dedicated read-out
@@ -845,8 +843,8 @@ class DiagnosticReport:
             )
         skipped.setdefault(
             "placebo",
-            "Placebo battery runs on opt-in only; not yet implemented in MVP. "
-            "Reserved in the schema for forward compatibility.",
+            "Placebo battery is not implemented in the generic report; "
+            "the section is reserved in the schema.",
         )
 
         return applicable, skipped
@@ -1808,8 +1806,7 @@ class DiagnosticReport:
                     "reason": (
                         f"{n_dropped_undefined} pre-period coefficient(s) "
                         "have undefined inference (non-finite effect / SE or "
-                        "SE <= 0). Per the safe-inference contract "
-                        "(``utils.py`` line 175, REGISTRY.md line 197), this "
+                        "SE <= 0). Per the safe-inference contract, this "
                         "yields NaN downstream; the joint PT test is "
                         "inconclusive on this fit. Re-fit with a different "
                         "variance method (bootstrap / cluster) if the "

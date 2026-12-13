@@ -662,7 +662,7 @@ def _check_ties(cells: Dict[str, np.ndarray]) -> None:
             "(group, period) cell), suggesting a discrete or mixed distribution. The "
             "continuous CiC/QDiD machinery assumes continuously distributed outcomes "
             "(Athey-Imbens Assumption 5.1(iii)); with discrete outcomes only bounds are "
-            "point-identified (Section 4, deferred) and the continuous formulas silently "
+            "point-identified (Section 4, not implemented) and the continuous formulas silently "
             "deliver one endpoint of those bounds.",
             UserWarning,
             stacklevel=2,

@@ -401,8 +401,8 @@ class StackedDiD(BaseEstimator):
         with a different message."""
         if vcov_type == "conley":
             raise ValueError(
-                "vcov_type='conley' is not supported on StackedDiD and is "
-                "deferred for a methodology reason (NOT plumbing, unlike the "
+                "vcov_type='conley' is not supported on StackedDiD for a "
+                "methodology reason (NOT plumbing, unlike the "
                 "SunAbraham / WooldridgeDiD-OLS conley threading): the stacked "
                 "design replicates each control unit across every sub-experiment "
                 "it qualifies for, so one geographic unit occupies many stacked "
@@ -411,7 +411,7 @@ class StackedDiD(BaseEstimator):
                 "the stacking-replication device with real spatial correlation, "
                 "and there is no `conleyreg` analogue for stacked DiD to anchor "
                 "parity. A correct treatment needs a per-stack spatial identifier "
-                "and is paper-gated (see DEFERRED.md). Use vcov_type='hc1' (default, "
+                "and has no published derivation. Use vcov_type='hc1' (default, "
                 "CR1) or 'hc2_bm' (CR2 Bell-McCaffrey)."
             )
         if vcov_type not in ("classical", "hc1", "hc2", "hc2_bm"):

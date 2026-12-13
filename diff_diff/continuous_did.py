@@ -423,7 +423,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             raise NotImplementedError(
                 "control_group='lowest_dose' does not yet compose with covariates= "
                 "(the conditional-parallel-trends estimand relative to the lowest "
-                "dose d_L is deferred). Use covariates=None for the unconditional "
+                "dose d_L is not derived). Use covariates=None for the unconditional "
                 "lowest-dose fit."
             )
 
@@ -451,8 +451,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 raise NotImplementedError(
                     "ContinuousDiD does not yet support covariates= together with "
                     "survey_design= (weighted covariate outcome-regression / "
-                    "propensity influence functions are a follow-up). Use one or "
-                    "the other for now."
+                    "propensity influence functions are not derived). Use one or "
+                    "the other."
                 )
             if self.estimation_method == "ipw":
                 raise NotImplementedError(
