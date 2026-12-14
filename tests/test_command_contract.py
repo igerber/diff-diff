@@ -184,12 +184,16 @@ def test_worktree_new_venv_block_shape():
 
 def test_worktree_new_venv_range_matches_pyproject():
     # The selector's upper bound and candidate list track requires-python's ceiling.
+    # Read the skill first: _read() skips outside a repo checkout (CI runs a copy of
+    # tests/ from /tmp, where pyproject.toml is absent too).
+    block = _venv_block()
+    check = _venv_check_code()
     pyproject = (_COMMANDS.parent.parent / "pyproject.toml").read_text()
     m = re.search(r'^requires-python\s*=\s*"[^"]*<\s*3\.(\d+)"', pyproject, flags=re.M)
     assert m, "requires-python has no <3.N ceiling"
     ceiling = int(m.group(1))
-    assert f"< (3, {ceiling})" in _venv_check_code()
-    loop = re.search(r"for CAND in ([^;]+);", _venv_block())
+    assert f"< (3, {ceiling})" in check
+    loop = re.search(r"for CAND in ([^;]+);", block)
     assert loop, "candidate loop not found"
     cands = loop.group(1).split()
     assert cands == ["python3"] + [f"python3.{v}" for v in range(ceiling - 1, 9, -1)]
