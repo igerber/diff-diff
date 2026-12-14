@@ -825,6 +825,17 @@ class TestChain:
         assert "recorder errors:   2" in reloaded.summary() and reloaded.verify() is None
         assert sum("could not record part of a fit" in str(w.message) for w in caught) == 1
 
+    def test_list_shaped_like_the_gap_marker_is_not_a_gap(self, two_period):
+        class Takes(dd.DifferenceInDifferences):
+            def fit(self, data, extra=None, **kwargs):
+                return super().fit(data, **kwargs)
+
+        with _quiet(), FitLedger() as ledger:
+            Takes().fit(two_period, extra=["<not recordable>", "generator"], **DID)
+        (entry,) = ledger.entries
+        assert entry["arguments"]["extra"] == ["<not recordable>", "generator"]
+        assert "recorder_error" not in entry
+
     def test_empty_ledger_verifies(self):
         with FitLedger() as ledger:
             pass

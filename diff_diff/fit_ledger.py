@@ -128,7 +128,7 @@ def _safe_json(value: Any) -> Any:
     try:
         return _to_json(value)
     except (_Unrecordable, RecursionError, TypeError, ValueError):
-        return ["<not recordable>", type(value).__name__]
+        return _Gap(type(value).__name__)
 
 
 def _canonical(value: Any) -> str:
@@ -336,7 +336,7 @@ def _value_record(value: Any, depth: int = 0) -> Any:
     except (_Unrecordable, RecursionError, TypeError, ValueError):
         pass
     if depth >= _MAX_DEPTH or isinstance(value, type):
-        return ["<not recordable>", type(value).__name__]
+        return _Gap(type(value).__name__)
     if isinstance(value, (list, tuple)):
         return [_value_record(item, depth + 1) for item in value]
     if isinstance(value, dict) and all(isinstance(key, str) for key in value):
@@ -369,7 +369,18 @@ def _value_record(value: Any, depth: int = 0) -> Any:
             "object": type(value).__name__,
             "params": {str(k): _value_record(v, depth + 1) for k, v in params.items()},
         }
-    return ["<not recordable>", type(value).__name__]
+    return _Gap(type(value).__name__)
+
+
+class _Gap(List[str]):
+    """The ``["<not recordable>", type name]`` marker, made only by the ledger.
+
+    A list subclass so it exports as the same JSON, while a user's own list
+    with the same two strings is never mistaken for a recording gap.
+    """
+
+    def __init__(self, type_name: str) -> None:
+        super().__init__(["<not recordable>", type_name])
 
 
 def _unrecorded(record: Any, path: str, found: List[str]) -> List[str]:
@@ -381,7 +392,7 @@ def _unrecorded(record: Any, path: str, found: List[str]) -> List[str]:
     different calls looking identical.
     """
     if isinstance(record, list):
-        if len(record) == 2 and record[0] == "<not recordable>":
+        if isinstance(record, _Gap):
             found.append(f"{path} ({record[1]}) could not be recorded")
         else:
             for index, item in enumerate(record):
@@ -583,7 +594,7 @@ class _Pending:
                     else:
                         arguments[name] = _argument_record(value, self.ledger)
                 except Exception as exc:  # noqa: BLE001
-                    arguments[name] = ["<not recordable>", type(value).__name__]
+                    arguments[name] = _Gap(type(value).__name__)
                     self.recorder_errors.append(f"{name}: {_error_text(exc)}")
             self.arguments = arguments
         try:
