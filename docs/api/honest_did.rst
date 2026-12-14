@@ -29,7 +29,10 @@ reports, per ``M``: how often the robust interval excluded zero although no
 effect was present, its mean width, the minimum detectable effect, and the
 power at an effect size you name. Nothing is approximated by a formula. Rows on
 which the interval excludes zero too often are shown with that rate and without
-planned numbers. ``fit``, ``sensitivity_analysis`` and ``breakdown_value``
+planned numbers. With declared treated units the placebo draws are the
+placebo dates, and the size rule uses the effective number of dates; nothing
+is planned when the estimator failed a size check of the diagnosis.
+``fit``, ``sensitivity_analysis`` and ``breakdown_value``
 describe an estimate and refuse a placebo event study. See
 :doc:`design` and the ``HonestDiD`` section of the methodology registry.
 

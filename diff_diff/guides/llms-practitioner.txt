@@ -641,6 +641,11 @@ planned pre-trend test would detect, and
 pre-periods tested. No number is given for a set of pre-periods whose
 pre-trend test, in the placebo draws, does not reject at the rate the power
 formula assumes (typical with few treated units or many pre-periods).
+With declared treated units (`diagnose_design(treated_units=..., n_pre=...,
+event_study=True)`) planned pre-trend power is counted over the placebo
+dates instead (each date's test as its fit reports it; no formula), and
+nothing is planned when the estimator failed a size check - with one or a
+few treated units, consider a synthetic-control design.
 
 The sensitivity analysis of Step 6 can be planned the same way:
 `HonestDiD(method=...).power_by_M(diagnosis, M_grid=[...], effect_size=...)`

@@ -633,7 +633,7 @@ class TestFailurePolicy:
         messages = [str(w.message) for w in caught]
         assert any(m.startswith("[twfe] MDE not reported") for m in messages)
         assert result.power_results["twfe"][0].n_simulation_failures == 0
-        assert result.size_controlled["twfe"]  # the gate looks at effect 0 only
+        assert result.size_controlled["twfe"]  # the size check looks at effect 0 only
         assert np.isnan(result.mde["twfe"])
         assert "twfe" in result.mde_results  # the search ran; its value is withheld
         assert result.size_controlled["did"] and np.isfinite(result.mde["did"])
@@ -653,7 +653,7 @@ class TestFailurePolicy:
             run(panel, [StackedDiD()], cohort_periods=[10])
 
 
-class TestSizeGate:
+class TestSizeCheck:
     def test_bound(self):
         alpha, n = 0.05, 400
         bound = alpha + 1.96 * np.sqrt(alpha * (1 - alpha) / n)
@@ -2335,13 +2335,13 @@ class TestTreatedUnits:
         with pytest.raises(NotImplementedError, match="does not yet support"):
             result.lock()
 
-    def test_planning_consumers_are_not_yet_supported(self):
+    def test_planning_consumers_need_the_event_study(self):
         from diff_diff import HonestDiD, PreTrendsPower
 
         result = run_dates(dates_panel(), [CallawaySantAnna()])
-        with pytest.raises(NotImplementedError, match="not yet supported"):
+        with pytest.raises(ValueError, match="holds no placebo event study"):
             PreTrendsPower().fit(result)
-        with pytest.raises(NotImplementedError, match="not yet supported"):
+        with pytest.raises(ValueError, match="holds no placebo event study"):
             HonestDiD().power_by_M(result)
 
     def test_default_resampling_under_random_assignment_is_unchanged(self):
@@ -2460,7 +2460,6 @@ class TestTreatedUnitsRefusals:
             ({"n_simulations": 50}, ValueError, "n_simulations must be at least 81"),
             ({"cohort_periods": [30, 39]}, NotImplementedError, "several adoption periods"),
             ({"resample_units": True}, ValueError, "resample_units=True cannot"),
-            ({"event_study": True}, NotImplementedError, "event_study=True is not yet"),
             ({"alpha": 0.5}, ValueError, "alpha must be below 0.5"),
         ],
     )
@@ -3295,7 +3294,7 @@ class TestTreatedUnitsWarnings:
         assert not any("design lock" in str(w.message) for w in caught)
 
 
-class TestSizeGateWithEffectiveCount:
+class TestSizeCheckWithEffectiveCount:
     def test_lost_share_is_taken_over_the_dates(self):
         # 5 of 100 dates lost is 5%, whatever the effective count.
         assert _size_controlled(0.05, 95, 5, 0.05, n_effective=9.0) is True

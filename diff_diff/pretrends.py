@@ -336,11 +336,15 @@ def _resolve_planned_input(results: Any) -> Any:
     public method that takes ``results``; the methods pass the resolved object
     to each other, so the size warning below is issued once per public call.
     """
-    from diff_diff.design import _resolve_event_study
+    from diff_diff.design import _is_dates_surface, _resolve_event_study
 
     surface, diagnosis, label = _resolve_event_study(results)
     if diagnosis is None:
         return results
+    if _is_dates_surface(surface):
+        # Declared treated units: a failed size check withholds planned power
+        # (see PreTrendsPower._counted_guard) instead of warning.
+        return surface
     if not diagnosis.size_controlled.get(label, True):
         warnings.warn(
             f"Estimator '{label}' did not pass the size check of the design "
@@ -353,9 +357,9 @@ def _resolve_planned_input(results: Any) -> Any:
 
 
 def _planned_pre_periods(surface: Any, pre_periods: Optional[List[int]]) -> List[Any]:
-    """The pre-periods a planned fit tests, in chronological order."""
+    """The pre-periods a planned fit tests, in chronological order, each once."""
     if pre_periods is not None:
-        return sorted(pre_periods)
+        return sorted(set(pre_periods))
     eligible = (
         (~surface.is_reference)
         & np.isfinite(surface.se)
@@ -377,6 +381,167 @@ def _planned_withheld_message(tested: List[Any], counted: float, expected: float
     )
 
 
+def _acceptance_intervals(
+    ci_lower: np.ndarray, ci_upper: np.ndarray, weights: np.ndarray
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The violation magnitudes each placebo date's pre-trend test accepts.
+
+    ``ci_lower`` / ``ci_upper`` hold, per placebo date (rows) and tested
+    pre-period (columns), the reported pointwise interval with no violation.
+    A violation ``M * weights`` moves coefficient ``t`` and its interval by
+    ``M * weights[t]``; the test (no interval excludes zero) accepts exactly
+    when ``ci_lower + M w <= 0 <= ci_upper + M w`` in every column, which is
+    an interval of ``M`` per date. Returns its ends ``lo``, ``hi`` and a mask
+    of dates whose interval is empty (they reject at every ``M``). A period
+    with zero weight does not move: it leaves the interval unchanged when its
+    own interval contains zero and empties it otherwise. Ends are infinite
+    when every weight is zero.
+    """
+    weights = np.asarray(weights, dtype=float)
+    if not np.all(np.isfinite(weights)):
+        raise ValueError(f"Violation weights must be finite, got {weights!r}.")
+    lower = np.asarray(ci_lower, dtype=float)
+    upper = np.asarray(ci_upper, dtype=float)
+    n = lower.shape[0]
+    lo = np.full(n, -np.inf)
+    hi = np.full(n, np.inf)
+    empty = np.zeros(n, dtype=bool)
+    for column, w in enumerate(weights):
+        a = lower[:, column]
+        b = upper[:, column]
+        if w > 0:
+            lo = np.maximum(lo, -b / w)
+            hi = np.minimum(hi, -a / w)
+        elif w < 0:
+            lo = np.maximum(lo, -a / w)
+            hi = np.minimum(hi, -b / w)
+        else:
+            empty |= (a > 0.0) | (b < 0.0)
+    empty |= lo > hi
+    return lo, hi, empty
+
+
+def _counted_share(lo: np.ndarray, hi: np.ndarray, empty: np.ndarray, x: float) -> float:
+    """Share of dates rejecting at the violation ``x`` (either sign)."""
+    return float(np.mean(empty | (x < lo) | (x > hi)))
+
+
+def _counted_power(lo: np.ndarray, hi: np.ndarray, empty: np.ndarray, M: float) -> float:
+    """Counted planned power at ``M``: the weaker of the two directions."""
+    x = abs(float(M))
+    return min(_counted_share(lo, hi, empty, x), _counted_share(lo, hi, empty, -x))
+
+
+def _counted_gap_power(
+    lo: np.ndarray, hi: np.ndarray, empty: np.ndarray, left: float, right: float
+) -> float:
+    """Counted power on the open gap ``(left, right)`` of magnitudes.
+
+    No interval end lies strictly inside the gap, so a date's verdict is the
+    same at every magnitude in it and is read from the gap's ends: in the
+    positive direction a date rejects iff ``right <= lo`` or ``left >= hi``;
+    in the negative direction its interval is ``(-hi, -lo)``. No midpoint is
+    computed (one can round onto an end).
+    """
+    plus = np.mean(empty | (right <= lo) | (left >= hi))
+    minus = np.mean(empty | (right <= -hi) | (left >= -lo))
+    return float(min(plus, minus))
+
+
+def _counted_breakpoints(lo: np.ndarray, hi: np.ndarray, empty: np.ndarray) -> np.ndarray:
+    """Magnitudes at which counted power can change: 0 and every interval end."""
+    ends = np.concatenate([lo[~empty], hi[~empty], -lo[~empty], -hi[~empty]])
+    ends = ends[np.isfinite(ends) & (ends >= 0.0)]
+    return np.unique(np.concatenate([[0.0], ends]))
+
+
+def _counted_mdv(lo: np.ndarray, hi: np.ndarray, empty: np.ndarray, target: float) -> float:
+    """Exact counted minimum detectable violation.
+
+    The smallest ``M0 >= 0`` such that the weaker-direction share of dates
+    rejecting is at least ``target`` at every magnitude above ``M0``. The
+    share is a step function that changes only at the interval ends, so it is
+    evaluated at each end and on each open gap between consecutive ends (and
+    above the last); the MDV is the last end, or right end of a gap, where it
+    is below target. ``inf`` when it stays below target above every end
+    (possible only when some date accepts at every magnitude, i.e. all
+    weights are zero). The counts at every end and gap are read from sorted
+    interval ends (``O(n log n)``), with the same closed-end rules as
+    ``_counted_power`` and ``_counted_gap_power``.
+    """
+    points = _counted_breakpoints(lo, hi, empty)
+    n_total = len(lo)
+    n_empty = int(np.count_nonzero(empty))
+    lo_s = np.sort(lo[~empty])
+    hi_s = np.sort(hi[~empty])
+    neg_lo_s = np.sort(-hi[~empty])  # the negative direction's intervals are [-hi, -lo]
+    neg_hi_s = np.sort(-lo[~empty])
+    n = lo_s.size
+
+    def at(lower, upper, x):
+        # Rejects at x: x < lower or x > upper (closed interval accepts its ends).
+        return (n - np.searchsorted(lower, x, "right")) + np.searchsorted(upper, x, "left")
+
+    def gap(lower, upper, left, right):
+        # Rejects on (left, right): right <= lower or left >= upper.
+        return (n - np.searchsorted(lower, right, "left")) + np.searchsorted(upper, left, "right")
+
+    def share(plus, minus):
+        return (n_empty + np.minimum(plus, minus)) / n_total
+
+    rights = np.append(points[1:], np.inf)
+    at_points = share(at(lo_s, hi_s, points), at(neg_lo_s, neg_hi_s, points))
+    on_gaps = share(gap(lo_s, hi_s, points, rights), gap(neg_lo_s, neg_hi_s, points, rights))
+    if on_gaps[-1] < target:
+        return float("inf")
+    candidates = np.concatenate([points[at_points < target], rights[:-1][on_gaps[:-1] < target]])
+    return float(candidates.max()) if candidates.size else 0.0
+
+
+# Smallest relative width of the gap ``fit`` evaluates by default: far above
+# the rounding of a shift applied to an interval (a few floats).
+_DEFAULT_GAP_REL = 1e-9
+
+
+def _counted_default_magnitude(
+    lo: np.ndarray, hi: np.ndarray, empty: np.ndarray, mdv: float, fallback: float
+) -> float:
+    """The magnitude ``fit`` evaluates by default when the counted MDV is finite.
+
+    Power reaches the target on every magnitude above the MDV but not
+    necessarily at it, and is constant on each gap between consecutive
+    interval ends. The default is the middle of the first gap above the MDV
+    whose relative width exceeds ``_DEFAULT_GAP_REL`` (twice the last end
+    when there is none), not the next float above the MDV: a shift that close
+    to an interval end can round back onto it when it is applied to the
+    reported intervals, so the date would accept although the count has it
+    rejecting. Ends a few floats apart (from different dates) are skipped for
+    the same reason. ``fallback`` is used when the MDV is 0 and no end lies
+    above it (power is then the same at every magnitude).
+    """
+    points = _counted_breakpoints(lo, hi, empty)
+    ends = [float(mdv)] + [float(p) for p in points[points > mdv]]
+    # Power is at least the target on every gap above the MDV, so take the
+    # first gap wide enough that its middle is far from both ends in relative
+    # terms (ends a few floats apart, from different dates, are skipped).
+    for left, right in zip(ends[:-1], ends[1:]):
+        middle = left + (right - left) / 2.0
+        # The middle must lie strictly inside (halving can round onto an end
+        # for subnormal magnitudes).
+        if right - left > _DEFAULT_GAP_REL * right and left < middle < right:
+            return middle
+    last = ends[-1]
+    return 2.0 * last if last > 0.0 else float(fallback)
+
+
+def _counted_power_above(lo: np.ndarray, hi: np.ndarray, empty: np.ndarray, M: float) -> float:
+    """Counted power just above ``M >= 0`` (on the gap that starts at ``M``)."""
+    points = _counted_breakpoints(lo, hi, empty)
+    larger = points[points > M]
+    right = float(larger[0]) if larger.size else np.inf
+    return _counted_gap_power(lo, hi, empty, float(M), right)
+
+
 # =============================================================================
 # Results Classes
 # =============================================================================
@@ -393,6 +558,10 @@ class PreTrendsPowerResults(Diagnostic):
         Power to detect the specified violation pattern at given alpha.
     mdv : float
         Minimum detectable violation (smallest M detectable at target power).
+        For counted planned power (declared treated units, see
+        ``planned_intervals``) it is a threshold: power is at or above the
+        target for every magnitude strictly above it, and can be below the
+        target at the MDV itself.
     violation_magnitude : float
         The magnitude of violation tested (M parameter).
     violation_type : str
@@ -445,6 +614,15 @@ class PreTrendsPowerResults(Diagnostic):
         falls back to reconstruction in that case (with the PR-A
         ``NotImplementedError`` guard retained only for
         ``violation_type='custom'`` with ``violation_weights=None``).
+    planned_intervals : tuple of np.ndarray, optional
+        Set only for planned power of declared treated units
+        (``diagnose_design(treated_units=..., event_study=True)``): the
+        acceptance interval of each placebo date's pre-trend test in the
+        violation size ``M`` as ``(lower, upper, empty)``. Power is the share
+        of dates whose interval does not contain ``M``, in the weaker
+        direction, and ``power_at`` reads it exactly. ``critical_value``,
+        ``test_statistic`` and ``noncentrality`` are NaN for these results.
+        Not included in ``to_dict()``. ``None`` otherwise.
     """
 
     power: float
@@ -474,12 +652,21 @@ class PreTrendsPowerResults(Diagnostic):
     # legacy serialized results pre-PR-B (backwards-compat default). See
     # ``diagnostic_report._infer_cov_source`` for consumer-side use.
     covariance_source: str = "unknown"
+    # Planned power of declared treated units (a dates surface of
+    # diagnose_design): per placebo date, the interval of violation
+    # magnitudes its pre-trend test accepts, as ``(lo, hi, empty)``. Power is
+    # the share of dates rejecting, in the weaker direction; None otherwise.
+    planned_intervals: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = field(
+        default=None, repr=False
+    )
 
     def __repr__(self) -> str:
-        return (
-            f"PreTrendsPowerResults(power={self.power:.3f}, "
-            f"mdv={self.mdv:.4f}, M={self.violation_magnitude:.4f})"
-        )
+        if self.planned_intervals is not None:
+            # Counted thresholds are exact: print them so they round-trip.
+            mdv, m = repr(float(self.mdv)), repr(float(self.violation_magnitude))
+        else:
+            mdv, m = f"{self.mdv:.4f}", f"{self.violation_magnitude:.4f}"
+        return f"PreTrendsPowerResults(power={self.power:.3f}, mdv={mdv}, M={m})"
 
     @property
     def is_informative(self) -> bool:
@@ -542,9 +729,9 @@ class PreTrendsPowerResults(Diagnostic):
     def power_adequate(self) -> bool:
         """Whether power at the tested violation meets the target power.
 
-        ``power >= target_power``, except that for the NIS pretest a power just
-        below the target (within ``_ADEQUACY_BAND``) counts as adequate when
-        the tested violation is at least the MDV
+        ``power >= target_power``, except that for formula-based NIS power a
+        power just below the target (within ``_ADEQUACY_BAND``) counts as
+        adequate when the tested violation is at least the MDV
         (``abs(violation_magnitude) >= mdv``). Wald power is a closed form with
         no integration error and always uses the direct comparison.
         Power rises with the size of the violation along its direction, so
@@ -553,11 +740,14 @@ class PreTrendsPowerResults(Diagnostic):
         NIS fit at the default ``M`` is adequate whenever the MDV is finite. When
         the search returns an infinite MDV, ``fit()`` evaluates the largest
         pre-period standard error instead and the computed power decides, as
-        it does everywhere outside the band.
+        it does everywhere outside the band. Counted planned power (declared
+        treated units, ``planned_intervals`` set) always uses the direct
+        comparison: it is exact, and at the MDV itself it can be below the
+        target (it reaches it on every magnitude above the MDV).
         """
         if self.power >= self.target_power:
             return True
-        if self.pretest_form != "nis":
+        if self.pretest_form != "nis" or self.planned_intervals is not None:
             return False
         near = self.power >= self.target_power - _ADEQUACY_BAND
         return bool(near and abs(float(self.violation_magnitude)) >= float(self.mdv))
@@ -571,6 +761,14 @@ class PreTrendsPowerResults(Diagnostic):
         str
             Formatted summary.
         """
+        counted = self.planned_intervals is not None
+
+        def magnitude(value: float, spec: str = ".4f") -> str:
+            # Counted thresholds are exact; print them so they round-trip.
+            if counted and np.isfinite(value):
+                return repr(float(value))
+            return format(value, spec)
+
         lines = [
             "=" * 70,
             "Pre-Trends Power Analysis Results".center(70),
@@ -586,12 +784,21 @@ class PreTrendsPowerResults(Diagnostic):
             "-" * 70,
             "Power Analysis".center(70),
             "-" * 70,
-            f"{'Violation magnitude (M):':<35} {self.violation_magnitude:.4f}",
+            f"{'Violation magnitude (M):':<35} {magnitude(self.violation_magnitude)}",
             f"{'Power to detect this violation:':<35} {self.power:.1%}",
-            f"{'Minimum detectable violation:':<35} {self.mdv:.4f}",
+            f"{'Minimum detectable violation:':<35} {magnitude(self.mdv)}",
             "",
             f"{'Critical value:':<35} {self.critical_value:.4f}",
         ]
+        if counted:
+            assert self.planned_intervals is not None
+            n_dates = len(self.planned_intervals[0])
+            lines[-1:] = [
+                f"Planned power counted over {n_dates} placebo dates of the declared set",
+                "(each date's reported intervals; weaker direction; includes its",
+                "placebo lean).",
+            ]
+        described = f"violations of magnitude {magnitude(self.violation_magnitude, '.3f')}"
         # Dispatch on pretest_form: NIS reports the MVN box acceptance
         # probability, Wald reports the noncentral-chi-squared noncentrality.
         if self.pretest_form == "nis":
@@ -610,17 +817,32 @@ class PreTrendsPowerResults(Diagnostic):
 
         if self.power_adequate:
             lines.append(f"✓ Power ({self.power:.0%}) meets target ({self.target_power:.0%}).")
-            lines.append(
-                f"  The pre-trends test would detect violations of magnitude {self.violation_magnitude:.3f}."
-            )
+            lines.append(f"  The pre-trends test would detect {described}.")
+            if counted and np.isfinite(self.mdv):
+                lines.append(
+                    f"  Power stays at or above {self.target_power:.0%} for every violation "
+                    f"strictly above {magnitude(self.mdv)}."
+                )
         else:
             lines.append(f"✗ Power ({self.power:.0%}) below target ({self.target_power:.0%}).")
-            lines.append(
-                f"  Would need violations of {self.mdv:.3f} to achieve {self.target_power:.0%} power."
-            )
+            if counted and np.isfinite(self.mdv):
+                lines.append(
+                    f"  Power reaches {self.target_power:.0%} for violations strictly above "
+                    f"{magnitude(self.mdv)}."
+                )
+            elif counted:
+                lines.append(
+                    f"  No finite violation reaches {self.target_power:.0%} power over "
+                    f"these placebo dates."
+                )
+            else:
+                lines.append(
+                    f"  Would need violations of {self.mdv:.3f} to achieve "
+                    f"{self.target_power:.0%} power."
+                )
 
         lines.append("")
-        lines.append(f"Minimum detectable violation (MDV): {self.mdv:.4f}")
+        lines.append(f"Minimum detectable violation (MDV): {magnitude(self.mdv)}")
         lines.append("  → Passing pre-trends test does NOT rule out violations up to this size.")
 
         lines.extend(["", "=" * 70])
@@ -711,6 +933,9 @@ class PreTrendsPowerResults(Diagnostic):
         from scipy import stats
 
         _validate_violation_magnitude(M)
+        if self.planned_intervals is not None:
+            lo, hi, empty = self.planned_intervals
+            return _counted_power(lo, hi, empty, float(M))
         n_pre = self.n_pre_periods
 
         # Prefer the persisted fitted weights (populated for all violation
@@ -800,6 +1025,11 @@ class PreTrendsPowerCurve(Diagnostic):
         compute the curve. NIS and Wald curves can differ materially under
         correlated Σ_22; persisting the form prevents callers from
         misinterpreting a serialized/plotted curve.
+    counted : bool
+        Whether the powers are counted over placebo dates (declared treated
+        units). Counted power is a step function of ``M`` that jumps at the
+        dates' interval ends, so plots show the evaluated points without
+        joining them.
     """
 
     M_values: np.ndarray
@@ -809,9 +1039,11 @@ class PreTrendsPowerCurve(Diagnostic):
     target_power: float
     violation_type: str
     pretest_form: Literal["nis", "wald"] = "wald"
+    counted: bool = False
 
     def __repr__(self) -> str:
-        return f"PreTrendsPowerCurve(n_points={len(self.M_values)}, " f"mdv={self.mdv:.4f})"
+        mdv = repr(float(self.mdv)) if self.counted else f"{self.mdv:.4f}"
+        return f"PreTrendsPowerCurve(n_points={len(self.M_values)}, mdv={mdv})"
 
     def summary(self) -> str:
         """Return a formatted summary of the power curve."""
@@ -823,24 +1055,35 @@ class PreTrendsPowerCurve(Diagnostic):
             f"{'Pretest form:':<28} {self.pretest_form}",
             f"{'Significance level (alpha):':<28} {self.alpha}",
             f"{'Target power:':<28} {self.target_power}",
-            f"{'Minimum detectable violation:':<28} {self.mdv:.4f}",
+            f"{'Minimum detectable violation:':<28} "
+            + (repr(float(self.mdv)) if self.counted else f"{self.mdv:.4f}"),
             "-" * 60,
             f"{'M':>12} {'Power':>10}",
         ]
+        # Counted thresholds are exact: print magnitudes without rounding
+        # a small one to zero.
+        m_spec = ">12.6g" if self.counted else ">12.4f"
         for m, p in zip(self.M_values, self.powers):
-            lines.append(f"{m:>12.4f} {p:>10.4f}")
+            lines.append(f"{format(m, m_spec)} {p:>10.4f}")
         lines.append("=" * 60)
         return "\n".join(lines)
 
     def to_dataframe(self) -> pd.DataFrame:
-        """Convert to DataFrame with M, power, and pretest_form columns."""
-        return pd.DataFrame(
+        """Convert to DataFrame with M, power, and pretest_form columns.
+
+        A counted curve (declared treated units) also has a ``counted``
+        column, so ``plot_pretrends_power`` draws the exported frame as points.
+        """
+        frame = pd.DataFrame(
             {
                 "M": self.M_values,
                 "power": self.powers,
                 "pretest_form": self.pretest_form,
             }
         )
+        if self.counted:
+            frame["counted"] = True
+        return frame
 
     def plot(
         self,
@@ -870,7 +1113,8 @@ class PreTrendsPowerCurve(Diagnostic):
         target_color : str
             Color for target power horizontal line.
         **kwargs
-            Additional arguments passed to plt.plot().
+            Additional arguments passed to plt.plot(). For a counted curve
+            the points are not joined: ``linestyle`` / ``ls`` are ignored.
 
         Returns
         -------
@@ -885,8 +1129,18 @@ class PreTrendsPowerCurve(Diagnostic):
         if ax is None:
             fig, ax = plt.subplots(figsize=(10, 6))
 
-        # Plot power curve
-        ax.plot(self.M_values, self.powers, color=color, linewidth=2, label="Power", **kwargs)
+        # Plot power curve. Counted power jumps at interval ends: show the
+        # evaluated points, not a line that would interpolate across a jump.
+        if self.counted:
+            # Points only: a line style is ignored (a line would interpolate
+            # across a jump); other styling, a marker included, is kept.
+            style = {k: v for k, v in kwargs.items() if k not in ("linestyle", "ls")}
+            style.setdefault("marker", "o")
+            ax.plot(
+                self.M_values, self.powers, color=color, linestyle="none", label="Power", **style
+            )
+        else:
+            ax.plot(self.M_values, self.powers, color=color, linewidth=2, label="Power", **kwargs)
 
         # Target power line
         if show_target:
@@ -907,7 +1161,7 @@ class PreTrendsPowerCurve(Diagnostic):
                 linestyle=":",
                 linewidth=1.5,
                 alpha=0.7,
-                label=f"MDV = {self.mdv:.3f}",
+                label=f"MDV = {self.mdv!r}" if self.counted else f"MDV = {self.mdv:.3f}",
             )
 
         ax.set_xlabel("Violation Magnitude (M)")
@@ -2223,10 +2477,25 @@ class PreTrendsPower(BaseEstimator):
             rejected, in the placebo draws, at the rate the formula assumes
             (``ValueError`` with both rates otherwise; see
             :meth:`power_by_pre_periods`), and for ``pretest_form="nis"``
-            only.
+            only. For a diagnosis with declared treated units
+            (``treated_units=``) planned power is instead counted over the
+            placebo dates: each date's pre-trend test, as its fit reports it,
+            accepts a violation on an interval of its size; power is the share
+            of dates rejecting, in the weaker direction, and the MDV is exact.
+            No formula and no agreement check are used, ``critical_value`` is
+            NaN, ``alpha`` must equal the diagnosis ``alpha``, and a candidate
+            that failed either size check of the diagnosis is refused
+            (``ValueError`` with the cause).
         M : float, optional
             Specific violation magnitude to evaluate. If None, evaluates at
-            a default magnitude based on the data.
+            a default magnitude based on the data. For counted planned power
+            (declared treated units) the default lies strictly above the MDV:
+            power reaches the target on every magnitude above the MDV but not
+            necessarily at it, where an interval end is not an exclusion. It is
+            the middle of the first stretch above the MDV, between interval
+            ends, that is not negligibly narrow (twice the last end when there
+            is none), so applying it to the reported intervals gives the
+            counted verdict of every date.
         pre_periods : list of int, optional
             Explicit list of pre-treatment periods to use for power analysis.
             If None, attempts to infer from results.pre_periods. Use this when
@@ -2243,6 +2512,9 @@ class PreTrendsPower(BaseEstimator):
         # A design diagnosis is unwrapped to its placebo event study, which is
         # also what the result keeps as original_results.
         results = _resolve_planned_input(results)
+        counted = self._counted_guard(results)
+        if counted and pre_periods is not None:
+            pre_periods = sorted(set(pre_periods))
 
         # Extract pre-period parameters (now includes relative_times for
         # γ-unit MDV under linear violation_type, plus the covariance-source
@@ -2261,6 +2533,43 @@ class PreTrendsPower(BaseEstimator):
         # linear-violation path produces γ-unit MDV per Roth's δ_t = γ·t
         # convention (skip L2 normalization for linear-with-relative_times).
         weights = self._get_violation_weights(n_pre, relative_times=relative_times)
+
+        if counted:
+            lo, hi, empty = self._counted_intervals(results, pre_periods, weights, n_pre)
+            mdv = _counted_mdv(lo, hi, empty, self.target_power)
+            if M is None:
+                # Power reaches the target on every magnitude above the MDV,
+                # not necessarily at it (an interval end is not an
+                # exclusion): evaluate well inside the stretch above it.
+                fallback = float(np.max(ses))
+                M = (
+                    _counted_default_magnitude(lo, hi, empty, mdv, fallback)
+                    if np.isfinite(mdv)
+                    else fallback
+                )
+            power = _counted_power(lo, hi, empty, M)
+            nan = float("nan")
+            return PreTrendsPowerResults(
+                power=power,
+                mdv=mdv,
+                violation_magnitude=M,
+                violation_type=self.violation_type,
+                alpha=self.alpha,
+                target_power=self.target_power,
+                n_pre_periods=n_pre,
+                test_statistic=nan,
+                critical_value=nan,
+                noncentrality=nan,
+                pre_period_effects=effects,
+                pre_period_ses=ses,
+                vcov=vcov,
+                original_results=results,
+                pretest_form=self.pretest_form,
+                nis_box_probability=1.0 - power,
+                violation_weights=weights,
+                covariance_source=covariance_source,
+                planned_intervals=(lo, hi, empty),
+            )
 
         # A design that has not been run: report power only if the pre-trend
         # test behaves in the placebo draws as the formula assumes.
@@ -2361,6 +2670,9 @@ class PreTrendsPower(BaseEstimator):
             Power curve data with plot method.
         """
         results = _resolve_planned_input(results)
+        counted = self._counted_guard(results)
+        if counted and pre_periods is not None:
+            pre_periods = sorted(set(pre_periods))
         # Extract parameters (6-tuple includes relative_times + covariance
         # source; the source label is currently unused on the curve path but
         # the unpack must match the helper's signature).
@@ -2368,6 +2680,25 @@ class PreTrendsPower(BaseEstimator):
             results, pre_periods
         )
         weights = self._get_violation_weights(n_pre, relative_times=relative_times)
+        if counted:
+            lo, hi, empty = self._counted_intervals(results, pre_periods, weights, n_pre)
+            mdv = _counted_mdv(lo, hi, empty, self.target_power)
+            if M_grid is None:
+                max_M = 2.5 * mdv if np.isfinite(mdv) and mdv > 0 else 10 * np.max(ses)
+                grid = np.linspace(0, max_M, n_points)
+            else:
+                _validate_violation_magnitude(M_grid)
+                grid = np.asarray(M_grid, dtype=float)
+            return PreTrendsPowerCurve(
+                M_values=grid,
+                powers=np.array([_counted_power(lo, hi, empty, float(m)) for m in grid]),
+                mdv=mdv,
+                alpha=self.alpha,
+                target_power=self.target_power,
+                violation_type=self.violation_type,
+                pretest_form=self.pretest_form,
+                counted=True,
+            )
         if _is_placebo_surface(results):
             tested = _planned_pre_periods(results, pre_periods)
             counted, expected, n_draws, agrees = self._planned_pretest_check(
@@ -2399,6 +2730,69 @@ class PreTrendsPower(BaseEstimator):
             target_power=self.target_power,
             violation_type=self.violation_type,
             pretest_form=self.pretest_form,
+        )
+
+    def _counted_guard(self, results: Any) -> bool:
+        """Whether ``results`` is planned by counting over placebo dates.
+
+        True for a placebo event study of declared treated units. Raises
+        ``ValueError`` when planned power is withheld for it (a size check of
+        the diagnosis failed), when ``alpha`` differs from the level its
+        intervals were built at, or for ``pretest_form="wald"``.
+        """
+        from diff_diff.design import _is_dates_surface, _size_withheld_message
+
+        if not _is_dates_surface(results):
+            return False
+        message = _size_withheld_message(results, "pre-trend")
+        if message is not None:
+            raise ValueError(message)
+        level = float(results.alpha)
+        if float(self.alpha) != level:
+            raise ValueError(
+                f"Planned power for declared treated units is counted from the "
+                f"placebo fits' intervals at alpha={level!r}; set "
+                f"PreTrendsPower(alpha={level!r}) or rerun diagnose_design at the "
+                f"level you want (got alpha={float(self.alpha)!r})."
+            )
+        if self.pretest_form != "nis":
+            raise ValueError(
+                "Planned pre-trend power (a design-stage input from "
+                "diagnose_design) is available for pretest_form='nis' only: for "
+                "declared treated units it is counted from each placebo date's "
+                "pointwise intervals, which is the NIS test."
+            )
+        return True
+
+    def _counted_intervals(
+        self, surface: Any, pre_periods: Optional[List[Any]], weights: np.ndarray, n_pre: int
+    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Per placebo date, the violation magnitudes its pre-trend test accepts."""
+        from diff_diff.design import _PRETEST_RECORD
+
+        tested = _planned_pre_periods(surface, pre_periods)
+        if len(tested) != n_pre or len(weights) != n_pre:
+            raise ValueError(
+                f"Internal error: {len(tested)} tested pre-periods for {n_pre} "
+                f"coefficients and {len(weights)} weights."
+            )
+        record = getattr(surface, _PRETEST_RECORD, None)
+        if record is None or "ci_lower" not in record:
+            raise ValueError(
+                "This placebo event study of declared treated units carries no "
+                "per-date intervals. Pass the object diagnose_design(..., "
+                "event_study=True) returned, not a rebuilt copy."
+            )
+        position = {label: i for i, label in enumerate(record["labels"])}
+        missing = [label for label in tested if label not in position]
+        if missing:
+            raise ValueError(
+                f"Pre-periods {missing} are not in this placebo event study's "
+                f"per-date record (recorded: {record['labels']})."
+            )
+        columns = [position[label] for label in tested]
+        return _acceptance_intervals(
+            record["ci_lower"][:, columns], record["ci_upper"][:, columns], weights
         )
 
     def _planned_pretest_check(
@@ -2447,7 +2841,11 @@ class PreTrendsPower(BaseEstimator):
         a violation), and ``power_no_violation`` is the rate the formula
         assumes. Where the two disagree by more than Monte Carlo error the
         row's ``mdv``, ``max_abs_pre_violation`` and ``power`` are NaN, and
-        one warning lists the rows concerned.
+        one warning lists the rows concerned. For a diagnosis with declared
+        treated units every row is counted over the placebo dates instead (see
+        :meth:`fit`): ``power_no_violation`` and ``placebo_rejection_rate``
+        both hold the counted rate with no violation and no row is withheld
+        for disagreement; a candidate that failed a size check is refused.
 
         Parameters
         ----------
@@ -2499,6 +2897,7 @@ class PreTrendsPower(BaseEstimator):
             )
         if M is not None:
             _validate_violation_magnitude(M)
+        counted_mode = self._counted_guard(results)
         labels = _planned_pre_periods(results, None)
         if not labels:
             raise ValueError("No pre-treatment periods found in event study.")
@@ -2514,6 +2913,26 @@ class PreTrendsPower(BaseEstimator):
                     results, tested
                 )
                 weights = self._get_violation_weights(n_pre, relative_times=relative_times)
+                if counted_mode:
+                    lo, hi, empty = self._counted_intervals(results, tested, weights, n_pre)
+                    rate = _counted_power(lo, hi, empty, 0.0)
+                    mdv = _counted_mdv(lo, hi, empty, self.target_power)
+                    rows.append(
+                        {
+                            "n_pre_periods": n_pre,
+                            "pre_periods": tested,
+                            "mdv": mdv,
+                            "max_abs_pre_violation": (
+                                float(mdv * np.max(np.abs(weights))) if np.isfinite(mdv) else mdv
+                            ),
+                            "power_no_violation": rate,
+                            "placebo_rejection_rate": rate,
+                            "power": (
+                                np.nan if M is None else _counted_power(lo, hi, empty, float(M))
+                            ),
+                        }
+                    )
+                    continue
                 counted, expected, _, agrees = self._planned_pretest_check(
                     results, tested, weights, vcov
                 )

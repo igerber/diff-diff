@@ -152,6 +152,15 @@ _PLACEBO_DRAWS = "_placebo_draws"
 _RANK_TOLERANCE = 1e-10
 # The estimand label of a placebo event-study surface (EventStudyResults.estimand).
 _PLACEBO_ESTIMAND = "placebo"
+# Attribute of a placebo event study of declared treated units (placebo dates)
+# that holds the window of each fit (n_pre + n_post periods). Its presence
+# marks a dates surface: consumers count planned power over the dates and use
+# the effective number of dates (see _effective_dates).
+_PLACEBO_WINDOW = "_placebo_window"
+# Attribute of a dates surface that holds the estimator's label, the verdict
+# of its two size checks and, when one failed, why. Planned power is withheld
+# for a declared set whose size check failed (see _size_withheld_message).
+_PLACEBO_SIZE = "_placebo_size"
 
 # Printed by both summaries: what a placebo diagnosis does and does not test.
 _SCOPE_LINES = (
@@ -212,7 +221,7 @@ class DesignDiagnosisResults(Diagnostic):
     estimators : dict
         Label -> an unfitted copy of the estimator as configured.
     size_controlled : dict
-        Label -> whether the estimator passed the size gate at effect 0. When
+        Label -> whether the estimator passed the size check at effect 0. When
         ``treated_units`` was given, whether it passed both the placebo-date
         check and the random-units check (``summary()`` shows each).
     n_nan_inference : dict
@@ -621,6 +630,111 @@ def _fmt_passed(checks: Optional[Dict[str, bool]], key: str) -> str:
     return "yes" if checks[key] else "NO"
 
 
+def _units_check_cause(
+    n_treated: int, rate: float, scored: int, lost: int, alpha: float
+) -> Tuple[str, bool]:
+    """Why the random-units check of declared treated units failed.
+
+    Returns the explanation and whether the cause is a rejection rate above
+    the bound (rather than lost or too few draws).
+    """
+    if scored <= 0:
+        return "none of its random-units draws could be fitted.", False
+    if lost / (scored + lost) > _MAX_LOST_SHARE:
+        return (
+            f"more than {_MAX_LOST_SHARE:.0%} of its random-units draws were lost "
+            f"({lost} of {scored + lost}).",
+            False,
+        )
+    bound = _size_bound(alpha, scored)
+    if bound >= _UNITS_BOUND_FACTOR * alpha:
+        return (
+            f"too few random-units draws were scored ({scored}) for the check to "
+            f"fail a test that rejects twice as often as it should.",
+            False,
+        )
+    return (
+        f"it rejects too often when {n_treated} units are treated at "
+        f"random ({_fmt_rate(rate)} against a bound of "
+        f"{bound:.1%}). Standard errors that are too small for this number "
+        f"of treated units are the usual cause; consider inference built for "
+        f"few treated units, for example "
+        f"CallawaySantAnna(vcov_type='jackknife'), and diagnose it the same "
+        f"way.",
+        True,
+    )
+
+
+def _dates_check_cause(
+    rate: float, scored: int, lost: int, effective: float, alpha: float
+) -> Tuple[str, bool]:
+    """Why the placebo-date check of declared treated units failed.
+
+    Returns the explanation and whether the cause is a rejection rate above
+    the bound.
+    """
+    if scored <= 0:
+        return "none of its placebo dates could be fitted.", False
+    if lost / (scored + lost) > _MAX_LOST_SHARE:
+        return (
+            f"more than {_MAX_LOST_SHARE:.0%} of its placebo dates were lost "
+            f"({lost} of {scored + lost}).",
+            False,
+        )
+    bound = _size_bound(alpha, effective)
+    if bound >= _MAX_DATES_BOUND:
+        return (
+            f"the history holds too few effective placebo dates ({effective:.4g}) "
+            f"for the check to rule out a rejection rate of {_MAX_DATES_BOUND:.0%}.",
+            False,
+        )
+    return (
+        f"the declared units reject too often at the placebo dates "
+        f"({_fmt_rate(rate)} against a bound of {bound:.1%}). Either they trended "
+        f"differently from the other units before treatment, or the standard "
+        f"errors are too small for this set.",
+        True,
+    )
+
+
+def _is_dates_surface(surface: Any) -> bool:
+    """Whether ``surface`` is a placebo event study of declared treated units."""
+    return getattr(surface, _PLACEBO_WINDOW, None) is not None
+
+
+def _size_withheld_message(surface: Any, what: str) -> Optional[str]:
+    """Why planned ``what`` power is withheld for a dates surface, else None.
+
+    Planned power is not reported for a declared set whose estimator failed a
+    size check of the diagnosis: its no-effect tests reject too often, so
+    power counted from them describes no valid test.
+    """
+    if not _is_dates_surface(surface):
+        return None
+    record = getattr(surface, _PLACEBO_SIZE, None)
+    if record is None:
+        raise ValueError(
+            "This placebo event study of declared treated units does not carry "
+            "its size checks. Pass the object diagnose_design(..., "
+            "event_study=True) returned, not a rebuilt copy."
+        )
+    failed = [name for name in ("units", "dates") if not record[name]]
+    if not failed:
+        return None
+    which = " and ".join("random-units" if name == "units" else "placebo-date" for name in failed)
+    message = (
+        f"Planned {what} power is not reported for '{record['label']}': its {which} "
+        f"check{'s' if len(failed) > 1 else ''} failed: {record['cause']}"
+    )
+    if record.get("over_rejects"):
+        message += (
+            " A fit with CallawaySantAnna(vcov_type='jackknife') records no "
+            "placebo event study, so planned power is not available with it; for "
+            "one or a few treated units, consider a synthetic-control design."
+        )
+    return message
+
+
 def _size_check_lines(diagnosis: "DesignDiagnosisResults", width: int) -> List[str]:
     """The two checks behind ``size_controlled`` for declared treated units."""
     nan = float("nan")
@@ -635,6 +749,7 @@ def _size_check_lines(diagnosis: "DesignDiagnosisResults", width: int) -> List[s
         f"{'Estimator':<26}{'Rate':>8}{'Dates':>7}{'Effective':>11}"
         f"{'Fails above':>13}{'Passed':>8}",
     ]
+    dates_causes: List[str] = []
     for label, cells in diagnosis.power_results.items():
         null = cells[0]
         effective = diagnosis._n_effective.get(label, nan)
@@ -644,6 +759,21 @@ def _size_check_lines(diagnosis: "DesignDiagnosisResults", width: int) -> List[s
             f"{_fmt_num(effective):>11}{_fmt_bound(bound, _MAX_DATES_BOUND):>13}"
             f"{_fmt_passed(diagnosis._size_checks.get(label), 'dates'):>8}"
         )
+        checks = diagnosis._size_checks.get(label)
+        if checks is not None and not checks.get("dates", True):
+            dates_causes.append(
+                f"{label} fails the placebo-date check: "
+                + _dates_check_cause(
+                    float(null.rejection_rate),
+                    int(null.n_simulations),
+                    int(null.n_simulation_failures),
+                    effective,
+                    alpha,
+                )[0]
+            )
+    for text in dates_causes:
+        lines.append("")
+        lines.extend(textwrap.wrap(text, width, break_on_hyphens=False))
     lines.extend(
         [
             "",
@@ -668,28 +798,9 @@ def _size_check_lines(diagnosis: "DesignDiagnosisResults", width: int) -> List[s
         )
         if checks is None or checks.get("units", True):
             continue
-        if scored <= 0:
-            cause = "none of its random-units draws could be fitted."
-        elif lost / (scored + lost) > _MAX_LOST_SHARE:
-            cause = (
-                f"more than {_MAX_LOST_SHARE:.0%} of its random-units draws were lost "
-                f"({lost} of {scored + lost})."
-            )
-        elif bound >= ceiling:
-            cause = (
-                f"too few random-units draws were scored ({scored}) for the check to "
-                f"fail a test that rejects twice as often as it should."
-            )
-        else:
-            cause = (
-                f"it rejects too often when {diagnosis.n_treated} units are treated at "
-                f"random ({_fmt_rate(cell.rejection_rate)} against a bound of "
-                f"{bound:.1%}). Standard errors that are too small for this number "
-                f"of treated units are the usual cause; consider inference built for "
-                f"few treated units, for example "
-                f"CallawaySantAnna(vcov_type='jackknife'), and diagnose it the same "
-                f"way."
-            )
+        cause, _ = _units_check_cause(
+            diagnosis.n_treated, float(cell.rejection_rate), scored, lost, alpha
+        )
         causes.append(f"{label} fails the random-units check: {cause}")
     for text in causes:
         lines.append("")
@@ -803,11 +914,19 @@ class _PlaceboFit:
     anything else propagates.
     """
 
-    def __init__(self, estimator: Any, capture: Optional[List[Any]] = None) -> None:
+    def __init__(
+        self,
+        estimator: Any,
+        capture: Optional[List[Any]] = None,
+        intervals: bool = False,
+    ) -> None:
         self._estimator = estimator
         # None, or the list that receives one event-study record per scored
         # replicate (see _event_study_record).
         self._capture = capture
+        # Whether the records also keep each row's reported interval (dates
+        # mode: planned pre-trend power is counted from them).
+        self._intervals = intervals
         self.n_fits = 0
         self.n_nan = 0
         self.n_raised = 0
@@ -837,7 +956,7 @@ class _PlaceboFit:
             self.n_nan += 1
             raise ValueError("non-finite inference")
         if self._capture is not None:
-            self._capture.append(_event_study_record(result))
+            self._capture.append(_event_study_record(result, intervals=self._intervals))
         return result
 
 
@@ -874,7 +993,7 @@ def _plain(value: Any) -> Any:
     return value.item() if isinstance(value, np.generic) else value
 
 
-def _event_study_record(result: Any) -> Optional[Tuple[Any, np.ndarray, np.ndarray, Any]]:
+def _event_study_record(result: Any, intervals: bool = False) -> Optional[Tuple[Any, ...]]:
     """One replicate's event study: layout, coefficient and SE vectors, container.
 
     The layout is the rows that are a reference row or carry a finite estimate
@@ -882,6 +1001,12 @@ def _event_study_record(result: Any) -> Optional[Tuple[Any, np.ndarray, np.ndarr
     consumers read. Two replicates are averaged only if their layouts are
     equal, so a surface's provenance is that of every draw behind it. ``None``
     when the aggregation fails on this draw.
+
+    With ``intervals`` (placebo dates of declared treated units) the record
+    also holds the reported pointwise interval bounds of the same rows, at
+    positions 4 and 5, and is ``None`` when the interval of an estimated
+    pre-period row is not finite: planned power counts each date's test from
+    those intervals, so such a date cannot be counted.
     """
     try:
         surface = result.aggregate("event_study")
@@ -905,7 +1030,16 @@ def _event_study_record(result: Any) -> Optional[Tuple[Any, np.ndarray, np.ndarr
         ),
         surface.event_time_convention,
     )
-    return (rows, provenance), att[estimated], se[estimated], surface
+    record: Tuple[Any, ...] = ((rows, provenance), att[estimated], se[estimated], surface)
+    if intervals:
+        lower = np.asarray(surface.conf_int_lower, dtype=float)[estimated]
+        upper = np.asarray(surface.conf_int_upper, dtype=float)[estimated]
+        times = [event_time[i] for i in range(len(event_time)) if estimated[i]]
+        pre = np.asarray([time < 0 for time in times], dtype=bool)
+        if not (np.all(np.isfinite(lower[pre])) and np.all(np.isfinite(upper[pre]))):
+            return None
+        record = record + (lower, upper)
+    return record
 
 
 def _placebo_event_study(
@@ -913,6 +1047,7 @@ def _placebo_event_study(
     records: Sequence[Optional[Tuple[Any, ...]]],
     alpha: float,
     n_lost: int = 0,
+    window: Optional[int] = None,
 ) -> Tuple[Optional[EventStudyResults], Optional[Dict[str, Any]], Optional[str]]:
     """Reduce one estimator's no-effect event studies to one planned surface.
 
@@ -929,26 +1064,47 @@ def _placebo_event_study(
     is the number of no-effect replicates that produced no record at all (the
     fit raised or its inference was not finite); it is carried on the surface
     with the draws so that a consumer can count every lost replicate.
+
+    ``window`` (the number of periods in each fit) marks placebo dates of
+    declared treated units. Then ``records`` holds one entry per placebo date,
+    most recent first, ``None`` for a date that produced no usable event
+    study; the retained layout is that of the declared adoption period
+    (entry 0), the minimum count is also twice the window, and the record
+    keeps each date's reported intervals of the pre-periods, from which
+    planned pre-trend power is counted.
     """
+    dates = window is not None
     n_captured = len(records)
     usable = [record for record in records if record is not None]
     if not usable:
-        return None, None, "no no-effect replicate produced an event study"
-    counts: Dict[Any, int] = {}
-    for record in usable:
-        counts[record[0]] = counts.get(record[0], 0) + 1
-    # Most frequent layout; ties to the one with more rows, then to a fixed
-    # order, so the choice never depends on iteration order.
-    layout = min(counts, key=lambda key: (-counts[key], -len(key[0]), repr(key)))
+        what = "placebo date" if dates else "no-effect replicate"
+        return None, None, f"no {what} produced an event study"
+    if dates:
+        first = records[0]
+        if first is None:
+            return (
+                None,
+                None,
+                "the event study at the declared adoption period could not be computed",
+            )
+        layout = first[0]
+    else:
+        counts: Dict[Any, int] = {}
+        for record in usable:
+            counts[record[0]] = counts.get(record[0], 0) + 1
+        # Most frequent layout; ties to the one with more rows, then to a fixed
+        # order, so the choice never depends on iteration order.
+        layout = min(counts, key=lambda key: (-counts[key], -len(key[0]), repr(key)))
     rows, provenance = layout
     used = [record for record in usable if record[0] == layout]
     n_used = len(used)
     n_excluded = n_captured - n_used
     if n_excluded / n_captured > _MAX_LOST_SHARE:
+        what = "placebo dates" if dates else "no-effect replicates"
         return (
             None,
             None,
-            f"{n_excluded} of {n_captured} no-effect replicates had a different "
+            f"{n_excluded} of {n_captured} {what} had a different "
             f"event-study layout or no event study (more than {_MAX_LOST_SHARE:.0%})",
         )
     labels = [label for label, is_ref in rows if not is_ref]
@@ -962,7 +1118,18 @@ def _placebo_event_study(
             else ""
         )
         return None, None, f"the event study has no estimated pre-treatment period{hint}"
-    if n_used < 2 * k + 1:
+    if dates:
+        assert window is not None
+        need = max(2 * k + 1, 2 * window)
+        if n_used < need:
+            return (
+                None,
+                None,
+                f"{n_used} placebo dates are too few for the covariance of {k} "
+                f"coefficients (at least {need} needed); use a longer panel or a "
+                f"smaller n_pre",
+            )
+    elif n_used < 2 * k + 1:
         return (
             None,
             None,
@@ -976,6 +1143,13 @@ def _placebo_event_study(
         return None, None, singular + "not finite"
     eigenvalues = np.linalg.eigvalsh((vcov + vcov.T) / 2.0)
     if eigenvalues[-1] <= 0.0 or eigenvalues[0] <= _RANK_TOLERANCE * eigenvalues[-1]:
+        if dates:
+            return (
+                None,
+                None,
+                singular + f"rank-deficient across the {n_used} placebo dates (the "
+                "coefficients move together; use a longer panel or a smaller n_pre)",
+            )
         return (
             None,
             None,
@@ -1033,11 +1207,15 @@ def _placebo_event_study(
     pre_labels = [labels[i] for i in pre]
     # Kept on the surface so that the check below can be repeated for any
     # subset of the pre-periods (PreTrendsPower does, for the set it plans).
-    setattr(
-        surface,
-        _PRETEST_RECORD,
-        {"labels": pre_labels, "abs_t": np.abs(draws[:, pre] / reported[:, pre])},
-    )
+    pretest: Dict[str, Any] = {
+        "labels": pre_labels,
+        "abs_t": np.abs(draws[:, pre] / reported[:, pre]),
+    }
+    if dates:
+        pretest["ci_lower"] = np.vstack([record[4] for record in used])[:, pre]
+        pretest["ci_upper"] = np.vstack([record[5] for record in used])[:, pre]
+        setattr(surface, _PLACEBO_WINDOW, int(window))
+    setattr(surface, _PRETEST_RECORD, pretest)
     # The draws' own containers, for consumers that run a fitted-model analysis
     # on every draw. Kept only when every averaged draw has one.
     containers = [record[3] if len(record) > 3 else None for record in used]
@@ -1048,6 +1226,24 @@ def _placebo_event_study(
             {"draws": containers, "n_lost": int(n_lost) + n_excluded},
         )
     counted, _ = _placebo_pretest_rate(surface, pre_labels, alpha)
+    if dates:
+        assert window is not None
+        lean = float(np.max(np.abs(means[pre]) / spread[pre]))
+        return (
+            surface,
+            {
+                "n_draws": n_used,
+                "n_excluded": n_excluded,
+                "n_pre": len(pre),
+                "n_post": k - len(pre),
+                "se_ratio": {labels[i]: float(mean_reported[i] / spread[i]) for i in pre},
+                "pretest_rejection_rate": counted,
+                "n_effective": _effective_dates(n_used, window),
+                "window": int(window),
+                "lean": lean,
+            },
+            None,
+        )
     expected = _formula_pretest_rate(vcov[np.ix_(pre, pre)], alpha)
     checks = {
         "n_draws": n_used,
@@ -1097,11 +1293,6 @@ def _resolve_event_study(results: Any) -> Tuple[Any, Optional["DesignDiagnosisRe
     """
     if not isinstance(results, DesignDiagnosisResults):
         return results, None, None
-    if results.treated_units is not None:
-        raise NotImplementedError(
-            "Planned pre-trend and sensitivity power are not yet supported for a "
-            "design diagnosis of declared treated units (treated_units=...)."
-        )
     if not results.event_study:
         raise ValueError(
             "This design diagnosis holds no placebo event study. Run "
@@ -1134,6 +1325,12 @@ def _placebo_pretest_rate(surface: Any, tested: Sequence[Any], alpha: float) -> 
     errors, as a fitted model would run it. No violation is present in any
     draw, so this is the test's false-alarm rate on this panel.
 
+    On a placebo-date surface of declared treated units the test is counted
+    from each date's own reported pointwise intervals instead (a period
+    rejects when its interval excludes zero), so each fit's own reference
+    distribution is used; those intervals were built at the diagnosis
+    ``alpha``.
+
     Returns the rate and the number of draws. Raises ``ValueError`` when the
     surface does not carry its per-draw record (it was rebuilt or copied
     field by field) or ``tested`` names a period that is not in it.
@@ -1154,6 +1351,11 @@ def _placebo_pretest_rate(surface: Any, tested: Sequence[Any], alpha: float) -> 
             f"per-draw record (recorded: {record['labels']})."
         )
     columns = [position[label] for label in tested]
+    if "ci_lower" in record:
+        lower = record["ci_lower"][:, columns]
+        upper = record["ci_upper"][:, columns]
+        excluded = np.any((lower > 0.0) | (upper < 0.0), axis=1)
+        return float(excluded.mean()), int(lower.shape[0])
     critical = float(stats.norm.ppf(1.0 - alpha / 2.0))
     abs_t = record["abs_t"]
     rejected = np.any(abs_t[:, columns] > critical, axis=1)
@@ -1196,20 +1398,45 @@ def _event_study_lines(diagnosis: "DesignDiagnosisResults", width: int) -> List[
     if not diagnosis._event_study_checks:
         lines.append("None recorded.")
         return lines
+    dates = diagnosis.treated_units is not None
     lines.append(f"{'':<22}{'':>6}{'':>6}{'':>5}{'':>14}{'All pre-periods test':>25}")
     lines.append(
-        f"{'Estimator':<22}{'Draws':>6}{'Excl.':>6}{'Pre':>5}{'SE ratio':>14}"
-        f"{'counted':>9}{'assumed':>9}{'Agree':>7}"
+        f"{'Estimator':<22}{('Dates' if dates else 'Draws'):>6}{'Excl.':>6}{'Pre':>5}"
+        f"{'SE ratio':>14}{'counted':>9}{'assumed':>9}{'Agree':>7}"
     )
     for label, checks in diagnosis._event_study_checks.items():
         ratios = list(checks["se_ratio"].values())
+        if dates:
+            assumed, agree = "-", "-"
+        else:
+            assumed = _fmt_rate(checks["pretest_expected_rate"])
+            agree = "yes" if checks["pretest_agrees"] else "NO"
         lines.append(
             f"{label[:21]:<22}{checks['n_draws']:>6}{checks['n_excluded']:>6}"
             f"{checks['n_pre']:>5}{f'{min(ratios):.2f} to {max(ratios):.2f}':>14}"
             f"{_fmt_rate(checks['pretest_rejection_rate']):>9}"
-            f"{_fmt_rate(checks['pretest_expected_rate']):>9}"
-            f"{('yes' if checks['pretest_agrees'] else 'NO'):>7}"
+            f"{assumed:>9}{agree:>7}"
         )
+        if dates:
+            lines.append(
+                f"  {label[:21]}: {_fmt_num(checks['n_effective'])} effective dates "
+                f"(window {checks['window']}); largest lean "
+                f"{checks['lean']:.2f} spreads"
+            )
+    if dates:
+        lines.extend(
+            [
+                "",
+                "'All pre-periods test': how often the pre-trend test over every",
+                "pre-period, as each fit reports it, rejected over the placebo dates.",
+                "PreTrendsPower counts planned power over the same dates (no formula);",
+                "it is withheld when a size check failed. 'Lean': the largest mean",
+                "placebo pre-period coefficient over its spread across the dates.",
+                "'SE ratio': mean reported standard error of a pre-period coefficient",
+                "over its spread across the dates.",
+            ]
+        )
+        return lines
     lines.extend(
         [
             "",
@@ -1227,7 +1454,7 @@ def _event_study_lines(diagnosis: "DesignDiagnosisResults", width: int) -> List[
 
 
 # ---------------------------------------------------------------------------
-# Size gate
+# Size check
 # ---------------------------------------------------------------------------
 
 
@@ -2400,7 +2627,7 @@ def _min_units_draws(alpha: float) -> int:
 
 
 def _check_dates_arguments(
-    n_pre: Any, resample_units: Any, event_study: bool, alpha: float, n_simulations: int
+    n_pre: Any, resample_units: Any, alpha: float, n_simulations: int
 ) -> None:
     """Refuse arguments that have no meaning when the treated units are declared."""
     if n_pre is None:
@@ -2414,8 +2641,6 @@ def _check_dates_arguments(
             "units and their controls are used as observed. Leave resample_units "
             "unset."
         )
-    if event_study:
-        raise NotImplementedError("event_study=True is not yet supported with treated_units.")
     if alpha >= _MAX_DATES_BOUND:
         raise ValueError(
             f"alpha must be below {_MAX_DATES_BOUND:g} with treated_units, got {alpha}: "
@@ -2690,6 +2915,7 @@ def _run_dates_cell(
     positions: np.ndarray,
     fit_kwargs: Dict[str, Any],
     alpha: float,
+    capture: Optional[List[Any]] = None,
 ) -> Tuple[Any, _PlaceboFit, np.ndarray, np.ndarray]:
     """One estimator at one effect size, fitted once per placebo date.
 
@@ -2698,9 +2924,15 @@ def _run_dates_cell(
     ``simulate_power`` fills, except that ``power_se`` and ``power_ci`` are
     NaN: the dates are enumerated and dependent, so the Monte Carlo standard
     error of a rate over independent draws does not apply.
+
+    ``capture``, when given, receives one event-study record per placebo
+    date in the order of ``positions`` (with the reported intervals), or
+    ``None`` for a date whose fit was lost or whose event study could not be
+    used, so that entry ``i`` always belongs to ``positions[i]``.
     """
     name = type(estimator).__name__
-    adapter = _PlaceboFit(_clone(estimator))
+    own: Optional[List[Any]] = [] if capture is not None else None
+    adapter = _PlaceboFit(_clone(estimator), capture=own, intervals=capture is not None)
     estimates: List[float] = []
     ses: List[float] = []
     p_values: List[float] = []
@@ -2712,10 +2944,16 @@ def _run_dates_cell(
         except _InexactEffect:
             _warn_noiseless(adapter, stacklevel=3)  # losses so far, before the abort
             raise
+        before = len(own) if own is not None else 0
         try:
             result = adapter.fit(data, **fit_kwargs)
         except _DATA_DEPENDENT_ERRORS:
+            if capture is not None:
+                capture.append(None)
             continue
+        if capture is not None:
+            assert own is not None
+            capture.append(own[-1] if len(own) > before else None)
         estimates.append(float(result.att))
         ses.append(float(result.se))
         p_values.append(float(result.p_value))
@@ -2858,25 +3096,40 @@ def _run_dates_estimator(
     seed: int,
     progress: bool,
     stacklevel: int = 5,
-) -> Tuple[List[Any], List[int], bool, float, float, Any, Dict[str, bool], float]:
+    record_event_study: bool = False,
+) -> Tuple[
+    List[Any], List[int], bool, float, float, Any, Dict[str, bool], float, Optional[List[Any]]
+]:
     """Every effect size, the two size checks and the MDE for declared treated units.
 
     Returns the cells of the placebo dates, their non-finite-inference counts,
     whether both size checks passed, the reported MDE (NaN when not reported),
     the effective number of placebo dates, the no-effect cell of the
-    random-units check, the verdict of each check, and the MDE read from the
-    more recent half of the scored placebo dates (NaN when no MDE is reported).
-    Warnings are re-emitted with the label.
+    random-units check, the verdict of each check, the MDE read from the
+    more recent half of the scored placebo dates (NaN when no MDE is
+    reported), and the event-study records of the no-effect placebo dates
+    (one entry per date, see ``_run_dates_cell``; ``None`` unless
+    ``record_event_study``). Warnings are re-emitted with the label.
+
+    Only the no-effect cell of the placebo dates captures event studies: the
+    other effect cells, the random-units check and the MDE check do not.
     """
     cells: List[Any] = []
     nan_counts: List[int] = []
     null_adapter: Optional[_PlaceboFit] = None
     null_lower = np.empty(0)
     null_upper = np.empty(0)
+    captured: Optional[List[Any]] = [] if record_event_study else None
     for index, effect in enumerate(effects):
         with _WarningCapture() as capture:
             cell, adapter, lower, upper = _run_dates_cell(
-                estimator, effect, frame, positions, fit_kwargs, alpha
+                estimator,
+                effect,
+                frame,
+                positions,
+                fit_kwargs,
+                alpha,
+                capture=captured if index == 0 else None,
             )
         _reemit(label, capture.records, stacklevel)
         cells.append(cell)
@@ -2944,7 +3197,7 @@ def _run_dates_estimator(
             1.0 + _MDE_CHECK_MARGIN
         )
     checks = {"dates": dates_ok, "units": units_ok}
-    return cells, nan_counts, size_ok, value, effective, units_cell, checks, recent
+    return cells, nan_counts, size_ok, value, effective, units_cell, checks, recent, captured
 
 
 def _diagnose_dates(
@@ -2988,6 +3241,9 @@ def _diagnose_dates(
     units_cells: Dict[str, Any] = {}
     size_checks: Dict[str, Dict[str, bool]] = {}
     recent_mde: Dict[str, float] = {}
+    event_study_results: Dict[str, EventStudyResults] = {}
+    event_study_checks: Dict[str, Dict[str, Any]] = {}
+    window = n_pre + n_post
     for label, est in resolved.items():
         (
             cells,
@@ -2998,6 +3254,7 @@ def _diagnose_dates(
             units_cell,
             checks,
             recent,
+            captured,
         ) = _run_dates_estimator(
             "diagnose_design",
             label,
@@ -3010,10 +3267,12 @@ def _diagnose_dates(
             n_units,
             alpha,
             power,
-            n_pre + n_post,
+            window,
             n_simulations,
             seed,
             progress,
+            record_event_study=bool(shared["event_study"])
+            and _event_study_skip_reason(est) is None,
         )
         results[label] = cells
         n_nan_inference[label] = nan_counts
@@ -3024,6 +3283,61 @@ def _diagnose_dates(
         size_checks[label] = checks
         if np.isfinite(recent):
             recent_mde[label] = recent
+        if captured is None:
+            continue
+        surface, es_checks, reason = _placebo_event_study(
+            est, captured, alpha, n_lost=0, window=window
+        )
+        if surface is None or es_checks is None:
+            warnings.warn(
+                f"[{label}] no placebo event study is recorded: {reason}.",
+                UserWarning,
+                stacklevel=3,
+            )
+            continue
+        causes: List[str] = []
+        over_rejects = False
+        if not checks["units"]:
+            text, flag = _units_check_cause(
+                len(treated_units),
+                float(units_cell.rejection_rate),
+                int(units_cell.n_simulations),
+                int(units_cell.n_simulation_failures),
+                alpha,
+            )
+            causes.append(text)
+            over_rejects = over_rejects or flag
+        if not checks["dates"]:
+            null = cells[0]
+            text, flag = _dates_check_cause(
+                float(null.rejection_rate),
+                int(null.n_simulations),
+                int(null.n_simulation_failures),
+                effective,
+                alpha,
+            )
+            causes.append(text)
+            over_rejects = over_rejects or flag
+        setattr(
+            surface,
+            _PLACEBO_SIZE,
+            {
+                "label": label,
+                "units": bool(checks["units"]),
+                "dates": bool(checks["dates"]),
+                "cause": " ".join(causes) if causes else None,
+                "over_rejects": over_rejects,
+            },
+        )
+        event_study_results[label] = surface
+        event_study_checks[label] = es_checks
+        if not size_ok:
+            warnings.warn(
+                f"[{label}] did not pass the size check, so planned pre-trend and "
+                f"sensitivity power will be withheld for it.",
+                UserWarning,
+                stacklevel=3,
+            )
     return DesignDiagnosisResults(
         power_results=results,
         mde_results={},
@@ -3036,6 +3350,8 @@ def _diagnose_dates(
         _units_cells=units_cells,
         _size_checks=size_checks,
         _recent_mde=recent_mde,
+        event_study_results=event_study_results,
+        _event_study_checks=event_study_checks,
         **shared,
     )
 
@@ -3169,7 +3485,16 @@ def diagnose_design(
         :meth:`~diff_diff.HonestDiD.power_by_M` runs a sensitivity analysis
         on each of them to plan its power.
         Unrelated to a ``fit()`` keyword of the same name passed through
-        ``estimator_kwargs``. Not yet supported with ``treated_units``.
+        ``estimator_kwargs``. With ``treated_units`` the event study is
+        recorded from the no-effect fit at every placebo date (the
+        random-units draws record none), with the declared window's layout;
+        no surface is kept when the fit at the declared adoption period
+        fails, when more than 10% of the dates are lost, or when fewer than
+        ``max(2k + 1, 2 * window)`` dates are left for ``k`` coefficients.
+        ``PreTrendsPower`` then counts planned power over those dates (no
+        formula) and ``HonestDiD.power_by_M`` scores each date's robust
+        interval; both report nothing, with the reason, when the estimator
+        failed either size check.
     treated_units : list, tuple or array, optional
         Experimental: the arguments, the checks and what is reported for
         declared units may change in a later release. The units that will be
@@ -3324,7 +3649,7 @@ def diagnose_design(
         )
     dates = treated_units is not None
     if dates:
-        _check_dates_arguments(n_pre, resample_units, event_study, alpha, int(n_simulations))
+        _check_dates_arguments(n_pre, resample_units, alpha, int(n_simulations))
         resample = False
     else:
         if n_pre is not None:
