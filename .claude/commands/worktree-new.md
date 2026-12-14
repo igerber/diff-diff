@@ -49,14 +49,20 @@ Available branches:
 Derive paths dynamically (do NOT hardcode the repo name):
 
 ```bash
-MAIN_ROOT="$(git worktree list --porcelain | head -1 | sed 's/^worktree //')"
+GIT_COMMON="$(git rev-parse --path-format=absolute --git-common-dir)" || GIT_COMMON=""
+case "$GIT_COMMON" in */.git) MAIN_ROOT="$(dirname "$GIT_COMMON")" ;; *) MAIN_ROOT="" ;; esac
 REPO_NAME="$(basename "$MAIN_ROOT")"
 PARENT_DIR="$(dirname "$MAIN_ROOT")"
 WORKTREE_PATH="${PARENT_DIR}/${REPO_NAME}-<name>"
 ```
 
+The main checkout is the parent of the shared git directory, so this resolves the
+same root from the main checkout or any linked worktree. It is newline-safe and
+checks git's exit status. If `MAIN_ROOT` comes out empty (git failed, or the repo is
+bare), abort with `Error: cannot resolve the main checkout.`
+
 Shell variables do not survive between Bash calls. Begin every later Bash call that
-uses `$WORKTREE_PATH` with these four lines, substituting only the validated
+uses `$WORKTREE_PATH` with these five lines, substituting only the validated
 `<name>`. Never paste the resolved path itself into shell source: it inherits the
 checkout's parent directory and basename, which the name validation does not cover,
 so a `$`, backtick, or quote in them would be evaluated as shell syntax.
@@ -230,7 +236,8 @@ separate install call would run with `VENV_PY` empty. As in every step, the bloc
 re-derives `WORKTREE_PATH` from git (Step 2); substitute only `<name>`.
 
 ```bash
-MAIN_ROOT="$(git worktree list --porcelain | head -1 | sed 's/^worktree //')"
+GIT_COMMON="$(git rev-parse --path-format=absolute --git-common-dir)" || GIT_COMMON=""
+case "$GIT_COMMON" in */.git) MAIN_ROOT="$(dirname "$GIT_COMMON")" ;; *) MAIN_ROOT="" ;; esac
 REPO_NAME="$(basename "$MAIN_ROOT")"
 PARENT_DIR="$(dirname "$MAIN_ROOT")"
 WORKTREE_PATH="${PARENT_DIR}/${REPO_NAME}-<name>"
@@ -243,8 +250,10 @@ for CAND in python3 python3.15 python3.14 python3.13 python3.12 python3.11 pytho
 done
 if [ -z "$MAIN_ROOT" ] || [ ! -d "$WORKTREE_PATH" ]; then
   echo "Could not resolve the worktree directory; venv not created."
+  exit 1
 elif [ -z "$VENV_PY" ]; then
   echo "No Python >=3.10,<3.16 found on PATH; venv not created."
+  exit 1
 else
   echo "venv interpreter: $VENV_PY ($("$VENV_PY" --version 2>&1))"
   "$VENV_PY" -m venv "$WORKTREE_PATH/.venv" \
@@ -254,11 +263,11 @@ fi
 ```
 
 The directory check stops the block before any write when the path did not resolve
-to the worktree Step 4 created (e.g. `git worktree list` failed and the path came
-out as `./-<name>`). Pip runs as `python -m pip`, not through `bin/pip`: when the
-venv path contains spaces, pip writes `bin/pip` as a `/bin/sh` launcher that embeds
-the path in a double-quoted command, where a `$` or backtick in it would be
-evaluated.
+to the worktree Step 4 created (e.g. git failed and the path came out as
+`./-<name>`). Both failure branches exit nonzero, so the step stops. Pip runs as
+`python -m pip`, not through `bin/pip`: when the venv path contains spaces, pip
+writes `bin/pip` as a `/bin/sh` launcher that embeds the path in a double-quoted
+command, where a `$` or backtick in it would be evaluated.
 
 If no interpreter was found, stop and ask the user to make one in range reachable on
 `PATH` under one of the candidate names (e.g. `brew install python@3.12`), then
