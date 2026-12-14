@@ -2112,13 +2112,16 @@ def test_ic09_duplicates_refused(name, label, ctor, data, kw, how):
 @pytest.mark.parametrize("name, label, ctor, data, kw", UNDECLARED)
 def test_ic09_not_covered_paths_unchanged(name, label, ctor, data, kw):
     """Paths outside IC-09 never raise its message; the undecided four still fit."""
+    duplicated = _with_duplicate(data, kw, "exact")
+    if label == "rcs":  # repeated cross-sections keep their own unique-ID check
+        with pytest.raises(ValueError, match="panel=False requires unique unit IDs"):
+            _fit(name, ctor, duplicated, kw)
+        return
     try:
-        _fit(name, ctor, _with_duplicate(data, kw, "exact"), kw)
+        _fit(name, ctor, duplicated, kw)
     except (ValueError, TypeError) as error:
         assert name not in UNDECIDED_GRAIN, error
         assert "IC-09" not in str(error)
-        if label == "rcs":  # repeated cross-sections keep their own unique-ID check
-            assert "panel=False requires unique unit IDs" in str(error)
 
 
 class TestIC09Boundary:
@@ -2452,9 +2455,12 @@ class TestIC09IC10Followups:
         kw = dict(outcome="y", unit="unit", time="time", first_treat="first_treat")
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            expected = _extract(_fit(name, ctor, df, kw))
-            got = _extract(_fit(name, ctor, unsigned, kw))
+            results = [_fit(name, ctor, frame, kw) for frame in (df, unsigned)]
+            if name == "WooldridgeDiD":  # its event study is computed on request
+                results = [r.aggregate("event_study", weights="cell") for r in results]
+            expected, got = (_extract(r) for r in results)
         # Every output, event-time labels included: a wrapped horizon changes keys or values.
+        assert "to_dataframe(event_study)[event_time]" in expected or name != "WooldridgeDiD"
         assert got.keys() == expected.keys()
         for key in expected:
             np.testing.assert_allclose(
