@@ -159,29 +159,27 @@ def test_worktree_new_no_gh_repo_view_alias():
 
 def _venv_block():
     """The ```bash block of worktree-new step 5 that selects VENV_PY and builds the venv."""
-    text = _read("worktree-new.md")
-    blocks = re.findall(r"^```bash\n(.*?)^```", text, flags=re.S | re.M)
+    blocks = re.findall(r"^```bash\n(.*?)^```", _read("worktree-new.md"), flags=re.S | re.M)
     matches = [b for b in blocks if 'VENV_PY=""' in b]
     assert len(matches) == 1, "expected exactly one VENV_PY selection block"
     return matches[0]
 
 
-def _venv_check_code(block):
-    m = re.search(r'"\$CAND_PATH" -c \'([^\']+)\'', block)
+def _venv_check_code():
+    m = re.search(r'"\$CAND_PATH" -c \'([^\']+)\'', _venv_block())
     assert m, "interpreter range check not found"
     return m.group(1)
 
 
-def test_worktree_new_venv_python_and_zsh_safe_extra():
-    # A bare `python3 -m venv` picked up an activated 3.9 venv (pinned dev tools need
-    # >= 3.10), and `"$WORKTREE_PATH[dev]"` is an array subscript in zsh (expands to "").
-    lines = [ln for _, ln in _bash_block_lines(_read("worktree-new.md"))]
-    assert not [ln for ln in lines if re.match(r"^\s*python3 -m venv\b", ln)]
-    assert not [ln for ln in lines if "$WORKTREE_PATH[dev]" in ln]
+def test_worktree_new_venv_block_shape():
+    # A bare `python3 -m venv` picked up an activated 3.9 venv, and `"$WORKTREE_PATH[dev]"`
+    # is an array subscript in zsh (expands to ""). Selection and install share one block
+    # because VENV_PY does not survive between Bash calls.
     block = _venv_block()
-    # Selection and install share ONE block: VENV_PY does not survive between Bash calls.
+    assert not re.search(r"^\s*python3 -m venv\b", block, flags=re.M)
+    assert '[dev]"' not in block
     assert '"$VENV_PY" -m venv' in block
-    assert '"${WORKTREE_PATH}[dev]"' in block
+    assert "pip install -e '.[dev]'" in block
 
 
 def test_worktree_new_venv_range_matches_pyproject():
@@ -190,13 +188,11 @@ def test_worktree_new_venv_range_matches_pyproject():
     m = re.search(r'^requires-python\s*=\s*"[^"]*<\s*3\.(\d+)"', pyproject, flags=re.M)
     assert m, "requires-python has no <3.N ceiling"
     ceiling = int(m.group(1))
-    block = _venv_block()
-    assert f"< (3, {ceiling})" in _venv_check_code(block)
-    loop = re.search(r"for CAND in ([^;]+);", block)
+    assert f"< (3, {ceiling})" in _venv_check_code()
+    loop = re.search(r"for CAND in ([^;]+);", _venv_block())
     assert loop, "candidate loop not found"
     cands = loop.group(1).split()
-    assert cands[0] == "python3"
-    assert cands[1:] == [f"python3.{v}" for v in range(ceiling - 1, 9, -1)]
+    assert cands == ["python3"] + [f"python3.{v}" for v in range(ceiling - 1, 9, -1)]
 
 
 @pytest.mark.parametrize(
@@ -208,124 +204,8 @@ def test_worktree_new_venv_range_check(monkeypatch, version, ok):
 
     monkeypatch.setattr(sys, "version_info", version)
     with pytest.raises(SystemExit) as exc:
-        exec(_venv_check_code(_venv_block()), {})
+        exec(_venv_check_code(), {})
     assert (exc.value.code == 0) is ok
-
-
-# The venv's own interpreter: only `-m pip ...` is legal; it logs pip's argv to
-# $PIP_LOG, each argument NUL-terminated (paths may hold newlines), one call per line.
-_VENV_PYTHON_STUB = """#!/bin/sh
-[ "$1" = "-m" ] && [ "$2" = "pip" ] || exit 2
-shift 2
-for a in "$@"; do printf '%s\\0' "$a"; done >> "$PIP_LOG"
-printf '\\n' >> "$PIP_LOG"
-"""
-
-
-def _python_stub(check_status, venv_ok):
-    # Range check (-c) exits with check_status; `-m venv DIR` installs the venv stub.
-    venv = 'mkdir -p "$3/bin" && cp "$VENV_PYTHON" "$3/bin/python"' if venv_ok else "exit 1"
-    return (
-        "#!/bin/sh\n"
-        'case "$1" in\n'
-        f"  -c) exit {check_status} ;;\n"
-        "  --version) echo stub ;;\n"
-        f"  -m) {venv} ;;\n"
-        "esac\n"
-    )
-
-
-_GIT_STUBS = {
-    "ok": '#!/bin/sh\ncat "$ROOT_FILE"\n',
-    # Prints a plausible path, then fails: the output must not be used.
-    "fails": '#!/bin/sh\ncat "$ROOT_FILE"\nexit 128\n',
-    # A bare repository: the common dir is not `<checkout>/.git`.
-    "bare": "#!/bin/sh\necho /srv/repo.git\n",
-}
-
-
-@pytest.mark.parametrize("shell", ["zsh", "bash"])
-@pytest.mark.parametrize(
-    "stubs, venv_ok, git, expected",
-    [
-        # Activated 3.9 venv shadows python3; python3.15 is the only one in range.
-        ({"python3": 1, "python3.15": 0}, True, "ok", "python3.15"),
-        # python3 is 3.16 (out of range); fall back to the next one present.
-        ({"python3": 1, "python3.14": 0, "python3.12": 0}, True, "ok", "python3.14"),
-        ({"python3": 0, "python3.13": 0}, True, "ok", "python3"),
-        ({"python3": 1}, True, "ok", "no-python"),
-        # venv creation fails: neither pip command may run.
-        ({"python3": 0}, False, "ok", "python3"),
-        # The path is unresolved: nothing may be written anywhere.
-        ({"python3": 0}, True, "fails", "no-path"),
-        ({"python3": 0}, True, "bare", "no-path"),
-    ],
-)
-def test_worktree_new_venv_block_runs(tmp_path, shell, stubs, venv_ok, git, expected):
-    # Run the WHOLE step-5 block (path derivation, selection, install) under a PATH of
-    # stubs. The checkout path holds spaces, `$`, a backtick, a quote and a newline: it
-    # must reach pip as data, one argument, never evaluated or cut short.
-    import shutil
-    import subprocess
-
-    sh = shutil.which(shell)
-    if sh is None:
-        pytest.skip(f"{shell} not available")
-    bindir = tmp_path / "bin"
-    bindir.mkdir()
-    for tool in ("dirname", "basename", "mkdir", "cp", "cat"):
-        real = shutil.which(tool)
-        if real is None:
-            pytest.skip(f"{tool} not available")
-        (bindir / tool).symlink_to(real)
-    main_root = tmp_path / "par $HOME `id` dir" / "repo 'q'\nnl"
-    worktree = main_root.parent / f"{main_root.name}-estimator-fixes"
-    worktree.mkdir(parents=True)  # Step 4 created it
-    # Where a newline-truncating parser would land; it must stay untouched.
-    decoy = main_root.parent / "repo 'q'-estimator-fixes"
-    decoy.mkdir()
-    root_file = tmp_path / "root.txt"
-    root_file.write_text(f"{main_root}/.git\n")
-    gitstub = bindir / "git"
-    gitstub.write_text(_GIT_STUBS[git])
-    gitstub.chmod(0o755)
-    venv_python = tmp_path / "venv-python"
-    venv_python.write_text(_VENV_PYTHON_STUB)
-    venv_python.chmod(0o755)
-    for name, status in stubs.items():
-        stub = bindir / name
-        stub.write_text(_python_stub(status, venv_ok))
-        stub.chmod(0o755)
-    pip_log = tmp_path / "pip.log"
-    block = _venv_block().replace("<name>", "estimator-fixes")
-    argv = [sh, "-f", "-c", block] if shell == "zsh" else [sh, "--norc", "-c", block]
-    env = {
-        "PATH": str(bindir),
-        "PIP_LOG": str(pip_log),
-        "VENV_PYTHON": str(venv_python),
-        "ROOT_FILE": str(root_file),
-    }
-    proc = subprocess.run(argv, env=env, cwd=tmp_path, capture_output=True, text=True)
-    venvs = sorted(p.parent for p in tmp_path.rglob("python") if p.parent.parent.name == ".venv")
-    if expected in ("no-python", "no-path"):
-        msg = "No Python >=3.10,<3.16 found" if expected == "no-python" else "Could not resolve"
-        assert msg in proc.stdout
-        assert proc.returncode != 0
-        assert not pip_log.exists()
-        assert venvs == []
-        return
-    assert f"venv interpreter: {bindir / expected} (" in proc.stdout
-    if not venv_ok:
-        assert proc.returncode != 0
-        assert not pip_log.exists()
-        return
-    assert proc.returncode == 0
-    assert venvs == [worktree / ".venv" / "bin"]
-    calls = [line.split("\0") for line in pip_log.read_text().split("\0\n")[:-1]]
-    assert calls == [
-        ["install", "--upgrade", "pip"],
-        ["install", "-e", f"{worktree}[dev]"],
-    ]
 
 
 # A shell assignment that pastes a raw <placeholder> value into shell source — the

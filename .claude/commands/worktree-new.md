@@ -49,23 +49,13 @@ Available branches:
 Derive paths dynamically (do NOT hardcode the repo name):
 
 ```bash
-GIT_COMMON="$(git rev-parse --path-format=absolute --git-common-dir)" || GIT_COMMON=""
-case "$GIT_COMMON" in */.git) MAIN_ROOT="$(dirname "$GIT_COMMON")" ;; *) MAIN_ROOT="" ;; esac
+MAIN_ROOT="$(git worktree list --porcelain | head -1 | sed 's/^worktree //')"
 REPO_NAME="$(basename "$MAIN_ROOT")"
 PARENT_DIR="$(dirname "$MAIN_ROOT")"
 WORKTREE_PATH="${PARENT_DIR}/${REPO_NAME}-<name>"
 ```
 
-The main checkout is the parent of the shared git directory, so this resolves the
-same root from the main checkout or any linked worktree. It is newline-safe and
-checks git's exit status. If `MAIN_ROOT` comes out empty (git failed, or the repo is
-bare), abort with `Error: cannot resolve the main checkout.`
-
-Shell variables do not survive between Bash calls. Begin every later Bash call that
-uses `$WORKTREE_PATH` with these five lines, substituting only the validated
-`<name>`. Never paste the resolved path itself into shell source: it inherits the
-checkout's parent directory and basename, which the name validation does not cover,
-so a `$`, backtick, or quote in them would be evaluated as shell syntax.
+Use `$WORKTREE_PATH` (the absolute path) for all subsequent commands.
 
 ### 3. Validate
 
@@ -224,23 +214,15 @@ poisons every worktree spun off it.
 
 Note to user: dependency installation may take a moment on a fresh venv.
 
-The venv interpreter must be `>=3.10,<3.16`. The pinned dev tools (black/ruff/mypy)
-need 3.10 even though the library floor is 3.9, and `requires-python` in
-`pyproject.toml` excludes 3.16. A bare `python3` can resolve to an interpreter
-outside that range, e.g. an activated 3.9 venv from the main checkout shadowing
-Homebrew's `python3` on `PATH`. So the block picks the first candidate inside the
-range and builds the venv with it.
+The venv needs a Python in `>=3.10,<3.16`: the pinned dev tools need 3.10 (the
+library floor stays 3.9), and `requires-python` in `pyproject.toml` excludes 3.16.
+A bare `python3` can resolve to something outside that range, e.g. an activated 3.9
+venv from the main checkout. So the block uses the first candidate in range.
 
 Run it as ONE Bash call: shell variables do not survive between Bash calls, so a
-separate install call would run with `VENV_PY` empty. As in every step, the block
-re-derives `WORKTREE_PATH` from git (Step 2); substitute only `<name>`.
+separate install call would run with `VENV_PY` empty.
 
 ```bash
-GIT_COMMON="$(git rev-parse --path-format=absolute --git-common-dir)" || GIT_COMMON=""
-case "$GIT_COMMON" in */.git) MAIN_ROOT="$(dirname "$GIT_COMMON")" ;; *) MAIN_ROOT="" ;; esac
-REPO_NAME="$(basename "$MAIN_ROOT")"
-PARENT_DIR="$(dirname "$MAIN_ROOT")"
-WORKTREE_PATH="${PARENT_DIR}/${REPO_NAME}-<name>"
 VENV_PY=""
 for CAND in python3 python3.15 python3.14 python3.13 python3.12 python3.11 python3.10; do
   CAND_PATH="$(command -v "$CAND" 2>/dev/null)" || continue
@@ -248,40 +230,24 @@ for CAND in python3 python3.15 python3.14 python3.13 python3.12 python3.11 pytho
     VENV_PY="$CAND_PATH"; break
   fi
 done
-if [ -z "$MAIN_ROOT" ] || [ ! -d "$WORKTREE_PATH" ]; then
-  echo "Could not resolve the worktree directory; venv not created."
-  exit 1
-elif [ -z "$VENV_PY" ]; then
+if [ -z "$VENV_PY" ]; then
   echo "No Python >=3.10,<3.16 found on PATH; venv not created."
   exit 1
-else
-  echo "venv interpreter: $VENV_PY ($("$VENV_PY" --version 2>&1))"
-  "$VENV_PY" -m venv "$WORKTREE_PATH/.venv" \
-    && "$WORKTREE_PATH/.venv/bin/python" -m pip install --upgrade pip \
-    && "$WORKTREE_PATH/.venv/bin/python" -m pip install -e "${WORKTREE_PATH}[dev]"
 fi
+echo "venv interpreter: $VENV_PY ($("$VENV_PY" --version 2>&1))"
+(cd "$WORKTREE_PATH" \
+  && "$VENV_PY" -m venv .venv \
+  && .venv/bin/python -m pip install --upgrade pip \
+  && .venv/bin/python -m pip install -e '.[dev]')
 ```
 
-The directory check stops the block before any write when the path did not resolve
-to the worktree Step 4 created (e.g. git failed and the path came out as
-`./-<name>`). Both failure branches exit nonzero, so the step stops. Pip runs as
-`python -m pip`, not through `bin/pip`: when the venv path contains spaces, pip
-writes `bin/pip` as a `/bin/sh` launcher that embeds the path in a double-quoted
-command, where a `$` or backtick in it would be evaluated.
-
 If no interpreter was found, stop and ask the user to make one in range reachable on
-`PATH` under one of the candidate names (e.g. `brew install python@3.12`), then
-re-run the block. Do not paste an interpreter path the user gives you into shell
-source. Do not fall back to an interpreter outside the range either:
-`pip install -e ".[dev]"` would fail on the pinned tools or on `requires-python`.
-
-When `requires-python` or the dev-tool floor changes, update the candidate list
-and both bounds together. `tests/test_command_contract.py` checks them against
-`pyproject.toml`.
-
-Keep the braces in `"${WORKTREE_PATH}[dev]"`. The Bash tool's shell is zsh, which
-reads `"$WORKTREE_PATH[dev]"` as an array subscript and expands it to an empty
-string, so pip fails with "is not a valid editable requirement".
+`PATH` under one of the candidate names (e.g. `brew install python@3.12`), then re-run
+the block. The install runs from inside the worktree with `'.[dev]'` because zsh (the
+Bash tool's shell) reads `"$WORKTREE_PATH[dev]"` as an array subscript and passes pip
+an empty string. When `requires-python` or the dev-tool floor changes, update the
+candidate list and both bounds together; `tests/test_command_contract.py` checks them
+against `pyproject.toml`.
 
 Do NOT use `-q` — let pip output stream so the user sees progress.
 
@@ -297,7 +263,6 @@ current directory — NOT the venv implied by `--manifest-path`.** Passing only
 whatever venv happens to be active, silently. Pin both:
 
 ```bash
-# (begin the call with the Step 2 derivation lines)
 (cd "$WORKTREE_PATH" && VIRTUAL_ENV="$WORKTREE_PATH/.venv" \
   "$WORKTREE_PATH/.venv/bin/maturin" develop --release --features accelerate)
 ```
@@ -314,7 +279,6 @@ in step 5. Report it and continue — this is not an error.
 Try to open the worktree as a session in AgentSpire:
 
 ```bash
-# (begin the call with the Step 2 derivation lines)
 "$HOME/.agentspire/bin/agentspire" new-session \
   --dir "$WORKTREE_PATH" \
   --start-line 'source .venv/bin/activate && claude' \
