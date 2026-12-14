@@ -249,8 +249,9 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
       delta method, and its ``p_value`` / ``conf_int`` are analytical
       (normal, or the survey t reference) - not percentile bootstrap.
       The delta method treats the horizons as independent and omits the
-      positive covariance between them, so the SE can be too small and
-      the interval too narrow, on analytical and bootstrap fits alike.
+      covariance between them (typically positive), so the SE can be too
+      small and the interval too narrow, on analytical and bootstrap fits
+      alike; ``summary()`` says so under the headline.
       ``event_study_effects[1]`` keeps its own ``DID_1`` inference.
 
     ``summary()``, ``to_dataframe()``, ``is_significant`` and
@@ -268,9 +269,9 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
     att : float
         The overall (headline) dCDH point estimate: ``DID_M`` when
         ``L_max=None``, ``DID_1`` when ``L_max=1``, and the cost-benefit
-        ``delta`` when ``L_max >= 2`` (on non-binary treatment a
-        dose-share weighted average of the horizon effects, on the outcome
-        scale rather than per unit of treatment; see
+        ``delta`` when ``L_max >= 2`` (outside sustained binary adoption
+        a dose-share weighted average of the horizon effects, on the
+        outcome scale rather than per unit of treatment; see
         ``cost_benefit_delta``). With ``trends_linear=True`` and
         ``L_max >= 2`` no overall estimand is reported, and ``att``,
         ``se``, ``t_stat``, ``p_value`` and ``conf_int`` are NaN; the
@@ -429,13 +430,19 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
     normalized_effects : dict, optional
         Normalized estimator ``DID^n_l``. Populated when ``L_max >= 1``.
     cost_benefit_delta : dict, optional
-        Cost-benefit aggregate ``delta``. Populated when ``L_max >= 2``.
+        Cost-benefit aggregate ``delta``. Populated when ``L_max >= 2``
+        and ``trends_linear=False`` (``None`` with ``trends_linear=True``,
+        whose cumulated effects are on ``linear_trends_effects``).
         ``delta`` weights each horizon effect ``DID_l`` by that horizon's
-        share of the total dose increment. With binary treatment this is
-        the paper's cost-benefit ratio (Lemma 4); with dose increments
-        other than 1 it stays on the outcome scale and is not an effect
-        per unit of treatment (see the non-binary cost-benefit Note in the
-        Methodology Registry, *ChaisemartinDHaultfoeuille* section).
+        share of the summed current dose increments
+        ``|D_{g,F_g-1+l} - D_{g,1}|``. It equals the paper's cost-benefit
+        ratio (Lemma 4, Equation 17) when every switcher's increment is 1
+        at every horizon (sustained binary adoption). Otherwise it is a
+        dose-share weighted average on the outcome scale, not an effect
+        per unit of treatment: larger doses do not rescale it, and a
+        horizon at which a group has returned to its baseline treatment
+        gets zero weight (see the cost-benefit Note in the Methodology
+        Registry, *ChaisemartinDHaultfoeuille* section).
     sup_t_bands : dict, optional
         Sup-t simultaneous confidence-band metadata for the OVERALL
         event-study surface. Holds ``{"crit_value": float, "alpha":
@@ -1125,6 +1132,7 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
                 f"Note: delta SE is delta-method (normal-theory) from per-horizon "
                 f"bootstrap SEs ({self.bootstrap_results.n_bootstrap} iterations)."
             )
+            lines.append("      It omits cross-horizon covariance; the CI can be too narrow.")
         elif self.bootstrap_results is not None and event_study_has_finite_bootstrap_se:
             lines.append(
                 f"Note: bootstrap ({self.bootstrap_results.n_bootstrap} iterations) "
@@ -1157,6 +1165,11 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
                 f"was requested but produced non-finite SE on every target; all "
                 f"inference fields are NaN-consistent per the bootstrap contract."
             )
+        elif is_delta:
+            lines.append(
+                "Note: delta SE is delta-method from per-horizon SEs and omits" " cross-horizon"
+            )
+            lines.append("      covariance; the CI can be too narrow.")
         else:
             lines.append(
                 "Note: dCDH analytical CI is conservative under Assumption 8"

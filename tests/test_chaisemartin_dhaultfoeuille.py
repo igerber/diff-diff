@@ -1848,6 +1848,27 @@ class TestMultiHorizon:
         assert not df_jl[df_jl["estimand"] == "DID_+"].iloc[0]["available"]
         assert not df_jl[df_jl["estimand"] == "DID_-"].iloc[0]["available"]
 
+    def test_delta_headline_summary_states_covariance_caveat(self):
+        """With the L_max >= 2 delta headline, the analytical summary note
+        says the delta SE omits cross-horizon covariance and makes no
+        conservative-coverage claim; the DID_M headline keeps that claim."""
+        data = generate_reversible_did_data(
+            n_groups=50, n_periods=8, pattern="single_switch", seed=7
+        )
+        est = ChaisemartinDHaultfoeuille(placebo=False, twfe_diagnostic=False)
+        kwargs = dict(outcome="outcome", unit="group", time="period", treatment="treatment")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            r_delta = est.fit(data, L_max=2, **kwargs)
+            r_didm = est.fit(data, **kwargs)
+        assert r_delta.cost_benefit_delta is not None
+        s_delta = r_delta.summary()
+        assert "omits cross-horizon" in s_delta
+        assert "conservative" not in s_delta
+        s_didm = r_didm.summary()
+        assert "conservative under Assumption 8" in s_didm
+        assert "omits cross-horizon" not in s_didm
+
     def test_L_max_1_bootstrap_results_overall_synced(self, data, ci_params):
         """bootstrap_results.overall_* must match event_study horizon 1,
         and bootstrap_distribution must be cleared (DID_M distribution

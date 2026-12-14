@@ -7401,7 +7401,8 @@ def _compute_cost_benefit_delta(
 
     ``delta = sum_l w_l * DID_l`` where ``w_l = dose_l / sum_{l'} dose_{l'}``
     and ``dose_l = sum_{g eligible at l} |D_{g,F_g-1+l} - D_{g,1}|``. This
-    equals Equation 17 only when every dose increment is 1.
+    equals Equation 17 only when every switcher's increment is 1 at every
+    horizon (sustained binary adoption).
 
     When leavers are present (Assumption 7 violated), also computes
     ``delta_joiners`` and ``delta_leavers`` separately.

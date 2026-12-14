@@ -24,9 +24,12 @@
   Methodology Registry now state that the `L_max >= 2` `delta` SE omits the
   covariance between horizons, so its interval can be too narrow (the
   conservative-coverage statement now covers only `DID_M` and the
-  per-horizon `DID_l`), and that on non-binary treatment `delta` is a
-  dose-share weighted average on the outcome scale rather than the paper's
-  per-dose ratio (a labeled Registry Note). Both are tracked for a code fix.
+  per-horizon `DID_l`, and `summary()` prints the covariance caveat instead
+  of the conservative-coverage note under a `delta` headline), and that
+  outside sustained binary adoption (dose increments other than 1, or
+  returns to baseline) `delta` is a dose-share weighted average on the
+  outcome scale rather than the paper's per-dose ratio (a labeled Registry
+  Note). Both are tracked for a code fix.
 
 ### Testing
 - **Docstring guard**: `tests/test_docstring_internal_language.py` scans the
