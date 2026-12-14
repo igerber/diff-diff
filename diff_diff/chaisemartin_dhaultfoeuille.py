@@ -732,15 +732,19 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
 
     Notes
     -----
-    For each dynamic horizon ``DID_l``, Theorem 1 of the dynamic companion
-    paper (Assumptions 3, 4 and 8-10, with the number of switchers at the
-    horizon growing) gives an analytical CI whose coverage is
-    asymptotically at least nominal, and exactly nominal with iid groups.
-    The ``DID_M`` CI applies the same plug-in variance at the first horizon,
-    a library extension (see the coverage Note in the Methodology
-    Registry). Neither statement covers the ``L_max >= 2`` headline
-    ``delta``, whose SE omits the covariance between horizons and can be
-    too small.
+    For each dynamic horizon ``DID_l`` of a fit without covariates, trends
+    or a survey design, Theorem 1 of the dynamic companion paper
+    (Assumptions 3, 4 and 8-10, with the number of switchers at the horizon
+    growing) gives an analytical CI whose coverage is asymptotically at
+    least nominal, and asymptotically exact with iid groups. CIs from the
+    covariate, trend and survey extensions are not covered by that
+    statement. The ``DID_M`` CI applies the dynamic paper's plug-in
+    variance at the first horizon, a library extension: the 2020 paper's
+    own plug-in variance and its coverage result (Theorem S6) are for a
+    different estimator of the variance (see the coverage Note in the
+    Methodology Registry). Neither statement covers the ``L_max >= 2``
+    headline ``delta``, whose SE omits the covariance between horizons and
+    can be too small.
 
     Examples
     --------

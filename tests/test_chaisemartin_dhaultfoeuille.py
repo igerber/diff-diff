@@ -22,6 +22,7 @@ from diff_diff import (
     ChaisemartinDHaultfoeuille,
     ChaisemartinDHaultfoeuilleResults,
     DCDHBootstrapResults,
+    SurveyDesign,
     twowayfeweights,
 )
 from diff_diff.prep import generate_reversible_did_data
@@ -1239,7 +1240,7 @@ class TestResultsDataclass:
         assert "DID_+" in out
         assert "DID_-" in out
         # Analytical mode (n_bootstrap=0) shows the analytical-CI note
-        assert "Note: analytical CI" in out and "library extension" in out
+        assert "Note: analytical CI" in out and "coverage conditions" in out
         assert "multiplier-bootstrap" not in out
 
     def test_print_summary(self, results, capsys):
@@ -1852,10 +1853,12 @@ class TestMultiHorizon:
     def test_delta_headline_summary_states_covariance_caveat(self, ci_params):
         """With the L_max >= 2 delta headline, the summary note says the
         delta SE omits cross-horizon covariance (analytical and bootstrap)
-        and makes no coverage claim. The DID_1 headline cites Theorem 1,
-        the DID_M headline calls its plug-in CI a library extension, and a
-        headline without finite CI endpoints (trends_linear, or NaN
-        endpoints) prints no coverage note."""
+        and makes no coverage claim. DID_1 and DID_M headlines point to the
+        Registry for coverage conditions without citing a theorem (which
+        would not hold for covariate, trend or survey fits), survey fits
+        name the survey-design variance, and a headline without finite CI
+        endpoints (trends_linear, or NaN endpoints) prints no coverage
+        note."""
         data = generate_reversible_did_data(
             n_groups=50, n_periods=8, pattern="single_switch", seed=7
         )
@@ -1871,6 +1874,12 @@ class TestMultiHorizon:
             r_did1 = est.fit(data, L_max=1, **kwargs)
             r_didm = est.fit(data, **kwargs)
             r_trends = est.fit(data, L_max=2, trends_linear=True, **kwargs)
+            r_trends1 = est.fit(data, L_max=1, trends_linear=True, **kwargs)
+            rng = np.random.default_rng(5)
+            data_x = data.assign(X1=rng.normal(size=len(data)), pw=1.0 + (data["group"] % 3))
+            r_cov = est.fit(data_x, L_max=1, covariates=["X1"], **kwargs)
+            r_svy = est.fit(data_x, L_max=1, survey_design=SurveyDesign(weights="pw"), **kwargs)
+            r_svy_m = est.fit(data_x, survey_design=SurveyDesign(weights="pw"), **kwargs)
         assert r_delta.cost_benefit_delta is not None
         for r in (r_delta, r_delta_boot):
             s = r.summary()
@@ -1878,11 +1887,18 @@ class TestMultiHorizon:
             assert "conservative" not in s
             assert "normal-theory" not in s
         assert "are analytical" in r_delta_boot.summary()
-        s_did1 = r_did1.summary()
-        assert "Theorem 1" in s_did1 and "asymptotically conservative" in s_did1
-        s_didm = r_didm.summary()
-        assert "library extension" in s_didm
-        assert "Theorem 1" not in s_didm and "cross-horizon" not in s_didm
+        for r in (r_did1, r_didm, r_trends1, r_cov):
+            assert np.isfinite(r.se) and np.all(np.isfinite(r.conf_int))
+            s = r.summary()
+            assert "Note: analytical CI" in s and "coverage conditions" in s
+            assert "Theorem" not in s and "conservative" not in s
+            assert "cross-horizon" not in s and "survey-design" not in s
+        for r in (r_svy, r_svy_m):
+            assert r.survey_metadata is not None
+            assert np.isfinite(r.se) and np.all(np.isfinite(r.conf_int))
+            s = r.summary()
+            assert "Note: analytical CI" in s and "survey-design variance" in s
+            assert "Theorem" not in s and "conservative" not in s
         assert np.isnan(r_trends.att) and r_trends.cost_benefit_delta is None
         s_trends = r_trends.summary()
         assert "Note: analytical CI" not in s_trends

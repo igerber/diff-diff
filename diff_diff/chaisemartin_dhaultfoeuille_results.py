@@ -216,15 +216,20 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
 
     Notes
     -----
-    For each dynamic horizon ``DID_l``, Theorem 1 of the dynamic companion
-    paper (Assumptions 3, 4 and 8-10, with the number of switchers at the
-    horizon growing) gives an analytical confidence interval whose coverage
-    is asymptotically at least nominal, and exactly nominal with iid
-    groups. The ``DID_M`` interval applies the same plug-in variance at the
-    first horizon, a library extension: the 2020 paper establishes
-    asymptotic normality of ``DID_M`` but gives no closed-form variance. See
-    the coverage Note in the methodology registry. None of this covers the
-    ``L_max >= 2`` headline ``delta`` described below.
+    For each dynamic horizon ``DID_l`` of a fit without covariates, trends
+    or a survey design, Theorem 1 of the dynamic companion paper
+    (Assumptions 3, 4 and 8-10, with the number of switchers at the horizon
+    growing) gives an analytical confidence interval whose coverage is
+    asymptotically at least nominal, and asymptotically exact with iid
+    groups. Intervals from the covariate, trend and survey extensions rest
+    on other assumptions or another variance and are not covered by that
+    statement. The ``DID_M`` interval applies the dynamic paper's plug-in
+    variance at the first horizon, a library extension: the 2020 paper's
+    online appendix defines its own plug-in variance for ``DID_M`` and
+    shows (Theorem S6) that its interval is asymptotically conservative,
+    a result about that estimator, not this one. See the coverage Note in
+    the methodology registry. None of this covers the ``L_max >= 2``
+    headline ``delta`` described below.
 
     With ``drop_larger_lower=True`` (the default), groups whose
     treatment changes more than once are dropped before estimation, so a
@@ -1180,21 +1185,20 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
             lines.append("Note: delta SE is delta-method from per-horizon SEs and omits")
             lines.append("      cross-horizon covariance, so the CI can be too narrow.")
         elif np.isfinite(self.se) and bool(np.all(np.isfinite(self.conf_int))):
-            if self.L_max is None:
+            # The coverage result depends on the fit options (covariates,
+            # trends, survey design), which the results object does not
+            # all record, so the note points to the Registry instead of
+            # citing a theorem.
+            if self.survey_metadata is not None:
                 lines.append(
-                    "Note: analytical CI from the dynamic paper's plug-in variance at l = 1,"
+                    f"Note: analytical CI for {overall_row_label} from the survey-design variance;"
                 )
-                lines.append(
-                    "      applied to DID_M (a library extension); see the Methodology Registry."
-                )
+                lines.append("      see the Methodology Registry.")
             else:
                 lines.append(
-                    f"Note: analytical CI for {overall_row_label}; Theorem 1 of the dynamic paper"
+                    f"Note: analytical CI for {overall_row_label}; its coverage conditions are"
                 )
-                lines.append(
-                    "      (Assumptions 3, 4, 8-10) gives asymptotically conservative coverage,"
-                )
-                lines.append("      exact with iid groups.")
+                lines.append("      in the Methodology Registry.")
         lines.append("")
 
         # --- Joiners and leavers ---

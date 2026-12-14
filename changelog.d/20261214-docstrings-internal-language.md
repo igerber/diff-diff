@@ -24,8 +24,10 @@
   Methodology Registry now state that the `L_max >= 2` `delta` SE omits the
   covariance between horizons, so its interval can be too narrow (the
   coverage statement cites Theorem 1 of the dynamic paper and its
-  conditions for each `DID_l`, and calls the `DID_M` interval a library
-  extension of the same plug-in variance), and that `delta` is a ratio
+  conditions for each `DID_l` of a fit without covariates, trends or a
+  survey design, and calls the `DID_M` interval a library extension, as
+  distinct from the 2020 appendix's own variance and Theorem S6), and
+  that `delta` is a ratio
   truncated at `L_max` which, outside sustained binary adoption (dose
   increments other than 1, or returns to baseline), is a dose-share
   weighted average on the outcome scale rather than the paper's per-dose
@@ -33,9 +35,10 @@
 - **dCDH `summary()` inference note**: under a `delta` headline the note
   states the covariance caveat (and, with bootstrap, that the p-value and
   CI are analytical rather than "normal-theory", since survey fits use a
-  t reference); under a `DID_1` headline it cites Theorem 1's asymptotic
-  coverage and under `DID_M` it calls the interval a library extension;
-  without a finite headline SE and CI endpoints (for example
+  t reference); under a `DID_M` or `DID_1` headline it points to the
+  Methodology Registry for the coverage conditions instead of asserting
+  them (naming the survey-design variance on survey fits); without a
+  finite headline SE and CI endpoints (for example
   `trends_linear=True` with `L_max >= 2`) it prints no coverage note.
 
 ### Testing
