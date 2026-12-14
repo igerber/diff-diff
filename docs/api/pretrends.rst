@@ -147,7 +147,12 @@ The module supports several types of pre-trends violations:
 
 **linear**
    Linear trend violations where each pre-period differs from the reference by
-   an amount proportional to distance. ``delta[t] = M * t`` for pre-periods.
+   an amount proportional to distance. ``delta[t] = M * (t_ref - t)`` for
+   pre-periods: a line through the reference period, so periods on either side
+   of an interior reference get opposite signs. ``Period`` labels count the
+   frequency's base unit (a ``2M`` grid is measured in months, so the MDV is per
+   month). Datetime labels are measured in
+   exact elapsed days.
 
 **constant**
    Constant violations where all pre-periods have the same deviation.
@@ -161,6 +166,17 @@ The module supports several types of pre-trends violations:
    User-specified violation pattern via the ``violation_weights`` parameter.
    Accepted by both ``PreTrendsPower`` (constructor kwarg) and the convenience
    helpers ``compute_pretrends_power`` / ``compute_mdv`` (forwarded kwarg).
+
+Wald pretest on a singular covariance
+-------------------------------------
+
+With ``pretest_form="wald"``, a pre-period covariance that is numerically
+singular (for example fewer clusters than tested pre-period coefficients) has
+no defined Wald pretest: power and MDV are NaN and a ``UserWarning`` names
+the reason. The same holds for an invalid covariance that reaches the Wald
+computation; an event-study container whose covariance fails the shared
+integrity checks raises ``ValueError`` before that. Test fewer pre-periods, use more clusters,
+or use the default ``pretest_form="nis"``.
 
 Complete Example
 ----------------

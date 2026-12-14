@@ -552,6 +552,47 @@ class TestCountedPlanning:
         never = dataclasses.replace(small, mdv=float("inf"))
         assert "No finite violation reaches 80% power" in never.summary()
 
+    def test_zero_counted_mdv_with_power_below_target_at_zero(self, surface):
+        """Closed intervals [0, 1] and [-1, 0] at a 50% target: counted power
+        is 0 at M = 0 and at least 50% above it, so the MDV is 0 but the
+        summary must not say the target is met with no violation."""
+        base = PreTrendsPower(violation_type="linear").fit(surface)
+        lo = np.array([0.0, -1.0])
+        hi = np.array([1.0, 0.0])
+        empty = np.array([False, False])
+        assert _counted_power(lo, hi, empty, 0.0) == 0.0
+        assert _counted_power(lo, hi, empty, 1e-9) >= 0.5
+        assert _counted_mdv(lo, hi, empty, 0.5) == 0.0
+        res = dataclasses.replace(
+            base, mdv=0.0, target_power=0.5, planned_intervals=(lo, hi, empty)
+        )
+        text = res.summary()
+        assert "strictly above 0" in text
+        assert "met with no violation" not in text
+        assert res.is_informative is False
+        met = dataclasses.replace(
+            res, planned_intervals=(np.array([1.0, 1.0]), np.array([2.0, 2.0]), empty)
+        )
+        assert met.power_at(0.0) == 1.0
+        assert "met with no violation" in met.summary()
+
+    def test_counted_curve_grid_uses_counted_benchmark_mdv(self, surface):
+        """A zero counted MDV at a 5% target: the automatic grid ends at 2.5
+        times the counted MDV at 0.80 from the same intervals (2 here, so 5),
+        not at 10 * max(se)."""
+        lo = np.concatenate([np.full(18, -2.0), [0.05, -0.07]])
+        hi = np.concatenate([np.full(18, 2.0), [0.07, -0.05]])
+        empty = np.zeros(20, dtype=bool)
+        assert _counted_mdv(lo, hi, empty, 0.05) == 0.0
+        assert _counted_mdv(lo, hi, empty, 0.80) == 2.0
+        planner = PreTrendsPower(violation_type="linear", power=0.05)
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(PreTrendsPower, "_counted_intervals", lambda self, *a, **k: (lo, hi, empty))
+            curve = planner.power_curve(surface, n_points=11)
+        assert curve.mdv == 0.0
+        assert curve.M_values[-1] == pytest.approx(5.0, rel=1e-12)
+        assert curve.powers[-1] >= 0.8
+
     def test_counted_curve_plots_points_not_a_line(self, surface):
         pytest.importorskip("matplotlib")
         import matplotlib

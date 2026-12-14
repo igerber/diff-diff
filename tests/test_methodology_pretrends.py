@@ -37,17 +37,34 @@ Class structure:
   the JSON is absent.
 """
 
+import dataclasses
+import datetime
+import io
 import json
 import os
+import warnings
 
 import numpy as np
 import pandas as pd
 import pytest
+from event_study_surface_builders import calendar_surface
+from pretrends_panels import (
+    long_pre_event_study,
+    near_singular_event_study,
+    probe_event_study,
+    singular_event_study,
+)
 from scipy import optimize, stats
 
+from diff_diff import TwoWayFixedEffects, generate_did_data
 from diff_diff.pretrends import (
+    _MVN_CDF_SUPPORTS_RNG,
+    _WALD_CORR_EIG_TOL,
     PreTrendsPower,
     PreTrendsPowerResults,
+    _coerce_relative_times_from_reference,
+    _two_sided_z,
+    _wald_precision,
     compute_mdv,
     compute_pretrends_power,
 )
@@ -56,6 +73,24 @@ from diff_diff.sun_abraham import SunAbraham
 # =============================================================================
 # Shared fixtures
 # =============================================================================
+
+
+def _pandas_handles_dateutil_zones():
+    """Whether the installed pandas / python-dateutil pair can convert to a
+    ``dateutil/...`` zone. pandas before 3 with python-dateutil 3 or later
+    cannot (``get_dst_info`` fails); such pairs are out of contract
+    (docs/input-contract.md, docs/dev-status.md)."""
+    try:
+        ts = pd.Timestamp("2024-11-03 06:00", tz="UTC").tz_convert("dateutil/America/New_York")
+        return ts.hour == 1 and ts.utcoffset() == pd.Timedelta(hours=-5)
+    except Exception:
+        return False
+
+
+_DATEUTIL_ZONES_SKIP = pytest.mark.skipif(
+    not _pandas_handles_dateutil_zones(),
+    reason="installed pandas / python-dateutil pair cannot convert to dateutil zones",
+)
 
 
 def _make_sa_panel(n_units_per_cohort=20, cohorts=(3, 4, 5), n_periods=6, seed=0):
@@ -944,7 +979,7 @@ class TestPretrendsParityR:
     it post-PR-C).
 
     Tolerance rationale: R hardcodes ``thresholdTstat.Pretest = 1.96``
-    while Python uses ``scipy.stats.norm.ppf(0.975) = 1.959963984540054``
+    while Python uses ``scipy.stats.norm.isf(0.025) = 1.9599639845400545``
     (``dz ≈ 3.6e-5``); on top of that, ``mvtnorm::pmvnorm`` (R) and
     ``scipy.stats.multivariate_normal.cdf`` (Python) use Genz-Bretz
     randomized-lattice rules with different absolute-error defaults
@@ -1100,7 +1135,7 @@ class TestPretrendsParityR:
 
             power(γ) = 1 - Φ(z - γ/σ) + Φ(-z - γ/σ)
 
-        where ``z = Φ⁻¹(1 - α/2) = 1.959963984540054`` and
+        where ``z = Φ⁻¹(1 - α/2) = 1.9599639845400545`` (``norm.isf(α/2)``) and
         ``σ = sqrt(Σ_22[0,0]) = 0.5``. Python ``_compute_power_nis`` for
         K=1 reduces to the same scalar normal-tail computation (no MVN
         randomization), so the Python-vs-closed-form match is essentially
@@ -1139,3 +1174,1666 @@ class TestPretrendsParityR:
                 f"closed_form={closed_form:.7f}, R={r_power:.7f}, "
                 f"diff={closed_form - r_power:+.2e}"
             )
+
+
+# =============================================================================
+# Signed linear violation, exact elapsed time, singular Wald covariance
+# =============================================================================
+
+_WALD_UNDEFINED = "Wald pre-trends test is undefined"
+
+
+def _wald_warnings(record):
+    return [w for w in record if _WALD_UNDEFINED in str(w.message)]
+
+
+def _wald_mdv_hand(weights, vcov, alpha=0.05, target=0.80):
+    """Wald MDV from the noncentral chi-squared, independently of the library."""
+    k = len(weights)
+    crit = stats.chi2.ppf(1 - alpha, df=k)
+    nc_star = optimize.brentq(
+        lambda nc: stats.ncx2.sf(crit, df=k, nc=nc) - target, 1e-12, 1e4, xtol=1e-14
+    )
+    return float(np.sqrt(nc_star / (weights @ np.linalg.inv(vcov) @ weights)))
+
+
+def _nis_power_hand(M, weights, vcov, alpha=0.05):
+    z = stats.norm.ppf(1 - alpha / 2)
+    sigma = np.sqrt(np.diag(vcov))
+    delta = M * weights
+    accept = stats.multivariate_normal.cdf(
+        z * sigma - delta,
+        lower_limit=-z * sigma - delta,
+        mean=np.zeros(len(weights)),
+        cov=vcov,
+    )
+    return 1.0 - accept
+
+
+def _check_mdv(res, w, pretest_form):
+    """Reported MDV against an independent calculation on the fitted vcov."""
+    V = np.asarray(res.vcov)
+    if pretest_form == "wald":
+        np.testing.assert_allclose(res.mdv, _wald_mdv_hand(w, V), rtol=1e-9)
+    else:
+        np.testing.assert_allclose(_nis_power_hand(res.mdv, w, V), 0.8, atol=1e-3)
+
+
+def _interior_reference_fit():
+    df = generate_did_data(n_units=60, n_periods=6, treatment_period=4, seed=1)
+    return TwoWayFixedEffects().fit(
+        df,
+        outcome="outcome",
+        treatment="treated",
+        time="period",
+        unit="unit",
+        event_study=True,
+        spec="pooled",
+        post_periods=[4, 5],
+        reference_period=2,
+    )
+
+
+class TestPretrendsSignedLinearViolation:
+    """Linear weights are the signed offsets ``t_ref - t``: Roth's line
+    ``delta_t = gamma * t`` through the reference with ``gamma = -M``."""
+
+    def test_interior_reference_gives_a_line_not_a_v(self):
+        es = _interior_reference_fit()
+        wald = PreTrendsPower(pretest_form="wald").fit(es, pre_periods=[1, 3])
+        np.testing.assert_array_equal(wald.violation_weights, [1.0, -1.0])
+        V = np.asarray(wald.vcov)
+        w = np.array([1.0, -1.0])
+        np.testing.assert_allclose(wald.mdv, _wald_mdv_hand(w, V), rtol=1e-9)
+        # The old |t - t_ref| weights [1, 1] describe a V and give another MDV.
+        assert not np.isclose(wald.mdv, _wald_mdv_hand(np.array([1.0, 1.0]), V), rtol=1e-3)
+
+        nis = PreTrendsPower(pretest_form="nis").fit(es, pre_periods=[1, 3], M=0.5)
+        np.testing.assert_array_equal(nis.violation_weights, [1.0, -1.0])
+        z = stats.norm.ppf(0.975)
+        sigma = np.sqrt(np.diag(V))
+        delta = 0.5 * w
+        accept = stats.multivariate_normal.cdf(
+            z * sigma - delta, lower_limit=-z * sigma - delta, mean=np.zeros(2), cov=V
+        )
+        np.testing.assert_allclose(nis.power, 1.0 - accept, atol=1e-4)
+
+    @pytest.mark.parametrize(
+        "make, key, wald_mdv, nis_mdv",
+        [
+            (near_singular_event_study, "G12", 0.04244501009170398, 0.17146219905127538),
+            (lambda: probe_event_study(40, 0), "G40", 0.12025126820396521, 0.09885354443300451),
+            (long_pre_event_study, "long_pre", 0.520398526915742, 0.4171022116123146),
+        ],
+    )
+    def test_default_reference_is_unchanged(self, make, key, wald_mdv, nis_mdv):
+        # Literals captured on main before the change (Rust backend; the Python
+        # backend differs by about 2e-12 relative).
+        es = make()
+        wald = PreTrendsPower(pretest_form="wald").fit(es)
+        rel = np.asarray(wald.violation_weights)
+        np.testing.assert_array_equal(rel, np.abs(rel))
+        assert np.all(rel > 0)
+        np.testing.assert_allclose(wald.mdv, wald_mdv, rtol=1e-10)
+        np.testing.assert_allclose(wald.power, 0.8, rtol=1e-10)
+        nis = PreTrendsPower(pretest_form="nis").fit(es)
+        # The seeded NIS integration is repeatable within a SciPy release but
+        # moves by integration error across releases (7.6e-6 relative on
+        # 1.16.0 against these 1.18 literals); unseeded releases more.
+        if _MVN_CDF_SUPPORTS_RNG:
+            np.testing.assert_allclose(nis.mdv, nis_mdv, rtol=1e-4)
+        else:
+            np.testing.assert_allclose(nis.mdv, nis_mdv, atol=1e-4)
+
+
+class TestPretrendsElapsedTime:
+    """Datetime offsets are exact elapsed days, not whole days."""
+
+    def test_hourly_and_36_hour_timestamps(self):
+        t0 = pd.Timestamp("2024-01-01")
+        hourly = [t0 + pd.Timedelta(hours=h) for h in (0, 1, 2)]
+        rel = _coerce_relative_times_from_reference(hourly, t0 + pd.Timedelta(hours=3))
+        np.testing.assert_array_equal(rel, [-3 / 24, -2 / 24, -1 / 24])
+        spaced = [t0 + pd.Timedelta(hours=h) for h in (0, 36, 72)]
+        rel = _coerce_relative_times_from_reference(spaced, t0 + pd.Timedelta(hours=108))
+        np.testing.assert_array_equal(rel, [-4.5, -3.0, -1.5])
+        daily = [t0 + pd.Timedelta(days=d) for d in (0, 1, 2)]
+        rel = _coerce_relative_times_from_reference(daily, t0 + pd.Timedelta(days=3))
+        np.testing.assert_array_equal(rel, [-3.0, -2.0, -1.0])
+
+    @staticmethod
+    def _fit_with_time(df, time_col, labels):
+        return TwoWayFixedEffects().fit(
+            df,
+            outcome="outcome",
+            treatment="treated",
+            time=time_col,
+            unit="unit",
+            event_study=True,
+            spec="pooled",
+            post_periods=[labels[4], labels[5]],
+            reference_period=labels[3],
+        )
+
+    @pytest.mark.parametrize(
+        "kind",
+        [
+            "timestamp",
+            "timedelta",
+            "utc_object",
+        ],
+    )
+    def test_sub_day_labels_on_the_twfe_route(self, kind):
+        df = generate_did_data(n_units=40, n_periods=6, treatment_period=4, seed=2)
+        if kind == "timestamp":
+            labels = [pd.Timestamp("2024-01-01") + pd.Timedelta(hours=h) for h in range(6)]
+            df["ts"] = df["period"].map(dict(enumerate(labels)))
+        elif kind == "timedelta":
+            labels = [pd.Timedelta(hours=h) for h in range(6)]
+            df["ts"] = df["period"].map(dict(enumerate(labels)))
+        else:
+            labels = [
+                pd.Timestamp("2024-01-01", tz="UTC") + pd.Timedelta(hours=h) for h in range(6)
+            ]
+            df["ts"] = pd.Series([labels[p] for p in df["period"]], index=df.index, dtype=object)
+        es = self._fit_with_time(df, "ts", labels)
+        wald = PreTrendsPower(pretest_form="wald").fit(es)
+        np.testing.assert_array_equal(wald.violation_weights, [3 / 24, 2 / 24, 1 / 24])
+        w = np.array([3 / 24, 2 / 24, 1 / 24])
+        np.testing.assert_allclose(wald.mdv, _wald_mdv_hand(w, np.asarray(wald.vcov)), rtol=1e-9)
+
+    @staticmethod
+    def _object_column_fit(labels):
+        df = generate_did_data(n_units=40, n_periods=6, treatment_period=4, seed=2)
+        df["ts"] = pd.Series([labels[p] for p in df["period"]], index=df.index, dtype=object)
+        return TestPretrendsElapsedTime._fit_with_time(df, "ts", labels)
+
+    @pytest.mark.parametrize("pretest_form", ["wald", "nis"])
+    def test_offsets_beyond_the_nanosecond_range(self, pretest_form):
+        # 1700 is 182,621 days (about 500 years) before 2200: beyond the
+        # ~292-year range of a nanosecond Timedelta.
+        labels = [pd.Timestamp(f"{y}-01-01") for y in (1700, 1750, 1800, 2200, 2201, 2202)]
+        res = PreTrendsPower(pretest_form=pretest_form).fit(self._object_column_fit(labels))
+        w = np.array([182621.0, 164359.0, 146097.0])
+        np.testing.assert_array_equal(res.violation_weights, w)
+        assert np.isfinite(res.mdv)
+        if pretest_form == "wald":
+            np.testing.assert_allclose(res.mdv, _wald_mdv_hand(w, np.asarray(res.vcov)), rtol=1e-9)
+
+    @pytest.mark.parametrize("pretest_form", ["wald", "nis"])
+    def test_aware_python_datetimes_across_a_dst_change(self, pretest_form):
+        # 2024-03-10 is the New York spring-forward date: noon on March 8 is
+        # 71 hours, not 72, before noon on March 11. Python subtracts aware
+        # datetimes sharing a tzinfo in wall-clock time; offsets are elapsed.
+        import datetime as dt
+        from zoneinfo import ZoneInfo
+
+        ny = ZoneInfo("America/New_York")
+        labels = [dt.datetime(2024, 3, d, 12, tzinfo=ny) for d in range(8, 14)]
+        res = PreTrendsPower(pretest_form=pretest_form).fit(self._object_column_fit(labels))
+        w = np.array([71 / 24, 47 / 24, 1.0])
+        np.testing.assert_allclose(res.violation_weights, w, rtol=1e-15)
+        assert np.isfinite(res.mdv)
+        as_pandas = [pd.Timestamp(x) for x in labels]
+        ref = PreTrendsPower(pretest_form=pretest_form).fit(self._object_column_fit(as_pandas))
+        if pretest_form == "wald" or _MVN_CDF_SUPPORTS_RNG:
+            np.testing.assert_allclose(res.mdv, ref.mdv, rtol=1e-10)
+        else:
+            np.testing.assert_allclose(res.mdv, ref.mdv, atol=1e-4)
+
+    @pytest.mark.parametrize("pretest_form", ["wald", "nis"])
+    def test_nanosecond_labels_keep_full_precision(self, pretest_form):
+        t0 = pd.Timestamp("2024-01-01")
+        labels = [t0 + pd.Timedelta(nanoseconds=100 * k) for k in range(6)]
+        res = PreTrendsPower(pretest_form=pretest_form).fit(self._object_column_fit(labels))
+        w = np.array([300.0, 200.0, 100.0]) / 86_400e9
+        np.testing.assert_allclose(res.violation_weights, w, rtol=1e-15)
+        _check_mdv(res, w, pretest_form)
+
+    @pytest.mark.parametrize("pretest_form", ["wald", "nis"])
+    def test_long_span_in_a_nanosecond_datetime_column(self, pretest_form):
+        # datetime64[ns] holds 1700-2202, but a 500-year nanosecond
+        # Timedelta overflows; offsets come from integer ticks instead.
+        df = generate_did_data(n_units=40, n_periods=6, treatment_period=4, seed=2)
+        years = (1700, 1750, 1800, 2200, 2201, 2202)
+        df["ts"] = pd.to_datetime([f"{years[p]}-01-01" for p in df["period"]]).astype(
+            "datetime64[ns]"
+        )
+        labels = [pd.Timestamp(f"{y}-01-01") for y in years]
+        es = self._fit_with_time(df, "ts", labels)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", UserWarning)
+            res = PreTrendsPower(pretest_form=pretest_form).fit(es)
+        w = np.array([182621.0, 164359.0, 146097.0])
+        np.testing.assert_array_equal(res.violation_weights, w)
+        _check_mdv(res, w, pretest_form)
+
+    @pytest.mark.parametrize("pretest_form", ["wald", "nis"])
+    def test_python_date_column(self, pretest_form):
+        import datetime as dt
+
+        days = (0, 3, 8, 10, 11, 12)  # leads 10, 7, 2 days before the reference
+        labels = [dt.date(2024, 1, 1) + dt.timedelta(days=d) for d in days]
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", UserWarning)
+            res = PreTrendsPower(pretest_form=pretest_form).fit(self._object_column_fit(labels))
+        w = np.array([10.0, 7.0, 2.0])
+        np.testing.assert_array_equal(res.violation_weights, w)
+        _check_mdv(res, w, pretest_form)
+
+    @pytest.mark.parametrize("pretest_form", ["wald", "nis"])
+    def test_python_datetimes_beyond_the_nanosecond_range(self, pretest_form):
+        # Python datetimes are converted without pandas, so 1400-2202 (outside
+        # a nanosecond Timestamp) keeps elapsed days on every pandas version.
+        import datetime as dt
+
+        labels = [dt.datetime(y, 1, 1) for y in (1400, 1600, 1800, 2200, 2201, 2202)]
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", UserWarning)
+            res = PreTrendsPower(pretest_form=pretest_form).fit(self._object_column_fit(labels))
+        w = np.array([(dt.datetime(2200, 1, 1) - x).days for x in labels[:3]], dtype=float)
+        np.testing.assert_array_equal(res.violation_weights, w)
+        _check_mdv(res, w, pretest_form)
+        rel = _coerce_relative_times_from_reference([dt.timedelta(days=-220000)], dt.timedelta(0))
+        np.testing.assert_array_equal(rel, [-220000.0])
+
+    def test_canonical_label_keeps_numpy_unit_multiplier(self):
+        """``np.timedelta64(2, "2h")`` is 4 hours on every pandas version
+        (pandas < 2 read it as 2 hours; pandas >= 2 refuses the multiplier)."""
+        from diff_diff.results_base import _canonical_calendar_label as canon
+
+        assert canon(np.timedelta64(2, "2h")) == pd.Timedelta(hours=4)
+        assert canon(np.datetime64("1970-01-01T04", "2h")) == pd.Timestamp("1970-01-01 04:00")
+        assert canon(np.timedelta64(3, "15m")) == pd.Timedelta(minutes=45)
+        assert canon(np.datetime64("NaT", "2h")) is pd.NaT
+        with pytest.raises(ValueError, match="outside the range"):
+            canon(np.timedelta64(2**62, "4D"))
+        with pytest.raises(ValueError, match="outside the range"):
+            canon(np.datetime64(-(2**62), "2ns"))  # would be numpy's NaT count
+        # Finer than a nanosecond: exact whole nanoseconds convert, anything
+        # else is refused (pandas would truncate it onto another label).
+        assert canon(np.timedelta64(2_000_000_000, "2ps")) == pd.Timedelta(milliseconds=4)
+        assert canon(np.datetime64(2_000_000_000, "2ps")) == pd.Timestamp(4_000_000, unit="ns")
+        assert canon(np.timedelta64(7_000_000, "fs")) == pd.Timedelta(7, unit="ns")
+        assert canon(np.datetime64("NaT", "ps")) is pd.NaT
+        for bad in (np.datetime64(2_000_000_001, "2ps"), np.timedelta64(1, "as")):
+            with pytest.raises(ValueError, match="whole number of nanoseconds"):
+                canon(bad)
+
+    @pytest.mark.parametrize("kind", ["datetime", "timedelta"])
+    def test_twfe_unmatched_temporal_selector_is_refused(self, kind):
+        """A temporal selector is matched only by its canonical value; a miss
+        raises before any raw numpy comparison (numpy < 2 can overflow
+        comparing attosecond and nanosecond values and report a false match:
+        12 s in ``3as`` ticks 'equalled' a label 2**55 ns later)."""
+        df = generate_did_data(n_units=40, n_periods=6, treatment_period=4, seed=2)
+        offsets_ns = [0, 4, 8, 12_000_000_000 + 2**55, 2**56, 2**56 + 4]
+        if kind == "datetime":
+            labels = [pd.Timestamp(o, unit="ns") for o in offsets_ns]
+            np_t = np.datetime64
+        else:
+            labels = [pd.Timedelta(o, unit="ns") for o in offsets_ns]
+            np_t = np.timedelta64
+        df["t"] = df["period"].map(dict(enumerate(labels)))
+        common = dict(
+            outcome="outcome",
+            treatment="treated",
+            unit="unit",
+            time="t",
+            event_study=True,
+            spec="pooled",
+        )
+        absent = np_t(4_000_000_000_000_000_000, "3as")  # exactly 12 s, not observed
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            with pytest.raises(ValueError, match="Reference period .* not found"):
+                TwoWayFixedEffects().fit(
+                    df, post_periods=labels[4:], reference_period=absent, **common
+                )
+            with pytest.raises(ValueError, match="Post-period .* not found"):
+                TwoWayFixedEffects().fit(
+                    df, post_periods=[absent, labels[5]], reference_period=labels[2], **common
+                )
+            # Positive control with the same numpy scalar once 12 s is observed.
+            twelve = labels[0] + pd.Timedelta(seconds=12)
+            labels_obs = [labels[0], labels[1], labels[2], twelve, labels[4], labels[5]]
+            df_obs = df.assign(t=df["period"].map(dict(enumerate(labels_obs))))
+            fit = TwoWayFixedEffects().fit(
+                df_obs, post_periods=labels_obs[4:], reference_period=absent, **common
+            )
+        assert fit.reference_period == twelve
+
+    @pytest.mark.parametrize("spec", ["pooled", "within"])
+    @pytest.mark.parametrize(
+        "tz",
+        [
+            "UTC",
+            "America/New_York",
+            "zoneinfo_new_york",
+            pytest.param("dateutil/America/New_York", marks=_DATEUTIL_ZONES_SKIP),
+            "zoneinfo_utc",
+        ],
+    )
+    def test_twfe_native_timezone_aware_column(self, spec, tz):
+        """A native ``datetime64[ns, tz]`` column fits like its integer-label
+        copy (``.values`` drops the zone, so every period indicator used to be
+        zero and every coefficient NaN). New York spans the fall-back, whose
+        two 01:00 hours are separate periods."""
+        df = generate_did_data(n_units=40, n_periods=6, treatment_period=4, seed=2)
+        if tz in ("zoneinfo_new_york", "zoneinfo_utc", "dateutil/America/New_York"):
+            # zoneinfo / dateutil zones: on pandas < 2, iterating the column
+            # or writing it to JSON gave the repeated 01:00 the earlier
+            # hour's instant.
+            from zoneinfo import ZoneInfo
+
+            zone = {
+                "zoneinfo_new_york": ZoneInfo("America/New_York"),
+                "zoneinfo_utc": ZoneInfo("UTC"),
+                "dateutil/America/New_York": "dateutil/America/New_York",
+            }[tz]
+            idx = pd.date_range("2024-11-03 04:00", periods=6, freq="h", tz="UTC")
+            idx = idx.tz_convert(zone)
+        else:
+            idx = pd.date_range("2024-11-03 00:00", periods=6, freq="h", tz=tz)
+        labels = [idx[i] for i in range(len(idx))]
+        df["t"] = pd.Series(idx[df["period"].to_numpy()], index=df.index)
+        assert isinstance(df["t"].dtype, pd.DatetimeTZDtype)
+        common = dict(outcome="outcome", treatment="treated", unit="unit", event_study=True)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            fit = TwoWayFixedEffects().fit(
+                df,
+                time="t",
+                spec=spec,
+                post_periods=labels[4:],
+                reference_period=labels[3],
+                **common,
+            )
+            want = TwoWayFixedEffects().fit(
+                df, time="period", spec=spec, post_periods=[4, 5], reference_period=3, **common
+            )
+        assert np.isfinite(fit.att[~fit.is_reference]).all()
+        np.testing.assert_allclose(fit.att, want.att, rtol=1e-12, equal_nan=True)
+        np.testing.assert_allclose(fit.vcov, want.vcov, rtol=1e-12)
+        # Exported labels are the observed instants, one per period.
+        exported = [pd.Timestamp(x).value for x in fit.event_time.tolist()]
+        assert exported == [ts.value for ts in labels]
+        assert pd.Timestamp(fit.reference_period).value == labels[3].value
+        # Reference on the repeated hour, first post period right after it.
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            fit2 = TwoWayFixedEffects().fit(
+                df,
+                time="t",
+                spec=spec,
+                post_periods=labels[2:],
+                reference_period=labels[1],
+                **common,
+            )
+            want2 = TwoWayFixedEffects().fit(
+                df,
+                time="period",
+                spec=spec,
+                post_periods=[2, 3, 4, 5],
+                reference_period=1,
+                **common,
+            )
+        np.testing.assert_allclose(fit2.att, want2.att, rtol=1e-12, equal_nan=True)
+        np.testing.assert_allclose(fit2.vcov, want2.vcov, rtol=1e-12)
+        assert [pd.Timestamp(x).value for x in fit2.vcov_index.tolist()] == [
+            ts.value for i, ts in enumerate(labels) if i != 1
+        ]
+        # The DataFrame export keeps each row's instant (pandas < 2 stored the
+        # repeated hour at the earlier hour's instant for a zoneinfo zone).
+        for f in (fit, fit2):
+            frame = f.to_dataframe()
+            got = [pd.Timestamp(frame["event_time"].iloc[i]).value for i in range(len(frame))]
+            assert got == [ts.value for ts in labels]
+            js = pd.read_json(io.StringIO(frame.to_json(date_format="iso")))
+            got_js = [pd.Timestamp(x).value for x in js["event_time"]]
+            assert got_js == [ts.value for ts in labels]
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")  # pandas 3 deprecates "epoch"
+                epoch = json.loads(frame.to_json(date_format="epoch", date_unit="ns"))
+            got_ep = [pd.Timestamp(epoch["event_time"][str(i)]).value for i in range(len(frame))]
+            assert got_ep == [ts.value for ts in labels]
+        if tz in ("UTC", "zoneinfo_utc"):
+            # Calendars pandas stores correctly keep the native dtype, so the
+            # export merges back onto the original calendar column.
+            frame = fit.to_dataframe()
+            assert isinstance(frame["event_time"].dtype, pd.DatetimeTZDtype)
+            merged = frame.merge(
+                pd.DataFrame({"event_time": idx, "k": range(len(idx))}), on="event_time"
+            )
+            assert merged["k"].tolist() == list(range(len(idx)))
+        ref_row = fit2.to_dataframe().set_index("is_reference").loc[True]
+        assert pd.Timestamp(ref_row["event_time"]).value == labels[1].value
+
+    @pytest.mark.parametrize(
+        "zone_kind", ["zoneinfo", pytest.param("dateutil", marks=_DATEUTIL_ZONES_SKIP)]
+    )
+    def test_repeated_hour_detection(self, zone_kind):
+        """Only the second occurrence of a repeated daylight-saving hour
+        triggers the pandas < 2 object-column export; the first occurrence,
+        UTC and nanosecond-shifted labels do not, and no warning is raised."""
+        from zoneinfo import ZoneInfo
+
+        from diff_diff.results_base import _in_repeated_hour
+
+        zone = {
+            "zoneinfo": ZoneInfo("America/New_York"),
+            "dateutil": "dateutil/America/New_York",
+        }[zone_kind]
+        idx = pd.date_range("2024-11-03 04:00", periods=4, freq="h", tz="UTC")
+        idx = idx.tz_convert(zone)
+        flags = [_in_repeated_hour(idx[i]) for i in range(len(idx))]
+        assert flags == [False, False, True, False]  # 00:00, 01:00 EDT, 01:00 EST
+        shifted = pd.Timestamp("2024-11-03 06:00", tz="UTC") + pd.Timedelta(123, unit="ns")
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            assert _in_repeated_hour(shifted) is False
+            assert _in_repeated_hour(shifted.tz_convert(ZoneInfo("America/New_York"))) is True
+
+    @pytest.mark.parametrize("edt_first", [True, False])
+    def test_twfe_object_column_of_python_datetimes_across_fall_back(self, edt_first):
+        """An object column of raw Python ``ZoneInfo`` datetimes holding both
+        01:00 hours of the New York fall-back: Python compares the two as
+        equal (same zone and wall time, ``fold`` ignored), so they used to be
+        one period. Each is its own period, selectable as the reference or a
+        post period, and a 02:00 reference gives three leads with covariance
+        parity against the integer-labelled fit and weights [3, 2, 1] / 24."""
+        from zoneinfo import ZoneInfo
+
+        ny = ZoneInfo("America/New_York")
+        hours = [
+            datetime.datetime(2024, 11, 3, 0, tzinfo=ny),
+            datetime.datetime(2024, 11, 3, 1, tzinfo=ny, fold=0),
+            datetime.datetime(2024, 11, 3, 1, tzinfo=ny, fold=1),
+            datetime.datetime(2024, 11, 3, 2, tzinfo=ny),
+            datetime.datetime(2024, 11, 3, 3, tzinfo=ny),
+            datetime.datetime(2024, 11, 3, 4, tzinfo=ny),
+        ]
+        assert hours[1] == hours[2]  # Python's wall-time comparison
+        df = generate_did_data(n_units=40, n_periods=6, treatment_period=4, seed=2)
+        if not edt_first:
+            df = df.iloc[::-1].reset_index(drop=True)  # EST row appears first
+        df["t"] = pd.Series([hours[p] for p in df["period"]], index=df.index, dtype=object)
+        common = dict(
+            outcome="outcome",
+            treatment="treated",
+            unit="unit",
+            event_study=True,
+            spec="pooled",
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            fit = TwoWayFixedEffects().fit(
+                df,
+                time="t",
+                post_periods=[hours[4], hours[5]],
+                reference_period=hours[3],
+                **common,
+            )
+            want = TwoWayFixedEffects().fit(
+                df, time="period", post_periods=[4, 5], reference_period=3, **common
+            )
+            fit_ref = TwoWayFixedEffects().fit(
+                df, time="t", post_periods=hours[3:], reference_period=hours[2], **common
+            )
+            want_ref = TwoWayFixedEffects().fit(
+                df, time="period", post_periods=[3, 4, 5], reference_period=2, **common
+            )
+            fit_post = TwoWayFixedEffects().fit(
+                df, time="t", post_periods=hours[2:], reference_period=hours[0], **common
+            )
+            want_post = TwoWayFixedEffects().fit(
+                df, time="period", post_periods=[2, 3, 4, 5], reference_period=0, **common
+            )
+        np.testing.assert_allclose(fit.att, want.att, rtol=1e-12, equal_nan=True)
+        np.testing.assert_allclose(fit.vcov, want.vcov, rtol=1e-12)
+        assert pd.Timestamp(fit_ref.reference_period).value == pd.Timestamp(hours[2]).value
+        np.testing.assert_allclose(fit_ref.att, want_ref.att, rtol=1e-12, equal_nan=True)
+        np.testing.assert_allclose(fit_post.att, want_post.att, rtol=1e-12, equal_nan=True)
+        res = PreTrendsPower(pretest_form="wald").fit(fit)
+        assert res.n_pre_periods == 3
+        np.testing.assert_allclose(
+            res.violation_weights, np.array([3.0, 2.0, 1.0]) / 24.0, rtol=1e-12
+        )
+
+    @pytest.mark.parametrize("utc_first", [True, False])
+    def test_twfe_object_column_one_instant_in_two_zones(self, utc_first):
+        """The first treated hour written as 06:00 UTC for half the units and
+        01:00 EST for the rest is ONE period (the two hash differently, so it
+        used to be two rows and the surviving copy was tested as a lead)."""
+        from zoneinfo import ZoneInfo
+
+        ny = ZoneInfo("America/New_York")
+        utc = datetime.timezone.utc
+        idx = pd.date_range("2024-11-03 01:00", periods=6, freq="h", tz="UTC")
+        hours = [idx[i].tz_convert(ny) for i in range(6)]  # 6th instant = 01:00 EST
+        alt = idx[5].tz_convert(utc).to_pydatetime()
+        assert pd.Timestamp(alt) == hours[5]
+        df = generate_did_data(n_units=40, n_periods=6, treatment_period=5, seed=2)
+        if not utc_first:
+            df = df.iloc[::-1].reset_index(drop=True)
+        labels = [
+            alt if (p == 5 and u % 2 == 0) else hours[p] for p, u in zip(df["period"], df["unit"])
+        ]
+        df["t"] = pd.Series(labels, index=df.index, dtype=object)
+        common = dict(
+            outcome="outcome",
+            treatment="treated",
+            unit="unit",
+            event_study=True,
+            spec="pooled",
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            fit = TwoWayFixedEffects().fit(
+                df, time="t", post_periods=[hours[5]], reference_period=hours[4], **common
+            )
+            want = TwoWayFixedEffects().fit(
+                df, time="period", post_periods=[5], reference_period=4, **common
+            )
+        assert len(fit.event_time) == 6
+        np.testing.assert_allclose(fit.att, want.att, rtol=1e-12, equal_nan=True)
+        np.testing.assert_allclose(fit.vcov, want.vcov, rtol=1e-12)
+        res = PreTrendsPower(pretest_form="wald").fit(fit, pre_periods=[hours[3]])
+        ref = PreTrendsPower(pretest_form="wald").fit(want, pre_periods=[3])
+        assert res.n_pre_periods == 1
+        np.testing.assert_allclose(res.mdv / 24, ref.mdv, rtol=1e-10)
+
+    def test_twfe_object_column_beyond_timestamp_range(self):
+        """Aware Python datetimes in year 2400 (New York fall-back): pandas
+        >= 2 keeps the two 01:00 hours apart; pandas < 2 cannot represent them
+        as Timestamps, and the fit is refused instead of pooling them."""
+        from zoneinfo import ZoneInfo
+
+        ny = ZoneInfo("America/New_York")
+        hours = [
+            datetime.datetime(2400, 11, 5, 0, tzinfo=ny),
+            datetime.datetime(2400, 11, 5, 1, tzinfo=ny, fold=0),
+            datetime.datetime(2400, 11, 5, 1, tzinfo=ny, fold=1),
+            datetime.datetime(2400, 11, 5, 2, tzinfo=ny),
+            datetime.datetime(2400, 11, 5, 3, tzinfo=ny),
+            datetime.datetime(2400, 11, 5, 4, tzinfo=ny),
+        ]
+        assert hours[1].utcoffset() != hours[2].utcoffset()
+        df = generate_did_data(n_units=40, n_periods=6, treatment_period=4, seed=2)
+        df["t"] = pd.Series([hours[p] for p in df["period"]], index=df.index, dtype=object)
+        kw = dict(
+            outcome="outcome",
+            treatment="treated",
+            unit=None,
+            time="t",
+            event_study=True,
+            spec="pooled",
+            post_periods=[hours[4], hours[5]],
+            reference_period=hours[3],
+        )
+        if int(pd.__version__.split(".")[0]) < 2:
+            with pytest.raises(ValueError, match="cannot represent as a Timestamp"):
+                TwoWayFixedEffects().fit(df, **kw)
+            return
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            fit = TwoWayFixedEffects().fit(df, **kw)
+        res = PreTrendsPower(pretest_form="wald").fit(fit)
+        assert res.n_pre_periods == 3
+        np.testing.assert_allclose(
+            res.violation_weights, np.array([3.0, 2.0, 1.0]) / 24.0, rtol=1e-12
+        )
+
+    def test_numpy_selectors_for_timezone_aware_column_are_refused(self):
+        """numpy datetimes carry no zone, so for a timezone-aware column they
+        are out of the input contract; they must be refused, never matched to
+        a different period."""
+        df = generate_did_data(n_units=40, n_periods=6, treatment_period=4, seed=2)
+        idx = pd.date_range("2024-11-03 00:00", periods=6, freq="h", tz="America/New_York")
+        df["t"] = idx[df["period"].to_numpy()]
+        u = pd.unique(df.sort_values("period")["t"].values)  # naive UTC datetime64
+        assert isinstance(u[0], np.datetime64)
+        kw = dict(
+            outcome="outcome",
+            treatment="treated",
+            unit="unit",
+            time="t",
+            event_study=True,
+            spec="pooled",
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            with pytest.raises(ValueError, match="Reference period .* not found"):
+                TwoWayFixedEffects().fit(
+                    df, post_periods=list(idx[4:]), reference_period=u[3], **kw
+                )
+            with pytest.raises(ValueError, match="Post-period .* not found"):
+                TwoWayFixedEffects().fit(
+                    df, post_periods=[u[4], u[5]], reference_period=idx[3], **kw
+                )
+            fit = TwoWayFixedEffects().fit(
+                df, post_periods=list(idx[4:]), reference_period=idx[3], **kw
+            )
+        with pytest.raises(ValueError, match="not eligible"):
+            PreTrendsPower(pretest_form="wald").fit(fit, pre_periods=[u[0]])
+
+    @pytest.mark.parametrize("backend", ["matplotlib", "plotly"])
+    def test_plot_keeps_both_fall_back_hours(self, backend):
+        """A native zoneinfo New York column, the first 01:00 as reference and
+        the second as the first post-period: the plot labels each hour with
+        its own instant (pandas < 2 read the second back as the first)."""
+        from zoneinfo import ZoneInfo
+
+        from diff_diff import plot_event_study
+
+        if backend == "matplotlib":
+            pytest.importorskip("matplotlib")
+            import matplotlib
+
+            matplotlib.use("Agg")
+        else:
+            pytest.importorskip("plotly")
+        df = generate_did_data(n_units=40, n_periods=6, treatment_period=4, seed=2)
+        idx = pd.date_range("2024-11-03 04:00", periods=6, freq="h", tz="UTC")
+        idx = idx.tz_convert(ZoneInfo("America/New_York"))
+        labels = [idx[i] for i in range(6)]
+        df["t"] = pd.Series(idx[df["period"].to_numpy()], index=df.index)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            fit = TwoWayFixedEffects().fit(
+                df,
+                outcome="outcome",
+                treatment="treated",
+                unit="unit",
+                time="t",
+                event_study=True,
+                post_periods=labels[2:],
+                reference_period=labels[1],
+            )
+        want = [str(x) for x in labels]
+        assert want[1] != want[2]
+        if backend == "matplotlib":
+            import matplotlib.pyplot as plt
+
+            ax = plot_event_study(fit)
+            assert [t.get_text() for t in ax.get_xticklabels()] == want
+            plt.close(ax.get_figure())
+        else:
+            fig = plot_event_study(fit, backend="plotly")
+            points = [tr for tr in fig.data if tr.customdata is not None]
+            placed = {int(x): str(label) for tr in points for x, label in zip(tr.x, tr.customdata)}
+            assert placed == dict(enumerate(want))
+
+    @pytest.mark.parametrize("mode", ["explicit", "inferred", "dataframe"])
+    @pytest.mark.parametrize("backend", ["matplotlib", "plotly"])
+    def test_plot_selectors_match_by_instant(self, backend, mode):
+        """Plot selectors given in UTC for a New York column match the stored
+        labels by instant (the second 01:00 as 06:00 UTC hashes differently
+        from the stored label) on every route: explicit reference / periods /
+        pre_periods normalize, mark, select and shade as the local labels do;
+        with ``pre_periods`` omitted the inferred pre/post partition keeps the
+        second 01:00 (first post-period) unshaded; a DataFrame input matches
+        the same way."""
+        from zoneinfo import ZoneInfo
+
+        from diff_diff import plot_event_study
+
+        if backend == "matplotlib":
+            pytest.importorskip("matplotlib")
+            import matplotlib
+
+            matplotlib.use("Agg")
+            import matplotlib.pyplot as plt
+        else:
+            pytest.importorskip("plotly")
+        df = generate_did_data(n_units=40, n_periods=6, treatment_period=4, seed=2)
+        idx = pd.date_range("2024-11-03 04:00", periods=6, freq="h", tz="UTC")
+        idx = idx.tz_convert(ZoneInfo("America/New_York"))
+        labels = [idx[i] for i in range(6)]
+        df["t"] = pd.Series(idx[df["period"].to_numpy()], index=df.index)
+        # explicit / dataframe: the second 01:00 is a pre-period, named as the
+        # plot reference; inferred: it is the first post-period.
+        first_post = 2 if mode == "inferred" else 3
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            fit = TwoWayFixedEffects().fit(
+                df,
+                outcome="outcome",
+                treatment="treated",
+                unit="unit",
+                time="t",
+                event_study=True,
+                post_periods=labels[first_post:],
+                reference_period=labels[1],
+            )
+        utc = [x.tz_convert("UTC") for x in labels]
+        assert utc[2] == labels[2] and hash(utc[2]) != hash(labels[2])
+        if mode == "dataframe":
+            source = pd.DataFrame({"period": pd.Series(idx), "effect": fit.att, "se": fit.se})
+        else:
+            source = fit
+
+        def render(sel):
+            if mode == "inferred":
+                kw = dict(periods=sel)
+            else:
+                kw = dict(reference_period=sel[2], periods=sel[1:], pre_periods=sel[1:3])
+            if backend == "matplotlib":
+                ax = plot_event_study(source, show=False, **kw)
+                lines = [
+                    (np.asarray(ln.get_xdata(), float).tolist(), np.asarray(ln.get_ydata(), float))
+                    for ln in ax.get_lines()
+                ]
+                segs = [
+                    np.asarray(seg, float)
+                    for c in ax.collections
+                    if hasattr(c, "get_segments")
+                    for seg in c.get_segments()
+                ]
+                span_x = [
+                    p.get_patch_transform().transform(p.get_path().vertices)[:, 0]
+                    for p in ax.patches
+                ]
+                ticks = [t.get_text() for t in ax.get_xticklabels()]
+                plt.close(ax.get_figure())
+                return (lines, segs, span_x, ticks), span_x
+            fig = plot_event_study(source, backend="plotly", show=False, **kw)
+            traces = [
+                (tr.name, list(tr.x or ()), np.asarray(tr.y if tr.y is not None else (), float))
+                for tr in fig.data
+            ]
+            shapes = [(s.type, s.x0, s.x1) for s in fig.layout.shapes]
+            span_x = [np.array([s.x0, s.x1], float) for s in fig.layout.shapes if s.type == "rect"]
+            return (traces, shapes), span_x
+
+        (local, local_spans), (from_utc, _) = render(labels), render(utc)
+        assert len(local) == len(from_utc)
+        for a, b in zip(local, from_utc):
+            assert len(a) == len(b)
+            for x, y in zip(a, b):
+                if isinstance(x, tuple):
+                    assert len(x) == len(y)
+                    for xi, yi in zip(x, y):
+                        if isinstance(xi, np.ndarray):
+                            np.testing.assert_array_equal(xi, yi)
+                        else:
+                            assert xi == yi
+                elif isinstance(x, np.ndarray):
+                    np.testing.assert_array_equal(x, y)
+                else:
+                    assert x == y
+        if mode == "inferred":
+            # Only the first 00:00 (x = 0) is pre; the reference (x = 1) and
+            # the second 01:00 (x = 2, first post-period) are unshaded.
+            assert local_spans and max(float(np.max(x)) for x in local_spans) <= 0.5
+        if mode == "dataframe":
+            # Both 01:00 hours keep their own label and estimate (pandas < 2
+            # iteration gave the second the first's instant, merging them),
+            # and the zero reference sits at 06:00 UTC (x = 1).
+            att = np.asarray(fit.att, float)
+            want = {x: att[i] - att[2] for x, i in enumerate(range(1, 6))}
+            assert want[0] != want[1]
+            if backend == "matplotlib":
+                lines, _, _, ticks = local
+                assert ticks == [str(x) for x in labels[1:]]
+                pts = [(x, y) for xs, ys in lines for x, y in zip(xs, ys) if np.isfinite(y)]
+                for x, y in want.items():
+                    assert any(px == x and abs(py - y) < 1e-12 for px, py in pts)
+            else:
+                fig = plot_event_study(
+                    source,
+                    backend="plotly",
+                    show=False,
+                    reference_period=utc[2],
+                    periods=utc[1:],
+                    pre_periods=utc[1:3],
+                )
+                pts = {}
+                for tr in fig.data:
+                    if tr.customdata is None:
+                        continue
+                    for x, y, lab in zip(tr.x, tr.y, tr.customdata):
+                        pts[int(x)] = (float(y), str(lab))
+                assert {x: lab for x, (_, lab) in pts.items()} == {
+                    x: str(labels[x + 1]) for x in range(5)
+                }
+                for x, y in want.items():
+                    assert abs(pts[x][0] - y) < 1e-12
+                assert pts[1][0] == 0.0
+        if mode != "inferred":
+            # The second 01:00, named as the plot reference, is normalized to 0.
+            ref_y = fit.att[[i for i, t in enumerate(fit.event_time) if t == labels[2]][0]]
+            assert np.isfinite(ref_y) and ref_y != 0.0
+            if backend == "plotly":
+                ys = np.concatenate([t[2] for t in local[0] if len(t[2])])
+                assert 0.0 in ys and ref_y not in ys
+
+    def test_twfe_native_zoneinfo_jk1_refit(self):
+        """The absorbed (within) survey replicate refit builds its period
+        indicators from the same zone-preserving values: a JK1 fit on a native
+        zoneinfo New York column across the fall-back matches its integer-label
+        copy (coefficients and full covariance)."""
+        from zoneinfo import ZoneInfo
+
+        from diff_diff import SurveyDesign
+
+        df = generate_did_data(n_units=40, n_periods=6, treatment_period=4, seed=2)
+        idx = pd.date_range("2024-11-03 04:00", periods=6, freq="h", tz="UTC")
+        idx = idx.tz_convert(ZoneInfo("America/New_York"))
+        labels = [idx[i] for i in range(len(idx))]
+        df["t"] = pd.Series(idx[df["period"].to_numpy()], index=df.index)
+        df["w"] = 1.0
+        group = df["unit"].to_numpy() % 8
+        rep_cols = []
+        for g in range(8):
+            col = f"jk_{g}"
+            df[col] = np.where(group == g, 0.0, 8.0 / 7.0)
+            rep_cols.append(col)
+        design = SurveyDesign(weights="w", replicate_weights=rep_cols, replicate_method="JK1")
+        common = dict(
+            outcome="outcome",
+            treatment="treated",
+            unit="unit",
+            event_study=True,
+            spec="within",
+            survey_design=design,
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            fit = TwoWayFixedEffects().fit(
+                df, time="t", post_periods=labels[2:], reference_period=labels[1], **common
+            )
+            want = TwoWayFixedEffects().fit(
+                df, time="period", post_periods=[2, 3, 4, 5], reference_period=1, **common
+            )
+        assert np.isfinite(fit.se[~fit.is_reference]).all()
+        np.testing.assert_allclose(fit.att, want.att, rtol=1e-12, equal_nan=True)
+        np.testing.assert_allclose(fit.vcov, want.vcov, rtol=1e-12)
+
+    @pytest.mark.parametrize("selector_type", ["python", "pandas"])
+    def test_twfe_dst_repeated_hour_selectors(self, selector_type):
+        """New York fall-back: the two 01:00 hours are different periods. A
+        selector for the later one picks it through ``reference_period``,
+        ``post_periods`` and ``pre_periods`` (Python datetimes in one zone
+        compare by wall time and ignore ``fold``), and is refused once that
+        instant is not observed."""
+        df = generate_did_data(n_units=40, n_periods=6, treatment_period=4, seed=2)
+        ny = list(pd.date_range("2024-11-03 00:00", periods=6, freq="h", tz="America/New_York"))
+        assert str(ny[1]).endswith("-04:00") and str(ny[2]).endswith("-05:00")
+        # object-backed labels; the native tz-aware column has its own
+        # regression (test_twfe_native_timezone_aware_column).
+        df["t"] = df["period"].map(dict(enumerate(ny))).astype(object)
+
+        def sel(i):
+            return ny[i].to_pydatetime() if selector_type == "python" else ny[i]
+
+        common = dict(
+            outcome="outcome",
+            treatment="treated",
+            unit="unit",
+            time="t",
+            event_study=True,
+            spec="pooled",
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            fit = TwoWayFixedEffects().fit(
+                df, post_periods=[sel(4), sel(5)], reference_period=sel(2), **common
+            )
+            want = TwoWayFixedEffects().fit(
+                df.assign(t=df["period"]), post_periods=[4, 5], reference_period=2, **common
+            )
+            fit_post = TwoWayFixedEffects().fit(
+                df,
+                post_periods=[sel(2), sel(3), sel(4), sel(5)],
+                reference_period=sel(0),
+                **common,
+            )
+            want_post = TwoWayFixedEffects().fit(
+                df.assign(t=df["period"]),
+                post_periods=[2, 3, 4, 5],
+                reference_period=0,
+                **common,
+            )
+            dropped = df[df["period"] != 2]
+            with pytest.raises(ValueError, match="Reference period .* not found"):
+                TwoWayFixedEffects().fit(
+                    dropped, post_periods=[sel(4), sel(5)], reference_period=sel(2), **common
+                )
+        assert fit.reference_period == ny[2]
+        np.testing.assert_allclose(fit.att, want.att, rtol=1e-12, equal_nan=True)
+        np.testing.assert_allclose(fit_post.att, want_post.att, rtol=1e-12, equal_nan=True)
+
+        # The same instants written in UTC (Python or pandas): equal to the
+        # stored New York labels but hashed differently. Both leads are kept.
+        def utc(i):
+            ts = ny[i].tz_convert("UTC")
+            return ts.to_pydatetime() if selector_type == "python" else ts
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            fit_utc = TwoWayFixedEffects().fit(
+                df, post_periods=[utc(4), utc(5)], reference_period=utc(2), **common
+            )
+            with pytest.raises(ValueError, match="Reference period .* not found"):
+                TwoWayFixedEffects().fit(
+                    dropped, post_periods=[utc(4), utc(5)], reference_period=utc(2), **common
+                )
+        assert fit_utc.reference_period == ny[2]
+        np.testing.assert_allclose(fit_utc.att, want.att, rtol=1e-12, equal_nan=True)
+        want_pre = TwoWayFixedEffects().fit(
+            df.assign(t=df["period"]), post_periods=[4, 5], reference_period=3, **common
+        )
+        fit_pre = TwoWayFixedEffects().fit(
+            df, post_periods=[sel(4), sel(5)], reference_period=sel(3), **common
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            # The repeated hour in UTC as a POST selector.
+            fit_post_utc = TwoWayFixedEffects().fit(
+                df,
+                post_periods=[utc(2), utc(3), utc(4), utc(5)],
+                reference_period=sel(0),
+                **common,
+            )
+            with pytest.raises(ValueError, match="Post-period .* not found"):
+                TwoWayFixedEffects().fit(
+                    dropped, post_periods=[utc(2), utc(4)], reference_period=sel(0), **common
+                )
+        np.testing.assert_allclose(fit_post_utc.att, want_post.att, rtol=1e-12, equal_nan=True)
+        two = PreTrendsPower(pretest_form="wald").fit(fit_pre, pre_periods=[sel(1), utc(2)])
+        assert two.n_pre_periods == 2
+        two_ref = PreTrendsPower(pretest_form="wald").fit(want_pre, pre_periods=[1, 2])
+        np.testing.assert_allclose(two.mdv / 24, two_ref.mdv, rtol=1e-10)
+        np.testing.assert_allclose(two.vcov, two_ref.vcov, rtol=1e-12)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            fit_pre_dropped = TwoWayFixedEffects().fit(
+                dropped, post_periods=[sel(4), sel(5)], reference_period=sel(3), **common
+            )
+        with pytest.raises(ValueError, match="not eligible"):
+            PreTrendsPower(pretest_form="wald").fit(fit_pre_dropped, pre_periods=[utc(2)])
+        with pytest.raises(ValueError, match="duplicate"):
+            PreTrendsPower(pretest_form="wald").fit(fit_pre, pre_periods=[sel(2), utc(2)])
+        one = PreTrendsPower(pretest_form="wald").fit(fit, pre_periods=[sel(1)])
+        assert one.n_pre_periods == 1
+        ref = PreTrendsPower(pretest_form="wald").fit(want, pre_periods=[1])
+        # per-day slope: 1 hour = 1/24 day
+        np.testing.assert_allclose(one.mdv / 24, ref.mdv, rtol=1e-10)
+
+    @pytest.mark.parametrize("kind", ["datetime", "timedelta"])
+    def test_twfe_sub_nanosecond_selectors(self, kind):
+        """On a 0 / 4 ms / 4 s ... grid, picosecond selectors for 4 ms pick 4 ms
+        through ``reference_period``, ``post_periods`` and ``pre_periods`` on
+        every pandas version; a selector 2 ps off any label is refused."""
+        df = generate_did_data(n_units=40, n_periods=6, treatment_period=4, seed=2)
+        offsets_ns = [0, 4_000_000, 4_000_000_000, 5_000_000_000, 6_000_000_000, 7_000_000_000]
+        if kind == "datetime":
+            labels = [pd.Timestamp(o, unit="ns") for o in offsets_ns]
+            np_t = np.datetime64
+        else:
+            labels = [pd.Timedelta(o, unit="ns") for o in offsets_ns]
+            np_t = np.timedelta64
+        df["t"] = df["period"].map(dict(enumerate(labels)))
+
+        def ps(o_ns, extra=0):
+            return np_t(o_ns * 500 + extra, "2ps")
+
+        common = dict(
+            outcome="outcome",
+            treatment="treated",
+            unit="unit",
+            time="t",
+            event_study=True,
+            spec="pooled",
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            want = TwoWayFixedEffects().fit(
+                df, post_periods=labels[4:], reference_period=labels[1], **common
+            )
+            got = TwoWayFixedEffects().fit(
+                df,
+                post_periods=[ps(o) for o in offsets_ns[4:]],
+                reference_period=ps(offsets_ns[1]),
+                **common,
+            )
+            with pytest.raises(ValueError, match="whole number of nanoseconds"):
+                TwoWayFixedEffects().fit(
+                    df,
+                    post_periods=labels[4:],
+                    reference_period=ps(offsets_ns[1], extra=1),
+                    **common,
+                )
+        assert got.reference_period == labels[1]
+        np.testing.assert_allclose(got.att, want.att, rtol=1e-12, equal_nan=True)
+        np.testing.assert_allclose(got.vcov, want.vcov, rtol=1e-12)
+        a = PreTrendsPower(pretest_form="wald").fit(want, pre_periods=[labels[0], labels[2]])
+        b = PreTrendsPower(pretest_form="wald").fit(got, pre_periods=[ps(0), ps(offsets_ns[2])])
+        np.testing.assert_allclose(b.violation_weights, a.violation_weights, rtol=1e-12)
+        np.testing.assert_allclose(b.mdv, a.mdv, rtol=1e-12)
+        with pytest.raises(ValueError, match="whole number of nanoseconds"):
+            PreTrendsPower(pretest_form="wald").fit(got, pre_periods=[ps(0, extra=1)])
+
+    @pytest.mark.parametrize("vcov_type", [None, "hc2_bm"])
+    @pytest.mark.parametrize("kind", ["datetime", "timedelta"])
+    @pytest.mark.parametrize(
+        "selectors", ["pandas", "numpy_unique", "numpy_to_numpy", "numpy_unit_multiplier"]
+    )
+    def test_twfe_temporal_column_selectors_on_every_pandas_version(
+        self, kind, selectors, vcov_type
+    ):
+        """Hourly datetime / timedelta TWFE columns with pandas- or numpy-scalar
+        selectors give the same calendar labels and elapsed-day weights on
+        every pandas / numpy version. On pandas < 2 the labels used to arrive
+        as numpy scalars whose ``.tolist()`` gave integer nanoseconds: the fit
+        raised, or (timedelta, numpy selectors) the weights were nanoseconds
+        and the Wald MDV 1.28e-13 instead of about 11 per day."""
+        df = generate_did_data(n_units=40, n_periods=6, treatment_period=4, seed=2)
+        if kind == "datetime":
+            labels = [pd.Timestamp("2024-01-01") + pd.Timedelta(hours=h) for h in range(6)]
+        else:
+            labels = [pd.Timedelta(hours=h) for h in range(6)]
+        df["t"] = df["period"].map(dict(enumerate(labels)))
+        if selectors == "pandas":
+            sel = labels
+        elif selectors == "numpy_unique":
+            sel = list(df["t"].unique())
+        elif selectors == "numpy_to_numpy":
+            sel = list(np.unique(df["t"].to_numpy()))
+        else:
+            # numpy scalars in a multiplied unit (30-minute ticks): pandas < 2
+            # dropped the multiplier, so hour 4 was read as hour 2 and could
+            # silently select the wrong period.
+            unit = "datetime64[30m]" if kind == "datetime" else "timedelta64[30m]"
+            sel = [np.asarray(x.to_numpy()).astype(unit)[()] for x in labels]
+            assert np.datetime_data(sel[4].dtype) == ("m", 30)
+        est_kw = {"vcov_type": vcov_type} if vcov_type else {}
+        common = dict(
+            outcome="outcome", treatment="treated", unit="unit", event_study=True, spec="pooled"
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            fit = TwoWayFixedEffects(**est_kw).fit(
+                df, time="t", post_periods=[sel[4], sel[5]], reference_period=sel[3], **common
+            )
+            # Relabeling the integer grid preserves the covariance and the
+            # per-period df (Bell-McCaffrey looks selectors up by label).
+            fit_int = TwoWayFixedEffects(**est_kw).fit(
+                df, time="period", post_periods=[4, 5], reference_period=3, **common
+            )
+        np.testing.assert_allclose(fit.vcov, fit_int.vcov, rtol=1e-12)
+        if vcov_type == "hc2_bm":
+            np.testing.assert_allclose(fit.df, fit_int.df, rtol=1e-12)
+        scalar = pd.Timestamp if kind == "datetime" else pd.Timedelta
+        assert all(isinstance(x, scalar) for x in fit.event_time.tolist())
+        assert fit.reference_period == labels[3]
+        assert list(fit.post_periods) == labels[4:]
+        w = np.array([3.0, 2.0, 1.0]) / 24.0
+        for form in ("wald", "nis"):
+            res = PreTrendsPower(pretest_form=form).fit(fit)
+            np.testing.assert_allclose(res.violation_weights, w, rtol=1e-12)
+            _check_mdv(res, w, form)
+        sub = PreTrendsPower(pretest_form="wald").fit(fit, pre_periods=[sel[0], sel[1]])
+        np.testing.assert_allclose(sub.violation_weights, w[:2], rtol=1e-12)
+
+    def test_numpy_temporal_scalars(self):
+        t0 = pd.Timestamp("2024-01-01")
+        stamps = [t0 + pd.Timedelta(hours=h) for h in (0, 1, 2)]
+        ref = t0 + pd.Timedelta(hours=3)
+        expected = [-3 / 24, -2 / 24, -1 / 24]
+        np.testing.assert_array_equal(
+            _coerce_relative_times_from_reference([s.to_datetime64() for s in stamps], ref),
+            expected,
+        )
+        np.testing.assert_array_equal(
+            _coerce_relative_times_from_reference(stamps, ref.to_datetime64()), expected
+        )
+        deltas = [np.timedelta64(h, "h") for h in (0, 1, 2)]
+        np.testing.assert_array_equal(
+            _coerce_relative_times_from_reference(deltas, np.timedelta64(3, "h")), expected
+        )
+
+    @pytest.mark.parametrize("pretest_form", ["wald", "nis"])
+    def test_numpy_reference_on_the_twfe_route(self, pretest_form):
+        df = generate_did_data(n_units=40, n_periods=6, treatment_period=4, seed=2)
+        years = (1700, 1750, 1800, 2200, 2201, 2202)
+        df["ts"] = pd.to_datetime([f"{years[p]}-01-01" for p in df["period"]]).astype(
+            "datetime64[ns]"
+        )
+        labels = [pd.Timestamp(f"{y}-01-01") for y in years]
+        es = self._fit_with_time(df, "ts", labels)
+        a = PreTrendsPower(pretest_form=pretest_form).fit(es)
+        # The reference taken from the column as a numpy scalar.
+        np_labels = list(labels)
+        np_labels[3] = df["ts"].to_numpy()[df["period"].to_numpy() == 3][0]
+        assert isinstance(np_labels[3], np.datetime64)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", UserWarning)
+            b = PreTrendsPower(pretest_form=pretest_form).fit(
+                self._fit_with_time(df, "ts", np_labels)
+            )
+        np.testing.assert_array_equal(b.violation_weights, [182621.0, 164359.0, 146097.0])
+        np.testing.assert_array_equal(a.violation_weights, b.violation_weights)
+        np.testing.assert_allclose(b.mdv, a.mdv, rtol=1e-10 if pretest_form == "wald" else 1e-3)
+
+
+class TestPretrendsWaldSingularCovariance:
+    """A Wald pretest on a numerically singular or invalid covariance is
+    undefined: NaN with one warning per call (direction A, not pinv)."""
+
+    def test_fewer_clusters_than_coefficients_is_refused(self):
+        for scale in (1.0, 10.0):
+            es = singular_event_study(scale)
+            with warnings.catch_warnings(record=True) as rec:
+                warnings.simplefilter("always")
+                res = PreTrendsPower(pretest_form="wald").fit(es)
+            msgs = _wald_warnings(rec)
+            assert len(msgs) == 1
+            assert "rank 6 of 9" in str(msgs[0].message)
+            for value in (res.mdv, res.power, res.noncentrality, res.test_statistic):
+                assert np.isnan(value)
+            assert np.isfinite(res.critical_value)
+            assert res.power_adequate is False
+            assert "Wald pretest undefined" in res.summary()
+            assert "nan" not in res.summary().lower()
+
+    def test_every_public_path_is_refused_once(self):
+        es = singular_event_study()
+        pt = PreTrendsPower(pretest_form="wald")
+        with warnings.catch_warnings(record=True) as rec:
+            warnings.simplefilter("always")
+            assert np.isnan(pt.power_at(es, 1.0))
+        assert len(_wald_warnings(rec)) == 1
+
+        with warnings.catch_warnings(record=True) as rec:
+            warnings.simplefilter("always")
+            curve = pt.power_curve(es, n_points=4)
+        assert len(_wald_warnings(rec)) == 1
+        assert np.all(np.isnan(curve.powers)) and np.isnan(curve.mdv)
+        assert curve.refusal_reason is not None
+        assert "nan" not in curve.summary().lower()
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            res = pt.fit(es)
+        with warnings.catch_warnings(record=True) as rec:
+            warnings.simplefilter("always")
+            assert np.isnan(res.power_at(1.0))
+        assert len(_wald_warnings(rec)) == 1
+
+        with warnings.catch_warnings(record=True) as rec:
+            warnings.simplefilter("always")
+            sens = pt.sensitivity_to_honest_did(es)
+        assert len(_wald_warnings(rec)) == 1
+        assert np.isnan(sens["mdv_in_ses"])
+        assert "Wald pretest undefined" in sens["interpretation"]
+
+        with warnings.catch_warnings(record=True) as rec:
+            warnings.simplefilter("always")
+            assert np.isnan(compute_mdv(es, pretest_form="wald"))
+        assert len(_wald_warnings(rec)) == 1
+
+    @pytest.mark.slow
+    def test_nis_on_the_singular_panel_is_finite_and_scale_equivariant(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            m1 = PreTrendsPower(pretest_form="nis").fit(singular_event_study(1.0)).mdv
+            m10 = PreTrendsPower(pretest_form="nis").fit(singular_event_study(10.0)).mdv
+        assert np.isfinite(m1)
+        rtol = 1e-6 if _MVN_CDF_SUPPORTS_RNG else 1e-3
+        np.testing.assert_allclose(m10, 10.0 * m1, rtol=rtol)
+
+    def test_near_singular_full_rank_is_accepted_and_scale_equivariant(self):
+        es1 = near_singular_event_study(1.0)
+        V = np.asarray(PreTrendsPower(pretest_form="wald").fit(es1).vcov)
+        sd = np.sqrt(np.diag(V))
+        min_eig = np.linalg.eigvalsh(V / np.outer(sd, sd))[0]
+        assert 1e-4 <= min_eig <= 1e-2
+        with warnings.catch_warnings(record=True) as rec:
+            warnings.simplefilter("always")
+            m1 = PreTrendsPower(pretest_form="wald").fit(es1).mdv
+            m10 = PreTrendsPower(pretest_form="wald").fit(near_singular_event_study(10.0)).mdv
+        assert not _wald_warnings(rec)
+        np.testing.assert_allclose(m10, 10.0 * m1, rtol=1e-10)
+
+    def test_invalid_covariance_on_a_stored_result(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            base = PreTrendsPower(pretest_form="wald").fit(
+                long_pre_event_study(), pre_periods=[3, 4]
+            )
+        nan_off = np.array([[1.0, np.nan], [np.nan, 1.0]])
+        with pytest.warns(UserWarning, match="non-finite entries"):
+            assert np.isnan(dataclasses.replace(base, vcov=nan_off).power_at(1.0))
+        asym = np.array([[1.0, 3e-25], [0.0, 1e-50]])
+        with pytest.warns(UserWarning, match="asymmetric correlation matrix"):
+            assert np.isnan(dataclasses.replace(base, vcov=asym).power_at(1.0))
+
+    def test_asymmetric_block_on_the_container_route(self):
+        rows = {
+            0: (0.0, 1.0, 0.0, 1.0, (-1.96, 1.96)),
+            1: (0.0, 1e-25, 0.0, 1.0, (-1.96e-25, 1.96e-25)),
+            3: (1.0, 1.0, 1.0, 0.3, (-0.96, 2.96)),
+            4: (1.0, 1.0, 1.0, 0.3, (-0.96, 2.96)),
+        }
+        vcov = np.eye(4)
+        vcov[:2, :2] = [[1.0, 3e-25], [0.0, 1e-50]]
+        surface = calendar_surface(rows, reference=2, post_periods=[3, 4], vcov=vcov)
+        with pytest.warns(UserWarning, match="asymmetric correlation matrix"):
+            res = PreTrendsPower(pretest_form="wald").fit(surface)
+        assert np.isnan(res.mdv) and np.isnan(res.power)
+
+
+class TestPretrendsWaldTargetAtOrBelowAlpha:
+    """With no violation the Wald test rejects at rate alpha, so a target
+    power at or below alpha has MDV 0 (previously a positive MDV from the
+    normal-approximation fallback: 0.273 at target 0.05, alpha 0.10)."""
+
+    @pytest.mark.parametrize("target", [0.05, 0.10])
+    def test_mdv_is_zero(self, target):
+        es = long_pre_event_study()
+        pt = PreTrendsPower(pretest_form="wald", alpha=0.10, power=target)
+        res = pt.fit(es)
+        assert res.mdv == 0.0
+        assert res.power == res.alpha  # the exact null, not ncx2.sf at nc=0
+        assert res.power_adequate
+        curve = pt.power_curve(es, n_points=5)
+        assert curve.M_values[-1] > 0
+        assert np.all(np.diff(curve.powers) > 0)
+        mdv80 = PreTrendsPower(pretest_form="wald", alpha=0.10).fit(es).mdv
+        np.testing.assert_allclose(curve.M_values[-1], 2.5 * mdv80, rtol=1e-12)
+
+    def test_target_just_above_alpha_is_positive(self):
+        res = PreTrendsPower(pretest_form="wald", alpha=0.10, power=0.11).fit(
+            long_pre_event_study()
+        )
+        assert res.mdv > 0
+        np.testing.assert_allclose(res.power, 0.11, rtol=1e-8)
+
+
+class TestWaldPrecisionHelper:
+    """``_wald_precision`` refuses on the correlation scale."""
+
+    @pytest.mark.parametrize(
+        "V",
+        [
+            np.array([[0.0, 0.0], [0.0, 1.0]]),
+            np.array([[np.nan, 0.0], [0.0, 1.0]]),
+            np.array([[1.0, np.nan], [np.nan, 1.0]]),
+            np.array([[1.0, 3e-25], [0.0, 1e-50]]),
+        ],
+    )
+    def test_invalid_covariances(self, V):
+        assert _wald_precision(V) == (None, None)
+
+    def test_variance_at_the_float64_limit(self):
+        # Correlation is exactly 1, so the check itself must not overflow;
+        # the inverse (1e309) is not representable, so the fit is refused
+        # rather than reporting MDV 0.
+        from diff_diff.pretrends import _wald_refusal_reason
+
+        V = np.array([[1e-309]])
+        assert _wald_precision(V) == (None, None)
+        assert "too small to invert" in _wald_refusal_reason(V)
+        V = np.array([[1e-300, 0.0], [0.0, 1e-300]])
+        precision, rank = _wald_precision(V)
+        assert rank == 2
+        np.testing.assert_array_equal(precision, np.linalg.inv(V))
+
+    def test_rank_of_a_singular_covariance(self):
+        rng = np.random.default_rng(0)
+        A = rng.standard_normal((9, 7))
+        precision, rank = _wald_precision(A @ A.T)
+        assert precision is None and rank == 7
+        rho = 1 - 1e-12
+        precision, rank = _wald_precision(np.array([[1.0, rho], [rho, 1.0]]))
+        assert precision is None and rank == 1
+
+    def test_tolerance_is_pinned(self):
+        assert _WALD_CORR_EIG_TOL == np.sqrt(np.finfo(float).eps)
+        rho = 1 - 1e-7  # smallest correlation eigenvalue 1e-7, above the tolerance
+        V = np.array([[1.0, rho], [rho, 1.0]])
+        precision, rank = _wald_precision(V)
+        assert rank == 2
+        np.testing.assert_array_equal(precision, np.linalg.inv(V))
+        rho = 1 - 1e-9  # 1e-9, below it
+        precision, rank = _wald_precision(np.array([[1.0, rho], [rho, 1.0]]))
+        assert precision is None and rank == 1
+
+    def test_verdict_does_not_depend_on_coefficient_units(self):
+        D = np.diag([1e6, 1.0, 1.0])
+        V = D @ np.eye(3) @ D
+        precision, rank = _wald_precision(V)
+        assert precision is not None and rank == 3
+        eig = np.linalg.eigvalsh(V)
+        assert eig[0] <= 1e-10 * eig[-1]  # a raw-scale relative rule would refuse it
+
+        rng = np.random.default_rng(1)
+        A = rng.standard_normal((3, 2))
+        S = A @ A.T
+        sd = np.sqrt(np.diag(S))
+        C = S / np.outer(sd, sd)
+        assert _wald_precision(C)[0] is None
+        assert _wald_precision(C)[1] == _wald_precision(D @ C @ D)[1] == 2
+        assert _wald_precision(D @ C @ D)[0] is None
+
+
+# =============================================================================
+# Finite cutoffs, the Wald MDV guarantee, the automatic curve grid, zero-MDV
+# reporting, curve inspections and Period units (PR #937 widening)
+# =============================================================================
+
+
+def _two_lead_surface(vcov=None):
+    """Two pre-period coefficients (labels 0, 1), reference 2, post 3-4."""
+    rows = {0: (0.0, 1.0), 1: (0.0, 1.0), 3: (1.0, 1.0), 4: (1.0, 1.0)}
+    V = np.eye(4) if vcov is None else vcov
+    return calendar_surface(rows, reference=2, post_periods=[3, 4], vcov=V)
+
+
+def _twenty_lead_surface():
+    """Twenty independent unit-variance leads, reference 2020, post 2021-2022."""
+    rows = {year: (0.0, 1.0) for year in range(2000, 2020)}
+    rows[2021] = (1.0, 1.0)
+    rows[2022] = (1.0, 1.0)
+    return calendar_surface(rows, reference=2020, post_periods=[2021, 2022], vcov=np.eye(22))
+
+
+class TestPretrendsFiniteCutoffs:
+    """``isf`` cutoffs stay finite below alpha 1e-16, where ``ppf(1 - alpha)``
+    is inf and power was reported as 0."""
+
+    @pytest.mark.parametrize("alpha", [0.5, 0.05, 1e-6, 1e-18, 1e-300])
+    def test_two_sided_z(self, alpha):
+        z = _two_sided_z(alpha)
+        assert np.isfinite(z)
+        np.testing.assert_allclose(z, stats.norm.isf(alpha / 2), rtol=1e-14)
+
+    def test_two_sided_z_calibration_at_1e300(self):
+        z = _two_sided_z(1e-300)
+        np.testing.assert_allclose(np.log(2) + stats.norm.logsf(z), np.log(1e-300), rtol=1e-12)
+
+    def test_wald_tiny_alpha_surfaces_agree(self):
+        es = long_pre_event_study()
+        pt = PreTrendsPower(pretest_form="wald", alpha=1e-18)
+        res = pt.fit(es, M=2.0)
+        k = res.n_pre_periods
+        cv = stats.chi2.isf(1e-18, k)
+        assert np.isfinite(res.critical_value)
+        np.testing.assert_allclose(res.critical_value, cv, rtol=1e-14)
+        V = res.vcov
+        w = res.violation_weights
+
+        def ref_power(M):
+            d = M * w
+            return stats.ncx2.sf(cv, k, d @ np.linalg.inv(V) @ d)
+
+        np.testing.assert_allclose(res.power, ref_power(2.0), rtol=1e-10)
+        assert res.power > 0.5
+        np.testing.assert_allclose(pt.power_at(es, 2.0), ref_power(2.0), rtol=1e-10)
+        np.testing.assert_allclose(res.power_at(2.0), ref_power(2.0), rtol=1e-10)
+        curve = pt.power_curve(es, n_points=6)
+        np.testing.assert_allclose(
+            curve.powers[1:], [ref_power(m) for m in curve.M_values[1:]], rtol=1e-10
+        )
+        assert curve.powers[0] == 1e-18
+
+    def test_wald_bracket_reaches_large_noncentrality(self):
+        # One coefficient at alpha 1e-300: the 80%-power noncentrality is
+        # about 1437, beyond the old doubling cap of 1000 (MDV was inf).
+        res = PreTrendsPower(pretest_form="wald", alpha=1e-300).fit(
+            long_pre_event_study(), pre_periods=[4]
+        )
+        assert np.isfinite(res.mdv) and res.mdv > 0
+        assert res.power >= 0.80
+        assert res.power_adequate
+
+    def test_nis_tiny_alpha_closed_form(self):
+        es = long_pre_event_study()
+        res = PreTrendsPower(alpha=1e-18).fit(es, pre_periods=[4])
+        se = float(res.pre_period_ses[0])
+        w = float(res.violation_weights[0])
+        z = stats.norm.isf(0.5e-18)
+        m = optimize.brentq(
+            lambda m: stats.norm.sf(z - m) + stats.norm.cdf(-z - m) - 0.80, 0.0, 50.0, xtol=1e-14
+        )
+        assert 9.6 < m < 9.7
+        np.testing.assert_allclose(res.mdv, m * se / abs(w), rtol=1e-6)
+
+    def test_large_noncentrality_power_is_one(self):
+        # Noncentrality 2e10 and 2e22: power is 1 without calling SciPy's
+        # noncentral chi-squared there (SciPy 1.10 aborts above about 4.3e9,
+        # later releases return NaN above about 1e20).
+        surface = _two_lead_surface()
+        pt = PreTrendsPower(pretest_form="wald", violation_type="constant")
+        res = pt.fit(surface)
+        import diff_diff.pretrends as ptm
+
+        real_sf = ptm.stats.ncx2.sf
+
+        def spy(x, df, nc, *a, **k):
+            # Fail before SciPy sees a large noncentrality (SciPy 1.10 aborts).
+            assert float(nc) < 1e4, f"ncx2.sf called at noncentrality {nc}"
+            return real_sf(x, df, nc, *a, **k)
+
+        from unittest import mock
+
+        with mock.patch.object(ptm.stats.ncx2, "sf", spy):
+            for M in (1e5, 1e11):
+                assert res.power_at(M) == 1.0
+                assert pt.power_at(surface, M) == 1.0
+            curve = pt.power_curve(surface, M_grid=[0.0, 1e5, 1e11])
+            np.testing.assert_array_equal(curve.powers, [res.alpha, 1.0, 1.0])
+            # Noncentrality about 1e308: the guard's standard deviation must
+            # not overflow before the comparison.
+            M = 7e153
+            assert np.isfinite(2 * M * M)
+            assert res.power_at(M) == 1.0
+            assert pt.power_at(surface, M) == 1.0
+            assert pt.fit(surface, M=M).power == 1.0
+            np.testing.assert_array_equal(pt.power_curve(surface, M_grid=[M]).powers, [1.0])
+
+    def test_zero_mdv_advice_only_when_benchmark_is_positive(self):
+        surface = _twenty_lead_surface()
+        out = PreTrendsPower(alpha=0.10, power=0.50).sensitivity_to_honest_did(surface)
+        assert "met with no violation" in out["interpretation"]
+        assert "conventional target power" not in out["interpretation"]
+        es = long_pre_event_study()
+        out = PreTrendsPower(alpha=0.10, power=0.05).sensitivity_to_honest_did(es)
+        assert "conventional target power" in out["interpretation"]
+        out = PreTrendsPower(
+            pretest_form="wald",
+            alpha=0.10,
+            power=0.05,
+            violation_type="custom",
+            violation_weights=np.zeros(5),
+        ).sensitivity_to_honest_did(es)
+        assert "met with no violation" in out["interpretation"]
+        assert "conventional target power" not in out["interpretation"]
+
+    def test_all_zero_weights(self):
+        surface = _two_lead_surface()
+        pt = PreTrendsPower(
+            pretest_form="wald", violation_type="custom", violation_weights=np.zeros(2)
+        )
+        res = pt.fit(surface, M=1.0)
+        assert res.mdv == np.inf
+        assert res.power == res.alpha
+        curve = pt.power_curve(surface, n_points=4)
+        np.testing.assert_allclose(curve.M_values[-1], 10 * np.max(res.pre_period_ses))
+        assert np.all(curve.powers == res.alpha)
+
+
+class TestPretrendsWaldMDVMeetsTarget:
+    """Power at the reported Wald MDV meets the target, by construction."""
+
+    @pytest.mark.parametrize("violation_type", ["linear", "constant", "last_period", "custom"])
+    @pytest.mark.parametrize(
+        "make", [near_singular_event_study, lambda: probe_event_study(40, 0), long_pre_event_study]
+    )
+    def test_power_at_mdv(self, make, violation_type):
+        es = make()
+        kw = {}
+        if violation_type == "custom":
+            k = 9 if es is not long_pre_event_study() else 5
+            kw["violation_weights"] = np.linspace(1, 2, k)
+        res = PreTrendsPower(pretest_form="wald", violation_type=violation_type, **kw).fit(es)
+        assert res.power >= res.target_power
+        assert res.power_adequate
+
+    @pytest.mark.parametrize("target", [0.60, 0.050001])
+    def test_identity_cases(self, target):
+        surface = _two_lead_surface()
+        res = PreTrendsPower(
+            pretest_form="wald", violation_type="constant", alpha=0.05, power=target
+        ).fit(surface)
+        assert res.power >= target
+        assert res.power_adequate
+        cv = stats.chi2.isf(0.05, 2)
+        nc_star = optimize.brentq(
+            lambda nc: stats.ncx2.sf(cv, 2, nc) - target, 1e-300, 100.0, xtol=1e-300
+        )
+        # weights [1, 1] on I_2: nc = 2 M^2.
+        np.testing.assert_allclose(res.mdv, np.sqrt(nc_star / 2), rtol=1e-7)
+
+
+class TestPretrendsCurveGrid:
+    """The automatic grid always ends at a positive value in the violation's units."""
+
+    def test_wald_alpha_above_target_uses_formula(self):
+        es = long_pre_event_study()
+        pt = PreTrendsPower(pretest_form="wald", alpha=0.85, power=0.80)
+        curve = pt.power_curve(es)
+        assert curve.mdv == 0.0
+        res = pt.fit(es)
+        w = np.abs(res.violation_weights)
+        nz = w > 0
+        expected = (
+            2.5
+            * (stats.norm.isf(0.85 / 2) + stats.norm.isf(0.20))
+            * np.min(res.pre_period_ses[nz] / w[nz])
+        )
+        np.testing.assert_allclose(curve.M_values[-1], expected, rtol=1e-12)
+        assert np.all(np.diff(curve.powers) >= 0)
+        assert curve.powers[-1] > 0.85
+
+    def test_nis_null_rate_above_benchmark(self):
+        surface = _twenty_lead_surface()
+        pt = PreTrendsPower(alpha=0.10, power=0.80)
+        res = pt.fit(surface)
+        assert res.mdv == 0.0
+        null_rate = 1 - 0.9**20
+        np.testing.assert_allclose(res.power_at(0.0), null_rate, atol=1e-4)
+        curve = pt.power_curve(surface, n_points=5)
+        assert curve.M_values[-1] > 0
+        assert curve.powers[-1] > null_rate + 0.05
+
+    def test_nis_zero_mdv_uses_benchmark_mdv(self):
+        es = long_pre_event_study()
+        pt = PreTrendsPower(alpha=0.05, power=0.10)
+        curve = pt.power_curve(es, n_points=5)
+        assert curve.mdv == 0.0
+        mdv80 = PreTrendsPower(alpha=0.05, power=0.80).fit(es).mdv
+        assert curve.M_values[-1] == pytest.approx(2.5 * mdv80, rel=1e-4)
+
+    @pytest.mark.parametrize("mdv", [np.inf, np.nan])
+    def test_non_finite_mdv_endpoint(self, mdv):
+        V = np.eye(2)
+        ses = np.ones(2)
+        w = np.array([1.0, 1.0])
+        est = PreTrendsPower(pretest_form="wald", power=0.50)
+        mdv80 = PreTrendsPower(pretest_form="wald")._compute_mdv(w, V)
+        np.testing.assert_allclose(est._curve_endpoint(mdv, w, ses, V), 2.5 * mdv80, rtol=1e-14)
+        np.testing.assert_allclose(
+            est._curve_endpoint(mdv, 2 * w, ses, V), 1.25 * mdv80, rtol=1e-12
+        )
+        assert est._curve_endpoint(mdv, np.zeros(2), ses, V) == 10.0
+
+    def test_refused_wald_curve_grid(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            pt = PreTrendsPower(pretest_form="wald")
+            curve = pt.power_curve(singular_event_study())
+            res = pt.fit(singular_event_study())
+        assert np.all(np.isnan(curve.powers))
+        w = np.abs(res.violation_weights)
+        nz = w > 0
+        expected = (
+            2.5
+            * (stats.norm.isf(0.025) + stats.norm.isf(0.20))
+            * np.min(res.pre_period_ses[nz] / w[nz])
+        )
+        np.testing.assert_allclose(curve.M_values[-1], expected, rtol=1e-12)
+        assert curve.M_values[-1] != 10 * np.max(res.pre_period_ses)
+
+
+class TestPretrendsZeroMDVReporting:
+    """An MDV of 0 means the target is met with no violation; it is not power."""
+
+    def test_wald(self):
+        es = long_pre_event_study()
+        pt = PreTrendsPower(pretest_form="wald", alpha=0.10, power=0.05)
+        res = pt.fit(es)
+        assert res.mdv == 0.0
+        assert res.is_informative is False
+        assert res.to_dict()["is_informative"] is False
+        text = res.summary()
+        assert "met with no violation" in text
+        assert "rejects at rate 0.1 under" in text
+        assert np.isnan(pt.sensitivity_to_honest_did(es)["mdv_in_ses"])
+        assert "met with no violation" in pt.sensitivity_to_honest_did(es)["interpretation"]
+
+    def test_nis(self):
+        es = long_pre_event_study()
+        res = PreTrendsPower(alpha=0.10, power=0.05).fit(es)
+        assert res.mdv == 0.0
+        text = res.summary()
+        assert "met with no violation" in text
+        assert f"about {res.power_at(0.0):.3g}" in text
+
+
+class TestPretrendsCurveInspections:
+    """A Wald curve inspects the covariance a fixed number of times."""
+
+    def test_inspection_count(self, monkeypatch):
+        import diff_diff.pretrends as ptm
+
+        es = near_singular_event_study()
+        pt = PreTrendsPower(pretest_form="wald")
+        calls = {"n": 0}
+        real = ptm._wald_inspect
+
+        def counting(vcov):
+            calls["n"] += 1
+            return real(vcov)
+
+        monkeypatch.setattr(ptm, "_wald_inspect", counting)
+        curve = pt.power_curve(es, n_points=50)
+        assert calls["n"] <= 3
+        monkeypatch.undo()
+        for m, p in zip(curve.M_values, curve.powers):
+            np.testing.assert_allclose(p, pt.fit(es, M=m).power, rtol=1e-14)
+
+
+class TestPretrendsPeriodUnits:
+    """``Period`` labels count the frequency's base unit (months for ``2M``)."""
+
+    def test_two_month_grid(self):
+        labels = pd.period_range("2020-01", periods=6, freq="2M")
+        rows = {labels[i]: (0.0, float(np.sqrt(i + 1))) for i in range(3)}
+        rows[labels[4]] = (1.0, 1.0)
+        rows[labels[5]] = (1.0, 1.0)
+        V = np.diag([1.0, 2.0, 3.0])
+        surface = calendar_surface(
+            rows,
+            reference=labels[3],
+            post_periods=[labels[4], labels[5]],
+            vcov=V,
+            vcov_index=list(labels[:3]),
+        )
+        res = PreTrendsPower(pretest_form="wald").fit(surface)
+        np.testing.assert_array_equal(res.violation_weights, [6.0, 4.0, 2.0])
+        np.testing.assert_allclose(
+            res.mdv, _wald_mdv_hand(np.array([6.0, 4.0, 2.0]), V), rtol=1e-10
+        )

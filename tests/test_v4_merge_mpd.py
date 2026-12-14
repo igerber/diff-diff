@@ -1233,8 +1233,8 @@ class TestConsumers:
         path's vcov integrity contract instead of silently degrading to
         diag(se^2) - duplicate/incomplete vcov_index and malformed
         sub-blocks fail loud; HonestDiD additionally rejects singular
-        blocks (allow_singular=False) while PreTrendsPower keeps its
-        documented singular handling."""
+        blocks (allow_singular=False) while PreTrendsPower admits them (NIS
+        keeps its documented singular handling; Wald refuses with NaN)."""
         import dataclasses
 
         s = self._surfaces(panel)
@@ -1276,7 +1276,7 @@ class TestConsumers:
             compute_honest_did(rank1, M=0.5)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            compute_pretrends_power(rank1, M=0.5)  # documented singular handling
+            compute_pretrends_power(rank1, M=0.5)  # NIS: documented singular handling
 
     def test_calendar_vcov_none_fallback_and_finite_effect_filter(self, panel):
         """R3: a vcov-less container takes the WARNED diagonal fallback on

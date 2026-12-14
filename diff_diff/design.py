@@ -64,7 +64,6 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
-from scipy import stats
 
 from diff_diff.power import (
     SimulationMDEResults,
@@ -1356,7 +1355,9 @@ def _placebo_pretest_rate(surface: Any, tested: Sequence[Any], alpha: float) -> 
         upper = record["ci_upper"][:, columns]
         excluded = np.any((lower > 0.0) | (upper < 0.0), axis=1)
         return float(excluded.mean()), int(lower.shape[0])
-    critical = float(stats.norm.ppf(1.0 - alpha / 2.0))
+    from diff_diff.pretrends import _two_sided_z
+
+    critical = _two_sided_z(alpha)
     abs_t = record["abs_t"]
     rejected = np.any(abs_t[:, columns] > critical, axis=1)
     return float(rejected.mean()), int(abs_t.shape[0])
@@ -1370,9 +1371,9 @@ def _formula_pretest_rate(vcov: np.ndarray, alpha: float) -> float:
     times its own standard deviation. This is PreTrendsPower's NIS power at a
     violation of zero.
     """
-    from diff_diff.pretrends import _compute_nis_acceptance_prob
+    from diff_diff.pretrends import _compute_nis_acceptance_prob, _two_sided_z
 
-    critical = float(stats.norm.ppf(1.0 - alpha / 2.0))
+    critical = _two_sided_z(alpha)
     accept = _compute_nis_acceptance_prob(0.0, np.zeros(vcov.shape[0]), vcov, critical)
     return float(1.0 - accept)
 

@@ -435,6 +435,7 @@ class TestPreTrendsVerdictPhrasing:
             # One of the three tier-specific phrases should appear.
             assert (
                 "limited power" in summary
+                or "power was not assessed" in summary
                 or "moderately informative" in summary
                 or "well-powered" in summary
                 or "likely have been detected" in summary

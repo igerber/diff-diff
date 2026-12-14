@@ -25,6 +25,7 @@ https://github.com/jonathandroth/pretrends - R package implementation
 diff_diff.honest_did - Sensitivity analysis for parallel trends violations
 """
 
+import datetime
 import inspect
 import warnings
 from dataclasses import dataclass, field
@@ -47,6 +48,142 @@ _NIS_CDF_ABSEPS = 1e-5
 # MDV. Well above the error measured at the MDV on unseeded releases (1.2e-5).
 _ADEQUACY_BAND = 1e-3
 _MVN_CDF_SUPPORTS_RNG = "rng" in inspect.signature(stats.multivariate_normal.cdf).parameters
+# Smallest eigenvalue of the pre-period CORRELATION matrix below which the Wald
+# pretest is refused as numerically singular. Below it, inverting the covariance
+# amplifies rounding error by more than 1/sqrt(eps). A cluster-robust covariance
+# with fewer clusters than tested coefficients has eigenvalues of order 1e-13 here;
+# full-rank fits with 12 clusters and 9 coefficients sit at 6.6e-4.
+_WALD_CORR_EIG_TOL = float(np.sqrt(np.finfo(float).eps))
+_WALD_CORR_SYM_ATOL = 1e-10
+
+
+def _wald_inspect(vcov: np.ndarray) -> Tuple[Optional[np.ndarray], Optional[int], Optional[str]]:
+    """Classify a pre-period covariance for the Wald pretest.
+
+    Returns ``(precision, rank, problem)``. ``precision`` is
+    ``np.linalg.inv(vcov)`` when the covariance is usable, else ``None``.
+    ``problem`` is ``None`` for a usable covariance, a short description of
+    the defect for an invalid one (``rank`` is then ``None``), or
+    ``"singular"`` for a numerically singular one (``rank`` is then the number
+    of correlation eigenvalues at or above ``_WALD_CORR_EIG_TOL``).
+    """
+    V = np.asarray(vcov, dtype=float)
+    k = V.shape[0]
+    if not np.all(np.isfinite(V)):
+        return None, None, "non-finite entries"
+    diag = np.diag(V)
+    if np.any(diag <= 0):
+        return None, None, "a non-positive variance"
+    # Divide by the two standard deviations in turn: the outer product of
+    # reciprocals overflows for variances near the float64 limits.
+    sd = np.sqrt(diag)
+    corr = V / sd[:, None] / sd[None, :]
+    if not np.all(np.isfinite(corr)):
+        return None, None, "non-finite entries"
+    if not np.allclose(corr, corr.T, rtol=0.0, atol=_WALD_CORR_SYM_ATOL):
+        return None, None, "an asymmetric correlation matrix"
+    eig = np.linalg.eigvalsh(0.5 * (corr + corr.T))
+    rank = int(np.sum(eig >= _WALD_CORR_EIG_TOL))
+    if rank < k:
+        return None, rank, "singular"
+    precision = np.linalg.inv(V)
+    if not np.all(np.isfinite(precision)):
+        # Well-conditioned, but the inverse is not representable in float64
+        # (variances near 1e-308): refuse rather than report MDV 0.
+        return None, None, "variances too small to invert in double precision (rescale the outcome)"
+    return precision, k, None
+
+
+def _wald_precision(vcov: np.ndarray) -> Tuple[Optional[np.ndarray], Optional[int]]:
+    """Inverse of a pre-period covariance for the Wald pretest, or a refusal.
+
+    Returns ``(np.linalg.inv(vcov), K)`` for a usable covariance. Returns
+    ``(None, None)`` when the covariance is invalid (a non-finite entry, a
+    non-positive variance, or a correlation matrix that is not symmetric to
+    ``1e-10``), and ``(None, r)`` when it is numerically singular: the smallest
+    eigenvalue of the correlation matrix ``D^-1/2 V D^-1/2`` is below
+    ``_WALD_CORR_EIG_TOL`` (``sqrt(eps)``), with ``r`` the number of
+    eigenvalues at or above it. The check runs on the correlation matrix, so
+    it does not depend on the units of the outcome or of any one coefficient.
+    """
+    precision, rank, _ = _wald_inspect(vcov)
+    return precision, rank
+
+
+def _wald_refusal_reason(vcov: Any) -> Optional[str]:
+    """Plain-English reason the Wald pretest is undefined on ``vcov``, or None."""
+    if vcov is None:
+        return None
+    V = np.asarray(vcov, dtype=float)
+    if V.ndim != 2 or V.shape[0] != V.shape[1] or V.shape[0] == 0:
+        return None
+    _, rank, problem = _wald_inspect(V)
+    if problem is None:
+        return None
+    k = V.shape[0]
+    if problem == "singular":
+        return (
+            f"the covariance of the {k} tested pre-period coefficients is numerically "
+            f"singular (rank {rank} of {k} at the tolerance; fewer clusters than tested "
+            "coefficients, or collinear coefficients)"
+        )
+    return f"the pre-period covariance has {problem}"
+
+
+def _warn_wald_refusal(vcov: Any) -> Optional[str]:
+    """Emit the Wald-refusal ``UserWarning`` when ``vcov`` is refused."""
+    reason = _wald_refusal_reason(vcov)
+    if reason is not None:
+        warnings.warn(
+            f"Wald pre-trends test is undefined: {reason}; MDV and power are NaN. "
+            "Test fewer pre-periods (pre_periods=), use more clusters, or use "
+            "pretest_form='nis'.",
+            UserWarning,
+            stacklevel=3,
+        )
+    return reason
+
+
+def _two_sided_z(alpha: float) -> float:
+    """Two-sided normal critical value ``z`` with ``2 * Phi(-z) = alpha``.
+
+    ``norm.isf(alpha / 2)`` is finite for every ``alpha`` in the float64
+    normal range, unlike ``norm.ppf(1 - alpha / 2)``, which is ``inf`` once
+    ``1 - alpha / 2`` rounds to 1 (``alpha`` below about ``1e-16``).
+    """
+    return float(stats.norm.isf(float(alpha) / 2.0))
+
+
+def _wald_power_from_nc(nc: float, critical_value: float, df: int, alpha: float) -> float:
+    """Power of the Wald pretest at noncentrality ``nc``.
+
+    ``alpha`` exactly at ``nc == 0`` (the test's size). Otherwise the
+    noncentral chi-squared survival function at the critical value; SciPy
+    returns NaN there for very large ``nc`` (about ``1e20`` and above), where
+    the power is 1 to double precision, so a non-finite value with
+    ``nc > critical_value`` is reported as 1. NaN otherwise.
+    """
+    if np.isnan(nc):
+        return float("nan")
+    if nc == 0:
+        return float(alpha)
+    if nc == np.inf:
+        return 1.0
+    # Far beyond the cutoff the acceptance probability is below float64
+    # resolution, so power is 1. Return before SciPy: SciPy 1.10 aborts the
+    # process (boost rounding error) at noncentrality about 4.3e9 and above,
+    # and later releases return NaN from about 1e20. The noncentral
+    # chi-squared is approximately normal there with mean df + nc and
+    # variance 2 (df + 2 nc); its lower tail is lighter than the normal's, so
+    # 40 standard deviations leave an acceptance probability far below 1e-300.
+    # The standard deviation sqrt(2 (df + 2 nc)) is written as
+    # 2 sqrt(nc + df / 2) so it does not overflow for nc near the float64 limit.
+    if (df + nc - critical_value) > 80.0 * np.sqrt(nc + 0.5 * df):
+        return 1.0
+    power = float(stats.ncx2.sf(critical_value, df=df, nc=nc))
+    if not np.isfinite(power):
+        return 1.0 if nc > critical_value else float("nan")
+    return power
 
 
 def _compute_nis_acceptance_prob(
@@ -116,6 +253,84 @@ def _compute_nis_acceptance_prob(
     return float(np.clip(accept_prob, 0.0, 1.0))
 
 
+_NS_PER_DAY = 86_400 * 10**9
+_NS_PER_UNIT = {
+    "W": 7 * _NS_PER_DAY,
+    "D": _NS_PER_DAY,
+    "h": 3_600 * 10**9,
+    "m": 60 * 10**9,
+    "s": 10**9,
+    "ms": 10**6,
+    "us": 10**3,
+    "ns": 1,
+}
+
+
+def _elapsed_ns(x: Any) -> Optional[Tuple[str, int]]:
+    """``(kind, integer nanoseconds)`` for a datetime or timedelta label.
+
+    ``kind`` is ``"naive"`` / ``"aware"`` for datetimes (pandas, Python or
+    ``numpy.datetime64``; aware ones counted from the epoch in UTC),
+    ``"date"`` for ``datetime.date`` and ``"delta"`` for timedeltas
+    (pandas, Python or ``numpy.timedelta64``); ``None`` for any other label
+    (and for ``numpy`` month/year units, which have no fixed length). Ticks are Python integers, so differences are exact and
+    unbounded.
+    """
+    try:
+        return _elapsed_ns_unchecked(x)
+    except (ValueError, OverflowError, AttributeError):
+        # e.g. pandas < 2 cannot hold a Python datetime outside the
+        # nanosecond range; the caller's fallback handles the label.
+        return None
+
+
+_PY_EPOCH = datetime.datetime(1970, 1, 1)
+_PY_EPOCH_UTC = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
+
+
+def _timedelta_ns(td: datetime.timedelta) -> int:
+    """Exact integer nanoseconds of a Python ``timedelta``."""
+    return (td.days * 86_400 + td.seconds) * 10**9 + td.microseconds * 10**3
+
+
+def _elapsed_ns_unchecked(x: Any) -> Optional[Tuple[str, int]]:
+    # Native Python datetimes / timedeltas are converted without pandas, so
+    # their range is not bounded by a nanosecond Timestamp (pandas < 2).
+    if type(x) is datetime.datetime:
+        if x.tzinfo is not None and x.utcoffset() is not None:
+            return "aware", _timedelta_ns(x - _PY_EPOCH_UTC)
+        return "naive", _timedelta_ns(x - _PY_EPOCH)
+    if type(x) is datetime.timedelta:
+        return "delta", _timedelta_ns(x)
+    if isinstance(x, (np.datetime64, np.timedelta64)):
+        if np.isnat(x):
+            return None
+        kind = "naive" if isinstance(x, np.datetime64) else "delta"
+        value: Any = x
+    elif isinstance(x, datetime.datetime):
+        ts = pd.Timestamp(x)
+        kind = "aware" if ts.tzinfo is not None else "naive"
+        if ts.tzinfo is not None:
+            ts = ts.tz_convert("UTC").tz_localize(None)
+        if ts is pd.NaT:
+            return None
+        value = ts.asm8
+    elif isinstance(x, datetime.timedelta):
+        td = pd.Timedelta(x)
+        if td is pd.NaT:
+            return None
+        kind = "delta"
+        value = td.asm8
+    elif isinstance(x, datetime.date):
+        return "date", x.toordinal() * _NS_PER_DAY
+    else:
+        return None
+    unit, count = np.datetime_data(value.dtype)
+    if unit not in _NS_PER_UNIT:
+        return None
+    return kind, int(value.view("i8")) * _NS_PER_UNIT[unit] * int(count)
+
+
 def _coerce_relative_times_from_reference(
     estimated_pre_periods: List[Any],
     reference_period: Any,
@@ -138,14 +353,37 @@ def _coerce_relative_times_from_reference(
       coercion gives the correct relative offset.
     - ``pandas.Period`` / ``pandas.Timestamp`` / ``np.datetime64``: period
       arithmetic returns an offset / ``Timedelta`` that we coerce to a
-      float via ``.n`` (for Period frequencies) or ``.days`` (for
-      Timedelta-like). The result is in units of the reference's
-      frequency for Period, days for Timestamp / datetime64 — the linear
-      γ-units scale is per-unit-of-frequency.
+      float via ``.n`` (for Period frequencies); datetime, date and
+      timedelta labels (pandas, Python or numpy) give exact elapsed days
+      from integer ticks (not floored to whole days, no nanosecond range
+      limit; timezone-aware datetimes are compared in UTC). The result is
+      in the frequency's base unit for Period (a ``2M`` grid counts months,
+      so offsets are 2, 4, 6 and the MDV is per month), elapsed days for
+      labels that arrive as ``pandas.Timestamp`` / ``pandas.Timedelta``
+      (what the producer routes yield).
     - Anything else (string period IDs, categoricals with no ordering,
       mixed types): returns ``None`` with a warning.
     """
-    # Path 1: direct float coercion (numeric scalars).
+    # Path 1: datetime / timedelta labels (pandas, Python or numpy) — exact
+    # elapsed days from integer ticks. The tick difference is exact in Python
+    # integers and has no range limit; it is then rounded once to float64
+    # days, so offsets closer than float64 resolution coincide (a nanosecond
+    # Timedelta overflows beyond ~292 years; ``Timedelta.total_seconds``
+    # drops nanoseconds; ``.days`` floors to whole days). Timezone-aware
+    # datetimes are compared in UTC: Python subtracts aware datetimes
+    # sharing a tzinfo in wall-clock time, which miscounts elapsed time
+    # across a daylight-saving change. Checked before the numeric path,
+    # which would read numpy datetime64 / timedelta64 scalars as raw ticks.
+    ref_ticks = _elapsed_ns(reference_period)
+    if ref_ticks is not None:
+        label_ticks = [_elapsed_ns(p) for p in estimated_pre_periods]
+        if all(t is not None and t[0] == ref_ticks[0] for t in label_ticks):
+            return np.asarray(
+                [(t[1] - ref_ticks[1]) / _NS_PER_DAY for t in label_ticks],  # type: ignore[index]
+                dtype=float,
+            )
+
+    # Path 2a: direct float coercion (numeric scalars).
     try:
         ref_float = float(reference_period)
         return np.asarray(
@@ -155,8 +393,8 @@ def _coerce_relative_times_from_reference(
     except (TypeError, ValueError):
         pass
 
-    # Path 2: pandas.Period / pandas.Timestamp / datetime64 — try
-    # subtraction-based offset arithmetic.
+    # Path 2b: pandas.Period labels — offset arithmetic in units of the
+    # period frequency.
     try:
         diffs = [p - reference_period for p in estimated_pre_periods]
         floats: List[float] = []
@@ -165,11 +403,6 @@ def _coerce_relative_times_from_reference(
             n_attr = getattr(d, "n", None)
             if n_attr is not None:
                 floats.append(float(n_attr))
-                continue
-            # pandas.Timedelta / numpy.timedelta64 — convert to days.
-            days_attr = getattr(d, "days", None)
-            if days_attr is not None:
-                floats.append(float(days_attr))
                 continue
             # Bare numpy.timedelta64 fallback.
             try:
@@ -601,8 +834,10 @@ class PreTrendsPowerResults(Diagnostic):
         so that ``M`` always matches the documented per-pattern contract:
 
         - ``linear`` threaded with ``relative_times`` (post PR-B Step 4):
-          ``|t|`` directly, NOT L2-normalized, so ``δ_t = M·|t|`` and the
-          reported MDV equals Roth's γ exactly.
+          the signed offsets ``t_ref - t``, NOT L2-normalized, so
+          ``δ_t = M·(t_ref - t)`` is Roth's line with ``γ = -M`` and the
+          reported MDV equals ``|γ|``. Equal to ``|t|`` when every tested
+          period precedes the reference.
         - ``linear`` without ``relative_times`` (legacy):
           ``[n_pre-1, ..., 0]`` L2-normalized.
         - ``constant`` (post PR-B R13): ``[1, ..., 1]`` directly, NOT
@@ -681,9 +916,64 @@ class PreTrendsPowerResults(Diagnostic):
         on irregular pre-period grids. The comparable level-scale scalar
         is ``mdv * max(|violation_weights|)`` (the largest pre-period
         deviation under the MDV — see ``max_abs_pre_violation``).
+        False when the MDV is NaN (a refused Wald pretest), and when it is 0:
+        the target power is then met with no violation (the test's rejection
+        rate under parallel trends is at least the target), or, for counted
+        power of declared treated units, at every violation above 0, so the
+        MDV says nothing about how small a violation the test can detect.
         """
+        if self.mdv == 0:
+            return False
         max_se = np.max(self.pre_period_ses) if len(self.pre_period_ses) > 0 else 1.0
         return bool(self.max_abs_pre_violation < 2 * max_se)
+
+    def _null_rejection_rate(self) -> float:
+        """Rejection rate with no violation: ``alpha`` for Wald, NIS power at 0.
+
+        NaN for a legacy NIS result whose weights cannot be reconstructed.
+        """
+        if self.pretest_form != "nis":
+            return float(self.alpha)
+        try:
+            return float(self.power_at(0.0))
+        except (NotImplementedError, ValueError):
+            return float("nan")
+
+    def _zero_mdv_message(self) -> str:
+        """Interpretation of an MDV of 0: the target is met with no violation.
+
+        Counted power (declared treated units) is exact and can be below the
+        target at 0 itself while meeting it at every magnitude above 0; the
+        message then says so instead.
+        """
+        if self.planned_intervals is not None:
+            null_rate = float(self.power_at(0.0))
+            if null_rate < self.target_power:
+                return (
+                    f"Target power {self.target_power:.0%} is reached for every violation "
+                    f"strictly above 0; with no violation the test rejects at rate "
+                    f"{null_rate:.3g} (counted over the placebo dates). The MDV is 0 and "
+                    "does not measure power."
+                )
+            return (
+                f"Target power {self.target_power:.0%} is met with no violation (the test "
+                f"rejects at rate {null_rate:.3g} under parallel trends, counted over the "
+                "placebo dates); the MDV is 0 and does not measure power."
+            )
+        if self.pretest_form == "nis":
+            null_rate = self._null_rejection_rate()
+            if np.isfinite(null_rate):
+                rate = f"about {null_rate:.3g}"
+            else:
+                # Legacy result whose weights cannot be reconstructed.
+                rate = f"at least {self.target_power:.3g}"
+        else:
+            rate = f"{self.alpha:.3g}"
+        return (
+            f"Target power {self.target_power:.0%} is met with no violation (the test "
+            f"rejects at rate {rate} under parallel trends); the MDV is 0 and does not "
+            "measure power."
+        )
 
     @property
     def max_abs_pre_violation(self) -> float:
@@ -733,7 +1023,9 @@ class PreTrendsPowerResults(Diagnostic):
         power just below the target (within ``_ADEQUACY_BAND``) counts as
         adequate when the tested violation is at least the MDV
         (``abs(violation_magnitude) >= mdv``). Wald power is a closed form with
-        no integration error and always uses the direct comparison.
+        no integration error and always uses the direct comparison; the Wald
+        MDV search ends on a magnitude whose power meets the target, so a
+        Wald fit at its MDV is adequate.
         Power rises with the size of the violation along its direction, so
         at or beyond the MDV the power is at least the target and a shortfall
         inside the band is treated as integration error of the NIS power: an
@@ -743,7 +1035,9 @@ class PreTrendsPowerResults(Diagnostic):
         it does everywhere outside the band. Counted planned power (declared
         treated units, ``planned_intervals`` set) always uses the direct
         comparison: it is exact, and at the MDV itself it can be below the
-        target (it reaches it on every magnitude above the MDV).
+        target (it reaches it on every magnitude above the MDV). False when
+        the power is NaN (a Wald pretest refused on a numerically singular or
+        invalid covariance).
         """
         if self.power >= self.target_power:
             return True
@@ -784,6 +1078,19 @@ class PreTrendsPowerResults(Diagnostic):
             "-" * 70,
             "Power Analysis".center(70),
             "-" * 70,
+        ]
+        refusal = _wald_refusal_reason(self.vcov) if self.pretest_form == "wald" else None
+        if refusal is not None:
+            lines.extend(
+                [
+                    f"Wald pretest undefined: {refusal};",
+                    "no power or MDV is reported.",
+                    "",
+                    "=" * 70,
+                ]
+            )
+            return "\n".join(lines)
+        lines += [
             f"{'Violation magnitude (M):':<35} {magnitude(self.violation_magnitude)}",
             f"{'Power to detect this violation:':<35} {self.power:.1%}",
             f"{'Minimum detectable violation:':<35} {magnitude(self.mdv)}",
@@ -814,6 +1121,11 @@ class PreTrendsPowerResults(Diagnostic):
                 "-" * 70,
             ]
         )
+
+        if self.mdv == 0:
+            lines.append(self._zero_mdv_message())
+            lines.extend(["", "=" * 70])
+            return "\n".join(lines)
 
         if self.power_adequate:
             lines.append(f"✓ Power ({self.power:.0%}) meets target ({self.target_power:.0%}).")
@@ -917,7 +1229,9 @@ class PreTrendsPowerResults(Diagnostic):
         Returns
         -------
         float
-            Power to detect violation of magnitude M.
+            Power to detect violation of magnitude M. NaN, with a
+            ``UserWarning``, for a Wald result whose stored covariance is
+            numerically singular or invalid.
 
         Raises
         ------
@@ -930,8 +1244,6 @@ class PreTrendsPowerResults(Diagnostic):
             ``PreTrendsPower(violation_type='custom', violation_weights=...)``
             with the new ``M`` instead.
         """
-        from scipy import stats
-
         _validate_violation_magnitude(M)
         if self.planned_intervals is not None:
             lo, hi, empty = self.planned_intervals
@@ -984,7 +1296,7 @@ class PreTrendsPowerResults(Diagnostic):
             z_alpha = float(
                 self.critical_value
                 if np.isfinite(self.critical_value)
-                else stats.norm.ppf(1 - self.alpha / 2)
+                else _two_sided_z(self.alpha)
             )
             # Centralized analytical-or-MC fallback (module-level helper).
             accept_prob = _compute_nis_acceptance_prob(M, weights, self.vcov, z_alpha)
@@ -992,13 +1304,13 @@ class PreTrendsPowerResults(Diagnostic):
 
         # Wald path (legacy default, also opt-in for new fits with
         # pretest_form='wald'). Matches the pre-PR-B numerical output.
-        try:
-            vcov_inv = np.linalg.inv(self.vcov)
-        except np.linalg.LinAlgError:
-            vcov_inv = np.linalg.pinv(self.vcov)
-        noncentrality = M**2 * (weights @ vcov_inv @ weights)
-        power = 1 - stats.ncx2.cdf(self.critical_value, df=n_pre, nc=noncentrality)
-        return float(power)
+        vcov_inv, _ = _wald_precision(self.vcov)
+        if vcov_inv is None:
+            _warn_wald_refusal(self.vcov)
+            return float("nan")
+        delta = M * weights
+        noncentrality = float(delta @ vcov_inv @ delta)
+        return _wald_power_from_nc(noncentrality, self.critical_value, n_pre, self.alpha)
 
 
 @dataclass
@@ -1030,6 +1342,11 @@ class PreTrendsPowerCurve(Diagnostic):
         units). Counted power is a step function of ``M`` that jumps at the
         dates' interval ends, so plots show the evaluated points without
         joining them.
+    refusal_reason : str, optional
+        Set when ``pretest_form='wald'`` and the pre-period covariance is
+        numerically singular or invalid: the Wald pretest is undefined,
+        ``mdv`` and ``powers`` are NaN, and this is the reason. ``None``
+        otherwise.
     """
 
     M_values: np.ndarray
@@ -1040,6 +1357,7 @@ class PreTrendsPowerCurve(Diagnostic):
     violation_type: str
     pretest_form: Literal["nis", "wald"] = "wald"
     counted: bool = False
+    refusal_reason: Optional[str] = None
 
     def __repr__(self) -> str:
         mdv = repr(float(self.mdv)) if self.counted else f"{self.mdv:.4f}"
@@ -1055,11 +1373,22 @@ class PreTrendsPowerCurve(Diagnostic):
             f"{'Pretest form:':<28} {self.pretest_form}",
             f"{'Significance level (alpha):':<28} {self.alpha}",
             f"{'Target power:':<28} {self.target_power}",
-            f"{'Minimum detectable violation:':<28} "
-            + (repr(float(self.mdv)) if self.counted else f"{self.mdv:.4f}"),
-            "-" * 60,
-            f"{'M':>12} {'Power':>10}",
         ]
+        if self.refusal_reason is not None:
+            lines.append("-" * 60)
+            lines.append(
+                f"Wald pretest undefined: {self.refusal_reason}; " "no power or MDV is reported."
+            )
+            lines.append("=" * 60)
+            return "\n".join(lines)
+        lines.extend(
+            [
+                f"{'Minimum detectable violation:':<28} "
+                + (repr(float(self.mdv)) if self.counted else f"{self.mdv:.4f}"),
+                "-" * 60,
+                f"{'M':>12} {'Power':>10}",
+            ]
+        )
         # Counted thresholds are exact: print magnitudes without rounding
         # a small one to zero.
         m_spec = ">12.6g" if self.counted else ">12.4f"
@@ -1212,10 +1541,13 @@ class PreTrendsPower(BaseEstimator):
           both the paper's primary analysis and the R ``pretrends`` package.
         - ``'wald'``: Noncentral chi-squared on the quadratic form
           ``δ' Σ_22^{-1} δ`` (the shipped behavior prior to PR-B 2026-05-17).
-          Retained as a paper-supported alternative under Propositions 1+3+4
-          (Wald acceptance region is a convex ellipsoid, so all four
-          propositions apply). Use this for backwards-compat with shipped
-          numerical baselines.
+          Retained as a paper-supported alternative under Propositions 1, 3
+          and 4 (the Wald acceptance region is a convex ellipsoid).
+          Proposition 2 (bias amplification under a monotone pre-trend) is
+          stated for the NIS box under Assumption 1 and is not claimed here. Use this for backwards-compat with shipped
+          numerical baselines. A numerically singular or invalid pre-period
+          covariance is refused: power and MDV are NaN with a ``UserWarning``
+          (no valid Wald pretest exists; ``'nis'`` stays defined).
 
     Examples
     --------
@@ -1309,9 +1641,10 @@ class PreTrendsPower(BaseEstimator):
             (e.g., ``[-3, -2, -1]`` for a regular grid, ``[-5, -3, -1]``
             for an irregular grid, ``[-3, -2]`` for an anticipation-shifted
             grid with ``anticipation=1``). When provided AND
-            ``violation_type='linear'``, weights are set to ``|t|`` directly
-            with NO L2 normalization, so ``δ_t = M * |t|`` and the reported
-            MDV is in Roth's γ units (δ_t = γ·t convention). When None,
+            ``violation_type='linear'``, weights are the signed offsets
+            ``-t`` (= ``t_ref - t``, reference at 0) with NO L2
+            normalization, so ``δ_t = M * (t_ref - t)`` and the reported
+            MDV is in Roth's γ units (δ_t = γ·t convention, ``γ = -M``). When None,
             falls back to the legacy count-based ``[n_pre-1, ..., 1, 0] /
             ||·||_2`` direction (preserves the pre-PR-B shipped behavior
             for callers that bypass ``fit()`` and call this helper
@@ -1324,9 +1657,9 @@ class PreTrendsPower(BaseEstimator):
             conventions chosen so the magnitude `M` matches what
             ``REGISTRY.md`` documents for the pattern:
 
-            - ``'linear'`` with ``relative_times``: ``|t|`` directly,
-              NOT L2-normalized (so ``δ_t = M * |t|`` and the reported
-              MDV is in Roth's γ units). PR-B Step 4.
+            - ``'linear'`` with ``relative_times``: ``t_ref - t`` (signed),
+              NOT L2-normalized (so ``δ_t = M * (t_ref - t)`` and the
+              reported MDV is ``|γ|`` in Roth's units).
             - ``'linear'`` without ``relative_times`` (legacy): the
               count-based ``[n_pre-1, ..., 0]`` direction, L2-normalized
               to unit norm (preserves pre-PR-B shipped behavior).
@@ -1355,22 +1688,23 @@ class PreTrendsPower(BaseEstimator):
             weights = self.violation_weights.copy()
         elif self.violation_type == "linear":
             if relative_times is not None:
-                # Roth (2022) δ_t = γ · t convention. Use |t| because
-                # pre-period labels are negative; the resulting violation
-                # vector δ_pre = M * |t| satisfies M = γ exactly.
-                # NO L2 normalization — keep the γ-unit scale so the
+                # Roth (2022) line δ_t = γ · t with the reference at t = 0.
+                # Weights are the SIGNED offsets t_ref - t (= -t), so
+                # δ_pre = M * (t_ref - t) is a line through the reference
+                # with γ = -M; power and MDV depend on |γ| only. When every
+                # tested period precedes the reference (every route's
+                # default) the weights equal |t|; with periods on both sides
+                # of an interior reference, |t| would describe a V, not a
+                # line. NO L2 normalization — keep the γ-unit scale so the
                 # reported MDV is in Roth's γ units on irregular and
                 # anticipation-shifted grids. Early return; skip the
-                # normalize-at-end block below. See PR-A REGISTRY ##
-                # PreTrendsPower "Note (deviation — linear violation
-                # pattern)" — PR-B Step 4 resolves the deviation when
-                # relative_times is threaded through.
+                # normalize-at-end block below.
                 if len(relative_times) != n_pre:
                     raise ValueError(
                         f"relative_times has length {len(relative_times)}, "
                         f"but there are {n_pre} pre-periods"
                     )
-                return np.abs(np.asarray(relative_times)).astype(float)
+                return -np.asarray(relative_times, dtype=float)
             # Backwards-compatible fallback (no relative_times threaded):
             # legacy count-based [n_pre-1, ..., 1, 0] / ||·||_2 direction.
             # Used by callers that bypass fit() (e.g., direct
@@ -1623,7 +1957,7 @@ class PreTrendsPower(BaseEstimator):
                 # Roth's linear violation is defined relative to the
                 # NORMALIZED ZERO (his omitted period is labeled t=0):
                 # delta must vanish at the omitted reference, so relative
-                # times are measured FROM it - |t - t_ref| - not from
+                # times are measured FROM it - t - t_ref - not from
                 # treatment (the _coerce_relative_times_from_reference
                 # precedent).
                 # Universal fits carry the anchor as the singleton
@@ -1844,21 +2178,31 @@ class PreTrendsPower(BaseEstimator):
             # chronology before effects/weights/VCV construction -
             # positional alternatives (last_period, custom weights)
             # must target the chronological grid, not argument order.
-            requested = list(pre_periods)
-            if len(set(requested)) != len(requested):
+            from diff_diff.results_base import (
+                _calendar_match_key,
+                _canonical_calendar_label,
+            )
+
+            # Matched by exact period (``_calendar_match_key``): numpy
+            # selectors and aware timestamps in another zone compare equal
+            # to the stored labels but can hash differently.
+            requested = [_canonical_calendar_label(t) for t in pre_periods]
+            req_keys = [_calendar_match_key(t) for t in requested]
+            if len(set(req_keys)) != len(req_keys):
                 raise ValueError(
                     f"Requested pre_periods contain duplicate labels "
                     f"({requested}); the pre-period selection is ambiguous."
                 )
-            missing = [t for t in requested if t not in eligible_pre]
+            elig_keys = {_calendar_match_key(p) for p in eligible_pre}
+            missing = [t for t, k in zip(requested, req_keys) if k not in elig_keys]
             if missing:
                 raise ValueError(
                     f"Requested pre_periods {missing} are not eligible "
                     f"pre-treatment periods on this event-study surface "
                     f"(eligible: {eligible_pre})."
                 )
-            _req = set(requested)
-            estimated_pre_periods = [p for p in eligible_pre if p in _req]
+            _req = set(req_keys)
+            estimated_pre_periods = [p for p in eligible_pre if _calendar_match_key(p) in _req]
         else:
             estimated_pre_periods = eligible_pre
 
@@ -1875,8 +2219,9 @@ class PreTrendsPower(BaseEstimator):
 
         # Hardened extraction shared with the relative container route:
         # duplicate or incomplete vcov_index fails loud, the sub-block
-        # passes _validate_vcov_subblock (PreTrendsPower keeps its
-        # documented singular handling), and the diagonal fallback is
+        # passes _validate_vcov_subblock (allow_singular=True: NIS keeps its
+        # documented singular handling; the Wald form refuses a numerically
+        # singular block in _wald_precision), and the diagonal fallback is
         # reserved for a vcov-less container.
         vcov, covariance_source = _extract_container_vcov_subblock(
             surface, estimated_pre_periods, ses
@@ -2106,15 +2451,25 @@ class PreTrendsPower(BaseEstimator):
         # pre-period on this surface, and effects/SEs/VCV subset to
         # exactly that (sorted) set.
         if pre_periods is not None:
-            requested = sorted(pre_periods)
-            missing = [t for t in requested if t not in pre_list]
+            from diff_diff.results_base import (
+                _calendar_match_key,
+                _canonical_calendar_label,
+            )
+
+            # Matched by exact period (``_calendar_match_key``): numpy
+            # selectors and aware timestamps in another zone compare equal
+            # to the stored labels but can hash differently.
+            requested = sorted(_canonical_calendar_label(t) for t in pre_periods)
+            _pre_keys = {_calendar_match_key(t) for t in pre_list}
+            missing = [t for t in requested if _calendar_match_key(t) not in _pre_keys]
             if missing:
                 raise ValueError(
                     f"Requested pre_periods {missing} are not eligible "
                     f"pre-treatment periods on this event-study surface "
                     f"(eligible: {pre_list})."
                 )
-            sel = [i for i, t in enumerate(pre_list) if t in set(requested)]
+            _req_keys = {_calendar_match_key(t) for t in requested}
+            sel = [i for i, t in enumerate(pre_list) if _calendar_match_key(t) in _req_keys]
             pre_list = [pre_list[i] for i in sel]
             effects = effects[sel]
             ses = ses[sel]
@@ -2197,24 +2552,21 @@ class PreTrendsPower(BaseEstimator):
         # Violation vector: delta = M * weights
         delta = M * weights
 
-        # Non-centrality parameter for chi-squared test
-        # lambda = delta' * V^{-1} * delta
-        try:
-            vcov_inv = np.linalg.inv(vcov)
-            noncentrality = delta @ vcov_inv @ delta
-        except np.linalg.LinAlgError:
-            # Singular matrix - use pseudo-inverse
-            vcov_inv = np.linalg.pinv(vcov)
-            noncentrality = delta @ vcov_inv @ delta
+        # Critical value from chi-squared distribution (``isf`` stays finite
+        # for alpha below 1e-16, where ``ppf(1 - alpha)`` is inf).
+        critical_value = float(stats.chi2.isf(self.alpha, df=n_pre))
 
-        # Critical value from chi-squared distribution
-        critical_value = stats.chi2.ppf(1 - self.alpha, df=n_pre)
+        # Non-centrality parameter lambda = delta' V^{-1} delta. A numerically
+        # singular or invalid covariance has no valid Wald pretest: return NaN
+        # (the public entry points warn once; see _wald_precision).
+        vcov_inv, _ = _wald_precision(vcov)
+        if vcov_inv is None:
+            nan = float("nan")
+            return nan, nan, nan, critical_value
+        noncentrality = float(delta @ vcov_inv @ delta)
 
-        # Power = P(chi2_nc > critical_value) where chi2_nc is non-central chi2
-        if noncentrality > 0:
-            power = 1 - stats.ncx2.cdf(critical_value, df=n_pre, nc=noncentrality)
-        else:
-            power = self.alpha  # Size under null
+        # Power = P(chi2_nc > critical_value); exactly alpha with no violation.
+        power = _wald_power_from_nc(noncentrality, critical_value, n_pre, self.alpha)
 
         # Expected test statistic under H1
         test_stat = n_pre + noncentrality  # Mean of non-central chi2
@@ -2252,7 +2604,7 @@ class PreTrendsPower(BaseEstimator):
         M : float
             Violation magnitude.
         weights : np.ndarray
-            Violation pattern (Linear: ``|t|`` directly when fit() threads
+            Violation pattern (Linear: ``t_ref - t`` directly when fit() threads
             ``relative_times``; constant / last_period / custom: unit-normalized).
         vcov : np.ndarray
             Variance-covariance matrix Sigma_22 of the pre-period coefficients.
@@ -2273,7 +2625,7 @@ class PreTrendsPower(BaseEstimator):
             ``z_{1-alpha/2}``, the per-period normal critical value used
             to define ``B_NIS(Sigma)``.
         """
-        z_alpha = float(stats.norm.ppf(1 - self.alpha / 2))
+        z_alpha = _two_sided_z(self.alpha)
         # Centralized analytical-or-MC fallback (module-level helper);
         # handles both exception and non-finite-CDF cases.
         accept_prob = _compute_nis_acceptance_prob(M, weights, vcov, z_alpha)
@@ -2319,54 +2671,67 @@ class PreTrendsPower(BaseEstimator):
         """
         n_pre = len(weights)
 
-        # Critical value
-        critical_value = stats.chi2.ppf(1 - self.alpha, df=n_pre)
+        # A numerically singular or invalid covariance has no valid Wald
+        # pretest: NaN, checked before the search can return inf.
+        vcov_inv, _ = _wald_precision(vcov)
+        if vcov_inv is None:
+            return float("nan")
 
-        # Find non-centrality parameter for target power
-        # We need: P(ncx2 > critical_value) = target_power
-        # Use inverse: find lambda such that ncx2.cdf(cv, df, lambda) = 1 - target_power
+        # With no violation the Wald test rejects at rate alpha, so a target
+        # power at or below alpha is met at M = 0 (full-rank covariance,
+        # checked above).
+        if self.target_power <= self.alpha:
+            return 0.0
 
-        def power_minus_target(nc):
-            if nc <= 0:
-                return self.alpha - self.target_power
-            return stats.ncx2.sf(critical_value, df=n_pre, nc=nc) - self.target_power
+        # Critical value (``isf``: finite at tiny alpha, see _compute_power_wald)
+        critical_value = float(stats.chi2.isf(self.alpha, df=n_pre))
 
-        # Binary search for non-centrality parameter
-        # Start with bounds
-        nc_low, nc_high = 0, 1
-
-        # Expand upper bound until power exceeds target
-        while power_minus_target(nc_high) < 0 and nc_high < 1000:
-            nc_high *= 2
-
-        if nc_high >= 1000:
-            # Target power not achievable - return inf
+        # nc = delta' V^{-1} delta = M^2 * w' V^{-1} w
+        w_Vinv_w = float(weights @ vcov_inv @ weights)
+        if not w_Vinv_w > 0:
+            # All-zero weights: no violation direction, power stays at alpha.
             return np.inf
 
-        # Binary search
-        try:
-            result = optimize.brentq(power_minus_target, nc_low, nc_high)
-            target_nc = result
-        except ValueError:
-            # Fallback: use approximate formula
-            # For chi2, power ≈ Phi(sqrt(2*nc) - sqrt(2*cv))
-            # Solving: sqrt(2*nc) = z_power + sqrt(2*cv)
-            z_power = stats.norm.ppf(self.target_power)
-            target_nc = 0.5 * (z_power + np.sqrt(2 * critical_value)) ** 2
+        def power_minus_target(nc: float) -> float:
+            return _wald_power_from_nc(nc, critical_value, n_pre, self.alpha) - self.target_power
 
-        # Convert non-centrality to M
-        # nc = delta' * V^{-1} * delta = M^2 * w' * V^{-1} * w
+        # Bracket the noncentrality: double the upper end, evaluating each
+        # endpoint, until power there reaches the target. At a finite cutoff
+        # power tends to 1, so only a target out of reach by 2**40 is inf.
+        nc_high = 1.0
+        while power_minus_target(nc_high) < 0:
+            if nc_high >= 2.0**40:
+                return np.inf
+            nc_high *= 2.0
         try:
-            vcov_inv = np.linalg.inv(vcov)
-            w_Vinv_w = weights @ vcov_inv @ weights
-        except np.linalg.LinAlgError:
-            vcov_inv = np.linalg.pinv(vcov)
-            w_Vinv_w = weights @ vcov_inv @ weights
+            target_nc = float(optimize.brentq(power_minus_target, 0.0, nc_high))
+        except (ValueError, RuntimeError):
+            # f(0) < 0 <= f(nc_high) holds by construction; bisect.
+            lo, hi = 0.0, nc_high
+            for _ in range(200):
+                mid = 0.5 * (lo + hi)
+                if power_minus_target(mid) < 0:
+                    lo = mid
+                else:
+                    hi = mid
+            target_nc = hi
 
-        if w_Vinv_w > 0:
-            mdv = np.sqrt(target_nc / w_Vinv_w)
-        else:
-            mdv = np.inf
+        # Convert to M, then make sure the reported MDV meets the target with
+        # the same power computation fit() uses: brentq's absolute tolerance
+        # can leave the root a hair short. Step up from one ulp, doubling, so
+        # the loop ends (power at sqrt(nc_high / wPw) meets the target).
+        mdv = float(np.sqrt(target_nc / w_Vinv_w))
+
+        def power_at_m(m: float) -> float:
+            delta = m * weights
+            return _wald_power_from_nc(
+                float(delta @ vcov_inv @ delta), critical_value, n_pre, self.alpha
+            )
+
+        step = float(np.spacing(mdv)) if mdv > 0 else float(np.finfo(float).tiny)
+        while power_at_m(mdv) < self.target_power:
+            mdv += step
+            step *= 2.0
 
         return mdv
 
@@ -2506,6 +2871,14 @@ class PreTrendsPower(BaseEstimator):
         -------
         PreTrendsPowerResults
             Power analysis results including power and MDV.
+
+        Warns
+        -----
+        UserWarning
+            With ``pretest_form='wald'``, when the pre-period covariance is
+            numerically singular (smallest correlation eigenvalue below
+            ``sqrt(eps)``, e.g. fewer clusters than tested coefficients) or
+            invalid: the Wald pretest is undefined and power and MDV are NaN.
         """
         if M is not None:
             _validate_violation_magnitude(M)
@@ -2581,6 +2954,11 @@ class PreTrendsPower(BaseEstimator):
             if not agrees:
                 raise ValueError(_planned_withheld_message(tested, counted, expected, n_draws))
 
+        # A Wald pretest on a numerically singular or invalid covariance is
+        # undefined: warn once here; MDV and power below come back NaN.
+        if self.pretest_form == "wald":
+            _warn_wald_refusal(vcov)
+
         # Compute MDV (dispatches on self.pretest_form)
         mdv = self._compute_mdv(weights, vcov)
 
@@ -2638,6 +3016,14 @@ class PreTrendsPower(BaseEstimator):
         -------
         float
             Power to detect violation of magnitude M.
+
+        Warns
+        -----
+        UserWarning
+            With ``pretest_form='wald'``, when the pre-period covariance is
+            numerically singular (smallest correlation eigenvalue below
+            ``sqrt(eps)``, e.g. fewer clusters than tested coefficients) or
+            invalid: the Wald pretest is undefined and power and MDV are NaN.
         """
         result = self.fit(results, M=M, pre_periods=pre_periods)
         return result.power
@@ -2657,8 +3043,13 @@ class PreTrendsPower(BaseEstimator):
         results : results object
             Event study results, or a design-stage input (see :meth:`fit`).
         M_grid : list of float, optional
-            Specific violation magnitudes to evaluate. If None, creates
-            automatic grid from 0 to 2.5 * MDV.
+            Specific violation magnitudes to evaluate. If None, creates an
+            automatic grid from 0 to ``2.5 * MDV``. When the MDV is 0 (the
+            target power is met with no violation), infinite or NaN, the grid
+            runs to ``2.5`` times the MDV at the conventional 0.80 target;
+            when that is not finite and positive either, to ``2.5 *
+            (z_{1-alpha/2} + z_{0.80})`` times the smallest ``se_t / |w_t|``,
+            and with all-zero weights to ``10 * max(ses)``.
         n_points : int, default=50
             Number of points in automatic grid.
         pre_periods : list of int, optional
@@ -2667,7 +3058,16 @@ class PreTrendsPower(BaseEstimator):
         Returns
         -------
         PreTrendsPowerCurve
-            Power curve data with plot method.
+            Power curve data with plot method. A refused Wald pretest gives
+            NaN powers and MDV and sets ``refusal_reason``.
+
+        Warns
+        -----
+        UserWarning
+            With ``pretest_form='wald'``, when the pre-period covariance is
+            numerically singular (smallest correlation eigenvalue below
+            ``sqrt(eps)``, e.g. fewer clusters than tested coefficients) or
+            invalid: the Wald pretest is undefined and power and MDV are NaN.
         """
         results = _resolve_planned_input(results)
         counted = self._counted_guard(results)
@@ -2684,7 +3084,14 @@ class PreTrendsPower(BaseEstimator):
             lo, hi, empty = self._counted_intervals(results, pre_periods, weights, n_pre)
             mdv = _counted_mdv(lo, hi, empty, self.target_power)
             if M_grid is None:
-                max_M = 2.5 * mdv if np.isfinite(mdv) and mdv > 0 else 10 * np.max(ses)
+                # Same rule as the formula paths: 2.5 * MDV, else 2.5 * the
+                # counted MDV at the conventional 0.80 target, else
+                # 10 * max(ses).
+                max_M = 10 * np.max(ses)
+                for candidate in (mdv, _counted_mdv(lo, hi, empty, 0.80)):
+                    if np.isfinite(candidate) and candidate > 0:
+                        max_M = 2.5 * candidate
+                        break
                 grid = np.linspace(0, max_M, n_points)
             else:
                 _validate_violation_magnitude(M_grid)
@@ -2707,20 +3114,46 @@ class PreTrendsPower(BaseEstimator):
             if not agrees:
                 raise ValueError(_planned_withheld_message(tested, counted, expected, n_draws))
 
+        refusal_reason = None
+        if self.pretest_form == "wald":
+            refusal_reason = _warn_wald_refusal(vcov)
+
         # Compute MDV
         mdv = self._compute_mdv(weights, vcov)
 
         # Create M grid if not provided
         if M_grid is None:
-            max_M = 2.5 * mdv if np.isfinite(mdv) else 10 * np.max(ses)
+            max_M = self._curve_endpoint(mdv, weights, ses, vcov)
             M_grid = np.linspace(0, max_M, n_points)
         else:
             _validate_violation_magnitude(M_grid)
             M_grid = np.asarray(M_grid)
 
-        # Compute power at each M
+        # Compute power at each M (a refused Wald pretest has none)
         assert M_grid is not None
-        powers = np.array([self._compute_power(M, weights, vcov)[0] for M in M_grid])
+        if refusal_reason is not None:
+            powers = np.full(len(M_grid), np.nan)
+        elif self.pretest_form == "wald":
+            # One covariance inspection for the whole grid; each point uses
+            # the same arithmetic as _compute_power_wald.
+            precision, _ = _wald_precision(vcov)
+            if precision is None:
+                powers = np.full(len(M_grid), np.nan)
+            else:
+                cv = float(stats.chi2.isf(self.alpha, df=n_pre))
+                powers = np.array(
+                    [
+                        _wald_power_from_nc(
+                            float((M * weights) @ precision @ (M * weights)),
+                            cv,
+                            n_pre,
+                            self.alpha,
+                        )
+                        for M in M_grid
+                    ]
+                )
+        else:
+            powers = np.array([self._compute_power(M, weights, vcov)[0] for M in M_grid])
 
         return PreTrendsPowerCurve(
             M_values=M_grid,
@@ -2730,6 +3163,7 @@ class PreTrendsPower(BaseEstimator):
             target_power=self.target_power,
             violation_type=self.violation_type,
             pretest_form=self.pretest_form,
+            refusal_reason=refusal_reason,
         )
 
     def _counted_guard(self, results: Any) -> bool:
@@ -2794,6 +3228,39 @@ class PreTrendsPower(BaseEstimator):
         return _acceptance_intervals(
             record["ci_lower"][:, columns], record["ci_upper"][:, columns], weights
         )
+
+    def _curve_endpoint(
+        self, mdv: float, weights: np.ndarray, ses: np.ndarray, vcov: np.ndarray
+    ) -> float:
+        """Upper end of the automatic power-curve grid, in the violation's units.
+
+        The first finite positive value of: ``2.5 * mdv``; ``2.5`` times the MDV
+        at the conventional 0.80 target (same form, alpha and weights), for a
+        zero, infinite or NaN MDV; ``2.5 * (z_{1-alpha/2} + z_{0.80})`` times
+        the smallest ``se_t / |w_t|`` over the nonzero weights (about the
+        80%-power violation of the most informative pre-period on its own).
+        ``10 * max(ses)`` is the last resort (all-zero weights).
+        """
+
+        def usable(value: float) -> bool:
+            return bool(np.isfinite(value) and value > 0)
+
+        if usable(2.5 * mdv):
+            return float(2.5 * mdv)
+        if self.target_power != 0.80:
+            ref = type(self)(**{**self.get_params(), "power": 0.80})
+            mdv_ref = ref._compute_mdv(weights, vcov)
+            if usable(2.5 * mdv_ref):
+                return float(2.5 * mdv_ref)
+        w = np.abs(np.asarray(weights, dtype=float))
+        se = np.asarray(ses, dtype=float)
+        nonzero = w > 0
+        if np.any(nonzero):
+            per_se = float(np.min(se[nonzero] / w[nonzero]))
+            endpoint = 2.5 * (_two_sided_z(self.alpha) + float(stats.norm.isf(0.20))) * per_se
+            if usable(endpoint):
+                return float(endpoint)
+        return float(10 * np.max(ses))
 
     def _planned_pretest_check(
         self, surface: Any, tested: List[Any], weights: np.ndarray, vcov: np.ndarray
@@ -3026,6 +3493,39 @@ class PreTrendsPower(BaseEstimator):
 
         max_pre_se = np.max(pt_results.pre_period_ses)
 
+        refusal = _wald_refusal_reason(pt_results.vcov) if self.pretest_form == "wald" else None
+        if refusal is not None:
+            return {
+                "mdv": mdv,
+                "max_abs_pre_violation": float(max_abs_pre_violation),
+                "max_pre_se": max_pre_se,
+                "mdv_in_ses": float("nan"),
+                "interpretation": (
+                    f"Wald pretest undefined: {refusal}; no MDV is reported.\n"
+                    "  Test fewer pre-periods, use more clusters, or use "
+                    "pretest_form='nis' for pre-trend power."
+                ),
+            }
+
+        if mdv == 0:
+            return {
+                "mdv": mdv,
+                "max_abs_pre_violation": float(max_abs_pre_violation),
+                "max_pre_se": max_pre_se,
+                "mdv_in_ses": float("nan"),
+                "interpretation": (
+                    "Minimum Detectable Violation (MDV): 0\n"
+                    f"{pt_results._zero_mdv_message()}"
+                    + (
+                        "\n  Use the conventional target power (0.80) to judge sensitivity."
+                        if self.target_power < 0.80
+                        and pt_results._null_rejection_rate() < 0.80
+                        and np.any(np.asarray(pt_results.violation_weights) != 0)
+                        else ""
+                    )
+                ),
+            }
+
         interpretation = []
         interpretation.append(f"Minimum Detectable Violation (MDV): {mdv:.4f}")
         interpretation.append(f"Max pre-period level deviation at MDV: {max_abs_pre_violation:.4f}")
@@ -3063,6 +3563,41 @@ class PreTrendsPower(BaseEstimator):
             ),
             "interpretation": "\n".join(interpretation),
         }
+
+
+# Target power of the benchmark DiagnosticReport / BusinessReport tier on:
+# the tier table promises "80% power to detect a violation of magnitude M".
+_TIER_TARGET_POWER = 0.80
+
+
+def _benchmark_mdv(obj: Any, fallback_alpha: float) -> Tuple[Optional[float], Optional[str]]:
+    """MDV at the 0.80 tier target for a stored pre-trends power result.
+
+    Recomputed from the result's own pretest form, ``alpha``, violation
+    weights and pre-period covariance, so a result fitted at another target
+    power is tiered on the same benchmark as the default report path.
+    ``alpha`` falls back to ``fallback_alpha`` (the report's) and
+    ``pretest_form`` to ``"wald"`` (the dataclass default) when the object
+    does not carry them. Returns ``(mdv, None)``, or ``(None, reason)`` when
+    the benchmark cannot be recomputed (missing weights or covariance, or
+    any error); it never raises.
+    """
+    weights = getattr(obj, "violation_weights", None)
+    if weights is None:
+        return None, "benchmark not recomputable: violation_weights missing"
+    vcov = getattr(obj, "vcov", None)
+    if vcov is None:
+        return None, "benchmark not recomputable: vcov missing"
+    alpha = getattr(obj, "alpha", None)
+    if alpha is None:
+        alpha = fallback_alpha
+    form = getattr(obj, "pretest_form", None) or "wald"
+    try:
+        est = PreTrendsPower(alpha=float(alpha), power=_TIER_TARGET_POWER, pretest_form=form)
+        mdv = est._compute_mdv(np.asarray(weights, dtype=float), np.asarray(vcov, dtype=float))
+    except Exception as exc:  # noqa: BLE001 - reported, never raised into a report
+        return None, f"benchmark not recomputable: {type(exc).__name__}: {exc}"
+    return float(mdv), None
 
 
 # =============================================================================

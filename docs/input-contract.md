@@ -52,6 +52,20 @@ IC-10 to IC-14 apply to fit paths that do arithmetic on time or cohort labels (`
 event-time horizons, an `anticipation` window). A path that only sorts labels and matches
 them against periods the caller names, such as the event-study mode of
 `TwoWayFixedEffects`, keeps its existing support for integer, date and string labels.
+A temporal time column on such a path is guaranteed when it is a native `datetime64`
+column (timezone-naive or timezone-aware) or a `timedelta64` column. Its named periods
+(`reference_period`, `post_periods`, `PreTrendsPower` `pre_periods`) are guaranteed
+when they are pandas `Timestamp` / `Timedelta` values, Python `datetime` / `timedelta`
+values, or (for a timezone-naive `datetime64` or a `timedelta64` column) numpy values at
+the column's own resolution (for example from `df[time].unique()`). A temporal selector
+that matches no observed period is refused. Out of contract: numpy `datetime64`
+selectors for a timezone-aware column (numpy datetimes carry no time zone; pass pandas
+`Timestamp` values); an `object` column of Python `datetime` / `timedelta` values or of
+values in more than one time zone (convert it first, for example with
+`pd.to_datetime(col, utc=True)`); labels outside the pandas `Timestamp` range of the
+installed pandas; numpy selectors in other units (a unit multiplier such as `2h`, or a
+unit finer than a nanosecond); and dependency combinations pandas itself does not
+handle (see `docs/dev-status.md`).
 
 `LWDiD` documents its own cohort and time-label convention in REGISTRY.md; IC-12 and
 IC-15 do not apply to it.

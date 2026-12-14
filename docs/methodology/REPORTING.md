@@ -484,13 +484,18 @@ what is reconciled.
   `SpilloverDiDResults`, `StackedDiDResults`, `EfficientDiDResults`,
   `TripleDifferenceResults` (staggered design), `WooldridgeDiDResults`,
   `ChaisemartinDHaultfoeuilleResults`) do not yet have a power
-  adapter and therefore render the `no_detected_violation` tier as
-  `underpowered` with the fallback reason recorded in
+  adapter: the `no_detected_violation` summaries say pre-trends power
+  was not assessed (no tier), with the fallback reason recorded in
   `schema["pre_trends"]["power_reason"]` (plain-English explanation)
   while `schema["pre_trends"]["power_status"]` carries the
   machine-readable enum (`"ran"` / `"skipped"` / `"error"` /
-  `"not_applicable"`). BusinessReport then reads
-  `mdv_share_of_att = max_abs_pre_violation / abs(att)` and selects a tier.
+  `"not_applicable"`). A precomputed `pretest_form="wald"` result whose
+  stored pre-period covariance is numerically singular or invalid (the
+  Wald pretest is undefined; power and MDV are NaN) is `"skipped"`, with
+  the refusal as the reason. BusinessReport then reads
+  `mdv_share_of_att = tier_max_abs_pre_violation / abs(att)` and selects a
+  tier (at target power 0.80, `tier_max_abs_pre_violation` equals
+  `max_abs_pre_violation`).
   The numerator is the **level-scale max pre-period violation under the
   MDV**, computed as `mdv * max(|violation_weights|)` — NOT the raw `mdv`
   scalar. Post PR-B Step 4, raw `mdv` for `violation_type='linear'` is in
@@ -512,10 +517,79 @@ what is reconciled.
     power &mdash; a non-rejection does not prove the assumption. See
     the HonestDiD sensitivity analysis below for a more reliable
     signal."
-  - Power analysis not runnable &rarr; fall back to `underpowered`
-    phrasing; the fallback reason is recorded in
-    `schema["pre_trends"]["power_reason"]` (plain-English explanation;
-    `power_status` carries the enum).
+  - Power analysis not runnable (or its 80%-power benchmark not
+    recomputable) &rarr; tier `unknown`, and the summaries say pre-trends
+    power was not assessed, with the same caution that a non-rejection
+    does not prove the assumption (before 2026-12 they used the
+    limited-power sentence, a power judgment nothing had measured); the
+    fallback reason is recorded in `schema["pre_trends"]["power_reason"]`
+    (plain-English explanation; `power_status` carries the enum). A
+    benchmark that cannot be recomputed is reported in `tier_reason` (code
+    `not_recomputable`), and the summaries say the 80% benchmark could not
+    be recomputed. When the benchmark is computed but the effect estimate
+    is zero or not finite, the tier is `unknown` and the summaries give the
+    80%-power MDV and say power relative to the effect is not defined.
+
+  **The tier is computed on an 80%-power benchmark.** The phrasing above
+  promises "80% power", so the MDV the tier uses is the MDV at target power
+  0.80 for the result's own pretest form, `alpha`, violation weights and
+  covariance. The default path fits at 0.80. A precomputed result at
+  another target power is recomputed at 0.80 (a result at 0.80 is its own
+  benchmark); before 2026-12 it was tiered on its own MDV, so a result at
+  target 0.05, whose MDV is 0, read `well_powered`. The tier is `unknown`
+  (never `well_powered`: a zero benchmark gets its own sentence, a
+  non-finite one the limited-power sentence, an unrecomputable one the
+  "power was not assessed" sentence) when the
+  benchmark is 0 (the pretest rejects at least 80% of the time with no
+  violation, for example the NIS test on 20 nearly independent pre-periods
+  at `alpha = 0.10`; `mdv_share_of_att` is then None and the summaries say
+  the benchmark test, its pre-period count and `alpha` cannot be summarized
+  by an MDV), not finite (no violation along the tested direction reaches
+  80%), or not recomputable (a result without weights or covariance). Every
+  `ran` section carries `tier_target_power` (0.80), `tier_mdv`,
+  `tier_max_abs_pre_violation`, `tier_pretest_form`, `tier_alpha`,
+  `tier_n_pre_periods` (the benchmark test's coefficient count),
+  `tier_reason_code` (None, `"zero_benchmark"`, `"benchmark_not_finite"`,
+  `"not_recomputable"` or `"varying_base"`; renderers branch on it) and `tier_reason`
+  (plain-English, None unless the tier is `unknown` for one of those
+  reasons); `mdv`, `max_abs_pre_violation`, `target_power` and the power
+  fields still describe the requested result. The power tier gets its own
+  sentence, after the verdict sentence, naming the benchmark's test and
+  reference distribution, pre-period count, `alpha` and violation shape
+  ("Pre-trends power is measured on the NIS box test (normal cutoffs) on 5
+  pre-periods at alpha 0.05 against a linear violation: that test is
+  well-powered ..."; a Wald benchmark is the "joint Wald test (chi-square
+  reference)"), and any detection claim is limited to that test. A
+  survey-design verdict names its own reference ("joint p = 0.42, F
+  reference with 8 denominator df", in both summaries and BusinessReport's
+  full-report verdict line): with two leads, alpha 0.05 and 8
+  denominator df the rejection cutoff on the Wald-statistic scale is 8.92,
+  against 5.99 for the chi-square benchmark. On a varying-base CallawaySantAnna /
+  DMLDiD fit (or a container from one; `tier_varying_base` true) the
+  pre-period coefficients are consecutive-period comparisons, so every
+  violation shape is a shift in those comparisons, not a level violation
+  comparable with the effect: a linear outcome trend shifts each comparison
+  by the slope times its observed gap, and a level gap that closes at the
+  reference moves only the last comparison. The tier is therefore
+  `unknown` (`tier_reason_code="varying_base"`, no `mdv_share_of_att`) for
+  every shape; the summaries say power is not tiered (and, at an
+  80%-power MDV of 0, that the benchmark test rejects at least 80% of the
+  time with no violation) and point to `base_period='universal'` where the
+  design supports it and every cohort shares one reference event time.
+  BusinessReport's full report labels the MDV as a magnitude along the
+  violation pattern and its largest pre-period value as a shift in
+  consecutive-period comparisons. Restoring a tier needs
+  a methodology derivation (tracked in `DEFERRED.md`). The default path's
+  benchmark is the NIS test, while the displayed pre-trends p-value is
+  typically the joint Wald test, and a precomputed result can use another
+  `alpha` or set of pre-periods. BusinessReport lifts
+  `target_power` and every `tier_*` key into `schema["pre_trends"]`, and
+  when the target is not 0.80 `full_report()` labels the requested MDV
+  with its target and also prints the 80%-power benchmark MDV and its max
+  pre-period level deviation, which determine the tier (on a varying-base
+  fit, where no tier is given, they are labelled as a magnitude along the
+  violation pattern and the largest absolute shift in consecutive-period
+  comparisons).
 
   Rationale: always-hedging phrasing under-sells well-designed
   studies; always-confident phrasing over-sells underpowered ones.
@@ -686,6 +760,19 @@ what is reconciled.
   The v3.2 CHANGELOG marks both schemas experimental so users do not
   anchor tooling on them prematurely; a formal deprecation policy will
   land within two subsequent PRs.
+
+- **Note:** No schema-version bump for the pre-trends power tier on the
+  80%-power benchmark (2026-12). The `tier_*` keys are new nested keys
+  (additive), and `tier` keeps its vocabulary (`unknown` was already a
+  value). A given result can move between existing tier values because a
+  mis-tier is fixed, as with any methodology fix; that differs from the
+  "value changes in an existing string field are renames" precedent below,
+  which covers a change in the vocabulary a field emits. `mdv_share_of_att`
+  keeps its type (float or None) and, on every default-path section, its
+  meaning; its value changes for a precomputed result at a target other
+  than 0.80 (now the benchmark ratio, so it is no longer
+  `max_abs_pre_violation / |att|` there; `tier_max_abs_pre_violation` is the
+  matching numerator) and for a zero benchmark (now None).
 
 - **Note:** `BUSINESS_REPORT_SCHEMA_VERSION` 2.0 -> 3.0 at the 4.0 cut
   (PR 2, 2026-10-18): the StackedDiD `assumption` block drops the legacy
