@@ -1396,7 +1396,12 @@ class LPDiD(BaseEstimator):
         self._fit_meta = None
         # Input contract (docs/input-contract.md): one shared entry check.
         data = _input_boundary.check_inputs(
-            data, owner=type(self).__name__, outcome=outcome, missing_outcome="unobserved"
+            data,
+            owner=type(self).__name__,
+            outcome=outcome,
+            missing_outcome="unobserved",
+            unit_time=(unit, time),
+            labels=(time,),
         )
         # IC-03 exemption (REGISTRY.md, LPDiD): a missing outcome is unobserved; the
         # row still supplies treatment and timing.

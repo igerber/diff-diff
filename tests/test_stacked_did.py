@@ -2354,9 +2354,9 @@ class TestStackedDiDCovariateBalance:
         dupe = df[(df["unit"] == u) & (df["time"] == 3)]  # event_time -1 for cohort 4
         df2 = df[~((df["unit"] == u) & (df["time"] == 5))]  # drop event_time +1
         dfd = pd.concat([df2, dupe], ignore_index=True)  # same row count, ragged coverage
-        with pytest.raises(ValueError, match=r"sharing a \(unit, time\) pair"):
+        with pytest.raises(ValueError, match=r"duplicate \(unit, time\) pair\(s\).*IC-09"):
             _cb_fit(dfd, balance="entropy", covariates=["x"])
-        with pytest.raises(ValueError, match=r"sharing a \(unit, time\) pair"):
+        with pytest.raises(ValueError, match=r"duplicate \(unit, time\) pair\(s\).*IC-09"):
             _cb_fit(dfd, balance="none")
 
     def test_string_covariate_raises_typeerror(self):
@@ -3039,7 +3039,7 @@ class TestStackedDiDCompleteWindows:
     def test_input_validation(self):
         d = _cw_panel(n=30)
         dup = pd.concat([d, d.iloc[[5]]], ignore_index=True)
-        with pytest.raises(ValueError, match=r"sharing a \(unit, time\) pair"):
+        with pytest.raises(ValueError, match=r"duplicate \(unit, time\) pair\(s\).*IC-09"):
             _cw_fit(dup)
         nan_time = d.astype({"time": float})
         nan_time.loc[3, "time"] = np.nan

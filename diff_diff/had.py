@@ -3196,7 +3196,12 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
         # The panel shape is the only selector (two distinct periods ->
         # "overall"; more -> "event_study"); there is no mode keyword.
         # Input contract (docs/input-contract.md): one shared entry check.
-        data = _input_boundary.check_inputs(data, owner=type(self).__name__, outcome=outcome)
+        data = _input_boundary.check_inputs(
+            data,
+            owner=type(self).__name__,
+            outcome=outcome,
+            unit_time=(unit, time),
+        )
 
         mode = _infer_aggregate_mode(data, time_col)
 

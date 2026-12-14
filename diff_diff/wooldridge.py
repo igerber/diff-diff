@@ -1179,7 +1179,12 @@ class WooldridgeDiD(BaseEstimator):
         user_cluster = None if self.cluster is False else self.cluster
 
         # Input contract (docs/input-contract.md): one shared entry check.
-        data = _input_boundary.check_inputs(data, owner=type(self).__name__, outcome=outcome)
+        data = _input_boundary.check_inputs(
+            data,
+            owner=type(self).__name__,
+            outcome=outcome,
+            labels=(time, first_treat),
+        )
 
         df = data.copy()
         df = _warn_and_fill_nan_cohort(df, cohort, stacklevel=2)

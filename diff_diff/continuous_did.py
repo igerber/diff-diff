@@ -360,7 +360,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         Parameters
         ----------
         data : pd.DataFrame
-            Panel data.
+            Panel data, one row per unit and period; repeated (unit, time)
+            rows are refused (input contract IC-09).
         outcome : str
             Outcome column name.
         unit : str
@@ -400,7 +401,13 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
 
         # Resolve survey design if provided
         # Input contract (docs/input-contract.md): one shared entry check.
-        data = _input_boundary.check_inputs(data, owner=type(self).__name__, outcome=outcome)
+        data = _input_boundary.check_inputs(
+            data,
+            owner=type(self).__name__,
+            outcome=outcome,
+            unit_time=(unit, time),
+            labels=(time, first_treat),
+        )
 
         resolved_survey, survey_weights, survey_weight_type, survey_metadata = (
             _resolve_survey_for_fit(survey_design, data, "analytical")

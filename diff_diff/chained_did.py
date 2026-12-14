@@ -241,7 +241,12 @@ class ChainedDiD(BaseEstimator):
         self._validate_parameters()
         # Missing outcomes are unobserved unit-dates here (documented IC-01/IC-03 exception).
         data = _input_boundary.check_inputs(
-            data, owner="ChainedDiD", outcome=outcome, missing_outcome="unobserved"
+            data,
+            owner="ChainedDiD",
+            outcome=outcome,
+            missing_outcome="unobserved",
+            unit_time=(unit, time),
+            labels=(time, first_treat),
         )
         covariates = [] if covariates is None else covariates
         if not isinstance(covariates, list) or any(not isinstance(c, str) for c in covariates):

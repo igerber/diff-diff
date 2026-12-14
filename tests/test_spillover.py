@@ -2621,11 +2621,13 @@ class TestSpilloverDiDMixedRawTimeEncoding:
 
     def test_mixed_str_and_int_time_collapse_caught_as_duplicate(self):
         # u1 has time entries '0' (str) and 0 (int). They collapse to 0
-        # under pd.to_numeric → duplicate (u1, 0) cell.
+        # under pd.to_numeric → duplicate (u1, 0) cell. The raw keys are
+        # unique, so the shared entry check (IC-09, which compares labels as
+        # given) passes and SpilloverDiD's own post-coercion guard reports it.
         df = pd.DataFrame(
             {
                 "unit": ["u1", "u1", "u1", "u2", "u2", "u2"],
-                "time": ["0", 0, 1, 0, 0, 1],
+                "time": ["0", 0, 1, 0, "0", 1],
                 "lat": [0.0, 0.0, 0.0, 5.0, 5.0, 5.0],
                 "lon": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
                 "D": [0, 0, 1, 0, 0, 0],
@@ -2633,8 +2635,9 @@ class TestSpilloverDiDMixedRawTimeEncoding:
             }
         )
         est = SpilloverDiD(rings=[0.0, 100.0], conley_coords=("lat", "lon"))
-        with pytest.raises(ValueError, match="duplicate.*unit, time"):
+        with pytest.raises(ValueError, match="duplicate.*unit, time") as caught:
             est.fit(df, outcome="y", unit="unit", time="time", treatment="D")
+        assert "IC-09" not in str(caught.value)
 
     def test_leading_zero_string_time_collapse_caught(self):
         # '01' and 1 collapse under pd.to_numeric to (1, 1) → duplicate.

@@ -1426,7 +1426,12 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
 
         # ---- Data validation ----
         # Input contract (docs/input-contract.md): one shared entry check.
-        data = _input_boundary.check_inputs(data, owner=type(self).__name__, outcome=outcome)
+        data = _input_boundary.check_inputs(
+            data,
+            owner=type(self).__name__,
+            outcome=outcome,
+            labels=(time, first_treat),
+        )
 
         required_cols = [outcome, unit, time, first_treat]
         if covariates:

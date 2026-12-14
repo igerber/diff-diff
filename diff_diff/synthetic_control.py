@@ -296,6 +296,7 @@ class SyntheticControl(BaseEstimator):
             owner=type(self).__name__,
             outcome=outcome,
             out_of_sample=_outside_selected_units(data, treatment, unit, treated_unit, donor_pool),
+            unit_time=(unit, time),
         )
 
         required = [outcome, treatment, unit, time]

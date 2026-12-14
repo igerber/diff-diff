@@ -9,7 +9,8 @@ Every exported estimator whose ``fit`` takes an outcome column calls
   automatically and fails ``test_roster_is_documented`` until it has a recipe here.
 
 Clauses covered so far: IC-01 (numeric outcomes are converted to ``float64``
-exactly) and IC-02 (non-numeric outcomes are refused).
+exactly), IC-02 (non-numeric outcomes are refused), IC-03 (non-finite outcomes),
+IC-09 (duplicate unit-time rows) and IC-10 (integer label widths).
 """
 
 import inspect
@@ -664,7 +665,7 @@ def _extract(result):
                 _flatten(getattr(result, attr)(), attr, out)
             except (ValueError, TypeError):
                 pass
-    for attr in ("coef", "vars_poly", "vars_bins"):
+    for attr in ("coef", "vars_poly", "vars_bins", "event_study_vcov", "event_study_vcov_index"):
         if hasattr(result, attr):
             _flatten(getattr(result, attr), attr, out)
     return out
@@ -1961,3 +1962,434 @@ class TestSyntheticControlUnselectedUnits:
         msg = "SyntheticControl: outcome column 'y' has 1 missing or non-finite value(s)"
         with pytest.raises(ValueError, match=re.escape(msg)):
             self._att(bad, donor_pool=[1, 2, 3, 4, 5, 6])
+
+
+# --------------------------------------------------------------------------- #
+# IC-09 (duplicate unit-time rows) and IC-10 (integer label widths)
+# --------------------------------------------------------------------------- #
+
+# What each roster fit declares at the boundary. ``UNIT_TIME``: the fit path takes
+# one row per unit and period (IC-09). ``LABELS``: the time and cohort columns the
+# fit does label arithmetic on (IC-10). A (name, label) pair absent here declares
+# nothing. Pinned by test_ic09_ic10_declarations, so every new fit path makes the
+# choice explicitly.
+UNIT_TIME = {
+    ("BaconDecomposition", "default"): ("unit", "time"),
+    ("CallawaySantAnna", "default"): ("unit", "time"),
+    ("ChainedDiD", "default"): ("unit", "time"),
+    ("ContinuousDiD", "default"): ("unit", "period"),
+    ("DMLDiD", "default"): ("unit", "time"),
+    ("DurationDiD", "default"): ("unit", "time"),
+    ("EfficientDiD", "default"): ("unit", "time"),
+    ("HeterogeneousAdoptionDiD", "default"): ("unit", "period"),
+    ("LPDiD", "default"): ("unit", "time"),
+    ("LWDiD", "default"): ("unit", "time"),
+    ("LWDiD", "first_treat"): ("unit", "time"),
+    ("LWDiD", "first_treat-UInt8-NA"): ("unit", "time"),
+    ("SpilloverDiD", "default"): ("unit", "time"),
+    ("SpilloverDiD", "first_treat"): ("unit", "time"),
+    ("SpilloverDiD", "event_study"): ("unit", "time"),
+    ("StackedDiD", "default"): ("unit", "time"),
+    ("SyntheticControl", "default"): ("unit", "period"),
+    ("SyntheticDiD", "default"): ("unit", "time"),
+    ("TROP", "default"): ("unit", "time"),
+    ("TripleDifference", "staggered"): ("unit", "period"),
+}
+
+_TF = ("time", "first_treat")
+LABELS = {
+    ("BaconDecomposition", "default"): _TF,
+    ("CallawaySantAnna", "default"): _TF,
+    ("CallawaySantAnna", "rcs"): _TF,
+    ("ChainedDiD", "default"): _TF,
+    ("ContinuousDiD", "default"): ("period", "first_treat"),
+    ("DMLDiD", "default"): _TF,
+    ("DMLDiD", "rcs"): _TF,
+    ("DurationDiD", "default"): ("time",),
+    ("EfficientDiD", "default"): _TF,
+    ("ImputationDiD", "default"): _TF,
+    ("LPDiD", "default"): ("time",),
+    ("LWDiD", "default"): ("time",),
+    ("LWDiD", "first_treat"): _TF,
+    ("LWDiD", "first_treat-UInt8-NA"): _TF,
+    ("SpilloverDiD", "default"): ("time",),
+    ("SpilloverDiD", "first_treat"): _TF,
+    ("SpilloverDiD", "event_study"): ("time",),
+    ("StackedDiD", "default"): _TF,
+    ("SunAbraham", "default"): _TF,
+    ("TripleDifference", "staggered"): ("period", "first_treat"),
+    ("TwoStageDiD", "default"): _TF,
+    ("WooldridgeDiD", "default"): _TF,
+}
+
+# Regression estimators left out of IC-09 until their support for repeated
+# cross-sections with a group-level unit is decided (TODO.md).
+UNDECIDED_GRAIN = {"ImputationDiD", "SunAbraham", "TwoStageDiD", "WooldridgeDiD"}
+
+
+def _variants():
+    """Fit paths the roster recipes do not reach: (name, label, ctor, data, kw)."""
+    panel = RECIPES["CallawaySantAnna"][0][2]
+    rcs = panel.assign(unit=np.arange(len(panel)))  # each row its own unit
+    _, lw_ctor, block, lw_kw = RECIPES["LWDiD"][0]
+    lw_ft = dict(lw_kw, first_treat="first_treat")
+    na_cohort = block.assign(
+        first_treat=block["first_treat"].astype("UInt8").where(block["first_treat"] > 0)
+    )
+    _, sp_ctor, sp_data, sp_kw = RECIPES["SpilloverDiD"][0]
+    sp_ft = {k: v for k, v in sp_kw.items() if k != "treatment"}
+    sp_ft["first_treat"] = "first_treat"
+    _, dml_ctor, _, dml_kw = RECIPES["DMLDiD"][0]
+    sa_kw = RECIPES["CallawaySantAnna"][0][3]
+    return [
+        ("CallawaySantAnna", "rcs", dict(panel=False), rcs, sa_kw),
+        ("DMLDiD", "rcs", dict(dml_ctor, panel=False), rcs, dml_kw),
+        ("LWDiD", "first_treat", lw_ctor, block, lw_ft),
+        ("LWDiD", "first_treat-UInt8-NA", lw_ctor, na_cohort, lw_ft),
+        ("SpilloverDiD", "first_treat", sp_ctor, sp_data, sp_ft),
+        ("SpilloverDiD", "event_study", dict(sp_ctor, event_study=True), sp_data, sp_kw),
+    ]
+
+
+VARIANTS = [
+    pytest.param(name, label, ctor, data, kw, id=f"{name}-{label}")
+    for (name, label, ctor, data, kw) in _variants()
+]
+ALL_PATHS = ENTRIES + VARIANTS
+
+
+def test_declarations_name_real_fit_paths():
+    known = {(p.values[0], p.values[1]) for p in ALL_PATHS}
+    assert set(UNIT_TIME) <= known
+    assert set(LABELS) <= known
+
+
+@pytest.mark.parametrize("name, label, ctor, data, kw", ALL_PATHS)
+def test_ic09_ic10_declarations(name, label, ctor, data, kw, monkeypatch):
+    calls = []
+    real = _input_boundary.check_inputs
+
+    def spy(frame, **kwargs):
+        calls.append(kwargs)
+        return real(frame, **kwargs)
+
+    monkeypatch.setattr(_input_boundary, "check_inputs", spy)
+    _fit(name, ctor, data, kw)
+    assert len(calls) == 1, calls
+    assert calls[0].get("unit_time") == UNIT_TIME.get((name, label))
+    assert tuple(calls[0].get("labels", ())) == LABELS.get((name, label), ())
+
+
+def _with_duplicate(data, kw, how):
+    """``data`` plus a second copy of one treated row; ``how`` sets the copy's outcome."""
+    col = _outcome_column(kw)
+    out = data.copy()
+    out[col] = out[col].astype("float64")
+    copy = out.loc[[_row(out, kw, "treated")]].copy()
+    if how == "outcome-differs":
+        copy[col] = copy[col] + 1.0
+    elif how == "outcome-missing":
+        copy[col] = np.nan
+    return pd.concat([out, copy], ignore_index=True)
+
+
+DUPLICATES = ["exact", "outcome-differs", "outcome-missing"]
+DECLARED = [p for p in ALL_PATHS if (p.values[0], p.values[1]) in UNIT_TIME]
+UNDECLARED = [p for p in ALL_PATHS if (p.values[0], p.values[1]) not in UNIT_TIME]
+
+
+def _ic09_error(name):
+    return re.escape(f"{name}: 1 duplicate (unit, time) pair(s) appear on more than one row")
+
+
+@pytest.mark.parametrize("how", DUPLICATES)
+@pytest.mark.parametrize("name, label, ctor, data, kw", DECLARED)
+def test_ic09_duplicates_refused(name, label, ctor, data, kw, how):
+    with pytest.raises(ValueError, match=_ic09_error(name)):
+        _fit(name, ctor, _with_duplicate(data, kw, how), kw)
+
+
+@pytest.mark.parametrize("name, label, ctor, data, kw", UNDECLARED)
+def test_ic09_not_covered_paths_unchanged(name, label, ctor, data, kw):
+    """Paths outside IC-09 never raise its message; the undecided four still fit."""
+    try:
+        _fit(name, ctor, _with_duplicate(data, kw, "exact"), kw)
+    except (ValueError, TypeError) as error:
+        assert name not in UNDECIDED_GRAIN, error
+        assert "IC-09" not in str(error)
+
+
+class TestIC09Boundary:
+    def _panel(self, **extra):
+        return pd.DataFrame({"u": [1, 1, 2, 2], "t": [1, 2, 1, 2], "y": [0.0, 1.0, 2.0, 3.0]})
+
+    def _check(self, df, **kw):
+        return check_inputs(df, owner="Est", outcome="y", unit_time=("u", "t"), **kw)
+
+    def test_unique_keys_pass_unchanged(self):
+        df = self._panel()
+        assert self._check(df) is df
+
+    def test_refusal_message(self):
+        df = pd.concat([self._panel(), self._panel().iloc[[3]]], ignore_index=True)
+        msg = (
+            "Est: 1 duplicate (unit, time) pair(s) appear on more than one row, for example "
+            "u=2 at t=2. Est takes one row per unit and period; aggregate or drop the "
+            "repeated rows before fitting (docs/input-contract.md, IC-09)."
+        )
+        with pytest.raises(ValueError, match=re.escape(msg)):
+            self._check(df)
+
+    def test_count_is_of_distinct_pairs(self):
+        df = self._panel()
+        df = pd.concat([df, df.iloc[[0, 0, 3]]], ignore_index=True)
+        with pytest.raises(ValueError, match=re.escape("Est: 2 duplicate (unit, time) pair(s)")):
+            self._check(df)
+
+    def test_outcome_plays_no_part(self):
+        df = self._panel()
+        copy = df.iloc[[1]].assign(y=np.nan)
+        for mode in ("refuse", "unobserved"):
+            with pytest.raises(ValueError, match="IC-09"):
+                self._check(pd.concat([df, copy], ignore_index=True), missing_outcome=mode)
+
+    @pytest.mark.parametrize("col", ["u", "t"])
+    def test_rows_missing_a_key_are_skipped(self, col):
+        df = self._panel().astype({col: float})
+        df = pd.concat([df, df.iloc[[0]], df.iloc[[0]]], ignore_index=True)
+        df.loc[[4, 5], col] = np.nan
+        out = self._check(df)
+        assert out is df
+
+    def test_out_of_sample_rows_are_skipped(self):
+        df = pd.concat([self._panel(), self._panel().iloc[[3]]], ignore_index=True)
+        mask = np.array([False, False, False, True, True])
+        assert self._check(df, out_of_sample=mask) is df
+        with pytest.raises(ValueError, match="IC-09"):
+            self._check(df, out_of_sample=np.array([True, False, False, False, False]))
+
+    def test_out_of_sample_length_is_checked(self):
+        with pytest.raises(ValueError, match=re.escape("out_of_sample has 2 entries for 4 rows")):
+            self._check(self._panel(), out_of_sample=[True, False])
+
+    @pytest.mark.parametrize("col", ["u", "t"])
+    def test_byte_swapped_keys(self, col):
+        df = self._panel()
+        df[col] = df[col].to_numpy().astype(_swapped("i8"))
+        out = self._check(df)
+        assert list(out[col]) == list(self._panel()[col])
+        dup = pd.concat([self._panel(), self._panel().iloc[[3]]], ignore_index=True)
+        dup[col] = dup[col].to_numpy().astype(_swapped("i8"))
+        with pytest.raises(ValueError, match="IC-09"):
+            self._check(dup)
+
+    def test_absent_unhashable_or_repeated_names_are_left_to_the_estimator(self):
+        df = pd.concat([self._panel(), self._panel().iloc[[3]]], ignore_index=True)
+        assert check_inputs(df, owner="Est", outcome="y", unit_time=("u", "nope")) is df
+        assert check_inputs(df, owner="Est", outcome="y", unit_time=(["u"], "t")) is df
+        twice = pd.concat([df, df[["t"]]], axis=1)
+        assert check_inputs(twice, owner="Est", outcome="y", unit_time=("u", "t")) is twice
+
+    def test_no_declaration_leaves_duplicates_alone(self):
+        df = pd.concat([self._panel(), self._panel().iloc[[3]]], ignore_index=True)
+        assert check_inputs(df, owner="Est", outcome="y") is df
+
+    def test_checked_without_an_outcome(self):
+        df = pd.concat([self._panel(), self._panel().iloc[[3]]], ignore_index=True)
+        with pytest.raises(ValueError, match="IC-09"):
+            check_inputs(df, owner="Est", unit_time=("u", "t"))
+
+
+def _label_column(values, dtype):
+    """``values`` (non-negative integers, or None for missing) in ``dtype``."""
+    if dtype == "int64[pyarrow]":
+        pytest.importorskip("pyarrow")
+    if dtype == "swapped":
+        return pd.Series(np.asarray(values, dtype=np.int64).astype(_swapped("i8")))
+    return pd.Series(values).astype(dtype)
+
+
+WIDTHS = [
+    "int8",
+    "int16",
+    "int32",
+    "uint8",
+    "uint16",
+    "uint32",
+    "uint64",
+    "Int64",
+    "UInt8",
+    "int64[pyarrow]",
+    "swapped",
+]
+
+
+class TestIC10Boundary:
+    def _check(self, df, labels=("t",)):
+        return check_inputs(df, owner="Est", outcome="y", labels=labels)
+
+    @pytest.mark.parametrize("dtype", WIDTHS)
+    def test_integer_labels_become_native_int64(self, dtype):
+        df = pd.DataFrame({"t": _label_column([0, 3, 7], dtype), "y": [1.0, 2.0, 3.0]})
+        out = self._check(df)
+        assert out["t"].dtype == np.dtype("int64")
+        assert out["t"].dtype.isnative
+        assert list(out["t"]) == [0, 3, 7]
+        assert df["t"].dtype == _label_column([0], dtype).dtype  # caller's frame unchanged
+
+    @pytest.mark.parametrize("dtype", ["Int8", "UInt8", "UInt64", "Int64"])
+    def test_nullable_with_missing_becomes_nullable_int64(self, dtype):
+        df = pd.DataFrame({"t": pd.Series([0, None, 7], dtype=dtype), "y": [1.0, 2.0, 3.0]})
+        out = self._check(df)
+        assert out["t"].dtype == pd.Int64Dtype()
+        assert out["t"].isna().tolist() == [False, True, False]
+        assert out["t"].dropna().tolist() == [0, 7]
+
+    @pytest.mark.parametrize(
+        "column",
+        [
+            pd.Series([0.0, 3.0, 7.0]),
+            pd.Series(["a", "b", "c"]),
+            pd.Series(pd.to_datetime(["2000-01-01", "2001-01-01", "2002-01-01"])),
+            pd.Series(np.array([0, 3, 2**63], dtype=np.uint64)),
+            pd.Series([0, 3, 2**63], dtype="UInt64"),
+        ],
+        ids=["float64", "string", "datetime", "uint64-above-int64", "UInt64-above-int64"],
+    )
+    def test_other_dtypes_pass_unchanged(self, column):
+        df = pd.DataFrame({"t": column, "y": [1.0, 2.0, 3.0]})
+        assert self._check(df) is df
+
+    def test_native_int64_returns_data_itself(self):
+        df = pd.DataFrame({"t": [0, 3, 7], "y": [1.0, 2.0, 3.0]})
+        assert self._check(df) is df
+
+    def test_only_declared_columns_convert(self):
+        df = pd.DataFrame({"t": _label_column([0, 3, 7], "uint8"), "y": [1.0, 2.0, 3.0]})
+        assert check_inputs(df, owner="Est", outcome="y") is df
+
+    def test_converted_without_an_outcome(self):
+        df = pd.DataFrame({"t": _label_column([0, 3, 7], "uint8")})
+        assert check_inputs(df, owner="Est", labels=("t",))["t"].dtype == np.int64
+
+    def test_absent_unhashable_or_repeated_names_are_skipped(self):
+        df = pd.DataFrame({"t": _label_column([0, 3, 7], "uint8"), "y": [1.0, 2.0, 3.0]})
+        assert self._check(df, labels=("nope", ["t"])) is df
+        twice = pd.concat([df, df[["t"]]], axis=1)
+        assert self._check(twice) is twice
+
+
+LABELLED = [p for p in ALL_PATHS if LABELS.get((p.values[0], p.values[1]))]
+
+
+@pytest.fixture(scope="module")
+def int64_label_results():
+    cache = {}
+
+    def get(name, label, ctor, data, kw):
+        key = (name, label)
+        if key not in cache:
+            cache[key] = _extract(_fit(name, ctor, data, kw))
+        return cache[key]
+
+    return get
+
+
+@pytest.mark.parametrize("dtype", WIDTHS)
+@pytest.mark.parametrize("name, label, ctor, data, kw", LABELLED)
+def test_ic10_integer_widths_fit_like_int64(
+    name, label, ctor, data, kw, dtype, int64_label_results
+):
+    cols = [kw[role] for role in ("time", "first_treat") if role in kw]
+    reference = data.copy()
+    cast = data.copy()
+    for col in cols:
+        if reference[col].isna().any():  # a never-treated marker: nullable Int64 reference
+            reference[col] = reference[col].astype("Int64")
+            if dtype in ("swapped", "int64[pyarrow]") or dtype.startswith(("int", "uint")):
+                pytest.skip("a missing marker needs a nullable dtype")
+            cast[col] = reference[col].astype(dtype)
+        else:
+            reference[col] = reference[col].astype("int64")
+            cast[col] = _label_column(reference[col].tolist(), dtype).set_axis(reference.index)
+    expected = int64_label_results(name, label, ctor, reference, kw)
+    got = _extract(_fit(name, ctor, cast, kw))
+    assert expected, f"{name}-{label}: the extractor found no numeric output"
+    assert got.keys() == expected.keys()
+    for key in expected:
+        np.testing.assert_allclose(
+            got[key], expected[key], rtol=1e-14, atol=0, equal_nan=True, err_msg=key
+        )
+
+
+class TestIC09Paths:
+    """Fit paths where IC-09 meets rows the estimator drops or units it leaves out."""
+
+    def test_synthetic_control_ignores_duplicates_on_units_it_leaves_out(self):
+        rng = np.random.default_rng(0)
+        rows = [
+            dict(unit=u, period=t, d=int(u == 0 and t >= 7), y=0.3 * u + t + rng.normal())
+            for u in range(8)
+            for t in range(10)
+        ]
+        df = pd.DataFrame(rows)
+        dup = pd.concat([df, df[(df["unit"] == 7) & (df["period"] == 2)]], ignore_index=True)
+        kw = dict(outcome="y", treatment="d", unit="unit", time="period")
+        pool = [1, 2, 3, 4, 5, 6]
+        att = _fit("SyntheticControl", dict(seed=0, n_starts=1), dup, dict(kw, donor_pool=pool))
+        ref = _fit("SyntheticControl", dict(seed=0, n_starts=1), df, dict(kw, donor_pool=pool))
+        assert att.att == ref.att
+        with pytest.raises(ValueError, match=_ic09_error("SyntheticControl")):
+            _fit("SyntheticControl", dict(seed=0, n_starts=1), dup, kw)  # unit 7 is a donor
+
+    def test_had_refuses_a_duplicate_on_a_cohort_it_drops(self):
+        rng = np.random.default_rng(0)
+        G = 300
+        ft = np.array([0, 3, 5])[rng.integers(0, 3, G)]
+        dose = np.where(ft == 0, 0.0, rng.uniform(0.1, 1.0, G))
+        rows = []
+        for g in range(G):
+            for t in range(1, 7):
+                d = dose[g] if (ft[g] and t >= 5) else 0.0
+                rows.append(dict(unit=g, period=t, first_treat=ft[g], dose=d, y=g % 7 + 0.3 * d))
+        df = pd.DataFrame(rows)
+        dup = pd.concat([df, df[df["first_treat"] == 3].iloc[[0]]], ignore_index=True)
+        with pytest.raises(ValueError, match=_ic09_error("HeterogeneousAdoptionDiD")):
+            diff_diff.HeterogeneousAdoptionDiD(design="auto").fit(
+                dup, "y", "dose", "period", "unit", first_treat="first_treat"
+            )
+
+    def test_callaway_santanna_unbalanced_route_refuses_a_missing_outcome_copy(self):
+        panel = RECIPES["CallawaySantAnna"][0][2]
+        kw = RECIPES["CallawaySantAnna"][0][3]
+        unbalanced = panel.drop(index=panel.index[[3, 50, 97]]).reset_index(drop=True)
+        dup = _with_duplicate(unbalanced, kw, "outcome-missing")
+        with pytest.raises(ValueError, match=_ic09_error("CallawaySantAnna")):
+            _fit("CallawaySantAnna", dict(allow_unbalanced_panel=True), dup, kw)
+
+    def test_continuous_did_refuses_a_duplicate_on_a_zero_dose_unit_it_drops(self):
+        _, ctor, data, kw = RECIPES["ContinuousDiD"][0]
+        treated = data.loc[data[kw["first_treat"]] > 0, kw["unit"]].iloc[0]
+        zero = data.assign(**{kw["dose"]: data[kw["dose"]].where(data[kw["unit"]] != treated, 0.0)})
+        _fit("ContinuousDiD", ctor, zero, kw)  # the unit is dropped with a warning
+        dup = pd.concat([zero, zero[zero[kw["unit"]] == treated].iloc[[0]]], ignore_index=True)
+        with pytest.raises(ValueError, match=_ic09_error("ContinuousDiD")):
+            _fit("ContinuousDiD", ctor, dup, kw)
+
+    def test_bacon_through_twfe_decompose_refuses_duplicates(self):
+        panel = RECIPES["BaconDecomposition"][0][2]
+        kw = RECIPES["BaconDecomposition"][0][3]
+        dup = _with_duplicate(panel, kw, "exact")
+        with pytest.raises(ValueError, match=_ic09_error("BaconDecomposition")):
+            diff_diff.TwoWayFixedEffects().decompose(dup, **kw)
+
+    def test_diagnostic_report_bacon_section_names_the_duplicate(self):
+        panel = RECIPES["CallawaySantAnna"][0][2]
+        kw = RECIPES["CallawaySantAnna"][0][3]
+        result = _fit("CallawaySantAnna", {}, panel, kw)
+        dup = _with_duplicate(panel, kw, "exact")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            report = diff_diff.DiagnosticReport(result, data=dup, **kw).to_dict()
+        assert report["bacon"]["status"] == "error"
+        assert "IC-09" in report["bacon"]["reason"]

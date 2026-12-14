@@ -1304,7 +1304,9 @@ class TwoWayFixedEffects(DifferenceInDifferences):
         Parameters
         ----------
         data : pd.DataFrame
-            Panel data with unit and time identifiers.
+            Panel data with unit and time identifiers, one row per unit and
+            period: the decomposition refuses repeated (unit, time) rows
+            (input contract IC-09), although TWFE itself fits them.
         outcome : str
             Name of outcome variable column.
         unit : str

@@ -628,7 +628,13 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
 
         # Resolve survey design if provided
         # Input contract (docs/input-contract.md): one shared entry check.
-        data = _input_boundary.check_inputs(data, owner=type(self).__name__, outcome=outcome)
+        data = _input_boundary.check_inputs(
+            data,
+            owner=type(self).__name__,
+            outcome=outcome,
+            unit_time=(unit, time),
+            labels=(time, first_treat),
+        )
 
         from diff_diff.survey import _resolve_survey_for_fit, build_unit_first_row_index
 
