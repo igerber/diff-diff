@@ -2091,7 +2091,7 @@ class TestDCDHPhase3AssumptionClause:
             heterogeneity_effects = None
 
         block = _describe_assumption("ChaisemartinDHaultfoeuilleResults", Stub())
-        assert "Phase-3 configuration" not in block["description"]
+        assert "Active extensions" not in block["description"]
 
     def test_dcdh_controls_only_surfaces_did_x(self):
         import pandas as pd
@@ -2104,7 +2104,7 @@ class TestDCDHPhase3AssumptionClause:
             heterogeneity_effects = None
 
         desc = _describe_assumption("ChaisemartinDHaultfoeuilleResults", Stub())["description"]
-        assert "Phase-3 configuration" in desc
+        assert "Active extensions" in desc
         assert "DID^X_l" in desc
         assert "first-stage residualization" in desc
         assert "DID^{fd}_l" not in desc
@@ -2118,7 +2118,7 @@ class TestDCDHPhase3AssumptionClause:
             heterogeneity_effects = None
 
         desc = _describe_assumption("ChaisemartinDHaultfoeuilleResults", Stub())["description"]
-        assert "Phase-3 configuration" in desc
+        assert "Active extensions" in desc
         assert "DID^{fd}_l" in desc
         assert "group-specific linear pre-trends" in desc
 

@@ -771,10 +771,7 @@ class AggregationMixin:
         cls_name = self.__class__.__name__
         supported = tuple(self._AGGREGATE_SUPPORTED)
         if not supported:
-            raise NotImplementedError(
-                f"{cls_name} does not implement aggregate(); it is added "
-                "per results class as each estimator's ledger row flips."
-            )
+            raise NotImplementedError(f"{cls_name} does not implement aggregate().")
         if type not in supported:
             known = ", ".join(repr(t) for t in supported)
             extra = ""

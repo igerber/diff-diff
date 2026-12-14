@@ -174,7 +174,7 @@ def spillover_fit(panel):
 @pytest.fixture(scope="module")
 def spillover_hc1_fit(panel):
     """The observation-level HC1 lane (the 3.x default): ``cluster=False`` is the
-    4.0 off-switch; the module's ``spillover_fit`` is the 4.0 default (CR1 at unit)."""
+    4.0 off-switch; the module's ``spillover_fit`` is the default (CR1 at unit)."""
     est = SpilloverDiD(rings=[0.0, D_BAR_KM], conley_coords=("lat", "lon"), cluster=False)
     with warnings.catch_warnings():
         _silence_spillover_matmul_warnings()
@@ -414,7 +414,7 @@ def test_conley_se_less_than_default_cr1(
 
 
 def test_cr1_unit_default_exceeds_hc1(spillover_fit, spillover_hc1_fit):
-    """§6 table ordering: on this DGP the 4.0 default (CR1 at unit) is wider
+    """§6 table ordering: on this DGP the default (CR1 at unit) is wider
     than the observation-level HC1 lane; point estimates identical."""
     assert spillover_fit.att == spillover_hc1_fit.att
     assert spillover_fit.se > spillover_hc1_fit.se
@@ -448,7 +448,7 @@ def test_notebook_section6_source_pins():
     assert "cluster=None" in src and "cluster=cluster" in src
     assert 'fit_with("hc1", cluster=False)' in src
     for label in (
-        "CR1 at unit (4.0 default)",
+        "CR1 at unit (default)",
         "HC1 (cluster=False)",
         "Conley (lag=0, spatial only)",
         "Conley (lag=1, spatial + serial)",

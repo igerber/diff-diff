@@ -586,10 +586,9 @@ class TestEfficientDiDHandler:
 
 
 class _AggregationStepMixin:
-    """Shared pins for the post-fit aggregation guidance (M-021/M-022,
-    mirroring the EfficientDiD M-023 pins above)."""
+    """Shared pins for the post-fit aggregation guidance (ImputationDiD /
+    TwoStageDiD, mirroring the EfficientDiD pins above)."""
 
-    row_id = ""
     fit_var = ""
 
     @staticmethod
@@ -609,7 +608,7 @@ class _AggregationStepMixin:
         assert len(steps) == 1
         assert "results.aggregate('group')" in steps[0]["code"]
         assert "no refit needed" in steps[0]["why"]
-        assert self.row_id in steps[0]["why"]
+        assert "M-0" not in steps[0]["why"]
 
     def test_aggregation_step_bootstrap_branch(self):
         r = self._results()
@@ -635,7 +634,6 @@ class _AggregationStepMixin:
 
 
 class TestImputationAggregationStep(_AggregationStepMixin):
-    row_id = "M-021"
 
     def _results(self):
         r = ImputationDiDResults.__new__(ImputationDiDResults)
@@ -645,7 +643,6 @@ class TestImputationAggregationStep(_AggregationStepMixin):
 
 
 class TestTwoStageAggregationStep(_AggregationStepMixin):
-    row_id = "M-022"
 
     def _results(self):
         r = TwoStageDiDResults.__new__(TwoStageDiDResults)
@@ -655,7 +652,7 @@ class TestTwoStageAggregationStep(_AggregationStepMixin):
 
 
 class TestContinuousAggregationStep:
-    """M-025 post-fit aggregation guidance for ContinuousDiD.
+    """Post-fit aggregation guidance for ContinuousDiD.
 
     Deliberately NOT on ``_AggregationStepMixin``: that mixin pins
     ``aggregate('group')`` (not in ContinuousDiD's supported set),
@@ -679,7 +676,8 @@ class TestContinuousAggregationStep:
         output = practitioner_next_steps(self._results(), verbose=False)
         steps = self._agg_step(output)
         assert len(steps) == 1
-        assert "M-025" in steps[0]["why"]
+        assert "post-fit" in steps[0]["why"]
+        assert "M-0" not in steps[0]["why"]
         assert "results.aggregate('event_study')" in steps[0]["code"]
         assert "results.aggregate('dose')" in steps[0]["code"]
         assert "results.aggregate('simple')" in steps[0]["code"]
@@ -1252,43 +1250,54 @@ class TestHADDispatch:
     def test_had_step_3_qualifies_supported_survey_scope(
         self, mock_had_results, mock_had_event_study_results
     ):
-        # Per diff_diff/had_pretests.py:1725-1740 + :1927-1940, only
-        # pweight + PSU/FPC survey designs are supported on HAD
-        # pretests. Stratified (SurveyDesign(strata=...)) and
-        # replicate-weight (BRR/Fay/JK1/JKn/SDR) designs raise
-        # NotImplementedError on the linearity kernels. Both HAD
-        # handlers' Step-3 text must call out the supported subset
-        # and the deferred regimes so agents don't generate
-        # `practitioner_next_steps` outputs that overstate what the
-        # workflow will run on a given survey design.
+        # Strata, PSU and FPC are supported on the HAD pretest workflow
+        # (tutorial 22 runs strata=). The designs that still raise are
+        # replicate weights and lonely_psu='adjust' with singleton strata
+        # (NotImplementedError), and a non-pweight weight_type
+        # (ValueError). Both HAD handlers' Step-3 text must state this
+        # scope and name only survey_design= as the workflow argument.
         for fixture in (mock_had_results, mock_had_event_study_results):
             output = practitioner_next_steps(fixture, verbose=False)
             step_3_steps = [s for s in output["next_steps"] if s["baker_step"] == 3]
             assert len(step_3_steps) == 1
-            text = step_3_steps[0].get("why", "").lower()
-            # Supported subset must be named explicitly.
-            assert "pweight" in text and "psu" in text and "fpc" in text, (
+            raw = step_3_steps[0].get("why", "")
+            text = raw.lower()
+            assert "pweight" in text and "strata" in text, (
                 "Step-3 text must name the supported survey-pretest scope "
-                "(pweight + PSU/FPC) so agents do not assume any "
-                "survey_design= path is supported."
+                "(a pweight SurveyDesign, with or without strata / PSU / FPC)."
             )
-            # Deferred regimes must be flagged explicitly so agents
-            # know not to attempt them.
-            assert "stratif" in text, (
-                "Step-3 text must explicitly note that stratified "
-                "(SurveyDesign(strata=...)) survey designs are not yet "
-                "supported on HAD pretests."
+            assert "stratified" not in text and "deferred" not in text, raw
+            assert "replicate" in text and "lonely_psu='adjust'" in text, (
+                "Step-3 text must name each design that still raises "
+                "(replicate weights, lonely_psu='adjust' singleton strata)."
             )
-            assert "replicate" in text, (
-                "Step-3 text must explicitly note that replicate-weight "
-                "(BRR/Fay/JK1/JKn/SDR) survey designs are not yet "
-                "supported on HAD pretests."
+            assert "zero or varies within a retained unit" in text, raw
+            assert "notimplementederror" in text and "valueerror" in text, (
+                "Step-3 text must name the exceptions raised so agents can "
+                "match them in error-handling paths."
             )
-            assert "notimplementederror" in text, (
-                "Step-3 text must name the actual exception raised "
-                "(NotImplementedError) so agents can match it in "
-                "error-handling paths."
-            )
+            assert "survey_design=" in raw
+            assert "survey=" not in raw.replace("survey_design=", "")
+            assert "weights=" not in raw, raw
+            code = step_3_steps[0].get("code", "")
+            assert "weights=" not in code and "Phase" not in code, code
+
+    def test_had_event_study_survey_guidance_names_cohort_exclusion_scope(
+        self, mock_had_event_study_results
+    ):
+        # The staggered filter keeps the last cohort and re-resolves the
+        # survey design on the kept rows (no domain estimation), so the
+        # event-study step-3 and step-6 guidance must say that dropping whole
+        # PSUs or strata loses the full design.
+        output = practitioner_next_steps(mock_had_event_study_results, verbose=False)
+        for baker_step in (3, 6):
+            steps = [s for s in output["next_steps"] if s["baker_step"] == baker_step]
+            assert steps, baker_step
+            text = " ".join(s.get("why", "") for s in steps)
+            assert "drops whole PSUs or strata" in text, (baker_step, text)
+            # No assurance that inference is valid when every PSU survives:
+            # a census FPC still leaves the bootstrap uncalibrated.
+            assert "keeps at least one retained unit" not in text, (baker_step, text)
 
     def test_had_step_3_pretest_assumption_labels_correct(self, mock_had_results):
         # Per docs/methodology/REGISTRY.md and diff_diff/had_pretests.py

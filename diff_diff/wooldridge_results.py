@@ -525,7 +525,7 @@ class WooldridgeDiDResults(BaseResults):
                 "with unweighted cohort shares, targeting a mixed estimand "
                 "that is not paper W2025 Section 7's design-population "
                 "cohort-share form. Design-consistent cohort totals are "
-                "deferred to a follow-up; use weights='cell' (default) "
+                "not implemented; use weights='cell' (default) "
                 "on survey-weighted fits."
             )
 
@@ -554,7 +554,7 @@ class WooldridgeDiDResults(BaseResults):
                 "unconditional sampling uncertainty per paper W2025 "
                 "Section 7.5. The library fail-closes the t-stat / p-value "
                 "/ conf-int fields to NaN until proper APE/GMM-style "
-                "aggregate inference is derived (tracked in DEFERRED.md). The "
+                "aggregate inference is derived. The "
                 "POINT estimate and conditional-on-shares SE are computed "
                 "and returned for reference; use weights='cell' (default) "
                 "for the analytical aggregation with full inference.",

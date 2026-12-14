@@ -215,9 +215,10 @@ _QR_TAU_GRID = np.array(
 )
 
 # Duplicate-share threshold above which the discrete-outcome warning fires. Library
-# choice: the paper's continuous machinery (Assumption 5.1(iii)) has no finite-sample
-# ties rule, and applying it to discrete data silently returns one endpoint of the
-# Section 4 bounds rather than a point estimate.
+# heuristic: the paper's continuous-outcome CiC theory (Assumption 5.1(iii)) has no
+# finite-sample ties rule. With discrete outcomes the CiC model in general identifies
+# only bounds (Section 4), and the plug-in estimate can be inconsistent when the
+# control CDFs tie across periods (Section 5.2).
 _TIE_SHARE_WARN = 0.10
 
 # Share of treated pre-period observations outside their conditional quantile envelope
@@ -659,11 +660,13 @@ def _check_ties(cells: Dict[str, np.ndarray]) -> None:
     if max_share > _TIE_SHARE_WARN:
         warnings.warn(
             f"Outcome has heavy ties (up to {max_share:.0%} duplicate values within a "
-            "(group, period) cell), suggesting a discrete or mixed distribution. The "
-            "continuous CiC/QDiD machinery assumes continuously distributed outcomes "
-            "(Athey-Imbens Assumption 5.1(iii)); with discrete outcomes only bounds are "
-            "point-identified (Section 4, deferred) and the continuous formulas silently "
-            "deliver one endpoint of those bounds.",
+            "(group, period) cell), suggesting a discrete or mixed distribution. This "
+            "library's CiC/QDiD estimators and their bootstrap inference are built for "
+            "continuously distributed outcomes (for CiC, Athey-Imbens Assumption "
+            "5.1(iii)). With discrete outcomes the CiC model in general identifies only "
+            "bounds on the ATT "
+            "(Section 4; computing them is not implemented), so treat this estimate and "
+            "its confidence interval with caution.",
             UserWarning,
             stacklevel=2,
         )

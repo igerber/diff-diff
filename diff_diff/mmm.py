@@ -348,8 +348,8 @@ def _extract_aggregation_rows(
                 f"total adopters {sorted(_TOTAL_ESTIMATORS)}; got estimator "
                 f"provenance {estimator!r}. Their aggregate('total') is the "
                 f"only producer whose single row is verifiably the "
-                f"estimator-owned total (StackedDiD totals are staged out - "
-                f"see DEFERRED.md); for other sources pass the explicit "
+                f"estimator-owned total (StackedDiD totals are not "
+                f"accepted); for other sources pass the explicit "
                 f"{effect_name}/{se_name} numbers, or a 'simple'/'group' "
                 f"container with a numeric scale."
             )

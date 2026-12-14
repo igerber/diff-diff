@@ -282,10 +282,7 @@ class SyntheticControl(BaseEstimator):
         SyntheticControlResults
         """
         if survey_design is not None:
-            raise NotImplementedError(
-                "SyntheticControl does not yet support survey_design. "
-                "Survey integration is planned for a later release."
-            )
+            raise NotImplementedError("SyntheticControl does not support survey_design.")
 
         # --- column validation ---
         # Input contract (docs/input-contract.md): one shared entry check.

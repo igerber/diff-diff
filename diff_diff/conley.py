@@ -297,7 +297,7 @@ def _validate_conley_estimator_inputs(
     if survey_design is not None:
         raise NotImplementedError(
             f"{estimator_name}(vcov_type='conley') + survey_design is "
-            "deferred — weighted spatial-HAC under probability sampling "
+            "not supported - weighted spatial-HAC under probability sampling "
             "is an open methodological question; no canonical extension "
             "of Conley (1999) exists for the combination. Drop "
             "survey_design for unweighted Conley (cross-sectional or panel "

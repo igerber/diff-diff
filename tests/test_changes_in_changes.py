@@ -472,6 +472,43 @@ class TestWarnings:
         with pytest.warns(UserWarning, match="ties"):
             cls(n_bootstrap=0).fit(df, outcome="y", treatment="treated", time="post")
 
+    @staticmethod
+    def _binary_2x2(counts, n=20):
+        # Binary outcome, n rows per cell; success counts in
+        # control-pre / control-post / treated-pre / treated-post order.
+        rows = []
+        for (g, t), s in zip([(0, 0), (0, 1), (1, 0), (1, 1)], counts):
+            for i in range(n):
+                rows.append({"y": float(i < s), "treated": g, "post": t})
+        return pd.DataFrame(rows)
+
+    @pytest.mark.parametrize(
+        "method, counts, n, expected_att",
+        [
+            # CiC at the lower Section 4 bound; QDiD outside the CiC bounds.
+            ("cic", (16, 4, 7, 10), 20, 0.15),
+            ("qdid", (16, 4, 7, 10), 20, 0.80),
+            # Coincident bounds (ATT point-identified at -0.50).
+            ("cic", (4, 12, 20, 10), 20, -0.50),
+            # Control CDFs tied across periods (Section 5.2): a one-count
+            # change in control-post moves the plug-in estimate by 0.5.
+            ("cic", (500, 500, 500, 600), 1000, 0.10),
+            ("cic", (500, 501, 500, 600), 1000, -0.40),
+        ],
+    )
+    def test_ties_warning_makes_no_bounds_endpoint_claim(self, method, counts, n, expected_att):
+        df = self._binary_2x2(counts, n)
+        cls = ChangesInChanges if method == "cic" else QDiD
+        with pytest.warns(UserWarning, match="ties") as rec:
+            res = cls(n_bootstrap=0).fit(df, outcome="y", treatment="treated", time="post")
+        ties = [str(w.message) for w in rec if "heavy ties" in str(w.message)]
+        assert len(ties) == 1
+        assert "in general identifies only bounds" in ties[0]
+        assert "bootstrap inference" in ties[0] and "confidence interval" in ties[0]
+        assert "endpoint" not in ties[0]
+        assert "partially identified" not in ties[0]
+        assert res.att == pytest.approx(expected_att)
+
     def test_qdid_non_monotone_warns(self):
         # Crossing quantile curves: control shrinks spread strongly over time
         # while the treated-pre distribution is wide.

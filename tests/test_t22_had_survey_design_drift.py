@@ -37,10 +37,9 @@ locked numpy default_rng) get exact pins.
 
 **Verdict-substring discipline** — both the overall and the event-study
 ``HADPretestReport.verdict`` terminate in ``_QUG_DEFERRED_SUFFIX``
-(``had_pretests.py:4300``: ``" (linearity-conditional verdict;
-QUG-under-survey deferred per Phase 4.5 C0)"``). The DIFFERENT message
-(``"(QUG step skipped - permanently deferred under survey designs per
-Phase 4.5 C0)"``, rendered by ``HADPretestReport.summary()``) is in the
+(``" (linearity-conditional verdict; QUG is not run under survey
+designs)"``). The DIFFERENT message (``"(QUG step skipped - not
+available under survey designs)"``, rendered by ``HADPretestReport.summary()``) is in the
 formatted ``report.summary()`` block, NOT in ``report.verdict``. Tests
 lock each substring on the correct field.
 """
@@ -84,12 +83,8 @@ WORKFLOW_SEED = 22
 N_BOOTSTRAP = 999
 
 # Substrings the notebook prose depends on.
-QUG_DEFERRED_SUFFIX_VERDICT = (
-    "linearity-conditional verdict; QUG-under-survey deferred per Phase 4.5 C0"
-)
-QUG_SKIP_SUMMARY_NOTE = (
-    "QUG step skipped - permanently deferred under survey designs per Phase 4.5 C0"
-)
+QUG_DEFERRED_SUFFIX_VERDICT = "linearity-conditional verdict; QUG is not run under survey designs"
+QUG_SKIP_SUMMARY_NOTE = "QUG step skipped - not available under survey designs"
 
 
 def _attach_brfss_survey_columns(
@@ -742,3 +737,27 @@ def test_survey_att_matches_weighted_local_linear_identity(
         survey_overall_result.att,
         manual_att - survey_overall_result.att,
     )
+
+
+def test_pretest_intro_makes_no_calibration_assurance():
+    """The pretest-workflow intro must not say the linearity tests "run
+    normally" under every survey design. Source-level check on the markdown
+    cell."""
+    import json
+    from pathlib import Path
+
+    nb_path = (
+        Path(__file__).resolve().parents[1] / "docs" / "tutorials" / "22_had_survey_design.ipynb"
+    )
+    if not nb_path.exists():
+        pytest.skip("tutorial 22 not present (isolated-install CI)")
+    nb = json.loads(nb_path.read_text(encoding="utf-8"))
+    intro = [
+        "".join(c["source"])
+        for c in nb["cells"]
+        if c["cell_type"] == "markdown"
+        and "## Pretest workflow under the survey design" in "".join(c["source"])
+    ]
+    assert len(intro) == 1
+    text = " ".join(intro[0].split())
+    assert "run normally" not in text

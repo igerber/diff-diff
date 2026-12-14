@@ -2153,7 +2153,7 @@ class CallawaySantAnna(
                 "survey_design=. The RC-on-panel path carries per-observation "
                 "weights, whereas survey designs assume per-unit weights; the "
                 "combination needs a per-unit weight resolution that is not "
-                "implemented (deferred). Use a balanced panel, drop "
+                "implemented. Use a balanced panel, drop "
                 "survey_design=, or pass panel=False for genuine repeated "
                 "cross-sections."
             )
@@ -5200,7 +5200,7 @@ class CallawaySantAnna(
                 "supported: spatial-HAC (Conley) on per-unit influence "
                 "functions could conceptually apply (spatial aggregation "
                 "of per-unit IFs) but requires separate methodology work. "
-                "Tracked as a follow-up row in DEFERRED.md. Use vcov_type='hc1' "
+                "Use vcov_type='hc1' "
                 "(the default) with cluster=<col> for cluster-robust "
                 "inference today."
             )

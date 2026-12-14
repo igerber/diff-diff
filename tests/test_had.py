@@ -485,11 +485,13 @@ class TestMassPointUnsupportedVcov:
         with pytest.raises(NotImplementedError, match="HC2"):
             est.fit(panel, "outcome", "dose", "period", "unit")
 
-    def test_hc2_pointer_references_followup_pr(self):
+    def test_hc2_message_names_supported_alternatives(self):
         d, dy = _dgp_mass_point(500, seed=0)
         panel = _make_panel(d, dy)
         est = HeterogeneousAdoptionDiD(design="mass_point", vcov_type="hc2")
-        with pytest.raises(NotImplementedError, match="follow-up"):
+        with pytest.raises(
+            NotImplementedError, match="Use vcov_type='hc1' \\(or 'classical' on an unweighted fit"
+        ):
             est.fit(panel, "outcome", "dose", "period", "unit")
 
     def test_vcov_type_ignored_on_continuous(self):

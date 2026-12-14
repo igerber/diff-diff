@@ -42,7 +42,7 @@ on the report's ``aggregate`` field):
   via :func:`qug_test` + :func:`stute_test` + :func:`yatchew_hr_test`.
   Paper step 2 is NOT run on this path (a two-period panel has no pre-
   period placebo); the verdict explicitly flags the Assumption 7 gap
-  via the ``"paper step 2 deferred"`` caveat so callers do not get an
+  via the ``"paper step 2 needs an earlier pre-period"`` caveat so callers do not get an
   unconditional "TWFE safe" signal.
 - The "event_study" battery (multi-period panel, >= 3 periods): runs
   QUG at ``F`` + joint pre-trends Stute across earlier pre-periods +
@@ -628,8 +628,8 @@ class HADPretestReport(Diagnostic):
     ``aggregate="event_study"`` (multi-period panel, >= 3 periods):
     bundles QUG + joint pre-trends Stute + joint homogeneity-linearity
     Stute. The joint Stute variants close the paper step-2 gap; the
-    event-study verdict does NOT emit the "paper step 2 deferred"
-    caveat. Step 3 adjudication uses joint Stute only - no joint Yatchew
+    event-study verdict does NOT emit the "paper step 2 needs an
+    earlier pre-period" caveat. Step 3 adjudication uses joint Stute only - no joint Yatchew
     variant exists because the paper does not derive one; users who need
     Yatchew robustness under multi-period data can run
     :func:`yatchew_hr_test` on each (base, post) pair manually.
@@ -732,7 +732,7 @@ class HADPretestReport(Diagnostic):
         qug_block = (
             self.qug.summary()
             if self.qug is not None
-            else "(QUG step skipped - permanently deferred under survey designs per Phase 4.5 C0)"
+            else "(QUG step skipped - not available under survey designs)"
         )
         if self.aggregate == "event_study":
             header = [
@@ -1324,7 +1324,8 @@ def _compose_verdict(
     return (
         "QUG and linearity diagnostics fail-to-reject"
         f"{skip_note}; Assumption 7 pre-trends test NOT run "
-        "(paper step 2 deferred to Phase 3 follow-up)"
+        "(paper step 2 needs an earlier pre-period than the two-period "
+        "panel has; run the event-study workflow on a multi-period panel)"
     )
 
 
@@ -1450,13 +1451,12 @@ def qug_test(
             "Beirlant et al.) addresses tail-index estimation, not "
             "boundary tests; no off-the-shelf survey-aware QUG exists.\n"
             "\n"
-            "For survey-aware HAD pretesting, use the joint Stute family "
-            "via did_had_pretest_workflow(..., survey_design=...) on a "
-            "multi-period panel -- shipped in Phase 4.5 C. The workflow "
+            "For survey-aware HAD pretesting, use "
+            "did_had_pretest_workflow(..., survey_design=...), which "
             "skips the QUG step under survey_design= with a UserWarning "
-            "and runs the linearity family with a PSU-level Mammen "
-            "multiplier bootstrap (Stute) + weighted OLS + pweight-"
-            "sandwich variance components (Yatchew). See "
+            "and runs the linearity tests for the panel shape (Stute, "
+            "Yatchew or the joint Stute variants; see its documentation "
+            "for which tests run and their survey conditions). See "
             "docs/methodology/REGISTRY.md § 'QUG Null Test' for the "
             "full methodology note."
         )
@@ -1711,8 +1711,7 @@ def stute_test(
             "stute_test: replicate-weight survey designs (BRR/Fay/JK1/JKn/SDR) "
             "are not yet supported on HAD pretests. The per-replicate weight-"
             "ratio rescaling for the OLS-on-residuals refit step is not covered "
-            "by the multiplier-bootstrap composition. Replicate-weight pretests "
-            "are a parallel follow-up after Phase 4.5 C."
+            "by the multiplier-bootstrap composition."
         )
     # R1 P1: pweight-only guard on the direct-helper survey entry (mirrors
     # _resolve_pretest_unit_weights for the workflow path).
@@ -2187,8 +2186,7 @@ def yatchew_hr_test(
     if survey is not None and getattr(survey, "replicate_weights", None) is not None:
         raise NotImplementedError(
             "yatchew_hr_test: replicate-weight survey designs (BRR/Fay/JK1/JKn/"
-            "SDR) are not yet supported on HAD pretests. Replicate-weight "
-            "pretests are a parallel follow-up after Phase 4.5 C."
+            "SDR) are not supported on HAD pretests."
         )
     # R1 P1: pweight-only guard (aweight/fweight have different sandwich-
     # variance semantics not derived for the variance-ratio statistic).
@@ -2841,8 +2839,7 @@ def stute_joint_pretest(
     if survey is not None and getattr(survey, "replicate_weights", None) is not None:
         raise NotImplementedError(
             "stute_joint_pretest: replicate-weight survey designs (BRR/Fay/JK1/"
-            "JKn/SDR) are not yet supported on HAD pretests. Replicate-weight "
-            "pretests are a parallel follow-up after Phase 4.5 C."
+            "JKn/SDR) are not supported on HAD pretests."
         )
     # R1 P1: pweight-only guard.
     if survey is not None and getattr(survey, "weight_type", "pweight") != "pweight":
@@ -3348,8 +3345,7 @@ def _resolve_pretest_unit_weights(
     if getattr(resolved_full, "replicate_weights", None) is not None:
         raise NotImplementedError(
             f"{caller_name}: replicate-weight survey designs (BRR/Fay/JK1/JKn/"
-            "SDR) are not yet supported on HAD pretests. Replicate-weight "
-            "pretests are a parallel follow-up after Phase 4.5 C."
+            "SDR) are not supported on HAD pretests."
         )
     # R1 P1: pweight-only guard. aweight/fweight slip through pweight-only
     # formulas silently otherwise (mirrors HeterogeneousAdoptionDiD.fit() at
@@ -3484,8 +3480,7 @@ def joint_pretrends_test(
             "slope estimator's weighted "
             "variant is not derived from the paper. Use trends_lin=True "
             "WITHOUT survey weights, or use survey weights WITHOUT "
-            "trends_lin. Tracked in DEFERRED.md as a follow-up if user "
-            "demand emerges."
+            "trends_lin."
         )
 
     if len(pre_periods) == 0:
@@ -3861,8 +3856,7 @@ def joint_homogeneity_test(
             "The per-group slope estimator's "
             "weighted variant is not derived from the paper. Use "
             "trends_lin=True WITHOUT survey weights, or use survey "
-            "weights WITHOUT trends_lin. Tracked in DEFERRED.md as a "
-            "follow-up if user demand emerges."
+            "weights WITHOUT trends_lin."
         )
 
     if len(post_periods) == 0:
@@ -4097,9 +4091,7 @@ def joint_homogeneity_test(
     )
 
 
-_QUG_DEFERRED_SUFFIX = (
-    " (linearity-conditional verdict; QUG-under-survey deferred per Phase 4.5 C0)"
-)
+_QUG_DEFERRED_SUFFIX = " (linearity-conditional verdict; QUG is not run under survey designs)"
 
 
 def _compose_verdict_overall_survey(
@@ -4359,7 +4351,7 @@ def did_had_pretest_workflow(
     the workflow:
 
     1. **Skips QUG** with a ``UserWarning`` and sets ``qug=None`` on the
-       report. QUG-under-survey is permanently deferred per Phase 4.5 C0;
+       report. QUG is not run under survey designs:
        extreme-order-statistic tests are not smooth functionals of the
        empirical CDF and have no off-the-shelf survey-aware analog. See
        :func:`qug_test` Notes for the full methodology rationale.
@@ -4367,8 +4359,8 @@ def did_had_pretest_workflow(
        (PSU-level Mammen multiplier bootstrap for Stute / joint variants;
        weighted OLS + weighted variance components for Yatchew) routed
        via the existing kernels.
-    3. **Verdict** carries a ``"linearity-conditional verdict; QUG-under-
-       survey deferred per Phase 4.5 C0"`` suffix to remind callers that
+    3. **Verdict** carries a ``"linearity-conditional verdict; QUG is not
+       run under survey designs"`` suffix to remind callers that
        admissibility is conditional on the linearity family alone.
     4. **`all_pass`** drops the QUG-conclusiveness gate (one less
        precondition). The linearity-conditional rule splits by mode:
@@ -4443,8 +4435,8 @@ def did_had_pretest_workflow(
         # Phase 4.5 C0 deferral surface: skip QUG with educational warning.
         warnings.warn(
             "did_had_pretest_workflow: QUG step skipped under survey_design= "
-            "(permanently deferred per Phase 4.5 C0; extreme-value theory "
-            "under complex sampling is not a settled toolkit). Verdict "
+            "(extreme-value theory under complex sampling has no "
+            "calibrated survey-aware QUG test). Verdict "
             "reflects the linearity family only ('linearity-conditional').",
             UserWarning,
             stacklevel=2,

@@ -600,8 +600,7 @@ def _reject_staggered_ddd_config(estimator: Any, est_kwargs: Dict[str, Any]) -> 
         f"{', '.join(sorted(set(offenders)))} configure(s) the staggered DDD mode. Both "
         f"registered DDD data generators produce 2x2x2 data and fit with "
         f"(group=, partition=, post=), so a staggered configuration would be simulated "
-        f"under the wrong design. Staggered-DDD power is not supported yet (tracked in "
-        f"TODO.md); drop the staggered configuration to run the 2x2x2 analysis."
+        f"under the wrong design. Staggered-DDD power is not supported; drop the staggered configuration to run the 2x2x2 analysis."
     )
 
 

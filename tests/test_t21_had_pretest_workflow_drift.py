@@ -175,7 +175,7 @@ def test_overall_verdict_flags_assumption_7_deferred(overall_report):
     assert pivot in overall_report.verdict, overall_report.verdict
     # Adjacent pivot the prose also quotes:
     assert (
-        "paper step 2 deferred to Phase 3 follow-up" in overall_report.verdict
+        "paper step 2 needs an earlier pre-period" in overall_report.verdict
     ), overall_report.verdict
 
 
@@ -236,6 +236,7 @@ def test_event_study_verdict_says_admissible(event_study_report):
     caveat). Locks the upgrade-arc closure pivot."""
     assert "TWFE admissible" in event_study_report.verdict, event_study_report.verdict
     assert "deferred" not in event_study_report.verdict, event_study_report.verdict
+    assert "paper step 2" not in event_study_report.verdict, event_study_report.verdict
 
 
 def test_event_study_path_structural_anchors(event_study_report):
@@ -405,7 +406,7 @@ def test_notebook_quotes_match_pinned_constants():
         # ---- Verdict-string anchors ----
         # Overall verdict substring (also pinned in test_overall_workflow_*).
         # Appears in markdown prose AND in the verdict-print output cell.
-        "paper step 2 deferred to Phase 3 follow-up",
+        "paper step 2 needs an earlier pre-period",
         # Event-study verdict substring (rendered output of the
         # aggregate='event_study' workflow + markdown reading-cell).
         "TWFE admissible under Section 4 assumptions",

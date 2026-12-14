@@ -637,8 +637,7 @@ class CallawaySantAnnaResults(BaseResults, AggregationMixin):
                 "aggregate('total') is not available on "
                 "repeated-cross-section-routed fits: the cohort mass counts "
                 "units, not treated observations, so a complete-case total "
-                "is not recoverable from the retained fit state - tracked "
-                "in DEFERRED.md."
+                "is not recoverable from the retained fit state."
             )
         # Panel-routed legacy kits (pre-upgrade pickles) fail closed: the
         # fit-time snapshots below are the only mutation-proof carriers, and
@@ -661,8 +660,7 @@ class CallawaySantAnnaResults(BaseResults, AggregationMixin):
                 "survey_design: the realized-mass relay omits the survey "
                 "mass-uncertainty variance term, and design-aware "
                 "population-scale totals are not implemented (retained "
-                "weight scale differs by design family) - tracked in "
-                "DEFERRED.md. For an unweighted clustered fit, cluster= "
+                "weight scale differs by design family). For an unweighted clustered fit, cluster= "
                 "(without survey_design) supports totals."
             )
         ci = self.conf_int or (np.nan, np.nan)
@@ -737,8 +735,7 @@ class CallawaySantAnnaResults(BaseResults, AggregationMixin):
                 "cohort-mass weighting (from cluster=) counts full cohorts "
                 "per period, but some kept cells have incomplete treated "
                 "support, so the realized aggregation mass and the "
-                "complete-case treated-observation count disagree - tracked "
-                "in DEFERRED.md."
+                "complete-case treated-observation count disagree."
             )
         return total_weight
 

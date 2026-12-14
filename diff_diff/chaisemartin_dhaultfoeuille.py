@@ -291,8 +291,7 @@ def _validate_and_aggregate_to_cells(
             f"d_min != d_max indicate that some units have different "
             f"treatment values. Pre-aggregate your data to constant "
             f"cell-level treatment before calling fit() or "
-            f"twowayfeweights(). Fuzzy DiD is deferred to a separate "
-            f"dCDH paper (see ROADMAP.md out-of-scope). Affected cells "
+            f"twowayfeweights(). Fuzzy DiD is not supported. Affected cells "
             f"(first 5):\n{example_cells}"
         )
     # Drop the min/max columns; keep d_gt as float (no int cast - supports
@@ -798,9 +797,8 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 f"coarser PSUs, bootstrap clustering automatically upgrades "
                 f"to PSU-level Hall-Mammen wild. To use the default path, "
                 f"pass cluster=None (the default) or cluster=False (an accepted "
-                f"no-op: the variance is unit-level by construction). Custom "
-                f"clustering is reserved for a future "
-                f"phase. See REGISTRY.md ChaisemartinDHaultfoeuille section "
+                f"no-op: the variance is unit-level by construction). "
+                f"See REGISTRY.md ChaisemartinDHaultfoeuille section "
                 f"for the full contract."
             )
 
@@ -873,8 +871,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 f"strictly-coarser PSUs the bootstrap automatically upgrades "
                 f"to PSU-level Hall-Mammen wild clustering. Pass cluster=None "
                 f"(the default) or cluster=False (accepted no-op) to use this "
-                f"path. User-specified custom "
-                f"clustering is reserved for a future phase. See REGISTRY.md "
+                f"path. See REGISTRY.md "
                 f"ChaisemartinDHaultfoeuille section for the full contract."
             )
 
@@ -1265,14 +1262,12 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                         )
             if design2:
                 raise NotImplementedError(
-                    "by_path / paths_of_interest combined with design2 "
-                    "is deferred to a future release."
+                    "by_path / paths_of_interest combined with design2 " "is not supported."
                 )
             if honest_did:
                 raise NotImplementedError(
                     "by_path / paths_of_interest combined with honest_did "
-                    "(HonestDiD sensitivity analysis) is deferred to a "
-                    "future release."
+                    "(HonestDiD sensitivity analysis) is not supported."
                 )
             if survey_design is not None and self.n_bootstrap > 0:
                 raise NotImplementedError(
@@ -1588,9 +1583,9 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 f"pre-filter cell sample, so they describe a LARGER "
                 f"sample (pre-filter) than att. The standalone "
                 f"twowayfeweights() function also uses the pre-filter "
-                f"sample. This is the documented Phase 1 contract — see "
-                f"REGISTRY.md ChaisemartinDHaultfoeuille `Note (TWFE "
-                f"diagnostic sample contract)` for the rationale. To "
+                f"sample. This is the documented contract - see the "
+                f"Methodology Registry, ChaisemartinDHaultfoeuille `Note (TWFE "
+                f"diagnostic sample contract)`, for the rationale. To "
                 f"reproduce the dCDH estimation sample for an external "
                 f"TWFE comparison, pre-process your data to drop the "
                 f"{n_groups_dropped_interior_gap + n_groups_dropped_crossers} "
@@ -1794,9 +1789,9 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                             "re-runs residualization per path on the "
                             "path-restricted subsample, so per-path point "
                             "estimates can diverge between Python and R on "
-                            "this panel. See `docs/methodology/REGISTRY.md` "
-                            "(`Note (Phase 3 by_path ...)` -> Per-path "
-                            "covariate residualization) for the full "
+                            "this panel. See the Methodology Registry, "
+                            "ChaisemartinDHaultfoeuille section, per-path "
+                            "covariate residualization, for the full "
                             "deviation contract.",
                             UserWarning,
                             stacklevel=2,
@@ -1900,9 +1895,9 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                             "first-differencing) on each path's restricted "
                             "subsample, so per-path point estimates can "
                             "diverge between Python and R on this panel. "
-                            "See `docs/methodology/REGISTRY.md` "
-                            "(`Note (Phase 3 by_path ...)` -> Per-path "
-                            "linear-trends DID^{fd}) for the full "
+                            "See the Methodology Registry, "
+                            "ChaisemartinDHaultfoeuille section, per-path "
+                            "linear-trends DID^{fd}, for the full "
                             "deviation contract.",
                             UserWarning,
                             stacklevel=2,
@@ -1939,9 +1934,9 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                         f"on paths whose switchers include F_g=3 can "
                         f"diverge from `did_multiplegt_dyn(..., "
                         f"by_path, trends_lin)` by 30%+ on point "
-                        f"estimates. See `docs/methodology/REGISTRY.md` "
-                        f"(`Note (Phase 3 by_path ...)` -> Per-path "
-                        f"linear-trends DID^{{fd}}) for the full "
+                        f"estimates. See the Methodology Registry, "
+                        f"ChaisemartinDHaultfoeuille section, per-path "
+                        f"linear-trends DID^{{fd}}, for the full "
                         f"deviation contract.",
                         UserWarning,
                         stacklevel=2,
@@ -3893,7 +3888,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                     "survey_design + heterogeneity + placebo=True: "
                     "backward-horizon (placebo) predict_het is not yet "
                     "supported under survey designs (pre-period cell "
-                    "allocator deferred — see REGISTRY.md "
+                    "allocator is not derived - see the Methodology Registry "
                     "ChaisemartinDHaultfoeuille placebo predict_het "
                     "Note). Forward-horizon predict_het is computed "
                     "normally. Drop placebo, drop heterogeneity, or "
