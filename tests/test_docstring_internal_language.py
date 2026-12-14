@@ -101,24 +101,21 @@ def _doc_texts(body: Sequence[ast.stmt]) -> Iterable[Tuple[int, str]]:
             yield stmt.lineno, stmt.value.value
 
 
-def _doc_comments(source: str) -> Tuple[Dict[int, Tuple[int, str]], Dict[int, str]]:
-    """``#:`` comments by line: ``(inline, whole_line)``.
-
-    ``inline[line] = (column, text)`` for a ``#:`` comment after code;
-    ``whole_line[line] = text`` for a line that is only a ``#:`` comment.
-    """
-    inline: Dict[int, Tuple[int, str]] = {}
+def _doc_comments(source: str) -> Tuple[Dict[int, List[tokenize.TokenInfo]], Dict[int, str]]:
+    """Tokens by line, and the text of every line that is only a ``#:`` comment."""
+    by_line: Dict[int, List[tokenize.TokenInfo]] = {}
     whole_line: Dict[int, str] = {}
     for tok in tokenize.generate_tokens(io.StringIO(source).readline):
-        if tok.type != tokenize.COMMENT or not tok.string.startswith("#:"):
-            continue
-        line, col = tok.start
-        text = tok.string[2:].strip()
-        if tok.line[:col].strip():
-            inline[line] = (col, text)
-        else:
-            whole_line[line] = text
-    return inline, whole_line
+        by_line.setdefault(tok.start[0], []).append(tok)
+        if tok.type == tokenize.COMMENT and tok.string.startswith("#:"):
+            if not tok.line[: tok.start[1]].strip():
+                whole_line[tok.start[0]] = tok.string[2:].strip()
+    return by_line, whole_line
+
+
+def _char_col(line: str, byte_col: int) -> int:
+    """Convert an AST (UTF-8 byte) column to a tokenizer (character) column."""
+    return len(line.encode("utf-8")[:byte_col].decode("utf-8", errors="ignore"))
 
 
 def _assignments(body: Iterable[ast.AST]) -> List[ast.stmt]:
@@ -153,7 +150,7 @@ class _FileScan:
         self.tree = ast.parse(self.source)
         self.public_module = public_module
         self.targets = targets
-        self.inline, self.whole_line = _doc_comments(self.source)
+        self.tokens, self.whole_line = _doc_comments(self.source)
         self.hits: List[Tuple[int, str]] = []
 
     def run(self) -> List[Tuple[int, str]]:
@@ -177,12 +174,16 @@ class _FileScan:
             if not any(_is_public_name(name) for name in names):
                 continue
             end = getattr(stmt, "end_lineno", stmt.lineno)
-            end_col = getattr(stmt, "end_col_offset", 0)
-            inline = self.inline.get(end)
-            if inline is not None and inline[0] >= end_col:
-                self.hits.extend(_hits(inline[1], end))
+            end_col = _char_col(self.lines[end - 1], getattr(stmt, "end_col_offset", 0))
+            # Sphinx reads an inline comment only when it is the very next
+            # token after the statement (not after a ``;`` and a second one).
+            following = [t for t in self.tokens.get(end, []) if t.start[1] >= end_col]
+            nxt = following[0] if following else None
+            if nxt is not None and nxt.type == tokenize.COMMENT and nxt.string.startswith("#:"):
+                self.hits.extend(_hits(nxt.string[2:].strip(), end))
                 continue
-            if self.lines[stmt.lineno - 1][: stmt.col_offset].strip():
+            start_col = _char_col(self.lines[stmt.lineno - 1], stmt.col_offset)
+            if self.lines[stmt.lineno - 1][:start_col].strip():
                 continue  # code before the assignment on its line
             first = stmt.lineno
             while first - 1 in self.whole_line:
@@ -429,6 +430,9 @@ _FIXTURE_FILES = {
                 1,  #: Item tracked in TODO.md.
             ]
 
+            public_first = 1; _hidden_second = 2  #: Pair tracked in TODO.md.
+            größe = 4  #: Size tracked in TODO.md.
+
             def method(self):
                 def local():
                     #: Local note per spec section 6.
@@ -482,6 +486,7 @@ class TestScopeRules:
         "public.py line 46",  # inline #: right before a private method
         "public.py line 52",  # #: on a self attribute set in __init__
         "public.py line 57",  # #: on a class attribute inside an if block
+        "public.py line 64",  # inline #: on a non-ASCII attribute name
     }
 
     def test_exactly_the_published_text_fires(self, fixture_report):
@@ -498,9 +503,10 @@ class TestScopeRules:
             "public.py line 49",  # self attribute outside __init__
             "public.py line 53",  # local variable in __init__
             "public.py line 60",  # inside a multi-line literal
-            "public.py line 65",  # inside a nested local function
-            "public.py line 69",  # before a return statement
-            "public.py line 74",  # inside a module-level function body
+            "public.py line 63",  # after a second, private assignment
+            "public.py line 68",  # inside a nested local function
+            "public.py line 72",  # before a return statement
+            "public.py line 77",  # inside a module-level function body
         ],
     )
     def test_unpublished_text_is_quiet(self, fixture_report, unpublished):
