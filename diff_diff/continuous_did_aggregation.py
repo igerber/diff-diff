@@ -151,11 +151,18 @@ class _ContinuousDiDAggregationMixin:
 
             # Build per-unit IF for this event-time bin
             if_es = np.zeros(n_units)
+            bin_withheld = False
             for idx_cell, gt in enumerate(e_gts):
                 b_info = gt_es_payload.get(gt, {})
                 if not b_info:
                     continue
                 w = ws[idx_cell]
+                # A cell whose control-side variance is not identified leaves
+                # the bin without a valid SE (REGISTRY ContinuousDiD Deviation
+                # #11). ``.get`` keeps payloads pickled before the flag existed
+                # on their old behaviour.
+                if w > 0 and b_info.get("control_variance_unidentified", False):
+                    bin_withheld = True
                 # Covariate path: the binarized event-study effect is
                 # att_glob, whose per-unit cell IF is precomputed.
                 cov_if = b_info.get("cov_if")
@@ -219,6 +226,8 @@ class _ContinuousDiDAggregationMixin:
             else:
                 es_se = float(np.sqrt(np.sum(if_es**2)))
 
+            if bin_withheld:
+                es_se = np.nan
             t_stat, p_val, ci_es = safe_inference(info_e["effect"], es_se, self.alpha, df=es_df)
             info_e["se"] = es_se
             info_e["t_stat"] = t_stat

@@ -10,6 +10,7 @@ This module implements the methodology from Callaway, Goodman-Bacon & Sant'Anna 
 2. **Computes summary parameters**: Overall ATT (binarized) and ACRT aggregated across doses
 3. **Uses B-spline smoothing**: Flexible nonparametric estimation of dose-response functions
 4. **Supports multiplier bootstrap**: Valid inference with proper standard errors and CIs
+   (NaN where a cell's control-side variance is not identified, e.g. a single control unit)
 
 .. note::
 

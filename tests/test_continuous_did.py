@@ -19,6 +19,7 @@ from diff_diff.continuous_did_bspline import (
 )
 from diff_diff.continuous_did_results import ContinuousDiDResults
 from diff_diff.prep_dgp import generate_continuous_did_data
+from tests.conftest import assert_nan_inference
 
 # =============================================================================
 # B-Spline Basis Tests
@@ -1372,6 +1373,220 @@ class TestAnticipationEventStudy:
         assert results.dose_response_att is not None, "dose-response curve should exist"
 
 
+_UNIVERSAL_NYT_FIT: dict = {
+    "outcome": "outcome",
+    "unit": "unit",
+    "time": "period",
+    "first_treat": "first_treat",
+    "dose": "dose",
+}
+
+
+def _universal_nyt_panel(seed=0, periods=(1, 2, 3, 4, 5, 6, 7), cohorts=(0, 3, 5, 6, 7), n_per=20):
+    """Noiseless staggered panel with continuous doses.
+
+    Untreated outcomes share one path up to a unit level, so every correct
+    pre-period comparison is exactly zero. ``x`` is a covariate that does not
+    enter the outcome; ``w`` is a unit-constant survey weight.
+    """
+    rng = np.random.default_rng(seed)
+    rows = []
+    uid = 0
+    for g in cohorts:
+        for _ in range(n_per):
+            dose = 0.0 if g == 0 else rng.uniform(0.5, 2.0)
+            x = rng.normal()
+            w = rng.uniform(0.5, 1.5)
+            for t in periods:
+                effect = 10.0 * dose if (g > 0 and t >= g) else 0.0
+                rows.append((uid, t, g, dose, 0.3 * uid + 2.0 * t + effect, x, w))
+            uid += 1
+    return pd.DataFrame(
+        rows, columns=["unit", "period", "first_treat", "dose", "outcome", "x", "w"]
+    )
+
+
+class TestUniversalBaseNotYetTreatedControls:
+    """Not-yet-treated controls must be untreated at both dates of a comparison.
+
+    Under ``base_period="universal"`` a pre-period cell (g, t) compares t with the
+    base g - 1 - anticipation, which is later than t. A cohort treated (or inside
+    its anticipation window) at the base is not a valid control there, even
+    though it is untreated at t. The rule is the CallawaySantAnna one:
+    G > max(t, base) + anticipation.
+    """
+
+    @staticmethod
+    def _fit(data, **kwargs):
+        params: dict = {"base_period": "universal", "control_group": "not_yet_treated"}
+        params.update(kwargs)
+        return ContinuousDiD(**params).fit(data, **_UNIVERSAL_NYT_FIT)
+
+    def test_pre_cell_excludes_cohort_treated_at_base(self):
+        res = self._fit(_universal_nyt_panel())
+        cell = res.group_time_effects[(5, 2)]
+        # base 4: cohort 3 is treated at the base and is excluded; 6 and 7 stay.
+        assert cell["n_control"] == 60
+        assert abs(cell["att_glob"]) < 1e-8
+        # Post cell (3, 4): threshold 4 keeps cohorts 5, 6, 7.
+        assert res.group_time_effects[(3, 4)]["n_control"] == 80
+
+    def test_pre_cells_match_never_treated(self):
+        data = _universal_nyt_panel()
+        nyt = self._fit(data)
+        nt = self._fit(data, control_group="never_treated")
+        pre = [gt for gt in nyt.group_time_effects if gt[1] < gt[0]]
+        assert pre
+        for gt in pre:
+            np.testing.assert_allclose(
+                nyt.group_time_effects[gt]["att_glob"],
+                nt.group_time_effects[gt]["att_glob"],
+                atol=1e-8,
+            )
+        for res in (nyt, nt):
+            es = res.aggregate("event_study").to_dataframe()
+            leads = es[es["event_time"] < 0]
+            assert len(leads) > 0
+            np.testing.assert_allclose(leads["att"], 0.0, atol=1e-8)
+
+    def test_anticipation_threshold(self):
+        res = self._fit(_universal_nyt_panel(), anticipation=1)
+        cell = res.group_time_effects[(6, 1)]
+        # base 4, threshold 5: cohort 5 (at base + anticipation) is excluded,
+        # cohort 7 beyond it is kept.
+        assert cell["n_control"] == 40
+        assert abs(cell["att_glob"]) < 1e-8
+
+    def test_covariate_path_uses_corrected_mask(self):
+        est = ContinuousDiD(
+            base_period="universal", control_group="not_yet_treated", estimation_method="reg"
+        )
+        res = est.fit(_universal_nyt_panel(), covariates=["x"], **_UNIVERSAL_NYT_FIT)
+        cell = res.group_time_effects[(5, 2)]
+        assert cell["n_control"] == 60
+        assert abs(cell["att_glob"]) < 1e-6
+
+    def test_survey_path_uses_corrected_mask(self):
+        from diff_diff import SurveyDesign
+
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message="pweight weights normalized")
+            est = ContinuousDiD(base_period="universal", control_group="not_yet_treated")
+            res = est.fit(
+                _universal_nyt_panel(),
+                survey_design=SurveyDesign(weights="w"),
+                **_UNIVERSAL_NYT_FIT,
+            )
+        cell = res.group_time_effects[(5, 2)]
+        assert cell["n_control"] == 60
+        assert abs(cell["att_glob"]) < 1e-8
+
+    def test_zero_survey_mass_pre_cell_is_dropped(self):
+        from diff_diff import SurveyDesign
+
+        data = _universal_nyt_panel()
+        sd, sub = SurveyDesign(weights="w").subpopulation(data, data["first_treat"].isin([3, 5]))
+        est = ContinuousDiD(base_period="universal", control_group="not_yet_treated")
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = est.fit(sub, survey_design=sd, **_UNIVERSAL_NYT_FIT)
+        # The corrected controls of (5, 2) are never-treated, 6 and 7, all outside
+        # the domain, so the cell has no control mass and is dropped silently.
+        assert (5, 2) not in res.group_time_effects
+        assert not any("g=5, t=2" in str(w.message) for w in caught)
+        # (3, 4) keeps cohort 5 (positive weight) as a control.
+        assert np.isfinite(res.group_time_effects[(3, 4)]["att_glob"])
+
+    def test_all_cells_dropped_raises(self):
+        from diff_diff import SurveyDesign
+
+        data = _universal_nyt_panel(periods=[1, 3, 4, 5, 6], cohorts=(0, 3, 5))
+        sd, sub = SurveyDesign(weights="w").subpopulation(data, data["first_treat"] > 0)
+        est = ContinuousDiD(base_period="universal", control_group="not_yet_treated")
+        # The old mask returned only the biased (5, 1) cell, using cohort 3 as a
+        # control; the corrected one leaves it with zero-weight controls only.
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            with pytest.raises(ValueError, match="No valid"):
+                est.fit(sub, survey_design=sd, **_UNIVERSAL_NYT_FIT)
+
+    def test_post_cells_and_overall_unchanged(self):
+        data = _universal_nyt_panel()
+        uni = self._fit(data)
+        var = self._fit(data, base_period="varying")
+        post = [gt for gt in uni.group_time_effects if gt[1] >= gt[0]]
+        assert post
+        for gt in post:
+            np.testing.assert_allclose(
+                uni.group_time_effects[gt]["att_glob"],
+                var.group_time_effects[gt]["att_glob"],
+                atol=1e-12,
+            )
+        np.testing.assert_allclose(uni.att, var.att, atol=1e-12)
+
+    def test_varying_base_threshold_unchanged(self):
+        res = self._fit(_universal_nyt_panel(), base_period="varying")
+        cell = res.group_time_effects[(5, 2)]
+        # Varying base for a pre cell is t - 1 = 1, so cohort 3 is a valid control.
+        assert cell["n_control"] == 80
+        assert abs(cell["att_glob"]) < 1e-8
+
+    def test_bootstrap_event_study_leads(self, ci_params):
+        data = _universal_nyt_panel()
+        analytic = self._fit(data).aggregate("event_study").to_dataframe()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            boot = (
+                self._fit(data, n_bootstrap=ci_params.bootstrap(99), seed=42)
+                .aggregate("event_study")
+                .to_dataframe()
+            )
+        boot_leads = boot[boot["event_time"] < 0].set_index("event_time")
+        ana_leads = analytic[analytic["event_time"] < 0].set_index("event_time")
+        # Same lead horizons on both routes (an empty bootstrap set must fail).
+        assert list(boot_leads.index) == list(ana_leads.index) == [-6, -5, -4, -3, -2, -1]
+        np.testing.assert_allclose(boot_leads["att"], ana_leads["att"], atol=1e-10)
+        np.testing.assert_allclose(boot_leads["att"], 0.0, atol=1e-8)
+        for e, row in boot_leads.iterrows():
+            inference = {
+                "se": row["se"],
+                "t_stat": row["t_stat"],
+                "p_value": row["p_value"],
+                "conf_int": (row["conf_int_lower"], row["conf_int_upper"]),
+            }
+            if e == -1:
+                # Base period compared with itself: all draws are zero.
+                assert_nan_inference(inference)
+                continue
+            # The corrected controls share one path, so the lead scores are zero up
+            # to rounding (the old mask let cohort 3's effect into e = -3).
+            assert not (row["se"] > 1e-8), f"lead {e}: se={row['se']}"
+            if np.isnan(row["se"]):
+                assert_nan_inference(inference)
+
+    def test_bootstrap_lead_se_carries_control_variance(self, ci_params):
+        # Noise on the never-treated units only: they are controls in every lead
+        # cell and never treated, so the treated side of every lead is exact and a
+        # lead SE can come only from the control mean. Both inference routes must
+        # carry it, and agree.
+        data = _universal_nyt_panel()
+        ctrl = (data["first_treat"] == 0).to_numpy()
+        data.loc[ctrl, "outcome"] += np.random.default_rng(1).normal(0, 3, size=int(ctrl.sum()))
+        analytic = self._fit(data).aggregate("event_study").to_dataframe().set_index("event_time")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            boot = (
+                self._fit(data, n_bootstrap=ci_params.bootstrap(199, min_n=99), seed=42)
+                .aggregate("event_study")
+                .to_dataframe()
+                .set_index("event_time")
+            )
+        for e in (-5, -4, -3, -2):
+            assert analytic.loc[e, "se"] > 0.1
+            assert boot.loc[e, "se"] > 0.1
+            np.testing.assert_allclose(boot.loc[e, "se"], analytic.loc[e, "se"], rtol=0.35)
+
+
 class TestEmptyPostTreatment:
     """Test guard for empty post-treatment cells."""
 
@@ -2252,3 +2467,680 @@ class TestSummaryAlphaContract:
 
     def test_summary_accepts_fit_alpha(self, alpha_fitted):
         assert alpha_fitted.summary(alpha=alpha_fitted.alpha) == alpha_fitted.summary()
+
+
+# =============================================================================
+# Unidentified control-side variance (REGISTRY ContinuousDiD Deviation #11)
+# =============================================================================
+
+_CV_KW = dict(outcome="outcome", unit="unit", time="period", first_treat="first_treat", dose="dose")
+_CV_MSG = "control-side variance is not identified"
+
+
+def _cv_panel(
+    n_never,
+    cohorts=(3, 5),
+    n_per=30,
+    periods=range(1, 7),
+    seed=0,
+    dose="continuous",
+    psu_layout=None,
+    census=False,
+):
+    """Staggered panel with ``n_never`` never-treated units and survey columns.
+
+    ``psu_layout="one"`` puts every never-treated unit in PSU 0, ``"two"``
+    splits them over PSUs 0 and 1; each treated unit is its own PSU.
+    Never-treated units form stratum 0, cohorts strata 1, 2, ... ``census``
+    moves half of the first cohort into stratum 0 under PSU 100 (so stratum 0
+    has two PSUs) and sets fpc = 2 there, 1000 elsewhere.
+    """
+    rng = np.random.default_rng(seed)
+    rows = []
+    uid = 0
+    groups = [(0, n_never, 0)] + [(g, n_per, k + 1) for k, g in enumerate(cohorts)]
+    for g, n, stratum in groups:
+        for i in range(n):
+            if g == 0:
+                d = 0.0
+                psu = 0 if psu_layout != "two" else i % 2
+            else:
+                d = rng.uniform(0.5, 2.0) if dose == "continuous" else float(rng.integers(1, 4))
+                psu = 1000 + uid
+            st = stratum
+            if census and g == cohorts[0] and i < n // 2:
+                st, psu = 0, 100
+            alpha = rng.normal()
+            x = d + rng.normal(0, 0.5)
+            w = rng.uniform(0.5, 1.5)
+            for t in periods:
+                on = g > 0 and t >= g
+                y = alpha + 0.5 * t + 0.3 * x + (2.0 * d if on else 0.0) + rng.normal()
+                rows.append((uid, t, g, d, y, x, w, psu, st))
+            uid += 1
+    df = pd.DataFrame(
+        rows,
+        columns=["unit", "period", "first_treat", "dose", "outcome", "x", "w", "psu", "stratum"],
+    )
+    if census:
+        df["fpc"] = np.where(df["stratum"] == 0, 2.0, 1000.0)
+    return df
+
+
+def _cv_fit(data, survey_design=None, covariates=None, **kw):
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        res = ContinuousDiD(**kw).fit(
+            data, **_CV_KW, survey_design=survey_design, covariates=covariates
+        )
+    msgs = [str(w.message) for w in caught if _CV_MSG in str(w.message)]
+    return res, msgs
+
+
+def _withheld(row):
+    """Assert one DoseResponseCurve / event-study row carries NaN inference."""
+    assert np.isnan(row.se)
+    assert_nan_inference(
+        {
+            "se": row.se,
+            "t_stat": row.t_stat,
+            "p_value": row.p_value,
+            "conf_int": (row.conf_int_lower, row.conf_int_upper),
+        }
+    )
+
+
+def _all_withheld(df):
+    for row in df.itertuples():
+        _withheld(row)
+
+
+def _all_finite(df):
+    assert np.all(np.isfinite(df["se"])) and np.all(df["se"] > 0), df
+
+
+def _es(res):
+    return res.aggregate("event_study").to_dataframe().set_index("event_time")
+
+
+class TestControlVarianceUnidentified:
+    """A cell whose control-side score is forced to zero (one positive-weight
+    control, a control the covariate regression fits exactly, or all controls
+    in one PSU) carries no control-side variance in the IF or the multiplier
+    bootstrap: its exposed targets get NaN inference, point estimates stay."""
+
+    def _assert_overall_att_withheld(self, res):
+        assert np.isfinite(res.att)
+        assert_nan_inference(
+            {
+                "se": res.se,
+                "t_stat": res.t_stat,
+                "p_value": res.p_value,
+                "conf_int": res.conf_int,
+            }
+        )
+        assert np.isnan(res.se)
+
+    def _assert_overall_acrt(self, res, withheld):
+        assert np.isfinite(res.overall_acrt)
+        if withheld:
+            assert np.isnan(res.overall_acrt_se)
+            assert np.isnan(res.overall_acrt_p_value)
+            assert np.all(np.isnan(res.overall_acrt_conf_int))
+        else:
+            assert np.isfinite(res.overall_acrt_se) and res.overall_acrt_se > 0
+
+    def _assert_same_points(self, a, b):
+        np.testing.assert_allclose(a.att, b.att, rtol=0, atol=1e-12)
+        np.testing.assert_allclose(a.overall_acrt, b.overall_acrt, rtol=0, atol=1e-12)
+        for name in ("dose_response_att", "dose_response_acrt"):
+            np.testing.assert_allclose(
+                getattr(a, name).effects, getattr(b, name).effects, rtol=0, atol=1e-12
+            )
+        np.testing.assert_allclose(_es(a)["att"], _es(b)["att"], rtol=0, atol=1e-12)
+
+    def test_never_treated_singleton(self, ci_params):
+        data = _cv_panel(n_never=1)
+        res, msgs = _cv_fit(data)
+        assert len(msgs) == 1
+        self._assert_overall_att_withheld(res)
+        _all_withheld(res.dose_response_att.to_dataframe())
+        self._assert_overall_acrt(res, withheld=False)
+        _all_finite(res.dose_response_acrt.to_dataframe())
+        _all_withheld(_es(res))
+        # Point estimates are the plain contrasts: att_glob = mean_T dY - dY_ctrl.
+        wide = data.pivot(index="unit", columns="period", values="outcome")
+        ft = data.groupby("unit")["first_treat"].first()
+        for (g, t), cell in res.group_time_effects.items():
+            base = g - 1 if t >= g else t - 1
+            dy = wide[t] - wide[base]
+            expect = dy[ft == g].mean() - dy[ft == 0].mean()
+            np.testing.assert_allclose(cell["att_glob"], expect, rtol=0, atol=1e-10)
+
+        boot, bmsgs = _cv_fit(data, n_bootstrap=ci_params.bootstrap(99), seed=3)
+        assert len(bmsgs) == 1
+        self._assert_overall_att_withheld(boot)
+        _all_withheld(boot.dose_response_att.to_dataframe())
+        self._assert_overall_acrt(boot, withheld=False)
+        _all_finite(boot.dose_response_acrt.to_dataframe())
+        _all_withheld(_es(boot))
+        self._assert_same_points(res, boot)
+
+    def test_selective_event_study_masking(self, ci_params):
+        data = _cv_panel(n_never=1)
+        kw = dict(control_group="not_yet_treated")
+        res, msgs = _cv_fit(data, **kw)
+        flagged = {
+            gt
+            for gt, c in res.group_time_effects.items()
+            if res._aggregation_kit.bookkeeping["gt_es_payload"]
+            .get(gt, {})
+            .get("control_variance_unidentified", False)
+        }
+        assert flagged == {(3, 5), (3, 6), (5, 3), (5, 4), (5, 5), (5, 6)}
+        assert len(msgs) == 1
+        assert "(5, 3)" in msgs[0] and "(3, 3)" not in msgs[0] and "(5, 2)" not in msgs[0]
+        boot, _ = _cv_fit(data, n_bootstrap=ci_params.bootstrap(99), seed=3, **kw)
+        for r in (res, boot):
+            es = _es(r)
+            assert np.isfinite(es.loc[-3, "se"]) and es.loc[-3, "se"] > 0
+            _all_withheld(es.drop(index=-3))
+            self._assert_overall_att_withheld(r)
+        self._assert_same_points(res, boot)
+
+    def test_universal_nyt_singleton_leads(self, ci_params):
+        data = _cv_panel(n_never=1, periods=range(1, 8))
+        kw = dict(control_group="not_yet_treated", base_period="universal")
+        res, msgs = _cv_fit(data, **kw)
+        assert len(msgs) == 1
+        assert "(3, 2)" not in msgs[0] and "(5, 4)" not in msgs[0]
+        es = _es(res)
+        _withheld(es.loc[[-3]].itertuples().__next__())
+        assert es.loc[-1, "se"] == 0.0
+        self._assert_overall_acrt(res, withheld=False)
+        boot, _ = _cv_fit(data, n_bootstrap=ci_params.bootstrap(99), seed=3, **kw)
+        _withheld(_es(boot).loc[[-3]].itertuples().__next__())
+        self._assert_overall_acrt(boot, withheld=False)
+
+    def test_two_controls_keep_inference(self):
+        res, msgs = _cv_fit(_cv_panel(n_never=2))
+        assert msgs == []
+        assert np.isfinite(res.se) and res.se > 0
+        _all_finite(res.dose_response_att.to_dataframe())
+        _all_finite(res.dose_response_acrt.to_dataframe())
+        _all_finite(_es(res))
+
+    def test_discrete_acrt_exposure(self, ci_params):
+        data = _cv_panel(n_never=1, dose="discrete")
+        kw = dict(treatment_type="discrete")
+        res, msgs = _cv_fit(data, **kw)
+        boot, _ = _cv_fit(data, n_bootstrap=ci_params.bootstrap(99), seed=3, **kw)
+        assert len(msgs) == 1
+        for r in (res, boot):
+            self._assert_overall_att_withheld(r)
+            _all_withheld(r.dose_response_att.to_dataframe())
+            acrt = r.dose_response_acrt.to_dataframe()
+            assert list(acrt["dose"]) == [1.0, 2.0, 3.0]
+            _withheld(acrt.iloc[[0]].itertuples().__next__())
+            _all_finite(acrt.iloc[1:])
+            self._assert_overall_acrt(r, withheld=True)
+        self._assert_same_points(res, boot)
+
+    def test_discrete_dvals_near_d1(self):
+        from diff_diff.continuous_did_bspline import SATURATED_TOL
+
+        data = _cv_panel(n_never=1, dose="discrete")
+        dvals = np.array([1.0 + SATURATED_TOL / 2, 2.0, 3.0])
+        res, _ = _cv_fit(data, treatment_type="discrete", dvals=dvals)
+        acrt = res.dose_response_acrt.to_dataframe()
+        _withheld(acrt.iloc[[0]].itertuples().__next__())
+        _all_finite(acrt.iloc[1:])
+
+    @pytest.mark.parametrize("method", ["reg", "dr"])
+    def test_covariates_saturated_control_regression(self, method, ci_params):
+        data = _cv_panel(n_never=2)
+        res, msgs = _cv_fit(data, covariates=["x"], estimation_method=method)
+        boot, _ = _cv_fit(
+            data,
+            covariates=["x"],
+            estimation_method=method,
+            n_bootstrap=ci_params.bootstrap(99),
+            seed=3,
+        )
+        assert len(msgs) == 1
+        for r in (res, boot):
+            self._assert_overall_att_withheld(r)
+            _all_withheld(r.dose_response_att.to_dataframe())
+            _all_withheld(r.dose_response_acrt.to_dataframe())
+            self._assert_overall_acrt(r, withheld=True)
+            _all_withheld(_es(r))
+        self._assert_same_points(res, boot)
+        ok, ok_msgs = _cv_fit(_cv_panel(n_never=4), covariates=["x"], estimation_method=method)
+        assert ok_msgs == []
+        assert np.isfinite(ok.se) and ok.se > 0
+
+    @pytest.mark.parametrize(
+        "ctrl_x, flagged",
+        [
+            ([0.0, 0.0, 1.0], True),  # the x=1 control has a covariate profile alone
+            ([0.0, 0.0, 1.0, 1.0], False),
+            ([1e8, 1e8, 2e8], True),  # scale-stable leverage
+        ],
+    )
+    def test_covariate_leverage_profiles(self, ctrl_x, flagged):
+        data = _cv_panel(n_never=len(ctrl_x))
+        never = sorted(data.loc[data["first_treat"] == 0, "unit"].unique())
+        for u, xv in zip(never, ctrl_x):
+            data.loc[data["unit"] == u, "x"] = xv
+        treated_x = ctrl_x[-1]
+        data.loc[data["first_treat"] > 0, "x"] = treated_x
+        res, msgs = _cv_fit(data, covariates=["x"], estimation_method="reg")
+        assert bool(msgs) is flagged
+        assert bool(np.isnan(res.se)) is flagged
+
+    def test_covariate_leverage_on_kept_columns(self):
+        """A constant covariate is dropped by solve_ols; leverage is measured on
+        the columns kept, so three generic controls are not flagged."""
+        data = _cv_panel(n_never=3)
+        data["c"] = 1.0
+        res, msgs = _cv_fit(data, covariates=["x", "c"], estimation_method="reg")
+        assert msgs == []
+        assert np.isfinite(res.se) and res.se > 0
+
+    def test_survey_domain_single_positive_weight_control(self):
+        from diff_diff import SurveyDesign
+
+        data = _cv_panel(n_never=20)
+        keep_never = data.loc[data["first_treat"] == 0, "unit"].min()
+        mask = (data["first_treat"] > 0) | (data["unit"] == keep_never)
+        sd, sub = SurveyDesign(weights="w").subpopulation(data, mask)
+        res, msgs = _cv_fit(sub, survey_design=sd)
+        assert len(msgs) == 1
+        self._assert_overall_att_withheld(res)
+        _all_withheld(res.dose_response_att.to_dataframe())
+        _all_withheld(_es(res))
+        self._assert_overall_acrt(res, withheld=False)
+
+    def test_replicate_weights_singleton(self):
+        from diff_diff import SurveyDesign
+
+        data = _cv_panel(n_never=20)
+        units = np.sort(data["unit"].unique())
+        rep_cols = []
+        n_rep = 10
+        for r in range(n_rep):
+            drop = units[r::n_rep]
+            col = f"rep_{r}"
+            data[col] = np.where(data["unit"].isin(drop), 0.0, data["w"] * n_rep / (n_rep - 1))
+            rep_cols.append(col)
+        keep_never = data.loc[data["first_treat"] == 0, "unit"].min()
+        mask = (data["first_treat"] > 0) | (data["unit"] == keep_never)
+        sd = SurveyDesign(weights="w", replicate_weights=rep_cols, replicate_method="JK1")
+        sd, sub = sd.subpopulation(data, mask)
+        res, msgs = _cv_fit(sub, survey_design=sd)
+        assert len(msgs) == 1
+        self._assert_overall_att_withheld(res)
+        _all_withheld(res.dose_response_att.to_dataframe())
+        _all_withheld(_es(res))
+
+    @pytest.mark.parametrize("block", [None, 1])
+    @pytest.mark.parametrize("combined", [True, False])
+    def test_replicate_single_cluster_controls(self, combined, block, monkeypatch):
+        """Two controls that every JK1 replicate keeps or drops together: their
+        centered scores cancel in each replicate, so the replicate SE carries no
+        control-side variance. Split across clusters, they keep inference."""
+        from diff_diff import SurveyDesign
+
+        def panel(ctrl_clusters):
+            rows = []
+            spec = [(0, -1.0, ctrl_clusters[0]), (0, 1.0, ctrl_clusters[1])]
+            spec += [(2, 0.0, 1)] * 3 + [(2, 2.0, 2)] * 3
+            for u, (g, chg, cl) in enumerate(spec):
+                for t in (1, 2):
+                    y = chg if t == 2 else 0.0
+                    rows.append((u, t, g, 1.0 if g else 0.0, y, 1.0, cl))
+            df = pd.DataFrame(
+                rows, columns=["unit", "period", "first_treat", "dose", "outcome", "w", "cl"]
+            )
+            reps = []
+            for j in range(4):
+                col = f"r{j}"
+                # Combined columns carry w_r = w * 4/3; non-combined, the factor.
+                kept = 4 / 3 * (df["w"] if combined else 1.0)
+                df[col] = np.where(df["cl"] == j, 0.0, kept)
+                reps.append(col)
+            sd = SurveyDesign(
+                weights="w",
+                replicate_weights=reps,
+                replicate_method="JK1",
+                combined_weights=combined,
+            )
+            return df, sd
+
+        if block is not None:
+            # One replicate column per block: the check walks every block.
+            import diff_diff.continuous_did as cdmod
+
+            monkeypatch.setattr(cdmod, "_REP_CHECK_BLOCK", block)
+        df, sd = panel((0, 0))
+        res, msgs = _cv_fit(df, survey_design=sd, treatment_type="discrete")
+        assert len(msgs) == 1
+        self._assert_overall_att_withheld(res)
+        _all_withheld(res.dose_response_att.to_dataframe())
+        df, sd = panel((0, 3))
+        res, msgs = _cv_fit(df, survey_design=sd, treatment_type="discrete")
+        assert msgs == []
+        assert np.isfinite(res.se) and res.se > 0
+
+    @pytest.mark.parametrize("last_scale", [1.0, 0.0])
+    def test_replicate_difference_in_last_block(self, last_scale):
+        """17 replicate columns: the first 16 (one full block) keep both
+        controls together; only column 17, in the second block, separates
+        them. At a positive scale it identifies the control variance; at scale
+        0 it does not enter the variance and the cell is flagged."""
+        import diff_diff.continuous_did as cdmod
+        from diff_diff import SurveyDesign
+
+        assert cdmod._REP_CHECK_BLOCK == 16
+        rows = []
+        spec = [(0, -1.0), (0, 1.0)] + [(2, 0.0)] * 3 + [(2, 2.0)] * 3
+        for u, (g, chg) in enumerate(spec):
+            for t in (1, 2):
+                rows.append((u, t, g, 1.0 if g else 0.0, chg if t == 2 else 0.0, 1.0))
+        df = pd.DataFrame(rows, columns=["unit", "period", "first_treat", "dose", "outcome", "w"])
+        reps = []
+        for j in range(16):
+            dropped = 2 + j % 6  # a treated unit; both controls stay at 1.2
+            df[f"r{j}"] = np.where(df["unit"] == dropped, 0.0, 1.2)
+            reps.append(f"r{j}")
+        df["r16"] = np.where(df["unit"] == 0, 0.0, 1.2)
+        reps.append("r16")
+        sd = SurveyDesign(
+            weights="w",
+            replicate_weights=reps,
+            replicate_method="JK1",
+            replicate_rscales=[1.0] * 16 + [last_scale],
+        )
+        res, msgs = _cv_fit(df, survey_design=sd, treatment_type="discrete")
+        assert res.att == pytest.approx(1.0)
+        if last_scale > 0:
+            assert msgs == []
+            assert np.isfinite(res.se) and res.se > 0
+        else:
+            assert len(msgs) == 1 and "(2, 2)" in msgs[0]
+            self._assert_overall_att_withheld(res)
+
+    @pytest.mark.parametrize("singleton_last", [True, False])
+    def test_jkn_singleton_replicate_stratum_ignored(self, singleton_last):
+        """Default JKn weights a replicate stratum by (n_h - 1) / n_h, which is
+        0 for a one-column stratum. A column that separates the controls but
+        sits alone in its stratum adds no variance, so the cell is flagged; in
+        a two-column stratum it identifies the control variance."""
+        from diff_diff import SurveyDesign
+
+        spec = [(0, -1.0), (0, 1.0)] + [(2, 5.0)] * 3 + [(2, 7.0)] * 3
+        block = np.array([0, 0, 1, 1, 1, 2, 2, 2])
+        rows = []
+        for u, (g, chg) in enumerate(spec):
+            for t in (1, 2):
+                rows.append((u, t, g, 1.0 if g else 0.0, chg if t == 2 else 0.0, 1.0))
+        df = pd.DataFrame(rows, columns=["unit", "period", "first_treat", "dose", "outcome", "w"])
+        b = block[df["unit"].to_numpy()]
+        df["r0"] = np.choose(b, [1.0, 0.0, 2.0])
+        df["r1"] = np.choose(b, [1.0, 2.0, 0.0])
+        df["r2"] = np.where(df["unit"] == 0, 0.0, np.where(df["unit"] == 1, 2.0, 1.0))
+        sd = SurveyDesign(
+            weights="w",
+            replicate_weights=["r0", "r1", "r2"],
+            replicate_method="JKn",
+            replicate_strata=[0, 0, 1] if singleton_last else [0, 1, 1],
+            mse=True,
+        )
+        res, msgs = _cv_fit(df, survey_design=sd, treatment_type="discrete")
+        assert res.att == pytest.approx(6.0)
+        if singleton_last:
+            assert len(msgs) == 1 and "(2, 2)" in msgs[0]
+            self._assert_overall_att_withheld(res)
+            _all_withheld(res.dose_response_att.to_dataframe())
+            _all_withheld(_es(res))
+        else:
+            assert msgs == []
+            assert np.isfinite(res.se) and res.se > 0
+
+    def test_zero_fpc_reaches_survey_validation(self):
+        """An FPC below the sampled count is rejected by the survey variance
+        code with its own message, not a division error in the census check."""
+        from diff_diff import SurveyDesign
+
+        df = _cv_panel(n_never=3)
+        df["fpc"] = 0.0
+        with pytest.raises(ValueError, match="FPC"):
+            ContinuousDiD().fit(
+                df,
+                "outcome",
+                "unit",
+                "period",
+                "first_treat",
+                "dose",
+                survey_design=SurveyDesign(weights="w", fpc="fpc"),
+            )
+
+    def test_replicate_zero_scale_columns_ignored(self):
+        """JK1 columns with scale 0 add nothing to the variance, so columns that
+        separate the controls but carry scale 0 must not clear the flag."""
+        from diff_diff import SurveyDesign
+
+        rows = []
+        spec = [(0, -1.0, 0), (0, 1.0, 0)] + [(2, 0.0, 1)] * 3 + [(2, 2.0, 2)] * 3
+        for u, (g, chg, cl) in enumerate(spec):
+            for t in (1, 2):
+                rows.append((u, t, g, 1.0 if g else 0.0, chg if t == 2 else 0.0, 1.0, cl))
+        df = pd.DataFrame(
+            rows, columns=["unit", "period", "first_treat", "dose", "outcome", "w", "cl"]
+        )
+        reps = []
+        for j in range(3):
+            df[f"r{j}"] = np.where(df["cl"] == j, 0.0, 1.5)
+            reps.append(f"r{j}")
+        # Two zero-scale columns that each drop one control.
+        for j, u in enumerate((0, 1)):
+            df[f"z{j}"] = np.where(df["unit"] == u, 0.0, 1.0)
+            reps.append(f"z{j}")
+        sd = SurveyDesign(
+            weights="w",
+            replicate_weights=reps,
+            replicate_method="JK1",
+            replicate_rscales=[2 / 3, 2 / 3, 2 / 3, 0.0, 0.0],
+        )
+        res, msgs = _cv_fit(df, survey_design=sd, treatment_type="discrete")
+        assert len(msgs) == 1 and "(2, 2)" in msgs[0]
+        assert res.att == pytest.approx(1.0)
+        self._assert_overall_att_withheld(res)
+        _all_withheld(res.dose_response_att.to_dataframe())
+        _all_withheld(_es(res))
+
+    def test_single_control_psu(self, ci_params):
+        from diff_diff import SurveyDesign
+
+        sd = SurveyDesign(weights="w", psu="psu")
+        one = _cv_panel(n_never=20, psu_layout="one")
+        res, msgs = _cv_fit(one, survey_design=sd)
+        boot, bmsgs = _cv_fit(one, survey_design=sd, n_bootstrap=ci_params.bootstrap(99), seed=3)
+        assert len(msgs) == 1 and len(bmsgs) == 1
+        for r in (res, boot):
+            self._assert_overall_att_withheld(r)
+            _all_withheld(r.dose_response_att.to_dataframe())
+            _all_withheld(_es(r))
+            self._assert_overall_acrt(r, withheld=False)
+            _all_finite(r.dose_response_acrt.to_dataframe())
+        two, two_msgs = _cv_fit(_cv_panel(n_never=20, psu_layout="two"), survey_design=sd)
+        assert two_msgs == []
+        assert np.isfinite(two.se) and two.se > 0
+        _all_finite(_es(two))
+
+    @pytest.mark.parametrize(
+        "case, flagged",
+        [
+            ("certainty", False),
+            ("remove", True),
+            ("census", False),
+            ("census_fpc10", True),
+            ("certainty_single_unit", False),
+            ("unstratified_census", False),
+            ("unstratified_census_fpc10", True),
+        ],
+    )
+    def test_known_zero_exemption(self, case, flagged):
+        from diff_diff import SurveyDesign
+
+        if case in ("certainty", "remove"):
+            data = _cv_panel(n_never=20, psu_layout="one")
+            sd = SurveyDesign(weights="w", strata="stratum", psu="psu", lonely_psu=case)
+        elif case.startswith("census"):
+            data = _cv_panel(n_never=20, psu_layout="one", census=True)
+            if case == "census_fpc10":
+                data.loc[data["stratum"] == 0, "fpc"] = 10.0
+            sd = SurveyDesign(weights="w", strata="stratum", psu="psu", fpc="fpc")
+        elif case == "certainty_single_unit":
+            # No PSU column: units are the PSUs; the lone control is a
+            # certainty singleton stratum.
+            data = _cv_panel(n_never=1)
+            sd = SurveyDesign(weights="w", strata="stratum", lonely_psu="certainty")
+        else:
+            data = _cv_panel(n_never=20)
+            data["psu"] = np.where(data["first_treat"] == 0, 0, 1)
+            data["fpc"] = 2.0 if case == "unstratified_census" else 10.0
+            sd = SurveyDesign(weights="w", psu="psu", fpc="fpc")
+        _, msgs = _cv_fit(data, survey_design=sd)
+        assert bool(msgs) is flagged
+
+    def test_lowest_dose_single_psu(self):
+        from diff_diff import SurveyDesign
+
+        def panel(n_dl):
+            rng = np.random.default_rng(4)
+            rows = []
+            doses = [0.5] * n_dl + list(rng.uniform(1.0, 2.0, 30))
+            for u, d in enumerate(doses):
+                alpha = rng.normal()
+                for t in range(1, 5):
+                    y = alpha + 0.5 * t + (2.0 * d if t >= 3 else 0.0) + rng.normal()
+                    rows.append((u, t, 3, d, y, 1.0, 0 if d == 0.5 else 100 + u))
+            return pd.DataFrame(
+                rows, columns=["unit", "period", "first_treat", "dose", "outcome", "w", "psu"]
+            )
+
+        sd = SurveyDesign(weights="w", psu="psu")
+        res, msgs = _cv_fit(panel(3), survey_design=sd, control_group="lowest_dose")
+        assert len(msgs) == 1
+        self._assert_overall_att_withheld(res)
+        with pytest.raises(ValueError, match="lowest-dose"):
+            _cv_fit(panel(1), survey_design=sd, control_group="lowest_dose")
+
+    def test_control_design_info(self):
+        from diff_diff import SurveyDesign
+        from diff_diff.continuous_did import _control_design_info
+
+        assert _control_design_info(None) is None
+        df = pd.DataFrame(
+            {
+                "w": [1.0, 1.0, 0.0, 1.0, 1.0, 1.0],
+                "st": [0, 0, 0, 1, 2, 2],
+                "psu": [0, 0, 1, 2, 3, 4],
+                "fpc": [2.0, 2.0, 2.0, 50.0, 50.0, 50.0],
+                "r1": [1.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+                "r2": [0.0, 1.0, 0.0, 1.0, 1.0, 1.0],
+            }
+        )
+
+        def info(**kw):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                return _control_design_info(SurveyDesign(weights="w", **kw).resolve(df))
+
+        # Stratum 0 counts the zero-weight unit's PSU 1: two PSUs, census.
+        out = info(strata="st", psu="psu", fpc="fpc")
+        np.testing.assert_array_equal(out["known_zero"], [1, 1, 1, 0, 0, 0])
+        np.testing.assert_array_equal(out["psu"], df["psu"])
+        # Stratum 1 is a singleton: exempt under certainty only.
+        cert = info(strata="st", psu="psu", lonely_psu="certainty")
+        np.testing.assert_array_equal(cert["known_zero"], [0, 0, 0, 1, 0, 0])
+        rem = info(strata="st", psu="psu", lonely_psu="remove")
+        assert not rem["known_zero"].any()
+        # Unstratified: census needs n_psu >= 2 and n_psu / fpc >= 1.
+        assert info(psu="psu", fpc=None)["known_zero"].sum() == 0
+        df["fpc_u"] = 5.0
+        assert info(psu="psu", fpc="fpc_u")["known_zero"].all()
+        df["psu_one"] = 0
+        df["fpc_one"] = 1.0
+        assert not info(psu="psu_one", fpc="fpc_one")["known_zero"].any()
+        # No PSU column: units are the PSUs.
+        df["fpc_n"] = 6.0
+        nopsu = info(fpc="fpc_n")
+        assert nopsu["psu"] is None and nopsu["known_zero"].all()
+        # Replicate designs: no PSU ids or exemptions; references to the
+        # replicate weights and the mask of columns that enter the variance
+        # (a zero-scale JK1 column, or one with no positive weight, does not).
+        df["r3"] = 0.0
+        rep = SurveyDesign(
+            weights="w",
+            replicate_weights=["r1", "r2", "r3"],
+            replicate_method="JK1",
+            replicate_rscales=[1.0, 0.0, 1.0],
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            rinfo = _control_design_info(rep.resolve(df))
+        assert rinfo["psu"] is None and not rinfo["known_zero"].any()
+        assert rinfo["rep_combined"] is True
+        np.testing.assert_array_equal(rinfo["rep_active"], [True, False, False])
+        np.testing.assert_allclose(rinfo["rep_weights"], df[["r1", "r2", "r3"]].to_numpy())
+
+    def test_legacy_payload_without_flag(self):
+        res, _ = _cv_fit(_cv_panel(n_never=1))
+        _all_withheld(_es(res))
+        for payload in res._aggregation_kit.bookkeeping["gt_es_payload"].values():
+            payload.pop("control_variance_unidentified", None)
+        es = _es(res)
+        assert np.all(np.isfinite(es["se"]))
+
+    def test_anticipation_warning_eligibility(self):
+        data = _cv_panel(n_never=1)
+        res, msgs = _cv_fit(data, control_group="not_yet_treated", anticipation=1)
+        payload = res._aggregation_kit.bookkeeping["gt_es_payload"]
+        # (5, 2) and (5, 3) are flagged but lie before the anticipation window
+        # (e < -1): no returned target uses them, so the warning omits them.
+        assert payload[(5, 2)]["control_variance_unidentified"]
+        assert payload[(5, 3)]["control_variance_unidentified"]
+        assert len(msgs) == 1
+        assert "(5, 4)" in msgs[0]
+        assert "(5, 2)" not in msgs[0] and "(5, 3)" not in msgs[0]
+
+    def test_rank_deficient_bspline_exposes_acrt(self):
+        from unittest.mock import patch
+
+        import diff_diff.continuous_did as cd_mod
+
+        real_rgi = cd_mod._rank_guarded_inv
+
+        def force_drop(A, **kwargs):
+            inv, _, rank = real_rgi(A, **kwargs)
+            return inv, 1, rank
+
+        with patch.object(cd_mod, "_rank_guarded_inv", side_effect=force_drop):
+            res, msgs = _cv_fit(_cv_panel(n_never=1))
+        assert len(msgs) == 1
+        self._assert_overall_att_withheld(res)
+        _all_withheld(res.dose_response_acrt.to_dataframe())
+        self._assert_overall_acrt(res, withheld=True)
+
+    def test_no_post_cells_no_control_variance_warning(self):
+        data = generate_continuous_did_data(n_units=50, n_periods=3, cohort_periods=[5], seed=42)
+        never = sorted(data.loc[data["first_treat"] == 0, "unit"].unique())
+        data = data[~data["unit"].isin(never[1:])]
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            ContinuousDiD().fit(data, "outcome", "unit", "period", "first_treat", "dose")
+        msgs = [str(w.message) for w in caught]
+        assert any("o post-treatment" in m for m in msgs)
+        assert not any(_CV_MSG in m for m in msgs)
