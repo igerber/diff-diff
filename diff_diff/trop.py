@@ -899,6 +899,12 @@ class TROP(TROPLocalMixin, TROPGlobalMixin, BaseEstimator):
             att = float(np.mean(tau_values))
         else:
             att = np.nan
+        if tau_values and not np.isfinite(att):
+            warnings.warn(
+                f"The {n_valid_treated} estimable treated cell(s) have zero total "
+                "survey weight, so the ATT is not computed (NaN).",
+                UserWarning,
+            )
 
         # Average parameter estimates for output (representative)
         alpha_hat = np.mean(alpha_estimates, axis=0) if alpha_estimates else np.zeros(n_units)
@@ -915,42 +921,48 @@ class TROP(TROPLocalMixin, TROPGlobalMixin, BaseEstimator):
         # Step 4: Variance estimation
         # Use effective_lambda (converted values) to ensure SE is computed with same
         # parameters as point estimation. This fixes the variance inconsistency issue.
-        se, bootstrap_dist = self._bootstrap_variance(
-            data,
-            outcome,
-            treatment,
-            unit,
-            time,
-            effective_lambda,
-            Y=Y,
-            D=D,
-            control_unit_idx=control_unit_idx,
-            survey_design=survey_design,
-            unit_weight_arr=unit_weight_arr,
-            resolved_survey=resolved_survey,
-            # Force the guarded Python bootstrap (the Rust per-cell tau path lacks
-            # the estimability guard) whenever a resample could need it: (a) the
-            # point fit already trimmed a cell (n_no_support>0); or (b) the panel
-            # is unbalanced (has missing cells) -- a bootstrap resample can then
-            # lose a cell's only control support even if the original fit was
-            # fully estimable, and Rust would contaminate that draw's SE; (c) a
-            # control cell's outcome is missing (input contract IC-03), or (d) an
-            # observed control cell has zero weight in some treated cell's kernel,
-            # for the same reason. A missing treated outcome removes no control
-            # cell, and both paths skip it, except under survey weights: a draw's
-            # observed treated cells can then all carry zero weight, which the
-            # Rust refits count as a success with a NaN effect.
-            # Fully observed balanced panels keep the Rust happy path: the
-            # stratified resample always re-draws the control stratum, so support
-            # is preserved.
-            force_python=bool(
-                n_no_support > 0
-                or np.any(missing_mask)
-                or np.any((D == 0) & ~np.isfinite(Y))
-                or (unit_weight_arr is not None and not np.all(np.isfinite(Y)))
-                or zero_weight_control
-            ),
-        )
+        if np.isfinite(att):
+            se, bootstrap_dist = self._bootstrap_variance(
+                data,
+                outcome,
+                treatment,
+                unit,
+                time,
+                effective_lambda,
+                Y=Y,
+                D=D,
+                control_unit_idx=control_unit_idx,
+                survey_design=survey_design,
+                unit_weight_arr=unit_weight_arr,
+                resolved_survey=resolved_survey,
+                # Force the guarded Python bootstrap (the Rust per-cell tau path lacks
+                # the estimability guard) whenever a resample could need it: (a) the
+                # point fit already trimmed a cell (n_no_support>0); or (b) the panel
+                # is unbalanced (has missing cells) -- a bootstrap resample can then
+                # lose a cell's only control support even if the original fit was
+                # fully estimable, and Rust would contaminate that draw's SE; (c) a
+                # control cell's outcome is missing (input contract IC-03), or (d) an
+                # observed control cell has zero weight in some treated cell's kernel,
+                # for the same reason. A missing treated outcome removes no control
+                # cell, and both paths skip it, except under survey weights: a draw's
+                # observed treated cells can then all carry zero weight, which the
+                # Rust refits count as a success with a NaN effect.
+                # Fully observed balanced panels keep the Rust happy path: the
+                # stratified resample always re-draws the control stratum, so support
+                # is preserved.
+                force_python=bool(
+                    n_no_support > 0
+                    or np.any(missing_mask)
+                    or np.any((D == 0) & ~np.isfinite(Y))
+                    or (unit_weight_arr is not None and not np.all(np.isfinite(Y)))
+                    or zero_weight_control
+                ),
+            )
+        else:
+            # No ATT (no estimable treated cell, or zero survey mass on them): a
+            # bootstrap would only measure the spread of resampled estimates of a
+            # quantity the full sample does not define. Withhold all inference.
+            se, bootstrap_dist = np.nan, np.array([])
 
         # Compute test statistics
         df_trop = max(1, n_valid_treated - 1)

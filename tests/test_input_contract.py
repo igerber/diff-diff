@@ -1565,17 +1565,25 @@ class TestTROPMissingControlSupport:
             np.testing.assert_allclose(res.se, 0.545, atol=5e-4)
 
     @pytest.mark.parametrize("method", ["local", "global"])
-    def test_zero_weight_on_every_estimable_cell_gives_nan_att(self, method):
-        # Two treated units have no observed pre-period outcome, so only unit 2's
-        # cells are estimable; giving unit 2 zero survey weight leaves no mass.
+    @pytest.mark.parametrize("panel", ["missing-pre-periods", "complete"])
+    def test_zero_weight_on_every_estimable_cell_gives_nan_att(self, method, panel):
+        # missing-pre-periods: two treated units have no observed pre-period
+        # outcome, so only unit 2's cells are estimable, and unit 2 has zero weight.
+        # complete: every treated cell is estimable, and every treated unit has
+        # zero weight. Either way no survey mass is left for the ATT.
         df = _trop_panel()
-        df.loc[df["unit"].isin([0, 1]) & (df["time"] < 3), "outcome"] = np.nan
-        df["w"] = np.where(df["unit"] == 2, 0.0, 1.0)
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
+        if panel == "missing-pre-periods":
+            df.loc[df["unit"].isin([0, 1]) & (df["time"] < 3), "outcome"] = np.nan
+            df["w"] = np.where(df["unit"] == 2, 0.0, 1.0)
+        else:
+            df["w"] = np.where(df["unit"].isin([0, 1, 2]), 0.0, 1.0)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
             res = diff_diff.TROP(method=method, **{**TROP_UNIFORM, "n_bootstrap": 5}).fit(
                 df, survey_design=diff_diff.SurveyDesign(weights="w"), **TROP_KW
             )
+        texts = [str(w.message) for w in caught]
+        assert any("have zero total survey weight" in t for t in texts), texts
         assert np.isnan(res.att)
         assert_nan_inference(
             {"se": res.se, "t_stat": res.t_stat, "p_value": res.p_value, "conf_int": res.conf_int}
