@@ -686,6 +686,17 @@ class TestFingerprint:
         edited.loc[0, "b"] = 0.75
         assert _fingerprint(edited) != base
 
+    @pytest.mark.parametrize("dtype", [object, "string"])
+    def test_string_edit_changes_the_fingerprint(self, dtype):
+        """pandas < 3 hashing stops at NUL bytes when it groups strings."""
+        frame = pd.DataFrame({"s": pd.Series(["x", "y\x00a", "z", "w"], dtype=dtype)})
+        base = _fingerprint(frame)
+        for row, value in ((2, "edited"), (1, "y\x00b")):
+            edited = frame.copy()
+            edited.loc[row, "s"] = value
+            assert _fingerprint(edited) != base
+        assert _fingerprint(frame.iloc[::-1]) == base
+
     def test_int_and_string_object_cells_differ(self):
         ints = pd.DataFrame({"o": pd.Series([1, 2], dtype=object)})
         strs = pd.DataFrame({"o": pd.Series(["1", 2], dtype=object)})

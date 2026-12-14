@@ -151,13 +151,17 @@ def _object_cell_hashes(values: Any) -> np.ndarray:
         [type(cell).__name__ + "\x00" + repr(cell) for cell in values],
         dtype=object,
     )
-    return np.asarray(hash_array(tagged), dtype=np.uint64)
+    # categorize=False: pandas < 3 groups equal strings first with a step that
+    # stops at the first NUL byte, so every tagged cell (and any string with
+    # a NUL) would share one hash and edits would go unseen.
+    return np.asarray(hash_array(tagged, categorize=False), dtype=np.uint64)
 
 
 def _column_cell_hashes(series: pd.Series) -> np.ndarray:
     if series.dtype == object:
         return _object_cell_hashes(series.tolist())
-    return np.asarray(hash_pandas_object(series, index=False).to_numpy(), dtype=np.uint64)
+    hashes = hash_pandas_object(series, index=False, categorize=False)
+    return np.asarray(hashes.to_numpy(), dtype=np.uint64)
 
 
 def _label_key(label: Any) -> Tuple[str, str]:
