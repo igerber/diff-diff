@@ -101,7 +101,7 @@ class TripleDifference(
         - "reg": Regression adjustment (outcome regression).
         - "ipw": Inverse probability weighting.
     cluster : str, None or False, optional
-        ``False`` (4.0, M-080) is an accepted explicit no-op on both modes (the
+        ``False`` is an accepted explicit no-op on both modes (the
         2x2x2 fit is HC-robust unless ``cluster=`` is given; the staggered mode
         still rejects a column name). Column labels must be ``str``.
         Column name for cluster-robust standard errors. When provided,
@@ -113,7 +113,7 @@ class TripleDifference(
         efficient influence function and has no single design matrix on
         which the analytical-sandwich families (``classical``, ``hc2``,
         ``hc2_bm``) could compute hat-matrix leverage or Bell-McCaffrey
-        Satterthwaite DOF. ``conley`` is deferred. With ``hc1``, default
+        Satterthwaite DOF. ``conley`` is not supported. With ``hc1``, default
         SE is ``std(IF)/sqrt(n)``; with ``hc1`` + ``cluster=<col>``,
         Liang-Zeger CR1 on the combined IF.
     alpha : float, default=0.05
@@ -152,8 +152,7 @@ class TripleDifference(
         Comparison cohort for staggered mode: ``"not_yet_treated"`` (units
         whose enabling period is still in the future) or ``"never_treated"``
         (the never-enabled cohort only). The compact R spellings
-        ``"notyettreated"``/``"nevertreated"`` were accepted only by the
-        removed ``StaggeredTripleDifference`` class (4.0, row M-013).
+        ``"notyettreated"``/``"nevertreated"`` are not accepted.
     anticipation : int, default=0
         Number of periods before the enabling period in which units may
         already respond. Must be a non-negative integer; ``bool`` is
@@ -170,7 +169,7 @@ class TripleDifference(
     n_bootstrap : int, default=0
         Multiplier-bootstrap replications for staggered mode. ``0`` means the
         analytical influence-function SEs (the library-wide ``0 = off``
-        convention, row M-081). Clustered inference in staggered mode is only
+        convention). Clustered inference in staggered mode is only
         available through this path - ``cluster=`` is rejected there.
     bootstrap_weights : str, default="rademacher"
         Multiplier distribution: ``"rademacher"``, ``"mammen"`` or ``"webb"``.
@@ -184,7 +183,7 @@ class TripleDifference(
     ----------
     results_ : TripleDifferenceResults
         Estimation results after calling fit(). ONE container serves both
-        designs since 4.0 (row M-014): ``results_.design`` is ``"2x2x2"`` or
+        designs: ``results_.design`` is ``"2x2x2"`` or
         ``"staggered"``; the canonical ``att`` / ``se`` / ``t_stat`` /
         ``p_value`` / ``conf_int`` are populated in both, and the staggered
         design's event-study / cohort surfaces come from the post-fit
@@ -430,10 +429,12 @@ class TripleDifference(
             all estimation methods ("reg", "ipw", "dr").
         time : str
             In STAGGERED mode, the calendar period column (keyword). In 2x2x2
-            mode ``time=`` is not accepted: since 4.0 it means the calendar
-            column only, and passing it raises ``ValueError`` naming ``post=``
-            (row M-085; through 3.x it was the deprecated alias for ``post``,
-            row M-031).
+            mode ``time=`` is not accepted: it means the calendar
+            column only, and passing it raises ``ValueError`` naming ``post=``.
+
+            .. versionchanged:: 4.0
+               ``time=`` is no longer an alias for ``post``; use ``post=``
+               for the 2x2x2 post-period indicator.
         unit : str, keyword-only
             Staggered mode. Unit identifier column.
         first_treat : str, keyword-only
@@ -446,9 +447,8 @@ class TripleDifference(
             One container for both designs (``results.design`` says which).
             In the staggered design the event-study and cohort surfaces are
             post-fit: ``results.aggregate('event_study')`` /
-            ``results.aggregate('group')`` (the 3.x fit-time ``aggregate=`` /
-            ``balance_e=`` keywords were removed at 4.0, rows M-140 / M-141;
-            ``balance_e`` is now a keyword of ``aggregate()``), and the paper's
+            ``results.aggregate('group')`` (``balance_e`` is a keyword of
+            ``aggregate()``), and the paper's
             Eq. 4.14 overall is ``results.aggregate('simple',
             weights='event_time')``.
 

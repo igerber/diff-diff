@@ -1,8 +1,7 @@
 """
 Results container for the Triple Difference (DDD) estimator - both designs.
 
-Since the 4.0 cut (item 6 of the cut sequence, ledger rows M-014 / M-140 /
-M-141) ``TripleDifference.fit`` returns ONE results shape for both of its
+``TripleDifference.fit`` returns ONE results shape for both of its
 designs: the 2x2x2 cross-sectional design (``group=``, ``partition=``,
 ``post=``) and the staggered-adoption panel design (``first_treat=``). The
 container is the staggered one's structure with the 2x2x2 case as the
@@ -10,19 +9,17 @@ degenerate single-ATT view: the canonical quintet ``att`` / ``se`` /
 ``t_stat`` / ``p_value`` / ``conf_int`` is always populated, the group-time
 table is empty in the 2x2x2 design, and ``design`` says which engine fit it.
 
-Post-fit aggregation (spec section 6) lives here too: ``aggregate('simple')``
+Post-fit aggregation lives here too: ``aggregate('simple')``
 relays the stored headline in both designs; ``aggregate('event_study')`` and
 ``aggregate('group')`` recompute from the retained aggregation kit in the
 staggered design (bootstrapped fits REPLAY the fit-time multiplier bootstrap);
 ``aggregate('simple', weights='event_time')`` is the paper's Equation 4.14
-overall - the unweighted mean of the post-treatment event-study effects -
-which through 3.x was the fit-time ``overall_att_es`` field.
-
-The 3.x ``StaggeredTripleDiffResults`` class (this module's former content)
-was removed at 4.0 with row M-014; this module was renamed from
-``staggered_triple_diff_results.py`` so the shared staggered engine can import
-the container without a cycle through ``triple_diff.py``.
+overall - the unweighted mean of the post-treatment event-study effects.
 """
+
+# This module (renamed from ``staggered_triple_diff_results.py``) holds the
+# container outside ``triple_diff.py`` so the shared staggered engine can
+# import it without a cycle.
 
 import warnings
 from dataclasses import dataclass, field, replace
@@ -152,13 +149,13 @@ class TripleDifferenceResults(BaseResults, AggregationMixin):
     pscore_trim : float
         Propensity-score trimming bound (both engines).
     event_study_effects, group_effects : dict or None
-        ``None`` on every 4.0 fit - the event-study and cohort surfaces are
+        ``None`` on a fresh fit - the event-study and cohort surfaces are
         produced post-fit by :meth:`aggregate`. Retained as carrier fields for
         the aggregation machinery and for 3.x pickles.
     bootstrap_results : CSBootstrapResults or None
         Staggered multiplier-bootstrap payload when ``n_bootstrap > 0``.
     cband_crit_value : float or None
-        ``None`` on 4.0 fits (simultaneous bands are produced by
+        ``None`` on a fresh fit (simultaneous bands are produced by
         ``aggregate('event_study')``).
     comparison_group_counts, gmm_weights : dict or None
         Staggered per-cell comparison-cohort counts and GMM weights.
@@ -265,11 +262,9 @@ class TripleDifferenceResults(BaseResults, AggregationMixin):
         """Load 3.x ``TripleDifferenceResults`` pickles (2x2x2 only).
 
         The 3.x 2x2x2 container already stored the canonical quintet, so no
-        key is renamed; the 4.0 unified-container fields are backfilled with
-        their defaults when absent (spec section 5 pickle-migration rule, the
-        ``SyntheticDiDResults.__setstate__`` precedent). 3.x
-        ``StaggeredTripleDiffResults`` pickles cannot load: the class was
-        removed at 4.0 (row M-014).
+        key is renamed; the unified-container fields are backfilled with
+        their defaults when absent. 3.x ``StaggeredTripleDiffResults``
+        pickles cannot load: that class no longer exists.
         """
         self.__dict__.update(state)
         defaults: Dict[str, Any] = {
@@ -687,11 +682,10 @@ class TripleDifferenceResults(BaseResults, AggregationMixin):
             ``self.aggregate("event_study").to_dataframe()`` - with the pinned
             ``EVENT_STUDY_SCHEMA`` columns (``event_time, att, se, t_stat, p_value,
             conf_int_lower, conf_int_upper, cband_lower, cband_upper, n, df,
-            is_reference, estimand``), identical across estimators (4.0, ledger
-            row M-093).
+            is_reference, estimand``), identical across estimators.
             Staggered design only - the 2x2x2 design raises the single-ATT
-            error from ``aggregate``. ``"group"`` is not stored on 4.0 fits -
-            use ``results.aggregate('group').to_dataframe()``.
+            error from ``aggregate``. ``"group"`` raises - cohort effects are
+            not stored on the fit; use ``results.aggregate('group').to_dataframe()``.
 
         Returns
         -------

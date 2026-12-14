@@ -60,8 +60,8 @@ if TYPE_CHECKING:
 __all__ = ["ContinuousDiD", "ContinuousDiDResults", "DoseResponseCurve"]
 
 
-#: Pruned per-cell payload keys the post-fit event-study recompute reads
-#: (row M-025). Exactly the ``_bootstrap_info`` subset
+#: Pruned per-cell payload keys the post-fit event-study recompute reads.
+#: Exactly the ``_bootstrap_info`` subset
 #: ``_compute_event_study_inference`` consumes - the K-dimensional spline
 #: machinery (bread, ee_treated, Psi_eval, dPsi_*, beta_pred) is
 #: deliberately NOT retained and dies with fit(). ``w_treated``/

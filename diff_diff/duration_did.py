@@ -11,10 +11,9 @@ post-treatment date (Theorem 1; Equations 3.1-3.4 with the mean-of-ratios PH
 estimator). Inference is the whole-individual pooled bootstrap of Appendix B
 Algorithm 1 (centered absolute-deviation pointwise and simultaneous bands);
 the Algorithm 2 fixed-anchor pre-treatment specification test is reported
-separately. See ``docs/methodology/REGISTRY.md`` (DurationDiD) and
-``docs/methodology/papers/deaner-ku-2026-review.md``.
+separately. See ``docs/methodology/REGISTRY.md`` (DurationDiD).
 
-Notation (review lines 94-108): ``S_kt`` group survival, ``R_kt = -log S_kt``,
+Notation: ``S_kt`` group survival, ``R_kt = -log S_kt``,
 ``D_kt = R_kt - R_k1``, ``H_kt = D_kt / e_t`` with the actual elapsed time
 ``e_t = time_t - time_1``; ``tstar`` is the last untreated date.
 """

@@ -149,8 +149,7 @@ class LPDiDResults(BaseResults):
             ``build_event_study_surface(self).to_dataframe()`` - with the pinned
             ``EVENT_STUDY_SCHEMA`` columns (``event_time, att, se, t_stat, p_value,
             conf_int_lower, conf_int_upper, cband_lower, cband_upper, n, df,
-            is_reference, estimand``), identical across estimators (4.0, ledger
-            row M-093).
+            is_reference, estimand``), identical across estimators.
             The native per-horizon frame (``horizon, coefficient, ..., n_obs,
             n_clusters``) stays available as the ``event_study`` attribute; a
             fit that computed no event study (``only_pooled=True``) raises, and

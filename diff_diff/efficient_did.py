@@ -335,9 +335,9 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
     alpha : float, default 0.05
         Significance level.
     cluster : str, None or False
-        ``False`` (4.0, M-080) is an accepted explicit no-op: the variance is
-        unit-level by construction, so there is nothing to switch off. Column
-        labels must be ``str``.
+        ``False`` is an accepted explicit no-op: the variance is unit-level by
+        construction, so there is nothing to switch off. Column labels must be
+        ``str``.
         Column name for cluster-robust SEs.  When set, analytical SEs
         use the Liang-Zeger clustered sandwich estimator on EIF values.
         With ``n_bootstrap > 0``, bootstrap weights are generated at the
@@ -587,10 +587,10 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
         store_eif : bool, default False
             Expose per-(g,t) EIF vectors on the PUBLIC
             ``influence_functions`` results field.  Used internally by
-            :meth:`hausman_pretest`.  Since 3.9 (row M-023) the private
-            aggregation kit ALWAYS retains the per-(g,t) EIF dict to power
-            post-fit ``results.aggregate()`` — ``store_eif`` governs only
-            the public field, no longer the retention itself.
+            :meth:`hausman_pretest`.  The private aggregation kit ALWAYS
+            retains the per-(g,t) EIF dict to power post-fit
+            ``results.aggregate()`` - ``store_eif`` governs only the public
+            field, not the retention itself.
 
         Returns
         -------
@@ -1611,9 +1611,9 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             Same as :meth:`fit`.
         cluster : str, None or False, optional
             Cluster column for cluster-robust covariance.
-            ``False`` (4.0, M-080) is an accepted explicit no-op: the variance is
-            unit-level by construction, so there is nothing to switch off. Column
-            labels must be ``str``.
+            ``False`` is an accepted explicit no-op: the variance is unit-level
+            by construction, so there is nothing to switch off. Column labels
+            must be ``str``.
         anticipation : int
             Anticipation periods. Must be a non-negative integer; ``bool``
             is rejected.

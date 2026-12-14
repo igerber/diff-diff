@@ -959,7 +959,7 @@ def describe_target_parameter(results: Any) -> Dict[str, Any]:
             ),
             "aggregation": "diagnostic",
             "headline_attribute": "",
-            "reference": "docs/v4-design.md Sec. 3.5",
+            "reference": "API reference: diff_diff.Diagnostic (Results page)",
         }
 
     # Default: unrecognized result class. Fall through with a neutral

@@ -223,7 +223,7 @@ class StackedDiD(BaseEstimator):
 
         - ``"hc1"`` (default): CR1 Liang-Zeger cluster-robust on the Q-weighted
           design via ``solve_ols(weights=composed_weights, vcov_type="hc1")``.
-          Bit-equal to the prior bake-Q-into-X output up to float64 multiplication
+          Equal to baking Q into X up to float64 multiplication
           ordering at machine precision (HC1 WLS sandwich is algebraically
           invariant between the two forms). Matches
           ``clubSandwich::vcovCR(lm(weights=Q,...), cluster=~unit, type="CR1S")``
@@ -234,17 +234,17 @@ class StackedDiD(BaseEstimator):
           ``solve_ols(weights=composed_weights, vcov_type="hc2_bm")``, routed
           through the clubSandwich WLS-CR2 port (matches
           ``clubSandwich::vcovCR(lm(weights=Q,...), cluster=~unit, type="CR2")
-          + coef_test()$df_Satt`` at atol=1e-10). See ``REGISTRY.md`` Phase 1a
-          ``hc2_bm + weights`` row for the algebra (W not √W in hat matrix,
-          W² in bias term, unweighted residuals in score).
+          + coef_test()$df_Satt`` at atol=1e-10). See the Methodology
+          Registry, *StackedDiD* section, for the algebra (W not √W in hat
+          matrix, W² in bias term, unweighted residuals in score).
         - ``"classical"`` and ``"hc2"`` are REJECTED at ``__init__`` with a
           cluster-incompatibility ``ValueError``: StackedDiD requires a cluster
           structure, so one-way families don't compose with the linalg validator.
           Use ``"hc1"`` or ``"hc2_bm"``.
         - ``"conley"`` is REJECTED at ``__init__`` for a **methodology** reason
           (NOT plumbing): the stacked design replicates units across
-          sub-experiments, so Conley would see same-unit copies at distance 0;
-          no ``conleyreg`` anchor; paper-gated. Tracked in DEFERRED.md.
+          sub-experiments, so Conley would see same-unit copies at distance 0,
+          and no ``conleyreg`` reference covers this design.
 
         Survey-design precedence: when ``survey_design=`` is supplied to
         ``fit()`` with ``vcov_type != "hc1"``, a ``NotImplementedError`` is
@@ -263,28 +263,30 @@ class StackedDiD(BaseEstimator):
         trimmed-aggregate-ATT estimand (it changes only how untreated trends are
         estimated, not the treated-cohort weights); at ``b_sa=1`` it reduces to
         the paper's unit-count weighted stacked DID, equal to
-        ``weighting="aggregate"``. v1 requires ``weighting="aggregate"`` and does
+        ``weighting="aggregate"``. It requires ``weighting="aggregate"`` and does
         not support ``survey_design=``; on a ragged panel it runs on the units
         observed over their whole event window, like the default path (see
         Notes);
-        matching-based balancing and the repeated-treatment extension are out of
-        scope. Default ``"none"`` reproduces plain weighted stacked DID.
+        matching-based balancing and the repeated-treatment extension are not
+        supported. Default ``"none"`` reproduces plain weighted stacked DID.
     df_convention : {"residual", "cluster", "normal"}, default "cluster"
         Degrees-of-freedom convention for the analytical t/p/CI on the
         pooled stacked regression's event-study and overall-ATT inference.
-        ``"cluster"`` (default since 4.0) uses ``G − 1`` where G counts
+        ``"cluster"`` (default) uses ``G − 1`` where G counts
         positive-weight clusters (``effective_cluster_count`` — may differ
         from the raw ``results.n_clusters`` when a cluster's composed weight
-        is zero); ``"residual"`` (the 3.x default) uses the pooled residual
-        df (``n_eff − k_kept``, positive-weight rows) — the 3.9 fix: the
-        non-BM non-survey lane previously used silent normal-theory z;
+        is zero); ``"residual"`` uses the pooled residual
+        df (``n_eff − k_kept``, positive-weight rows);
         ``"normal"`` deliberately uses normal-theory z at the fallback
         level. hc2_bm Bell-McCaffrey contrast DOF and survey/replicate df
         always take precedence. Note the stacked design's residual df is
         typically large (control rows replicate across sub-experiments), so
-        the 3.9 z -> t(residual) step was small and the 4.0 flip to
-        ``G − 1`` is the materially moving step (row M-130); pass
-        ``df_convention="residual"`` for 3.x inference.
+        ``"residual"`` inference is close to normal-theory z and ``"cluster"``
+        (``G − 1``) is the choice that moves inference materially.
+
+        .. versionchanged:: 4.0
+           The default is ``"cluster"`` (was ``"residual"``); pass
+           ``df_convention="residual"`` to reproduce 3.x inference.
 
     Attributes
     ----------
@@ -304,8 +306,7 @@ class StackedDiD(BaseEstimator):
     ...                   time='period', first_treat='first_treat')
     >>> results.print_summary()
 
-    The event-study surface is always computed (3.9, row M-024) - view
-    it post-fit:
+    The event-study surface is always computed - view it post-fit:
 
     >>> es = results.aggregate('event_study')
     >>> from diff_diff import plot_event_study

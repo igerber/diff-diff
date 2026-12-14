@@ -833,22 +833,22 @@ class PreTrendsPowerResults(Diagnostic):
         violation types on fresh fits. Normalization depends on the type
         so that ``M`` always matches the documented per-pattern contract:
 
-        - ``linear`` threaded with ``relative_times`` (post PR-B Step 4):
+        - ``linear`` threaded with ``relative_times``:
           the signed offsets ``t_ref - t``, NOT L2-normalized, so
           ``δ_t = M·(t_ref - t)`` is Roth's line with ``γ = -M`` and the
           reported MDV equals ``|γ|``. Equal to ``|t|`` when every tested
           period precedes the reference.
         - ``linear`` without ``relative_times`` (legacy):
           ``[n_pre-1, ..., 0]`` L2-normalized.
-        - ``constant`` (post PR-B R13): ``[1, ..., 1]`` directly, NOT
+        - ``constant``: ``[1, ..., 1]`` directly, NOT
           L2-normalized, so ``δ_t = M`` is a true per-period level shift.
         - ``last_period``: ``[0, ..., 0, 1]`` (already unit-norm).
         - ``custom``: user vector L2-normalized to unit norm.
 
-        Old serialized results may have ``None`` here; ``power_at()``
-        falls back to reconstruction in that case (with the PR-A
-        ``NotImplementedError`` guard retained only for
-        ``violation_type='custom'`` with ``violation_weights=None``).
+        Results serialized by older library versions may have ``None``
+        here; ``power_at()`` falls back to reconstruction in that case
+        (raising ``NotImplementedError`` for ``violation_type='custom'``
+        with ``violation_weights=None``).
     planned_intervals : tuple of np.ndarray, optional
         Set only for planned power of declared treated units
         (``diagnose_design(treated_units=..., event_study=True)``): the
@@ -910,7 +910,7 @@ class PreTrendsPowerResults(Diagnostic):
 
         A pre-trends test is considered informative if the MAX level-scale
         pre-period violation under the MDV is reasonably small relative to
-        the per-period standard errors. Post PR-B Step 4 the `linear`
+        the per-period standard errors. The `linear`
         MDV is in Roth's γ units (a slope), so comparing the raw ``mdv``
         scalar to the level-scale ``max(pre_period_ses)`` would mix units
         on irregular pre-period grids. The comparable level-scale scalar
@@ -987,14 +987,14 @@ class PreTrendsPowerResults(Diagnostic):
         coefficient-scale quantities (post-treatment ATT, per-period
         SEs, HonestDiD's M bound).
 
-        Why this matters: PR-B Step 4 made the linear ``mdv`` report
+        Why this matters: the linear ``mdv`` reports
         Roth's γ units (a slope on relative time). On a regular grid
         ``[-3, -2, -1]`` the max deviation is ``γ * 3``; on an
         irregular grid ``[-5, -3, -1]`` it is ``γ * 5``. Raw ``mdv``
         alone cannot be compared to level effects without applying
         the weight scale.
 
-        For non-linear violation types under the PR-B R13 level-shift
+        For non-linear violation types under the level-shift
         convention: constant weights ``[1, ..., 1]`` (unnormalized)
         yield ``max_abs_pre_violation = mdv * 1 = mdv`` — raw ``mdv``
         IS the per-period level shift, so level- and γ-scales coincide.
@@ -1003,9 +1003,9 @@ class PreTrendsPowerResults(Diagnostic):
         user-supplied weight vector, so ``max_abs_pre_violation``
         depends on the user's direction.
 
-        Backwards-compat: legacy serialized results without
-        ``violation_weights`` (pre-PR-B) fall back to the raw ``mdv``
-        (which under the pre-PR-B count-based L2-normalized linear
+        Backwards-compat: serialized results from older library versions
+        without ``violation_weights`` fall back to the raw ``mdv``
+        (which under the earlier count-based L2-normalized linear
         convention already had a roughly level-scale magnitude).
         """
         if self.violation_weights is None or len(self.violation_weights) == 0:
@@ -1168,7 +1168,7 @@ class PreTrendsPowerResults(Diagnostic):
     def to_dict(self) -> Dict[str, Any]:
         """Convert results to JSON-serializable dictionary.
 
-        Includes the post-PR-B provenance fields (``violation_weights``,
+        Includes the provenance fields (``violation_weights``,
         ``covariance_source``) so callers that round-trip the result
         through ``to_dict``/``to_dataframe`` (e.g., for serialization
         or downstream transport) preserve the same information the
@@ -1537,17 +1537,21 @@ class PreTrendsPower(BaseEstimator):
         - ``'nis'``: Roth (2022) no-individually-significant pretest (Section
           II.A-B). Acceptance region is ``B_NIS(Σ) = { b : |b_t| <= z_{1-α/2}
           σ_t for all t }``. Power computed via multivariate normal box
-          probability. This is the new default (PR-B 2026-05-17), matching
-          both the paper's primary analysis and the R ``pretrends`` package.
+          probability. This is the default, matching both the paper's
+          primary analysis and the R ``pretrends`` package.
         - ``'wald'``: Noncentral chi-squared on the quadratic form
-          ``δ' Σ_22^{-1} δ`` (the shipped behavior prior to PR-B 2026-05-17).
-          Retained as a paper-supported alternative under Propositions 1, 3
-          and 4 (the Wald acceptance region is a convex ellipsoid).
-          Proposition 2 (bias amplification under a monotone pre-trend) is
-          stated for the NIS box under Assumption 1 and is not claimed here. Use this for backwards-compat with shipped
-          numerical baselines. A numerically singular or invalid pre-period
+          ``δ' Σ_22^{-1} δ``. A paper-supported alternative under
+          Propositions 1, 3 and 4 (the Wald acceptance region is a convex
+          ellipsoid). Proposition 2 (bias amplification under a monotone
+          pre-trend) is stated for the NIS box under Assumption 1 and is not
+          claimed here. Use this to reproduce results computed with the
+          earlier Wald default. A numerically singular or invalid pre-period
           covariance is refused: power and MDV are NaN with a ``UserWarning``
           (no valid Wald pretest exists; ``'nis'`` stays defined).
+
+        .. versionchanged:: 3.4.0
+           The default is ``'nis'``; pass ``pretest_form='wald'`` for the
+           Wald form.
 
     Examples
     --------
@@ -3648,9 +3652,8 @@ def compute_pretrends_power(
         Pretest acceptance-region form. ``'nis'`` (default) implements Roth
         (2022) Section II.A-B no-individually-significant box probability via
         ``scipy.stats.multivariate_normal.cdf``; ``'wald'`` is the
-        noncentral-chi-squared form retained for backwards compatibility with
-        the pre-PR-B shipped numerical output (also a paper-supported
-        alternative under Propositions 1+3+4).
+        noncentral-chi-squared form, a paper-supported alternative under
+        Propositions 1+3+4 (and the earlier default).
 
     Returns
     -------

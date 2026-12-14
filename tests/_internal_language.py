@@ -3,15 +3,18 @@
 One pattern table, shared by the guards that scan published surfaces:
 
 - ``JARGON_PATTERNS`` - the base vocabulary: plan ledger ids, PR numbers,
-  milestone names, scratch paths, ``file.py:123`` references, pointers to
-  unpublished tracking files and pages, release narration ("since 3.9",
-  "removed in 4.0", "the 4.0 default"), and promises of work in a later
-  release or follow-up. Used by ``tests/test_tutorial_conventions.py``
-  (notebooks), ``tests/test_docs_internal_language.py`` (``.rst`` pages) and
+  milestone and release-program names, internal PR labels and review-round
+  markers, scratch paths, ``file.py:123`` and ``L123`` references, pointers to
+  unpublished tracking files, pages and the design spec, release narration
+  ("since 3.9", "removed in 4.0", "the 4.0 default"), and promises of work in
+  a later release or follow-up. Used by ``tests/test_tutorial_conventions.py``
+  (notebooks), ``tests/test_docs_internal_language.py`` (``.rst`` pages),
   ``tests/test_runtime_text_internal_language.py`` (error, warning and
-  guidance strings in ``diff_diff``).
-- ``RST_EXTRA_PATTERNS`` - forms checked on the ``.rst`` pages and the
-  runtime strings, not the notebooks: pointers to paper reviews and memory
+  guidance strings in ``diff_diff``) and
+  ``tests/test_docstring_internal_language.py`` (published docstrings and
+  ``#:`` attribute comments in ``diff_diff``).
+- ``RST_EXTRA_PATTERNS`` - forms checked on the ``.rst`` pages, the runtime
+  strings and the docstrings, not the notebooks: pointers to paper reviews and memory
   files, line-range references, and promises of future work. These rows
   have hits in notebooks that are not yet rewritten.
 
@@ -46,7 +49,22 @@ JARGON_PATTERNS: Tuple[Tuple[str, "re.Pattern[str]"], ...] = (
     ("milestone scope", re.compile(r"\bMVP\b")),
     ("unpublished roadmap pointer", re.compile(r"survey-roadmap")),
     ("unpublished page", re.compile(r"\b(?:variance-conventions|dev-status)\.md\b")),
-    ("release-program name", re.compile(r"\b4\.0\s+cut\b")),
+    ("release-program name", re.compile(r"\b4\.0\s+(?:cut|program|PR)\b|\bpre-cut\b")),
+    ("unpublished design doc", re.compile(r"\bv4-design\b")),
+    ("design-spec pointer", re.compile(r"\bspec(?:ification)?\s+section\b")),
+    (
+        "cut-sequence item",
+        re.compile(r"\bitem\s+\d+[a-z]\b|\bitem\s+\d+\s+of\s+the\s+cut\b|\b4\.0,\s+item\s+\d"),
+    ),
+    (
+        "internal PR label",
+        re.compile(r"\bpre-PR\b|\bPR-[A-Z]\b|\baudit\s+PR\b|\baxis-[A-Z]\s+finding\b"),
+    ),
+    (
+        "review-round marker",
+        re.compile(r"\bround[\s-]+\d+\s+(?:review|finding|fix)|\bround-\d+\b"),
+    ),
+    ("line reference", re.compile(r"\bL\d{3,}\b")),
     (
         "inline release history",
         re.compile(
@@ -82,7 +100,7 @@ JARGON_PATTERNS: Tuple[Tuple[str, "re.Pattern[str]"], ...] = (
             + r"(?:\.\d+)?(?:``|`)?(?=\s*[.,;:)]|\s+release|\s*$))"
         ),
     ),
-    ("version default", re.compile(r"(?<![\d.])\b(?:the\s+)?\d+\.\d+\s+default\b")),
+    ("version default", re.compile(r"(?<![\d.])\b(?:the\s+)?\d+\.(?:\d+|x)\s+default\b")),
     (
         "future-release promise",
         re.compile(

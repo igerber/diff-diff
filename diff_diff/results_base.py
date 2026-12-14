@@ -1,21 +1,18 @@
-"""Shared result-contract foundations (4.0 program, Phase 2 PR (a)).
+"""Shared result-contract foundations.
 
 This module is a deliberate LEAF: it imports numpy/pandas only, never other
 ``diff_diff`` modules, so every results/diagnostic/consumer module can import
 it without cycles.
 
-Three public symbols (see ``docs/v4-design.md``):
+Three public symbols:
 
-- :class:`BaseResults` - the shared base for estimator result containers
-  (spec section 5, results contract).
-- :class:`Diagnostic` - the marker base for diagnostic result containers
-  (spec section 3.5, ledger row M-091).
-- :class:`EventStudyResults` - the unified event-study representation
-  (spec section 5, ledger row M-092).
+- :class:`BaseResults` - the shared base for estimator result containers.
+- :class:`Diagnostic` - the marker base for diagnostic result containers.
+- :class:`EventStudyResults` - the unified event-study representation.
 
-``build_event_study_surface`` is package-internal: Phase 2 PR (b) wires it
-into ``results.aggregate(type="event_study")``, and the Phase 3 merged
-TwoWayFixedEffects event-study mode returns the container natively.
+``build_event_study_surface`` is package-internal: it backs
+``results.aggregate(type="event_study")``, and the TwoWayFixedEffects
+event-study mode returns the container natively.
 """
 
 from __future__ import annotations
@@ -31,7 +28,7 @@ __all__ = ["BaseResults", "Diagnostic", "EventStudyResults"]
 
 
 class Diagnostic:
-    """Marker base for diagnostic RESULT containers (spec section 3.5).
+    """Marker base for diagnostic RESULT containers.
 
     diff-diff distinguishes three object kinds: estimators, estimator
     results, and diagnostics. Exactly one bit is load-bearing: an
@@ -44,7 +41,7 @@ class Diagnostic:
     exempt from the quintet BY TYPE, so consumers route with
     ``isinstance(result, Diagnostic)`` instead of result-class-name
     special-casing. The contract is enforced by the roster test in
-    ``tests/test_diagnostic_marker.py`` (ledger row M-091), not by the type
+    ``tests/test_diagnostic_marker.py``, not by the type
     system - this class intentionally has no methods.
     """
 
@@ -52,26 +49,18 @@ class Diagnostic:
 
 
 class BaseResults:
-    """Shared base for ESTIMATOR result containers (spec section 5).
+    """Shared base for ESTIMATOR result containers.
 
-    Behaviorally inert in 3.9 - a TRANSITIONAL marker base that makes the
-    results contract checkable and anchors the 4.0 storage flip. It does not
-    yet enforce a uniform runtime protocol: most subclasses are scalar
-    estimator results (one canonical quintet), but :class:`EventStudyResults`
-    is intentionally vector-valued, and a few inherited classes still expose
-    ``summary()`` without an ``alpha`` argument. Full protocol uniformity
-    (uniform ``summary(alpha=None)``, native canonical storage) is enforced in
-    later Phase 2 / 4.0 PRs. The target contract every ESTIMATOR-results
-    subclass converges to:
+    A behaviorally inert marker base that makes the results contract
+    checkable. It does not enforce a uniform runtime protocol: most
+    subclasses are scalar estimator results (one canonical quintet), but
+    :class:`EventStudyResults` is intentionally vector-valued, and a few
+    subclasses expose ``summary()`` without an ``alpha`` argument. The
+    contract for ESTIMATOR-results subclasses:
 
     - **Canonical quintet.** ``att``, ``se``, ``t_stat``, ``p_value``,
-      ``conf_int`` bound to ONE coherent inference row. Native fields on
-      every estimator container since the 4.0 storage flip (ledger rows
-      M-050..M-058; the legacy ``overall_*`` names are gone - item 9b retired
-      their compatibility properties at 4.0); the last ``overall_*`` container,
-      ``StaggeredTripleDiffResults``, was retired by the item-6 DDD
-      container unification (row M-014) in favour of the canonical
-      :class:`~diff_diff.TripleDifferenceResults`.
+      ``conf_int`` bound to ONE coherent inference row, stored as native
+      fields on every estimator container.
     - **Serialization.** ``summary(alpha=None)``, ``to_dict()`` (canonical
       key names only - deprecated names never leak into serialized
       output), and ``to_dataframe(level=...)`` where multiple views exist.
@@ -79,15 +68,12 @@ class BaseResults:
       ``__setstate__`` migration following the
       ``SyntheticDiDResults.__setstate__`` precedent
       (``diff_diff/results.py``) so 3.x pickles load under 4.0.
-    - **Planned estimand self-description hook.** The per-class headline
-      semantics (name / definition / aggregation / headline attribute)
-      currently live in ``_reporting_helpers.describe_target_parameter``,
-      keyed by result-class name. A later PR lifts that block onto this
-      base so results self-describe their target parameter (the MMM
-      exporter's verified allowlist is the first consumer); nothing here
-      constrains that lift.
+    - **Estimand description.** The per-class headline semantics (name /
+      definition / aggregation / headline attribute) live in
+      ``_reporting_helpers.describe_target_parameter``, keyed by
+      result-class name, not on this base.
 
-    Diagnostic result containers (spec section 3.5) do NOT inherit this
+    Diagnostic result containers do NOT inherit this
     base - they are marked with :class:`Diagnostic` and are exempt from the
     quintet by type.
     """
@@ -200,8 +186,7 @@ def _json_safe_label(value: Any) -> Any:
 
 
 #: Pinned column schema of ``EventStudyResults.to_dataframe()`` - identical
-#: for every producer (spec section 5; enforced by
-#: ``tests/test_event_study_surface.py``, ledger row M-092).
+#: for every producer (enforced by ``tests/test_event_study_surface.py``).
 EVENT_STUDY_SCHEMA: Tuple[str, ...] = (
     "event_time",
     "att",
@@ -239,7 +224,7 @@ N_KIND_VOCABULARY: Tuple[str, ...] = (
 
 @dataclass
 class EventStudyResults(BaseResults):
-    """Unified event-study representation (spec section 5, row M-092).
+    """Unified event-study representation.
 
     ONE representation for per-event-time effects across all estimators.
     Columnar numpy arrays index-aligned to ``event_time`` (the
@@ -415,7 +400,7 @@ class EventStudyResults(BaseResults):
     reference_event_times: Optional[Tuple[Any, ...]] = None
     #: The estimand label for the ``att`` column when the producer's
     #: per-horizon estimand is NOT an ATT - HeterogeneousAdoptionDiD's
-    #: per-horizon "WAS"/"WAS_d_lower" (row M-027; ``_from_had`` relays
+    #: per-horizon "WAS"/"WAS_d_lower" (``_from_had`` relays
     #: ``target_parameter``), or ``"placebo"`` on the placebo event study
     #: that ``diagnose_design(..., event_study=True)`` records (the column
     #: is the mean of placebo coefficients over the draws, and ``se`` their
@@ -426,11 +411,11 @@ class EventStudyResults(BaseResults):
     #: None means the column is an ATT (every other
     #: producer), keeping their rendering byte-stable. ``summary()`` uses
     #: it as the column heading and ``to_dict()`` serializes it, so the
-    #: numbers never silently change meaning. Optional provenance appended
-    #: last (the M-092 pre-cut amendment convention).
+    #: numbers never silently change meaning. Optional provenance fields
+    #: are appended last.
     estimand: Optional[str] = None
-    #: Calendar-partition provenance (M-092 pre-cut amendment #5, with row
-    #: M-010): the producer's AUTHORITATIVE post-treatment period labels.
+    #: Calendar-partition provenance: the producer's AUTHORITATIVE
+    #: post-treatment period labels.
     #: The TWFE event-study mode accepts an ARBITRARY ``post_periods`` subset
     #: (a non-suffix split is legal), and the partition is not recoverable
     #: from ``event_time``/``is_reference`` positionally - consumers that
@@ -440,10 +425,8 @@ class EventStudyResults(BaseResults):
     #: ``post_periods``. Threaded by the calendar-surface builder behind the
     #: TWFE event-study producer; None from every other builder.
     post_periods: Optional[Tuple[Any, ...]] = None
-    #: TWFE event-study design provenance (M-092 amendment #5, with row
-    #: M-010): ``"within"`` (unit + time FE) or ``"pooled"`` (the pre-4.0
-    #: pooled event-study design - treatment-group dummy + period dummies,
-    #: no unit FE). The two specs differ materially in SEs, so the design
+    #: TWFE event-study design provenance: ``"within"`` (unit + time FE)
+    #: or ``"pooled"`` (treatment-group dummy + period dummies, no unit FE). The two specs differ materially in SEs, so the design
     #: must be recoverable from the container. None from every builder
     #: (only the TwoWayFixedEffects event-study producer sets it).
     estimation_spec: Optional[str] = None
@@ -756,7 +739,7 @@ class EventStudyResults(BaseResults):
         Parameters
         ----------
         alpha : float, optional
-            Accepted for signature uniformity (spec section 5). The stored
+            Accepted for signature uniformity. The stored
             confidence columns were computed at fit time; passing a value
             different from the stored ``alpha`` raises rather than silently
             recomputing or mislabeling - re-aggregate at the desired level
@@ -1703,13 +1686,12 @@ def _from_had(results: Any) -> EventStudyResults:
 def build_event_study_surface(results: Any) -> EventStudyResults:
     """Build the unified event-study surface from a fitted results object.
 
-    Package-internal (spec section 5 / row M-092): public exposure rides
-    ``results.aggregate(type="event_study")`` (Phase 2 PR (b)) and, since the
-    4.0 cut (row M-093, item 8b), every results class's
+    Package-internal: public exposure is through
+    ``results.aggregate(type="event_study")`` and every results class's
     ``to_dataframe(level="event_study")``, which returns this container's
-    ``to_dataframe()`` (the ``EVENT_STUDY_SCHEMA`` columns); the Phase 3
-    merged TwoWayFixedEffects event-study mode returns the container
-    natively. Values are copied bit-exactly from the native surface;
+    ``to_dataframe()`` (the ``EVENT_STUDY_SCHEMA`` columns); the
+    TwoWayFixedEffects event-study mode returns the container natively.
+    Values are copied bit-exactly from the native surface;
     an absent surface raises ``ValueError`` naming the call that produces
     it (never a silent empty container).
     """

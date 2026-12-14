@@ -1,27 +1,18 @@
-"""Post-fit aggregation surface (4.0 program Phase 2, spec section 6).
+"""Post-fit aggregation surface.
 
-``results.aggregate(type=...)`` is the one aggregation surface - the fit-time
-``aggregate=`` keyword was removed at 4.0 (ledger rows M-020..M-027): estimate once, aggregate as a post-fit
-step - the ecosystem's strongest norm (``did::aggte``, ``etwfe::emfx``, Stata
-``estat aggregation``).
+``results.aggregate(type=...)`` is the one aggregation surface: estimate once,
+aggregate as a post-fit step - the ecosystem's strongest norm
+(``did::aggte``, ``etwfe::emfx``, Stata ``estat aggregation``).
 
 Three pieces live here:
 
 - :class:`AggregationResult` - the tabular container every non-event-study
-  aggregation returns (row M-122). ``type="event_study"`` returns the
-  :class:`~diff_diff.results_base.EventStudyResults` container instead, which
-  is where that surface's public exposure finally lands (row M-092).
+  aggregation returns. ``type="event_study"`` returns the
+  :class:`~diff_diff.results_base.EventStudyResults` container instead.
 - :class:`AggregationKit` - the compact per-estimator payload retained at fit
   time so re-aggregation needs neither a refit nor the source frame.
 - :class:`AggregationMixin` - shared validation and dispatch, applied PER
   RESULTS CLASS.
-
-The mixin is deliberately NOT mixed into
-:class:`~diff_diff.results_base.BaseResults`: ``test_v4_matrix``'s
-``resolve_locator`` uses ``inspect.getattr_static``, which walks the MRO, so a
-base-class ``aggregate`` would make every still-``planned`` ledger row's
-``new`` locator resolve and fail ``test_row_matches_reality``. A results class
-gains the mixin in the same diff that flips its row.
 """
 
 from dataclasses import dataclass, field
@@ -35,7 +26,7 @@ from diff_diff.results_base import N_KIND_VOCABULARY, BaseResults, _json_safe_la
 __all__ = ["AggregationResult", "AGGREGATION_SCHEMA"]
 
 
-#: Closed aggregation vocabulary (spec section 6). Per-estimator support is a
+#: Closed aggregation vocabulary. Per-estimator support is a
 #: SUBSET of this set - an estimator asked for a type it does not implement
 #: raises ``ValueError`` naming what it does support, never silently falling
 #: back. Estimator-specific extras (e.g. ContinuousDiD's ``"dose"``) are
@@ -55,7 +46,7 @@ AGGREGATION_VOCABULARY: Tuple[str, ...] = (
 )
 
 #: Pinned column schema of ``AggregationResult.to_dataframe()`` - identical for
-#: every producer, mirroring ``EVENT_STUDY_SCHEMA``'s contract (spec section 5).
+#: every producer, mirroring ``EVENT_STUDY_SCHEMA``'s contract.
 AGGREGATION_SCHEMA: Tuple[str, ...] = (
     "level",
     "label",
@@ -77,7 +68,7 @@ def absent_bootstrap_surface_message(cls_name: str, level: str) -> str:
 
     Bootstrapped ImputationDiD / TwoStageDiD / ContinuousDiD fits materialize
     their event-study (and group) surfaces at fit and ``aggregate()`` RELAYS
-    them (4.0 PR 3c). A fit WITH bootstrap inference but WITHOUT the stored
+    them. A fit WITH bootstrap inference but WITHOUT the stored
     surface is either a pre-4.0 pickle (a bootstrapped plain fit built none)
     or a fit whose fail-soft materialization dropped it; both raise this.
     """
@@ -210,7 +201,7 @@ def _sortable(labels: np.ndarray) -> bool:
 
 @dataclass
 class AggregationResult(BaseResults):
-    """One post-fit aggregation, as a table (spec section 6, row M-122).
+    """One post-fit aggregation, as a table.
 
     Columnar arrays index-aligned to ``label``. Values are computed by the
     producing estimator's aggregation machinery and stored here verbatim -
@@ -239,7 +230,8 @@ class AggregationResult(BaseResults):
         unchanged; view-relay producers can mix regimes per row where the
         fit itself did (dCDH's ``L_max >= 2`` cost-benefit delta keeps
         analytical ``safe_inference`` even under ``n_bootstrap > 0`` - see
-        the REGISTRY Phase 2 cost-benefit delta SE note).
+        the cost-benefit delta SE Note in the Methodology Registry,
+        *ChaisemartinDHaultfoeuille* section).
     conf_int_lower, conf_int_upper : np.ndarray
         Interval bounds at the fit's ``alpha``.
     n : np.ndarray
@@ -375,7 +367,7 @@ class AggregationResult(BaseResults):
         Rows are ordered by ``label`` when the labels are homogeneously
         sortable, and in producer order otherwise (mixed-type cohort labels
         cannot be ordered without raising). Heterogeneous-``target``
-        containers (ContinuousDiD's att/acrt, row M-025) order by
+        containers (ContinuousDiD's att/acrt) order by
         FIRST-APPEARANCE target blocks instead - producer order, NOT
         lexicographic, which would put ``"acrt"`` before ``"att"`` - with
         labels ascending within each block under the same sortability
@@ -442,7 +434,7 @@ class AggregationResult(BaseResults):
         Parameters
         ----------
         alpha : float, optional
-            Accepted for signature uniformity (spec section 5). The stored
+            Accepted for signature uniformity. The stored
             interval was computed at aggregation time; passing a value
             different from the stored ``alpha`` raises rather than silently
             recomputing or mislabeling it - re-aggregate instead. Mirrors
@@ -522,7 +514,7 @@ class AggregationKit:
     ``covariate_matrix``, ``obs_outcome``, ``obs_covariates``): re-aggregation
     reads only unit-level bookkeeping, so the source panel is never retained.
 
-    PANEL-BACKED EXCEPTION (ImputationDiD [M-021] and TwoStageDiD [M-022]):
+    PANEL-BACKED EXCEPTION (ImputationDiD and TwoStageDiD):
     their recompute is target-specific - a different ``balance_e`` re-masks
     which observations enter each estimand and re-solves the variance from
     the panel + FE model - so no compact influence payload can replace the
@@ -530,12 +522,12 @@ class AggregationKit:
     ImputationDiD references the SAME per-fit objects ``_fit_data`` already
     retains for ``pretrend_test()`` (zero marginal memory; pickles unchanged
     via memoization). TwoStageDiD retains a column-subset copy of its
-    working frame - the first new panel retention, O(n_obs), documented in
-    its ledger row and REGISTRY Note. For those two, ``influence`` is empty
+    working frame - a panel retention of O(n_obs), documented in the
+    Methodology Registry. For those two, ``influence`` is empty
     by design and the exclusion above applies to everything OUTSIDE the
     enumerated bookkeeping payload.
 
-    PRUNED-PAYLOAD VARIANT (ContinuousDiD [M-025]): its event-study
+    PRUNED-PAYLOAD VARIANT (ContinuousDiD): its event-study
     recompute needs per-(g, t) IF INGREDIENTS rather than a per-unit EIF
     dict or the panel - ``bookkeeping`` retains a pruned
     ``_bootstrap_info`` subset (treated/control indices, ``delta_y_treated``,
@@ -725,14 +717,15 @@ def _make_weight_iter_from_spec(spec: BootstrapReplaySpec) -> Any:
     return _factory
 
 
+# Applied PER RESULTS CLASS, never to BaseResults: ``test_v4_matrix``'s
+# ``resolve_locator`` uses ``inspect.getattr_static``, which walks the MRO, so a
+# base-class ``aggregate`` would make every still-``planned`` ledger row's
+# ``new`` locator resolve and fail ``test_row_matches_reality``. A results class
+# gains the mixin in the same diff that flips its row.
 class AggregationMixin:
-    """``aggregate(type=...)`` for one results class (spec section 6).
+    """``aggregate(type=...)`` for one results class.
 
-    Applied PER RESULTS CLASS - never to
-    :class:`~diff_diff.results_base.BaseResults`, whose MRO position would
-    make every still-``planned`` ledger row's ``new`` locator resolve.
-
-    A results class opts in by setting :attr:`_AGGREGATE_SUPPORTED` and
+    Applied per results class. A results class opts in by setting :attr:`_AGGREGATE_SUPPORTED` and
     implementing ``_aggregate_compute``.
     """
 

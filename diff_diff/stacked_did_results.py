@@ -52,10 +52,10 @@ class StackedDiDResults(BaseResults, AggregationMixin):
         Dictionary mapping event time h to effect dict with keys:
         'effect', 'se', 't_stat', 'p_value', 'conf_int' and, on estimated
         rows, 'n_obs'; the reference row carries ``'is_reference': True``
-        and no count (4.0, ledger row M-093).
-        Always populated on 3.9+ fits (the pooled regression always
+        and no count.
+        Always populated on a fresh fit (the pooled regression always
         includes the event-time interactions and the surface is always
-        extracted - row M-024); None only on pre-3.9 pickles. View it as
+        extracted); None only on results pickled by older releases. View it as
         the unified container via ``aggregate('event_study')``.
     group_effects : dict, optional
         Dictionary mapping cohort g to effect dict.
@@ -102,9 +102,9 @@ class StackedDiDResults(BaseResults, AggregationMixin):
         (analytical hc1/hc2_bm sandwich, survey replicate refit, and survey
         TSL all produce the coefficient covariance the SEs are read from).
         The reference period is synthesized, never a regression column, so
-        it is absent from the index. Always populated on 3.9+ fits (the
-        event-study surface is always materialized - row M-024); None
-        only on pre-3.9 pickles.
+        it is absent from the index. Always populated on a fresh fit (the
+        event-study surface is always materialized); None
+        only on results pickled by older releases.
     event_study_vcov_index : list of int, optional
         Event-time labels ordering ``event_study_vcov``'s rows/columns
         (the estimated event times, reference excluded).
@@ -114,14 +114,14 @@ class StackedDiDResults(BaseResults, AggregationMixin):
         ``safe_inference`` for its stored p-value/CI (per-event
         Bell-McCaffrey Satterthwaite df under ``hc2_bm``; the scalar survey
         df under survey designs; the ``df_convention``-resolved analytical
-        fallback otherwise — ``G − 1`` under the 4.0 default "cluster",
+        fallback otherwise — ``G − 1`` under the default "cluster",
         the finite residual df under "residual"), or NaN when the row used normal theory
         (``df_convention="normal"``), the df was undefined, or hc2_bm
-        failed closed. Always populated on 3.9+ fits (row M-024); None
-        only on pre-3.9 pickles.
+        failed closed. Always populated on a fresh fit; None
+        only on results pickled by older releases.
     df_convention : str, optional
         The estimator's ``df_convention`` configuration echoed onto the
-        results ("residual" | "cluster" | "normal"; added 3.9).
+        results ("residual" | "cluster" | "normal").
     inference_df : float, optional
         The df the stored overall-ATT p-value/CI's ``safe_inference``
         actually received: the BM contrast df under ``hc2_bm``, the
@@ -200,9 +200,9 @@ class StackedDiDResults(BaseResults, AggregationMixin):
 
     def __setstate__(self, state: Dict[str, Any]) -> None:
         """Migrate 3.x pickles: the ``clean_control`` -> ``control_group``
-        rename and the 4.0 ``overall_*`` -> canonical-quintet storage flip
-        (``docs/v4-design.md`` section 5). Legacy keys are rewritten on load
-        so each field populates under its canonical name."""
+        rename and the ``overall_*`` -> canonical-quintet storage change.
+        Legacy keys are rewritten on load so each field populates under its
+        canonical name."""
         if "clean_control" in state and "control_group" not in state:
             state = dict(state)
             state["control_group"] = state.pop("clean_control")
@@ -234,7 +234,7 @@ class StackedDiDResults(BaseResults, AggregationMixin):
 
         StackedDiD has exactly one omitted reference shared by every
         sub-experiment, so the container consumers' common-reference
-        guard always sees a single entry (rows M-024 / M-093).
+        guard always sees a single entry.
         """
         return (-1 - int(self.anticipation),)
 
@@ -554,8 +554,7 @@ class StackedDiDResults(BaseResults, AggregationMixin):
             ``self.aggregate("event_study").to_dataframe()`` - with the pinned
             ``EVENT_STUDY_SCHEMA`` columns (``event_time, att, se, t_stat, p_value,
             conf_int_lower, conf_int_upper, cband_lower, cband_upper, n, df,
-            is_reference, estimand``), identical across estimators (4.0, ledger
-            row M-093).
+            is_reference, estimand``), identical across estimators.
 
         Returns
         -------

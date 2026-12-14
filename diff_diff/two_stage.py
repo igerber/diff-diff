@@ -1247,7 +1247,7 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
     alpha : float, default=0.05
         Significance level for confidence intervals.
     cluster : str, None or False, optional
-        ``False`` (4.0, M-080) is an accepted explicit no-op: the default
+        ``False`` is an accepted explicit no-op: the default
         ``cluster_var = unit`` lives inside the unit-level influence-function
         variance, so no unclustered variance exists. Column labels must be ``str``.
         Column name for cluster-robust standard errors.
@@ -1301,7 +1301,7 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
     ...                   time='period', first_treat='first_treat')
     >>> results.print_summary()
 
-    With a post-fit event study (M-022):
+    With a post-fit event study:
 
     >>> est = TwoStageDiD()
     >>> results = est.fit(data, outcome='outcome', unit='unit',

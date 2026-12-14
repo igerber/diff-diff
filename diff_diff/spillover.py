@@ -1768,8 +1768,8 @@ class SpilloverDiD(BaseEstimator):
         len(rings) - 1`` rings are constructed.
     d_bar : float, optional
         Far-away cutoff (Butts Assumption 5). Defaults to ``max(rings)``;
-        if explicitly set, must equal ``max(rings)``. Wave B MVP does not
-        support a ``d_bar`` strictly larger than the outermost ring edge
+        if explicitly set, must equal ``max(rings)``. A ``d_bar`` strictly
+        larger than the outermost ring edge is not supported
         (a "dead zone" where units satisfy ``rings[-1] < d_i <= d_bar``
         but are in neither a ring nor the far-away group has no clean
         methodological interpretation). To use a smaller spillover
@@ -1791,27 +1791,30 @@ class SpilloverDiD(BaseEstimator):
         Within-unit Bartlett max lag. Required when ``vcov_type="conley"``.
         Use ``0`` to suppress the serial-component sandwich.
     cluster : str, None or False, optional
-        ``None`` (default; 4.0, M-080) clusters at ``unit`` - CR1 at the unit
+        ``None`` (default) clusters at ``unit`` - CR1 at the unit
         level, mirroring ``TwoWayFixedEffects``: the auto-cluster is dropped
         on the Conley path and is never injected as a survey PSU. ``False``
         switches clustering off explicitly (the observation-level HC1
-        sandwich - the 3.x default). A column name clusters on that column
+        sandwich). A column name clusters on that column
         on every lane: CR1, the combined Conley cluster product kernel when
         paired with ``vcov_type="conley"``, or the effective PSU under a
         ``survey_design`` without its own PSU. Column labels must be ``str``.
         Inference df: see ``df_convention``.
+
+        .. versionchanged:: 4.0
+           The default clusters at ``unit`` (was the observation-level HC1
+           sandwich); pass ``cluster=False`` for that sandwich.
     df_convention : {"residual", "cluster", "normal"}, default "cluster"
         Degrees-of-freedom convention for the analytical t-statistics,
-        p-values and CIs (4.0, row M-154). ``"cluster"`` (default) uses the
-        Stata/fixest cluster df ``G - 1`` on the clustered lanes - the 4.0
+        p-values and CIs. ``"cluster"`` (default) uses the
+        Stata/fixest cluster df ``G - 1`` on the clustered lanes - the default
         ``unit`` auto-cluster or an explicit ``cluster=`` column, with ``G``
         the effective cluster count reported as ``n_clusters``; it is inert
         (residual df) on ``cluster=False`` and on EVERY ``vcov_type="conley"``
         fit, including one with an explicit ``cluster=`` (the combined
         Conley+cluster product kernel has no documented ``G - 1`` df
         reference). ``"residual"`` uses the stage-2 residual df
-        ``n_obs_eff - k_effective`` (the 3.x inference, and the 7b inference
-        on the default lane); ``"normal"`` deliberately uses normal-theory z
+        ``n_obs_eff - k_effective``; ``"normal"`` deliberately uses normal-theory z
         inference at the fallback level on every fit. Applies only at the
         fallback level: a ``survey_design`` df always takes precedence, and
         a saturated stage-2 sample is all-NaN under every value. Point
@@ -1839,8 +1842,7 @@ class SpilloverDiD(BaseEstimator):
         This intentionally **diverges** from
         :class:`diff_diff.two_stage.TwoStageDiD`, which filters rows with
         ``|K| > horizon_max`` out of the stage-2 sample. The endpoint-pool
-        semantic honors the library's no-silent-data-drop policy
-        (``feedback_no_silent_failures``). When ``None``, the helper
+        semantic honors the library's no-silent-data-drop policy. When ``None``, the helper
         auto-detects the bin set from observed K values. Event time is
         measured from the anticipation-adjusted onset ``g - anticipation``
         and the reference period is ``-1`` on that clock (calendar period
@@ -2306,7 +2308,7 @@ class SpilloverDiD(BaseEstimator):
 
         Notes
         -----
-        Stage-2 variance applies the Wave D Gardner (2022) GMM first-stage
+        Stage-2 variance applies the Gardner (2022) GMM first-stage
         uncertainty correction across all supported ``vcov_type`` paths
         (``"hc1"``, ``"conley"``, ``"cluster"`` via ``cluster=<col>``). The
         unified IF outer-product formula is
@@ -2316,7 +2318,7 @@ class SpilloverDiD(BaseEstimator):
         Documented synthesis of Butts (2021) §3.1 + Gardner (2022) §4 +
         Conley (1999); no reference software combines all three.
         ``vcov_type="classical"`` raises ``NotImplementedError`` because
-        the Wave D synthesis has not been derived for the homoskedastic
+        this synthesis has not been derived for the homoskedastic
         meat structure ``sigma_hat^2 * (X_10' X_10)``; use ``"hc1"`` for
         heteroskedasticity-robust SE with the GMM correction.
         """

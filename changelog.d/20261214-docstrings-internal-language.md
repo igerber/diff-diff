@@ -1,0 +1,24 @@
+### Documentation
+- **Public docstrings describe current behaviour**: outside the
+  `HeterogeneousAdoptionDiD` family, the docstrings and `#:` attribute
+  comments that the API reference and `help()` show no longer cite internal
+  milestone names, ledger ids, design-spec sections, PR labels, tracking
+  files or promises of future work; release history a reader needs is kept
+  as a `versionchanged` note.
+- **`ChaisemartinDHaultfoeuille` docstrings corrected**: the estimator and
+  results docstrings no longer say `DID_M` equals the dynamic `DID_1` (it
+  uses period-based stable controls and can differ on mixed-direction
+  panels); `att`, `se`, `coef_var`, `is_significant` and
+  `significance_stars` now describe the overall estimand for each `L_max`
+  (`DID_M`, `DID_1`, or the cost-benefit `delta`, NaN with
+  `trends_linear=True` and `L_max >= 2`); and the multi-switch filter is no
+  longer described as matching R `DIDmultiplegtDYN`, whose default keeps
+  binary `0 -> 1 -> 0` groups.
+
+### Testing
+- **Docstring guard**: `tests/test_docstring_internal_language.py` scans the
+  published docstrings and `#:` comments of `diff_diff` (public names in
+  public modules, objects re-exported through `__all__`, and members
+  inherited from private base classes) with the shared internal-language
+  patterns, which gain design-spec, release-program, cut-sequence, internal
+  PR label, review-round and line-reference forms.

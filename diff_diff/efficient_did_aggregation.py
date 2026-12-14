@@ -1,8 +1,7 @@
 """
 Aggregation mixin for the EfficientDiD estimator (Chen, Sant'Anna & Xie 2025).
 
-Extracted from ``diff_diff/efficient_did.py`` with the M-023 post-fit
-``aggregate()`` migration so the aggregation methods are importable by BOTH
+The aggregation methods live in this module so they are importable by BOTH
 the estimator (``efficient_did.py``) and the results module
 (``efficient_did_results.py``) without an import cycle — ``efficient_did.py``
 imports ``efficient_did_results.py``, so the results module can never import
@@ -12,24 +11,24 @@ the estimator.  This mirrors the CallawaySantAnna layout
 Contents:
 
 - ``_cluster_aggregate`` / ``_compute_se_from_eif`` — module-level variance
-  helpers (moved verbatim; ``efficient_did.py`` re-imports both).
+  helpers (``efficient_did.py`` re-imports both).
 - ``_EfficientAggregationMixin`` — the six estimator methods that compute
   the overall / event-study / group aggregations from the per-(g,t) EIF
   dict plus O(n_units) bookkeeping.  ``EfficientDiD`` inherits it for the
-  fit-time OVERALL aggregation (since 4.0 the fit materializes no event-study
-  or group surface), and ``EfficientDiDResults._aggregate_compute`` runs the
+  fit-time OVERALL aggregation (the fit materializes no event-study or group
+  surface), and ``EfficientDiDResults._aggregate_compute`` runs the
   same methods post-fit on a throwaway ``_EDiDKitAggregator`` host built
   from the retained :class:`~diff_diff.aggregation.AggregationKit` — which
   is what keeps ``aggregate()`` off an ``_estimator_ref``.
 
-The numerical content of every function in this module is byte-identical to
-its pre-extraction form, with the exceptions recorded in the M-023 ledger
-notes: ``_aggregate_by_group`` records a per-row ``df_used`` key (the
-``self._survey_df`` value at that row's ``safe_inference`` call) so the
-post-fit group relay can publish exact per-row df provenance;
+Two bookkeeping details: ``_aggregate_by_group`` records a per-row
+``df_used`` key (the ``self._survey_df`` value at that row's
+``safe_inference`` call) so the post-fit group relay can publish exact
+per-row df provenance;
 ``_aggregate_event_study`` counts DISTINCT cohorts in ``n_groups`` (identity
 on integer panels) and warns once when fractional horizons are truncation-
-bucketed (see the EfficientDiD REGISTRY truncation Note).
+bucketed (see the truncation Note in the Methodology Registry,
+*EfficientDiD* section).
 """
 
 import warnings

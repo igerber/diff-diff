@@ -45,7 +45,7 @@ class TwoWayFixedEffects(DifferenceInDifferences):
     Parameters
     ----------
     cluster : str, None or False, optional
-        ``False`` (4.0, M-080) switches the unit auto-cluster off explicitly on
+        ``False`` switches the unit auto-cluster off explicitly on
         both modes: the plain HC sandwich (absorbed-FE full-K rescale, residual-df
         t; one-way Bell-McCaffrey df under ``vcov_type="hc2_bm"``). Rejected with
         ``inference="wild_bootstrap"``. Column labels must be ``str``.
@@ -68,15 +68,18 @@ class TwoWayFixedEffects(DifferenceInDifferences):
         Significance level for confidence intervals.
     df_convention : {"residual", "cluster", "normal"}, default "cluster"
         Inherited from :class:`DifferenceInDifferences`: df convention for
-        analytical t/p/CI. ``"cluster"`` (default since 4.0) uses the
+        analytical t/p/CI. ``"cluster"`` (default) uses the
         Stata/fixest ``G − 1`` on clustered fits (no effect on unclustered
-        or Conley fits); ``"residual"`` (the 3.x default) uses the fitted
+        or Conley fits); ``"residual"`` uses the fitted
         residual df;
         ``"normal"`` deliberately uses normal-theory z inference at the
         fallback level on every fit, clustered or not. Survey df and
         per-coefficient Bell-McCaffrey DOF keep precedence under every
-        value. The default flipped to ``"cluster"`` at 4.0 (row M-005);
-        pass ``df_convention="residual"`` to reproduce 3.x inference.
+        value.
+
+        .. versionchanged:: 4.0
+           The default is ``"cluster"`` (was ``"residual"``); pass
+           ``df_convention="residual"`` to reproduce 3.x inference.
 
     Notes
     -----
@@ -86,14 +89,14 @@ class TwoWayFixedEffects(DifferenceInDifferences):
 
     where α_i are unit fixed effects and γ_t are time fixed effects.
 
-    **Event-study mode (3.9).** ``fit(..., event_study=True,
+    **Event-study mode.** ``fit(..., event_study=True,
     time=<calendar column>)`` estimates per-period treatment effects and
     returns the unified
     :class:`~diff_diff.results_base.EventStudyResults` surface instead of
-    the single static ATT (absorbing the class removed at the 4.0 cut, row M-010).
+    the single static ATT.
     ``spec="within"`` (default) estimates the unit-FE event study
-    ``α_i + γ_t + Σ_e δ_e (D_i × 1[t=e])``; ``spec="pooled"`` reproduces
-    the pre-4.0 pooled event-study design exactly (treatment-group dummy + period
+    ``α_i + γ_t + Σ_e δ_e (D_i × 1[t=e])``; ``spec="pooled"`` estimates
+    the pooled event-study design (treatment-group dummy + period
     dummies, no unit FE - the only spec valid for repeated
     cross-sections). Point estimates coincide across the two specs only
     on balanced no-covariate simultaneous-adoption panels; standard
@@ -105,11 +108,11 @@ class TwoWayFixedEffects(DifferenceInDifferences):
     adoption timing is not observable in the inputs at all, so the
     assumption cannot be verified by the estimator - it is asserted by
     the user. For the same reason the calendar partition is explicit:
-    ``post_periods=`` is REQUIRED in event-study mode (the deprecated
-    pre-4.0 midpoint default is not carried over). For staggered
+    ``post_periods=`` is REQUIRED in event-study mode (there is no
+    default). For staggered
     designs use ``CallawaySantAnna`` or
-    ``SunAbraham``. The mode carries TWFE's inference stack
-    from day one: unit auto-cluster (with the same carve-outs as the
+    ``SunAbraham``. The mode carries TWFE's inference stack:
+    unit auto-cluster (with the same carve-outs as the
     static path - dropped on Conley, never injected as a survey PSU,
     dropped for explicit one-way analytical families), and
     ``inference="wild_bootstrap"`` raises (the wild cluster bootstrap
@@ -160,7 +163,7 @@ class TwoWayFixedEffects(DifferenceInDifferences):
     is silently dropped on the Conley path — Conley spatial HAC alone is
     applied, not the combined kernel. Restrictions:
     ``inference="wild_bootstrap"`` + Conley raises (incompatible inference
-    modes); ``survey_design=`` + Conley raises (Phase 5 follow-up).
+    modes); ``survey_design=`` + Conley raises (not supported).
 
     Warning: TWFE can be biased with staggered treatment timing
     and heterogeneous treatment effects. Consider using
@@ -196,8 +199,7 @@ class TwoWayFixedEffects(DifferenceInDifferences):
             Name of treatment indicator column.
         post : str
             Static mode: name of the 0/1 post-treatment indicator column
-            (the static-mode name since 3.9, row M-082; since 4.0 passing
-            ``time=`` in static mode raises, row M-083 - see Notes). Not
+            (passing ``time=`` in static mode raises - see ``time``). Not
             accepted in event-study mode (which takes the calendar ``time=``
             instead).
         unit : str
@@ -218,13 +220,13 @@ class TwoWayFixedEffects(DifferenceInDifferences):
             applies sampling weights to the regression.
         event_study : bool, default False
             Estimate a per-period event study instead of the single static
-            ATT (row M-010, the merged event-study mode). Returns the unified
+            ATT. Returns the unified
             :class:`~diff_diff.results_base.EventStudyResults` surface.
         spec : {"within", "pooled"}, default "within"
             Event-study design. ``"within"`` estimates the unit-FE event
             study (unit + time fixed effects + per-period treatment
-            interactions). ``"pooled"`` reproduces the pre-4.0 pooled
-            design exactly (treatment-group dummy + period dummies, no
+            interactions). ``"pooled"`` estimates the pooled
+            design (treatment-group dummy + period dummies, no
             unit FE; the only spec valid for repeated cross-sections).
             Point estimates coincide only in the restricted equivalence
             case (balanced panel, no covariates, simultaneous adoption);
@@ -236,16 +238,18 @@ class TwoWayFixedEffects(DifferenceInDifferences):
             Event-study mode: the post-treatment period values. REQUIRED
             (non-empty) when ``event_study=True``: the treatment boundary
             is not observable from a time-invariant ever-treated
-            indicator, so it cannot be inferred - the deprecated
-            pre-4.0 midpoint default (last half of the calendar)
-            is deliberately not carried into the merged mode.
+            indicator, so it cannot be inferred and there is no
+            default.
         time : str
             Event-study mode: the calendar time column (keyword-only in
             practice - positional slot 4 belongs to ``post``). In static
-            mode ``time=`` is not accepted: since 4.0 it means the calendar
+            mode ``time=`` is not accepted: it means the calendar
             column only, and passing it raises ``ValueError`` naming
-            ``post=`` (row M-083; through 3.x it was the deprecated alias
-            for ``post``, row M-082).
+            ``post=``.
+
+            .. versionchanged:: 4.0
+               ``time=`` is no longer an alias for ``post``; use ``post=``
+               for the static post-treatment indicator.
 
         Returns
         -------
@@ -259,7 +263,7 @@ class TwoWayFixedEffects(DifferenceInDifferences):
             If a covariate name collides with a reserved structural term name
             or duplicates another covariate; if event-study-only parameters
             are passed with ``event_study=False``; if ``time=`` is passed in
-            static mode (row M-083); if ``post=`` is passed in
+            static mode; if ``post=`` is passed in
             event-study mode; if ``spec="within"`` lacks ``unit=``; or if
             ``inference="wild_bootstrap"`` is combined with event-study mode
             (the wild cluster bootstrap covers the static ATT only).

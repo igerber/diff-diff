@@ -238,8 +238,7 @@ class LWDiDResults(BaseResults, AggregationMixin):
     #: recombines cohort effects, which would silently swap the composite
     #: regression's joint inference for a cohort-independence assumption.
     _AGGREGATE_SUPPORTED = ("simple", "event_study", "group")
-    #: balance_e is REJECTED (round-5 review: it was accepted but ignored,
-    #: silently returning the unbalanced event-study surface): LWDiD stores
+    #: balance_e is REJECTED: LWDiD stores
     #: no per-cohort estimation kit from which a balanced-cohort sample and
     #: its joint influence-function covariance could be recomputed post fit.
     _AGGREGATE_BALANCE_E_TYPES = ()
@@ -410,14 +409,15 @@ class LWDiDResults(BaseResults, AggregationMixin):
 
         Notes
         -----
-        Changed in 4.0 (ledger row M-153). The 3.10-3.13 frame had no
-        ``level`` selector and a bespoke shape: a ``term``/``cohort`` column
-        (now ``label``), a trailing ``"Overall"`` row on staggered fits (now
-        ``level="simple"``), ``n_treated``/``n_control``/``n_obs`` columns
-        (now the schema's ``n`` = treated units; the counts stay in
-        :meth:`to_dict`), and ``ci_lower``/``ci_upper`` (now
-        ``conf_int_lower``/``conf_int_upper``). :meth:`to_csv` takes the
-        same ``level``.
+        :meth:`to_csv` takes the same ``level``.
+
+        .. versionchanged:: 4.0
+           The frame takes a ``level`` selector and uses the shared schema:
+           ``label`` replaces ``term``/``cohort``, ``level="simple"`` replaces
+           the trailing ``"Overall"`` row, ``n`` (treated units) replaces
+           ``n_treated``/``n_control``/``n_obs`` (the counts stay in
+           :meth:`to_dict`), and ``conf_int_lower``/``conf_int_upper``
+           replace ``ci_lower``/``ci_upper``.
         """
         if level not in self._AGGREGATE_SUPPORTED:
             raise ValueError(f"Unknown level: {level}. Use 'simple', 'event_study' or 'group'.")
@@ -520,7 +520,7 @@ class LWDiDResults(BaseResults, AggregationMixin):
         alpha : float, optional
             Must equal the fit-time ``alpha`` when given: the stored
             intervals are never recomputed or relabelled (the family-wide
-            summary-alpha contract, ledger row M-146). Re-fit to change it.
+            summary-alpha contract). Re-fit to change it.
 
         Returns
         -------

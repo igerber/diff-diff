@@ -21,10 +21,10 @@ PrecomputedData = Dict[str, Any]
 class EventStudyAggregation:
     """Everything one event-study aggregation produces.
 
-    ``_aggregate_event_study`` previously returned only ``effects`` and stashed
-    the other four values on ``self`` as side channels. Returning them makes
-    the aggregator PURE, which is what lets it run post-fit from a retained kit
-    without mutating the results object it was called from (spec section 6).
+    ``_aggregate_event_study`` returns all of these values rather than storing
+    any of them on ``self``, which keeps the aggregator PURE: it can run
+    post-fit from a retained kit without mutating the results object it was
+    called from.
 
     Attributes
     ----------

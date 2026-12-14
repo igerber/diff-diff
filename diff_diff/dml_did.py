@@ -357,7 +357,7 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
         data-checkable — ``fit()`` warns. ``aggregate('total')`` is unavailable on RCS fits (fails
         closed, the library-wide RC convention).
     cluster : str, None or False, optional
-        ``False`` (4.0, M-080) is an accepted explicit no-op: the variance is
+        ``False`` is an accepted explicit no-op: the variance is
         unit-level by construction, so there is nothing to switch off. Column
         labels must be ``str``.
         Column name for COARSER-than-unit clustering. The column is

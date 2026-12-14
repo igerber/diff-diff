@@ -439,8 +439,8 @@ class LWDiD(BaseEstimator):
         'dr': doubly robust (augmented IPW)
         'psm': propensity score matching (1:n_neighbors nearest-neighbor,
         1:1 by default);
-        POINT ESTIMATES ONLY - inference is NaN pending an
-        Abadie-Imbens matching variance (see DEFERRED.md)
+        POINT ESTIMATES ONLY - inference is NaN (an Abadie-Imbens
+        matching variance is not implemented)
     vcov_type : {'classical', 'hc1', 'hc2', 'hc3'}, default 'hc1'
         Variance-covariance estimator.
         'hc2': leverage-corrected (u_i^2 / (1-h_ii))
@@ -452,7 +452,7 @@ class LWDiD(BaseEstimator):
         parameter, not through a ``vcov_type`` value, composes only with
         'hc1', and is rejected for 'psm'.
     cluster : str, None or False, default None
-        ``False`` (4.0, M-080) is an accepted explicit no-op: the variance is
+        ``False`` is an accepted explicit no-op: the variance is
         unit-level by construction, so there is nothing to switch off. Column
         labels must be ``str``.
         Column name for cluster-robust (CR1) standard errors. When set,

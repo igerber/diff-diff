@@ -145,7 +145,7 @@ class TwoStageDiDResults(BaseResults, AggregationMixin):
         Dictionary mapping relative time h to effect dict with keys:
         'effect', 'se', 't_stat', 'p_value', 'conf_int' and, on estimated
         rows, 'n_obs'; the reference row carries ``'is_reference': True``
-        and no count (4.0, ledger row M-093).
+        and no count.
     group_effects : dict, optional
         Dictionary mapping cohort g to effect dict.
     groups : list
@@ -228,11 +228,8 @@ class TwoStageDiDResults(BaseResults, AggregationMixin):
     def __setstate__(self, state: Dict[str, Any]) -> None:
         """Migrate 3.x pickles written under the ``overall_*`` storage names.
 
-        The canonical quintet became the native fields at the 4.0 cut
-        (``docs/v4-design.md`` section 5; ``SyntheticDiDResults.__setstate__``
-        precedent): legacy keys are rewritten on load so the fields populate
-        under their canonical names and ``overall_*`` never reappear in
-        ``__dict__``.
+        Legacy keys are rewritten on load so the fields populate under their
+        canonical names and ``overall_*`` never reappear in ``__dict__``.
         """
         state = migrate_renamed_state_keys(state, LEGACY_OVERALL_QUINTET)
         if "event_study_effects" in state:
@@ -775,8 +772,7 @@ class TwoStageDiDResults(BaseResults, AggregationMixin):
             ``self.aggregate("event_study").to_dataframe()`` - with the pinned
             ``EVENT_STUDY_SCHEMA`` columns (``event_time, att, se, t_stat, p_value,
             conf_int_lower, conf_int_upper, cband_lower, cband_upper, n, df,
-            is_reference, estimand``), identical across estimators (4.0, ledger
-            row M-093).
+            is_reference, estimand``), identical across estimators.
             The default level therefore RECOMPUTES the Stage-2 event study
             from the retained kit on analytical fits (bootstrapped fits relay
             the fit-time percentile surface) instead of raising.

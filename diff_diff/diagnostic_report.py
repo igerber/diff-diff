@@ -422,7 +422,7 @@ class DiagnosticReport:
         Explicit pre- and post-treatment period labels.
     run_parallel_trends, run_sensitivity, run_placebo, run_bacon, run_design_effect, run_heterogeneity, run_epv, run_pretrends_power : bool
         Per-check opt-in flags. ``run_placebo`` defaults to ``False`` — the generic
-        placebo battery is not implemented in MVP, so the ``placebo`` key remains
+        placebo battery is not implemented, so the ``placebo`` key remains
         reserved as ``skipped`` in the schema. (Exception: ``SyntheticControl``'s
         in-space placebo permutation test IS implemented — run it via
         ``results.in_space_placebo()``; its result is surfaced under
@@ -467,8 +467,8 @@ class DiagnosticReport:
         precomputed values (``heterogeneity`` may additionally derive the
         post-fit ``aggregate('event_study')`` surface when the raw fields
         are absent; ``design_effect`` / ``epv`` are pure reads).
-        ``placebo`` is reserved in the schema but opt-in / deferred in MVP for the
-        generic battery; ``SyntheticControl`` surfaces its in-space placebo under
+        ``placebo`` is reserved in the schema; the generic battery is not
+        implemented. ``SyntheticControl`` surfaces its in-space placebo under
         ``estimator_native_diagnostics`` (run ``results.in_space_placebo()``).
     outcome_label, treatment_label : str, optional
         Plain-English labels used in prose rendering.

@@ -132,7 +132,7 @@ class DifferenceInDifferences(BaseEstimator):
         R-style formula for the model (e.g., "outcome ~ treated * post").
         If provided, overrides column name parameters.
     cluster : str, None or False, optional
-        ``False`` (4.0, M-080) is the uniform explicit off-switch and a no-op here:
+        ``False`` is the uniform explicit off-switch and a no-op here:
         the 2x2 fit is HC-robust unless ``cluster=`` is given.
         ``inference="wild_bootstrap"`` rejects it (the resampler needs a cluster).
         Column labels must be ``str``.
@@ -185,8 +185,7 @@ class DifferenceInDifferences(BaseEstimator):
         number of clusters is small, <50). Exactly these two (string)
         values are accepted; anything else raises ``ValueError`` at
         construction. ``"wild_bootstrap"`` requires ``cluster=`` — a fit
-        without it raises ``ValueError`` (since 3.9; previously it fell
-        back to analytical inference silently).
+        without it raises ``ValueError``.
     n_bootstrap : int, default=999
         Number of bootstrap replications when inference="wild_bootstrap".
         Must be a non-negative integer; ``>= 2`` is required when
@@ -228,11 +227,11 @@ class DifferenceInDifferences(BaseEstimator):
         Conley both raise ``NotImplementedError``.
     df_convention : {"residual", "cluster", "normal"}, default "cluster"
         Degrees-of-freedom convention for analytical t-statistics, p-values,
-        and CIs. ``"cluster"`` (default since 4.0) uses the Stata/fixest
+        and CIs. ``"cluster"`` (default) uses the Stata/fixest
         cluster df ``G − 1`` on clustered fits — it has no effect on unclustered fits
         or on ``vcov_type="conley"`` (the combined Conley+cluster product
         kernel has no documented ``G − 1`` df reference and keeps the
-        residual df); ``"residual"`` (the 3.x default) uses the fitted
+        residual df); ``"residual"`` uses the fitted
         residual df (``n − K_full``); ``"normal"`` deliberately uses
         normal-theory z inference at the fallback level on every fit,
         clustered or not.
@@ -240,10 +239,13 @@ class DifferenceInDifferences(BaseEstimator):
         value: survey df and per-coefficient Bell-McCaffrey DOF
         (``vcov_type="hc2_bm"``) are more refined small-sample corrections
         and always take precedence. Point estimates, SEs, and t-statistics
-        are unaffected — only the reference distribution changes. The
-        default flipped from ``"residual"`` to ``"cluster"`` at 4.0 (rows
-        M-004/M-005; pass ``df_convention="residual"`` to reproduce 3.x
-        inference; see the REGISTRY clustered-CR1 inference-df note).
+        are unaffected — only the reference distribution changes. See the
+        clustered CR1 inference df Note in the Methodology Registry,
+        *TwoWayFixedEffects* section.
+
+        .. versionchanged:: 4.0
+           The default is ``"cluster"`` (was ``"residual"``); pass
+           ``df_convention="residual"`` to reproduce 3.x inference.
 
     Attributes
     ----------

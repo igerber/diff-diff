@@ -1,12 +1,10 @@
 """Stage-2 aggregation + GMM variance engine for the Gardner two-stage estimator.
 
-Extracted verbatim from ``diff_diff/two_stage.py`` (and, for the two shared
-static helpers, ``two_stage_bootstrap.py``) for the M-022/M-119 post-fit
-``aggregate()`` migration: ``two_stage.py`` imports ``two_stage_results.py``
-and ``two_stage_bootstrap.py`` (which imports ``two_stage_results.py`` too),
-so the results module can import neither -- the shared machinery lives here,
-an import-leaf module both sides can reach (the
-``efficient_did_aggregation.py`` / ``imputation_aggregation.py`` precedent).
+Shared by the estimator and the post-fit ``aggregate()`` path:
+``two_stage.py`` imports ``two_stage_results.py`` and ``two_stage_bootstrap.py``
+(which imports ``two_stage_results.py`` too), so the results module can import
+neither -- the shared machinery lives here, an import-leaf module both sides
+can reach.
 
 Contents:
 
@@ -17,8 +15,8 @@ Contents:
   (static / event-study / group), the joint GMM sandwich they recompute
   through, the Stage-1 helpers the replicate replay refits with, and the
   replicate-weight inference override replay. Inherited by ``TwoStageDiD``
-  (fit-time behavior byte-identical) and hosted post-fit by the throwaway
-  ``_TwoStageKitAggregator`` (``two_stage_results.py``).
+  and hosted post-fit by the throwaway ``_TwoStageKitAggregator``
+  (``two_stage_results.py``).
 """
 
 import warnings

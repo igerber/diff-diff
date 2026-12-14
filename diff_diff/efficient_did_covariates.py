@@ -417,7 +417,7 @@ def estimate_propensity_ratio_sieve(
     (≈ 6.7e7), that K is skipped. LinAlgError on the `np.linalg.solve` call
     or a non-finite beta skips as well. If at least one K succeeds but
     others were skipped, emits a ``UserWarning`` listing the skipped K
-    values (silent-failure audit PR, axis-A finding #18). If every K is
+    values. If every K is
     skipped, the caller falls back to a constant ratio of 1 with a
     separate "estimation failed for all K values" warning.
 
@@ -619,7 +619,7 @@ def estimate_inverse_propensity_sieve(
     (≈ 6.7e7), that K is skipped. LinAlgError on the `np.linalg.solve` call
     or a non-finite beta skips as well. If at least one K succeeds but
     others were skipped, emits a ``UserWarning`` listing the skipped K
-    values (silent-failure audit PR, axis-A finding #18). If every K is
+    values. If every K is
     skipped, the caller falls back to unconditional ``n/n_group`` scaling
     with a separate "estimation failed for all K values" warning.
 
