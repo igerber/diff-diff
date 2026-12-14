@@ -217,11 +217,11 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
     Notes
     -----
     The analytical confidence interval of each directly estimated effect
-    (``DID_M``, each dynamic horizon ``DID_l``) is **conservative** under
-    Assumption 8 (independent groups) of the dynamic companion paper, and
-    exact only under iid sampling. This is documented as a deliberate
-    deviation from "default nominal coverage" in the methodology registry.
-    It does not cover the ``L_max >= 2`` headline ``delta`` described below.
+    (``DID_M``, each dynamic horizon ``DID_l``) is **asymptotically
+    conservative** under Assumption 8 (independent groups) of the dynamic
+    companion paper, and asymptotically exact under iid sampling. This is
+    documented as a deliberate deviation from "default nominal coverage" in
+    the methodology registry. It does not cover the ``L_max >= 2`` headline ``delta`` described below.
 
     With ``drop_larger_lower=True`` (the default), groups whose
     treatment changes more than once are dropped before estimation, so a
@@ -439,10 +439,12 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
         ratio (Lemma 4, Equation 17) when every switcher's increment is 1
         at every horizon (sustained binary adoption). Otherwise it is a
         dose-share weighted average on the outcome scale, not an effect
-        per unit of treatment: larger doses do not rescale it, and a
-        horizon at which a group has returned to its baseline treatment
-        gets zero weight (see the cost-benefit Note in the Methodology
-        Registry, *ChaisemartinDHaultfoeuille* section).
+        per unit of treatment: larger doses do not rescale it, and a group
+        back at its baseline treatment adds no dose to that horizon's
+        weight while its effect stays in ``DID_l`` (a horizon gets zero
+        weight only when every eligible group is back at baseline). See
+        the cost-benefit Note in the Methodology Registry,
+        *ChaisemartinDHaultfoeuille* section.
     sup_t_bands : dict, optional
         Sup-t simultaneous confidence-band metadata for the OVERALL
         event-study surface. Holds ``{"crit_value": float, "alpha":
@@ -1128,11 +1130,13 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
         elif (
             self.bootstrap_results is not None and is_delta and event_study_has_finite_bootstrap_se
         ):
+            n_boot = self.bootstrap_results.n_bootstrap
             lines.append(
-                f"Note: delta SE is delta-method (normal-theory) from per-horizon "
-                f"bootstrap SEs ({self.bootstrap_results.n_bootstrap} iterations)."
+                f"Note: delta SE is delta-method from per-horizon bootstrap SEs "
+                f"({n_boot} iterations);"
             )
-            lines.append("      It omits cross-horizon covariance; the CI can be too narrow.")
+            lines.append("      p-value and CI are analytical. The SE omits cross-horizon")
+            lines.append("      covariance, so the CI can be too narrow.")
         elif self.bootstrap_results is not None and event_study_has_finite_bootstrap_se:
             lines.append(
                 f"Note: bootstrap ({self.bootstrap_results.n_bootstrap} iterations) "
@@ -1166,15 +1170,14 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
                 f"inference fields are NaN-consistent per the bootstrap contract."
             )
         elif is_delta:
+            lines.append("Note: delta SE is delta-method from per-horizon SEs and omits")
+            lines.append("      cross-horizon covariance, so the CI can be too narrow.")
+        elif np.isfinite(self.se):
             lines.append(
-                "Note: delta SE is delta-method from per-horizon SEs and omits" " cross-horizon"
+                f"Note: the analytical CI for {overall_row_label} is asymptotically "
+                f"conservative"
             )
-            lines.append("      covariance; the CI can be too narrow.")
-        else:
-            lines.append(
-                "Note: dCDH analytical CI is conservative under Assumption 8"
-                " (independent groups);"
-            )
+            lines.append("      under Assumption 8 (independent groups) and asymptotically")
             lines.append("      exact under iid sampling.")
         lines.append("")
 

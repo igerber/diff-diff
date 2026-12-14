@@ -733,11 +733,11 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
     Notes
     -----
     The analytical CI of each directly estimated effect (``DID_M``, each
-    dynamic horizon ``DID_l``) is **conservative** under Assumption 8
-    (independent groups) of the dynamic companion paper, and exact only
-    under iid sampling. This is documented as a deliberate deviation from
-    "default nominal coverage" in the Methodology Registry. It does not
-    cover the ``L_max >= 2`` headline ``delta``, whose SE omits the
+    dynamic horizon ``DID_l``) is **asymptotically conservative** under
+    Assumption 8 (independent groups) of the dynamic companion paper, and
+    asymptotically exact under iid sampling. This is documented as a
+    deliberate deviation from "default nominal coverage" in the Methodology
+    Registry. It does not cover the ``L_max >= 2`` headline ``delta``, whose SE omits the
     covariance between horizons and can be too small.
 
     Examples

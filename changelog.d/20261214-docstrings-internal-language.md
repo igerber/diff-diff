@@ -24,12 +24,18 @@
   Methodology Registry now state that the `L_max >= 2` `delta` SE omits the
   covariance between horizons, so its interval can be too narrow (the
   conservative-coverage statement now covers only `DID_M` and the
-  per-horizon `DID_l`, and `summary()` prints the covariance caveat instead
-  of the conservative-coverage note under a `delta` headline), and that
+  per-horizon `DID_l` and says the guarantee is asymptotic), and that
   outside sustained binary adoption (dose increments other than 1, or
   returns to baseline) `delta` is a dose-share weighted average on the
   outcome scale rather than the paper's per-dose ratio (a labeled Registry
   Note). Both are tracked for a code fix.
+- **dCDH `summary()` inference note**: under a `delta` headline the note
+  states the covariance caveat (and, with bootstrap, that the p-value and
+  CI are analytical rather than "normal-theory", since survey fits use a
+  t reference); under a `DID_M` / `DID_1` headline it names the estimand
+  and says its coverage is asymptotic; with no finite headline SE (for
+  example `trends_linear=True` with `L_max >= 2`) it prints no coverage
+  note.
 
 ### Testing
 - **Docstring guard**: `tests/test_docstring_internal_language.py` scans the

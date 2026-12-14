@@ -1189,7 +1189,7 @@ class TestBootstrap:
         # the analytical-CI conservativeness note (which only applies
         # when n_bootstrap=0). This pins the P2 fix from Round 11.
         assert "multiplier-bootstrap percentile inference" in summary_text
-        assert "analytical CI is conservative" not in summary_text
+        assert "asymptotically conservative" not in summary_text
         df_overall = results.to_dataframe(level="overall")
         assert df_overall.iloc[0]["p_value"] == pytest.approx(br.overall_p_value)
         assert df_overall.iloc[0]["conf_int_lower"] == pytest.approx(br.overall_ci[0])
@@ -1238,7 +1238,7 @@ class TestResultsDataclass:
         assert "DID_+" in out
         assert "DID_-" in out
         # Analytical mode (n_bootstrap=0) shows the conservative-CI note
-        assert "analytical CI is conservative" in out
+        assert "is asymptotically conservative" in out
         assert "multiplier-bootstrap" not in out
 
     def test_print_summary(self, results, capsys):
@@ -1848,26 +1848,40 @@ class TestMultiHorizon:
         assert not df_jl[df_jl["estimand"] == "DID_+"].iloc[0]["available"]
         assert not df_jl[df_jl["estimand"] == "DID_-"].iloc[0]["available"]
 
-    def test_delta_headline_summary_states_covariance_caveat(self):
-        """With the L_max >= 2 delta headline, the analytical summary note
-        says the delta SE omits cross-horizon covariance and makes no
-        conservative-coverage claim; the DID_M headline keeps that claim."""
+    def test_delta_headline_summary_states_covariance_caveat(self, ci_params):
+        """With the L_max >= 2 delta headline, the summary note says the
+        delta SE omits cross-horizon covariance (analytical and bootstrap)
+        and makes no coverage claim; the DID_M headline keeps the
+        asymptotic conservative-coverage note, and a trends_linear fit
+        (NaN headline) prints neither."""
         data = generate_reversible_did_data(
             n_groups=50, n_periods=8, pattern="single_switch", seed=7
         )
         est = ChaisemartinDHaultfoeuille(placebo=False, twfe_diagnostic=False)
+        est_boot = ChaisemartinDHaultfoeuille(
+            placebo=False, twfe_diagnostic=False, n_bootstrap=ci_params.bootstrap(49), seed=3
+        )
         kwargs = dict(outcome="outcome", unit="group", time="period", treatment="treatment")
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             r_delta = est.fit(data, L_max=2, **kwargs)
+            r_delta_boot = est_boot.fit(data, L_max=2, **kwargs)
             r_didm = est.fit(data, **kwargs)
+            r_trends = est.fit(data, L_max=2, trends_linear=True, **kwargs)
         assert r_delta.cost_benefit_delta is not None
-        s_delta = r_delta.summary()
-        assert "omits cross-horizon" in s_delta
-        assert "conservative" not in s_delta
+        for r in (r_delta, r_delta_boot):
+            s = r.summary()
+            assert "omits" in s and "cross-horizon" in s
+            assert "conservative" not in s
+            assert "normal-theory" not in s
+        assert "are analytical" in r_delta_boot.summary()
         s_didm = r_didm.summary()
-        assert "conservative under Assumption 8" in s_didm
-        assert "omits cross-horizon" not in s_didm
+        assert "asymptotically conservative" in s_didm
+        assert "cross-horizon" not in s_didm
+        assert np.isnan(r_trends.att) and r_trends.cost_benefit_delta is None
+        s_trends = r_trends.summary()
+        assert "conservative" not in s_trends
+        assert "cross-horizon" not in s_trends
 
     def test_L_max_1_bootstrap_results_overall_synced(self, data, ci_params):
         """bootstrap_results.overall_* must match event_study horizon 1,
