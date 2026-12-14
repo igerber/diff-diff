@@ -8,6 +8,7 @@ plumbing, and the results dataclass round-trip. Methodology validation
 against R) lives in ``test_methodology_chaisemartin_dhaultfoeuille.py``.
 """
 
+import dataclasses
 import json
 import warnings
 from pathlib import Path
@@ -1189,7 +1190,7 @@ class TestBootstrap:
         # the analytical-CI conservativeness note (which only applies
         # when n_bootstrap=0). This pins the P2 fix from Round 11.
         assert "multiplier-bootstrap percentile inference" in summary_text
-        assert "asymptotically conservative" not in summary_text
+        assert "Note: analytical CI" not in summary_text
         df_overall = results.to_dataframe(level="overall")
         assert df_overall.iloc[0]["p_value"] == pytest.approx(br.overall_p_value)
         assert df_overall.iloc[0]["conf_int_lower"] == pytest.approx(br.overall_ci[0])
@@ -1237,8 +1238,8 @@ class TestResultsDataclass:
         assert "DID_M" in out
         assert "DID_+" in out
         assert "DID_-" in out
-        # Analytical mode (n_bootstrap=0) shows the conservative-CI note
-        assert "is asymptotically conservative" in out
+        # Analytical mode (n_bootstrap=0) shows the analytical-CI note
+        assert "Note: analytical CI" in out and "library extension" in out
         assert "multiplier-bootstrap" not in out
 
     def test_print_summary(self, results, capsys):
@@ -1851,9 +1852,10 @@ class TestMultiHorizon:
     def test_delta_headline_summary_states_covariance_caveat(self, ci_params):
         """With the L_max >= 2 delta headline, the summary note says the
         delta SE omits cross-horizon covariance (analytical and bootstrap)
-        and makes no coverage claim; the DID_M headline keeps the
-        asymptotic conservative-coverage note, and a trends_linear fit
-        (NaN headline) prints neither."""
+        and makes no coverage claim. The DID_1 headline cites Theorem 1,
+        the DID_M headline calls its plug-in CI a library extension, and a
+        headline without finite CI endpoints (trends_linear, or NaN
+        endpoints) prints no coverage note."""
         data = generate_reversible_did_data(
             n_groups=50, n_periods=8, pattern="single_switch", seed=7
         )
@@ -1866,6 +1868,7 @@ class TestMultiHorizon:
             warnings.simplefilter("ignore")
             r_delta = est.fit(data, L_max=2, **kwargs)
             r_delta_boot = est_boot.fit(data, L_max=2, **kwargs)
+            r_did1 = est.fit(data, L_max=1, **kwargs)
             r_didm = est.fit(data, **kwargs)
             r_trends = est.fit(data, L_max=2, trends_linear=True, **kwargs)
         assert r_delta.cost_benefit_delta is not None
@@ -1875,13 +1878,60 @@ class TestMultiHorizon:
             assert "conservative" not in s
             assert "normal-theory" not in s
         assert "are analytical" in r_delta_boot.summary()
+        s_did1 = r_did1.summary()
+        assert "Theorem 1" in s_did1 and "asymptotically conservative" in s_did1
         s_didm = r_didm.summary()
-        assert "asymptotically conservative" in s_didm
-        assert "cross-horizon" not in s_didm
+        assert "library extension" in s_didm
+        assert "Theorem 1" not in s_didm and "cross-horizon" not in s_didm
         assert np.isnan(r_trends.att) and r_trends.cost_benefit_delta is None
         s_trends = r_trends.summary()
-        assert "conservative" not in s_trends
+        assert "Note: analytical CI" not in s_trends
         assert "cross-horizon" not in s_trends
+        # A finite SE with NaN CI endpoints makes no coverage claim.
+        r_nan_ci = dataclasses.replace(r_did1, conf_int=(np.nan, np.nan))
+        assert np.isfinite(r_nan_ci.se)
+        assert "Note: analytical CI" not in r_nan_ci.summary()
+
+    def test_delta_weights_returning_groups_by_current_dose(self):
+        """Pins the documented deviation from Equation 17 (Registry
+        cost-benefit Note, tracked in TODO.md): a group back at baseline
+        adds no dose to the horizon weight while its effect stays in DID_l.
+        Equal numbers of 0 -> 1 -> 0 and 0 -> 1 -> 1 groups give horizon
+        weights 2/3 and 1/3."""
+        rng = np.random.default_rng(0)
+        rows = []
+        for g in range(60):
+            kind = "rev" if g < 20 else ("sus" if g < 40 else "ctl")
+            for t in range(1, 7):
+                d = int((kind == "rev" and t == 3) or (kind == "sus" and t >= 3))
+                eff = 0.0
+                if kind != "ctl" and t == 3:
+                    eff = 3.0
+                elif kind == "rev" and t == 4:
+                    eff = 4.0
+                elif kind == "sus" and t == 4:
+                    eff = 6.0
+                y = 0.1 * g + 0.5 * t + eff + rng.normal(0, 0.01)
+                rows.append(dict(group=g, period=t, treatment=d, outcome=y))
+        est = ChaisemartinDHaultfoeuille(
+            placebo=False, twfe_diagnostic=False, drop_larger_lower=False
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            r = est.fit(
+                pd.DataFrame(rows),
+                outcome="outcome",
+                unit="group",
+                time="period",
+                treatment="treatment",
+                L_max=2,
+            )
+        weights = r.cost_benefit_delta["weights"]
+        assert weights[1] == pytest.approx(2 / 3)
+        assert weights[2] == pytest.approx(1 / 3)
+        # Both paths enter DID_2: (4 + 6) / 2.
+        assert r.event_study_effects[2]["effect"] == pytest.approx(5.0, abs=0.05)
+        assert r.att == pytest.approx(2 / 3 * 3.0 + 1 / 3 * 5.0, abs=0.05)
 
     def test_L_max_1_bootstrap_results_overall_synced(self, data, ci_params):
         """bootstrap_results.overall_* must match event_study horizon 1,

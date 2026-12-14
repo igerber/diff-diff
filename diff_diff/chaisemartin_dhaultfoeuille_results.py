@@ -216,12 +216,15 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
 
     Notes
     -----
-    The analytical confidence interval of each directly estimated effect
-    (``DID_M``, each dynamic horizon ``DID_l``) is **asymptotically
-    conservative** under Assumption 8 (independent groups) of the dynamic
-    companion paper, and asymptotically exact under iid sampling. This is
-    documented as a deliberate deviation from "default nominal coverage" in
-    the methodology registry. It does not cover the ``L_max >= 2`` headline ``delta`` described below.
+    For each dynamic horizon ``DID_l``, Theorem 1 of the dynamic companion
+    paper (Assumptions 3, 4 and 8-10, with the number of switchers at the
+    horizon growing) gives an analytical confidence interval whose coverage
+    is asymptotically at least nominal, and exactly nominal with iid
+    groups. The ``DID_M`` interval applies the same plug-in variance at the
+    first horizon, a library extension: the 2020 paper establishes
+    asymptotic normality of ``DID_M`` but gives no closed-form variance. See
+    the coverage Note in the methodology registry. None of this covers the
+    ``L_max >= 2`` headline ``delta`` described below.
 
     With ``drop_larger_lower=True`` (the default), groups whose
     treatment changes more than once are dropped before estimation, so a
@@ -435,9 +438,13 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
         whose cumulated effects are on ``linear_trends_effects``).
         ``delta`` weights each horizon effect ``DID_l`` by that horizon's
         share of the summed current dose increments
-        ``|D_{g,F_g-1+l} - D_{g,1}|``. It equals the paper's cost-benefit
-        ratio (Lemma 4, Equation 17) when every switcher's increment is 1
-        at every horizon (sustained binary adoption). Otherwise it is a
+        ``|D_{g,F_g-1+l} - D_{g,1}|``, over horizons ``1..L_max`` only
+        (a ratio truncated at ``L_max``, a shorter-horizon version the paper
+        allows). It equals the paper's cost-benefit ratio (Lemma 4,
+        Equation 17) truncated at ``L_max`` when Assumption 7 holds and
+        every switcher's increment is 1 at every horizon (sustained binary
+        adoption), with both computed over the same eligible group-horizon
+        cells. Otherwise it is a
         dose-share weighted average on the outcome scale, not an effect
         per unit of treatment: larger doses do not rescale it, and a group
         back at its baseline treatment adds no dose to that horizon's
@@ -1172,13 +1179,22 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
         elif is_delta:
             lines.append("Note: delta SE is delta-method from per-horizon SEs and omits")
             lines.append("      cross-horizon covariance, so the CI can be too narrow.")
-        elif np.isfinite(self.se):
-            lines.append(
-                f"Note: the analytical CI for {overall_row_label} is asymptotically "
-                f"conservative"
-            )
-            lines.append("      under Assumption 8 (independent groups) and asymptotically")
-            lines.append("      exact under iid sampling.")
+        elif np.isfinite(self.se) and bool(np.all(np.isfinite(self.conf_int))):
+            if self.L_max is None:
+                lines.append(
+                    "Note: analytical CI from the dynamic paper's plug-in variance at l = 1,"
+                )
+                lines.append(
+                    "      applied to DID_M (a library extension); see the Methodology Registry."
+                )
+            else:
+                lines.append(
+                    f"Note: analytical CI for {overall_row_label}; Theorem 1 of the dynamic paper"
+                )
+                lines.append(
+                    "      (Assumptions 3, 4, 8-10) gives asymptotically conservative coverage,"
+                )
+                lines.append("      exact with iid groups.")
         lines.append("")
 
         # --- Joiners and leavers ---
