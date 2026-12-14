@@ -241,15 +241,24 @@ for CAND in python3 python3.15 python3.14 python3.13 python3.12 python3.11 pytho
     VENV_PY="$CAND_PATH"; break
   fi
 done
-if [ -z "$VENV_PY" ]; then
+if [ -z "$MAIN_ROOT" ] || [ ! -d "$WORKTREE_PATH" ]; then
+  echo "Could not resolve the worktree directory; venv not created."
+elif [ -z "$VENV_PY" ]; then
   echo "No Python >=3.10,<3.16 found on PATH; venv not created."
 else
   echo "venv interpreter: $VENV_PY ($("$VENV_PY" --version 2>&1))"
   "$VENV_PY" -m venv "$WORKTREE_PATH/.venv" \
-    && "$WORKTREE_PATH/.venv/bin/pip" install --upgrade pip \
-    && "$WORKTREE_PATH/.venv/bin/pip" install -e "${WORKTREE_PATH}[dev]"
+    && "$WORKTREE_PATH/.venv/bin/python" -m pip install --upgrade pip \
+    && "$WORKTREE_PATH/.venv/bin/python" -m pip install -e "${WORKTREE_PATH}[dev]"
 fi
 ```
+
+The directory check stops the block before any write when the path did not resolve
+to the worktree Step 4 created (e.g. `git worktree list` failed and the path came
+out as `./-<name>`). Pip runs as `python -m pip`, not through `bin/pip`: when the
+venv path contains spaces, pip writes `bin/pip` as a `/bin/sh` launcher that embeds
+the path in a double-quoted command, where a `$` or backtick in it would be
+evaluated.
 
 If no interpreter was found, stop and ask the user to make one in range reachable on
 `PATH` under one of the candidate names (e.g. `brew install python@3.12`), then

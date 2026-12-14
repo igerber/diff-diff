@@ -11,7 +11,10 @@
 - **`/worktree-new` re-derives the worktree path in each shell call**: later
   steps start from the Step 2 derivation lines, substituting only the
   validated name, instead of pasting the resolved path (whose parent
-  directory is unvalidated) into shell source.
+  directory is unvalidated) into shell source. Step 5 stops before any write
+  when the path does not resolve to the worktree directory, and runs pip as
+  `python -m pip` rather than through the `bin/pip` launcher, which pip writes
+  as a `/bin/sh` script embedding the path when it contains spaces.
   `tests/test_command_contract.py` runs the step 5 block under zsh and bash
   with stub tools and a checkout path holding spaces, `$`, a backtick and a
   quote, and checks the interpreter bounds against `pyproject.toml`.

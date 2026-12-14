@@ -212,16 +212,19 @@ def test_worktree_new_venv_range_check(monkeypatch, version, ok):
     assert (exc.value.code == 0) is ok
 
 
-_PIP_STUB = """#!/bin/sh
+# The venv's own interpreter: only `-m pip ...` is legal; it logs pip's argv one per
+# line to $PIP_LOG.
+_VENV_PYTHON_STUB = """#!/bin/sh
+[ "$1" = "-m" ] && [ "$2" = "pip" ] || exit 2
+shift 2
 for a in "$@"; do printf '%s\\n' "$a"; done >> "$PIP_LOG"
 echo --- >> "$PIP_LOG"
 """
 
 
 def _python_stub(check_status, venv_ok):
-    # Range check (-c) exits with check_status; `-m venv DIR` builds a venv whose pip
-    # logs its argv one per line to $PIP_LOG.
-    venv = 'mkdir -p "$3/bin" && cp "$PIP_TEMPLATE" "$3/bin/pip"' if venv_ok else "exit 1"
+    # Range check (-c) exits with check_status; `-m venv DIR` installs the venv stub.
+    venv = 'mkdir -p "$3/bin" && cp "$VENV_PYTHON" "$3/bin/python"' if venv_ok else "exit 1"
     return (
         "#!/bin/sh\n"
         'case "$1" in\n'
@@ -234,19 +237,21 @@ def _python_stub(check_status, venv_ok):
 
 @pytest.mark.parametrize("shell", ["zsh", "bash"])
 @pytest.mark.parametrize(
-    "stubs, venv_ok, expected",
+    "stubs, venv_ok, git_ok, expected",
     [
         # Activated 3.9 venv shadows python3; python3.15 is the only one in range.
-        ({"python3": 1, "python3.15": 0}, True, "python3.15"),
+        ({"python3": 1, "python3.15": 0}, True, True, "python3.15"),
         # python3 is 3.16 (out of range); fall back to the next one present.
-        ({"python3": 1, "python3.14": 0, "python3.12": 0}, True, "python3.14"),
-        ({"python3": 0, "python3.13": 0}, True, "python3"),
-        ({"python3": 1}, True, None),
+        ({"python3": 1, "python3.14": 0, "python3.12": 0}, True, True, "python3.14"),
+        ({"python3": 0, "python3.13": 0}, True, True, "python3"),
+        ({"python3": 1}, True, True, "no-python"),
         # venv creation fails: neither pip command may run.
-        ({"python3": 0}, False, "python3"),
+        ({"python3": 0}, False, True, "python3"),
+        # git fails: the path is unresolved, so nothing may be written anywhere.
+        ({"python3": 0}, True, False, "no-path"),
     ],
 )
-def test_worktree_new_venv_block_runs(tmp_path, shell, stubs, venv_ok, expected):
+def test_worktree_new_venv_block_runs(tmp_path, shell, stubs, venv_ok, git_ok, expected):
     # Run the WHOLE step-5 block (path derivation, selection, install) under a PATH of
     # stubs. The checkout path holds spaces, `$`, a backtick and a quote: it must reach
     # pip as data, one argument, never evaluated as shell syntax.
@@ -264,13 +269,18 @@ def test_worktree_new_venv_block_runs(tmp_path, shell, stubs, venv_ok, expected)
             pytest.skip(f"{tool} not available")
         (bindir / tool).symlink_to(real)
     main_root = tmp_path / "par $HOME `id` dir" / "repo 'q'"
-    (tmp_path / "root.txt").write_text(str(main_root) + "\n")
+    worktree = main_root.parent / f"{main_root.name}-estimator-fixes"
+    worktree.mkdir(parents=True)  # Step 4 created it
+    root_file = tmp_path / "root.txt"
+    root_file.write_text(str(main_root) + "\n")
     git = bindir / "git"
-    git.write_text(f"#!/bin/sh\nprintf 'worktree '\ncat '{tmp_path / 'root.txt'}'\n")
+    git.write_text(
+        "#!/bin/sh\nprintf 'worktree '\ncat \"$ROOT_FILE\"\n" if git_ok else "#!/bin/sh\nexit 128\n"
+    )
     git.chmod(0o755)
-    template = tmp_path / "pip-template"
-    template.write_text(_PIP_STUB)
-    template.chmod(0o755)
+    venv_python = tmp_path / "venv-python"
+    venv_python.write_text(_VENV_PYTHON_STUB)
+    venv_python.chmod(0o755)
     for name, status in stubs.items():
         stub = bindir / name
         stub.write_text(_python_stub(status, venv_ok))
@@ -278,21 +288,25 @@ def test_worktree_new_venv_block_runs(tmp_path, shell, stubs, venv_ok, expected)
     pip_log = tmp_path / "pip.log"
     block = _venv_block().replace("<name>", "estimator-fixes")
     argv = [sh, "-f", "-c", block] if shell == "zsh" else [sh, "--norc", "-c", block]
-    out = subprocess.run(
-        argv,
-        env={"PATH": str(bindir), "PIP_LOG": str(pip_log), "PIP_TEMPLATE": str(template)},
-        capture_output=True,
-        text=True,
-    ).stdout
-    worktree = f"{main_root.parent}/{main_root.name}-estimator-fixes"
-    if expected is None:
-        assert "No Python >=3.10,<3.16 found" in out
+    env = {
+        "PATH": str(bindir),
+        "PIP_LOG": str(pip_log),
+        "VENV_PYTHON": str(venv_python),
+        "ROOT_FILE": str(root_file),
+    }
+    out = subprocess.run(argv, env=env, cwd=tmp_path, capture_output=True, text=True).stdout
+    venvs = sorted(p.parent for p in tmp_path.rglob("python") if p.parent.parent.name == ".venv")
+    if expected in ("no-python", "no-path"):
+        msg = "No Python >=3.10,<3.16 found" if expected == "no-python" else "Could not resolve"
+        assert msg in out
         assert not pip_log.exists()
+        assert venvs == []
         return
     assert f"venv interpreter: {bindir / expected} (" in out
     if not venv_ok:
         assert not pip_log.exists()
         return
+    assert venvs == [worktree / ".venv" / "bin"]
     calls = pip_log.read_text().split("---\n")[:-1]
     assert [c.splitlines() for c in calls] == [
         ["install", "--upgrade", "pip"],
