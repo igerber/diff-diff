@@ -157,6 +157,16 @@ def test_worktree_new_no_gh_repo_view_alias():
     assert not offenders, f"worktree-new uses gh repo view with a remote alias: {offenders}"
 
 
+def test_worktree_new_venv_python_and_zsh_safe_extra():
+    # A bare `python3 -m venv` picked up an activated 3.9 venv (pinned dev tools need
+    # >= 3.10), and `"$WORKTREE_PATH[dev]"` is an array subscript in zsh (expands to "").
+    lines = [ln for _, ln in _bash_block_lines(_read("worktree-new.md"))]
+    assert not [ln for ln in lines if re.match(r"^\s*python3 -m venv\b", ln)]
+    assert not [ln for ln in lines if "$WORKTREE_PATH[dev]" in ln]
+    assert any('"$VENV_PY" -m venv' in ln for ln in lines)
+    assert any('"${WORKTREE_PATH}[dev]"' in ln for ln in lines)
+
+
 # A shell assignment that pastes a raw <placeholder> value into shell source — the
 # class behind every injection finding this PR closed (title, base, filename stem).
 # A git filename/title with `$()` or backticks executes at such an assignment.

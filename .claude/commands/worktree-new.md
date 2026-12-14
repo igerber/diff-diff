@@ -214,11 +214,35 @@ poisons every worktree spun off it.
 
 Note to user: dependency installation may take a moment on a fresh venv.
 
+The pinned dev tools (black/ruff/mypy) need Python >= 3.10, even though the library
+floor is 3.9. A bare `python3` can resolve to an old interpreter, e.g. an activated
+3.9 venv from the main checkout shadowing Homebrew's `python3` on `PATH`. So pick
+the first interpreter that actually meets the floor:
+
 ```bash
-python3 -m venv "$WORKTREE_PATH/.venv"
-"$WORKTREE_PATH/.venv/bin/pip" install --upgrade pip
-"$WORKTREE_PATH/.venv/bin/pip" install -e "$WORKTREE_PATH[dev]"
+VENV_PY=""
+for CAND in python3 python3.14 python3.13 python3.12 python3.11 python3.10; do
+  CAND_PATH="$(command -v "$CAND" 2>/dev/null)" || continue
+  if "$CAND_PATH" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' 2>/dev/null; then
+    VENV_PY="$CAND_PATH"; break
+  fi
+done
+echo "venv interpreter: ${VENV_PY:-<none found>}"
 ```
+
+If `$VENV_PY` is empty, stop and ask the user for the path of a Python >= 3.10
+interpreter. Do not fall back to an older one: `pip install -e ".[dev]"` would fail
+on the pinned tools. Otherwise:
+
+```bash
+"$VENV_PY" -m venv "$WORKTREE_PATH/.venv"
+"$WORKTREE_PATH/.venv/bin/pip" install --upgrade pip
+"$WORKTREE_PATH/.venv/bin/pip" install -e "${WORKTREE_PATH}[dev]"
+```
+
+Keep the braces in `"${WORKTREE_PATH}[dev]"`. The Bash tool's shell is zsh, which
+reads `"$WORKTREE_PATH[dev]"` as an array subscript and expands it to an empty
+string, so pip fails with "is not a valid editable requirement".
 
 Do NOT use `-q` — let pip output stream so the user sees progress.
 
