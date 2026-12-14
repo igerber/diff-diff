@@ -1908,6 +1908,32 @@ class TestMultiHorizon:
         assert np.isfinite(r_nan_ci.se)
         assert "Note: analytical CI" not in r_nan_ci.summary()
 
+    def test_delta_footer_omitted_without_headline_interval(self, ci_params):
+        """A finite delta with NaN headline inference (horizon 2 has no
+        influence-function variation) prints no delta note, analytical or
+        bootstrap: the note describes an interval that does not exist."""
+        rows = []
+        for g in range(4):
+            for t in (1, 2, 3):
+                treated = g < 2 and t >= 2
+                y = {(0, 2): 2.0, (1, 2): 4.0}.get((g, t), 0.0)
+                rows.append(dict(group=g, period=t, treatment=int(treated), outcome=y))
+        data = pd.DataFrame(rows)
+        kwargs = dict(outcome="outcome", unit="group", time="period", treatment="treatment")
+        for n_boot in (0, ci_params.bootstrap(49)):
+            est = ChaisemartinDHaultfoeuille(
+                placebo=False, twfe_diagnostic=False, n_bootstrap=n_boot, seed=1
+            )
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                r = est.fit(data, L_max=2, **kwargs)
+            assert r.cost_benefit_delta is not None
+            assert r.att == pytest.approx(1.5)
+            assert np.isnan(r.se) and np.all(np.isnan(r.conf_int))
+            s = r.summary()
+            assert "cross-horizon" not in s and "too narrow" not in s
+            assert "are analytical" not in s and "Note: analytical CI" not in s
+
     def test_delta_weights_returning_groups_by_current_dose(self):
         """Pins the documented deviation from Equation 17 (Registry
         cost-benefit Note, tracked in TODO.md): a group back at baseline

@@ -1133,6 +1133,8 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
             or path_placebo_has_finite_bootstrap_se
             or path_sup_t_has_finite_crit
         )
+        # The delta notes describe the headline interval, so they need one.
+        headline_ci_finite = bool(np.isfinite(self.se)) and bool(np.all(np.isfinite(self.conf_int)))
         if self.bootstrap_results is not None and np.isfinite(self.se) and not is_delta:
             lines.append("Note: p-value and CI are multiplier-bootstrap percentile inference")
             lines.append(
@@ -1140,7 +1142,10 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
                 f"{self.bootstrap_results.weight_type} weights)."
             )
         elif (
-            self.bootstrap_results is not None and is_delta and event_study_has_finite_bootstrap_se
+            self.bootstrap_results is not None
+            and is_delta
+            and headline_ci_finite
+            and event_study_has_finite_bootstrap_se
         ):
             n_boot = self.bootstrap_results.n_bootstrap
             lines.append(
@@ -1181,10 +1186,10 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
                 f"was requested but produced non-finite SE on every target; all "
                 f"inference fields are NaN-consistent per the bootstrap contract."
             )
-        elif is_delta:
+        elif is_delta and headline_ci_finite:
             lines.append("Note: delta SE is delta-method from per-horizon SEs and omits")
             lines.append("      cross-horizon covariance, so the CI can be too narrow.")
-        elif np.isfinite(self.se) and bool(np.all(np.isfinite(self.conf_int))):
+        elif not is_delta and headline_ci_finite:
             # The coverage result depends on the fit options (covariates,
             # trends, survey design), which the results object does not
             # all record, so the note points to the Registry instead of

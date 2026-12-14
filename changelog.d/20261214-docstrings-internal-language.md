@@ -39,7 +39,12 @@
   Methodology Registry for its variance method and the scope of the
   coverage results instead of asserting coverage (naming the survey-design variance on survey fits); without a
   finite headline SE and CI endpoints (for example
-  `trends_linear=True` with `L_max >= 2`) it prints no coverage note.
+  `trends_linear=True` with `L_max >= 2`, or a `delta` whose horizon SEs
+  are partly NaN) it prints neither the coverage note nor the `delta` note.
+- **dCDH `DiagnosticReport` target description**: the `delta` definition
+  now describes the weights as each horizon's share of the summed current
+  dose increments and says when `delta` matches Lemma 4, instead of
+  "cumulative dose".
 
 ### Testing
 - **Docstring guard**: `tests/test_docstring_internal_language.py` scans the
