@@ -2117,6 +2117,8 @@ def test_ic09_not_covered_paths_unchanged(name, label, ctor, data, kw):
     except (ValueError, TypeError) as error:
         assert name not in UNDECIDED_GRAIN, error
         assert "IC-09" not in str(error)
+        if label == "rcs":  # repeated cross-sections keep their own unique-ID check
+            assert "panel=False requires unique unit IDs" in str(error)
 
 
 class TestIC09Boundary:
@@ -2409,14 +2411,15 @@ class TestIC09IC10Followups:
         with pytest.raises(ValueError, match=r"for example u=9007199254740993 at t=1\."):
             _input_boundary.check_inputs(df, owner="Est", outcome="y", unit_time=("u", "t"))
 
-    def test_twfe_event_study_fits_several_rows_per_unit_and_period(self):
+    @pytest.mark.parametrize("spec", ["within", "pooled"])
+    def test_twfe_event_study_fits_several_rows_per_unit_and_period(self, spec):
         # Not covered by IC-09: a row-level regression on respondent rows.
         _, ctor, panel, kw = RECIPES["TwoWayFixedEffects"][1]
         rows = pd.concat(
             [panel.assign(outcome=panel["outcome"] + 0.01 * k) for k in range(3)],
             ignore_index=True,
         )
-        result = _fit("TwoWayFixedEffects", ctor, rows, kw)
+        result = _fit("TwoWayFixedEffects", ctor, rows, dict(kw, spec=spec))
         assert np.all(np.isfinite(np.asarray(result.att, dtype=float)))
 
     @pytest.mark.parametrize(
@@ -2449,6 +2452,11 @@ class TestIC09IC10Followups:
         kw = dict(outcome="y", unit="unit", time="time", first_treat="first_treat")
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            ref = _fit(name, ctor, df, kw)
-            got = _fit(name, ctor, unsigned, kw)
-        np.testing.assert_allclose(got.att, ref.att, rtol=1e-12)
+            expected = _extract(_fit(name, ctor, df, kw))
+            got = _extract(_fit(name, ctor, unsigned, kw))
+        # Every output, event-time labels included: a wrapped horizon changes keys or values.
+        assert got.keys() == expected.keys()
+        for key in expected:
+            np.testing.assert_allclose(
+                got[key], expected[key], rtol=1e-12, atol=0, equal_nan=True, err_msg=key
+            )
