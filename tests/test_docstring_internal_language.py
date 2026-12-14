@@ -38,6 +38,7 @@ allowlist test fails once a listed file has no hits, so the entry must go.
 from __future__ import annotations
 
 import ast
+import bisect
 import importlib
 import io
 import sys
@@ -101,16 +102,15 @@ def _doc_texts(body: Sequence[ast.stmt]) -> Iterable[Tuple[int, str]]:
             yield stmt.lineno, stmt.value.value
 
 
-def _doc_comments(source: str) -> Tuple[Dict[int, List[tokenize.TokenInfo]], Dict[int, str]]:
-    """Tokens by line, and the text of every line that is only a ``#:`` comment."""
-    by_line: Dict[int, List[tokenize.TokenInfo]] = {}
+def _doc_comments(source: str) -> Tuple[List[tokenize.TokenInfo], Dict[int, str]]:
+    """All tokens, and the text of every line that is only a ``#:`` comment."""
+    tokens = list(tokenize.generate_tokens(io.StringIO(source).readline))
     whole_line: Dict[int, str] = {}
-    for tok in tokenize.generate_tokens(io.StringIO(source).readline):
-        by_line.setdefault(tok.start[0], []).append(tok)
+    for tok in tokens:
         if tok.type == tokenize.COMMENT and tok.string.startswith("#:"):
             if not tok.line[: tok.start[1]].strip():
                 whole_line[tok.start[0]] = tok.string[2:].strip()
-    return by_line, whole_line
+    return tokens, whole_line
 
 
 def _char_col(line: str, byte_col: int) -> int:
@@ -146,11 +146,14 @@ class _FileScan:
 
     def __init__(self, path: Path, public_module: bool, targets: Set[str]):
         self.source = path.read_text(encoding="utf-8")
-        self.lines = self.source.splitlines()
+        # Physical lines as the tokenizer and the AST count them (``\n``
+        # only - ``str.splitlines`` would also split on form feeds).
+        self.lines = io.StringIO(self.source).readlines()
         self.tree = ast.parse(self.source)
         self.public_module = public_module
         self.targets = targets
         self.tokens, self.whole_line = _doc_comments(self.source)
+        self.token_starts = [tok.start for tok in self.tokens]
         self.hits: List[Tuple[int, str]] = []
 
     def run(self) -> List[Tuple[int, str]]:
@@ -177,10 +180,10 @@ class _FileScan:
             end_col = _char_col(self.lines[end - 1], getattr(stmt, "end_col_offset", 0))
             # Sphinx reads an inline comment only when it is the very next
             # token after the statement (not after a ``;`` and a second one).
-            following = [t for t in self.tokens.get(end, []) if t.start[1] >= end_col]
-            nxt = following[0] if following else None
+            index = bisect.bisect_left(self.token_starts, (end, end_col))
+            nxt = self.tokens[index] if index < len(self.tokens) else None
             if nxt is not None and nxt.type == tokenize.COMMENT and nxt.string.startswith("#:"):
-                self.hits.extend(_hits(nxt.string[2:].strip(), end))
+                self.hits.extend(_hits(nxt.string[2:].strip(), nxt.start[0]))
                 continue
             start_col = _char_col(self.lines[stmt.lineno - 1], stmt.col_offset)
             if self.lines[stmt.lineno - 1][:start_col].strip():
@@ -432,6 +435,10 @@ _FIXTURE_FILES = {
 
             public_first = 1; _hidden_second = 2  #: Pair tracked in TODO.md.
             größe = 4  #: Size tracked in TODO.md.
+            spaced = 5 \\
+                #: Spacing tracked in TODO.md.
+            \x0c
+            paged = 6  #: Paging tracked in TODO.md.
 
             def method(self):
                 def local():
@@ -487,6 +494,8 @@ class TestScopeRules:
         "public.py line 52",  # #: on a self attribute set in __init__
         "public.py line 57",  # #: on a class attribute inside an if block
         "public.py line 64",  # inline #: on a non-ASCII attribute name
+        "public.py line 66",  # #: after an explicit line continuation
+        "public.py line 68",  # inline #: after a form-feed line
     }
 
     def test_exactly_the_published_text_fires(self, fixture_report):
@@ -504,9 +513,9 @@ class TestScopeRules:
             "public.py line 53",  # local variable in __init__
             "public.py line 60",  # inside a multi-line literal
             "public.py line 63",  # after a second, private assignment
-            "public.py line 68",  # inside a nested local function
-            "public.py line 72",  # before a return statement
-            "public.py line 77",  # inside a module-level function body
+            "public.py line 72",  # inside a nested local function
+            "public.py line 76",  # before a return statement
+            "public.py line 81",  # inside a module-level function body
         ],
     )
     def test_unpublished_text_is_quiet(self, fixture_report, unpublished):
