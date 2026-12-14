@@ -1278,12 +1278,16 @@ class TestWarningAttribution:
                 return True
             return False
 
-    def test_opening_the_first_ledger_warns_once(self):
+    def test_opening_the_first_ledger_warns_once(self, two_period):
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
-            with FitLedger():
+            with FitLedger() as outer:
                 other = contextvars.Context().run(lambda: FitLedger().__enter__())
-                other.__exit__(None, None, None)
+                other.__exit__(None, None, None)  # closed from outer's context
+                dd.DifferenceInDifferences().fit(two_period, **DID)
+        # Closing the other ledger here left the outer one recording.
+        assert [e["class_name"] for e in outer.entries] == ["DifferenceInDifferences"]
+        assert outer.verify() is None
         notices = [w for w in caught if "FitLedger is open" in str(w.message)]
         assert len(notices) == 1
         assert notices[0].filename == __file__

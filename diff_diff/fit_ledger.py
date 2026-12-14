@@ -1185,7 +1185,11 @@ class FitLedger:
                 try:
                     _ACTIVE.reset(self._token)
                 except ValueError:
-                    _ACTIVE.set(None)
+                    # Closed from another context (its token belongs to the
+                    # context it was opened in): clear this context's slot
+                    # only if it holds this ledger, never another open one.
+                    if _ACTIVE.get() is self:
+                        _ACTIVE.set(None)
         finally:
             _remove()
         return None
