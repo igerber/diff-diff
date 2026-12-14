@@ -1261,6 +1261,9 @@ sources:
   diff_diff/honest_did.py:
     drift_risk: medium
     docs:
+      - path: docs/api/fit_ledger.rst
+        type: api_reference
+        note: "compute_honest_did records one ledger entry"
       - path: docs/methodology/REGISTRY.md
         section: "HonestDiD"
         type: methodology
@@ -1406,6 +1409,29 @@ sources:
       - path: docs/index.rst
         type: user_guide
         note: "Diagnostics & Sensitivity table row"
+      - path: docs/api/fit_ledger.rst
+        type: api_reference
+        note: "compute_pretrends_power / compute_mdv record one ledger entry each"
+
+  diff_diff/fit_ledger.py:
+    drift_risk: medium
+    docs:
+      - path: docs/api/fit_ledger.rst
+        type: api_reference
+        note: "What is and is not recorded, entry contents, integrity limits"
+      - path: docs/api/design.rst
+        type: api_reference
+        note: "DesignLock.fit records one entry"
+      - path: docs/api/honest_did.rst
+        type: api_reference
+        note: "compute_honest_did records one entry"
+      - path: docs/api/pretrends.rst
+        type: api_reference
+        note: "compute_pretrends_power / compute_mdv record one entry each"
+      - path: diff_diff/guides/llms.txt
+        type: user_guide
+      - path: diff_diff/guides/llms-full.txt
+        type: user_guide
 
   diff_diff/business_report.py:
     drift_risk: medium
@@ -1515,6 +1541,9 @@ sources:
   diff_diff/design.py:
     drift_risk: medium
     docs:
+      - path: docs/api/fit_ledger.rst
+        type: api_reference
+        note: "DesignLock.fit records one ledger entry"
       - path: docs/methodology/REGISTRY.md
         section: "DesignDiagnosis"
         type: methodology

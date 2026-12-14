@@ -47,14 +47,25 @@ Per-class accommodation hooks (declarative; default no-op):
     Classmethod rewriting the user-supplied ``params`` dict before the
     merge (default no-op; a hook for subclasses whose parameters are
     inter-derived and must be re-resolved together).
+
+Subclass hook slot: ``_SUBCLASS_HOOK`` is None until a ``diff_diff.FitLedger``
+is first opened, when ``fit_ledger.py`` sets it so that a subclass defined
+inside the block has its ``fit`` wrapped too. It stays set after the last
+ledger closes, and then only unwraps a recording wrapper copied into a newly
+created class. The slot is a plain module attribute: this module still
+imports nothing from diff_diff.
 """
 
 import inspect
-from typing import Any, ClassVar, Dict, Mapping, Tuple, TypeVar
+from typing import Any, Callable, ClassVar, Dict, Mapping, Optional, Tuple, TypeVar
 
 __all__ = ["BaseEstimator"]
 
 TSelf = TypeVar("TSelf", bound="BaseEstimator")
+
+# Set by diff_diff.fit_ledger when a FitLedger is first opened (see the module
+# docstring); called with each newly defined BaseEstimator subclass.
+_SUBCLASS_HOOK: Optional[Callable[[type], None]] = None
 
 # Signature kinds accepted as constructor parameters. VAR_POSITIONAL /
 # VAR_KEYWORD are rejected loudly: an estimator constructor forwarding
@@ -75,6 +86,12 @@ class BaseEstimator:
 
     _PARAM_ATTR_ALIASES: ClassVar[Mapping[str, str]] = {}
     _DERIVED_CONFIG_ATTRS: ClassVar[Tuple[str, ...]] = ()
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        hook = _SUBCLASS_HOOK
+        if hook is not None:
+            hook(cls)
 
     @classmethod
     def _param_names(cls) -> Tuple[str, ...]:

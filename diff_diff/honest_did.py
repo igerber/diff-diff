@@ -3935,8 +3935,20 @@ def compute_honest_did(
     >>> bounds = compute_honest_did(event_study_results, method='relative_magnitude', M=1.0)
     >>> print(f"Robust CI: [{bounds.ci_lb:.3f}, {bounds.ci_ub:.3f}]")
     """
-    honest = HonestDiD(method=method, M=M, alpha=alpha, l_vec=l_vec)
-    return honest.fit(results)
+    from diff_diff.fit_ledger import _user_fit
+
+    # One FitLedger entry per call when a ledger is open (no-op otherwise),
+    # including a constructor that rejects the arguments.
+    params = {"method": method, "M": M, "alpha": alpha, "l_vec": l_vec}
+    with _user_fit(
+        "compute_honest_did",
+        buffer=True,
+        class_name="HonestDiD",
+        params=params,
+        arguments={"results": results},
+    ):
+        honest = HonestDiD(method=method, M=M, alpha=alpha, l_vec=l_vec)
+        return honest.fit(results)
 
 
 def sensitivity_plot(

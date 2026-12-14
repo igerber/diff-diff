@@ -42,6 +42,7 @@ RST_FILES = [
     "api/changes_in_changes.rst",
     "api/business_report.rst",
     "api/diagnostic_report.rst",
+    "api/fit_ledger.rst",
     "api/estimators.rst",
     "api/lwdid.rst",
     "api/chained_did.rst",

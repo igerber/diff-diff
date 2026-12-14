@@ -112,6 +112,7 @@ from diff_diff.estimators import (
     SyntheticDiD,
     TwoWayFixedEffects,
 )
+from diff_diff.fit_ledger import FitLedger
 from diff_diff.had import (
     HeterogeneousAdoptionDiD,
     HeterogeneousAdoptionDiDEventStudyResults,
@@ -589,6 +590,8 @@ __all__ = [
     "DiagnosticReport",
     "DiagnosticReportResults",
     "DIAGNOSTIC_REPORT_SCHEMA_VERSION",
+    # Opt-in in-memory record of the fits made inside a block
+    "FitLedger",
     # Panel profiling (agent-facing pre-fit describe utility)
     "profile_panel",
     "PanelProfile",

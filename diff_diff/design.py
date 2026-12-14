@@ -4445,47 +4445,65 @@ class DesignLock(Diagnostic):
         An exception raised by the estimator's ``fit()`` propagates, and no
         reconciliation is returned.
         """
-        estimator = self.to_estimator()
-        if not isinstance(data, pd.DataFrame):
-            raise TypeError("data must be a pandas DataFrame.")
-        columns: Dict[str, str]
-        if self.estimator_name in _COMMON_TIMING_ESTIMATORS:
-            if treatment is None or post is None or first_treat is not None:
-                raise ValueError(
-                    f"{self.estimator_name} is fitted with a 0/1 group column and a "
-                    f"0/1 post-period column: pass treatment= and post=, not "
-                    f"first_treat=."
-                )
-            columns = {"treatment": treatment, "post": post}
-        else:
-            if first_treat is None or treatment is not None or post is not None:
-                raise ValueError(
-                    f"{self.estimator_name} is fitted with a first-treatment-period "
-                    f"column: pass first_treat=, not treatment= or post=."
-                )
-            columns = {"first_treat": first_treat}
-        keywords = _fit_kwargs(
-            estimator,
-            self.outcome,
-            self.unit,
-            self.time,
-            copy.deepcopy(self.estimator_kwargs),
-            **columns,
-        )
-        results = estimator.fit(data, **keywords)
-        return self._reconcile(
-            estimator,
-            outcome=self.outcome,
-            unit=self.unit,
-            time=self.time,
-            first_treat=first_treat,
-            treatment=treatment,
-            post=post,
-            estimator_kwargs=self.estimator_kwargs,
-            data=data,
-            results=results,
-            declared=False,
-        )
+        from diff_diff.fit_ledger import _user_fit
+
+        # Records into an open FitLedger as one entry for the locked
+        # estimator (no-op otherwise); see diff_diff/fit_ledger.py.
+        with _user_fit(
+            "DesignLock.fit",
+            buffer=True,
+            class_name=self.estimator_name,
+            params=self.params,
+            arguments={
+                "data": data,
+                "first_treat": first_treat,
+                "treatment": treatment,
+                "post": post,
+            },
+        ) as record:
+            estimator = self.to_estimator()
+            if not isinstance(data, pd.DataFrame):
+                raise TypeError("data must be a pandas DataFrame.")
+            columns: Dict[str, str]
+            if self.estimator_name in _COMMON_TIMING_ESTIMATORS:
+                if treatment is None or post is None or first_treat is not None:
+                    raise ValueError(
+                        f"{self.estimator_name} is fitted with a 0/1 group column and a "
+                        f"0/1 post-period column: pass treatment= and post=, not "
+                        f"first_treat=."
+                    )
+                columns = {"treatment": treatment, "post": post}
+            else:
+                if first_treat is None or treatment is not None or post is not None:
+                    raise ValueError(
+                        f"{self.estimator_name} is fitted with a first-treatment-period "
+                        f"column: pass first_treat=, not treatment= or post=."
+                    )
+                columns = {"first_treat": first_treat}
+            keywords = _fit_kwargs(
+                estimator,
+                self.outcome,
+                self.unit,
+                self.time,
+                copy.deepcopy(self.estimator_kwargs),
+                **columns,
+            )
+            results = estimator.fit(data, **keywords)
+            reconciliation = self._reconcile(
+                estimator,
+                outcome=self.outcome,
+                unit=self.unit,
+                time=self.time,
+                first_treat=first_treat,
+                treatment=treatment,
+                post=post,
+                estimator_kwargs=self.estimator_kwargs,
+                data=data,
+                results=results,
+                declared=False,
+            )
+            record.link(reconciliation)
+            return reconciliation
 
     def reconcile(
         self,
