@@ -214,11 +214,40 @@ poisons every worktree spun off it.
 
 Note to user: dependency installation may take a moment on a fresh venv.
 
+The venv needs a Python in `>=3.10,<3.16`: the pinned dev tools need 3.10 (the
+library floor stays 3.9), and `requires-python` in `pyproject.toml` excludes 3.16.
+A bare `python3` can resolve to something outside that range, e.g. an activated 3.9
+venv from the main checkout. So the block uses the first candidate in range.
+
+Run it as ONE Bash call: shell variables do not survive between Bash calls, so a
+separate install call would run with `VENV_PY` empty.
+
 ```bash
-python3 -m venv "$WORKTREE_PATH/.venv"
-"$WORKTREE_PATH/.venv/bin/pip" install --upgrade pip
-"$WORKTREE_PATH/.venv/bin/pip" install -e "$WORKTREE_PATH[dev]"
+VENV_PY=""
+for CAND in python3 python3.15 python3.14 python3.13 python3.12 python3.11 python3.10; do
+  CAND_PATH="$(command -v "$CAND" 2>/dev/null)" || continue
+  if "$CAND_PATH" -c 'import sys; sys.exit(0 if (3, 10) <= sys.version_info[:2] < (3, 16) else 1)' 2>/dev/null; then
+    VENV_PY="$CAND_PATH"; break
+  fi
+done
+if [ -z "$VENV_PY" ]; then
+  echo "No Python >=3.10,<3.16 found on PATH; venv not created."
+  exit 1
+fi
+echo "venv interpreter: $VENV_PY ($("$VENV_PY" --version 2>&1))"
+(cd "$WORKTREE_PATH" \
+  && "$VENV_PY" -m venv .venv \
+  && .venv/bin/python -m pip install --upgrade pip \
+  && .venv/bin/python -m pip install -e '.[dev]')
 ```
+
+If no interpreter was found, stop and ask the user to make one in range reachable on
+`PATH` under one of the candidate names (e.g. `brew install python@3.12`), then re-run
+the block. The install runs from inside the worktree with `'.[dev]'` because zsh (the
+Bash tool's shell) reads `"$WORKTREE_PATH[dev]"` as an array subscript and passes pip
+an empty string. When `requires-python` or the dev-tool floor changes, update the
+candidate list and both bounds together; `tests/test_command_contract.py` checks them
+against `pyproject.toml`.
 
 Do NOT use `-q` — let pip output stream so the user sees progress.
 

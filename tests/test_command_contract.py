@@ -157,6 +157,61 @@ def test_worktree_new_no_gh_repo_view_alias():
     assert not offenders, f"worktree-new uses gh repo view with a remote alias: {offenders}"
 
 
+def _venv_block():
+    """The ```bash block of worktree-new step 5 that selects VENV_PY and builds the venv."""
+    blocks = re.findall(r"^```bash\n(.*?)^```", _read("worktree-new.md"), flags=re.S | re.M)
+    matches = [b for b in blocks if 'VENV_PY=""' in b]
+    assert len(matches) == 1, "expected exactly one VENV_PY selection block"
+    return matches[0]
+
+
+def _venv_check_code():
+    m = re.search(r'"\$CAND_PATH" -c \'([^\']+)\'', _venv_block())
+    assert m, "interpreter range check not found"
+    return m.group(1)
+
+
+def test_worktree_new_venv_block_shape():
+    # A bare `python3 -m venv` picked up an activated 3.9 venv, and `"$WORKTREE_PATH[dev]"`
+    # is an array subscript in zsh (expands to ""). Selection and install share one block
+    # because VENV_PY does not survive between Bash calls.
+    block = _venv_block()
+    assert not re.search(r"^\s*python3 -m venv\b", block, flags=re.M)
+    assert '[dev]"' not in block
+    assert '"$VENV_PY" -m venv' in block
+    assert "pip install -e '.[dev]'" in block
+
+
+def test_worktree_new_venv_range_matches_pyproject():
+    # The selector's upper bound and candidate list track requires-python's ceiling.
+    # Read the skill first: _read() skips outside a repo checkout (CI runs a copy of
+    # tests/ from /tmp, where pyproject.toml is absent too).
+    block = _venv_block()
+    check = _venv_check_code()
+    pyproject = (_COMMANDS.parent.parent / "pyproject.toml").read_text()
+    m = re.search(r'^requires-python\s*=\s*"[^"]*<\s*3\.(\d+)"', pyproject, flags=re.M)
+    assert m, "requires-python has no <3.N ceiling"
+    ceiling = int(m.group(1))
+    assert f"< (3, {ceiling})" in check
+    loop = re.search(r"for CAND in ([^;]+);", block)
+    assert loop, "candidate loop not found"
+    cands = loop.group(1).split()
+    assert cands == ["python3"] + [f"python3.{v}" for v in range(ceiling - 1, 9, -1)]
+
+
+@pytest.mark.parametrize(
+    "version, ok",
+    [((3, 9, 6), False), ((3, 10, 0), True), ((3, 15, 0), True), ((3, 16, 0), False)],
+)
+def test_worktree_new_venv_range_check(monkeypatch, version, ok):
+    import sys
+
+    monkeypatch.setattr(sys, "version_info", version)
+    with pytest.raises(SystemExit) as exc:
+        exec(_venv_check_code(), {})
+    assert (exc.value.code == 0) is ok
+
+
 # A shell assignment that pastes a raw <placeholder> value into shell source — the
 # class behind every injection finding this PR closed (title, base, filename stem).
 # A git filename/title with `$()` or backticks executes at such an assignment.
