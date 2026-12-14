@@ -1144,9 +1144,12 @@ def solve_ols(
     cluster_k_adjustment : int, default 0, keyword-only
         Signed K_reference adjustment added to the visible column count in
         the CLUSTERED CR1 finite-sample factor only: absorbed FE not nested
-        in the cluster add their conditional rank; cluster-nested explicit
-        FE dummies subtract theirs (the reghdfe / fixest
-        ``ssc(K.fixef="nested")`` convention). Validated
+        in the cluster add their conditional rank (the reghdfe / fixest
+        ``ssc(K.fixef="nested")`` convention); cluster-nested explicit FE
+        dummies subtract theirs, a deliberate deviation from fixest, which
+        counts explicit dummy regressors (see the clustered CR1 deviation
+        Note in the Methodology Registry, *TwoWayFixedEffects* section).
+        Validated
         at this front door on EVERY route — a nonzero value with
         ``cluster_ids=None`` or ``vcov_type != "hc1"`` raises
         :class:`InvalidClusterKAdjustment` even on ``return_vcov=False``

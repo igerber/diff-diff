@@ -58,9 +58,12 @@ class BaseResults:
     subclasses expose ``summary()`` without an ``alpha`` argument. The
     contract for ESTIMATOR-results subclasses:
 
-    - **Canonical quintet.** ``att``, ``se``, ``t_stat``, ``p_value``,
-      ``conf_int`` bound to ONE coherent inference row, stored as native
-      fields on every estimator container.
+    - **Canonical quintet.** Scalar estimator results expose ``att``,
+      ``se``, ``t_stat``, ``p_value`` and ``conf_int`` under these names,
+      bound to ONE coherent inference row - as stored fields on most
+      containers, as read-only properties over the pooled post-treatment
+      row on ``LPDiDResults``. :class:`EventStudyResults` holds one row per
+      horizon instead, with the interval as separate lower/upper arrays.
     - **Serialization.** ``summary(alpha=None)``, ``to_dict()`` (canonical
       key names only - deprecated names never leak into serialized
       output), and ``to_dataframe(level=...)`` where multiple views exist.

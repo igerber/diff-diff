@@ -65,10 +65,15 @@ class DCDHBootstrapResults:
     for consistency with CallawaySantAnna / ImputationDiD / TwoStageDiD.
 
     Per-target SE / CI / p-value are populated for the three scalar
-    dCDH estimands: overall (``DID_M``), joiners
+    contemporaneous-switch estimands: overall (``DID_M``), joiners
     (``DID_+``), and leavers (``DID_-``). When a target is not available
     in the underlying data (e.g., no leavers), the matching fields are
-    ``None``.
+    ``None``. With ``L_max=1`` the ``overall_*`` fields hold the dynamic
+    ``DID_1`` bootstrap statistics instead (the same values as
+    ``event_study_ses/cis/p_values[1]``) and ``bootstrap_distribution`` is
+    ``None``; with ``L_max >= 2`` they stay on the ``DID_M`` bootstrap,
+    while the headline cost-benefit ``delta`` on the results object uses
+    analytical inference.
 
     **The per-period placebo (``L_max=None``) bootstrap is not computed.**
     The dynamic companion paper Section 3.7.3 derives the cohort-recentered
@@ -89,11 +94,12 @@ class DCDHBootstrapResults:
     alpha : float
         Significance level used for confidence intervals.
     overall_se : float
-        Bootstrap standard error for ``DID_M``.
+        Bootstrap standard error for ``DID_M`` (``DID_1`` when ``L_max=1``).
     overall_ci : tuple of float
-        Bootstrap confidence interval for ``DID_M``.
+        Bootstrap confidence interval for ``DID_M`` (``DID_1`` when
+        ``L_max=1``).
     overall_p_value : float
-        Bootstrap p-value for ``DID_M``.
+        Bootstrap p-value for ``DID_M`` (``DID_1`` when ``L_max=1``).
     joiners_se : float, optional
         Bootstrap SE for joiners-only ``DID_+`` (``None`` if no joiners).
     joiners_ci : tuple of float, optional
@@ -117,8 +123,8 @@ class DCDHBootstrapResults:
         ``placebo_horizon_p_values``.
     bootstrap_distribution : np.ndarray, optional
         Full bootstrap distribution of the overall ``DID_M`` estimator
-        (shape: ``(n_bootstrap,)``). Stored for advanced diagnostics;
-        suppressed from ``__repr__``.
+        (shape: ``(n_bootstrap,)``); ``None`` when ``L_max=1``. Stored for
+        advanced diagnostics; suppressed from ``__repr__``.
     """
 
     n_bootstrap: int
@@ -232,7 +238,10 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
     alternative t-stat semantic. ``event_study_effects[1]``,
     ``summary()``, ``to_dataframe()``, ``is_significant``, and
     ``significance_stars`` all read from these top-level fields and
-    therefore reflect the bootstrap inference automatically. The
+    therefore reflect the bootstrap inference automatically. The exception
+    is the ``L_max >= 2`` cost-benefit ``delta``: its SE combines the
+    per-horizon (bootstrap) SEs by the delta method, and its ``p_value`` /
+    ``conf_int`` use normal-theory inference, not percentile bootstrap. The
     single-period placebo (``L_max=None``) still has NaN bootstrap
     fields; multi-horizon placebos (``L_max >= 1``) have valid
     bootstrap SE/CI/p via ``placebo_horizon_ses/cis/p_values``.

@@ -15,6 +15,11 @@ Scope - the text a reader of the API reference or ``help()`` can reach:
   of every class, function and method whose enclosing names are all public
   (dunders count as public), plus attribute docstrings (a string statement
   right after an assignment) and ``#:`` comment blocks in those scopes.
+  A ``#:`` block documents the statement on the line after it; a ``#:``
+  comment after code documents that line's statement. A comment belongs to
+  the innermost class or function around that statement: class bodies and
+  method bodies (instance attributes) are published, module-level function
+  bodies and nested functions are not.
 - In a private module: only the objects re-exported through a public
   ``__all__`` (``diff_diff.__all__``, ``diff_diff.visualization.__all__``),
   with the public members of a re-exported class.
@@ -39,7 +44,7 @@ import sys
 import textwrap
 import tokenize
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 import pytest
 
@@ -97,19 +102,31 @@ def _doc_texts(body: Sequence[ast.stmt]) -> Iterable[Tuple[int, str]]:
 
 
 def _comment_blocks(source: str) -> List[Tuple[int, int, str]]:
-    """``(first_line, last_line, text)`` of each run of consecutive ``#:`` lines."""
+    """``(first_line, anchor_line, text)`` of each ``#:`` doc comment.
+
+    Consecutive ``#:`` lines form one block documenting the statement on the
+    line after it (the anchor); a ``#:`` comment after code on the same line
+    stands alone and documents that line.
+    """
     blocks: List[Tuple[int, int, str]] = []
+    run: Optional[List[Any]] = None  # [first, last, text] of the open block
     tokens = tokenize.generate_tokens(io.StringIO(source).readline)
     for tok in tokens:
         if tok.type != tokenize.COMMENT or not tok.string.startswith("#:"):
             continue
         line = tok.start[0]
         text = tok.string[2:].strip()
-        if blocks and blocks[-1][1] == line - 1:
-            first, _, prev = blocks[-1]
-            blocks[-1] = (first, line, prev + "\n" + text)
-        else:
+        if tok.line[: tok.start[1]].strip():
             blocks.append((line, line, text))
+        elif run is not None and run[1] == line - 1:
+            run[1] = line
+            run[2] += "\n" + text
+        else:
+            if run is not None:
+                blocks.append((run[0], run[1] + 1, run[2]))
+            run = [line, line, text]
+    if run is not None:
+        blocks.append((run[0], run[1] + 1, run[2]))
     return blocks
 
 
@@ -121,27 +138,30 @@ class _FileScan:
         self.tree = ast.parse(self.source)
         self.public_module = public_module
         self.targets = targets
-        # (start, end) line ranges whose text is published.
-        self.ranges: List[Tuple[int, int]] = []
-        self.private_ranges: List[Tuple[int, int]] = []
+        # (start, end, published) of every class and function; the innermost
+        # one around a ``#:`` comment's anchor decides whether it is published.
+        self.scopes: List[Tuple[int, int, bool]] = []
         self.hits: List[Tuple[int, str]] = []
 
     def run(self) -> List[Tuple[int, str]]:
         if self.public_module:
             for lineno, text in _doc_texts(self.tree.body):
                 self.hits.extend(_hits(text, lineno))
-            self.ranges.append((1, len(self.source.splitlines()) + 1))
         self._walk(self.tree.body, prefix="", published=self.public_module)
-        for first, last, text in _comment_blocks(self.source):
-            # A ``#:`` block documents the assignment on the following line.
-            anchor = last + 1
-            inside = any(a <= anchor <= b for a, b in self.ranges)
-            hidden = any(a <= anchor <= b for a, b in self.private_ranges)
-            if inside and not hidden:
+        for first, anchor, text in _comment_blocks(self.source):
+            if self._comment_published(anchor):
                 self.hits.extend(_hits(text, first))
         return sorted(set(self.hits))
 
-    def _walk(self, body: Sequence[ast.stmt], prefix: str, published: bool) -> None:
+    def _comment_published(self, anchor: int) -> bool:
+        covering = [scope for scope in self.scopes if scope[0] <= anchor <= scope[1]]
+        if not covering:
+            return self.public_module  # module level
+        return max(covering, key=lambda scope: scope[0])[2]  # innermost
+
+    def _walk(
+        self, body: Sequence[ast.stmt], prefix: str, published: bool, in_class: bool = False
+    ) -> None:
         for node in body:
             if not isinstance(node, _DEFS):
                 continue
@@ -149,17 +169,23 @@ class _FileScan:
             end = getattr(node, "end_lineno", node.lineno)
             if qualname in self.targets:
                 node_published = True
-                self.ranges.append((node.lineno, end))
             else:
                 node_published = published and _is_public_name(node.name)
-                if published and not node_published:
-                    self.private_ranges.append((node.lineno, end))
             if node_published:
                 for lineno, text in _doc_texts(node.body):
                     self.hits.extend(_hits(text, lineno))
             if isinstance(node, ast.ClassDef):
-                self._walk(node.body, prefix=qualname + ".", published=node_published)
-            # Nested functions inside functions are not published.
+                self.scopes.append((node.lineno, end, node_published))
+                self._walk(node.body, qualname + ".", node_published, in_class=True)
+                continue
+            # A method body's ``#:`` comments document instance attributes,
+            # which autodoc publishes; a module-level function body and every
+            # nested function are local code.
+            self.scopes.append((node.lineno, end, node_published and in_class))
+            for inner in ast.walk(node):
+                if inner is not node and isinstance(inner, _DEFS):
+                    inner_end = getattr(inner, "end_lineno", inner.lineno)
+                    self.scopes.append((inner.lineno, inner_end, False))
 
 
 def _locate(obj: object, package: str) -> Optional[Tuple[str, str]]:
@@ -276,8 +302,9 @@ _FIXTURE_FILES = {
         """Fixture package. See DEFERRED.md."""
         from ._hidden import exported_helper
         from .public import PublicResults
+        from ._hidden import ExportedConfig
 
-        __all__ = ["exported_helper", "PublicResults"]
+        __all__ = ["exported_helper", "PublicResults", "ExportedConfig"]
     ''',
     "_hidden.py": '''
         def exported_helper():
@@ -292,6 +319,10 @@ _FIXTURE_FILES = {
 
             def _private(self):
                 """Private method citing ledger row M-093."""
+
+        class ExportedConfig:
+            first = 1
+            last = 2  #: Tracked in TODO.md.
     ''',
     "public.py": '''
         """Public module."""
@@ -336,6 +367,27 @@ _FIXTURE_FILES = {
         class PublicResults(_Mixin):
             estimand: str = "att"
             """Label (ledger row M-093)."""
+
+
+        class Late:
+            value = 1  #: See TODO.md for this field.
+
+            def _helper(self):
+                pass
+
+            def method(self):
+                def local():
+                    #: Local note per spec section 6.
+                    x = 1
+                    return x
+
+                return local
+
+
+        def module_function():
+            #: Local note per spec section 6.
+            y = 1
+            return y
     ''',
 }
 
@@ -365,12 +417,14 @@ class TestScopeRules:
         "__init__.py line 1",  # module docstring
         "_hidden.py line 2",  # re-exported from a private module
         "_hidden.py line 9",  # public method inherited from a private mixin
+        "_hidden.py line 16",  # inline #: on a re-exported class's last field
         "public.py line 5",  # #: comment
         "public.py line 8",  # #: block, match wraps across its two lines
         "public.py line 17",  # public function
         "public.py line 26",  # attribute docstring after Assign
         "public.py line 29",  # dunder method
         "public.py line 42",  # field docstring after AnnAssign
+        "public.py line 46",  # inline #: right before a private method
     }
 
     def test_exactly_the_published_text_fires(self, fixture_report):
@@ -384,6 +438,8 @@ class TestScopeRules:
             "_hidden.py line 12",  # private method of the mixin
             "public.py line 12",  # plain # comment
             "public.py line 21",  # private function
+            "public.py line 53",  # #: inside a nested local function
+            "public.py line 61",  # #: inside a module-level function body
         ],
     )
     def test_unpublished_text_is_quiet(self, fixture_report, unpublished):
