@@ -598,7 +598,7 @@ class TestPanelContract:
         panel = _make_panel(d, dy)
         panel.loc[0, "outcome"] = np.nan
         est = HeterogeneousAdoptionDiD()
-        with pytest.raises(ValueError, match="NaN"):
+        with pytest.raises(ValueError, match="missing or non-finite value"):
             est.fit(panel, "outcome", "dose", "period", "unit")
 
     def test_nan_dose_raises(self):
@@ -2696,7 +2696,7 @@ class TestEventStudyPanelContract:
         d[0] = 0.0
         panel = _make_multi_period_panel(d, n_periods=5, F=3, seed=1)
         panel.loc[0, "outcome"] = np.nan
-        with pytest.raises(ValueError, match="NaN"):
+        with pytest.raises(ValueError, match="missing or non-finite value"):
             HeterogeneousAdoptionDiD(design="auto").fit(panel, "outcome", "dose", "period", "unit")
 
     def test_nan_in_first_treat_col_rejected(self):

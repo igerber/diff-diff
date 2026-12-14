@@ -13,10 +13,9 @@ import it without cycles. Estimator modules call it through the module attribute
 observe every call.
 
 Clauses enforced so far: IC-01 (numeric outcomes are converted to ``float64``
-exactly) and IC-02 (non-numeric outcomes are refused). A converted column is never
-handed on with a missing or infinite value, except that an estimator documented to
-read a missing outcome as unobserved (``missing_outcome="unobserved"``; ChainedDiD)
-receives its missing values as ``NaN``. Infinite values are refused either way.
+exactly), IC-02 (non-numeric outcomes are refused) and IC-03 (missing and infinite
+outcomes are refused, except missing values in an estimator that documents its
+handling of them, ``missing_outcome="unobserved"``).
 """
 
 import numbers
@@ -40,6 +39,7 @@ def check_inputs(
     owner: str,
     outcome: Optional[Hashable] = None,
     missing_outcome: str = "refuse",
+    out_of_sample: Any = None,
 ) -> Any:
     """Apply the input contract to ``data`` and return the frame the fit should use.
 
@@ -54,13 +54,17 @@ def check_inputs(
         Name of the outcome column. An absent column is left to the estimator's
         own missing-column check.
     missing_outcome : {"refuse", "unobserved"}, default "refuse"
-        What a converted column may hold. ``"refuse"`` refuses every missing
-        value. ``"unobserved"`` is for an estimator whose methodology reads a
-        missing outcome as an unobserved unit-date (documented exceptions to
-        IC-01 and IC-03 in ``docs/input-contract.md``): ``pd.NA``, ``None``,
-        ``pd.NaT`` and ``NaN`` become ``NaN``. Infinite values are refused
-        under both settings. A native ``float64`` column is passed on as it is
-        under both settings.
+        The IC-03 exception. ``"refuse"`` refuses every missing value.
+        ``"unobserved"`` is only for an estimator that documents in REGISTRY.md how it
+        reads a missing outcome (ChainedDiD as an unobserved unit-date; the others
+        warn when they use it, see ``docs/input-contract.md``): missing values
+        (``NaN``, ``pd.NA``, ``None``, ``pd.NaT``) are passed on as ``NaN``. Infinite
+        values are refused under both settings. This function does not warn; the
+        estimator does.
+    out_of_sample : array-like of bool, optional
+        Rows on which a missing outcome is not refused (passed on as ``NaN``); an
+        infinite value is still refused there. Used by an estimator whose survey
+        path treats zero-weight rows as out of sample.
 
     Returns
     -------
@@ -74,10 +78,8 @@ def check_inputs(
         The outcome column is not numeric (IC-02).
     ValueError
         An outcome value cannot be represented exactly in ``float64`` (IC-01), or
-        a numeric column that needs converting holds an infinite value, or a missing
-        value (``NaN``, ``pd.NA``, ``None``, ``pd.NaT``) under
-        ``missing_outcome="refuse"``. A native ``float64`` column is passed on as it
-        is until IC-03 is enforced. Also raised for an unknown ``missing_outcome``.
+        the outcome holds a missing or infinite value that is not exempt (IC-03).
+        Also raised for an unknown ``missing_outcome``.
     """
     if missing_outcome not in ("refuse", "unobserved"):
         raise ValueError(
@@ -95,28 +97,66 @@ def check_inputs(
     if isinstance(column, pd.DataFrame):  # duplicated label: out of contract
         return data
     dtype = column.dtype
-    if isinstance(dtype, np.dtype) and dtype.type is np.float64 and dtype.isnative:
-        return data  # native float64: passed on as it is (refusing NaN/inf is IC-03)
-    # Anything else is converted below and must hold only finite values; that
-    # includes float64 in the other byte order and an 8-byte longdouble (Apple
-    # silicon), which compares equal to float64 but keeps a type numpy.linalg
-    # refuses.
-    if isinstance(dtype, np.dtype) and not dtype.isnative:
-        # Non-native byte order: the same values in native order (pandas and most
-        # estimators cannot read a non-native buffer).
-        column = pd.Series(column.to_numpy().astype(dtype.newbyteorder("=")), index=column.index)
-    converted = _outcome_to_float64(column, owner=owner, name=outcome)
-    # A converted column is never handed on with an infinite value, nor with a missing
-    # one unless the estimator reads missing outcomes as unobserved. (A native float64
-    # column is passed on as it is; refusing its NaN/inf is IC-03.)
-    bad = np.isinf(converted) if missing_outcome == "unobserved" else ~np.isfinite(converted)
-    count = int(np.count_nonzero(bad))
-    if count:
-        first = int(np.argmax(bad))
-        raise ValueError(_missing_message(owner, outcome, count, column.iloc[first]))
+    native = isinstance(dtype, np.dtype) and dtype.type is np.float64 and dtype.isnative
+    if native:
+        values = column.to_numpy()
+    else:
+        # Everything else is converted; that includes float64 in the other byte
+        # order and an 8-byte longdouble (Apple silicon), which compares equal to
+        # float64 but keeps a type numpy.linalg refuses.
+        if isinstance(dtype, np.dtype) and not dtype.isnative:
+            # Non-native byte order: the same values in native order (pandas and
+            # most estimators cannot read a non-native buffer).
+            column = pd.Series(
+                column.to_numpy().astype(dtype.newbyteorder("=")), index=column.index
+            )
+        values = _outcome_to_float64(column, owner=owner, name=outcome)
+    _check_finite(
+        values,
+        column,
+        owner=owner,
+        name=outcome,
+        allow_missing=missing_outcome == "unobserved",
+        out_of_sample=out_of_sample,
+    )
+    if native:
+        return data
     out = data.copy(deep=False)
-    out[outcome] = converted
+    out[outcome] = values
     return out
+
+
+def _check_finite(
+    values: np.ndarray,
+    column: pd.Series,
+    *,
+    owner: str,
+    name: Hashable,
+    allow_missing: bool,
+    out_of_sample: Any,
+) -> None:
+    """Refuse the missing and infinite outcome values IC-03 does not exempt."""
+    bad = ~np.isfinite(values)
+    if not bad.any():
+        return
+    infinite = np.isinf(values)
+    if allow_missing:
+        if infinite.any():
+            first = int(np.argmax(infinite))
+            count = int(np.count_nonzero(infinite))
+            raise ValueError(_infinite_message(owner, name, count, column.iloc[first]))
+        return
+    refused = bad
+    if out_of_sample is not None:
+        mask = np.asarray(out_of_sample, dtype=bool)
+        if mask.shape != bad.shape:
+            raise ValueError(f"{owner}: out_of_sample has {mask.size} entries for {bad.size} rows.")
+        refused = (bad & ~mask) | infinite
+    if refused.any():
+        first = int(np.argmax(refused))
+        raise ValueError(
+            _missing_message(owner, name, int(np.count_nonzero(refused)), column.iloc[first])
+        )
 
 
 def _outcome_to_float64(column: pd.Series, *, owner: str, name: Hashable) -> np.ndarray:
@@ -415,9 +455,19 @@ def _missing_message(owner: str, name: Hashable, count: int, marker: Any) -> str
     elif isinstance(marker, np.generic):
         marker = marker.item()
     return (
-        f"{owner}: outcome column '{name}' has {count} missing or infinite value(s), "
+        f"{owner}: outcome column '{name}' has {count} missing or non-finite value(s), "
         f"such as {marker!r}. They are refused; drop or fix those rows before fitting "
-        "(docs/input-contract.md, IC-01)."
+        "(docs/input-contract.md, IC-03)."
+    )
+
+
+def _infinite_message(owner: str, name: Hashable, count: int, marker: Any) -> str:
+    marker = float(marker) if isinstance(marker, (np.floating, float)) else marker
+    return (
+        f"{owner}: outcome column '{name}' has {count} non-finite value(s) (+/-inf), "
+        f"such as {marker!r}. {owner} accepts missing values (NaN) but refuses "
+        "infinite ones; drop or fix those rows before fitting "
+        "(docs/input-contract.md, IC-03)."
     )
 
 

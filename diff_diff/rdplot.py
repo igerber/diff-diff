@@ -513,7 +513,9 @@ class RDPlot(BaseEstimator):
         outcome_col = outcome
         running_col = running
         # Input contract (docs/input-contract.md): one shared entry check.
-        data = _input_boundary.check_inputs(data, owner=type(self).__name__, outcome=outcome)
+        data = _input_boundary.check_inputs(
+            data, owner=type(self).__name__, outcome=outcome, missing_outcome="unobserved"
+        )
 
         if covariates is not None:
             if isinstance(covariates, str):

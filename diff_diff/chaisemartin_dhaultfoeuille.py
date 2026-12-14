@@ -167,7 +167,8 @@ def _validate_and_aggregate_to_cells(
         zero-weight rows are pre-filtered before any NaN / coercion /
         within-cell validation per the ``SurveyDesign.subpopulation()``
         out-of-sample contract — invalid values in zero-weight rows
-        therefore do NOT raise. NaN / coercion / within-cell checks
+        therefore do NOT raise (an infinite outcome is still refused at fit
+        entry, input contract IC-03). NaN / coercion / within-cell checks
         still apply to all positive-weight rows.
     """
     # 1. Required columns
@@ -353,6 +354,26 @@ def _validate_paths_of_interest(
 # =============================================================================
 # Main estimator class
 # =============================================================================
+
+
+def _zero_weight_rows(data: Any, survey_design: Any) -> Optional[np.ndarray]:
+    """Rows a survey design gives zero weight (out of sample), or ``None``.
+
+    The cast matches the survey resolver's (``SurveyDesign.resolve``), and the rule
+    is the complement of the validator's keep rule (``weights > 0``). Anything the
+    resolver would refuse gives ``None``, so the resolver still reports it.
+    """
+    column = getattr(survey_design, "weights", None)
+    if column is None or not isinstance(data, pd.DataFrame):
+        return None
+    try:
+        if column not in data.columns:
+            return None
+        weights = data[column].values.astype(np.float64)
+    except (TypeError, ValueError):
+        return None
+    out_of_sample = ~(weights > 0)
+    return out_of_sample if out_of_sample.any() else None
 
 
 class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseEstimator):
@@ -1058,7 +1079,14 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         # Step 1: Column validation
         # ------------------------------------------------------------------
         # Input contract (docs/input-contract.md): one shared entry check.
-        data = _input_boundary.check_inputs(data, owner=type(self).__name__, outcome=outcome)
+        # A zero-weight row is out of sample under SurveyDesign.subpopulation(), so
+        # a missing outcome there is not refused (an infinite one still is).
+        data = _input_boundary.check_inputs(
+            data,
+            owner=type(self).__name__,
+            outcome=outcome,
+            out_of_sample=_zero_weight_rows(data, survey_design),
+        )
 
         required_cols = [outcome, group, time, treatment]
         missing = [c for c in required_cols if c not in data.columns]

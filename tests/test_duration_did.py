@@ -324,7 +324,9 @@ class TestFitValidation:
         # utils.validate_binary alone strips NaN before its membership test.
         df = micro_panel().astype({"exited": float})
         df.loc[df.index[7], "exited"] = np.nan
-        with pytest.raises(ValueError, match="outcome column 'exited' contains 1 missing"):
+        with pytest.raises(
+            ValueError, match="outcome column 'exited' has 1 missing or non-finite value"
+        ):
             fit_quiet(DurationDiD(n_bootstrap=0), df, last_pre_period=3)
 
     def test_nan_treatment_rejected(self):

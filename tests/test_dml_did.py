@@ -2348,15 +2348,13 @@ class TestRCSCompleteCases:
                 res = DMLDiD(panel=False, seed=0).fit(df, **FIT_KW, **COV)
         assert np.isfinite(res.att)
 
-    def test_inf_outcome_handled(self):
+    def test_inf_outcome_refused(self):
+        # Input contract IC-03: DMLDiD accepts missing outcomes but refuses inf.
         df = make_rcs_dml_data(n_rows=1200, seed=25)
         victim = df.index[(df["first_treat"] == 3) & (df["time"] == 3)][0]
         df.loc[victim, "y"] = -np.inf
-        with pytest.warns(UserWarning, match="observation.s. were excluded"):
-            with warnings.catch_warnings():
-                warnings.simplefilter("always")
-                res = DMLDiD(panel=False, seed=0).fit(df, **FIT_KW, **COV)
-        assert np.isfinite(res.att)
+        with pytest.raises(ValueError, match=r"DMLDiD accepts missing values \(NaN\) but refuses"):
+            DMLDiD(panel=False, seed=0).fit(df, **FIT_KW, **COV)
 
     def test_no_warning_on_clean_input(self, rcs_data):
         with warnings.catch_warnings(record=True) as rec:

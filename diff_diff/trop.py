@@ -470,12 +470,33 @@ class TROP(TROPLocalMixin, TROPGlobalMixin, BaseEstimator):
         """
         # Validate inputs
         # Input contract (docs/input-contract.md): one shared entry check.
-        data = _input_boundary.check_inputs(data, owner=type(self).__name__, outcome=outcome)
+        data = _input_boundary.check_inputs(
+            data, owner=type(self).__name__, outcome=outcome, missing_outcome="unobserved"
+        )
 
         required_cols = [outcome, treatment, unit, time]
         missing = [c for c in required_cols if c not in data.columns]
         if missing:
             raise ValueError(f"Missing columns: {missing}")
+
+        # IC-03 exemption (REGISTRY.md, TROP): a missing outcome cell is masked.
+        # Counted from the caller's rows, not the reindexed panel, whose NaN also
+        # marks structurally absent rows. A missing treatment value is refused later
+        # with its own error, so the count waits for a complete treatment column.
+        _missing_y = data[outcome].isna().to_numpy()
+        if _missing_y.any() and not data[treatment].isna().any():
+            _treated_rows = (pd.to_numeric(data[treatment], errors="coerce") > 0).to_numpy()
+            _n_tr = int(np.count_nonzero(_missing_y & _treated_rows))
+            _n_co = int(np.count_nonzero(_missing_y & ~_treated_rows))
+            warnings.warn(
+                f"TROP: outcome column '{outcome}' has {_n_tr + _n_co} missing "
+                f"value(s) ({_n_tr} in treated cells, {_n_co} in control cells); they "
+                "are treated as unobserved: a treated cell with a missing outcome gets "
+                "no effect (NaN in treatment_effects) and a control cell with one is "
+                "left out of the fit. See docs/input-contract.md, IC-03.",
+                UserWarning,
+                stacklevel=2,
+            )
 
         # Resolve survey design
         from diff_diff.survey import (
@@ -751,6 +772,10 @@ class TROP(TROPLocalMixin, TROPGlobalMixin, BaseEstimator):
         nonconverg_tracker: list = []
         n_fits_attempted = 0
         n_no_support = 0
+        # A zero weight on an observed control cell (underflowed or
+        # infinite-distance kernel weight) lets a bootstrap resample drop a cell's
+        # only positively-weighted control; see force_python below.
+        zero_weight_control = False
 
         for t, i in treated_observations:
             unit_id = idx_to_unit[i]
@@ -766,6 +791,10 @@ class TROP(TROPLocalMixin, TROPGlobalMixin, BaseEstimator):
             weight_matrix = self._compute_observation_weights(
                 Y, D, i, t, lambda_time, lambda_unit, control_unit_idx, n_units, n_periods
             )
+            if not zero_weight_control:
+                zero_weight_control = bool(
+                    np.any(control_mask & np.isfinite(Y) & (weight_matrix <= 0))
+                )
 
             # Guard against a treated cell with no positively-weighted, observed
             # control support. Under non_absorbing with lambda_unit>0, a unit that
@@ -870,6 +899,12 @@ class TROP(TROPLocalMixin, TROPGlobalMixin, BaseEstimator):
             att = float(np.mean(tau_values))
         else:
             att = np.nan
+        if tau_values and not np.isfinite(att):
+            warnings.warn(
+                f"The {n_valid_treated} estimable treated cell(s) have zero total "
+                "survey weight, so the ATT is not computed (NaN).",
+                UserWarning,
+            )
 
         # Average parameter estimates for output (representative)
         alpha_hat = np.mean(alpha_estimates, axis=0) if alpha_estimates else np.zeros(n_units)
@@ -886,29 +921,48 @@ class TROP(TROPLocalMixin, TROPGlobalMixin, BaseEstimator):
         # Step 4: Variance estimation
         # Use effective_lambda (converted values) to ensure SE is computed with same
         # parameters as point estimation. This fixes the variance inconsistency issue.
-        se, bootstrap_dist = self._bootstrap_variance(
-            data,
-            outcome,
-            treatment,
-            unit,
-            time,
-            effective_lambda,
-            Y=Y,
-            D=D,
-            control_unit_idx=control_unit_idx,
-            survey_design=survey_design,
-            unit_weight_arr=unit_weight_arr,
-            resolved_survey=resolved_survey,
-            # Force the guarded Python bootstrap (the Rust per-cell tau path lacks
-            # the estimability guard) whenever a resample could need it: (a) the
-            # point fit already trimmed a cell (n_no_support>0); or (b) the panel
-            # is unbalanced (has missing cells) -- a bootstrap resample can then
-            # lose a cell's only control support even if the original fit was
-            # fully estimable, and Rust would contaminate that draw's SE. Balanced
-            # panels keep the Rust happy path: the stratified resample always
-            # re-draws the control stratum, so support is preserved.
-            force_python=bool(n_no_support > 0 or np.any(missing_mask)),
-        )
+        if np.isfinite(att):
+            se, bootstrap_dist = self._bootstrap_variance(
+                data,
+                outcome,
+                treatment,
+                unit,
+                time,
+                effective_lambda,
+                Y=Y,
+                D=D,
+                control_unit_idx=control_unit_idx,
+                survey_design=survey_design,
+                unit_weight_arr=unit_weight_arr,
+                resolved_survey=resolved_survey,
+                # Force the guarded Python bootstrap (the Rust per-cell tau path lacks
+                # the estimability guard) whenever a resample could need it: (a) the
+                # point fit already trimmed a cell (n_no_support>0); or (b) the panel
+                # is unbalanced (has missing cells) -- a bootstrap resample can then
+                # lose a cell's only control support even if the original fit was
+                # fully estimable, and Rust would contaminate that draw's SE; (c) a
+                # control cell's outcome is missing (input contract IC-03), or (d) an
+                # observed control cell has zero weight in some treated cell's kernel,
+                # for the same reason. A missing treated outcome removes no control
+                # cell, and both paths skip it, except under survey weights: a draw's
+                # observed treated cells can then all carry zero weight, which the
+                # Rust refits count as a success with a NaN effect.
+                # Fully observed balanced panels keep the Rust happy path: the
+                # stratified resample always re-draws the control stratum, so support
+                # is preserved.
+                force_python=bool(
+                    n_no_support > 0
+                    or np.any(missing_mask)
+                    or np.any((D == 0) & ~np.isfinite(Y))
+                    or (unit_weight_arr is not None and not np.all(np.isfinite(Y)))
+                    or zero_weight_control
+                ),
+            )
+        else:
+            # No ATT (no estimable treated cell, or zero survey mass on them): a
+            # bootstrap would only measure the spread of resampled estimates of a
+            # quantity the full sample does not define. Withhold all inference.
+            se, bootstrap_dist = np.nan, np.array([])
 
         # Compute test statistics
         df_trop = max(1, n_valid_treated - 1)

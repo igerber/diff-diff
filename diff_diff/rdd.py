@@ -762,7 +762,9 @@ class RegressionDiscontinuity(BaseEstimator):
         running_col = running
         treatment_col = takeup
         # Input contract (docs/input-contract.md): one shared entry check.
-        data = _input_boundary.check_inputs(data, owner=type(self).__name__, outcome=outcome)
+        data = _input_boundary.check_inputs(
+            data, owner=type(self).__name__, outcome=outcome, missing_outcome="unobserved"
+        )
 
         cols = [outcome_col, running_col]
         if treatment_col is not None:

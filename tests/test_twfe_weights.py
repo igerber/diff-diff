@@ -1375,14 +1375,12 @@ class TestUnbalancedFittedResult:
     def test_balanced_fit_records_the_flag(self, fitted):
         assert fitted._aggregation_kit.bookkeeping["is_balanced"] is True
 
-    def test_inf_outcome_is_incomplete(self, panel):
-        """``isnan`` alone would miss it; the kit predicate is ``isfinite``."""
+    def test_inf_outcome_is_refused_at_fit(self, panel):
+        """An inf outcome never reaches the kit: CS refuses it at entry (IC-03)."""
         broken = panel.copy()
         broken.loc[broken.index[0], "outcome"] = np.inf
-        fit = _fit(broken)
-        assert fit._aggregation_kit.bookkeeping["is_balanced"] is False
-        with pytest.raises(ValueError, match="present and finite"):
-            attgt_weights(fit, type="overall")
+        with pytest.raises(ValueError, match="refuses infinite ones"):
+            _fit(broken)
 
     def test_cs_nan_covariate_fallback_is_not_a_rejection(self, panel):
         """CS falls back to unconditional estimation and keeps the cohort masses."""

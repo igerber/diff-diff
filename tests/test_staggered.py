@@ -1481,16 +1481,18 @@ class TestCallawaySantAnnaNonEstimableMaterialization:
         assert np.isfinite(results.att)
 
     def test_no_covariate_path_nonfinite_att_materialized_as_nan(self):
-        """No-covariate vectorized path: an inf outcome (passes the NaN-only valid
-        mask) yields a non-finite ATT, which must be materialized as a NaN cell
-        with skip_reason -- not stored as inf with an IF entry / batch inference."""
+        """No-covariate vectorized path: a non-finite cell ATT must be materialized
+        as a NaN cell with skip_reason -- not stored as inf with an IF entry / batch
+        inference. An inf outcome is refused at entry (input contract IC-03), so the
+        non-finite ATT is reached by overflow from finite outcomes instead."""
         data = generate_staggered_data(n_units=200, seed=11)
-        # Inject inf into one treated unit's outcome at its treatment period; inf is
-        # not NaN so it survives the valid mask and makes that cohort's cell ATT inf.
+        # Finite outcomes whose difference overflows: y[g] - y[g-1] = 3e308 is inf,
+        # which makes that cohort's cell ATT non-finite.
         fin = data[np.isfinite(data["first_treat"]) & (data["first_treat"] > 0)]
         u = fin["unit"].iloc[0]
         g = int(data.loc[data["unit"] == u, "first_treat"].iloc[0])
-        data.loc[(data["unit"] == u) & (data["time"] == g), "outcome"] = np.inf
+        data.loc[(data["unit"] == u) & (data["time"] == g), "outcome"] = 1.5e308
+        data.loc[(data["unit"] == u) & (data["time"] == g - 1), "outcome"] = -1.5e308
 
         cs = CallawaySantAnna(n_bootstrap=0, estimation_method="reg")
         with warnings.catch_warnings():
@@ -1504,7 +1506,7 @@ class TestCallawaySantAnnaNonEstimableMaterialization:
             for k, v in results.group_time_effects.items()
             if v["skip_reason"] == "non_finite_regression"
         ]
-        assert nf, "an inf outcome must yield a non_finite_regression cell"
+        assert nf, "an overflowing outcome difference must yield a non_finite_regression cell"
         for _, v in nf:
             assert np.isnan(v["effect"]) and not np.isinf(v["effect"])
             assert np.isnan(v["se"]) and np.isnan(v["t_stat"]) and np.isnan(v["p_value"])

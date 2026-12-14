@@ -37,6 +37,59 @@ from diff_diff.trop_results import TROPResults
 from diff_diff.utils import safe_inference, warn_if_not_converged
 
 
+def _estimable_treated_cells(
+    control_mask: np.ndarray, Y: np.ndarray, weights: np.ndarray, cells: np.ndarray
+) -> np.ndarray:
+    """``_treated_cell_is_estimable`` for many cells sharing one weight matrix.
+
+    Same rule (the target unit and period lie in one connected component of the
+    bipartite graph of positively-weighted observed control cells), computed with
+    one connected-components pass instead of a search per cell. ``cells`` is a
+    boolean (n_periods x n_units) mask; returns it with non-estimable cells cleared.
+    """
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    n_periods, n_units = Y.shape
+    usable = control_mask & np.isfinite(Y) & (weights > 0)
+    rows, cols = np.nonzero(usable)
+    n_nodes = n_periods + n_units
+    graph = coo_matrix((np.ones(rows.size), (rows, n_periods + cols)), shape=(n_nodes, n_nodes))
+    _, labels = connected_components(graph, directed=False)
+    has_period = usable.any(axis=1)
+    has_unit = usable.any(axis=0)
+    same = labels[:n_periods][:, np.newaxis] == labels[n_periods:][np.newaxis, :]
+    return cells & same & has_period[:, np.newaxis] & has_unit[np.newaxis, :]
+
+
+def _support_can_be_lost(
+    control_mask: np.ndarray,
+    Y: np.ndarray,
+    weights: np.ndarray,
+    survey_weighted: bool = False,
+) -> bool:
+    """True when a bootstrap resample could leave a treated cell without support.
+
+    A missing outcome in a control cell, or a zero weight on an observed control
+    cell (an underflowed or infinite-distance kernel weight), means a resample can
+    drop the only positively-weighted control that identifies a cell. The Rust
+    refits lack the support guard, so those bootstraps run the guarded Python
+    refits. A missing treated outcome removes no control cell: both paths skip it,
+    except under survey weights, where a draw's observed treated cells can all
+    carry zero weight; the Rust refits count that draw as a success with a NaN
+    effect, so it also runs the guarded Python refits.
+    """
+    if np.any(control_mask & ~np.isfinite(Y)):
+        return True
+    if survey_weighted and not np.all(np.isfinite(Y)):
+        return True
+    return bool(np.any(control_mask & (weights <= 0)))
+
+
+class _UseGuardedPythonBootstrap(Exception):
+    """Route a global bootstrap with missing outcome cells to the guarded Python loop."""
+
+
 class TROPGlobalMixin:
     """Mixin providing global estimation method for TROP.
 
@@ -116,7 +169,11 @@ class TROPGlobalMixin:
 
         # Unit weights: RMSE to average treated trajectory over pre-periods
         # Compute average treated trajectory (use nanmean to handle NaN)
-        average_treated = np.nanmean(Y[:, treated_unit_idx], axis=1)
+        with warnings.catch_warnings():
+            # A period with no observed treated outcome gives NaN (that period then
+            # drops out of every distance); the "Mean of empty slice" warning is noise.
+            warnings.simplefilter("ignore", RuntimeWarning)
+            average_treated = np.nanmean(Y[:, treated_unit_idx], axis=1)
 
         # Pre-period mask: 1 in pre, 0 in post
         pre_mask = np.ones(n_periods, dtype=float)
@@ -197,12 +254,19 @@ class TROPGlobalMixin:
         idx_to_unit: Optional[Dict] = None,
         idx_to_period: Optional[Dict] = None,
         unit_weights: Optional[np.ndarray] = None,
+        delta: Optional[np.ndarray] = None,
     ) -> Tuple[float, Dict, List[float]]:
         """
         Extract post-hoc treatment effects: tau_it = Y - mu - alpha - beta - L.
 
         Returns (att, treatment_effects_dict, tau_values_list).
         When idx_to_unit/idx_to_period are None, treatment_effects uses raw indices.
+
+        When ``delta`` (the fit's weight matrix) is given, a treated cell whose
+        ``alpha_i + beta_t`` is not identified by the positively-weighted observed
+        control cells (``_treated_cell_is_estimable``, the same guard the local
+        method applies) gets no effect: NaN in the dict, left out of the ATT. A
+        period with no observed control outcome is the common case.
         """
         counterfactual = mu + alpha[np.newaxis, :] + beta[:, np.newaxis] + L
         tau_matrix = Y - counterfactual
@@ -210,11 +274,18 @@ class TROPGlobalMixin:
         treated_mask = D == 1
         finite_mask = np.isfinite(Y)
         valid_treated = treated_mask & finite_mask
+        if delta is not None:
+            valid_treated = _estimable_treated_cells(D == 0, Y, delta, valid_treated)
 
         tau_values = tau_matrix[valid_treated].tolist()
         if unit_weights is not None and tau_values:
             obs_weights = unit_weights[np.where(valid_treated)[1]]
-            att = float(np.average(tau_values, weights=obs_weights))
+            if np.sum(obs_weights) > 0:
+                att = float(np.average(tau_values, weights=obs_weights))
+            else:
+                # The estimable treated cells carry no weight: no ATT. The point
+                # fit warns; a bootstrap draw with a NaN ATT is a failed draw.
+                att = np.nan
         else:
             att = float(np.mean(tau_values)) if tau_values else np.nan
 
@@ -226,7 +297,7 @@ class TROPGlobalMixin:
                 if D[t, i] == 1:
                     uid = idx_to_unit[i] if idx_to_unit is not None else i
                     tid = idx_to_period[t] if idx_to_period is not None else t
-                    if finite_mask[t, i]:
+                    if valid_treated[t, i]:
                         treatment_effects[(uid, tid)] = tau_matrix[t, i]
                     else:
                         treatment_effects[(uid, tid)] = np.nan
@@ -763,7 +834,18 @@ class TROPGlobalMixin:
             Y, D, lambda_time, lambda_unit, treated_periods, n_units, n_periods
         )
 
-        mu, alpha, beta, L = self._solve_global_model(Y, delta, lambda_nn)
+        if not np.any(np.isfinite(Y) & np.isfinite(delta) & (delta > 0)):
+            # Empty support graph: no observed control cell carries weight (e.g.
+            # every treated pre-period outcome is missing, so no unit has a
+            # distance to the treated trajectory). No treated cell is estimable;
+            # skip the solve so the fit returns NaN effects with the warning
+            # below instead of raising.
+            mu = np.nan
+            alpha = np.full(n_units, np.nan)
+            beta = np.full(n_periods, np.nan)
+            L = np.zeros((n_periods, n_units))
+        else:
+            mu, alpha, beta, L = self._solve_global_model(Y, delta, lambda_nn)
 
         # Post-hoc tau extraction (per paper Eq. 2)
         att, treatment_effects, tau_values = self._extract_posthoc_tau(
@@ -776,19 +858,49 @@ class TROPGlobalMixin:
             idx_to_unit,
             idx_to_period,
             unit_weights=unit_weight_arr,
+            delta=delta,
         )
 
-        # Use count of valid (finite) treated outcomes for df and metadata
+        # Use count of estimable treated cells (finite outcome with identified
+        # control support) for df and metadata
         n_valid_treated = len(tau_values)
-        if n_valid_treated == 0:
+        n_finite_treated = int(np.sum((D == 1) & np.isfinite(Y)))
+        if n_finite_treated == 0:
             warnings.warn(
                 "All treated outcomes are NaN/missing. Cannot estimate ATT.",
                 UserWarning,
             )
-        elif n_valid_treated < n_treated_obs:
+        elif n_valid_treated == 0:
             warnings.warn(
-                f"Only {n_valid_treated} of {n_treated_obs} treated outcomes are finite. "
-                "df and n_treated_obs reflect valid observations only.",
+                f"None of the {n_finite_treated} treated cells with a finite outcome is "
+                "estimable: no target period is connected to the observed control "
+                "outcomes, so the counterfactual is not identified. ATT is NaN.",
+                UserWarning,
+            )
+        elif not np.isfinite(att):
+            reason = (
+                "have zero total survey weight"
+                if unit_weight_arr is not None
+                else "gave no finite effect"
+            )
+            warnings.warn(
+                f"The {n_valid_treated} estimable treated cell(s) {reason}, so the "
+                "ATT is not computed (NaN).",
+                UserWarning,
+            )
+        if 0 < n_valid_treated < n_treated_obs:
+            n_unsupported = n_finite_treated - n_valid_treated
+            detail = (
+                f" ({n_unsupported} with a finite outcome have no identified control "
+                "support, e.g. a period with no observed control outcome, and get no "
+                "effect)"
+                if n_unsupported
+                else ""
+            )
+            warnings.warn(
+                f"Only {n_valid_treated} of {n_treated_obs} treated outcomes are finite "
+                f"and estimable{detail}. df and n_treated_obs reflect estimable "
+                "observations only.",
                 UserWarning,
             )
 
@@ -802,18 +914,24 @@ class TROPGlobalMixin:
         # Bootstrap variance estimation
         effective_lambda = (lambda_time, lambda_unit, lambda_nn)
 
-        se, bootstrap_dist = self._bootstrap_variance_global(
-            data,
-            outcome,
-            treatment,
-            unit,
-            time,
-            effective_lambda,
-            treated_periods,
-            survey_design=survey_design,
-            unit_weight_arr=unit_weight_arr,
-            resolved_survey=resolved_survey,
-        )
+        if np.isfinite(att):
+            se, bootstrap_dist = self._bootstrap_variance_global(
+                data,
+                outcome,
+                treatment,
+                unit,
+                time,
+                effective_lambda,
+                treated_periods,
+                survey_design=survey_design,
+                unit_weight_arr=unit_weight_arr,
+                resolved_survey=resolved_survey,
+            )
+        else:
+            # No ATT (no estimable treated cell, or zero survey mass on them): a
+            # bootstrap would only measure the spread of resampled estimates of a
+            # quantity the full sample does not define. Withhold all inference.
+            se, bootstrap_dist = np.nan, np.array([])
 
         # Compute test statistics
         df_trop = max(1, n_valid_treated - 1)
@@ -929,8 +1047,11 @@ class TROPGlobalMixin:
 
         # Stratified bootstrap pools (shared by Rust and Python paths)
         unit_ever_treated = data.groupby(unit)[treatment].max()
-        treated_units = np.array(unit_ever_treated[unit_ever_treated == 1].index.tolist())
-        control_units = np.array(unit_ever_treated[unit_ever_treated == 0].index.tolist())
+        # Keep the unit index's dtype: rebuilding each pool from a Python list infers
+        # it per stratum (int64 vs uint64), and their concatenation in the Python
+        # bootstrap would then cast to float64 and merge IDs above 2**53 (IC-07).
+        treated_units = unit_ever_treated[unit_ever_treated == 1].index.to_numpy()
+        control_units = unit_ever_treated[unit_ever_treated == 0].index.to_numpy()
         n_treated_units = len(treated_units)
         n_control_units = len(control_units)
 
@@ -963,6 +1084,17 @@ class TROPGlobalMixin:
                     .values
                 )
 
+                support_weights = self._compute_global_weights(
+                    Y, D, lambda_time, lambda_unit, treated_periods, Y.shape[1], Y.shape[0]
+                )
+                if _support_can_be_lost(
+                    D == 0, Y, support_weights, survey_weighted=unit_weight_arr is not None
+                ):
+                    # The Rust refit lacks the control-support guard that
+                    # _extract_posthoc_tau applies: a resample can lose a cell's
+                    # only positively-weighted control. Use the guarded Python loop.
+                    raise _UseGuardedPythonBootstrap()
+
                 bootstrap_estimates, se = _rust_bootstrap_trop_variance_global(
                     Y,
                     D,
@@ -987,6 +1119,8 @@ class TROPGlobalMixin:
 
                 return float(se), np.array(bootstrap_estimates)
 
+            except _UseGuardedPythonBootstrap:
+                pass
             except Exception as e:
                 logger.debug("Rust bootstrap (global) failed, falling back to Python: %s", e)
                 warnings.warn(
@@ -998,6 +1132,8 @@ class TROPGlobalMixin:
                 )
 
         # Python fallback: consume the same indices the Rust branch would have used.
+        # Each draw keeps the full sample's calendar.
+        full_periods = sorted(data[time].unique())
         bootstrap_estimates_list, nonconverg_tracker = _run_trop_bootstrap_loop(
             data,
             unit,
@@ -1018,6 +1154,7 @@ class TROPGlobalMixin:
                 treated_periods,
                 survey_design=survey_design,
                 _nonconvergence_tracker=tracker,
+                all_periods=full_periods,
             ),
         )
 
@@ -1204,7 +1341,7 @@ class TROPGlobalMixin:
 
                 # Extract weighted ATT using Rao-Wu rescaled weights
                 att, _, _ = self._extract_posthoc_tau(
-                    Y, D, mu, alpha, beta, L, unit_weights=boot_weights
+                    Y, D, mu, alpha, beta, L, unit_weights=boot_weights, delta=delta
                 )
 
                 if np.isfinite(att):
@@ -1245,16 +1382,22 @@ class TROPGlobalMixin:
         treated_periods: int,
         survey_design=None,
         _nonconvergence_tracker: Optional[List[int]] = None,
+        all_periods: Optional[List[Any]] = None,
     ) -> float:
         """
         Fit global model with fixed tuning parameters.
 
         Returns the ATT (mean of post-hoc per-observation treatment effects).
+        ``all_periods`` is the full sample's period index: a bootstrap draw is
+        reindexed on it, so a draw that happens to contain no row for some period
+        keeps the original calendar (and the pre/post split ``treated_periods``
+        refers to) instead of a shortened one.
         """
         lambda_time, lambda_unit, lambda_nn = fixed_lambda
 
         all_units = sorted(data[unit].unique())
-        all_periods = sorted(data[time].unique())
+        if all_periods is None:
+            all_periods = sorted(data[time].unique())
 
         # Extract per-unit survey weights for weighted ATT in bootstrap
         if survey_design is not None and survey_design.weights is not None:
@@ -1293,6 +1436,6 @@ class TROPGlobalMixin:
             _nonconvergence_tracker=_nonconvergence_tracker,
         )
         att, _, _ = self._extract_posthoc_tau(
-            Y, D, mu, alpha, beta, L, unit_weights=local_weight_arr
+            Y, D, mu, alpha, beta, L, unit_weights=local_weight_arr, delta=delta
         )
         return att

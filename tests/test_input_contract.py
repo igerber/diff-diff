@@ -26,10 +26,16 @@ import diff_diff
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
 from diff_diff._input_boundary import check_inputs
+from tests.conftest import assert_nan_inference
 
 # --------------------------------------------------------------------------- #
 # Unit tests of check_inputs
 # --------------------------------------------------------------------------- #
+
+
+def _swapped(dtype):
+    """``dtype`` in the byte order this host does not use (a non-native dtype)."""
+    return np.dtype(dtype).newbyteorder("S")
 
 
 def _frame(values, dtype=None):
@@ -53,7 +59,7 @@ TO_NUMERIC = "Convert it first, for example pd.to_numeric(data['y'])."
 
 def _missing_error(count, marker, owner="Est"):
     return re.escape(
-        f"{owner}: outcome column 'y' has {count} missing or infinite value(s), "
+        f"{owner}: outcome column 'y' has {count} missing or non-finite value(s), "
         f"such as {marker!r}. They are refused; drop or fix those rows before fitting"
     )
 
@@ -296,6 +302,26 @@ DOCUMENTED = {
 
 def test_roster_is_documented():
     assert {c.__name__ for c in ROSTER} == DOCUMENTED
+
+
+# IC-03 exemption: these estimators document their handling of missing outcomes in
+# REGISTRY.md, so the boundary passes missing values on (infinite values are refused
+# everywhere). All but ChainedDiD warn when they use it: ChainedDiD reads a missing
+# outcome as an unobserved unit-date, which is its method, and handles it exactly.
+EXEMPT = {
+    "CallawaySantAnna",
+    "ChainedDiD",
+    "ChangesInChanges",
+    "DMLDiD",
+    "LPDiD",
+    "RDPlot",
+    "RegressionDiscontinuity",
+    "TROP",
+}
+
+
+def test_exempt_estimators_are_on_the_roster():
+    assert EXEMPT <= DOCUMENTED
 
 
 # --------------------------------------------------------------------------- #
@@ -714,6 +740,118 @@ def test_every_roster_fit_calls_the_boundary(name, label, ctor, data, kw, monkey
     assert len(calls) == 1, calls
     assert calls[0]["owner"] == name
     assert calls[0]["outcome"] == _outcome_column(kw)
+    expected = "unobserved" if name in EXEMPT else "refuse"
+    assert calls[0].get("missing_outcome", "refuse") == expected
+
+
+# --------------------------------------------------------------------------- #
+# IC-03: non-finite outcomes
+# --------------------------------------------------------------------------- #
+
+
+def _row(data, kw, where):
+    """Index of one row: a treated post-period row, or a control row."""
+    if "running" in kw:
+        side = data[kw["running"]] >= 0
+        return data.index[side if where == "treated" else ~side][0]
+    if "first_treat" in kw:
+        ft, tm = data[kw["first_treat"]], data[kw["time"]]
+        mask = (ft > 0) & (tm >= ft) if where == "treated" else ft == 0
+    else:
+        if "formula" in kw:
+            treat = kw["formula"].split("~")[1].split("*")[0].strip()
+        else:
+            treat = kw.get("treatment") or kw.get("group") or kw.get("dose")
+        mask = data[treat] > 0 if where == "treated" else data[treat] == 0
+        if "post" in kw and where == "treated":
+            mask &= data[kw["post"]] > 0
+    return data.index[mask][0]
+
+
+def _with_outcome_at(data, kw, where, value):
+    col = _outcome_column(kw)
+    out = data.copy()
+    out[col] = out[col].astype("float64")
+    out.loc[_row(out, kw, where), col] = value
+    return out
+
+
+REFUSING = [e for e in ENTRIES if e.values[0] not in EXEMPT]
+EXEMPTED = [e for e in ENTRIES if e.values[0] in EXEMPT]
+WARNING = [e for e in EXEMPTED if e.values[0] != "ChainedDiD"]
+
+
+@pytest.mark.parametrize("marker", [np.nan, np.inf])
+@pytest.mark.parametrize("name, label, ctor, data, kw", REFUSING)
+def test_ic03_refusing_estimators_refuse_nan_and_inf(name, label, ctor, data, kw, marker):
+    col = _outcome_column(kw)
+    bad = _with_outcome_at(data, kw, "treated", marker)
+    msg = f"{name}: outcome column '{col}' has 1 missing or non-finite value(s)"
+    with pytest.raises(ValueError, match=re.escape(msg)):
+        _fit(name, ctor, bad, kw)
+
+
+@pytest.mark.parametrize("marker", [np.inf, -np.inf])
+@pytest.mark.parametrize("name, label, ctor, data, kw", EXEMPTED)
+def test_ic03_exempt_estimators_refuse_inf(name, label, ctor, data, kw, marker):
+    col = _outcome_column(kw)
+    bad = _with_outcome_at(data, kw, "treated", marker)
+    msg = (
+        f"{name}: outcome column '{col}' has 1 non-finite value(s) (+/-inf), "
+        f"such as {marker!r}. {name} accepts missing values (NaN) but refuses infinite ones"
+    )
+    with pytest.raises(ValueError, match=re.escape(msg)):
+        _fit(name, ctor, bad, kw)
+
+
+def _warns_about_missing(name, ctor, data, kw):
+    col = _outcome_column(kw)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        result = getattr(diff_diff, name)(**ctor).fit(data, **kw)
+    assert result is not None
+    texts = [str(w.message) for w in caught if issubclass(w.category, UserWarning)]
+    assert any("missing" in t and f"'{col}'" in t for t in texts), texts
+
+
+@pytest.mark.parametrize("where", ["treated", "control"])
+@pytest.mark.parametrize("name, label, ctor, data, kw", WARNING)
+def test_ic03_exempt_nan_warns(name, label, ctor, data, kw, where):
+    _warns_about_missing(name, ctor, _with_outcome_at(data, kw, where, np.nan), kw)
+
+
+@pytest.mark.parametrize("where", ["treated", "control"])
+def test_ic03_chained_did_reads_missing_as_unobserved(where):
+    # A missing outcome is an unobserved unit-date: the fit equals the fit on the
+    # panel without that row, and the unit keeps its other dates.
+    label, ctor, data, kw = RECIPES["ChainedDiD"][0]
+    row = _row(data, kw, where)
+    with_nan = _fit("ChainedDiD", ctor, _with_outcome_at(data, kw, where, np.nan), kw)
+    without = _fit("ChainedDiD", ctor, data.drop(index=row), kw)
+    assert with_nan.n_obs == without.n_obs == len(data) - 1
+    got, want = _extract(with_nan), _extract(without)
+    assert got.keys() == want.keys()
+    for key in want:
+        np.testing.assert_allclose(got[key], want[key], rtol=1e-14, equal_nan=True)
+
+
+@pytest.mark.parametrize("method", ["local", "global"])
+def test_ic03_trop_control_only_nan_warns(method):
+    label, ctor, data, kw = RECIPES["TROP"][0]
+    bad = _with_outcome_at(data, kw, "control", np.nan)
+    route = {"method": method}
+    if method == "global":  # the recipe's 0.5 decay leaves no weight on this panel
+        route.update(lambda_time_grid=[0.0], lambda_unit_grid=[0.0])
+    _warns_about_missing("TROP", {**ctor, **route}, bad, kw)
+
+
+@pytest.mark.parametrize("route", [{"panel": False}, {"allow_unbalanced_panel": True}])
+def test_ic03_callaway_santanna_routes_warn(route):
+    label, ctor, data, kw = RECIPES["CallawaySantAnna"][0]
+    if route.get("panel") is False:  # repeated cross-sections: one row per unit ID
+        data = data.assign(**{kw["unit"]: np.arange(len(data))})
+    bad = _with_outcome_at(data, kw, "control", np.nan)
+    _warns_about_missing("CallawaySantAnna", {**ctor, **route}, bad, kw)
 
 
 # --------------------------------------------------------------------------- #
@@ -842,17 +980,19 @@ class TestWrapperDtypes:
         with pytest.raises(ValueError, match=_missing_error(1, np.nan)):
             check_inputs(_frame([1.0, np.nan, 2.0], dtype), owner="Est", outcome="y")
 
-    def test_float64_column_with_nan_is_passed_on_unchanged(self):
-        # IC-03 (refusing a float64 NaN) is a later slice.
-        df = _frame([1.0, np.nan, 2.0], "float64")
-        assert check_inputs(df, owner="Est", outcome="y") is df
+    @pytest.mark.parametrize("marker", [np.nan, np.inf, -np.inf])
+    def test_float64_column_with_nan_or_inf_is_refused(self, marker):
+        # IC-03: a native float64 column is checked too.
+        df = _frame([1.0, marker, 2.0], "float64")
+        with pytest.raises(ValueError, match=_missing_error(1, marker)):
+            check_inputs(df, owner="Est", outcome="y")
 
     @pytest.mark.parametrize("name", ["CallawaySantAnna", "ImputationDiD", "LPDiD", "TROP"])
     @pytest.mark.parametrize(
         "form",
         ["Int64", "object", "sparse", "object-nan", "sparse-nan", "object-inf", "Float64-inf"],
     )
-    def test_missing_markers_refused_by_public_fit(self, name, form):
+    def test_missing_markers_through_public_fit(self, name, form):
         label, ctor, data, kw = RECIPES[name][0]
         col = _outcome_column(kw)
         y = data[col].astype(int)
@@ -879,6 +1019,17 @@ class TestWrapperDtypes:
             dense = y.astype(object)
             dense.iloc[:3] = pd.NA
             bad = pd.arrays.SparseArray(dense.to_numpy(), dtype=pd.SparseDtype("float64", pd.NA))
+        if name in EXEMPT and "inf" not in form:
+            # IC-03 exemption: the missing values reach the fit as NaN, so it equals
+            # the fit on a float64 column with NaN in the same rows.
+            ref = y.astype(float)
+            ref.iloc[:3] = np.nan
+            got = _extract(_fit(name, ctor, data.assign(**{col: bad}), kw))
+            want = _extract(_fit(name, ctor, data.assign(**{col: ref}), kw))
+            assert got.keys() == want.keys()
+            for key in want:
+                np.testing.assert_allclose(got[key], want[key], rtol=1e-14, equal_nan=True)
+            return
         with pytest.raises(ValueError, match=re.escape(f"{name}: outcome column '{col}' has")):
             _fit(name, ctor, data.assign(**{col: bad}), kw)
 
@@ -1109,7 +1260,7 @@ class TestEncodedArrowAndByteOrder:
         with pytest.raises(TypeError, match=_dtype_error(series.dtype, self.DECODE_FIRST)):
             check_inputs(pd.DataFrame({"y": series}), owner="Est", outcome="y")
 
-    @pytest.mark.parametrize("dtype", [">i8", ">u8", "<i8", "<u8"])
+    @pytest.mark.parametrize("dtype", [_swapped("i8"), _swapped("u8"), "i8", "u8"])
     def test_non_native_64bit_integers_keep_the_exactness_check(self, dtype):
         df = pd.DataFrame({"y": np.array([0, 2**53], dtype=dtype)})
         out = check_inputs(df, owner="Est", outcome="y")
@@ -1118,7 +1269,7 @@ class TestEncodedArrowAndByteOrder:
         with pytest.raises(ValueError, match=_exact_error(repr(2**53 + 1))):
             check_inputs(bad, owner="Est", outcome="y")
 
-    @pytest.mark.parametrize("dtype", [">i8", ">u8", "<i8", "<u8"])
+    @pytest.mark.parametrize("dtype", [_swapped("i8"), _swapped("u8"), "i8", "u8"])
     def test_non_native_sparse_integers_keep_the_exactness_check(self, dtype):
         ok = pd.arrays.SparseArray(np.array([0, 1, 2**53], dtype=dtype), fill_value=0)
         out = check_inputs(pd.DataFrame({"y": ok}), owner="Est", outcome="y")
@@ -1127,7 +1278,7 @@ class TestEncodedArrowAndByteOrder:
         with pytest.raises(ValueError, match=_exact_error(repr(2**53 + 1))):
             check_inputs(pd.DataFrame({"y": bad}), owner="Est", outcome="y")
 
-    @pytest.mark.parametrize("dtype", [">i2", ">u4", ">f4", ">f2"])
+    @pytest.mark.parametrize("dtype", [_swapped(d) for d in ("i2", "u4", "f4", "f2")])
     def test_non_native_narrow_dtypes_convert(self, dtype):
         df = pd.DataFrame({"y": np.array([0, 3], dtype=dtype)}, index=[5, 7])
         out = check_inputs(df, owner="Est", outcome="y")
@@ -1136,7 +1287,7 @@ class TestEncodedArrowAndByteOrder:
         np.testing.assert_array_equal(out["y"].to_numpy(), [0.0, 3.0])
 
     def test_non_native_float32_nan_is_refused_like_native(self):
-        df = pd.DataFrame({"y": np.array([1.0, np.nan], dtype=">f4")})
+        df = pd.DataFrame({"y": np.array([1.0, np.nan], dtype=_swapped("f4"))})
         with pytest.raises(ValueError, match=_missing_error(1, float("nan"))):
             check_inputs(df, owner="Est", outcome="y")
 
@@ -1166,20 +1317,19 @@ class TestEncodedArrowAndByteOrder:
             np.testing.assert_array_equal(got[key], expected[key], err_msg=key)
 
     def test_big_endian_float64_is_made_native(self):
-        df = pd.DataFrame({"y": np.array([1.0, 2.0], dtype=">f8")})
+        df = pd.DataFrame({"y": np.array([1.0, 2.0], dtype=_swapped("f8"))})
         out = check_inputs(df, owner="Est", outcome="y")
         assert out["y"].to_numpy().dtype.type is np.float64
         assert out["y"].dtype.isnative
         np.testing.assert_array_equal(out["y"].to_numpy(), [1.0, 2.0])
-        assert df["y"].dtype == np.dtype(">f8")  # caller untouched
+        assert df["y"].dtype == _swapped("f8")  # caller untouched
 
     @pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf])
-    @pytest.mark.parametrize("order", [">", "S-longdouble", "=-longdouble"])
+    @pytest.mark.parametrize("order", ["S", "S-longdouble", "=-longdouble"])
     def test_non_native_64bit_float_refuses_non_finite(self, order, bad):
-        # Only a native float64 column passes NaN/inf on (IC-03 governs it); a
-        # 64-bit float that needs converting is refused like any other.
-        if order == ">":
-            dtype = np.dtype(">f8")
+        # A 64-bit float that needs converting is refused like a native one (IC-03).
+        if order == "S":
+            dtype = _swapped("f8")
         else:
             dtype = np.dtype(np.longdouble).newbyteorder(order.split("-")[0])
         df = pd.DataFrame({"y": np.array([1.0, bad], dtype=dtype)})
@@ -1198,7 +1348,7 @@ class TestEncodedArrowAndByteOrder:
                 rows.append({"unit": u, "time": t, "first_treat": 3 if u < 2 else 0, "y": y})
         df = pd.DataFrame(rows)
         kw = dict(outcome="y", unit="unit", time="time", first_treat="first_treat")
-        swapped = df.assign(y=df["y"].to_numpy().astype(">f8"))
+        swapped = df.assign(y=df["y"].to_numpy().astype(_swapped("f8")))
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             full = diff_diff.ImputationDiD().fit(swapped, **kw).att
@@ -1207,29 +1357,33 @@ class TestEncodedArrowAndByteOrder:
         y[(df["unit"] == 0).to_numpy() & (df["time"] == 3).to_numpy()] = bad
         match = _missing_error(1, np.float64(bad).item(), owner="ImputationDiD")
         with pytest.raises(ValueError, match=match):
-            diff_diff.ImputationDiD().fit(df.assign(y=y.astype(">f8")), **kw)
+            diff_diff.ImputationDiD().fit(df.assign(y=y.astype(_swapped("f8"))), **kw)
 
     @pytest.mark.parametrize("name", ["ImputationDiD", "SunAbraham", "TwoWayFixedEffects"])
     def test_big_endian_outcome_matches_native_in_public_fit(self, name):
         label, ctor, data, kw = RECIPES[name][0]
         col = _outcome_column(kw)
         expected = _extract(_fit(name, ctor, data.assign(**{col: data[col].astype(float)}), kw))
-        swapped = data.assign(**{col: data[col].to_numpy().astype(">f8")})
+        swapped = data.assign(**{col: data[col].to_numpy().astype(_swapped("f8"))})
         got = _extract(_fit(name, ctor, swapped, kw))
         assert got.keys() == expected.keys()
         for key in expected:
             np.testing.assert_array_equal(got[key], expected[key], err_msg=key)
 
-    def test_rd_nan_dropped_for_native_refused_for_big_endian(self):
+    def test_rd_nan_dropped_alike_for_native_and_non_native(self):
+        # RD is IC-03-exempt: a missing outcome is dropped with a warning whatever
+        # the byte order of the column.
         label, ctor, data, kw = RECIPES["RegressionDiscontinuity"][0]
         native = data.assign(y=data["y"].astype(float))
         native.loc[native.index[0], "y"] = np.nan
-        with pytest.warns(UserWarning, match="Dropping 1 row"):
-            diff_diff.RegressionDiscontinuity(**ctor).fit(native, **kw)
-        swapped = native.assign(y=native["y"].to_numpy().astype(">f8"))
-        match = _missing_error(1, float("nan"), owner="RegressionDiscontinuity")
-        with pytest.raises(ValueError, match=match):
-            diff_diff.RegressionDiscontinuity(**ctor).fit(swapped, **kw)
+        swapped = native.assign(y=native["y"].to_numpy().astype(_swapped("f8")))
+        fits = []
+        for frame in (native, swapped):
+            with pytest.warns(UserWarning, match="Dropping 1 row"):
+                fits.append(_extract(diff_diff.RegressionDiscontinuity(**ctor).fit(frame, **kw)))
+        assert fits[0].keys() == fits[1].keys()
+        for key in fits[0]:
+            np.testing.assert_array_equal(fits[1][key], fits[0][key], err_msg=key)
 
     def test_huge_fraction_is_named_without_repr(self):
         value = Fraction(10**5000, 3)
@@ -1246,7 +1400,7 @@ class TestEncodedArrowAndByteOrder:
 class TestMissingOutcomeUnobserved:
     @pytest.mark.parametrize("dtype", ["Float64", "Int64"])
     def test_default_refuses_nullable_missing(self, dtype):
-        with pytest.raises(ValueError, match="missing or infinite"):
+        with pytest.raises(ValueError, match="missing or non-finite"):
             check_inputs(_frame([1, None, 3], dtype), owner="Est", outcome="y")
 
     @pytest.mark.parametrize("dtype", ["Float64", "Int64", object])
@@ -1262,7 +1416,7 @@ class TestMissingOutcomeUnobserved:
     @pytest.mark.parametrize("bad", [np.inf, -np.inf])
     @pytest.mark.parametrize("dtype", ["Float64", object])
     def test_unobserved_still_refuses_converted_infinity(self, bad, dtype):
-        with pytest.raises(ValueError, match="missing or infinite"):
+        with pytest.raises(ValueError, match="refuses infinite ones"):
             check_inputs(
                 _frame([1.0, bad, None], dtype),
                 owner="Est",
@@ -1270,11 +1424,540 @@ class TestMissingOutcomeUnobserved:
                 missing_outcome="unobserved",
             )
 
+    def test_native_float64_with_nan_passes_unchanged(self):
+        df = _frame([1.0, np.nan, 3.0], "float64")
+        assert check_inputs(df, owner="Est", outcome="y", missing_outcome="unobserved") is df
+
     @pytest.mark.parametrize("mode", ["refuse", "unobserved"])
-    def test_native_float64_passes_unchanged(self, mode):
+    def test_native_float64_infinity_is_refused(self, mode):
         df = _frame([1.0, np.nan, np.inf], "float64")
-        assert check_inputs(df, owner="Est", outcome="y", missing_outcome=mode) is df
+        with pytest.raises(ValueError, match="'y' has"):
+            check_inputs(df, owner="Est", outcome="y", missing_outcome=mode)
 
     def test_unknown_mode_is_refused(self):
         with pytest.raises(ValueError, match="missing_outcome"):
             check_inputs(_frame([1.0], "float64"), owner="Est", outcome="y", missing_outcome="x")
+
+
+class TestDCDHZeroWeightRows:
+    """dCDH's SurveyDesign.subpopulation() contract: a zero-weight row is out of
+    sample, so a missing outcome there is not refused (an infinite one is)."""
+
+    def _fit(self, value, weight):
+        label, ctor, data, kw = RECIPES["ChaisemartinDHaultfoeuille"][0]
+        df = data.assign(outcome=data["outcome"].astype(float), pw=1.0)
+        extra = df.iloc[[0]].assign(outcome=value, pw=weight)
+        df = pd.concat([df, extra], ignore_index=True)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return diff_diff.ChaisemartinDHaultfoeuille(**ctor).fit(
+                df, survey_design=diff_diff.SurveyDesign(weights="pw"), **kw
+            )
+
+    def test_missing_outcome_on_a_zero_weight_row_is_accepted(self):
+        assert np.isfinite(self._fit(np.nan, 0.0).att)
+
+    def test_missing_outcome_on_a_positive_weight_row_is_refused(self):
+        msg = "ChaisemartinDHaultfoeuille: outcome column 'outcome' has 1 missing"
+        with pytest.raises(ValueError, match=re.escape(msg)):
+            self._fit(np.nan, 1.0)
+
+    @pytest.mark.parametrize("value", [np.inf, -np.inf])
+    def test_infinite_outcome_on_a_zero_weight_row_is_refused(self, value):
+        msg = "ChaisemartinDHaultfoeuille: outcome column 'outcome' has 1 missing or non-finite"
+        with pytest.raises(ValueError, match=re.escape(msg)):
+            self._fit(value, 0.0)
+
+
+def _trop_panel(missing_controls_at_last=None):
+    """3 treated units (treated from period 3) and 5 controls over 5 periods."""
+    rng = np.random.default_rng(0)
+    rows = []
+    for u in range(8):
+        for t in range(5):
+            d = int(u < 3 and t >= 3)
+            rows.append(dict(unit=u, time=t, treated=d, outcome=u + t + rng.normal() + 4 * d))
+    df = pd.DataFrame(rows)
+    if missing_controls_at_last is not None:
+        rows_out = (df["unit"].isin(missing_controls_at_last)) & (df["time"] == 4)
+        df.loc[rows_out, "outcome"] = np.nan
+    return df
+
+
+TROP_UNIFORM = dict(
+    lambda_time_grid=[0.0], lambda_unit_grid=[0.0], lambda_nn_grid=[0.0], n_bootstrap=20, seed=0
+)
+TROP_KW = dict(outcome="outcome", treatment="treated", unit="unit", time="time")
+
+
+@pytest.mark.parametrize("method", ["local", "global"])
+def test_trop_missing_treatment_is_refused_before_the_ic03_count(method):
+    # A missing outcome on a row whose nullable treatment is also missing: the fit
+    # reports the missing treatment, not a TypeError from the IC-03 warning's count.
+    label, ctor, data, kw = RECIPES["TROP"][0]
+    bad = data.copy()
+    bad[kw["outcome"]] = bad[kw["outcome"]].astype("float64")
+    bad[kw["treatment"]] = bad[kw["treatment"]].astype("Int64")
+    row = bad.index[0]
+    bad.loc[row, kw["outcome"]] = np.nan
+    bad.loc[row, kw["treatment"]] = pd.NA
+    with pytest.raises(ValueError, match="have missing treatment values"):
+        _fit("TROP", {**ctor, "method": method}, bad, kw)
+
+
+class TestTROPMissingControlSupport:
+    """IC-03: a period with no observed control outcome identifies no effect."""
+
+    @pytest.mark.parametrize("method", ["local", "global"])
+    def test_period_without_observed_controls_gets_no_effect(self, method):
+        df = _trop_panel(missing_controls_at_last=[3, 4, 5, 6, 7])
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = diff_diff.TROP(method=method, **TROP_UNIFORM).fit(df, **TROP_KW)
+        last = [v for (u, t), v in res.treatment_effects.items() if t == 4]
+        rest = [v for (u, t), v in res.treatment_effects.items() if t == 3]
+        assert len(last) == 3 and all(np.isnan(v) for v in last)
+        assert len(rest) == 3 and all(np.isfinite(v) for v in rest)
+        assert np.isclose(res.att, np.mean(rest))
+        texts = [str(w.message) for w in caught]
+        assert any("Only 3 of 6 treated" in t for t in texts), texts
+
+    @pytest.mark.parametrize("case", ["missing-outcome", "zero-kernel-weight"])
+    @pytest.mark.parametrize("method", ["local", "global"])
+    def test_losable_support_skips_the_unguarded_rust_bootstrap(self, method, case, monkeypatch):
+        # The Rust refits lack the control-support guard, so a resample that drops
+        # the only observed control at period 4 would be fitted unguarded.
+        import diff_diff.trop_global as trop_global
+        import diff_diff.trop_local as trop_local
+
+        calls = []
+
+        def record(*args, **kwargs):
+            # Recorded, not raised: the bootstrap catches exceptions from Rust and
+            # falls back to Python, which would hide a raise here.
+            calls.append(1)
+            raise RuntimeError("Rust bootstrap called on an outcome with missing cells")
+
+        monkeypatch.setattr(trop_local, "_rust_bootstrap_trop_variance", record)
+        monkeypatch.setattr(trop_global, "_rust_bootstrap_trop_variance_global", record)
+        monkeypatch.setattr(trop_local, "HAS_RUST_BACKEND", True)
+        monkeypatch.setattr(trop_global, "HAS_RUST_BACKEND", True)
+        if case == "missing-outcome":
+            df = _trop_panel(missing_controls_at_last=[4, 5, 6, 7])
+            ctor = TROP_UNIFORM
+        else:
+            # Fully observed, but four controls sit so far from the treated units
+            # that their kernel weight underflows to 0: a resample that drops the
+            # fifth control leaves the treated cells with no weighted support.
+            df = _trop_panel()
+            df.loc[df["unit"].isin([4, 5, 6, 7]), "outcome"] += 160
+            ctor = {**TROP_UNIFORM, "lambda_unit_grid": [5.0], "lambda_nn_grid": [np.inf]}
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = diff_diff.TROP(method=method, **ctor).fit(df, **TROP_KW)
+        assert calls == []
+        assert np.isfinite(res.att) and np.isfinite(res.se)
+        if case == "zero-kernel-weight":
+            # 9 of the 20 draws drop the only positively-weighted control; the
+            # guarded refits count them as failures and say so.
+            texts = [str(w.message) for w in caught]
+            assert any("Only 11/20 bootstrap iterations succeeded" in m for m in texts), texts
+            np.testing.assert_allclose(res.se, 0.545, atol=5e-4)
+
+    @pytest.mark.parametrize("method", ["local", "global"])
+    @pytest.mark.parametrize("panel", ["missing-pre-periods", "complete"])
+    def test_zero_weight_on_every_estimable_cell_gives_nan_att(self, method, panel):
+        # missing-pre-periods: two treated units have no observed pre-period
+        # outcome, so only unit 2's cells are estimable, and unit 2 has zero weight.
+        # complete: every treated cell is estimable, and every treated unit has
+        # zero weight. Either way no survey mass is left for the ATT.
+        df = _trop_panel()
+        if panel == "missing-pre-periods":
+            df.loc[df["unit"].isin([0, 1]) & (df["time"] < 3), "outcome"] = np.nan
+            df["w"] = np.where(df["unit"] == 2, 0.0, 1.0)
+        else:
+            df["w"] = np.where(df["unit"].isin([0, 1, 2]), 0.0, 1.0)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = diff_diff.TROP(method=method, **{**TROP_UNIFORM, "n_bootstrap": 5}).fit(
+                df, survey_design=diff_diff.SurveyDesign(weights="w"), **TROP_KW
+            )
+        texts = [str(w.message) for w in caught]
+        assert any("have zero total survey weight" in t for t in texts), texts
+        assert np.isnan(res.att)
+        assert_nan_inference(
+            {"se": res.se, "t_stat": res.t_stat, "p_value": res.p_value, "conf_int": res.conf_int}
+        )
+
+
+def test_trop_global_zero_mass_withholds_inference_even_if_draws_recover():
+    # Full sample: the only estimable treated cells carry zero survey weight, so
+    # there is no ATT. Resamples can restore weighted support, but an SE for an
+    # undefined ATT would be meaningless: all inference must be NaN.
+    rng = np.random.default_rng(0)
+    offsets = [(0, 1), (0, 1), (250, 1), (0, 0), (83.333, 0), (166.667, 0), (250, 0), (84, 0)]
+    rows = []
+    for u, (off, tr) in enumerate(offsets):
+        for t in range(5):
+            d = int(tr and t >= 3)
+            rows.append(
+                dict(unit=u, time=t, treated=d, outcome=off + t + 4 * d + rng.normal(0, 0.25))
+            )
+    df = pd.DataFrame(rows)
+    df["w"] = np.where(df["unit"] < 2, 0.0, 1.0)
+    ctor = dict(
+        method="global",
+        lambda_time_grid=[0.0],
+        lambda_unit_grid=[5.0],
+        lambda_nn_grid=[np.inf],
+        n_bootstrap=20,
+        seed=0,
+    )
+    with pytest.warns(UserWarning, match="zero total survey weight"):
+        res = diff_diff.TROP(**ctor).fit(
+            df, survey_design=diff_diff.SurveyDesign(weights="w"), **TROP_KW
+        )
+    assert np.isnan(res.att)
+    assert_nan_inference(
+        {"se": res.se, "t_stat": res.t_stat, "p_value": res.p_value, "conf_int": res.conf_int}
+    )
+
+
+@pytest.mark.parametrize("method", ["local", "global"])
+def test_trop_rao_wu_draw_with_zero_estimable_mass_is_a_failed_draw(method):
+    # Only unit 2's cells are estimable (units 0 and 1 have no observed
+    # pre-period outcome); a Rao-Wu draw that gives unit 2's PSU zero weight
+    # leaves no mass and must be counted as a failure, not crash or enter the SE.
+    df = _trop_panel()
+    df.loc[df["unit"].isin([0, 1]) & (df["time"] < 3), "outcome"] = np.nan
+    df["w"] = 1.0
+    df["psu"] = df["unit"]
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        res = diff_diff.TROP(method=method, **TROP_UNIFORM).fit(
+            df, survey_design=diff_diff.SurveyDesign(weights="w", psu="psu"), **TROP_KW
+        )
+    assert np.isfinite(res.att) and np.isfinite(res.se)
+    texts = [str(w.message) for w in caught]
+    assert any("Only 12/20 bootstrap iterations succeeded" in m for m in texts), texts
+
+
+@pytest.mark.parametrize("method", ["local", "global"])
+def test_trop_bootstrap_draw_keeps_the_full_calendar(monkeypatch, method):
+    # Period 3 is observed only for treated unit T0 and control Cz. Both draws
+    # leave them out, so a draw has no period-3 row. The refit must keep the full
+    # calendar: rebuilt from the draw, global TROP counted period 2 as post and
+    # dropped period 1 from the unit distances (draws 18.9994 and 19, SE 0.0004).
+    rows = []
+
+    def add(u, ys, treat_from):
+        for t, y in enumerate(ys):
+            if y is not None:
+                d = int(treat_from is not None and t >= treat_from)
+                rows.append(dict(unit=u, time=t, outcome=float(y), treated=d))
+
+    add("T0", [0, 0, 14, 15], 2)
+    add("T1", [0, 0, 14, None], 2)
+    for k in range(2):
+        add(f"Ca{k}", [0, 10, 0, None], None)
+        add(f"Cb{k}", [10, 0, 20, None], None)
+    add("Cz", [5, 5, 5, 5], None)
+    df = pd.DataFrame(rows)
+    # Controls sort as Ca0, Ca1, Cb0, Cb1, Cz; treated as T0, T1.
+    draws = (np.array([[0, 1, 2, 3, 0], [0, 1, 0, 1, 0]]), np.array([[1, 1], [1, 1]]))
+    module = diff_diff.trop_global if method == "global" else diff_diff.trop_local
+    monkeypatch.setattr(module, "stratified_bootstrap_indices", lambda *a: draws)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        res = diff_diff.TROP(
+            method=method,
+            lambda_time_grid=[0.0],
+            lambda_unit_grid=[1.0],
+            lambda_nn_grid=[np.inf],
+            n_bootstrap=2,
+            seed=0,
+        ).fit(df, outcome="outcome", treatment="treated", unit="unit", time="time")
+    np.testing.assert_allclose(np.sort(res.bootstrap_distribution), [11.0, 19.0], atol=1e-5)
+    np.testing.assert_allclose(res.se, 8.0 / np.sqrt(2.0), atol=1e-5)
+
+
+@pytest.mark.parametrize("lambda_nn", [np.inf, 0.1])
+@pytest.mark.parametrize("method", ["local", "global"])
+def test_trop_missing_treated_outcome_keeps_the_rust_bootstrap(monkeypatch, method, lambda_nn):
+    # A missing treated outcome removes no control cell, so a resample cannot lose
+    # support through it: the Rust bootstrap still runs, and matches the guarded
+    # Python refits draw for draw.
+    import diff_diff.trop_global as trop_global
+    import diff_diff.trop_local as trop_local
+
+    module = trop_local if method == "local" else trop_global
+    if not module.HAS_RUST_BACKEND:
+        pytest.skip("Rust backend not built")
+    name = "_rust_bootstrap_trop_variance" + ("" if method == "local" else "_global")
+    rust = getattr(module, name)
+    rng = np.random.default_rng(0)
+    rows = []
+    for u in range(10):
+        for t in range(6):
+            d = int(u < 3 and t >= 4)
+            y = u * 0.3 + t + 2 * d + rng.normal(0, 0.5)
+            rows.append(dict(unit=u, time=t, outcome=y, treated=d))
+    df = pd.DataFrame(rows)
+    df.loc[(df["unit"] == 0) & (df["time"] == 5), "outcome"] = np.nan
+    ctor = dict(
+        method=method,
+        n_bootstrap=40,
+        seed=3,
+        lambda_time_grid=[0.5],
+        lambda_unit_grid=[0.5],
+        lambda_nn_grid=[lambda_nn],
+    )
+    kw = dict(outcome="outcome", treatment="treated", unit="unit", time="time")
+
+    def fit():
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return diff_diff.TROP(**ctor).fit(df, **kw)
+
+    calls = []
+
+    def spy(*args, **kwargs):
+        calls.append(1)
+        return rust(*args, **kwargs)
+
+    monkeypatch.setattr(module, name, spy)
+    via_rust = fit()
+    assert calls == [1]
+    monkeypatch.setattr(module, "HAS_RUST_BACKEND", False)
+    via_python = fit()
+    assert via_rust.att == via_python.att
+    np.testing.assert_allclose(
+        np.sort(via_rust.bootstrap_distribution),
+        np.sort(via_python.bootstrap_distribution),
+        rtol=1e-10,
+    )
+    np.testing.assert_allclose(via_rust.se, via_python.se, rtol=1e-10)
+
+
+@pytest.mark.parametrize("method", ["local", "global"])
+def test_trop_weighted_draw_with_no_observed_treated_mass_is_a_failed_draw(monkeypatch, method):
+    # Treated effects 2, 3, 4, 8 with survey weights 0, 1.2, 1.2, 1.2, and unit 1's
+    # post outcome missing. The draw [0, 0, 1, 1] observes only unit 0, which has
+    # zero weight, so its ATT is undefined; it must fail, not enter the SE as NaN.
+    effects = [2, 3, 4, 8]
+    rows = []
+    for u in range(8):
+        treated = u < 4
+        for t in range(4):
+            d = int(treated and t == 3)
+            w = (0.0 if u == 0 else 1.2) if treated else 1.0
+            y = 0.5 * u + t + (effects[u] if d else 0)
+            rows.append(dict(unit=u, time=t, outcome=y, treated=d, w=w))
+    df = pd.DataFrame(rows).astype({"outcome": "Float64"})
+    df.loc[(df["unit"] == 1) & (df["time"] == 3), "outcome"] = pd.NA
+    draws = (np.tile(np.arange(4), (3, 1)), np.array([[0, 0, 1, 1], [2, 2, 2, 2], [3, 3, 3, 3]]))
+    module = diff_diff.trop_global if method == "global" else diff_diff.trop_local
+    monkeypatch.setattr(module, "stratified_bootstrap_indices", lambda *a: draws)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        res = diff_diff.TROP(
+            method=method,
+            lambda_time_grid=[0.0],
+            lambda_unit_grid=[0.0],
+            lambda_nn_grid=[np.inf],
+            n_bootstrap=3,
+            seed=0,
+        ).fit(
+            df,
+            outcome="outcome",
+            treatment="treated",
+            unit="unit",
+            time="time",
+            survey_design=diff_diff.SurveyDesign(weights="w"),
+        )
+    np.testing.assert_allclose(np.sort(res.bootstrap_distribution), [4.0, 8.0], atol=1e-5)
+    np.testing.assert_allclose(res.se, 4.0 / np.sqrt(2.0), atol=1e-5)
+    texts = [str(w.message) for w in caught]
+    assert any("Only 2/3 bootstrap iterations succeeded" in t for t in texts), texts
+
+
+@pytest.mark.parametrize("ids", [[0, 1, 2, 3], [0, 1, 2**63, 2**63 + 1]])
+@pytest.mark.parametrize("method", ["local", "global"])
+def test_trop_bootstrap_keeps_large_uint64_unit_ids_distinct(monkeypatch, method, ids):
+    # Treated IDs 0 and 1 alone would infer int64, controls above 2**63 uint64; a
+    # float64 cast of the pooled IDs would merge the two controls (IC-07). The
+    # missing final outcome routes a Rust-enabled fit to the Python refits.
+    rows = []
+    for k, u in enumerate(ids):
+        for t in range(4):
+            d = int(k < 2 and t >= 2)
+            y = 1.5 * k + t + (2.0 if k == 0 else 6.0) * d
+            rows.append(dict(unit=u, time=t, outcome=None if (k, t) == (0, 3) else y, treated=d))
+    df = pd.DataFrame(rows).astype({"unit": "uint64", "outcome": "float64"})
+    # Both draws keep both controls; one doubles treated unit 0 (effect 2), the
+    # other treated unit 1 (effect 6).
+    draws = (np.array([[0, 1], [0, 1]]), np.array([[0, 0], [1, 1]]))
+    module = diff_diff.trop_global if method == "global" else diff_diff.trop_local
+    monkeypatch.setattr(module, "stratified_bootstrap_indices", lambda *a: draws)
+    # The pools are combined in the Python refits; Rust would bypass them.
+    monkeypatch.setattr(module, "HAS_RUST_BACKEND", False)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        res = diff_diff.TROP(
+            method=method,
+            lambda_time_grid=[0.0],
+            lambda_unit_grid=[0.0],
+            lambda_nn_grid=[np.inf],
+            n_bootstrap=2,
+            seed=0,
+        ).fit(df, outcome="outcome", treatment="treated", unit="unit", time="time")
+    np.testing.assert_allclose(np.sort(res.bootstrap_distribution), [2.0, 6.0], atol=1e-5)
+    np.testing.assert_allclose(res.se, 4.0 / np.sqrt(2.0), atol=1e-5)
+
+
+@pytest.mark.parametrize("method", ["local", "global"])
+def test_trop_no_observed_treated_pre_period_gives_nan_not_an_error(method):
+    # Every treated pre-period outcome is missing: no unit has a distance to the
+    # treated trajectory, so no control carries weight and no treated cell is
+    # estimable. The fit returns NaN effects and inference with a warning.
+    df = _trop_panel()
+    df.loc[df["unit"].isin([0, 1]) & (df["time"] < 3), "outcome"] = np.nan
+    df.loc[df["unit"] == 2, "treated"] = 0
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        res = diff_diff.TROP(method=method, **TROP_UNIFORM).fit(df, **TROP_KW)
+    texts = [str(w.message) for w in caught]
+    assert any("estimable" in m for m in texts), texts
+    assert np.isnan(res.att)
+    assert all(np.isnan(v) for v in res.treatment_effects.values())
+    assert_nan_inference(
+        {"se": res.se, "t_stat": res.t_stat, "p_value": res.p_value, "conf_int": res.conf_int}
+    )
+
+
+def test_trop_global_tiny_positive_weights_still_refused_loudly():
+    # Complete panel, every control edge has a positive (underflowing) kernel
+    # weight: this is not an empty support graph, so the empty-support branch
+    # must not turn it into NaN effects with a survey-weight diagnosis. The
+    # solver's absolute weight floor still refuses it loudly, as on main
+    # (tracked in TODO.md; the fix should make this an ATT of 3).
+    rows = []
+    for u, (offset, treated) in enumerate([(0, 1), (100, 1), (0, 0), (100, 0)]):
+        for t in range(3):
+            d = int(treated and t == 2)
+            rows.append(dict(unit=u, time=t, outcome=float(offset + t + 3 * d), treated=d))
+    est = diff_diff.TROP(
+        method="global",
+        lambda_time_grid=[0.0],
+        lambda_unit_grid=[1.0],
+        lambda_nn_grid=[np.inf],
+        n_bootstrap=10,
+        seed=0,
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with pytest.raises(ValueError, match="All weights are zero"):
+            est.fit(pd.DataFrame(rows), **TROP_KW)
+
+
+def test_trop_global_support_check_matches_the_per_cell_rule():
+    from diff_diff.trop_global import _estimable_treated_cells
+    from diff_diff.trop_local import _treated_cell_is_estimable
+
+    rng = np.random.default_rng(1)
+    for _ in range(200):
+        n_t, n_u = rng.integers(2, 7, size=2)
+        Y = rng.normal(size=(n_t, n_u))
+        Y[rng.random((n_t, n_u)) < 0.3] = np.nan
+        D = (rng.random((n_t, n_u)) < 0.3).astype(float)
+        W = (rng.random((n_t, n_u)) > 0.2).astype(float)
+        cells = D == 1
+        fast = _estimable_treated_cells(D == 0, Y, W, cells)
+        slow = np.zeros_like(cells)
+        for t, i in zip(*np.nonzero(cells)):
+            slow[t, i] = _treated_cell_is_estimable(D == 0, Y, W, i, t)
+        np.testing.assert_array_equal(fast, slow)
+
+
+class TestCallawaySantAnnaMissingOutcomeRoutes:
+    def _rcs(self):
+        rng = np.random.default_rng(1)
+        n = 600
+        df = pd.DataFrame(
+            dict(
+                unit=np.arange(n),
+                period=rng.integers(1, 6, n),
+                first_treat=rng.choice([0, 3], n),
+                x=rng.normal(size=n),
+            )
+        )
+        effect = 2 * ((df.first_treat > 0) & (df.period >= df.first_treat))
+        df["y"] = df.x + df.period + effect + rng.normal(size=n)
+        victim = df.index[(df.first_treat == 3) & (df.period == 4)][0]
+        df.loc[victim, "y"] = np.nan
+        return df
+
+    @pytest.mark.parametrize("method", ["dr", "reg", "ipw"])
+    @pytest.mark.parametrize("covariates", [None, ["x"]])
+    def test_panel_false_missing_outcome_leaves_one_cell_unestimated(self, method, covariates):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            res = diff_diff.CallawaySantAnna(
+                panel=False, estimation_method=method, n_bootstrap=0
+            ).fit(
+                self._rcs(),
+                outcome="y",
+                unit="unit",
+                time="period",
+                first_treat="first_treat",
+                covariates=covariates,
+            )
+        skipped = {
+            k: v["skip_reason"] for k, v in res.group_time_effects.items() if v["skip_reason"]
+        }
+        assert skipped == {(3, 4): "non_finite_regression"}
+        assert np.isnan(res.group_time_effects[(3, 4)]["effect"])
+        assert np.isfinite(res.att)
+
+
+class TestSyntheticControlUnselectedUnits:
+    """IC-03 applies to the units the fit uses: the treated unit and the donors."""
+
+    def _panel(self):
+        rng = np.random.default_rng(0)
+        rows = []
+        for u in range(8):
+            for t in range(10):
+                d = int(u == 0 and t >= 7)
+                rows.append(dict(unit=u, period=t, d=d, y=0.3 * u + t + rng.normal() + 3 * d))
+        return pd.DataFrame(rows)
+
+    def _att(self, df, **kw):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return (
+                diff_diff.SyntheticControl(seed=0, n_starts=1)
+                .fit(df, outcome="y", treatment="d", unit="unit", time="period", **kw)
+                .att
+            )
+
+    def test_missing_outcome_outside_the_donor_pool_is_ignored(self):
+        df = self._panel()
+        pool = [1, 2, 3, 4, 5, 6]
+        bad = df.copy()
+        bad.loc[(bad["unit"] == 7) & (bad["period"] == 2), "y"] = np.nan
+        assert self._att(bad, donor_pool=pool) == self._att(df[df["unit"] != 7], donor_pool=pool)
+
+    def test_one_shot_donor_iterator_fits_like_its_list(self):
+        # The pool is read for the IC-03 mask and again for donor resolution.
+        df = self._panel()
+        pool = [1, 2, 3, 4, 5, 6]
+        assert self._att(df, donor_pool=iter(pool)) == self._att(df, donor_pool=pool)
+
+    @pytest.mark.parametrize("unit_with_nan", [0, 3])
+    def test_missing_outcome_on_a_used_unit_is_refused(self, unit_with_nan):
+        bad = self._panel()
+        bad.loc[(bad["unit"] == unit_with_nan) & (bad["period"] == 2), "y"] = np.nan
+        msg = "SyntheticControl: outcome column 'y' has 1 missing or non-finite value(s)"
+        with pytest.raises(ValueError, match=re.escape(msg)):
+            self._att(bad, donor_pool=[1, 2, 3, 4, 5, 6])

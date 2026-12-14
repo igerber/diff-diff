@@ -12,7 +12,7 @@ main TROP class definition.
 
 import logging
 import warnings
-from typing import Callable, List, Optional, Tuple
+from typing import Any, Callable, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -1323,6 +1323,8 @@ class TROPLocalMixin:
                 )
 
         # Python fallback: consume the same indices the Rust branch would have used.
+        # Each draw keeps the full sample's calendar.
+        full_periods = sorted(data[time].unique())
         bootstrap_estimates_list, nonconverg_tracker = _run_trop_bootstrap_loop(
             data,
             unit,
@@ -1343,6 +1345,7 @@ class TROPLocalMixin:
                 optimal_lambda,
                 survey_design=survey_design,
                 _nonconvergence_tracker=tracker,
+                all_periods=full_periods,
             ),
         )
 
@@ -1545,6 +1548,7 @@ class TROPLocalMixin:
         survey_design=None,
         unit_weight_arr: Optional[np.ndarray] = None,
         _nonconvergence_tracker: Optional[List[int]] = None,
+        all_periods: Optional[List[Any]] = None,
     ) -> float:
         """
         Fit model with fixed tuning parameters (for bootstrap).
@@ -1557,6 +1561,10 @@ class TROPLocalMixin:
         unit_weight_arr : np.ndarray, optional
             Pre-computed unit-level weights (e.g. Rao-Wu rescaled weights).
             When provided, overrides weights extracted from survey_design.
+        all_periods : list, optional
+            The full sample's period index. A bootstrap draw is reindexed on it,
+            so a draw with no row for some period keeps the original calendar
+            (and its time distances) instead of a shortened one.
         """
         lambda_time, lambda_unit, lambda_nn = fixed_lambda
 
@@ -1576,7 +1584,8 @@ class TROPLocalMixin:
 
         # Setup matrices
         all_units = sorted(data[unit].unique())
-        all_periods = sorted(data[time].unique())
+        if all_periods is None:
+            all_periods = sorted(data[time].unique())
 
         n_units = len(all_units)
         n_periods = len(all_periods)

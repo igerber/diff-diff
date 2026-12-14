@@ -23,18 +23,20 @@
   - A missing or infinite value (`NaN`, `+/-inf`, `pd.NA`, `None` or
     `pd.NaT`) in a numeric outcome column that is not native `float64`
     (`float32`, big-endian `float64`, a 64-bit `longdouble`, nullable,
-    Arrow, Sparse or `object`) raises `ValueError`, instead of being passed on; the
+    Arrow, Sparse or `object`) raises `ValueError`, instead of being passed on
+    (IC-03, below, lets the estimators it lists accept the missing values); the
     message gives the count when the column is otherwise valid. Before, most of these inputs raised an
     unrelated error, and some fitted with the rows dropped: `LPDiD` with no warning, `BaconDecomposition` with only an
     unrelated convergence warning, and `RegressionDiscontinuity`, `RDPlot`,
     `ChangesInChanges` and `DMLDiD` with a dropped-rows warning. A
     `float32` or `float16` outcome with `NaN` used to be handled as
-    `float64` is (except in `TROP`, which raised), and is now refused too.
+    `float64` is (except in `TROP`, which raised); it now follows the same
+    IC-03 rules as native `float64` (refused, except by the estimators that
+    accept missing outcomes).
     A big-endian `float64` or Apple-silicon `longdouble` outcome, which
     used to raise an unrelated error in many estimators, now fits as native
     `float64` when its values are finite. A native `float64` outcome with
-    `NaN` or `inf` is handled as before; refusing it is the next step
-    (IC-03).
+    `NaN` or `inf` is covered by IC-03 (below).
   - Non-numeric outcomes now raise `TypeError` naming the estimator, the
     column and a fix. This covers strings, including digit strings, and
     categorical, datetime, timedelta, complex, `Decimal` and mixed `object`
@@ -43,9 +45,9 @@
     `StackedDiD` and `WooldridgeDiD` converted digit strings and fitted.
   - `RegressionDiscontinuity` and `RDPlot` refuse an outcome column that is
     not numeric. Before, they parsed digit strings and fitted, and dropped
-    the values that did not parse with a warning. Rows with a `NaN` or
-    infinite outcome in a native `float64` column are still dropped with a
-    warning.
+    the values that did not parse with a warning. Rows with a missing
+    outcome are still dropped with a warning; an infinite outcome is refused
+    (IC-03, below).
   - A non-numeric or complex outcome in `DurationDiD` or `DMLDiD` raises
     `TypeError` instead of `ValueError`. `DMLDiD` also refuses an integer
     outcome that `float64` cannot hold exactly, which it used to round.

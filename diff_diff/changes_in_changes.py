@@ -872,7 +872,9 @@ def _fit_distributional(
         )
 
     # Input contract (docs/input-contract.md): one shared entry check.
-    data = _input_boundary.check_inputs(data, owner=estimator_name, outcome=outcome)
+    data = _input_boundary.check_inputs(
+        data, owner=estimator_name, outcome=outcome, missing_outcome="unobserved"
+    )
 
     # ---- covariate validation ------------------------------------------------
     if isinstance(covariates, (str, bytes)):

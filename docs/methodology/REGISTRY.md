@@ -89,6 +89,8 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
   p-value of a linear fit does not change when the outcome is rescaled or shifted or the
   rows are reordered.
 
+- **Note (input contract IC-03, missing outcomes):** every estimator refuses a missing or infinite outcome at entry with `ValueError` (`diff_diff/_input_boundary.py`), except that `ChainedDiD`, `CallawaySantAnna`, `ChangesInChanges`, `DMLDiD`, `LPDiD`, `RDPlot`, `RegressionDiscontinuity` and `TROP` accept missing values, each documenting its handling in its own section. `ChainedDiD` reads a missing outcome as an unobserved unit-date, which is its method, and gives no dedicated IC-03 warning (its pair-support warnings still apply); the other seven warn whenever a fit uses one. Infinite outcomes are refused everywhere. Under a survey design `ChaisemartinDHaultfoeuille` also accepts a missing outcome on a zero-weight (out-of-sample) row. `SyntheticControl` accepts a missing outcome on a unit outside the treated unit and its donors. See `docs/input-contract.md`.
+
 ---
 
 # Core DiD Estimators
@@ -1059,6 +1061,7 @@ double-weight).
 - Warns if no never-treated units exist (suggests alternative comparison strategies)
 - Limited pre-treatment periods reduce ability to test parallel trends
 - **Note (rank-guarded IF standard errors):** The analytical SE paths invert the propensity-score Hessian (`H_psi`) and outcome-regression bread (`X'WX`) across every `(g, t)` cell via `_safe_inv()`. `np.linalg.solve`/`inv` raise `LinAlgError` only on *exactly* singular matrices; a **near**-singular Gram (a constant or collinear covariate) does **not** raise, so the prior code returned a garbage inverse (entries ~1e13) that flowed straight into the SE (`overall_se` ~1e13 was reproduced for `estimation_method="dr"`). `_safe_inv()` now delegates to the shared `_rank_guarded_inv()` (`diff_diff/linalg.py`): it symmetrically equilibrates `A → D^{-1/2} A D^{-1/2}` (`D = diag(A)`), then, when rank-deficient, inverts a **column-dropped** principal submatrix — keeping the most-independent columns via pivoted QR on the **equilibrated** Gram. This is a column-drop generalized inverse in the **same family** as the point estimate / R's `lm()` (drop redundant columns, *not* a minimum-norm pseudo-inverse), but the column *selection* is computed on the equilibrated Gram and is therefore **scale-invariant** by construction — so it need not pick the *same member* of a collinear set as the point estimate's raw-pivot `_detect_rank_deficiency` under mixed-scale *exact* collinearity (see the selection caveat below); the resulting SE is well-defined and order-invariant regardless of which redundant member is dropped. The `rcond = 1e-10` relative-eigenvalue threshold on the equilibrated Gram sets the rank (chosen because a Gram squares the condition number of `X`; matches EfficientDiD's `tol/max_eigval`). The result is a **finite SE on the identified covariate subset**; an all-NaN inverse (and NaN SE) is returned **only** on true rank-0. **Column-drop equals the full-rank limit:** using a column-drop generalized inverse (rather than a minimum-norm pseudo-inverse) makes the analytical SE equal the **well-conditioned near-collinear limit** — replacing an exactly-collinear covariate with a near-collinear (full-rank) one yields the same SE to working precision (verified `se_ratio ≈ 1` across `reg`/`ipw`/`dr`), for every per-cell bread (the PS Hessian — including unweighted ipw's since v3.7 — and the control- *and* treated-side OR breads, including reg's centered estimation-effect Gram `G` since v3.7). A minimum-norm pseudo-inverse would instead diverge sharply when the IF multiplier leaves `range(A)` — e.g. a control (or treated-sub-cell) bread multiplied by a mean from a cell where the covariate is *not* collinear — so it is rejected. With column-drop there is no such divergence; a covariate that is rank-deficient only within one cell still legitimately enters the other cells' full-rank fits, so the ATT and SE reflect that (poor) covariate specification, surfaced by the aggregate warning. **Selection caveat (equilibrated vs raw pivot):** because `_rank_guarded_inv` pivots the *equilibrated* Gram, the *member* it drops from a collinear set can differ from the point estimate's raw-pivot `_detect_rank_deficiency` choice **only** under mixed-scale *exact* collinearity (e.g. a covariate and its `1e8×` duplicate). This selection difference does **not** change the SE: dropping either member of an exactly-collinear pair leaves the identified subspace — hence the variance — unchanged, and the SE is order-invariant (verified for both column orders and under survey weighting). It is a documented, intentional deviation in the *generalized-inverse column choice* (equilibrated, scale-invariant) from the point-estimate's raw pivot; it is not a parity claim with the raw selection. **Caveat (point-estimate side, NOT the rank-guard):** the CS and staggered-DDD engines' reg/DR *point-estimate* OR fit now routes through the scale-equilibrated `solve_ols` (SVD/gelsd), so a covariate correlated with another regressor at a very large scale no longer perturbs the point-estimate ATT — or the IF SE that consistently follows it — under `reg`/`dr`; scale-invariance is pinned by tests (covariate + large constant offset → ATT(g,t) unchanged to ~1e-11). This is independent of the rank-guarded IF inverse, whose SE is invariant to which collinear member is dropped (see the selection caveat above). The well-conditioned fast path returns `np.linalg.solve(A, I)` unchanged (R-parity preserved). `fit()` emits ONE aggregate `UserWarning` (count + max condition number) reporting the dropped redundant direction(s); suppressed under `rank_deficient_action="silent"`. **`rank_deficient_action` enforcement:** `"error"` is enforced *upstream* at the point-estimate solve (`solve_ols` / `solve_logit` / the covariate-regression fit), which raises `ValueError` when the covariate **design** is rank-deficient at its `1e-7` threshold (`_detect_rank_deficiency`) **before** any influence-function SE is computed — so for a genuinely (design-)rank-deficient covariate the rank-guarded IF inverse is reached only under `"warn"`/`"silent"`. The IF guard truncates on a *stricter* relative threshold, though: `1e-10` on the **equilibrated Gram** vs `1e-7` on the design, and a Gram squares `X`'s condition number, so the IF guard drops a direction once `X`'s singular-value ratio falls below ~`1e-5` (= √`1e-10`), well above the design's `1e-7`. A cell that is *near-singular yet still full-rank by the upstream design check* (singular-value ratio between ~`1e-7` and ~`1e-5`) therefore passes the `"error"` gate without an exception and is **still** column-dropped by the IF guard — the guard does not re-raise, and (under `"error"`/`"warn"`, not `"silent"`) the aggregate warning still fires. So `"error"` blocks design-rank-deficient *covariates*; it does not promise that every near-singular IF bread/Hessian raises. Sibling of axis-A finding #17 in the Phase 2 silent-failures audit.
+- **Note (input contract IC-03, missing outcomes):** a missing outcome (`NaN`, or a missing value in a nullable column) is accepted and treated as unobserved, and every fit with one warns at entry, naming the column, the count and the route. On the default panel route a unit is left out of each ATT(g,t) cell that needs that outcome; with `allow_unbalanced_panel=True`, when the rows with an observed outcome form an unbalanced panel the other rows are dropped before the repeated-cross-section route, and otherwise the default panel handling applies; with `panel=False` a cell that holds one is not estimated (`NaN`, `skip_reason="non_finite_regression"`), on every estimation method. An infinite outcome is refused with `ValueError` at entry. Known gaps (`n_obs` and `n_treated_units` count such rows and units, an all-missing unit still enters the cohort masses, and the `panel=False` cell) are tracked in `TODO.md` (IC-03, slice 2b).
 
 *Variance families (`vcov_type`, IF-based):*
 - `hc1` (default) — per-unit IF variance per Callaway & Sant'Anna (2021) when `cluster=None`; cluster-robust CR1 Liang-Zeger on the IF when `cluster=X` is set (synthesizes `SurveyDesign(psu=X)` internally, threading through the same PSU machinery as explicit survey designs). When `survey_design=SurveyDesign(psu=Y)` is provided, the explicit PSU takes precedence; if `cluster=X` is also set with a different partition, emits a `UserWarning` (PSU wins).
@@ -3054,6 +3057,7 @@ The paper specifies no standard-error formula (Section 1 defers to "standard, we
 8. **Note (survey design):** Complex-survey support (`survey_design=SurveyDesign(...)`, PR-D1) covers the **variance-weighted default path** (`reweight=False`, with or without direct-inclusion covariates): each horizon's long-difference regression is fit by WLS on the survey probability weights, and the SE is the stratified-PSU **Taylor-linearization (Binder 1983 TSL)** sandwich `meat = sum_h (1-f_h)*(n_h/(n_h-1))*sum_j (S_hj - S_h_bar)(S_hj - S_h_bar)'` with `df = n_PSU - n_strata`, reusing the shared `diff_diff/survey.py` helpers (`compute_survey_vcov` / `_compute_stratified_psu_meat`). The design is re-resolved on each realized (post-clean-control) sample so weights/strata/PSU align with the regression rows; with no explicit PSU the unit (LP-DiD's default cluster) is injected as the PSU. Supports pweight + strata + PSU + FPC + lonely-PSU handling. It **rejects** `survey_design` combined with `reweight=True` (the equally-weighted / regression-adjustment IF path has no validated survey reference - the same gap as the RA SE in Deviation #2), replicate-weight designs, and non-pweight (fweight/aweight) types, each a deferred follow-up. The non-survey path is byte-for-byte unchanged (gated on `survey_design is None`). **PR-D2 validated all three survey paths end-to-end against `survey::svyglm`** - per-horizon point/SE/df + pooled for the variance-weighted full design (strata+PSU+FPC), the weights-only unit-injected-PSU design, and the direct-covariate variant (`tests/test_methodology_lpdid.py::TestLPDiDSurveyParityR`; point ~1e-6, SE ~1e-5, df exact via the per-design `n_PSU - n_strata` / `n_PSU - 1` formula). `svyglm` is itself the reference implementation of the Binder TSL sandwich, so it anchors the variance directly (no third-party survey-package gate is needed); the clean-sample construction is independently cross-checked in the generator (the unweighted variance-weighted event study matches `alexCardazzi/lpdid` to <1e-8, and selection is weight-independent). A dedicated survey panel (`benchmarks/data/lpdid_survey_panel.csv`, own seed) keeps the absorbing / non-absorbing goldens byte-identical.
 9. **Note (clustered CR1 k, nested dummy blocks — 3.9 K_reference):** LPDiD's per-horizon design carries two built-in dummy blocks — the `_event_time` (time-FE) dummies added under `include_time_fe=True` and the inline `drop_first` `absorb=` dummies. The authors' reference recipe ABSORBS the time FE (`feols(... | time, vcov = ~unit)`, `benchmarks/R/generate_lpdid_golden.R`), so both blocks follow the nested convention: when a block is nested in the raw `cluster` (e.g. a time-like cluster for `_event_time`, or an absorb dim coarser than the cluster), its rank is SUBTRACTED from the CR1 factor's `k` via a negative `cluster_k_adjustment`, converging on the same `K_reference` accounting as `feols`/`reghdfe`. Non-nested configs are no-ops (unit clustering leaves `_event_time` non-nested → adjustment 0, preserving bit-identical Rust-lane output). The solve's broad `except (ValueError, ZeroDivisionError)` re-solve re-raises `InvalidClusterKAdjustment` so a contract violation can never degrade to a silent `se=NaN` (`tests/test_variance_conventions.py::TestKReferenceConvergence::test_lpdid_never_swallows_the_contract_raise`). The `t(G-1)` tail reference (Note 1) is unchanged and is, since 3.9, the `df_convention="cluster"` DEFAULT (see Note 1's knob addendum).
 10. **Note (to_dataframe schema, 4.0, [M-093] item 8b):** `to_dataframe(level='event_study')` returns `build_event_study_surface(self).to_dataframe()` - the unified `EVENT_STUDY_SCHEMA` frame (`horizon -1` the `is_reference` row; `n` = observations) - instead of a copy of the native per-horizon frame, which stays available as the `event_study` attribute (it keeps `n_clusters`); a fit with `only_pooled=True` raises `event_study dataframe was not computed`, and a zero-row stored frame raises the builder's absent-surface error (through 3.x it passed through as an empty frame). `'pooled'` is unchanged.
+11. **Note (input contract IC-03, missing outcomes):** a missing outcome (`NaN`, or a missing value in a nullable column) is accepted and treated as unobserved, with a `UserWarning` at entry naming the column and the count. The row is kept: it still supplies treatment status and timing (entry detection, the absorbing check), and it can anchor a long difference `y[t+h] - y[t-1]` that does not use its own outcome. A long difference or integer-`pmd` premean baseline that needs a missing outcome is skipped; `pmd="max"` averages the observed prior outcomes. An infinite outcome is refused with `ValueError` at entry. Known gaps (`n_obs`, `n_treated_units`, `n_control_units` and the `only_event` `n_clusters` count units or rows with no observed outcome) are tracked in `TODO.md` (IC-03, slice 2b).
 
 ### Implementation Checklist
 
@@ -3384,7 +3388,7 @@ the finite-dimensional `p_0` is handled by the variance correction below.
   convention (point-weight side: the CS "Unbalanced panels" Note; WIF /
   full-cohort-`pg` side: the CS aggregation-variance subsections). A
   consolidated fit-level UserWarning reports every unit excluded from a cell
-  it would otherwise join (missing/non-finite outcome, non-finite base-period
+  it would otherwise join (missing outcome, non-finite base-period
   covariate, or a ΔY overflow from two finite outcomes — the errstate
   boundaries make the warning the only user-visible trace of the latter).
 - **Note:** Skip-reason vocabulary — DMLDiD cells carry `skip_reason ∈`
@@ -3607,9 +3611,10 @@ the finite-dimensional `p_0` is handled by the variance correction below.
   simple aggregation's empty-post-treatment branch NaNs the overall ATT behind
   its own UserWarning; per-cell pre-treatment estimates stay reported.
 - Missing data: per-cell complete cases (see the weighting-split Note); the
-  paper does not address missing data. Outcome exclusions apply to
-  a native `float64` column; a missing or infinite value in a numeric outcome
-  column of another dtype raises `ValueError` at entry (input contract IC-01).
+  paper does not address missing data. A missing outcome (`NaN`, or `pd.NA`
+  in a nullable column, which arrives as `NaN`) is accepted and reported by a
+  `UserWarning` at entry; an infinite outcome is refused with `ValueError` at
+  entry (input contract IC-03).
 
 **Reference implementation(s):**
 - Python (2-period anchor): `doubleml.DoubleMLDID` via
@@ -4196,6 +4201,7 @@ Classic synthetic control (donor/unit weights only) for a single treated unit, d
 **Notes / deviations:**
 - **Note:** The standardization divisor `divisor = sqrt(apply(cbind(X0,X1), 1, var))` (per-predictor SD over donors+treated, ddof=1) and the inner/outer optimizer are **not specified in ADH 2010** (which defers these numerics to Abadie & Gardeazabal 2003 App. B / the `Synth` software). The divisor is pinned from the R `Synth::synth` source; `solution.v` lives in this scaled predictor space, so the deterministic R-parity test feeds `custom_v` in the same scaled space.
 - **Note:** The outer objective minimizes the pre-period outcome MSPE over **all** pre periods, whereas R `Synth` uses a `time.optimize.ssr` window (1960–1969 in the Basque example). The nested `V` therefore differs from R by an efficiency-only choice (the paper notes inferential validity holds for *any* `V`), so end-to-end nested parity is a tolerance band, not equality.
+- **Note (input contract IC-03):** a missing or infinite outcome is refused at entry on the units the fit uses: the treated unit and the donors (`donor_pool` when given, else every never-treated unit). A missing outcome on any other unit (an ever-treated unit other than `treated_unit`, or a never-treated unit left out of `donor_pool`) never enters the match and is not refused, so the fit equals the one without that unit.
 - **Note:** `V` is parametrized on the unit simplex via a softmax of an unconstrained vector (trace-normalization is identification-fixing, not a constraint loss); the multistart Nelder-Mead + derivative-free Powell polish approximates R's best-of-`optimx` behavior over the non-smooth outer objective.
 - **Note (out-of-sample CV `V`-selection — per-window re-aggregation + fully-spanning precondition):** `v_method="cv"` implements ADH 2015's four-step out-of-sample procedure (Abadie 2021 Eq. 9): (1) split the pre-period positionally at `t0` (`v_cv_t0`; default `len(pre)//2`, Abadie 2021's `t0 = T0/2`) into a training window `pre[:t0]` and a validation window `pre[t0:]`; (2) for each candidate `V`, fit the training weights `W̃(V)` on the **training-window** predictors; (3) pick `V*` minimizing the **validation-window** outcome MSPE of `W̃(V)`; (4) re-estimate the final `W* = W(V*)` on the **validation-window** predictors. Each predictor spec is **re-aggregated** over each window — its op (mean/sum/identity) is recomputed over only the periods that fall in that window — exactly as ADH 2015's CV re-runs `dataprep` separately on each window (`_truncate_specs_to_window` + a per-window `_build_predictor_matrix` + a per-window `_standardize`, since `V*` is predictor-importance applied in each window's own scaled space). The predictor dimension `k` is preserved: re-aggregation changes each row's **values** per window, not the row count, so `V` stays `k`-dimensional throughout. Because each predictor is re-measured on the **training window only** for the V-search, the selection is genuinely out-of-sample for **all** predictor types — a spanning predictor's validation-window observations never enter the training fit (the property a masked full-pre aggregate could not provide, since the full-pre value already bakes in the validation-window observations). The same `V*` drives both fits with no zeroed coordinate, so `v_weights` (= `V*`) reproduce `donor_weights` on the validation-window predictors; `predictor_balance` is reported on that same validation-window basis (each row's values are the spec re-aggregated over `pre[v_cv_t0:]`; the row label remains the full spec identity so it stays aligned with `v_weights`). `mspe_v` reports the step-3 validation MSPE at `V*`. **Deviation from R:** R `Synth` has no built-in CV function — ADH 2015's CV is a *manual* two-`dataprep` re-run — so this re-aggregation reproduces that manual procedure for our absolute-period spec aggregates.
   - **Fully-spanning precondition (fail-closed):** steps 2-3 re-aggregate each predictor on the training window and step 4 re-aggregates it on the validation window, so every predictor must be observed in **both** windows (have ≥1 period in each) to be re-measurable on each. `cv` therefore **requires every predictor to span both windows**; a violation raises `ValueError`. This holds for ADH 2015's shared covariate / multi-period special predictors (which span the windows) but NOT for the **default per-period outcome lags** (each is single-period and lives in one window only) — `cv` with the bare default predictors is rejected with guidance to pass spanning `predictors` / multi-period `special_predictors`. **Window-information gate (fail-closed):** spanning is necessary but not sufficient — `W` is identified by the DONORS being distinguishable (`X0·W` is a convex combination of the donor columns), so if a window's re-aggregated predictors are constant **across donors** (all donor columns identical) then `X0·W` is the same for every simplex `W`, the inner solve's objective is flat, and `_inner_solve_W` returns arbitrary weights while reporting convergence — even when the treated unit differs (the treated unit is the matching target, not part of `W`'s identification), and `_standardize` only *warns* on the zero-variance rows. `cv` therefore also **requires each window to have cross-DONOR variation in at least one predictor**: the headline fit raises `ValueError`; an in-space placebo refit whose (pseudo-treated) donor pool is indistinguishable in a window is dropped from the permutation reference set; an in-time-truncated date whose window goes donor-flat is marked `status="infeasible"`. Validated by deterministic equivalence to the R-anchored `custom_v` path (the step-3 validation MSPE of the training-window fit and the step-4 validation-window weights each match a `custom_v=V*` fit on the correspondingly re-aggregated predictors) + cv self-consistency (`in_time_placebo` under cv == a fresh cv fit on the backdated panel) + a rejection test for non-spanning predictors. An explicitly pinned `v_cv_t0` that **no longer fits the truncated pre-fake window** is nulled to the `//2` default for the placebo refit (a pinned value that still fits the truncated window is kept); in-time truncation that breaks the fully-spanning precondition for an otherwise-valid headline fit (a kept spec stops spanning both windows at the truncated split) marks that date `status="infeasible"`.
@@ -5107,14 +5113,48 @@ For global method, LOOCV works as follows:
 
 **Edge Cases (treated NaN outcomes):**
 - **Partial NaN**: When some treated outcomes Y_{it} are NaN/missing:
-  - `_extract_posthoc_tau()` (global) skips these cells; only finite τ̂ values are averaged
+  - `_extract_posthoc_tau()` (global) skips these cells, and also treated cells whose
+    `alpha_i + beta_t` is not identified by the positively-weighted observed control
+    cells (the local method's connected-component guard, `_treated_cell_is_estimable`;
+    e.g. a period with no observed control outcome); only those τ̂ values are averaged
   - Local loop skips NaN outcomes entirely (no model fit, no tau appended)
-  - `n_treated_obs` in results reflects valid (finite) count, not total D==1 count
-  - `df_trop = max(1, n_valid_treated - 1)` uses valid count
+  - `n_treated_obs` in results counts the estimable treated cells (finite outcome
+    and identified control support), not the total D==1 count
+  - `df_trop = max(1, n_valid_treated - 1)` uses that estimable count
   - Warning issued when n_valid_treated < total treated count
 - **All NaN**: When all treated outcomes are NaN:
   - ATT = NaN, warning issued
   - `n_treated_obs = 0`
+- **Note (input contract IC-03):** a missing outcome (`NaN`, or a missing value in
+  a nullable column) is accepted. A treated cell with one gets no effect (`NaN` in
+  `treatment_effects`); a control cell with one is masked out of the fit. Every
+  fit with a missing outcome warns at entry, naming the column and counting the
+  treated and control cells. On both methods a treated cell with no identified
+  control support (for example, a period with no observed control outcome) gets no
+  effect, with a warning. The Python bootstrap refits apply the same support rule
+  to each draw, and a resample that leaves no estimable treated cell is a failed
+  draw. The Rust refits do not, so a bootstrap runs the Python refits when the full
+  sample shows that a resample could drop a cell's only positively-weighted
+  control: a control cell's outcome is missing (including a treated unit's
+  pre-period), or an observed control cell has zero kernel weight (an underflowed
+  or infinite-distance weight). A missing treated outcome alone removes no control
+  cell, so an unweighted fit keeps the Rust refits, which skip it as the Python
+  refits do; under survey weights it runs the Python refits, since a draw's
+  observed treated cells can all carry zero weight, and the Rust refits would
+  count that draw as a success with a NaN effect. Each
+  Python refit keeps the
+  full sample's period index, so a draw with no row for some period keeps the
+  original calendar and pre/post split. If no observed control cell carries
+  weight (for global, when every treated pre-period outcome is missing), no
+  treated cell is estimable and the fit returns NaN effects and inference with a
+  warning. If the estimable treated cells carry zero total survey weight, the ATT
+  and its inference are NaN, with a warning. An infinite outcome is refused with `ValueError` at entry. Known gaps
+  (`n_obs`/`n_treated`/`n_control` and the bootstrap pools still count units with no
+  observed outcome) are tracked in `TODO.md` (IC-03, slice 2b).
+- **Note:** Known gap, tracked in `TODO.md` at High priority: on the Rust bootstrap
+  path, support lost only through a draw's recomputed weights (for global, a shift
+  in the resampled treated mean), and draws with zero treated survey mass, are not
+  caught, so the SE can be wrong or NaN with no warning.
 - **Bootstrap SE with <2 draws**: Returns `se=NaN` (not 0.0) when zero bootstrap
   iterations succeed. `safe_inference()` propagates NaN downstream.
 
@@ -5632,14 +5672,13 @@ per-side and comb chains.
   (off), and the `+1e-8` floor (rdbwselect.R:374-375).
 - **Deviation from R:** missing/non-numeric rows are dropped WITH a
   `UserWarning` naming the count (`fit()`), where R's `complete.cases`
-  filter drops missing rows silently (no-silent-failures policy); R's filter
-  keeps infinite values, which this port drops with the same warning. This
-  covers rows with a missing or infinite outcome, a missing or non-numeric running or covariate
+  filter drops missing rows silently (no-silent-failures policy). This
+  covers rows with a missing outcome, a missing or non-numeric running or covariate
   value, and (fuzzy) a missing or non-numeric take-up value. An outcome
   column that is not numeric is refused with `TypeError` before any row is
-  dropped (input contract IC-02). A "missing outcome" here is a `NaN` in
-  a native `float64` column; a missing or infinite value in a numeric outcome column
-  of any other dtype is refused with `ValueError` (IC-01).
+  dropped (input contract IC-02). A missing outcome is any missing value in a
+  numeric outcome column of any dtype (it arrives as `NaN`); an infinite outcome,
+  which R's filter keeps, is refused with `ValueError` at entry (IC-03).
   The private port layer rejects non-finite inputs outright.
 - **Deviation from R:** `b=` without `h=` is ignored WITH a warning
   (R ignores it silently). `h`+`b`+`rho` warns that rho takes precedence
@@ -5935,16 +5974,15 @@ reports the selected pair alongside `J_IMSE`, `J_MV`, the implied scale
   `Inf`, and R crashes opaquely inside `seq()` on the zero jump. A clear
   `ValueError` naming the side is raised instead (>= 2 distinct running
   values per side required).
-- **Note (missing rows warned; deviation from R):** rows with a missing or
-  infinite outcome, or a missing or non-numeric running/covariate value, are
+- **Note (missing rows warned; deviation from R):** rows with a missing
+  outcome, or a missing or non-numeric running/covariate value, are
   dropped WITH a `UserWarning` reporting the count (R's `complete.cases` drops
-  missing rows silently and keeps infinite values) - the same contract as
+  missing rows silently) - the same contract as
   `RegressionDiscontinuity.fit()`. An outcome
   column that is not numeric is refused with `TypeError` (input contract
-  IC-02). The outcome rows dropped above are those with `NaN` or `+/-inf` in
-  a native `float64` outcome column; in any other numeric outcome dtype
-  (`float32`, big-endian `float64`, nullable, Arrow, Sparse, `object`) a missing or infinite value raises
-  `ValueError` at entry instead (IC-01).
+  IC-02). A missing outcome is any missing value in a numeric outcome column of
+  any dtype (it arrives as `NaN`); an infinite outcome, which R's filter keeps,
+  is refused with `ValueError` at entry (IC-03).
 - **Note (defensive warning, noncontinuous outcomes):** the
   spacings/concomitant selectors assume a CONTINUOUSLY distributed outcome
   (CCT 2015 Theorems 3-4; Remarks 1-2 route noncontinuous outcomes to the
@@ -6240,9 +6278,9 @@ where `Q1` is the R type-1 quantile - the paper's eq. (35)/(A.1) inf-based ceili
 *Edge cases:*
 - Empty cell -> `ValueError` (Assumption 5.1(ii)).
 - NA rows in used columns -> dropped with a counting `UserWarning`. For the
-  outcome this covers a `NaN` in a native `float64` column; a missing or infinite
-  value in a numeric outcome column of any other dtype is refused with
-  `ValueError` at entry (input contract IC-01).
+  outcome this covers any missing value in a numeric outcome column of any dtype
+  (it arrives as `NaN`); an infinite outcome is refused with `ValueError` at
+  entry (input contract IC-03).
 - Panel mode: duplicate (unit, period) rows -> `ValueError`; group indicator varying within unit -> `ValueError`; units missing a period -> dropped with `UserWarning` (matches qte's `makeBalancedPanel`).
 - `unit=` supplied with `panel=False` -> documented-ignore (qte `idname` precedent).
 - Requested quantiles at/outside the interior range -> NaN inference, finite points, one warning.
