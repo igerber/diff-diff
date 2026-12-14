@@ -628,9 +628,10 @@ print(br.full_report())       # structured markdown
 ```
 
 `DiagnosticReport` uses power-aware phrasing: when a pre-trends test
-does not reject, the summary reflects whether the test is well-powered
-(via `compute_pretrends_power`), rather than defaulting to "parallel
-trends hold". See `docs/methodology/REPORTING.md` for the full verdict
+does not reject, a separate sentence reports pre-trends power, measured
+by `compute_pretrends_power` on a named test (by default the NIS box
+test) against the chosen violation shape, rather than defaulting to
+"parallel trends hold". See `docs/methodology/REPORTING.md` for the full verdict
 and tier rules.
 
 Before the study has run, the same question can be asked of the planned

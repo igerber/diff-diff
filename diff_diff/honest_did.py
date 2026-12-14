@@ -1105,8 +1105,9 @@ def _extract_container_params(
             )
         idx = [vcov_labels.index(t) for t in ordered_times]
         # allow_singular=False: Rambachan-Roth inference assumes covariance
-        # eigenvalues bounded away from zero (PreTrendsPower keeps its
-        # documented singular handling and passes the default True).
+        # eigenvalues bounded away from zero (PreTrendsPower passes the
+        # default True: its NIS form keeps its documented singular handling,
+        # and its Wald form refuses a numerically singular block itself).
         sigma = _validate_vcov_subblock(
             surface.vcov[np.ix_(idx, idx)], ses, "HonestDiD", allow_singular=False
         )

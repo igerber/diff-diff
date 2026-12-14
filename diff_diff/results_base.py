@@ -20,6 +20,7 @@ TwoWayFixedEffects event-study mode returns the container natively.
 
 from __future__ import annotations
 
+import datetime
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple, Union, cast
 
@@ -657,7 +658,7 @@ class EventStudyResults(BaseResults):
         """
         n_rows = self.event_time.shape[0]
         nan_col = np.full(n_rows, np.nan)
-        return pd.DataFrame(
+        frame = pd.DataFrame(
             {
                 "event_time": self.event_time,
                 "att": self.att,
@@ -679,6 +680,15 @@ class EventStudyResults(BaseResults):
             },
             columns=list(EVENT_STUDY_SCHEMA),
         )
+        # pandas < 2 mishandles a datetime64[ns, tz] column holding the
+        # repeated hour of a daylight-saving fall-back (zoneinfo and dateutil
+        # zones): iterating it or writing it to JSON gives the later hour the
+        # earlier hour's instant. Such labels are exported as an object
+        # column, which keeps every instant; any other calendar, and every
+        # calendar on pandas >= 2, keeps the native dtype.
+        if _PANDAS_LT_2 and any(_in_repeated_hour(x) for x in self.event_time):
+            frame["event_time"] = pd.Series(self.event_time, dtype=object, index=frame.index)
+        return frame
 
     def to_dict(self) -> Dict[str, Any]:
         """Return a JSON-friendly dict (columns as lists, plus metadata).
@@ -869,8 +879,9 @@ def _validate_vcov_subblock(
 
     ``allow_singular=False`` additionally rejects singular/near-singular
     sub-blocks: Rambachan-Roth's inference assumes eigenvalues bounded
-    away from zero, so HonestDiD passes False; PreTrendsPower keeps its
-    documented singular-covariance handling with the default True.
+    away from zero, so HonestDiD passes False; PreTrendsPower passes the
+    default True (its NIS form keeps its documented singular-covariance
+    handling; its Wald form refuses a numerically singular block itself).
     """
     sigma = np.asarray(sigma, dtype=float)
     if not np.all(np.isfinite(sigma)):
@@ -1216,6 +1227,131 @@ class _EventStudyCorePayload:
     survey_metadata: Optional[Any]
 
 
+# Ticks per nanosecond for numpy units finer than a nanosecond.
+_SUB_NS_PER_NS = {"ps": 10**3, "fs": 10**6, "as": 10**9}
+
+
+def _canonical_calendar_label(label: Any) -> Any:
+    """numpy ``datetime64`` / ``timedelta64`` scalars as ``pandas.Timestamp`` /
+    ``pandas.Timedelta``; any other label unchanged.
+
+    On pandas < 2 ``Series.unique()`` returns numpy temporal scalars, and
+    ``np.asarray`` of them is a ``datetime64[ns]`` array whose ``.tolist()``
+    gives integer nanoseconds, so ``post_periods`` / ``reference_period``
+    selectors (pandas or numpy scalars) no longer match the stored labels.
+    Canonicalizing every label to the pandas scalar (what pandas >= 2 returns)
+    keeps labels and selectors in one representation on every version.
+
+    A unit multiplier (``np.timedelta64(2, "2h")`` is 4 hours) is folded
+    into the integer count in the base unit first: pandas < 2 drops the
+    multiplier (4 hours becomes 2, so a selector would silently match the
+    wrong period) and pandas >= 2 refuses it. The integer product is exact;
+    a value outside the int64 range raises rather than wrapping.
+    """
+    if isinstance(label, (np.datetime64, np.timedelta64)):
+        unit, mult = np.datetime_data(label.dtype)
+        ctor = cast(Any, type(label))
+        if unit in _SUB_NS_PER_NS:
+            # pandas scalars hold nanoseconds: a finer value is converted to
+            # nanoseconds in integer arithmetic, and one that is not a whole
+            # number of nanoseconds is refused (pandas would truncate it and
+            # it could silently match a different observed period).
+            if np.isnat(label):
+                label = ctor("NaT", "ns")
+            else:
+                count = int(label.astype(np.int64))
+                # Described by its integer count (formatting an extreme
+                # numpy scalar can itself overflow).
+                desc = f"{count} ticks of {mult}{unit}"
+                ns, rem = divmod(count * int(mult), _SUB_NS_PER_NS[unit])
+                if rem:
+                    raise ValueError(
+                        f"Calendar label ({desc}) is not a whole number of "
+                        "nanoseconds; pandas time labels cannot represent it "
+                        "exactly."
+                    )
+                try:
+                    if ns == np.iinfo(np.int64).min:
+                        # numpy's reserved NaT count, not a time
+                        raise OverflowError
+                    label = ctor(ns, "ns")
+                except OverflowError as exc:
+                    raise ValueError(
+                        f"Calendar label ({desc}) is outside the nanosecond range "
+                        "pandas time labels can represent."
+                    ) from exc
+        elif mult != 1:
+            if np.isnat(label):
+                label = ctor("NaT", unit)
+            else:
+                count = int(label.astype(np.int64))
+                total = count * int(mult)
+                if not np.iinfo(np.int64).min < total <= np.iinfo(np.int64).max:
+                    # outside int64, or numpy's reserved NaT count
+                    raise ValueError(
+                        f"Calendar label ({count} ticks of {mult}{unit}) is outside "
+                        "the range numpy / pandas time labels can represent."
+                    )
+                label = ctor(total, unit)
+        if isinstance(label, np.datetime64):
+            return pd.Timestamp(label)
+        return pd.Timedelta(label)
+    # Python datetime / timedelta as pandas scalars too: two aware Python
+    # datetimes in the same zone compare by wall time and ignore ``fold``,
+    # so the repeated hour of a daylight-saving fall-back would match the
+    # earlier hour; pandas Timestamps compare by instant.
+    # A Python value outside the range a pandas scalar holds on this
+    # version (nanoseconds on pandas < 2) stays as it is.
+    try:
+        if isinstance(label, datetime.datetime) and not isinstance(label, pd.Timestamp):
+            return pd.Timestamp(label)
+        if isinstance(label, datetime.timedelta) and not isinstance(label, pd.Timedelta):
+            return pd.Timedelta(label)
+    except (pd.errors.OutOfBoundsDatetime, pd.errors.OutOfBoundsTimedelta, OverflowError):
+        return label
+    return label
+
+
+_PANDAS_LT_2 = int(pd.__version__.split(".")[0]) < 2
+
+
+def _in_repeated_hour(label: Any) -> bool:
+    """True for an aware timestamp on the SECOND occurrence of a repeated
+    daylight-saving hour (``fold=1`` and clearing it changes the UTC offset):
+    the label pandas < 2 mishandles. The first occurrence, and zones whose
+    tzinfo ignores ``fold`` (pytz, fixed offsets, UTC), never qualify."""
+    if not isinstance(label, pd.Timestamp) or label.tzinfo is None:
+        return False
+    py = label.to_pydatetime(warn=False)  # sub-microsecond part is irrelevant
+    return py.fold == 1 and py.replace(fold=0).utcoffset() != py.utcoffset()
+
+
+def _calendar_match_key(label: Any) -> Any:
+    """Hashable key under which two calendar labels match exactly when they
+    name the same period: the canonical label, with a timezone-aware
+    timestamp keyed by its UTC instant.
+
+    Aware timestamps of one instant compare equal across zones but can hash
+    differently (the repeated hour of a daylight-saving fall-back given in
+    UTC vs the local zone), so every set / dict lookup, membership test and
+    duplicate check on calendar selectors goes through this key.
+    """
+    c = _canonical_calendar_label(label)
+    if isinstance(c, pd.Timestamp) and c.tzinfo is not None:
+        return c.tz_convert("UTC")
+    return c
+
+
+def _calendar_label_array(labels: List[Any]) -> np.ndarray:
+    """Label array that keeps pandas temporal scalars as objects (``np.asarray``
+    would coerce them to ``datetime64`` / ``timedelta64`` on some versions)."""
+    if any(isinstance(x, (pd.Timestamp, pd.Timedelta)) for x in labels):
+        out = np.empty(len(labels), dtype=object)
+        out[:] = labels
+        return out
+    return np.asarray(labels)
+
+
 def _calendar_surface_from_arrays(
     *,
     periods: Any,
@@ -1253,7 +1389,17 @@ def _calendar_surface_from_arrays(
     STRICTLY from ``df_map`` (the per-period df actually handed to
     ``safe_inference``), never from the post-average contrast df.
     """
-    periods = list(periods)
+    # One label representation for labels and selectors on every pandas /
+    # numpy version (see ``_canonical_calendar_label``).
+    _c = _canonical_calendar_label
+    periods = [_c(p) for p in periods]
+    ref = _c(ref)
+    if post_periods:
+        post_periods = [_c(p) for p in post_periods]
+    if interaction_indices:
+        interaction_indices = {_c(k): v for k, v in interaction_indices.items()}
+    if isinstance(df_map, dict):
+        df_map = {_c(k): v for k, v in df_map.items()}
     if periods != sorted(periods):
         raise ValueError(
             "_calendar_surface_from_arrays requires `periods` in sorted order "
@@ -1290,7 +1436,7 @@ def _calendar_surface_from_arrays(
         if covered:
             idx = [interaction_indices[p] for p in covered]
             vcov_sub = np.asarray(full_vcov, dtype=float)[np.ix_(idx, idx)]
-            vcov_index_arr = np.asarray(covered)
+            vcov_index_arr = _calendar_label_array(covered)
 
     df_arg: Optional[np.ndarray] = None
     if isinstance(df_map, dict):
@@ -1299,7 +1445,7 @@ def _calendar_surface_from_arrays(
     post_periods_arg: Optional[Tuple[Any, ...]] = tuple(post_periods) if post_periods else None
 
     return EventStudyResults(
-        event_time=np.asarray(all_periods),
+        event_time=_calendar_label_array(all_periods),
         att=att_out,
         se=se_out,
         t_stat=t_out,

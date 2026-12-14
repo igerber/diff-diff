@@ -435,6 +435,35 @@ class TestReduction:
         correlated = np.full((4, 4), 0.9) + 0.1 * np.eye(4)
         assert design_module._formula_pretest_rate(correlated, 0.05) < 1.0 - 0.95**4 - 0.03
 
+    def test_pretest_cutoffs_finite_at_tiny_alpha(self, monkeypatch):
+        """Below alpha 1e-16 ``norm.ppf(1 - alpha / 2)`` was inf, so no placebo
+        coefficient could count as a rejection; the cutoff is now finite."""
+        import types
+
+        from diff_diff import pretrends as pretrends_module
+        from diff_diff.pretrends import _two_sided_z
+
+        surface = types.SimpleNamespace()
+        setattr(
+            surface,
+            design_module._PRETEST_RECORD,
+            {"labels": [-2, -1], "abs_t": np.array([[10.0, 0.0], [0.5, 0.5]])},
+        )
+        counted, n_draws = design_module._placebo_pretest_rate(surface, [-2], 1e-18)
+        assert (counted, n_draws) == (0.5, 2)  # 10 SEs exceeds the cutoff 8.84
+
+        seen = []
+        real = pretrends_module._compute_nis_acceptance_prob
+
+        def spy(M, weights, vcov, z_alpha):
+            seen.append(z_alpha)
+            return real(M, weights, vcov, z_alpha)
+
+        monkeypatch.setattr(pretrends_module, "_compute_nis_acceptance_prob", spy)
+        design_module._formula_pretest_rate(np.eye(2), 1e-18)
+        assert len(seen) == 1 and np.isfinite(seen[0])
+        assert seen[0] == _two_sided_z(1e-18)
+
     def test_pretest_check_tolerance(self):
         """Agreement within 1.96 Monte Carlo standard errors at the expected rate."""
         tolerance = 1.96 * np.sqrt(0.2 * 0.8 / 500)

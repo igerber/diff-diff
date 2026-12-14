@@ -13,6 +13,7 @@ Additional estimators are in separate modules:
 For backward compatibility, all estimators are re-exported from this module.
 """
 
+import datetime
 import warnings
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -56,6 +57,66 @@ from diff_diff.utils import (
 # __init__); the fail-closed check lives in DifferenceInDifferences.__init__
 # and set_params inherits it via the BaseEstimator probe re-init.
 _INFERENCE_METHODS = ("analytical", "wild_bootstrap")
+
+
+def _canonical_object_time_column(data: pd.DataFrame, time: str) -> pd.DataFrame:
+    """An object time column holding Python ``datetime`` / ``timedelta``
+    (or numpy temporal) values, as pandas ``Timestamp`` / ``Timedelta``.
+
+    Best effort: such a column is out of the input contract
+    (``docs/input-contract.md``, the TWFE note), which guarantees native
+    ``datetime64`` / ``timedelta64`` columns.
+
+    Two aware Python datetimes in one zone compare by wall time and ignore
+    ``fold``, so the two occurrences of a repeated daylight-saving hour would
+    be one period (deduplicated, pooled in one indicator). pandas scalars
+    compare by instant. Every later read of the column (the observed
+    calendar, the period indicators, survey replicate refits) uses the
+    returned frame. Other columns are returned unchanged (no copy)."""
+    from diff_diff.results_base import _calendar_match_key, _canonical_calendar_label
+
+    col = data[time]
+    if col.dtype != object:
+        return data
+    temporal = (datetime.datetime, datetime.timedelta, np.datetime64, np.timedelta64)
+    values = col.to_numpy()
+    if not any(isinstance(x, temporal) for x in values):
+        return data
+    labels = [_canonical_calendar_label(x) for x in values]
+    for x in labels:
+        if isinstance(x, datetime.datetime) and not isinstance(x, pd.Timestamp):
+            if x.tzinfo is not None:
+                # Not convertible on this pandas version (outside the
+                # nanosecond range of pandas < 2): its repeated
+                # daylight-saving hours could not be kept apart.
+                raise ValueError(
+                    f"Time column '{time}' holds the timezone-aware datetime {x!r}, "
+                    "which this pandas version cannot represent as a Timestamp; "
+                    "use labels inside the pandas Timestamp range."
+                )
+    # One label per instant: rows that write the same instant in different
+    # zones (06:00 UTC and 01:00 EST) are one period. Every row takes the
+    # first label seen for its instant, so deduplication, the indicators and
+    # survey refits all see one value per period.
+    first: Dict[Any, Any] = {}
+    out_labels = []
+    for x in labels:
+        key = _calendar_match_key(x)
+        out_labels.append(first.setdefault(key, x))
+    out = data.copy()
+    out[time] = pd.Series(out_labels, index=col.index, dtype=object)
+    return out
+
+
+def _time_values_for_matching(col: pd.Series) -> Any:
+    """Time values to compare against calendar labels when building period
+    indicators. ``.values`` of a timezone-aware column is timezone-naive
+    ``datetime64`` (UTC wall time), which never equals an aware label, so
+    every indicator would be zero; the extension array keeps the zone and
+    compares by instant. Other columns are unchanged."""
+    if isinstance(col.dtype, pd.DatetimeTZDtype):
+        return col.array
+    return col.values
 
 
 class DifferenceInDifferences(BaseEstimator):
@@ -1465,7 +1526,14 @@ class DifferenceInDifferences(BaseEstimator):
                 )
 
         # Get all unique time periods
-        all_periods = sorted(data[time].unique())
+        # Scalars are taken by index, not by iteration: on pandas < 2,
+        # iterating a timezone-aware array backed by ``zoneinfo`` gives the
+        # repeated hour of a daylight-saving fall-back the earlier hour's
+        # instant (two labels for one instant, the later hour lost);
+        # indexing returns each instant correctly.
+        data = _canonical_object_time_column(data, time)
+        _uniq = data[time].unique()
+        all_periods = sorted(_uniq[i] for i in range(len(_uniq)))
 
         if len(all_periods) < 2:
             raise ValueError("Time variable must have at least 2 unique periods")
@@ -1480,6 +1548,36 @@ class DifferenceInDifferences(BaseEstimator):
                 "post_periods= (the post-treatment calendar periods)."
             )
         post_periods = list(post_periods)
+        # Resolve temporal selectors to the observed calendar keys before any
+        # lookup: on pandas < 2 the time column's unique values are numpy
+        # datetime64 / timedelta64 scalars, which compare equal to pandas
+        # Timestamp / Timedelta selectors but hash differently, so dict and
+        # set lookups (e.g. the Bell-McCaffrey contrast's interaction_indices)
+        # would miss them. The returned surface canonicalizes labels to the
+        # pandas scalars (results_base._canonical_calendar_label).
+        from diff_diff.results_base import _calendar_match_key as _canon
+
+        _observed = {_canon(p): p for p in all_periods}
+
+        def _resolve(p: Any, what: str) -> Any:
+            # A temporal selector is matched ONLY by its canonical value: a
+            # miss is refused here, never retried as a raw numpy comparison
+            # (numpy < 2 can overflow comparing mixed units and report a
+            # false match). Other labels keep the membership checks below.
+            key = _canon(p)
+            if key in _observed:
+                return _observed[key]
+            if isinstance(
+                p, (np.datetime64, np.timedelta64, datetime.datetime, datetime.timedelta)
+            ):
+                # Shown as its converted value: formatting an extreme numpy
+                # scalar can itself overflow.
+                raise ValueError(f"{what} '{key}' not found in time column")
+            return p
+
+        post_periods = [_resolve(p, "Post-period") for p in post_periods]
+        if reference_period is not None:
+            reference_period = _resolve(reference_period, "Reference period")
         pre_periods = [p for p in all_periods if p not in post_periods]
 
         if len(pre_periods) == 0:
@@ -1629,7 +1727,7 @@ class DifferenceInDifferences(BaseEstimator):
             # Regressors collinear with absorbed FE (e.g., treatment after
             # absorbing unit FE) will zero out and be handled by rank-deficiency.
             d_raw = working_data[treatment].values.astype(float)
-            t_raw = working_data[time].values
+            t_raw = _time_values_for_matching(working_data[time])
             # include_treatment_main=False (the TWFE spec="within" design)
             # omits the D main-effect working column entirely: D is absorbed
             # by the unit FE, so demeaning it would only snap it to zero and
@@ -1700,7 +1798,7 @@ class DifferenceInDifferences(BaseEstimator):
             # effect and interactions; with include_treatment_main=False it
             # feeds interactions only (never enters X directly).
             d = working_data[treatment].values.astype(float)
-        t = working_data[time].values
+        t = _time_values_for_matching(working_data[time])
 
         # Reject covariate names that collide with reserved structural terms.
         # Covariates are appended verbatim to var_names below and zipped into
@@ -1947,7 +2045,7 @@ class DifferenceInDifferences(BaseEstimator):
                 wd = data[nz].copy()
                 w_nz = w_r[nz]
                 d_raw_ = wd[treatment].values.astype(float)
-                t_raw_ = wd[time].values
+                t_raw_ = _time_values_for_matching(wd[time])
                 if include_treatment_main:
                     wd["_did_treatment"] = d_raw_
                 for period_ in non_ref_periods:

@@ -33,6 +33,39 @@ PlottableResults = Union[
 ]
 
 
+def _resolve_plot_selectors(
+    keys: Any, reference_period: Any, *period_lists: Any
+) -> Tuple[Any, ...]:
+    """Map caller selectors onto the stored period labels by exact period.
+
+    Timezone-aware timestamps of one instant compare equal across zones but
+    can hash differently (the repeated hour of a daylight-saving fall-back
+    given in UTC vs the local zone), so a dict lookup on the raw selector can
+    miss the stored label. Each selector that names a stored period by
+    ``_calendar_match_key`` is replaced with that stored label; any other
+    selector is returned unchanged. Returns ``(reference_period, *lists)``.
+    """
+    from diff_diff.results_base import _calendar_match_key
+
+    by_key: Dict[Any, Any] = {}
+    for k in keys:
+        try:
+            by_key.setdefault(_calendar_match_key(k), k)
+        except (TypeError, ValueError):
+            continue
+
+    def one(sel: Any) -> Any:
+        if sel is None:
+            return sel
+        try:
+            return by_key.get(_calendar_match_key(sel), sel)
+        except (TypeError, ValueError):
+            return sel
+
+    lists = tuple(None if lst is None else [one(x) for x in lst] for lst in period_lists)
+    return (one(reference_period),) + lists
+
+
 def plot_event_study(
     results: Optional[PlottableResults] = None,
     *,
@@ -283,6 +316,14 @@ def plot_event_study(
     if not isinstance(se, dict):
         raise TypeError("se must be a dictionary mapping periods to values")
 
+    # Selectors match stored labels by exact period (instant for aware
+    # timestamps), as in the fit. The results routes resolve them in
+    # ``_extract_plot_data`` before inferring the pre/post partition; this
+    # covers the ``effects=`` / ``se=`` dict route (idempotent otherwise).
+    reference_period, periods, pre_periods = _resolve_plot_selectors(
+        effects.keys(), reference_period, periods, pre_periods
+    )
+
     # Get periods to plot
     if periods is None:
         periods = sorted(effects.keys())
@@ -400,6 +441,11 @@ def plot_event_study(
         raise ValueError("No valid data to plot")
 
     df = pd.DataFrame(plot_data)
+    if isinstance(df["period"].dtype, pd.DatetimeTZDtype):
+        # Keep the labels themselves: pandas < 2 reads the repeated hour of
+        # a daylight-saving fall-back (zoneinfo / dateutil zones) back from a
+        # timezone-aware column with the earlier hour's instant.
+        df["period"] = pd.Series([row["period"] for row in plot_data], dtype=object)
 
     if backend == "plotly":
         return _render_event_study_plotly(
@@ -813,6 +859,11 @@ def _extract_plot_data(
     if isinstance(results, EventStudyResults):
         surface = results
         keys = list(surface.event_time.tolist())
+        # Selectors match the stored labels by exact period before any
+        # lookup or pre/post partition below.
+        reference_period, periods, pre_periods, post_periods = _resolve_plot_selectors(
+            keys, reference_period, periods, pre_periods, post_periods
+        )
         effects = {k: float(a) for k, a in zip(keys, surface.att)}
         se = {k: float(s) for k, s in zip(keys, surface.se)}
 
@@ -952,21 +1003,37 @@ def _extract_plot_data(
         if "se" not in results.columns:
             raise ValueError("DataFrame must have 'se' column")
 
-        effects = dict(zip(results["period"], results["effect"]))
-        se = dict(zip(results["period"], results["se"]))
+        # Period labels read by position: on pandas < 2, iterating a
+        # timezone-aware column gives the repeated hour of a daylight-saving
+        # fall-back (zoneinfo / dateutil zones) the earlier hour's instant,
+        # which would merge the two hours into one key.
+        period_col = results["period"]
+        labels = [period_col.iloc[i] for i in range(len(period_col))]
+        effects = dict(zip(labels, results["effect"].tolist()))
+        se = dict(zip(labels, results["se"].tolist()))
+        reference_period, periods, pre_periods, post_periods = _resolve_plot_selectors(
+            effects.keys(), reference_period, periods, pre_periods, post_periods
+        )
 
         if periods is None:
-            periods = list(results["period"])
+            periods = list(labels)
 
         # Extract simultaneous confidence bands if present and finite
         ci_lower_override = None
         ci_upper_override = None
         if "cband_lower" in results.columns and "cband_upper" in results.columns:
-            finite_mask = results["cband_lower"].notna() & results["cband_upper"].notna()
+            finite_mask = (
+                results["cband_lower"].notna() & results["cband_upper"].notna()
+            ).to_numpy()
             if finite_mask.any():
-                finite_rows = results[finite_mask]
-                ci_lower_override = dict(zip(finite_rows["period"], finite_rows["cband_lower"]))
-                ci_upper_override = dict(zip(finite_rows["period"], finite_rows["cband_upper"]))
+                lowers = results["cband_lower"].tolist()
+                uppers = results["cband_upper"].tolist()
+                ci_lower_override = {
+                    labels[i]: lowers[i] for i in range(len(labels)) if finite_mask[i]
+                }
+                ci_upper_override = {
+                    labels[i]: uppers[i] for i in range(len(labels)) if finite_mask[i]
+                }
 
         # DataFrame input: reference_period was already set by caller, never inferred here
         return (
@@ -1312,6 +1379,7 @@ def plot_honest_event_study(
         # cannot reach HonestDiD - the common-reference guard rejects
         # them - so the single-scalar convention suffices here).
         _ref_labels = [keys[i] for i, r in enumerate(original_results.is_reference) if r]
+        reference_period, periods = _resolve_plot_selectors(keys, reference_period, periods)
         if reference_period is None and len(_ref_labels) == 1:
             reference_period = _ref_labels[0]
         # Verified anchor: the container's own is_reference metadata, not

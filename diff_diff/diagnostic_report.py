@@ -2136,15 +2136,13 @@ class DiagnosticReport:
         att = headline_metric.get("value") if headline_metric else None
         mdv = _to_python_float(getattr(pp, "mdv", None))
         max_abs_pre_violation = _to_python_float(getattr(pp, "max_abs_pre_violation", mdv))
-        ratio: Optional[float] = None
-        if (
-            max_abs_pre_violation is not None
-            and att is not None
-            and np.isfinite(att)
-            and abs(att) > 0
-            and np.isfinite(max_abs_pre_violation)
-        ):
-            ratio = max_abs_pre_violation / abs(att)
+        # Tier on the 80%-power benchmark (this path fits at 0.80, so the
+        # result is its own benchmark; a zero MDV is tiered unknown).
+        varying_base = _power_on_varying_base(
+            getattr(pp, "original_results", None) or self._results
+        )
+        tier_fields = _pretrends_tier_fields(pp, att, self._alpha, varying_base)
+        ratio = tier_fields["ratio"]
 
         # Prefer the provenance label `pretrends.py` records on the result
         # itself (PR-B: `PreTrendsPowerResults.covariance_source` captures
@@ -2154,10 +2152,11 @@ class DiagnosticReport:
         cov_source = getattr(pp, "covariance_source", "unknown")
         if cov_source == "unknown":
             cov_source = self._infer_cov_source(self._results)
-        tier = _apply_diag_fallback_downgrade(_power_tier(ratio), cov_source)
+        tier = _apply_diag_fallback_downgrade(tier_fields["tier"], cov_source)
         section: Dict[str, Any] = {
             "status": "ran",
             "method": "compute_pretrends_power",
+            "tier_varying_base": varying_base,
             "violation_type": getattr(pp, "violation_type", "linear"),
             "alpha": _to_python_float(getattr(pp, "alpha", self._alpha)),
             "target_power": _to_python_float(getattr(pp, "target_power", 0.80)),
@@ -2173,6 +2172,7 @@ class DiagnosticReport:
             "n_pre_periods": int(getattr(pp, "n_pre_periods", 0) or 0),
             "tier": tier,
             "covariance_source": cov_source,
+            **_tier_section_keys(tier_fields),
         }
         if pt_derived:
             section["pre_period_source"] = "aggregate_event_study"
@@ -2193,7 +2193,25 @@ class DiagnosticReport:
         ``event_study_vcov`` available but unused). Resolve the source
         fit via ``obj.original_results`` first (which ``compute_pretrends_power``
         populates at construction time), falling back to ``self._results``.
+
+        A Wald result whose pre-period covariance is numerically singular or
+        invalid has no defined pretest: the section is ``skipped`` with the
+        reason. The check reads the stored covariance, so a result saved
+        before the refusal existed (with a finite but meaningless MDV) is
+        skipped too. Objects without ``pretest_form`` / ``vcov`` are not
+        checked.
         """
+        if getattr(obj, "pretest_form", None) == "wald":
+            from diff_diff.pretrends import _wald_refusal_reason
+
+            refusal = _wald_refusal_reason(getattr(obj, "vcov", None))
+            if refusal is not None:
+                return {
+                    "status": "skipped",
+                    "reason": f"Wald pre-trends test is undefined: {refusal}.",
+                    "method": "precomputed",
+                    "precomputed": True,
+                }
         mdv = _to_python_float(getattr(obj, "mdv", None))
         # PR-B Step 4: use level-scale max_abs_pre_violation rather than
         # raw γ-unit mdv to tier (see ``_check_pretrends_power`` for the
@@ -2202,26 +2220,24 @@ class DiagnosticReport:
         max_abs_pre_violation = _to_python_float(getattr(obj, "max_abs_pre_violation", mdv))
         hm = self._extract_headline_metric()
         att = hm.get("value") if hm else None
-        ratio: Optional[float] = None
-        if (
-            max_abs_pre_violation is not None
-            and att is not None
-            and np.isfinite(att)
-            and abs(att) > 0
-            and np.isfinite(max_abs_pre_violation)
-        ):
-            ratio = max_abs_pre_violation / abs(att)
+        # Tier on the 80%-power benchmark: a result at another target power
+        # is recomputed at 0.80 from its own form, alpha, weights and
+        # covariance, so the tier matches the table's "80% power" phrasing.
         source_fit = getattr(obj, "original_results", None) or self._results
+        varying_base = _power_on_varying_base(source_fit)
+        tier_fields = _pretrends_tier_fields(obj, att, self._alpha, varying_base)
+        ratio = tier_fields["ratio"]
         # PR-B: prefer the provenance label `pretrends.py` records on the
         # precomputed result; fall back to type-based inference only for
         # legacy serialized results that lack the field.
         cov_source = getattr(obj, "covariance_source", "unknown")
         if cov_source == "unknown":
             cov_source = self._infer_cov_source(source_fit)
-        tier = _apply_diag_fallback_downgrade(_power_tier(ratio), cov_source)
+        tier = _apply_diag_fallback_downgrade(tier_fields["tier"], cov_source)
         return {
             "status": "ran",
             "method": "precomputed",
+            "tier_varying_base": varying_base,
             "violation_type": getattr(obj, "violation_type", "linear"),
             "alpha": _to_python_float(getattr(obj, "alpha", self._alpha)),
             "target_power": _to_python_float(getattr(obj, "target_power", 0.80)),
@@ -2234,6 +2250,7 @@ class DiagnosticReport:
             "tier": tier,
             "covariance_source": cov_source,
             "precomputed": True,
+            **_tier_section_keys(tier_fields),
         }
 
     @staticmethod
@@ -4019,6 +4036,269 @@ def _extract_scalar_effect(val: Any) -> Optional[float]:
         return None
 
 
+_TIER_REASON_TEXT = {
+    "zero_benchmark": (
+        "the pretest rejects at rate >= 0.80 with no violation; the 80%-power MDV is 0 "
+        "and does not measure power"
+    ),
+    "benchmark_not_finite": (
+        "the 80%-power MDV is not finite: no violation along the tested direction "
+        "reaches 80% power"
+    ),
+    "varying_base": (
+        "the pre-period coefficients are consecutive-period (varying-base) comparisons, "
+        "so the benchmark is a shift in those comparisons, not a level violation "
+        "comparable with the effect; for a power tier, re-fit with base_period='universal' "
+        "where the design supports it and every cohort shares one reference event time"
+    ),
+}
+
+
+def _pretrends_tier_fields(
+    obj: Any, att: Optional[float], fallback_alpha: float, varying_base: bool = False
+) -> Dict[str, Any]:
+    """Tier inputs for a pre-trends power result, on the 80%-power benchmark.
+
+    The tier table promises "80% power to detect a violation of magnitude M",
+    so the tier is computed from the MDV at target 0.80 for the result's own
+    pretest form, alpha, violation weights and covariance. A result at target
+    0.80 is its own benchmark; one at another target is recomputed
+    (``pretrends._benchmark_mdv``). A benchmark of exactly 0 means the pretest
+    rejects at least 80% of the time with no violation: the tier is
+    ``unknown`` with reason code ``zero_benchmark`` and no ratio. On a
+    varying-base fit (``varying_base``) the tier is ``unknown`` with reason
+    code ``varying_base`` for every violation shape: the benchmark is a shift
+    in consecutive-period comparisons, not a level comparable with the effect
+    (the MDV is still reported). Renderers branch on ``tier_reason_code``,
+    never on the reason text.
+    """
+    from diff_diff.pretrends import _TIER_TARGET_POWER, _benchmark_mdv
+
+    form = getattr(obj, "pretest_form", None) or "wald"
+    alpha = _to_python_float(getattr(obj, "alpha", None))
+    if alpha is None:
+        alpha = fallback_alpha
+    weights = getattr(obj, "violation_weights", None)
+    n_tested: Optional[int]
+    if weights is not None:
+        n_tested = int(len(np.asarray(weights).ravel()))
+    else:
+        n_raw = getattr(obj, "n_pre_periods", None)
+        n_tested = int(n_raw) if n_raw else None
+    target = _to_python_float(getattr(obj, "target_power", _TIER_TARGET_POWER))
+    if target is None:
+        target = _TIER_TARGET_POWER
+
+    code: Optional[str] = None
+    reason: Optional[str] = None
+    bench_max: Optional[float]
+    if abs(target - _TIER_TARGET_POWER) <= 1e-12:
+        bench_mdv = _to_python_float(getattr(obj, "mdv", None))
+        bench_max = _to_python_float(getattr(obj, "max_abs_pre_violation", bench_mdv))
+    else:
+        bench_mdv, reason = _benchmark_mdv(obj, fallback_alpha)
+        if bench_mdv is None:
+            code = "not_recomputable"
+            bench_max = None
+        elif np.isfinite(bench_mdv):
+            max_w = float(np.max(np.abs(np.asarray(weights, dtype=float))))
+            bench_max = bench_mdv * max_w
+        else:
+            bench_max = bench_mdv
+    if varying_base:
+        code = "varying_base"
+    if code is None and bench_mdv is not None:
+        if bench_mdv == 0:
+            code = "zero_benchmark"
+        elif not np.isfinite(bench_mdv):
+            code = "benchmark_not_finite"
+    if code in _TIER_REASON_TEXT:
+        reason = _TIER_REASON_TEXT[code]
+
+    ratio: Optional[float] = None
+    if (
+        code is None
+        and bench_max is not None
+        and att is not None
+        and np.isfinite(att)
+        and abs(att) > 0
+        and np.isfinite(bench_max)
+    ):
+        ratio = bench_max / abs(att)
+    return {
+        "ratio": ratio,
+        "tier": _power_tier(ratio),
+        "tier_target_power": _TIER_TARGET_POWER,
+        "tier_mdv": bench_mdv,
+        "tier_max_abs_pre_violation": bench_max,
+        "tier_pretest_form": form,
+        "tier_alpha": alpha,
+        "tier_n_pre_periods": n_tested,
+        "tier_reason_code": code,
+        "tier_reason": reason,
+    }
+
+
+def _benchmark_test_label(fields: Dict[str, Any]) -> str:
+    """Name of the test the power tier is computed on, e.g.
+    ``"NIS box test on 5 pre-periods at alpha 0.05"``; empty when the
+    section carries no ``tier_pretest_form`` (a report from an older version).
+
+    The tier's benchmark can be the NIS test while the displayed pre-trends
+    p-value is the joint Wald test (or a test on other pre-periods, or one
+    with a survey F reference), so every tier sentence names the benchmark's
+    own test and its reference distribution.
+    """
+    form_code = fields.get("tier_pretest_form")
+    if form_code not in ("nis", "wald"):
+        return ""
+    # Name the reference distribution: the benchmark's cutoffs are normal
+    # (NIS) or chi-square (Wald), while a survey-design verdict uses an F
+    # reference (``_pt_reference_clause``).
+    form = (
+        "NIS box test (normal cutoffs)"
+        if form_code == "nis"
+        else "joint Wald test (chi-square reference)"
+    )
+    n = fields.get("tier_n_pre_periods")
+    alpha = fields.get("tier_alpha")
+    on = f" on {n} pre-periods" if isinstance(n, int) and n > 0 else ""
+    at = f" at alpha {alpha:.3g}" if isinstance(alpha, (int, float)) else ""
+    return f"{form}{on}{at}"
+
+
+def _power_measured_limited(tier: Optional[str], fields: Dict[str, Any]) -> bool:
+    """Whether a limited-power statement rests on a computed benchmark.
+
+    True for an ``underpowered`` tier, and for ``unknown`` when the 80%-power
+    MDV was computed and is not finite (no violation reaches 80% power).
+    False when power analysis did not run or its benchmark could not be
+    recomputed: power was then not assessed and the reports say so.
+    """
+    if tier == "underpowered":
+        return True
+    return tier == "unknown" and fields.get("tier_reason_code") == "benchmark_not_finite"
+
+
+def _power_not_tiered_clause(fields: Dict[str, Any], ran: bool) -> str:
+    """Why a non-rejection carries no power tier, for the summary sentence.
+
+    Power analysis did not run; its 80%-power benchmark could not be
+    recomputed; or the benchmark was computed but the effect estimate is zero
+    or not finite, so the effect-relative tier is undefined.
+    """
+    if not ran:
+        return "pre-trends power was not assessed"
+    if fields.get("tier_reason_code") == "not_recomputable":
+        return "pre-trends power at the 80% benchmark could not be recomputed"
+    if fields.get("tier_reason_code") == "varying_base":
+        zero = fields.get("tier_mdv") == 0
+        label = _benchmark_test_label(fields)
+        bench_test = f"the power benchmark ({label})" if label else "the power benchmark test"
+        return (
+            "pre-trends power is not tiered: the pre-period coefficients are "
+            "consecutive-period (varying-base) comparisons, so a power benchmark on "
+            "them is not a level violation comparable with the effect"
+            + (
+                f", and {bench_test} already rejects at least 80% of the time "
+                "with no violation (an 80%-power MDV of 0)"
+                if zero
+                else ""
+            )
+            + " (for a power assessment, re-fit with base_period='universal' where the "
+            "design supports it and every cohort shares one reference event time)"
+        )
+    mdv = fields.get("tier_mdv")
+    if isinstance(mdv, (int, float)) and np.isfinite(mdv) and mdv > 0:
+        label = _benchmark_test_label(fields)
+        on = f" on the {label}" if label else ""
+        return (
+            f"the 80%-power MDV{on} is {mdv:.3g}, and the effect estimate is zero or "
+            "not finite, so power relative to the effect is not defined"
+        )
+    return "pre-trends power was not assessed"
+
+
+def _power_on_varying_base(source_fit: Any) -> bool:
+    """Whether a pre-trends power benchmark sits on consecutive-period
+    (varying-base) pre-treatment coefficients.
+
+    CallawaySantAnna / DMLDiD fits, and event-study containers they produce,
+    with ``base_period`` other than ``"universal"`` (a container with no
+    provenance cannot be verified and counts too, as in ``PreTrendsPower``'s
+    warning). There every violation shape is a shift in consecutive-period
+    comparisons, not an outcome-level violation: a linear outcome trend shifts
+    each comparison by the slope times its observed gap, and a level gap that
+    closes at the reference moves only the last comparison. The report then
+    withholds the power tier (reason code ``varying_base``).
+    """
+    name = type(source_fit).__name__
+    if name in ("CallawaySantAnnaResults", "DMLDiDResults"):
+        return getattr(source_fit, "base_period", "universal") != "universal"
+    if name == "EventStudyResults" and getattr(source_fit, "source", None) in (
+        "CallawaySantAnnaResults",
+        "DMLDiDResults",
+    ):
+        return getattr(source_fit, "base_period", None) != "universal"
+    return False
+
+
+_VIOLATION_SHAPE_TEXT = {
+    "linear": "linear",
+    "constant": "constant",
+    "last_period": "last-period",
+    "custom": "custom-shaped",
+}
+
+
+def _power_tier_sentence(tier: str, fields: Dict[str, Any], violation_type: Any) -> str:
+    """Power sentence for a measured tier, separate from the pre-trends verdict.
+
+    The verdict sentence reports the displayed pre-trends test (often the
+    joint Wald test); the power tier is measured on the benchmark's own test
+    (often the NIS box test) against one violation shape. The two tests can
+    disagree, so the power statement stands in its own sentence, names its
+    test and the violation shape, and claims detection only for that test.
+    """
+    label = _benchmark_test_label(fields)
+    test = f"the {label}" if label else "the pre-trends power test"
+    shape = _VIOLATION_SHAPE_TEXT.get(violation_type, "")
+    against = f" against a {shape} violation" if shape else ""
+    pretrend = f"a {shape} pre-trend" if shape else "a pre-trend of that shape"
+    if tier == "well_powered":
+        return (
+            f"Pre-trends power is measured on {test}{against}: that test is "
+            "well-powered (its 80%-power violation has a max pre-period level "
+            "deviation that is a small share of the estimated effect), so "
+            f"{pretrend} of material size would likely have been detected by that test."
+        )
+    if tier == "moderately_powered":
+        return (
+            f"Pre-trends power is measured on {test}{against}: that test is moderately informative."
+        )
+    return f"Pre-trends power is measured on {test}{against}: that test has limited power."
+
+
+def _zero_benchmark_sentence(fields: Dict[str, Any]) -> str:
+    """Summary sentence for a zero 80%-power benchmark, naming the benchmark's test.
+
+    The benchmark can be the NIS box test while the reported pre-trends
+    p-value is the joint Wald test, so the sentence names its own test,
+    the number of pre-period coefficients it uses and its alpha.
+    """
+    label = _benchmark_test_label(fields) or "pretrend test"
+    return (
+        f"The pre-trends power benchmark ({label}) rejects at least 80% of the "
+        "time even with no violation, so pre-trends power cannot be summarized by a "
+        "minimum detectable violation."
+    )
+
+
+def _tier_section_keys(fields: Dict[str, Any]) -> Dict[str, Any]:
+    """The ``tier_*`` schema keys of a pretrends-power section."""
+    return {k: v for k, v in fields.items() if k.startswith("tier_")}
+
+
 def _power_tier(ratio: Optional[float]) -> str:
     """Map ``mdv / |att|`` to a phrasing tier used by ``BusinessReport``.
 
@@ -4465,6 +4745,26 @@ def _pt_subject_phrase(method: Optional[str]) -> str:
     return "Pre-treatment data"
 
 
+def _pt_reference_clause(pt: Dict[str, Any]) -> str:
+    """``", F reference with D denominator df"`` for a survey-design joint
+    Wald verdict, else empty.
+
+    The survey verdict compares the Wald statistic with an ``F(k, df_survey)``
+    reference, while a Wald power benchmark uses a chi-square reference, so
+    the verdict names its reference whenever it is not chi-square.
+    """
+    method = pt.get("method")
+    df_denom = pt.get("df_denom")
+    if (
+        isinstance(method, str)
+        and method.endswith("_survey")
+        and isinstance(df_denom, (int, float))
+        and np.isfinite(df_denom)
+    ):
+        return f", F reference with {df_denom:.3g} denominator df"
+    return ""
+
+
 def _pt_stat_label(method: Optional[str]) -> Optional[str]:
     """Label for the joint-statistic p-value in the PT prose.
 
@@ -4604,7 +4904,9 @@ def _render_overall_interpretation(schema: Dict[str, Any], labels: Dict[str, str
         subject = _pt_subject_phrase(method)
         stat_label = _pt_stat_label(method)
         jp_str = (
-            f" ({stat_label} = {jp:.3g})" if isinstance(jp, (int, float)) and stat_label else ""
+            f" ({stat_label} = {jp:.3g}{_pt_reference_clause(pt)})"
+            if isinstance(jp, (int, float)) and stat_label
+            else ""
         )
         sens_tail_pending = " pending sensitivity analysis" if sens_ran else ""
         sens_tail_alongside = (
@@ -4632,24 +4934,38 @@ def _render_overall_interpretation(schema: Dict[str, Any], labels: Dict[str, str
             )
         elif verdict == "no_detected_violation":
             tier = pp.get("tier") if pp.get("status") == "ran" else "unknown"
+            shape = pp.get("violation_type")
             if tier == "well_powered":
                 sentences.append(
-                    f"{subject} are consistent with parallel trends"
-                    f"{jp_str} and the test is well-powered (the max pre-period "
-                    "level deviation at the MDV is a small share of the estimated "
-                    "effect), so a material pre-trend would likely have been "
-                    "detected."
+                    f"{subject} are consistent with parallel trends{jp_str}. "
+                    + _power_tier_sentence(tier, pp, shape)
                 )
             elif tier == "moderately_powered":
                 sentences.append(
-                    f"{subject} do not reject parallel trends"
-                    f"{jp_str}; the test is moderately informative." + sens_tail_bounded
+                    f"{subject} do not reject parallel trends{jp_str}. "
+                    + _power_tier_sentence(tier, pp, shape)
+                    + sens_tail_bounded
+                )
+            elif pp.get("status") == "ran" and pp.get("tier_reason_code") == "zero_benchmark":
+                sentences.append(
+                    f"{subject} do not reject parallel trends{jp_str}. "
+                    + _zero_benchmark_sentence(pp)
+                    + sens_tail_reliable
+                )
+            elif pp.get("status") == "ran" and _power_measured_limited(tier, pp):
+                sentences.append(
+                    f"{subject} do not reject parallel trends{jp_str}, and a "
+                    "non-rejection does not prove the assumption. "
+                    + _power_tier_sentence(tier, pp, shape)
+                    + sens_tail_reliable
                 )
             else:
                 sentences.append(
                     f"{subject} do not reject parallel trends"
-                    f"{jp_str}, but the test has limited power — a non-rejection "
-                    "does not prove the assumption." + sens_tail_reliable
+                    f"{jp_str}, but "
+                    + _power_not_tiered_clause(pp, pp.get("status") == "ran")
+                    + " — a non-rejection does not prove the assumption."
+                    + sens_tail_reliable
                 )
         elif verdict == "design_enforced_pt":
             rmse = pt.get("pre_treatment_fit_rmse")

@@ -1070,6 +1070,50 @@ def _lift_pre_trends(dr: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         return {"status": "skipped", "reason": "auto_diagnostics=False"}
     pt = dr.get("parallel_trends") or {}
     pp = dr.get("pretrends_power") or {}
+    # The power block is lifted whether or not the parallel-trends check ran
+    # (``run_parallel_trends=False`` still runs pre-trends power).
+    power: Dict[str, Any] = {
+        "power_status": pp.get("status"),
+        # Dedicated reason field so schema consumers see the fallback
+        # explanation when ``compute_pretrends_power`` cannot run
+        # (``status in {"skipped", "error", "not_applicable"}``).
+        # REPORTING.md lines 118-125 promise this provenance; round-29
+        # P3 CI review on PR #318 flagged that only the enum status was
+        # being exposed and the reason was dropped at the lift boundary.
+        # ``power_status`` stays the machine-readable enum; ``power_reason``
+        # carries the plain-English explanation.
+        "power_reason": pp.get("reason"),
+        "power_tier": pp.get("tier"),
+        "mdv": pp.get("mdv"),
+        # Level-scale max pre-period violation under the MDV
+        # (PR-B R12: `mdv * max(|violation_weights|)`). Carried alongside
+        # the raw `mdv` so BR schema consumers and the full-report
+        # renderer can show both quantities. Pre-R14 this was silently
+        # dropped at the BR lift boundary so the new renderer line never
+        # fired even though DR emitted the value.
+        "max_abs_pre_violation": pp.get("max_abs_pre_violation"),
+        "mdv_share_of_att": pp.get("mdv_share_of_att"),
+        # The requested target power, and the 80%-power benchmark the tier is
+        # computed on (DR ``_pretrends_tier_fields``). ``tier_n_pre_periods``
+        # is the benchmark test's coefficient count, which can differ from
+        # the parallel-trends ``n_pre_periods`` above.
+        "target_power": pp.get("target_power"),
+        "tier_target_power": pp.get("tier_target_power"),
+        "tier_mdv": pp.get("tier_mdv"),
+        "tier_max_abs_pre_violation": pp.get("tier_max_abs_pre_violation"),
+        "tier_pretest_form": pp.get("tier_pretest_form"),
+        "tier_alpha": pp.get("tier_alpha"),
+        "tier_n_pre_periods": pp.get("tier_n_pre_periods"),
+        "tier_reason_code": pp.get("tier_reason_code"),
+        "tier_reason": pp.get("tier_reason"),
+        # The violation shape the power tier is measured against.
+        "power_violation_type": pp.get("violation_type"),
+        "tier_varying_base": pp.get("tier_varying_base"),
+        # Carry the covariance-source annotation through so BR can hedge the
+        # power-tier phrasing when compute_pretrends_power silently used a
+        # diagonal fallback despite event_study_vcov being available.
+        "power_covariance_source": pp.get("covariance_source"),
+    }
     if pt.get("status") != "ran":
         return {
             "status": pt.get("status", "not_run"),
@@ -1078,6 +1122,7 @@ def _lift_pre_trends(dr: Optional[Dict[str, Any]]) -> Dict[str, Any]:
             # sections too (a successful-but-empty derivation) — the skip
             # path must not drop it (None on raw routes, same as below).
             "pre_period_source": pt.get("pre_period_source"),
+            **power,
         }
     return {
         "status": "computed",
@@ -1107,30 +1152,7 @@ def _lift_pre_trends(dr: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         # correction without re-consulting the DR schema (round-28 P3
         # CI review on PR #318).
         "df_denom": pt.get("df_denom"),
-        "power_status": pp.get("status"),
-        # Dedicated reason field so schema consumers see the fallback
-        # explanation when ``compute_pretrends_power`` cannot run
-        # (``status in {"skipped", "error", "not_applicable"}``).
-        # REPORTING.md lines 118-125 promise this provenance; round-29
-        # P3 CI review on PR #318 flagged that only the enum status was
-        # being exposed and the reason was dropped at the lift boundary.
-        # ``power_status`` stays the machine-readable enum; ``power_reason``
-        # carries the plain-English explanation.
-        "power_reason": pp.get("reason"),
-        "power_tier": pp.get("tier"),
-        "mdv": pp.get("mdv"),
-        # Level-scale max pre-period violation under the MDV
-        # (PR-B R12: `mdv * max(|violation_weights|)`). Carried alongside
-        # the raw `mdv` so BR schema consumers and the full-report
-        # renderer can show both quantities. Pre-R14 this was silently
-        # dropped at the BR lift boundary so the new renderer line never
-        # fired even though DR emitted the value.
-        "max_abs_pre_violation": pp.get("max_abs_pre_violation"),
-        "mdv_share_of_att": pp.get("mdv_share_of_att"),
-        # Carry the covariance-source annotation through so BR can hedge the
-        # power-tier phrasing when compute_pretrends_power silently used a
-        # diagonal fallback despite event_study_vcov being available.
-        "power_covariance_source": pp.get("covariance_source"),
+        **power,
     }
 
 
@@ -2494,8 +2516,12 @@ def _render_summary(schema: Dict[str, Any]) -> str:
         method = pt.get("method")
         subject = _pt_method_subject(method)
         stat_label = _pt_method_stat_label(method)
+        from diff_diff.diagnostic_report import _pt_reference_clause
+
         jp_phrase = (
-            f" ({stat_label} = {jp:.3g})" if isinstance(jp, (int, float)) and stat_label else ""
+            f" ({stat_label} = {jp:.3g}{_pt_reference_clause(pt)})"
+            if isinstance(jp, (int, float)) and stat_label
+            else ""
         )
         # Only point to "the sensitivity analysis below" when a
         # sensitivity block actually ran. For estimators that route to
@@ -2524,23 +2550,45 @@ def _render_summary(schema: Dict[str, Any]) -> str:
                 + "."
             )
         elif verdict == "no_detected_violation":
+            from diff_diff.diagnostic_report import (
+                _power_measured_limited,
+                _power_not_tiered_clause,
+                _power_tier_sentence,
+            )
+
+            shape = pt.get("power_violation_type")
             if tier == "well_powered":
                 sentences.append(
-                    f"{subject} are consistent with parallel trends, and "
-                    "the test is well-powered (the max pre-period level "
-                    "deviation at the MDV is small relative to the "
-                    "estimated effect)."
+                    f"{subject} are consistent with parallel trends{jp_phrase}. "
+                    + _power_tier_sentence(tier, pt, shape)
                 )
             elif tier == "moderately_powered":
                 sentences.append(
-                    f"{subject} do not reject parallel trends; the test is "
-                    "moderately informative." + sens_tail_see_bounded
+                    f"{subject} do not reject parallel trends{jp_phrase}. "
+                    + _power_tier_sentence(tier, pt, shape)
+                    + sens_tail_see_bounded
+                )
+            elif pt.get("tier_reason_code") == "zero_benchmark":
+                from diff_diff.diagnostic_report import _zero_benchmark_sentence
+
+                sentences.append(
+                    f"{subject} do not reject parallel trends{jp_phrase}. "
+                    + _zero_benchmark_sentence(pt)
+                    + sens_tail_see_reliable
+                )
+            elif pt.get("power_status") == "ran" and _power_measured_limited(tier, pt):
+                sentences.append(
+                    f"{subject} do not reject parallel trends{jp_phrase}, and a non-rejection "
+                    "does not prove the assumption. "
+                    + _power_tier_sentence(tier, pt, shape)
+                    + sens_tail_see_reliable
                 )
             else:
                 sentences.append(
-                    f"{subject} do not reject parallel trends, but the test "
-                    "has limited power — a non-rejection does not prove the "
-                    "assumption." + sens_tail_see_reliable
+                    f"{subject} do not reject parallel trends{jp_phrase}, but "
+                    + _power_not_tiered_clause(pt, pt.get("power_status") == "ran")
+                    + " — a non-rejection does not prove the assumption."
+                    + sens_tail_see_reliable
                 )
         elif verdict == "design_enforced_pt":
             if method == "scm_fit":
@@ -2845,28 +2893,106 @@ def _render_full_report(schema: Dict[str, Any]) -> str:
         method = pt.get("method")
         stat_label = _pt_method_stat_label(method)
         if stat_label and isinstance(jp, (int, float)):
-            lines.append(f"- Verdict: `{verdict}` ({stat_label} = {jp:.3g})")
+            from diff_diff.diagnostic_report import _pt_reference_clause
+
+            lines.append(
+                f"- Verdict: `{verdict}` ({stat_label} = {jp:.3g}{_pt_reference_clause(pt)})"
+            )
         elif stat_label:
             lines.append(f"- Verdict: `{verdict}` ({stat_label} unavailable)")
         else:
             lines.append(f"- Verdict: `{verdict}`")
+    else:
+        lines.append(f"- Pre-trends not computed: {pt.get('reason', 'unavailable')}")
+    # The power-skip reason (e.g. a refused Wald result) renders whatever the
+    # parallel-trends status; the power lines render whenever pre-trends power
+    # ran, also when the parallel-trends check itself was skipped
+    # (``run_parallel_trends=False``).
+    if pt.get("power_status") in ("skipped", "error") and pt.get("power_reason"):
+        lines.append(f"- Pre-trends power not computed: {pt['power_reason']}")
+    if pt.get("status") == "computed" or pt.get("power_status") == "ran":
+        tier = pt.get("power_tier")
         if tier:
-            lines.append(f"- Power tier: `{tier}`")
+            from diff_diff.diagnostic_report import _benchmark_test_label
+
+            bench_label = _benchmark_test_label(pt)
+            if bench_label:
+                lines.append(f"- Power tier: `{tier}` (measured on the {bench_label})")
+            else:
+                lines.append(f"- Power tier: `{tier}`")
+        if tier == "unknown" and pt.get("tier_reason_code") == "zero_benchmark":
+            from diff_diff.diagnostic_report import _zero_benchmark_sentence
+
+            lines.append(f"- Power tier reason: {_zero_benchmark_sentence(pt)}")
+        elif tier == "unknown" and pt.get("tier_reason"):
+            lines.append(f"- Power tier reason: {pt['tier_reason']}")
+            if pt.get("tier_reason_code") == "varying_base" and pt.get("tier_mdv") == 0:
+                from diff_diff.diagnostic_report import _zero_benchmark_sentence
+
+                lines.append(f"- Power benchmark: {_zero_benchmark_sentence(pt)}")
         mdv = pt.get("mdv")
         max_abs_pre = pt.get("max_abs_pre_violation")
         ratio = pt.get("mdv_share_of_att")
-        if isinstance(mdv, (int, float)):
-            lines.append(f"- Minimum detectable violation (MDV): {mdv:.3g}")
-        if isinstance(max_abs_pre, (int, float)):
-            lines.append(f"- Max pre-period level deviation at MDV: {max_abs_pre:.3g}")
-        if isinstance(ratio, (int, float)):
+        target_power = pt.get("target_power")
+        # A result at another target power is tiered on the 80%-power
+        # benchmark: label the requested MDV with its target and print the
+        # benchmark MDV and its level deviation, which determine the tier.
+        other_target = isinstance(target_power, (int, float)) and abs(target_power - 0.80) > 1e-12
+        at = f" at requested target power {target_power:.3g}" if other_target else ""
+        # On a varying-base fit the benchmark is a shift in consecutive-period
+        # comparisons, not a level deviation.
+        varying = bool(pt.get("tier_varying_base"))
+        from diff_diff.diagnostic_report import _VIOLATION_SHAPE_TEXT
+
+        # Name the violation shape: the MDV is a slope (linear), a common
+        # shift (constant), a final-period shift or a multiplier on custom
+        # weights, and the full report can be the only prose showing it.
+        shape = _VIOLATION_SHAPE_TEXT.get(pt.get("power_violation_type"), "")
+        shape_part = f", {shape} violation" if shape else ""
+        mdv_label = (
+            f"Minimum detectable violation (MDV{shape_part}; magnitude along the violation "
+            "pattern in consecutive-period comparisons)"
+            if varying
+            else f"Minimum detectable violation (MDV{shape_part})"
+        )
+        dev_label = (
+            "Max pre-period shift in consecutive-period comparisons at MDV"
+            if varying
+            else "Max pre-period level deviation at MDV"
+        )
+        if isinstance(mdv, (int, float)) and not np.isnan(mdv):
+            lines.append(f"- {mdv_label}{at}: {mdv:.3g}")
+        if isinstance(max_abs_pre, (int, float)) and not np.isnan(max_abs_pre):
+            lines.append(f"- {dev_label}{at}: {max_abs_pre:.3g}")
+        if other_target:
+            tier_mdv = pt.get("tier_mdv")
+            tier_max = pt.get("tier_max_abs_pre_violation")
+            if isinstance(tier_mdv, (int, float)) and np.isfinite(tier_mdv):
+                along = "; magnitude along the violation pattern" if varying else ""
+                lines.append(
+                    f"- 80%-power benchmark MDV ({shape or 'specified'} violation{along}): "
+                    f"{tier_mdv:.3g}"
+                )
+            if isinstance(tier_max, (int, float)) and np.isfinite(tier_max):
+                kind = (
+                    "absolute shift in consecutive-period comparisons"
+                    if varying
+                    else "level deviation"
+                )
+                lines.append(f"- Max pre-period {kind} at the 80%-power MDV: {tier_max:.3g}")
+        if isinstance(ratio, (int, float)) and not np.isnan(ratio):
             # PR-B R12: ratio is now max_abs_pre_violation / |ATT|, the
             # level-scale comparable to ATT (not raw γ-unit mdv on linear
             # fits). Label updated to match the numerator definition in
-            # REPORTING.md "Power-aware phrasing" Note.
-            lines.append(f"- Max pre-period level deviation / |ATT|: {ratio:.2g}")
-    else:
-        lines.append(f"- Pre-trends not computed: {pt.get('reason', 'unavailable')}")
+            # REPORTING.md "Power-aware phrasing" Note. The tier is computed
+            # at the 80%-power benchmark (``tier_target_power``); results
+            # from an older version without it keep the old label.
+            if pt.get("tier_target_power") is not None:
+                lines.append(
+                    f"- Max pre-period level deviation at the 80%-power MDV / |ATT|: {ratio:.2g}"
+                )
+            else:
+                lines.append(f"- Max pre-period level deviation / |ATT|: {ratio:.2g}")
     lines.append("")
 
     # Sensitivity. A single-M HonestDiDResults passthrough has

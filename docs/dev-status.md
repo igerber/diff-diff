@@ -168,6 +168,20 @@ Linux.
 - **Long-term:** revert to the `@` operator when numpy ≥ 2.3 becomes the minimum supported
   version.
 
+## pandas < 3 with python-dateutil 3 or later (dateutil time zones)
+
+pandas releases before 3 cannot localize timestamps in a `dateutil/...` time zone when
+python-dateutil 3.0 or later is installed: pandas' own conversion code raises
+`AttributeError` inside `get_dst_info` and returns naive timestamps, so a native
+`datetime64[ns, dateutil/...]` time column gives TWFE event studies NaN effects with a
+rank-deficiency warning. Observed with pandas 1.5.3 + python-dateutil 4.0.0 and pandas
+2.3.3 + python-dateutil 3.0.0 (what an unpinned Python 3.9 install picks, so the py3.9 CI
+lane hits it); pandas 3.1 with python-dateutil 3 or 4 works, as does python-dateutil
+2.9.0.post0 with older pandas. pandas itself is broken in those pairs, not this library, and
+the input contract leaves them out. The tests that use `dateutil/...` zones skip when a probe
+finds the installed pair broken; the pandas 1.5.3 test runs pin
+`python-dateutil==2.9.0.post0`. Revisit when pandas 3 becomes the minimum.
+
 ## GitHub-hosted runners pinned to `ubuntu-24.04`
 
 Every workflow's Linux job uses `runs-on: ubuntu-24.04`, not `ubuntu-latest` (pinned

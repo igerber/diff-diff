@@ -698,8 +698,8 @@ class TestContainerIntegrity:
     def test_singular_covariance_honest_rejects_pretrends_accepts(self):
         # Perfectly-correlated pre-rows: PSD but SINGULAR. HonestDiD
         # rejects (Rambachan-Roth assumes covariance eigenvalues bounded
-        # away from zero); PreTrendsPower keeps its documented
-        # singular-covariance handling.
+        # away from zero); PreTrendsPower's default NIS form keeps its
+        # documented singular-covariance handling (Wald refuses with NaN).
         ses = np.array([0.1, 0.1, 0.12, 0.13])
         vcov = np.diag(ses**2)
         vcov[0, 1] = vcov[1, 0] = 0.01  # corr = 1 between the pre rows
@@ -1895,8 +1895,8 @@ class TestStackedContainerAdmission:
         # Low-G / high-kappa_pre: the pre-period covariance sub-block is
         # singular (vcov rank <= G). Honest validates with
         # allow_singular=False (Rambachan-Roth eigenvalues bounded away
-        # from zero) and REJECTS; pretrends keeps its documented singular
-        # support and succeeds.
+        # from zero) and REJECTS; pretrends' default NIS form keeps its
+        # documented singular support and succeeds (Wald refuses with NaN).
         panel = _stacked_panel(n_units=12, n_periods=30, cohorts=(17, 19))
         res = _fit_stacked(panel, kappa_pre=12, kappa_post=2, cluster="unit")
         surf = res.aggregate("event_study")

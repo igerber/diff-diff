@@ -423,6 +423,48 @@ class TestPrecomputed:
         assert default_block["tier"] == precomp_block["tier"]
         assert default_block["covariance_source"] == precomp_block["covariance_source"]
 
+    def test_precomputed_wald_on_singular_covariance_is_skipped(self, cs_fit):
+        """A Wald PreTrendsPower result on a numerically singular covariance
+        has no defined pretest: the section is ``skipped`` with the reason,
+        and BusinessReport prints no NaN. The check reads the stored
+        covariance, so a result with a finite (stale) MDV is skipped too."""
+        import dataclasses
+
+        from pretrends_panels import singular_event_study
+
+        from diff_diff import BusinessReport
+        from diff_diff.pretrends import compute_pretrends_power
+
+        fit, data = cs_fit
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            pp = compute_pretrends_power(singular_event_study(), pretest_form="wald")
+        assert np.isnan(pp.mdv)
+
+        for obj in (pp, dataclasses.replace(pp, mdv=0.5, power=0.9)):
+            block = DiagnosticReport(
+                fit, data=data, precomputed={"pretrends_power": obj}
+            ).to_dict()["pretrends_power"]
+            assert block["status"] == "skipped"
+            assert "numerically singular" in block["reason"]
+
+        br = BusinessReport(fit, data=data, precomputed={"pretrends_power": pp})
+        assert br.to_dict()["pre_trends"]["status"] == "computed"
+        text = br.full_report()
+        assert "nan" not in text.lower()
+        assert "Pre-trends power not computed: Wald pre-trends test is undefined" in text
+        assert "numerically singular" in text
+
+        # Also when the parallel-trends check itself is skipped.
+        dr = DiagnosticReport(
+            fit, data=data, run_parallel_trends=False, precomputed={"pretrends_power": pp}
+        )
+        br_skip = BusinessReport(fit, data=data, diagnostics=dr)
+        assert br_skip.to_dict()["pre_trends"]["status"] != "computed"
+        text = br_skip.full_report()
+        assert "nan" not in text.lower()
+        assert "Pre-trends power not computed: Wald pre-trends test is undefined" in text
+
     def test_precomputed_pretrends_power_persisted_full_vcov_no_downgrade(self):
         """PR-B R3+R4 regression: a precomputed ``PreTrendsPowerResults``
         carrying ``covariance_source='full_pre_period_vcov'`` (the value
@@ -4361,3 +4403,662 @@ class TestDerivedEventStudySurface:
         assert "no stored event_study surface" in het["reason"]
         assert "n_effects" not in het
         assert "mean" not in het
+
+
+# ---------------------------------------------------------------------------
+# Pre-trends power tier on the 80%-power benchmark (PR #937 widening)
+# ---------------------------------------------------------------------------
+class TestPretrendsPowerTierBenchmark:
+    """The tier table promises "80% power to detect a violation of magnitude
+    M", so the tier is computed from the MDV at target 0.80 for the result's
+    own pretest form, alpha, weights and covariance."""
+
+    @staticmethod
+    def _twenty_lead_nis():
+        from event_study_surface_builders import calendar_surface
+
+        from diff_diff import PreTrendsPower
+
+        rows = {year: (0.0, 1.0) for year in range(2000, 2020)}
+        rows[2021] = (1.0, 1.0)
+        rows[2022] = (1.0, 1.0)
+        surface = calendar_surface(rows, reference=2020, post_periods=[2021, 2022], vcov=np.eye(22))
+        res = PreTrendsPower(alpha=0.10, power=0.80).fit(surface)
+        assert res.mdv == 0.0  # null rejection 1 - 0.9**20 = 0.878 > 0.80
+        return res
+
+    def test_precomputed_other_target_tiers_on_benchmark(self, cs_fit):
+        from diff_diff import BusinessReport, PreTrendsPower
+        from diff_diff.diagnostic_report import _power_tier
+
+        fit, data = cs_fit
+        es = fit.aggregate("event_study")
+        pp = PreTrendsPower(pretest_form="wald", alpha=0.10, power=0.05).fit(es)
+        assert pp.mdv == 0.0
+        bench = PreTrendsPower(pretest_form="wald", alpha=0.10, power=0.80).fit(es)
+        dr = DiagnosticReport(fit, data=data, alpha=0.10, precomputed={"pretrends_power": pp})
+        schema = dr.to_dict()
+        att = abs(schema["headline_metric"]["value"])
+        ratio = bench.max_abs_pre_violation / att
+        block = schema["pretrends_power"]
+        assert block["tier"] == _power_tier(ratio)
+        assert block["tier_target_power"] == 0.80
+        np.testing.assert_allclose(block["tier_mdv"], bench.mdv, rtol=1e-12)
+        np.testing.assert_allclose(block["mdv_share_of_att"], ratio, rtol=1e-12)
+        assert block["mdv"] == 0.0 and block["target_power"] == 0.05
+
+        br = BusinessReport(fit, data=data, precomputed={"pretrends_power": pp})
+        lifted = br.to_dict()["pre_trends"]
+        for key in ("target_power", "tier_target_power", "tier_mdv", "tier_reason_code"):
+            assert key in lifted
+        text = br.full_report()
+        assert (
+            "- Minimum detectable violation (MDV, linear violation) at requested target power 0.05: 0\n"
+            in text
+        )
+        assert f"- 80%-power benchmark MDV (linear violation): {bench.mdv:.3g}" in text
+        assert (
+            "- Max pre-period level deviation at the 80%-power MDV: "
+            f"{bench.max_abs_pre_violation:.3g}"
+        ) in text
+        assert ("well-powered" in br.summary()) is (ratio < 0.25)
+        sens = PreTrendsPower(pretest_form="wald", alpha=0.10, power=0.05)
+        assert "met with no violation" in sens.sensitivity_to_honest_did(es)["interpretation"]
+
+    def test_precomputed_positive_side(self, cs_fit):
+        import dataclasses
+
+        from diff_diff import BusinessReport, PreTrendsPower
+
+        fit, data = cs_fit
+        es = fit.aggregate("event_study")
+        pp = PreTrendsPower(pretest_form="wald", alpha=0.10, power=0.05).fit(es)
+        tight = dataclasses.replace(pp, vcov=pp.vcov * 0.25)
+        block = DiagnosticReport(
+            fit, data=data, alpha=0.10, precomputed={"pretrends_power": tight}
+        ).to_dict()["pretrends_power"]
+        assert block["tier"] == "well_powered"
+        assert block["mdv_share_of_att"] < 0.20
+        br = BusinessReport(fit, data=data, precomputed={"pretrends_power": tight})
+        assert "well-powered" in br.summary()
+
+    def test_zero_benchmark_default_path(self, cs_fit, monkeypatch):
+        from diff_diff import BusinessReport
+
+        fit, data = cs_fit
+        res = self._twenty_lead_nis()
+        monkeypatch.setattr("diff_diff.pretrends.compute_pretrends_power", lambda *a, **k: res)
+        dr = DiagnosticReport(fit, data=data, alpha=0.10)
+        block = dr.to_dict()["pretrends_power"]
+        assert block["tier"] == "unknown"
+        assert block["tier_reason_code"] == "zero_benchmark"
+        assert block["mdv_share_of_att"] is None
+        assert block["tier_n_pre_periods"] == 20
+        assert block["tier_reason"] is not None
+        dr_text = dr.summary()
+        assert "NIS box test (normal cutoffs) on 20 pre-periods" in dr_text
+        assert "well-powered" not in dr_text
+        br = BusinessReport(fit, data=data, alpha=0.10)
+        assert "NIS box test (normal cutoffs) on 20 pre-periods" in br.summary()
+        assert "well-powered" not in br.summary()
+        assert "NIS box test (normal cutoffs) on 20 pre-periods" in br.full_report()
+
+    def test_zero_benchmark_precomputed_path(self, cs_fit):
+        fit, data = cs_fit
+        res = self._twenty_lead_nis()
+        block = DiagnosticReport(fit, data=data, precomputed={"pretrends_power": res}).to_dict()[
+            "pretrends_power"
+        ]
+        assert block["tier"] == "unknown"
+        assert block["tier_reason_code"] == "zero_benchmark"
+        assert block["mdv_share_of_att"] is None
+
+    def test_power_error_full_report_renders(self, cs_fit, monkeypatch):
+        from diff_diff import BusinessReport
+
+        fit, data = cs_fit
+
+        def boom(*a, **k):
+            raise RuntimeError("stub failure")
+
+        monkeypatch.setattr("diff_diff.pretrends.compute_pretrends_power", boom)
+        br = BusinessReport(fit, data=data)
+        assert br.to_dict()["pre_trends"]["target_power"] is None
+        text = br.full_report()
+        assert "Pre-trends power not computed" in text
+        assert "requested target power" not in text
+
+    def test_non_finite_benchmark(self, cs_fit):
+        from diff_diff import PreTrendsPower
+
+        fit, data = cs_fit
+        es = fit.aggregate("event_study")
+        k = len(PreTrendsPower(pretest_form="wald").fit(es).violation_weights)
+        pp = PreTrendsPower(
+            pretest_form="wald",
+            power=0.50,
+            violation_type="custom",
+            violation_weights=np.zeros(k),
+        ).fit(es, M=1.0)
+        block = DiagnosticReport(fit, data=data, precomputed={"pretrends_power": pp}).to_dict()[
+            "pretrends_power"
+        ]
+        assert block["tier"] == "unknown"
+        assert block["tier_reason_code"] == "benchmark_not_finite"
+        assert block["tier_reason"] is not None
+
+    def test_stub_without_alpha_uses_report_alpha(self, cs_fit):
+        from diff_diff import PreTrendsPower
+
+        fit, data = cs_fit
+        es = fit.aggregate("event_study")
+        real = PreTrendsPower(pretest_form="wald", alpha=0.10).fit(es)
+
+        class _NoAlphaStub:
+            mdv = 0.1
+            power = 0.5
+            target_power = 0.50
+            violation_magnitude = 0.1
+            n_pre_periods = real.n_pre_periods
+            pretest_form = "wald"
+            violation_weights = real.violation_weights
+            vcov = real.vcov
+
+        block = DiagnosticReport(
+            fit, data=data, alpha=0.10, precomputed={"pretrends_power": _NoAlphaStub()}
+        ).to_dict()["pretrends_power"]
+        assert block["tier_alpha"] == 0.10
+        np.testing.assert_allclose(block["tier_mdv"], real.mdv, rtol=1e-12)
+
+    def test_legacy_stub_other_target_is_unknown(self, cs_fit):
+        fit, data = cs_fit
+
+        class _LegacyStub:
+            mdv = 0.1
+            power = 0.5
+            alpha = 0.05
+            target_power = 0.50
+            violation_magnitude = 0.1
+            n_pre_periods = 3
+
+        block = DiagnosticReport(
+            fit, data=data, precomputed={"pretrends_power": _LegacyStub()}
+        ).to_dict()["pretrends_power"]
+        assert block["tier"] == "unknown"
+        assert block["tier_reason_code"] == "not_recomputable"
+        assert "violation_weights" in block["tier_reason"]
+
+    def test_power_block_lifted_when_parallel_trends_skipped(self, cs_fit):
+        from diff_diff import BusinessReport
+
+        fit, data = cs_fit
+        dr = DiagnosticReport(fit, data=data, run_parallel_trends=False)
+        assert dr.to_dict()["pretrends_power"]["status"] == "ran"
+        lifted = BusinessReport(fit, data=data, diagnostics=dr).to_dict()["pre_trends"]
+        assert lifted["status"] != "computed"
+        assert lifted["power_status"] == "ran"
+        assert lifted["tier_target_power"] == 0.80
+        assert lifted["tier_mdv"] is not None
+        text = BusinessReport(fit, data=data, diagnostics=dr).full_report()
+        assert "- Power tier: `" in text
+        assert "- Minimum detectable violation (MDV, linear violation): " in text
+        # A constant benchmark names its shape too (the full report can be the
+        # only prose showing the power result when parallel trends is skipped).
+        from diff_diff import PreTrendsPower
+
+        pp_c = PreTrendsPower(violation_type="constant").fit(fit.aggregate("event_study"))
+        dr_c = DiagnosticReport(
+            fit, data=data, run_parallel_trends=False, precomputed={"pretrends_power": pp_c}
+        )
+        text_c = BusinessReport(fit, data=data, diagnostics=dr_c).full_report()
+        assert "- Minimum detectable violation (MDV, constant violation): " in text_c
+
+    def test_limited_power_sentence_names_the_benchmark_test(self, cs_fit):
+        import dataclasses
+
+        from diff_diff import BusinessReport, PreTrendsPower
+
+        fit, data = cs_fit
+        es = fit.aggregate("event_study")
+        pp = PreTrendsPower(alpha=0.001, power=0.50).fit(es)
+        wide = dataclasses.replace(pp, vcov=pp.vcov * 400.0)
+        dr = DiagnosticReport(fit, data=data, precomputed={"pretrends_power": wide})
+        block = dr.to_dict()["pretrends_power"]
+        assert block["tier"] == "underpowered"
+        n = block["tier_n_pre_periods"]
+        label = (
+            f"and a non-rejection does not prove the assumption. Pre-trends power is "
+            f"measured on the NIS box test (normal cutoffs) on {n} pre-periods at alpha 0.001 "
+            "against a "
+            "linear violation: that test has limited power."
+        )
+        assert label in dr.summary()
+        br = BusinessReport(fit, data=data, precomputed={"pretrends_power": wide})
+        assert label in br.summary()
+
+    def test_tier_sentences_name_the_benchmark_test(self, cs_fit):
+        """The tier's benchmark (NIS by default) can differ from the displayed
+        joint Wald p-value, so every tier sentence names its own test."""
+        from diff_diff import BusinessReport, PreTrendsPower
+
+        fit, data = cs_fit
+        dr = DiagnosticReport(fit, data=data)
+        block = dr.to_dict()["pretrends_power"]
+        assert block["tier"] in ("well_powered", "moderately_powered")
+        n = block["tier_n_pre_periods"]
+        label = f"NIS box test (normal cutoffs) on {n} pre-periods at alpha 0.05"
+        # The verdict ends its own sentence; the power sentence names its test.
+        power = f". Pre-trends power is measured on the {label} against a linear violation: that test is"
+        assert power in dr.summary()
+        br = BusinessReport(fit, data=data)
+        assert power in br.summary()
+        assert f"(measured on the {label})" in br.full_report()
+
+        es = fit.aggregate("event_study")
+        pp = PreTrendsPower(pretest_form="wald", alpha=0.10).fit(es)
+        dr_w = DiagnosticReport(fit, data=data, precomputed={"pretrends_power": pp})
+        assert dr_w.to_dict()["pretrends_power"]["tier"] in ("well_powered", "moderately_powered")
+        assert (
+            "Pre-trends power is measured on the joint Wald test (chi-square reference)"
+            in dr_w.summary()
+        )
+        assert "at alpha 0.1" in dr_w.summary()
+
+    def test_power_not_assessed_is_not_called_limited(self, cs_fit):
+        from diff_diff import BusinessReport
+
+        fit, data = cs_fit
+        dr = DiagnosticReport(fit, data=data, run_pretrends_power=False)
+        schema = dr.to_dict()
+        assert schema["parallel_trends"]["verdict"] == "no_detected_violation"
+        assert schema["pretrends_power"]["status"] != "ran"
+        text = dr.summary()
+        assert "power was not assessed" in text
+        assert "limited power" not in text
+        assert "joint p" in text or "p =" in text
+        br = BusinessReport(fit, data=data, diagnostics=dr)
+        assert "power was not assessed" in br.summary()
+        assert "limited power" not in br.summary()
+
+    def test_power_not_tiered_clause(self):
+        from diff_diff.diagnostic_report import _power_not_tiered_clause
+
+        assert _power_not_tiered_clause({}, ran=False) == "pre-trends power was not assessed"
+        assert "could not be recomputed" in _power_not_tiered_clause(
+            {"tier_reason_code": "not_recomputable"}, ran=True
+        )
+        text = _power_not_tiered_clause(
+            {
+                "tier_mdv": 1.393,
+                "tier_pretest_form": "nis",
+                "tier_n_pre_periods": 3,
+                "tier_alpha": 0.05,
+            },
+            ran=True,
+        )
+        assert (
+            "80%-power MDV on the NIS box test (normal cutoffs) on 3 pre-periods at alpha 0.05 is 1.39"
+            in text
+        )
+        assert "power relative to the effect is not defined" in text
+
+    def test_wald_verdict_and_nis_power_are_separate_sentences(self):
+        """Six independent unit-SE leads with t-statistics [2, 0, 0, 0, 0, 0]:
+        the joint Wald test does not reject (p = 0.677), and on a linear
+        violation with ATT 8 the NIS benchmark is well-powered while the Wald
+        benchmark is only moderately powered. The summary must not credit the
+        NIS power to the Wald non-rejection."""
+        from scipy import stats
+
+        from diff_diff import PreTrendsPower
+        from diff_diff.diagnostic_report import (
+            _power_tier,
+            _pretrends_tier_fields,
+            _render_overall_interpretation,
+            _tier_section_keys,
+        )
+        from tests.helpers.event_study_surface_builders import calendar_surface
+
+        est = [2.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        rows = {t: {"effect": e, "se": 1.0} for t, e in enumerate(est)}
+        rows[7] = {"effect": 8.0, "se": 1.0}
+        surface = calendar_surface(rows, reference=6, post_periods=[7], vcov=np.eye(7))
+        joint_p = float(stats.chi2.sf(4.0, 6))
+        assert joint_p == pytest.approx(0.677, abs=1e-3)
+        nis = PreTrendsPower(alpha=0.05, power=0.80).fit(surface)
+        wald = PreTrendsPower(alpha=0.05, power=0.80, pretest_form="wald").fit(surface)
+        assert _power_tier(nis.max_abs_pre_violation / 8.0) == "well_powered"
+        assert _power_tier(wald.max_abs_pre_violation / 8.0) == "moderately_powered"
+        # At the NIS 80%-power violation the Wald test has well under 80% power.
+        assert wald.power_at(nis.mdv) < 0.65
+
+        fields = _pretrends_tier_fields(nis, 8.0, 0.05)
+        assert fields["tier"] == "well_powered"
+        schema = {
+            "estimator": {"class_name": "TwoWayFixedEffectsResults", "display_name": "TWFE"},
+            "headline_metric": {"status": "skipped"},
+            "parallel_trends": {
+                "status": "ran",
+                "verdict": "no_detected_violation",
+                "joint_p_value": joint_p,
+                "method": "joint_wald",
+            },
+            "pretrends_power": {
+                "status": "ran",
+                "violation_type": "linear",
+                "tier": fields["tier"],
+                **_tier_section_keys(fields),
+            },
+            "sensitivity": {"status": "skipped"},
+        }
+        text = _render_overall_interpretation(schema, {})
+        assert "are consistent with parallel trends (joint p = 0.677). " in text
+        assert (
+            "Pre-trends power is measured on the NIS box test (normal cutoffs) on 6 "
+            "pre-periods at alpha "
+            "0.05 against a linear violation: that test is well-powered"
+        ) in text
+        assert "would likely have been detected by that test." in text
+        assert "and the test is well-powered" not in text
+
+        # BusinessReport: the same section through its lift and summary renderer.
+        from diff_diff.business_report import _lift_pre_trends, _render_summary
+
+        dr_schema = dict(schema)
+        dr_schema["parallel_trends"] = {
+            **schema["parallel_trends"],
+            "n_pre_periods": 6,
+            "df_denom": None,
+        }
+        br_pt = _lift_pre_trends(dr_schema)
+        br_text = _render_summary({"headline": {}, "pre_trends": br_pt})
+        assert "are consistent with parallel trends (joint p = 0.677). " in br_text
+        assert (
+            "Pre-trends power is measured on the NIS box test (normal cutoffs) on 6 "
+            "pre-periods at alpha "
+            "0.05 against a linear violation: that test is well-powered"
+        ) in br_text
+        assert "and the test is well-powered" not in br_text
+
+    def test_varying_base_power_is_not_tiered(self):
+        """On a varying-base CallawaySantAnna fit the pre-treatment coefficients
+        are consecutive-period comparisons: a linear trend in the outcome shifts
+        each of them by the same amount (on this evenly spaced grid), so a
+        benchmark in those coefficients (``linear``, ``constant`` or any other
+        shape) is not a level violation comparable with the effect. The tier is
+        withheld (reason ``varying_base``), the MDV is still reported as a shift
+        in those comparisons, and no detection claim is made; a universal-base
+        fit keeps the tier and the claim."""
+        from diff_diff import (
+            BusinessReport,
+            CallawaySantAnna,
+            PreTrendsPower,
+            generate_staggered_data,
+        )
+
+        sdf = generate_staggered_data(
+            n_units=100, n_periods=12, cohort_periods=[8], treatment_effect=2.0, seed=0
+        )
+        kw = dict(outcome="outcome", unit="unit", time="period", first_treat="first_treat")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            fit = CallawaySantAnna().fit(sdf, **kw)
+            # A linear outcome trend for the treated units shifts every
+            # varying-base pre-period coefficient equally.
+            slope = 0.058
+            shifted = sdf.copy()
+            treated = shifted["first_treat"] > 0
+            shifted.loc[treated, "outcome"] += slope * shifted.loc[treated, "period"]
+            fit_shifted = CallawaySantAnna().fit(shifted, **kw)
+            es, es_s = fit.aggregate("event_study"), fit_shifted.aggregate("event_study")
+        pre = es.event_time < 0
+        pre &= ~es.is_reference
+        diffs = (es_s.att - es.att)[pre]
+        assert len(diffs) == 7
+        np.testing.assert_allclose(diffs, slope, rtol=1e-8)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            dr = DiagnosticReport(fit, data=sdf)
+            block = dr.to_dict()["pretrends_power"]
+            br = BusinessReport(fit, data=sdf)
+            texts = (dr.summary(), br.summary())
+        assert block["status"] == "ran" and block["tier_varying_base"] is True
+        assert block["tier"] == "unknown" and block["tier_reason_code"] == "varying_base"
+        assert block["mdv_share_of_att"] is None
+        assert np.isfinite(block["mdv"]) and block["mdv"] > 0  # the MDV is still reported
+        lifted = br.to_dict()["pre_trends"]
+        assert lifted["tier_varying_base"] is True and lifted["power_tier"] == "unknown"
+        for text in texts:
+            assert "pre-trends power is not tiered" in text
+            assert "consecutive-period (varying-base) comparisons" in text
+            assert "would likely have been detected" not in text
+        full = br.full_report()
+        assert "MDV, linear violation; magnitude along the violation pattern in consecutive" in full
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            pp70 = PreTrendsPower(power=0.70).fit(fit.aggregate("event_study"))
+            full70 = BusinessReport(
+                fit, data=sdf, precomputed={"pretrends_power": pp70}
+            ).full_report()
+        assert (
+            "- 80%-power benchmark MDV (linear violation; magnitude along the violation pattern): "
+            in full70
+        )
+        assert "- Max pre-period absolute shift in consecutive-period comparisons at the" in full70
+        assert "level deviation" not in full70
+        assert "Max pre-period shift in consecutive-period comparisons at MDV" in full
+        assert "Max pre-period level deviation" not in full
+        for text in texts + (full,):
+            assert "every cohort shares one reference event time" in text
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            fit_u = CallawaySantAnna(base_period="universal").fit(sdf, **kw)
+            block_u = DiagnosticReport(fit_u, data=sdf).to_dict()["pretrends_power"]
+        assert block_u["tier_varying_base"] is False
+
+        # Precomputed: the benchmark's own base period decides, not the report
+        # fit's, for every violation shape. A varying-base benchmark on a
+        # universal-base report fit is not tiered; a universal-base benchmark is.
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            es_v, es_u = fit.aggregate("event_study"), fit_u.aggregate("event_study")
+            cases = [(PreTrendsPower().fit(es_v), True), (PreTrendsPower().fit(es_u), False)]
+            cases.append((PreTrendsPower(violation_type="constant").fit(es_v), True))
+            for pp, varying in cases:
+                dr_p = DiagnosticReport(fit_u, data=sdf, precomputed={"pretrends_power": pp})
+                br_p = BusinessReport(fit_u, data=sdf, precomputed={"pretrends_power": pp})
+                assert dr_p.to_dict()["pretrends_power"]["tier_varying_base"] is varying
+                tier = dr_p.to_dict()["pretrends_power"]["tier"]
+                if not varying:
+                    assert tier == "well_powered"  # positive control for the detection claim
+                assert (tier == "unknown") is varying
+                for text in (dr_p.summary(), br_p.summary()):
+                    assert ("pre-trends power is not tiered" in text) is varying
+                    assert ("would likely have been detected by that test." in text) is (
+                        not varying
+                    )
+
+    def test_varying_base_gapped_grid_shifts_by_observed_gap(self):
+        """On a gapped grid a linear outcome trend shifts each varying-base
+        comparison by the slope times the gap between its observed periods, so
+        no coefficient-space benchmark is a level violation: the power tier is
+        withheld."""
+        from diff_diff import BusinessReport, CallawaySantAnna, generate_staggered_data
+
+        sdf = generate_staggered_data(
+            n_units=100, n_periods=12, cohort_periods=[8], treatment_effect=2.0, seed=0
+        )
+        sdf = sdf[sdf["period"] != 3]
+        kw = dict(outcome="outcome", unit="unit", time="period", first_treat="first_treat")
+        slope = 0.058
+        shifted = sdf.copy()
+        treated = shifted["first_treat"] > 0
+        shifted.loc[treated, "outcome"] += slope * shifted.loc[treated, "period"]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            fit = CallawaySantAnna().fit(sdf, **kw)
+            es = fit.aggregate("event_study")
+            es_s = CallawaySantAnna().fit(shifted, **kw).aggregate("event_study")
+            texts = (
+                DiagnosticReport(fit, data=sdf).summary(),
+                BusinessReport(fit, data=sdf).summary(),
+            )
+        pre = (es.event_time < 0) & ~es.is_reference
+        shift = dict(zip(es.event_time[pre].tolist(), (es_s.att - es.att)[pre].tolist()))
+        assert shift[-4] == pytest.approx(2 * slope, rel=1e-8)  # period 4 vs period 2
+        for e, v in shift.items():
+            if e != -4:
+                assert v == pytest.approx(slope, rel=1e-8)
+        for text in texts:
+            assert "pre-trends power is not tiered" in text
+            assert "would likely have been detected" not in text
+
+    def test_survey_f_verdict_and_chi_square_benchmark_are_named(self):
+        """Two leads, alpha 0.05, survey denominator df 8: the verdict uses an
+        F(2, 8) reference while a Wald power benchmark uses chi-square, so both
+        reports name each reference."""
+        from scipy import stats
+
+        from diff_diff import PreTrendsPower
+        from diff_diff.business_report import (
+            _lift_pre_trends,
+            _render_full_report,
+            _render_summary,
+        )
+        from diff_diff.diagnostic_report import (
+            _pretrends_tier_fields,
+            _render_overall_interpretation,
+            _tier_section_keys,
+        )
+        from tests.helpers.event_study_surface_builders import calendar_surface
+
+        rows = {0: {"effect": 0.3, "se": 1.0}, 1: {"effect": -0.2, "se": 1.0}}
+        rows[3] = {"effect": 20.0, "se": 1.0}
+        surface = calendar_surface(rows, reference=2, post_periods=[3], vcov=np.eye(3))
+        wald = PreTrendsPower(alpha=0.05, power=0.80, pretest_form="wald").fit(surface)
+        # The two rejection cutoffs on the Wald-statistic scale differ.
+        assert stats.chi2.isf(0.05, 2) == pytest.approx(5.99, abs=0.01)
+        assert 2 * stats.f.isf(0.05, 2, 8) == pytest.approx(8.92, abs=0.01)
+
+        fields = _pretrends_tier_fields(wald, 20.0, 0.05)
+        jp = float(stats.f.sf(0.13 / 2, 2, 8))
+        schema = {
+            "estimator": {"class_name": "TwoWayFixedEffectsResults", "display_name": "TWFE"},
+            "headline_metric": {"status": "skipped"},
+            "parallel_trends": {
+                "status": "ran",
+                "verdict": "no_detected_violation",
+                "joint_p_value": jp,
+                "method": "joint_wald_event_study_survey",
+                "df_denom": 8.0,
+                "n_pre_periods": 2,
+            },
+            "pretrends_power": {
+                "status": "ran",
+                "violation_type": "linear",
+                "tier": fields["tier"],
+                **_tier_section_keys(fields),
+            },
+            "sensitivity": {"status": "skipped"},
+        }
+        verdict = f"(joint p = {jp:.3g}, F reference with 8 denominator df)"
+        bench = "joint Wald test (chi-square reference) on 2 pre-periods at alpha 0.05"
+        text = _render_overall_interpretation(schema, {})
+        assert verdict in text and bench in text
+        br_pt = _lift_pre_trends(schema)
+        br_summary = _render_summary({"headline": {}, "pre_trends": br_pt})
+        assert verdict in br_summary
+        assert bench in _render_summary({"headline": {}, "pre_trends": br_pt})
+        full = _render_full_report({"headline": {}, "pre_trends": br_pt})
+        assert verdict in full and f"(measured on the {bench})" in full
+
+        # Every non-rejection branch carries the verdict's F reference.
+        base = schema["pretrends_power"]
+        variants = [
+            {**base, "tier": "well_powered"},
+            {**base, "tier": "moderately_powered"},
+            {**base, "tier": "unknown", "tier_reason_code": "zero_benchmark"},
+            {**base, "tier": "underpowered"},
+            {**base, "tier": "unknown", "tier_reason_code": "not_recomputable"},
+            {"status": "skipped", "reason": "stub"},
+        ]
+        for block in variants:
+            for method in ("joint_wald_survey", "joint_wald_event_study_survey"):
+                sch = {
+                    **schema,
+                    "parallel_trends": {**schema["parallel_trends"], "method": method},
+                    "pretrends_power": block,
+                }
+                assert verdict in _render_overall_interpretation(sch, {}), (block, method)
+                br_block = _lift_pre_trends(sch)
+                assert verdict in _render_summary({"headline": {}, "pre_trends": br_block}), (
+                    block,
+                    method,
+                )
+
+    def test_varying_base_zero_benchmark_is_explained(self):
+        from diff_diff.business_report import _lift_pre_trends, _render_full_report
+        from diff_diff.diagnostic_report import _render_overall_interpretation
+
+        pp = {
+            "status": "ran",
+            "violation_type": "linear",
+            "tier": "unknown",
+            "tier_varying_base": True,
+            "tier_reason_code": "varying_base",
+            "tier_reason": "varying",
+            "tier_mdv": 0.0,
+            "tier_pretest_form": "nis",
+            "tier_alpha": 0.10,
+            "tier_n_pre_periods": 22,
+        }
+        schema = {
+            "estimator": {"class_name": "CallawaySantAnnaResults", "display_name": "CS"},
+            "headline_metric": {"status": "skipped"},
+            "parallel_trends": {
+                "status": "ran",
+                "verdict": "no_detected_violation",
+                "joint_p_value": 0.5,
+                "method": "joint_wald",
+            },
+            "pretrends_power": pp,
+            "sensitivity": {"status": "skipped"},
+        }
+        text = _render_overall_interpretation(schema, {})
+        bench = (
+            "the power benchmark (NIS box test (normal cutoffs) on 22 pre-periods at alpha "
+            "0.1) already rejects at least 80% of the time with no violation"
+        )
+        assert "pre-trends power is not tiered" in text
+        assert bench in text
+        from diff_diff.business_report import _render_summary
+
+        br_pt = _lift_pre_trends(schema)
+        assert bench in _render_summary({"headline": {}, "pre_trends": br_pt})
+        full = _render_full_report({"headline": {}, "pre_trends": _lift_pre_trends(schema)})
+        assert "rejects at least 80% of the time even with no violation" in full
+
+    def test_varying_base_refit_advice_names_the_common_reference(self):
+        """Two cohorts with a gap right before one cohort's adoption: a
+        universal-base refit has no common reference event time (power analysis
+        refuses it), so the varying-base advice states that requirement."""
+        from diff_diff import BusinessReport, CallawaySantAnna, generate_staggered_data
+
+        sdf = generate_staggered_data(
+            n_units=120, n_periods=12, cohort_periods=[5, 8], treatment_effect=2.0, seed=0
+        )
+        sdf = sdf[sdf["period"] != 4]
+        kw = dict(outcome="outcome", unit="unit", time="period", first_treat="first_treat")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            fit = CallawaySantAnna().fit(sdf, **kw)
+            block = DiagnosticReport(fit, data=sdf).to_dict()["pretrends_power"]
+            full = BusinessReport(fit, data=sdf).full_report()
+            fit_u = CallawaySantAnna(base_period="universal").fit(sdf, **kw)
+            block_u = DiagnosticReport(fit_u, data=sdf).to_dict()["pretrends_power"]
+        assert block["tier_reason_code"] == "varying_base"
+        assert "every cohort shares one reference event time" in block["tier_reason"]
+        assert "every cohort shares one reference event time" in full
+        assert block_u["status"] != "ran"

@@ -1128,12 +1128,17 @@ class TwoWayFixedEffects(DifferenceInDifferences):
                 "is not observable from a time-invariant ever-treated "
                 "treatment indicator, so there is no default."
             )
-        if len(set(post_periods)) != len(post_periods):
+        from diff_diff.results_base import _calendar_match_key as _canon
+
+        # Compared as canonical labels: a pandas Timestamp and its numpy
+        # datetime64 are the same period but hash differently.
+        _canon_post = [_canon(p) for p in post_periods]
+        if len(set(_canon_post)) != len(post_periods):
             # R10: fail at the front door - the container's own
             # duplicate validation would otherwise reject only AFTER the
             # full regression has run.
             raise ValueError(
-                f"post_periods contains duplicate labels ({post_periods}); "
+                f"post_periods contains duplicate labels ({_canon_post}); "
                 "the calendar partition is ambiguous."
             )
 

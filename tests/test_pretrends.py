@@ -1177,9 +1177,11 @@ class TestNISDeterminismAndPowerAdequate:
     def test_wald_power_above_a_target_below_alpha_is_adequate(self, twfe_long_pre_results):
         pt = PreTrendsPower(alpha=0.10, power=0.05, pretest_form="wald")
         res = pt.fit(twfe_long_pre_results, M=0.0)
-        assert res.power == pytest.approx(0.10)
+        assert res.power == res.alpha
         assert res.power_adequate is True
-        assert "meets target" in res.summary()
+        # MDV 0: the summary says the target is met with no violation.
+        assert res.mdv == 0.0
+        assert "met with no violation" in res.summary()
 
     @pytest.mark.parametrize("pretest_form", ["nis", "wald"])
     @pytest.mark.parametrize("violation_type", ["linear", "constant", "last_period"])

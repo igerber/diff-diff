@@ -3425,12 +3425,29 @@ Pre-trends verdict (three bins, documented in `docs/methodology/REPORTING.md`):
 - `0.05 <= joint_p < 0.30` -> `some_evidence_against`
 - `joint_p < 0.05` -> `clear_violation`
 
-Power tier (drives BR phrasing for the `no_detected_violation` verdict):
+Power tier (drives BR phrasing for the `no_detected_violation` verdict).
+The ratio is the max pre-period deviation at the 80%-power MDV over `|att|`
+(a precomputed result at another target power is recomputed at 0.80):
 
-- `mdv / |att| < 0.25` -> `well_powered`
-- `0.25 <= mdv / |att| < 1.0` -> `moderately_powered`
-- `mdv / |att| >= 1.0` -> `underpowered`
-- power not runnable -> `unknown` (BR falls back to underpowered phrasing)
+- `ratio < 0.25` -> `well_powered`
+- `0.25 <= ratio < 1.0` -> `moderately_powered`
+- `ratio >= 1.0` -> `underpowered`
+- otherwise `unknown`, and the summaries say why: power not runnable
+  ("power was not assessed"), benchmark not recomputable ("could not be
+  recomputed"), benchmark not finite ("limited power"), an 80%-power MDV of 0
+  (the pretest rejects at least 80% of the time with no violation, so power
+  cannot be summarized by an MDV), a zero / non-finite effect estimate
+  (the MDV is given; power relative to the effect is not defined), or a
+  varying-base CallawaySantAnna / DMLDiD fit (`varying_base`: the
+  pre-period coefficients are consecutive-period comparisons, so no
+  benchmark on them is a level violation; re-fit with
+  `base_period='universal'` for a tier where the design supports it and
+  every cohort shares one reference event time)
+
+The section carries `tier_target_power`, `tier_mdv`,
+`tier_max_abs_pre_violation`, `tier_pretest_form`, `tier_alpha`,
+`tier_n_pre_periods`, `tier_reason_code`, `tier_reason` and
+`tier_varying_base`.
 
 ### Methodology notes
 
