@@ -4,8 +4,14 @@
   range. The pinned dev tools need 3.10, `requires-python` excludes 3.16, and a
   bare `python3` could resolve to an activated 3.9 venv. Selection and install
   run as one shell call, so the chosen interpreter reaches the install; if none
-  is found, the step stops and asks. The editable install now spells the target
-  `"${WORKTREE_PATH}[dev]"`, because zsh read `"$WORKTREE_PATH[dev]"` as an
-  array subscript and passed pip an empty requirement.
-  `tests/test_command_contract.py` runs the selector against stub interpreters
-  and checks its bounds against `pyproject.toml`.
+  is found, the step stops and asks the user to put one on `PATH`. The editable
+  install now spells the target `"${WORKTREE_PATH}[dev]"`, because zsh read
+  `"$WORKTREE_PATH[dev]"` as an array subscript and passed pip an empty
+  requirement.
+- **`/worktree-new` re-derives the worktree path in each shell call**: later
+  steps start from the Step 2 derivation lines, substituting only the
+  validated name, instead of pasting the resolved path (whose parent
+  directory is unvalidated) into shell source.
+  `tests/test_command_contract.py` runs the step 5 block under zsh and bash
+  with stub tools and a checkout path holding spaces, `$`, a backtick and a
+  quote, and checks the interpreter bounds against `pyproject.toml`.

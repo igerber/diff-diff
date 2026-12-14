@@ -55,7 +55,11 @@ PARENT_DIR="$(dirname "$MAIN_ROOT")"
 WORKTREE_PATH="${PARENT_DIR}/${REPO_NAME}-<name>"
 ```
 
-Use `$WORKTREE_PATH` (the absolute path) for all subsequent commands.
+Shell variables do not survive between Bash calls. Begin every later Bash call that
+uses `$WORKTREE_PATH` with these four lines, substituting only the validated
+`<name>`. Never paste the resolved path itself into shell source: it inherits the
+checkout's parent directory and basename, which the name validation does not cover,
+so a `$`, backtick, or quote in them would be evaluated as shell syntax.
 
 ### 3. Validate
 
@@ -222,10 +226,14 @@ Homebrew's `python3` on `PATH`. So the block picks the first candidate inside th
 range and builds the venv with it.
 
 Run it as ONE Bash call: shell variables do not survive between Bash calls, so a
-separate install call would run with `VENV_PY` empty. Substitute the literal
-absolute worktree path for `$WORKTREE_PATH`, as in the earlier steps.
+separate install call would run with `VENV_PY` empty. As in every step, the block
+re-derives `WORKTREE_PATH` from git (Step 2); substitute only `<name>`.
 
 ```bash
+MAIN_ROOT="$(git worktree list --porcelain | head -1 | sed 's/^worktree //')"
+REPO_NAME="$(basename "$MAIN_ROOT")"
+PARENT_DIR="$(dirname "$MAIN_ROOT")"
+WORKTREE_PATH="${PARENT_DIR}/${REPO_NAME}-<name>"
 VENV_PY=""
 for CAND in python3 python3.15 python3.14 python3.13 python3.12 python3.11 python3.10; do
   CAND_PATH="$(command -v "$CAND" 2>/dev/null)" || continue
@@ -243,9 +251,10 @@ else
 fi
 ```
 
-If no interpreter was found, stop and ask the user for the path of one in range,
-then run the `else` branch's three commands with that literal path in place of
-`"$VENV_PY"`. Do not fall back to an interpreter outside the range:
+If no interpreter was found, stop and ask the user to make one in range reachable on
+`PATH` under one of the candidate names (e.g. `brew install python@3.12`), then
+re-run the block. Do not paste an interpreter path the user gives you into shell
+source. Do not fall back to an interpreter outside the range either:
 `pip install -e ".[dev]"` would fail on the pinned tools or on `requires-python`.
 
 When `requires-python` or the dev-tool floor changes, update the candidate list
@@ -270,6 +279,7 @@ current directory — NOT the venv implied by `--manifest-path`.** Passing only
 whatever venv happens to be active, silently. Pin both:
 
 ```bash
+# (begin the call with the Step 2 derivation lines)
 (cd "$WORKTREE_PATH" && VIRTUAL_ENV="$WORKTREE_PATH/.venv" \
   "$WORKTREE_PATH/.venv/bin/maturin" develop --release --features accelerate)
 ```
@@ -286,6 +296,7 @@ in step 5. Report it and continue — this is not an error.
 Try to open the worktree as a session in AgentSpire:
 
 ```bash
+# (begin the call with the Step 2 derivation lines)
 "$HOME/.agentspire/bin/agentspire" new-session \
   --dir "$WORKTREE_PATH" \
   --start-line 'source .venv/bin/activate && claude' \

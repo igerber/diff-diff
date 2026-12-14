@@ -212,39 +212,92 @@ def test_worktree_new_venv_range_check(monkeypatch, version, ok):
     assert (exc.value.code == 0) is ok
 
 
+_PIP_STUB = """#!/bin/sh
+for a in "$@"; do printf '%s\\n' "$a"; done >> "$PIP_LOG"
+echo --- >> "$PIP_LOG"
+"""
+
+
+def _python_stub(check_status, venv_ok):
+    # Range check (-c) exits with check_status; `-m venv DIR` builds a venv whose pip
+    # logs its argv one per line to $PIP_LOG.
+    venv = 'mkdir -p "$3/bin" && cp "$PIP_TEMPLATE" "$3/bin/pip"' if venv_ok else "exit 1"
+    return (
+        "#!/bin/sh\n"
+        'case "$1" in\n'
+        f"  -c) exit {check_status} ;;\n"
+        "  --version) echo stub ;;\n"
+        f"  -m) {venv} ;;\n"
+        "esac\n"
+    )
+
+
+@pytest.mark.parametrize("shell", ["zsh", "bash"])
 @pytest.mark.parametrize(
-    "stubs, expected",
+    "stubs, venv_ok, expected",
     [
         # Activated 3.9 venv shadows python3; python3.15 is the only one in range.
-        ({"python3": 1, "python3.15": 0}, "python3.15"),
+        ({"python3": 1, "python3.15": 0}, True, "python3.15"),
         # python3 is 3.16 (out of range); fall back to the next one present.
-        ({"python3": 1, "python3.14": 0, "python3.12": 0}, "python3.14"),
-        ({"python3": 0, "python3.13": 0}, "python3"),
-        ({"python3": 1}, ""),
+        ({"python3": 1, "python3.14": 0, "python3.12": 0}, True, "python3.14"),
+        ({"python3": 0, "python3.13": 0}, True, "python3"),
+        ({"python3": 1}, True, None),
+        # venv creation fails: neither pip command may run.
+        ({"python3": 0}, False, "python3"),
     ],
 )
-def test_worktree_new_venv_selector_falls_back(tmp_path, stubs, expected):
-    # Run the block's selection loop under a PATH holding only stub interpreters whose
-    # range check exits with the given status; the range predicate is tested above.
+def test_worktree_new_venv_block_runs(tmp_path, shell, stubs, venv_ok, expected):
+    # Run the WHOLE step-5 block (path derivation, selection, install) under a PATH of
+    # stubs. The checkout path holds spaces, `$`, a backtick and a quote: it must reach
+    # pip as data, one argument, never evaluated as shell syntax.
     import shutil
     import subprocess
 
-    sh = shutil.which("bash") or shutil.which("sh")
+    sh = shutil.which(shell)
     if sh is None:
-        pytest.skip("no POSIX shell available")
+        pytest.skip(f"{shell} not available")
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    for tool in ("head", "sed", "dirname", "basename", "mkdir", "cp", "cat"):
+        real = shutil.which(tool)
+        if real is None:
+            pytest.skip(f"{tool} not available")
+        (bindir / tool).symlink_to(real)
+    main_root = tmp_path / "par $HOME `id` dir" / "repo 'q'"
+    (tmp_path / "root.txt").write_text(str(main_root) + "\n")
+    git = bindir / "git"
+    git.write_text(f"#!/bin/sh\nprintf 'worktree '\ncat '{tmp_path / 'root.txt'}'\n")
+    git.chmod(0o755)
+    template = tmp_path / "pip-template"
+    template.write_text(_PIP_STUB)
+    template.chmod(0o755)
     for name, status in stubs.items():
-        stub = tmp_path / name
-        stub.write_text(f"#!/bin/sh\nexit {status}\n")
+        stub = bindir / name
+        stub.write_text(_python_stub(status, venv_ok))
         stub.chmod(0o755)
-    selector = _venv_block().split('if [ -z "$VENV_PY" ]')[0]
+    pip_log = tmp_path / "pip.log"
+    block = _venv_block().replace("<name>", "estimator-fixes")
+    argv = [sh, "-f", "-c", block] if shell == "zsh" else [sh, "--norc", "-c", block]
     out = subprocess.run(
-        [sh, "-c", selector + 'printf "%s" "$VENV_PY"'],
-        env={"PATH": str(tmp_path)},
+        argv,
+        env={"PATH": str(bindir), "PIP_LOG": str(pip_log), "PIP_TEMPLATE": str(template)},
         capture_output=True,
         text=True,
-        check=True,
     ).stdout
-    assert out == (str(tmp_path / expected) if expected else "")
+    worktree = f"{main_root.parent}/{main_root.name}-estimator-fixes"
+    if expected is None:
+        assert "No Python >=3.10,<3.16 found" in out
+        assert not pip_log.exists()
+        return
+    assert f"venv interpreter: {bindir / expected} (" in out
+    if not venv_ok:
+        assert not pip_log.exists()
+        return
+    calls = pip_log.read_text().split("---\n")[:-1]
+    assert [c.splitlines() for c in calls] == [
+        ["install", "--upgrade", "pip"],
+        ["install", "-e", f"{worktree}[dev]"],
+    ]
 
 
 # A shell assignment that pastes a raw <placeholder> value into shell source — the
