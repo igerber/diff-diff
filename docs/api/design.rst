@@ -56,8 +56,10 @@ panel as long as the campaign. This mode is experimental: its arguments, its
 checks and what it reports may change in a later release.
 
 One call runs two checks, and an estimator passes the size check only if it
-passes both. ``summary()`` prints each rejection rate, the rate above which each
-check fails, and which one failed.
+passes both. ``summary()`` prints each rejection rate, each check's bound (the
+rate above which it fails; a check also fails when more than 10% of its fits
+are lost, or when the bound reaches its ceiling of 0.5 for the placebo dates or
+``2 * alpha`` for the random units), and which one failed.
 
 - **The placebo-date check** uses the declared units at every placebo date.
   Because the set is fixed, a rejection under no effect reflects how *this set*
@@ -121,8 +123,10 @@ Remy (2021) split the pre-period the same way, because "if the pairing data
 
 One adoption period only, and ``resample_units=True`` is refused. Both checks
 are shown by ``summary()`` and returned by ``to_dict()["size_checks"]``: per
-estimator, each check's rejection rate, scored and lost fits, the rate above
-which it fails (``bound``) and whether it passed. What each estimator
+estimator, each check's rejection rate, scored and lost fits, its ``bound``
+and whether it passed. ``bound`` is the rate above which the check fails; it
+can also fail on lost fits or a bound at its ceiling, so ``passed`` can be
+``False`` with a rate below ``bound``. What each estimator
 estimates inside the window is set by its own configuration: for
 ``StackedDiD``, ``kappa_post`` one less than the number of post periods covers
 the declared post window.
@@ -152,9 +156,11 @@ The surface's ``att`` column is a mean of placebo coefficients, labelled
 not inference on an effect; plot it with ``ylabel="Placebo estimate"``.
 If you compared several estimators and picked one, its placebo event study
 comes from draws that informed the pick. For pre-trend planning the choice did
-not see, rerun ``diagnose_design`` with the chosen estimator alone and a new
-``seed``, and use that run for pre-trend planning only: the lock is still taken
-from the comparison run.
+not see, with random placebo assignment, rerun ``diagnose_design`` with the
+chosen estimator alone and a new ``seed``, and use that run for pre-trend
+planning only: the lock is still taken from the comparison run. With
+``treated_units`` a new seed does not help: the placebo dates repeat, so the
+chosen estimator's placebo event study is the one it was chosen on.
 
 **Planned sensitivity analysis.** The same diagnosis keeps the event study of
 every no-effect placebo draw, and
@@ -213,8 +219,8 @@ one-estimator calls is not corrected. The lock is plain JSON data: write
 
 **Locking declared units.** With ``treated_units`` the rerun can redraw only
 the random-units check: the placebo dates are the panel's own history, so the
-rerun repeats their rates, and the minimum detectable effect read from them, and
-a warning says so. Because the dates are common to every estimator, choosing on
+rerun repeats their rates, and the minimum detectable effect read from them
+(unless the estimator's bootstrap is unseeded), and a warning says so. Because the dates are common to every estimator, choosing on
 them overstated the chosen estimator's power only slightly in the library's
 simulations; the warning quotes the bound (Methodology Registry, ``Note (lock
 rerun with declared units)``). The lock also records the declared units,

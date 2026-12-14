@@ -6,7 +6,7 @@
     placebo assignment, but only the random-units check can be redrawn: the
     placebo dates are the panel's own history, so their rates (and the minimum
     detectable effect, when the rerun passes) repeat the ones the estimator was
-    chosen on. A warning says so and quotes how much choosing on the same dates
+    chosen on, unless the estimator's bootstrap is unseeded. A warning says so and quotes how much choosing on the same dates
     overstated the chosen estimator's power in the library's simulations.
   - The lock records the declared units, `n_pre`, one fingerprint per
     diagnosed period (`period_sha256`) and both size checks (`size_checks`).
@@ -19,8 +19,17 @@
     compares the fingerprint on the diagnosed periods the analysis holds.
 - **`DesignDiagnosisResults.to_dict()["size_checks"]`**: with declared treated
   units, each estimator's placebo-date and random-units checks (rejection rate,
-  scored and lost fits, the rate above which the check fails, and the verdict);
+  scored and lost fits, the bound, and the verdict; a check also fails on lost
+  fits or a bound at its ceiling, so it can fail with a rate below the bound);
   `None` otherwise.
+
+### Behavioral Changes
+- **`diagnose_design` refuses a missing, `-inf` or negative `first_treat`
+  code** (input contract IC-15), where it used to read a missing code as never
+  treated: code never-treated units `0` or `inf`. `DesignLock.fit` refuses
+  such codes too and `DesignLock.reconcile` reports them as a deviation, so a
+  lock saved from `NaN`-coded data needs the data recoded to `0` and
+  diagnosed again.
 
 ### Changed
 - **`DESIGN_LOCK_SCHEMA_VERSION` is `"1.1"`.** The new lock fields are left out
@@ -40,4 +49,10 @@
   deviation.
 - **A big-endian `float64` outcome no longer breaks `lock(data=...)` or
   `DesignLock.reconcile`**: columns in non-native byte order are converted to
-  native order before rows are taken.
+  native order before rows are taken. A run-end-encoded Arrow outcome no
+  longer breaks `DesignLock.fit` or `DesignLock.reconcile` either: it is
+  converted by the outcome rule before rows are taken.
+- **A design lock can no longer report `match` for a fit that left out
+  controls coded `NaN`**: `CallawaySantAnna` drops a unit whose cohort is
+  missing, so `DesignLock.fit` now refuses such a cohort column and
+  `DesignLock.reconcile` reports it as a deviation.

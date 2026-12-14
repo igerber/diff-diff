@@ -2665,7 +2665,8 @@ rerun, so a search made of separate one-estimator calls is not corrected. The
 lock's `size_controlled` is the rerun's verdict; a warning states both verdicts
 when they differ. With declared treated units the rerun redraws only the
 random-units check: the placebo dates are the panel's own history, so their
-rates (and the MDE when the rerun passes) repeat, and a warning says so and
+rates (and the MDE when the rerun passes) repeat unless the estimator's
+bootstrap is unseeded, and a warning says so and
 quotes the overstatement bound from the library's simulations (small, because
 the dates are common to every estimator). Such a lock also records
 `treated_units` (each as `[type tag, text]`), `n_pre`, `period_sha256` (one

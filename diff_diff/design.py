@@ -425,8 +425,12 @@ class DesignDiagnosisResults(Diagnostic):
             and the per-estimator, per-effect rows. With ``treated_units``,
             ``"size_checks"`` maps each label to its two checks:
             ``{"placebo_dates": {...}, "random_units": {...}}``, each with
-            ``rejection_rate``, ``n_scored``, ``n_lost``, ``bound`` (the rate
-            above which the check fails) and ``passed``; the placebo-date
+            ``rejection_rate``, ``n_scored``, ``n_lost``, ``bound`` and
+            ``passed``. ``bound`` is the rejection rate above which the check
+            fails; a check also fails when more than 10% of its fits are lost
+            or when the bound reaches its ceiling (0.5 for the placebo dates,
+            ``2 * alpha`` for the random units), so ``passed`` can be
+            ``False`` with a rate below ``bound``. The placebo-date
             check also has ``n_effective``. A value that does not exist (no
             draw scored) is ``None``. ``"size_checks"`` is ``None`` when
             placebo-treated units were drawn at random.
@@ -833,6 +837,14 @@ def _size_check_record(
     }
 
 
+# Printed under the size checks: ``bound`` is not the only way a check fails.
+_BOUND_FOOTNOTE = (
+    "Bound: the rejection rate above which the check fails. A check also fails "
+    "when more than 10% of its fits are lost; 'any' means the bound reached its "
+    "ceiling, so every rate fails."
+)
+
+
 def _size_check_lines(diagnosis: "DesignDiagnosisResults", width: int) -> List[str]:
     """The two checks behind ``size_controlled`` for declared treated units."""
     nan = float("nan")
@@ -844,8 +856,7 @@ def _size_check_lines(diagnosis: "DesignDiagnosisResults", width: int) -> List[s
         "Checks behind 'Size OK'".center(width),
         "-" * width,
         "Placebo-date check (the declared units at every placebo date)",
-        f"{'Estimator':<26}{'Rate':>8}{'Dates':>7}{'Effective':>11}"
-        f"{'Fails above':>13}{'Passed':>8}",
+        f"{'Estimator':<26}{'Rate':>8}{'Dates':>7}{'Effective':>11}" f"{'Bound':>13}{'Passed':>8}",
     ]
     dates_causes: List[str] = []
     for label, cells in diagnosis.power_results.items():
@@ -877,7 +888,7 @@ def _size_check_lines(diagnosis: "DesignDiagnosisResults", width: int) -> List[s
             "",
             f"Random-units check ({diagnosis.n_treated} units drawn at random, at a placebo date",
             "drawn at random)",
-            f"{'Estimator':<26}{'Rate':>8}{'Scored':>8}{'Lost':>7}{'Fails above':>13}{'Passed':>8}",
+            f"{'Estimator':<26}{'Rate':>8}{'Scored':>8}{'Lost':>7}{'Bound':>13}{'Passed':>8}",
         ]
     )
     causes: List[str] = []
@@ -903,6 +914,8 @@ def _size_check_lines(diagnosis: "DesignDiagnosisResults", width: int) -> List[s
     for text in causes:
         lines.append("")
         lines.extend(textwrap.wrap(text, width, break_on_hyphens=False))
+    lines.append("")
+    lines.extend(textwrap.wrap(_BOUND_FOOTNOTE, width, break_on_hyphens=False))
     recent = {
         label: value
         for label, value in diagnosis._recent_mde.items()
@@ -1705,10 +1718,17 @@ def _data_fingerprint(panel: pd.DataFrame, unit: str, time: str) -> Tuple[str, L
 
 
 def _period_digests(panel: pd.DataFrame, unit: str, time: str, periods: Sequence[Any]) -> List[str]:
-    """One ``_data_fingerprint`` per period: the rows of that period, all columns."""
-    values = panel[time]
+    """One ``_data_fingerprint`` per period: the rows of that period, all columns.
+
+    The rows are grouped by period once (in their order in ``panel``), so the
+    cost does not grow with the square of the number of periods. A period
+    with no rows hashes the empty frame.
+    """
+    groups = panel.groupby(time, sort=False, dropna=False).indices
+    empty = np.array([], dtype=np.intp)
     return [
-        _data_fingerprint(panel.loc[values.isin([period])], unit, time)[0] for period in periods
+        _data_fingerprint(panel.iloc[groups.get(period, empty)], unit, time)[0]
+        for period in periods
     ]
 
 
@@ -1950,14 +1970,37 @@ def _with_exact_keys(data: pd.DataFrame, unit: str, time: str) -> pd.DataFrame:
     return data.assign(**changes) if changes else data
 
 
-def _native_byte_order(frame: pd.DataFrame) -> pd.DataFrame:
-    """``frame`` with every column of non-native byte order converted to native.
+def _is_run_end_encoded(dtype: Any) -> bool:
+    """A run-end-encoded Arrow dtype (pandas cannot take rows of it)."""
+    arrow_dtype = getattr(pd, "ArrowDtype", None)
+    if arrow_dtype is None or not isinstance(dtype, arrow_dtype):
+        return False
+    import pyarrow as pa  # present whenever an ArrowDtype column exists
 
-    pandas cannot select rows of a frame holding such a column (a big-endian
-    ``float64`` outcome, which IC-01 covers, raises on a little-endian
-    machine), so the frame is converted before any rows are taken. The
-    conversion is exact. A frame with repeated column labels is returned as
-    it is (the caller reports those).
+    is_ree = getattr(pa.types, "is_run_end_encoded", None)
+    return bool(is_ree is not None and is_ree(dtype.pyarrow_dtype))
+
+
+def _selectable_columns(
+    frame: pd.DataFrame,
+    outcome: Optional[str] = None,
+    owner: str = "DesignLock",
+    strict: bool = True,
+) -> pd.DataFrame:
+    """``frame`` in a form pandas can take rows of.
+
+    Every column of non-native byte order is converted to native (a
+    big-endian ``float64`` outcome, which IC-01 covers, raises on row
+    selection on a little-endian machine). A run-end-encoded Arrow outcome
+    (also covered by IC-01; Arrow has no ``take`` for it) is converted to
+    ``float64`` by the library's outcome rule. Both conversions are exact.
+    Other encoded columns are left as they are: the input contract covers
+    the encoding of the outcome only.
+
+    With ``strict`` an outcome the rule refuses raises (``TypeError`` or
+    ``ValueError``); otherwise it is left as it is, so the call never
+    raises. A frame with repeated column labels is returned as it is (the
+    caller reports those).
     """
     if not isinstance(frame, pd.DataFrame) or not frame.columns.is_unique:
         return frame
@@ -1966,7 +2009,22 @@ def _native_byte_order(frame: pd.DataFrame) -> pd.DataFrame:
         for label, dtype in frame.dtypes.items()
         if isinstance(dtype, np.dtype) and not dtype.isnative
     }
-    return frame.astype(changes) if changes else frame
+    if changes:
+        frame = frame.astype(changes)
+    if outcome is None:
+        return frame
+    matches = [label for label in frame.columns if str(label) == str(outcome)]
+    if len(matches) != 1 or not _is_run_end_encoded(frame[matches[0]].dtype):
+        return frame
+    try:
+        values = _outcome_to_float64(frame[matches[0]], owner=owner, name=matches[0])
+    except (TypeError, ValueError):
+        if strict:
+            raise
+        return frame
+    frame = frame.copy()
+    frame[matches[0]] = values
+    return frame
 
 
 def _untreated_rows(
@@ -1982,7 +2040,7 @@ def _untreated_rows(
     """
     if not isinstance(data, pd.DataFrame):
         raise TypeError("data must be a pandas DataFrame.")
-    data = _native_byte_order(data)
+    data = _selectable_columns(data)
     needed = [outcome, unit, time] + ([first_treat] if first_treat is not None else [])
     missing = [col for col in needed if col not in data.columns]
     if missing:
@@ -2006,14 +2064,15 @@ def _untreated_rows(
     panel = data
     if first_treat is not None:
         if not pd.api.types.is_numeric_dtype(data[first_treat]):
-            raise ValueError(f"'{first_treat}' must be numeric (0, inf or NaN = never treated).")
+            raise ValueError(f"'{first_treat}' must be numeric (0 or inf = never treated).")
         if (data.groupby(unit)[first_treat].nunique(dropna=False) > 1).any():
             raise ValueError(f"'{first_treat}' must be constant within each unit.")
-        # na_value: a nullable column (Int64 / Float64) marks never-treated
-        # units with pd.NA, which older pandas will not convert on its own.
+        # na_value: a nullable column (Int64 / Float64) holding pd.NA reaches
+        # the IC-15 check as NaN, which it refuses.
         values = data[first_treat].to_numpy(dtype=float, na_value=np.nan)
-        if np.any(values[np.isfinite(values)] < 0):
-            raise ValueError(f"'{first_treat}' has negative values.")
+        problem = _first_treat_code_problem(data, unit, first_treat)
+        if problem is not None:
+            raise ValueError(problem)
         adopted = np.isfinite(values) & (values > 0)
         if adopted.any():
             first_period = data[time].min()
@@ -3659,9 +3718,11 @@ def diagnose_design(
         Target power for a minimum-detectable-effect search, run only for
         estimators that pass the size check. ``None`` skips the search.
     first_treat : str, optional
-        Column with each unit's real first treatment period (0, inf or NaN
-        for never-treated). When given, the panel is truncated just before the
-        earliest real adoption.
+        Column with each unit's real first treatment period (0 or inf for
+        never-treated). When given, the panel is truncated just before the
+        earliest real adoption. A missing, ``-inf`` or negative code raises
+        ``ValueError`` (input contract IC-15): estimators read such codes
+        differently, and the lock fingerprints this column.
     resample_units : bool, optional
         Draw units with replacement in every replicate before assigning the
         placebo. With ``False`` the panel is used as observed and the expected
@@ -3744,10 +3805,13 @@ def diagnose_design(
     A placebo event study is computed on the same draws as the comparison of
     estimators. If you compared several estimators and picked one, its placebo
     event study comes from draws that informed the pick. For pre-trend
-    planning that the choice did not see, rerun ``diagnose_design`` with the
-    chosen estimator alone and a new ``seed``, and use that run for pre-trend
-    planning only: the lock is still taken from the comparison run, because a
-    lock made from a single-estimator run records no comparison and no rerun.
+    planning that the choice did not see, with random placebo assignment,
+    rerun ``diagnose_design`` with the chosen estimator alone and a new
+    ``seed``, and use that run for pre-trend planning only: the lock is still
+    taken from the comparison run, because a lock made from a single-estimator
+    run records no comparison and no rerun. With ``treated_units`` a new seed
+    does not help: the placebo dates repeat, so the chosen estimator's placebo
+    event study is the one it was chosen on.
 
     With ``treated_units`` (experimental) the placebo dates follow
     Doudchenko, Gilinson, Taylor and Wernerfelt (2019), who move a simulated
@@ -3778,8 +3842,9 @@ def diagnose_design(
       reject more often than either check shows, in particular with standard
       errors that are not robust to such differences.
 
-    ``summary()`` prints both rejection rates, the rate above which each
-    check fails, and which one failed. ``power_se`` and ``power_ci`` are NaN
+    ``summary()`` prints both rejection rates, each check's bound (the rate
+    above which it fails; a check also fails when more than 10% of its fits
+    are lost or its bound reaches its ceiling), and which one failed. ``power_se`` and ``power_ci`` are NaN
     for the placebo-date cells.
 
     The minimum detectable effect is then the larger of the two directions:
@@ -4424,7 +4489,8 @@ def _warn_dates_rerun(
     compared_null = diagnosis.power_results[label][0]
     repeated = _same_cell(compared_null, rerun_null)
     if repeated:
-        reported = np.isfinite(mde) and np.isfinite(diagnosis.mde.get(label, float("nan")))
+        compared_mde = diagnosis.mde.get(label, float("nan"))
+        reported = bool(np.isfinite(mde) and np.isfinite(compared_mde) and mde == compared_mde)
         what = "rates and the minimum detectable effect are" if reported else "rates are"
         middle = (
             f"The placebo dates are the panel's own history, so the placebo-date "
@@ -4752,10 +4818,11 @@ class DesignLock(Diagnostic):
             rate = check.get("rejection_rate")
             bound = check.get("bound")
             lines.append(
-                f"{name:<32} rate {_fmt_cell(rate, rate=True)}, fails above "
+                f"{name:<32} rate {_fmt_cell(rate, rate=True)}, bound "
                 f"{_fmt_bound(float('nan') if bound is None else bound, ceiling)}, "
                 f"passed {'yes' if check.get('passed') else 'NO'}"
             )
+        lines.extend(textwrap.wrap(_BOUND_FOOTNOTE, 78, break_on_hyphens=False))
         return lines
 
     def summary(self) -> str:
@@ -4878,8 +4945,9 @@ class DesignLock(Diagnostic):
         data : pd.DataFrame
             The analysis data.
         first_treat : str, optional
-            Column with each unit's real first treatment period (0, inf or
-            NaN for never-treated). Required for the estimators that take
+            Column with each unit's real first treatment period (0 or inf
+            for never-treated; a missing, ``-inf`` or negative code raises
+            ``ValueError``, input contract IC-15). Required for the estimators that take
             one, refused for the others.
         treatment : str, optional
             0/1 group column. Required, with ``post``, for
@@ -4940,6 +5008,8 @@ class DesignLock(Diagnostic):
             estimator = self.to_estimator()
             if not isinstance(data, pd.DataFrame):
                 raise TypeError("data must be a pandas DataFrame.")
+            # Rows of a run-end-encoded outcome cannot be taken (IC-01 covers it).
+            data = _selectable_columns(data, self.outcome)
             columns: Dict[str, str]
             if self.estimator_name in _COMMON_TIMING_ESTIMATORS:
                 if treatment is None or post is None or first_treat is not None:
@@ -4956,6 +5026,9 @@ class DesignLock(Diagnostic):
                         f"column: pass first_treat=, not treatment= or post=."
                     )
                 columns = {"first_treat": first_treat}
+                problem = _first_treat_code_problem(data, self.unit, first_treat)
+                if problem is not None:
+                    raise ValueError(problem)
             keywords = _fit_kwargs(
                 estimator,
                 self.outcome,
@@ -5004,7 +5077,7 @@ class DesignLock(Diagnostic):
         # The labels as the diagnosis used them (half-precision units widened,
         # unsigned periods held as int64) and columns in native byte order, so
         # rows can be taken; the estimator is fitted on these too.
-        data = _with_exact_keys(_native_byte_order(data), self.unit, time)
+        data = _with_exact_keys(data, self.unit, time)
         periods = np.sort(pd.unique(data[time].dropna()))
         if first_treat is not None:
             problem, values, _ids = _realized_first_treat(data, self.unit, first_treat)
@@ -5077,8 +5150,10 @@ class DesignLock(Diagnostic):
         outcome, unit, time : str
             Outcome, unit and calendar-period column names of the analysis.
         first_treat : str, optional
-            Column with each unit's real first treatment period (0, inf or
-            NaN for never-treated), for the estimators that take one.
+            Column with each unit's real first treatment period (0 or inf
+            for never-treated), for the estimators that take one. A missing,
+            ``-inf`` or negative code makes the timing checks deviate
+            (input contract IC-15).
         treatment : str, optional
             0/1 group column, for ``DifferenceInDifferences`` and
             ``TwoWayFixedEffects``. Pass ``first_treat`` or ``treatment``,
@@ -5286,7 +5361,7 @@ def _design_checks(
         timing += ("treated_units", "n_pre")
 
     if data is not None:
-        data = _native_byte_order(data)
+        data = _selectable_columns(data, lock.outcome, strict=False)
         # The fingerprint is taken with the lock's own column names: it asks
         # whether the diagnosed panel is still in the data.
         try:
@@ -5296,11 +5371,13 @@ def _design_checks(
                 selected = _select_columns(data, lock.data_columns)
                 by_name = {str(column): column for column in selected.columns}
                 lock_unit, lock_time = by_name[str(lock.unit)], by_name[str(lock.time)]
-                selected = _with_exact_keys(selected, lock_unit, lock_time)
+                selected = _with_exact_keys(
+                    _selectable_columns(selected, lock.outcome), lock_unit, lock_time
+                )
                 rows = selected.loc[selected[lock_time].isin(lock.time_periods)]
                 rows = _as_fitted_outcome(rows, lock.outcome)
                 realized["data_sha256"], _ = _data_fingerprint(rows, lock_unit, lock_time)
-        except (KeyError, ValueError) as exc:
+        except (KeyError, ValueError, TypeError) as exc:
             problems["data_sha256"] = f"unavailable: {exc}"
 
         requested = timing if (first_treat is not None or treatment is not None) else ()
@@ -5380,7 +5457,7 @@ def _declared_fingerprint(
     selected = _select_columns(data, lock.data_columns)
     by_name = {str(column): column for column in selected.columns}
     unit, time = by_name[str(lock.unit)], by_name[str(lock.time)]
-    selected = _with_exact_keys(selected, unit, time)
+    selected = _with_exact_keys(_selectable_columns(selected, lock.outcome), unit, time)
     rows = _as_fitted_outcome(selected.loc[selected[time].isin(shared)], lock.outcome)
     locked["data_sha256"] = _concatenated_digest([lock.period_sha256[i] for i in indices])
     realized["data_sha256"] = _concatenated_digest(_period_digests(rows, unit, time, shared))
@@ -5495,6 +5572,53 @@ def _realized_design(
                 problems.setdefault("n_pre", problems.get("n_post_by_cohort", "could not be read"))
 
 
+def _cohort_code_problem(
+    values: np.ndarray, unit_ids: Optional[np.ndarray], name: Any
+) -> Optional[str]:
+    """Why per-unit cohort codes break IC-15's never-treated coding, or None.
+
+    Never-treated units are coded ``0`` or ``+inf``. A missing (``NaN``,
+    ``pd.NA``), ``-inf`` or negative code is refused: estimators read it
+    differently (``CallawaySantAnna`` drops the unit, ``ImputationDiD`` keeps
+    it as never treated), so a lock could match a fit that left out
+    controls. Interim design-stage guard, to be replaced when IC-15 lands in
+    the shared input boundary (docs/input-contract.md).
+    """
+    from diff_diff.twfe_weights import _validate_cohort_labels
+
+    ids = None if unit_ids is None else np.asarray(unit_ids, dtype=object)
+    try:
+        _validate_cohort_labels(values, unit_ids=ids, what=str(name))
+    except ValueError as exc:
+        return f"{exc} (input contract IC-15)"
+    negative = np.flatnonzero(np.isfinite(values) & (values < 0))
+    if negative.size:
+        who = [ids[i] for i in negative[:5]] if ids is not None else negative[:5].tolist()
+        return (
+            f"'{name}' has negative cohort label(s) for unit(s) {who!r}; code "
+            f"never-treated units 0 or inf (input contract IC-15)"
+        )
+    return None
+
+
+def _first_treat_code_problem(data: pd.DataFrame, unit: str, first_treat: str) -> Optional[str]:
+    """The IC-15 problem of a numeric ``first_treat`` column, or None.
+
+    A missing, repeated or non-numeric column is left to the caller.
+    """
+    if _column_problem(data, first_treat) is not None:
+        return None
+    if not pd.api.types.is_numeric_dtype(data[first_treat]):
+        return None
+    values = data[first_treat].to_numpy(dtype=float, na_value=np.nan)
+    if _column_problem(data, unit) is None:
+        first_rows = ~data[unit].duplicated().to_numpy()
+        return _cohort_code_problem(
+            values[first_rows], data[unit].to_numpy()[first_rows], first_treat
+        )
+    return _cohort_code_problem(values, None, first_treat)
+
+
 def _realized_first_treat(
     data: pd.DataFrame, unit: str, first_treat: str
 ) -> Tuple[Optional[str], List[float], List[Any]]:
@@ -5509,6 +5633,9 @@ def _realized_first_treat(
     values = data[first_treat].to_numpy(dtype=float, na_value=np.nan)
     first_rows = ~data[unit].duplicated().to_numpy()
     per_unit = values[first_rows]
+    problem = _cohort_code_problem(per_unit, data[unit].to_numpy()[first_rows], first_treat)
+    if problem is not None:
+        return problem, [], []
     is_adopted = np.isfinite(per_unit) & (per_unit > 0)
     ids = data[unit].to_numpy()[first_rows][is_adopted]
     return None, [float(value) for value in per_unit[is_adopted]], list(ids)
