@@ -382,7 +382,12 @@ class SyntheticDiD(DifferenceInDifferences):
 
         # Check columns exist
         # Input contract (docs/input-contract.md): one shared entry check.
-        data = _input_boundary.check_inputs(data, owner=type(self).__name__, outcome=outcome)
+        data = _input_boundary.check_inputs(
+            data,
+            owner=type(self).__name__,
+            outcome=outcome,
+            unit_time=(unit, time),
+        )
 
         required_cols = [outcome, treatment, unit, time]
         if covariates:

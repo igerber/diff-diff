@@ -712,7 +712,13 @@ class LWDiD(BaseEstimator):
         """
         # --- Input validation ---
         # Input contract (docs/input-contract.md): one shared entry check.
-        data = _input_boundary.check_inputs(data, owner=type(self).__name__, outcome=outcome)
+        data = _input_boundary.check_inputs(
+            data,
+            owner=type(self).__name__,
+            outcome=outcome,
+            unit_time=(unit, time),
+            labels=(time,) if first_treat is None else (time, first_treat),
+        )
 
         df = data.copy()
         # Fit-time re-check of the shared cluster contract ([M-155]); False is

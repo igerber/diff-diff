@@ -2797,7 +2797,12 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
         user_cluster = None if self.cluster is False else self.cluster
         # Input contract (docs/input-contract.md): one shared entry check.
         data = _input_boundary.check_inputs(
-            data, owner=type(self).__name__, outcome=outcome, missing_outcome="unobserved"
+            data,
+            owner=type(self).__name__,
+            outcome=outcome,
+            missing_outcome="unobserved",
+            unit_time=(unit, time) if self.panel else None,
+            labels=(time, first_treat),
         )
         # IC-03 exemption (REGISTRY.md, DMLDiD): complete cases per cell.
         if isinstance(data, pd.DataFrame) and outcome in data.columns:

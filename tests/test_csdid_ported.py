@@ -2219,10 +2219,10 @@ class TestAllowUnbalancedPanel:
 
     def test_rejects_duplicate_unit_period(self, unbalanced_golden):
         """allow_unbalanced_panel=True fails closed on duplicate (unit, period)
-        rows — the RC route does not pivot, so it must validate explicitly."""
+        rows: the shared entry check refuses them (input contract IC-09)."""
         df = _unbal_df(unbalanced_golden)
         dup = pd.concat([df, df.iloc[[0]]], ignore_index=True)  # duplicate one row
-        with pytest.raises(ValueError, match="at most one observation per"):
+        with pytest.raises(ValueError, match=r"duplicate \(unit, time\) pair\(s\).*IC-09"):
             CallawaySantAnna(
                 estimation_method="reg", control_group="never_treated", allow_unbalanced_panel=True
             ).fit(dup, outcome="outcome", unit="unit", time="period", first_treat="first_treat")

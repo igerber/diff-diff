@@ -289,15 +289,18 @@ def test_result_accepts_provenance_attribute(fitted_cs):
 # ---------------------------------------------------------------------------
 
 
-def test_cs_rejects_fweight_design(micro):
-    data = micro.copy()
+def test_cs_rejects_fweight_design(panel_and_design, micro):
+    # The aggregated unit-year panel, as the adapter passes it: respondent
+    # microdata repeats (unit, year) and is refused first (input contract IC-09).
+    panel, _ = panel_and_design
+    data = panel.merge(micro[["unit", "g"]].drop_duplicates(), on="unit", how="left")
     data["w_int"] = 2  # fweights must be non-negative integers
     design = SurveyDesign(weights="w_int", weight_type="fweight")
     cs = CallawaySantAnna(estimation_method="reg")
     with pytest.raises(ValueError, match="pweight"):
         cs.fit(
             data,
-            outcome="y",
+            outcome="y_mean",
             unit="unit",
             time="year",
             first_treat="g",

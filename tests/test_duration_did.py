@@ -228,7 +228,7 @@ class TestFitValidation:
 
     def test_duplicate_cells(self):
         df = pd.concat([micro_panel(), micro_panel().iloc[:1]])
-        with pytest.raises(ValueError, match="exactly one row per"):
+        with pytest.raises(ValueError, match=r"duplicate \(unit, time\) pair\(s\).*IC-09"):
             fit_quiet(DurationDiD(n_bootstrap=0), df, last_pre_period=3)
 
     def test_unbalanced_panel(self):

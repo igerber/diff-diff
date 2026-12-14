@@ -491,7 +491,9 @@ class BaconDecomposition(BaseEstimator):
         Parameters
         ----------
         data : pd.DataFrame
-            Panel data with unit and time identifiers.
+            Panel data with unit and time identifiers, one row per unit and
+            period; repeated (unit, time) rows are refused (input contract
+            IC-09).
         outcome : str
             Name of outcome variable column.
         unit : str
@@ -544,7 +546,13 @@ class BaconDecomposition(BaseEstimator):
         """
         # Validate inputs
         # Input contract (docs/input-contract.md): one shared entry check.
-        data = _input_boundary.check_inputs(data, owner=type(self).__name__, outcome=outcome)
+        data = _input_boundary.check_inputs(
+            data,
+            owner=type(self).__name__,
+            outcome=outcome,
+            unit_time=(unit, time),
+            labels=(time, first_treat),
+        )
 
         required_cols = [outcome, unit, time, first_treat]
         missing = [c for c in required_cols if c not in data.columns]

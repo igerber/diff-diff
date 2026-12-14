@@ -615,7 +615,7 @@ class TestPanelContract:
         panel = _make_panel(d, dy)
         panel = pd.concat([panel, panel.iloc[[0]]])  # duplicate first row
         est = HeterogeneousAdoptionDiD()
-        with pytest.raises(ValueError, match=r"[Uu]nbalanced|observation"):
+        with pytest.raises(ValueError, match=r"duplicate \(unit, time\) pair\(s\).*IC-09"):
             est.fit(panel, "outcome", "dose", "period", "unit")
 
     def test_first_treat_col_invalid_cohort_raises(self):

@@ -13,14 +13,17 @@ import it without cycles. Estimator modules call it through the module attribute
 observe every call.
 
 Clauses enforced so far: IC-01 (numeric outcomes are converted to ``float64``
-exactly), IC-02 (non-numeric outcomes are refused) and IC-03 (missing and infinite
+exactly), IC-02 (non-numeric outcomes are refused), IC-03 (missing and infinite
 outcomes are refused, except missing values in an estimator that documents its
-handling of them, ``missing_outcome="unobserved"``).
+handling of them, ``missing_outcome="unobserved"``), IC-09 (duplicate unit-time rows
+are refused on fit paths that declare one row per unit and period, ``unit_time=``)
+and IC-10 (integer time and cohort labels of any width are converted to ``int64``,
+``labels=``).
 """
 
 import numbers
 from fractions import Fraction
-from typing import Any, Hashable, Optional
+from typing import Any, Hashable, Iterable, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -31,6 +34,7 @@ __all__ = ["check_inputs"]
 _REAL_SCALARS = (bool, int, float, np.bool_, np.integer, np.floating)
 
 _INT_EXACT_LIMIT = 2**53
+_INT64_MAX = int(np.iinfo(np.int64).max)
 
 
 def check_inputs(
@@ -40,6 +44,8 @@ def check_inputs(
     outcome: Optional[Hashable] = None,
     missing_outcome: str = "refuse",
     out_of_sample: Any = None,
+    unit_time: Optional[Tuple[Hashable, Hashable]] = None,
+    labels: Iterable[Hashable] = (),
 ) -> Any:
     """Apply the input contract to ``data`` and return the frame the fit should use.
 
@@ -62,39 +68,59 @@ def check_inputs(
         values are refused under both settings. This function does not warn; the
         estimator does.
     out_of_sample : array-like of bool, optional
-        Rows on which a missing outcome is not refused (passed on as ``NaN``); an
-        infinite value is still refused there. Used by an estimator whose survey
-        path treats zero-weight rows as out of sample.
+        Rows outside the fit's sample. A missing outcome there is not refused
+        (IC-03; it is passed on as ``NaN``, and an infinite value is still refused),
+        and the rows are not checked for duplicate keys (IC-09). Used by an
+        estimator whose survey path treats zero-weight rows as out of sample, and by
+        one that leaves some units out of the fit.
+    unit_time : (hashable, hashable), optional
+        The unit and time columns of a fit path that takes one row per unit and
+        period (IC-09). A (unit, time) pair on more than one row is refused. Rows
+        with a missing key, and rows flagged by ``out_of_sample``, are not checked;
+        the outcome plays no part. Keys are compared as given (no coercion).
+    labels : iterable of hashable, default ()
+        The time and cohort columns the fit does label arithmetic on (IC-10). A
+        column with an integer dtype of any width (numpy, nullable or Arrow, in
+        either byte order) is converted to native ``int64``, or to nullable
+        ``Int64`` when it holds a missing value; values never change. ``uint64``
+        values above the ``int64`` range, floats, dates and strings pass unchanged.
 
     Returns
     -------
     pandas.DataFrame
         ``data`` itself when nothing needs converting, otherwise a shallow copy with
-        the outcome column converted to ``float64``.
+        the outcome column converted to ``float64`` and the ``labels`` columns
+        converted to ``int64``.
 
     Raises
     ------
     TypeError
         The outcome column is not numeric (IC-02).
     ValueError
-        An outcome value cannot be represented exactly in ``float64`` (IC-01), or
-        the outcome holds a missing or infinite value that is not exempt (IC-03).
-        Also raised for an unknown ``missing_outcome``.
+        An outcome value cannot be represented exactly in ``float64`` (IC-01), the
+        outcome holds a missing or infinite value that is not exempt (IC-03), or a
+        (unit, time) pair repeats (IC-09). Also raised for an unknown
+        ``missing_outcome``.
+
+    Notes
+    -----
+    The order is IC-10, IC-09, then IC-01 to IC-03, so a duplicate row whose copy
+    has a missing outcome is reported as a duplicate. An unhashable, absent or
+    repeated column name is skipped: the estimator's own checks report it.
     """
     if missing_outcome not in ("refuse", "unobserved"):
         raise ValueError(
             f"missing_outcome must be 'refuse' or 'unobserved', got {missing_outcome!r}"
         )
-    if not isinstance(data, pd.DataFrame) or outcome is None:
+    if not isinstance(data, pd.DataFrame):
         return data
-    try:
-        present = outcome in data.columns
-    except TypeError:  # an unhashable label: the estimator reports it
+    data = _labels_to_int64(data, labels)
+    if unit_time is not None:
+        _check_unique_keys(data, unit_time, owner=owner, out_of_sample=out_of_sample)
+    if outcome is None:
         return data
-    if not present:
-        return data
-    column = data[outcome]
-    if isinstance(column, pd.DataFrame):  # duplicated label: out of contract
+    column = _single_column(data, outcome)
+    if column is None:
         return data
     dtype = column.dtype
     native = isinstance(dtype, np.dtype) and dtype.type is np.float64 and dtype.isnative
@@ -148,15 +174,132 @@ def _check_finite(
         return
     refused = bad
     if out_of_sample is not None:
-        mask = np.asarray(out_of_sample, dtype=bool)
-        if mask.shape != bad.shape:
-            raise ValueError(f"{owner}: out_of_sample has {mask.size} entries for {bad.size} rows.")
+        mask = _sample_mask(out_of_sample, bad.size, owner=owner)
         refused = (bad & ~mask) | infinite
     if refused.any():
         first = int(np.argmax(refused))
         raise ValueError(
             _missing_message(owner, name, int(np.count_nonzero(refused)), column.iloc[first])
         )
+
+
+def _single_column(data: pd.DataFrame, name: Any) -> Optional[pd.Series]:
+    """The column ``name`` names, or ``None`` when it is unhashable, absent or repeated.
+
+    Those three cases are left to the estimator's own checks.
+    """
+    try:
+        present = name in data.columns
+    except TypeError:  # an unhashable label
+        return None
+    if not present:
+        return None
+    column = data[name]
+    if isinstance(column, pd.DataFrame):  # a repeated label: out of contract
+        return None
+    return column
+
+
+def _sample_mask(out_of_sample: Any, n_rows: int, *, owner: str) -> np.ndarray:
+    mask = np.asarray(out_of_sample, dtype=bool)
+    if mask.shape != (n_rows,):
+        raise ValueError(f"{owner}: out_of_sample has {mask.size} entries for {n_rows} rows.")
+    return mask
+
+
+def _labels_to_int64(data: pd.DataFrame, labels: Iterable[Hashable]) -> pd.DataFrame:
+    """IC-10: integer label columns of any width as ``int64`` (a shallow copy), else ``data``."""
+    changes = {}
+    for name in labels:
+        column = _single_column(data, name)
+        if column is None:
+            continue
+        converted = _label_to_int64(column)
+        if converted is not None:
+            changes[name] = converted
+    if not changes:
+        return data
+    out = data.copy(deep=False)
+    for name, converted in changes.items():
+        out[name] = converted
+    return out
+
+
+def _label_to_int64(column: pd.Series) -> Optional[pd.Series]:
+    """One label column as native ``int64`` (``Int64`` when it holds a missing value).
+
+    ``None`` when the column is not an integer column, is native ``int64`` already,
+    or holds a ``uint64`` value above the ``int64`` range (IC-11).
+    """
+    dtype = column.dtype
+    if isinstance(dtype, pd.SparseDtype) or not pd.api.types.is_integer_dtype(dtype):
+        return None
+    if isinstance(dtype, np.dtype):
+        if dtype.kind == "i" and dtype.itemsize == 8 and dtype.isnative:
+            return None
+        values = column.to_numpy()
+        if not values.dtype.isnative:
+            values = values.astype(values.dtype.newbyteorder("="))
+        if values.dtype.kind == "u" and values.size and int(values.max()) > _INT64_MAX:
+            return None
+        return pd.Series(values.astype(np.int64), index=column.index, name=column.name)
+    # Nullable and Arrow integer columns.
+    null = np.asarray(column.isna(), dtype=bool)
+    present = column[~null]
+    if len(present) and int(present.max()) > _INT64_MAX:
+        return None
+    if null.any():
+        return column.astype("Int64")
+    return pd.Series(column.to_numpy(dtype=np.int64), index=column.index, name=column.name)
+
+
+def _check_unique_keys(
+    data: pd.DataFrame,
+    unit_time: Tuple[Hashable, Hashable],
+    *,
+    owner: str,
+    out_of_sample: Any,
+) -> None:
+    """IC-09: refuse a (unit, time) pair that appears on more than one row."""
+    unit, time = unit_time
+    unit_column, time_column = _single_column(data, unit), _single_column(data, time)
+    if unit_column is None or time_column is None:
+        return
+    keys = pd.DataFrame(
+        {"unit": _native_order(unit_column), "time": _native_order(time_column)},
+        index=data.index,
+    )
+    checked = keys.notna().all(axis=1).to_numpy()
+    if out_of_sample is not None:
+        checked = checked & ~_sample_mask(out_of_sample, len(data), owner=owner)
+    keys = keys[checked]
+    repeated = keys[keys.duplicated(keep=False).to_numpy()]
+    if repeated.empty:
+        return
+    pairs = repeated.drop_duplicates()
+    # Read each key from its own column: a row read (``iloc[0]``) would cast
+    # both to a common dtype and could misprint a large integer label.
+    u, t = _plain(pairs["unit"].iloc[0]), _plain(pairs["time"].iloc[0])
+    raise ValueError(
+        f"{owner}: {len(pairs)} duplicate (unit, time) pair(s) appear on more than one "
+        f"row, for example {unit}={u!r} at {time}={t!r}. {owner} takes one row per unit "
+        "and period; aggregate or drop the repeated rows before fitting "
+        "(docs/input-contract.md, IC-09)."
+    )
+
+
+def _native_order(column: pd.Series) -> pd.Series:
+    """``column`` with a non-native numpy dtype read into native byte order."""
+    dtype = column.dtype
+    if isinstance(dtype, np.dtype) and not dtype.isnative:
+        values = column.to_numpy()
+        return pd.Series(values.astype(values.dtype.newbyteorder("=")), index=column.index)
+    return column
+
+
+def _plain(value: Any) -> Any:
+    """A numpy scalar as the matching Python scalar, for messages."""
+    return value.item() if isinstance(value, np.generic) else value
 
 
 def _outcome_to_float64(column: pd.Series, *, owner: str, name: Hashable) -> np.ndarray:

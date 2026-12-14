@@ -2076,7 +2076,12 @@ class CallawaySantAnna(
 
         # Input contract (docs/input-contract.md): one shared entry check.
         data = _input_boundary.check_inputs(
-            data, owner=type(self).__name__, outcome=outcome, missing_outcome="unobserved"
+            data,
+            owner=type(self).__name__,
+            outcome=outcome,
+            missing_outcome="unobserved",
+            unit_time=(unit, time) if self.panel else None,
+            labels=(time, first_treat),
         )
         # IC-03 exemption (REGISTRY.md, CallawaySantAnna): missing outcomes are
         # accepted and handled by the estimation route, so say which route.

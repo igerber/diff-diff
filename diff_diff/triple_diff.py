@@ -470,9 +470,16 @@ class TripleDifference(
         # Raw sentinels forwarded: the 2x2x2 `time=` check must not run, because
         # `time=` is the calendar column on this path.
         # Input contract (docs/input-contract.md): one shared entry check.
-        data = _input_boundary.check_inputs(data, owner=type(self).__name__, outcome=outcome)
+        staggered = first_treat is not NOT_SUPPLIED
+        data = _input_boundary.check_inputs(
+            data,
+            owner=type(self).__name__,
+            outcome=outcome,
+            unit_time=(unit, time) if staggered else None,
+            labels=(time, first_treat) if staggered else (),
+        )
 
-        if first_treat is not NOT_SUPPLIED:
+        if staggered:
             return self._fit_staggered(
                 data,
                 outcome,

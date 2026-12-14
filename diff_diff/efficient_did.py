@@ -628,7 +628,13 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
 
         # Resolve survey design if provided
         # Input contract (docs/input-contract.md): one shared entry check.
-        data = _input_boundary.check_inputs(data, owner=type(self).__name__, outcome=outcome)
+        data = _input_boundary.check_inputs(
+            data,
+            owner=type(self).__name__,
+            outcome=outcome,
+            unit_time=(unit, time),
+            labels=(time, first_treat),
+        )
 
         from diff_diff.survey import _resolve_survey_for_fit, build_unit_first_row_index
 
@@ -1633,6 +1639,9 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
         # covariance branch below, the raw value the two constructors.
         cluster = validate_cluster(cluster)
         cluster_col = None if cluster is False else cluster
+        # IC-10 label conversion once, here: the cohort weights below read
+        # ``data`` directly, not the frames the two fits convert.
+        data = _input_boundary.check_inputs(data, owner=cls.__name__, labels=(time, first_treat))
 
         # Fit under both assumptions (analytical SEs only, no bootstrap)
         common_kwargs = dict(

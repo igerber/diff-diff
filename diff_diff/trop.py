@@ -471,7 +471,11 @@ class TROP(TROPLocalMixin, TROPGlobalMixin, BaseEstimator):
         # Validate inputs
         # Input contract (docs/input-contract.md): one shared entry check.
         data = _input_boundary.check_inputs(
-            data, owner=type(self).__name__, outcome=outcome, missing_outcome="unobserved"
+            data,
+            owner=type(self).__name__,
+            outcome=outcome,
+            missing_outcome="unobserved",
+            unit_time=(unit, time),
         )
 
         required_cols = [outcome, treatment, unit, time]
