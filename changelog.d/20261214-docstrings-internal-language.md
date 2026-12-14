@@ -13,7 +13,13 @@
   (`DID_M`, `DID_1`, or the cost-benefit `delta`, NaN with
   `trends_linear=True` and `L_max >= 2`); and the multi-switch filter is no
   longer described as matching R `DIDmultiplegtDYN`, whose default keeps
-  binary `0 -> 1 -> 0` groups.
+  binary `0 -> 1 -> 0` groups. The results and bootstrap-results docstrings,
+  and the Methodology Registry's dCDH bootstrap-inference and delta-SE
+  Notes, now state the inference for each `L_max`: with bootstrap, the
+  `L_max >= 2` `delta` uses analytical inference (a survey-df t reference
+  on survey fits) while `event_study_effects[1]` keeps its bootstrap
+  inference, and the top-level joiners/leavers fields are NaN for
+  `L_max >= 1`.
 
 ### Testing
 - **Docstring guard**: `tests/test_docstring_internal_language.py` scans the

@@ -15,11 +15,11 @@ Scope - the text a reader of the API reference or ``help()`` can reach:
   of every class, function and method whose enclosing names are all public
   (dunders count as public), plus attribute docstrings (a string statement
   right after an assignment) and ``#:`` comment blocks in those scopes.
-  A ``#:`` block documents the statement on the line after it; a ``#:``
-  comment after code documents that line's statement. As in Sphinx, only a
-  comment on a public attribute assignment is published: a module- or
-  class-level assignment, or ``self.<name> = ...`` in any method (outside
-  nested functions).
+  ``#:`` comments follow Sphinx's attribute-comment rules: a public name
+  assigned in a module or class body (also inside ``if``/``for``/``with``
+  blocks and a ``try`` body), or ``self.<name>`` set in ``__init__``; the
+  comment either follows the whole statement on its last line or is a
+  block of ``#:`` lines ending right above it.
 - In a private module: only the objects re-exported through a public
   ``__all__`` (``diff_diff.__all__``, ``diff_diff.visualization.__all__``),
   with the public members of a re-exported class.
@@ -44,7 +44,7 @@ import sys
 import textwrap
 import tokenize
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 import pytest
 
@@ -101,33 +101,47 @@ def _doc_texts(body: Sequence[ast.stmt]) -> Iterable[Tuple[int, str]]:
             yield stmt.lineno, stmt.value.value
 
 
-def _comment_blocks(source: str) -> List[Tuple[int, int, str]]:
-    """``(first_line, anchor_line, text)`` of each ``#:`` doc comment.
+def _doc_comments(source: str) -> Tuple[Dict[int, Tuple[int, str]], Dict[int, str]]:
+    """``#:`` comments by line: ``(inline, whole_line)``.
 
-    Consecutive ``#:`` lines form one block documenting the statement on the
-    line after it (the anchor); a ``#:`` comment after code on the same line
-    stands alone and documents that line.
+    ``inline[line] = (column, text)`` for a ``#:`` comment after code;
+    ``whole_line[line] = text`` for a line that is only a ``#:`` comment.
     """
-    blocks: List[Tuple[int, int, str]] = []
-    run: Optional[List[Any]] = None  # [first, last, text] of the open block
-    tokens = tokenize.generate_tokens(io.StringIO(source).readline)
-    for tok in tokens:
+    inline: Dict[int, Tuple[int, str]] = {}
+    whole_line: Dict[int, str] = {}
+    for tok in tokenize.generate_tokens(io.StringIO(source).readline):
         if tok.type != tokenize.COMMENT or not tok.string.startswith("#:"):
             continue
-        line = tok.start[0]
+        line, col = tok.start
         text = tok.string[2:].strip()
-        if tok.line[: tok.start[1]].strip():
-            blocks.append((line, line, text))
-        elif run is not None and run[1] == line - 1:
-            run[1] = line
-            run[2] += "\n" + text
+        if tok.line[:col].strip():
+            inline[line] = (col, text)
         else:
-            if run is not None:
-                blocks.append((run[0], run[1] + 1, run[2]))
-            run = [line, line, text]
-    if run is not None:
-        blocks.append((run[0], run[1] + 1, run[2]))
-    return blocks
+            whole_line[line] = text
+    return inline, whole_line
+
+
+def _assignments(body: Iterable[ast.AST]) -> List[ast.stmt]:
+    """Assignments Sphinx's comment picker visits in a body.
+
+    It descends into compound statements (a ``try`` body and ``else`` only)
+    but not into nested functions or classes.
+    """
+    found: List[ast.stmt] = []
+    for stmt in body:
+        if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+            found.append(stmt)
+        elif isinstance(stmt, _DEFS):
+            continue
+        elif isinstance(stmt, ast.Try):
+            found += _assignments(stmt.body) + _assignments(stmt.orelse)
+        elif isinstance(stmt, getattr(ast, "Match", ())):  # Python 3.10+
+            for case in stmt.cases:  # type: ignore[attr-defined]
+                found += _assignments(case.body)
+        else:
+            found += _assignments(getattr(stmt, "body", []) or [])
+            found += _assignments(getattr(stmt, "orelse", []) or [])
+    return found
 
 
 class _FileScan:
@@ -135,35 +149,47 @@ class _FileScan:
 
     def __init__(self, path: Path, public_module: bool, targets: Set[str]):
         self.source = path.read_text(encoding="utf-8")
+        self.lines = self.source.splitlines()
         self.tree = ast.parse(self.source)
         self.public_module = public_module
         self.targets = targets
-        # (start, end) lines of every published attribute assignment: a
-        # public name assigned at module or class level, or ``self.<name>``
-        # in any method. Only these take ``#:`` doc comments (Sphinx's rule).
-        self.attributes: List[Tuple[int, int]] = []
+        self.inline, self.whole_line = _doc_comments(self.source)
         self.hits: List[Tuple[int, str]] = []
 
     def run(self) -> List[Tuple[int, str]]:
         if self.public_module:
             for lineno, text in _doc_texts(self.tree.body):
                 self.hits.extend(_hits(text, lineno))
-            self._add_assignments(self.tree.body)
+            self._scan_comments(_assignments(self.tree.body), self_name=None)
         self._walk(self.tree.body, prefix="", published=self.public_module)
-        for first, anchor, text in _comment_blocks(self.source):
-            if any(a <= anchor <= b for a, b in self.attributes):
-                self.hits.extend(_hits(text, first))
         return sorted(set(self.hits))
 
-    def _add_assignments(self, body: Iterable[ast.AST], in_method: bool = False) -> None:
-        for stmt in body:
-            if not isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+    def _scan_comments(self, assignments: List[ast.stmt], self_name: Optional[str]) -> None:
+        """Check the ``#:`` doc comment of each public attribute assignment."""
+        for stmt in assignments:
+            if isinstance(stmt, ast.Assign):
+                targets = stmt.targets
+            elif isinstance(stmt, ast.AnnAssign):
+                targets = [stmt.target]
+            else:
                 continue
-            targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
-            names = [_attribute_name(t, in_method) for t in targets]
-            if any(name is not None and _is_public_name(name) for name in names):
-                end = getattr(stmt, "end_lineno", stmt.lineno)
-                self.attributes.append((stmt.lineno, end))
+            names = [n for t in targets for n in _attribute_names(t, self_name)]
+            if not any(_is_public_name(name) for name in names):
+                continue
+            end = getattr(stmt, "end_lineno", stmt.lineno)
+            end_col = getattr(stmt, "end_col_offset", 0)
+            inline = self.inline.get(end)
+            if inline is not None and inline[0] >= end_col:
+                self.hits.extend(_hits(inline[1], end))
+                continue
+            if self.lines[stmt.lineno - 1][: stmt.col_offset].strip():
+                continue  # code before the assignment on its line
+            first = stmt.lineno
+            while first - 1 in self.whole_line:
+                first -= 1
+            if first < stmt.lineno:
+                block = "\n".join(self.whole_line[k] for k in range(first, stmt.lineno))
+                self.hits.extend(_hits(block, first))
 
     def _walk(self, body: Sequence[ast.stmt], prefix: str, published: bool) -> None:
         for node in body:
@@ -179,40 +205,29 @@ class _FileScan:
             for lineno, text in _doc_texts(node.body):
                 self.hits.extend(_hits(text, lineno))
             if isinstance(node, ast.ClassDef):
-                self._add_assignments(node.body)
-                # Instance attributes set in any method (private ones too),
-                # outside nested functions; function-local code is not.
+                self._scan_comments(_assignments(node.body), self_name=None)
+                # Sphinx documents instance attributes set in ``__init__``.
                 for method in node.body:
-                    if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                        self._add_assignments(_method_statements(method), in_method=True)
+                    if isinstance(method, ast.FunctionDef) and method.name == "__init__":
+                        args = method.args.posonlyargs + method.args.args
+                        if args:
+                            self._scan_comments(_assignments(method.body), args[0].arg)
                 self._walk(node.body, qualname + ".", True)
 
 
-def _attribute_name(target: ast.AST, in_method: bool) -> Optional[str]:
-    """The attribute an assignment target defines, if ``#:`` can document it."""
-    if in_method:
-        if (
-            isinstance(target, ast.Attribute)
-            and isinstance(target.value, ast.Name)
-            and target.value.id == "self"
-        ):
-            return target.attr
-        return None
-    return target.id if isinstance(target, ast.Name) else None
-
-
-def _method_statements(func: ast.AST) -> List[ast.stmt]:
-    """Every statement in a function body, not descending into nested defs."""
-    found: List[ast.stmt] = []
-    stack = list(getattr(func, "body", []))
-    while stack:
-        stmt = stack.pop()
-        if isinstance(stmt, (_DEFS, ast.Lambda)):
-            continue
-        found.append(stmt)
-        for field in ("body", "orelse", "finalbody", "handlers"):
-            stack.extend(getattr(stmt, field, []) or [])
-    return found
+def _attribute_names(target: ast.AST, self_name: Optional[str]) -> List[str]:
+    """Names an assignment target defines, as Sphinx's comment picker reads them."""
+    if isinstance(target, (ast.Tuple, ast.List)):
+        return [n for elt in target.elts for n in _attribute_names(elt, self_name)]
+    if self_name is None:
+        return [target.id] if isinstance(target, ast.Name) else []
+    if (
+        isinstance(target, ast.Attribute)
+        and isinstance(target.value, ast.Name)
+        and target.value.id == self_name
+    ):
+        return [target.attr]
+    return []
 
 
 def _locate(obj: object, package: str) -> Optional[Tuple[str, str]]:
@@ -402,15 +417,26 @@ _FIXTURE_FILES = {
             def _helper(self):
                 self.cache = 2  #: Cache tracked in TODO.md.
 
+            def __init__(self):
+                self.size = 3  #: Size tracked in TODO.md.
+                scratch = 1  #: Scratch tracked in TODO.md.
+                del scratch
+
+            if True:
+                flag = 1  #: Flag tracked in TODO.md.
+
+            ITEMS = [
+                1,  #: Item tracked in TODO.md.
+            ]
+
             def method(self):
                 def local():
                     #: Local note per spec section 6.
                     x = 1
                     return x
 
-                scratch = 1  #: Scratch tracked in TODO.md.
                 #: Returned per spec section 6.
-                return local, scratch
+                return local
 
 
         def module_function():
@@ -454,7 +480,8 @@ class TestScopeRules:
         "public.py line 29",  # dunder method
         "public.py line 42",  # field docstring after AnnAssign
         "public.py line 46",  # inline #: right before a private method
-        "public.py line 49",  # #: on a self attribute set in a private method
+        "public.py line 52",  # #: on a self attribute set in __init__
+        "public.py line 57",  # #: on a class attribute inside an if block
     }
 
     def test_exactly_the_published_text_fires(self, fixture_report):
@@ -468,10 +495,12 @@ class TestScopeRules:
             "_hidden.py line 12",  # private method of the mixin
             "public.py line 12",  # plain # comment
             "public.py line 21",  # private function
-            "public.py line 53",  # #: inside a nested local function
-            "public.py line 57",  # #: on a method-local variable
-            "public.py line 58",  # #: before a return statement
-            "public.py line 63",  # #: inside a module-level function body
+            "public.py line 49",  # self attribute outside __init__
+            "public.py line 53",  # local variable in __init__
+            "public.py line 60",  # inside a multi-line literal
+            "public.py line 65",  # inside a nested local function
+            "public.py line 69",  # before a return statement
+            "public.py line 74",  # inside a module-level function body
         ],
     )
     def test_unpublished_text_is_quiet(self, fixture_report, unpublished):

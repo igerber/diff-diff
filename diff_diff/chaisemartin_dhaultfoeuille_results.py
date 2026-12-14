@@ -82,7 +82,8 @@ class DCDHBootstrapResults:
     fields below remain ``None`` when ``L_max=None``. Multi-horizon placebos
     (``L_max >= 1``) have valid SE via ``placebo_horizon_ses`` - this is
     a library extension applying the same IF/variance structure to the
-    placebo estimand (see REGISTRY.md dynamic placebo SE Note).
+    placebo estimand (see the dynamic placebo SE Note in the Methodology
+    Registry).
 
     Attributes
     ----------
@@ -249,9 +250,11 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
 
     ``summary()``, ``to_dataframe()``, ``is_significant`` and
     ``significance_stars`` read the headline fields. The single-period
-    placebo (``L_max=None``) has NaN bootstrap fields; multi-horizon
-    placebos (``L_max >= 1``) have bootstrap SE/CI/p via
-    ``placebo_horizon_ses/cis/p_values``. See the bootstrap inference
+    placebo (``L_max=None``) has no bootstrap inference: its top-level
+    inference fields are NaN and the nested ``bootstrap_results.placebo_*``
+    fields are ``None``. Multi-horizon placebos (``L_max >= 1``) have
+    bootstrap SE/CI/p in ``bootstrap_results.placebo_horizon_ses/cis/p_values``
+    for each requested horizon that can be estimated. See the bootstrap inference
     surface and cost-benefit delta SE Notes in the Methodology Registry,
     *ChaisemartinDHaultfoeuille* section.
 
