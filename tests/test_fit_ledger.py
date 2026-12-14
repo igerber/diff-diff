@@ -801,6 +801,30 @@ class TestChain:
             assert frame["data_fingerprint"].notna().tolist() == [True, False, False]
             assert reader.verify() is None
 
+    def test_unrecordable_argument_is_a_recorder_error(self, two_period):
+        """A generator argument cannot be recorded: the gap is reported, not silent."""
+
+        class Takes(dd.DifferenceInDifferences):
+            def fit(self, data, extra=None, **kwargs):
+                list(extra or ())
+                return super().fit(data, **kwargs)
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            with FitLedger() as ledger:
+                for name in ("x1", "x2"):
+                    Takes().fit(two_period, extra=(c for c in [name]), **DID)
+                Takes().fit(two_period, extra=["x1"], **DID)
+        gap, again, listed = ledger.entries
+        assert gap["arguments"]["extra"] == ["<not recordable>", "generator"]
+        assert "arguments.extra (generator) could not be recorded" in gap["recorder_error"]
+        assert "recorder_error" in again and "recorder_error" not in listed
+        assert listed["arguments"]["extra"] == ["x1"]
+        assert "recorder errors:   2" in ledger.summary()
+        reloaded = FitLedger.from_json(ledger.to_json())
+        assert "recorder errors:   2" in reloaded.summary() and reloaded.verify() is None
+        assert sum("could not record part of a fit" in str(w.message) for w in caught) == 1
+
     def test_empty_ledger_verifies(self):
         with FitLedger() as ledger:
             pass

@@ -63,13 +63,16 @@ Each entry holds:
   under the same names, and a numpy random generator as a digest of its state;
   otherwise (for example a learner whose constructor takes ``**kwargs``) as
   ``["<not recordable>", class name]``, which marks that part of the record
-  incomplete;
+  incomplete and counts as a recorder error (see below);
 - ``arguments``: the ``fit()`` arguments. A DataFrame is recorded as a
   fingerprint plus its shape and column names, never its values; a Series
   (a weight vector, a selector) as a digest of its values and index in order. A results
   object fitted earlier in the same ledger is recorded as a reference to that
   entry; one from elsewhere as its class and a digest of its full state (its
-  fields and attributes, tables and arrays included);
+  fields and attributes, tables and arrays included). A value it cannot record,
+  such as a one-shot iterator (a generator passed as ``covariates``), is
+  stored as ``["<not recordable>", type name]`` and counts as a recorder
+  error, so two calls that differ only there never look complete and equal;
 - ``result``: for scalar results, ``att``, ``se``, ``t_stat``, ``p_value`` and
   ``conf_int``; for event-study style results, only the number of
   coefficients; for diagnostics, their scalar fields under ``fields`` (for

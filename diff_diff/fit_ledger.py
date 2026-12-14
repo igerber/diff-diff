@@ -372,6 +372,26 @@ def _value_record(value: Any, depth: int = 0) -> Any:
     return ["<not recordable>", type(value).__name__]
 
 
+def _unrecorded(record: Any, path: str, found: List[str]) -> List[str]:
+    """Paths in a params/arguments record that hold a not-recordable marker.
+
+    A value the ledger could not record (a generator, an object without
+    parameters) leaves a gap in the record; reporting it as a recorder error
+    makes the gap visible (entry, warning, ``summary()`` count) instead of two
+    different calls looking identical.
+    """
+    if isinstance(record, list):
+        if len(record) == 2 and record[0] == "<not recordable>":
+            found.append(f"{path} ({record[1]}) could not be recorded")
+        else:
+            for index, item in enumerate(record):
+                _unrecorded(item, f"{path}[{index}]", found)
+    elif isinstance(record, dict):
+        for key, item in record.items():
+            _unrecorded(item, f"{path}.{key}", found)
+    return found
+
+
 def _content_record(value: Any, depth: int, seen: set) -> Any:
     """A JSON form of a results object's whole state, for its digest.
 
@@ -566,6 +586,11 @@ class _Pending:
                     arguments[name] = ["<not recordable>", type(value).__name__]
                     self.recorder_errors.append(f"{name}: {_error_text(exc)}")
             self.arguments = arguments
+        try:
+            for label, record in (("params", self.params), ("arguments", self.arguments)):
+                self.recorder_errors.extend(_unrecorded(record, label, []))
+        except Exception as exc:  # noqa: BLE001
+            self.recorder_errors.append(_error_text(exc))
 
     def entry(self, result: Any, error: Optional[BaseException]) -> Dict[str, Any]:
         entry: Dict[str, Any] = {
@@ -1007,6 +1032,10 @@ class _user_fit:
                     "arguments": self._argument_records(ledger),
                     "error": _error_text(exc),
                 }
+                gaps = _unrecorded(entry["params"], "params", [])
+                gaps += _unrecorded(entry["arguments"], "arguments", [])
+                if gaps:
+                    entry["recorder_error"] = "; ".join(gaps)
             if entry is not None:
                 ledger._append(entry, links + (self._links if exc is None else []))
         except Exception:  # noqa: BLE001
