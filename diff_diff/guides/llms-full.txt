@@ -3453,6 +3453,43 @@ current release; see that document for phrasing rules, the
 no-traffic-light decision, unit-translation policy, and schema
 stability policy.
 
+## FitLedger
+
+Opt-in, in-memory record of the fits made inside a `with` block. Off unless
+entered; nothing is written to disk or sent anywhere.
+
+```python
+from diff_diff import FitLedger
+
+with FitLedger() as ledger:
+    cs = CallawaySantAnna().fit(df, outcome="y", unit="id", time="t", first_treat="g")
+    sa = SunAbraham().fit(df, outcome="y", unit="id", time="t", first_treat="g")
+
+ledger.to_dataframe()          # one row per fit: class_name, source, status, att, se, ...
+ledger.entry_for(cs)           # the entry whose fit returned cs
+text = ledger.to_json()        # a string
+FitLedger.from_json(text).verify()   # None when the hash chain is intact
+```
+
+- Records one entry per `fit()` your code calls on a diff-diff estimator or
+  diagnostic class: `class_name`, `source`, `kind`, `status` (`error` with the
+  message for a failed call; the exception is re-raised), `params`,
+  `arguments` (DataFrames as fingerprint + shape + column names; results
+  fitted earlier in the ledger as `{"from_entry": seq}`), and `result`
+  (scalar quintet, `{"vector": true, "n": ...}` for event-study results, or
+  `{"fields": {...}}` with a diagnostic's scalar fields).
+- `compute_honest_did`, `compute_pretrends_power`, `compute_mdv` and
+  `DesignLock.fit` record one entry each (`source` names the function).
+- Not recorded: bootstrap/jackknife refits, `diagnose_design` and
+  `simulate_power` replicates, `HonestDiD.sensitivity_analysis` /
+  `power_by_M`, `PreTrendsPower.power_at` / `sensitivity_to_honest_did`,
+  `EfficientDiD.hausman_pretest`, placebo helpers, `TwoWayFixedEffects.decompose`,
+  `DiagnosticReport` / `BusinessReport` checks, `LinearRegression`, fits in a
+  context that does not inherit the ledger (a `ContextVar`).
+- Non-finite numbers are stored as `{"$float": "nan" | "inf" | "-inf"}`.
+- `verify()` catches edited, deleted, reordered and truncated entries and an
+  edited header; the chain is unkeyed, so a full rewrite can be made to verify.
+
 ## MMM Calibration Export
 
 Interop builders converting experiment results into Marketing Mix Model

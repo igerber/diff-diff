@@ -119,7 +119,10 @@ Convenience Functions
 compute_pretrends_power
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-Quick computation of pre-trends power.
+Quick computation of pre-trends power. Inside an open
+:class:`~diff_diff.FitLedger`, this function and ``compute_mdv`` each record
+one entry, the same as ``PreTrendsPower(...).fit(results)``; ``power_at`` and
+``sensitivity_to_honest_did`` record nothing.
 
 .. autofunction:: diff_diff.compute_pretrends_power
 

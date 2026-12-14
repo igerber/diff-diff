@@ -285,7 +285,7 @@ Reporting
 ---------
 
 Stakeholder-facing report and diagnostic battery wrappers around fitted
-result objects:
+result objects, and an opt-in record of the fits made in a block:
 
 .. autosummary::
    :toctree: _autosummary
@@ -295,6 +295,7 @@ result objects:
    diff_diff.BusinessContext
    diff_diff.DiagnosticReport
    diff_diff.DiagnosticReportResults
+   diff_diff.FitLedger
 
 MMM Calibration Export
 ----------------------
@@ -441,6 +442,7 @@ Reporting
 
    business_report
    diagnostic_report
+   fit_ledger
    mmm
 
 Results & Visualization

@@ -142,7 +142,10 @@ Convenience Functions
 compute_honest_did
 ~~~~~~~~~~~~~~~~~~
 
-Quick computation of honest bounds.
+Quick computation of honest bounds. Inside an open :class:`~diff_diff.FitLedger`
+it records one entry, the same as ``HonestDiD(...).fit(results)``;
+``sensitivity_analysis``, ``breakdown_value``, ``power_by_M`` and
+``sensitivity_plot`` record nothing.
 
 .. autofunction:: diff_diff.compute_honest_did
 

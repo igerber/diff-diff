@@ -220,7 +220,8 @@ returns a :class:`~diff_diff.DesignReconciliationResults` with the status
 ``match`` or ``deviates`` and the estimate in ``results``. The configuration is
 the locked one by construction; what can still deviate is the realized design
 (how many units, how many treated, how long the post window is) and the data in
-the diagnosed periods.
+the diagnosed periods. Inside an open :class:`~diff_diff.FitLedger`, the call
+records one entry for the locked estimator.
 
 **Reconcile.** :meth:`~diff_diff.DesignLock.reconcile` runs the same checks on an
 analysis you fitted yourself. It compares what you declare with the lock: fitted

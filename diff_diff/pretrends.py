@@ -3132,14 +3132,32 @@ def compute_pretrends_power(
     >>> print(f"MDV: {power_results.mdv:.3f}")
     >>> print(f"Power: {power_results.power:.1%}")
     """
-    pt = PreTrendsPower(
-        alpha=alpha,
-        power=target_power,
-        violation_type=violation_type,
-        violation_weights=violation_weights,
-        pretest_form=pretest_form,
-    )
-    return pt.fit(results, M=M, pre_periods=pre_periods)
+    from diff_diff.fit_ledger import _user_fit
+
+    # One FitLedger entry per call when a ledger is open (no-op otherwise),
+    # including a constructor that rejects the arguments.
+    params = {
+        "alpha": alpha,
+        "power": target_power,
+        "violation_type": violation_type,
+        "violation_weights": violation_weights,
+        "pretest_form": pretest_form,
+    }
+    with _user_fit(
+        "compute_pretrends_power",
+        buffer=True,
+        class_name="PreTrendsPower",
+        params=params,
+        arguments={"results": results, "M": M, "pre_periods": pre_periods},
+    ):
+        pt = PreTrendsPower(
+            alpha=alpha,
+            power=target_power,
+            violation_type=violation_type,
+            violation_weights=violation_weights,
+            pretest_form=pretest_form,
+        )
+        return pt.fit(results, M=M, pre_periods=pre_periods)
 
 
 def compute_mdv(
@@ -3187,12 +3205,30 @@ def compute_mdv(
     float
         Minimum detectable violation.
     """
-    pt = PreTrendsPower(
-        alpha=alpha,
-        power=target_power,
-        violation_type=violation_type,
-        violation_weights=violation_weights,
-        pretest_form=pretest_form,
-    )
-    result = pt.fit(results, pre_periods=pre_periods)
+    from diff_diff.fit_ledger import _user_fit
+
+    # One FitLedger entry per call when a ledger is open (no-op otherwise),
+    # including a constructor that rejects the arguments.
+    params = {
+        "alpha": alpha,
+        "power": target_power,
+        "violation_type": violation_type,
+        "violation_weights": violation_weights,
+        "pretest_form": pretest_form,
+    }
+    with _user_fit(
+        "compute_mdv",
+        buffer=True,
+        class_name="PreTrendsPower",
+        params=params,
+        arguments={"results": results, "pre_periods": pre_periods},
+    ):
+        pt = PreTrendsPower(
+            alpha=alpha,
+            power=target_power,
+            violation_type=violation_type,
+            violation_weights=violation_weights,
+            pretest_form=pretest_form,
+        )
+        result = pt.fit(results, pre_periods=pre_periods)
     return result.mdv
