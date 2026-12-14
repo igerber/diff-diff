@@ -157,14 +157,94 @@ def test_worktree_new_no_gh_repo_view_alias():
     assert not offenders, f"worktree-new uses gh repo view with a remote alias: {offenders}"
 
 
+def _venv_block():
+    """The ```bash block of worktree-new step 5 that selects VENV_PY and builds the venv."""
+    text = _read("worktree-new.md")
+    blocks = re.findall(r"^```bash\n(.*?)^```", text, flags=re.S | re.M)
+    matches = [b for b in blocks if 'VENV_PY=""' in b]
+    assert len(matches) == 1, "expected exactly one VENV_PY selection block"
+    return matches[0]
+
+
+def _venv_check_code(block):
+    m = re.search(r'"\$CAND_PATH" -c \'([^\']+)\'', block)
+    assert m, "interpreter range check not found"
+    return m.group(1)
+
+
 def test_worktree_new_venv_python_and_zsh_safe_extra():
     # A bare `python3 -m venv` picked up an activated 3.9 venv (pinned dev tools need
     # >= 3.10), and `"$WORKTREE_PATH[dev]"` is an array subscript in zsh (expands to "").
     lines = [ln for _, ln in _bash_block_lines(_read("worktree-new.md"))]
     assert not [ln for ln in lines if re.match(r"^\s*python3 -m venv\b", ln)]
     assert not [ln for ln in lines if "$WORKTREE_PATH[dev]" in ln]
-    assert any('"$VENV_PY" -m venv' in ln for ln in lines)
-    assert any('"${WORKTREE_PATH}[dev]"' in ln for ln in lines)
+    block = _venv_block()
+    # Selection and install share ONE block: VENV_PY does not survive between Bash calls.
+    assert '"$VENV_PY" -m venv' in block
+    assert '"${WORKTREE_PATH}[dev]"' in block
+
+
+def test_worktree_new_venv_range_matches_pyproject():
+    # The selector's upper bound and candidate list track requires-python's ceiling.
+    pyproject = (_COMMANDS.parent.parent / "pyproject.toml").read_text()
+    m = re.search(r'^requires-python\s*=\s*"[^"]*<\s*3\.(\d+)"', pyproject, flags=re.M)
+    assert m, "requires-python has no <3.N ceiling"
+    ceiling = int(m.group(1))
+    block = _venv_block()
+    assert f"< (3, {ceiling})" in _venv_check_code(block)
+    loop = re.search(r"for CAND in ([^;]+);", block)
+    assert loop, "candidate loop not found"
+    cands = loop.group(1).split()
+    assert cands[0] == "python3"
+    assert cands[1:] == [f"python3.{v}" for v in range(ceiling - 1, 9, -1)]
+
+
+@pytest.mark.parametrize(
+    "version, ok",
+    [((3, 9, 6), False), ((3, 10, 0), True), ((3, 15, 0), True), ((3, 16, 0), False)],
+)
+def test_worktree_new_venv_range_check(monkeypatch, version, ok):
+    import sys
+
+    monkeypatch.setattr(sys, "version_info", version)
+    with pytest.raises(SystemExit) as exc:
+        exec(_venv_check_code(_venv_block()), {})
+    assert (exc.value.code == 0) is ok
+
+
+@pytest.mark.parametrize(
+    "stubs, expected",
+    [
+        # Activated 3.9 venv shadows python3; python3.15 is the only one in range.
+        ({"python3": 1, "python3.15": 0}, "python3.15"),
+        # python3 is 3.16 (out of range); fall back to the next one present.
+        ({"python3": 1, "python3.14": 0, "python3.12": 0}, "python3.14"),
+        ({"python3": 0, "python3.13": 0}, "python3"),
+        ({"python3": 1}, ""),
+    ],
+)
+def test_worktree_new_venv_selector_falls_back(tmp_path, stubs, expected):
+    # Run the block's selection loop under a PATH holding only stub interpreters whose
+    # range check exits with the given status; the range predicate is tested above.
+    import shutil
+    import subprocess
+
+    sh = shutil.which("bash") or shutil.which("sh")
+    if sh is None:
+        pytest.skip("no POSIX shell available")
+    for name, status in stubs.items():
+        stub = tmp_path / name
+        stub.write_text(f"#!/bin/sh\nexit {status}\n")
+        stub.chmod(0o755)
+    selector = _venv_block().split('if [ -z "$VENV_PY" ]')[0]
+    out = subprocess.run(
+        [sh, "-c", selector + 'printf "%s" "$VENV_PY"'],
+        env={"PATH": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert out == (str(tmp_path / expected) if expected else "")
 
 
 # A shell assignment that pastes a raw <placeholder> value into shell source — the

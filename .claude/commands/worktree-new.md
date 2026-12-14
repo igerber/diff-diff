@@ -214,31 +214,43 @@ poisons every worktree spun off it.
 
 Note to user: dependency installation may take a moment on a fresh venv.
 
-The pinned dev tools (black/ruff/mypy) need Python >= 3.10, even though the library
-floor is 3.9. A bare `python3` can resolve to an old interpreter, e.g. an activated
-3.9 venv from the main checkout shadowing Homebrew's `python3` on `PATH`. So pick
-the first interpreter that actually meets the floor:
+The venv interpreter must be `>=3.10,<3.16`. The pinned dev tools (black/ruff/mypy)
+need 3.10 even though the library floor is 3.9, and `requires-python` in
+`pyproject.toml` excludes 3.16. A bare `python3` can resolve to an interpreter
+outside that range, e.g. an activated 3.9 venv from the main checkout shadowing
+Homebrew's `python3` on `PATH`. So the block picks the first candidate inside the
+range and builds the venv with it.
+
+Run it as ONE Bash call: shell variables do not survive between Bash calls, so a
+separate install call would run with `VENV_PY` empty. Substitute the literal
+absolute worktree path for `$WORKTREE_PATH`, as in the earlier steps.
 
 ```bash
 VENV_PY=""
-for CAND in python3 python3.14 python3.13 python3.12 python3.11 python3.10; do
+for CAND in python3 python3.15 python3.14 python3.13 python3.12 python3.11 python3.10; do
   CAND_PATH="$(command -v "$CAND" 2>/dev/null)" || continue
-  if "$CAND_PATH" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' 2>/dev/null; then
+  if "$CAND_PATH" -c 'import sys; sys.exit(0 if (3, 10) <= sys.version_info[:2] < (3, 16) else 1)' 2>/dev/null; then
     VENV_PY="$CAND_PATH"; break
   fi
 done
-echo "venv interpreter: ${VENV_PY:-<none found>}"
+if [ -z "$VENV_PY" ]; then
+  echo "No Python >=3.10,<3.16 found on PATH; venv not created."
+else
+  echo "venv interpreter: $VENV_PY ($("$VENV_PY" --version 2>&1))"
+  "$VENV_PY" -m venv "$WORKTREE_PATH/.venv" \
+    && "$WORKTREE_PATH/.venv/bin/pip" install --upgrade pip \
+    && "$WORKTREE_PATH/.venv/bin/pip" install -e "${WORKTREE_PATH}[dev]"
+fi
 ```
 
-If `$VENV_PY` is empty, stop and ask the user for the path of a Python >= 3.10
-interpreter. Do not fall back to an older one: `pip install -e ".[dev]"` would fail
-on the pinned tools. Otherwise:
+If no interpreter was found, stop and ask the user for the path of one in range,
+then run the `else` branch's three commands with that literal path in place of
+`"$VENV_PY"`. Do not fall back to an interpreter outside the range:
+`pip install -e ".[dev]"` would fail on the pinned tools or on `requires-python`.
 
-```bash
-"$VENV_PY" -m venv "$WORKTREE_PATH/.venv"
-"$WORKTREE_PATH/.venv/bin/pip" install --upgrade pip
-"$WORKTREE_PATH/.venv/bin/pip" install -e "${WORKTREE_PATH}[dev]"
-```
+When `requires-python` or the dev-tool floor changes, update the candidate list
+and both bounds together. `tests/test_command_contract.py` checks them against
+`pyproject.toml`.
 
 Keep the braces in `"${WORKTREE_PATH}[dev]"`. The Bash tool's shell is zsh, which
 reads `"$WORKTREE_PATH[dev]"` as an array subscript and expands it to an empty
