@@ -1196,9 +1196,9 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
                 lines.append("      see the Methodology Registry.")
             else:
                 lines.append(
-                    f"Note: analytical CI for {overall_row_label}; its coverage conditions are"
+                    f"Note: analytical CI for {overall_row_label}; see the Methodology Registry"
                 )
-                lines.append("      in the Methodology Registry.")
+                lines.append("      for its variance method and the scope of its coverage results.")
         lines.append("")
 
         # --- Joiners and leavers ---

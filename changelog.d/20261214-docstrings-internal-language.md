@@ -36,8 +36,8 @@
   states the covariance caveat (and, with bootstrap, that the p-value and
   CI are analytical rather than "normal-theory", since survey fits use a
   t reference); under a `DID_M` or `DID_1` headline it points to the
-  Methodology Registry for the coverage conditions instead of asserting
-  them (naming the survey-design variance on survey fits); without a
+  Methodology Registry for its variance method and the scope of the
+  coverage results instead of asserting coverage (naming the survey-design variance on survey fits); without a
   finite headline SE and CI endpoints (for example
   `trends_linear=True` with `L_max >= 2`) it prints no coverage note.
 

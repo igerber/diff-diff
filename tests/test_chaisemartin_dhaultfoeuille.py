@@ -1240,7 +1240,7 @@ class TestResultsDataclass:
         assert "DID_+" in out
         assert "DID_-" in out
         # Analytical mode (n_bootstrap=0) shows the analytical-CI note
-        assert "Note: analytical CI" in out and "coverage conditions" in out
+        assert "Note: analytical CI" in out and "scope of its coverage" in out
         assert "multiplier-bootstrap" not in out
 
     def test_print_summary(self, results, capsys):
@@ -1854,7 +1854,7 @@ class TestMultiHorizon:
         """With the L_max >= 2 delta headline, the summary note says the
         delta SE omits cross-horizon covariance (analytical and bootstrap)
         and makes no coverage claim. DID_1 and DID_M headlines point to the
-        Registry for coverage conditions without citing a theorem (which
+        Registry for the variance method and coverage scope without citing a theorem (which
         would not hold for covariate, trend or survey fits), survey fits
         name the survey-design variance, and a headline without finite CI
         endpoints (trends_linear, or NaN endpoints) prints no coverage
@@ -1890,7 +1890,7 @@ class TestMultiHorizon:
         for r in (r_did1, r_didm, r_trends1, r_cov):
             assert np.isfinite(r.se) and np.all(np.isfinite(r.conf_int))
             s = r.summary()
-            assert "Note: analytical CI" in s and "coverage conditions" in s
+            assert "Note: analytical CI" in s and "scope of its coverage" in s
             assert "Theorem" not in s and "conservative" not in s
             assert "cross-horizon" not in s and "survey-design" not in s
         for r in (r_svy, r_svy_m):
