@@ -68,7 +68,7 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
-from diff_diff._input_boundary import _outcome_to_float64
+from diff_diff._input_boundary import _decode_encoded_arrow, _outcome_to_float64
 from diff_diff.power import (
     SimulationMDEResults,
     SimulationPowerResults,
@@ -611,7 +611,8 @@ class DesignDiagnosisResults(Diagnostic):
         With declared treated units (``treated_units=``) the rerun redraws
         only the random-units check. The placebo dates are the panel's own
         history, so their rates (and, when the rerun passes, the minimum
-        detectable effect) repeat the ones the estimator was chosen on, and a
+        detectable effect) repeat the ones the estimator was chosen on, unless
+        the estimator's bootstrap is unseeded, and a
         warning says so with the overstatement the library's simulations
         found. The lock also records the declared units, ``n_pre``, one
         fingerprint per diagnosed period and the two size checks
@@ -1991,16 +1992,18 @@ def _selectable_columns(
 
     Every column of non-native byte order is converted to native (a
     big-endian ``float64`` outcome, which IC-01 covers, raises on row
-    selection on a little-endian machine). A run-end-encoded Arrow outcome
-    (also covered by IC-01; Arrow has no ``take`` for it) is converted to
-    ``float64`` by the library's outcome rule. Both conversions are exact.
-    Other encoded columns are left as they are: the input contract covers
-    the encoding of the outcome only.
+    selection on a little-endian machine); the conversion is exact. A
+    run-end-encoded Arrow outcome (also covered by IC-01; Arrow has no
+    ``take`` for it) is decoded to its plain Arrow type, without converting
+    its values: the caller checks exactness and finiteness on the rows it
+    keeps, so a value outside them does not matter. Other encoded columns are
+    left as they are: the input contract covers the encoding of the outcome
+    only.
 
-    With ``strict`` an outcome the rule refuses raises (``TypeError`` or
-    ``ValueError``); otherwise it is left as it is, so the call never
-    raises. A frame with repeated column labels is returned as it is (the
-    caller reports those).
+    With ``strict`` a run-end-encoded outcome that cannot be decoded (a
+    nested encoding, a non-numeric value type) raises ``TypeError``;
+    otherwise it is left as it is, so the call never raises. A frame with
+    repeated column labels is returned as it is (the caller reports those).
     """
     if not isinstance(frame, pd.DataFrame) or not frame.columns.is_unique:
         return frame
@@ -2017,8 +2020,8 @@ def _selectable_columns(
     if len(matches) != 1 or not _is_run_end_encoded(frame[matches[0]].dtype):
         return frame
     try:
-        values = _outcome_to_float64(frame[matches[0]], owner=owner, name=matches[0])
-    except (TypeError, ValueError):
+        values = _decode_encoded_arrow(frame[matches[0]], owner=owner, name=matches[0])
+    except TypeError:
         if strict:
             raise
         return frame
@@ -2036,11 +2039,13 @@ def _untreated_rows(
 ) -> Tuple[pd.DataFrame, int]:
     """Drop every row from the earliest real adoption on.
 
-    Reads only the ``unit``, ``time`` and ``first_treat`` columns.
+    Reads the ``unit``, ``time`` and ``first_treat`` columns to choose the
+    rows; a run-end-encoded outcome is decoded first so its rows can be taken
+    (its values are checked later, on the rows kept).
     """
     if not isinstance(data, pd.DataFrame):
         raise TypeError("data must be a pandas DataFrame.")
-    data = _selectable_columns(data)
+    data = _selectable_columns(data, outcome, owner="diagnose_design")
     needed = [outcome, unit, time] + ([first_treat] if first_treat is not None else [])
     missing = [col for col in needed if col not in data.columns]
     if missing:

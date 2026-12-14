@@ -4142,3 +4142,100 @@ class TestBoundWordingAndRerunWarning:
         shuffled = frame.sample(frac=1.0, random_state=3)
         result = quiet(lock.fit, shuffled, treatment="treated", post="post")
         assert statuses(result)["data_sha256"] == "match"
+
+
+@pytest.fixture(scope="module")
+def adopted_random():
+    """A two-estimator diagnosis whose data holds a real adoption (period 9)."""
+    panel = make_panel(n_periods=10, seed=80)
+    panel["g"] = np.where(panel["unit"] < 3, 9, 0)
+    estimators = {"did": DifferenceInDifferences(), "twfe": TwoWayFixedEffects()}
+    result = run(
+        panel, estimators, n_simulations=12, effect_sizes=[1.0], first_treat="g", n_treated=5
+    )
+    return panel, result
+
+
+@pytest.fixture(scope="module")
+def adopted_declared():
+    """A declared diagnosis whose data holds the real adoption, so rows are truncated."""
+    frame = analysis_frame(dates_panel(), n_new=4, cohorts=((ADOPTION, DECLARED),))
+    estimators = {"did": DifferenceInDifferences(), "twfe": TwoWayFixedEffects()}
+    return frame, quiet(run_dates, frame, estimators, first_treat="g", power=0.8)
+
+
+class TestRunEndEncodedTruncation:
+    """IC-01: the shared truncation step takes rows of a run-end-encoded outcome."""
+
+    @pytest.mark.parametrize("mode", ["adopted_random", "adopted_declared"])
+    def test_lock_matches_dense(self, request, mode):
+        frame, result = request.getfixturevalue(mode)
+        dense = quiet(result.lock, "did", data=frame, progress=False)
+        encoded = quiet(
+            result.lock, "did", data=frame.assign(y=_run_end_encoded(frame["y"])), progress=False
+        )
+        assert encoded.to_dict() == dense.to_dict()
+        assert encoded.sha256 == dense.sha256
+
+    def test_diagnosis_matches_dense(self, adopted_random):
+        panel, result = adopted_random
+        encoded = run(
+            panel.assign(y=_run_end_encoded(panel["y"])),
+            {"did": DifferenceInDifferences(), "twfe": TwoWayFixedEffects()},
+            n_simulations=12,
+            effect_sizes=[1.0],
+            first_treat="g",
+            n_treated=5,
+        )
+        assert encoded.data_sha256 == result.data_sha256
+        assert encoded.n_dropped == result.n_dropped > 0
+
+    @staticmethod
+    def _inexact_after(frame, period, before=False):
+        """An int64 outcome holding 2**53 + 1 (not exact in float64) from ``period`` on
+        (or, with ``before``, before ``period``)."""
+        pa = pytest.importorskip("pyarrow")
+        values = np.round(frame["y"].to_numpy() * 1000).astype(np.int64)
+        periods = frame["period"].to_numpy()
+        values[periods < period if before else periods >= period] = 2**53 + 1
+        dense = frame.assign(y=values)
+        encoded = frame.assign(
+            y=_run_end_encoded(pd.Series(values, index=frame.index), values_type=pa.int64())
+        )
+        return dense, encoded
+
+    def test_unused_inexact_rows_do_not_matter_to_lock(self, adopted_random):
+        panel, _ = adopted_random
+        dense, encoded = self._inexact_after(panel, 9)
+        estimators = {"did": DifferenceInDifferences(), "twfe": TwoWayFixedEffects()}
+        result = run(
+            dense, estimators, n_simulations=12, effect_sizes=[1.0], first_treat="g", n_treated=5
+        )
+        locks = [quiet(result.lock, "did", data=data, progress=False) for data in (dense, encoded)]
+        assert locks[0].to_dict() == locks[1].to_dict()
+
+    def test_unused_inexact_rows_do_not_matter_to_declared_fit(self, declared_did_lock):
+        panel, lock = declared_did_lock
+        frame = declared_frame(panel)
+        # The locked window is ADOPTION - 4 to ADOPTION + 1; the rows before it are not fitted.
+        dense, encoded = self._inexact_after(frame, ADOPTION - 4, before=True)
+        fits = [
+            quiet(lock.fit, data, treatment="treated", post="post") for data in (dense, encoded)
+        ]
+        assert fits[1].results.att == fits[0].results.att
+        assert fits[1].results.se == fits[0].results.se
+
+    def test_unused_inexact_rows_do_not_matter_to_reconcile(self, two_group):
+        frame, lock = two_group
+        dense, encoded = self._inexact_after(frame, int(max(lock.time_periods)) + 1)
+        rows = [
+            _check(
+                lock.reconcile(
+                    lock.to_estimator(), outcome="y", unit="unit", time="period", data=data
+                ),
+                "data_sha256",
+            )
+            for data in (dense, encoded)
+        ]
+        assert rows[1]["status"] == rows[0]["status"]
+        assert rows[1]["realized"] == rows[0]["realized"]

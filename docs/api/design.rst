@@ -220,7 +220,8 @@ one-estimator calls is not corrected. The lock is plain JSON data: write
 **Locking declared units.** With ``treated_units`` the rerun can redraw only
 the random-units check: the placebo dates are the panel's own history, so the
 rerun repeats their rates, and the minimum detectable effect read from them
-(unless the estimator's bootstrap is unseeded), and a warning says so. Because the dates are common to every estimator, choosing on
+(unless the estimator's bootstrap is unseeded), and a warning says so; the lock
+records that minimum detectable effect only when the rerun passes. Because the dates are common to every estimator, choosing on
 them overstated the chosen estimator's power only slightly in the library's
 simulations; the warning quotes the bound (Methodology Registry, ``Note (lock
 rerun with declared units)``). The lock also records the declared units,

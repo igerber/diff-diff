@@ -50,8 +50,9 @@
 - **A big-endian `float64` outcome no longer breaks `lock(data=...)` or
   `DesignLock.reconcile`**: columns in non-native byte order are converted to
   native order before rows are taken. A run-end-encoded Arrow outcome no
-  longer breaks `DesignLock.fit` or `DesignLock.reconcile` either: it is
-  converted by the outcome rule before rows are taken.
+  longer breaks `diagnose_design`, `lock(data=...)`, `DesignLock.fit` or
+  `DesignLock.reconcile` either: it is decoded before rows are taken, and only
+  the rows used are checked.
 - **A design lock can no longer report `match` for a fit that left out
   controls coded `NaN`**: `CallawaySantAnna` drops a unit whose cohort is
   missing, so `DesignLock.fit` now refuses such a cohort column and
