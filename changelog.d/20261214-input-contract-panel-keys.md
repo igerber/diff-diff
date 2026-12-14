@@ -15,7 +15,9 @@
 
   Arrow integer labels failed in `CallawaySantAnna` and `StackedDiD`, and
   byte-swapped integer labels failed in `CallawaySantAnna`, `ChainedDiD`,
-  `DurationDiD`, `LPDiD` and `SpilloverDiD`.
+  `DurationDiD`, `LPDiD` and `SpilloverDiD`, and a byte-swapped cohort column
+  failed in `EfficientDiD.hausman_pretest` (and so in `DiagnosticReport`'s
+  parallel-trends check on an `EfficientDiD` fit).
 - **Duplicate unit-time rows are refused with one message (input contract
   IC-09)**: on fit paths whose method needs one row per unit and period, a
   (unit, time) pair on more than one row raises `ValueError` naming the

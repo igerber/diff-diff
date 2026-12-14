@@ -2207,7 +2207,7 @@ class TestIC09Boundary:
 
 def _label_column(values, dtype):
     """``values`` (non-negative integers, or None for missing) in ``dtype``."""
-    if dtype == "int64[pyarrow]":
+    if dtype.endswith("[pyarrow]"):
         pytest.importorskip("pyarrow")
     if dtype == "swapped":
         return pd.Series(np.asarray(values, dtype=np.int64).astype(_swapped("i8")))
@@ -2225,6 +2225,7 @@ WIDTHS = [
     "Int64",
     "UInt8",
     "int64[pyarrow]",
+    "uint8[pyarrow]",
     "swapped",
 ]
 
@@ -2311,7 +2312,9 @@ def test_ic10_integer_widths_fit_like_int64(
     for col in cols:
         if reference[col].isna().any():  # a never-treated marker: nullable Int64 reference
             reference[col] = reference[col].astype("Int64")
-            if dtype in ("swapped", "int64[pyarrow]") or dtype.startswith(("int", "uint")):
+            if dtype.endswith("[pyarrow]"):
+                pytest.importorskip("pyarrow")
+            elif dtype == "swapped" or dtype.startswith(("int", "uint")):
                 pytest.skip("a missing marker needs a nullable dtype")
             cast[col] = reference[col].astype(dtype)
         else:
@@ -2466,3 +2469,33 @@ class TestIC09IC10Followups:
             np.testing.assert_allclose(
                 got[key], expected[key], rtol=1e-12, atol=0, equal_nan=True, err_msg=key
             )
+
+    @pytest.mark.parametrize("dtype", ["swapped", "uint8", "UInt8"])
+    def test_hausman_pretest_cohort_widths_match_int64(self, dtype):
+        # The pretest reads cohort labels itself for its weights, outside the two fits.
+        rng = np.random.default_rng(0)
+        rows = [
+            (u, t, g, rng.normal() + 0.1 * t + (1.0 if g and t >= g else 0.0))
+            for u in range(60)
+            for g in [[0, 4, 6][u % 3]]
+            for t in range(1, 8)
+        ]
+        df = pd.DataFrame(rows, columns=["unit", "time", "first_treat", "y"])
+        cast = df.copy()
+        cast["first_treat"] = _label_column(df["first_treat"].tolist(), dtype)
+        kw = dict(outcome="y", unit="unit", time="time", first_treat="first_treat")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            expected, got = (
+                diff_diff.EfficientDiD.hausman_pretest(frame, **kw) for frame in (df, cast)
+            )
+            result = diff_diff.EfficientDiD().fit(cast, **kw)
+            report = diff_diff.DiagnosticReport(result, data=cast, **kw).to_dict()
+        assert np.isfinite(expected.statistic) and expected.df > 0
+        assert got.df == expected.df
+        np.testing.assert_allclose(
+            [got.statistic, got.p_value], [expected.statistic, expected.p_value], rtol=1e-12
+        )
+        pt = report["parallel_trends"]
+        assert pt["status"] == "ran" and pt["method"] == "hausman"
+        np.testing.assert_allclose(pt["test_statistic"], expected.statistic, rtol=1e-12)
