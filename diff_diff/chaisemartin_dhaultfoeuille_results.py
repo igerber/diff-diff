@@ -226,28 +226,34 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
     ``DIDmultiplegtDYN``, whose default keeps such groups. The number of
     dropped groups is exposed via ``n_groups_dropped_crossers``.
 
-    **Inference-method switch when bootstrap is enabled.** The
-    ``p_value`` / ``conf_int`` (and joiners/leavers
-    analogues) fields are populated by *normal-theory* inference from
-    the cohort-recentered analytical SE when ``n_bootstrap=0`` (the
-    default). When ``n_bootstrap > 0``, the same fields are populated
-    by *percentile-based bootstrap inference* from the multiplier
-    bootstrap distribution computed by ``_compute_dcdh_bootstrap()``.
-    The t-stat (``t_stat``, etc.) is computed from the SE in
-    both cases, since percentile bootstrap does not define an
-    alternative t-stat semantic. ``event_study_effects[1]``,
-    ``summary()``, ``to_dataframe()``, ``is_significant``, and
-    ``significance_stars`` all read from these top-level fields and
-    therefore reflect the bootstrap inference automatically. The exception
-    is the ``L_max >= 2`` cost-benefit ``delta``: its SE combines the
-    per-horizon (bootstrap) SEs by the delta method, and its ``p_value`` /
-    ``conf_int`` use normal-theory inference, not percentile bootstrap. The
-    single-period placebo (``L_max=None``) still has NaN bootstrap
-    fields; multi-horizon placebos (``L_max >= 1``) have valid
-    bootstrap SE/CI/p via ``placebo_horizon_ses/cis/p_values``.
-    See the methodology registry
-    ``Note (bootstrap inference surface)`` for the full contract and
-    library precedent.
+    **Inference by mode.** With ``n_bootstrap=0`` (the default), the
+    ``p_value`` / ``conf_int`` fields (and the joiners/leavers analogues)
+    come from the cohort-recentered analytical SE, with a normal reference
+    on plain fits and a t reference on the survey design's degrees of
+    freedom on survey fits. With ``n_bootstrap > 0`` they hold
+    *percentile-based bootstrap inference* from the multiplier bootstrap,
+    except for the ``L_max >= 2`` ``delta`` below. ``t_stat`` is always
+    computed from the SE, since percentile bootstrap does not define an
+    alternative t-stat. The headline depends on ``L_max``:
+
+    - ``L_max=None``: ``DID_M``, with the joiners (``DID_+``) and leavers
+      (``DID_-``) decomposition.
+    - ``L_max=1``: ``DID_1``, the same row as ``event_study_effects[1]``.
+      The top-level joiners/leavers fields are NaN for every
+      ``L_max >= 1``: the decomposition belongs to ``DID_M``.
+    - ``L_max >= 2``: the cost-benefit ``delta``. Its SE combines the
+      per-horizon SEs (bootstrap SEs when ``n_bootstrap > 0``) by the
+      delta method, and its ``p_value`` / ``conf_int`` are analytical
+      (normal, or the survey t reference) - not percentile bootstrap.
+      ``event_study_effects[1]`` keeps its own ``DID_1`` inference.
+
+    ``summary()``, ``to_dataframe()``, ``is_significant`` and
+    ``significance_stars`` read the headline fields. The single-period
+    placebo (``L_max=None``) has NaN bootstrap fields; multi-horizon
+    placebos (``L_max >= 1``) have bootstrap SE/CI/p via
+    ``placebo_horizon_ses/cis/p_values``. See the bootstrap inference
+    surface and cost-benefit delta SE Notes in the Methodology Registry,
+    *ChaisemartinDHaultfoeuille* section.
 
     Attributes
     ----------
