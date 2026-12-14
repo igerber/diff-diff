@@ -732,10 +732,13 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
 
     Notes
     -----
-    The analytical CI is **conservative** under Assumption 8 (independent
-    groups) of the dynamic companion paper, and exact only under iid
-    sampling. This is documented as a deliberate deviation from "default
-    nominal coverage" in ``REGISTRY.md``.
+    The analytical CI of each directly estimated effect (``DID_M``, each
+    dynamic horizon ``DID_l``) is **conservative** under Assumption 8
+    (independent groups) of the dynamic companion paper, and exact only
+    under iid sampling. This is documented as a deliberate deviation from
+    "default nominal coverage" in the Methodology Registry. It does not
+    cover the ``L_max >= 2`` headline ``delta``, whose SE omits the
+    covariance between horizons and can be too small.
 
     Examples
     --------
@@ -3608,8 +3611,9 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 # distributions if available (delta = sum w_l * DID_l, so
                 # delta_b = sum w_l * DID_l_b for each bootstrap rep).
                 # Delta-method SE: Var(delta) = sum w_l^2 * Var(DID_l)
-                # (treating horizons as independent, conservative under
-                # Assumption 8). Works on both analytical and bootstrap
+                # (treating horizons as independent; this omits the
+                # cross-horizon covariance and can understate the SE).
+                # Works on both analytical and bootstrap
                 # SEs since event_study_effects[l]["se"] holds whichever
                 # was propagated.
                 # Require ALL positively-weighted horizons to have finite
@@ -7395,8 +7399,9 @@ def _compute_cost_benefit_delta(
     """
     Compute the cost-benefit aggregate ``delta`` from Section 3.3, Lemma 4.
 
-    ``delta = sum_l w_l * DID_l`` where
-    ``w_l = N_l / sum_{g,l'} |D_{g,F_g-1+l'} - D_{g,1}|``.
+    ``delta = sum_l w_l * DID_l`` where ``w_l = dose_l / sum_{l'} dose_{l'}``
+    and ``dose_l = sum_{g eligible at l} |D_{g,F_g-1+l} - D_{g,1}|``. This
+    equals Equation 17 only when every dose increment is 1.
 
     When leavers are present (Assumption 7 violated), also computes
     ``delta_joiners`` and ``delta_leavers`` separately.

@@ -216,10 +216,12 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
 
     Notes
     -----
-    The analytical confidence interval is **conservative** under
+    The analytical confidence interval of each directly estimated effect
+    (``DID_M``, each dynamic horizon ``DID_l``) is **conservative** under
     Assumption 8 (independent groups) of the dynamic companion paper, and
     exact only under iid sampling. This is documented as a deliberate
     deviation from "default nominal coverage" in the methodology registry.
+    It does not cover the ``L_max >= 2`` headline ``delta`` described below.
 
     With ``drop_larger_lower=True`` (the default), groups whose
     treatment changes more than once are dropped before estimation, so a
@@ -246,6 +248,9 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
       per-horizon SEs (bootstrap SEs when ``n_bootstrap > 0``) by the
       delta method, and its ``p_value`` / ``conf_int`` are analytical
       (normal, or the survey t reference) - not percentile bootstrap.
+      The delta method treats the horizons as independent and omits the
+      positive covariance between them, so the SE can be too small and
+      the interval too narrow, on analytical and bootstrap fits alike.
       ``event_study_effects[1]`` keeps its own ``DID_1`` inference.
 
     ``summary()``, ``to_dataframe()``, ``is_significant`` and
@@ -263,7 +268,10 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
     att : float
         The overall (headline) dCDH point estimate: ``DID_M`` when
         ``L_max=None``, ``DID_1`` when ``L_max=1``, and the cost-benefit
-        ``delta`` when ``L_max >= 2``. With ``trends_linear=True`` and
+        ``delta`` when ``L_max >= 2`` (on non-binary treatment a
+        dose-share weighted average of the horizon effects, on the outcome
+        scale rather than per unit of treatment; see
+        ``cost_benefit_delta``). With ``trends_linear=True`` and
         ``L_max >= 2`` no overall estimand is reported, and ``att``,
         ``se``, ``t_stat``, ``p_value`` and ``conf_int`` are NaN; the
         cumulated level effects are on ``linear_trends_effects``.
@@ -422,6 +430,12 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
         Normalized estimator ``DID^n_l``. Populated when ``L_max >= 1``.
     cost_benefit_delta : dict, optional
         Cost-benefit aggregate ``delta``. Populated when ``L_max >= 2``.
+        ``delta`` weights each horizon effect ``DID_l`` by that horizon's
+        share of the total dose increment. With binary treatment this is
+        the paper's cost-benefit ratio (Lemma 4); with dose increments
+        other than 1 it stays on the outcome scale and is not an effect
+        per unit of treatment (see the non-binary cost-benefit Note in the
+        Methodology Registry, *ChaisemartinDHaultfoeuille* section).
     sup_t_bands : dict, optional
         Sup-t simultaneous confidence-band metadata for the OVERALL
         event-study surface. Holds ``{"crit_value": float, "alpha":

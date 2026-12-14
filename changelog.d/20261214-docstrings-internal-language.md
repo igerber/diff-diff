@@ -20,6 +20,13 @@
   on survey fits) while `event_study_effects[1]` keeps its bootstrap
   inference, and the top-level joiners/leavers fields are NaN for
   `L_max >= 1`.
+- **dCDH cost-benefit `delta` caveats documented**: the docstrings and
+  Methodology Registry now state that the `L_max >= 2` `delta` SE omits the
+  covariance between horizons, so its interval can be too narrow (the
+  conservative-coverage statement now covers only `DID_M` and the
+  per-horizon `DID_l`), and that on non-binary treatment `delta` is a
+  dose-share weighted average on the outcome scale rather than the paper's
+  per-dose ratio (a labeled Registry Note). Both are tracked for a code fix.
 
 ### Testing
 - **Docstring guard**: `tests/test_docstring_internal_language.py` scans the
@@ -27,4 +34,5 @@
   public modules, objects re-exported through `__all__`, and members
   inherited from private base classes) with the shared internal-language
   patterns, which gain design-spec, release-program, cut-sequence, internal
-  PR label, review-round and line-reference forms.
+  PR label, review-round and line-reference forms, plus a docstring-only
+  check for pointers to repository test files.

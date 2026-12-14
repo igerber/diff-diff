@@ -6,7 +6,8 @@ milestone names, PR numbers, pointers to unpublished tracking files and
 release narration describe how a feature was built, not what it does, so the
 text says what the code does now. The pattern tables live in
 ``tests/_internal_language.py`` (shared with the ``.rst``, notebook and
-runtime-text guards).
+runtime-text guards), plus one docstring-only form: pointers to repository
+test files.
 
 Scope - the text a reader of the API reference or ``help()`` can reach:
 
@@ -22,7 +23,8 @@ Scope - the text a reader of the API reference or ``help()`` can reach:
   block of ``#:`` lines ending right above it.
 - In a private module: only the objects re-exported through a public
   ``__all__`` (``diff_diff.__all__``, ``diff_diff.visualization.__all__``),
-  with the public members of a re-exported class.
+  with the public members of a re-exported class (also one defined inside
+  a private class, whose own text stays unscanned).
 - Private base classes and mixins of a scanned class (members rendered
   through ``:inherited-members:`` and autosummary method tables): their
   public members.
@@ -41,6 +43,7 @@ import ast
 import bisect
 import importlib
 import io
+import re
 import sys
 import textwrap
 import tokenize
@@ -52,7 +55,14 @@ import pytest
 import diff_diff
 from tests._internal_language import JARGON_PATTERNS, RST_EXTRA_PATTERNS
 
-PATTERNS = JARGON_PATTERNS + RST_EXTRA_PATTERNS
+# Pointers to repository test files: the API reference reader has no
+# checkout. Docstring-only: ``docs/benchmarks.rst`` tells readers with a
+# checkout which validation suites to run.
+DOCSTRING_EXTRA_PATTERNS: Tuple[Tuple[str, "re.Pattern[str]"], ...] = (
+    ("test-file pointer", re.compile(r"\btests/test_\w+\.py\b")),
+)
+
+PATTERNS = JARGON_PATTERNS + RST_EXTRA_PATTERNS + DOCSTRING_EXTRA_PATTERNS
 
 # The installed package (works from a copied tests/ tree run against a wheel).
 PACKAGE_ROOT = Path(diff_diff.__file__).resolve().parent
@@ -205,6 +215,10 @@ class _FileScan:
             else:
                 node_published = published and _is_public_name(node.name)
             if not node_published:
+                # A re-exported class may sit inside a private one: walk the
+                # private ancestor without scanning its own text.
+                if any(t.startswith(qualname + ".") for t in self.targets):
+                    self._walk(node.body, qualname + ".", False)
                 continue
             for lineno, text in _doc_texts(node.body):
                 self.hits.extend(_hits(text, lineno))
@@ -349,8 +363,11 @@ _FIXTURE_FILES = {
         from ._hidden import exported_helper
         from .public import PublicResults
         from ._hidden import ExportedConfig
+        from ._hidden import _Namespace
 
-        __all__ = ["exported_helper", "PublicResults", "ExportedConfig"]
+        Exported = _Namespace.Exported
+
+        __all__ = ["exported_helper", "PublicResults", "ExportedConfig", "Exported"]
     ''',
     "_hidden.py": '''
         def exported_helper():
@@ -369,6 +386,15 @@ _FIXTURE_FILES = {
         class ExportedConfig:
             first = 1
             last = 2  #: Tracked in TODO.md.
+
+        class _Namespace:
+            """Namespace tracked in TODO.md."""
+
+            class Exported:
+                """Exported per spec section 6."""
+
+                def run(self):
+                    """Checked by tests/test_fixture_suite.py."""
     ''',
     "public.py": '''
         """Public module."""
@@ -484,6 +510,8 @@ class TestScopeRules:
         "_hidden.py line 2",  # re-exported from a private module
         "_hidden.py line 9",  # public method inherited from a private mixin
         "_hidden.py line 16",  # inline #: on a re-exported class's last field
+        "_hidden.py line 22",  # re-exported class nested in a private class
+        "_hidden.py line 25",  # its public method, citing a test file
         "public.py line 5",  # #: comment
         "public.py line 8",  # #: block, match wraps across its two lines
         "public.py line 17",  # public function
@@ -507,6 +535,7 @@ class TestScopeRules:
         [
             "_hidden.py line 5",  # private module, not re-exported
             "_hidden.py line 12",  # private method of the mixin
+            "_hidden.py line 19",  # private class holding a re-export
             "public.py line 12",  # plain # comment
             "public.py line 21",  # private function
             "public.py line 49",  # self attribute outside __init__

@@ -40,11 +40,12 @@ class Diagnostic:
     Marked classes expose ``summary()`` and ``to_dataframe()`` and are
     exempt from the quintet BY TYPE, so consumers route with
     ``isinstance(result, Diagnostic)`` instead of result-class-name
-    special-casing. The contract is enforced by the roster test in
-    ``tests/test_diagnostic_marker.py``, not by the type
-    system - this class intentionally has no methods.
+    special-casing. The class intentionally has no methods: the contract
+    is a convention, not a type-system rule.
     """
 
+    # The contract is enforced by the roster test in
+    # tests/test_diagnostic_marker.py.
     __slots__ = ()
 
 
@@ -188,8 +189,9 @@ def _json_safe_label(value: Any) -> Any:
     return value
 
 
+# Enforced by tests/test_event_study_surface.py.
 #: Pinned column schema of ``EventStudyResults.to_dataframe()`` - identical
-#: for every producer (enforced by ``tests/test_event_study_surface.py``).
+#: for every producer.
 EVENT_STUDY_SCHEMA: Tuple[str, ...] = (
     "event_time",
     "att",
