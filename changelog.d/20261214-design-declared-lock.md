@@ -1,0 +1,43 @@
+### Added
+- **Design lock for declared treated units** (experimental):
+  `DesignDiagnosisResults.lock()` now accepts a diagnosis made with
+  `treated_units=` and `n_pre=`.
+  - With several estimators the chosen one is rerun alone, as with random
+    placebo assignment, but only the random-units check can be redrawn: the
+    placebo dates are the panel's own history, so their rates (and the minimum
+    detectable effect, when the rerun passes) repeat the ones the estimator was
+    chosen on. A warning says so and quotes how much choosing on the same dates
+    overstated the chosen estimator's power in the library's simulations.
+  - The lock records the declared units, `n_pre`, one fingerprint per
+    diagnosed period (`period_sha256`) and both size checks (`size_checks`).
+  - `DesignLock.fit` fits the window each placebo fit used (`n_pre` periods
+    before the real adoption and the post periods from it) and warns when it
+    leaves periods of the data out; it refuses data with several adoption
+    periods, no treated unit, or a `post` column that is not 0/1 or not one
+    contiguous post window.
+  - `DesignLock.reconcile` adds `treated_units` and `n_pre` to its checks and
+    compares the fingerprint on the diagnosed periods the analysis holds.
+- **`DesignDiagnosisResults.to_dict()["size_checks"]`**: with declared treated
+  units, each estimator's placebo-date and random-units checks (rejection rate,
+  scored and lost fits, the rate above which the check fails, and the verdict);
+  `None` otherwise.
+
+### Changed
+- **`DESIGN_LOCK_SCHEMA_VERSION` is `"1.1"`.** The new lock fields are left out
+  of the JSON when unset, so a lock of random placebo assignment has the same
+  keys as before, and 1.0 lock files still load and verify.
+- **`diagnose_design(treated_units=...)` now warns about a parameter that
+  cannot be recorded in a design lock**, as it already did without
+  `treated_units`.
+
+### Fixed
+- **The design-lock fingerprint compares the outcome as the diagnosis fits
+  it**: the outcome is read by the library's outcome rule before
+  fingerprinting, so an analysis (or `lock(data=...)`) holding the diagnosed
+  outcome in another exact form, such as `Fraction` values or a Sparse
+  boolean column, no longer reports a changed `data_sha256`, and an outcome
+  an estimator refuses (numeric strings, for example) is reported as a
+  deviation.
+- **A big-endian `float64` outcome no longer breaks `lock(data=...)` or
+  `DesignLock.reconcile`**: columns in non-native byte order are converted to
+  native order before rows are taken.

@@ -28,9 +28,11 @@ and an estimator has to pass both. This mode is experimental.
 
 :meth:`DesignDiagnosisResults.lock` records one estimator and its
 configuration as a :class:`DesignLock`. When several estimators were compared
-it first reruns the chosen one alone with new placebo draws and reports that
-run. :meth:`DesignLock.reconcile` checks the analysis that was finally run
-against the lock.
+it first reruns the chosen one alone and reports that run: with new placebo
+draws, or with declared treated units on the same placebo dates and a new
+random-units check (the dates are the panel's own history).
+:meth:`DesignLock.reconcile` checks the analysis that was finally run against
+the lock.
 
 References
 ----------
@@ -66,6 +68,7 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
+from diff_diff._input_boundary import _outcome_to_float64
 from diff_diff.power import (
     SimulationMDEResults,
     SimulationPowerResults,
@@ -83,7 +86,7 @@ __all__ = [
     "DESIGN_LOCK_SCHEMA_VERSION",
 ]
 
-DESIGN_LOCK_SCHEMA_VERSION = "1.0"
+DESIGN_LOCK_SCHEMA_VERSION = "1.1"
 
 # Estimators that need one common post indicator (common timing only).
 _COMMON_TIMING_ESTIMATORS = ("DifferenceInDifferences", "TwoWayFixedEffects")
@@ -191,6 +194,16 @@ _MAX_DATES_BOUND = 0.5
 # this multiple of alpha, so that a test rejecting that many times as often as
 # it should is able to fail.
 _UNITS_BOUND_FACTOR = 2.0
+# Declared treated units: how much choosing among several estimators on the
+# same placebo dates can overstate the chosen one's realized power, in
+# percentage points (largest upper 95% bound across the cells of
+# benchmarks/python/placebo_dates_lock.py). The lock's rerun cannot redraw the
+# dates, so its warning quotes this figure.
+_DATES_SELECTION_PP = 2
+# DesignLock fields that only a lock of declared treated units has. They are
+# None otherwise, and left out of the lock's JSON and digest when None, so a
+# lock of random assignment keeps the schema-1.0 keys.
+_DECLARED_LOCK_FIELDS = ("treated_units", "n_pre", "period_sha256", "size_checks")
 # The effect injected to check a minimum detectable effect lies this far (in
 # relative terms) above the value read from the no-effect intervals, past the
 # interval endpoint that sits exactly on zero at that value.
@@ -348,6 +361,11 @@ class DesignDiagnosisResults(Diagnostic):
     # Declared treated units only. Per label with a reported MDE, the same
     # value read from the more recent half of the scored placebo dates.
     _recent_mde: Dict[str, float] = field(default_factory=dict, repr=False, compare=False)
+    # Declared treated units only. One fingerprint per entry of
+    # ``time_periods``: the rows of that period, over ``data_columns``. A lock
+    # records them so that reconcile() can check an analysis frame holding
+    # only some of the diagnosed periods (the locked window).
+    _period_sha256: List[str] = field(default_factory=list, repr=False, compare=False)
 
     def __setstate__(self, state: Dict[str, Any]) -> None:
         """Restore a pickled object, filling fields added after it was pickled."""
@@ -362,6 +380,7 @@ class DesignDiagnosisResults(Diagnostic):
         self.__dict__.setdefault("_units_cells", {})
         self.__dict__.setdefault("_size_checks", {})
         self.__dict__.setdefault("_recent_mde", {})
+        self.__dict__.setdefault("_period_sha256", [])
 
     def __repr__(self) -> str:
         """Concise string representation."""
@@ -403,7 +422,14 @@ class DesignDiagnosisResults(Diagnostic):
         -------
         Dict[str, Any]
             The declared design, the estimators (class name and parameters),
-            and the per-estimator, per-effect rows.
+            and the per-estimator, per-effect rows. With ``treated_units``,
+            ``"size_checks"`` maps each label to its two checks:
+            ``{"placebo_dates": {...}, "random_units": {...}}``, each with
+            ``rejection_rate``, ``n_scored``, ``n_lost``, ``bound`` (the rate
+            above which the check fails) and ``passed``; the placebo-date
+            check also has ``n_effective``. A value that does not exist (no
+            draw scored) is ``None``. ``"size_checks"`` is ``None`` when
+            placebo-treated units were drawn at random.
         """
         return {
             "estimators": {
@@ -438,8 +464,32 @@ class DesignDiagnosisResults(Diagnostic):
             "time_periods": list(self.time_periods),
             "size_controlled": dict(self.size_controlled),
             "mde": dict(self.mde),
+            "size_checks": self._size_check_records(),
             "power_results": self.to_dataframe().to_dict("records"),
         }
+
+    def _size_check_records(self) -> Optional[Dict[str, Dict[str, Any]]]:
+        """Each estimator's two size checks; None unless treated units were declared."""
+        if self.treated_units is None:
+            return None
+        records: Dict[str, Dict[str, Any]] = {}
+        for label, cells in self.power_results.items():
+            units_cell = self._units_cells.get(label)
+            checks = self._size_checks.get(label)
+            if units_cell is None or checks is None:
+                continue
+            records[label] = _json_value(
+                _size_check_record(
+                    cells[0],
+                    units_cell,
+                    self._n_effective.get(label, float("nan")),
+                    checks,
+                    self.alpha,
+                ),
+                f"size_checks[{label!r}]",
+                "none",
+            )
+        return records
 
     def summary(self) -> str:
         """
@@ -554,6 +604,15 @@ class DesignDiagnosisResults(Diagnostic):
         methodology registry). When one estimator was diagnosed nothing was
         chosen, so there is no rerun and the lock reports the diagnosis.
 
+        With declared treated units (``treated_units=``) the rerun redraws
+        only the random-units check. The placebo dates are the panel's own
+        history, so their rates (and, when the rerun passes, the minimum
+        detectable effect) repeat the ones the estimator was chosen on, and a
+        warning says so with the overstatement the library's simulations
+        found. The lock also records the declared units, ``n_pre``, one
+        fingerprint per diagnosed period and the two size checks
+        (``size_checks``).
+
         Parameters
         ----------
         label : str, optional
@@ -562,8 +621,10 @@ class DesignDiagnosisResults(Diagnostic):
         data : pd.DataFrame, optional
             The panel that was passed to :func:`diagnose_design`. Required
             when several estimators were diagnosed (the results do not keep
-            the panel). Its periods and fingerprint must match the diagnosed
-            panel (``time_periods``, ``data_sha256``).
+            the panel), and for a diagnosis of declared treated units made
+            before per-period fingerprints were recorded. Its periods and
+            fingerprint must match the diagnosed panel (``time_periods``,
+            ``data_sha256``).
         progress : bool, default=True
             Print one line per effect of the rerun.
 
@@ -581,7 +642,8 @@ class DesignDiagnosisResults(Diagnostic):
         would amount to a second comparison.
 
         The lock's ``size_controlled`` is the rerun's verdict. If it differs
-        from the comparison's verdict a warning states both.
+        from the comparison's verdict a warning states both (with declared
+        treated units, the facts of the check whose verdict changed).
 
         A search made of separate :func:`diagnose_design` calls with one
         estimator each is not visible here: each of those locks reports its
@@ -733,6 +795,42 @@ def _size_withheld_message(surface: Any, what: str) -> Optional[str]:
             "one or a few treated units, consider a synthetic-control design."
         )
     return message
+
+
+def _size_check_record(
+    null_cell: Any,
+    units_cell: Any,
+    n_effective: float,
+    checks: Mapping[str, bool],
+    alpha: float,
+) -> Dict[str, Dict[str, Any]]:
+    """The two checks behind ``size_controlled`` of one estimator, as data.
+
+    ``null_cell`` is the no-effect cell of the placebo dates, ``units_cell``
+    that of the random-units check and ``checks`` their verdicts
+    (``{"dates": bool, "units": bool}``). A bound is NaN when nothing was
+    scored. The summary, ``to_dict()`` and the design lock read this record.
+    """
+    nan = float("nan")
+    scored = int(units_cell.n_simulations)
+    effective = float(n_effective)
+    return {
+        "placebo_dates": {
+            "rejection_rate": float(null_cell.rejection_rate),
+            "n_scored": int(null_cell.n_simulations),
+            "n_lost": int(null_cell.n_simulation_failures),
+            "n_effective": effective,
+            "bound": _size_bound(alpha, effective) if effective > 0 else nan,
+            "passed": bool(checks["dates"]),
+        },
+        "random_units": {
+            "rejection_rate": float(units_cell.rejection_rate),
+            "n_scored": scored,
+            "n_lost": int(units_cell.n_simulation_failures),
+            "bound": _size_bound(alpha, scored) if scored > 0 else nan,
+            "passed": bool(checks["units"]),
+        },
+    }
 
 
 def _size_check_lines(diagnosis: "DesignDiagnosisResults", width: int) -> List[str]:
@@ -1606,6 +1704,32 @@ def _data_fingerprint(panel: pd.DataFrame, unit: str, time: str) -> Tuple[str, L
     return digest.hexdigest(), columns
 
 
+def _period_digests(panel: pd.DataFrame, unit: str, time: str, periods: Sequence[Any]) -> List[str]:
+    """One ``_data_fingerprint`` per period: the rows of that period, all columns."""
+    values = panel[time]
+    return [
+        _data_fingerprint(panel.loc[values.isin([period])], unit, time)[0] for period in periods
+    ]
+
+
+def _concatenated_digest(digests: Sequence[str]) -> str:
+    """SHA-256 of per-period digests in order (one line each)."""
+    return hashlib.sha256("\n".join(digests).encode("ascii")).hexdigest()
+
+
+def _unit_code(value: Any) -> List[str]:
+    """A unit identifier as JSON data that compares exactly: ``[type tag, text]``.
+
+    The encoding of the data fingerprint, after the identifier normalization
+    of ``treated_units``; a timezone-aware timestamp is taken in UTC, so the
+    same instant always encodes alike.
+    """
+    key = _identifier_key(value)
+    if isinstance(key, pd.Timestamp) and key.tzinfo is not None:
+        key = key.tz_convert("UTC")
+    return _encode_cell(key)
+
+
 # ---------------------------------------------------------------------------
 # JSON values of a design lock
 # ---------------------------------------------------------------------------
@@ -1826,6 +1950,25 @@ def _with_exact_keys(data: pd.DataFrame, unit: str, time: str) -> pd.DataFrame:
     return data.assign(**changes) if changes else data
 
 
+def _native_byte_order(frame: pd.DataFrame) -> pd.DataFrame:
+    """``frame`` with every column of non-native byte order converted to native.
+
+    pandas cannot select rows of a frame holding such a column (a big-endian
+    ``float64`` outcome, which IC-01 covers, raises on a little-endian
+    machine), so the frame is converted before any rows are taken. The
+    conversion is exact. A frame with repeated column labels is returned as
+    it is (the caller reports those).
+    """
+    if not isinstance(frame, pd.DataFrame) or not frame.columns.is_unique:
+        return frame
+    changes = {
+        label: dtype.newbyteorder("=")
+        for label, dtype in frame.dtypes.items()
+        if isinstance(dtype, np.dtype) and not dtype.isnative
+    }
+    return frame.astype(changes) if changes else frame
+
+
 def _untreated_rows(
     data: pd.DataFrame,
     outcome: str,
@@ -1839,6 +1982,7 @@ def _untreated_rows(
     """
     if not isinstance(data, pd.DataFrame):
         raise TypeError("data must be a pandas DataFrame.")
+    data = _native_byte_order(data)
     needed = [outcome, unit, time] + ([first_treat] if first_treat is not None else [])
     missing = [col for col in needed if col not in data.columns]
     if missing:
@@ -2115,6 +2259,31 @@ def _select_columns(frame: pd.DataFrame, data_columns: Sequence[str]) -> pd.Data
     if missing:
         raise ValueError(f"Column(s) {missing} of the diagnosed panel are not in data.")
     return frame[[by_name[name] for name in data_columns]]
+
+
+def _as_fitted_outcome(rows: pd.DataFrame, outcome: str) -> pd.DataFrame:
+    """``rows`` with the outcome converted to ``float64`` as estimators read it.
+
+    The diagnosed panel is fingerprinted after that conversion, so rows to be
+    compared with it are converted the same way, by the library's outcome rule
+    (input contract IC-01 to IC-03): an outcome an estimator fits identically
+    (integers, ``bool``, Sparse or nullable dtypes, exact ``Fraction`` values)
+    fingerprints alike, and one an estimator refuses (numeric strings,
+    ``Decimal``, a value ``float64`` cannot hold, a non-finite value) raises
+    ``ValueError``.
+    """
+    matches = [label for label in rows.columns if str(label) == str(outcome)]
+    if len(matches) != 1 or not len(rows):
+        return rows
+    try:
+        values = _outcome_to_float64(rows[matches[0]], owner="DesignLock", name=matches[0])
+    except TypeError as exc:
+        raise ValueError(str(exc)) from exc
+    if not np.all(np.isfinite(values)):
+        raise ValueError(f"'{outcome}' has missing or non-finite values in the diagnosed periods.")
+    converted = rows.copy()
+    converted[matches[0]] = values
+    return converted
 
 
 def _validate_cohort_periods(cohort_periods: Any, periods: np.ndarray) -> List[Any]:
@@ -2860,6 +3029,51 @@ def _make_units_generator(
     return data_generator
 
 
+def _date_machinery(
+    panel: pd.DataFrame,
+    outcome: str,
+    declared_positions: np.ndarray,
+    periods: np.ndarray,
+    positions: np.ndarray,
+    n_pre: int,
+) -> Tuple[Callable[..., pd.DataFrame], Callable[..., pd.DataFrame], int]:
+    """The placebo-date frame builder, the random-units generator and the window.
+
+    ``positions`` are the placebo dates, most recent (the declared adoption
+    period) first; ``n_post`` is the number of periods from that one on.
+    """
+    n_post = len(periods) - int(positions[0])
+    n_units = len(panel) // len(periods)
+    frame = _make_date_frames(panel, outcome, declared_positions, periods, n_pre, n_post)
+    units_generator = _make_units_generator(frame, positions, n_units, len(declared_positions))
+    return frame, units_generator, n_pre + n_post
+
+
+def _dates_inputs(
+    panel: pd.DataFrame,
+    outcome: str,
+    unit: str,
+    treated_units: Sequence[Any],
+    periods: np.ndarray,
+    cohort: Any,
+    n_pre: int,
+    alpha: float,
+) -> Tuple[np.ndarray, Callable[..., pd.DataFrame], Callable[..., pd.DataFrame], int]:
+    """Rebuild the placebo-date inputs of a diagnosis from its panel (lock rerun).
+
+    Returns the placebo dates, the frame builder, the random-units generator
+    and the window length, as ``diagnose_design`` built them.
+    """
+    _, declared_positions = _resolve_treated_units(
+        list(treated_units), panel[unit].to_numpy()[:: len(periods)]
+    )
+    positions = _placebo_date_positions(periods, cohort, n_pre, alpha)
+    frame, units_generator, window = _date_machinery(
+        panel, outcome, declared_positions, periods, positions, n_pre
+    )
+    return positions, frame, units_generator, window
+
+
 def _preflight_dates(
     label: str,
     estimator: Any,
@@ -3224,10 +3438,10 @@ def _diagnose_dates(
     fits of the same number of units drawn at random (the same draws for every
     estimator).
     """
-    n_post = len(periods) - int(positions[0])
     n_units = len(panel) // len(periods)
-    frame = _make_date_frames(panel, outcome, declared_positions, periods, n_pre, n_post)
-    units_generator = _make_units_generator(frame, positions, n_units, len(treated_units))
+    frame, units_generator, window = _date_machinery(
+        panel, outcome, declared_positions, periods, positions, n_pre
+    )
     for label, est in resolved.items():
         with _WarningCapture() as capture:
             _preflight_dates(label, est, frame, positions, fit_kwargs[label])
@@ -3243,7 +3457,6 @@ def _diagnose_dates(
     recent_mde: Dict[str, float] = {}
     event_study_results: Dict[str, EventStudyResults] = {}
     event_study_checks: Dict[str, Dict[str, Any]] = {}
-    window = n_pre + n_post
     for label, est in resolved.items():
         (
             cells,
@@ -3723,8 +3936,7 @@ def diagnose_design(
                     f"placebo draws only. Set the estimator's own seed."
                 )
             warnings.warn(message, UserWarning, stacklevel=2)
-        # lock() refuses a diagnosis of declared treated units as a whole.
-        problems = [] if dates else _unlockable(est, fit_extras)
+        problems = _unlockable(est, fit_extras)
         if problems:
             warnings.warn(
                 f"[{label}] cannot be recorded in a design lock: {'; '.join(problems)}. "
@@ -3772,6 +3984,7 @@ def diagnose_design(
         "_classes": {label: type(est) for label, est in resolved.items()},
         "_params": {label: _snapshot(est.get_params()) for label, est in resolved.items()},
         "_fit_keywords": _snapshot(fit_extras),
+        "_period_sha256": (_period_digests(panel, unit, time, periods.tolist()) if dates else []),
     }
     if positions is not None:
         assert declared_units is not None and declared_positions is not None
@@ -3889,7 +4102,7 @@ _DEVIATES = "deviates"
 _NOT_CHECKED = "not_checked"
 # Lock fields whose NaN entries (a cell that could not be scored, an MDE that
 # was not reported) are stored as None.
-_RECORD_FIELDS = ("comparison_results", "rerun_results", "mde")
+_RECORD_FIELDS = ("comparison_results", "rerun_results", "mde", "size_checks")
 
 
 def _size_facts(run: str, null: Any, verdict: bool) -> str:
@@ -3908,11 +4121,7 @@ def _lock(
     progress: bool,
 ) -> "DesignLock":
     """Implementation of :meth:`DesignDiagnosisResults.lock`."""
-    if diagnosis.treated_units is not None:
-        raise NotImplementedError(
-            "lock() does not yet support a design diagnosis of declared treated "
-            "units (treated_units=...)."
-        )
+    declared = diagnosis.treated_units is not None
     labels = list(diagnosis.estimators)
     if label is None:
         if len(labels) != 1:
@@ -3973,6 +4182,16 @@ def _lock(
     mde = diagnosis.mde[label]
     rerun_records: List[Dict[str, Any]] = []
     rerun_null: Any = None
+    rerun_units: Any = None
+    rerun_checks: Optional[Dict[str, bool]] = None
+    rerun_effective = float("nan")
+    period_digests = list(diagnosis._period_sha256)
+    if declared and not period_digests and data is None:
+        raise ValueError(
+            "This diagnosis of declared treated units does not hold per-period "
+            "fingerprints (it was made by an earlier version of the library): pass "
+            "data= (the diagnosed panel) so the lock can record them."
+        )
 
     if data is not None:
         untreated, _ = _untreated_rows(data, outcome, unit, time, diagnosis.first_treat)
@@ -3985,12 +4204,15 @@ def _lock(
                 f"data does not have the periods of the diagnosed panel. Diagnosed "
                 f"periods missing: {missing}; other periods found: {other}."
             )
+        untreated = _as_fitted_outcome(untreated, outcome)
         digest, _ = _data_fingerprint(untreated, unit, time)
         if digest != diagnosis.data_sha256:
             raise ValueError(
                 "data is not the panel that was diagnosed: its fingerprint differs "
                 "from data_sha256."
             )
+        if declared and not period_digests:
+            period_digests = _period_digests(untreated, unit, time, time_periods)
 
         if rerun:
             if diagnosis._rerun_labels and label not in diagnosis._rerun_labels:
@@ -4002,45 +4224,123 @@ def _lock(
                     stacklevel=3,
                 )
             panel = _check_panel(untreated, outcome, unit, time)
-            generator = _make_placebo_generator(
-                panel,
-                outcome,
-                unit,
-                time,
-                diagnosis.n_treated,
-                list(diagnosis.cohort_periods),
-                diagnosis.resample_units,
-            )
             fit_kwargs = _fit_kwargs(chosen, outcome, unit, time, dict(diagnosis.estimator_kwargs))
             # Derived, not an argument: the rerun cannot be re-rolled.
             lock_seed = int(np.random.SeedSequence([int(diagnosis.seed), 1]).generate_state(1)[0])
-            null = diagnosis.power_results[label][0]
-            n_simulations = int(null.n_simulations) + int(null.n_simulation_failures)
-            with _WarningCapture() as capture:
-                _preflight(label, chosen, generator, fit_kwargs, lock_seed)
-            _reemit(label, capture.records, stacklevel=4)
-            cells, nan_counts, size_ok, _found, mde, _captured = _run_estimator(
-                "lock",
-                label,
-                chosen,
-                diagnosis.effect_sizes,
-                generator,
-                fit_kwargs,
-                diagnosis.n_units,
-                diagnosis.n_periods,
-                n_simulations,
-                diagnosis.alpha,
-                diagnosis.target_power,
-                lock_seed,
-                progress,
-                stacklevel=5,
-            )
-            rerun_records = _records(label, cells, size_ok, nan_counts, mde)
-            rerun_null = cells[0]
-            if label not in diagnosis._rerun_labels:
-                diagnosis._rerun_labels.append(label)
+            if declared:
+                assert diagnosis.treated_units is not None and diagnosis.n_pre is not None
+                periods = np.unique(_period_values(panel[time]))
+                positions, frame, units_generator, window = _dates_inputs(
+                    panel,
+                    outcome,
+                    unit,
+                    diagnosis.treated_units,
+                    periods,
+                    diagnosis.cohort_periods[0],
+                    int(diagnosis.n_pre),
+                    diagnosis.alpha,
+                )
+                compared_units = diagnosis._units_cells[label]
+                n_draws = int(compared_units.n_simulations) + int(
+                    compared_units.n_simulation_failures
+                )
+                with _WarningCapture() as capture:
+                    _preflight_dates(label, chosen, frame, positions, fit_kwargs)
+                _reemit(label, capture.records, stacklevel=4)
+                (
+                    cells,
+                    nan_counts,
+                    size_ok,
+                    mde,
+                    rerun_effective,
+                    rerun_units,
+                    rerun_checks,
+                    _recent,
+                    _captured,
+                ) = _run_dates_estimator(
+                    "lock",
+                    label,
+                    chosen,
+                    diagnosis.effect_sizes,
+                    frame,
+                    positions,
+                    units_generator,
+                    fit_kwargs,
+                    diagnosis.n_units,
+                    diagnosis.alpha,
+                    diagnosis.target_power,
+                    window,
+                    n_draws,
+                    lock_seed,
+                    progress,
+                    stacklevel=5,
+                )
+                rerun_records = _records(label, cells, size_ok, nan_counts, mde)
+                rerun_null = cells[0]
+                if label not in diagnosis._rerun_labels:
+                    diagnosis._rerun_labels.append(label)
+                _warn_dates_rerun(diagnosis, label, chosen, cells[0], mde)
+            else:
+                generator = _make_placebo_generator(
+                    panel,
+                    outcome,
+                    unit,
+                    time,
+                    diagnosis.n_treated,
+                    list(diagnosis.cohort_periods),
+                    diagnosis.resample_units,
+                )
+                null = diagnosis.power_results[label][0]
+                n_simulations = int(null.n_simulations) + int(null.n_simulation_failures)
+                with _WarningCapture() as capture:
+                    _preflight(label, chosen, generator, fit_kwargs, lock_seed)
+                _reemit(label, capture.records, stacklevel=4)
+                cells, nan_counts, size_ok, _found, mde, _captured = _run_estimator(
+                    "lock",
+                    label,
+                    chosen,
+                    diagnosis.effect_sizes,
+                    generator,
+                    fit_kwargs,
+                    diagnosis.n_units,
+                    diagnosis.n_periods,
+                    n_simulations,
+                    diagnosis.alpha,
+                    diagnosis.target_power,
+                    lock_seed,
+                    progress,
+                    stacklevel=5,
+                )
+                rerun_records = _records(label, cells, size_ok, nan_counts, mde)
+                rerun_null = cells[0]
+                if label not in diagnosis._rerun_labels:
+                    diagnosis._rerun_labels.append(label)
 
-    if rerun_null is not None and size_ok != compared_ok:
+    if rerun_null is not None and size_ok != compared_ok and declared:
+        # The facts of the check (or checks) whose verdict changed: the
+        # placebo dates repeat unless the estimator's bootstrap is unseeded.
+        assert rerun_checks is not None and rerun_units is not None
+        compared_checks = diagnosis._size_checks[label]
+        facts = []
+        for key, name, compared_cell, rerun_cell in (
+            ("dates", "placebo-date", diagnosis.power_results[label][0], rerun_null),
+            ("units", "random-units", diagnosis._units_cells[label], rerun_units),
+        ):
+            if compared_checks[key] != rerun_checks[key]:
+                facts.append(
+                    f"{name} check: "
+                    f"{_size_facts('comparison', compared_cell, compared_checks[key])}; "
+                    f"{_size_facts('rerun', rerun_cell, rerun_checks[key])}"
+                )
+        meaning = "" if size_ok else " Its power is not meaningful."
+        warnings.warn(
+            f"The size check gives different verdicts for '{label}'. "
+            f"{'. '.join(facts)}. The lock records the rerun's verdict, "
+            f"size_controlled={size_ok}.{meaning}",
+            UserWarning,
+            stacklevel=3,
+        )
+    elif rerun_null is not None and size_ok != compared_ok:
         # Both runs' facts and no conclusion about the cause: the size check
         # can fail on lost replicates as well as on the rejection rate.
         meaning = "" if size_ok else " Its power is not meaningful."
@@ -4093,11 +4393,88 @@ def _lock(
         "size_controlled": size_ok,
         "mde": mde,
     }
+    if declared:
+        assert diagnosis.treated_units is not None and diagnosis.n_pre is not None
+        if rerun_checks is not None:
+            size_checks: Any = _size_check_record(
+                rerun_null, rerun_units, rerun_effective, rerun_checks, diagnosis.alpha
+            )
+        else:
+            records = diagnosis._size_check_records() or {}
+            size_checks = records.get(label)
+        payload.update(
+            {
+                "treated_units": [_unit_code(value) for value in diagnosis.treated_units],
+                "n_pre": int(diagnosis.n_pre),
+                "period_sha256": period_digests,
+                "size_checks": size_checks,
+            }
+        )
     converted = {
         key: _json_value(value, key, "none" if key in _RECORD_FIELDS else "raise")
         for key, value in payload.items()
     }
     return DesignLock(**converted, sha256=_lock_digest(converted))
+
+
+def _warn_dates_rerun(
+    diagnosis: DesignDiagnosisResults, label: str, chosen: Any, rerun_null: Any, mde: float
+) -> None:
+    """Say what a lock rerun of declared treated units can and cannot redraw."""
+    compared_null = diagnosis.power_results[label][0]
+    repeated = _same_cell(compared_null, rerun_null)
+    if repeated:
+        reported = np.isfinite(mde) and np.isfinite(diagnosis.mde.get(label, float("nan")))
+        what = "rates and the minimum detectable effect are" if reported else "rates are"
+        middle = (
+            f"The placebo dates are the panel's own history, so the placebo-date "
+            f"{what} the ones '{label}' was chosen on."
+        )
+    else:
+        cause = (
+            " because the estimator's bootstrap is not seeded"
+            if _uses_unseeded_bootstrap(chosen)
+            else ""
+        )
+        middle = (
+            f"The placebo dates are the panel's own history and are not redrawn; "
+            f"the placebo-date results of '{label}' still differ between the runs{cause}."
+        )
+    warnings.warn(
+        f"With declared treated units the rerun redraws only the random-units "
+        f"check. {middle} In the library's simulations, choosing among estimators "
+        f"on the same placebo dates overstated the chosen one's realized power by "
+        f"{_DATES_SELECTION_PP} percentage points or less on average across the "
+        f"simulated designs (see the methodology registry).",
+        UserWarning,
+        stacklevel=4,
+    )
+
+
+# The fields of a no-effect cell that a lock rerun of declared treated units
+# reproduces (the placebo dates are enumerated, not drawn).
+_CELL_FIELDS = (
+    "power",
+    "rejection_rate",
+    "mean_estimate",
+    "std_estimate",
+    "mean_se",
+    "coverage",
+    "n_simulations",
+    "n_simulation_failures",
+)
+
+
+def _same_cell(left: Any, right: Any) -> bool:
+    """Whether two no-effect cells agree on ``_CELL_FIELDS`` (NaN equals NaN)."""
+    for name in _CELL_FIELDS:
+        a, b = getattr(left, name, None), getattr(right, name, None)
+        if isinstance(a, (float, np.floating)) and isinstance(b, (float, np.floating)):
+            if not (a == b or (np.isnan(a) and np.isnan(b))):
+                return False
+        elif a != b:
+            return False
+    return True
 
 
 @dataclass(frozen=True)
@@ -4141,7 +4518,8 @@ class DesignLock(Diagnostic):
     effect_sizes : list of float
         Injected effects, 0 first.
     n_treated : int
-        Placebo-treated units per replicate.
+        Placebo-treated units per replicate (with declared treated units,
+        their number).
     treatment_fraction : float or None
         Declared share of treated units, when given.
     cohort_periods : list
@@ -4163,8 +4541,10 @@ class DesignLock(Diagnostic):
         estimator that was compared.
     rerun_results : list of dict
         The chosen estimator's records from the rerun (the chosen estimator
-        alone, new placebo draws, same panel). Empty when one estimator was
-        diagnosed: nothing was chosen, so there was no rerun.
+        alone, new placebo draws, same panel; with declared treated units the
+        placebo dates repeat and only the random-units check is redrawn).
+        Empty when one estimator was diagnosed: nothing was chosen, so there
+        was no rerun.
     size_controlled : bool
         Whether the chosen estimator passed the size check in the run the
         lock reports (the rerun when there was one). The comparison's
@@ -4174,6 +4554,22 @@ class DesignLock(Diagnostic):
     sha256 : str
         SHA-256 of the canonical JSON of every other field. It detects
         accidental edits; it is not a signature.
+    treated_units : list or None
+        Declared treated units only (``None`` otherwise, like the three
+        fields below, and then left out of the JSON). Each unit as
+        ``[type tag, text]``, the encoding of the fingerprint (a
+        timezone-aware timestamp in UTC).
+    n_pre : int or None
+        Periods before the adoption in each placebo fit. With the periods
+        from the adoption on, the window :meth:`fit` keeps.
+    period_sha256 : list of str or None
+        One fingerprint per entry of ``time_periods`` (the rows of that
+        period), so that :meth:`reconcile` can check an analysis that holds
+        only some of the diagnosed periods.
+    size_checks : dict or None
+        The two size checks behind ``size_controlled`` in the run the lock
+        reports: ``{"placebo_dates": {...}, "random_units": {...}}``, as in
+        :meth:`DesignDiagnosisResults.to_dict`.
     """
 
     schema_version: str
@@ -4205,6 +4601,11 @@ class DesignLock(Diagnostic):
     size_controlled: bool
     mde: Optional[float]
     sha256: str
+    # Declared treated units only (None otherwise; see _DECLARED_LOCK_FIELDS).
+    treated_units: Optional[List[List[str]]] = None
+    n_pre: Optional[int] = None
+    period_sha256: Optional[List[str]] = None
+    size_checks: Optional[Dict[str, Dict[str, Any]]] = None
 
     def __repr__(self) -> str:
         """Concise string representation."""
@@ -4218,9 +4619,20 @@ class DesignLock(Diagnostic):
         return hash(self.sha256)
 
     def _payload(self) -> Dict[str, Any]:
+        # The declared-units fields are left out when unset, so that a lock of
+        # random assignment keeps the schema-1.0 keys, and a 1.0 file keeps its
+        # digest (a new lock's digest differs through schema_version only).
         return {
-            f.name: getattr(self, f.name) for f in dataclasses.fields(self) if f.name != "sha256"
+            f.name: getattr(self, f.name)
+            for f in dataclasses.fields(self)
+            if f.name != "sha256"
+            and not (f.name in _DECLARED_LOCK_FIELDS and getattr(self, f.name) is None)
         }
+
+    @property
+    def _declared(self) -> bool:
+        """Whether the lock records declared treated units."""
+        return self.treated_units is not None
 
     def _verify(self) -> None:
         """Raise if the fields no longer match ``sha256``."""
@@ -4241,7 +4653,9 @@ class DesignLock(Diagnostic):
         Returns
         -------
         Dict[str, Any]
-            Every field, as a deep copy.
+            Every field, as a deep copy. The fields of declared treated units
+            (``treated_units``, ``n_pre``, ``period_sha256``,
+            ``size_checks``) are left out when unset.
         """
         result = copy.deepcopy(self._payload())
         result["sha256"] = self.sha256
@@ -4266,10 +4680,17 @@ class DesignLock(Diagnostic):
             raise TypeError("A design lock is read from a dictionary.")
         names = [f.name for f in dataclasses.fields(cls)]
         unknown = sorted(str(key) for key in set(data) - set(names))
-        missing = sorted(set(names) - set(data))
+        missing = sorted(set(names) - set(data) - set(_DECLARED_LOCK_FIELDS))
         if unknown or missing:
             raise ValueError(
                 f"Not a design lock: unknown key(s) {unknown}, missing key(s) {missing}."
+            )
+        given = [name for name in _DECLARED_LOCK_FIELDS if data.get(name) is not None]
+        if given and len(given) != len(_DECLARED_LOCK_FIELDS):
+            raise ValueError(
+                f"Not a design lock: the declared-units fields of a design lock come "
+                f"together ({', '.join(_DECLARED_LOCK_FIELDS)}); found only "
+                f"{', '.join(given)}."
             )
         version = str(data["schema_version"])
         if version.split(".")[0] != DESIGN_LOCK_SCHEMA_VERSION.split(".")[0]:
@@ -4304,6 +4725,39 @@ class DesignLock(Diagnostic):
         """The chosen estimator's rows of the comparison."""
         return [row for row in self.comparison_results if row.get("label") == self.label]
 
+    def _n_post(self) -> int:
+        """Periods of the diagnosed panel from the (latest) adoption period on."""
+        cohort = max(self.cohort_periods)
+        return sum(1 for period in self.time_periods if period >= cohort)
+
+    def _dates_repeated(self) -> bool:
+        """Whether the rerun's no-effect placebo-date row equals the comparison's."""
+        compared = self._compared_rows()
+        if not compared or not self.rerun_results:
+            return False
+        return all(
+            compared[0].get(name) == self.rerun_results[0].get(name) for name in _CELL_FIELDS
+        )
+
+    def _size_check_summary(self) -> List[str]:
+        """The two checks of a lock of declared treated units, one line each."""
+        if not self.size_checks:
+            return []
+        lines = []
+        for key, name, ceiling in (
+            ("placebo_dates", "Placebo-date check:", _MAX_DATES_BOUND),
+            ("random_units", "Random-units check:", _UNITS_BOUND_FACTOR * self.alpha),
+        ):
+            check = self.size_checks.get(key) or {}
+            rate = check.get("rejection_rate")
+            bound = check.get("bound")
+            lines.append(
+                f"{name:<32} rate {_fmt_cell(rate, rate=True)}, fails above "
+                f"{_fmt_bound(float('nan') if bound is None else bound, ceiling)}, "
+                f"passed {'yes' if check.get('passed') else 'NO'}"
+            )
+        return lines
+
     def summary(self) -> str:
         """
         Generate a formatted summary of the lock.
@@ -4315,11 +4769,14 @@ class DesignLock(Diagnostic):
         """
         width = 78
         timing = "common" if len(self.cohort_periods) == 1 else "staggered"
-        source = (
-            "rerun of the chosen estimator (new placebo draws, same panel)"
-            if self.rerun_results
-            else "comparison run (one estimator, nothing was chosen)"
-        )
+        if not self.rerun_results:
+            source = "comparison run (one estimator, nothing was chosen)"
+        elif not self._declared:
+            source = "rerun of the chosen estimator (new placebo draws, same panel)"
+        elif self._dates_repeated():
+            source = "rerun (random-units check redrawn; the placebo dates repeat the comparison)"
+        else:
+            source = "rerun (random-units check redrawn; the placebo-date results differ)"
         size_text = "yes" if self.size_controlled else "NO"
         compared_rows = self._compared_rows()
         if self.rerun_results and compared_rows:
@@ -4336,12 +4793,20 @@ class DesignLock(Diagnostic):
             f"{'Chosen:':<32} {self.label} ({self.estimator_name})",
             f"{'Compared:':<32} {', '.join(compared)}",
             f"{'Units x periods:':<32} {self.n_units} x {self.n_periods}",
-            f"{'Placebo-treated units:':<32} {self.n_treated}",
+            *(
+                [
+                    f"{'Declared treated units:':<32} {self.n_treated}",
+                    f"{'Periods per fit (pre + post):':<32} {self.n_pre} + {self._n_post()}",
+                ]
+                if self._declared
+                else [f"{'Placebo-treated units:':<32} {self.n_treated}"]
+            ),
             f"{'Adoption periods (' + timing + '):':<32} {list(self.cohort_periods)}",
             f"{'Significance level (alpha):':<32} {self.alpha:.3f}",
             f"{'Reported numbers from:':<32} {source}",
             f"{'Size OK:':<32} {size_text}",
             f"{'MDE:':<32} {mde_text}",
+            *self._size_check_summary(),
             "",
             "-" * width,
             f"{'Effect':>10}{'Rejects':>10}{'Bias':>12}{'RMSE':>12}{'Coverage':>10}"
@@ -4358,7 +4823,7 @@ class DesignLock(Diagnostic):
         lines.extend(
             [
                 "",
-                *_SCOPE_LINES,
+                *(_DATES_SCOPE_LINES if self._declared else _SCOPE_LINES),
                 "",
                 f"diff-diff {self.diff_diff_version}, lock schema {self.schema_version}",
                 f"sha256 {self.sha256}",
@@ -4442,6 +4907,17 @@ class DesignLock(Diagnostic):
         taken from the lock: the lock's own ``first_treat`` is the column
         that truncated the diagnosed panel.
 
+        For a lock of declared treated units the locked analysis is the
+        diagnosed one: ``fit`` keeps the window of each placebo fit, the
+        ``n_pre`` periods before the real adoption and the ``n_post``
+        periods from it (by position among the sorted periods of ``data``),
+        and warns when it leaves periods out. It raises ``ValueError`` when
+        ``data`` has several adoption periods or no treated unit, or when
+        ``post`` holds a value other than 0 and 1, is never 1, or is not 0
+        before its first 1 and 1 from then on. With fewer periods than the
+        window, it keeps what exists, and the reconciliation reports the
+        shorter window.
+
         An exception raised by the estimator's ``fit()`` propagates, and no
         reconciliation is returned.
         """
@@ -4488,6 +4964,8 @@ class DesignLock(Diagnostic):
                 copy.deepcopy(self.estimator_kwargs),
                 **columns,
             )
+            if self._declared:
+                data = self._locked_window(data, first_treat, treatment, post)
             results = estimator.fit(data, **keywords)
             reconciliation = self._reconcile(
                 estimator,
@@ -4504,6 +4982,76 @@ class DesignLock(Diagnostic):
             )
             record.link(reconciliation)
             return reconciliation
+
+    def _locked_window(
+        self,
+        data: pd.DataFrame,
+        first_treat: Optional[str],
+        treatment: Optional[str],
+        post: Optional[str],
+    ) -> pd.DataFrame:
+        """The rows of the locked window: ``n_pre`` periods before the adoption, ``n_post`` from it.
+
+        Periods are taken by position among the sorted periods of ``data``.
+        """
+        assert self.n_pre is not None
+        time = self.time
+        for column in (self.unit, time, first_treat, treatment, post):
+            if column is not None:
+                problem = _column_problem(data, column)
+                if problem is not None:
+                    raise ValueError(f"Cannot find the locked window: {problem}.")
+        # The labels as the diagnosis used them (half-precision units widened,
+        # unsigned periods held as int64) and columns in native byte order, so
+        # rows can be taken; the estimator is fitted on these too.
+        data = _with_exact_keys(_native_byte_order(data), self.unit, time)
+        periods = np.sort(pd.unique(data[time].dropna()))
+        if first_treat is not None:
+            problem, values, _ids = _realized_first_treat(data, self.unit, first_treat)
+            if problem is not None:
+                raise ValueError(f"Cannot read '{first_treat}': {problem}.")
+            cohorts = sorted(set(values))
+            if not cohorts:
+                raise ValueError(f"data has no treated unit ('{first_treat}').")
+            if len(cohorts) > 1:
+                raise ValueError(
+                    f"The lock was diagnosed for one adoption period; data has "
+                    f"{len(cohorts)} ({cohorts})."
+                )
+            adoption = int(np.sum(periods < cohorts[0]))
+        else:
+            assert treatment is not None and post is not None
+            if not (data.groupby(self.unit)[treatment].first() == 1).any():
+                raise ValueError(f"data has no treated unit ('{treatment}' == 1).")
+            if not data[post].isin([0, 1]).all():
+                raise ValueError(f"'{post}' must hold only 0 and 1.")
+            if (data.groupby(time)[post].nunique(dropna=False) > 1).any():
+                raise ValueError(f"'{post}' varies within a period.")
+            flags = (data.groupby(time)[post].first() == 1).sort_index().to_numpy()
+            if not flags.any():
+                raise ValueError(f"No period of data has {post} == 1.")
+            adoption = int(np.argmax(flags))
+            if not flags[adoption:].all():
+                raise ValueError(
+                    f"'{post}' must be 0 before its first 1 and 1 from then on: the lock "
+                    f"was diagnosed on one contiguous post window."
+                )
+        n_post = self._n_post()
+        start = max(0, adoption - self.n_pre)
+        stop = min(len(periods), adoption + n_post)
+        kept = periods[start:stop]
+        earlier, later = start, len(periods) - stop
+        if earlier or later:
+            shown = f"{kept[0]}..{kept[-1]}" if len(kept) else "none"
+            warnings.warn(
+                f"The lock was diagnosed on a window of {self.n_pre} + {n_post} periods, "
+                f"so fit() used periods {shown}; {earlier} earlier and {later} later "
+                f"period(s) of data were left out. To analyse another window, fit the "
+                f"estimator yourself; reconcile() will report the deviation.",
+                UserWarning,
+                stacklevel=3,
+            )
+        return data.loc[data[time].isin(kept)]
 
     def reconcile(
         self,
@@ -4570,6 +5118,19 @@ class DesignLock(Diagnostic):
         diagnosed panel and real ones after it. The number of cohorts, the
         number of treated units, the length of each cohort's post window and
         whether the panel is balanced are.
+
+        For a lock of declared treated units, ``data`` is the frame the
+        analysis was fitted on, and two items are added: ``treated_units``
+        (the realized treated units as a set; not checked without a
+        treatment column) and ``n_pre`` (periods of ``data`` before the
+        realized adoption; not checked with ``treatment`` but no ``post``,
+        and deviating with several adoption periods). ``data_sha256`` then
+        compares the diagnosed periods that ``data`` holds, period by
+        period: its locked and realized values are digests of those
+        periods' fingerprints, not the lock's ``data_sha256``. Those periods
+        must be consecutive periods of the diagnosed panel (a gap deviates);
+        with none, the check is not run. Whether a ``post`` column passed
+        here is 0 before its first 1 and 1 after is not checked.
         """
         return self._reconcile(
             estimator,
@@ -4715,18 +5276,30 @@ def _design_checks(
     }
     realized: Dict[str, Any] = {}
     problems: Dict[str, str] = {}
-    timing = ("n_treated", "n_cohorts", "n_post_by_cohort")
+    # Checks that were not run, with the reason (shown in ``realized``).
+    unchecked: Dict[str, str] = {}
+    timing: Tuple[str, ...] = ("n_treated", "n_cohorts", "n_post_by_cohort")
+    if lock._declared:
+        assert lock.treated_units is not None
+        locked["treated_units"] = _sorted_codes(lock.treated_units)
+        locked["n_pre"] = lock.n_pre
+        timing += ("treated_units", "n_pre")
 
     if data is not None:
+        data = _native_byte_order(data)
         # The fingerprint is taken with the lock's own column names: it asks
         # whether the diagnosed panel is still in the data.
         try:
-            selected = _select_columns(data, lock.data_columns)
-            by_name = {str(column): column for column in selected.columns}
-            lock_unit, lock_time = by_name[str(lock.unit)], by_name[str(lock.time)]
-            selected = _with_exact_keys(selected, lock_unit, lock_time)
-            rows = selected.loc[selected[lock_time].isin(lock.time_periods)]
-            realized["data_sha256"], _ = _data_fingerprint(rows, lock_unit, lock_time)
+            if lock._declared:
+                _declared_fingerprint(lock, data, locked, realized, problems, unchecked)
+            else:
+                selected = _select_columns(data, lock.data_columns)
+                by_name = {str(column): column for column in selected.columns}
+                lock_unit, lock_time = by_name[str(lock.unit)], by_name[str(lock.time)]
+                selected = _with_exact_keys(selected, lock_unit, lock_time)
+                rows = selected.loc[selected[lock_time].isin(lock.time_periods)]
+                rows = _as_fitted_outcome(rows, lock.outcome)
+                realized["data_sha256"], _ = _data_fingerprint(rows, lock_unit, lock_time)
         except (KeyError, ValueError) as exc:
             problems["data_sha256"] = f"unavailable: {exc}"
 
@@ -4757,8 +5330,60 @@ def _design_checks(
         elif item in realized:
             rows_out.append(_compare(item, value, realized[item]))
         else:
-            rows_out.append(_check_row(item, value, None, _NOT_CHECKED))
+            rows_out.append(_check_row(item, value, unchecked.get(item), _NOT_CHECKED))
     return rows_out
+
+
+def _sorted_codes(codes: Sequence[Any]) -> List[Any]:
+    """Encoded unit identifiers in a fixed order (by their JSON text)."""
+    return sorted((list(code) for code in codes), key=lambda code: json.dumps(code))
+
+
+def _declared_fingerprint(
+    lock: DesignLock,
+    data: pd.DataFrame,
+    locked: Dict[str, Any],
+    realized: Dict[str, Any],
+    problems: Dict[str, str],
+    unchecked: Dict[str, str],
+) -> None:
+    """The fingerprint check of a lock of declared treated units.
+
+    The analysis frame holds the locked window, which need not cover the
+    whole diagnosed panel, so the check compares the diagnosed periods the
+    frame holds, period by period. Those periods must be consecutive periods
+    of the diagnosed panel: a gap inside them would let a dropped period pass.
+    The overlap is found first, so that an analysis sharing no period with
+    the diagnosis is not asked for the diagnosed panel's other columns.
+    """
+    assert lock.period_sha256 is not None
+    times = [label for label in data.columns if str(label) == str(lock.time)]
+    if len(times) != 1:
+        raise ValueError(f"column {lock.time!r} not found exactly once in data")
+    present = set(pd.unique(data[times[0]].dropna()))
+    indices = [index for index, period in enumerate(lock.time_periods) if period in present]
+    if not indices:
+        unchecked["data_sha256"] = "no period of the analysis lies in the diagnosed panel"
+        return
+    held = set(indices)
+    missing = [
+        lock.time_periods[index]
+        for index in range(indices[0], indices[-1] + 1)
+        if index not in held
+    ]
+    if missing:
+        problems["data_sha256"] = (
+            f"period(s) of the diagnosed panel missing inside the analysis: {missing}"
+        )
+        return
+    shared = [lock.time_periods[index] for index in indices]
+    selected = _select_columns(data, lock.data_columns)
+    by_name = {str(column): column for column in selected.columns}
+    unit, time = by_name[str(lock.unit)], by_name[str(lock.time)]
+    selected = _with_exact_keys(selected, unit, time)
+    rows = _as_fitted_outcome(selected.loc[selected[time].isin(shared)], lock.outcome)
+    locked["data_sha256"] = _concatenated_digest([lock.period_sha256[i] for i in indices])
+    realized["data_sha256"] = _concatenated_digest(_period_digests(rows, unit, time, shared))
 
 
 def _column_problem(data: pd.DataFrame, column: Any) -> Optional[str]:
@@ -4807,8 +5432,9 @@ def _realized_design(
     realized["is_balanced"] = bool(
         not data.duplicated([unit, time]).any() and len(data) == n_units * len(periods)
     )
+    declared = "treated_units" in requested
     if first_treat is not None:
-        problem, values = _realized_first_treat(data, unit, first_treat)
+        problem, values, ids = _realized_first_treat(data, unit, first_treat)
         if problem is not None:
             for item in requested:
                 problems[item] = problem
@@ -4816,12 +5442,23 @@ def _realized_design(
         realized_cohorts = sorted(set(values))
         realized["n_treated"] = len(values)
         realized["n_cohorts"] = len(realized_cohorts)
+        if declared:
+            realized["treated_units"] = _sorted_codes([_unit_code(value) for value in ids])
         try:
             realized["n_post_by_cohort"] = [
                 int(np.sum(periods >= cohort)) for cohort in realized_cohorts
             ]
+            if declared:
+                if len(realized_cohorts) == 1:
+                    realized["n_pre"] = int(np.sum(periods < realized_cohorts[0]))
+                elif realized_cohorts:
+                    problems["n_pre"] = "several adoption periods"
+                else:
+                    problems["n_pre"] = "no treated unit"
         except TypeError:
             problems["n_post_by_cohort"] = f"'{time}' cannot be compared with '{first_treat}'"
+            if declared:
+                problems["n_pre"] = problems["n_post_by_cohort"]
     elif treatment is not None:
         problem = _column_problem(data, treatment)
         if problem is not None:
@@ -4829,9 +5466,16 @@ def _realized_design(
         elif (data.groupby(unit)[treatment].nunique(dropna=False) > 1).any():
             problems["n_treated"] = problems["n_cohorts"] = "varies within unit"
         else:
-            n_treated = int((data.groupby(unit)[treatment].first() == 1).sum())
+            by_unit = data.groupby(unit, sort=False)[treatment].first() == 1
+            n_treated = int(by_unit.sum())
             realized["n_treated"] = n_treated
             realized["n_cohorts"] = 1 if n_treated else 0
+            if declared:
+                realized["treated_units"] = _sorted_codes(
+                    [_unit_code(value) for value in by_unit.index[by_unit.to_numpy()]]
+                )
+        if declared and "treated_units" not in realized:
+            problems["treated_units"] = problems.get("n_treated", "could not be read")
         if post is not None:
             problem = _column_problem(data, post)
             if problem is not None:
@@ -4839,25 +5483,35 @@ def _realized_design(
             elif (data.groupby(time)[post].nunique(dropna=False) > 1).any():
                 problems["n_post_by_cohort"] = "varies within period"
             else:
-                realized["n_post_by_cohort"] = [int((data.groupby(time)[post].first() == 1).sum())]
+                by_period = data.groupby(time)[post].first() == 1
+                realized["n_post_by_cohort"] = [int(by_period.sum())]
+                if declared:
+                    flags = by_period.sort_index().to_numpy()
+                    if flags.any():
+                        realized["n_pre"] = int(np.argmax(flags))
+                    else:
+                        problems["n_pre"] = f"no period has {post} == 1"
+            if declared and "n_pre" not in realized:
+                problems.setdefault("n_pre", problems.get("n_post_by_cohort", "could not be read"))
 
 
 def _realized_first_treat(
     data: pd.DataFrame, unit: str, first_treat: str
-) -> Tuple[Optional[str], List[float]]:
-    """Each treated unit's adoption period, or why it cannot be read."""
+) -> Tuple[Optional[str], List[float], List[Any]]:
+    """Each treated unit's adoption period and identifier, or why they cannot be read."""
     problem = _column_problem(data, first_treat)
     if problem is not None:
-        return problem, []
+        return problem, [], []
     if not pd.api.types.is_numeric_dtype(data[first_treat]):
-        return f"'{first_treat}' is not numeric", []
+        return f"'{first_treat}' is not numeric", [], []
     if (data.groupby(unit)[first_treat].nunique(dropna=False) > 1).any():
-        return "varies within unit", []
+        return "varies within unit", [], []
     values = data[first_treat].to_numpy(dtype=float, na_value=np.nan)
     first_rows = ~data[unit].duplicated().to_numpy()
     per_unit = values[first_rows]
-    adopted = per_unit[np.isfinite(per_unit) & (per_unit > 0)]
-    return None, [float(value) for value in adopted]
+    is_adopted = np.isfinite(per_unit) & (per_unit > 0)
+    ids = data[unit].to_numpy()[first_rows][is_adopted]
+    return None, [float(value) for value in per_unit[is_adopted]], list(ids)
 
 
 @dataclass

@@ -53,8 +53,7 @@ that window alone (Doudchenko, Gilinson, Taylor and Wernerfelt 2019 score a
 candidate unit this way). ``cohort_periods`` is still a period of the panel, not
 the future launch date: pass the period that begins the last stretch of the
 panel as long as the campaign. This mode is experimental: its arguments, its
-checks and what it reports may change in a later release while the placebo
-event study and the design lock for declared units are built.
+checks and what it reports may change in a later release.
 
 One call runs two checks, and an estimator passes the size check only if it
 passes both. ``summary()`` prints each rejection rate, the rate above which each
@@ -120,9 +119,10 @@ only the rows of the periods that the choice did not use. Chen, Longfils and
 Remy (2021) split the pre-period the same way, because "if the pairing data
 ... is reused for the RMSE evaluation, RMSE may be under-estimated".
 
-One adoption period only. ``lock()`` is not yet supported for declared units,
-and ``resample_units=True`` is refused. Which of the two checks failed is shown by
-``summary()`` and is not yet a field of the results. What each estimator
+One adoption period only, and ``resample_units=True`` is refused. Both checks
+are shown by ``summary()`` and returned by ``to_dict()["size_checks"]``: per
+estimator, each check's rejection rate, scored and lost fits, the rate above
+which it fails (``bound``) and whether it passed. What each estimator
 estimates inside the window is set by its own configuration: for
 ``StackedDiD``, ``kappa_post`` one less than the number of post periods covers
 the declared post window.
@@ -210,6 +210,20 @@ nothing was chosen and there is no rerun, so a search made of separate
 one-estimator calls is not corrected. The lock is plain JSON data: write
 ``lock.to_json()`` to a file and read it back with
 :meth:`~diff_diff.DesignLock.from_json`.
+
+**Locking declared units.** With ``treated_units`` the rerun can redraw only
+the random-units check: the placebo dates are the panel's own history, so the
+rerun repeats their rates, and the minimum detectable effect read from them, and
+a warning says so. Because the dates are common to every estimator, choosing on
+them overstated the chosen estimator's power only slightly in the library's
+simulations; the warning quotes the bound (Methodology Registry, ``Note (lock
+rerun with declared units)``). The lock also records the declared units,
+``n_pre``, a fingerprint of each diagnosed period and both size checks
+(``size_checks``). :meth:`~diff_diff.DesignLock.fit` then fits the window each
+placebo fit used - ``n_pre`` periods before the real adoption and the post
+periods from it - and warns when it leaves periods of the data out; the
+reconciliation adds the declared units and ``n_pre`` to its checks and compares
+the fingerprint on the diagnosed periods the analysis holds.
 
 **Fit from the lock.** Once the study has run, :meth:`~diff_diff.DesignLock.fit`
 builds the locked estimator, fits it on the analysis data with the locked

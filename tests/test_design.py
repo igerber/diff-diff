@@ -1,8 +1,10 @@
 """Behavioural tests for diff_diff.design (diagnose_design)."""
 
+import copy
 import dataclasses
 import itertools
 import json
+import re
 import types
 import warnings
 
@@ -28,6 +30,8 @@ from diff_diff import (
     diagnose_design,
 )
 from diff_diff.design import (
+    _CELL_FIELDS,
+    _DECLARED_LOCK_FIELDS,
     _data_fingerprint,
     _encode_cell,
     _failed_cell,
@@ -36,6 +40,7 @@ from diff_diff.design import (
     _lock_digest,
     _make_placebo_generator,
     _outcome_as_float,
+    _size_bound,
     _size_controlled,
 )
 from diff_diff.power import SimulationPowerResults
@@ -982,7 +987,9 @@ def relock(lock, **changes):
     """A lock with some fields replaced and its sha256 recomputed."""
     fields = {k: v for k, v in lock.to_dict().items() if k != "sha256"}
     fields.update(changes)
-    return DesignLock(**fields, sha256=_lock_digest(fields))
+    # Unset declared-units fields are not part of the digest.
+    hashed = {k: v for k, v in fields.items() if not (k in _DECLARED_LOCK_FIELDS and v is None)}
+    return DesignLock(**fields, sha256=_lock_digest(hashed))
 
 
 def deviating(reconciliation):
@@ -1357,7 +1364,7 @@ class TestLock:
             lock.label = "twfe"
         assert lock.label == "did" and lock.estimator_name == "DifferenceInDifferences"
         assert lock.params == _json_value(DifferenceInDifferences().get_params(), "params")
-        assert lock.schema_version == DESIGN_LOCK_SCHEMA_VERSION == "1.0"
+        assert lock.schema_version == DESIGN_LOCK_SCHEMA_VERSION == "1.1"
         text = lock.summary()
         assert "did (DifferenceInDifferences)" in text and lock.sha256 in text
         assert "rerun of the chosen estimator (new placebo draws, same panel)" in text
@@ -1377,7 +1384,10 @@ class TestLockSerialization:
         assert DesignLock.from_dict(lock.to_dict()) == lock
         payload = json.loads(text)
         assert payload["schema_version"] == DESIGN_LOCK_SCHEMA_VERSION
-        assert set(payload) == {f.name for f in dataclasses.fields(DesignLock)}
+        # A lock of random assignment leaves out the declared-units fields.
+        assert set(payload) == {f.name for f in dataclasses.fields(DesignLock)} - set(
+            _DECLARED_LOCK_FIELDS
+        )
         # The rerun rows are part of what is serialized and hashed.
         assert len(payload["rerun_results"]) == 2
         # to_dict returns copies.
@@ -2329,11 +2339,6 @@ class TestTreatedUnits:
         assert old._size_checks == {}
         assert old._recent_mde == {}
         assert old.summary() == result.summary()
-
-    def test_lock_is_not_yet_supported(self):
-        result = run_dates(dates_panel(), [DifferenceInDifferences()])
-        with pytest.raises(NotImplementedError, match="does not yet support"):
-            result.lock()
 
     def test_planning_consumers_need_the_event_study(self):
         from diff_diff import HonestDiD, PreTrendsPower
@@ -3287,11 +3292,11 @@ class TestTreatedUnitsWarnings:
         ):
             run_dates(dates_panel(), [CallawaySantAnna(n_bootstrap=20)])
 
-    def test_no_lock_warning_for_an_unlockable_parameter(self):
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
+    def test_lock_warning_for_an_unlockable_parameter(self):
+        # Declared treated units can be locked, so an unlockable parameter
+        # is flagged at diagnosis as it is under random assignment.
+        with pytest.warns(UserWarning, match="cannot be recorded in a design lock"):
             run_dates(dates_panel(), [CallawaySantAnna(epv_threshold=np.inf)])
-        assert not any("design lock" in str(w.message) for w in caught)
 
 
 class TestSizeCheckWithEffectiveCount:
@@ -3338,3 +3343,599 @@ class TestSizeCheckWithEffectiveCount:
         assert _planned_mde(lower, upper, 0.8) == 4.0
         assert _planned_mde(-upper, -lower, 0.8) == 4.0
         assert _planned_mde(np.array([1.0]), np.array([2.0]), 0.8) == 2.0
+
+
+# ---------------------------------------------------------------------------
+# The design lock of declared treated units
+# ---------------------------------------------------------------------------
+
+# The analysis of a declared lock: the diagnosed periods 1..40, four later
+# periods, and adoption at 43, so the locked window (4 + 2) is periods 39..44.
+ADOPTION = 43
+
+
+def declared_frame(panel, cohorts=((ADOPTION, DECLARED),), n_new=4):
+    frame = analysis_frame(panel, n_new=n_new, cohorts=cohorts)
+    frame["treated"] = (frame["g"] > 0).astype(int)
+    frame["post"] = (frame["period"] >= ADOPTION).astype(int)
+    return frame
+
+
+def window(frame, first=ADOPTION - 4, last=ADOPTION + 1):
+    return frame[frame["period"].between(first, last)]
+
+
+def quiet(function, *args, **kwargs):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return function(*args, **kwargs)
+
+
+def lock_rerun_stub(monkeypatch, change):
+    """Replace what the lock's rerun returns: ``change(output) -> output``."""
+    import diff_diff.design as design
+
+    original = design._run_dates_estimator
+
+    def stub(phase, *args, **kwargs):
+        output = original(phase, *args, **kwargs)
+        return change(list(output)) if phase == "lock" else output
+
+    monkeypatch.setattr(design, "_run_dates_estimator", stub)
+
+
+@pytest.fixture(scope="module")
+def declared_cs():
+    panel = dates_panel()
+    return panel, run_dates(panel, [CallawaySantAnna()], power=0.8)
+
+
+@pytest.fixture(scope="module")
+def declared_cs_lock(declared_cs):
+    _, result = declared_cs
+    return result.lock(progress=False)
+
+
+@pytest.fixture(scope="module")
+def declared_pair():
+    panel = dates_panel()
+    estimators = {"did": DifferenceInDifferences(), "cs": CallawaySantAnna()}
+    return panel, quiet(run_dates, panel, estimators, power=0.8)
+
+
+class TestTreatedUnitsLock:
+    def test_period_digests(self, declared_cs):
+        panel, result = declared_cs
+        periods = list(range(1, 41))
+        assert result.time_periods == periods
+        assert result._period_sha256 == [
+            _data_fingerprint(panel[panel["period"] == p], "unit", "period")[0] for p in periods
+        ]
+        assert run(make_panel(), [DifferenceInDifferences()])._period_sha256 == []
+
+    def test_one_estimator_records_the_declared_design(self, declared_cs, declared_cs_lock):
+        _, result = declared_cs
+        lock = declared_cs_lock
+        label = "CallawaySantAnna"
+        assert lock.rerun_results == []
+        assert lock.schema_version == "1.1"
+        assert lock.treated_units == [_encode_cell(unit) for unit in DECLARED]
+        assert lock.n_pre == 4
+        assert lock.period_sha256 == result._period_sha256
+        null, units = result.power_results[label][0], result._units_cells[label]
+        n_effective = result._n_effective[label]
+        expected = {
+            "placebo_dates": {
+                "rejection_rate": null.rejection_rate,
+                "n_scored": N_DATES,
+                "n_lost": 0,
+                "n_effective": n_effective,
+                "bound": _size_bound(0.05, n_effective),
+                "passed": result._size_checks[label]["dates"],
+            },
+            "random_units": {
+                "rejection_rate": units.rejection_rate,
+                "n_scored": N_DRAWS,
+                "n_lost": 0,
+                "bound": _size_bound(0.05, N_DRAWS),
+                "passed": result._size_checks[label]["units"],
+            },
+        }
+        assert lock.size_checks == expected
+        assert result.to_dict()["size_checks"] == {label: expected}
+        assert lock.size_controlled == (
+            expected["placebo_dates"]["passed"] and expected["random_units"]["passed"]
+        )
+        payload = json.loads(lock.to_json())
+        assert set(payload) == {f.name for f in dataclasses.fields(DesignLock)}
+        assert DesignLock.from_json(lock.to_json()) == lock
+
+    def test_summary(self, declared_cs_lock):
+        text = declared_cs_lock.summary()
+        assert "Declared treated units:          5" in text
+        assert "Periods per fit (pre + post):    4 + 2" in text
+        assert "comparison run (one estimator, nothing was chosen)" in text
+        assert "Placebo-date check:" in text and "Random-units check:" in text
+        assert "the placebo date moves through the history" in text
+        assert "Placebo-treated units" not in text
+
+    def test_old_diagnosis_without_period_digests(self, declared_cs):
+        panel, result = declared_cs
+        state = dict(result.__dict__)
+        del state["_period_sha256"]
+        old = DesignDiagnosisResults.__new__(DesignDiagnosisResults)
+        old.__setstate__(state)
+        assert old._period_sha256 == []
+        with pytest.raises(ValueError, match="pass data= \\(the diagnosed panel\\)"):
+            old.lock(progress=False)
+        assert old.lock(data=panel, progress=False).period_sha256 == result._period_sha256
+
+    def test_several_estimators_rerun_the_chosen_one(self, declared_pair, monkeypatch):
+        panel, result = declared_pair
+        calls = {"cs": 0}
+        original = CallawaySantAnna.fit
+
+        def counting(self, *args, **kwargs):
+            calls["cs"] += 1
+            return original(self, *args, **kwargs)
+
+        monkeypatch.setattr(CallawaySantAnna, "fit", counting)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            lock = result.lock("did", data=panel, progress=False)
+        assert calls["cs"] == 0
+        messages = [str(w.message) for w in caught if "redraws only" in str(w.message)]
+        assert len(messages) == 1
+        assert re.search(r"by \d+ percentage points or less on average", messages[0])
+        both = np.isfinite(result.mde["did"]) and lock.mde is not None
+        assert ("minimum detectable effect" in messages[0]) == both
+        compared = [r for r in lock.comparison_results if r["label"] == "did"]
+        for name in _CELL_FIELDS:
+            np.testing.assert_allclose(
+                lock.rerun_results[0][name], compared[0][name], rtol=1e-14, equal_nan=True
+            )
+        units = lock.size_checks["random_units"]
+        assert units["n_scored"] + units["n_lost"] == N_DRAWS
+        assert "placebo dates repeat the comparison" in lock.summary()
+
+    def test_comparison_fails_rerun_passes(self, declared_pair, monkeypatch):
+        panel, result = declared_pair
+        result = copy.deepcopy(result)
+        assert result._size_checks["did"] == {"dates": True, "units": True}
+        result._size_checks["did"]["units"] = False
+        result.size_controlled["did"] = False
+        result.mde["did"] = float("nan")
+        with pytest.warns(UserWarning, match="random-units check: comparison") as caught:
+            lock = result.lock("did", data=panel, progress=False)
+        assert lock.size_controlled is True
+        assert lock.mde is not None and np.isfinite(lock.mde)
+        text = [str(w.message) for w in caught if "different verdicts" in str(w.message)]
+        assert len(text) == 1 and "placebo-date check" not in text[0]
+
+    def test_comparison_passes_rerun_fails(self, declared_pair, monkeypatch):
+        panel, result = declared_pair
+
+        def fail_units(output):
+            output[2], output[3] = False, float("nan")
+            output[6] = {"dates": True, "units": False}
+            return output
+
+        lock_rerun_stub(monkeypatch, fail_units)
+        with pytest.warns(UserWarning, match="different verdicts for 'did'") as caught:
+            lock = result.lock("did", data=panel, progress=False)
+        assert lock.size_controlled is False and lock.mde is None
+        assert lock.size_checks["random_units"]["passed"] is False
+        text = [str(w.message) for w in caught if "different verdicts" in str(w.message)][0]
+        assert "random-units check: comparison" in text and "Its power is not meaningful" in text
+
+    def test_every_units_draw_lost(self, declared_pair, monkeypatch):
+        panel, result = declared_pair
+
+        def lose_units(output):
+            units = copy.copy(output[5])
+            units.n_simulation_failures = units.n_simulations + units.n_simulation_failures
+            units.n_simulations = 0
+            units.rejection_rate = float("nan")
+            output[5] = units
+            output[2], output[3] = False, float("nan")
+            output[6] = {"dates": True, "units": False}
+            return output
+
+        lock_rerun_stub(monkeypatch, lose_units)
+        lock = quiet(result.lock, "did", data=panel, progress=False)
+        units = lock.size_checks["random_units"]
+        assert units["rejection_rate"] is None and units["bound"] is None
+        assert units["n_scored"] == 0 and units["n_lost"] == N_DRAWS
+        assert DesignLock.from_json(lock.to_json()) == lock
+
+    def test_timestamp_unit_labels(self):
+        # Timezone-aware labels are recorded in UTC, so the lock round-trips
+        # and the realized set compares equal.
+        start = pd.Timestamp("2020-01-01", tz="US/Eastern")
+
+        def stamped(frame):
+            return frame.assign(unit=start + pd.to_timedelta(frame["unit"], unit="D"))
+
+        panel = dates_panel()
+        frame = stamped(declared_frame(panel))
+        declared = [start + pd.Timedelta(days=unit) for unit in DECLARED]
+        result = run_dates(stamped(panel), [DifferenceInDifferences()], treated_units=declared)
+        lock = result.lock(progress=False)
+        assert lock.treated_units == [_encode_cell(stamp.tz_convert("UTC")) for stamp in declared]
+        assert DesignLock.from_json(lock.to_json()) == lock
+        reconciliation = quiet(lock.fit, frame, treatment="treated", post="post")
+        assert statuses(reconciliation)["treated_units"] == "match"
+        assert reconciliation.status == "match"
+
+
+class TestDeclaredLockCompatibility:
+    def test_random_lock_keeps_the_1_0_keys(self):
+        panel, result = diagnosed()
+        lock = result.lock("did", data=panel, progress=False)
+        assert all(getattr(lock, name) is None for name in _DECLARED_LOCK_FIELDS)
+        assert not set(lock.to_dict()) & set(_DECLARED_LOCK_FIELDS)
+        assert result.to_dict()["size_checks"] is None
+
+    def test_a_1_0_file_loads(self):
+        panel, result = diagnosed()
+        payload = result.lock("did", data=panel, progress=False).to_dict()
+        payload["schema_version"] = "1.0"
+        payload["sha256"] = _lock_digest({k: v for k, v in payload.items() if k != "sha256"})
+        loaded = DesignLock.from_dict(payload)
+        assert loaded.schema_version == "1.0" and loaded.treated_units is None
+
+    def test_declared_fields_come_together(self, declared_cs_lock):
+        payload = declared_cs_lock.to_dict()
+        del payload["size_checks"]
+        with pytest.raises(ValueError, match="come together"):
+            DesignLock.from_dict(payload)
+
+
+class TestTreatedUnitsReconcile:
+    def reconcile(self, lock, frame, **columns):
+        estimator = lock.to_estimator()
+        results = quiet(estimator.fit, frame, outcome="y", unit="unit", time="period", **columns)
+        return lock.reconcile(
+            estimator,
+            outcome="y",
+            unit="unit",
+            time="period",
+            data=frame,
+            results=results,
+            **columns,
+        )
+
+    def test_match_on_the_locked_window(self, declared_cs, declared_cs_lock):
+        panel, _ = declared_cs
+        reconciliation = self.reconcile(
+            declared_cs_lock, window(declared_frame(panel)), first_treat="g"
+        )
+        assert reconciliation.status == "match"
+        assert {"treated_units", "n_pre", "data_sha256"} <= set(statuses(reconciliation))
+
+    @pytest.mark.parametrize("members", [[1, 2, 3, 4, 5], [0, 1, 2, 3, 4, 5]])
+    def test_other_treated_units_deviate(self, declared_cs, declared_cs_lock, members):
+        panel, _ = declared_cs
+        frame = window(declared_frame(panel, cohorts=((ADOPTION, members),)))
+        reconciliation = self.reconcile(declared_cs_lock, frame, first_treat="g")
+        assert "treated_units" in deviating(reconciliation)
+
+    def test_a_longer_pre_window_deviates(self, declared_cs, declared_cs_lock):
+        panel, _ = declared_cs
+        frame = window(declared_frame(panel), first=ADOPTION - 6)
+        reconciliation = self.reconcile(declared_cs_lock, frame, first_treat="g")
+        assert deviating(reconciliation) == {"n_pre"}
+        row = [c for c in reconciliation.checks if c["item"] == "n_pre"][0]
+        assert row["locked"] == 4 and row["realized"] == 6
+
+    def test_n_pre_needs_post(self, declared_cs, declared_cs_lock):
+        panel, _ = declared_cs
+        frame = window(declared_frame(panel))
+        estimator = declared_cs_lock.to_estimator()
+        reconciliation = declared_cs_lock.reconcile(
+            estimator, outcome="y", unit="unit", time="period", treatment="treated", data=frame
+        )
+        assert statuses(reconciliation)["n_pre"] == "not_checked"
+        assert statuses(reconciliation)["treated_units"] == "match"
+
+    def test_several_adoption_periods(self, declared_cs, declared_cs_lock):
+        panel, _ = declared_cs
+        frame = window(declared_frame(panel, cohorts=((ADOPTION, [0, 1, 2]), (44, [3, 4]))))
+        reconciliation = self.reconcile(declared_cs_lock, frame, first_treat="g")
+        row = [c for c in reconciliation.checks if c["item"] == "n_pre"][0]
+        assert row["status"] == "deviates" and row["realized"] == "several adoption periods"
+
+    def test_fingerprint_on_the_shared_periods(self, declared_cs, declared_cs_lock):
+        panel, _ = declared_cs
+        frame = window(declared_frame(panel))
+        assert (
+            statuses(self.reconcile(declared_cs_lock, frame, first_treat="g"))["data_sha256"]
+            == "match"
+        )
+        edited = frame.copy()
+        edited.loc[(edited["period"] == 39) & (edited["unit"] == 7), "y"] += 1e-9
+        assert "data_sha256" in deviating(self.reconcile(declared_cs_lock, edited, first_treat="g"))
+        later = frame[frame["period"] > 40]
+        row = [
+            c
+            for c in self.reconcile(declared_cs_lock, later, first_treat="g").checks
+            if c["item"] == "data_sha256"
+        ][0]
+        assert row["status"] == "not_checked"
+        assert row["realized"] == "no period of the analysis lies in the diagnosed panel"
+
+    def test_a_gap_inside_the_shared_periods_deviates(self, declared_cs, declared_cs_lock):
+        panel, _ = declared_cs
+        frame = declared_frame(panel)
+        frame = frame[frame["period"].isin([36, 37, 39, 40, 41, 42, 43, 44])]
+        row = [
+            c
+            for c in self.reconcile(declared_cs_lock, frame, first_treat="g").checks
+            if c["item"] == "data_sha256"
+        ][0]
+        assert row["status"] == "deviates" and "[38]" in row["realized"]
+
+
+@pytest.fixture(scope="module")
+def declared_did_lock():
+    panel = dates_panel()
+    return panel, run_dates(panel, [DifferenceInDifferences()]).lock(progress=False)
+
+
+class TestTreatedUnitsFit:
+    def test_full_data_is_fitted_on_the_window(self, declared_cs, declared_cs_lock):
+        panel, _ = declared_cs
+        frame = declared_frame(panel)
+        with pytest.warns(UserWarning, match="38 earlier and 0 later period") as caught:
+            reconciliation = declared_cs_lock.fit(frame, first_treat="g")
+        assert any("used periods 39..44" in str(w.message) for w in caught)
+        assert reconciliation.status == "match"
+        by_hand = quiet(
+            CallawaySantAnna().fit,
+            window(frame),
+            outcome="y",
+            unit="unit",
+            time="period",
+            first_treat="g",
+        )
+        np.testing.assert_allclose(reconciliation.results.att, by_hand.att, rtol=1e-12)
+        np.testing.assert_allclose(reconciliation.results.se, by_hand.se, rtol=1e-12)
+
+    def test_no_warning_on_the_window(self, declared_cs, declared_cs_lock):
+        panel, _ = declared_cs
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            declared_cs_lock.fit(window(declared_frame(panel)), first_treat="g")
+        assert not [w for w in caught if "left out" in str(w.message)]
+
+    def test_two_group_estimator(self, declared_did_lock):
+        panel, lock = declared_did_lock
+        frame = declared_frame(panel)
+        reconciliation = quiet(lock.fit, frame, treatment="treated", post="post")
+        assert reconciliation.status == "match"
+        by_hand = DifferenceInDifferences().fit(
+            window(frame), outcome="y", treatment="treated", post="post", unit="unit"
+        )
+        np.testing.assert_allclose(reconciliation.results.att, by_hand.att, rtol=1e-12)
+        np.testing.assert_allclose(reconciliation.results.se, by_hand.se, rtol=1e-12)
+
+    def test_the_window_is_positional(self, declared_cs, declared_cs_lock):
+        panel, _ = declared_cs
+        frame = declared_frame(panel)
+        frame = frame[frame["period"] != 41]  # a gap in the calendar
+        reconciliation = quiet(declared_cs_lock.fit, frame, first_treat="g")
+        by_hand = quiet(
+            CallawaySantAnna().fit,
+            frame[frame["period"].isin([38, 39, 40, 42, 43, 44])],
+            outcome="y",
+            unit="unit",
+            time="period",
+            first_treat="g",
+        )
+        np.testing.assert_allclose(reconciliation.results.att, by_hand.att, rtol=1e-12)
+
+    def test_a_short_pre_window_fits_and_deviates(self, declared_cs, declared_cs_lock):
+        panel, _ = declared_cs
+        frame = declared_frame(panel)
+        frame = frame[frame["period"] >= ADOPTION - 2]
+        reconciliation = quiet(declared_cs_lock.fit, frame, first_treat="g")
+        assert "n_pre" in deviating(reconciliation)
+
+    def test_a_short_post_window_fits_and_deviates(self, declared_cs, declared_cs_lock):
+        panel, _ = declared_cs
+        frame = declared_frame(panel, n_new=3)
+        reconciliation = quiet(declared_cs_lock.fit, frame, first_treat="g")
+        assert "n_post_by_cohort" in deviating(reconciliation)
+
+    def test_refusals(self, declared_cs, declared_cs_lock, declared_did_lock):
+        panel, _ = declared_cs
+        two = declared_frame(panel, cohorts=((ADOPTION, [0, 1]), (44, [2, 3, 4])))
+        with pytest.raises(ValueError, match="one adoption period; data has 2"):
+            declared_cs_lock.fit(two, first_treat="g")
+        none = declared_frame(panel, cohorts=())
+        with pytest.raises(ValueError, match="no treated unit"):
+            declared_cs_lock.fit(none, first_treat="g")
+        _, did_lock = declared_did_lock
+        frame = declared_frame(panel)
+        gapped = frame.assign(post=frame["post"].where(frame["period"] != 44, 0))
+        with pytest.raises(ValueError, match="0 before its first 1 and 1 from then on"):
+            did_lock.fit(gapped, treatment="treated", post="post")
+        with pytest.raises(ValueError, match="No period of data has post == 1"):
+            did_lock.fit(frame.assign(post=0), treatment="treated", post="post")
+        with pytest.raises(ValueError, match="no treated unit"):
+            did_lock.fit(frame.assign(treated=0), treatment="treated", post="post")
+
+
+class TestDeclaredLockLabelsAndOutcomes:
+    """The declared lock's window and fingerprint read data as the diagnosis does."""
+
+    def test_rational_outcomes_fingerprint_alike(self, declared_cs, declared_cs_lock):
+        from fractions import Fraction
+
+        panel, _ = declared_cs
+        reconciliation = quiet(
+            TestTreatedUnitsReconcile().reconcile,
+            declared_cs_lock,
+            window(declared_frame(panel)).assign(
+                y=lambda f: [Fraction.from_float(v) for v in f["y"]]
+            ),
+            first_treat="g",
+        )
+        assert statuses(reconciliation)["data_sha256"] == "match"
+
+    def test_rational_outcomes_under_random_assignment(self):
+        from fractions import Fraction
+
+        panel, result = diagnosed()
+        exact = panel.assign(y=[Fraction.from_float(v) for v in panel["y"]])
+        lock = result.lock("did", data=exact, progress=False)
+        frame = analysis_frame(panel)
+        frame["treated"] = (frame["unit"] < 10).astype(int)
+        frame["post"] = (frame["period"] >= 9).astype(int)
+        estimator = lock.to_estimator()
+        exact_frame = frame.assign(y=[Fraction.from_float(v) for v in frame["y"]])
+        reconciliation = lock.reconcile(
+            estimator, outcome="y", unit="unit", time="period", data=exact_frame
+        )
+        assert statuses(reconciliation)["data_sha256"] == "match"
+        edited = exact_frame.copy()
+        edited.loc[0, "y"] += Fraction(1, 10**9)
+        assert "data_sha256" in deviating(
+            lock.reconcile(estimator, outcome="y", unit="unit", time="period", data=edited)
+        )
+
+    @pytest.mark.parametrize("family", ["first_treat", "two_group"])
+    def test_half_precision_unit_labels(self, family, declared_cs_lock, declared_did_lock):
+        panel, did_lock = declared_did_lock
+        frame = declared_frame(panel)
+        frame["unit"] = frame["unit"].astype(np.float16)
+        if family == "first_treat":
+            reconciliation = quiet(declared_cs_lock.fit, frame, first_treat="g")
+        else:
+            reconciliation = quiet(did_lock.fit, frame, treatment="treated", post="post")
+        assert reconciliation.status == "match"
+
+    def test_unsigned_periods_with_stacked(self):
+        panel = dates_panel()
+        lock = quiet(run_dates, panel, [StackedDiD(kappa_pre=3, kappa_post=1)]).lock(progress=False)
+        frame = declared_frame(panel)
+        frame["period"] = frame["period"].astype(np.uint8)
+        frame["g"] = frame["g"].astype(np.uint8)
+        reconciliation = quiet(lock.fit, frame, first_treat="g")
+        assert np.isfinite(reconciliation.results.att)
+        assert reconciliation.status == "match"
+
+    def test_no_shared_period_needs_no_history_columns(self, declared_cs, declared_cs_lock):
+        panel, _ = declared_cs
+        lock = declared_cs_lock
+        frame = declared_frame(panel)
+        later = frame[frame["period"] > 40].drop(columns=["y"]).assign(z=1.0)
+        row = [
+            c
+            for c in lock.reconcile(
+                lock.to_estimator(), outcome="y", unit="unit", time="period", data=later
+            ).checks
+            if c["item"] == "data_sha256"
+        ][0]
+        assert row["status"] == "not_checked"
+
+    def test_post_must_be_binary(self, declared_did_lock):
+        panel, lock = declared_did_lock
+        frame = declared_frame(panel)
+        frame.loc[frame["period"] == 2, "post"] = 2
+        with pytest.raises(ValueError, match="'post' must hold only 0 and 1"):
+            lock.fit(frame, treatment="treated", post="post")
+
+
+class TestFingerprintOutcomeRule:
+    """The fingerprint reads the outcome by the library's rule (IC-01 to IC-03)."""
+
+    @pytest.fixture(scope="class")
+    def binary(self):
+        panel = dates_panel()
+        panel["y"] = (panel["y"] > panel["y"].median()).astype(float)
+        lock = run_dates(panel, [DifferenceInDifferences()]).lock(progress=False)
+        return panel, lock
+
+    def data_row(self, lock, frame):
+        estimator = lock.to_estimator()
+        checks = lock.reconcile(
+            estimator, outcome="y", unit="unit", time="period", data=frame
+        ).checks
+        return [c for c in checks if c["item"] == "data_sha256"][0]
+
+    def test_sparse_bool_outcome_matches_and_fits_alike(self, binary):
+        panel, lock = binary
+        frame = declared_frame(panel)
+        frame["y"] = (frame["y"] > 0.5).astype(float)
+        sparse = frame.assign(y=pd.arrays.SparseArray(frame["y"] > 0.5, fill_value=False))
+        assert self.data_row(lock, window(sparse))["status"] == "match"
+        dense_fit = quiet(lock.fit, frame, treatment="treated", post="post")
+        sparse_fit = quiet(lock.fit, sparse, treatment="treated", post="post")
+        assert sparse_fit.status == "match"
+        assert sparse_fit.results.att == dense_fit.results.att
+        assert sparse_fit.results.se == dense_fit.results.se
+
+    def test_outcomes_an_estimator_refuses_deviate(self, declared_cs, declared_cs_lock):
+        from fractions import Fraction
+
+        panel, _ = declared_cs
+        frame = window(declared_frame(panel))
+        as_text = frame.assign(y=frame["y"].map(repr))
+        row = self.data_row(declared_cs_lock, as_text)
+        assert row["status"] == "deviates" and "unavailable" in row["realized"]
+        # A rational that rounds to the same float but is not that float.
+        inexact = frame.assign(y=[Fraction.from_float(v) + Fraction(1, 10**40) for v in frame["y"]])
+        row = self.data_row(declared_cs_lock, inexact)
+        assert row["status"] == "deviates" and "unavailable" in row["realized"]
+
+    def test_lock_refuses_such_data(self):
+        panel, result = diagnosed()
+        with pytest.raises(ValueError):
+            result.lock("did", data=panel.assign(y=panel["y"].map(repr)), progress=False)
+
+
+class TestBigEndianOutcome:
+    """A big-endian float64 outcome (IC-01) is read like a native one."""
+
+    @staticmethod
+    def big_endian(frame):
+        return frame.assign(y=frame["y"].astype(">f8"))
+
+    def test_random_assignment_reconcile(self):
+        panel, result = diagnosed()
+        lock = result.lock("did", data=self.big_endian(panel), progress=False)
+        frame = self.big_endian(analysis_frame(panel))
+        reconciliation = lock.reconcile(
+            lock.to_estimator(), outcome="y", unit="unit", time="period", data=frame
+        )
+        assert statuses(reconciliation)["data_sha256"] == "match"
+
+    def test_lock_data_truncated_at_the_real_adoption(self):
+        frame = self.big_endian(analysis_frame(make_panel(seed=3)))
+        estimators = {"did": DifferenceInDifferences(), "cs": CallawaySantAnna()}
+        result = quiet(
+            diagnose_design,
+            frame,
+            "y",
+            "unit",
+            "period",
+            estimators,
+            first_treat="g",
+            cohort_periods=[6],
+            n_treated=10,
+            n_simulations=4,
+            seed=1,
+            progress=False,
+        )
+        lock = quiet(result.lock, "cs", data=frame, progress=False)
+        assert lock.data_sha256 == result.data_sha256
+
+    def test_declared_fit(self, declared_did_lock):
+        panel, lock = declared_did_lock
+        frame = declared_frame(panel)
+        native = quiet(lock.fit, frame, treatment="treated", post="post")
+        swapped = quiet(lock.fit, self.big_endian(frame), treatment="treated", post="post")
+        assert swapped.status == "match"
+        assert swapped.results.att == native.results.att
+        assert swapped.results.se == native.results.se
