@@ -277,7 +277,9 @@ def _check_unique_keys(
     if repeated.empty:
         return
     pairs = repeated.drop_duplicates()
-    u, t = (_plain(value) for value in pairs.iloc[0].tolist())
+    # Read each key from its own column: a row read (``iloc[0]``) would cast
+    # both to a common dtype and could misprint a large integer label.
+    u, t = _plain(pairs["unit"].iloc[0]), _plain(pairs["time"].iloc[0])
     raise ValueError(
         f"{owner}: {len(pairs)} duplicate (unit, time) pair(s) appear on more than one "
         f"row, for example {unit}={u!r} at {time}={t!r}. {owner} takes one row per unit "

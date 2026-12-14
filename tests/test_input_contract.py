@@ -2393,3 +2393,62 @@ class TestIC09Paths:
             report = diff_diff.DiagnosticReport(result, data=dup, **kw).to_dict()
         assert report["bacon"]["status"] == "error"
         assert "IC-09" in report["bacon"]["reason"]
+
+
+class TestIC09IC10Followups:
+    def test_duplicate_message_names_exact_labels(self):
+        # A row read would cast both keys to float64 and print 9007199254740992.0.
+        big = np.uint64(2**53 + 1)
+        df = pd.DataFrame(
+            {
+                "u": np.array([big, big, 1], dtype=np.uint64),
+                "t": np.array([1, 1, 1], dtype=np.int64),
+                "y": [0.0, 1.0, 2.0],
+            }
+        )
+        with pytest.raises(ValueError, match=r"for example u=9007199254740993 at t=1\."):
+            _input_boundary.check_inputs(df, owner="Est", outcome="y", unit_time=("u", "t"))
+
+    def test_twfe_event_study_fits_several_rows_per_unit_and_period(self):
+        # Not covered by IC-09: a row-level regression on respondent rows.
+        _, ctor, panel, kw = RECIPES["TwoWayFixedEffects"][1]
+        rows = pd.concat(
+            [panel.assign(outcome=panel["outcome"] + 0.01 * k) for k in range(3)],
+            ignore_index=True,
+        )
+        result = _fit("TwoWayFixedEffects", ctor, rows, kw)
+        assert np.all(np.isfinite(np.asarray(result.att, dtype=float)))
+
+    @pytest.mark.parametrize(
+        "name, ctor",
+        [
+            ("CallawaySantAnna", dict(anticipation=1)),
+            ("SunAbraham", dict(anticipation=1)),
+            ("ImputationDiD", dict(anticipation=1)),
+            ("TwoStageDiD", dict(anticipation=1)),
+            ("StackedDiD", dict(kappa_pre=1, kappa_post=1, anticipation=1)),
+            ("WooldridgeDiD", dict(anticipation=1)),
+        ],
+    )
+    def test_unsigned_labels_with_anticipation_fit_like_int64(self, name, ctor):
+        # g - anticipation and t - g wrap around on unsigned labels (IC-10).
+        rng = np.random.default_rng(1)
+        rows = [
+            dict(
+                unit=u,
+                time=t,
+                first_treat=g,
+                y=0.2 * u + t + (1.5 if g and t >= g - 1 else 0.0) + rng.normal(scale=0.3),
+            )
+            for u in range(60)
+            for g in [[0, 5, 7][u % 3]]
+            for t in range(1, 11)
+        ]
+        df = pd.DataFrame(rows)
+        unsigned = df.astype({"time": np.uint64, "first_treat": np.uint64})
+        kw = dict(outcome="y", unit="unit", time="time", first_treat="first_treat")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            ref = _fit(name, ctor, df, kw)
+            got = _fit(name, ctor, unsigned, kw)
+        np.testing.assert_allclose(got.att, ref.att, rtol=1e-12)

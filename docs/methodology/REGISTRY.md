@@ -1231,10 +1231,12 @@ Aggregations:
     default) — matching R, whose `pre_process_did` likewise recomputes balance and keeps
     `panel=TRUE` (differencing) on balanced input, so the flag engages RC only when the panel is
     genuinely unbalanced. Panel structure is validated before routing (no duplicate `(unit,
-    period)` rows - refused at entry by the shared input check, input contract IC-09, also
-    when one copy has a missing outcome - and a time-invariant treatment cohort and cluster
-    per unit), matching R's
+    period)` rows, time-invariant treatment cohort and cluster per unit), matching R's
     preprocessing — fail-closed since the RC precompute reads cohort/cluster per observation.
+    Duplicate keys are refused at entry by the shared input check (input contract IC-09),
+    before any row is dropped, so a duplicate whose copy has a missing outcome is refused
+    too; this ordering is the library's input contract and is not claimed to match every
+    R preprocessing route.
     `survey_design=` with the flag raises `NotImplementedError` (per-obs vs per-unit weight
     resolution deferred). Verified vs R `did` 2.5.1 in
     `tests/test_csdid_ported.py::TestAllowUnbalancedPanel` (golden
