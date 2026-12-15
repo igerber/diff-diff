@@ -182,6 +182,24 @@ the input contract leaves them out. The tests that use `dateutil/...` zones skip
 finds the installed pair broken; the pandas 1.5.3 test runs pin
 `python-dateutil==2.9.0.post0`. Revisit when pandas 3 becomes the minimum.
 
+## FitLedger recording mechanism by Python version
+
+`FitLedger` (`diff_diff/fit_ledger.py`) records fits through `sys.monitoring`
+(PEP 669) on Python 3.12 and later, so warnings raised inside `fit` keep their
+attribution and no notice is shown. Two cases fall back to wrapping `fit`, which
+attributes those warnings to `diff_diff/fit_ledger.py` and shows the opening
+notice:
+
+- Python 3.9-3.11, which have no `sys.monitoring`. This lasts until the
+  library's minimum Python is 3.12.
+- Python 3.12 and later when `sys.monitoring` tool ids 3 and 4 are both held by
+  other tools (ids 0-2 and 5 are reserved for debuggers, coverage, profilers and
+  optimizers; 3 and 4 are unassigned).
+
+Tests run the recording tests under both mechanisms (the `mechanism` fixture
+in `tests/test_fit_ledger.py`); CI has no 3.12 leg, so 3.13-3.15 exercise the
+monitoring path there.
+
 ## GitHub-hosted runners pinned to `ubuntu-24.04`
 
 Every workflow's Linux job uses `runs-on: ubuntu-24.04`, not `ubuntu-latest` (pinned

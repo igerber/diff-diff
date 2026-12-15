@@ -14,6 +14,15 @@
   - Off unless a ledger is entered: no class is changed until then, and the
     originals are restored when the last ledger closes. Nothing is written to
     disk and nothing leaves the process.
+  - On Python 3.12 and later the ledger watches `fit` through `sys.monitoring`
+    (PEP 669): library classes are not modified and warnings raised inside a
+    library estimator's `fit` keep their attribution. A user subclass whose
+    `fit` is decorated or built by a factory is wrapped instead, and if
+    `sys.monitoring` tool ids 3 and 4 are both taken every class is wrapped.
+    On Python 3.9-3.11 every `fit` is wrapped while a ledger is open, so
+    warnings raised inside it are attributed to `diff_diff/fit_ledger.py`, and
+    opening the first ledger warns once that this is so.
+  - `arguments` records every `fit()` parameter with its default filled in.
 
 ### Testing
 - **No-network guard** (`tests/test_no_network.py`): library modules other than

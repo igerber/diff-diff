@@ -1418,7 +1418,7 @@ sources:
     docs:
       - path: docs/api/fit_ledger.rst
         type: api_reference
-        note: "What is and is not recorded, entry contents, integrity limits"
+        note: "What is and is not recorded, entry contents, integrity limits, recording mechanism by Python version"
       - path: docs/api/design.rst
         type: api_reference
         note: "DesignLock.fit records one entry"

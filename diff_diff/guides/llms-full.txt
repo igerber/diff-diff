@@ -3529,7 +3529,16 @@ FitLedger.from_json(text).verify()   # None when the hash chain is intact
   `power_by_M`, `PreTrendsPower.power_at` / `sensitivity_to_honest_did`,
   `EfficientDiD.hausman_pretest`, placebo helpers, `TwoWayFixedEffects.decompose`,
   `DiagnosticReport` / `BusinessReport` checks, `LinearRegression`, fits in a
-  context that does not inherit the ledger (a `ContextVar`).
+  context that does not inherit the ledger (a `ContextVar`). Fits started from a
+  debugger or trace callback may not be recorded.
+- `arguments` holds every `fit()` parameter with its default filled in (a
+  "not passed" sentinel default is left out). A call that Python rejects before
+  `fit` runs (a missing required argument) leaves no entry.
+- On Python 3.12 and later the ledger watches `fit` through `sys.monitoring`:
+  no class is changed and warnings inside `fit` are attributed as without a
+  ledger. On Python 3.9-3.11 each `fit` is wrapped while a ledger is open, so
+  those warnings are attributed to `diff_diff/fit_ledger.py`, and opening the
+  first ledger warns that this is so.
 - Non-finite numbers are stored as `{"$float": "nan" | "inf" | "-inf"}`.
 - `verify()` catches edited, deleted, reordered and truncated entries and an
   edited header; the chain is unkeyed, so a full rewrite can be made to verify.

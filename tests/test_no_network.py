@@ -7,8 +7,10 @@ them; it downloads on an explicit ``load_*`` call) and the direct
 see transitive crates in ``Cargo.lock``, Rust ``std::net``, or URLs a user
 passes to pandas readers. The Cargo check parses the manifest as TOML
 (``tomllib``, or ``tomli`` when installed) and is skipped on Python 3.9-3.10
-without ``tomli``; the other CI legs run it. The behavioral guarantee for the fit ledger is
-``tests/test_fit_ledger.py::TestNoIO``.
+without ``tomli``; the other CI legs run it. The behavioral guarantees for the fit ledger are
+``tests/test_fit_ledger.py::TestNoIOInProcess`` (recording and export, on both
+mechanisms) and ``tests/test_fit_ledger.py::TestNoIO`` (a first open in a fresh
+process, audited, on both mechanisms).
 """
 
 import ast

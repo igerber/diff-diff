@@ -50,7 +50,8 @@ Per-class accommodation hooks (declarative; default no-op):
 
 Subclass hook slot: ``_SUBCLASS_HOOK`` is None until a ``diff_diff.FitLedger``
 is first opened, when ``fit_ledger.py`` sets it so that a subclass defined
-inside the block has its ``fit`` wrapped too. It stays set after the last
+inside the block has its ``fit`` recorded too (enrolled with ``sys.monitoring``
+on Python 3.12 and later, otherwise wrapped). It stays set after the last
 ledger closes, and then only unwraps a recording wrapper copied into a newly
 created class. The slot is a plain module attribute: this module still
 imports nothing from diff_diff.
