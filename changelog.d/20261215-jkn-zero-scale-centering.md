@@ -11,8 +11,7 @@
   strata `[0, 0, 1]`, the overall SE of `CallawaySantAnna` and `EfficientDiD`
   moves from 0.3741 to 0.3672, and that of `SunAbraham` and `ImputationDiD`
   from 0.3829 to 0.3672, the explicit-scales value; `ContinuousDiD` likewise
-  now gives the same SE with implicit and explicit scales (its level is
-  affected by a separate, tracked survey-weighting defect). Fits without a
+  now gives the same SE with implicit and explicit scales. Fits without a
   single-column JKn stratum, JK1/JKn fits with explicit `replicate_rscales`
   and `mse=True` fits are unchanged. When a dropped replicate leaves only one
   positive-scale replicate beside a single-column stratum, the variance is now

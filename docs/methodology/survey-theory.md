@@ -481,7 +481,7 @@ The total meat is sum_h V_h, computed by `_compute_stratified_psu_meat()` in
 ### IF-based TSL variance
 
 For scalar IF-based estimators (CallawaySantAnna, ImputationDiD, TwoStageDiD,
-TripleDifference (both modes), EfficientDiD, DMLDiD (bad-control lane: `cluster=` only; `survey_design` raises)), the variance is
+TripleDifference (both modes), EfficientDiD, ContinuousDiD, DMLDiD (bad-control lane: `cluster=` only; `survey_design` raises)), the variance is
 computed directly from per-unit influence function values without the bread
 matrix:
 
@@ -707,7 +707,7 @@ Each estimator uses one of three variance strategies under survey designs:
 | ImputationDiD | TSL on IFs | pweight only |
 | TwoStageDiD | TSL on IFs | pweight only |
 | EfficientDiD | TSL on EIFs | all weight types |
-| ContinuousDiD | TSL sandwich | all weight types |
+| ContinuousDiD | TSL on IFs | all weight types; cells aggregated with fixed cohort weights, no WIF term (REGISTRY ContinuousDiD Note #12) |
 | StackedDiD | TSL sandwich | pweight only |
 | SyntheticDiD | Bootstrap / permutation / PSU-LOO | Not IF-amenable (Section 4.2a); all three variance methods support full strata/PSU/FPC designs |
 | TROP | Bootstrap only | Not IF-amenable (Section 4.2a) |
@@ -725,6 +725,11 @@ For IF-based estimators, the variance computation proceeds as:
    group-time cell (g, t).
 2. These are aggregated across cells with weight-influence-function (WIF)
    adjustment to produce a single per-unit IF vector for the overall ATT.
+   (This is the group-time construction of, e.g., CallawaySantAnna; other
+   IF-based estimators pass their own per-unit or per-observation scores.)
+   ContinuousDiD builds per-cell IFs too but aggregates them with fixed
+   cohort weights and no WIF term, so its SEs omit the sampling variability
+   of the cohort shares (REGISTRY ContinuousDiD Note #12).
 3. The aggregated IF vector is passed to `compute_survey_if_variance()`, which
    computes the design-based variance using `_compute_stratified_psu_meat()`.
 4. For replicate weights, most IF-based estimators use

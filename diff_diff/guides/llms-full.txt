@@ -848,10 +848,9 @@ distinct dose level, so `ATT(d_j) = mean_{D=d_j}(ΔY) − control` (a per-level 
 is the paper's backward finite difference on `{0, d_1, …, d_J}` (`ACRT(d_1) = ATT(d_1)/d_1`, so binary
 `D ∈ {0,1}` gives `ACRT = ATT`). It reuses the full inference stack (analytical / bootstrap /
 covariate / survey); without survey weights its analytical SE reduces to the per-level 2×2 DiD SE (NaN
-where the control-side variance is not identified, above). With survey weights the analytical SE
-currently applies the weights twice, and can be too large or too small, for pweight/fweight under
-Taylor linearization (equal pweights excepted) and for every replicate design; aweight under Taylor
-linearization and the survey bootstrap are unaffected (known defect). Multi-cohort fits need a shared dose
+where the control-side variance is not identified, above). With survey weights the analytical SE is
+the design-based variance of the survey-weighted influence function (Taylor linearization or
+replicate weights). Multi-cohort fits need a shared dose
 support across cohorts (else `NotImplementedError`); an off-support `dvals` value raises `ValueError`.
 
 **Alias:** none (the pre-4.0 `CDiD` alias was removed in 4.0; use `ContinuousDiD`)
@@ -2619,7 +2618,10 @@ fails) and the random-units check (`n_simulations` draws of a placebo date and
 of as many units as were declared; it tests the standard errors at that number
 of treated units, and fails default standard errors when very few units are
 treated). `summary()` prints both rates, both thresholds and which check
-failed; that detail is not in `to_dict()` or `to_dataframe()` yet. `seed`
+failed; `to_dict()["size_checks"]` returns them per estimator
+(`placebo_dates` / `random_units`, each with `rejection_rate`, `n_scored`,
+`n_lost`, `bound`, `passed`; `n_effective` for the dates; `None` without
+declared units). `seed`
 fixes the random-units draws. `n_simulations` must be at least 81 at
 `alpha=0.05` (more at a smaller `alpha`). `mde` is the larger of the two
 directions (the effect detected whichever sign it has; a library choice,
@@ -2636,7 +2638,7 @@ lean is included). `PreTrendsPower.alpha` must equal the diagnosis `alpha`;
 the Wald form is refused. `HonestDiD.power_by_M` scores each date's robust
 interval with the effective count. Both raise `ValueError`, with the cause,
 when the estimator failed either size check. Not yet supported there
-(`NotImplementedError`): several adoption periods and `lock()`.
+(`NotImplementedError`): several adoption periods.
 `resample_units=True` is refused, and so is an estimator whose `cluster` names
 a column other than `unit`. Limit of the two checks: random units are typical
 sets, so declared units that differ from the others (more variable outcomes,
@@ -2670,14 +2672,28 @@ from the draws; the part that comes from the panel itself remains (about one
 percentage point in the library's simulations). With one estimator there is no
 rerun, so a search made of separate one-estimator calls is not corrected. The
 lock's `size_controlled` is the rerun's verdict; a warning states both verdicts
-when they differ.
+when they differ. With declared treated units the rerun redraws only the
+random-units check: the placebo dates are the panel's own history, so their
+rates repeat when the placebo-date fits are reproducible (a seeded bootstrap,
+if any), and so does the MDE when both runs report it (the rerun passed); a
+warning says so and
+quotes the overstatement bound from the library's simulations (small, because
+the dates are common to every estimator). Such a lock also records
+`treated_units` (each as `[type tag, text]`), `n_pre`, `period_sha256` (one
+fingerprint per diagnosed period) and `size_checks`; `lock.fit` fits the
+window of each placebo fit (`n_pre` periods before the real adoption and the
+post periods from it, by position) and warns when it leaves periods out, and
+the reconciliation adds `treated_units` and `n_pre` and compares the
+fingerprint on the diagnosed periods the analysis holds.
 
 **`DesignLock`:** plain JSON data. Fields include `label`, `estimator_name`,
 `params`, `estimator_kwargs`, the declared design, `time_periods`,
 `data_sha256`, `comparison_results` (every estimator compared),
 `rerun_results` (the chosen one's rerun; empty with one estimator),
 `size_controlled`, `mde`,
-`schema_version` (`DESIGN_LOCK_SCHEMA_VERSION`), `sha256`. Methods:
+`schema_version` (`DESIGN_LOCK_SCHEMA_VERSION`, "1.1"; 1.0 files still load),
+`sha256`, and with declared treated units `treated_units`, `n_pre`,
+`period_sha256`, `size_checks` (left out otherwise). Methods:
 `to_json()`, `to_dict()`, `DesignLock.from_json()`, `DesignLock.from_dict()`,
 `to_estimator()`, `fit()`, `reconcile()`, `to_dataframe()`, `summary()`.
 
@@ -2698,7 +2714,8 @@ periods can still deviate. Estimator errors propagate.
 and `checks` (one per item: `estimator_name`, `params.<name>`,
 `estimator_kwargs.<key>`, `outcome`, `unit`, `time`, `alpha`, and with `data`:
 `data_sha256`, `n_units`, `is_balanced`, `n_treated`, `n_cohorts`,
-`n_post_by_cohort`). Any checked item that differs gives `"deviates"`; items
+`n_post_by_cohort`, and for declared treated units `treated_units`, `n_pre`).
+Any checked item that differs gives `"deviates"`; items
 whose inputs were not passed are `"not_checked"`. It compares what you declare
 with the lock (fitted results do not record their configuration), does not
 compare adoption dates (placebo dates lie inside the diagnosed panel), and

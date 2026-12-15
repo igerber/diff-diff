@@ -234,7 +234,7 @@ class SyntheticControlResults(BaseResults):
         permutation ``placebo_p_value`` uses only the ``n_placebos`` that entered the
         rank, so it is unaffected by how the excluded remainder is attributed.
     survey_metadata : Any, optional
-        Reserved; always None in this release.
+        Reserved; always None.
 
     Significance for classic SCM comes from :meth:`in_space_placebo` (opt-in
     in-space placebo permutation inference); :meth:`get_placebo_df` returns the

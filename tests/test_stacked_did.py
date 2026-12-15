@@ -908,6 +908,27 @@ class TestStackedData:
 class TestEdgeCases:
     """Tests for edge cases and boundary conditions."""
 
+    @pytest.mark.parametrize("dtype", ["Int64", "UInt16", "Float64", "int64[pyarrow]"])
+    def test_nullable_cohort_column(self, dtype):
+        """Never-treated units coded 0 become inf: a nullable or Arrow cohort
+        column cannot hold inf, so it is read as its NumPy copy (IC-10, IC-15)."""
+        if dtype.endswith("[pyarrow]"):
+            pytest.importorskip("pyarrow")
+        data = generate_staggered_data(
+            n_units=60, n_periods=10, cohort_periods=[5, 7], never_treated_frac=0.4, seed=7
+        )
+        assert (data["first_treat"] == 0).any()
+
+        def fit(frame):
+            return StackedDiD(kappa_pre=2, kappa_post=1).fit(
+                frame, outcome="outcome", unit="unit", time="period", first_treat="first_treat"
+            )
+
+        reference = fit(data)
+        other = fit(data.astype({"first_treat": dtype}))
+        assert other.att == reference.att
+        assert other.se == reference.se
+
     def test_single_cohort(self):
         """Works with only one adoption event."""
         data = generate_staggered_data(
