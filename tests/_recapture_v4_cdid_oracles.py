@@ -61,7 +61,7 @@ from _recapture_v4_edid_oracles import (  # noqa: E402
     movement,
     splice,
 )
-from legacy_surface import es_dict  # noqa: E402
+from legacy_surface import es_dict_from_container  # noqa: E402
 
 FIXTURE = os.path.join(HERE, "fixtures", "v4_aggregate_oracles.json")
 ARMS = (
@@ -92,7 +92,7 @@ def _surface(res: Any, arm: str, meta: Meta) -> Dict[str, Any]:
             if not bool(r)
         },
     }
-    return {"es": _rows(es_dict(res)), "overall": _overall(res)}
+    return {"es": _rows(es_dict_from_container(es)), "overall": _overall(res)}
 
 
 def fresh_arms() -> Tuple[Dict[str, Dict[str, Any]], Meta]:
