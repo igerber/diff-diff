@@ -247,10 +247,14 @@ class TestEdgeCasesMethodology:
 
 
 def _check_r_contdid():
-    """Check if R and contdid package are available."""
+    """Check that R and the pinned contdid version (0.1.0) are available."""
     try:
         result = subprocess.run(
-            ["Rscript", "-e", "library(contdid); cat('OK')"],
+            [
+                "Rscript",
+                "-e",
+                "library(contdid); if (packageVersion('contdid') == '0.1.0') cat('OK')",
+            ],
             capture_output=True,
             text=True,
             timeout=10,
@@ -264,7 +268,7 @@ _HAS_R_CONTDID = _check_r_contdid()
 
 require_contdid = pytest.mark.skipif(
     not _HAS_R_CONTDID,
-    reason="R or contdid package not installed",
+    reason="R or contdid 0.1.0 not installed",
 )
 
 
@@ -526,8 +530,12 @@ class TestRBenchmark:
         """4 periods, 3 cohorts, degree=3, dose aggregation.
 
         Uses R's simulate_contdid_data() to generate data compatible with
-        contdid's internal aggregation. Compares overall_att and overall_acrt
-        via pte_default (with consistent control_group).
+        contdid's internal aggregation. overall_att is a matched never-treated
+        comparison (R's pte_default receives control_group). overall_acrt is a
+        cross-control comparison: cont_did() 0.1.0 does not forward
+        control_group, so R's dose path uses not-yet-treated controls while
+        Python uses never-treated (REGISTRY ContinuousDiD Deviation #10).
+        Benchmark 5 is the matched staggered ACRT comparison.
         """
         tmp = tempfile.NamedTemporaryFile(suffix=".csv", delete=False)
         tmp_path = tmp.name
@@ -625,7 +633,8 @@ class TestRBenchmark:
             os.unlink(tmp_path)
 
     def test_benchmark_5_not_yet_treated(self):
-        """4 periods, 3 cohorts, not-yet-treated control."""
+        """4 periods, 3 cohorts, not-yet-treated control: the matched staggered
+        comparison for both overall_att and overall_acrt."""
         tmp = tempfile.NamedTemporaryFile(suffix=".csv", delete=False)
         tmp_path = tmp.name
         tmp.close()

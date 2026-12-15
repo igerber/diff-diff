@@ -225,7 +225,12 @@ Delta Y_i = beta_0 + sum_{j=1}^{J} 1{D_i = d_j} * beta_j + epsilon_i
   (REGISTRY § ContinuousDiD Note #6).
 - **Basis swap.** Estimation reuses the entire B-spline machinery by swapping the design /
   evaluation / derivative trio for an indicator / identity / finite-difference trio; the analytical
-  SE reduces analytically to the per-level 2×2 DiD SE. Multi-cohort fits with heterogeneous dose
+  SE reduces analytically to the per-level 2×2 DiD SE on unweighted fits (except where a cell's
+  control-side variance is not identified, §6). With survey weights the analytical SE currently
+  applies the weights twice, and can be too large or too small, for probability and frequency
+  weights under Taylor linearization (equal probability weights excepted) and for every replicate
+  design; analytic weights under Taylor linearization and the survey bootstrap are unaffected
+  (REGISTRY § ContinuousDiD Note #6). Multi-cohort fits with heterogeneous dose
   support across cohorts raise `NotImplementedError` (support-aware aggregation is deferred).
 
 ### 5.2 Continuous treatment: parametric (B-spline sieve)
@@ -334,6 +339,24 @@ ATT(d) +/- z_{0.975} * sigma_K(d) / sqrt(n)
 
 ACRT^{glob} plug-in estimator is sqrt(n)-consistent and asymptotically normal.
 Standard errors via influence functions or multiplier bootstrap.
+
+### Cells whose control-side variance is not identified (library rule)
+
+Both the influence function and the multiplier bootstrap estimate the control side's variance
+from the spread of the controls' scores in each `(g,t)` cell. When that spread is forced to zero
+the control-side variance is not identified, and both would report an SE that leaves it out. This
+happens with a single positive-weight control, with a control the covariate outcome regression
+fits exactly (leverage 1), or, under a survey design, when every control lies in one PSU (on a
+replicate-weight design, when every control carries the same replicate-weight ratios). The
+library keeps the point estimates. For each target that carries weight on such a cell and that the
+cell's control side enters, it reports NaN inference and warns once. Those targets are:
+
+- the overall ATT, ATT(d) and the event-study bins, always;
+- every ACRT target with covariates, or when the spline design is rank-deficient;
+- on a discrete treatment, ACRT(d_1) and ACRT^{glob}.
+
+Controls in a certainty or full-census stratum are exempt, since their design variance is zero.
+The full rule is REGISTRY § ContinuousDiD Deviation #11.
 
 ---
 
@@ -473,7 +496,8 @@ can be meaningfully aggregated.
    under conditional parallel trends (`covariates=`, `estimation_method=`). Each `(g,t)` cell replaces
    the unconditional control mean with a covariate-adjusted counterfactual (`reg`:
    `ΔY_i − X_i'γ̂`; `dr`: additionally minus the DRDID augmentation `η̄_cont`); the B-spline dose
-   layer is unchanged. Scalar `att` + SE match `DRDID::reg_did_panel` / `drdid_panel`. `ipw`
+   layer is unchanged. Scalar `att` + SE match `DRDID::reg_did_panel` / `drdid_panel` (except
+   where a control is fitted exactly, so the control-side variance is not identified - §6). `ipw`
    is not offered on the dose curve (its covariate adjustment is a scalar level shift → `ACRT(d)`
    unchanged), and `covariates=` + `survey_design=` is deferred. See REGISTRY § ContinuousDiD
    Note #5.
