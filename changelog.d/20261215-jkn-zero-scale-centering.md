@@ -22,7 +22,11 @@
   scale 0 (an explicit zero in `replicate_rscales`, or a single-column JKn
   stratum) is now skipped in the variance sum instead of being squared and
   multiplied by 0, so a replicate estimate far from the centre can no longer
-  turn a finite variance into NaN (`0 * inf`). Results are otherwise unchanged.
+  turn a finite variance into NaN (`0 * inf`). The JKn stratum factor
+  `(n_h - 1) / n_h` is also applied to each term before summing, as explicit
+  `replicate_rscales` already were, so an intermediate sum can no longer
+  overflow to an infinite variance when the result itself is finite. Results
+  are otherwise unchanged up to floating-point rounding.
 - **BRR, Fay and SDR ignore custom replicate scales for centering too**: these
   methods warn that custom `replicate_rscales` are ignored (fixed scaling), but
   with `mse=False` a zero in those scales still removed that replicate from the

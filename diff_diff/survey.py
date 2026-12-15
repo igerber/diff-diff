@@ -2429,7 +2429,10 @@ def compute_replicate_vcov(
             if n_h_original < 2 or not np.any(mask_h):
                 continue
             diffs_h = diffs[mask_h]
-            V += ((n_h_original - 1.0) / n_h_original) * (diffs_h.T @ diffs_h)
+            # Factor applied per term before summing (as the explicit-rscales
+            # path does), so a partial sum cannot overflow ahead of the factor.
+            f_h = (n_h_original - 1.0) / n_h_original
+            V += (f_h * diffs_h).T @ diffs_h
         return scale * V, n_valid
     else:
         raise ValueError(f"Unknown replicate method: {method}")
@@ -2548,7 +2551,10 @@ def compute_replicate_if_variance(
             # A single-column stratum has factor 0: skip it rather than square it.
             if n_h_original < 2 or not np.any(mask_h):
                 continue
-            result += ((n_h_original - 1.0) / n_h_original) * float(np.sum(diffs[mask_h] ** 2))
+            # Factor applied per term before summing (as the explicit-rscales
+            # path does), so a partial sum cannot overflow ahead of the factor.
+            f_h = (n_h_original - 1.0) / n_h_original
+            result += float(np.sum(f_h * diffs[mask_h] ** 2))
         return scale * result, n_valid
     else:
         raise ValueError(f"Unknown replicate method: {method}")
@@ -2731,7 +2737,10 @@ def compute_replicate_refit_variance(
             if n_h_original < 2 or not np.any(mask_h):
                 continue
             diffs_h = diffs[mask_h]
-            V += ((n_h_original - 1.0) / n_h_original) * (diffs_h.T @ diffs_h)
+            # Factor applied per term before summing (as the explicit-rscales
+            # path does), so a partial sum cannot overflow ahead of the factor.
+            f_h = (n_h_original - 1.0) / n_h_original
+            V += (f_h * diffs_h).T @ diffs_h
         return scale * V, n_valid
     else:
         raise ValueError(f"Unknown replicate method: {method}")

@@ -2414,9 +2414,18 @@ class TestJKnZeroScaleCentering:
             }
         )
 
+    @pytest.mark.parametrize(
+        "theta, expected",
+        [
+            # The zero-scale term alone would overflow when squared.
+            ([-1e153, 1e153, 1.5e154], 1e306),
+            # The unscaled partial sum (2e308) would overflow before the 0.5 factor.
+            ([-1e154, 1e154, 1.5e154], 1e308),
+        ],
+    )
     @pytest.mark.parametrize("rscales", [None, [0.5, 0.5, 0.0]])
     @pytest.mark.parametrize("route", ["if", "vcov", "refit"])
-    def test_zero_scale_term_is_never_squared(self, route, rscales):
+    def test_zero_scale_term_is_never_squared(self, route, rscales, theta, expected):
         """A zero-scale replicate far from the centre cannot overflow the variance
         (0 * inf = NaN): its term is skipped, not squared then multiplied by 0."""
         import warnings
@@ -2427,7 +2436,7 @@ class TestJKnZeroScaleCentering:
             compute_replicate_vcov,
         )
 
-        theta = np.array([-1e153, 1e153, 1.5e154])
+        theta = np.array(theta)
         # Column r weights units 2r and 2r+1, whose outcomes both equal theta_r.
         y = np.repeat(theta, 2)
         rep = np.zeros((6, 3))
@@ -2447,6 +2456,6 @@ class TestJKnZeroScaleCentering:
                     lambda w: np.array([np.sum(w * y) / np.sum(w)]), np.array([0.0]), resolved
                 )
                 v = float(m[0, 0])
-        # Centre 0 over the two positive-scale replicates: 0.5 * 2 * (1e153)^2.
+        # Centre 0 over the two positive-scale replicates: 0.5 * 2 * theta[1]^2.
         assert n_valid == 3
-        assert v == pytest.approx(1e306, rel=1e-12)
+        assert v == pytest.approx(expected, rel=1e-12)
