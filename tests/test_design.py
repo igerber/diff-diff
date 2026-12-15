@@ -1121,6 +1121,20 @@ class TestLock:
         with pytest.raises(ValueError, match="pass data="):
             result.lock("did")
 
+    def test_non_binary_treatment_deviates(self):
+        """Random placebo assignment: fit() returns the estimate, and the
+        reconciliation reports a treatment coded other than 0/1."""
+        panel = make_panel()
+        lock = quiet(run, panel, [TwoWayFixedEffects()], n_simulations=5).lock(progress=False)
+        frame = panel.copy()
+        treated = frame["unit"].isin(sorted(frame["unit"].unique())[:5])
+        frame["treated"] = np.where(treated, 1, 2)
+        frame["post"] = (frame["period"] >= frame["period"].max() - 1).astype(int)
+        reconciliation = quiet(lock.fit, frame, treatment="treated", post="post")
+        assert reconciliation.status == "deviates"
+        rows = {c["item"]: c["status"] for c in reconciliation.checks}
+        assert rows["n_treated"] == rows["n_cohorts"] == "deviates"
+
     def test_label_rules(self):
         panel, result = diagnosed()
         with pytest.raises(ValueError, match="pass the label"):
@@ -3828,6 +3842,19 @@ class TestDeclaredLockLabelsAndOutcomes:
         reconciliation = quiet(lock.fit, frame, first_treat="g")
         assert np.isfinite(reconciliation.results.att)
         assert reconciliation.status == "match"
+
+    def test_nullable_cohorts_with_stacked(self):
+        """A nullable integer cohort column with zero-coded controls (IC-10,
+        IC-15) fits as its NumPy copy does."""
+        panel = dates_panel()
+        lock = quiet(run_dates, panel, [StackedDiD(kappa_pre=3, kappa_post=1)]).lock(progress=False)
+        frame = declared_frame(panel)
+        assert (frame["g"] == 0).any() and set(frame["g"]) == {0, ADOPTION}
+        reference = quiet(lock.fit, frame, first_treat="g")
+        nullable = quiet(lock.fit, frame.astype({"g": "Int64"}), first_treat="g")
+        assert nullable.status == reference.status == "match"
+        assert nullable.results.att == reference.results.att
+        assert nullable.results.se == reference.results.se
 
     def test_no_shared_period_needs_no_history_columns(self, declared_cs, declared_cs_lock):
         panel, _ = declared_cs

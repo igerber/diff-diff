@@ -70,7 +70,13 @@
 - **A design lock can no longer report `match` for a treatment column coded
   other than 0/1**: `TwoWayFixedEffects` multiplies the raw codes, so controls
   coded `2` change the estimate while the treated set looks right.
-  `DesignLock.reconcile` now reports such a column as a deviation, and
-  `DesignLock.fit` refuses it, a treatment that varies within a unit, and
+  `DesignLock.reconcile` now reports such a column as a deviation, for every
+  lock. For a lock of declared treated units, `DesignLock.fit` also refuses
+  it before fitting, along with a treatment that varies within a unit and
   rows with a missing unit or period label (which would otherwise move the
-  locked window onto other periods).
+  locked window onto other periods); for a lock of random placebo assignment
+  `fit` returns the estimate with a `deviates` reconciliation.
+- **`StackedDiD` fits a nullable or Arrow integer cohort column** (`Int64`,
+  for example) with never-treated units coded `0`: it used to raise
+  `TypeError` when recoding them to `inf`. The column is now read as its
+  NumPy copy, so the estimate equals the `int64` one.
