@@ -2459,3 +2459,82 @@ class TestJKnZeroScaleCentering:
         # Centre 0 over the two positive-scale replicates: 0.5 * 2 * theta[1]^2.
         assert n_valid == 3
         assert v == pytest.approx(expected, rel=1e-12)
+
+    @pytest.mark.parametrize(
+        "method, theta, strata, rscales, scale, expected",
+        [
+            # A positive-scale square overflows before its 0.5 factor.
+            ("JKn", [1.35, -0.45, -0.45, -0.45, 1.5], [0, 0, 1, 1, 2], None, None, 1.215e308),
+            (
+                "JKn",
+                [1.35, -0.45, -0.45, -0.45, 1.5],
+                [0, 0, 1, 1, 2],
+                [0.5, 0.5, 0.5, 0.5, 0.0],
+                None,
+                1.215e308,
+            ),
+            ("JKn", [1.5, -0.5, -0.5, -0.5, 0.75], [0, 0, 1, 1, 2], None, None, 1.5e308),
+            (
+                "JKn",
+                [1.5, -0.5, -0.5, -0.5, 0.75],
+                [0, 0, 1, 1, 2],
+                [0.5, 0.5, 0.5, 0.5, 0.0],
+                None,
+                1.5e308,
+            ),
+            # The sum (2e308) overflows before replicate_scale=0.5 brings it back.
+            ("JKn", [-1.0, 1.0, -1.0, 1.0, 1.5], [0, 0, 1, 1, 2], None, 0.5, 1e308),
+            (
+                "JKn",
+                [-1.0, 1.0, -1.0, 1.0, 1.5],
+                [0, 0, 1, 1, 2],
+                [0.5, 0.5, 0.5, 0.5, 0.0],
+                0.5,
+                1e308,
+            ),
+            # JK1, factor (R-1)/R = 0.5: sum 2.88e308 overflows before the factor.
+            ("JK1", [-1.2, 1.2], None, None, None, 1.44e308),
+            # BRR, factor 1/R = 0.5: same.
+            ("BRR", [-1.2, 1.2], None, None, None, 1.44e308),
+        ],
+    )
+    @pytest.mark.parametrize("route", ["if", "vcov", "refit"])
+    def test_variance_does_not_overflow_when_representable(
+        self, route, method, theta, strata, rscales, scale, expected
+    ):
+        """Every method computes a representable variance without overflow: the
+        factors are applied before squaring and columns are normalised first."""
+        import dataclasses
+        import warnings
+
+        from diff_diff.survey import (
+            compute_replicate_if_variance,
+            compute_replicate_refit_variance,
+            compute_replicate_vcov,
+        )
+
+        theta = np.asarray(theta) * 1e154
+        R = len(theta)
+        y = np.repeat(theta, 2)  # column r weights units 2r, 2r+1 (outcome theta_r)
+        rep = np.zeros((2 * R, R))
+        for r in range(R):
+            rep[2 * r : 2 * r + 2, r] = 1.0
+        resolved = _rep_resolved_jkn(rep, method=method, rep_strata=strata, rscales=rscales)
+        if scale is not None:
+            resolved = dataclasses.replace(resolved, replicate_scale=scale)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            if route == "if":
+                v, n_valid = compute_replicate_if_variance(y / 2.0, resolved)
+            elif route == "vcov":
+                m, n_valid = compute_replicate_vcov(
+                    np.ones((2 * R, 1)), y, np.array([0.0]), resolved
+                )
+                v = float(m[0, 0])
+            else:
+                m, n_valid = compute_replicate_refit_variance(
+                    lambda w: np.array([np.sum(w * y) / np.sum(w)]), np.array([0.0]), resolved
+                )
+                v = float(m[0, 0])
+        assert n_valid == R
+        assert v == pytest.approx(expected, rel=1e-12)

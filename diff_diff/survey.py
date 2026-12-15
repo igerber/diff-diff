@@ -2268,6 +2268,56 @@ def _centering_scales(resolved: "ResolvedSurveyDesign") -> Optional[np.ndarray]:
     return None
 
 
+def _replicate_term_weights(resolved, valid: np.ndarray, R: int) -> np.ndarray:
+    """Multiplier of each valid replicate's squared deviation in the variance.
+
+    The product of the method factor, ``replicate_scale`` and the per-replicate
+    scale: BRR/Fay/SDR use their fixed factor alone (custom scales are ignored,
+    with a warning at the caller); JK1/JKn use ``replicate_scale`` times the
+    explicit ``replicate_rscales`` when given, else times the JK1 factor
+    ``(R-1)/R`` or JKn's per-column ``(n_h-1)/n_h`` (``n_h`` counted over all
+    original columns of the stratum, so a dropped replicate changes no factor).
+    """
+    method = resolved.replicate_method
+    n_valid = int(np.sum(valid))
+    if method in ("BRR", "Fay", "SDR"):
+        return np.full(n_valid, _replicate_variance_factor(method, R, resolved.fay_rho))
+    if method not in ("JK1", "JKn"):
+        raise ValueError(f"Unknown replicate method: {method}")
+    scale = resolved.replicate_scale if resolved.replicate_scale is not None else 1.0
+    if resolved.replicate_rscales is not None:
+        return scale * np.asarray(resolved.replicate_rscales, dtype=np.float64)[valid]
+    if method == "JK1":
+        return np.full(n_valid, scale * _replicate_variance_factor(method, R, resolved.fay_rho))
+    if resolved.replicate_strata is None:
+        raise ValueError("JKn requires replicate_strata")
+    jkn_scales = _centering_scales(resolved)
+    assert jkn_scales is not None
+    return scale * jkn_scales[valid]
+
+
+def _weighted_sum_of_squares(diffs: np.ndarray, weights: np.ndarray):
+    """``sum_r w_r d_r d_r^T`` (2-D ``diffs``, returns k x k) or ``sum_r w_r d_r^2``
+    (1-D ``diffs``, returns a float), without overflow whenever the result is
+    representable.
+
+    Terms with weight 0 are dropped rather than squared (``0 * inf`` would be
+    NaN); each column is divided by its largest magnitude before squaring and
+    the magnitudes are multiplied back last, smaller one first, so neither a
+    square nor a partial sum can overflow ahead of the factors.
+    """
+    keep = weights > 0
+    one_d = diffs.ndim == 1
+    d = diffs[keep][:, np.newaxis] if one_d else diffs[keep]
+    w = weights[keep]
+    m = np.max(np.abs(d), axis=0) if d.shape[0] else np.zeros(d.shape[1])
+    m = np.where(m > 0, m, 1.0)
+    z = d / m
+    S = (w[:, np.newaxis] * z).T @ z
+    V = (S * np.minimum.outer(m, m)) * np.maximum.outer(m, m)
+    return float(V[0, 0]) if one_d else V
+
+
 def _replicate_center(
     est_valid: np.ndarray,
     resolved: "ResolvedSurveyDesign",
@@ -2398,44 +2448,10 @@ def compute_replicate_vcov(
                 UserWarning,
                 stacklevel=2,
             )
-        factor = _replicate_variance_factor(method, R, resolved.fay_rho)
-        return factor * (diffs.T @ diffs), n_valid
-
-    # JK1/JKn: apply scale * rscales multiplicatively (R's svrVar contract)
-    scale = resolved.replicate_scale if resolved.replicate_scale is not None else 1.0
-
-    if resolved.replicate_rscales is not None:
-        valid_rscales = resolved.replicate_rscales[valid]
-        V = np.zeros((k, k))
-        for i in range(len(diffs)):
-            if valid_rscales[i] > 0:  # a zero-scale term is never squared
-                V += valid_rscales[i] * np.outer(diffs[i], diffs[i])
-        return scale * V, n_valid
-
-    if method == "JK1":
-        factor = _replicate_variance_factor(method, R, resolved.fay_rho)
-        return scale * factor * (diffs.T @ diffs), n_valid
-    elif method == "JKn":
-        # JKn: V = sum_h ((n_h-1)/n_h) * sum_{r in h} (c_r - c)(c_r - c)^T
-        rep_strata = resolved.replicate_strata
-        if rep_strata is None:
-            raise ValueError("JKn requires replicate_strata")
-        valid_strata = rep_strata[valid]
-        V = np.zeros((k, k))
-        for h in np.unique(rep_strata):
-            n_h_original = int(np.sum(rep_strata == h))
-            mask_h = valid_strata == h
-            # A single-column stratum has factor 0: skip it rather than square it.
-            if n_h_original < 2 or not np.any(mask_h):
-                continue
-            diffs_h = diffs[mask_h]
-            # Factor applied per term before summing (as the explicit-rscales
-            # path does), so a partial sum cannot overflow ahead of the factor.
-            f_h = (n_h_original - 1.0) / n_h_original
-            V += (f_h * diffs_h).T @ diffs_h
-        return scale * V, n_valid
-    else:
-        raise ValueError(f"Unknown replicate method: {method}")
+    # Every method: sum_r w_r (theta_r - centre)^2 with the method factor,
+    # replicate_scale and per-replicate scales folded into w_r before squaring.
+    weights = _replicate_term_weights(resolved, valid, R)
+    return _weighted_sum_of_squares(diffs, weights), n_valid
 
 
 def compute_replicate_if_variance(
@@ -2525,39 +2541,10 @@ def compute_replicate_if_variance(
                 UserWarning,
                 stacklevel=2,
             )
-        factor = _replicate_variance_factor(method, R, resolved.fay_rho)
-        return factor * float(np.sum(diffs**2)), n_valid
-
-    # JK1/JKn: apply scale * rscales multiplicatively (R's svrVar contract)
-    scale = resolved.replicate_scale if resolved.replicate_scale is not None else 1.0
-
-    if resolved.replicate_rscales is not None:
-        valid_rscales = resolved.replicate_rscales[valid]
-        keep = valid_rscales > 0  # a zero-scale term is never squared
-        return scale * float(np.sum(valid_rscales[keep] * diffs[keep] ** 2)), n_valid
-
-    if method == "JK1":
-        factor = _replicate_variance_factor(method, R, resolved.fay_rho)
-        return scale * factor * float(np.sum(diffs**2)), n_valid
-    elif method == "JKn":
-        rep_strata = resolved.replicate_strata
-        if rep_strata is None:
-            raise ValueError("JKn requires replicate_strata")
-        valid_strata = rep_strata[valid]
-        result = 0.0
-        for h in np.unique(rep_strata):
-            n_h_original = int(np.sum(rep_strata == h))
-            mask_h = valid_strata == h
-            # A single-column stratum has factor 0: skip it rather than square it.
-            if n_h_original < 2 or not np.any(mask_h):
-                continue
-            # Factor applied per term before summing (as the explicit-rscales
-            # path does), so a partial sum cannot overflow ahead of the factor.
-            f_h = (n_h_original - 1.0) / n_h_original
-            result += float(np.sum(f_h * diffs[mask_h] ** 2))
-        return scale * result, n_valid
-    else:
-        raise ValueError(f"Unknown replicate method: {method}")
+    # Every method: sum_r w_r (theta_r - centre)^2 with the method factor,
+    # replicate_scale and per-replicate scales folded into w_r before squaring.
+    weights = _replicate_term_weights(resolved, valid, R)
+    return _weighted_sum_of_squares(diffs, weights), n_valid
 
 
 def cap_replicate_df(base_df: Optional[float], n_valid: int) -> int:
@@ -2707,43 +2694,10 @@ def compute_replicate_refit_variance(
                 UserWarning,
                 stacklevel=2,
             )
-        factor = _replicate_variance_factor(method, R, resolved.fay_rho)
-        return factor * (diffs.T @ diffs), n_valid
-
-    # JK1/JKn: apply scale * rscales multiplicatively
-    scale = resolved.replicate_scale if resolved.replicate_scale is not None else 1.0
-
-    if resolved.replicate_rscales is not None:
-        valid_rscales = resolved.replicate_rscales[valid]
-        V = np.zeros((k, k))
-        for i in range(len(diffs)):
-            if valid_rscales[i] > 0:  # a zero-scale term is never squared
-                V += valid_rscales[i] * np.outer(diffs[i], diffs[i])
-        return scale * V, n_valid
-
-    if method == "JK1":
-        factor = _replicate_variance_factor(method, R, resolved.fay_rho)
-        return scale * factor * (diffs.T @ diffs), n_valid
-    elif method == "JKn":
-        rep_strata = resolved.replicate_strata
-        if rep_strata is None:
-            raise ValueError("JKn requires replicate_strata")
-        valid_strata = rep_strata[valid]
-        V = np.zeros((k, k))
-        for h in np.unique(rep_strata):
-            n_h_original = int(np.sum(rep_strata == h))
-            mask_h = valid_strata == h
-            # A single-column stratum has factor 0: skip it rather than square it.
-            if n_h_original < 2 or not np.any(mask_h):
-                continue
-            diffs_h = diffs[mask_h]
-            # Factor applied per term before summing (as the explicit-rscales
-            # path does), so a partial sum cannot overflow ahead of the factor.
-            f_h = (n_h_original - 1.0) / n_h_original
-            V += (f_h * diffs_h).T @ diffs_h
-        return scale * V, n_valid
-    else:
-        raise ValueError(f"Unknown replicate method: {method}")
+    # Every method: sum_r w_r (theta_r - centre)^2 with the method factor,
+    # replicate_scale and per-replicate scales folded into w_r before squaring.
+    weights = _replicate_term_weights(resolved, valid, R)
+    return _weighted_sum_of_squares(diffs, weights), n_valid
 
 
 def aggregate_to_psu(

@@ -18,13 +18,18 @@
   positive-scale replicate beside a single-column stratum, the variance is now
   0 and inference is NaN, as it already was with the equivalent explicit
   scales.
-- **Zero-scale replicates no longer turn the variance into NaN**: a replicate
-  with scale 0 (an explicit zero in `replicate_rscales`, or a single-column JKn
-  stratum) is now skipped in the variance sum instead of being squared and
-  multiplied by 0, so a replicate estimate far from the centre can no longer
-  produce `0 * inf = NaN`. The JKn stratum factor `(n_h - 1) / n_h` is now
-  applied to each term before summing, as explicit `replicate_rscales` already
-  were. Results are otherwise unchanged up to floating-point rounding.
+- **Replicate variance no longer overflows when the variance itself fits in
+  `float64`**: every replicate method (JK1, JKn, BRR, Fay, SDR, explicit
+  `replicate_rscales`) squared the centred replicate deviations and summed them
+  before applying the method factor, `replicate_scale` and per-replicate scales,
+  so with outcomes near `1e154` a square or a partial sum overflowed and the fit
+  reported an infinite or NaN standard error. A replicate with scale 0 also gave
+  `0 * inf = NaN`. One shared accumulation now drops zero-scale replicates, folds
+  every factor into each term and normalises each coefficient's deviations by
+  their largest magnitude before squaring (JKn estimates
+  `[1.35, -0.45, -0.45, -0.45, 1.5] x 1e154` on replicate strata
+  `[0, 0, 1, 1, 2]`: variance `1.215e308` instead of `inf`). Other results are
+  unchanged up to floating-point rounding.
 - **BRR, Fay and SDR ignore custom replicate scales for centering too**: these
   methods warn that custom `replicate_rscales` are ignored (fixed scaling), but
   with `mse=False` a zero in those scales still removed that replicate from the
