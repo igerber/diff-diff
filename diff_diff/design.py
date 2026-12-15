@@ -610,9 +610,10 @@ class DesignDiagnosisResults(Diagnostic):
 
         With declared treated units (``treated_units=``) the rerun redraws
         only the random-units check. The placebo dates are the panel's own
-        history, so their rates (and, when the rerun passes, the minimum
-        detectable effect) repeat the ones the estimator was chosen on, unless
-        the estimator's bootstrap is unseeded, and a
+        history, so their rates repeat the ones the estimator was chosen on
+        when the placebo-date fits are reproducible (the estimator's bootstrap,
+        if any, is seeded); the minimum detectable effect repeats when, in
+        addition, both runs report it (the rerun passed). A
         warning says so with the overstatement the library's simulations
         found. The lock also records the declared units, ``n_pre``, one
         fingerprint per diagnosed period and the two size checks
@@ -2287,9 +2288,13 @@ def _outcome_as_float(column: pd.Series, name: str) -> np.ndarray:
 
 def _check_panel(panel: pd.DataFrame, outcome: str, unit: str, time: str) -> pd.DataFrame:
     """Validate outcomes and balance; return the panel sorted by (unit, time)."""
-    if not pd.api.types.is_numeric_dtype(panel[outcome]) or pd.api.types.is_bool_dtype(
-        panel[outcome]
-    ):
+    if pd.api.types.is_bool_dtype(panel[outcome]):
+        # A bool outcome is read as 0/1, as estimators read it (IC-01); a
+        # missing value becomes NaN and is refused below.
+        panel = panel.assign(
+            **{outcome: _outcome_to_float64(panel[outcome], owner="diagnose_design", name=outcome)}
+        )
+    if not pd.api.types.is_numeric_dtype(panel[outcome]):
         raise ValueError(f"'{outcome}' must be numeric.")
     if panel[outcome].isna().any():
         raise ValueError(f"'{outcome}' has missing values; diagnose_design needs a complete panel.")
@@ -4951,8 +4956,9 @@ class DesignLock(Diagnostic):
             The analysis data.
         first_treat : str, optional
             Column with each unit's real first treatment period (0 or inf
-            for never-treated; a missing, ``-inf`` or negative code raises
-            ``ValueError``, input contract IC-15). Required for the estimators that take
+            for never-treated; in a numeric column, a missing, ``-inf`` or
+            negative code raises ``ValueError``, input contract IC-15).
+            Required for the estimators that take
             one, refused for the others.
         treatment : str, optional
             0/1 group column. Required, with ``post``, for

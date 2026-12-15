@@ -27,11 +27,15 @@
 - **`diagnose_design` refuses a missing, `-inf` or negative `first_treat`
   code** (input contract IC-15), where it used to read a missing code as never
   treated: code never-treated units `0` or `inf`. `DesignLock.fit` refuses
-  such codes too and `DesignLock.reconcile` reports them as a deviation, so a
+  such codes in a numeric cohort column too and `DesignLock.reconcile` reports
+  them as a deviation, so a
   lock saved from `NaN`-coded data needs the data recoded to `0` and
   diagnosed again.
 
 ### Changed
+- **`diagnose_design` accepts a `bool` outcome** (numpy, nullable, Arrow,
+  Sparse or run-end-encoded), read as 0/1 as estimators read it (input
+  contract IC-01); it used to refuse one as not numeric.
 - **`DESIGN_LOCK_SCHEMA_VERSION` is `"1.1"`.** The new lock fields are left out
   of the JSON when unset, so a lock of random placebo assignment has the same
   keys as before, and 1.0 lock files still load and verify.
@@ -55,5 +59,5 @@
   the rows used are checked.
 - **A design lock can no longer report `match` for a fit that left out
   controls coded `NaN`**: `CallawaySantAnna` drops a unit whose cohort is
-  missing, so `DesignLock.fit` now refuses such a cohort column and
+  missing, so `DesignLock.fit` now refuses such a numeric cohort column and
   `DesignLock.reconcile` reports it as a deviation.

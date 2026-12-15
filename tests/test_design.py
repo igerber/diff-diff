@@ -4239,3 +4239,64 @@ class TestRunEndEncodedTruncation:
         ]
         assert rows[1]["status"] == rows[0]["status"]
         assert rows[1]["realized"] == rows[0]["realized"]
+
+
+class TestBoolOutcomeDiagnosis:
+    """IC-01: a bool outcome is read as 0/1 by the diagnosis, as estimators read it."""
+
+    ESTIMATORS = {"did": DifferenceInDifferences(), "twfe": TwoWayFixedEffects()}
+
+    def diagnose(self, mode, frame):
+        if mode == "adopted_random":
+            return run(
+                frame,
+                self.ESTIMATORS,
+                n_simulations=12,
+                effect_sizes=[1.0],
+                first_treat="g",
+                n_treated=5,
+            )
+        return quiet(run_dates, frame, self.ESTIMATORS, first_treat="g", power=0.8)
+
+    @staticmethod
+    def forms(frame):
+        flags = frame["y"] > frame["y"].median()
+        forms = {
+            "float": frame.assign(y=flags.astype(float)),
+            "bool": frame.assign(y=flags),
+            "boolean": frame.assign(y=flags.astype("boolean")),
+        }
+        try:
+            forms["run-end bool"] = frame.assign(y=_run_end_encoded(flags))
+        except pytest.skip.Exception:
+            pass
+        return forms
+
+    @pytest.mark.parametrize("mode", ["adopted_random", "adopted_declared"])
+    def test_bool_diagnoses_as_zero_one(self, request, mode):
+        frame, _ = request.getfixturevalue(mode)
+        forms = self.forms(frame)
+        results = {name: self.diagnose(mode, data) for name, data in forms.items()}
+        reference = results["float"]
+        for name, result in results.items():
+            assert result.data_sha256 == reference.data_sha256, name
+            np.testing.assert_equal(result.mde, reference.mde, err_msg=name)
+            for label, cells in reference.power_results.items():
+                rates = [cell.rejection_rate for cell in result.power_results[label]]
+                np.testing.assert_equal(rates, [cell.rejection_rate for cell in cells], name)
+        if "run-end bool" in forms:
+            dense = quiet(reference.lock, "did", data=forms["float"], progress=False)
+            encoded = quiet(reference.lock, "did", data=forms["run-end bool"], progress=False)
+            assert encoded.to_dict() == dense.to_dict()
+
+    def test_missing_bool_value_is_refused(self, adopted_random):
+        frame, _ = adopted_random
+        flags = (frame["y"] > frame["y"].median()).astype("boolean")
+        flags.iloc[3] = pd.NA
+        with pytest.raises(ValueError, match="missing values"):
+            self.diagnose("adopted_random", frame.assign(y=flags))
+
+    def test_string_outcome_is_still_refused(self, adopted_random):
+        frame, _ = adopted_random
+        with pytest.raises(ValueError, match="must be numeric"):
+            self.diagnose("adopted_random", frame.assign(y=frame["y"].astype(str)))
