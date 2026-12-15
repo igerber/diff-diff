@@ -4041,6 +4041,16 @@ def _run_end_encoded(series, values_type=None, dictionary=False):
     return pd.Series(pd.arrays.ArrowExtensionArray(pa.chunked_array([encoded])), index=series.index)
 
 
+def _dictionary_encoded(series):
+    """``series`` as an Arrow dictionary-encoded column over its plain values."""
+    pa = pytest.importorskip("pyarrow")
+    codes, uniques = pd.factorize(series, sort=True)
+    encoded = pa.DictionaryArray.from_arrays(
+        pa.array(codes, pa.int32()), pa.array(np.asarray(uniques))
+    )
+    return pd.Series(pd.arrays.ArrowExtensionArray(pa.chunked_array([encoded])), index=series.index)
+
+
 class TestRunEndEncodedOutcome:
     """IC-01 covers a run-end-encoded Arrow outcome; Arrow cannot take its rows."""
 
@@ -4268,6 +4278,7 @@ class TestBoolOutcomeDiagnosis:
         }
         try:
             forms["run-end bool"] = frame.assign(y=_run_end_encoded(flags))
+            forms["dictionary bool"] = frame.assign(y=_dictionary_encoded(flags))
         except pytest.skip.Exception:
             pass
         return forms
@@ -4284,10 +4295,35 @@ class TestBoolOutcomeDiagnosis:
             for label, cells in reference.power_results.items():
                 rates = [cell.rejection_rate for cell in result.power_results[label]]
                 np.testing.assert_equal(rates, [cell.rejection_rate for cell in cells], name)
-        if "run-end bool" in forms:
-            dense = quiet(reference.lock, "did", data=forms["float"], progress=False)
-            encoded = quiet(reference.lock, "did", data=forms["run-end bool"], progress=False)
-            assert encoded.to_dict() == dense.to_dict()
+        dense = quiet(reference.lock, "did", data=forms["float"], progress=False)
+        for name in ("run-end bool", "dictionary bool"):
+            if name in forms:
+                encoded = quiet(reference.lock, "did", data=forms[name], progress=False)
+                assert encoded.to_dict() == dense.to_dict(), name
+
+    @pytest.mark.parametrize("mode", ["adopted_random", "adopted_declared"])
+    def test_other_forms_the_outcome_rule_accepts(self, request, mode):
+        """A dictionary-encoded integer and an object column of Fractions (IC-01)."""
+        from fractions import Fraction
+
+        frame, _ = request.getfixturevalue(mode)
+        counts = np.round(frame["y"].to_numpy() * 4).astype(np.int64)
+        reference = self.diagnose(mode, frame.assign(y=counts.astype(float)))
+        forms = {
+            "object Fraction": frame.assign(
+                y=pd.Series([Fraction(int(c), 1) for c in counts], index=frame.index, dtype=object)
+            )
+        }
+        try:
+            forms["dictionary int"] = frame.assign(
+                y=_dictionary_encoded(pd.Series(counts, index=frame.index))
+            )
+        except pytest.skip.Exception:
+            pass
+        for name, data in forms.items():
+            result = self.diagnose(mode, data)
+            assert result.data_sha256 == reference.data_sha256, name
+            np.testing.assert_equal(result.mde, reference.mde, err_msg=name)
 
     def test_missing_bool_value_is_refused(self, adopted_random):
         frame, _ = adopted_random
@@ -4296,7 +4332,8 @@ class TestBoolOutcomeDiagnosis:
         with pytest.raises(ValueError, match="missing values"):
             self.diagnose("adopted_random", frame.assign(y=flags))
 
-    def test_string_outcome_is_still_refused(self, adopted_random):
+    @pytest.mark.parametrize("form", ["str", "category"])
+    def test_non_numeric_outcome_is_still_refused(self, adopted_random, form):
         frame, _ = adopted_random
         with pytest.raises(ValueError, match="must be numeric"):
-            self.diagnose("adopted_random", frame.assign(y=frame["y"].astype(str)))
+            self.diagnose("adopted_random", frame.assign(y=frame["y"].astype(form)))

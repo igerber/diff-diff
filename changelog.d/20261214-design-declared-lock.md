@@ -4,10 +4,12 @@
   `treated_units=` and `n_pre=`.
   - With several estimators the chosen one is rerun alone, as with random
     placebo assignment, but only the random-units check can be redrawn: the
-    placebo dates are the panel's own history, so their rates (and the minimum
-    detectable effect, when the rerun passes) repeat the ones the estimator was
-    chosen on, unless the estimator's bootstrap is unseeded. A warning says so and quotes how much choosing on the same dates
-    overstated the chosen estimator's power in the library's simulations.
+    placebo dates are the panel's own history, so their rates repeat the ones
+    the estimator was chosen on when the placebo-date fits are reproducible
+    (the estimator's bootstrap, if any, is seeded), and so does the minimum
+    detectable effect when both runs report it (the rerun passed). A warning
+    says so and quotes how much choosing on the same dates overstated the
+    chosen estimator's power in the library's simulations.
   - The lock records the declared units, `n_pre`, one fingerprint per
     diagnosed period (`period_sha256`) and both size checks (`size_checks`).
   - `DesignLock.fit` fits the window each placebo fit used (`n_pre` periods
@@ -33,9 +35,11 @@
   diagnosed again.
 
 ### Changed
-- **`diagnose_design` accepts a `bool` outcome** (numpy, nullable, Arrow,
-  Sparse or run-end-encoded), read as 0/1 as estimators read it (input
-  contract IC-01); it used to refuse one as not numeric.
+- **`diagnose_design` reads the outcome by the library's outcome rule**
+  (input contract IC-01), so it accepts what estimators accept: a `bool`
+  outcome as 0/1, Arrow dictionary- or run-end-encoded outcomes, and `object`
+  columns of real numbers. It used to refuse any outcome pandas did not report
+  as a non-`bool` numeric dtype.
 - **`DESIGN_LOCK_SCHEMA_VERSION` is `"1.1"`.** The new lock fields are left out
   of the JSON when unset, so a lock of random placebo assignment has the same
   keys as before, and 1.0 lock files still load and verify.
@@ -58,6 +62,6 @@
   `DesignLock.reconcile` either: it is decoded before rows are taken, and only
   the rows used are checked.
 - **A design lock can no longer report `match` for a fit that left out
-  controls coded `NaN`**: `CallawaySantAnna` drops a unit whose cohort is
+  controls coded `NaN` in a numeric cohort column**: `CallawaySantAnna` drops a unit whose cohort is
   missing, so `DesignLock.fit` now refuses such a numeric cohort column and
   `DesignLock.reconcile` reports it as a deviation.

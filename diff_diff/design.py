@@ -2288,14 +2288,17 @@ def _outcome_as_float(column: pd.Series, name: str) -> np.ndarray:
 
 def _check_panel(panel: pd.DataFrame, outcome: str, unit: str, time: str) -> pd.DataFrame:
     """Validate outcomes and balance; return the panel sorted by (unit, time)."""
-    if pd.api.types.is_bool_dtype(panel[outcome]):
-        # A bool outcome is read as 0/1, as estimators read it (IC-01); a
-        # missing value becomes NaN and is refused below.
-        panel = panel.assign(
-            **{outcome: _outcome_to_float64(panel[outcome], owner="diagnose_design", name=outcome)}
-        )
-    if not pd.api.types.is_numeric_dtype(panel[outcome]):
-        raise ValueError(f"'{outcome}' must be numeric.")
+    # The outcome is read by the library's outcome rule (IC-01, IC-02), so the
+    # diagnosis accepts what estimators accept: bool as 0/1, Arrow dictionary
+    # or run-end encodings, object columns of real numbers. A missing value
+    # becomes NaN and is refused below.
+    column = panel[outcome]
+    if pd.api.types.is_bool_dtype(column) or not pd.api.types.is_numeric_dtype(column):
+        try:
+            values = _outcome_to_float64(column, owner="diagnose_design", name=outcome)
+        except TypeError as exc:
+            raise ValueError(f"'{outcome}' must be numeric: {exc}") from None
+        panel = panel.assign(**{outcome: values})
     if panel[outcome].isna().any():
         raise ValueError(f"'{outcome}' has missing values; diagnose_design needs a complete panel.")
     panel = panel.assign(**{outcome: _outcome_as_float(panel[outcome], outcome)})
