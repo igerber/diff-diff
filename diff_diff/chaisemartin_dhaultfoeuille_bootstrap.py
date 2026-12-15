@@ -694,9 +694,7 @@ class ChaisemartinDHaultfoeuilleBootstrapMixin:
                         delta_dev = delta_dev + w * es_devs[l_w]
                     finite_dev = delta_dev[np.isfinite(delta_dev)]
                     dev_sd = float(np.std(finite_dev, ddof=1)) if finite_dev.size > 1 else np.nan
-                    if _delta_horizon_ses_all_zero(pos, es_ses):
-                        delta_dev = None
-                    elif _delta_spread_cancels(dev_sd, pos, es_ses):
+                    if _delta_spread_cancels(dev_sd, pos, es_ses):
                         warnings.warn(_DELTA_CANCEL_WARNING, UserWarning, stacklevel=3)
                         delta_dev = None
                 if delta_dev is not None:

@@ -2475,6 +2475,41 @@ class TestCostBenefitDeltaEquation17:
         assert r.cost_benefit_delta is not None
         assert sum("Assumption 7" in str(w.message) for w in caught) == 1
 
+    def test_trends_linear_non_binary_bootstrap_clears_did_m(self, ci_params):
+        """Non-binary doses with trends_linear=True: the nested bootstrap's
+        DID_M statistics are a binary-only per-period contrast over the 0/1
+        switches, so they are NaN (they once reported a finite CI and
+        p-value labelled DID_M); on the same panel with binary doses they
+        stay finite."""
+        rng = np.random.default_rng(0)
+
+        def panel(dose_b):
+            rows = []
+            for g in range(30):
+                dose = 1 if g < 10 else (dose_b if g < 20 else 0)
+                for t in range(6):
+                    d = dose if t >= 3 else 0
+                    rows.append((g, t, d, 0.3 * t + 1.5 * d + rng.standard_normal()))
+            return pd.DataFrame(rows, columns=["group", "period", "treatment", "outcome"])
+
+        def fit(df_):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                return ChaisemartinDHaultfoeuille(
+                    twfe_diagnostic=False, n_bootstrap=ci_params.bootstrap(99), seed=1
+                ).fit(df_, L_max=2, trends_linear=True, **_DELTA_KW)
+
+        b = fit(panel(2)).bootstrap_results
+        assert b.overall_target == "DID_M"
+        assert_nan_inference(
+            dict(se=b.overall_se, t_stat=np.nan, p_value=b.overall_p_value, conf_int=b.overall_ci)
+        )
+        assert b.bootstrap_distribution is None
+        assert b.joiners_se is None and b.leavers_se is None
+        b = fit(panel(1)).bootstrap_results
+        assert b.overall_target == "DID_M"
+        assert np.isfinite(b.overall_se) and b.bootstrap_distribution is not None
+
     def test_nonpositive_pooled_denominator_nans_headline_only(self):
         """Joiners 0 -> 1 -> -3 and leavers 1 -> 0 -> 0 in equal numbers:
         the signed increments sum to 20 - 60 + 20 + 20 = 0, so the pooled

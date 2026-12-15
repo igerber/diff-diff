@@ -4178,6 +4178,21 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 placebo_p = float("nan")
                 placebo_ci = (float("nan"), float("nan"))
                 placebo_available = False
+                # The nested bootstrap's DID_M-family statistics are the
+                # same binary-only per-period contrasts (a partial contrast
+                # over the 0/1 switches): clear them. ``overall_*`` still
+                # describes DID_M only under trends_linear (no headline);
+                # otherwise it already holds DID_1 or delta.
+                if bootstrap_results is not None:
+                    if bootstrap_results.overall_target == "DID_M":
+                        bootstrap_results.overall_se = float("nan")
+                        bootstrap_results.overall_ci = (float("nan"), float("nan"))
+                        bootstrap_results.overall_p_value = float("nan")
+                        bootstrap_results.bootstrap_distribution = None
+                    for _side in ("joiners", "leavers"):
+                        setattr(bootstrap_results, f"{_side}_se", None)
+                        setattr(bootstrap_results, f"{_side}_ci", None)
+                        setattr(bootstrap_results, f"{_side}_p_value", None)
             # Suppress joiner/leaver decomposition for all L_max >= 1
             # (the decomposition is a per-period DID_M concept, not
             # applicable to the per-group DID_1 estimand)

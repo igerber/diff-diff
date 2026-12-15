@@ -55,8 +55,11 @@
     `bootstrap_distribution` describe `delta`, named by the new
     `bootstrap_results.overall_target` (`"DID_M"`, `"DID_1"` or `"delta"`);
     for the `DID_M` bootstrap on binary treatment, fit with `L_max=None`
-    (on non-binary fits `DID_M` is not defined; the `DID_1` bootstrap
-    inference is in `event_study_effects[1]`).
+    (the library computes `DID_M` only for binary treatment; on non-binary
+    fits the `DID_1` bootstrap inference is in `event_study_effects[1]`).
+    On non-binary fits with `trends_linear=True`, the nested bootstrap's
+    `DID_M` statistics and joiners/leavers fields are now NaN / `None`
+    instead of a per-period contrast over only the 0/1 switches.
   - `cost_benefit_delta` gains `total_dose` and `has_baseline_crossing`;
     its `weights` sum to 1 only when the average increment is 1.
     `delta_joiners` / `delta_leavers` are reported even when the pooled
