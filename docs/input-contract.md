@@ -79,3 +79,22 @@ every dtype. Rows are never dropped: the unit keeps its other dates and stays in
 population counts. Since this reading is the method rather than an approximation, it
 gives no dedicated IC-03 warning; its own warnings, such as those on pair support,
 still apply.
+
+`CallawaySantAnna` and `DMLDiD` read a missing outcome as unobserved. Without a survey
+design, a unit with no observed outcome in any period (with `panel=False`, a row whose
+outcome is missing) leaves the estimation sample, and the fit equals the same fit with
+those rows absent when every period keeps an observed outcome. The time axis is kept:
+a period with no observed outcome stays on the grid (the absent-row fit would drop
+it), the cells that need it are not estimated, and `DMLDiD`'s cross-fitting folds,
+which depend on the calendar, can differ from the absent-row fit's. The exception
+is `CallawaySantAnna(allow_unbalanced_panel=True)` when the rows with an observed
+outcome form an unbalanced panel: it drops every missing-outcome row, as R does, so
+such a period leaves the grid there. Under `base_period="universal"`, a cohort whose
+base period has no observed outcome is refused with `ValueError`. A unit observed in some periods keeps its rows and
+is left out of each cell that needs a missing outcome. The `CallawaySantAnna`
+jackknife standard errors can still differ from the absent-row fit's when a single
+cluster holds every observed outcome of some period: deleting that cluster drops the
+period from the absent-row refit, which then warns that a base period moved, but not
+from this one (`TODO.md`). Survey designs are not covered
+yet: their fits warn that the aggregated estimates and standard errors may be wrong
+(`TODO.md`, IC-03).

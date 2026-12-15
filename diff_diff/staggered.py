@@ -407,6 +407,41 @@ def select_base_period(
     return observed_sorted[idx - 1] if idx > 0 else None
 
 
+def check_universal_bases(
+    owner: str,
+    base_period: str,
+    anticipation: int,
+    groups: List,
+    observed_sorted: List,
+    observed_periods: set,
+) -> None:
+    """Refuse a universal base period that has no observed outcome.
+
+    Under ``base_period="universal"`` every cell of cohort ``g`` is measured
+    against one base period, the last period before ``g - anticipation``.
+    The time axis keeps a period with no observed outcome (input contract
+    IC-03), so that base can be a period with no data at all; no effect of
+    the cohort can then be measured against it, and its normalization cell
+    (ATT = 0 at the base) would enter the event study with the cohort's full
+    weight. Shared with ``DMLDiD``.
+    """
+    if base_period != "universal":
+        return
+    empty = []
+    for g in groups:
+        b = select_base_period(base_period, anticipation, g, g, observed_sorted)
+        if b is not None and b not in observed_periods:
+            empty.append(f"cohort {g} (base period {b})")
+    if empty:
+        raise ValueError(
+            f"{owner}(base_period='universal'): the universal base period of "
+            f"{', '.join(empty)} has no observed outcome, so the cohort's effects "
+            "cannot be measured against it. Use base_period='varying', or remove "
+            "that period or those cohorts from the data (docs/input-contract.md, "
+            "IC-03)."
+        )
+
+
 def valid_periods_for_group(
     base_period: str, anticipation: int, g: Any, time_periods: List, observed_sorted: List
 ) -> List:
@@ -1026,7 +1061,9 @@ class CallawaySantAnna(
         # Pivot outcome to wide format: rows = units, columns = time periods
         outcome_wide = df.pivot(index=unit, columns=time, values=outcome)
         # Reindex to ensure all units are present (handles unbalanced panels)
-        outcome_wide = outcome_wide.reindex(all_units)
+        # and the fit's full time axis (IC-03: a period with no observed outcome
+        # stays, with an all-NaN column)
+        outcome_wide = outcome_wide.reindex(index=all_units, columns=time_periods)
         outcome_matrix = outcome_wide.values  # Shape: (n_units, n_periods)
         period_to_col = {t: i for i, t in enumerate(outcome_wide.columns)}
 
@@ -2010,7 +2047,14 @@ class CallawaySantAnna(
             cross-sections (``panel=False``), each observation should
             have a unique unit ID — units do not repeat across periods.
         outcome : str
-            Name of outcome variable column.
+            Name of outcome variable column. Missing values are accepted and
+            treated as unobserved (input contract IC-03): without a survey
+            design, units with no observed outcome (rows, with
+            ``panel=False``) leave the sample, and a period with no observed
+            outcome stays on the time axis with its cells not estimated
+            (under ``base_period="universal"``, a cohort whose base is such a
+            period raises ``ValueError``). A partly observed unit is left out
+            of each cell that needs one of its missing outcomes.
         unit : str
             Name of unit identifier column.
         time : str
@@ -2088,21 +2132,31 @@ class CallawaySantAnna(
         if isinstance(data, pd.DataFrame) and outcome in data.columns:
             _n_missing = int(data[outcome].isna().sum())
             if _n_missing:
-                if not self.panel:
+                _what = "rows" if not self.panel else "units"
+                if survey_design is not None:
                     _route = (
-                        "with panel=False, a (group, time) cell that holds one is not "
-                        "estimated (its ATT(g,t) is NaN)"
+                        "each (group, time) cell leaves out the units (rows, with "
+                        "panel=False) whose outcome it needs and is missing. With a "
+                        "survey design, units (rows, with panel=False) with no observed "
+                        "outcome still count in the cohort masses and the unit counts, "
+                        "and with panel=False a cell that holds a missing outcome is not "
+                        "estimated, so the aggregated estimates and standard errors may "
+                        "be wrong (a known limitation)"
                     )
-                elif self.allow_unbalanced_panel:
+                elif self.panel and self.allow_unbalanced_panel:
                     _route = (
-                        "with allow_unbalanced_panel=True, if the rows with an observed "
+                        "units with no observed outcome are left out of the sample; with "
+                        "allow_unbalanced_panel=True, if the rows with an observed "
                         "outcome form an unbalanced panel, the other rows are dropped and "
                         "the fit uses the repeated-cross-section route; otherwise a unit "
                         "is left out of each (group, time) cell that needs one of them"
                     )
                 else:
-                    _route = (
-                        "a unit is left out of each (group, time) cell that needs one of " "them"
+                    _route = f"{_what} with no observed outcome are left out of the sample" + (
+                        ", and a unit is left out of each (group, time) cell that "
+                        "needs one of its missing outcomes"
+                        if self.panel
+                        else ""
                     )
                 warnings.warn(
                     f"CallawaySantAnna: outcome column '{outcome}' has {_n_missing} "
@@ -2285,6 +2339,36 @@ class CallawaySantAnna(
                     "Found duplicate unit IDs. If your data is a panel, use panel=True."
                 )
 
+        # IC-03 (docs/input-contract.md): without a survey design, units (rows,
+        # with panel=False) with no observed outcome leave the estimation sample
+        # here, before the cluster design is resolved, so cohorts, controls,
+        # masses and counts follow the observed units. The time axis is kept:
+        # ``_input_times`` holds every input period, converted once on the full
+        # column. ``_jackknife_data`` stays the caller's frame; each delete-one
+        # refit applies the same rule to its own input. The RC route of
+        # allow_unbalanced_panel=True has already dropped every missing-outcome
+        # row above, so the helper returns None there.
+        _input_times = None
+        _input_times_kept: Optional[np.ndarray] = None
+        _keep = None
+        _dropped_units = False
+        if survey_design is None:
+            _keep = _input_boundary.observed_rows(
+                data,
+                owner=type(self).__name__,
+                outcome=outcome,
+                unit=unit if self.panel else None,
+            )
+        if _keep is not None:
+            if time in data.columns:
+                # Converted before the drop, so a label that cannot be
+                # converted raises even when only a dropped row carries it.
+                _input_times = pd.to_numeric(data[time])
+            data = _input_boundary.take_rows(data, _keep, unit).reset_index(drop=True)
+            _dropped_units = True
+            if _input_times is not None:
+                _input_times_kept = _input_times.to_numpy()[_keep]
+
         # Normalize empty covariates list to None
         if covariates is not None and len(covariates) == 0:
             covariates = None
@@ -2459,8 +2543,13 @@ class CallawaySantAnna(
         # Create working copy
         df = data.copy()
 
-        # Ensure numeric types
-        df[time] = pd.to_numeric(df[time])
+        # Ensure numeric types. After an IC-03 drop the time column takes its
+        # values from the one conversion of the full input column, so the kept
+        # rows and the time axis below never come from two different conversions.
+        if _input_times_kept is not None:
+            df[time] = _input_times_kept
+        else:
+            df[time] = pd.to_numeric(df[time])
         df[first_treat] = pd.to_numeric(df[first_treat])
 
         # Standardize the first_treat column name for internal use
@@ -2481,8 +2570,14 @@ class CallawaySantAnna(
             )
         df.loc[_inf_mask, first_treat] = 0
 
-        # Identify groups and time periods
-        time_periods = sorted(df[time].unique())
+        # Identify groups and time periods. IC-03: the time axis is that of the
+        # input, so a period whose rows all left the sample stays on the grid and
+        # its cells are not estimated (the RC route of allow_unbalanced_panel=True
+        # drops such periods, as R does, and never sets ``_input_times``).
+        if _input_times is not None and not _route_as_rc:
+            time_periods = sorted(_input_times.unique())
+        else:
+            time_periods = sorted(df[time].unique())
         treatment_groups = sorted([g for g in df[first_treat].unique() if g > 0])
 
         if self.panel:
@@ -2504,8 +2599,14 @@ class CallawaySantAnna(
 
         if n_control_units == 0 and self.control_group == "never_treated":
             raise ValueError(
-                "No never-treated units found. Check 'first_treat' column. "
-                "Use control_group='not_yet_treated' if all units are eventually treated."
+                "No never-treated units found. Check 'first_treat' column"
+                + (
+                    " (units with no observed outcome are left out; see "
+                    "docs/input-contract.md, IC-03)"
+                    if _dropped_units
+                    else ""
+                )
+                + ". Use control_group='not_yet_treated' if all units are eventually treated."
             )
         if n_control_units == 0 and self.control_group == "not_yet_treated":
             # With not_yet_treated, controls are units not yet treated at each
@@ -2543,6 +2644,15 @@ class CallawaySantAnna(
                 time_periods,
                 treatment_groups,
                 resolved_survey=resolved_survey,
+            )
+        if self.base_period == "universal":
+            check_universal_bases(
+                type(self).__name__,
+                self.base_period,
+                self.anticipation,
+                treatment_groups,
+                precomputed["observed_sorted"],
+                set(df.loc[df[outcome].notna(), time].unique()),
             )
 
         # Recompute survey metadata from the unit-level resolved survey so
@@ -3018,8 +3128,10 @@ class CallawaySantAnna(
                 run_replicates,
             )
 
+            # The caller's frame after the IC-03 drop, before any recoding:
+            # row-aligned with the working copy, which this reads by position.
             _deletion_units = resolve_deletion_units(
-                _jackknife_data,
+                data,
                 unit,
                 user_cluster,
                 precomputed,
@@ -3032,7 +3144,7 @@ class CallawaySantAnna(
             # estimate, and it then counts.
             if len(_deletion_units.values) + len(_deletion_units.spare_values) < 2:
                 raise ValueError(_too_few_clusters_message(len(_deletion_units.values)))
-            jackknife_payload, _refit_warnings, _n_refits = run_replicates(
+            jackknife_payload, _refit_warnings, _n_refits, _rebased = run_replicates(
                 self,
                 _jackknife_data,
                 {
@@ -3046,6 +3158,7 @@ class CallawaySantAnna(
                 float(overall_att),
                 group_time_effects,
                 fixed_cohort_agg_weights(precomputed),
+                time_periods,
             )
             if jackknife_payload.n_replicates < 2:
                 raise ValueError(_too_few_clusters_message(jackknife_payload.n_replicates))
@@ -3058,6 +3171,7 @@ class CallawaySantAnna(
                 group_time_effects,
                 self.anticipation,
                 _n_refits,
+                _rebased,
             ):
                 warnings.warn(_message, UserWarning, stacklevel=2)
 
@@ -3156,7 +3270,7 @@ class CallawaySantAnna(
             conf_int=overall_ci,
             groups=treatment_groups,
             time_periods=time_periods,
-            n_obs=len(df),
+            n_obs=int(np.isfinite(df[outcome].to_numpy(dtype=np.float64)).sum()),
             n_treated_units=n_treated_units,
             n_control_units=n_control_units,
             alpha=self.alpha,

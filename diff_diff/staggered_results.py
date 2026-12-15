@@ -185,7 +185,7 @@ class CallawaySantAnnaResults(BaseResults, AggregationMixin):
     time_periods : list
         List of all time periods.
     n_obs : int
-        Total number of observations.
+        Number of rows with an observed (finite) outcome.
     n_treated_units : int
         Number of ever-treated units.
     n_control_units : int

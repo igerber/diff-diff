@@ -1398,9 +1398,10 @@ class TestEventStudySEWithWIF:
     def test_unbalanced_panel_bootstrap_uses_global_n(self, ci_params):
         """
         Bootstrap SEs should use global N (all panel units), not just units
-        appearing in influence functions. When some units have NaN outcomes
-        in all periods, they appear in precomputed['all_units'] but are
-        excluded from IFs, creating n_global > n_IF_units.
+        appearing in influence functions. Units observed in a single period
+        appear in precomputed['all_units'] but enter no cell (each needs two
+        periods), so they are excluded from IFs, creating n_global > n_IF_units.
+        (A unit with no observed outcome at all leaves the sample, IC-03.)
 
         Regression test for the bug where _run_multiplier_bootstrap() built
         the unit set from influence_func_info (local), causing pg = n_g / n_local
@@ -1412,10 +1413,11 @@ class TestEventStudySEWithWIF:
             n_units=100, n_periods=8, cohort_periods=[3, 5], treatment_effect=2.0, seed=42
         )
 
-        # Add extra never-treated units with NaN outcomes in all periods.
+        # Add extra never-treated units observed only in the first period.
         # These units will be in the panel (and precomputed['all_units'])
-        # but excluded from all IFs because NaN fails the validity check.
-        n_nan_units = 10
+        # but excluded from all IFs: no cell finds them observed at both its
+        # base period and t.
+        n_nan_units = 30
         max_unit = data["unit"].max()
         periods = sorted(data["period"].unique())
         nan_rows = []
@@ -1427,7 +1429,7 @@ class TestEventStudySEWithWIF:
                         "unit": uid,
                         "period": p,
                         "first_treat": 0,  # never-treated
-                        "outcome": np.nan,
+                        "outcome": 0.0 if p == periods[0] else np.nan,
                     }
                 )
         data_unbalanced = pd.concat([data, pd.DataFrame(nan_rows)], ignore_index=True)
@@ -1446,6 +1448,11 @@ class TestEventStudySEWithWIF:
             first_treat="first_treat",
         )
         es_a = es_dict(results_a)
+        # The one-period units stay in the sample (they have an observed outcome).
+        assert (
+            results_a.n_control_units
+            == data_unbalanced.loc[data_unbalanced["first_treat"] == 0, "unit"].nunique()
+        )
 
         # Bootstrap SEs (the fix under test; post-fit aggregation replays it)
         cs_boot = CallawaySantAnna(n_bootstrap=n_boot, seed=42, cband=False)
@@ -1477,6 +1484,19 @@ class TestEventStudySEWithWIF:
                 n_compared += 1
 
         assert n_compared > 0, "No event times had finite SEs for comparison"
+
+        # Units outside every influence function add nothing: both SEs equal the
+        # fit without them (the unit-indexed multiplier draws of the first units
+        # are unchanged, and the extra units' IF entries are zero).
+        for cs, res in ((cs_analytical, results_a), (cs_boot, results_b)):
+            ref = cs.fit(
+                data, outcome="outcome", unit="unit", time="period", first_treat="first_treat"
+            )
+            got, want = es_dict(res), es_dict(ref)
+            assert got.keys() == want.keys()
+            np.testing.assert_allclose(
+                [got[e]["se"] for e in got], [want[e]["se"] for e in got], rtol=1e-10
+            )
 
 
 class TestSimultaneousConfidenceBands:
