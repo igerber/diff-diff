@@ -111,10 +111,31 @@ class TestMethodologyWorkedExample:
         assert np.isnan(results.p_value)
         assert np.isnan(results.conf_int[0])
         assert np.isnan(results.conf_int[1])
-        # The degenerate-cohort warning fired
-        assert any(
-            "variance is unidentified" in str(wi.message) for wi in w
-        ), "Expected the degenerate-cohort warning to fire on the worked example"
+        # The degenerate-cohort warning fired, naming singleton cohorts
+        msgs = [str(wi.message) for wi in w if "variance is unidentified" in str(wi.message)]
+        assert msgs, "Expected the degenerate-cohort warning to fire on the worked example"
+        assert "forms its own" in msgs[0]
+
+    def test_zero_variance_with_cohort_peers_names_the_right_cause(self):
+        """Ten groups in two cohorts whose contributions are identical within
+        each cohort: the SE is NaN and the warning describes identical values
+        within cohorts, not singleton cohorts."""
+        rows = []
+        for g in range(10):
+            for t in (1, 2, 3):
+                d = int(g < 5 and t >= 2)
+                rows.append((g, t, d, float(g + t + 2 * d)))
+        data = pd.DataFrame(rows, columns=["group", "period", "treatment", "outcome"])
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            res = ChaisemartinDHaultfoeuille(placebo=False, twfe_diagnostic=False).fit(
+                data, outcome="outcome", unit="group", time="period", treatment="treatment"
+            )
+        assert res.att == pytest.approx(2.0)
+        assert np.isnan(res.se) and np.isnan(res.p_value)
+        msgs = [str(wi.message) for wi in w if "variance is unidentified" in str(wi.message)]
+        assert len(msgs) == 1
+        assert "identical within each" in msgs[0] and "forms its own" not in msgs[0]
 
     def test_per_period_decomposition_matches_hand_arithmetic(self, panel):
         est = ChaisemartinDHaultfoeuille()

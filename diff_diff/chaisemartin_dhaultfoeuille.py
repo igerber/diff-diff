@@ -2801,17 +2801,33 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         # the same degeneracy on this panel because it multiplies the
         # same all-zero centered IF by random weights.
         if np.isnan(overall_se) and n_groups_for_overall_var > 0 and N_S > 0:
+            if n_cohorts >= n_groups_for_overall_var:
+                _cause = (
+                    f"every variance-eligible group forms its own "
+                    f"(D_{{g,1}}, F_g, S_g) cohort "
+                    f"({n_groups_for_overall_var} groups across {n_cohorts} "
+                    f"cohorts), so the centered influence function vector is "
+                    f"identically zero"
+                )
+                _remedy = (
+                    " To get a non-degenerate analytical SE, include more "
+                    "groups so cohorts have peers (real-world panels "
+                    "typically have G >> K)."
+                )
+            else:
+                _cause = (
+                    f"the groups' influence function values are identical "
+                    f"within each (D_{{g,1}}, F_g, S_g) cohort "
+                    f"({n_groups_for_overall_var} groups across {n_cohorts} "
+                    f"cohorts), so the centered influence function vector is "
+                    f"zero (no variation left to estimate the variance from)"
+                )
+                _remedy = ""
             warnings.warn(
                 f"Cohort-recentered analytical variance is unidentified: "
-                f"every variance-eligible group forms its own "
-                f"(D_{{g,1}}, F_g, S_g) cohort "
-                f"({n_groups_for_overall_var} groups across {n_cohorts} "
-                f"cohorts), so the centered influence function vector is "
-                f"identically zero. The DID_M point estimate is still "
+                f"{_cause}. The DID_M point estimate is still "
                 f"valid; SE / t_stat / p_value / conf_int are NaN-"
-                f"consistent. To get a non-degenerate analytical SE, "
-                f"include more groups so cohorts have peers (real-world "
-                f"panels typically have G >> K). The bootstrap path "
+                f"consistent.{_remedy} The bootstrap path "
                 f"inherits the same degeneracy on this data.",
                 UserWarning,
                 stacklevel=2,
