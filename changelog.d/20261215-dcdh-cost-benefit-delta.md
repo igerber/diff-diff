@@ -57,7 +57,7 @@
   - When the delta's combined influence function is zero up to rounding
     (the horizons' scores cancel, or are themselves zero), the fit warns
     and the delta's inference is NaN instead of reporting a rounding-sized
-    SE, whatever the row order.
+    SE.
 - Survey fits whose cell allocator applies (PSU varying within groups, or
   replicate weights) now check for zero variance on the per-cell scores
   rather than the group totals, so a surface whose group totals are all
