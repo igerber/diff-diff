@@ -4962,7 +4962,9 @@ class DesignLock(Diagnostic):
         ``n_pre`` periods before the real adoption and the ``n_post``
         periods from it (by position among the sorted periods of ``data``),
         and warns when it leaves periods out. It raises ``ValueError`` when
-        ``data`` has several adoption periods or no treated unit, or when
+        ``data`` has several adoption periods or no treated unit, a missing
+        unit or period label, a ``treatment`` column that holds a value
+        other than 0 and 1 or varies within a unit, or when
         ``post`` holds a value other than 0 and 1, is never 1, or is not 0
         before its first 1 and 1 from then on. With fewer periods than the
         window, it keeps what exists, and the reconciliation reports the
@@ -5056,6 +5058,13 @@ class DesignLock(Diagnostic):
                 problem = _column_problem(data, column)
                 if problem is not None:
                     raise ValueError(f"Cannot find the locked window: {problem}.")
+        incomplete = [column for column in (self.unit, time) if data[column].isna().any()]
+        if incomplete:
+            # A row with no period label cannot be placed in the window; dropping
+            # it would move the window onto other periods without a word.
+            raise ValueError(
+                f"Cannot find the locked window: missing values in column(s) {incomplete}."
+            )
         # The labels as the diagnosis used them (half-precision units widened,
         # unsigned periods held as int64) and columns in native byte order, so
         # rows can be taken; the estimator is fitted on these too.
@@ -5076,6 +5085,12 @@ class DesignLock(Diagnostic):
             adoption = int(np.sum(periods < cohorts[0]))
         else:
             assert treatment is not None and post is not None
+            # The estimator multiplies the raw codes (TwoWayFixedEffects forms
+            # treatment x post), so a code other than 0/1 changes the estimate.
+            if not data[treatment].isin([0, 1]).all():
+                raise ValueError(f"'{treatment}' must hold only 0 and 1.")
+            if (data.groupby(self.unit)[treatment].nunique(dropna=False) > 1).any():
+                raise ValueError(f"'{treatment}' varies within a unit.")
             if not (data.groupby(self.unit)[treatment].first() == 1).any():
                 raise ValueError(f"data has no treated unit ('{treatment}' == 1).")
             if not data[post].isin([0, 1]).all():
@@ -5187,7 +5202,9 @@ class DesignLock(Diagnostic):
         periods' fingerprints, not the lock's ``data_sha256``. Those periods
         must be consecutive periods of the diagnosed panel (a gap deviates);
         with none, the check is not run. Whether a ``post`` column passed
-        here is 0 before its first 1 and 1 after is not checked.
+        here is 0 before its first 1 and 1 after is not checked. A
+        ``treatment`` column with a value other than 0 and 1 deviates (an
+        estimator multiplies the raw codes).
         """
         return self._reconcile(
             estimator,
@@ -5522,6 +5539,8 @@ def _realized_design(
         problem = _column_problem(data, treatment)
         if problem is not None:
             problems["n_treated"] = problems["n_cohorts"] = problem
+        elif not data[treatment].isin([0, 1]).all():
+            problems["n_treated"] = problems["n_cohorts"] = "holds values other than 0 and 1"
         elif (data.groupby(unit)[treatment].nunique(dropna=False) > 1).any():
             problems["n_treated"] = problems["n_cohorts"] = "varies within unit"
         else:

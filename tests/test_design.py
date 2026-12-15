@@ -3850,6 +3850,44 @@ class TestDeclaredLockLabelsAndOutcomes:
         with pytest.raises(ValueError, match="'post' must hold only 0 and 1"):
             lock.fit(frame, treatment="treated", post="post")
 
+    def test_treatment_must_be_binary(self, declared_did_lock):
+        """TwoWayFixedEffects multiplies the raw codes: controls coded 2 would
+        flip the estimate while the treated set still looks right."""
+        panel, lock = declared_did_lock
+        frame = declared_frame(panel)
+        frame.loc[frame["treated"] == 0, "treated"] = 2
+        with pytest.raises(ValueError, match="'treated' must hold only 0 and 1"):
+            lock.fit(frame, treatment="treated", post="post")
+        checks = lock.reconcile(
+            lock.to_estimator(),
+            outcome="y",
+            unit="unit",
+            time="period",
+            treatment="treated",
+            post="post",
+            data=frame,
+        ).checks
+        rows = {c["item"]: c for c in checks}
+        for item in ("n_treated", "treated_units"):
+            assert rows[item]["status"] == "deviates", item
+        varying = declared_frame(panel)
+        first = varying["unit"] == varying["unit"].iloc[0]
+        varying.loc[first & (varying["period"] == 2), "treated"] = (
+            1 - varying.loc[first & (varying["period"] == 2), "treated"]
+        )
+        with pytest.raises(ValueError, match="'treated' varies within a unit"):
+            lock.fit(varying, treatment="treated", post="post")
+
+    def test_missing_period_labels_are_refused(self, declared_cs, declared_cs_lock):
+        """Dropping rows with no period label would move the window onto
+        other periods (period 38 in place of 41) without a word."""
+        panel, _ = declared_cs
+        frame = declared_frame(panel)
+        frame["period"] = frame["period"].astype(float)
+        frame.loc[frame["period"] == 41, "period"] = np.nan
+        with pytest.raises(ValueError, match=r"missing values in column\(s\) \['period'\]"):
+            declared_cs_lock.fit(frame, first_treat="g")
+
 
 class TestFingerprintOutcomeRule:
     """The fingerprint reads the outcome by the library's rule (IC-01 to IC-03)."""

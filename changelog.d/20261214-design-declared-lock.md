@@ -67,3 +67,10 @@
   controls coded `NaN` in a numeric cohort column**: `CallawaySantAnna` drops a unit whose cohort is
   missing, so `DesignLock.fit` now refuses such a numeric cohort column and
   `DesignLock.reconcile` reports it as a deviation.
+- **A design lock can no longer report `match` for a treatment column coded
+  other than 0/1**: `TwoWayFixedEffects` multiplies the raw codes, so controls
+  coded `2` change the estimate while the treated set looks right.
+  `DesignLock.reconcile` now reports such a column as a deviation, and
+  `DesignLock.fit` refuses it, a treatment that varies within a unit, and
+  rows with a missing unit or period label (which would otherwise move the
+  locked window onto other periods).
