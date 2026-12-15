@@ -15,7 +15,7 @@ matplotlib layer on the result.
 Parity target: ``rdplot()`` in the CRAN rdrobust 4.0.0 sources (rdplot.R; the
 line references in comments below point there). All numerical outputs -
 ``J``/``J_IMSE``/``J_MV``, the implied scale and WIMSE weights, bin means,
-per-bin CIs, and the global-fit coefficients/curves - are golden-tested
+per-bin CIs, and the global-fit coefficients/curves - are tested
 against R output on the vendored Senate dataset and simulated designs.
 
 Notes on scope (documented seams, mirroring :class:`RegressionDiscontinuity`):

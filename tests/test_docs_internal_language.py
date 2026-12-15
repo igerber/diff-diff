@@ -195,6 +195,31 @@ class TestPatterns:
     def test_quiet(self, text):
         assert find_internal_language(text) == []
 
+    @pytest.mark.parametrize(
+        "text, label",
+        [
+            ("the default preserves backcompat", "compatibility narration"),
+            ("bit-exact back-compat with earlier fits", "compatibility narration"),
+            ("(post-2026-05-15: per-path parity)", "dated milestone tag"),
+        ],
+    )
+    def test_fires_on_its_own(self, text, label):
+        # Only this pattern matches, so the fixture proves it works by itself.
+        hits = find_internal_language(text)
+        assert hits and all(label in hit for hit in hits), hits
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "backward compatible with pandas 1.x; compatibility layer",
+            "observations dated 2026-05-15 or later; post-treatment periods",
+            "the post-2020 sample",
+            "the post-2026-05-15 sample",
+        ],
+    )
+    def test_new_patterns_quiet(self, text):
+        assert find_internal_language(text) == []
+
 
 class TestWorkflowPins:
     """``docs/**``-only diffs trigger only docs-tests.yml (rust-test.yml fires on

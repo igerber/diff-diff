@@ -941,10 +941,12 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             Outcome variable column name.
         unit : str
             Unit identifier column name (the R ``DIDmultiplegt`` "group").
-            Treatment must be constant within each ``(unit, time)`` cell
-            after aggregation; ``ValueError`` is raised if any cell has
-            fractional treatment after grouping (within-cell-varying
-            treatment indicates a fuzzy design, which is not supported).
+            Treatment must be constant within each ``(unit, time)`` cell;
+            ``ValueError`` is raised when treatment values differ within a
+            cell after grouping (a fuzzy design, which is not supported).
+            Rows with zero survey weight are excluded before this check.
+            A constant non-binary dose (e.g. ``0.5``) is allowed; see
+            ``treatment``.
         time : str
             Time period column name. Must be sortable.
         treatment : str
@@ -989,8 +991,8 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             Per-horizon OLS regressions are computed for forward
             horizons (1..L_max), and ALSO for backward (placebo)
             horizons (-1..-L_max) when ``placebo=True`` is set
-            (post-2026-05-15: per-path placebo predict_het R-parity
-            against ``did_multiplegt_dyn(by_path, predict_het, placebo)``).
+            (per-path placebo heterogeneity matches R
+            ``did_multiplegt_dyn(by_path, predict_het, placebo)``).
             Joint Wald F-test across rows is NOT computed
             (per-horizon inference only). Cannot be combined with
             ``covariates``, ``trends_linear``, or ``trends_nonparam``.
@@ -1001,8 +1003,8 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             (positive AND negative-horizon rows populated when
             ``placebo=True``). Under ``survey_design``, backward-
             horizon (placebo) heterogeneity is NOT computed (the pre-
-            period Binder TSL cell allocator is deferred to a follow-
-            up methodology PR); a ``UserWarning`` fires at fit-time
+            period Binder TSL cell allocator is not derived); a
+            ``UserWarning`` fires at fit-time
             and forward-horizon heterogeneity continues to compute
             normally.
         design2 : bool, default=False

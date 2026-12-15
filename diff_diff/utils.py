@@ -230,9 +230,8 @@ def build_fe_dummy_blocks(
     Single shared implementation of the ``pd.get_dummies(col, prefix=...,
     drop_first=True)`` design-build used by ``DifferenceInDifferences`` and
     the event-study core (``fixed_effects=``) and the ``TwoWayFixedEffects``
-    HC2/HC2-BM full-dummy path — previously three inline copies whose FE
-    naming / dtype / column-order conventions could drift independently.
-    Names match :func:`fe_dummy_names` (the reserved-name collision guard)
+    HC2/HC2-BM full-dummy path, so FE naming, dtype and column order are
+    the same on every path. Names match :func:`fe_dummy_names` (the reserved-name collision guard)
     exactly; values are the dense ``float64`` dummy matrix per FE, in
     ``get_dummies`` column order.
 
