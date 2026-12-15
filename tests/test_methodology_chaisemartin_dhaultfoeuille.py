@@ -137,6 +137,34 @@ class TestMethodologyWorkedExample:
         assert len(msgs) == 1
         assert "identical within each" in msgs[0] and "forms its own" not in msgs[0]
 
+    def test_zero_variance_warning_silent_when_survey_removes_every_stratum(self):
+        """A NaN SE from a survey design whose strata are all removed
+        (one PSU each, lonely_psu='remove') is explained by the survey
+        warnings; the cohort zero-variance warning does not fire, since
+        the centered scores are not zero."""
+        from diff_diff import SurveyDesign
+        from diff_diff.prep_dgp import generate_reversible_did_data
+
+        data = generate_reversible_did_data(
+            n_groups=21, n_periods=6, pattern="single_switch", seed=3
+        ).assign(pw=1.0)
+        data["stratum"] = data["group"]
+        data["psu"] = data["group"]
+        design = SurveyDesign(weights="pw", strata="stratum", psu="psu", lonely_psu="remove")
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            res = ChaisemartinDHaultfoeuille(placebo=False, twfe_diagnostic=False).fit(
+                data,
+                outcome="outcome",
+                unit="group",
+                time="period",
+                treatment="treatment",
+                survey_design=design,
+            )
+        assert np.isnan(res.se)
+        assert any("lonely_psu" in str(wi.message) for wi in w)
+        assert not any("variance is unidentified" in str(wi.message) for wi in w)
+
     def test_per_period_decomposition_matches_hand_arithmetic(self, panel):
         est = ChaisemartinDHaultfoeuille()
         results = est.fit(

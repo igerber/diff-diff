@@ -2800,7 +2800,13 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         # data" or 0.0 for infinite precision. The bootstrap path inherits
         # the same degeneracy on this panel because it multiplies the
         # same all-zero centered IF by random weights.
-        if np.isnan(overall_se) and n_groups_for_overall_var > 0 and N_S > 0:
+        # Only when the centered scores themselves are zero: a NaN SE from
+        # another cause (e.g. a survey design whose strata were all removed)
+        # is explained by that path's own warning.
+        _scores_zero = not np.any(U_centered_overall) and (
+            U_centered_pp_overall is None or not np.any(U_centered_pp_overall)
+        )
+        if np.isnan(overall_se) and n_groups_for_overall_var > 0 and N_S > 0 and _scores_zero:
             if n_cohorts >= n_groups_for_overall_var:
                 _cause = (
                     f"every variance-eligible group forms its own "

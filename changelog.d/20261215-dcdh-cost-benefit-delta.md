@@ -32,7 +32,9 @@
   narrow (95% coverage about 0.70 in a simulation where the covariates
   shift after adoption).
 - The `DID_M` zero-variance warning no longer blames singleton cohorts when
-  the cohorts have several groups whose contributions are identical.
+  the cohorts have several groups whose contributions are identical, and
+  no longer fires when the SE is NaN for another reason (a survey design
+  whose strata were all removed).
 
 ### Documentation
 - `ChaisemartinDHaultfoeuille` with `covariates`: the Methodology Registry
