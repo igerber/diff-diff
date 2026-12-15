@@ -31,7 +31,8 @@
   `[1.35, -0.45, -0.45, -0.45, 1.5] x 1e154` on replicate strata
   `[0, 0, 1, 1, 2]`: variance `1.215e308` instead of `inf`). This covers the
   sum once the replicate estimates and their centred deviations are finite;
-  forming those can still overflow. Other results are unchanged up to
+  forming those is ordinary `float64` arithmetic, which can still overflow or
+  lose precision. Other results are unchanged up to
   floating-point rounding.
 - **BRR, Fay and SDR ignore custom replicate scales for centering too**: these
   methods warn that custom `replicate_rscales` are ignored (fixed scaling), but
@@ -42,11 +43,11 @@
   unchanged.
 
 ### Documentation
-- **Numerical range convention**: the methodology registry now states the range
-  in which results are guaranteed for every estimator: the inputs (outcomes,
+- **Numerical range guidance**: the methodology registry now gives
+  floating-point range guidance for every estimator: keep the inputs (outcomes,
   covariates, weights, survey scales) and the quantities a method forms from
   them (weight ratios, replicate estimates and their deviations, point
   estimates and standard errors) of magnitude between about `1e-150` and
   `1e150` (roughly the square root of the `float64` range, where second moments
-  stay representable). Data outside it is still accepted, but its results are
-  not guaranteed.
+  stay representable). It is not an accuracy guarantee: ordinary `float64`
+  rounding still applies within it. Data outside it is still accepted.

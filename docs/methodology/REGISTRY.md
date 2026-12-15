@@ -75,22 +75,23 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
   ratio are not.
   Nonlinear fits (`WooldridgeDiD` with a Poisson or logit link) are excluded. Known
   breaches (absolute solver, bisection and demeaning tolerances) are tracked in `TODO.md`.
-- **Convention: range of the inputs.** Results are guaranteed while the inputs
-  (outcomes, covariates, weights, survey scales such as `replicate_scale` and
-  `replicate_rscales`) and the quantities a method forms from them (ratios of weights,
-  such as a replicate weight to its full-sample weight or the largest weight to the
-  smallest; replicate estimates and their deviations from the centre; point estimates and
-  standard errors) are all of magnitude between about `1e-150` and `1e150` (or exactly
-  zero), roughly the square root of the `float64` range. Bounding the inputs alone is not
-  enough: weights of `2^490` and `2^-490` are each in range, but their ratio (`2^980`) is
-  not. Variances, sums of squares and cross-products are second moments, and outside that
-  range they need not be representable, so a fit there can return an infinite, zero or NaN
-  standard error. Such
-  data is accepted (`docs/input-contract.md` governs acceptance), but its results are
-  outside this guarantee. The bound leaves more than 100 orders of magnitude above any
-  quantity met in practice (world GDP in dollars is about `1e14`), and some computations
-  hold beyond it (replicate variance, for instance); those are extras, not part of the
-  guarantee.
+- **Convention: range of the inputs.** Keep the inputs (outcomes, covariates, weights,
+  survey scales such as `replicate_scale` and `replicate_rscales`) and the quantities a
+  method forms from them (ratios of weights, such as a replicate weight to its
+  full-sample weight or the largest weight to the smallest; replicate estimates and their
+  deviations from the centre; point estimates and standard errors) of magnitude between
+  about `1e-150` and `1e150` (or exactly zero), roughly the square root of the `float64`
+  range. This is floating-point range guidance, not an accuracy guarantee. Within it,
+  variances, sums of squares and cross-products (second moments) stay representable;
+  outside it they need not, so a fit there can return an infinite, zero or NaN standard
+  error. Bounding the inputs alone is not enough: weights of `2^490` and `2^-490` are each
+  in range, but their ratio (`2^980`) is not. Staying in range does not remove ordinary
+  `float64` rounding: a sum of terms that differ by many orders of magnitude loses the
+  small ones (the mean of replicate estimates `2^60`, `1`, `-2^60` and `0` comes out as
+  `0`, not `0.25`). Data outside the range is accepted (`docs/input-contract.md` governs
+  acceptance). The range leaves more than 100 orders of magnitude above any quantity met
+  in practice (world GDP in dollars is about `1e14`), and some computations hold beyond
+  it (the replicate variance sum, for instance).
 - **Known limitation (tracked in `TODO.md`): level of the outcome.** For linear
   estimators, adding a constant to the outcome should leave point estimates and standard
   errors unchanged. Precision is lost as `abs(mean(y)) / sd(y)` grows, and nothing warns
@@ -8663,13 +8664,14 @@ variance from the distribution of replicate estimates.
   cross-product, and the powers of two are restored last. A variance that is
   representable in `float64` therefore does not overflow or underflow in an
   intermediate product, square or partial sum. This goes beyond the
-  library-wide range convention ("Numerical conventions (all estimators)",
-  range of the inputs) and is not part of its guarantee. It covers only the
-  accumulation once finite centred deviations exist: the replicate estimates
-  (for the influence-function route, sums of weight ratio times score), their
-  centre and the deviations are formed in ordinary `float64` and can still
-  overflow, and an off-diagonal covariance negligible next to the product of
-  its columns' largest deviations can round to zero.
+  library-wide range guidance ("Numerical conventions (all estimators)",
+  range of the inputs). It covers only the accumulation once finite centred
+  deviations exist: the replicate estimates (for the influence-function
+  route, sums of weight ratio times score), their centre and the deviations
+  are formed in ordinary `float64`, so they can still overflow and carry its
+  rounding (a centre taken over estimates that differ by many orders of
+  magnitude loses the small ones), and an off-diagonal covariance negligible
+  next to the product of its columns' largest deviations can round to zero.
 - **Note:** When no valid replicate has a positive scale (JK1/JKn), the
   centre falls back to the mean of all valid replicates, so the variance is
   0 under JKn (NaN inference) given at least two finite replicate estimates.
