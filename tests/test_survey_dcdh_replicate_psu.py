@@ -1241,6 +1241,40 @@ class TestInvariants:
                     )
                 assert sum(msg in str(w.message) for w in caught) == 1, combined
 
+    def test_group_constant_replicate_factors_on_cancelling_totals_give_nan(self):
+        """Horizons that cancel within each group's total, with Fay factors
+        constant within groups: every replicate contrast is zero in exact
+        arithmetic, so the delta SE is NaN with one warning in every row
+        order (one order once reported SE ~1e-17 and p ~1e-102)."""
+        rows = []
+        for i, u in enumerate([-2.0, -1.0, 0.0, 1.0, 2.0]):
+            rows += [(i, 1, 0, 0.0), (i, 2, 1, 2 + u), (i, 3, 1, 3 - u)]
+            rows += [(10 + i, 1, 0, 0.0), (10 + i, 2, 0, u), (10 + i, 3, 0, -u)]
+        base = pd.DataFrame(rows, columns=["group", "period", "treatment", "outcome"])
+        base["pw"] = 1.0
+        rng = np.random.default_rng(0)
+        factors = {g: rng.choice([0.3, 1.7], 8) for g in sorted(base["group"].unique())}
+        for r in range(8):
+            base[f"rep{r}"] = [factors[g][r] for g in base["group"]]
+        design = SurveyDesign(
+            weights="pw", replicate_weights=_rep_cols(8), replicate_method="Fay", fay_rho=0.3
+        )
+        for order in range(4):
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                res = ChaisemartinDHaultfoeuille(placebo=False).fit(
+                    base.sample(frac=1, random_state=order),
+                    outcome="outcome",
+                    unit="group",
+                    time="period",
+                    treatment="treatment",
+                    L_max=2,
+                    survey_design=design,
+                )
+            assert np.isnan(res.se) and np.isnan(res.p_value)
+            assert all(e["se"] > 0.1 for e in res.event_study_effects.values())
+            assert sum("zero up to rounding" in str(w.message) for w in caught) == 1
+
     def test_heterogeneity_late_nvalid_propagates_to_all_surfaces(
         self,
         base_panel,

@@ -72,11 +72,11 @@ __all__ = ["ChaisemartinDHaultfoeuilleBootstrapMixin"]
 _DELTA_CANCEL_RTOL = 1e-7
 
 _DELTA_CANCEL_WARNING = (
-    "The cost-benefit delta's horizon influence functions cancel (its "
-    "combined score is zero up to rounding), so the variance of delta is "
-    "not identified on this sample: its SE, t-statistic, p-value and "
-    "confidence interval are NaN. The per-horizon results in "
-    "event_study_effects are unaffected."
+    "The cost-benefit delta's combined influence function is zero up to "
+    "rounding (the horizons' scores cancel, or are themselves zero), so the "
+    "variance of delta is not identified on this sample: its SE, "
+    "t-statistic, p-value and confidence interval are NaN. The per-horizon "
+    "results in event_study_effects are reported as computed."
 )
 
 

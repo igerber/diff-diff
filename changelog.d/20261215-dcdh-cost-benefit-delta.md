@@ -54,9 +54,10 @@
     back past its baseline.
   - On replicate-weight fits the delta's valid-replicate count joins the
     survey df minimum.
-  - When the horizons' influence functions cancel (the delta's SE is zero
-    up to rounding), the fit warns and the delta's inference is NaN
-    instead of reporting a rounding-sized SE.
+  - When the delta's combined influence function is zero up to rounding
+    (the horizons' scores cancel, or are themselves zero), the fit warns
+    and the delta's inference is NaN instead of reporting a rounding-sized
+    SE, whatever the row order.
 - Survey fits whose cell allocator applies (PSU varying within groups, or
   replicate weights) now check for zero variance on the per-cell scores
   rather than the group totals, so a surface whose group totals are all

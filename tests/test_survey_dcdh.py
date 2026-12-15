@@ -744,7 +744,9 @@ class TestSurveyDeltaInference:
         assert h_se[0] > 0 and h_se[1] > 0 and h_se[2] == 0.0
         assert r.att == pytest.approx(10 / 3)
         assert_nan_inference(dict(se=r.se, t_stat=r.t_stat, p_value=r.p_value, conf_int=r.conf_int))
-        assert sum("influence functions cancel" in str(w.message) for w in caught) == 1
+        assert (
+            sum("combined influence function is zero up to" in str(w.message) for w in caught) == 1
+        )
 
 
 # ── Test: Survey + controls (DID^X) ─────────────────────────────────
@@ -1340,9 +1342,12 @@ class TestSurveyWithinGroupValidation:
         df_ = base_data.copy()
         df_["pw"] = 1.0
         df_["stratum"] = 0
-        # PSU varies within each group (alternates by period). Still
-        # constant within each (g, t) cell because one obs per cell.
-        df_["psu"] = df_["period"] % 2
+        # PSU varies within each group (alternates by period, within five
+        # group blocks). Still constant within each (g, t) cell because one
+        # obs per cell. (PSU = period parity alone would make every PSU a
+        # union of whole periods; cohort centering zeroes each period's
+        # column, so that design has zero variance.)
+        df_["psu"] = (df_["group"] % 5) * 2 + df_["period"] % 2
         sd = SurveyDesign(weights="pw", strata="stratum", psu="psu")
         result = ChaisemartinDHaultfoeuille(seed=1).fit(
             df_,

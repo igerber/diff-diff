@@ -2249,6 +2249,9 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         # Cohort-recentered per-group horizon IFs (keyed by horizon),
         # reused by the cost-benefit delta SE.
         _mh_centered_cache: Dict[int, np.ndarray] = {}
+        # Raw (pre-centering) eligible scores, the size of the contributions
+        # the delta's variance sums (its rounding floor).
+        _mh_raw_cache: Dict[int, np.ndarray] = {}
 
         if L_max is not None and L_max >= 1:
             multi_horizon_dids = _compute_multi_horizon_dids(
@@ -2363,6 +2366,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 cid_elig = cid_l[eligible_mask_var]
                 U_centered_l = _cohort_recenter(U_l_elig, cid_elig)
                 _mh_centered_cache[l_h] = U_centered_l
+                _mh_raw_cache[l_h] = U_l_elig
                 # Only build the cell-level attribution when the IF
                 # helper actually produced a per-period tensor (i.e.,
                 # a survey design is present). Otherwise the plug-in
@@ -3720,11 +3724,25 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 effective_overall_ci = (float("nan"), float("nan"))
             else:
                 effective_overall_att = delta_val
+                # Rounding floor: an SE at or below 1e-10 of the size of the
+                # raw contributions the variance sums is rounding residue of
+                # a variance that is zero in exact arithmetic (every horizon
+                # score zero, or the horizons cancel), whatever the row order.
+                delta_floor = _DELTA_ROUNDING_RTOL * _delta_raw_scale(
+                    cost_benefit_result.get("weights", {}), multi_horizon_dids, _mh_raw_cache
+                )
                 if bootstrap_results is not None and bootstrap_results.overall_target == "delta":
                     # Bootstrap contract: bootstrap SE with percentile CI and
                     # p-value; SE-derived t. A non-finite bootstrap SE NaNs
                     # the whole tuple (no fallback to analytical).
                     b_se = bootstrap_results.overall_se
+                    if np.isfinite(b_se) and b_se <= delta_floor:
+                        warnings.warn(_DELTA_CANCEL_WARNING, UserWarning, stacklevel=2)
+                        bootstrap_results.overall_se = float("nan")
+                        bootstrap_results.overall_ci = (float("nan"), float("nan"))
+                        bootstrap_results.overall_p_value = float("nan")
+                        bootstrap_results.bootstrap_distribution = None
+                        b_se = float("nan")
                     if np.isfinite(b_se):
                         effective_overall_se = float(b_se)
                         effective_overall_p = bootstrap_results.overall_p_value
@@ -3743,6 +3761,9 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                     # the delta itself; NaN when any positive-weight
                     # horizon's SE is NaN (no partial aggregation).
                     delta_se = cost_benefit_se_analytical
+                    if np.isfinite(delta_se) and delta_se <= delta_floor:
+                        warnings.warn(_DELTA_CANCEL_WARNING, UserWarning, stacklevel=2)
+                        delta_se = float("nan")
                     effective_overall_se = delta_se
                     effective_overall_t, effective_overall_p, effective_overall_ci = safe_inference(
                         delta_val,
@@ -8069,6 +8090,37 @@ def _plugin_se(U_centered: np.ndarray, divisor: int) -> float:
     if not np.isfinite(sigma_hat_sq) or sigma_hat_sq < 0:
         return float("nan")
     return float(np.sqrt(sigma_hat_sq) / np.sqrt(divisor))
+
+
+_DELTA_ROUNDING_RTOL = 1e-10
+
+
+def _delta_raw_scale(
+    weights: Dict[int, float],
+    multi_horizon_dids: Optional[Dict[int, Dict[str, Any]]],
+    raw: Dict[int, np.ndarray],
+) -> float:
+    """Size of the raw (pre-centering) contributions the delta's variance sums.
+
+    ``sqrt(sum_g (sum_{w_l > 0} (w_l / N_l) * |U_raw_l[g]|)^2)``: double-
+    precision sums leave residue around ``1e-16`` of this, so an SE far
+    below it is rounding of an exactly zero variance. ``0.0`` when nothing
+    is available (no floor).
+    """
+    if not multi_horizon_dids:
+        return 0.0
+    total: Optional[np.ndarray] = None
+    for l_w, w in weights.items():
+        if w <= 0 or l_w not in raw or l_w not in multi_horizon_dids:
+            continue
+        n_l = multi_horizon_dids[l_w].get("N_l", 0)
+        if not n_l:
+            continue
+        term = (w / n_l) * np.abs(np.asarray(raw[l_w], dtype=np.float64))
+        total = term if total is None else total + term
+    if total is None:
+        return 0.0
+    return float(np.sqrt(np.sum(total**2)))
 
 
 def _cost_benefit_delta_se(

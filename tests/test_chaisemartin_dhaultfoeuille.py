@@ -1900,6 +1900,12 @@ class TestMultiHorizon:
         legacy_cb = {k: v for k, v in r_delta.cost_benefit_delta.items() if k != "total_dose"}
         r_legacy = dataclasses.replace(r_delta, cost_benefit_delta=legacy_cb)
         assert "omits" in r_legacy.summary() and "cross-horizon" in r_legacy.summary()
+        # The report describes the stored legacy value in its own units.
+        from diff_diff._reporting_helpers import describe_target_parameter
+
+        legacy_def = describe_target_parameter(r_legacy)["definition"]
+        assert "dose-share weights" in legacy_def and "before the Equation 17" in legacy_def
+        assert "Lemma 4 weights" in describe_target_parameter(r_delta)["definition"]
         r_legacy_boot = dataclasses.replace(
             r_delta_boot,
             cost_benefit_delta=legacy_cb,
@@ -2680,11 +2686,44 @@ class TestCostBenefitDeltaEquation17:
                 dict(se=r.se, t_stat=r.t_stat, p_value=r.p_value, conf_int=r.conf_int)
             )
             msgs = [
-                str(w.message) for w in caught if "influence functions cancel" in str(w.message)
+                str(w.message)
+                for w in caught
+                if "combined influence function is zero up to" in str(w.message)
             ]
             assert len(msgs) == 1, (n_boot, msgs)
             if n_boot:
                 assert r.bootstrap_results.overall_target == "delta"
+                assert r.bootstrap_results.bootstrap_distribution is None
+
+
+def test_rounding_level_delta_se_is_nan_in_every_row_order(ci_params):
+    """Every score is zero in exact arithmetic (outcomes additive in group
+    and period, a constant effect), so the horizon SEs and the delta SE are
+    rounding residue. The delta's inference is NaN with one warning on both
+    routes and in every row order (it once reported p = 0 / 0.005)."""
+    rows = []
+    for g in range(21):
+        first = 3 if g < 7 else (5 if g < 14 else None)
+        for t in range(1, 7):
+            d = 1 if (first is not None and t >= first) else 0
+            rows.append((g, t, d, 0.1 * (g + 0.5 * t + 2 * d)))
+    base = pd.DataFrame(rows, columns=["group", "period", "treatment", "outcome"])
+    for order in (0, 1):
+        data = base.sample(frac=1, random_state=order)
+        for n_boot in (0, ci_params.bootstrap(199)):
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                r = ChaisemartinDHaultfoeuille(
+                    n_bootstrap=n_boot, seed=1, placebo=False, twfe_diagnostic=False
+                ).fit(data, L_max=2, **_DELTA_KW)
+            assert r.att == pytest.approx(0.2)
+            assert_nan_inference(
+                dict(se=r.se, t_stat=r.t_stat, p_value=r.p_value, conf_int=r.conf_int)
+            )
+            hits = [w for w in caught if "zero up to rounding" in str(w.message)]
+            assert len(hits) == 1, (order, n_boot)
+            if n_boot:
+                assert np.isnan(r.bootstrap_results.overall_se)
                 assert r.bootstrap_results.bootstrap_distribution is None
 
 
