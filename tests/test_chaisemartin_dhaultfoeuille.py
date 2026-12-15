@@ -2441,6 +2441,34 @@ class TestCostBenefitDeltaEquation17:
         assert "no-crossing Assumption 5" in definition
         assert "leavers are also present" not in definition
 
+    def test_trends_linear_skips_delta_and_its_warnings(self):
+        """With trends_linear=True the fit reports no delta, so leavers do
+        not trigger the Assumption 7 delta warning that points to fields
+        the fit never fills."""
+        data = _delta_path_panel(
+            [
+                (20, [0, 0, 1, 1, 1, 1], [0, 0, 3, 5, 5, 5]),
+                (20, [1, 1, 0, 0, 0, 0], [0, 0, -2, -4, -4, -4]),
+                (20, [0] * 6, [0] * 6),
+                (20, [1] * 6, [0] * 6),
+            ]
+        )
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            r = ChaisemartinDHaultfoeuille(placebo=False, twfe_diagnostic=False).fit(
+                data, L_max=2, trends_linear=True, **_DELTA_KW
+            )
+        assert r.cost_benefit_delta is None
+        assert np.isnan(r.att)
+        assert not any("Assumption 7" in str(w.message) for w in caught)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            r = ChaisemartinDHaultfoeuille(placebo=False, twfe_diagnostic=False).fit(
+                data, L_max=2, **_DELTA_KW
+            )
+        assert r.cost_benefit_delta is not None
+        assert sum("Assumption 7" in str(w.message) for w in caught) == 1
+
     def test_nonpositive_pooled_denominator_nans_headline_only(self):
         """Joiners 0 -> 1 -> -3 and leavers 1 -> 0 -> 0 in equal numbers:
         the signed increments sum to 20 - 60 + 20 + 20 = 0, so the pooled

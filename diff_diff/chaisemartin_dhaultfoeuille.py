@@ -2651,8 +2651,11 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                     L_max=L_max,
                 )
 
-            # Cost-benefit delta (only meaningful when L_max >= 2)
-            if L_max >= 2:
+            # Cost-benefit delta (only meaningful when L_max >= 2). Under
+            # trends_linear the fit reports no delta (cumulated effects are
+            # on linear_trends_effects), so neither it nor its warnings are
+            # computed.
+            if L_max >= 2 and not _is_trends_linear:
                 cost_benefit_result = _compute_cost_benefit_delta(
                     multi_horizon_dids=multi_horizon_dids,
                     D_mat=D_mat,
