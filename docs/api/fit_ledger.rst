@@ -208,8 +208,10 @@ estimator's ``fit`` that is a plain function is wrapped, in every thread, whethe
 records. A warning raised inside ``fit`` that names the caller of ``fit``
 (``stacklevel=2`` in ``fit`` itself) is then attributed to the
 wrapper in ``diff_diff/fit_ledger.py`` instead of the line that called
-``fit``; one that names a line inside ``fit`` or deeper is unchanged. Two
-things follow:
+``fit``. This holds for every wrapped ``fit``, so a library ``fit`` that your
+subclass's ``fit`` calls (``super().fit(...)``) attributes such a warning to
+the wrapper too. One that names a line inside the ``fit`` that raised it (the
+default ``stacklevel=1``) is unchanged. Two things follow:
 
 - A warning filter limited to a module (``warnings.filterwarnings(...,
   module="mypackage")``, or ``-W`` with a module field) no longer matches those

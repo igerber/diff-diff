@@ -1588,6 +1588,34 @@ class TestWarningAttribution:
             warnings.warn("body probe", UserWarning, stacklevel=2)
             yield "fitted"
 
+    class WarnsBase(dd.DifferenceInDifferences):
+        def fit(self):
+            warnings.warn("base probe", UserWarning, stacklevel=2)
+            return "fitted"
+
+    class Delegates(WarnsBase):
+        def fit(self):
+            return super().fit()
+
+    def test_delegated_fit_warning_names_the_wrapper(self):
+        with FitLedger():
+            assert _wrapped(self.WarnsBase) and _wrapped(self.Delegates)
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                self.Delegates().fit()
+        files = [w.filename for w in caught if "probe" in str(w.message)]
+        assert files == [fit_ledger.__file__]
+
+    def test_saved_generator_body_keeps_its_attribution_after_close(self):
+        with FitLedger():
+            saved = self.WarnsLater().fit
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            assert next(saved()) == "fitted"
+        stale = [w for w in caught if "saved while a FitLedger was open" in str(w.message)]
+        body = [w.filename for w in caught if "body probe" in str(w.message)]
+        assert len(stale) == 1 and body == [__file__]
+
     def test_only_a_warning_that_names_the_caller_moves(self):
         with FitLedger():
             assert _wrapped(self.WarnsAt) and _wrapped(self.WarnsLater)
@@ -2865,6 +2893,7 @@ def _idle():
     assert fit_ledger._MON_TOOL is None
     assert fit_ledger._MON_OPEN == 0 and fit_ledger._IN_FLIGHT == 0
     assert fit_ledger._STACKS == {} and fit_ledger._CODES == {}
+    assert fit_ledger._LATE == []
     assert fit_ledger._INSTALL_COUNT == 0
 
 
@@ -3295,8 +3324,6 @@ class TestMonitoring:
         assert "recorder errors:   1" in ledger.summary()
         _idle()
 
-    # The swept fit's recorder error is warned from the exiting worker.
-    @pytest.mark.filterwarnings("ignore:FitLedger could not record:UserWarning")
     def test_stranded_after_the_last_close_releases_the_tool(self, two_period):
         _Gate.reset(fail=True)
 
@@ -3318,8 +3345,54 @@ class TestMonitoring:
         assert not thread.is_alive()
         # The worker's exit swept its stranded fit and released the tool,
         # with no other fit started.
-        _idle()
+        assert fit_ledger._MON_TOOL is None and fit_ledger._STACKS == {}
         assert len(ledger) == 0 and "recorder errors:   1" in ledger.summary()
+        with pytest.warns(UserWarning, match="could not record"):
+            with FitLedger():  # the next delivery warns
+                pass
+        _idle()
+
+    def test_thread_exit_does_not_warn_while_the_thread_exits(self, two_period):
+        # A handler that joins the worker holds the warnings lock; a warning
+        # issued from the worker's exit would wait on it (CPython 3.14).
+        _Gate.reset(fail=True)
+        outcome = {}
+
+        def run():
+            with _traced(_quit_on_return(_Gate.fit.__code__)):
+                try:
+                    _Gate().fit(two_period, **DID)
+                except (RuntimeError, ValueError):
+                    pass
+
+        with FitLedger() as ledger:
+            thread = threading.Thread(target=contextvars.copy_context().run, args=(run,))
+            thread.start()
+            assert _Gate.started.wait(timeout=30)
+
+        def handler(message, category, filename, lineno, file=None, line=None):
+            if "join probe" in str(message):
+                _Gate.release.set()
+                thread.join(timeout=10)
+                outcome["joined"] = not thread.is_alive()
+
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("always")
+                warnings.showwarning = handler
+                warnings.warn("join probe", UserWarning)
+        finally:
+            _Gate.release.set()
+        assert outcome == {"joined": True}
+        # Released at the worker's exit; only the warning is still to come.
+        assert fit_ledger._MON_TOOL is None and fit_ledger._STACKS == {}
+        assert fit_ledger._LATE == [ledger]
+        assert "recorder errors:   1" in ledger.summary()
+        # Its warning comes at the next delivery: here, the next open.
+        with pytest.warns(UserWarning, match="could not record"):
+            with FitLedger():
+                pass
+        _idle()
 
     def test_thread_exit_sweeps_only_that_threads_fits(self, two_period):
         _Gate.reset()

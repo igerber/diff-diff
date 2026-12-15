@@ -3544,9 +3544,10 @@ FitLedger.from_json(text).verify()   # None when the hash chain is intact
   ledger. On Python 3.9-3.11 each plain-function `fit` is wrapped while a
   ledger is open, so a warning inside `fit` that names its caller
   (`stacklevel=2`) is attributed to `diff_diff/fit_ledger.py`, and opening
-  the first ledger warns that this is so. A warning that names a line inside
-  `fit` or deeper (the default `stacklevel=1`, or one from the library `fit`
-  it calls) keeps its attribution. On 3.12 and later the same holds for a
+  the first ledger warns that this is so. This holds for every wrapped `fit`,
+  including a library `fit` your subclass calls through `super().fit(...)`;
+  a warning that names a line inside a `fit` (the default `stacklevel=1`)
+  keeps its attribution. On 3.12 and later the same holds for a
   user subclass whose `fit` is decorated (it has `__wrapped__`, or the
   decorator returns a function defined inside it), defined inside a function
   rather than in a class at module level, takes its receiver through
