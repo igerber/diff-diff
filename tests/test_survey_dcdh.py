@@ -1,5 +1,6 @@
 """Survey support tests for ChaisemartinDHaultfoeuille (dCDH)."""
 
+import warnings
 from typing import Optional
 
 import numpy as np
@@ -8,6 +9,7 @@ import pytest
 
 from diff_diff import ChaisemartinDHaultfoeuille, SurveyDesign
 from diff_diff.prep_dgp import generate_reversible_did_data
+from tests.conftest import assert_nan_inference
 
 # ── Fixtures ────────────────────────────────────────────────────────
 
@@ -543,12 +545,184 @@ class TestSurveyDeltaInference:
 
         t_stat = r.att / r.se
         p_t = 2.0 * (1.0 - stats.t.cdf(abs(t_stat), df=df_s))
-        p_z = 2.0 * (1.0 - stats.norm.cdf(abs(t_stat)))
         # Threaded p-value must match t, not z
         assert r.p_value == pytest.approx(p_t, abs=1e-10)
+        # The CI half-width uses the t quantile, which differs measurably
+        # from z at this df (robust even when both p-values are ~0).
+        half = (r.conf_int[1] - r.conf_int[0]) / 2
+        assert half == pytest.approx(stats.t.ppf(0.975, df_s) * r.se, rel=1e-8)
         assert (
-            abs(r.p_value - p_z) > 1e-6
-        ), "overall_p_value must differ from z-inference when df_survey is small"
+            abs(half - stats.norm.ppf(0.975) * r.se) > 0.1 * r.se
+        ), "overall CI must differ from z-inference when df_survey is small"
+
+    def test_survey_delta_identity_design_scales_like_did_1(self, base_data):
+        """With unit weights and PSU = group, the survey SE differs from the
+        plug-in SE only by the design's small-sample factor, identically
+        for DID_1 and the delta (the delta is one combined score)."""
+        df_ = base_data.assign(pw=1.0)
+        kw = dict(outcome="outcome", unit="group", time="period", treatment="treatment", L_max=2)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            plain = ChaisemartinDHaultfoeuille(placebo=False).fit(df_, **kw)
+            svy = ChaisemartinDHaultfoeuille(placebo=False).fit(
+                df_, survey_design=SurveyDesign(weights="pw", psu="group"), **kw
+            )
+        assert np.isfinite(plain.se) and np.isfinite(svy.se)
+        ratio_d1 = svy.event_study_effects[1]["se"] / plain.event_study_effects[1]["se"]
+        assert svy.se / plain.se == pytest.approx(ratio_d1, rel=1e-10)
+
+    def test_varying_psu_delta_warning(self, base_data):
+        """The delta SE warning fires when a group's rows sit in different
+        PSUs (L_max >= 2) and stays silent with PSU = group, without a
+        survey design, at L_max = 1, and under trends_linear."""
+        df_ = base_data.assign(pw=1.0, psu_v=base_data["group"] * 10 + base_data["period"] % 2)
+        kw = dict(outcome="outcome", unit="group", time="period", treatment="treatment")
+        msg = "shared baseline period"
+
+        def fit_msgs(**fit_kw):
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                ChaisemartinDHaultfoeuille(placebo=False).fit(df_, **kw, **fit_kw)
+            return [str(w.message) for w in caught if msg in str(w.message)]
+
+        varying = SurveyDesign(weights="pw", psu="psu_v")
+        assert len(fit_msgs(L_max=2, survey_design=varying)) == 1
+        assert fit_msgs(L_max=2, survey_design=SurveyDesign(weights="pw", psu="group")) == []
+        assert fit_msgs(L_max=2) == []
+        assert fit_msgs(L_max=1, survey_design=varying) == []
+        assert fit_msgs(L_max=2, survey_design=varying, trends_linear=True) == []
+
+    def test_delta_variance_uses_cell_scores_when_group_totals_cancel(self):
+        """Horizons that cancel within each group's total but not within
+        its cells: under PSUs that split groups the cell allocator weights
+        the cells by their own PSUs, so delta gets a finite SE (it was NaN
+        when the zero check used the group totals). With PSU = group the
+        cells telescope back to zero, so the variance is not identified and
+        the fit warns."""
+        rows = []
+        for i, u in enumerate([-2.0, -1.0, 0.0, 1.0, 2.0]):
+            rows += [(i, 1, 0, 0.0), (i, 2, 1, 2 + u), (i, 3, 1, 3 - u)]
+            rows += [(10 + i, 1, 0, 0.0), (10 + i, 2, 0, u), (10 + i, 3, 0, -u)]
+        df_ = pd.DataFrame(rows, columns=["group", "period", "treatment", "outcome"])
+        df_ = df_.assign(pw=1.0, psu_v=df_["group"] * 10 + df_["period"] % 2)
+        kw = dict(outcome="outcome", unit="group", time="period", treatment="treatment", L_max=2)
+
+        def fit(design):
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                r = ChaisemartinDHaultfoeuille(placebo=False).fit(df_, survey_design=design, **kw)
+            return r, [str(w.message) for w in caught if "cancel" in str(w.message)]
+
+        split, msgs = fit(SurveyDesign(weights="pw", psu="psu_v"))
+        assert split.att == pytest.approx(2.5)
+        assert msgs == []
+        assert all(np.isfinite(e["se"]) for e in split.event_study_effects.values())
+        # Binder variance of the explicitly combined cell scores, computed
+        # outside the library (one observation per cell, unit weights).
+        assert split.se == pytest.approx(0.648886, rel=1e-5)
+        whole, msgs = fit(SurveyDesign(weights="pw", psu="group"))
+        assert np.isnan(whole.se) and len(msgs) == 1
+
+        # The same cancelling panel under JK1 factors that vary within
+        # groups: the replicate route also reads the cell scores. Capture
+        # the observation-level scores each variance call receives.
+        import diff_diff.survey as survey_mod
+
+        captured = []
+        orig_tsl = survey_mod.compute_survey_if_variance
+        orig_rep = survey_mod.compute_replicate_if_variance
+
+        def tsl(psi, resolved):
+            var = orig_tsl(psi, resolved)
+            captured.append(("tsl", np.array(psi), np.sqrt(var)))
+            return var
+
+        def rep(psi, resolved):
+            var, n_valid = orig_rep(psi, resolved)
+            captured.append(("rep", np.array(psi), np.sqrt(var)))
+            return var, n_valid
+
+        R = 6
+        rng = np.random.default_rng(5)
+        rep_df = df_.copy()
+        factors = rng.uniform(0.5, 1.5, size=(len(rep_df), R))
+        for r in range(R):
+            rep_df[f"rep{r}"] = factors[:, r]
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(survey_mod, "compute_survey_if_variance", tsl)
+            mp.setattr(survey_mod, "compute_replicate_if_variance", rep)
+            split_again, _ = fit(SurveyDesign(weights="pw", psu="psu_v"))
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                jk = ChaisemartinDHaultfoeuille(placebo=False).fit(
+                    rep_df,
+                    survey_design=SurveyDesign(
+                        weights="pw",
+                        replicate_weights=[f"rep{r}" for r in range(R)],
+                        replicate_method="JK1",
+                    ),
+                    **kw,
+                )
+        assert split_again.se == split.se
+        assert not any("cancel" in str(w.message) for w in caught)
+        # The delta's call on each route is the one returning its SE. Both
+        # routes receive the same cell scores, non-zero per row yet summing
+        # to zero within every group.
+        psi_tsl = [p for kind, p, se in captured if kind == "tsl" and se == split.se]
+        psi_rep = [p for kind, p, se in captured if kind == "rep" and se == jk.se]
+        assert len(psi_tsl) == 1 and len(psi_rep) == 1
+        psi_tsl, psi_rep = psi_tsl[0], psi_rep[0]
+        np.testing.assert_allclose(psi_rep, psi_tsl, rtol=1e-12, atol=1e-15)
+        assert np.abs(psi_rep).max() > 0.01
+        group_sums = pd.Series(psi_rep).groupby(rep_df["group"].to_numpy()).sum()
+        assert np.abs(group_sums.to_numpy()).max() < 1e-12
+        # Hand-derived scores: delta = 2.5 with Lemma 4 weights 5/10, so each
+        # horizon enters with w_l / N_l = 0.1. A joiner with shift u has
+        # centered horizon scores u (period 2) and -u (period 3); its
+        # control has the opposite. Per row, (period 1, 2, 3):
+        # joiner (0, u/10, -u/10), control (0, -u/10, u/10).
+        u_of = {i: u for i, u in enumerate([-2.0, -1.0, 0.0, 1.0, 2.0])}
+        u_of.update({10 + i: -u for i, u in enumerate([-2.0, -1.0, 0.0, 1.0, 2.0])})
+        sign = {1: 0.0, 2: 1.0, 3: -1.0}
+        expected_psi = np.array(
+            [u_of[g] / 10 * sign[t] for g, t in zip(rep_df["group"], rep_df["period"])]
+        )
+        np.testing.assert_allclose(psi_rep, expected_psi, rtol=1e-10, atol=1e-12)
+        # Explicit JK1 variance from the hand-derived scores: replicate
+        # contrasts (unit full-sample weights, so the factors are the
+        # columns), centered at their mean, scaled by (R - 1) / R.
+        theta = factors.T @ expected_psi
+        expected = np.sqrt((R - 1) / R * np.sum((theta - theta.mean()) ** 2))
+        assert jk.se == pytest.approx(expected, rel=1e-10)
+
+    def test_zero_se_horizon_does_not_disable_delta_cancellation_check(self):
+        """Horizons 1 and 2 cancel and horizon 3 sums to zero within every
+        PSU (its SE is exactly 0): the delta's SE is rounding residue, so
+        the fit warns and every delta inference field is NaN (it once
+        reported SE ~5e-17 and p ~1e-83)."""
+        rows = []
+        for i, u in enumerate([0.0, 1.0, 2.0, 3.0, 4.0, 6.0]):
+            v = -1.0 if i % 2 == 0 else 1.0
+            rows += [(i, 1, 0, 0.0), (i, 2, 1, 2 + u), (i, 3, 1, 3 - u), (i, 4, 1, 5 + v)]
+            rows += [(10 + i, 1, 0, 0.0), (10 + i, 2, 0, u), (10 + i, 3, 0, -u), (10 + i, 4, 0, v)]
+        df_ = pd.DataFrame(rows, columns=["group", "period", "treatment", "outcome"])
+        df_ = df_.assign(pw=1.0, psu=df_["group"] // 2)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            r = ChaisemartinDHaultfoeuille(placebo=False).fit(
+                df_,
+                outcome="outcome",
+                unit="group",
+                time="period",
+                treatment="treatment",
+                L_max=3,
+                survey_design=SurveyDesign(weights="pw", psu="psu"),
+            )
+        h_se = [r.event_study_effects[h]["se"] for h in (1, 2, 3)]
+        assert h_se[0] > 0 and h_se[1] > 0 and h_se[2] == 0.0
+        assert r.att == pytest.approx(10 / 3)
+        assert_nan_inference(dict(se=r.se, t_stat=r.t_stat, p_value=r.p_value, conf_int=r.conf_int))
+        assert sum("influence functions cancel" in str(w.message) for w in caught) == 1
 
 
 # ── Test: Survey + controls (DID^X) ─────────────────────────────────

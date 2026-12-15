@@ -794,20 +794,47 @@ def describe_target_parameter(results: Any) -> Dict[str, Any]:
                 "cost-benefit cross-horizon aggregate",
             )
             definition_core = (
-                "The cost-benefit aggregate "
-                "``delta = sum_l w_l * DID_l`` over horizons ``1..L_max``, "
-                "where ``w_l`` is horizon ``l``'s share of the summed "
-                "current dose increments. It equals Lemma 4 of the dCDH "
-                "dynamic companion paper (truncated at ``L_max``) under "
-                "sustained binary adoption; otherwise it is a dose-share "
-                "weighted average on the outcome scale, not a per-unit-of-"
-                "treatment effect (see the Methodology Registry, "
-                "ChaisemartinDHaultfoeuille section). ``att`` holds this "
-                "delta when "
+                "The cost-benefit aggregate of the dCDH dynamic companion "
+                "paper (Equation 17, truncated at ``L_max``): the summed "
+                "switcher effects over horizons ``1..L_max`` divided by the "
+                "summed treatment increments, an effect per unit of "
+                "treatment. Equivalently ``delta = sum_l w_l * DID_l`` with "
+                "the Lemma 4 weights ``w_l = N_l / total_dose`` (see the "
+                "Methodology Registry, ChaisemartinDHaultfoeuille "
+                "section). ``att`` holds this delta when "
                 "``L_max >= 2``; if delta is non-estimable (no eligible "
                 "switchers at any horizon) it is NaN with the same "
-                "``overall_se`` / CI surface."
+                "``overall_se`` / CI surface. Equation 17 is stated under "
+                "Assumption 7 (no treatment below its baseline)."
             )
+            _cb = getattr(results, "cost_benefit_delta", None)
+            if isinstance(_cb, dict) and _cb.get("has_baseline_crossing"):
+                _also = " (leavers are also present)" if _cb.get("has_leavers") else ""
+                definition_core += (
+                    " On this fit a switcher's treatment crosses back past "
+                    f"its baseline{_also}, so Assumption 7 fails within a "
+                    "switch direction: delta is the library's pooled ratio "
+                    "with each group's increments signed by the direction of "
+                    "its first switch, not the paper's cost-benefit quantity, "
+                    "and splitting by direction (``delta_joiners`` / "
+                    "``delta_leavers``) does not restore that reading, since "
+                    "the crossing paths stay in their direction's ratio. At "
+                    "horizons that include a crossing path, ``DID_l`` is a "
+                    "first-switch-signed contrast of the realized treatment "
+                    "paths against the baseline path; its reading as the "
+                    "effect of a weakly higher (or lower) dose requires the "
+                    "paper's no-crossing Assumption 5."
+                )
+            elif isinstance(_cb, dict) and _cb.get("has_leavers"):
+                definition_core += (
+                    " On this fit Assumption 7 fails (leavers are present), "
+                    "so delta is the library's pooled ratio with each group's "
+                    "increments signed by its switch direction, not the "
+                    "paper's cost-benefit quantity; the paper recommends "
+                    "separate analyses by switch direction, reported as "
+                    "``delta_joiners`` / ``delta_leavers`` on "
+                    "``cost_benefit_delta``."
+                )
 
         # Suffix for controls / trends. ``trends_linear`` + ``L_max >= 2``
         # was handled above (no-scalar case); here ``has_trends`` can

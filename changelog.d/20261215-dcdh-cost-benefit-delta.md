@@ -1,0 +1,51 @@
+### Fixed
+- **`ChaisemartinDHaultfoeuille` cost-benefit `delta` now follows Equation
+  17**: at `L_max >= 2` the headline `att` is the summed switcher effects
+  divided by the summed treatment increments (Lemma 4 weights
+  `w_l = N_l / total_dose`), an effect per unit of treatment. Before, the
+  horizon weights were each horizon's share of the dose, so doubling every
+  dose left `att` unchanged and groups back at their baseline were
+  under-weighted. Estimates match R `DIDmultiplegtDYN`'s `Av_tot_eff`
+  exactly on the parity scenarios, including a new non-binary one.
+- **The `delta` SE now carries the covariance between horizons**: the
+  analytical SE comes from one combined influence function (plug-in,
+  survey Taylor linearization and replicate weights alike), and under
+  `n_bootstrap > 0` the delta draws are the weighted sum of the shared
+  per-horizon draws. The previous diagonal formula understated the SE (mean
+  SE 17% below the sampling SD in a Monte Carlo). Against R's `Av_tot_eff`
+  SE it is now about 4% lower on the short pure-direction parity scenarios
+  and about 9% lower on the mixed-direction and long ones (previously 28%
+  lower on the first).
+- **Warning on survey designs that split a group**: when a group's rows sit
+  in different PSUs (or carry different replicate-weight ratios), the
+  `delta` SE omits covariance carried through the shared baseline period and
+  can be too small; the fit now warns, and the Methodology Registry records
+  the measured coverage.
+
+### Behavioral Changes
+- `ChaisemartinDHaultfoeuille` at `L_max >= 2`:
+  - `att` changes whenever a switcher's treatment increment is not 1
+    (non-binary doses, returns to baseline); `se`, `t_stat`, `p_value` and
+    `conf_int` change on every fit.
+  - With `n_bootstrap > 0` the `delta` p-value and CI are percentile
+    bootstrap (previously analytical), so `aggregate('simple')` reports a
+    NaN df for it. `bootstrap_results.overall_*` and
+    `bootstrap_distribution` describe `delta`, named by the new
+    `bootstrap_results.overall_target` (`"DID_M"`, `"DID_1"` or `"delta"`);
+    for the `DID_M` bootstrap, fit with `L_max=None`.
+  - `cost_benefit_delta` gains `total_dose` and `has_baseline_crossing`;
+    its `weights` sum to 1 only when the average increment is 1.
+    `delta_joiners` / `delta_leavers` are reported even when the pooled
+    denominator is not positive (the headline is then NaN).
+  - The Assumption 7 warning also fires when a switcher's treatment crosses
+    back past its baseline.
+  - On replicate-weight fits the delta's valid-replicate count joins the
+    survey df minimum.
+  - When the horizons' influence functions cancel (the delta's SE is zero
+    up to rounding), the fit warns and the delta's inference is NaN
+    instead of reporting a rounding-sized SE.
+- Survey fits whose cell allocator applies (PSU varying within groups, or
+  replicate weights) now check for zero variance on the per-cell scores
+  rather than the group totals, so a surface whose group totals are all
+  zero but whose cells are not gets the allocator's variance instead of
+  NaN.

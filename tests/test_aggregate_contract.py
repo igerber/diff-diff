@@ -1917,22 +1917,32 @@ class TestDcdhAggregate:
         assert expected is not None and np.isfinite(agg.df[0])
         assert float(agg.df[0]) == float(expected)
 
-    def test_simple_view_lmax2_survey_bootstrap_finite_df(self):
-        # THE df-provenance pin: under n_bootstrap>0 the event_study_df
-        # channel is cleared, but the L_max>=2 delta's stored p/CI still
-        # came from analytical safe_inference with the survey df (REGISTRY
-        # Note, Phase 2 cost-benefit delta SE). The view must report that
-        # finite df, not NaN.
+    def test_simple_view_lmax2_survey_bootstrap_df(self):
+        # df-provenance pin: under n_bootstrap>0 the L_max>=2 delta headline
+        # is percentile bootstrap (bootstrap_results.overall_target ==
+        # "delta"), which used no df, so the view reports NaN. A result
+        # pickled before overall_target existed (None) kept analytical
+        # safe_inference on the survey df and still reports that finite df.
+        import dataclasses
+
         from diff_diff.survey import SurveyDesign
 
         df = _dcdh_survey_panel()
         sd = SurveyDesign(weights="survey_weights", strata="strata", psu="psu")
         res = _fit_dcdh(df, L_max=2, survey_design=sd, est_kw=dict(n_bootstrap=49, seed=3))
         assert res.event_study_df is None  # cleared under bootstrap
-        assert np.isfinite(res.p_value)  # delta stayed analytical
+        assert res.bootstrap_results is not None
+        assert res.bootstrap_results.overall_target == "delta"
+        assert np.isfinite(res.p_value)
+        assert res.p_value == res.bootstrap_results.overall_p_value
         agg = res.aggregate("simple")
+        assert np.isnan(agg.df[0])
+        legacy = dataclasses.replace(
+            res,
+            bootstrap_results=dataclasses.replace(res.bootstrap_results, overall_target=None),
+        )
         assert res.survey_metadata is not None
-        assert float(agg.df[0]) == float(res.survey_metadata.df_survey)
+        assert float(legacy.aggregate("simple").df[0]) == float(res.survey_metadata.df_survey)
 
     def test_event_study_view_phase1_two_rows(self, dcdh_fitted):
         es = self._assert_surface_matches_builder(dcdh_fitted)

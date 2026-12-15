@@ -49,6 +49,7 @@ multiplier weights (Rademacher / Mammen / Webb) and re-aggregates to
 produce a bootstrap distribution per target.
 """
 
+import warnings
 from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
 
 import numpy as np
@@ -62,6 +63,41 @@ from diff_diff.bootstrap_utils import (
 from diff_diff.chaisemartin_dhaultfoeuille_results import DCDHBootstrapResults
 
 __all__ = ["ChaisemartinDHaultfoeuilleBootstrapMixin"]
+
+# Relative floor below which the cost-benefit delta's spread counts as
+# rounding: an SE (analytical or bootstrap) at or below this fraction of
+# the largest weighted horizon SE ``max_l w_l * SE_l`` means the horizon
+# scores cancel, which double-precision sums cannot tell from exact
+# cancellation (a variance ratio of 1e-14).
+_DELTA_CANCEL_RTOL = 1e-7
+
+_DELTA_CANCEL_WARNING = (
+    "The cost-benefit delta's horizon influence functions cancel (its "
+    "combined score is zero up to rounding), so the variance of delta is "
+    "not identified on this sample: its SE, t-statistic, p-value and "
+    "confidence interval are NaN. The per-horizon results in "
+    "event_study_effects are unaffected."
+)
+
+
+def _delta_spread_cancels(
+    se: float, weights: Dict[int, float], horizon_ses: Dict[int, float]
+) -> bool:
+    """Whether a delta SE is zero up to rounding of its weighted horizon parts.
+
+    ``se`` may be NaN (a zero variance returned as NaN by the variance
+    helpers) or a tiny positive roundoff residue; either counts as
+    cancellation when every positive-weight horizon SE is finite. A horizon
+    whose SE is exactly zero contributes zero to the scale; when every part
+    is zero, any delta SE is rounding.
+    """
+    parts = [w * horizon_ses.get(l_w, np.nan) for l_w, w in weights.items() if w > 0]
+    if not parts or not all(np.isfinite(p) and p >= 0 for p in parts):
+        return False
+    scale = max(parts)
+    if scale <= 0:
+        return True
+    return not (np.isfinite(se) and se > _DELTA_CANCEL_RTOL * scale)
 
 
 class ChaisemartinDHaultfoeuilleBootstrapMixin:
@@ -136,6 +172,12 @@ class ChaisemartinDHaultfoeuilleBootstrapMixin:
         # --- Survey: cell-level wild PSU bootstrap ---
         u_per_period_overall: Optional[np.ndarray] = None,
         psu_codes_per_cell: Optional[np.ndarray] = None,
+        # --- Cost-benefit delta headline (L_max >= 2) ---
+        # ``(weights, delta)`` from ``_compute_cost_benefit_delta``. When
+        # given, ``overall_*`` / ``bootstrap_distribution`` describe
+        # ``delta`` (draws ``sum_l w_l * draw_l`` over the shared
+        # multi-horizon draws; no extra RNG use).
+        cost_benefit_inputs: Optional[Tuple[Dict[int, float], float]] = None,
     ) -> DCDHBootstrapResults:
         """
         Compute multiplier-bootstrap inference for all dCDH targets.
@@ -376,6 +418,7 @@ class ChaisemartinDHaultfoeuilleBootstrapMixin:
             overall_ci=overall_ci,
             overall_p_value=overall_p,
             bootstrap_distribution=overall_dist,
+            overall_target="DID_M",
         )
 
         # --- Joiners (DID_+) ---
@@ -493,6 +536,9 @@ class ChaisemartinDHaultfoeuilleBootstrapMixin:
             es_cis: Dict[int, Tuple[float, float]] = {}
             es_pvals: Dict[int, float] = {}
             es_dists: Dict[int, np.ndarray] = {}
+            # Centered per-horizon draws (before adding the effect), so the
+            # delta's combination is not polluted by the effects' rounding.
+            es_devs: Dict[int, np.ndarray] = {}
 
             n_groups_mh = n_groups_for_overall
             if psu_varies:
@@ -591,6 +637,7 @@ class ChaisemartinDHaultfoeuilleBootstrapMixin:
                     es_cis[l_h] = ci_h
                     es_pvals[l_h] = p_h
                     es_dists[l_h] = dist_h
+                    es_devs[l_h] = deviations
 
             results.event_study_ses = es_ses
             results.event_study_cis = es_cis
@@ -612,6 +659,56 @@ class ChaisemartinDHaultfoeuilleBootstrapMixin:
                 if finite_mask.sum() > 0.5 * self.n_bootstrap:
                     cband_crit = float(np.quantile(sup_t_dist[finite_mask], 1 - self.alpha))
                     results.cband_crit_value = cband_crit
+
+            # Cost-benefit delta: the same weighted combination of the
+            # shared-multiplier horizon draws, so its draws are the
+            # multiplier bootstrap of delta itself. No partial
+            # aggregation: any positive-weight horizon without finite
+            # draws leaves the delta statistics NaN.
+            if cost_benefit_inputs is not None:
+                cb_weights, cb_delta = cost_benefit_inputs
+                pos = {l_w: w for l_w, w in cb_weights.items() if w > 0}
+                delta_ok = (
+                    np.isfinite(cb_delta)
+                    and len(pos) > 0
+                    and all(l_w in es_dists and np.isfinite(es_ses.get(l_w, np.nan)) for l_w in pos)
+                )
+                results.overall_target = "delta"
+                delta_dev: Optional[np.ndarray] = None
+                if delta_ok:
+                    delta_dev = np.zeros(self.n_bootstrap, dtype=np.float64)
+                    for l_w, w in sorted(pos.items()):
+                        delta_dev = delta_dev + w * es_devs[l_w]
+                    finite_dev = delta_dev[np.isfinite(delta_dev)]
+                    dev_sd = float(np.std(finite_dev, ddof=1)) if finite_dev.size > 1 else np.nan
+                    if _delta_spread_cancels(dev_sd, pos, es_ses):
+                        warnings.warn(_DELTA_CANCEL_WARNING, UserWarning, stacklevel=3)
+                        delta_dev = None
+                if delta_dev is not None:
+                    delta_dist = float(cb_delta) + delta_dev
+                    d_se, d_ci, d_p = _compute_effect_bootstrap_stats(
+                        original_effect=float(cb_delta),
+                        boot_dist=delta_dist,
+                        alpha=self.alpha,
+                    )
+                    results.overall_se = d_se
+                    results.overall_ci = d_ci
+                    results.overall_p_value = d_p
+                    results.bootstrap_distribution = delta_dist
+                else:
+                    results.overall_se = np.nan
+                    results.overall_ci = (np.nan, np.nan)
+                    results.overall_p_value = np.nan
+                    results.bootstrap_distribution = None
+
+        elif cost_benefit_inputs is not None:
+            # No horizon draws, so no delta draws: the headline target is
+            # still delta, with NaN statistics (never the DID_M values).
+            results.overall_target = "delta"
+            results.overall_se = np.nan
+            results.overall_ci = (np.nan, np.nan)
+            results.overall_p_value = np.nan
+            results.bootstrap_distribution = None
 
         # --- Phase 2: Placebo horizon bootstrap ---
         # Note: placebo-horizons are treated as independent single-target
