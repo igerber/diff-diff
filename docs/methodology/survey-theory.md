@@ -717,7 +717,9 @@ For IF-based estimators, the variance computation proceeds as:
    group-time cell (g, t).
 2. These are aggregated across cells with weight-influence-function (WIF)
    adjustment to produce a single per-unit IF vector for the overall ATT.
-   ContinuousDiD is the exception: it aggregates its cell IFs with fixed
+   (This is the group-time construction of, e.g., CallawaySantAnna; other
+   IF-based estimators pass their own per-unit or per-observation scores.)
+   ContinuousDiD builds per-cell IFs too but aggregates them with fixed
    cohort weights and no WIF term, so its SEs omit the sampling variability
    of the cohort shares (REGISTRY ContinuousDiD Note #12).
 3. The aggregated IF vector is passed to `compute_survey_if_variance()`, which
