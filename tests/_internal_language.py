@@ -67,7 +67,7 @@ JARGON_PATTERNS: Tuple[Tuple[str, "re.Pattern[str]"], ...] = (
     ),
     ("line reference", re.compile(r"\bL\d{3,}\b")),
     ("compatibility narration", re.compile(r"\bback-?compat\b")),
-    ("dated milestone tag", re.compile(r"\bpost-20\d\d-\d\d-\d\d\b")),
+    ("dated milestone tag", re.compile(r"\bpost-20\d\d-\d\d-\d\d:")),
     (
         "inline release history",
         re.compile(

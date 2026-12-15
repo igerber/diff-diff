@@ -214,6 +214,7 @@ class TestPatterns:
             "backward compatible with pandas 1.x; compatibility layer",
             "observations dated 2026-05-15 or later; post-treatment periods",
             "the post-2020 sample",
+            "the post-2026-05-15 sample",
         ],
     )
     def test_new_patterns_quiet(self, text):

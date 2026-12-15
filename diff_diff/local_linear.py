@@ -722,10 +722,10 @@ def mse_optimal_bandwidth(
     kernel : str, default="epanechnikov"
         One of ``"epanechnikov"``, ``"triangular"``, ``"uniform"``.
     weights : np.ndarray or None, default=None
-        Not supported (raises ``NotImplementedError``):
-        ``nprobust::lpbwselect`` has no weight argument, so a weighted
-        selector would have no R reference. For weighted data, pass
-        explicit ``h``/``b`` to :func:`bias_corrected_local_linear`.
+        Not supported (raises ``NotImplementedError``): this selector
+        ports ``nprobust`` 0.5.0, whose ``lpbwselect`` has no weight
+        argument. For weighted data, pass explicit ``h``/``b`` together
+        with ``weights`` to :func:`bias_corrected_local_linear`.
     bwcheck : int or None, default=21
         If set, clip ``c_bw`` (and all downstream bandwidths) below the
         distance to the ``bwcheck``-th nearest neighbor of ``boundary``.
@@ -758,8 +758,8 @@ def mse_optimal_bandwidth(
         from ``qrXXinv`` or the per-stage count guards in
         ``lprobust_bw``).
     NotImplementedError
-        Raised on: ``weights=`` passed (``nprobust::lpbwselect`` has
-        no weight argument); detected Design 1 mass-point design
+        Raised on: ``weights=`` passed (the ported ``nprobust`` 0.5.0
+        ``lpbwselect`` has no weight argument); detected Design 1 mass-point design
         (``d.min() > 0`` and modal fraction at ``d.min()`` exceeds 2%):
         the paper's Section 3.2.4 redirects these to the 2SLS
         sample-average estimator,
@@ -775,9 +775,9 @@ def mse_optimal_bandwidth(
     if weights is not None:
         raise NotImplementedError(
             "weights= is not supported by the MSE-optimal "
-            "bandwidth selector. nprobust::lpbwselect has no weight "
-            "argument, so a weighted selector has no R reference. For "
-            "weighted data, pass explicit h/b to "
+            "bandwidth selector, which ports nprobust 0.5.0 "
+            "lpbwselect (no weight argument). For weighted data, pass "
+            "explicit h/b together with weights= to "
             "bias_corrected_local_linear."
         )
 

@@ -23,7 +23,8 @@ Scope - the text a reader of the API reference or ``help()`` can reach:
   in a module or class body (also inside ``if``/``for``/``while``/``with``
   blocks, ``match`` cases and a ``try`` body or ``else``), or
   ``self.<name>`` set in ``__init__``. The docstring is a string statement
-  right after the assignment in the same block; the ``#:`` comment either
+  right after the assignment in the same block (it documents the names of
+  the first target of a chained assignment); the ``#:`` comment either
   follows the whole statement on its last line or is a block of ``#:``
   lines ending right above it. A string after a local variable, a private
   name, or ``self.<name>`` outside ``__init__`` is not published.
@@ -217,13 +218,20 @@ class _FileScan:
                 targets = [stmt.target]
             else:
                 continue
+            # A string right after the assignment documents the names of its
+            # first target (Sphinx's ``visit_Expr``), whatever comment or
+            # code shares the assignment's line.
+            doc_names = _attribute_names(targets[0], self_name)
+            if (
+                following is not None
+                and _is_string_stmt(following)
+                and any(_is_public_name(name) for name in doc_names)
+            ):
+                self.hits.extend(_hits(following.value.value, following.lineno))  # type: ignore[attr-defined]
+            # A ``#:`` comment documents the names of every target.
             names = [n for t in targets for n in _attribute_names(t, self_name)]
             if not any(_is_public_name(name) for name in names):
                 continue
-            # A string right after the assignment is its docstring, whatever
-            # comment or code shares the assignment's line.
-            if following is not None and _is_string_stmt(following):
-                self.hits.extend(_hits(following.value.value, following.lineno))  # type: ignore[attr-defined]
             end = getattr(stmt, "end_lineno", stmt.lineno)
             end_col = _char_col(self.lines[end - 1], getattr(stmt, "end_col_offset", 0))
             # Sphinx reads an inline comment only when it is the very next
@@ -277,6 +285,8 @@ def _attribute_names(target: ast.AST, self_name: Optional[str]) -> List[str]:
     """Names an assignment target defines, as Sphinx's comment picker reads them."""
     if isinstance(target, (ast.Tuple, ast.List)):
         return [n for elt in target.elts for n in _attribute_names(elt, self_name)]
+    if isinstance(target, ast.Starred):
+        return _attribute_names(target.value, self_name)
     if self_name is None:
         return [target.id] if isinstance(target, ast.Name) else []
     if (
@@ -350,6 +360,7 @@ def scan_package(
             located = _locate(base, package)
             if located:
                 add_target(*located)
+                pending.append(base)  # its nested classes publish too
         for name, value in vars(cls).items():
             if (
                 isinstance(value, type)
@@ -456,6 +467,14 @@ _FIXTURE_FILES = {
 
         class ExportedOuter:
             class Inner(_NestedBase):
+                pass
+
+        class _ToolBase:
+            def run(self):
+                """Tool run per spec section 6."""
+
+        class _ToolsMixin:
+            class Tools(_ToolBase):
                 pass
     ''',
     "public.py": '''
@@ -633,6 +652,19 @@ _FIXTURE_FILES = {
             x = 1
             """Local per spec section 6."""
             return x
+
+
+        _internal = public_alias = 1
+        """Chained per spec section 6."""
+
+        _first, *rest = (1, 2)
+        """Starred per spec section 6."""
+
+        from ._hidden import _ToolsMixin  # noqa: E402
+
+
+        class WithTools(_ToolsMixin):
+            pass
     ''',
 }
 
@@ -709,6 +741,8 @@ class TestScopeRules:
         "public.py line 148",  # attribute docstring after a second assignment
         "public.py line 158",  # self attribute docstring in __init__
         "public.py line 163",  # private base of a nested public class
+        "_hidden.py line 42",  # base of a class nested in an inherited mixin
+        "public.py line 181",  # starred target in a tuple assignment
     }
     if sys.version_info >= (3, 10):
         EXPECTED |= {
@@ -739,6 +773,7 @@ class TestScopeRules:
             "public.py line 142",  # string after a private class attribute
             "public.py line 152",  # string after a self attribute outside __init__
             "public.py line 173",  # string after a local variable in a function
+            "public.py line 178",  # chained assignment: first target is private
         ],
     )
     def test_unpublished_text_is_quiet(self, fixture_report, unpublished):
