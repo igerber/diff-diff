@@ -182,8 +182,9 @@ function of another name assigned as ``fit`` (``fit = fit_impl``), or is a
 generator or coroutine. A ledger can tell such a ``fit`` apart from other
 functions only by wrapping it. Warnings raised directly in that ``fit`` are
 attributed to ``diff_diff/fit_ledger.py``; warnings from the library ``fit`` it
-calls are not. A generator or coroutine ``fit`` is recorded when it returns
-its generator, not when it is consumed. If tool ids 3 and 4 are both in use by
+calls are not. No notice is shown for such a class. A generator or coroutine
+``fit`` is recorded when it returns its generator, not when it is consumed,
+and its body, which runs later, keeps its warnings' attribution. If tool ids 3 and 4 are both in use by
 other tools, every class is wrapped and the notice below is shown.
 
 **Python 3.9-3.11.** While a ledger is open anywhere in the process, each

@@ -369,31 +369,52 @@ def _to_json_params(estimator):
 
 
 class _Nosy(dd.DifferenceInDifferences):
-    """Its get_params runs a fit, once, while the ledger records arguments."""
+    """Its get_params runs ``inner`` once, while the ledger records arguments."""
 
-    data: "pd.DataFrame | None" = None
+    inner = None
 
     def get_params(self, deep=True):
-        if type(self).data is not None:
-            data, type(self).data = type(self).data, None
-            dd.DifferenceInDifferences().fit(data, **DID)
+        if type(self).inner is not None:
+            inner, type(self).inner = type(self).inner, None
+            inner()
         return super().get_params(deep=deep)
 
 
 class TestInternalFitsExcluded:
     pytestmark = pytest.mark.usefixtures("mechanism")
 
-    def test_fit_from_get_params_during_the_snapshot_is_not_recorded(self, two_period):
+    def test_fit_from_get_params_during_the_snapshot_is_not_recorded(self, two_period, mechanism):
         class LocalNosy(_Nosy):
             def fit(self, data, **kwargs):  # defined in a function: wrapped
                 return super().fit(data, **kwargs)
 
+        class LocalDiD(dd.DifferenceInDifferences):
+            def fit(self, data, **kwargs):  # wrapped under either mechanism
+                return super().fit(data, **kwargs)
+
+        ran = []
+
+        def library_fit():
+            ran.append(dd.DifferenceInDifferences().fit(two_period, **DID))
+
+        def wrapped_fit():
+            ran.append(LocalDiD().fit(two_period, **DID))
+
+        def worker_fit():
+            worker = threading.Thread(target=contextvars.copy_context().run, args=(library_fit,))
+            worker.start()
+            worker.join()
+
         for cls in (_Nosy, LocalNosy):
-            with FitLedger() as ledger:
-                cls.data = two_period
-                cls().fit(two_period, **DID)
-            assert cls.data is None  # the inner fit ran
-            assert [e["class_name"] for e in ledger.entries] == [cls.__name__]
+            for inner in (library_fit, wrapped_fit, worker_fit):
+                ran.clear()
+                with FitLedger() as ledger:
+                    if cls is _Nosy:
+                        _check_enrolled(mechanism, dd.DifferenceInDifferences)
+                    cls.inner = inner
+                    cls().fit(two_period, **DID)
+                assert len(ran) == 1  # the inner fit ran
+                assert [e["class_name"] for e in ledger.entries] == [cls.__name__]
 
     def test_jackknife_refits_record_one_entry(self, staggered):
         with _quiet(), FitLedger() as ledger:

@@ -1508,17 +1508,18 @@ def _push(entry: _Entry) -> None:
     entry.token = _BUSY.set(entry.mark)
 
 
-def _start(code: Any, frame: Any) -> bool:
-    """The wrapper's decisions for a monitored fit; True when an entry was pushed."""
+def _start(code: Any, frame: Any, pushed: List[bool]) -> None:
+    """The wrapper's decisions for a monitored fit; sets ``pushed[0]`` once an
+    entry is pushed (it then owns the in-flight slot)."""
     try:
         receiver = frame.f_locals[code.co_varnames[0]]
     except Exception:  # noqa: BLE001
-        return False
+        return
     if not isinstance(receiver, BaseEstimator):
-        return False
+        return
     ledger = _ACTIVE.get()
     if ledger is None or ledger._closed or _busy():
-        return False
+        return
     marker = _MARKER.get()
     if marker is not None and marker.consumed:
         marker = None
@@ -1530,11 +1531,19 @@ def _start(code: Any, frame: Any) -> bool:
             caller = ""
         if _is_library(caller):
             _push(_Entry(frame, None, None, ledger))
-            return True
+            pushed[0] = True
+            return
         source = "fit"
     else:
         marker.consumed = True
         source = marker.source
+    # Pushed, so busy, before the snapshot: a fit that user code it calls
+    # (get_params, repr) starts, wrapped or in a worker with a copied
+    # context, is part of this one. The pending is attached only once
+    # complete; an entry without one records nothing when it ends.
+    entry = _Entry(frame, None, marker, ledger)
+    _push(entry)
+    pushed[0] = True
     pending: Optional[_Pending] = None
     try:
         pending = _Pending(ledger, receiver, source)
@@ -1547,8 +1556,7 @@ def _start(code: Any, frame: Any) -> bool:
             pending.snapshot(receiver, call[1], call[2], call[3])
     except Exception:  # noqa: BLE001
         ledger._note_recorder_error()
-    _push(_Entry(frame, pending, marker, ledger))
-    return True
+    entry.pending = pending
 
 
 def _on_start(code: Any, offset: int) -> Any:
@@ -1574,12 +1582,12 @@ def _on_start(code: Any, offset: int) -> Any:
             # close in the meantime cannot tear the tool down under this fit.
             _IN_FLIGHT += 1
             reserved = True
-    pushed = False
+    pushed = [False]
     try:
         if reserved:
-            pushed = _start(code, frame)
+            _start(code, frame, pushed)
     finally:
-        if reserved and not pushed:
+        if reserved and not pushed[0]:
             _release_slot()
         _deliver(deferred)
     return None
@@ -1882,8 +1890,10 @@ class FitLedger:
     the process (any thread), warnings raised inside ``fit`` are attributed
     to the recording wrapper, not to the caller: warning filters scoped by
     module stop matching them and once-per-location deduplication merges
-    call sites. Opening the first ledger warns once that this is so.
-    Attribution returns to normal when the last ledger closes, except for a
+    call sites. Where every ``fit`` is wrapped, opening the first ledger warns
+    once that this is so; a class wrapped on its own gets no notice. A
+    generator or coroutine ``fit`` runs its body after the wrapper returns,
+    so warnings from the body keep their attribution. Attribution returns to normal when the last ledger closes, except for a
     ``fit`` method saved inside the block (``f = est.fit``): it keeps the
     wrapper, and calling it after the last ledger closes issues a
     ``UserWarning`` saying so.
