@@ -1887,13 +1887,15 @@ class FitLedger:
     thread.
 
     Python 3.9-3.11, and wrapped classes: while a ledger is open anywhere in
-    the process (any thread), warnings raised inside ``fit`` are attributed
-    to the recording wrapper, not to the caller: warning filters scoped by
+    the process (any thread), a warning raised inside ``fit`` that names the
+    caller of ``fit`` (``stacklevel=2``) is attributed to the recording
+    wrapper, not to the caller: warning filters scoped by
     module stop matching them and once-per-location deduplication merges
     call sites. Where every ``fit`` is wrapped, opening the first ledger warns
     once that this is so; a class wrapped on its own gets no notice. A
-    generator or coroutine ``fit`` runs its body after the wrapper returns,
-    so warnings from the body keep their attribution. Attribution returns to normal when the last ledger closes, except for a
+    generator or coroutine ``fit`` is recorded when it returns its generator
+    or coroutine object; its body runs later, outside the wrapper, so
+    warnings from the body keep their attribution. Attribution returns to normal when the last ledger closes, except for a
     ``fit`` method saved inside the block (``f = est.fit``): it keeps the
     wrapper, and calling it after the last ledger closes issues a
     ``UserWarning`` saying so.

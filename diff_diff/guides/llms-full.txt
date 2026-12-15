@@ -3537,12 +3537,14 @@ FitLedger.from_json(text).verify()   # None when the hash chain is intact
 - On Python 3.12 and later the ledger watches `fit` through `sys.monitoring`:
   no class is changed and warnings inside `fit` are attributed as without a
   ledger. On Python 3.9-3.11 each `fit` is wrapped while a ledger is open, so
-  those warnings are attributed to `diff_diff/fit_ledger.py`, and opening the
-  first ledger warns that this is so. On 3.12 and later the same holds for a
+  a warning inside `fit` that names its caller (`stacklevel=2`) is attributed
+  to `diff_diff/fit_ledger.py`, and opening the first ledger warns that this
+  is so. On 3.12 and later the same holds for a
   user subclass whose `fit` is decorated, defined inside a function rather
   than in a class at module level, takes its receiver through `*args`, or
-  is a function of another name assigned as `fit` (that class is wrapped,
-  with no notice) and for every class when `sys.monitoring` tool ids
+  is a function of another name assigned as `fit`, or is a generator or
+  coroutine (that class is wrapped, with no notice; a generator or coroutine
+  `fit` is recorded when it returns its generator or coroutine object) and for every class when `sys.monitoring` tool ids
   3 and 4 are both taken (with the notice).
 - Non-finite numbers are stored as `{"$float": "nan" | "inf" | "-inf"}`.
 - `verify()` catches edited, deleted, reordered and truncated entries and an

@@ -180,17 +180,21 @@ a class defined in a function or test) rather than in a class at module level,
 takes its receiver through ``*args`` (``def fit(*args, **kwargs)``), is a
 function of another name assigned as ``fit`` (``fit = fit_impl``), or is a
 generator or coroutine. A ledger can tell such a ``fit`` apart from other
-functions only by wrapping it. Warnings raised directly in that ``fit`` are
-attributed to ``diff_diff/fit_ledger.py``; warnings from the library ``fit`` it
-calls are not. No notice is shown for such a class. A generator or coroutine
-``fit`` is recorded when it returns its generator, not when it is consumed,
-and its body, which runs later, keeps its warnings' attribution. If tool ids 3 and 4 are both in use by
-other tools, every class is wrapped and the notice below is shown.
+functions only by wrapping it. A warning raised in that ``fit`` that names
+its caller (``stacklevel=2``) is attributed to ``diff_diff/fit_ledger.py``; one
+that names its own line (the default ``stacklevel=1``), and warnings from the
+library ``fit`` it calls, are not. No notice is shown for such a class. A
+generator or coroutine ``fit`` is recorded when it returns its generator or
+coroutine object, not when that is consumed; its body runs later, outside the
+wrapper, and its warnings keep their attribution. If tool ids 3 and 4 are both
+in use by other tools, every class is wrapped and the notice below is shown.
 
 **Python 3.9-3.11.** While a ledger is open anywhere in the process, each
 estimator's ``fit`` is wrapped, in every thread, whether or not that thread
-records. A warning raised inside ``fit`` is then attributed to the wrapper in
-``diff_diff/fit_ledger.py`` instead of the line that called ``fit``. Two
+records. A warning raised inside ``fit`` that names the caller of ``fit``
+(``stacklevel=2`` in ``fit`` itself) is then attributed to the
+wrapper in ``diff_diff/fit_ledger.py`` instead of the line that called
+``fit``; one that names a line inside ``fit`` or deeper is unchanged. Two
 things follow:
 
 - A warning filter limited to a module (``warnings.filterwarnings(...,
