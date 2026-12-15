@@ -2803,14 +2803,18 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         # Only when the centered scores themselves are zero: a NaN SE from
         # another cause (e.g. a survey design whose strata were all removed)
         # is explained by that path's own warning.
-        _scores_zero = (
-            not np.any(U_centered_pp_overall)
-            if _dcdh_uses_cell_allocator(
-                U_centered_pp_overall, _eligible_group_ids, _obs_survey_info
+        if (
+            np.isnan(overall_se)
+            and n_groups_for_overall_var > 0
+            and N_S > 0
+            and (
+                not np.any(U_centered_pp_overall)
+                if _dcdh_uses_cell_allocator(
+                    U_centered_pp_overall, _eligible_group_ids, _obs_survey_info
+                )
+                else not np.any(U_centered_overall)
             )
-            else not np.any(U_centered_overall)
-        )
-        if np.isnan(overall_se) and n_groups_for_overall_var > 0 and N_S > 0 and _scores_zero:
+        ):
             if n_cohorts >= n_groups_for_overall_var:
                 _cause = (
                     f"every variance-eligible group forms its own "
