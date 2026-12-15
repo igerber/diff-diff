@@ -41,6 +41,7 @@ from diff_diff._base import BaseEstimator
 from diff_diff.chaisemartin_dhaultfoeuille_bootstrap import (
     _DELTA_CANCEL_WARNING,
     ChaisemartinDHaultfoeuilleBootstrapMixin,
+    _delta_horizon_ses_all_zero,
     _delta_spread_cancels,
 )
 from diff_diff.chaisemartin_dhaultfoeuille_results import (
@@ -8171,6 +8172,10 @@ def _cost_benefit_delta_se(
     # variance; a replicate NaN with fewer than two valid replicates is a
     # replicate failure instead, reported by the replicate machinery.
     replicate_failure = n_valid is not None and n_valid < 2
+    if _delta_horizon_ses_all_zero(pos, horizon_se):
+        # Zero variance inherited from the horizons (e.g. a survey census
+        # under FPC): NaN inference, as for each horizon; no cancellation.
+        return float("nan"), n_valid
     if not replicate_failure and _delta_spread_cancels(se, pos, horizon_se):
         if warn_on_cancel:
             warnings.warn(_DELTA_CANCEL_WARNING, UserWarning, stacklevel=3)

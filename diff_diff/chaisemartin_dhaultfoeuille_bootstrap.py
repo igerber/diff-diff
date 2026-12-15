@@ -80,6 +80,18 @@ _DELTA_CANCEL_WARNING = (
 )
 
 
+def _delta_horizon_ses_all_zero(weights: Dict[int, float], horizon_ses: Dict[int, float]) -> bool:
+    """Whether every positive-weight horizon SE is exactly zero.
+
+    The delta then inherits a zero variance from its horizons (for example
+    a survey census, whose finite-population correction zeroes every
+    variance, or horizon scores that are all zero): its inference is NaN,
+    as each horizon's is, and no score cancellation is involved.
+    """
+    parts = [horizon_ses.get(l_w, np.nan) for l_w, w in weights.items() if w > 0]
+    return bool(parts) and all(p == 0 for p in parts)
+
+
 def _delta_spread_cancels(
     se: float, weights: Dict[int, float], horizon_ses: Dict[int, float]
 ) -> bool:
@@ -87,16 +99,17 @@ def _delta_spread_cancels(
 
     ``se`` may be NaN (a zero variance returned as NaN by the variance
     helpers) or a tiny positive roundoff residue; either counts as
-    cancellation when every positive-weight horizon SE is finite. A horizon
-    whose SE is exactly zero contributes zero to the scale; when every part
-    is zero, any delta SE is rounding.
+    cancellation when every positive-weight horizon SE is finite and at
+    least one is positive. A horizon whose SE is exactly zero contributes
+    zero to the scale. When every part is zero there is no cancellation to
+    detect (see ``_delta_horizon_ses_all_zero``) and this returns False.
     """
     parts = [w * horizon_ses.get(l_w, np.nan) for l_w, w in weights.items() if w > 0]
     if not parts or not all(np.isfinite(p) and p >= 0 for p in parts):
         return False
     scale = max(parts)
     if scale <= 0:
-        return True
+        return False
     return not (np.isfinite(se) and se > _DELTA_CANCEL_RTOL * scale)
 
 
@@ -681,7 +694,9 @@ class ChaisemartinDHaultfoeuilleBootstrapMixin:
                         delta_dev = delta_dev + w * es_devs[l_w]
                     finite_dev = delta_dev[np.isfinite(delta_dev)]
                     dev_sd = float(np.std(finite_dev, ddof=1)) if finite_dev.size > 1 else np.nan
-                    if _delta_spread_cancels(dev_sd, pos, es_ses):
+                    if _delta_horizon_ses_all_zero(pos, es_ses):
+                        delta_dev = None
+                    elif _delta_spread_cancels(dev_sd, pos, es_ses):
                         warnings.warn(_DELTA_CANCEL_WARNING, UserWarning, stacklevel=3)
                         delta_dev = None
                 if delta_dev is not None:

@@ -54,7 +54,9 @@
     NaN df for it. `bootstrap_results.overall_*` and
     `bootstrap_distribution` describe `delta`, named by the new
     `bootstrap_results.overall_target` (`"DID_M"`, `"DID_1"` or `"delta"`);
-    for the `DID_M` bootstrap, fit with `L_max=None`.
+    for the `DID_M` bootstrap on binary treatment, fit with `L_max=None`
+    (on non-binary fits `DID_M` is not defined; the `DID_1` bootstrap
+    inference is in `event_study_effects[1]`).
   - `cost_benefit_delta` gains `total_dose` and `has_baseline_crossing`;
     its `weights` sum to 1 only when the average increment is 1.
     `delta_joiners` / `delta_leavers` are reported even when the pooled
@@ -67,7 +69,10 @@
     or negligible next to the weighted horizon SEs), the fit warns and the
     delta's inference is NaN instead of reporting a rounding-sized SE. An
     outcome with no noise, whose horizon SEs are themselves rounding
-    residue, is not detected (a library-wide known limitation).
+    residue, is not detected (a library-wide known limitation). When
+    every horizon SE is exactly zero (for example a survey census under
+    the finite-population correction), the delta's inference is NaN
+    without that warning.
 - Survey fits whose cell allocator applies (PSU varying within groups, or
   replicate weights) now check for zero variance on the per-cell scores
   rather than the group totals, so a surface whose group totals are all

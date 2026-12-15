@@ -717,6 +717,30 @@ class TestSurveyDeltaInference:
         assert msgs(with_fpc, 0) == []
         assert msgs(SurveyDesign(weights="pw", psu="group"), 49) == []
 
+    def test_census_zero_variance_is_not_reported_as_cancellation(self, base_data):
+        """A census (fpc equal to the PSU count) zeroes every analytical
+        variance through the finite-population correction, with nonzero
+        scores: the horizon SEs are 0, the delta's inference is NaN, and
+        the score-cancellation warning does not fire (it once said the
+        horizons' scores cancelled)."""
+        n_psu = base_data["group"].nunique()
+        df_ = base_data.assign(pw=1.0, fpc=float(n_psu))
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            r = ChaisemartinDHaultfoeuille(placebo=False).fit(
+                df_,
+                outcome="outcome",
+                unit="group",
+                time="period",
+                treatment="treatment",
+                L_max=2,
+                survey_design=SurveyDesign(weights="pw", psu="group", fpc="fpc"),
+            )
+        assert all(r.event_study_effects[h]["se"] == 0.0 for h in (1, 2))
+        assert np.isfinite(r.att)
+        assert_nan_inference(dict(se=r.se, t_stat=r.t_stat, p_value=r.p_value, conf_int=r.conf_int))
+        assert not any("scores cancel" in str(w.message) for w in caught)
+
     def test_zero_se_horizon_does_not_disable_delta_cancellation_check(self):
         """Horizons 1 and 2 cancel and horizon 3 sums to zero within every
         PSU (its SE is exactly 0): the delta's SE is rounding residue, so

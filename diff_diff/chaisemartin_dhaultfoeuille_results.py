@@ -134,8 +134,10 @@ class DCDHBootstrapResults:
         ``"DID_M"``, ``"DID_1"`` or ``"delta"``: the estimand that
         ``overall_*`` and ``bootstrap_distribution`` describe. For the
         ``DID_M`` bootstrap on a panel analyzed at ``L_max >= 2``, refit
-        with ``L_max=None``. ``None`` on results pickled by earlier
-        versions.
+        with ``L_max=None`` (binary treatment only; ``DID_M`` is not
+        defined for non-binary treatment, and the ``DID_1`` bootstrap
+        inference is in ``event_study_effects[1]``). ``None`` on results
+        pickled by earlier versions.
     """
 
     n_bootstrap: int
