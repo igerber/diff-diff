@@ -2232,55 +2232,29 @@ def _inject(values: np.ndarray, rows: np.ndarray, effect: float, name: str) -> n
 
 
 def _outcome_as_float(column: pd.Series, name: str) -> np.ndarray:
-    """The outcome as ``float64``, converted once and exactly (input contract
-    IC-01, IC-03).
+    """The outcome as ``float64``, converted once and exactly by the library's
+    outcome rule (input contract IC-01, IC-02, IC-03).
 
-    Every placebo fit, with or without an injected effect, sees these values,
-    so no fit depends on the column's own dtype (an estimator that subtracts
-    unsigned integers would wrap on a decline). A value ``float64`` cannot
-    hold exactly, or a non-finite value, is refused.
+    The diagnosis has no conversion of its own: ``_outcome_to_float64`` reads
+    every form estimators accept (a ``bool`` as 0/1, Sparse values and fill
+    value each by their own type, Arrow encodings, ``object`` columns of real
+    numbers) and refuses the rest. Every placebo fit, with or without an
+    injected effect, sees these values, so no fit depends on the column's own
+    dtype (an estimator that subtracts unsigned integers would wrap on a
+    decline). A missing, inexact or non-finite value is refused.
     """
-    if isinstance(column.dtype, pd.SparseDtype):
-        # The stored values and the fill value are checked as given; the
-        # fill value is not cast to the storage type first (``to_dense`` does,
-        # and can change it).
-        array = column.array
-        _outcome_as_float(pd.Series(array.sp_values), name)
-        if len(array.sp_values) < len(array):
-            fill = array.fill_value
-            if isinstance(fill, (bool, np.bool_)) or not isinstance(
-                fill, (int, float, np.integer, np.floating)
-            ):
-                raise ValueError(f"'{name}' has a sparse fill value that is not a number.")
-            if isinstance(fill, (int, np.integer)):
-                # Compared as Python integers, so no bound of a NumPy type applies.
-                as_float = float(fill)
-                if not np.isfinite(as_float) or int(as_float) != int(fill):
-                    raise ValueError(
-                        f"'{name}' has values float64 cannot hold exactly; diagnose_design "
-                        f"fits the outcome as float64. Rescale or recentre it."
-                    )
-            else:
-                _outcome_as_float(pd.Series([fill]), name)
-        return column.to_numpy(dtype=np.float64)
-    values = column.to_numpy(dtype=np.float64)
-    if pd.api.types.is_integer_dtype(column.dtype):
-        # Compare as integers: a float near 2**63 or 2**64 cannot be cast back.
-        raw = column.to_numpy(dtype=getattr(column.dtype, "numpy_dtype", column.dtype))
-        low, high = (0.0, 2.0**64) if raw.dtype.kind == "u" else (-(2.0**63), 2.0**63)
-        exact = bool(np.all((values >= low) & (values < high))) and bool(
-            np.all(values.astype(raw.dtype) == raw)
-        )
-    elif column.dtype.kind == "f" and column.dtype.itemsize > 8:
-        raw = column.to_numpy()
-        exact = bool(np.all(values.astype(raw.dtype) == raw))
-    else:
-        exact = True
-    if not exact:
+    try:
+        values = _outcome_to_float64(column, owner="diagnose_design", name=name)
+    except TypeError as exc:
+        raise ValueError(f"'{name}' must be numeric: {exc}") from None
+    except ValueError as exc:
+        # The converter raises ValueError only for a value float64 cannot hold.
         raise ValueError(
             f"'{name}' has values float64 cannot hold exactly; diagnose_design fits "
-            f"the outcome as float64. Rescale or recentre it."
-        )
+            f"the outcome as float64. Rescale or recentre it. ({exc})"
+        ) from None
+    if np.isnan(values).any():
+        raise ValueError(f"'{name}' has missing values; diagnose_design needs a complete panel.")
     if not np.all(np.isfinite(values)):
         raise ValueError(f"'{name}' has non-finite values; diagnose_design needs finite outcomes.")
     return values
@@ -2288,23 +2262,8 @@ def _outcome_as_float(column: pd.Series, name: str) -> np.ndarray:
 
 def _check_panel(panel: pd.DataFrame, outcome: str, unit: str, time: str) -> pd.DataFrame:
     """Validate outcomes and balance; return the panel sorted by (unit, time)."""
-    # The outcome is read by the library's outcome rule (IC-01, IC-02), so the
-    # diagnosis accepts what estimators accept: bool as 0/1, Arrow dictionary
-    # or run-end encodings, object columns of real numbers; a complex outcome
-    # is refused (IC-02). A missing value becomes NaN and is refused below.
-    column = panel[outcome]
-    if (
-        pd.api.types.is_bool_dtype(column)
-        or pd.api.types.is_complex_dtype(column)
-        or not pd.api.types.is_numeric_dtype(column)
-    ):
-        try:
-            values = _outcome_to_float64(column, owner="diagnose_design", name=outcome)
-        except TypeError as exc:
-            raise ValueError(f"'{outcome}' must be numeric: {exc}") from None
-        panel = panel.assign(**{outcome: values})
-    if panel[outcome].isna().any():
-        raise ValueError(f"'{outcome}' has missing values; diagnose_design needs a complete panel.")
+    # One outcome rule (IC-01, IC-02): the diagnosis accepts and refuses what
+    # estimators do (see _outcome_as_float).
     panel = panel.assign(**{outcome: _outcome_as_float(panel[outcome], outcome)})
     if panel[unit].dtype == np.float16:
         # pandas cannot index or group half-precision labels; widening is exact.
@@ -4252,10 +4211,15 @@ def _lock(
     # draws the choice did not see. With one estimator nothing was chosen.
     rerun = len(labels) > 1
     if rerun and data is None:
+        how = (
+            "alone (a new random-units check; the placebo dates are the panel's own " "and repeat)"
+            if declared
+            else "alone with new placebo draws"
+        )
         raise ValueError(
             f"{len(labels)} estimators were diagnosed, so lock() reruns '{label}' "
-            f"alone with new placebo draws and needs the panel: pass data= (the "
-            f"frame given to diagnose_design)."
+            f"{how} and needs the panel: pass data= (the frame given to "
+            f"diagnose_design)."
         )
 
     time_periods = list(diagnosis.time_periods)

@@ -4051,6 +4051,25 @@ def _run_end_encoded(series, values_type=None, dictionary=False):
     return pd.Series(pd.arrays.ArrowExtensionArray(pa.chunked_array([encoded])), index=series.index)
 
 
+def _float_sparse_with_bool_fill(values):
+    """A float64 Sparse array whose fill value is ``False`` (the zeros).
+
+    pandas before 3 builds it directly; pandas 3 refuses the fill at
+    construction, so the array is assembled from its parts.
+    """
+    try:
+        return pd.arrays.SparseArray(values, fill_value=False, dtype=np.float64)
+    except (TypeError, ValueError):
+        from pandas._libs.sparse import IntIndex
+
+        dtype = pd.SparseDtype(np.float64, 0.0)
+        dtype._fill_value = False
+        stored = np.flatnonzero(values != 0).astype(np.int32)
+        return pd.arrays.SparseArray._simple_new(
+            values[stored], IntIndex(len(values), stored), dtype
+        )
+
+
 def _dictionary_encoded(series):
     """``series`` as an Arrow dictionary-encoded column over its plain values."""
     pa = pytest.importorskip("pyarrow")
@@ -4356,3 +4375,39 @@ class TestBoolOutcomeDiagnosis:
         frame, _ = adopted_random
         with pytest.raises(ValueError, match="must be numeric"):
             self.diagnose("adopted_random", frame.assign(y=frame["y"].astype(form)))
+
+    @pytest.mark.parametrize("mode", ["adopted_random", "adopted_declared"])
+    def test_sparse_bool_fill_reads_as_zero(self, request, mode):
+        """A float64 Sparse outcome whose fill value is False: the fill rows
+        read as 0.0, as estimators read them (IC-01)."""
+        frame, _ = request.getfixturevalue(mode)
+        dense = (frame["y"] > frame["y"].median()).astype(float)
+        sparse = pd.Series(_float_sparse_with_bool_fill(dense.to_numpy()), index=frame.index)
+        assert isinstance(sparse.array.fill_value, (bool, np.bool_))
+        assert sparse.array.sp_index.npoints < len(sparse)  # fill rows exist
+        np.testing.assert_array_equal(_outcome_as_float(sparse, "y"), dense.to_numpy())
+        reference = self.diagnose(mode, frame.assign(y=dense))
+        result = self.diagnose(mode, frame.assign(y=sparse))
+        assert result.data_sha256 == reference.data_sha256
+        np.testing.assert_equal(result.mde, reference.mde)
+        for label, cells in reference.power_results.items():
+            rates = [cell.rejection_rate for cell in result.power_results[label]]
+            np.testing.assert_equal(rates, [cell.rejection_rate for cell in cells])
+
+    def test_sparse_missing_and_infinite_outcomes_are_refused(self):
+        missing = pd.Series(pd.arrays.SparseArray([1.0, np.nan, 2.0], fill_value=np.nan))
+        with pytest.raises(ValueError, match="missing values"):
+            _outcome_as_float(missing, "y")
+        for fill in (np.inf, -np.inf):
+            infinite = pd.Series(pd.arrays.SparseArray([1.0, fill, 2.0], fill_value=fill))
+            with pytest.raises(ValueError, match="non-finite"):
+                _outcome_as_float(infinite, "y")
+
+
+def test_declared_lock_without_data_names_the_random_units_check():
+    """With declared units the placebo dates repeat; only the random-units
+    check is redrawn, and the error says so."""
+    estimators = {"did": DifferenceInDifferences(), "twfe": TwoWayFixedEffects()}
+    result = quiet(run_dates, dates_panel(), estimators)
+    with pytest.raises(ValueError, match="random-units check.*pass data="):
+        result.lock("did")
