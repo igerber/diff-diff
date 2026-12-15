@@ -360,13 +360,16 @@ def scan_package(
             located = _locate(base, package)
             if located:
                 add_target(*located)
-                pending.append(base)  # its nested classes publish too
-        for name, value in vars(cls).items():
-            if (
-                isinstance(value, type)
-                and _is_public_name(name)
-                and value.__qualname__ == f"{cls.__qualname__}.{name}"
-            ):
+        # Public nested classes as attribute lookup resolves them on this
+        # class: its own, or one inherited from a base it does not override.
+        owners = {c.__qualname__ for c in cls.__mro__}
+        for name in dir(cls):
+            if not _is_public_name(name):
+                continue
+            value = getattr(cls, name, None)
+            if isinstance(value, type) and value.__qualname__.rpartition(".")[::2] in {
+                (o, name) for o in owners
+            }:
                 pending.append(value)
 
     report: Dict[str, List[str]] = {}
@@ -475,6 +478,14 @@ _FIXTURE_FILES = {
 
         class _ToolsMixin:
             class Tools(_ToolBase):
+                pass
+
+        class _HiddenToolBase:
+            def run(self):
+                """Hidden tool run per spec section 6."""
+
+        class _OverriddenMixin:
+            class Tools(_HiddenToolBase):
                 pass
     ''',
     "public.py": '''
@@ -665,6 +676,14 @@ _FIXTURE_FILES = {
 
         class WithTools(_ToolsMixin):
             pass
+
+
+        from ._hidden import _OverriddenMixin  # noqa: E402
+
+
+        class OverridesTools(_OverriddenMixin):
+            class Tools:
+                pass
     ''',
 }
 
@@ -774,6 +793,7 @@ class TestScopeRules:
             "public.py line 152",  # string after a self attribute outside __init__
             "public.py line 173",  # string after a local variable in a function
             "public.py line 178",  # chained assignment: first target is private
+            "_hidden.py line 50",  # base of a nested class the subclass overrides
         ],
     )
     def test_unpublished_text_is_quiet(self, fixture_report, unpublished):
