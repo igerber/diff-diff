@@ -76,6 +76,11 @@
   rows with a missing unit or period label (which would otherwise move the
   locked window onto other periods); for a lock of random placebo assignment
   `fit` returns the estimate with a `deviates` reconciliation.
+- **A categorical period column with unused categories no longer shifts the
+  locked window**: on pandas 2.x, `DesignLock.fit` and `DesignLock.reconcile`
+  counted unused period categories as periods when reading `post`, so `fit`
+  could take the wrong window and `reconcile` miscount `n_pre`. Only observed
+  values are grouped now.
 - **`StackedDiD` fits a nullable or Arrow integer cohort column** (`Int64`,
   for example) with never-treated units coded `0`: it used to raise
   `TypeError` when recoding them to `inf`. The column is now read as its

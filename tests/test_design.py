@@ -3877,6 +3877,35 @@ class TestDeclaredLockLabelsAndOutcomes:
         with pytest.raises(ValueError, match="'post' must hold only 0 and 1"):
             lock.fit(frame, treatment="treated", post="post")
 
+    def test_categorical_calendar_with_unused_categories(self, declared_did_lock):
+        """Unused period categories are not periods: the window and n_pre match
+        the integer calendar's (pandas 2.x groups unused categories unless
+        observed=True)."""
+        panel, lock = declared_did_lock
+        frame = declared_frame(panel)
+        periods = sorted(frame["period"].unique())
+        levels = [periods[0] - 1] + periods  # one unused leading category
+        categorical = frame.assign(
+            period=pd.Categorical(frame["period"], categories=levels, ordered=True)
+        )
+        reference = quiet(lock.fit, frame, treatment="treated", post="post")
+        other = quiet(lock.fit, categorical, treatment="treated", post="post")
+        assert other.status == reference.status == "match"
+        assert other.results.att == reference.results.att
+        assert other.results.se == reference.results.se
+        for data in (frame, categorical):
+            checks = lock.reconcile(
+                lock.to_estimator(),
+                outcome="y",
+                unit="unit",
+                time="period",
+                treatment="treated",
+                post="post",
+                data=window(data),
+            ).checks
+            rows = {c["item"]: c for c in checks}
+            assert rows["n_pre"]["realized"] == lock.n_pre, rows["n_pre"]
+
     def test_treatment_must_be_binary(self, declared_did_lock):
         """TwoWayFixedEffects multiplies the raw codes: controls coded 2 would
         flip the estimate while the treated set still looks right."""

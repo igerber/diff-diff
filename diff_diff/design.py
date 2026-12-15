@@ -1726,7 +1726,7 @@ def _period_digests(panel: pd.DataFrame, unit: str, time: str, periods: Sequence
     cost does not grow with the square of the number of periods. A period
     with no rows hashes the empty frame.
     """
-    groups = panel.groupby(time, sort=False, dropna=False).indices
+    groups = panel.groupby(time, sort=False, dropna=False, observed=True).indices
     empty = np.array([], dtype=np.intp)
     return [
         _data_fingerprint(panel.iloc[groups.get(period, empty)], unit, time)[0]
@@ -2071,7 +2071,7 @@ def _untreated_rows(
     if first_treat is not None:
         if not pd.api.types.is_numeric_dtype(data[first_treat]):
             raise ValueError(f"'{first_treat}' must be numeric (0 or inf = never treated).")
-        if (data.groupby(unit)[first_treat].nunique(dropna=False) > 1).any():
+        if (data.groupby(unit, observed=True)[first_treat].nunique(dropna=False) > 1).any():
             raise ValueError(f"'{first_treat}' must be constant within each unit.")
         # na_value: a nullable column (Int64 / Float64) holding pd.NA reaches
         # the IC-15 check as NaN, which it refuses.
@@ -5089,15 +5089,15 @@ class DesignLock(Diagnostic):
             # treatment x post), so a code other than 0/1 changes the estimate.
             if not data[treatment].isin([0, 1]).all():
                 raise ValueError(f"'{treatment}' must hold only 0 and 1.")
-            if (data.groupby(self.unit)[treatment].nunique(dropna=False) > 1).any():
+            if (data.groupby(self.unit, observed=True)[treatment].nunique(dropna=False) > 1).any():
                 raise ValueError(f"'{treatment}' varies within a unit.")
-            if not (data.groupby(self.unit)[treatment].first() == 1).any():
+            if not (data.groupby(self.unit, observed=True)[treatment].first() == 1).any():
                 raise ValueError(f"data has no treated unit ('{treatment}' == 1).")
             if not data[post].isin([0, 1]).all():
                 raise ValueError(f"'{post}' must hold only 0 and 1.")
-            if (data.groupby(time)[post].nunique(dropna=False) > 1).any():
+            if (data.groupby(time, observed=True)[post].nunique(dropna=False) > 1).any():
                 raise ValueError(f"'{post}' varies within a period.")
-            flags = (data.groupby(time)[post].first() == 1).sort_index().to_numpy()
+            flags = (data.groupby(time, observed=True)[post].first() == 1).sort_index().to_numpy()
             if not flags.any():
                 raise ValueError(f"No period of data has {post} == 1.")
             adoption = int(np.argmax(flags))
@@ -5541,10 +5541,10 @@ def _realized_design(
             problems["n_treated"] = problems["n_cohorts"] = problem
         elif not data[treatment].isin([0, 1]).all():
             problems["n_treated"] = problems["n_cohorts"] = "holds values other than 0 and 1"
-        elif (data.groupby(unit)[treatment].nunique(dropna=False) > 1).any():
+        elif (data.groupby(unit, observed=True)[treatment].nunique(dropna=False) > 1).any():
             problems["n_treated"] = problems["n_cohorts"] = "varies within unit"
         else:
-            by_unit = data.groupby(unit, sort=False)[treatment].first() == 1
+            by_unit = data.groupby(unit, sort=False, observed=True)[treatment].first() == 1
             n_treated = int(by_unit.sum())
             realized["n_treated"] = n_treated
             realized["n_cohorts"] = 1 if n_treated else 0
@@ -5558,10 +5558,10 @@ def _realized_design(
             problem = _column_problem(data, post)
             if problem is not None:
                 problems["n_post_by_cohort"] = problem
-            elif (data.groupby(time)[post].nunique(dropna=False) > 1).any():
+            elif (data.groupby(time, observed=True)[post].nunique(dropna=False) > 1).any():
                 problems["n_post_by_cohort"] = "varies within period"
             else:
-                by_period = data.groupby(time)[post].first() == 1
+                by_period = data.groupby(time, observed=True)[post].first() == 1
                 realized["n_post_by_cohort"] = [int(by_period.sum())]
                 if declared:
                     flags = by_period.sort_index().to_numpy()
@@ -5635,7 +5635,7 @@ def _realized_first_treat(
         return problem, [], []
     if not pd.api.types.is_numeric_dtype(data[first_treat]):
         return f"'{first_treat}' is not numeric", [], []
-    if (data.groupby(unit)[first_treat].nunique(dropna=False) > 1).any():
+    if (data.groupby(unit, observed=True)[first_treat].nunique(dropna=False) > 1).any():
         return "varies within unit", [], []
     values = data[first_treat].to_numpy(dtype=float, na_value=np.nan)
     first_rows = ~data[unit].duplicated().to_numpy()
