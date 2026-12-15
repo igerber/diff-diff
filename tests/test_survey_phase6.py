@@ -2496,6 +2496,27 @@ class TestJKnZeroScaleCentering:
             ("JK1", [-1.2, 1.2], None, None, None, 1.44e308),
             # BRR, factor 1/R = 0.5: same.
             ("BRR", [-1.2, 1.2], None, None, None, 1.44e308),
+            # Normalised sum (2 * 1e308) overflows before the deviations are restored.
+            (
+                "JKn",
+                [-1e-155, 1e-155, -1e-155, 1e-155, 2e-155],
+                [0, 0, 1, 1, 2],
+                None,
+                1e308,
+                2e306,
+            ),
+            (
+                "JKn",
+                [-1e-155, 1e-155, -1e-155, 1e-155, 2e-155],
+                [0, 0, 1, 1, 2],
+                [0.5, 0.5, 0.5, 0.5, 0.0],
+                1e308,
+                2e306,
+            ),
+            # replicate_scale * rscales (2e308) overflows as a product.
+            ("JKn", [-1e-155, 1e-155, 2e-155], [0, 0, 1], [2.0, 2.0, 0.0], 1e308, 4e306),
+            # replicate_scale * rscales (1e-324) underflows to 0 as a product.
+            ("JKn", [-1e-144, 1e-144, 2e-144], [0, 0, 1], [1e-162, 1e-162, 0.0], 1e-162, 2e-304),
         ],
     )
     @pytest.mark.parametrize("route", ["if", "vcov", "refit"])

@@ -2268,53 +2268,82 @@ def _centering_scales(resolved: "ResolvedSurveyDesign") -> Optional[np.ndarray]:
     return None
 
 
-def _replicate_term_weights(resolved, valid: np.ndarray, R: int) -> np.ndarray:
-    """Multiplier of each valid replicate's squared deviation in the variance.
+def _replicate_term_factors(resolved, valid: np.ndarray, R: int) -> List[np.ndarray]:
+    """Factors whose product multiplies each valid replicate's squared deviation.
 
-    The product of the method factor, ``replicate_scale`` and the per-replicate
-    scale: BRR/Fay/SDR use their fixed factor alone (custom scales are ignored,
-    with a warning at the caller); JK1/JKn use ``replicate_scale`` times the
-    explicit ``replicate_rscales`` when given, else times the JK1 factor
-    ``(R-1)/R`` or JKn's per-column ``(n_h-1)/n_h`` (``n_h`` counted over all
-    original columns of the stratum, so a dropped replicate changes no factor).
+    BRR/Fay/SDR: their fixed method factor alone (custom scales are ignored,
+    with a warning at the caller). JK1/JKn: ``replicate_scale`` and either the
+    explicit ``replicate_rscales`` or the JK1 factor ``(R-1)/R`` / JKn's
+    per-column ``(n_h-1)/n_h`` (``n_h`` counted over all original columns of
+    the stratum, so a dropped replicate changes no factor). The factors are
+    kept separate so their square roots can be taken without forming a
+    product that over- or underflows.
     """
     method = resolved.replicate_method
     n_valid = int(np.sum(valid))
     if method in ("BRR", "Fay", "SDR"):
-        return np.full(n_valid, _replicate_variance_factor(method, R, resolved.fay_rho))
+        return [np.full(n_valid, _replicate_variance_factor(method, R, resolved.fay_rho))]
     if method not in ("JK1", "JKn"):
         raise ValueError(f"Unknown replicate method: {method}")
     scale = resolved.replicate_scale if resolved.replicate_scale is not None else 1.0
+    factors = [np.full(n_valid, float(scale))]
     if resolved.replicate_rscales is not None:
-        return scale * np.asarray(resolved.replicate_rscales, dtype=np.float64)[valid]
-    if method == "JK1":
-        return np.full(n_valid, scale * _replicate_variance_factor(method, R, resolved.fay_rho))
-    if resolved.replicate_strata is None:
-        raise ValueError("JKn requires replicate_strata")
-    jkn_scales = _centering_scales(resolved)
-    assert jkn_scales is not None
-    return scale * jkn_scales[valid]
+        factors.append(np.asarray(resolved.replicate_rscales, dtype=np.float64)[valid])
+    elif method == "JK1":
+        factors.append(np.full(n_valid, _replicate_variance_factor(method, R, resolved.fay_rho)))
+    else:
+        if resolved.replicate_strata is None:
+            raise ValueError("JKn requires replicate_strata")
+        jkn_scales = _centering_scales(resolved)
+        assert jkn_scales is not None
+        factors.append(jkn_scales[valid])
+    return factors
 
 
-def _weighted_sum_of_squares(diffs: np.ndarray, weights: np.ndarray):
+def _sqrt_mantissa_exponent(x: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """``sqrt(x) = m * 2**e`` with ``m`` in ``[0.5, 1)`` (0 for ``x = 0``) and
+    integer ``e``, computed without forming ``sqrt(x)`` itself."""
+    m, e = np.frexp(x)
+    e = e.astype(np.int64)
+    odd = (e % 2) != 0
+    m = np.where(odd, m * 2.0, m)
+    e = np.where(odd, e - 1, e)
+    return np.sqrt(m), e // 2
+
+
+def _weighted_sum_of_squares(diffs: np.ndarray, factors: List[np.ndarray]):
     """``sum_r w_r d_r d_r^T`` (2-D ``diffs``, returns k x k) or ``sum_r w_r d_r^2``
-    (1-D ``diffs``, returns a float), without overflow whenever the result is
-    representable.
+    (1-D ``diffs``, returns a float), where ``w_r`` is the product of ``factors``,
+    without overflow or underflow whenever the result is representable.
 
-    Terms with weight 0 are dropped rather than squared (``0 * inf`` would be
-    NaN); each column is divided by its largest magnitude before squaring and
-    the magnitudes are multiplied back last, smaller one first, so neither a
-    square nor a partial sum can overflow ahead of the factors.
+    Terms with a zero factor are dropped rather than squared (``0 * inf`` would
+    be NaN). Every deviation and the square root of every factor are split into
+    mantissa and power of two, so ``u_r = sqrt(w_r) d_r`` is formed exactly in
+    exponent form; each column of ``u`` is shifted by its largest exponent before
+    the cross-product, and the exponents are restored last with ``ldexp``.
     """
-    keep = weights > 0
+    keep = np.ones(diffs.shape[0], dtype=bool)
+    for f in factors:
+        keep &= f > 0
     one_d = diffs.ndim == 1
     d = diffs[keep][:, np.newaxis] if one_d else diffs[keep]
-    w = weights[keep]
-    m = np.max(np.abs(d), axis=0) if d.shape[0] else np.zeros(d.shape[1])
-    m = np.where(m > 0, m, 1.0)
-    z = d / m
-    S = (w[:, np.newaxis] * z).T @ z
-    V = (S * np.minimum.outer(m, m)) * np.maximum.outer(m, m)
+    k = d.shape[1]
+    if d.shape[0] == 0:
+        V = np.zeros((k, k))
+        return 0.0 if one_d else V
+    u_m, u_e = np.frexp(d)
+    u_e = u_e.astype(np.int64)
+    for f in factors:
+        r_m, r_e = _sqrt_mantissa_exponent(f[keep])
+        u_m = u_m * r_m[:, np.newaxis]
+        u_e = u_e + r_e[:, np.newaxis]
+    nonzero = u_m != 0
+    floor = np.iinfo(np.int64).min // 4
+    E = np.max(np.where(nonzero, u_e, floor), axis=0)
+    E = np.where(np.any(nonzero, axis=0), E, 0)
+    z = np.ldexp(u_m, np.maximum(u_e - E[np.newaxis, :], -2000))
+    S = z.T @ z
+    V = np.ldexp(S, E[:, np.newaxis] + E[np.newaxis, :])
     return float(V[0, 0]) if one_d else V
 
 
@@ -2450,8 +2479,8 @@ def compute_replicate_vcov(
             )
     # Every method: sum_r w_r (theta_r - centre)^2 with the method factor,
     # replicate_scale and per-replicate scales folded into w_r before squaring.
-    weights = _replicate_term_weights(resolved, valid, R)
-    return _weighted_sum_of_squares(diffs, weights), n_valid
+    factors = _replicate_term_factors(resolved, valid, R)
+    return _weighted_sum_of_squares(diffs, factors), n_valid
 
 
 def compute_replicate_if_variance(
@@ -2543,8 +2572,8 @@ def compute_replicate_if_variance(
             )
     # Every method: sum_r w_r (theta_r - centre)^2 with the method factor,
     # replicate_scale and per-replicate scales folded into w_r before squaring.
-    weights = _replicate_term_weights(resolved, valid, R)
-    return _weighted_sum_of_squares(diffs, weights), n_valid
+    factors = _replicate_term_factors(resolved, valid, R)
+    return _weighted_sum_of_squares(diffs, factors), n_valid
 
 
 def cap_replicate_df(base_df: Optional[float], n_valid: int) -> int:
@@ -2696,8 +2725,8 @@ def compute_replicate_refit_variance(
             )
     # Every method: sum_r w_r (theta_r - centre)^2 with the method factor,
     # replicate_scale and per-replicate scales folded into w_r before squaring.
-    weights = _replicate_term_weights(resolved, valid, R)
-    return _weighted_sum_of_squares(diffs, weights), n_valid
+    factors = _replicate_term_factors(resolved, valid, R)
+    return _weighted_sum_of_squares(diffs, factors), n_valid
 
 
 def aggregate_to_psu(

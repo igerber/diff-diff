@@ -18,15 +18,16 @@
   positive-scale replicate beside a single-column stratum, the variance is now
   0 and inference is NaN, as it already was with the equivalent explicit
   scales.
-- **Replicate variance no longer overflows when the variance itself fits in
-  `float64`**: every replicate method (JK1, JKn, BRR, Fay, SDR, explicit
-  `replicate_rscales`) squared the centred replicate deviations and summed them
-  before applying the method factor, `replicate_scale` and per-replicate scales,
-  so with outcomes near `1e154` a square or a partial sum overflowed and the fit
-  reported an infinite or NaN standard error. A replicate with scale 0 also gave
-  `0 * inf = NaN`. One shared accumulation now drops zero-scale replicates, folds
-  every factor into each term and normalises each coefficient's deviations by
-  their largest magnitude before squaring (JKn estimates
+- **Replicate variance no longer overflows or underflows when the variance
+  itself fits in `float64`**: every replicate method (JK1, JKn, BRR, Fay, SDR,
+  explicit `replicate_rscales`) squared the centred replicate deviations and
+  summed them before applying the method factor, `replicate_scale` and
+  per-replicate scales, so with outcomes near `1e154`, or very large or very
+  small scales, a square, a product of scales or a partial sum overflowed or
+  underflowed and the fit reported an infinite, NaN or zero standard error. A
+  replicate with scale 0 also gave `0 * inf = NaN`. One shared accumulation now
+  drops zero-scale replicates and forms `sqrt(factor) * deviation` in
+  mantissa-exponent form before squaring (JKn estimates
   `[1.35, -0.45, -0.45, -0.45, 1.5] x 1e154` on replicate strata
   `[0, 0, 1, 1, 2]`: variance `1.215e308` instead of `inf`). Other results are
   unchanged up to floating-point rounding.

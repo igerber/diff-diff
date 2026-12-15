@@ -8638,12 +8638,15 @@ variance from the distribution of replicate estimates.
   BRR and Fay and passes them to `svrVar()`, so a design with custom scales
   differs: BRR replicate estimates `[0, 4, 2, 6]` with `rscales =
   [1, 1, 1, 0]` give SE 1.414 in R and 2.236 here (the default-scales value).
-- **Note:** Replicate variance is accumulated as `sum_r w_r d_r d_r^T`, with
-  `w_r` the product of the method factor, `replicate_scale` and the
-  per-replicate scale, terms with `w_r = 0` dropped, and each coefficient's
-  deviations divided by their largest magnitude before squaring (multiplied
-  back last). A variance that fits in `float64` therefore never overflows in
-  an intermediate square or partial sum.
+- **Note:** Replicate variance is accumulated as `sum_r u_r u_r^T` with
+  `u_r = sqrt(w_r) d_r`, where `w_r` is the product of the method factor,
+  `replicate_scale` and the per-replicate scale. Terms with a zero factor are
+  dropped. The deviations and the square root of each factor are combined in
+  mantissa-exponent form (the factors are never multiplied together), each
+  coefficient's column is shifted by its largest power of two before the
+  cross-product, and the powers of two are restored last. A variance that is
+  representable in `float64` therefore does not overflow or underflow in an
+  intermediate product, square or partial sum.
 - **Note:** When no valid replicate has a positive scale (JK1/JKn), the
   centre falls back to the mean of all valid replicates, so the variance is
   0 under JKn (NaN inference) given at least two finite replicate estimates.
