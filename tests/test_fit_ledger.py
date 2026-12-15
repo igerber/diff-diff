@@ -126,6 +126,18 @@ class UserDiD(dd.DifferenceInDifferences):
         return super().fit(data, **kwargs)
 
 
+class _WithHonest(UserDiD):
+    """Runs ``compute_honest_did`` inside its fit; state lives on the class."""
+
+    event_study = None
+    runs: list = []
+
+    def fit(self, data, **kwargs):
+        result = super().fit(data, **kwargs)
+        self.runs.append(dd.compute_honest_did(self.event_study))
+        return result
+
+
 # ---------------------------------------------------------------------------
 # Off by default
 # ---------------------------------------------------------------------------
@@ -437,16 +449,7 @@ class TestInternalFitsExcluded:
         assert UserDiD.calls - before >= 3
 
     def test_alias_helper_inside_a_library_fit_records_nothing(self, cs_event_study, mechanism):
-        # State lives on the class: a closure would keep fit off monitoring.
-        class WithHonest(UserDiD):
-            event_study = None
-            runs: list = []
-
-            def fit(self, data, **kwargs):
-                result = super().fit(data, **kwargs)
-                self.runs.append(dd.compute_honest_did(self.event_study))
-                return result
-
+        WithHonest = _WithHonest
         WithHonest.event_study = cs_event_study
         WithHonest.runs = honest_runs = []
         with _quiet(), FitLedger() as ledger:
@@ -651,13 +654,7 @@ class TestErrorPath:
         assert FitLedger.from_json(json.dumps(tampered)).verify() is not None
 
     def test_failed_fit_recorded_and_same_exception_reraised(self, two_period, mechanism):
-        class Failing(dd.DifferenceInDifferences):
-            raised = None
-
-            def fit(self, data, **kwargs):
-                type(self).raised = KeyError("boom")
-                raise type(self).raised
-
+        Failing = _Failing
         with FitLedger() as ledger:
             _check_enrolled(mechanism, Failing)
             with pytest.raises(KeyError) as info:
@@ -1085,15 +1082,8 @@ class TestContext:
         assert ledger.verify() is None
 
     def test_in_flight_fit_after_close_not_appended(self, two_period, mechanism):
-        class Slow(dd.DifferenceInDifferences):
-            started = threading.Event()
-            release = threading.Event()
-
-            def fit(self, data, **kwargs):
-                self.started.set()
-                self.release.wait(timeout=10)
-                return super().fit(data, **kwargs)
-
+        Slow = _Slow
+        Slow.started, Slow.release = threading.Event(), threading.Event()
         started, release = Slow.started, Slow.release
         with FitLedger() as ledger:
             _check_enrolled(mechanism, Slow)
@@ -2159,6 +2149,37 @@ class _PositionalOnly(dd.DifferenceInDifferences):
         return None
 
 
+class _Failing(dd.DifferenceInDifferences):
+    raised: "KeyError | None" = None
+
+    def fit(self, data, **kwargs):
+        type(self).raised = KeyError("boom")
+        raise type(self).raised
+
+
+class _Slow(dd.DifferenceInDifferences):
+    started = threading.Event()
+    release = threading.Event()
+
+    def fit(self, data, **kwargs):
+        self.started.set()
+        self.release.wait(timeout=10)
+        return super().fit(data, **kwargs)
+
+
+class _PositionalOnlyDefault(dd.DifferenceInDifferences):
+    """``data=`` reaches ``**kwargs``: Python accepts the call."""
+
+    def fit(self, data=None, /, **kwargs):
+        return dd.DifferenceInDifferences().fit(kwargs.pop("data"), **kwargs)
+
+
+class _DecoratedPositionalOnly(dd.DifferenceInDifferences):
+    @functools.wraps(dd.DifferenceInDifferences.fit)
+    def fit(self, data=None, /, **kwargs):
+        return dd.DifferenceInDifferences().fit(kwargs.pop("data"), **kwargs)
+
+
 class _Varargs(dd.DifferenceInDifferences):
     def fit(self, *args, **kwargs):
         return None
@@ -2260,6 +2281,18 @@ class TestArguments:
         for led in (ledger, reloaded):
             assert led.to_dataframe()["n_rows"].iloc[0] == len(two_period)
 
+    @pytest.mark.parametrize("cls", [_PositionalOnlyDefault, _DecoratedPositionalOnly])
+    def test_keyword_naming_a_positional_only_parameter(self, two_period, cls):
+        # Python binds data= into **kwargs (Signature.bind before 3.12 does not).
+        with FitLedger() as ledger:
+            cls().fit(data=two_period, **DID)
+        assert [e["class_name"] for e in ledger.entries] == [cls.__name__]
+        arguments = ledger.entries[0]["arguments"]
+        # The decorated fit's reported signature names it ``data``.
+        name = "data" if cls is _DecoratedPositionalOnly else "**data"
+        assert arguments[name]["$frame"]["n_rows"] == len(two_period)
+        assert ledger.to_dataframe()["n_rows"].iloc[0] == len(two_period)
+
     def test_varargs_name_is_a_collision(self, two_period, mechanism):
         with FitLedger() as ledger:
             _check_enrolled(mechanism, _Varargs)
@@ -2321,6 +2354,7 @@ class TestArguments:
             lambda: _Signature().fit(1, 2, 3, two_period, 9, d=4, z=7, a=10, **{"*x": 8}),
             lambda: _Signature().fit(1, b=2, d=4),
             lambda: _PositionalOnly().fit(two_period, data=1),
+            lambda: _PositionalOnlyDefault().fit(data=two_period, **DID),
             lambda: _Varargs().fit(two_period, 2, args=3, key=4),
             lambda: dd.DifferenceInDifferences().fit(two_period, **DID),
         ]
@@ -2650,11 +2684,15 @@ class TestMonitoring:
 
     def test_subclass_defined_while_open_is_enrolled(self, two_period):
         with FitLedger() as ledger:
-
-            class Late(dd.DifferenceInDifferences):
-                def fit(self, data, **kwargs):
-                    return super().fit(data, **kwargs)
-
+            # Compiled as module-level code, so its fit is a module-level def.
+            namespace = {"dd": dd}
+            source = (
+                "class Late(dd.DifferenceInDifferences):\n"
+                "    def fit(self, data, **kwargs):\n"
+                "        return dd.DifferenceInDifferences.fit(self, data, **kwargs)\n"
+            )
+            exec(compile(source, __file__, "exec"), namespace)
+            Late = namespace["Late"]
             assert _monitored(Late)
             Late().fit(two_period, **DID)
         assert [e["class_name"] for e in ledger.entries] == ["Late"]
@@ -2735,7 +2773,22 @@ class TestMonitoring:
             fit = make_function(1)
             predict = make_function(2)
 
+        def make_class(label, base):
+            class Made(base):
+                def fit(self, label=label):
+                    return label
+
+            return Made
+
+        # One def makes an estimator's fit and a plain helper's method.
+        Made = make_class("fit", dd.DifferenceInDifferences)
+
+        class Helper(Made):
+            predict = make_class("predict", object).fit
+
         with FitLedger() as ledger:
+            assert _wrapped(Made) and not _monitored(Made)
+            assert Helper().predict() == "predict"
             for cls in (Closure, Factory, FactoryFunction):
                 assert _wrapped(cls) and not _monitored(cls)
                 cls().predict()
@@ -2743,11 +2796,24 @@ class TestMonitoring:
             Closure().fit(two_period, **DID)
             Factory().fit()
             FactoryFunction().fit()
+            assert Helper().fit() == "fit"
         assert [e["class_name"] for e in ledger.entries] == [
             "Closure",
             "Factory",
             "FactoryFunction",
+            "Helper",
         ]
+
+    def test_class_defined_in_a_function_is_wrapped_and_recorded(self, two_period):
+        class Local(dd.DifferenceInDifferences):
+            def fit(self, data, **kwargs):
+                return super().fit(data, **kwargs)
+
+        with FitLedger() as ledger:
+            assert _wrapped(Local) and not _monitored(Local)
+            assert _monitored(UserDiD)
+            Local().fit(two_period, **DID)
+        assert [e["class_name"] for e in ledger.entries] == ["Local"]
 
     # -- what monitoring does not record ------------------------------------
 

@@ -174,8 +174,10 @@ function costs a little more (about 0.1 microseconds per function it leaves),
 in every thread.
 
 Some classes are wrapped instead, as on older Pythons (below): a ``fit`` on
-your own subclass that is decorated, made by a factory or another function, or
-is a generator or coroutine. A ledger can tell such a ``fit`` apart from other
+your own subclass that is decorated, defined inside a function (a factory, or
+a class defined in a function or test) rather than in a class at module level,
+takes its receiver through ``*args`` (``def fit(*args, **kwargs)``), or is a
+generator or coroutine. A ledger can tell such a ``fit`` apart from other
 functions only by wrapping it. Warnings raised directly in that ``fit`` are
 attributed to ``diff_diff/fit_ledger.py``; warnings from the library ``fit`` it
 calls are not. A generator or coroutine ``fit`` is recorded when it returns

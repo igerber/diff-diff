@@ -14,8 +14,8 @@ Mechanism. While at least one ledger is open anywhere in the process, every
 :class:`~diff_diff._base.BaseEstimator` subclass's ``fit`` is watched. On
 Python 3.12 and later its code object is enrolled with ``sys.monitoring``
 (PEP 669), which adds no frame and changes no class; a user ``fit`` that a
-code object cannot identify on its own (decorated, made by a factory) is
-wrapped instead, and every ``fit`` is wrapped when no tool id is free. On
+code object cannot identify on its own (decorated, or defined inside a
+function) is wrapped instead, and every ``fit`` is wrapped when no tool id is free. On
 Python 3.9-3.11 each ``fit`` is replaced by a thin wrapper. The last ledger to
 close restores the originals and releases the tool, so the default path (no
 ledger) is untouched. A call is recorded only when the ledger is active in the
@@ -711,6 +711,33 @@ class _Pending:
 _UNSET = object()
 
 
+def _bind(
+    signature: inspect.Signature, args: Tuple[Any, ...], kwargs: Dict[str, Any]
+) -> inspect.BoundArguments:
+    """``signature.bind``, as Python binds the call.
+
+    Python puts a keyword that names a positional-only parameter into
+    ``**kwargs`` when there is one; ``Signature.bind`` before Python 3.12
+    raises ``TypeError`` instead, so those keywords are bound here.
+    """
+    try:
+        return signature.bind(*args, **kwargs)
+    except TypeError:
+        parameters = signature.parameters.values()
+        varkw = next((p.name for p in parameters if p.kind is inspect.Parameter.VAR_KEYWORD), None)
+        moved = {p.name for p in parameters if p.kind is inspect.Parameter.POSITIONAL_ONLY} & set(
+            kwargs
+        )
+        if varkw is None or not moved:
+            raise
+        bound = signature.bind(*args, **{k: v for k, v in kwargs.items() if k not in moved})
+        extra = bound.arguments.get(varkw, {})
+        bound.arguments[varkw] = {
+            k: (kwargs[k] if k in moved else extra[k]) for k in kwargs if k in moved or k in extra
+        }
+        return bound
+
+
 def _split_receiver(
     signature: inspect.Signature, bound: inspect.BoundArguments
 ) -> Optional[Tuple[Any, Dict[str, Any], Optional[str], Optional[str]]]:
@@ -752,7 +779,7 @@ def _bind_call(
     """
     own_signature = inspect.signature(original, follow_wrapped=False)
     try:
-        own_bound = own_signature.bind(*args, **kwargs)
+        own_bound = _bind(own_signature, args, kwargs)
     except TypeError:
         return None
     if not hasattr(original, "__wrapped__"):
@@ -763,7 +790,7 @@ def _bind_call(
         return None
     reported_signature = inspect.signature(original)
     try:
-        reported = _split_receiver(reported_signature, reported_signature.bind(*args, **kwargs))
+        reported = _split_receiver(reported_signature, _bind(reported_signature, args, kwargs))
     except TypeError:
         return own
     if reported is None or reported[0] is not own[0]:
@@ -1224,10 +1251,13 @@ def _monitoring_wanted() -> bool:
 def _monitorable(cls: type, function: Any) -> bool:
     """Whether ``cls``'s own ``fit`` can be recorded through its code object.
 
-    The code object must belong to this function alone: a ``fit`` made by a
-    decorator or factory (a closure, a function defined in another function,
-    or a ``fit`` taken from a class built in a factory) can share its code
-    with other functions, including ones that are not fits.
+    The code object must belong to this function alone, so the ``def`` must
+    sit in a class body at module level (``co_qualname`` without
+    ``<locals>``). A ``def`` run inside a function (a factory, a decorator,
+    a class defined in a test) makes a new function from the same code at
+    each call, and those functions can be methods of classes that are not
+    estimators; a frame names its code, not its function, so they cannot be
+    told apart.
     """
     if sys.version_info >= (3, 12):
         if not inspect.isfunction(function) or hasattr(function, "__wrapped__"):
@@ -1237,8 +1267,7 @@ def _monitorable(cls: type, function: Any) -> bool:
             return False
         if not set(code.co_freevars) <= {"__class__"}:
             return False
-        qualname = code.co_qualname
-        return "<locals>" not in qualname or qualname == f"{cls.__qualname__}.fit"
+        return "<locals>" not in code.co_qualname
     return False
 
 
@@ -1834,8 +1863,9 @@ class FitLedger:
     Python 3.12 and later: ``fit`` is watched through ``sys.monitoring``
     (tool id 3, or 4), so warnings raised inside it are attributed as
     without a ledger and no notice is shown. A ``fit`` on your own subclass
-    that is decorated, made by a factory or another function, or is a
-    generator or coroutine is wrapped instead, as is every ``fit`` when tool
+    that is decorated, defined inside a function (a factory, a class defined
+    in a test), takes its receiver through ``*args``, or is a generator or
+    coroutine is wrapped instead, as is every ``fit`` when tool
     ids 3 and 4 are both taken. While monitoring is on, every exception that
     leaves a Python function costs about 0.1 microseconds more, in every
     thread.
