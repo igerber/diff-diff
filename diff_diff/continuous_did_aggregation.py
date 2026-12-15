@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
-from diff_diff.survey import compute_survey_vcov
+from diff_diff.survey import compute_survey_if_variance
 from diff_diff.utils import safe_inference
 
 if TYPE_CHECKING:
@@ -197,15 +197,14 @@ class _ContinuousDiDAggregationMixin:
                 for k, uid in enumerate(control_idx):
                     if_es[uid] -= w * ee_control[k] / p_0 / n_total_gt
 
-            # Compute SE: survey-aware TSL or standard sqrt(sum(IF^2))
+            # Compute SE: design-based variance of the once-weighted IF
+            # (TSL or replicate), or sqrt(sum(IF^2)) without a survey design
             es_df: Optional[int] = survey_df
             if unit_resolved_es is not None:
                 if unit_resolved_es.uses_replicate_variance:
                     from diff_diff.survey import compute_replicate_if_variance
 
-                    # Score-scale: psi = w * if_es (matches TSL bread)
-                    psi_es = unit_resolved_es.weights * if_es
-                    variance, _nv = compute_replicate_if_variance(psi_es, unit_resolved_es)
+                    variance, _nv = compute_replicate_if_variance(if_es, unit_resolved_es)
                     es_se = float(np.sqrt(max(variance, 0.0))) if np.isfinite(variance) else np.nan
                     # Statistic-local df: a dropped replicate can only lower
                     # the fit's working df for THIS horizon, never raise it
@@ -217,11 +216,8 @@ class _ContinuousDiDAggregationMixin:
                         if _reduced_df is not None:
                             es_df = _reduced_df
                 else:
-                    X_ones_es = np.ones((n_units, 1))
-                    tsl_scale_es = float(unit_resolved_es.weights.sum())
-                    if_es_tsl = if_es * tsl_scale_es
-                    vcov_es = compute_survey_vcov(X_ones_es, if_es_tsl, unit_resolved_es)
-                    es_se = float(np.sqrt(np.abs(vcov_es[0, 0])))
+                    variance = compute_survey_if_variance(if_es, unit_resolved_es)
+                    es_se = float(np.sqrt(max(variance, 0.0))) if np.isfinite(variance) else np.nan
             else:
                 es_se = float(np.sqrt(np.sum(if_es**2)))
 

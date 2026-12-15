@@ -226,11 +226,9 @@ Delta Y_i = beta_0 + sum_{j=1}^{J} 1{D_i = d_j} * beta_j + epsilon_i
 - **Basis swap.** Estimation reuses the entire B-spline machinery by swapping the design /
   evaluation / derivative trio for an indicator / identity / finite-difference trio; the analytical
   SE reduces analytically to the per-level 2×2 DiD SE on unweighted fits (except where a cell's
-  control-side variance is not identified, §6). With survey weights the analytical SE currently
-  applies the weights twice, and can be too large or too small, for probability and frequency
-  weights under Taylor linearization (equal probability weights excepted) and for every replicate
-  design; analytic weights under Taylor linearization and the survey bootstrap are unaffected
-  (REGISTRY § ContinuousDiD Note #6). Multi-cohort fits with heterogeneous dose
+  control-side variance is not identified, §6). With survey weights the analytical SE is the
+  design-based variance of the once-weighted per-unit influence function, under Taylor
+  linearization or replicate weights (REGISTRY § ContinuousDiD Note #6). Multi-cohort fits with heterogeneous dose
   support across cohorts raise `NotImplementedError` (support-aware aggregation is deferred).
 
 ### 5.2 Continuous treatment: parametric (B-spline sieve)
