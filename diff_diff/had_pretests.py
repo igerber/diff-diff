@@ -1398,7 +1398,7 @@ def qug_test(
     conditional expectations near the support boundary and about
     counterfactual-mean alignment respectively; they are non-testable via
     pre-trends. See :class:`HeterogeneousAdoptionDiD` class docstring
-    Notes for the full statement and T21 (HAD pretest workflow tutorial)
+    Notes for the full statement and the HAD pretest workflow tutorial
     for the verdict-language convention that surfaces this gap.
 
     Tie-break: when ``D_{(1)} == D_{(2)}`` the statistic is undefined.
@@ -1597,6 +1597,10 @@ def stute_test(
         :func:`diff_diff.bootstrap_utils.generate_survey_multiplier_weights_batch`,
         broadcast to per-unit residual perturbation, with weighted CvM
         recompute. Replicate-weight designs raise ``NotImplementedError``.
+        Under a census design (``fpc`` equal to the sampled PSU count in
+        every stratum) every multiplier is zero, so any positive
+        statistic gets the smallest attainable p-value: the p-value is
+        not calibrated and ``reject`` is unreliable.
 
     Returns
     -------
@@ -1635,7 +1639,7 @@ def stute_test(
     (``d_lower > 0``). Assumptions 5/6 are non-testable via pre-trends
     (boundary-conditional expectations and counterfactual-mean alignment
     statements); they are surfaced by the Design 1 fit-time
-    ``UserWarning`` and by T21 tutorial prose, NOT by the workflow
+    ``UserWarning`` and by the HAD pretest workflow tutorial, NOT by the workflow
     verdict string. See :class:`HeterogeneousAdoptionDiD` class
     docstring Notes for the full statement.
 
@@ -2090,7 +2094,7 @@ def yatchew_hr_test(
     sign / point identification of ``WAS_{d_lower}`` on the Design 1
     family (``d_lower > 0``). Assumptions 5/6 are non-testable via
     pre-trends; they are surfaced by the Design 1 fit-time
-    ``UserWarning`` and by T21 tutorial prose, NOT by the workflow
+    ``UserWarning`` and by the HAD pretest workflow tutorial, NOT by the workflow
     verdict string. See :class:`HeterogeneousAdoptionDiD` class
     docstring Notes for the full statement.
 
@@ -2797,7 +2801,10 @@ def stute_joint_pretest(
         ``NotImplementedError``; non-pweight weight types are rejected.
         Variance-unidentified designs (``df_survey <= 0``) return NaN
         with a ``UserWarning`` instead of calibrating against an
-        all-zero multiplier matrix.
+        all-zero multiplier matrix. A census design (``fpc`` equal to
+        the sampled PSU count in every stratum) also zeroes every
+        multiplier but has positive ``df_survey``, so it is not caught:
+        its p-value is not calibrated and ``reject`` is unreliable.
 
     Returns
     -------
@@ -3431,7 +3438,8 @@ def joint_pretrends_test(
         replicate-weight designs raise ``NotImplementedError``;
         ``weight_type`` must be ``"pweight"``. Forwarded to
         :func:`stute_joint_pretest` as a per-unit
-        ``ResolvedSurveyDesign``.
+        ``ResolvedSurveyDesign``; a census design gives an uncalibrated
+        p-value (see :func:`stute_joint_pretest`).
     trends_lin : bool, default False, keyword-only
         When ``True``, applies paper Eq 17 / Eq 18 linear-trend
         detrending: per-group slope estimated as ``Y[g, base] -
@@ -4285,7 +4293,12 @@ def did_had_pretest_workflow(
         step is skipped under survey with a ``UserWarning`` (QUG is not
         run under survey designs; see :func:`qug_test`). Replicate-weight
         designs raise
-        ``NotImplementedError``.
+        ``NotImplementedError``. Under a census design (``fpc`` equal to
+        the sampled PSU count in every stratum) the Stute-family
+        p-values are not calibrated (see :func:`stute_test`), so their
+        rejections and ``all_pass`` are unreliable. On the event-study
+        path the design is resolved on the staggered-filtered sample
+        (see :meth:`HeterogeneousAdoptionDiD.fit`, ``survey_design``).
     trends_lin : bool, default False, keyword-only
         Forwards into :func:`joint_pretrends_test` and
         :func:`joint_homogeneity_test` on the event-study dispatch

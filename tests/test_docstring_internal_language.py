@@ -378,17 +378,16 @@ def scan_package(
             located = _locate(base, package)
             if located:
                 add_target(*located)
-        # Public nested classes as attribute lookup resolves them on this
-        # class: its own, or one inherited from a base it does not override.
+        # Classes nested in this class or a base, reached through a public
+        # attribute as lookup resolves it (an override hides the base's;
+        # an alias such as ``Tools = _Tools`` exposes the aliased class).
         owners = {c.__qualname__ for c in cls.__mro__}
         for name in dir(cls):
             if not _is_public_name(name):
                 continue
             # Static lookup: a descriptor's ``__get__`` is never run.
             value = inspect.getattr_static(cls, name, None)
-            if isinstance(value, type) and value.__qualname__.rpartition(".")[::2] in {
-                (o, name) for o in owners
-            }:
+            if issubclass(type(value), type) and value.__qualname__.rpartition(".")[0] in owners:
                 pending.append(value)
                 located = _locate(value, package)
                 if located:
@@ -725,6 +724,25 @@ _FIXTURE_FILES = {
 
         class UsesDescriptor(_DescriptorBase):
             pass
+
+
+        class _BadClassAttr:
+            @property
+            def __class__(self):
+                raise RuntimeError("no class")
+
+
+        class _AliasMixin:
+            class _Tools:
+                def run(self):
+                    """Aliased tool per spec section 6."""
+
+            Tools = _Tools
+            odd = _BadClassAttr()
+
+
+        class UsesAlias(_AliasMixin):
+            pass
     ''',
 }
 
@@ -804,6 +822,7 @@ class TestScopeRules:
         "_hidden.py line 42",  # base of a class nested in an inherited mixin
         "public.py line 181",  # starred target in a tuple assignment
         "public.py line 209",  # base whose public attribute is a descriptor
+        "public.py line 225",  # private nested class exposed by a public alias
     }
     if sys.version_info >= (3, 10):
         EXPECTED |= {

@@ -3,10 +3,17 @@
   docstrings of `had`, `had_pretests` and `local_linear` (the estimator,
   its results classes, the pretests and the local-linear helpers) no longer
   cite internal milestone names, ledger ids, PR numbers, tracking files,
-  test-infrastructure pointers or promises of future work. Limitations are
+  test-infrastructure pointers, internal tutorial ids or promises of future work. Limitations are
   stated as such (repeated cross-sections, replicate-weight pretests, QUG
   under a survey design, `vce` modes other than `"nn"`). Two error messages
   in `local_linear` drop the same test-infrastructure wording.
+- **HAD survey limitations documented**: `HeterogeneousAdoptionDiD.fit()`
+  states that on the staggered event-study path the survey design is
+  resolved on the filtered sample (dropped PSUs or strata change the
+  design counts, `df_survey` and the FPC fraction), and `stute_test`,
+  `stute_joint_pretest`, `joint_pretrends_test` and
+  `did_had_pretest_workflow` state that a census design (`fpc` equal to the
+  sampled PSU count in every stratum) gives uncalibrated Stute p-values.
 - **`BandwidthResult.b_mse` described correctly**: it is the selector's
   bias-correction bandwidth, reported for diagnostics;
   `bias_corrected_local_linear` with an automatic bandwidth uses `b = h`.

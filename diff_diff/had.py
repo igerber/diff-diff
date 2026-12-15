@@ -2910,7 +2910,7 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
 
     None of these test Assumptions 5 or 6 directly. The Assumption 5/6
     non-testability caveat is surfaced by the Design 1 fit-time
-    ``UserWarning`` and by T21 (HAD pretest workflow tutorial) prose,
+    ``UserWarning`` and by the HAD pretest workflow tutorial,
     NOT by the composite workflow verdict string (which only flags the
     Assumption 7 step-2 gap on the two-period overall
     path).
@@ -3124,7 +3124,14 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
             variance raises ``ValueError``. Replicate-weight designs raise
             ``NotImplementedError``. See the Methodology Registry,
             HeterogeneousAdoptionDiD section, "Note (HAD survey-design API
-            consolidation)", for the full dispatch matrix.
+            consolidation)", for the full dispatch matrix. On the
+            event-study path with ``first_treat`` and several cohorts, the
+            design is resolved on the filtered sample (last cohort plus
+            never-treated units): when the filter drops whole PSUs or
+            strata, the PSU and stratum counts, ``df_survey`` and the FPC
+            sampling fraction describe the filtered sample, not the full
+            design, so the SEs are not those of a full-design domain
+            estimate.
         cband : bool, default True
             Controls the multiplier-bootstrap simultaneous confidence band
             on the event-study path. When ``True`` (default) on a
