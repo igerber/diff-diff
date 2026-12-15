@@ -678,6 +678,16 @@ class StackedDiD(BaseEstimator):
         df[time] = pd.to_numeric(df[time])
         df[first_treat] = pd.to_numeric(df[first_treat])
         self._validate_panel_grid(df, unit, time, first_treat)
+        cohorts = df[first_treat]
+        numpy_dtype = getattr(cohorts.dtype, "numpy_dtype", None)
+        if isinstance(cohorts.dtype, pd.api.extensions.ExtensionDtype) and numpy_dtype is not None:
+            # A nullable or Arrow cohort column (Int64, for example) cannot hold the
+            # inf that never-treated codes become below: read it as the NumPy column
+            # of the same values (a missing code becomes NaN, as in a float column).
+            if cohorts.isna().any():
+                df[first_treat] = cohorts.to_numpy(dtype=np.float64, na_value=np.nan)
+            else:
+                df[first_treat] = cohorts.to_numpy(dtype=numpy_dtype)
 
         # ---- Data setup ----
         # Handle never-treated encoding: both 0 and inf -> inf

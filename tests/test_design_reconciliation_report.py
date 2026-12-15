@@ -351,3 +351,50 @@ class TestBusinessReport:
             BusinessReport(
                 declared.results, design_reconciliation=declared, diagnostics=diagnostics
             )
+
+
+class TestDeclaredTreatedUnits:
+    """A lock of declared treated units goes through the same report path."""
+
+    @pytest.fixture(scope="class")
+    def declared_lock(self):
+        panel = history(n_periods=40)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            lock = diagnose_design(
+                panel,
+                outcome="y",
+                unit="unit",
+                time="period",
+                estimators={"cs": CallawaySantAnna()},
+                cohort_periods=[39],
+                treated_units=[0, 1, 2, 3, 4],
+                n_pre=4,
+                n_simulations=90,
+                seed=7,
+                progress=False,
+            ).lock(progress=False)
+        return panel, lock
+
+    @REPORTS
+    def test_new_items_in_the_block(self, declared_lock, report):
+        panel, lock = declared_lock
+        frame = analysis(panel, n_new=2, n_treated=5)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            matched = lock.fit(frame, first_treat="g")
+        assert {"treated_units", "n_pre"} <= {c["item"] for c in matched.checks}
+        block = build(report, matched).to_dict()["design_reconciliation"]
+        assert block["status"] == "match" and block["n_deviates"] == 0
+
+        swapped = frame.assign(g=np.where(frame["unit"].between(1, 5), 41, 0))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            deviating = lock.fit(swapped, first_treat="g")
+        built = build(report, deviating)
+        block = built.to_dict()["design_reconciliation"]
+        assert block["status"] == "deviates"
+        assert "treated_units" in {row["item"] for row in block["deviations"]}
+        json.dumps(built.to_dict())
+        assert "deviates from it on 1 of" in built.summary()
+        assert "checks that were run: treated_units." in built.summary()

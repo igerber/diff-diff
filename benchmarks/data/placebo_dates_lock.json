@@ -1,0 +1,289 @@
+{
+ "cells": {
+  "S1_core": {
+   "chosen_realized_power": 0.7061499999999999,
+   "estimators": [
+    "DifferenceInDifferences",
+    "CallawaySantAnna",
+    "ImputationDiD",
+    "SunAbraham"
+   ],
+   "n_exact_ties": 0,
+   "n_histories": 100,
+   "n_mde_consistent": 100,
+   "n_mde_repeated": 85,
+   "n_mde_reported_by_both": 85,
+   "n_no_pick": 0,
+   "n_picks": 100,
+   "n_picks_lost": 0,
+   "n_rerun_reproduces_dates": 100,
+   "n_reruns": 100,
+   "n_units_verdict_flips": 15,
+   "near_duplicates": [],
+   "picks": {
+    "CallawaySantAnna": 3,
+    "DifferenceInDifferences": 11,
+    "ImputationDiD": 86,
+    "SunAbraham": 0
+   },
+   "realized_power_overall": {
+    "CallawaySantAnna": 0.6551149425287356,
+    "DifferenceInDifferences": 0.7089175257731959,
+    "ImputationDiD": 0.7103488372093023,
+    "SunAbraham": 0.6432653061224489
+   },
+   "rerun_reproduces_dates_check": true,
+   "scenario": "S1",
+   "selection_effect": -0.002384376110913611,
+   "selection_effect_check": true,
+   "selection_effect_lower": -0.011321465898474997,
+   "selection_effect_se": 0.004559739687531319
+  },
+  "S1_full": {
+   "chosen_realized_power": 0.7291999999999998,
+   "estimators": [
+    "DifferenceInDifferences",
+    "TwoWayFixedEffects",
+    "CallawaySantAnna",
+    "SunAbraham",
+    "ImputationDiD",
+    "TwoStageDiD",
+    "StackedDiD",
+    "EfficientDiD"
+   ],
+   "n_exact_ties": 36,
+   "n_histories": 100,
+   "n_mde_consistent": 100,
+   "n_mde_repeated": 87,
+   "n_mde_reported_by_both": 87,
+   "n_no_pick": 0,
+   "n_picks": 100,
+   "n_picks_lost": 0,
+   "n_rerun_reproduces_dates": 100,
+   "n_reruns": 100,
+   "n_units_verdict_flips": 13,
+   "near_duplicates": [
+    [
+     "DifferenceInDifferences",
+     "TwoWayFixedEffects"
+    ],
+    [
+     "SunAbraham",
+     "StackedDiD"
+    ],
+    [
+     "ImputationDiD",
+     "TwoStageDiD"
+    ]
+   ],
+   "picks": {
+    "CallawaySantAnna": 6,
+    "DifferenceInDifferences": 0,
+    "EfficientDiD": 0,
+    "ImputationDiD": 57,
+    "StackedDiD": 1,
+    "SunAbraham": 0,
+    "TwoStageDiD": 27,
+    "TwoWayFixedEffects": 9
+   },
+   "realized_power_overall": {
+    "CallawaySantAnna": 0.6562790697674418,
+    "DifferenceInDifferences": 0.7285483870967742,
+    "EfficientDiD": null,
+    "ImputationDiD": 0.7232738095238095,
+    "StackedDiD": 0.6609793814432989,
+    "SunAbraham": 0.6609793814432989,
+    "TwoStageDiD": 0.7232738095238095,
+    "TwoWayFixedEffects": 0.7285483870967742
+   },
+   "rerun_reproduces_dates_check": true,
+   "scenario": "S1",
+   "selection_effect": 0.0100941071608109,
+   "selection_effect_check": true,
+   "selection_effect_lower": -0.005446965182432826,
+   "selection_effect_se": 0.007929118542471289
+  },
+  "S2_core": {
+   "chosen_realized_power": 0.7047474747474747,
+   "estimators": [
+    "DifferenceInDifferences",
+    "CallawaySantAnna",
+    "ImputationDiD",
+    "SunAbraham"
+   ],
+   "n_exact_ties": 0,
+   "n_histories": 100,
+   "n_mde_consistent": 99,
+   "n_mde_repeated": 80,
+   "n_mde_reported_by_both": 80,
+   "n_no_pick": 1,
+   "n_picks": 99,
+   "n_picks_lost": 0,
+   "n_rerun_reproduces_dates": 99,
+   "n_reruns": 99,
+   "n_units_verdict_flips": 19,
+   "near_duplicates": [],
+   "picks": {
+    "CallawaySantAnna": 83,
+    "DifferenceInDifferences": 0,
+    "ImputationDiD": 1,
+    "SunAbraham": 15
+   },
+   "realized_power_overall": {
+    "CallawaySantAnna": 0.7092771084337349,
+    "DifferenceInDifferences": 0.734375,
+    "ImputationDiD": 0.7306666666666667,
+    "SunAbraham": 0.7024489795918366
+   },
+   "rerun_reproduces_dates_check": true,
+   "scenario": "S2",
+   "selection_effect": -0.0037111248539819903,
+   "selection_effect_check": true,
+   "selection_effect_lower": -0.015075559177290332,
+   "selection_effect_se": 0.005798180777198134
+  },
+  "S4_core": {
+   "chosen_realized_power": 0.7575999999999997,
+   "estimators": [
+    "DifferenceInDifferences",
+    "CallawaySantAnna",
+    "ImputationDiD",
+    "SunAbraham"
+   ],
+   "n_exact_ties": 0,
+   "n_histories": 100,
+   "n_mde_consistent": 100,
+   "n_mde_repeated": 91,
+   "n_mde_reported_by_both": 91,
+   "n_no_pick": 0,
+   "n_picks": 100,
+   "n_picks_lost": 0,
+   "n_rerun_reproduces_dates": 100,
+   "n_reruns": 100,
+   "n_units_verdict_flips": 9,
+   "near_duplicates": [],
+   "picks": {
+    "CallawaySantAnna": 15,
+    "DifferenceInDifferences": 10,
+    "ImputationDiD": 75,
+    "SunAbraham": 0
+   },
+   "realized_power_overall": {
+    "CallawaySantAnna": 0.6747222222222221,
+    "DifferenceInDifferences": 0.7646111111111111,
+    "ImputationDiD": 0.7710126582278481,
+    "SunAbraham": 0.677929292929293
+   },
+   "rerun_reproduces_dates_check": true,
+   "scenario": "S4",
+   "selection_effect": 0.0016710618846694004,
+   "selection_effect_check": true,
+   "selection_effect_lower": -0.016241811824010157,
+   "selection_effect_se": 0.009139221279938551
+  },
+  "S4_full": {
+   "chosen_realized_power": 0.7768500000000002,
+   "estimators": [
+    "DifferenceInDifferences",
+    "TwoWayFixedEffects",
+    "CallawaySantAnna",
+    "SunAbraham",
+    "ImputationDiD",
+    "TwoStageDiD",
+    "StackedDiD",
+    "EfficientDiD"
+   ],
+   "n_exact_ties": 38,
+   "n_histories": 100,
+   "n_mde_consistent": 100,
+   "n_mde_repeated": 90,
+   "n_mde_reported_by_both": 90,
+   "n_no_pick": 0,
+   "n_picks": 100,
+   "n_picks_lost": 0,
+   "n_rerun_reproduces_dates": 100,
+   "n_reruns": 100,
+   "n_units_verdict_flips": 10,
+   "near_duplicates": [
+    [
+     "DifferenceInDifferences",
+     "TwoWayFixedEffects"
+    ],
+    [
+     "SunAbraham",
+     "StackedDiD"
+    ],
+    [
+     "ImputationDiD",
+     "TwoStageDiD"
+    ]
+   ],
+   "picks": {
+    "CallawaySantAnna": 11,
+    "DifferenceInDifferences": 0,
+    "EfficientDiD": 0,
+    "ImputationDiD": 65,
+    "StackedDiD": 0,
+    "SunAbraham": 0,
+    "TwoStageDiD": 19,
+    "TwoWayFixedEffects": 5
+   },
+   "realized_power_overall": {
+    "CallawaySantAnna": 0.7051666666666666,
+    "DifferenceInDifferences": 0.7792187500000001,
+    "EfficientDiD": null,
+    "ImputationDiD": 0.7734090909090909,
+    "StackedDiD": 0.7234343434343433,
+    "SunAbraham": 0.7234343434343433,
+    "TwoStageDiD": 0.7734090909090909,
+    "TwoWayFixedEffects": 0.7792708333333334
+   },
+   "rerun_reproduces_dates_check": true,
+   "scenario": "S4",
+   "selection_effect": 0.010654488636363592,
+   "selection_effect_check": true,
+   "selection_effect_lower": -0.004188284274899768,
+   "selection_effect_se": 0.0075728433220731434
+  }
+ },
+ "meta": {
+  "alpha": 0.05,
+  "bootstrap": 2000,
+  "complete": true,
+  "configured_cells": {
+   "S1_core": [
+    "S1",
+    "core"
+   ],
+   "S1_full": [
+    "S1",
+    "full"
+   ],
+   "S2_core": [
+    "S2",
+    "core"
+   ],
+   "S4_core": [
+    "S4",
+    "core"
+   ],
+   "S4_full": [
+    "S4",
+    "full"
+   ]
+  },
+  "continuations": 200,
+  "dates_selection_pp": 2,
+  "diff_diff_version": "4.1.0",
+  "draws": 200,
+  "n_declared": 20,
+  "n_periods": 104,
+  "n_post": 4,
+  "n_pre": 12,
+  "n_units": 50,
+  "power": 0.8,
+  "script": "benchmarks/python/placebo_dates_lock.py",
+  "seeding": "SeedSequence([20261214, cell index, m]).spawn(3): history, diagnosis, continuations",
+  "selection_floor": -0.03
+ }
+}

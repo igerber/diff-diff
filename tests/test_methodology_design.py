@@ -11,6 +11,7 @@ Blair, Cooper, Coppock & Humphreys (2019). Paper reviews:
 """
 
 import json
+import math
 import warnings
 from pathlib import Path
 
@@ -661,11 +662,12 @@ def event_study_script():
     if not EVENT_STUDY_SCRIPT.exists():
         pytest.skip("benchmarks/python/placebo_dates_event_study.py is absent.")
     saved = {name: os.environ.get(name) for name in _THREAD_VARIABLES}
+    saved_path = list(sys.path)
     sys.path.insert(0, str(REPO_ROOT))
     try:
         return importlib.import_module("benchmarks.python.placebo_dates_event_study")
     finally:
-        sys.path.remove(str(REPO_ROOT))
+        sys.path[:] = saved_path
         for name, value in saved.items():
             if value is None:
                 os.environ.pop(name, None)
@@ -947,3 +949,184 @@ class TestPlaceboDatesEventStudyEvidence:
                 assert entry["holds"] is True, (name, indicator)
                 if not entry["exempt"]:
                     assert entry["ratio"] <= 0.31, (name, indicator)
+
+
+# ---------------------------------------------------------------------------
+# The design lock of declared treated units: selection on shared placebo dates
+# ---------------------------------------------------------------------------
+
+LOCK_EVIDENCE = REPO_ROOT / "benchmarks" / "data" / "placebo_dates_lock.json"
+# cell -> (scenario, number of candidates); 100 histories each.
+LOCK_CELLS = {
+    "S1_core": ("S1", 4),
+    "S2_core": ("S2", 4),
+    "S4_core": ("S4", 4),
+    "S1_full": ("S1", 8),
+    "S4_full": ("S4", 8),
+}
+
+
+@pytest.fixture(scope="module")
+def lock_evidence():
+    # Skip, not fail, when the file is absent (see ``evidence`` above).
+    if not LOCK_EVIDENCE.exists():
+        pytest.skip(
+            "benchmarks/data/placebo_dates_lock.json is absent; regenerate it with "
+            "`python benchmarks/python/placebo_dates_lock.py --output "
+            "benchmarks/data/placebo_dates_lock.json`."
+        )
+    return json.loads(LOCK_EVIDENCE.read_text())
+
+
+class TestPlaceboDatesLockEvidence:
+    """The numbers `Note (lock rerun with declared units)` of REGISTRY quotes."""
+
+    def test_cells_and_their_configuration(self, lock_evidence):
+        meta = lock_evidence["meta"]
+        assert meta["complete"] is True
+        assert (meta["n_units"], meta["n_periods"], meta["n_declared"]) == (50, 104, 20)
+        assert (meta["n_pre"], meta["n_post"], meta["draws"]) == (12, 4, 200)
+        assert (meta["continuations"], meta["bootstrap"]) == (200, 2000)
+        assert set(lock_evidence["cells"]) == set(LOCK_CELLS)
+        for name, (scenario, n_candidates) in LOCK_CELLS.items():
+            cell = lock_evidence["cells"][name]
+            assert cell["n_histories"] == 100, name
+            assert cell["scenario"] == scenario, name
+            assert len(cell["estimators"]) == n_candidates, name
+
+    def test_selection_effect_check(self, lock_evidence):
+        """Choosing on shared dates overstates power by less than 3pp in every cell."""
+        for name, cell in lock_evidence["cells"].items():
+            lower = cell["selection_effect"] - 1.96 * cell["selection_effect_se"]
+            assert lower == pytest.approx(cell["selection_effect_lower"]), name
+            assert lower >= -0.03, name
+            assert cell["selection_effect_check"] is True, name
+
+    def test_dates_selection_constant(self, lock_evidence):
+        from diff_diff.design import _DATES_SELECTION_PP
+
+        lowers = [c["selection_effect_lower"] for c in lock_evidence["cells"].values()]
+        derived = max(1, math.ceil(100 * max(-low for low in lowers) - 1e-9))
+        assert derived == lock_evidence["meta"]["dates_selection_pp"] == _DATES_SELECTION_PP == 2
+        assert max(-low for low in lowers) == pytest.approx(0.016, abs=5e-4)
+
+    def test_rerun_reproduces_the_dates(self, lock_evidence):
+        for name, cell in lock_evidence["cells"].items():
+            assert cell["n_reruns"] == cell["n_picks"], name
+            assert cell["n_rerun_reproduces_dates"] == cell["n_picks"], name
+            assert cell["n_mde_repeated"] == cell["n_mde_reported_by_both"], name
+            assert cell["n_mde_consistent"] == cell["n_picks"], name
+            assert 80 <= cell["n_mde_reported_by_both"] <= 91, name
+            assert cell["rerun_reproduces_dates_check"] is True, name
+
+    def test_quoted_figures(self, lock_evidence):
+        cells = lock_evidence["cells"]
+        quoted = {
+            # cell: (effect, SE, lower, chosen power, picks, no pick, verdict changes)
+            "S1_core": (-0.002, 0.005, -0.011, 0.706, 100, 0, 15),
+            "S2_core": (-0.004, 0.006, -0.015, 0.705, 99, 1, 19),
+            "S4_core": (0.002, 0.009, -0.016, 0.758, 100, 0, 9),
+            "S1_full": (0.010, 0.008, -0.005, 0.729, 100, 0, 13),
+            "S4_full": (0.011, 0.008, -0.004, 0.777, 100, 0, 10),
+        }
+        for name, (effect, se, lower, power, picks, no_pick, flips) in quoted.items():
+            cell = cells[name]
+            assert cell["selection_effect"] == pytest.approx(effect, abs=5e-4), name
+            assert cell["selection_effect_se"] == pytest.approx(se, abs=5e-4), name
+            assert cell["selection_effect_lower"] == pytest.approx(lower, abs=5e-4), name
+            assert cell["chosen_realized_power"] == pytest.approx(power, abs=5e-4), name
+            assert (cell["n_picks"], cell["n_no_pick"]) == (picks, no_pick), name
+            assert cell["n_units_verdict_flips"] == flips, name
+            assert cell["n_picks_lost"] == 0, name
+        for name in ("S1_core", "S2_core", "S4_core"):
+            assert 75 <= max(cells[name]["picks"].values()) <= 86, name
+        for name, ties in (("S1_full", 36), ("S4_full", 38)):
+            cell = cells[name]
+            assert cell["n_exact_ties"] == ties, name
+            assert sorted(map(tuple, cell["near_duplicates"])) == [
+                ("DifferenceInDifferences", "TwoWayFixedEffects"),
+                ("ImputationDiD", "TwoStageDiD"),
+                ("SunAbraham", "StackedDiD"),
+            ], name
+            assert cell["realized_power_overall"]["EfficientDiD"] is None, name
+            assert cell["picks"]["EfficientDiD"] == 0, name
+        overall = [
+            value
+            for cell in cells.values()
+            for value in cell["realized_power_overall"].values()
+            if value is not None
+        ]
+        chosen = [cell["chosen_realized_power"] for cell in cells.values()]
+        assert 0.70 <= min(chosen) and max(chosen) <= 0.78
+        assert 0.64 <= min(overall) and max(overall) < 0.78
+
+
+LOCK_SCRIPT = REPO_ROOT / "benchmarks" / "python" / "placebo_dates_lock.py"
+
+
+@pytest.fixture(scope="module")
+def lock_script():
+    import importlib
+    import os
+    import sys
+
+    if not LOCK_SCRIPT.exists():
+        pytest.skip("benchmarks/python/placebo_dates_lock.py is absent.")
+    saved = {name: os.environ.get(name) for name in _THREAD_VARIABLES}
+    saved_path = list(sys.path)
+    sys.path.insert(0, str(REPO_ROOT))
+    try:
+        return importlib.import_module("benchmarks.python.placebo_dates_lock")
+    finally:
+        sys.path[:] = saved_path
+        for name, value in saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+
+class TestPlaceboDatesLockScript:
+    @staticmethod
+    def fake_lock(verdict=True, dates=True, units=True, mde=0.5, row_mde=0.5, row_verdict=None):
+        import types
+
+        return types.SimpleNamespace(
+            size_controlled=verdict,
+            size_checks={"placebo_dates": {"passed": dates}, "random_units": {"passed": units}},
+            mde=mde,
+            rerun_results=[
+                {"size_controlled": verdict if row_verdict is None else row_verdict, "mde": row_mde}
+            ],
+        )
+
+    def test_rerun_rule(self, lock_script):
+        consistent = lock_script.rerun_consistent
+        fake = self.fake_lock
+        assert consistent(fake(), 0.5) is True
+        assert consistent(fake(verdict=False, units=False, mde=None, row_mde=None), 0.5) is True
+        assert consistent(fake(mde=None), 0.5) is False  # a passing rerun drops the MDE
+        assert consistent(fake(row_mde=None), 0.5) is False  # only the row drops it
+        assert consistent(fake(mde=0.6, row_mde=0.6), 0.5) is False
+        # A failing verdict whose recorded checks both pass.
+        assert consistent(fake(verdict=False, mde=None, row_mde=None), 0.5) is False
+        assert consistent(fake(row_verdict=False), 0.5) is False
+        missing = fake()
+        missing.rerun_results = []
+        assert consistent(missing, 0.5) is False
+        # The placebo dates repeat, so their verdict cannot flip on the rerun.
+        flipped = fake(verdict=False, dates=False, mde=None, row_mde=None)
+        assert consistent(flipped, 0.5) is False
+        # A verdict that is not recorded is not read as a failure.
+        unrecorded = fake(verdict=False, units=False, mde=None, row_mde=None)
+        del unrecorded.rerun_results[0]["size_controlled"]
+        assert consistent(unrecorded, 0.5) is False
+        unrecorded = fake()
+        unrecorded.size_checks["random_units"] = {}
+        assert consistent(unrecorded, 0.5) is False
+
+    def test_same_value(self, lock_script):
+        assert lock_script.same_value(float("nan"), float("nan"))
+        assert lock_script.same_value(None, None)
+        assert not lock_script.same_value(None, 0.0)
+        assert not lock_script.same_value(0.1, 0.2)
