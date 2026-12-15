@@ -8626,7 +8626,23 @@ variance from the distribution of replicate estimates.
     center variance on full-sample estimate; if False, center on mean of
     replicate estimates. When `replicate_rscales` contains zero entries
     and `mse=False`, centering excludes zero-scaled replicates, matching
-    R's `survey::svrVar()` convention.
+    R's `survey::svrVar()` convention. Under `replicate_method="JKn"` without
+    `replicate_rscales`, the implicit per-column scales `(n_h-1)/n_h` are used
+    the same way, so a replicate stratum holding a single column (scale 0)
+    does not shift the centre and implicit and equivalent explicit scales give
+    the same variance. BRR, Fay and SDR ignore custom `replicate_rscales`
+    for the centre as well as the scaling (the same warning applies).
+- **Deviation from R:** BRR, Fay and SDR use fixed scaling and ignore custom
+  `replicate_scale`/`replicate_rscales` (with a warning), for both the
+  centre and the variance. R's `svrepdesign()` keeps supplied `rscales` for
+  BRR and Fay and passes them to `svrVar()`, so a design with custom scales
+  differs: BRR replicate estimates `[0, 4, 2, 6]` with `rscales =
+  [1, 1, 1, 0]` give SE 1.414 in R and 2.236 here (the default-scales value).
+- **Note:** When no valid replicate has a positive scale (JK1/JKn), the
+  centre falls back to the mean of all valid replicates, so the variance is
+  0 under JKn (NaN inference) given at least two finite replicate estimates.
+  This is a library convention: R's `svrVar()` centres on an empty set there
+  and returns NaN.
 - **Note:** Replicate columns are NOT normalized — raw values are preserved
   to maintain correct weight ratios in the IF path.
 - **Note:** JKn requires explicit `replicate_strata` (per-replicate stratum

@@ -2240,6 +2240,57 @@ def _replicate_variance_factor(
     raise ValueError(f"Unknown replicate method: {method}")
 
 
+def _centering_scales(resolved: "ResolvedSurveyDesign") -> Optional[np.ndarray]:
+    """Per-replicate scales that decide which replicates enter the centre.
+
+    Under ``mse=False`` the replicate variance is centred on the mean of the
+    replicate estimates whose scale is positive (R ``survey::svrVar``:
+    ``colMeans(thetas[rscales > 0, ])``). The scales are the explicit
+    ``replicate_rscales`` when given under JK1/JKn. For JKn without explicit
+    scales they are the implicit per-column factors ``(n_h - 1) / n_h``, with
+    ``n_h`` the number of replicate columns in the column's stratum - the same
+    factors the JKn variance applies - so a stratum with a single column
+    (factor 0) does not shift the centre, and implicit and equivalent explicit
+    scales give the same variance. BRR/Fay/SDR use fixed scaling and ignore
+    custom scales (with a warning) for the centre as well as the variance.
+    ``None`` means every valid replicate enters the centre.
+    """
+    method = resolved.replicate_method
+    if method not in ("JK1", "JKn"):
+        return None
+    if resolved.replicate_rscales is not None:
+        return np.asarray(resolved.replicate_rscales, dtype=np.float64)
+    if method == "JKn" and resolved.replicate_strata is not None:
+        rep_strata = np.asarray(resolved.replicate_strata)
+        _, inverse, counts = np.unique(rep_strata, return_inverse=True, return_counts=True)
+        n_h = counts[inverse].astype(np.float64)
+        return (n_h - 1.0) / n_h
+    return None
+
+
+def _replicate_center(
+    est_valid: np.ndarray,
+    resolved: "ResolvedSurveyDesign",
+    valid: np.ndarray,
+    full: Any,
+) -> Any:
+    """Centre of the valid replicate estimates (rows of ``est_valid``).
+
+    ``mse=True`` centres on the full-sample estimate ``full``. Otherwise the
+    centre is the mean of the valid replicates with a positive centering scale
+    (:func:`_centering_scales`), or of every valid replicate when no scale is
+    available or none is positive.
+    """
+    if resolved.mse:
+        return full
+    scales = _centering_scales(resolved)
+    if scales is not None:
+        pos_scale = scales[valid] > 0
+        if np.any(pos_scale):
+            return np.mean(est_valid[pos_scale], axis=0)
+    return np.mean(est_valid, axis=0)
+
+
 def compute_replicate_vcov(
     X: np.ndarray,
     y: np.ndarray,
@@ -2333,20 +2384,9 @@ def compute_replicate_vcov(
     c = full_sample_coef
 
     # Compute variance by method
-    # Support mse=False: center on replicate mean instead of full-sample estimate
-    # When rscales present and mse=False, center only over rscales > 0
-    # (R's svrVar convention — zero-scaled replicates should not shift center)
-    if resolved.mse:
-        center = c
-    else:
-        if resolved.replicate_rscales is not None:
-            pos_scale = resolved.replicate_rscales[valid] > 0
-            if np.any(pos_scale):
-                center = np.mean(coef_valid[pos_scale], axis=0)
-            else:
-                center = np.mean(coef_valid, axis=0)
-        else:
-            center = np.mean(coef_valid, axis=0)
+    # mse=False centres on the mean of the positive-scale replicates
+    # (R's svrVar convention; _replicate_center).
+    center = _replicate_center(coef_valid, resolved, valid, c)
     diffs = coef_valid - center[np.newaxis, :]
 
     outer_sum = diffs.T @ diffs  # (k, k)
@@ -2468,20 +2508,9 @@ def compute_replicate_if_variance(
     if n_valid < 2:
         return np.nan, n_valid
 
-    # Support mse=False: center on replicate mean
-    # When rscales present and mse=False, center only over rscales > 0
-    # (R's svrVar convention — zero-scaled replicates should not shift center)
-    if resolved.mse:
-        center = theta_full
-    else:
-        if resolved.replicate_rscales is not None:
-            pos_scale = resolved.replicate_rscales[valid] > 0
-            if np.any(pos_scale):
-                center = float(np.mean(theta_reps[valid][pos_scale]))
-            else:
-                center = float(np.mean(theta_reps[valid]))
-        else:
-            center = float(np.mean(theta_reps[valid]))
+    # mse=False centres on the mean of the positive-scale replicates
+    # (R's svrVar convention; _replicate_center).
+    center = float(_replicate_center(theta_reps[valid], resolved, valid, theta_full))
     diffs = theta_reps[valid] - center
 
     ss = float(np.sum(diffs**2))
@@ -2658,18 +2687,8 @@ def compute_replicate_refit_variance(
     est_valid = est_reps[valid]
     c = full_sample_estimate
 
-    # --- Centering (mse flag) ---
-    if resolved.mse:
-        center = c
-    else:
-        if resolved.replicate_rscales is not None:
-            pos_scale = resolved.replicate_rscales[valid] > 0
-            if np.any(pos_scale):
-                center = np.mean(est_valid[pos_scale], axis=0)
-            else:
-                center = np.mean(est_valid, axis=0)
-        else:
-            center = np.mean(est_valid, axis=0)
+    # --- Centering (mse flag; positive-scale replicates, _replicate_center) ---
+    center = _replicate_center(est_valid, resolved, valid, c)
     diffs = est_valid - center[np.newaxis, :]
 
     outer_sum = diffs.T @ diffs  # (k, k)
