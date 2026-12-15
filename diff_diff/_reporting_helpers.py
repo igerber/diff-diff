@@ -817,10 +817,10 @@ def describe_target_parameter(results: Any) -> Dict[str, Any]:
                     "dose-share weights ``w_l = dose_l / sum_l' dose_l'``, a "
                     "weighted average of the outcome-scale horizon effects. "
                     "It equals the paper's per-unit Equation 17 quantity "
-                    "only when every switcher's increment is 1 at every "
-                    "horizon (sustained binary adoption); refit with the "
-                    "current version for the per-unit delta. ``att`` holds "
-                    "this delta when ``L_max >= 2``."
+                    "when the average treatment increment is 1 at every "
+                    "horizon (for example sustained binary adoption); refit "
+                    "with the current version for the per-unit delta. "
+                    "``att`` holds this delta when ``L_max >= 2``."
                 )
             elif isinstance(_cb, dict) and _cb.get("has_baseline_crossing"):
                 _also = " (leavers are also present)" if _cb.get("has_leavers") else ""
