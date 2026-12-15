@@ -14,27 +14,33 @@ Scope - the text a reader of the API reference or ``help()`` can reach:
 - In a public module (no path component below the package root starts with
   ``_``, ``__init__.py`` excepted): the module docstring, and the docstrings
   of every class, function and method whose enclosing names are all public
-  (dunders count as public), plus attribute docstrings (a string statement
-  right after an assignment) and ``#:`` comment blocks in those scopes.
-  ``#:`` comments follow Sphinx's attribute-comment rules: a public name
-  assigned in a module or class body (also inside ``if``/``for``/``with``
-  blocks and a ``try`` body), or ``self.<name>`` set in ``__init__``; the
-  comment either follows the whole statement on its last line or is a
-  block of ``#:`` lines ending right above it.
+  (dunders count as public). Definitions inside module- or class-level
+  control flow count too (every ``if``/``else`` branch, all ``try`` parts,
+  loops, ``with``, ``match`` cases): autodoc reads the runtime ``__doc__``,
+  and which branch defines a name depends on the environment.
+- Attribute docstrings and ``#:`` comments follow Sphinx's attribute rules
+  (``sphinx.pycode.parser.VariableCommentPicker``): a public name assigned
+  in a module or class body (also inside ``if``/``for``/``while``/``with``
+  blocks, ``match`` cases and a ``try`` body or ``else``), or
+  ``self.<name>`` set in ``__init__``. The docstring is a string statement
+  right after the assignment in the same block; the ``#:`` comment either
+  follows the whole statement on its last line or is a block of ``#:``
+  lines ending right above it. A string after a local variable, a private
+  name, or ``self.<name>`` outside ``__init__`` is not published.
 - In a private module: only the objects re-exported through a public
   ``__all__`` (``diff_diff.__all__``, ``diff_diff.visualization.__all__``),
   with the public members of a re-exported class (also one defined inside
   a private class, whose own text stays unscanned).
-- Private base classes and mixins of a scanned class (members rendered
-  through ``:inherited-members:`` and autosummary method tables): their
-  public members.
+- Private base classes and mixins of a scanned class, including the public
+  classes nested in it (members rendered through ``:inherited-members:``
+  and autosummary method tables): their public members.
 
 Not scanned: private helpers and plain ``#`` comments (not published), and
 bare string statements that are neither docstrings nor attribute docstrings
-(a known gap shared with the runtime-text guard; no hits today).
-
-``HAD_FAMILY`` is allowlisted until its docstrings are rewritten; the
-allowlist test fails once a listed file has no hits, so the entry must go.
+(a known gap shared with the runtime-text guard; no hits today). Two
+narrower known gaps, also with no hits today: Sphinx also reads a string
+that opens a ``try`` body or an ``else:`` block right after an assignment
+(its picker tracks the last visited statement, not the next sibling).
 """
 
 from __future__ import annotations
@@ -68,9 +74,6 @@ PATTERNS = JARGON_PATTERNS + RST_EXTRA_PATTERNS + DOCSTRING_EXTRA_PATTERNS
 PACKAGE_ROOT = Path(diff_diff.__file__).resolve().parent
 EXPORT_MODULES = ("diff_diff", "diff_diff.visualization")
 
-# Docstrings not yet rewritten. Remove an entry once its file is clean.
-HAD_FAMILY = frozenset({"had.py", "local_linear.py", "had_pretests.py"})
-
 _DEFS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 
 
@@ -99,17 +102,18 @@ def _hits(text: str, first_line: int) -> List[Tuple[int, str]]:
     return found
 
 
-def _doc_texts(body: Sequence[ast.stmt]) -> Iterable[Tuple[int, str]]:
-    """Docstring (first statement) and attribute docstrings of a body."""
-    for i, stmt in enumerate(body):
-        if not (
-            isinstance(stmt, ast.Expr)
-            and isinstance(stmt.value, ast.Constant)
-            and isinstance(stmt.value.value, str)
-        ):
-            continue
-        if i == 0 or isinstance(body[i - 1], (ast.Assign, ast.AnnAssign)):
-            yield stmt.lineno, stmt.value.value
+def _docstring(body: Sequence[ast.stmt]) -> Iterable[Tuple[int, str]]:
+    """The docstring of a module, class or function body (its first statement)."""
+    if body and _is_string_stmt(body[0]):
+        yield body[0].lineno, body[0].value.value  # type: ignore[attr-defined]
+
+
+def _is_string_stmt(stmt: Optional[ast.stmt]) -> bool:
+    return (
+        isinstance(stmt, ast.Expr)
+        and isinstance(stmt.value, ast.Constant)
+        and isinstance(stmt.value.value, str)
+    )
 
 
 def _doc_comments(source: str) -> Tuple[List[tokenize.TokenInfo], Dict[int, str]]:
@@ -128,16 +132,17 @@ def _char_col(line: str, byte_col: int) -> int:
     return len(line.encode("utf-8")[:byte_col].decode("utf-8", errors="ignore"))
 
 
-def _assignments(body: Iterable[ast.AST]) -> List[ast.stmt]:
-    """Assignments Sphinx's comment picker visits in a body.
+def _assignments(body: Sequence[ast.stmt]) -> List[Tuple[ast.stmt, Optional[ast.stmt]]]:
+    """Assignments Sphinx's attribute picker visits in a body, each with the
+    statement that follows it in the same block (``None`` at the end).
 
     It descends into compound statements (a ``try`` body and ``else`` only)
     but not into nested functions or classes.
     """
-    found: List[ast.stmt] = []
-    for stmt in body:
+    found: List[Tuple[ast.stmt, Optional[ast.stmt]]] = []
+    for i, stmt in enumerate(body):
         if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
-            found.append(stmt)
+            found.append((stmt, body[i + 1] if i + 1 < len(body) else None))
         elif isinstance(stmt, _DEFS):
             continue
         elif isinstance(stmt, ast.Try):
@@ -149,6 +154,30 @@ def _assignments(body: Iterable[ast.AST]) -> List[ast.stmt]:
             found += _assignments(getattr(stmt, "body", []) or [])
             found += _assignments(getattr(stmt, "orelse", []) or [])
     return found
+
+
+def _defs(body: Sequence[ast.stmt]) -> Iterable[ast.stmt]:
+    """Class and function definitions of a module or class body.
+
+    Descends into every branch of a compound statement (``if``/``else``, all
+    ``try`` parts, loops, ``with``, ``match`` cases): autodoc reads the
+    runtime ``__doc__``, and which branch defines the name depends on the
+    environment. Does not descend into function or class bodies.
+    """
+    for stmt in body:
+        if isinstance(stmt, _DEFS):
+            yield stmt
+        elif isinstance(stmt, (ast.Try, getattr(ast, "TryStar", ast.Try))):
+            parts = [stmt.body, stmt.orelse, stmt.finalbody]  # type: ignore[attr-defined]
+            parts += [h.body for h in stmt.handlers]  # type: ignore[attr-defined]
+            for part in parts:
+                yield from _defs(part)
+        elif isinstance(stmt, getattr(ast, "Match", ())):  # Python 3.10+
+            for case in stmt.cases:  # type: ignore[attr-defined]
+                yield from _defs(case.body)
+        else:
+            yield from _defs(getattr(stmt, "body", []) or [])
+            yield from _defs(getattr(stmt, "orelse", []) or [])
 
 
 class _FileScan:
@@ -168,15 +197,20 @@ class _FileScan:
 
     def run(self) -> List[Tuple[int, str]]:
         if self.public_module:
-            for lineno, text in _doc_texts(self.tree.body):
+            for lineno, text in _docstring(self.tree.body):
                 self.hits.extend(_hits(text, lineno))
             self._scan_comments(_assignments(self.tree.body), self_name=None)
         self._walk(self.tree.body, prefix="", published=self.public_module)
         return sorted(set(self.hits))
 
-    def _scan_comments(self, assignments: List[ast.stmt], self_name: Optional[str]) -> None:
-        """Check the ``#:`` doc comment of each public attribute assignment."""
-        for stmt in assignments:
+    def _scan_comments(
+        self,
+        assignments: List[Tuple[ast.stmt, Optional[ast.stmt]]],
+        self_name: Optional[str],
+    ) -> None:
+        """Check the attribute docstring and ``#:`` comment of each public
+        attribute assignment."""
+        for stmt, following in assignments:
             if isinstance(stmt, ast.Assign):
                 targets = stmt.targets
             elif isinstance(stmt, ast.AnnAssign):
@@ -186,6 +220,10 @@ class _FileScan:
             names = [n for t in targets for n in _attribute_names(t, self_name)]
             if not any(_is_public_name(name) for name in names):
                 continue
+            # A string right after the assignment is its docstring, whatever
+            # comment or code shares the assignment's line.
+            if following is not None and _is_string_stmt(following):
+                self.hits.extend(_hits(following.value.value, following.lineno))  # type: ignore[attr-defined]
             end = getattr(stmt, "end_lineno", stmt.lineno)
             end_col = _char_col(self.lines[end - 1], getattr(stmt, "end_col_offset", 0))
             # Sphinx reads an inline comment only when it is the very next
@@ -206,9 +244,8 @@ class _FileScan:
                 self.hits.extend(_hits(block, first))
 
     def _walk(self, body: Sequence[ast.stmt], prefix: str, published: bool) -> None:
-        for node in body:
-            if not isinstance(node, _DEFS):
-                continue
+        for node in _defs(body):
+            assert isinstance(node, _DEFS)
             qualname = f"{prefix}{node.name}"
             if qualname in self.targets:
                 node_published = True
@@ -220,13 +257,16 @@ class _FileScan:
                 if any(t.startswith(qualname + ".") for t in self.targets):
                     self._walk(node.body, qualname + ".", False)
                 continue
-            for lineno, text in _doc_texts(node.body):
+            for lineno, text in _docstring(node.body):
                 self.hits.extend(_hits(text, lineno))
             if isinstance(node, ast.ClassDef):
                 self._scan_comments(_assignments(node.body), self_name=None)
                 # Sphinx documents instance attributes set in ``__init__``.
-                for method in node.body:
-                    if isinstance(method, ast.FunctionDef) and method.name == "__init__":
+                for method in _defs(node.body):
+                    if (
+                        isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef))
+                        and method.name == "__init__"
+                    ):
                         args = method.args.posonlyargs + method.args.args
                         if args:
                             self._scan_comments(_assignments(method.body), args[0].arg)
@@ -281,27 +321,42 @@ def scan_package(
                 add_target(*located)
 
     # Bases of every scanned class: public classes in public modules plus
-    # re-exported classes. Private bases publish through inheritance.
+    # re-exported classes, and the public classes nested in either. Private
+    # bases publish through inheritance.
     classes: List[Tuple[str, str]] = []
     for modname, path in by_module.items():
         if not _is_public_module(path, root):
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in tree.body:
+        for node in _defs(tree.body):
             if isinstance(node, ast.ClassDef) and _is_public_name(node.name):
                 classes.append((modname, node.name))
     for modname, quals in list(targets.items()):
         classes.extend((modname, q) for q in quals)
+    pending: List[type] = []
     for modname, qualname in classes:
         obj: object = importlib.import_module(modname)
         for part in qualname.split("."):
             obj = getattr(obj, part, None)
-        if not isinstance(obj, type):
+        if isinstance(obj, type):
+            pending.append(obj)
+    seen: Set[type] = set()
+    while pending:
+        cls = pending.pop()
+        if cls in seen:
             continue
-        for base in obj.__mro__[1:]:
+        seen.add(cls)
+        for base in cls.__mro__[1:]:
             located = _locate(base, package)
             if located:
                 add_target(*located)
+        for name, value in vars(cls).items():
+            if (
+                isinstance(value, type)
+                and _is_public_name(name)
+                and value.__qualname__ == f"{cls.__qualname__}.{name}"
+            ):
+                pending.append(value)
 
     report: Dict[str, List[str]] = {}
     for modname, path in by_module.items():
@@ -336,23 +391,13 @@ class TestPackageDocstrings:
     def test_no_internal_language(self, live_scan):
         _, report = live_scan
         problems = [
-            f"diff_diff/{rel} {hit}"
-            for rel, hits in sorted(report.items())
-            if Path(rel).name not in HAD_FAMILY
-            for hit in hits
+            f"diff_diff/{rel} {hit}" for rel, hits in sorted(report.items()) for hit in hits
         ]
         assert not problems, (
             "Internal process language in published docstrings (describe what "
             "the code does now; no milestones, ledger ids, tracking pointers or "
             "release narration):\n" + "\n".join(problems)
         )
-
-    @pytest.mark.parametrize("name", sorted(HAD_FAMILY))
-    def test_allowlist_entries_still_have_hits(self, live_scan, name):
-        _, report = live_scan
-        assert any(
-            Path(rel).name == name for rel in report
-        ), f"{name} has no internal-language hits left: remove it from HAD_FAMILY"
 
 
 # --- Fixtures: a throwaway package exercising the scope rules ---------------
@@ -368,6 +413,10 @@ _FIXTURE_FILES = {
         Exported = _Namespace.Exported
 
         __all__ = ["exported_helper", "PublicResults", "ExportedConfig", "Exported"]
+
+        from ._hidden import ExportedOuter, GuardedExport
+
+        __all__ += ["GuardedExport", "ExportedOuter"]
     ''',
     "_hidden.py": '''
         def exported_helper():
@@ -395,6 +444,19 @@ _FIXTURE_FILES = {
 
                 def run(self):
                     """Checked by tests/test_fixture_suite.py."""
+
+        if True:
+
+            class GuardedExport:
+                """Guarded export tracked in TODO.md."""
+
+        class _NestedBase:
+            def nested_inherited(self):
+                """Nested base method per spec section 6."""
+
+        class ExportedOuter:
+            class Inner(_NestedBase):
+                pass
     ''',
     "public.py": '''
         """Public module."""
@@ -480,8 +542,113 @@ _FIXTURE_FILES = {
             #: Local note per spec section 6.
             y = 1
             return y
+
+
+        class _CondMixin:
+            def cond_inherited(self):
+                """Inherited through a conditional class, per spec section 6."""
+
+
+        if True:
+
+            class Conditional(_CondMixin):
+                pass
+
+
+        try:
+            import ddfixture_missing_module  # noqa: F401
+        except ImportError:
+
+            def fallback():
+                """Fallback per spec section 6."""
+
+
+        for _i in range(1):
+
+            def looped():
+                """Looped per spec section 6."""
+
+            LOOP_ATTR = 1
+            """Loop attribute per spec section 6."""
+
+        while False:
+
+            def waiting():
+                """Waiting per spec section 6."""
+
+        import contextlib
+
+        with contextlib.nullcontext():
+            WITH_ATTR = 1
+            """With attribute per spec section 6."""
+
+
+        class Branchy:
+            if True:
+
+                def cond_method(self):
+                    """Conditional method per spec section 6."""
+
+                cond_attr = 1
+                """Conditional attribute per spec section 6."""
+
+                def __init__(self):
+                    self.size = 1
+                    """Size per spec section 6."""
+                    local = 2
+                    """Local per spec section 6."""
+                    del local
+
+            _private_attr = 1
+            """Private attribute per spec section 6."""
+
+            inline_attr = 1  #: Inline note.
+            """Inline attribute per spec section 6."""
+
+            first = 1; second = 2
+            """Second per spec section 6."""
+
+            def method(self):
+                self.later = 1
+                """Later per spec section 6."""
+
+
+        class Plain:
+            def __init__(self):
+                self.size = 1
+                """Plain size per spec section 6."""
+
+
+        class _OuterBase:
+            def outer_inherited(self):
+                """Outer base method per spec section 6."""
+
+
+        class Outer:
+            class Nested(_OuterBase):
+                pass
+
+
+        def second_function():
+            x = 1
+            """Local per spec section 6."""
+            return x
     ''',
 }
+
+# ``match`` needs Python 3.10+; the file is only written there.
+_MATCH_FILE = '''
+    """Match fixture."""
+
+    match 1:
+        case 1:
+
+            def matched():
+                """Matched per spec section 6."""
+
+            MATCH_ATTR = 1
+            """Match attribute per spec section 6."""
+'''
 
 
 @pytest.fixture
@@ -489,7 +656,10 @@ def fixture_report(tmp_path, monkeypatch):
     name = "ddfixture_docstrings"
     pkg = tmp_path / name
     pkg.mkdir()
-    for fname, body in _FIXTURE_FILES.items():
+    files = dict(_FIXTURE_FILES)
+    if sys.version_info >= (3, 10):
+        files["public_match.py"] = _MATCH_FILE
+    for fname, body in files.items():
         (pkg / fname).write_text(textwrap.dedent(body).lstrip(), encoding="utf-8")
     monkeypatch.syspath_prepend(str(tmp_path))
     try:
@@ -524,7 +694,27 @@ class TestScopeRules:
         "public.py line 64",  # inline #: on a non-ASCII attribute name
         "public.py line 66",  # #: after an explicit line continuation
         "public.py line 68",  # inline #: after a form-feed line
+        "_hidden.py line 30",  # re-exported class under a module-level if
+        "_hidden.py line 34",  # private base of a class nested in a re-export
+        "public.py line 88",  # private base of a class under a module-level if
+        "public.py line 102",  # function defined in an except handler
+        "public.py line 108",  # function defined in a for loop
+        "public.py line 111",  # attribute docstring in a for loop
+        "public.py line 116",  # function defined in a while loop
+        "public.py line 122",  # attribute docstring in a with block
+        "public.py line 129",  # method under a class-level if
+        "public.py line 132",  # class attribute docstring under a class-level if
+        "public.py line 136",  # self attribute in an __init__ under an if
+        "public.py line 145",  # attribute docstring after an inline #: comment
+        "public.py line 148",  # attribute docstring after a second assignment
+        "public.py line 158",  # self attribute docstring in __init__
+        "public.py line 163",  # private base of a nested public class
     }
+    if sys.version_info >= (3, 10):
+        EXPECTED |= {
+            "public_match.py line 7",  # function defined in a match case
+            "public_match.py line 10",  # attribute docstring in a match case
+        }
 
     def test_exactly_the_published_text_fires(self, fixture_report):
         lines = {hit.split(":")[0] for hit in fixture_report.splitlines()}
@@ -545,6 +735,10 @@ class TestScopeRules:
             "public.py line 72",  # inside a nested local function
             "public.py line 76",  # before a return statement
             "public.py line 81",  # inside a module-level function body
+            "public.py line 138",  # string after a local variable in __init__
+            "public.py line 142",  # string after a private class attribute
+            "public.py line 152",  # string after a self attribute outside __init__
+            "public.py line 173",  # string after a local variable in a function
         ],
     )
     def test_unpublished_text_is_quiet(self, fixture_report, unpublished):

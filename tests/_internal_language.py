@@ -6,8 +6,9 @@ One pattern table, shared by the guards that scan published surfaces:
   milestone and release-program names, internal PR labels and review-round
   markers, scratch paths, ``file.py:123`` and ``L123`` references, pointers to
   unpublished tracking files, pages and the design spec, release narration
-  ("since 3.9", "removed in 4.0", "the 4.0 default"), and promises of work in
-  a later release or follow-up. Used by ``tests/test_tutorial_conventions.py``
+  ("since 3.9", "removed in 4.0", "the 4.0 default"), compatibility narration
+  ("backcompat"), dated milestone tags ("post-2026-05-15:"), and promises of
+  work in a later release or follow-up. Used by ``tests/test_tutorial_conventions.py``
   (notebooks), ``tests/test_docs_internal_language.py`` (``.rst`` pages),
   ``tests/test_runtime_text_internal_language.py`` (error, warning and
   guidance strings in ``diff_diff``) and
@@ -65,6 +66,8 @@ JARGON_PATTERNS: Tuple[Tuple[str, "re.Pattern[str]"], ...] = (
         re.compile(r"\bround[\s-]+\d+\s+(?:review|finding|fix)|\bround-\d+\b"),
     ),
     ("line reference", re.compile(r"\bL\d{3,}\b")),
+    ("compatibility narration", re.compile(r"\bback-?compat\b")),
+    ("dated milestone tag", re.compile(r"\bpost-20\d\d-\d\d-\d\d\b")),
     (
         "inline release history",
         re.compile(

@@ -2,7 +2,7 @@
 
 Paper Section 4 (de Chaisemartin, Ciccia, D'Haultfoeuille, Knau 2026,
 arXiv:2405.04465v6) prescribes a four-step pre-testing workflow for TWFE
-validity in HADs. This module ships the tests and the composite workflow:
+validity in HADs. This module provides the tests and the composite workflow:
 
 Single-horizon tests:
 
@@ -15,12 +15,12 @@ Single-horizon tests:
    specification test (paper Theorem 7 / Equation 29). Feasible at
    ``G >= 100k``. Two nulls via the keyword-only ``null=`` argument:
    ``"linearity"`` (default; paper Theorem 7, fits ``Y ~ 1 + D``) and
-   ``"mean_independence"`` (R-parity extension mirroring R
+   ``"mean_independence"`` (an extension that mirrors R
    ``YatchewTest::yatchew_test(order=0)``; fits ``Y ~ 1``). The
    downstream variance-ratio machinery is shared between the two
    modes — only the residual definition differs.
 
-Joint / multi-period tests (Phase 3 follow-up):
+Joint / multi-period tests:
 
 4. :func:`stute_joint_pretest` - residuals-in core that generalizes the
    single-horizon Stute CvM to K horizons with shared-η wild bootstrap
@@ -47,7 +47,7 @@ on the report's ``aggregate`` field):
 - The "event_study" battery (multi-period panel, >= 3 periods): runs
   QUG at ``F`` + joint pre-trends Stute across earlier pre-periods +
   joint homogeneity-linearity Stute across post-periods. Closes the
-  paper step-2 gap and does NOT emit the step-2-deferred caveat in the
+  paper step-2 gap and does NOT emit the step-2 caveat in the
   verdict when at least one earlier pre-period is available. The
   step-3 alternative (Yatchew-HR linearity) is subsumed by joint Stute
   on this path; the paper does not derive a joint Yatchew variant, so
@@ -57,15 +57,14 @@ on the report's ``aggregate`` field):
   if none of the tests rejects" - not a separate test.)
 
 Eq. 17 / Eq. 18 linear-trend detrending (paper Section 5.2 Pierce-Schott
-application) shipped in PR #389 (Phase 4 R-parity) as the
-``trends_lin: bool = False`` keyword-only kwarg on
-:func:`joint_pretrends_test`, :func:`joint_homogeneity_test`, AND
-:meth:`HeterogeneousAdoptionDiD.fit` (event-study path). Mirrors R
-``DIDHAD::did_had(..., trends_lin=TRUE)``. Survey-weighted variant is
-not yet derived from the paper and raises ``NotImplementedError``;
-tracked in ``DEFERRED.md`` if user demand emerges. See
-``docs/methodology/REGISTRY.md`` for the full algorithm narrative,
-invariants, and deviation notes.
+application) is available through the ``trends_lin: bool = False``
+keyword-only argument of :func:`joint_pretrends_test`,
+:func:`joint_homogeneity_test`, AND :meth:`HeterogeneousAdoptionDiD.fit`
+(event-study path). Mirrors R ``DIDHAD::did_had(..., trends_lin=TRUE)``.
+A survey-weighted variant is not derived in the paper, so combining
+``trends_lin=True`` with survey weighting raises ``NotImplementedError``.
+See the Methodology Registry, HeterogeneousAdoptionDiD section, for the
+full algorithm narrative, invariants, and deviation notes.
 """
 
 from __future__ import annotations
@@ -335,8 +334,8 @@ class YatchewTestResults(Diagnostic):
     the ``null=`` argument on :func:`yatchew_hr_test` and reflected on
     the ``null_form`` attribute below: ``"linearity"`` (default; paper
     Theorem 7, the same null as :func:`stute_test`, residuals from OLS
-    ``dy ~ 1 + d``) and ``"mean_independence"`` (R-parity extension
-    mirroring R ``YatchewTest::yatchew_test(order=0)``, residuals from
+    ``dy ~ 1 + d``) and ``"mean_independence"`` (an extension that
+    mirrors R ``YatchewTest::yatchew_test(order=0)``, residuals from
     intercept-only OLS ``dy ~ 1``). The test statistic
     ``T_hr = sqrt(G) * (sigma2_lin - sigma2_diff) / sigma2_W`` is
     asymptotically N(0, 1) under H_0 in both modes; rejection uses the
@@ -466,7 +465,7 @@ class StuteJointResult(Diagnostic):
     = mu_t``, design matrix ``[1]``) and :func:`joint_homogeneity_test`
     (linearity: ``E[Y_t - Y_base | D_t] = beta_{0,t} + beta_{fe,t} * D``,
     design matrix ``[1, D]``). Both wrappers accept a ``trends_lin:
-    bool = False`` keyword-only flag (PR #392): when ``True``, applies
+    bool = False`` keyword-only flag: when ``True``, applies
     paper Eq 17 / Eq 18 linear-trend detrending before the joint CvM
     using per-group slope ``Y[g, F-1] - Y[g, F-2]``.
 
@@ -492,7 +491,7 @@ class StuteJointResult(Diagnostic):
     per_horizon_stats : dict[str, float]
         ``{label: S_k}`` diagnostic. Per-horizon p-values are NOT
         exposed (decomposing the joint bootstrap into K independent
-        loops is a K-fold memory/time cost; deferred). Callers who need
+        loops is a K-fold memory/time cost). Callers who need
         per-horizon p-values can call :func:`stute_test` separately on
         each (period, residual) pair.
 
@@ -638,9 +637,9 @@ class HADPretestReport(Diagnostic):
     ----------
     qug : QUGTestResults or None
         Populated by default; ``None`` only when the workflow runs under
-        ``survey_design=`` (Phase 4.5 C path), where the QUG step
-        is permanently skipped per Phase 4.5 C0 (extreme-value theory under
-        complex sampling not a settled toolkit; see :func:`qug_test`).
+        ``survey_design=``, where the QUG step is always skipped
+        (extreme-value theory under complex sampling is not a settled
+        toolkit; see :func:`qug_test`).
     stute : StuteTestResults or None
         Populated when ``aggregate == "overall"``; ``None`` when
         ``aggregate == "event_study"``.
@@ -655,16 +654,17 @@ class HADPretestReport(Diagnostic):
         Populated when ``aggregate == "event_study"``; ``None`` on the
         overall path.
     all_pass : bool
-        On the **unweighted overall path**: same Phase 3 semantics - True
+        On the **unweighted overall path**: True
         iff QUG is conclusive AND at least one of Stute/Yatchew is
         conclusive AND no conclusive test rejects. On the **unweighted
         event-study path**: True iff ``np.isfinite(qug.p_value)``,
         ``pretrends_joint is not None and
         np.isfinite(pretrends_joint.p_value)``,
         ``np.isfinite(homogeneity_joint.p_value)``, AND none of the
-        three rejects. On the **survey_design= path** (Phase 4.5 C) the
-        QUG-conclusiveness gate is dropped (``qug=None`` per C0
-        deferral); the linearity-conditional rule splits by aggregate:
+        three rejects. On the **survey_design= path** the
+        QUG-conclusiveness gate is dropped (``qug=None`` because QUG is
+        not run under survey designs); the linearity-conditional rule
+        splits by aggregate:
 
         - ``aggregate="overall"`` survey: True iff at least one of
           Stute/Yatchew is conclusive AND no conclusive test rejects.
@@ -675,8 +675,9 @@ class HADPretestReport(Diagnostic):
           path - same step-2 + step-3 closure as the unweighted
           aggregate, just without the QUG step.)
 
-        Mirrors Phase 3's ``bool(np.isfinite(p_value))`` convention - no
-        ``.conclusive()`` helper on any result dataclass.
+        A test counts as conclusive when its p-value is finite
+        (``bool(np.isfinite(p_value))``); there is no ``.conclusive()``
+        helper on any result dataclass.
     verdict : str
         Human-readable classification. Paper rule applies symmetrically:
         TWFE is admissible only if NONE of the implemented tests
@@ -782,9 +783,9 @@ class HADPretestReport(Diagnostic):
     def to_dict(self) -> Dict[str, Any]:
         """Return a JSON-safe nested dict of the full report.
 
-        On ``aggregate="overall"``, the output schema is bit-exact with
-        Phase 3 (``{qug, stute, yatchew, all_pass, verdict, alpha,
-        n_obs}``) - no new keys, no aggregate field. On
+        On ``aggregate="overall"``, the output keys are exactly
+        ``{qug, stute, yatchew, all_pass, verdict, alpha, n_obs}`` - no
+        aggregate field. On
         ``aggregate="event_study"``, the output carries ``aggregate``,
         ``pretrends_joint``, ``homogeneity_joint`` and omits the
         ``None``-valued ``stute`` / ``yatchew`` keys entirely.
@@ -829,7 +830,7 @@ class HADPretestReport(Diagnostic):
         n_obs]``. Row identifiers vary by aggregate:
 
         - ``aggregate="overall"``: rows are ``qug``, ``stute``,
-          ``yatchew_hr`` (Phase 3 schema, unchanged).
+          ``yatchew_hr``.
         - ``aggregate="event_study"``: rows are ``qug``,
           ``pretrends_joint``, ``homogeneity_joint``.
 
@@ -1360,8 +1361,8 @@ def qug_test(
     alpha : float, default 0.05
         One-sided significance level. Must satisfy ``0 < alpha < 1``.
     survey_design : ResolvedSurveyDesign or None, keyword-only, default None
-        Permanently rejected with ``NotImplementedError`` (Phase 4.5 C0
-        decision gate). Surface-symmetric kwarg with the rest of the HAD
+        Always rejected with ``NotImplementedError``. Surface-symmetric
+        kwarg with the rest of the HAD
         family — accepted in the signature so all 8 HAD entry points
         share the canonical kwarg name, but ``qug_test`` has no
         survey-aware migration target. See *Notes -- Survey/weighted
@@ -1404,8 +1405,8 @@ def qug_test(
     The test returns ``t_stat=NaN, p_value=NaN, reject=False`` with a
     ``UserWarning`` rather than raising.
 
-    Survey/weighted data: QUG is permanently deferred under survey-weighted
-    or pweight inputs (Phase 4.5 C0 decision gate, 2026-04). The test
+    Survey/weighted data: QUG is not available under survey-weighted
+    or pweight inputs. The test
     statistic uses extreme order statistics ``(D_{(1)}, D_{(2)})``, which
     are NOT smooth functionals of the empirical CDF -- standard survey
     machinery (Binder TSL linearization, multiplier bootstrap, Rao-Wu
@@ -1414,12 +1415,13 @@ def qug_test(
     assumption breaks. The extreme-value-theory-under-unequal-probability-
     sampling literature (Quintos et al. 2001, Beirlant et al.) addresses
     tail-index estimation, not boundary tests; no off-the-shelf
-    survey-aware QUG exists. Phase 4.5 C ships survey-aware Stute via
+    survey-aware QUG exists. Survey-aware Stute is available via
     :func:`did_had_pretest_workflow` (which skips the QUG step under
     ``survey_design=`` and runs the linearity family with a PSU-level Mammen
     multiplier bootstrap for Stute and weighted OLS + pweight-sandwich
-    variance components for Yatchew). See ``docs/methodology/REGISTRY.md``
-    § "QUG Null Test" for the full methodology note.
+    variance components for Yatchew). See the Methodology Registry,
+    HeterogeneousAdoptionDiD section, "QUG Null Test", for the full
+    methodology note.
 
     References
     ----------
@@ -1614,10 +1616,9 @@ def stute_test(
         pre-resolve via ``SurveyDesign(...).resolve(data)``.
     NotImplementedError
         If ``survey.replicate_weights is not None``. Replicate-weight
-        pretests are a parallel follow-up after Phase 4.5 C; the
-        per-replicate weight-ratio rescaling for the OLS-on-residuals
-        refit step is not covered by the multiplier-bootstrap composition
-        used here.
+        pretests are not supported: the per-replicate weight-ratio
+        rescaling for the OLS-on-residuals refit step is not covered by
+        the multiplier-bootstrap composition used here.
 
     Notes
     -----
@@ -1647,7 +1648,7 @@ def stute_test(
     :func:`yatchew_hr_test`. Memory usage remains ``O(G)`` regardless
     (no G x G matrix).
 
-    Survey/weighted data (Phase 4.5 C): when ``survey_design`` is
+    Survey/weighted data: when ``survey_design`` is
     supplied, the OLS baseline becomes weighted OLS
     (:func:`_fit_weighted_ols_intercept_slope`), the bootstrap multipliers
     become PSU-level Mammen draws (broadcast to per-obs perturbation), and
@@ -2033,16 +2034,15 @@ def yatchew_hr_test(
 
         - ``"linearity"`` (default): H_0 ``E[dY | D]`` is linear in ``D``
           (paper Assumption 8, Theorem 7). Residuals come from OLS
-          ``dy = a + b*d + eps``. Bit-exact backcompat with pre-PR calls.
+          ``dy = a + b*d + eps``.
         - ``"mean_independence"``: H_0 ``E[dY | D] = E[dY]`` (mean
           independence of ``dY`` from ``D``). Residuals come from
           intercept-only OLS ``dy = a + eps``, so
           ``eps = dy - mean(dy)``. Mirrors R
-          ``YatchewTest::yatchew_test(order=0)``. Used by the
-          R-parity test on placebo Yatchew rows
-          (``Credible-Answers/did_had`` runs ``order=0`` on placebos
-          to test pre-trends as a non-parametric mean-independence
-          assertion).
+          ``YatchewTest::yatchew_test(order=0)``. R's ``did_had``
+          (``Credible-Answers/did_had``) runs ``order=0`` on placebo
+          rows to test pre-trends as a non-parametric
+          mean-independence assertion.
 
         ``d`` is required under both modes (the sort-by-``d``
         differencing step is null-agnostic).
@@ -2054,8 +2054,8 @@ def yatchew_hr_test(
         baseline becomes weighted OLS and all three variance components
         become their pweight-sandwich analogs. PSU clustering is NOT
         propagated through the variance-ratio statistic (would require
-        deriving a survey-aware variance-of-variance estimator; out of
-        scope per Phase 4.5 C). Replicate-weight designs raise
+        deriving a survey-aware variance-of-variance estimator, which
+        is not done). Replicate-weight designs raise
         ``NotImplementedError``.
 
     Returns
@@ -2075,7 +2075,8 @@ def yatchew_hr_test(
         ``survey_design=make_pweight_design(arr)`` for pweight-only or
         pre-resolve via ``SurveyDesign(...).resolve(data)``.
     NotImplementedError
-        If ``survey.replicate_weights is not None`` (deferred follow-up).
+        If ``survey.replicate_weights is not None`` (replicate-weight
+        designs are not supported).
 
     Notes
     -----
@@ -2129,7 +2130,7 @@ def yatchew_hr_test(
     with a ``UserWarning``, rather than unconditionally mapping this to
     ``p=1`` (which would flip a legitimate rejection).
 
-    Survey/weighted data (Phase 4.5 C): when ``survey_design`` is
+    Survey/weighted data: when ``survey_design`` is
     supplied, all three variance components use their pweight-sandwich
     analogs:
 
@@ -2756,7 +2757,7 @@ def stute_joint_pretest(
     with the shared-eta structure.
 
     Bootstrap uses the literal per-iteration OLS refit form (paper
-    Appendix D) for consistency with Phase 3's :func:`stute_test`.
+    Appendix D) for consistency with :func:`stute_test`.
     ``XtX_inv_Xt`` is precomputed once (same design matrix each
     iteration), so the refit cost is O(Gp) per bootstrap draw and the
     overall loop is dominated by :func:`_cvm_statistic` across K
@@ -2785,7 +2786,7 @@ def stute_joint_pretest(
         The wrappers :func:`joint_pretrends_test` and
         :func:`joint_homogeneity_test` set this automatically.
     survey_design : ResolvedSurveyDesign or None, keyword-only, default None
-        Already-resolved per-unit survey design (Phase 4.5 C). Array-in
+        Already-resolved per-unit survey design. Array-in
         helpers accept ``ResolvedSurveyDesign`` ONLY; passing a
         ``SurveyDesign`` raises ``TypeError``. For pweight-only, use
         ``survey_design=make_pweight_design(arr)``. When supplied, the
@@ -3426,7 +3427,7 @@ def joint_pretrends_test(
         and proceeds on last cohort; solo cohort proceeds).
     alpha, n_bootstrap, seed : as in :func:`stute_test`.
     survey_design : SurveyDesign or None, keyword-only, default None
-        Survey design (Phase 4.5 C). Resolved on the filtered panel;
+        Survey design. Resolved on the filtered panel;
         replicate-weight designs raise ``NotImplementedError``;
         ``weight_type`` must be ``"pweight"``. Forwarded to
         :func:`stute_joint_pretest` as a per-unit
@@ -3452,7 +3453,8 @@ def joint_pretrends_test(
         ``pre_periods`` becomes empty after the drop, raises
         ``ValueError`` (no testable placebo horizons remain).
         Mutually exclusive with survey weighting (``survey_design``);
-        raises ``NotImplementedError`` if combined. Default ``False`` preserves bit-exact backcompat.
+        raises ``NotImplementedError`` if combined. Default ``False``
+        applies no detrending.
 
     Returns
     -------
@@ -3813,7 +3815,7 @@ def joint_homogeneity_test(
         Forwarded to the underlying panel validator.
     alpha, n_bootstrap, seed : as in :func:`stute_test`.
     survey_design : SurveyDesign or None, keyword-only, default None
-        Survey design (Phase 4.5 C). Same contract as
+        Survey design. Same contract as
         :func:`joint_pretrends_test`.
     trends_lin : bool, default False, keyword-only
         When ``True``, applies paper page-32 linear-trend detrending:
@@ -3830,7 +3832,7 @@ def joint_homogeneity_test(
         terminal base get a ``ValueError`` — Eq 17 / R both anchor
         at ``F-1``. Mutually exclusive with survey weighting; raises
         ``NotImplementedError`` if combined. Default ``False``
-        preserves bit-exact backcompat.
+        applies no detrending.
 
     Returns
     -------
@@ -4240,13 +4242,11 @@ def did_had_pretest_workflow(
     data should call :func:`yatchew_hr_test` on each ``(base, post)``
     pair manually. (Paper step 4 is the decision itself - "use TWFE if
     none of the tests rejects" - not a separate test, so it has no code
-    path here. Mirrors the framing in the module-level docstring at
-    line 54 and ``_compose_verdict_event_study`` at line 2735.)
+    path here.)
 
     Eq 17 / Eq 18 linear-trend detrending (paper Section 5.2 Pierce-
-    Schott application) is now SHIPPED on the event-study path via
-    the ``trends_lin`` keyword-only parameter (PR #392 / Phase 4
-    R-parity). When ``trends_lin=True``, this workflow forwards the
+    Schott application) is available on the event-study path via
+    the ``trends_lin`` keyword-only parameter. When ``trends_lin=True``, this workflow forwards the
     flag to both :func:`joint_pretrends_test` and
     :func:`joint_homogeneity_test`; the consumed placebo at
     ``base_period - 1`` is auto-dropped from step 2 and the workflow
@@ -4282,8 +4282,9 @@ def did_had_pretest_workflow(
         Survey design for design-based pretest inference. Linearity-family
         pretests use PSU-level Mammen multiplier bootstrap (Stute family)
         and weighted OLS + weighted variance components (Yatchew). The QUG
-        step is skipped under survey with a ``UserWarning`` (permanent
-        deferral per Phase 4.5 C0). Replicate-weight designs raise
+        step is skipped under survey with a ``UserWarning`` (QUG is not
+        run under survey designs; see :func:`qug_test`). Replicate-weight
+        designs raise
         ``NotImplementedError``.
     trends_lin : bool, default False, keyword-only
         Forwards into :func:`joint_pretrends_test` and
@@ -4300,8 +4301,8 @@ def did_had_pretest_workflow(
         4-period panel with ``F=3`` where ``base_period=2`` and the
         only earlier placebo at ``t=1`` is the consumed one), step 2
         is skipped (``pretrends_joint=None``) and the workflow
-        proceeds to step 3 (homogeneity). Default ``False`` preserves
-        bit-exact backcompat.
+        proceeds to step 3 (homogeneity). Default ``False`` applies no
+        detrending.
 
     Returns
     -------
@@ -4312,7 +4313,7 @@ def did_had_pretest_workflow(
         pre-period) and ``homogeneity_joint`` populated, ``stute`` /
         ``yatchew`` are ``None``. The selected mode is recorded on the
         report's ``aggregate`` field for serialization dispatch. On the
-        survey_design= path, ``qug`` is ``None`` (Phase 4.5 C0 deferral);
+        survey_design= path, ``qug`` is ``None`` (QUG is not run);
         other components populated as on the unweighted path.
 
     Raises
@@ -4322,7 +4323,7 @@ def did_had_pretest_workflow(
         invariant).
     NotImplementedError
         If ``survey.replicate_weights is not None`` (replicate-weight
-        pretests deferred to a parallel follow-up after Phase 4.5 C).
+        pretests are not supported).
 
     Notes
     -----
@@ -4344,10 +4345,10 @@ def did_had_pretest_workflow(
     caveat is surfaced separately by (a) the
     ``HeterogeneousAdoptionDiD.fit()`` fit-time ``UserWarning`` (which
     fires whenever the resolved design is Design 1 family —
-    ``continuous_near_d_lower`` or ``mass_point``) and (b) T21 (HAD
-    pretest workflow tutorial) tutorial prose.
+    ``continuous_near_d_lower`` or ``mass_point``) and (b) the HAD
+    pretest workflow tutorial.
 
-    Survey/weighted data (Phase 4.5 C): under ``survey_design=``,
+    Survey/weighted data: under ``survey_design=``,
     the workflow:
 
     1. **Skips QUG** with a ``UserWarning`` and sets ``qug=None`` on the
@@ -4377,8 +4378,8 @@ def did_had_pretest_workflow(
 
     Sister pretests are unchanged on the workflow path; direct callers
     can also pass ``survey_design=`` to :func:`stute_test`,
-    :func:`yatchew_hr_test`, etc. (Phase 4.5 C extends each helper's
-    signature). Per-unit constant-within-unit invariant on weights /
+    :func:`yatchew_hr_test`, etc. (each helper accepts
+    ``survey_design=``). Per-unit constant-within-unit invariant on weights /
     strata / psu / fpc is enforced by the workflow via
     :func:`diff_diff.had._aggregate_unit_weights` /
     :func:`diff_diff.had._aggregate_unit_resolved_survey`.

@@ -554,7 +554,7 @@ class RegressionDiscontinuity(BaseEstimator):
         bandwidths (``b = h_selected/rho``), mirroring rdrobust.
     vcov_type : str, default "nn"
         Variance estimator. Only "nn" (same-side nearest-neighbor,
-        rdrobust's default) is implemented in this release; "hc0"-"hc3"
+        rdrobust's default) is implemented; "hc0"-"hc3"
         and cluster modes raise ``NotImplementedError``.
     nnmatch : int, default 3
         Minimum number of nearest neighbors for the NN variance.

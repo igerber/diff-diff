@@ -13,20 +13,19 @@ Ships the foundational RDD infrastructure that downstream estimators compose:
   the conditional mean ``m(d0) := E[Y | D = d0]`` at the boundary of ``D``'s
   support via kernel-weighted OLS.
 
-This module is used by the :class:`HeterogeneousAdoptionDiD` phases:
+:class:`HeterogeneousAdoptionDiD` builds on three parts of this module:
 
-- Phase 1a ships the kernels and fitter (this module).
-- Phase 1b ships the MSE-optimal bandwidth selector
-  ``mse_optimal_bandwidth`` / ``BandwidthResult`` (this module), a thin
-  wrapper over the Calonico-Cattaneo-Farrell (2018) plug-in selector
-  ported in ``diff_diff/_nprobust_port.py``.
-- Phase 1c ships the bias-corrected local-linear fit
-  ``bias_corrected_local_linear`` / ``BiasCorrectedFit`` (this module), a
-  thin wrapper over the Calonico-Cattaneo-Titiunik (2014) robust-bias
-  correction ported in ``diff_diff/_nprobust_port.py``. This produces
-  the mu-scale point estimate and CI for Equation 8 of de Chaisemartin,
-  Ciccia, D'Haultfoeuille & Knau (2026, arXiv:2405.04465v6); Phase 2
-  applies the ``(1/G) * sum(D_{g,2})`` beta-scale rescaling.
+- The kernels and the fitter ``local_linear_fit``.
+- The MSE-optimal bandwidth selector ``mse_optimal_bandwidth`` /
+  ``BandwidthResult``, a thin wrapper over the Calonico-Cattaneo-Farrell
+  (2018) plug-in selector ported in ``diff_diff/_nprobust_port.py``.
+- The bias-corrected local-linear fit ``bias_corrected_local_linear`` /
+  ``BiasCorrectedFit``, a thin wrapper over the Calonico-Cattaneo-Titiunik
+  (2014) robust-bias correction ported in ``diff_diff/_nprobust_port.py``.
+  This produces the mu-scale point estimate and CI for Equation 8 of de
+  Chaisemartin, Ciccia, D'Haultfoeuille & Knau (2026, arXiv:2405.04465v6);
+  :class:`HeterogeneousAdoptionDiD` applies the ``(1/G) * sum(D_{g,2})``
+  beta-scale rescaling.
 
 References
 ----------
@@ -244,7 +243,7 @@ class LocalLinearFit:
         Estimated slope of the local linear fit (coefficient on ``d - d0``).
     n_effective : int
         Count of observations with strictly positive kernel weight (within
-        ``[d0, d0 + h]`` for the one-sided kernels shipped here).
+        ``[d0, d0 + h]`` for the one-sided kernels in this module).
     bandwidth : float
         Bandwidth ``h`` used.
     kernel : str
@@ -259,8 +258,7 @@ class LocalLinearFit:
         the ``1/h`` scaling cancels out of the weighted-OLS estimator (a
         constant factor on all weights does not change the point estimate).
     design_matrix : np.ndarray, shape (n_effective, 2)
-        Design matrix ``X = [1, d_i - d0]`` used in the fit. Preserved for
-        Phase 1c bias-correction machinery.
+        Design matrix ``X = [1, d_i - d0]`` used in the fit.
     """
 
     intercept: float
@@ -434,8 +432,10 @@ class BandwidthResult:
         ``boundary``. The argument to pass to
         ``local_linear_fit(..., bandwidth=h_mse)``.
     b_mse : float
-        Bias-correction bandwidth. Consumed by Phase 1c for the
-        bias-corrected confidence interval (CCF 2018 Equation 8).
+        MSE-optimal bias-correction bandwidth from the selector (CCF 2018).
+        Reported for diagnostics: :func:`bias_corrected_local_linear` with
+        an automatic bandwidth uses ``b = h`` (nprobust's ``rho=1``
+        default), not this value.
     c_bw : float
         Stage 1 preliminary bandwidth used as ``h.V`` in every
         ``lprobust.bw`` call downstream:
@@ -692,16 +692,15 @@ def mse_optimal_bandwidth(
     ``bw_mp2``, ``bw_mp3``, ``b_mse``, ``h_mse``); see
     ``BandwidthResult`` for full diagnostics.
 
-    **Public API scope (Phase 1b of HAD).** This wrapper is intentionally
-    restricted to the HAD configuration: ``p=1`` (local-linear),
-    ``deriv=0`` (mean regression), ``interior=False`` (boundary eval
-    point), ``vce="nn"`` (nearest-neighbor variance), and ``nnmatch=3``
-    are hard-coded. The underlying ``diff_diff._nprobust_port`` supports
-    additional ``vce`` modes (``hc0`` / ``hc1`` / ``hc2`` / ``hc3``),
-    interior evaluation, and higher polynomial orders, but those paths
-    are NOT parity-tested against ``nprobust`` and are deferred to Phase
-    1c / Phase 2. Do not rely on this public wrapper for anything
-    outside HAD Phase 1b; use the port directly if you need the broader
+    **Public API scope.** This wrapper is intentionally restricted to the
+    HAD configuration: ``p=1`` (local-linear), ``deriv=0`` (mean
+    regression), ``interior=False`` (boundary eval point), ``vce="nn"``
+    (nearest-neighbor variance), and ``nnmatch=3`` are hard-coded. The
+    underlying ``diff_diff._nprobust_port`` supports additional ``vce``
+    modes (``hc0`` / ``hc1`` / ``hc2`` / ``hc3``), interior evaluation,
+    and higher polynomial orders, but those paths are NOT parity-tested
+    against ``nprobust``. Do not rely on this public wrapper outside the
+    HAD configuration; use the port directly if you need the broader
     surface and accept that parity has not been separately verified.
 
     Parameters
@@ -711,7 +710,7 @@ def mse_optimal_bandwidth(
     y : np.ndarray, shape (G,)
         Outcome values (the first-difference ``Delta Y_g`` in HAD).
     boundary : float, default=0.0
-        Evaluation point ``d_0``. The Phase 1b wrapper accepts only
+        Evaluation point ``d_0``. The wrapper accepts only
         two values (within float tolerance): ``boundary = 0`` for
         Design 1' or ``boundary = float(d.min())`` for Design 1
         continuous-near-``d_lower``. Use the sample minimum
@@ -723,9 +722,10 @@ def mse_optimal_bandwidth(
     kernel : str, default="epanechnikov"
         One of ``"epanechnikov"``, ``"triangular"``, ``"uniform"``.
     weights : np.ndarray or None, default=None
-        Not supported in Phase 1b (raises ``NotImplementedError``).
-        ``nprobust::lpbwselect`` has no weight argument and thus no
-        parity anchor. Weighted-data support is queued for Phase 2+.
+        Not supported (raises ``NotImplementedError``):
+        ``nprobust::lpbwselect`` has no weight argument, so a weighted
+        selector would have no R reference. For weighted data, pass
+        explicit ``h``/``b`` to :func:`bias_corrected_local_linear`.
     bwcheck : int or None, default=21
         If set, clip ``c_bw`` (and all downstream bandwidths) below the
         distance to the ``bwcheck``-th nearest neighbor of ``boundary``.
@@ -753,32 +753,32 @@ def mse_optimal_bandwidth(
         values in ``d``, ``y``, or ``boundary``; unknown ``kernel``
         name; ``bwcheck`` outside ``[1, len(d)]``; ``boundary`` that
         is not approximately 0 or approximately ``d.min()`` (the only
-        two supported HAD estimands in Phase 1b); or a rank-deficient
+        two supported HAD estimands); or a rank-deficient
         / under-determined pilot fit inside the DPI port (surfaced
         from ``qrXXinv`` or the per-stage count guards in
         ``lprobust_bw``).
     NotImplementedError
-        Raised on: ``weights=`` passed (no nprobust parity anchor);
-        detected Design 1 mass-point design (``d.min() > 0`` and
-        modal fraction at ``d.min()`` exceeds 2%, per the paper's
-        Section 3.2.4 redirection to the 2SLS sample-average
-        estimator, queued for Phase 2).
+        Raised on: ``weights=`` passed (``nprobust::lpbwselect`` has
+        no weight argument); detected Design 1 mass-point design
+        (``d.min() > 0`` and modal fraction at ``d.min()`` exceeds 2%):
+        the paper's Section 3.2.4 redirects these to the 2SLS
+        sample-average estimator,
+        ``HeterogeneousAdoptionDiD(design="mass_point")``.
 
     Notes
     -----
-    The port parity-tests at 1% relative error against R
+    The port is tested against R
     ``nprobust::lpbwselect(bwselect="mse-dpi", vce="nn")`` on three
-    deterministic DGPs (see
-    ``benchmarks/R/generate_nprobust_golden.R``). In practice the
-    agreement is at machine precision (0.0000% on the golden tests);
-    the 1% tolerance is the hard gate before a deviation is considered
-    a regression.
+    deterministic DGPs with a 1% relative-error tolerance; in practice
+    the agreement is at machine precision.
     """
     if weights is not None:
         raise NotImplementedError(
             "weights= is not supported by the MSE-optimal "
             "bandwidth selector. nprobust::lpbwselect has no weight "
-            "argument, so there is no parity anchor."
+            "argument, so a weighted selector has no R reference. For "
+            "weighted data, pass explicit h/b to "
+            "bias_corrected_local_linear."
         )
 
     if kernel not in _KERNEL_NAME_TO_NPROBUST:
@@ -859,12 +859,12 @@ def mse_optimal_bandwidth(
 
 @dataclass
 class BiasCorrectedFit:
-    """Bias-corrected local-linear fit at a boundary (Phase 1c).
+    """Bias-corrected local-linear fit at a boundary.
 
     Output of :func:`bias_corrected_local_linear`. Produces the mu-scale
     quantities needed by Equation 8 of de Chaisemartin, Ciccia,
-    D'Haultfoeuille, and Knau (2026). Phase 2's ``HeterogeneousAdoptionDiD``
-    class applies the beta-scale ``(1/G) * sum(D_{g,2})`` rescaling.
+    D'Haultfoeuille, and Knau (2026). :class:`HeterogeneousAdoptionDiD`
+    applies the beta-scale ``(1/G) * sum(D_{g,2})`` rescaling.
 
     Attributes
     ----------
@@ -888,7 +888,7 @@ class BiasCorrectedFit:
         Main and bias-correction bandwidths actually used (post-``bwcheck``
         floor).
     bandwidth_source : {"auto", "user"}
-        ``"auto"`` when the wrapper called the Phase 1b DPI selector
+        ``"auto"`` when the wrapper called the MSE-optimal DPI selector
         (``_nprobust_port.lpbwselect_mse_dpi``) internally with the
         caller's ``cluster`` / ``vce`` / ``nnmatch``; ``"user"`` when the
         caller passed explicit bandwidths. Auto mode then enforces
@@ -896,7 +896,7 @@ class BiasCorrectedFit:
         selector's distinct ``b_mse`` is surfaced via
         ``bandwidth_diagnostics`` but not applied.
     bandwidth_diagnostics : BandwidthResult or None
-        Full Phase 1b selector output when ``bandwidth_source == "auto"``;
+        Full selector output when ``bandwidth_source == "auto"``;
         ``None`` when the user supplied bandwidths (to avoid a redundant
         selector call).
     n_used : int
@@ -912,9 +912,8 @@ class BiasCorrectedFit:
 
     Notes
     -----
-    ``p=1``, ``q=2``, ``deriv=0`` are hard-coded for HAD Phase 1c and are
-    not exposed as fields. Phase 2 may surface them on the estimator-level
-    result class if a use case materializes.
+    ``p=1``, ``q=2``, ``deriv=0`` are hard-coded for HAD and are not
+    exposed as fields.
     """
 
     estimate_classical: float
@@ -934,7 +933,7 @@ class BiasCorrectedFit:
     boundary: float
     influence_function: Optional[np.ndarray] = None
     """Per-observation influence function of the BIAS-CORRECTED point
-    estimate ``tau.bc`` (Phase 4.5 survey composition). Aligned with
+    estimate ``tau.bc``, used for survey variance. Aligned with
     the original caller-supplied ``d``/``y`` ordering; observations
     outside the active kernel window have IF=0. Populated only when
     ``return_influence=True``; ``None`` otherwise.
@@ -965,18 +964,17 @@ def bias_corrected_local_linear(
     Ports the single-eval-point path of ``nprobust::lprobust`` (Calonico,
     Cattaneo, and Titiunik 2014) and produces the mu-scale outputs of
     Equation 8 in de Chaisemartin, Ciccia, D'Haultfoeuille, and Knau
-    (2026). Phase 2's ``HeterogeneousAdoptionDiD`` class applies the
-    beta-scale rescaling to return the final estimand.
+    (2026). :class:`HeterogeneousAdoptionDiD` applies the beta-scale
+    rescaling to return the final estimand.
 
-    **Public API scope (Phase 1c of HAD).** Hard-coded for the HAD
-    configuration: ``p=1`` (local-linear), ``q=2`` (bias-correction
-    order), ``deriv=0`` (level), ``interior=False`` (boundary eval
-    point), ``bwcheck=21``, ``bwregul=1``, and ``vce="nn"`` (the only
-    variance mode golden-parity-tested against R in this phase). The
-    underlying ``diff_diff._nprobust_port.lprobust`` accepts the broader
-    surface (hc0/hc1/hc2/hc3, higher ``p``, interior eval), but those
-    paths are not separately parity-tested and remain private until
-    Phase 2+ ships dedicated goldens.
+    **Public API scope.** Hard-coded for the HAD configuration: ``p=1``
+    (local-linear), ``q=2`` (bias-correction order), ``deriv=0`` (level),
+    ``interior=False`` (boundary eval point), ``bwcheck=21``,
+    ``bwregul=1``, and ``vce="nn"`` (the only variance mode tested
+    against R). The underlying ``diff_diff._nprobust_port.lprobust``
+    accepts the broader surface (hc0/hc1/hc2/hc3, higher ``p``, interior
+    eval), but those paths are not separately parity-tested and stay
+    private.
 
     Parameters
     ----------
@@ -987,7 +985,7 @@ def bias_corrected_local_linear(
     boundary : float, default=0.0
         Evaluation point ``d_0``. Accepts only ``boundary ~ 0`` (Design 1')
         or ``boundary ~ float(d.min())`` (Design 1 continuous-near-d_lower);
-        see Phase 1b's input contract.
+        the same input contract as :func:`mse_optimal_bandwidth`.
     kernel : {"epanechnikov", "triangular", "uniform"}, default="epanechnikov"
     h : float or None, default=None
         Main bandwidth. ``None`` auto-selects ``h`` by calling
@@ -1005,9 +1003,9 @@ def bias_corrected_local_linear(
     alpha : float, default=0.05
         CI level; ``0.05`` gives a 95% CI. Must be in ``(0, 1)``.
     vce : {"nn"}, default="nn"
-        Variance-estimation method. Only ``"nn"`` is supported in
-        Phase 1c; hc0/hc1/hc2/hc3 are queued for Phase 2+ pending
-        dedicated R parity goldens. Passing anything else raises
+        Variance-estimation method. Only ``"nn"`` is supported: it is
+        the only mode tested against R ``nprobust::lprobust``. Passing
+        anything else (including hc0/hc1/hc2/hc3) raises
         ``NotImplementedError``.
     cluster : np.ndarray or None
         Per-observation cluster IDs for cluster-robust variance. Missing
@@ -1021,10 +1019,11 @@ def bias_corrected_local_linear(
         kernel composition, design matrices, Q.q bias correction, and
         variance matrices. When ``weights=np.ones(G)`` the output is
         bit-identical to the unweighted path. **Known methodology gap**:
-        the auto-bandwidth MSE-optimal DPI (Phase 1b) remains unweighted
-        in Phase 4.5; pass ``h``/``b`` explicitly for a weight-aware
-        bandwidth. See REGISTRY "Weighted extension (Phase 4.5)" for the
-        analytic derivation + parity-ceiling note.
+        the automatic MSE-optimal DPI bandwidth is unweighted; pass
+        ``h``/``b`` explicitly for a weight-aware bandwidth. See the
+        Methodology Registry, HeterogeneousAdoptionDiD section, weighted
+        extension (survey support), for the analytic derivation and the
+        parity-ceiling note.
 
     Returns
     -------
@@ -1038,23 +1037,22 @@ def bias_corrected_local_linear(
         NaN / None cluster IDs, ``b`` supplied without ``h``, negative or
         non-finite ``weights``, or a rank-deficient window.
     NotImplementedError
-        ``vce != "nn"`` (hc0/hc1/hc2/hc3 deferred to Phase 2+ pending
-        dedicated R parity goldens); a Design 1 mass-point sample
-        (redirects to Phase 2's 2SLS sample-average path per the paper's
-        Section 3.2.4).
+        ``vce != "nn"`` (hc0/hc1/hc2/hc3 are not tested against R); a
+        Design 1 mass-point sample (the paper's Section 3.2.4 redirects
+        these to the 2SLS sample-average estimator,
+        ``HeterogeneousAdoptionDiD(design="mass_point")``).
 
     Notes
     -----
     Parity against ``nprobust::lprobust(..., bwselect="mse-dpi")`` is
     asserted at ``atol=1e-12`` on ``tau_cl``, ``tau_bc``, ``se_cl``,
-    ``se_rb``, ``ci_low``, and ``ci_high`` across the three unclustered
-    golden DGPs; DGP 1 and DGP 3 typically land closer to ``1e-13``.
+    ``se_rb``, ``ci_low``, and ``ci_high`` across three unclustered
+    reference DGPs; DGP 1 and DGP 3 typically land closer to ``1e-13``.
     The Python wrapper computes its own ``z_{1-alpha/2}`` via
-    ``scipy.stats.norm.ppf`` inside ``safe_inference()``; R's ``qnorm``
-    value is stored in the golden JSON for audit, and the parity harness
-    compares Python's CI bounds to R's pre-computed CI bounds, so any
-    residual drift is purely the floating-point arithmetic in
-    ``tau.bc +/- z * se.rb``, not a critical-value disagreement.
+    ``scipy.stats.norm.ppf`` inside ``safe_inference()`` and its CI
+    bounds are compared with R's, so any residual drift is purely the
+    floating-point arithmetic in ``tau.bc +/- z * se.rb``, not a
+    critical-value disagreement.
     Clustered DGP 4 achieves bit-parity (``atol=1e-14``) when cluster
     IDs are in first-appearance order; otherwise BLAS reduction
     ordering can drift to ``atol=1e-10``.
@@ -1134,9 +1132,8 @@ def bias_corrected_local_linear(
     if vce != "nn":
         raise NotImplementedError(
             f"vce={vce!r} is not supported on bias_corrected_local_linear"
-            ". Only vce='nn' is golden-tested against R "
-            "nprobust::lprobust; hc0/hc1/hc2/hc3 have no "
-            "dedicated R parity goldens. If you need "
+            ". Only vce='nn' is tested against R "
+            "nprobust::lprobust; hc0/hc1/hc2/hc3 are not. If you need "
             "the hc-mode port path for exploratory use, call "
             "diff_diff._nprobust_port.lprobust directly and accept that "
             "those paths are not separately parity-tested."

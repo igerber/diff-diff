@@ -118,7 +118,7 @@ goes in a `.. versionchanged::` box (CI-enforced by
 attribute comments that autodoc and `help()` publish, enforced by
 `tests/test_docstring_internal_language.py` (public names in public modules,
 objects re-exported through `__all__`, and members inherited from private base
-classes; the HAD estimator files are allowlisted until they are rewritten).
+classes, including definitions inside module- or class-level control flow).
 
 ### Changelog fragments (CI-enforced by `tests/test_changelog_fragments.py`)
 

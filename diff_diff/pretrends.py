@@ -823,8 +823,8 @@ class PreTrendsPowerResults(Diagnostic):
         Pretest acceptance-region form used: ``'nis'`` (no-individually-
         significant box probability — Roth 2022 Section II.A-B, default for new
         fits) or ``'wald'`` (noncentral-chi-squared on the quadratic form
-        ``delta' Sigma_22^{-1} delta`` — paper-supported alternative, retained
-        for backwards compatibility with shipped numerical baselines).
+        ``delta' Sigma_22^{-1} delta`` — paper-supported alternative; use it to
+        reproduce results computed with the earlier Wald default).
     nis_box_probability : float
         Acceptance probability ``P(beta_hat_pre in B_NIS(Sigma))`` under the
         alternative ``M * weights``. NIS-only; NaN for Wald fits.
