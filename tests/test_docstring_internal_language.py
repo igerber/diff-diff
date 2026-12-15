@@ -49,6 +49,7 @@ from __future__ import annotations
 import ast
 import bisect
 import importlib
+import inspect
 import io
 import re
 import sys
@@ -251,7 +252,13 @@ class _FileScan:
                 block = "\n".join(self.whole_line[k] for k in range(first, stmt.lineno))
                 self.hits.extend(_hits(block, first))
 
-    def _walk(self, body: Sequence[ast.stmt], prefix: str, published: bool) -> None:
+    def _walk(
+        self,
+        body: Sequence[ast.stmt],
+        prefix: str,
+        published: bool,
+        classes_published: bool = True,
+    ) -> None:
         for node in _defs(body):
             assert isinstance(node, _DEFS)
             qualname = f"{prefix}{node.name}"
@@ -259,6 +266,8 @@ class _FileScan:
                 node_published = True
             else:
                 node_published = published and _is_public_name(node.name)
+                if isinstance(node, ast.ClassDef):
+                    node_published = node_published and classes_published
             if not node_published:
                 # A re-exported class may sit inside a private one: walk the
                 # private ancestor without scanning its own text.
@@ -278,7 +287,16 @@ class _FileScan:
                         args = method.args.posonlyargs + method.args.args
                         if args:
                             self._scan_comments(_assignments(method.body), args[0].arg)
-                self._walk(node.body, qualname + ".", True)
+                # Methods of a published class publish. Its nested classes
+                # publish through a public scope, or as targets: a private
+                # base's nested class only when a public class resolves it by
+                # attribute lookup.
+                self._walk(
+                    node.body,
+                    qualname + ".",
+                    True,
+                    classes_published=published and _is_public_name(node.name),
+                )
 
 
 def _attribute_names(target: ast.AST, self_name: Optional[str]) -> List[str]:
@@ -366,11 +384,15 @@ def scan_package(
         for name in dir(cls):
             if not _is_public_name(name):
                 continue
-            value = getattr(cls, name, None)
+            # Static lookup: a descriptor's ``__get__`` is never run.
+            value = inspect.getattr_static(cls, name, None)
             if isinstance(value, type) and value.__qualname__.rpartition(".")[::2] in {
                 (o, name) for o in owners
             }:
                 pending.append(value)
+                located = _locate(value, package)
+                if located:
+                    add_target(*located)
 
     report: Dict[str, List[str]] = {}
     for modname, path in by_module.items():
@@ -486,7 +508,8 @@ _FIXTURE_FILES = {
 
         class _OverriddenMixin:
             class Tools(_HiddenToolBase):
-                pass
+                def stop(self):
+                    """Hidden tool stop per spec section 6."""
     ''',
     "public.py": '''
         """Public module."""
@@ -684,6 +707,24 @@ _FIXTURE_FILES = {
         class OverridesTools(_OverriddenMixin):
             class Tools:
                 pass
+
+
+        class _InstanceOnly:
+            def __get__(self, obj, owner=None):
+                if obj is None:
+                    raise RuntimeError("instance access only")
+                return 1
+
+
+        class _DescriptorBase:
+            handle = _InstanceOnly()
+
+            def describe(self):
+                """Descriptor base per spec section 6."""
+
+
+        class UsesDescriptor(_DescriptorBase):
+            pass
     ''',
 }
 
@@ -762,6 +803,7 @@ class TestScopeRules:
         "public.py line 163",  # private base of a nested public class
         "_hidden.py line 42",  # base of a class nested in an inherited mixin
         "public.py line 181",  # starred target in a tuple assignment
+        "public.py line 209",  # base whose public attribute is a descriptor
     }
     if sys.version_info >= (3, 10):
         EXPECTED |= {
@@ -794,6 +836,7 @@ class TestScopeRules:
             "public.py line 173",  # string after a local variable in a function
             "public.py line 178",  # chained assignment: first target is private
             "_hidden.py line 50",  # base of a nested class the subclass overrides
+            "_hidden.py line 55",  # method of a nested class the subclass overrides
         ],
     )
     def test_unpublished_text_is_quiet(self, fixture_report, unpublished):
