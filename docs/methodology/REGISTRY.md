@@ -8701,7 +8701,10 @@ variance from the distribution of replicate estimates.
   coefficient's column is shifted by its largest power of two before the
   cross-product, and the powers of two are restored last. A variance that is
   representable in `float64` therefore does not overflow or underflow in an
-  intermediate product, square or partial sum. This goes beyond the
+  intermediate product, square or partial sum. The square roots carry a few
+  units in the last place of rounding, so a variance within that distance of
+  the `float64` maximum can still come out infinite (and one near the smallest
+  subnormal can round to zero). This goes beyond the
   library-wide range guidance ("Numerical conventions (all estimators)",
   range of the inputs). It covers only the accumulation once finite centred
   deviations exist: the replicate estimates (for the influence-function

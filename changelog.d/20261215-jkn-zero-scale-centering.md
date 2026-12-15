@@ -17,8 +17,10 @@
   positive-scale replicate beside a single-column stratum, the variance is now
   0 and inference is NaN, as it already was with the equivalent explicit
   scales.
-- **Replicate variance sums no longer overflow or underflow when the variance
-  itself fits in `float64`**: every replicate method (JK1, JKn, BRR, Fay, SDR,
+- **Replicate variance sums no longer overflow or underflow in intermediate
+  steps when the variance itself fits in `float64`** (up to a few units in the
+  last place of rounding, so a variance at the very edge of the `float64` range
+  can still overflow or underflow): every replicate method (JK1, JKn, BRR, Fay, SDR,
   explicit `replicate_rscales`) squared the centred replicate deviations and
   summed them before applying the method factor, `replicate_scale` and
   per-replicate scales, so with outcomes near `1e154`, or very large or very

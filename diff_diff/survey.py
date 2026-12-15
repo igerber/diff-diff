@@ -2314,7 +2314,11 @@ def _sqrt_mantissa_exponent(x: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
 def _weighted_sum_of_squares(diffs: np.ndarray, factors: List[np.ndarray]):
     """``sum_r w_r d_r d_r^T`` (2-D ``diffs``, returns k x k) or ``sum_r w_r d_r^2``
     (1-D ``diffs``, returns a float), where ``w_r`` is the product of ``factors``,
-    without overflow or underflow whenever the result is representable.
+    without overflow or underflow in an intermediate product, square or partial
+    sum. The result itself carries a few units in the last place of rounding (the
+    square roots), so a variance within that distance of the ``float64`` maximum
+    can still come out infinite, and one near the smallest subnormal can round
+    to zero.
 
     Terms with a zero factor are dropped rather than squared (``0 * inf`` would
     be NaN). Every deviation and the square root of every factor are split into

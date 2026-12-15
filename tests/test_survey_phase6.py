@@ -2523,8 +2523,9 @@ class TestJKnZeroScaleCentering:
     def test_variance_does_not_overflow_when_representable(
         self, route, method, theta, strata, rscales, scale, expected
     ):
-        """Every method computes a representable variance without overflow: the
-        factors are applied before squaring and columns are normalised first."""
+        """Every method computes a representable variance (not within rounding of
+        the float64 limits) without overflow: the factors are applied before
+        squaring and columns are normalised first."""
         import dataclasses
         import warnings
 
