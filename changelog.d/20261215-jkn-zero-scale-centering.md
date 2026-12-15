@@ -29,10 +29,8 @@
   drops zero-scale replicates and forms `sqrt(factor) * deviation` in
   mantissa-exponent form before squaring (JKn estimates
   `[1.35, -0.45, -0.45, -0.45, 1.5] x 1e154` on replicate strata
-  `[0, 0, 1, 1, 2]`: variance `1.215e308` instead of `inf`). The centre and
-  deviations are still formed in ordinary `float64`, so replicate estimates
-  near the `float64` maximum (about `1e308`) remain out of range. Other results
-  are unchanged up to floating-point rounding.
+  `[0, 0, 1, 1, 2]`: variance `1.215e308` instead of `inf`). Other results are
+  unchanged up to floating-point rounding.
 - **BRR, Fay and SDR ignore custom replicate scales for centering too**: these
   methods warn that custom `replicate_rscales` are ignored (fixed scaling), but
   with `mse=False` a zero in those scales still removed that replicate from the
@@ -40,3 +38,11 @@
   scales `[1, 1, 1, 0]`: SE 2.449 instead of 2.236). They now centre on every
   valid replicate, as the warning says; fits without custom scales are
   unchanged.
+
+### Documentation
+- **Numerical range convention**: the methodology registry now states the range
+  in which results are guaranteed for every estimator: outcomes, covariates,
+  weights, survey scales, point estimates and standard errors of magnitude
+  between about `1e-150` and `1e150` (roughly the square root of the `float64`
+  range, where second moments stay representable). Data outside it is still
+  accepted, but its results are not guaranteed.

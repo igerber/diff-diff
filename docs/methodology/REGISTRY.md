@@ -75,6 +75,17 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
   ratio are not.
   Nonlinear fits (`WooldridgeDiD` with a Poisson or logit link) are excluded. Known
   breaches (absolute solver, bisection and demeaning tolerances) are tracked in `TODO.md`.
+- **Convention: range of the inputs.** Results are guaranteed while the outcomes,
+  covariates, weights, survey scales (`replicate_scale`, `replicate_rscales`), point
+  estimates and standard errors are all of magnitude between about `1e-150` and `1e150`
+  (or exactly zero), roughly the square root of the `float64` range. Variances, sums of
+  squares and cross-products are second moments, and outside that range they need not be
+  representable, so a fit there can return an infinite, zero or NaN standard error. Such
+  data is accepted (`docs/input-contract.md` governs acceptance), but its results are
+  outside this guarantee. The bound leaves more than 100 orders of magnitude above any
+  quantity met in practice (world GDP in dollars is about `1e14`), and some computations
+  hold beyond it (replicate variance, for instance); those are extras, not part of the
+  guarantee.
 - **Known limitation (tracked in `TODO.md`): level of the outcome.** For linear
   estimators, adding a constant to the outcome should leave point estimates and standard
   errors unchanged. Precision is lost as `abs(mean(y)) / sd(y)` grows, and nothing warns
@@ -8646,12 +8657,12 @@ variance from the distribution of replicate estimates.
   coefficient's column is shifted by its largest power of two before the
   cross-product, and the powers of two are restored last. A variance that is
   representable in `float64` therefore does not overflow or underflow in an
-  intermediate product, square or partial sum. The guarantee starts once the
-  deviations exist: the centre and the deviations from it are formed in
-  ordinary `float64`, so replicate estimates near the `float64` maximum (about
-  `1e308`), whose sum or difference overflows, are outside it. An off-diagonal
-  covariance negligible next to the product of its two columns' largest
-  deviations (below about `2^-1074` of it) can round to zero.
+  intermediate product, square or partial sum. This goes beyond the
+  library-wide range convention ("Numerical conventions (all estimators)",
+  range of the inputs) and is not part of its guarantee: the centre and
+  deviations are formed in ordinary `float64`, and an off-diagonal covariance
+  negligible next to the product of its columns' largest deviations can round
+  to zero.
 - **Note:** When no valid replicate has a positive scale (JK1/JKn), the
   centre falls back to the mean of all valid replicates, so the variance is
   0 under JKn (NaN inference) given at least two finite replicate estimates.
