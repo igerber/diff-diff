@@ -2731,6 +2731,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                             _obs_survey_info["resolved"],
                             _obs_survey_info["group_ids"],
                             _obs_survey_info["weights"],
+                            eligible_groups=eligible_groups_var,
                         )
                     ):
                         warnings.warn(
@@ -8202,6 +8203,7 @@ def _survey_design_splits_groups(
     resolved: Any,
     group_ids: np.ndarray,
     weights: np.ndarray,
+    eligible_groups: Optional[List[Any]] = None,
 ) -> bool:
     """Whether the survey design treats rows of one group differently.
 
@@ -8210,12 +8212,17 @@ def _survey_design_splits_groups(
     varies within a group. Either way the per-cell influence-function
     attribution separates a horizon's outcome cell from its baseline
     cell, which drops cross-horizon covariance carried through the shared
-    baseline. Positive-weight rows only (subpopulation contract).
+    baseline. Positive-weight rows only (subpopulation contract) and,
+    when ``eligible_groups`` is given, only rows of the groups that enter
+    the variance (groups dropped by the multi-switch filter or excluded as
+    singleton baselines cannot split a horizon's score).
     """
     if resolved is None:
         return False
     w = np.asarray(weights, dtype=np.float64)
     pos = w > 0
+    if eligible_groups is not None:
+        pos &= pd.Index(eligible_groups).get_indexer(np.asarray(group_ids)) >= 0
     if not pos.any():
         return False
     g_eff = np.asarray(group_ids)[pos]

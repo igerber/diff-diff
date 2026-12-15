@@ -137,6 +137,10 @@ class DCDHBootstrapResults:
         with ``L_max=None`` (binary treatment only: this library computes
         ``DID_M`` only for binary treatment; on non-binary fits the
         ``DID_1`` bootstrap inference is in ``event_study_effects[1]``).
+        That refit computes the per-period ``DID_M`` and accepts none of
+        the options that need a dynamic horizon (``covariates``,
+        ``trends_nonparam``, ``heterogeneity``, ``honest_did``,
+        ``by_path`` / ``paths_of_interest``), so drop them for it.
         On a non-binary fit with ``trends_linear`` the ``DID_M``
         statistics, and the joiners/leavers fields, are NaN / ``None``.
         ``None`` on results pickled by earlier versions.

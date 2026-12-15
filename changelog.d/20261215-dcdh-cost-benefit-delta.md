@@ -56,7 +56,10 @@
     `bootstrap_results.overall_target` (`"DID_M"`, `"DID_1"` or `"delta"`);
     for the `DID_M` bootstrap on binary treatment, fit with `L_max=None`
     (the library computes `DID_M` only for binary treatment; on non-binary
-    fits the `DID_1` bootstrap inference is in `event_study_effects[1]`).
+    fits the `DID_1` bootstrap inference is in `event_study_effects[1]`),
+    dropping the options that need a dynamic horizon (`covariates`,
+    `trends_nonparam`, `heterogeneity`, `honest_did`, `by_path` /
+    `paths_of_interest`).
     On non-binary fits with `trends_linear=True`, the nested bootstrap's
     `DID_M` statistics and joiners/leavers fields are now NaN / `None`
     instead of a per-period contrast over only the 0/1 switches.
@@ -76,6 +79,9 @@
     every horizon SE is exactly zero (for example a survey census under
     the finite-population correction), the delta's inference is NaN
     without that warning.
+- The survey split-group delta warning now checks only the groups that
+  enter the variance, so a group dropped by the multi-switch filter (or
+  excluded as a singleton baseline) no longer triggers it.
 - Survey fits whose cell allocator applies (PSU varying within groups, or
   replicate weights) now check for zero variance on the per-cell scores
   rather than the group totals, so a surface whose group totals are all

@@ -592,6 +592,36 @@ class TestSurveyDeltaInference:
         assert fit_msgs(L_max=1, survey_design=varying) == []
         assert fit_msgs(L_max=2, survey_design=varying, trends_linear=True) == []
 
+    def test_varying_psu_delta_warning_ignores_filtered_groups(self, base_data):
+        """The only group whose rows sit in different PSUs switches twice
+        (0 -> 1 -> 0) and is dropped by the default multi-switch filter, so
+        it never enters the variance and the split warning stays silent;
+        kept with drop_larger_lower=False, it splits a score and the
+        warning fires."""
+        periods = sorted(base_data["period"].unique())
+        extra = pd.DataFrame(
+            {
+                "group": 10_000,
+                "period": periods,
+                "treatment": [0, 0, 1, 1, 0, 0],
+                "outcome": np.linspace(0.0, 1.0, len(periods)),
+            }
+        )
+        df_ = pd.concat([base_data, extra], ignore_index=True).assign(pw=1.0)
+        df_["psu_v"] = np.where(df_["group"] == 10_000, 10_000 + df_["period"] % 2, df_["group"])
+        kw = dict(outcome="outcome", unit="group", time="period", treatment="treatment")
+
+        def split_msgs(**fit_kw):
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                ChaisemartinDHaultfoeuille(placebo=False, **fit_kw).fit(
+                    df_, L_max=2, survey_design=SurveyDesign(weights="pw", psu="psu_v"), **kw
+                )
+            return [w for w in caught if "shared baseline period" in str(w.message)]
+
+        assert split_msgs() == []
+        assert len(split_msgs(drop_larger_lower=False)) == 1
+
     def test_delta_variance_uses_cell_scores_when_group_totals_cancel(self):
         """Horizons that cancel within each group's total but not within
         its cells: under PSUs that split groups the cell allocator weights
