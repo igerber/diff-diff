@@ -695,6 +695,28 @@ class TestSurveyDeltaInference:
         expected = np.sqrt((R - 1) / R * np.sum((theta - theta.mean()) ** 2))
         assert jk.se == pytest.approx(expected, rel=1e-10)
 
+    def test_fpc_with_bootstrap_warns(self, base_data):
+        """The multiplier bootstrap does not apply the finite-population
+        correction, so a design with fpc and n_bootstrap > 0 warns; the
+        analytical route (which applies it) and fpc-free designs do not."""
+        n_psu = base_data["group"].nunique()
+        df_ = base_data.assign(pw=1.0, fpc=float(2 * n_psu))
+        kw = dict(outcome="outcome", unit="group", time="period", treatment="treatment")
+        msg = "finite-population correction"
+
+        def msgs(design, n_boot):
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                ChaisemartinDHaultfoeuille(n_bootstrap=n_boot, seed=1, placebo=False).fit(
+                    df_, survey_design=design, L_max=2, **kw
+                )
+            return [str(w.message) for w in caught if msg in str(w.message)]
+
+        with_fpc = SurveyDesign(weights="pw", psu="group", fpc="fpc")
+        assert len(msgs(with_fpc, 49)) == 1
+        assert msgs(with_fpc, 0) == []
+        assert msgs(SurveyDesign(weights="pw", psu="group"), 49) == []
+
     def test_zero_se_horizon_does_not_disable_delta_cancellation_check(self):
         """Horizons 1 and 2 cancel and horizon 3 sums to zero within every
         PSU (its SE is exactly 0): the delta's SE is rounding residue, so

@@ -21,6 +21,19 @@
   `delta` SE omits covariance carried through the shared baseline period and
   can be too small; the fit now warns, and the Methodology Registry records
   the measured coverage.
+- **Warning when a survey `fpc` meets the bootstrap**: dCDH's multiplier
+  bootstrap does not apply the finite-population correction, so with
+  `n_bootstrap > 0` its SEs and intervals ignore `fpc` (a census design
+  still shows bootstrap variance). The fit now warns; the analytical route
+  applies the correction.
+
+### Documentation
+- `ChaisemartinDHaultfoeuille` with `covariates`: the Methodology Registry
+  no longer says that holding the first-stage coefficients fixed is
+  valid. It omits the first stage's uncertainty, so covariate-adjusted SEs
+  (per-horizon and `delta` alike) can be too small when the switchers'
+  covariate change differs from the controls'; the measured coverage is
+  recorded there.
 
 ### Behavioral Changes
 - `ChaisemartinDHaultfoeuille` at `L_max >= 2`:

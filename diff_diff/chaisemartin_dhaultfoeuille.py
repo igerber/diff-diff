@@ -2911,8 +2911,26 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                         "replicate weights and n_bootstrap > 0. Replicate-"
                         "weight variance is closed-form "
                         "(compute_replicate_if_variance); use n_bootstrap=0. "
-                        "For a bootstrap-based SE, use strata/PSU/FPC design "
+                        "For a bootstrap-based SE, use a strata/PSU design "
                         "instead of replicate weights."
+                    )
+
+                # The multiplier bootstrap draws plain PSU / group weights:
+                # the design's finite-population correction does not enter
+                # (tracked in TODO.md). Say so rather than report bootstrap
+                # inference that silently differs from the analytical route.
+                if getattr(resolved_survey, "fpc", None) is not None:
+                    warnings.warn(
+                        "ChaisemartinDHaultfoeuille's multiplier bootstrap does "
+                        "not apply the survey design's finite-population "
+                        "correction (fpc): with n_bootstrap > 0 the bootstrap "
+                        "SEs, p-values and confidence intervals ignore it, so "
+                        "they are too wide when a material share of PSUs is "
+                        "sampled (a census still shows positive bootstrap "
+                        "variance). The analytical route (n_bootstrap=0) "
+                        "applies the correction.",
+                        UserWarning,
+                        stacklevel=2,
                     )
 
                 # Warning fires only when PSU is **strictly coarser

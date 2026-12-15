@@ -276,7 +276,10 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
       interval is a library extension outside the paper's Theorem 1,
       checked by Monte Carlo. On survey designs that put a group's rows
       in different PSUs (or give them different replicate-weight ratios)
-      it can be too narrow, and the fit warns.
+      it can be too narrow, and the fit warns. With ``covariates`` the
+      scores hold the first-stage coefficients fixed, so first-stage
+      uncertainty is not included and the interval can be too narrow
+      (Methodology Registry, DID^X Note).
       ``event_study_effects[1]`` keeps its own ``DID_1`` inference.
 
     ``summary()``, ``to_dataframe()``, ``is_significant`` and
