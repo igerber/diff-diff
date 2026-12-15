@@ -2856,6 +2856,27 @@ class TestCovariateAdjustment:
         # SE should be finite
         assert np.isfinite(r_x.se)
 
+    def test_first_stage_uncertainty_warning(self, ci_params):
+        """Every covariate-adjusted fit warns, on both inference routes, that
+        the SEs hold the first-stage coefficients fixed; fits without
+        covariates do not."""
+        df = self._make_panel_with_covariates()
+        kw = dict(outcome="outcome", unit="group", time="period", treatment="treatment")
+        msg = "omit their estimation uncertainty"
+
+        def hits(n_boot, covariates):
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                r = ChaisemartinDHaultfoeuille(n_bootstrap=n_boot, seed=1).fit(
+                    df, L_max=2, covariates=covariates, **kw
+                )
+            assert np.isfinite(r.att) and np.isfinite(r.se)
+            return sum(msg in str(w.message) for w in caught)
+
+        assert hits(0, ["X1"]) == 1
+        assert hits(ci_params.bootstrap(49), ["X1"]) == 1
+        assert hits(0, None) == 0
+
     def test_multiple_covariates(self):
         """Multiple covariates are accepted and produce diagnostics."""
         df = self._make_panel_with_covariates()

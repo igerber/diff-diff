@@ -26,6 +26,11 @@
   `n_bootstrap > 0` its SEs and intervals ignore `fpc` (a census design
   still shows bootstrap variance). The fit now warns; the analytical route
   applies the correction.
+- **Warning on covariate-adjusted fits**: `ChaisemartinDHaultfoeuille` with
+  `covariates` now warns that its SEs (analytical and bootstrap) treat the
+  first-stage covariate coefficients as known, so its intervals can be too
+  narrow (95% coverage about 0.70 in a simulation where the covariates
+  shift after adoption).
 
 ### Documentation
 - `ChaisemartinDHaultfoeuille` with `covariates`: the Methodology Registry

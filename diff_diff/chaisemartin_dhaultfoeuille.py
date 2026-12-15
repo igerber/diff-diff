@@ -1863,6 +1863,18 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             # per-group multi-horizon path (L_max >= 1).
             Y_mat_raw = Y_mat
             Y_mat = Y_mat_residualized
+            warnings.warn(
+                "ChaisemartinDHaultfoeuille with covariates: the standard errors "
+                "(analytical and bootstrap) treat the estimated covariate "
+                "coefficients of the residualization step as known and omit "
+                "their estimation uncertainty, so the covariate-adjusted "
+                "confidence intervals can be too narrow (95% intervals covered "
+                "0.68-0.71 in a simulation with covariates that shift after "
+                "adoption). See the Methodology Registry, "
+                "ChaisemartinDHaultfoeuille section, DID^X Note.",
+                UserWarning,
+                stacklevel=2,
+            )
 
         # ------------------------------------------------------------------
         # Step 7c: First-differencing for linear trends (DID^{fd})
