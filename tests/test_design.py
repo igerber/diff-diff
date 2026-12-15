@@ -4013,6 +4013,16 @@ class TestLockCohortCodes:
         assert _check(quiet(self.reconcile, lock, frame), "n_treated")["status"] == "match"
         assert quiet(lock.fit, frame, first_treat="g").results is not None
 
+    def test_missing_code_on_a_later_row_is_refused(self, staggered):
+        """Every row is checked, not only each unit's first row."""
+        panel, lock = staggered
+        frame = analysis_frame(panel)
+        frame["g"] = frame["g"].astype(float)
+        frame.loc[(frame["unit"] == 15) & (frame["period"] > 3), "g"] = np.nan
+        with pytest.raises(ValueError, match=r"IC-15") as raised:
+            lock.fit(frame, first_treat="g")
+        assert "[15]" in str(raised.value)
+
     def test_message_names_units_once(self, staggered):
         panel, lock = staggered
         frame = _with_controls_coded(analysis_frame(panel), np.nan, members=[15])
@@ -4276,11 +4286,6 @@ class TestBoolOutcomeDiagnosis:
             "bool": frame.assign(y=flags),
             "boolean": frame.assign(y=flags.astype("boolean")),
         }
-        try:
-            forms["run-end bool"] = frame.assign(y=_run_end_encoded(flags))
-            forms["dictionary bool"] = frame.assign(y=_dictionary_encoded(flags))
-        except pytest.skip.Exception:
-            pass
         return forms
 
     @pytest.mark.parametrize("mode", ["adopted_random", "adopted_declared"])
@@ -4295,11 +4300,25 @@ class TestBoolOutcomeDiagnosis:
             for label, cells in reference.power_results.items():
                 rates = [cell.rejection_rate for cell in result.power_results[label]]
                 np.testing.assert_equal(rates, [cell.rejection_rate for cell in cells], name)
-        dense = quiet(reference.lock, "did", data=forms["float"], progress=False)
-        for name in ("run-end bool", "dictionary bool"):
-            if name in forms:
-                encoded = quiet(reference.lock, "did", data=forms[name], progress=False)
-                assert encoded.to_dict() == dense.to_dict(), name
+
+    @pytest.mark.parametrize("encoding", ["run-end", "dictionary"])
+    @pytest.mark.parametrize("mode", ["adopted_random", "adopted_declared"])
+    def test_encoded_bool_diagnoses_and_locks_as_zero_one(self, request, mode, encoding):
+        """Each encoding runs whenever its own encoder is available."""
+        frame, _ = request.getfixturevalue(mode)
+        flags = frame["y"] > frame["y"].median()
+        encode = _run_end_encoded if encoding == "run-end" else _dictionary_encoded
+        encoded = frame.assign(y=encode(flags))
+        dense = frame.assign(y=flags.astype(float))
+        reference = self.diagnose(mode, dense)
+        result = self.diagnose(mode, encoded)
+        assert result.data_sha256 == reference.data_sha256
+        np.testing.assert_equal(result.mde, reference.mde)
+        for label, cells in reference.power_results.items():
+            rates = [cell.rejection_rate for cell in result.power_results[label]]
+            np.testing.assert_equal(rates, [cell.rejection_rate for cell in cells])
+        locks = [quiet(reference.lock, "did", data=d, progress=False) for d in (dense, encoded)]
+        assert locks[1].to_dict() == locks[0].to_dict()
 
     @pytest.mark.parametrize("mode", ["adopted_random", "adopted_declared"])
     def test_other_forms_the_outcome_rule_accepts(self, request, mode):
@@ -4332,7 +4351,7 @@ class TestBoolOutcomeDiagnosis:
         with pytest.raises(ValueError, match="missing values"):
             self.diagnose("adopted_random", frame.assign(y=flags))
 
-    @pytest.mark.parametrize("form", ["str", "category"])
+    @pytest.mark.parametrize("form", ["str", "category", "complex128"])
     def test_non_numeric_outcome_is_still_refused(self, adopted_random, form):
         frame, _ = adopted_random
         with pytest.raises(ValueError, match="must be numeric"):

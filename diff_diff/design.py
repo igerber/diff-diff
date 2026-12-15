@@ -2290,10 +2290,14 @@ def _check_panel(panel: pd.DataFrame, outcome: str, unit: str, time: str) -> pd.
     """Validate outcomes and balance; return the panel sorted by (unit, time)."""
     # The outcome is read by the library's outcome rule (IC-01, IC-02), so the
     # diagnosis accepts what estimators accept: bool as 0/1, Arrow dictionary
-    # or run-end encodings, object columns of real numbers. A missing value
-    # becomes NaN and is refused below.
+    # or run-end encodings, object columns of real numbers; a complex outcome
+    # is refused (IC-02). A missing value becomes NaN and is refused below.
     column = panel[outcome]
-    if pd.api.types.is_bool_dtype(column) or not pd.api.types.is_numeric_dtype(column):
+    if (
+        pd.api.types.is_bool_dtype(column)
+        or pd.api.types.is_complex_dtype(column)
+        or not pd.api.types.is_numeric_dtype(column)
+    ):
         try:
             values = _outcome_to_float64(column, owner="diagnose_design", name=outcome)
         except TypeError as exc:
@@ -5618,19 +5622,25 @@ def _cohort_code_problem(
 def _first_treat_code_problem(data: pd.DataFrame, unit: str, first_treat: str) -> Optional[str]:
     """The IC-15 problem of a numeric ``first_treat`` column, or None.
 
-    A missing, repeated or non-numeric column is left to the caller.
+    Every row is checked (a unit coded 0 on its first row and missing on a
+    later one is caught); each offending unit is named once. A missing,
+    repeated or non-numeric column is left to the caller.
     """
     if _column_problem(data, first_treat) is not None:
         return None
     if not pd.api.types.is_numeric_dtype(data[first_treat]):
         return None
     values = data[first_treat].to_numpy(dtype=float, na_value=np.nan)
+    bad = np.isnan(values) | (values < 0)
+    if not bad.any():
+        return None
     if _column_problem(data, unit) is None:
-        first_rows = ~data[unit].duplicated().to_numpy()
+        rows = data.loc[bad]
+        first_rows = ~rows[unit].duplicated().to_numpy()
         return _cohort_code_problem(
-            values[first_rows], data[unit].to_numpy()[first_rows], first_treat
+            values[bad][first_rows], rows[unit].to_numpy()[first_rows], first_treat
         )
-    return _cohort_code_problem(values, None, first_treat)
+    return _cohort_code_problem(values[bad], None, first_treat)
 
 
 def _realized_first_treat(

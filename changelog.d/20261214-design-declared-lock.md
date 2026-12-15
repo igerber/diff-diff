@@ -39,7 +39,8 @@
   (input contract IC-01), so it accepts what estimators accept: a `bool`
   outcome as 0/1, Arrow dictionary- or run-end-encoded outcomes, and `object`
   columns of real numbers. It used to refuse any outcome pandas did not report
-  as a non-`bool` numeric dtype.
+  as a non-`bool` numeric dtype, and to cast a complex outcome to its real
+  part; a complex outcome is now refused, as estimators refuse it (IC-02).
 - **`DESIGN_LOCK_SCHEMA_VERSION` is `"1.1"`.** The new lock fields are left out
   of the JSON when unset, so a lock of random placebo assignment has the same
   keys as before, and 1.0 lock files still load and verify.
