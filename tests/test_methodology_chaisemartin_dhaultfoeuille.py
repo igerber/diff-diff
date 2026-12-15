@@ -137,6 +137,42 @@ class TestMethodologyWorkedExample:
         assert len(msgs) == 1
         assert "identical within each" in msgs[0] and "forms its own" not in msgs[0]
 
+    def test_zero_variance_warning_reads_group_totals_under_psu_group(self):
+        """With psu=group the variance expands group totals: totals that are
+        zero after centering give a NaN SE and the zero-variance warning,
+        even though the per-cell scores are not zero."""
+        from diff_diff import SurveyDesign
+
+        rows = []
+        for i, u in enumerate([-2.0, -1.0, 1.0, 2.0]):
+            for g, incs in (
+                (i, (2.0, 0.0)),
+                (10 + i, (2 * u, 1 + u)),
+                (20 + i, (2 * u, -u)),
+            ):
+                y = 0.0
+                for t in (1, 2, 3):
+                    if t > 1:
+                        y += incs[t - 2]
+                    first = 2 if g < 10 else (3 if g < 20 else None)
+                    d = int(first is not None and t >= first)
+                    rows.append((g, t, d, y))
+        data = pd.DataFrame(rows, columns=["group", "period", "treatment", "outcome"])
+        data["pw"] = 1.0
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            res = ChaisemartinDHaultfoeuille(placebo=False, twfe_diagnostic=False).fit(
+                data,
+                outcome="outcome",
+                unit="group",
+                time="period",
+                treatment="treatment",
+                survey_design=SurveyDesign(weights="pw", psu="group"),
+            )
+        assert res.att == pytest.approx(1.5)
+        assert np.isnan(res.se)
+        assert sum("variance is unidentified" in str(wi.message) for wi in w) == 1
+
     def test_zero_variance_warning_silent_when_survey_removes_every_stratum(self):
         """A NaN SE from a survey design whose strata are all removed
         (one PSU each, lonely_psu='remove') is explained by the survey

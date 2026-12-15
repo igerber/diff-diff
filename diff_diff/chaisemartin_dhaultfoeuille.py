@@ -2803,8 +2803,12 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         # Only when the centered scores themselves are zero: a NaN SE from
         # another cause (e.g. a survey design whose strata were all removed)
         # is explained by that path's own warning.
-        _scores_zero = not np.any(U_centered_overall) and (
-            U_centered_pp_overall is None or not np.any(U_centered_pp_overall)
+        _scores_zero = (
+            not np.any(U_centered_pp_overall)
+            if _dcdh_uses_cell_allocator(
+                U_centered_pp_overall, _eligible_group_ids, _obs_survey_info
+            )
+            else not np.any(U_centered_overall)
         )
         if np.isnan(overall_se) and n_groups_for_overall_var > 0 and N_S > 0 and _scores_zero:
             if n_cohorts >= n_groups_for_overall_var:
@@ -8494,6 +8498,82 @@ def _compute_se(
     )
 
 
+def _dcdh_uses_cell_allocator(
+    U_centered_per_period: Optional[np.ndarray],
+    eligible_groups: list,
+    obs_survey_info: Optional[dict],
+) -> bool:
+    """Whether the survey variance expands the per-cell scores (cell-period
+    allocator) rather than the group totals: a per-cell tensor exists and
+    the design is a replicate design or its PSU varies within a group.
+    Shared by ``_survey_se_from_group_if`` and the fit's zero-variance
+    diagnostics so both read the same scores."""
+    if obs_survey_info is None:
+        return False
+    time_ids = obs_survey_info.get("time_ids")
+    periods = obs_survey_info.get("periods")
+    resolved = obs_survey_info["resolved"]
+    weights_arr = np.asarray(obs_survey_info["weights"], dtype=np.float64)
+    pos_mask = weights_arr > 0
+    gids_eff = np.asarray(obs_survey_info["group_ids"])[pos_mask]
+    use_cell_allocator = (
+        U_centered_per_period is not None
+        and time_ids is not None
+        and periods is not None
+        and U_centered_per_period.size > 0
+    )
+
+    # Binder TSL fallback: when the cell allocator would apply but
+    # PSU is within-group-constant (PSU=group, strictly-coarser PSU
+    # within-group-constant, or the auto-inject default), the cell
+    # and group allocators are equivalent at PSU-level aggregation
+    # via the row-sum identity `sum_{c in g} u_cell[c] == u_centered[g]`.
+    # Prefer the legacy group-level path in that regime: it sidesteps
+    # the sentinel-mass guard (below) that would otherwise fire
+    # spuriously on terminally-missing panels whose PSU structure
+    # does not require cell-level resolution. Matches the bootstrap
+    # dispatcher's routing rule (`_compute_dcdh_bootstrap` +
+    # `_psu_varies_within_group`).
+    #
+    # **Replicate-weight carve-out:** replicate designs do not carry
+    # `resolved.psu`, but the Class A replicate contract shipped in
+    # PR #323 applies `compute_replicate_if_variance` to the cell-
+    # allocator `psi_obs` — per-row-varying replicate ratios are
+    # allocator-sensitive, so forcing replicate fits onto the legacy
+    # group-level allocator would silently change their SE. The
+    # fallback therefore skips replicate fits; the sentinel-mass
+    # guard still fires on mass leakage when it applies. The Class
+    # A replicate allocator contract is asserted by
+    # `tests/test_survey_dcdh_replicate_psu.py::TestReplicateClassA::
+    # test_att_cell_allocator_with_varying_replicate_ratios`.
+    if use_cell_allocator and not getattr(resolved, "uses_replicate_variance", False):
+        psu_arr = getattr(resolved, "psu", None)
+        if psu_arr is None:
+            use_cell_allocator = False
+        else:
+            psu_eff = np.asarray(psu_arr)[pos_mask]
+            eligible_set = set(eligible_groups)
+            elig_row_mask = np.array([g in eligible_set for g in gids_eff], dtype=bool)
+            if elig_row_mask.any():
+                psu_varies_within = bool(
+                    pd.DataFrame(
+                        {
+                            "g": gids_eff[elig_row_mask],
+                            "p": psu_eff[elig_row_mask],
+                        }
+                    )
+                    .groupby("g")["p"]
+                    .nunique()
+                    .gt(1)
+                    .any()
+                )
+                if not psu_varies_within:
+                    use_cell_allocator = False
+            else:
+                use_cell_allocator = False
+    return use_cell_allocator
+
+
 def _survey_se_from_group_if(
     U_centered: np.ndarray,
     eligible_groups: list,
@@ -8584,61 +8664,9 @@ def _survey_se_from_group_if(
     gids_eff = np.asarray(group_ids)[pos_mask]
     w_eff = weights_arr[pos_mask]
 
-    use_cell_allocator = (
-        U_centered_per_period is not None
-        and time_ids is not None
-        and periods is not None
-        and U_centered_per_period.size > 0
+    use_cell_allocator = _dcdh_uses_cell_allocator(
+        U_centered_per_period, eligible_groups, obs_survey_info
     )
-
-    # Binder TSL fallback: when the cell allocator would apply but
-    # PSU is within-group-constant (PSU=group, strictly-coarser PSU
-    # within-group-constant, or the auto-inject default), the cell
-    # and group allocators are equivalent at PSU-level aggregation
-    # via the row-sum identity `sum_{c in g} u_cell[c] == u_centered[g]`.
-    # Prefer the legacy group-level path in that regime: it sidesteps
-    # the sentinel-mass guard (below) that would otherwise fire
-    # spuriously on terminally-missing panels whose PSU structure
-    # does not require cell-level resolution. Matches the bootstrap
-    # dispatcher's routing rule (`_compute_dcdh_bootstrap` +
-    # `_psu_varies_within_group`).
-    #
-    # **Replicate-weight carve-out:** replicate designs do not carry
-    # `resolved.psu`, but the Class A replicate contract shipped in
-    # PR #323 applies `compute_replicate_if_variance` to the cell-
-    # allocator `psi_obs` — per-row-varying replicate ratios are
-    # allocator-sensitive, so forcing replicate fits onto the legacy
-    # group-level allocator would silently change their SE. The
-    # fallback therefore skips replicate fits; the sentinel-mass
-    # guard still fires on mass leakage when it applies. The Class
-    # A replicate allocator contract is asserted by
-    # `tests/test_survey_dcdh_replicate_psu.py::TestReplicateClassA::
-    # test_att_cell_allocator_with_varying_replicate_ratios`.
-    if use_cell_allocator and not getattr(resolved, "uses_replicate_variance", False):
-        psu_arr = getattr(resolved, "psu", None)
-        if psu_arr is None:
-            use_cell_allocator = False
-        else:
-            psu_eff = np.asarray(psu_arr)[pos_mask]
-            eligible_set = set(eligible_groups)
-            elig_row_mask = np.array([g in eligible_set for g in gids_eff], dtype=bool)
-            if elig_row_mask.any():
-                psu_varies_within = bool(
-                    pd.DataFrame(
-                        {
-                            "g": gids_eff[elig_row_mask],
-                            "p": psu_eff[elig_row_mask],
-                        }
-                    )
-                    .groupby("g")["p"]
-                    .nunique()
-                    .gt(1)
-                    .any()
-                )
-                if not psu_varies_within:
-                    use_cell_allocator = False
-            else:
-                use_cell_allocator = False
 
     # Zero-variance check on the scores the chosen allocator expands: a
     # zero group total can hold non-zero cell scores (an aggregate whose
