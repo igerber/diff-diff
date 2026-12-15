@@ -72,7 +72,9 @@ Each entry holds:
   recorded by name; a name that repeats a parameter's, or starts with ``*``,
   is prefixed with ``**``. For a ``fit`` on your own subclass that is wrapped
   by a decorator, only the arguments that were passed are recorded, since the
-  defaults that run are not known. A DataFrame is recorded as a
+  defaults that run are not known; they are named by the signature the
+  decorator reports (``functools.wraps``) where it agrees with the decorator's
+  own parameters, and by those parameters otherwise. A DataFrame is recorded as a
   fingerprint plus its shape and column names, never its values; a Series
   (a weight vector, a selector) as a digest of its values and index in order. A results
   object fitted earlier in the same ledger is recorded as a reference to that
@@ -115,9 +117,10 @@ What is not recorded
   ``DiagnosticReport`` and ``BusinessReport`` run.
 - ``LinearRegression`` and ``SieveLearner``, and work done outside diff-diff.
 - Fits run in a context copied while another fit was running (for example a
-  ``copy_context()`` taken inside your own estimator subclass's ``fit``):
-  that context inherits the "fit in progress" state, so its fits count as
-  part of the outer one.
+  ``copy_context()`` taken inside your own estimator subclass's ``fit``),
+  while that fit is still running: the context inherits its "fit in
+  progress" state, so those fits count as part of it. Once it returns, fits
+  in the copied context are recorded.
 - A ``fit`` defined as a classmethod or staticmethod on your own subclass.
 - On Python 3.9-3.11 (and wherever the ledger falls back to wrapping, see
   below): a bound method saved before the block (``f = est.fit``).
@@ -162,9 +165,11 @@ How fits are recorded, and warnings
 taken, under the name ``diff_diff.FitLedger``. Nothing is wrapped and no class
 is modified, so warnings raised inside ``fit`` are attributed exactly as they
 are without a ledger, and no notice is shown. A ``fit`` saved before the block
-or called under another name (``other = DifferenceInDifferences.fit``) is
+or called under another name (``other = DifferenceInDifferences.fit``, or
+another estimator class's ``fit`` assigned as a different method) is
 recorded. While monitoring is on, which lasts until the last ledger closes and
-the last fit it recorded returns, every exception that passes through a Python
+the last fit it recorded returns (or, for a fit whose end was hidden from the
+ledger, until the next monitored fit starts or a ledger opens or closes), every exception that passes through a Python
 function costs a little more (about 0.1 microseconds per function it leaves),
 in every thread.
 

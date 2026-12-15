@@ -256,11 +256,14 @@ def _frame_meta(value: Any) -> Optional[Dict[str, Any]]:
 
 def _argument_frames(arguments: Any) -> List[Dict[str, Any]]:
     """Recorded DataFrame arguments: top-level values, and the elements of a
-    recorded ``*args`` list."""
+    recorded ``*args`` list, ``data`` first, then by name."""
     found: List[Dict[str, Any]] = []
     if not isinstance(arguments, dict):
         return found
-    for value in arguments.values():
+    # A fixed order, the same before and after a JSON round trip (which
+    # sorts keys): ``data`` first, then by name, an escaped ``**`` name last.
+    names = sorted(arguments, key=lambda name: (name != "data", name.startswith("*"), name))
+    for value in (arguments[name] for name in names):
         meta = _frame_meta(value)
         if meta is not None:
             found.append(meta)
@@ -704,49 +707,72 @@ class _Pending:
         return entry
 
 
+# Marks a name absent from a binding (None is a value an argument can hold).
+_UNSET = object()
+
+
+def _split_receiver(
+    signature: inspect.Signature, bound: inspect.BoundArguments
+) -> Optional[Tuple[Any, Dict[str, Any], Optional[str], Optional[str]]]:
+    """(receiver, arguments, ``*args`` name, ``**kwargs`` name) of a binding,
+    or None when it has no receiver."""
+    parameters = list(signature.parameters.values())
+    if not parameters:
+        return None
+    first = parameters[0]
+    arguments = dict(bound.arguments)
+    if first.kind is inspect.Parameter.VAR_POSITIONAL:
+        rest = arguments.get(first.name, ())
+        if not rest:
+            return None
+        receiver = rest[0]
+        arguments[first.name] = tuple(rest[1:])
+    elif first.kind is inspect.Parameter.VAR_KEYWORD or first.name not in arguments:
+        return None
+    else:
+        receiver = arguments.pop(first.name)
+    varargs = next((p.name for p in parameters if p.kind is inspect.Parameter.VAR_POSITIONAL), None)
+    varkw = next((p.name for p in parameters if p.kind is inspect.Parameter.VAR_KEYWORD), None)
+    return receiver, arguments, varargs, varkw
+
+
 def _bind_call(
     original: Callable[..., Any], args: Tuple[Any, ...], kwargs: Dict[str, Any]
 ) -> Optional[Tuple[Any, Dict[str, Any], Optional[str], Optional[str]]]:
     """Bind a wrapped call: (receiver, arguments, ``*args`` name, ``**kwargs`` name).
 
-    None when no signature accepts the call (Python then rejects it before
-    ``fit`` runs) or the call has no receiver. A plain ``fit`` is bound with
-    its defaults filled in. A decorated one (it has ``__wrapped__``) is bound
-    against the signature it reports and, if that rejects the call, against
-    the decorator's own; only the arguments passed are kept, since the
-    defaults that run are not known.
+    None when the function's own signature rejects the call (Python then
+    rejects it before ``fit`` runs) or the call has no receiver. A plain
+    ``fit`` is bound with its defaults filled in. A decorated one (it has
+    ``__wrapped__``) is bound against its own signature, which is what
+    Python does; the signature it reports (the wrapped function's) names the
+    arguments instead when it accepts the call and gives every parameter the
+    decorator names explicitly the same value. Only the arguments passed are
+    kept, since the defaults that run are not known.
     """
-    decorated = hasattr(original, "__wrapped__")
-    attempts = [False, True] if decorated else [False]
-    for own in attempts:
-        signature = inspect.signature(original, follow_wrapped=not own)
-        try:
-            bound = signature.bind(*args, **kwargs)
-        except TypeError:
-            continue
-        if not decorated:
-            bound.apply_defaults()
-        parameters = list(signature.parameters.values())
-        if not parameters:
-            return None
-        first = parameters[0]
-        arguments = dict(bound.arguments)
-        if first.kind is inspect.Parameter.VAR_POSITIONAL:
-            rest = arguments.get(first.name, ())
-            if not rest:
-                return None
-            receiver = rest[0]
-            arguments[first.name] = tuple(rest[1:])
-        elif first.kind is inspect.Parameter.VAR_KEYWORD or first.name not in arguments:
-            return None
-        else:
-            receiver = arguments.pop(first.name)
-        varargs = next(
-            (p.name for p in parameters if p.kind is inspect.Parameter.VAR_POSITIONAL), None
-        )
-        varkw = next((p.name for p in parameters if p.kind is inspect.Parameter.VAR_KEYWORD), None)
-        return receiver, arguments, varargs, varkw
-    return None
+    own_signature = inspect.signature(original, follow_wrapped=False)
+    try:
+        own_bound = own_signature.bind(*args, **kwargs)
+    except TypeError:
+        return None
+    if not hasattr(original, "__wrapped__"):
+        own_bound.apply_defaults()
+        return _split_receiver(own_signature, own_bound)
+    own = _split_receiver(own_signature, own_bound)
+    if own is None:
+        return None
+    reported_signature = inspect.signature(original)
+    try:
+        reported = _split_receiver(reported_signature, reported_signature.bind(*args, **kwargs))
+    except TypeError:
+        return own
+    if reported is None or reported[0] is not own[0]:
+        return own
+    variadic = {own[2], own[3]}
+    for name, value in own[1].items():
+        if name not in variadic and reported[1].get(name, _UNSET) is not value:
+            return own
+    return reported
 
 
 def _record_call(
@@ -1775,7 +1801,8 @@ class FitLedger:
       with an empty context. Fits that finish after the block exits are
       not recorded. A context copied while a fit is running (for example
       ``copy_context()`` inside your subclass's ``fit``) inherits the
-      "fit in progress" state, so its fits count as part of that fit.
+      "fit in progress" state, so its fits made while that fit is still
+      running count as part of it; once it returns, they are recorded.
 
     Nothing is written or sent by diff-diff's own code. To record an unusual
     argument the ledger may call its ``repr()``, which runs whatever that
@@ -2058,6 +2085,9 @@ class FitLedger:
 
     def to_dataframe(self) -> pd.DataFrame:
         """One row per entry, with the headline result decoded to floats.
+
+        ``data_fingerprint`` and ``n_rows`` describe one DataFrame argument:
+        ``data`` when it is one, otherwise the first by name.
 
         ``result_fields`` holds a diagnostic's recorded scalar fields as a
         dict (None for estimators).

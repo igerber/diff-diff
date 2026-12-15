@@ -997,8 +997,30 @@ class TestChain:
 # ---------------------------------------------------------------------------
 
 
+class _CopiesContext(dd.DifferenceInDifferences):
+    """Copies the context inside fit and fits in the copy."""
+
+    copied: "contextvars.Context | None" = None
+
+    def fit(self, data, **kwargs):
+        type(self).copied = contextvars.copy_context()
+        type(self).copied.run(lambda: dd.DifferenceInDifferences().fit(data, **kwargs))
+        return super().fit(data, **kwargs)
+
+
 class TestContext:
     pytestmark = pytest.mark.usefixtures("mechanism")
+
+    def test_copied_context_is_busy_only_while_its_fit_runs(self, two_period, mechanism):
+        with FitLedger() as ledger:
+            _check_enrolled(mechanism, _CopiesContext)
+            _CopiesContext().fit(two_period, **DID)
+            assert [e["class_name"] for e in ledger.entries] == ["_CopiesContext"]
+            _CopiesContext.copied.run(lambda: dd.DifferenceInDifferences().fit(two_period, **DID))
+        assert [e["class_name"] for e in ledger.entries] == [
+            "_CopiesContext",
+            "DifferenceInDifferences",
+        ]
 
     def test_nesting_and_reentry_raise(self):
         with FitLedger():
@@ -2164,6 +2186,19 @@ class _NarrowDecorated(dd.DifferenceInDifferences):
         return super().fit(data, outcome=outcome, treatment=treatment, post=post)
 
 
+class _ReorderedDecorated(dd.DifferenceInDifferences):
+    """Reports the parent's signature but takes treatment before outcome."""
+
+    @functools.wraps(dd.DifferenceInDifferences.fit)
+    def fit(self, data, treatment, outcome, post):
+        return super().fit(data, outcome=outcome, treatment=treatment, post=post)
+
+
+class _TwoFrames(dd.DifferenceInDifferences):
+    def fit(self, other, data):
+        return None
+
+
 class TestArguments:
     pytestmark = pytest.mark.usefixtures("mechanism")
 
@@ -2209,6 +2244,21 @@ class TestArguments:
         assert arguments["data"]["$frame"]["n_rows"] == len(two_period)
         assert arguments["**data"]["$frame"]["n_rows"] == 20
         assert "distinct datasets: 2" in ledger.summary()
+        # The table reports ``data``, before and after a round trip (JSON
+        # sorts keys, which puts ``**data`` first).
+        reloaded = FitLedger.from_json(ledger.to_json())
+        reloaded.verify()
+        for led in (ledger, reloaded):
+            row = led.to_dataframe().iloc[0]
+            assert row["n_rows"] == len(two_period)
+            assert row["data_fingerprint"] == arguments["data"]["$frame"]["fingerprint"]
+
+    def test_table_frame_order_survives_a_round_trip(self, two_period):
+        with FitLedger() as ledger:
+            _TwoFrames().fit(two_period.iloc[:30], two_period)
+        reloaded = FitLedger.from_json(ledger.to_json())
+        for led in (ledger, reloaded):
+            assert led.to_dataframe()["n_rows"].iloc[0] == len(two_period)
 
     def test_varargs_name_is_a_collision(self, two_period, mechanism):
         with FitLedger() as ledger:
@@ -2250,11 +2300,20 @@ class TestArguments:
         assert entry["arguments"]["args"][0]["$frame"]["n_rows"] == len(two_period)
 
     def test_decorated_fit_whose_own_signature_rejects_the_call(self, two_period):
+        # Python rejects the call at the decorator, before fit runs: no entry.
         with FitLedger() as ledger:
             with pytest.raises(TypeError):
                 _NarrowDecorated().fit(two_period, covariates=None, **DID)
+        assert len(ledger) == 0
+
+    def test_decorated_fit_with_its_own_parameter_order(self, two_period):
+        expected = dd.DifferenceInDifferences().fit(two_period, **DID).att
+        with FitLedger() as ledger:
+            result = _ReorderedDecorated().fit(two_period, "treated", "outcome", "post")
+        assert result.att == expected
         (entry,) = ledger.entries
-        assert entry["status"] == "error" and "TypeError" in entry["error"]
+        arguments = entry["arguments"]
+        assert (arguments["treatment"], arguments["outcome"]) == ("treated", "outcome")
 
     @needs_monitoring
     def test_same_arguments_under_both_mechanisms(self, two_period, monkeypatch):
