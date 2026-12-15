@@ -1597,10 +1597,12 @@ def stute_test(
         :func:`diff_diff.bootstrap_utils.generate_survey_multiplier_weights_batch`,
         broadcast to per-unit residual perturbation, with weighted CvM
         recompute. Replicate-weight designs raise ``NotImplementedError``.
-        Under a census design (``fpc`` equal to the sampled PSU count in
-        every stratum) every multiplier is zero, so any positive
-        statistic gets the smallest attainable p-value: the p-value is
-        not calibrated and ``reject`` is unreliable.
+        When the design has positive ``df_survey`` and is a census (``fpc``
+        equal to the sampled PSU count in every stratum), every
+        multiplier is zero, so any positive statistic gets the smallest
+        attainable p-value: the p-value is not calibrated and ``reject``
+        is unreliable. (A design with ``df_survey <= 0`` is not this
+        case.)
 
     Returns
     -------
@@ -2801,10 +2803,11 @@ def stute_joint_pretest(
         ``NotImplementedError``; non-pweight weight types are rejected.
         Variance-unidentified designs (``df_survey <= 0``) return NaN
         with a ``UserWarning`` instead of calibrating against an
-        all-zero multiplier matrix. A census design (``fpc`` equal to
-        the sampled PSU count in every stratum) also zeroes every
-        multiplier but has positive ``df_survey``, so it is not caught:
-        its p-value is not calibrated and ``reject`` is unreliable.
+        all-zero multiplier matrix. A census design with positive
+        ``df_survey`` (``fpc`` equal to the sampled PSU count in every
+        stratum) also zeroes every multiplier but is not caught by that
+        guard: its p-value is not calibrated and ``reject`` is
+        unreliable.
 
     Returns
     -------
@@ -3438,8 +3441,9 @@ def joint_pretrends_test(
         replicate-weight designs raise ``NotImplementedError``;
         ``weight_type`` must be ``"pweight"``. Forwarded to
         :func:`stute_joint_pretest` as a per-unit
-        ``ResolvedSurveyDesign``; a census design gives an uncalibrated
-        p-value (see :func:`stute_joint_pretest`).
+        ``ResolvedSurveyDesign``; when that filtered design is a census
+        with positive ``df_survey``, the p-value is not calibrated (see
+        :func:`stute_joint_pretest`).
     trends_lin : bool, default False, keyword-only
         When ``True``, applies paper Eq 17 / Eq 18 linear-trend
         detrending: per-group slope estimated as ``Y[g, base] -
@@ -4293,12 +4297,13 @@ def did_had_pretest_workflow(
         step is skipped under survey with a ``UserWarning`` (QUG is not
         run under survey designs; see :func:`qug_test`). Replicate-weight
         designs raise
-        ``NotImplementedError``. Under a census design (``fpc`` equal to
-        the sampled PSU count in every stratum) the Stute-family
-        p-values are not calibrated (see :func:`stute_test`), so their
-        rejections and ``all_pass`` are unreliable. On the event-study
-        path the design is resolved on the staggered-filtered sample
-        (see :meth:`HeterogeneousAdoptionDiD.fit`, ``survey_design``).
+        ``NotImplementedError``. The Stute-family tests run on the design
+        resolved after any staggered filter (see
+        :meth:`HeterogeneousAdoptionDiD.fit`, ``survey_design``). When
+        that design has positive ``df_survey`` and is a census (``fpc``
+        equal to the sampled PSU count in every stratum), their p-values
+        are not calibrated (see :func:`stute_test`), so their rejections
+        and ``all_pass`` are unreliable.
     trends_lin : bool, default False, keyword-only
         Forwards into :func:`joint_pretrends_test` and
         :func:`joint_homogeneity_test` on the event-study dispatch

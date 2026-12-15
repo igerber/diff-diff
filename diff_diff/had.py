@@ -3126,12 +3126,11 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
             HeterogeneousAdoptionDiD section, "Note (HAD survey-design API
             consolidation)", for the full dispatch matrix. On the
             event-study path with ``first_treat`` and several cohorts, the
-            design is resolved on the filtered sample (last cohort plus
-            never-treated units): when the filter drops whole PSUs or
-            strata, the PSU and stratum counts, ``df_survey`` and the FPC
-            sampling fraction describe the filtered sample, not the full
-            design, so the SEs are not those of a full-design domain
-            estimate.
+            design is resolved on the retained sample (last cohort plus
+            never-treated units), not as a domain of the full design: when
+            the filter drops whole PSUs or strata, the PSU and stratum
+            counts, ``df_survey``, the FPC sampling fractions and the SEs
+            can differ from their full-design values.
         cband : bool, default True
             Controls the multiplier-bootstrap simultaneous confidence band
             on the event-study path. When ``True`` (default) on a

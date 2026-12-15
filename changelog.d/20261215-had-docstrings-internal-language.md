@@ -9,11 +9,12 @@
   in `local_linear` drop the same test-infrastructure wording.
 - **HAD survey limitations documented**: `HeterogeneousAdoptionDiD.fit()`
   states that on the staggered event-study path the survey design is
-  resolved on the filtered sample (dropped PSUs or strata change the
-  design counts, `df_survey` and the FPC fraction), and `stute_test`,
-  `stute_joint_pretest`, `joint_pretrends_test` and
-  `did_had_pretest_workflow` state that a census design (`fpc` equal to the
-  sampled PSU count in every stratum) gives uncalibrated Stute p-values.
+  resolved on the retained sample, so when whole PSUs or strata are dropped
+  the design counts, `df_survey`, FPC fractions and SEs can differ from
+  full-design values; `stute_test`, `stute_joint_pretest`,
+  `joint_pretrends_test` and `did_had_pretest_workflow` state that a census
+  design with positive `df_survey` (`fpc` equal to the sampled PSU count in
+  every stratum) gives uncalibrated Stute p-values.
 - **`BandwidthResult.b_mse` described correctly**: it is the selector's
   bias-correction bandwidth, reported for diagnostics;
   `bias_corrected_local_linear` with an automatic bandwidth uses `b = h`.
