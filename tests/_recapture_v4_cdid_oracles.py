@@ -173,14 +173,32 @@ def main(argv: Optional[List[str]] = None) -> int:
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", action="store_true", help="compare, write nothing")
     mode.add_argument("--write", action="store_true", help="rewrite the four arms' inference")
-    parser.add_argument("--reason", default="", help="recorded in provenance (with --write)")
     parser.add_argument(
-        "--pre-fix-check", default="", help="result of --check on the pre-fix source (--write)"
+        "--reason", default="", help="recorded in provenance (required with --write)"
     )
     parser.add_argument(
-        "--rebased-onto", default="", help="origin/main SHA the fix sits on (--write)"
+        "--pre-fix-check",
+        default="",
+        help="result of --check on the pre-fix source (required with --write)",
+    )
+    parser.add_argument(
+        "--rebased-onto", default="", help="origin/main SHA the fix sits on (required with --write)"
     )
     args = parser.parse_args(argv)
+    if args.write:
+        missing = [
+            flag
+            for flag, value in (
+                ("--reason", args.reason),
+                ("--pre-fix-check", args.pre_fix_check),
+                ("--rebased-onto", args.rebased_onto),
+            )
+            if not value.strip()
+        ]
+        if missing:
+            # --write replaces provenance.rebaselines.ContinuousDiD whole; refuse
+            # rather than blank the recorded rationale.
+            parser.error("--write needs " + ", ".join(missing) + " (recorded in provenance)")
 
     with open(FIXTURE) as fh:
         raw = fh.read()
