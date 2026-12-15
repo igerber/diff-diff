@@ -186,9 +186,11 @@ finds the installed pair broken; the pandas 1.5.3 test runs pin
 
 `FitLedger` (`diff_diff/fit_ledger.py`) records fits through `sys.monitoring`
 (PEP 669) on Python 3.12 and later, so warnings raised inside `fit` keep their
-attribution and no notice is shown. Two cases fall back to wrapping `fit`, which
-attributes those warnings to `diff_diff/fit_ledger.py` and shows the opening
-notice:
+attribution and no notice is shown. Two cases fall back to wrapping `fit` and
+show the opening notice. There, a warning raised in `fit` that names its caller
+(`stacklevel=2`) is attributed to `diff_diff/fit_ledger.py`; one that names a
+line inside `fit` or deeper, and one from the body of a generator or coroutine
+`fit` (which runs later, outside the wrapper), keeps its attribution:
 
 - Python 3.9-3.11, which have no `sys.monitoring`. This lasts until the
   library's minimum Python is 3.12.

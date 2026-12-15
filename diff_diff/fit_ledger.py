@@ -1015,20 +1015,23 @@ def _make_wrapper(original: Callable[..., Any]) -> Callable[..., Any]:
 # ---------------------------------------------------------------------------
 
 _ATTRIBUTION_WARNING = (
-    "FitLedger is open: until the last open ledger closes, warnings raised "
-    "inside any diff-diff estimator's fit() (in every thread) are attributed "
-    "to diff_diff/fit_ledger.py instead of your code, so warning filters "
-    "limited to a module (filterwarnings(..., module=...)) do not match them "
-    "and an 'error' filter of that kind will not stop the fit. Filters on "
+    "FitLedger is open: until the last open ledger closes, a warning raised "
+    "inside a diff-diff estimator's fit() (in every thread) that names the "
+    "caller of fit() (stacklevel=2 in fit itself) is attributed to "
+    "diff_diff/fit_ledger.py instead of your code, so warning filters limited "
+    "to a module (filterwarnings(..., module=...)) do not match it and an "
+    "'error' filter of that kind will not stop the fit. Warnings that name a "
+    "line inside fit() or deeper keep their attribution, and filters on "
     "category or message are unaffected."
 )
 
 _STALE_WARNING = (
     "A fit method saved while a FitLedger was open (e.g. f = estimator.fit) "
     "was called after the last ledger closed. It still goes through the "
-    "ledger's wrapper, so warnings raised inside it are attributed to "
-    "diff_diff/fit_ledger.py and module-scoped warning filters do not match "
-    "them. Look the method up again (estimator.fit) to call the original."
+    "ledger's wrapper, so a warning raised inside it that names its caller "
+    "(stacklevel=2) is attributed to diff_diff/fit_ledger.py and "
+    "module-scoped warning filters do not match it. Look the method up again "
+    "(estimator.fit) to call the original."
 )
 
 # Wrappers currently installed on a class. Cleared only after the last close
@@ -1570,10 +1573,40 @@ def _frame_arguments(
     return local[names[0]], arguments, varargs, varkw
 
 
+class _ThreadExit:
+    """Sweeps stranded fits when the thread that holds it exits.
+
+    Each thread that runs a monitored fit keeps one in ``_THREAD``. A
+    thread's ``threading.local`` values are freed when it exits, in that
+    thread, with none of its earlier frames left, so every fit still on its
+    stack is then stale: one whose end another tool hid. Sweeping then
+    releases the tool held for it, instead of at the next fit that starts.
+    """
+
+    __slots__ = ()
+
+    def __del__(self) -> None:
+        deferred: List["FitLedger"] = []
+        try:
+            try:
+                if _STACKS:
+                    with _MON_LOCK:
+                        _sweep_stale(None, deferred)
+            finally:
+                _deliver(deferred)
+        except Exception:  # noqa: BLE001 - also at interpreter shutdown
+            pass
+
+
+_THREAD = threading.local()
+
+
 def _push(entry: _Entry) -> None:
     # Push first: an interruption between the two steps leaves an entry
     # without a busy mark (its return pops it as usual), never a live busy
     # mark without an entry.
+    if getattr(_THREAD, "exit", None) is None:
+        _THREAD.exit = _ThreadExit()
     with _MON_LOCK:
         _STACKS.setdefault(threading.get_ident(), []).append(entry)
     entry.token = _BUSY.set(entry.mark)
@@ -1983,20 +2016,23 @@ class FitLedger:
     function (a factory, a class defined in a test), takes its receiver
     through ``*args``, is a function of another name assigned as ``fit``,
     or is a generator or coroutine is wrapped instead, as is every ``fit``
-    that is a plain function when tool ids 3 and 4 are both taken. While monitoring is on, every exception that
-    leaves a Python function costs about 0.1 microseconds more, in every
-    thread.
+    that is a plain function when tool ids 3 and 4 are both taken. While
+    monitoring is on, every exception that leaves a Python function costs
+    about 0.1 microseconds more, in every thread.
 
     Python 3.9-3.11, and wrapped classes: while a ledger is open anywhere in
     the process (any thread), a warning raised inside ``fit`` that names the
     caller of ``fit`` (``stacklevel=2``) is attributed to the recording
     wrapper, not to the caller: warning filters scoped by
     module stop matching them and once-per-location deduplication merges
-    call sites. Where every plain-function ``fit`` is wrapped, opening the first ledger warns
-    once that this is so; a class wrapped on its own gets no notice. A
-    generator or coroutine ``fit`` is recorded when it returns its generator
-    or coroutine object; its body runs later, outside the wrapper, so
-    warnings from the body keep their attribution. Attribution returns to normal when the last ledger closes, except for a
+    call sites. A warning that names a line inside ``fit`` or deeper (the
+    default ``stacklevel=1``, or one raised in the library ``fit`` it calls)
+    keeps its attribution. Where every plain-function ``fit`` is wrapped,
+    opening the first ledger warns once that this is so; a class wrapped on
+    its own gets no notice. A generator or coroutine ``fit`` is recorded
+    when it returns its generator or coroutine object; its body runs later,
+    outside the wrapper, so warnings from the body keep their attribution.
+    Attribution returns to normal when the last ledger closes, except for a
     ``fit`` method saved inside the block (``f = est.fit``): it keeps the
     wrapper, and calling it after the last ledger closes issues a
     ``UserWarning`` saying so.

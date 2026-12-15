@@ -3541,18 +3541,21 @@ FitLedger.from_json(text).verify()   # None when the hash chain is intact
   `fit` runs (a missing required argument) leaves no entry.
 - On Python 3.12 and later the ledger watches `fit` through `sys.monitoring`:
   no class is changed and warnings inside `fit` are attributed as without a
-  ledger. On Python 3.9-3.11 each plain-function `fit` is wrapped while a ledger is open, so
-  a warning inside `fit` that names its caller (`stacklevel=2`) is attributed
-  to `diff_diff/fit_ledger.py`, and opening the first ledger warns that this
-  is so. On 3.12 and later the same holds for a
+  ledger. On Python 3.9-3.11 each plain-function `fit` is wrapped while a
+  ledger is open, so a warning inside `fit` that names its caller
+  (`stacklevel=2`) is attributed to `diff_diff/fit_ledger.py`, and opening
+  the first ledger warns that this is so. A warning that names a line inside
+  `fit` or deeper (the default `stacklevel=1`, or one from the library `fit`
+  it calls) keeps its attribution. On 3.12 and later the same holds for a
   user subclass whose `fit` is decorated (it has `__wrapped__`, or the
-  decorator returns a function defined inside it), defined inside a function rather
-  than in a class at module level, takes its receiver through `*args`, or
-  is a function of another name assigned as `fit`, or is a generator or
-  coroutine (that class is wrapped, with no notice; a generator or coroutine
-  `fit` is recorded when it returns its generator or coroutine object) and for
+  decorator returns a function defined inside it), defined inside a function
+  rather than in a class at module level, takes its receiver through
+  `*args`, is a function of another name assigned as `fit`, or is a
+  generator or coroutine (that class is wrapped, with no notice), and for
   every plain-function `fit` when `sys.monitoring` tool ids 3 and 4 are both
-  taken (with the notice).
+  taken (with the notice). A generator or coroutine `fit` is recorded when it
+  returns its generator or coroutine object; its body runs later, outside the
+  wrapper, so warnings from the body keep their attribution.
 - Non-finite numbers are stored as `{"$float": "nan" | "inf" | "-inf"}`.
 - `verify()` catches edited, deleted, reordered and truncated entries and an
   edited header; the chain is unkeyed, so a full rewrite can be made to verify.

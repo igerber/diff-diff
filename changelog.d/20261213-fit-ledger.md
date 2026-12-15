@@ -24,9 +24,14 @@
     plain function is wrapped. A `fit` that is not a plain function (a
     classmethod, staticmethod, `functools.lru_cache` or `partialmethod`) is
     not watched itself.
-    On Python 3.9-3.11 every plain-function `fit` is wrapped while a ledger is open, so
-    warnings raised inside it are attributed to `diff_diff/fit_ledger.py`, and
-    opening the first ledger warns once that this is so.
+    On Python 3.9-3.11 every plain-function `fit` is wrapped while a ledger is
+    open, so a warning raised inside `fit` that names its caller
+    (`stacklevel=2`) is attributed to `diff_diff/fit_ledger.py`, and opening
+    the first ledger warns once that this is so. A warning that names a line
+    inside `fit` or deeper, and one from the body of a generator or coroutine
+    `fit` (which runs later, outside the wrapper), keeps its attribution. A
+    user subclass wrapped on its own on 3.12 and later gets the same
+    attribution, with no notice.
   - `arguments` records every `fit()` parameter with its default filled in
     (for a `fit` decorated with `functools.wraps`, the arguments that were
     passed).

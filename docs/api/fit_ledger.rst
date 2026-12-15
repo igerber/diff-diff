@@ -178,11 +178,12 @@ is modified, so warnings raised inside ``fit`` are attributed exactly as they
 are without a ledger, and no notice is shown. A ``fit`` saved before the block
 or called under another name (``other = DifferenceInDifferences.fit``, or
 another estimator class's ``fit`` assigned as a different method) is
-recorded. While monitoring is on, which lasts until the last ledger closes and
-the last fit it recorded, or counted as part of one, returns (or, for a fit whose end was hidden from the
-ledger, until the next monitored fit starts or a ledger opens or closes), every exception that passes through a Python
-function costs a little more (about 0.1 microseconds per function it leaves),
-in every thread.
+recorded. While monitoring is on, every exception that passes through a
+Python function costs a little more (about 0.1 microseconds per function it
+leaves), in every thread. It is on until the last ledger closes and the last
+fit it recorded, or counted as part of one, returns. For a fit whose end was
+hidden from the ledger, that is when its thread exits, the next monitored fit
+starts, or a ledger opens or closes, whichever comes first.
 
 Some classes are wrapped instead, as on older Pythons (below): a ``fit`` on
 your own subclass that is decorated (it has ``__wrapped__``, as

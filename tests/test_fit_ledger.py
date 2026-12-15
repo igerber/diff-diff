@@ -1578,6 +1578,27 @@ class TestWarningAttribution:
                 return True
             return False
 
+    class WarnsAt(dd.DifferenceInDifferences):
+        def fit(self, level):
+            warnings.warn("level probe", UserWarning, stacklevel=level)
+            return "fitted"
+
+    class WarnsLater(dd.DifferenceInDifferences):
+        def fit(self):
+            warnings.warn("body probe", UserWarning, stacklevel=2)
+            yield "fitted"
+
+    def test_only_a_warning_that_names_the_caller_moves(self):
+        with FitLedger():
+            assert _wrapped(self.WarnsAt) and _wrapped(self.WarnsLater)
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                self.WarnsAt().fit(1)  # names its own line in fit
+                self.WarnsAt().fit(2)  # names fit's caller: the wrapper
+                assert next(self.WarnsLater().fit()) == "fitted"  # runs later
+        files = [w.filename for w in caught if "probe" in str(w.message)]
+        assert files == [__file__, fit_ledger.__file__, __file__]
+
     def test_opening_the_first_ledger_warns_once(self, two_period):
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
@@ -3274,6 +3295,8 @@ class TestMonitoring:
         assert "recorder errors:   1" in ledger.summary()
         _idle()
 
+    # The swept fit's recorder error is warned from the exiting worker.
+    @pytest.mark.filterwarnings("ignore:FitLedger could not record:UserWarning")
     def test_stranded_after_the_last_close_releases_the_tool(self, two_period):
         _Gate.reset(fail=True)
 
@@ -3284,16 +3307,52 @@ class TestMonitoring:
                 except (RuntimeError, ValueError):
                     pass
 
-        with FitLedger():
+        with FitLedger() as ledger:
             thread = threading.Thread(target=contextvars.copy_context().run, args=(run,))
             thread.start()
             assert _Gate.started.wait(timeout=30)
+            assert fit_ledger._IN_FLIGHT == 1
+        assert fit_ledger._MON_TOOL is not None  # draining the worker's fit
         _Gate.release.set()
         thread.join(timeout=30)
-        assert fit_ledger._MON_TOOL is not None  # stranded in a finished thread
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")  # the swept fit's recorder error
-            dd.DifferenceInDifferences().fit(two_period, **DID)  # no ledger open
+        assert not thread.is_alive()
+        # The worker's exit swept its stranded fit and released the tool,
+        # with no other fit started.
+        _idle()
+        assert len(ledger) == 0 and "recorder errors:   1" in ledger.summary()
+
+    def test_thread_exit_sweeps_only_that_threads_fits(self, two_period):
+        _Gate.reset()
+        outcome = {}
+
+        def run():
+            outcome["result"] = dd.DifferenceInDifferences().fit(two_period, **DID)
+
+        def gated():
+            try:
+                _Gate().fit(two_period, **DID)
+            except Exception as exc:  # noqa: BLE001 - reported by the test
+                outcome["error"] = exc
+
+        with FitLedger() as ledger:
+            assert _monitored(_Gate)
+            held = threading.Thread(target=contextvars.copy_context().run, args=(gated,))
+            held.start()
+            assert _Gate.started.wait(timeout=30)
+            try:
+                short = threading.Thread(target=contextvars.copy_context().run, args=(run,))
+                short.start()
+                short.join(timeout=30)
+                # Another thread's exit leaves the running fit alone.
+                assert fit_ledger._IN_FLIGHT == 1
+            finally:
+                _Gate.release.set()
+                held.join(timeout=30)
+        assert "error" not in outcome and "result" in outcome
+        assert [e["class_name"] for e in ledger.entries] == [
+            "DifferenceInDifferences",
+            "_Gate",
+        ]
         _idle()
 
     def test_recorder_error_is_delivered_outside_the_locks(self, two_period):
