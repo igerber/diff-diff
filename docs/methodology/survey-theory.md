@@ -568,7 +568,15 @@ V_rep = c * sum_r s_r * (theta_r - theta_center)^2
 
 where theta_r is the estimate from replicate r, theta_center is either the
 full-sample estimate (mse=True) or the mean of replicate estimates (mse=False),
-and c and s_r are method-specific factors.
+and c and s_r are method-specific factors. Under mse=False, for JK1 and JKn,
+the mean runs over the replicates whose scale is positive: the explicit
+`replicate_rscales` when given, or for JKn without them the implicit per-column
+factors (n_h-1)/n_h, so a JKn stratum holding a single replicate column
+(factor 0) does not shift the centre. BRR, Fay and SDR use fixed scaling and
+centre on every valid replicate. When at least two replicate estimates are
+finite but none has a positive scale, the library falls back to the mean of all
+valid replicates (the JKn variance is then 0, so inference is NaN); R's
+`svrVar()` returns NaN there.
 
 The method-specific formulas (matching `_replicate_variance_factor()` in
 `diff_diff/survey.py`):

@@ -2240,6 +2240,140 @@ def _replicate_variance_factor(
     raise ValueError(f"Unknown replicate method: {method}")
 
 
+def _centering_scales(resolved: "ResolvedSurveyDesign") -> Optional[np.ndarray]:
+    """Per-replicate scales that decide which replicates enter the centre.
+
+    Under ``mse=False`` the replicate variance is centred on the mean of the
+    replicate estimates whose scale is positive (R ``survey::svrVar``:
+    ``colMeans(thetas[rscales > 0, ])``). The scales are the explicit
+    ``replicate_rscales`` when given under JK1/JKn. For JKn without explicit
+    scales they are the implicit per-column factors ``(n_h - 1) / n_h``, with
+    ``n_h`` the number of replicate columns in the column's stratum - the same
+    factors the JKn variance applies - so a stratum with a single column
+    (factor 0) does not shift the centre, and implicit and equivalent explicit
+    scales give the same variance. BRR/Fay/SDR use fixed scaling and ignore
+    custom scales (with a warning) for the centre as well as the variance.
+    ``None`` means every valid replicate enters the centre.
+    """
+    method = resolved.replicate_method
+    if method not in ("JK1", "JKn"):
+        return None
+    if resolved.replicate_rscales is not None:
+        return np.asarray(resolved.replicate_rscales, dtype=np.float64)
+    if method == "JKn" and resolved.replicate_strata is not None:
+        rep_strata = np.asarray(resolved.replicate_strata)
+        _, inverse, counts = np.unique(rep_strata, return_inverse=True, return_counts=True)
+        n_h = counts[inverse].astype(np.float64)
+        return (n_h - 1.0) / n_h
+    return None
+
+
+def _replicate_term_factors(resolved, valid: np.ndarray, R: int) -> List[np.ndarray]:
+    """Factors whose product multiplies each valid replicate's squared deviation.
+
+    BRR/Fay/SDR: their fixed method factor alone (custom scales are ignored,
+    with a warning at the caller). JK1/JKn: ``replicate_scale`` and either the
+    explicit ``replicate_rscales`` or the JK1 factor ``(R-1)/R`` / JKn's
+    per-column ``(n_h-1)/n_h`` (``n_h`` counted over all original columns of
+    the stratum, so a dropped replicate changes no factor). The factors are
+    kept separate so their square roots can be taken without forming a
+    product that over- or underflows.
+    """
+    method = resolved.replicate_method
+    n_valid = int(np.sum(valid))
+    if method in ("BRR", "Fay", "SDR"):
+        return [np.full(n_valid, _replicate_variance_factor(method, R, resolved.fay_rho))]
+    if method not in ("JK1", "JKn"):
+        raise ValueError(f"Unknown replicate method: {method}")
+    scale = resolved.replicate_scale if resolved.replicate_scale is not None else 1.0
+    factors = [np.full(n_valid, float(scale))]
+    if resolved.replicate_rscales is not None:
+        factors.append(np.asarray(resolved.replicate_rscales, dtype=np.float64)[valid])
+    elif method == "JK1":
+        factors.append(np.full(n_valid, _replicate_variance_factor(method, R, resolved.fay_rho)))
+    else:
+        if resolved.replicate_strata is None:
+            raise ValueError("JKn requires replicate_strata")
+        jkn_scales = _centering_scales(resolved)
+        assert jkn_scales is not None
+        factors.append(jkn_scales[valid])
+    return factors
+
+
+def _sqrt_mantissa_exponent(x: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """``sqrt(x) = m * 2**e`` with ``m`` in ``[0.5, 1)`` (0 for ``x = 0``) and
+    integer ``e``, computed without forming ``sqrt(x)`` itself."""
+    m, e = np.frexp(x)
+    e = e.astype(np.int64)
+    odd = (e % 2) != 0
+    m = np.where(odd, m * 2.0, m)
+    e = np.where(odd, e - 1, e)
+    return np.sqrt(m), e // 2
+
+
+def _weighted_sum_of_squares(diffs: np.ndarray, factors: List[np.ndarray]):
+    """``sum_r w_r d_r d_r^T`` (2-D ``diffs``, returns k x k) or ``sum_r w_r d_r^2``
+    (1-D ``diffs``, returns a float), where ``w_r`` is the product of ``factors``,
+    without overflow or underflow in an intermediate product, square or partial
+    sum. The result itself carries a few units in the last place of rounding (the
+    square roots), so a variance within that distance of the ``float64`` maximum
+    can still come out infinite, and one near the smallest subnormal can round
+    to zero.
+
+    Terms with a zero factor are dropped rather than squared (``0 * inf`` would
+    be NaN). Every deviation and the square root of every factor are split into
+    mantissa and power of two, so ``u_r = sqrt(w_r) d_r`` is formed exactly in
+    exponent form; each column of ``u`` is shifted by its largest exponent before
+    the cross-product, and the exponents are restored last with ``ldexp``.
+    """
+    keep = np.ones(diffs.shape[0], dtype=bool)
+    for f in factors:
+        keep &= f > 0
+    one_d = diffs.ndim == 1
+    d = diffs[keep][:, np.newaxis] if one_d else diffs[keep]
+    k = d.shape[1]
+    if d.shape[0] == 0:
+        V = np.zeros((k, k))
+        return 0.0 if one_d else V
+    u_m, u_e = np.frexp(d)
+    u_e = u_e.astype(np.int64)
+    for f in factors:
+        r_m, r_e = _sqrt_mantissa_exponent(f[keep])
+        u_m = u_m * r_m[:, np.newaxis]
+        u_e = u_e + r_e[:, np.newaxis]
+    nonzero = u_m != 0
+    floor = np.iinfo(np.int64).min // 4
+    E = np.max(np.where(nonzero, u_e, floor), axis=0)
+    E = np.where(np.any(nonzero, axis=0), E, 0)
+    z = np.ldexp(u_m, np.maximum(u_e - E[np.newaxis, :], -2000))
+    S = z.T @ z
+    V = np.ldexp(S, E[:, np.newaxis] + E[np.newaxis, :])
+    return float(V[0, 0]) if one_d else V
+
+
+def _replicate_center(
+    est_valid: np.ndarray,
+    resolved: "ResolvedSurveyDesign",
+    valid: np.ndarray,
+    full: Any,
+) -> Any:
+    """Centre of the valid replicate estimates (rows of ``est_valid``).
+
+    ``mse=True`` centres on the full-sample estimate ``full``. Otherwise the
+    centre is the mean of the valid replicates with a positive centering scale
+    (:func:`_centering_scales`), or of every valid replicate when no scale is
+    available or none is positive.
+    """
+    if resolved.mse:
+        return full
+    scales = _centering_scales(resolved)
+    if scales is not None:
+        pos_scale = scales[valid] > 0
+        if np.any(pos_scale):
+            return np.mean(est_valid[pos_scale], axis=0)
+    return np.mean(est_valid, axis=0)
+
+
 def compute_replicate_vcov(
     X: np.ndarray,
     y: np.ndarray,
@@ -2333,23 +2467,10 @@ def compute_replicate_vcov(
     c = full_sample_coef
 
     # Compute variance by method
-    # Support mse=False: center on replicate mean instead of full-sample estimate
-    # When rscales present and mse=False, center only over rscales > 0
-    # (R's svrVar convention — zero-scaled replicates should not shift center)
-    if resolved.mse:
-        center = c
-    else:
-        if resolved.replicate_rscales is not None:
-            pos_scale = resolved.replicate_rscales[valid] > 0
-            if np.any(pos_scale):
-                center = np.mean(coef_valid[pos_scale], axis=0)
-            else:
-                center = np.mean(coef_valid, axis=0)
-        else:
-            center = np.mean(coef_valid, axis=0)
+    # mse=False centres on the mean of the positive-scale replicates
+    # (R's svrVar convention; _replicate_center).
+    center = _replicate_center(coef_valid, resolved, valid, c)
     diffs = coef_valid - center[np.newaxis, :]
-
-    outer_sum = diffs.T @ diffs  # (k, k)
 
     # BRR/Fay: use fixed scaling, ignore user-supplied scale/rscales (R convention)
     if method in ("BRR", "Fay", "SDR"):
@@ -2360,39 +2481,10 @@ def compute_replicate_vcov(
                 UserWarning,
                 stacklevel=2,
             )
-        factor = _replicate_variance_factor(method, R, resolved.fay_rho)
-        return factor * outer_sum, n_valid
-
-    # JK1/JKn: apply scale * rscales multiplicatively (R's svrVar contract)
-    scale = resolved.replicate_scale if resolved.replicate_scale is not None else 1.0
-
-    if resolved.replicate_rscales is not None:
-        valid_rscales = resolved.replicate_rscales[valid]
-        V = np.zeros((k, k))
-        for i in range(len(diffs)):
-            V += valid_rscales[i] * np.outer(diffs[i], diffs[i])
-        return scale * V, n_valid
-
-    if method == "JK1":
-        factor = _replicate_variance_factor(method, R, resolved.fay_rho)
-        return scale * factor * outer_sum, n_valid
-    elif method == "JKn":
-        # JKn: V = sum_h ((n_h-1)/n_h) * sum_{r in h} (c_r - c)(c_r - c)^T
-        rep_strata = resolved.replicate_strata
-        if rep_strata is None:
-            raise ValueError("JKn requires replicate_strata")
-        valid_strata = rep_strata[valid]
-        V = np.zeros((k, k))
-        for h in np.unique(rep_strata):
-            n_h_original = int(np.sum(rep_strata == h))
-            mask_h = valid_strata == h
-            if not np.any(mask_h):
-                continue
-            diffs_h = diffs[mask_h]
-            V += ((n_h_original - 1.0) / n_h_original) * (diffs_h.T @ diffs_h)
-        return scale * V, n_valid
-    else:
-        raise ValueError(f"Unknown replicate method: {method}")
+    # Every method: sum_r w_r (theta_r - centre)^2 with the method factor,
+    # replicate_scale and per-replicate scales folded into w_r before squaring.
+    factors = _replicate_term_factors(resolved, valid, R)
+    return _weighted_sum_of_squares(diffs, factors), n_valid
 
 
 def compute_replicate_if_variance(
@@ -2468,23 +2560,10 @@ def compute_replicate_if_variance(
     if n_valid < 2:
         return np.nan, n_valid
 
-    # Support mse=False: center on replicate mean
-    # When rscales present and mse=False, center only over rscales > 0
-    # (R's svrVar convention — zero-scaled replicates should not shift center)
-    if resolved.mse:
-        center = theta_full
-    else:
-        if resolved.replicate_rscales is not None:
-            pos_scale = resolved.replicate_rscales[valid] > 0
-            if np.any(pos_scale):
-                center = float(np.mean(theta_reps[valid][pos_scale]))
-            else:
-                center = float(np.mean(theta_reps[valid]))
-        else:
-            center = float(np.mean(theta_reps[valid]))
+    # mse=False centres on the mean of the positive-scale replicates
+    # (R's svrVar convention; _replicate_center).
+    center = float(_replicate_center(theta_reps[valid], resolved, valid, theta_full))
     diffs = theta_reps[valid] - center
-
-    ss = float(np.sum(diffs**2))
 
     # BRR/Fay: use fixed scaling, ignore user-supplied scale/rscales (R convention)
     if method in ("BRR", "Fay", "SDR"):
@@ -2495,34 +2574,10 @@ def compute_replicate_if_variance(
                 UserWarning,
                 stacklevel=2,
             )
-        factor = _replicate_variance_factor(method, R, resolved.fay_rho)
-        return factor * ss, n_valid
-
-    # JK1/JKn: apply scale * rscales multiplicatively (R's svrVar contract)
-    scale = resolved.replicate_scale if resolved.replicate_scale is not None else 1.0
-
-    if resolved.replicate_rscales is not None:
-        valid_rscales = resolved.replicate_rscales[valid]
-        return scale * float(np.sum(valid_rscales * diffs**2)), n_valid
-
-    if method == "JK1":
-        factor = _replicate_variance_factor(method, R, resolved.fay_rho)
-        return scale * factor * ss, n_valid
-    elif method == "JKn":
-        rep_strata = resolved.replicate_strata
-        if rep_strata is None:
-            raise ValueError("JKn requires replicate_strata")
-        valid_strata = rep_strata[valid]
-        result = 0.0
-        for h in np.unique(rep_strata):
-            n_h_original = int(np.sum(rep_strata == h))
-            mask_h = valid_strata == h
-            if not np.any(mask_h):
-                continue
-            result += ((n_h_original - 1.0) / n_h_original) * float(np.sum(diffs[mask_h] ** 2))
-        return scale * result, n_valid
-    else:
-        raise ValueError(f"Unknown replicate method: {method}")
+    # Every method: sum_r w_r (theta_r - centre)^2 with the method factor,
+    # replicate_scale and per-replicate scales folded into w_r before squaring.
+    factors = _replicate_term_factors(resolved, valid, R)
+    return _weighted_sum_of_squares(diffs, factors), n_valid
 
 
 def cap_replicate_df(base_df: Optional[float], n_valid: int) -> int:
@@ -2658,21 +2713,9 @@ def compute_replicate_refit_variance(
     est_valid = est_reps[valid]
     c = full_sample_estimate
 
-    # --- Centering (mse flag) ---
-    if resolved.mse:
-        center = c
-    else:
-        if resolved.replicate_rscales is not None:
-            pos_scale = resolved.replicate_rscales[valid] > 0
-            if np.any(pos_scale):
-                center = np.mean(est_valid[pos_scale], axis=0)
-            else:
-                center = np.mean(est_valid, axis=0)
-        else:
-            center = np.mean(est_valid, axis=0)
+    # --- Centering (mse flag; positive-scale replicates, _replicate_center) ---
+    center = _replicate_center(est_valid, resolved, valid, c)
     diffs = est_valid - center[np.newaxis, :]
-
-    outer_sum = diffs.T @ diffs  # (k, k)
 
     # --- Method-specific scaling ---
     # BRR/Fay: fixed scaling, ignore user-supplied scale/rscales
@@ -2684,38 +2727,10 @@ def compute_replicate_refit_variance(
                 UserWarning,
                 stacklevel=2,
             )
-        factor = _replicate_variance_factor(method, R, resolved.fay_rho)
-        return factor * outer_sum, n_valid
-
-    # JK1/JKn: apply scale * rscales multiplicatively
-    scale = resolved.replicate_scale if resolved.replicate_scale is not None else 1.0
-
-    if resolved.replicate_rscales is not None:
-        valid_rscales = resolved.replicate_rscales[valid]
-        V = np.zeros((k, k))
-        for i in range(len(diffs)):
-            V += valid_rscales[i] * np.outer(diffs[i], diffs[i])
-        return scale * V, n_valid
-
-    if method == "JK1":
-        factor = _replicate_variance_factor(method, R, resolved.fay_rho)
-        return scale * factor * outer_sum, n_valid
-    elif method == "JKn":
-        rep_strata = resolved.replicate_strata
-        if rep_strata is None:
-            raise ValueError("JKn requires replicate_strata")
-        valid_strata = rep_strata[valid]
-        V = np.zeros((k, k))
-        for h in np.unique(rep_strata):
-            n_h_original = int(np.sum(rep_strata == h))
-            mask_h = valid_strata == h
-            if not np.any(mask_h):
-                continue
-            diffs_h = diffs[mask_h]
-            V += ((n_h_original - 1.0) / n_h_original) * (diffs_h.T @ diffs_h)
-        return scale * V, n_valid
-    else:
-        raise ValueError(f"Unknown replicate method: {method}")
+    # Every method: sum_r w_r (theta_r - centre)^2 with the method factor,
+    # replicate_scale and per-replicate scales folded into w_r before squaring.
+    factors = _replicate_term_factors(resolved, valid, R)
+    return _weighted_sum_of_squares(diffs, factors), n_valid
 
 
 def aggregate_to_psu(

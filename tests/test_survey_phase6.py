@@ -2026,3 +2026,537 @@ class TestEffectiveSampleAndDfConsistency:
 
         d = result.to_dict()
         assert d["df_survey"] == sm.df_survey
+
+
+# =============================================================================
+# JKn centering: implicit (n_h - 1) / n_h scales exclude single-column strata
+# =============================================================================
+
+
+def _rep_resolved_jkn(rep, method="JKn", *, rep_strata=None, rscales=None, mse=False):
+    """Directly built unit-level replicate design (full-sample weights 1)."""
+    from diff_diff.survey import ResolvedSurveyDesign
+
+    n, R = rep.shape
+    return ResolvedSurveyDesign(
+        weights=np.ones(n),
+        weight_type="pweight",
+        strata=None,
+        psu=None,
+        fpc=None,
+        n_strata=0,
+        n_psu=0,
+        lonely_psu="remove",
+        replicate_weights=rep,
+        replicate_method=method,
+        fay_rho=0.0,
+        n_replicates=R,
+        replicate_strata=None if rep_strata is None else np.asarray(rep_strata),
+        combined_weights=True,
+        replicate_rscales=None if rscales is None else np.asarray(rscales, dtype=float),
+        mse=mse,
+    )
+
+
+def _identity_rep(theta, dropped=()):
+    """psi and replicate weights whose IF-route replicate estimates are ``theta``.
+
+    Column r weights only unit r, so ``theta_r = psi_r``; a dropped column is all
+    zero, which the IF route turns into a NaN replicate estimate.
+    """
+    theta = np.asarray(theta, dtype=float)
+    rep = np.eye(len(theta))
+    for r in dropped:
+        rep[:, r] = 0.0
+    return theta.copy(), rep
+
+
+def _pre_fix_if_variance(psi, resolved):
+    """Pre-fix IF replicate variance: centre on explicit rscales > 0 only."""
+    rep = resolved.replicate_weights
+    R = rep.shape[1]
+    theta = np.array(
+        [np.sum(rep[:, r] * psi) if np.any(rep[:, r] > 0) else np.nan for r in range(R)]
+    )
+    valid = np.isfinite(theta)
+    tv = theta[valid]
+    if resolved.mse:
+        center = float(np.sum(psi))
+    elif resolved.replicate_rscales is not None and np.any(resolved.replicate_rscales[valid] > 0):
+        center = float(np.mean(tv[resolved.replicate_rscales[valid] > 0]))
+    else:
+        center = float(np.mean(tv))
+    d = tv - center
+    m = resolved.replicate_method
+    if m in ("BRR", "Fay", "SDR"):
+        factor = {"BRR": 1.0 / R, "Fay": 1.0 / (R * (1.0 - resolved.fay_rho) ** 2), "SDR": 4.0 / R}[
+            m
+        ]
+        return factor * float(np.sum(d**2))
+    if resolved.replicate_rscales is not None:
+        return float(np.sum(resolved.replicate_rscales[valid] * d**2))
+    if m == "JK1":
+        return (R - 1.0) / R * float(np.sum(d**2))
+    strata = resolved.replicate_strata
+    out = 0.0
+    for h in np.unique(strata):
+        n_h = int(np.sum(strata == h))
+        out += (n_h - 1.0) / n_h * float(np.sum(d[strata[valid] == h] ** 2))
+    return out
+
+
+def _jkn_probe_panel():
+    """90-unit two-period panel with a JKn design whose third stratum has one column."""
+    rng = np.random.default_rng(3)
+    n_t, n_c = 60, 30
+    n = n_t + n_c
+    unit = np.arange(n)
+    treated = unit < n_t
+    block = unit % 3
+    w = np.where(unit % 4 == 0, 3.0, 1.0)
+    y1 = rng.normal(0, 1, n)
+    dy = rng.normal(0, 1, n) + 2.0 * treated + 1.5 * (block == 2) * treated
+    ratios = np.array([[0, 2, 1], [2, 0, 1], [1, 1, 0]], dtype=float)
+    rep = np.stack([w * ratios[r][block] for r in range(3)], axis=1)
+    frames = []
+    for t, y in ((1, y1), (2, y1 + dy)):
+        frames.append(
+            pd.DataFrame(
+                {
+                    "unit": unit,
+                    "time": t,
+                    "y": y,
+                    "first_treat": np.where(treated, 2, 0),
+                    "dose": treated.astype(float),
+                    "w": w,
+                    "r0": rep[:, 0],
+                    "r1": rep[:, 1],
+                    "r2": rep[:, 2],
+                }
+            )
+        )
+    return pd.concat(frames, ignore_index=True)
+
+
+class TestJKnZeroScaleCentering:
+    """Default JKn scales (n_h - 1) / n_h decide the mse=False centre, as explicit ones do."""
+
+    def test_if_variance_implicit_equals_explicit(self):
+        from diff_diff.survey import compute_replicate_if_variance
+
+        psi, rep = _identity_rep([-1.0, 1.0, 3.0])
+        implicit = _rep_resolved_jkn(rep, rep_strata=[0, 0, 1])
+        explicit = _rep_resolved_jkn(rep, rep_strata=[0, 0, 1], rscales=[0.5, 0.5, 0.0])
+        v_imp, n_imp = compute_replicate_if_variance(psi, implicit)
+        v_exp, n_exp = compute_replicate_if_variance(psi, explicit)
+        # Centre over columns 0-1 only: 0.5 * ((-1 - 0)^2 + (1 - 0)^2) = 1.
+        assert v_imp == pytest.approx(1.0, rel=1e-14)
+        assert v_exp == pytest.approx(1.0, rel=1e-14)
+        assert n_imp == n_exp == 3
+        # The pre-fix centre (mean of all three, 1) gave 2.
+        assert _pre_fix_if_variance(psi, implicit) == pytest.approx(2.0)
+
+    def test_vcov_and_refit_implicit_equal_explicit(self):
+        from diff_diff.survey import compute_replicate_refit_variance, compute_replicate_vcov
+
+        rng = np.random.default_rng(11)
+        n, R = 40, 5
+        X = np.column_stack([np.ones(n), rng.normal(size=n)])
+        y = X @ np.array([1.0, 2.0]) + rng.normal(size=n)
+        Y2 = rng.normal(size=(n, 2))
+        rep = rng.uniform(0.5, 1.5, size=(n, R))
+        strata = [0, 0, 1, 1, 2]
+        implicit = _rep_resolved_jkn(rep, rep_strata=strata)
+        explicit = _rep_resolved_jkn(rep, rep_strata=strata, rscales=[0.5, 0.5, 0.5, 0.5, 0.0])
+        coef = np.linalg.lstsq(X, y, rcond=None)[0]
+
+        v_imp, _ = compute_replicate_vcov(X, y, coef, implicit)
+        v_exp, _ = compute_replicate_vcov(X, y, coef, explicit)
+        np.testing.assert_allclose(v_imp, v_exp, rtol=1e-12, atol=0)
+
+        def refit(w):
+            return (w @ Y2) / w.sum()
+
+        full = refit(np.ones(n))
+        r_imp, _ = compute_replicate_refit_variance(refit, full, implicit)
+        r_exp, _ = compute_replicate_refit_variance(refit, full, explicit)
+        np.testing.assert_allclose(r_imp, r_exp, rtol=1e-12, atol=0)
+
+        # Hand check of the refit centre: mean of the four positive-scale replicates.
+        est = np.array([refit(rep[:, r]) for r in range(R)])
+        d = est - est[:4].mean(axis=0)
+        expected = 0.5 * d[:4].T @ d[:4]
+        np.testing.assert_allclose(r_imp, expected, rtol=1e-12, atol=0)
+
+    def test_dropped_replicate_with_zero_scale_replicate(self):
+        from diff_diff.survey import compute_replicate_if_variance
+
+        # Stratum 0 has 3 columns (one dropped), stratum 1 a single column.
+        psi, rep = _identity_rep([-1.0, 5.0, 2.0, 7.0], dropped=(1,))
+        implicit = _rep_resolved_jkn(rep, rep_strata=[0, 0, 0, 1])
+        explicit = _rep_resolved_jkn(rep, rep_strata=[0, 0, 0, 1], rscales=[2 / 3, 2 / 3, 2 / 3, 0])
+        v_imp, n_imp = compute_replicate_if_variance(psi, implicit)
+        v_exp, _ = compute_replicate_if_variance(psi, explicit)
+        # Centre 0.5 (columns 0 and 2); n_h = 3 for stratum 0: 2/3 * (1.5^2 + 1.5^2) = 3.
+        assert n_imp == 3
+        assert v_imp == pytest.approx(3.0, rel=1e-14)
+        assert v_exp == pytest.approx(3.0, rel=1e-14)
+
+    def test_scales_count_all_columns_of_a_stratum(self):
+        """A 2-column stratum that loses a column keeps its survivor in the centre."""
+        from diff_diff.survey import compute_replicate_if_variance
+
+        psi, rep = _identity_rep([4.0, 9.0, -1.0, 1.0, 10.0], dropped=(1,))
+        strata = [0, 0, 1, 1, 2]
+        implicit = _rep_resolved_jkn(rep, rep_strata=strata)
+        explicit = _rep_resolved_jkn(rep, rep_strata=strata, rscales=[0.5, 0.5, 0.5, 0.5, 0.0])
+        v_imp, _ = compute_replicate_if_variance(psi, implicit)
+        v_exp, _ = compute_replicate_if_variance(psi, explicit)
+        # Centre 4/3 over columns 0, 2, 3: 0.5 * (8/3)^2 + 0.5 * ((7/3)^2 + (1/3)^2) = 19/3.
+        assert v_imp == pytest.approx(19.0 / 3.0, rel=1e-14)
+        assert v_exp == pytest.approx(19.0 / 3.0, rel=1e-14)
+
+    def test_single_positive_scale_survivor_gives_zero_variance(self):
+        from diff_diff.survey import compute_replicate_if_variance
+
+        psi, rep = _identity_rep([2.0, 5.0, 9.0], dropped=(1,))
+        resolved = _rep_resolved_jkn(rep, rep_strata=[0, 0, 1])
+        v, n_valid = compute_replicate_if_variance(psi, resolved)
+        # The centre is the lone positive-scale replicate, and the singleton's factor is 0.
+        assert n_valid == 2
+        assert v == 0.0
+
+    def test_fewer_than_two_valid_replicates(self):
+        from diff_diff.survey import compute_replicate_if_variance
+
+        psi, rep = _identity_rep([2.0, 5.0, 9.0], dropped=(0, 1))
+        v, n_valid = compute_replicate_if_variance(
+            psi, _rep_resolved_jkn(rep, rep_strata=[0, 0, 1])
+        )
+        assert n_valid == 1
+        assert np.isnan(v)
+
+    @pytest.mark.parametrize(
+        "method,strata,rscales,mse",
+        [
+            ("JKn", [0, 0, 1, 1], None, False),  # no single-column stratum
+            ("JKn", [0, 0, 1, 2], None, True),  # mse=True centres on the full estimate
+            ("JK1", None, None, False),
+            ("BRR", None, None, False),
+            ("Fay", None, None, False),
+            ("SDR", None, None, False),
+            ("JK1", None, [0.75, 0.75, 0.0, 0.75], False),  # explicit JK1 scales
+        ],
+    )
+    def test_unchanged_outside_single_column_jkn(self, method, strata, rscales, mse):
+        import warnings
+
+        from diff_diff.survey import compute_replicate_if_variance
+
+        rng = np.random.default_rng(5)
+        psi = rng.normal(size=12)
+        rep = rng.uniform(0.5, 1.5, size=(12, 4))
+        resolved = _rep_resolved_jkn(rep, method, rep_strata=strata, rscales=rscales, mse=mse)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            v, _ = compute_replicate_if_variance(psi, resolved)
+        assert v == pytest.approx(_pre_fix_if_variance(psi, resolved), rel=1e-13)
+
+    def test_all_single_column_strata_fall_back_to_mean(self):
+        from diff_diff.survey import _replicate_center, compute_replicate_if_variance
+
+        psi, rep = _identity_rep([1.0, 4.0, 10.0])
+        resolved = _rep_resolved_jkn(rep, rep_strata=[0, 1, 2])
+        valid = np.ones(3, dtype=bool)
+        assert _replicate_center(psi, resolved, valid, 0.0) == pytest.approx(5.0)
+        v, _ = compute_replicate_if_variance(psi, resolved)
+        assert v == 0.0
+
+    def test_jkn_without_strata_still_raises(self):
+        from diff_diff.survey import compute_replicate_if_variance
+
+        psi, rep = _identity_rep([1.0, 4.0, 10.0])
+        with pytest.raises(ValueError, match="JKn requires replicate_strata"):
+            compute_replicate_if_variance(psi, _rep_resolved_jkn(rep, rep_strata=None))
+
+    @pytest.mark.parametrize("estimator", ["CallawaySantAnna", "SunAbraham", "ContinuousDiD"])
+    def test_estimators_implicit_equals_explicit(self, estimator):
+        import warnings
+
+        import diff_diff as dd
+
+        df = _jkn_probe_panel()
+        cols = ["r0", "r1", "r2"]
+        designs = [
+            SurveyDesign(
+                weights="w",
+                replicate_weights=cols,
+                replicate_method="JKn",
+                replicate_strata=[0, 0, 1],
+            ),
+            SurveyDesign(
+                weights="w",
+                replicate_weights=cols,
+                replicate_method="JKn",
+                replicate_strata=[0, 0, 1],
+                replicate_rscales=[0.5, 0.5, 0.0],
+            ),
+        ]
+        ses = []
+        for sd in designs:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                if estimator == "ContinuousDiD":
+                    res = dd.ContinuousDiD(treatment_type="discrete").fit(
+                        df,
+                        outcome="y",
+                        unit="unit",
+                        time="time",
+                        first_treat="first_treat",
+                        dose="dose",
+                        survey_design=sd,
+                    )
+                    ses.append(res.se)
+                else:
+                    res = getattr(dd, estimator)().fit(
+                        df,
+                        outcome="y",
+                        unit="unit",
+                        time="time",
+                        first_treat="first_treat",
+                        survey_design=sd,
+                    )
+                    ses.append(res.overall_se if hasattr(res, "overall_se") else res.se)
+        assert np.isfinite(ses[0]) and ses[0] > 0
+        assert ses[0] == pytest.approx(ses[1], rel=1e-12)
+        if estimator != "ContinuousDiD":
+            # Before the fix the implicit scales gave 0.3741 (IF route) / 0.3829 (refit route).
+            assert ses[0] == pytest.approx(0.3672, abs=5e-5)
+
+    @pytest.mark.parametrize("method", ["BRR", "Fay", "SDR"])
+    def test_fixed_scale_methods_ignore_custom_scales_for_centering(self, method):
+        """BRR/Fay/SDR warn that custom rscales are ignored, and ignore them for the centre too."""
+        from diff_diff.survey import (
+            compute_replicate_if_variance,
+            compute_replicate_refit_variance,
+            compute_replicate_vcov,
+        )
+
+        rng = np.random.default_rng(17)
+        n, R = 30, 4
+        X = np.column_stack([np.ones(n), rng.normal(size=n)])
+        y = X @ np.array([1.0, -1.0]) + rng.normal(size=n)
+        psi = rng.normal(size=n)
+        rep = rng.uniform(0.5, 1.5, size=(n, R))
+        fay = 0.3 if method == "Fay" else 0.0
+        default = _rep_resolved_jkn(rep, method)
+        default.fay_rho = fay
+        custom = _rep_resolved_jkn(rep, method, rscales=[1.0, 1.0, 1.0, 0.0])
+        custom.fay_rho = fay
+        coef = np.linalg.lstsq(X, y, rcond=None)[0]
+
+        def refit(w):
+            return np.array([np.sum(w * y) / np.sum(w)])
+
+        full = refit(np.ones(n))
+        v_def, _ = compute_replicate_if_variance(psi, default)
+        with pytest.warns(UserWarning, match="ignored"):
+            v_cus, _ = compute_replicate_if_variance(psi, custom)
+        assert v_cus == v_def
+        m_def, _ = compute_replicate_vcov(X, y, coef, default)
+        with pytest.warns(UserWarning, match="ignored"):
+            m_cus, _ = compute_replicate_vcov(X, y, coef, custom)
+        np.testing.assert_array_equal(m_cus, m_def)
+        r_def, _ = compute_replicate_refit_variance(refit, full, default)
+        with pytest.warns(UserWarning, match="ignored"):
+            r_cus, _ = compute_replicate_refit_variance(refit, full, custom)
+        np.testing.assert_array_equal(r_cus, r_def)
+
+    @pytest.mark.parametrize("estimator", ["CallawaySantAnna", "SunAbraham"])
+    def test_lone_positive_scale_survivor_gives_nan_inference(self, estimator):
+        """A dropped column leaves one positive-scale replicate beside a single-column
+        stratum: the variance is 0, so every inference field is NaN (as with the
+        equivalent explicit scales)."""
+        import warnings
+
+        import diff_diff as dd
+        from tests.conftest import assert_nan_inference
+
+        df = _jkn_probe_panel()
+        df["r1"] = 0.0  # replicate column 1 has no positive weight: dropped
+        sd = SurveyDesign(
+            weights="w",
+            replicate_weights=["r0", "r1", "r2"],
+            replicate_method="JKn",
+            replicate_strata=[0, 0, 1],
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            res = getattr(dd, estimator)().fit(
+                df,
+                outcome="y",
+                unit="unit",
+                time="time",
+                first_treat="first_treat",
+                survey_design=sd,
+            )
+        assert np.isfinite(res.overall_att if hasattr(res, "overall_att") else res.att)
+        se = res.overall_se if hasattr(res, "overall_se") else res.se
+        assert se == 0.0
+        assert_nan_inference(
+            {
+                "se": se,
+                "t_stat": res.overall_t_stat if hasattr(res, "overall_t_stat") else res.t_stat,
+                "p_value": res.overall_p_value if hasattr(res, "overall_p_value") else res.p_value,
+                "conf_int": (
+                    res.overall_conf_int if hasattr(res, "overall_conf_int") else res.conf_int
+                ),
+            }
+        )
+
+    @pytest.mark.parametrize(
+        "theta, expected",
+        [
+            # The zero-scale term alone would overflow when squared.
+            ([-1e153, 1e153, 1.5e154], 1e306),
+            # The unscaled partial sum (2e308) would overflow before the 0.5 factor.
+            ([-1e154, 1e154, 1.5e154], 1e308),
+        ],
+    )
+    @pytest.mark.parametrize("rscales", [None, [0.5, 0.5, 0.0]])
+    @pytest.mark.parametrize("route", ["if", "vcov", "refit"])
+    def test_zero_scale_term_is_never_squared(self, route, rscales, theta, expected):
+        """A zero-scale replicate far from the centre cannot overflow the variance
+        (0 * inf = NaN): its term is skipped, not squared then multiplied by 0."""
+        import warnings
+
+        from diff_diff.survey import (
+            compute_replicate_if_variance,
+            compute_replicate_refit_variance,
+            compute_replicate_vcov,
+        )
+
+        theta = np.array(theta)
+        # Column r weights units 2r and 2r+1, whose outcomes both equal theta_r.
+        y = np.repeat(theta, 2)
+        rep = np.zeros((6, 3))
+        for r in range(3):
+            rep[2 * r : 2 * r + 2, r] = 1.0
+        resolved = _rep_resolved_jkn(rep, rep_strata=[0, 0, 1], rscales=rscales)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")  # no overflow RuntimeWarning either
+            if route == "if":
+                v, n_valid = compute_replicate_if_variance(y / 2.0, resolved)
+            elif route == "vcov":
+                X = np.ones((6, 1))
+                m, n_valid = compute_replicate_vcov(X, y, np.array([0.0]), resolved)
+                v = float(m[0, 0])
+            else:
+                m, n_valid = compute_replicate_refit_variance(
+                    lambda w: np.array([np.sum(w * y) / np.sum(w)]), np.array([0.0]), resolved
+                )
+                v = float(m[0, 0])
+        # Centre 0 over the two positive-scale replicates: 0.5 * 2 * theta[1]^2.
+        assert n_valid == 3
+        assert v == pytest.approx(expected, rel=1e-12, abs=0.0)
+
+    @pytest.mark.parametrize(
+        "method, theta, strata, rscales, scale, expected",
+        [
+            # A positive-scale square overflows before its 0.5 factor.
+            ("JKn", [1.35, -0.45, -0.45, -0.45, 1.5], [0, 0, 1, 1, 2], None, None, 1.215e308),
+            (
+                "JKn",
+                [1.35, -0.45, -0.45, -0.45, 1.5],
+                [0, 0, 1, 1, 2],
+                [0.5, 0.5, 0.5, 0.5, 0.0],
+                None,
+                1.215e308,
+            ),
+            ("JKn", [1.5, -0.5, -0.5, -0.5, 0.75], [0, 0, 1, 1, 2], None, None, 1.5e308),
+            (
+                "JKn",
+                [1.5, -0.5, -0.5, -0.5, 0.75],
+                [0, 0, 1, 1, 2],
+                [0.5, 0.5, 0.5, 0.5, 0.0],
+                None,
+                1.5e308,
+            ),
+            # The sum (2e308) overflows before replicate_scale=0.5 brings it back.
+            ("JKn", [-1.0, 1.0, -1.0, 1.0, 1.5], [0, 0, 1, 1, 2], None, 0.5, 1e308),
+            (
+                "JKn",
+                [-1.0, 1.0, -1.0, 1.0, 1.5],
+                [0, 0, 1, 1, 2],
+                [0.5, 0.5, 0.5, 0.5, 0.0],
+                0.5,
+                1e308,
+            ),
+            # JK1, factor (R-1)/R = 0.5: sum 2.88e308 overflows before the factor.
+            ("JK1", [-1.2, 1.2], None, None, None, 1.44e308),
+            # BRR, factor 1/R = 0.5: same.
+            ("BRR", [-1.2, 1.2], None, None, None, 1.44e308),
+            # Normalised sum (2 * 1e308) overflows before the deviations are restored.
+            (
+                "JKn",
+                [-1e-155, 1e-155, -1e-155, 1e-155, 2e-155],
+                [0, 0, 1, 1, 2],
+                None,
+                1e308,
+                2e306,
+            ),
+            (
+                "JKn",
+                [-1e-155, 1e-155, -1e-155, 1e-155, 2e-155],
+                [0, 0, 1, 1, 2],
+                [0.5, 0.5, 0.5, 0.5, 0.0],
+                1e308,
+                2e306,
+            ),
+            # replicate_scale * rscales (2e308) overflows as a product.
+            ("JKn", [-1e-155, 1e-155, 2e-155], [0, 0, 1], [2.0, 2.0, 0.0], 1e308, 4e306),
+            # replicate_scale * rscales (1e-324) underflows to 0 as a product.
+            ("JKn", [-1e-144, 1e-144, 2e-144], [0, 0, 1], [1e-162, 1e-162, 0.0], 1e-162, 2e-304),
+        ],
+    )
+    @pytest.mark.parametrize("route", ["if", "vcov", "refit"])
+    def test_variance_does_not_overflow_when_representable(
+        self, route, method, theta, strata, rscales, scale, expected
+    ):
+        """Every method computes a representable variance (not within rounding of
+        the float64 limits) without overflow: the factors are applied before
+        squaring and columns are normalised first."""
+        import dataclasses
+        import warnings
+
+        from diff_diff.survey import (
+            compute_replicate_if_variance,
+            compute_replicate_refit_variance,
+            compute_replicate_vcov,
+        )
+
+        theta = np.asarray(theta) * 1e154
+        R = len(theta)
+        y = np.repeat(theta, 2)  # column r weights units 2r, 2r+1 (outcome theta_r)
+        rep = np.zeros((2 * R, R))
+        for r in range(R):
+            rep[2 * r : 2 * r + 2, r] = 1.0
+        resolved = _rep_resolved_jkn(rep, method=method, rep_strata=strata, rscales=rscales)
+        if scale is not None:
+            resolved = dataclasses.replace(resolved, replicate_scale=scale)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            if route == "if":
+                v, n_valid = compute_replicate_if_variance(y / 2.0, resolved)
+            elif route == "vcov":
+                m, n_valid = compute_replicate_vcov(
+                    np.ones((2 * R, 1)), y, np.array([0.0]), resolved
+                )
+                v = float(m[0, 0])
+            else:
+                m, n_valid = compute_replicate_refit_variance(
+                    lambda w: np.array([np.sum(w * y) / np.sum(w)]), np.array([0.0]), resolved
+                )
+                v = float(m[0, 0])
+        assert n_valid == R
+        assert v == pytest.approx(expected, rel=1e-12, abs=0.0)
