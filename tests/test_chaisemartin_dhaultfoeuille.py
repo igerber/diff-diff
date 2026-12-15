@@ -2485,10 +2485,13 @@ class TestCostBenefitDeltaEquation17:
 
         def panel(dose_b):
             rows = []
-            for g in range(30):
-                dose = 1 if g < 10 else (dose_b if g < 20 else 0)
+            for g in range(50):
                 for t in range(6):
-                    d = dose if t >= 3 else 0
+                    if g < 30:  # joiners (dose 1 or dose_b) and never-treated
+                        dose = 1 if g < 10 else (dose_b if g < 20 else 0)
+                        d = dose if t >= 3 else 0
+                    else:  # leavers 1 -> 0, and always-treated controls
+                        d = 0 if (g < 40 and t >= 3) else 1
                     rows.append((g, t, d, 0.3 * t + 1.5 * d + rng.standard_normal()))
             return pd.DataFrame(rows, columns=["group", "period", "treatment", "outcome"])
 
@@ -2499,16 +2502,24 @@ class TestCostBenefitDeltaEquation17:
                     twfe_diagnostic=False, n_bootstrap=ci_params.bootstrap(99), seed=1
                 ).fit(df_, L_max=2, trends_linear=True, **_DELTA_KW)
 
-        b = fit(panel(2)).bootstrap_results
+        directional = [
+            f"{side}_{f}" for side in ("joiners", "leavers") for f in ("se", "ci", "p_value")
+        ]
+        r = fit(panel(2))
+        b = r.bootstrap_results
         assert b.overall_target == "DID_M"
         assert_nan_inference(
             dict(se=b.overall_se, t_stat=np.nan, p_value=b.overall_p_value, conf_int=b.overall_ci)
         )
         assert b.bootstrap_distribution is None
-        assert b.joiners_se is None and b.leavers_se is None
+        assert all(getattr(b, f) is None for f in directional)
+        assert np.isfinite(r.event_study_effects[1]["se"])
         b = fit(panel(1)).bootstrap_results
         assert b.overall_target == "DID_M"
         assert np.isfinite(b.overall_se) and b.bootstrap_distribution is not None
+        assert np.isfinite(b.joiners_se) and np.isfinite(b.leavers_se)
+        assert np.all(np.isfinite(b.joiners_ci)) and np.all(np.isfinite(b.leavers_ci))
+        assert np.isfinite(b.joiners_p_value) and np.isfinite(b.leavers_p_value)
 
     def test_nonpositive_pooled_denominator_nans_headline_only(self):
         """Joiners 0 -> 1 -> -3 and leavers 1 -> 0 -> 0 in equal numbers:
