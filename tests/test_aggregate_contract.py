@@ -29,7 +29,13 @@ centring on the covariate path, cohorts without a pre-treatment period). The
 routine reproduced the original capture on the pre-correction tree before it
 rewrote anything, so the aggregation equivalence those arms certified still
 stands; see ``provenance.rebaselines`` in the fixture and
-``tests/fixtures/README.md``.
+``tests/fixtures/README.md``. The four ContinuousDiD analytic survey arms
+(``survey_tsl``, ``survey_zero_dose_drop``, ``replicate_healthy``,
+``replicate_dropped``) were likewise re-baselined by
+``tests/_recapture_v4_cdid_oracles.py`` after the estimator's analytical survey
+standard errors stopped applying the survey weights twice; only their inference
+leaves moved, and the routine reproduced the original capture on the pre-fix tree
+first.
 
 Since 4.0 the fit-time keywords are gone outright: ``fit(aggregate=...)`` /
 ``fit(balance_e=...)`` raise Python's native ``TypeError`` (pinned per
@@ -5083,6 +5089,20 @@ class TestContinuousAggregate:
         checked = _assert_analytic_inference_contract(es, alpha=plain.alpha)
         if arm in ("survey_tsl", "survey_zero_dose_drop", "replicate_healthy", "replicate_dropped"):
             assert checked > 0, arm  # finite survey df -> the identity leg ran
+            # Every non-reference horizon carries the fixture's scalar df (the
+            # shared helper checks only the finite entries).
+            want_df = float(_co_oracle(self._ORACLE_ARMS[arm])["event_study_df"])
+            ref = np.asarray(es.is_reference, dtype=bool)
+            df_rows = np.asarray(es.df, dtype=float)[~ref]
+            assert df_rows.size > 0 and np.all(df_rows == want_df), (arm, df_rows)
+            # The overall quintet of these arms was re-baselined with the
+            # event-study rows (provenance.rebaselines.ContinuousDiD); pin it too.
+            _assert_overall_matches_oracle(
+                plain,
+                _co_oracle(self._ORACLE_ARMS[arm])["overall"],
+                **ANALYTIC_TOL,
+                name=f"cont/{arm}",
+            )
         _frame_equal(es.to_dataframe(), plain.aggregate("event_study").to_dataframe())
         assert plain.event_study_effects is None
         if arm == "covariates":
