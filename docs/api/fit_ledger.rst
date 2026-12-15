@@ -124,10 +124,11 @@ What is not recorded
 - A ``fit`` defined as a classmethod or staticmethod on your own subclass.
 - On Python 3.9-3.11 (and wherever the ledger falls back to wrapping, see
   below): a bound method saved before the block (``f = est.fit``).
+- A fit started from code the ledger itself runs while recording a fit's
+  arguments (an object's ``get_params()`` or ``repr()``): it is part of the
+  fit being recorded.
 - On Python 3.12 and later: a fit started from a debugger or trace function
-  (for example evaluated at a ``pdb`` prompt), or from code the ledger itself
-  runs while recording an argument (that object's ``get_params()`` or
-  ``repr()``). A fit whose end is hidden from the ledger, as when you quit
+  (for example evaluated at a ``pdb`` prompt). A fit whose end is hidden from the ledger, as when you quit
   ``pdb`` at the return of a ``fit`` that raised, leaves no entry and counts
   as a recorder error.
 - Fits in a thread or context that does not inherit the ledger. The ledger
@@ -176,7 +177,8 @@ in every thread.
 Some classes are wrapped instead, as on older Pythons (below): a ``fit`` on
 your own subclass that is decorated, defined inside a function (a factory, or
 a class defined in a function or test) rather than in a class at module level,
-takes its receiver through ``*args`` (``def fit(*args, **kwargs)``), or is a
+takes its receiver through ``*args`` (``def fit(*args, **kwargs)``), is a
+function of another name assigned as ``fit`` (``fit = fit_impl``), or is a
 generator or coroutine. A ledger can tell such a ``fit`` apart from other
 functions only by wrapping it. Warnings raised directly in that ``fit`` are
 attributed to ``diff_diff/fit_ledger.py``; warnings from the library ``fit`` it

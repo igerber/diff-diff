@@ -368,8 +368,32 @@ def _to_json_params(estimator):
 # ---------------------------------------------------------------------------
 
 
+class _Nosy(dd.DifferenceInDifferences):
+    """Its get_params runs a fit, once, while the ledger records arguments."""
+
+    data: "pd.DataFrame | None" = None
+
+    def get_params(self, deep=True):
+        if type(self).data is not None:
+            data, type(self).data = type(self).data, None
+            dd.DifferenceInDifferences().fit(data, **DID)
+        return super().get_params(deep=deep)
+
+
 class TestInternalFitsExcluded:
     pytestmark = pytest.mark.usefixtures("mechanism")
+
+    def test_fit_from_get_params_during_the_snapshot_is_not_recorded(self, two_period):
+        class LocalNosy(_Nosy):
+            def fit(self, data, **kwargs):  # defined in a function: wrapped
+                return super().fit(data, **kwargs)
+
+        for cls in (_Nosy, LocalNosy):
+            with FitLedger() as ledger:
+                cls.data = two_period
+                cls().fit(two_period, **DID)
+            assert cls.data is None  # the inner fit ran
+            assert [e["class_name"] for e in ledger.entries] == [cls.__name__]
 
     def test_jackknife_refits_record_one_entry(self, staggered):
         with _quiet(), FitLedger() as ledger:
@@ -2836,21 +2860,6 @@ class TestMonitoring:
                 sys.settrace(None)
             dd.DifferenceInDifferences().fit(two_period, **DID)
         assert done and len(ledger) == 1
-
-    def test_fit_from_get_params_during_the_snapshot_is_not_recorded(self, two_period):
-        class Nosy(dd.DifferenceInDifferences):
-            data = None
-
-            def get_params(self, deep=True):
-                if type(self).data is not None:
-                    data, type(self).data = type(self).data, None
-                    dd.DifferenceInDifferences().fit(data, **DID)
-                return super().get_params(deep=deep)
-
-        with FitLedger() as ledger:
-            Nosy.data = two_period
-            Nosy().fit(two_period, **DID)
-        assert [e["class_name"] for e in ledger.entries] == ["Nosy"]
 
     # -- interruption and stranded entries ----------------------------------
 

@@ -826,25 +826,31 @@ def _record_call(
         marker.consumed = True
         source = marker.source
     pending: Optional[_Pending] = None
-    try:
-        pending = _Pending(ledger, estimator, source)
-        if call is None:
-            pending.recorder_errors.append(_error_text(bind_error))
-            pending.snapshot(estimator, None)
-        else:
-            pending.snapshot(estimator, call[1], call[2], call[3])
-    except Exception:  # noqa: BLE001
-        ledger._note_recorder_error()
+    # Busy from here: a fit run by user code the snapshot calls (get_params,
+    # repr) is part of this one and not recorded, as under monitoring, where
+    # no events are reported while a callback runs.
     mark = _BusyMark()
     token = _BUSY.set(mark)
+    started = False
     try:
+        try:
+            pending = _Pending(ledger, estimator, source)
+            if call is None:
+                pending.recorder_errors.append(_error_text(bind_error))
+                pending.snapshot(estimator, None)
+            else:
+                pending.snapshot(estimator, call[1], call[2], call[3])
+        except Exception:  # noqa: BLE001
+            ledger._note_recorder_error()
+        started = True
         result = original(*args, **kwargs)
     except BaseException as exc:
         # Includes KeyboardInterrupt: an attempt that did not finish is still
-        # an attempt.
+        # an attempt. One raised before fit started leaves no entry.
         mark.live = False
         _BUSY.reset(token)
-        _finish(ledger, marker, pending, None, exc)
+        if started:
+            _finish(ledger, marker, pending, None, exc)
         raise
     mark.live = False
     _BUSY.reset(token)
@@ -1815,9 +1821,10 @@ class FitLedger:
       staticmethod on your own subclass.
     - Where ``fit`` is wrapped (see below): a bound method captured before
       the block (``f = est.fit``).
+    - A fit started from code the ledger runs while recording a fit's
+      arguments (``get_params()``, ``repr()``): it is part of that fit.
     - Where ``fit`` is monitored: a fit started from a debugger or trace
-      function, or from code the ledger runs while recording an argument
-      (``get_params()``, ``repr()``). A fit whose end is hidden from the
+      function. A fit whose end is hidden from the
       ledger (quitting ``pdb`` at the return of a ``fit`` that raised)
       leaves no entry and counts as a recorder error.
     - A call that Python rejects before ``fit`` runs (a missing required
@@ -1864,8 +1871,9 @@ class FitLedger:
     (tool id 3, or 4), so warnings raised inside it are attributed as
     without a ledger and no notice is shown. A ``fit`` on your own subclass
     that is decorated, defined inside a function (a factory, a class defined
-    in a test), takes its receiver through ``*args``, or is a generator or
-    coroutine is wrapped instead, as is every ``fit`` when tool
+    in a test), takes its receiver through ``*args``, is a function of
+    another name assigned as ``fit``, or is a generator or coroutine is
+    wrapped instead, as is every ``fit`` when tool
     ids 3 and 4 are both taken. While monitoring is on, every exception that
     leaves a Python function costs about 0.1 microseconds more, in every
     thread.
