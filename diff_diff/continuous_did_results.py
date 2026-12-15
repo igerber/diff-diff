@@ -224,11 +224,8 @@ class ContinuousDiDResults(BaseResults, AggregationMixin):
     def __setstate__(self, state: Dict[str, Any]) -> None:
         """Migrate 3.x pickles written under the ``overall_*`` storage names.
 
-        The canonical quintet became the native fields at the 4.0 cut
-        (``docs/v4-design.md`` section 5; ``SyntheticDiDResults.__setstate__``
-        precedent): legacy keys are rewritten on load so the fields populate
-        under their canonical names and ``overall_*`` never reappear in
-        ``__dict__``.
+        Legacy keys are rewritten on load so the fields populate under their
+        canonical names and ``overall_*`` never reappear in ``__dict__``.
         """
         self.__dict__.update(migrate_renamed_state_keys(state, _LEGACY_OVERALL_ATT_QUINTET))
 
@@ -462,8 +459,7 @@ class ContinuousDiDResults(BaseResults, AggregationMixin):
             ``self.aggregate("event_study").to_dataframe()`` - with the pinned
             ``EVENT_STUDY_SCHEMA`` columns (``event_time, att, se, t_stat, p_value,
             conf_int_lower, conf_int_upper, cband_lower, cband_upper, n, df,
-            is_reference, estimand``), identical across estimators (4.0, ledger
-            row M-093).
+            is_reference, estimand``), identical across estimators.
             Analytical fits recompute the binarized event study from the
             retained kit; bootstrapped fits relay the fit-time percentile
             surface.

@@ -503,7 +503,7 @@ def validate_n_bootstrap(n_bootstrap: Any) -> None:
         raise ValueError(f"n_bootstrap must be a non-negative integer, got '{n_bootstrap}'")
 
 
-#: The shared ``cluster`` constructor-argument contract (4.0, [M-155]): a column
+#: The shared ``cluster`` constructor-argument contract: a column
 #: name, ``None`` (the estimator's default clustering - unit auto-cluster where
 #: one exists) or ``False`` (explicitly unclustered: the plain heteroskedasticity-
 #: robust sandwich on the estimators whose clustering is a choice, an accepted
@@ -515,10 +515,10 @@ def validate_cluster(cluster: object) -> ClusterArg:
     """Validate the shared ``cluster`` constructor parameter and return it unchanged.
 
     Accepted values: ``None`` (the estimator's default clustering), ``False``
-    (explicitly unclustered - the uniform 4.0 off-switch, [M-080]) or a column
+    (explicitly unclustered - the uniform off-switch) or a column
     name (``str``). Everything else - ``True``, numpy bools, integers or other
     non-``str`` column labels, lists - raises ``ValueError`` with one shared
-    message ([M-155]; DMLDiD's pre-4.0 ``str``-only rule generalized).
+    message.
 
     Adopted at ``__init__`` by every estimator exposing ``cluster`` except
     ``StackedDiD`` (own ``'unit'``/``'unit_subexp'`` vocabulary validator) and
@@ -553,8 +553,6 @@ def validate_pscore_trim(value: Any) -> float:
     1-element array. Accepted values must additionally satisfy
     ``1 - trim < 1`` in binary64: a sub-ulp positive trim would round the
     upper clip bound to exactly 1.0, disabling the guard like ``trim=0``.
-    (The removed StaggeredTripleDifference class kept its bare range check
-    through 3.x - construction-permissive, ledger M-013/M-144.)
     """
     if isinstance(value, bool) or not isinstance(value, (int, float, np.integer, np.floating)):
         raise ValueError(
@@ -679,8 +677,8 @@ def resolve_tail_df(
 
     The single implementation of the ``df_convention`` knob's fallback slot
     for the standalone estimators (SunAbraham aggregates, WooldridgeDiD OLS,
-    StackedDiD, ImputationDiD pretrends leads, LPDiD, SpilloverDiD (4.0,
-    [M-154])). Survey/replicate df
+    StackedDiD, ImputationDiD pretrends leads, LPDiD, SpilloverDiD).
+    Survey/replicate df
     and per-coefficient Bell-McCaffrey DOF keep precedence at the CALL SITE
     under every value — callers consult this helper only when no
     higher-precedence df applies. ``LinearRegression.get_inference`` and
@@ -1016,7 +1014,7 @@ def wild_bootstrap_se(
 
     ``cluster_k_adjustment`` (keyword-only, default 0) applies the signed
     K_reference count to BOTH the analytical CR1 SE and the bootstrap ``corr``
-    factor (see ``docs/methodology/variance-conventions.md`` D1/D2), keeping
+    factor, keeping
     ``se``, ``t_stat_original`` (= effect/se) and any returned
     ``bootstrap_distribution`` on the corrected scale. The constant cancels in
     the studentized statistic, so p-values are invariant and CI endpoints move
@@ -2873,7 +2871,7 @@ def compute_sdid_unit_weights_survey(
 ):
     """Survey-weighted SDID unit weights via two-pass weighted Frank-Wolfe.
 
-    Solves the weighted-FW objective (PR #352 §2.2)::
+    Solves the weighted-FW objective::
 
         min_{ω on simplex}
             Σ_t (Σ_i rw_control[i]·ω[i]·Y_pre_control[t,i] - Y_pre_treated_mean[t])²
@@ -3008,7 +3006,7 @@ def compute_time_weights_survey(
 ):
     """Survey-weighted SDID time weights via two-pass row-weighted FW.
 
-    Solves the WLS-style time-weight objective (PR #352 §2.2)::
+    Solves the WLS-style time-weight objective::
 
         min_{λ on simplex}
             Σ_u rw_control[u]·(Σ_t λ[t]·Y_u,pre-centered[t] - Y_u,post_mean-centered)²
@@ -3652,8 +3650,7 @@ def absorbed_fe_cr1_k_increment(
 ) -> int:
     """The clustered-CR1 ``k`` increment for absorbed fixed effects.
 
-    Implements the K_reference bracket (see ``docs/methodology/
-    variance-conventions.md`` defect D2)::
+    Implements the K_reference bracket::
 
         increment = (0 if has_intercept_col else 1)
                   + rank(all absorbed dims, incl. constant)
@@ -3665,14 +3662,15 @@ def absorbed_fe_cr1_k_increment(
     floor is load-bearing for the zero-nested-dim case: with no absorbed dim
     nested in the cluster the conditioning set is the shared constant alone
     (rank 1). Verified against Stata reghdfe 3.2.9 (via jwdid, ~1e-15) and
-    R fixest 0.14.2 (~1e-12); see the REGISTRY absorbed-FE notes.
+    R fixest 0.14.2 (~1e-12); see the absorbed-FE degrees-of-freedom Note in
+    the Methodology Registry, *TwoWayFixedEffects* section.
 
     Both rank terms inherit :func:`absorbed_fe_rank`'s dimensionality
     contract: exact (component-aware) for one and two dims; for THREE or
-    more dims the documented D3 ``sum(levels) - N + 1`` approximation
-    applies — exact for independent connected dims, an over-count for
-    duplicated/nested triples (REGISTRY absorbed-FE note; TODO.md N-way
-    row), so the increment is approximate on such designs.
+    more dims the documented ``sum(levels) - N + 1`` approximation
+    applies - exact for independent connected dims, an over-count for
+    duplicated/nested triples (see the same Registry Note), so the
+    increment is approximate on such designs.
     """
     if not group_vars:
         return 0

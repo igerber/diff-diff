@@ -1387,7 +1387,7 @@ class PowerAnalysis:
 
     The fully general serial-correlation-robust form (independent psi^B, psi^A,
     psi^X) is not implemented; see ``docs/methodology/REGISTRY.md``
-    ``## PowerAnalysis`` and the source audits under ``docs/methodology/papers/``.
+    ``## PowerAnalysis``.
 
     References
     ----------

@@ -81,15 +81,15 @@ class SpecificationResult:
     att: float
     se: float
     pvalue: float
-    #: Fitted confidence interval endpoints (round-21 review: plots must
-    #: render the fitted interval, not a normal-theory +/-1.96*SE).
+    #: Fitted confidence interval endpoints (plots render the fitted
+    #: interval, not a normal-theory +/-1.96*SE).
     conf_int: Optional[Tuple[float, float]] = None
 
     @property
     def is_significant(self) -> float:
         """1.0 / 0.0 for a decidable 5%-level test, NaN when the p-value
         is missing or non-finite (a failed specification must never
-        publish "not significant" - fix-wave WS10)."""
+        publish "not significant")."""
         if self.pvalue is None or not np.isfinite(self.pvalue):
             return float("nan")
         return float(self.pvalue < 0.05)
@@ -488,7 +488,7 @@ def robustness_pre_periods(
         distinct treated cohort is supported: the exclusion windows are
         defined relative to the earliest adoption, which would mislabel
         later cohorts' transformation samples (multi-cohort inputs raise
-        ValueError; see DEFERRED.md, cohort-relative exclusions).
+        ValueError; cohort-relative exclusions are not supported).
     rolling : str, default 'demean'
         Transformation method.
     estimation_method : str, default 'reg'
@@ -497,7 +497,7 @@ def robustness_pre_periods(
         Variance-covariance family.
     cluster : str, None or False, optional
         Cluster variable for standard errors.
-        ``False`` (4.0, M-080) is an accepted explicit no-op: the variance is
+        ``False`` is an accepted explicit no-op: the variance is
         unit-level by construction, so there is nothing to switch off. Column
         labels must be ``str``.
     controls : list of str, optional
@@ -747,7 +747,7 @@ def sensitivity_no_anticipation(
         distinct treated cohort is supported: the exclusion windows are
         defined relative to the earliest adoption, which would mislabel
         later cohorts' transformation samples (multi-cohort inputs raise
-        ValueError; see DEFERRED.md, cohort-relative exclusions).
+        ValueError; cohort-relative exclusions are not supported).
     exclude_periods : list of int, optional
         Number of pre-treatment periods to exclude in each test.
         Default is [1, 2, 3].
@@ -759,7 +759,7 @@ def sensitivity_no_anticipation(
         Variance-covariance family.
     cluster : str, None or False, optional
         Cluster variable for standard errors.
-        ``False`` (4.0, M-080) is an accepted explicit no-op: the variance is
+        ``False`` is an accepted explicit no-op: the variance is
         unit-level by construction, so there is nothing to switch off. Column
         labels must be ``str``.
     controls : list of str, optional

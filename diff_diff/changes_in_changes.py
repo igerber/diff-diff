@@ -11,11 +11,9 @@ two periods) with continuous outcomes:
   ``F_{Y^N,11}(y) = F_10(F_00^{-1}(F_01(y)))`` (Theorem 3.1, eq. 9); the ATT is
   the plug-in eq. (36) and quantile treatment effects follow eqs. (17)-(18).
 - ``ChangesInChanges(method="qdid")``: the quantile DiD comparison estimator
-  (Section 3.3); the standalone ``QDiD`` class was removed at the 4.0 cut
-  (ledger row M-015). The authors recommend CiC over QDiD (p. 447): QDiD's
-  justifying model is not
-  invariant to monotone rescaling of the outcome and places testable
-  restrictions on the data.
+  (Section 3.3). The authors recommend CiC over QDiD (p. 447): QDiD's
+  justifying model is not invariant to monotone rescaling of the outcome and
+  places testable restrictions on the data.
 
 Numerical conventions match the R ``qte`` package (v1.3.1, Callaway), the
 project's parity target, exactly:
@@ -27,7 +25,7 @@ project's parity target, exactly:
   paper's ``k^QDID`` transformation but a different finite-sample estimator
   (see the labeled Note in docs/methodology/REGISTRY.md).
 - Inference is bootstrap-only (the paper's analytical influence-function
-  variance is deferred): panel mode resamples units (both periods travel
+  variance is not implemented): panel mode resamples units (both periods travel
   together); repeated cross-section mode draws a single pooled row resample.
   SEs are SDs over replicates with symmetric normal-approximation intervals.
 - Covariates (``covariates=`` or trailing formula terms) port qte's ``xformla``
@@ -39,9 +37,8 @@ project's parity target, exactly:
   imputation integrated over the treated pre-period covariate distribution,
   and quantile regressions refit inside every bootstrap replicate.
 
-Scope (per docs/methodology/papers/athey-imbens-2006-review.md): 2x2 design,
-continuous outcomes, numeric covariates. Deferred and documented in the
-methodology registry: the full Melly-Santangelo (2015) covariate estimator
+Scope: 2x2 design, continuous outcomes, numeric covariates. Not implemented
+(documented in the Methodology Registry): the full Melly-Santangelo (2015) covariate estimator
 (monotonized integrated-indicator CDFs, treated-post covariate integration,
 exchangeable bootstrap), discrete-outcome bounds (Section 4), analytical
 standard errors (Theorems 5.1-5.7), multiple groups/periods (Section 6), and
@@ -1268,12 +1265,13 @@ class ChangesInChanges(BaseEstimator):
     level) BIAS the CiC estimator - unlike linear DiD, where they only
     complicate inference - and are not detectable in a 2x2 design (Athey &
     Imbens 2006, p. 476). With more than two groups/periods they are testable
-    (Theorem 6.4), but that extension is deferred.
+    (Theorem 6.4), but this estimator supports only the 2x2 design, so the
+    test is not available.
 
     The full Melly-Santangelo (2015) covariate estimator (monotonized
     integrated-indicator CDFs, treated-post covariate integration,
     exchangeable bootstrap), discrete-outcome bounds, and analytical standard
-    errors remain deferred and documented in docs/methodology/REGISTRY.md.
+    errors are not implemented (see the Methodology Registry).
     """
 
     def __init__(

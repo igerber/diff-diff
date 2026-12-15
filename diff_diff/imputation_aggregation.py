@@ -1,24 +1,22 @@
 """Aggregation + Theorem-3 variance engine for the BJS imputation estimator.
 
-Extracted verbatim from ``diff_diff/imputation.py`` for the M-021/M-118
-post-fit ``aggregate()`` migration: ``diff_diff/imputation.py`` imports
-``imputation_results.py`` (and ``imputation_bootstrap.py`` imports it too),
-so the results module can import neither -- the shared machinery lives here,
-an import-leaf module both sides can reach (the
-``efficient_did_aggregation.py`` precedent).
+Shared by the estimator and the post-fit ``aggregate()`` path:
+``diff_diff/imputation.py`` imports ``imputation_results.py`` (and
+``imputation_bootstrap.py`` imports it too), so the results module can import
+neither -- the shared machinery lives here, an import-leaf module both sides
+can reach.
 
 Contents:
 
-- module helpers ``_compute_target_weights`` (lifted from
-  ``imputation_bootstrap.py`` -- the bootstrap module re-imports it; moving
-  it here keeps the module graph acyclic), ``_UntreatedProjection``,
+- module helpers ``_compute_target_weights`` (``imputation_bootstrap.py``
+  re-imports it; hosting it here keeps the module graph acyclic), ``_UntreatedProjection``,
   ``_LSMRUnconvergedError`` and ``_lsmr_minnorm_normal_solve``;
 - :class:`_ImputationAggregationMixin` -- the event-study / group
   aggregators, the Theorem-3 conservative-variance stack they recompute
   through, the pretrends lead regression, and the replicate-weight
-  inference override replay. Inherited by ``ImputationDiD`` (fit-time
-  behavior byte-identical) and hosted post-fit by the throwaway
-  ``_ImputationKitAggregator`` (``imputation_results.py``).
+  inference override replay. Inherited by ``ImputationDiD`` and hosted
+  post-fit by the throwaway ``_ImputationKitAggregator``
+  (``imputation_results.py``).
 """
 
 import warnings

@@ -12,12 +12,12 @@ assumptions. The remaining staggered estimators in the library
 (``CallawaySantAnna``, ``SunAbraham``, ``ImputationDiD``, ``TwoStageDiD``,
 ``EfficientDiD``, ``WooldridgeDiD``) assume treatment is absorbing.
 
-Phase 1 ships the contemporaneous-switch case ``DID_M`` (= ``DID_1`` at
-horizon ``l = 1`` of the dynamic companion paper). Phases 2 and 3 add
-dynamic horizons and covariates respectively, on the *same* class — see
-``ROADMAP.md`` for the full progression. The forward-compatibility
-parameters in :meth:`ChaisemartinDHaultfoeuille.fit` raise
-``NotImplementedError`` with phase pointers until later phases land.
+The default fit (``L_max=None``) computes the contemporaneous-switch
+``DID_M`` of the AER 2020 paper. ``L_max`` adds the dynamic ``DID_l``
+event study of the companion paper and ``covariates`` the covariate
+adjustment, on the *same* class. ``DID_M`` uses period-based stable
+controls, so it can differ from the dynamic ``DID_1`` on mixed-direction
+panels. Options that are not supported raise ``NotImplementedError``.
 
 References
 ----------
@@ -385,10 +385,11 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
     joiner/leaver (``DID_+`` / ``DID_-``) decomposition (``LPDiD`` and ``TROP``
     also support non-absorbing treatment under stronger assumptions; see their
     ``non_absorbing`` parameters). Computes the contemporaneous-switch DiD ``DID_M`` from the
-    AER 2020 paper (equivalently ``DID_1`` at horizon ``l = 1`` of the
-    dynamic companion paper, NBER WP 29873) plus the full multi-horizon
-    event study ``DID_l`` for ``l = 1..L_max`` via the ``L_max`` parameter
-    on :meth:`fit`.
+    AER 2020 paper plus the full multi-horizon event study ``DID_l`` of the
+    dynamic companion paper (NBER WP 29873) for ``l = 1..L_max`` via the
+    ``L_max`` parameter on :meth:`fit`. ``DID_M`` uses period-based stable
+    controls, so it can differ from the dynamic ``DID_1`` on
+    mixed-direction panels.
 
     Supported:
 
@@ -429,7 +430,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
     alpha : float, default=0.05
         Significance level for confidence intervals.
     cluster : str, None or False, optional, default=None
-        ``None`` (the default) and ``False`` (4.0, M-080: an accepted explicit
+        ``None`` (the default) and ``False`` (an accepted explicit
         no-op - the variance is group-level by construction) both select the
         default path. User-specified clustering via this kwarg is not
         supported — a column name raises ``NotImplementedError`` at
@@ -451,7 +452,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         REGISTRY.md ``ChaisemartinDHaultfoeuille`` Notes on cluster
         contract and survey + bootstrap for the full matrix. Custom
         user-specified clustering at a coarser or finer level than the
-        group is a planned extension.
+        group is not supported.
     n_bootstrap : int, default=0
         Number of multiplier-bootstrap iterations. ``0`` (default) uses
         only the analytical SE. Set to ``999`` or higher for stable
@@ -560,9 +561,8 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         and per-path point estimates match exactly on the one-
         observation-per-``(g, t)`` regime; on multi-observation-per-
         cell panels the existing DID^X cell-weighting deviation from
-        R applies (see ``docs/methodology/REGISTRY.md`` "Note (Phase
-        3 DID^X covariate adjustment)"; independent of the by_path
-        lift). On multi-baseline switcher panels, point estimates can
+        R applies (see the DID^X covariate adjustment Note in
+        the Methodology Registry, *ChaisemartinDHaultfoeuille* section; independent of ``by_path``). On multi-baseline switcher panels, point estimates can
         diverge — a ``UserWarning`` is emitted at fit-time when this
         configuration is detected. SE inherits the cross-path cohort-
         sharing deviation from R documented for ``path_effects``.
@@ -650,8 +650,8 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         inference WITHIN a single path across horizons; they do NOT
         provide simultaneous coverage across paths. Python-only
         library extension; R ``did_multiplegt_dyn`` provides no joint
-        bands at any surface. See REGISTRY.md ``Note (Phase 3 by_path
-        per-path joint sup-t bands)``.
+        bands at any surface. See the ``by_path`` per-path joint sup-t
+        bands Note in the Methodology Registry, *ChaisemartinDHaultfoeuille* section.
 
         SE convention: per-path IF parallels the joiners / leavers
         construction — the switcher-side contribution is zeroed for
@@ -732,10 +732,19 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
 
     Notes
     -----
-    The analytical CI is **conservative** under Assumption 8 (independent
-    groups) of the dynamic companion paper, and exact only under iid
-    sampling. This is documented as a deliberate deviation from "default
-    nominal coverage" in ``REGISTRY.md``.
+    For each dynamic horizon ``DID_l`` of a fit without covariates, trends
+    or a survey design, Theorem 1 of the dynamic companion paper
+    (Assumptions 3, 4 and 8-10, with the number of switchers at the horizon
+    growing) gives an analytical CI whose coverage is asymptotically at
+    least nominal, and asymptotically exact with iid groups. CIs from the
+    covariate, trend and survey extensions are not covered by that
+    statement. The ``DID_M`` CI applies the dynamic paper's plug-in
+    variance at the first horizon, a library extension: the 2020 paper's
+    own plug-in variance and its coverage result (Theorem S6) are for a
+    different estimator of the variance (see the coverage Note in the
+    Methodology Registry). Neither statement covers the ``L_max >= 2``
+    headline ``delta``, whose SE omits the covariance between horizons and
+    can be too small.
 
     Examples
     --------
@@ -935,7 +944,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             Treatment must be constant within each ``(unit, time)`` cell
             after aggregation; ``ValueError`` is raised if any cell has
             fractional treatment after grouping (within-cell-varying
-            treatment indicates a fuzzy design not supported in Phase 1).
+            treatment indicates a fuzzy design, which is not supported).
         time : str
             Time period column name. Must be sortable.
         treatment : str
@@ -948,7 +957,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             for ``l = 1, ..., L_max`` using the per-group building block
             from Equation 3 of the dynamic companion paper. When
             ``None`` (default), only the ``l = 1`` contemporaneous-
-            switch estimator ``DID_M`` is computed (Phase 1 behavior).
+            switch estimator ``DID_M`` is computed.
             Must be a positive integer not exceeding the number of
             post-baseline periods in the panel.
         covariates : list of str, optional
@@ -3608,8 +3617,9 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 # distributions if available (delta = sum w_l * DID_l, so
                 # delta_b = sum w_l * DID_l_b for each bootstrap rep).
                 # Delta-method SE: Var(delta) = sum w_l^2 * Var(DID_l)
-                # (treating horizons as independent, conservative under
-                # Assumption 8). Works on both analytical and bootstrap
+                # (treating horizons as independent; this omits the
+                # cross-horizon covariance and can understate the SE).
+                # Works on both analytical and bootstrap
                 # SEs since event_study_effects[l]["se"] holds whichever
                 # was propagated.
                 # Require ALL positively-weighted horizons to have finite
@@ -7395,8 +7405,10 @@ def _compute_cost_benefit_delta(
     """
     Compute the cost-benefit aggregate ``delta`` from Section 3.3, Lemma 4.
 
-    ``delta = sum_l w_l * DID_l`` where
-    ``w_l = N_l / sum_{g,l'} |D_{g,F_g-1+l'} - D_{g,1}|``.
+    ``delta = sum_l w_l * DID_l`` where ``w_l = dose_l / sum_{l'} dose_{l'}``
+    and ``dose_l = sum_{g eligible at l} |D_{g,F_g-1+l} - D_{g,1}|``. This
+    equals Equation 17 only when every switcher's increment is 1 at every
+    horizon (sustained binary adoption).
 
     When leavers are present (Assumption 7 violated), also computes
     ``delta_joiners`` and ``delta_leavers`` separately.

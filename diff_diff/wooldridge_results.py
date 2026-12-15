@@ -169,9 +169,9 @@ class WooldridgeDiDResults(BaseResults):
     Populated at fit time from the analysis sample; used by
     ``aggregate(weights="cohort_share")`` (paper Section 7) to compute
     the simple-overall cohort-share weights ``ω̂_g`` and event-time
-    weights ``ω̂_{ge}``. Empty dict on fits that pre-date the PR-B
-    cohort-share surface (no information loss — ``weights="cell"`` is
-    unaffected)."""
+    weights ``ω̂_{ge}``. Empty dict on results pickled before the
+    cohort-share surface existed (no information loss - ``weights="cell"``
+    is unaffected)."""
     _cohort_units_dropped: Dict[Any, int] = field(default_factory=dict, repr=False)
     """Units an ESTIMATED cohort lost to comparison-support filtering, by
     cohort. Non-empty only on UNBALANCED panels where some unit is observed
@@ -207,21 +207,21 @@ class WooldridgeDiDResults(BaseResults):
     ``group_time_effects`` to its column index in ``X_red``. Storing reduced
     artifacts avoids the singular full-design bread that
     ``_compute_cr2_bm_contrast_dof`` would otherwise reject."""
+    # Renamed from ``_df_one_way`` in 3.9 (pickle migration in ``__setstate__``);
+    # the old field covered classical/hc2 only.
     _df_analytic_fallback: Optional[float] = field(default=None, repr=False)
     """The RESOLVED analytical fallback df the fit's non-BM ``safe_inference``
     calls actually used (survey design df on surveyed fits; otherwise the
-    ``df_convention``-resolved value — ``G − 1`` under the 4.0 default
+    ``df_convention``-resolved value — ``G − 1`` under the default
     "cluster", the residual df under "residual", None under "normal";
     ``df_inf`` on GLM fits, whose
     inference is knob-independent). ``aggregate()`` reads it so post-fit
     re-aggregation reproduces fit-time inference on every OLS arm — it
     stays LIVE on bootstrap fits, whose per-cell inference remains
-    analytical (only the overall p/CI are percentile-overridden).
-    Renamed from ``_df_one_way`` in 3.9 (pickle migration in
-    ``__setstate__``); the old field covered classical/hc2 only."""
+    analytical (only the overall p/CI are percentile-overridden)."""
     df_convention: Optional[str] = None
     """The estimator's ``df_convention`` configuration echoed onto the
-    results ("residual" | "cluster" | "normal"; added 3.9). Governs the OLS
+    results ("residual" | "cluster" | "normal"). Governs the OLS
     analytical arms only; GLM inference is knob-independent."""
     unsupported_period_action: str = "drop"
     """Fit-time comparison-support period policy (``"drop"`` or ``"error"``).
@@ -237,19 +237,17 @@ class WooldridgeDiDResults(BaseResults):
         """Restore pickled state, migrating renamed/added stored fields.
 
         Unpickling bypasses ``__init__``/``__post_init__`` (the
-        ``BaseResults`` pickle-migration contract; SyntheticDiDResults
-        precedent). A pickle written before 3.9 stores ``_df_one_way``
-        (classical/hc2-only residual df) instead of
+        ``BaseResults`` pickle-migration contract). A pickle written before
+        3.9 stores ``_df_one_way`` (classical/hc2-only residual df) instead of
         ``_df_analytic_fallback`` — carry the old value over so post-fit
         ``aggregate()`` on a legacy result reproduces its fit-time
         classical/hc2 inference (legacy hc1 pickles carried None there,
         which restores the pre-3.9 normal-theory aggregation for them).
         A missing ``df_convention`` (added 3.9) is backfilled as ``"residual"``
-        - the convention every pre-3.9 fit ran under (NOT the 4.0 default).
+        - the convention every pre-3.9 fit ran under (NOT the current default).
         Missing ``unsupported_period_action`` defaults to ``"drop"``.
-        Pickles written before the 4.0 storage flip (``docs/v4-design.md``
-        section 5) carry the simple aggregate under the legacy 3.x storage
-        keys; the keys are rewritten to the canonical quintet BEFORE the
+        Pickles written by 3.x carry the simple aggregate under the legacy
+        storage keys; the keys are rewritten to the canonical quintet BEFORE the
         update (key renames first, default backfills after).
         """
         state = migrate_renamed_state_keys(state, LEGACY_OVERALL_QUINTET)
@@ -302,8 +300,8 @@ class WooldridgeDiDResults(BaseResults):
         conf_int) uses Bell-McCaffrey Satterthwaite contrast-specific DOFs
         rather than the survey/None default. The BM DOFs are computed lazily
         from ``_bm_artifacts`` via ``_compute_cr2_bm_contrast_dof`` and
-        fail-closed (NaN inference) when the helper raises or returns NaN —
-        per ``feedback_bm_contrast_dof_fail_closed``. The contrast column
+        fail-closed (NaN inference) when the helper raises or returns NaN.
+        The contrast column
         is rebuilt under the active ``weights`` scheme so the BM DOF
         reflects the actual weighting used by ATT + SE.
         """
@@ -828,8 +826,7 @@ class WooldridgeDiDResults(BaseResults):
             ``build_event_study_surface(self).to_dataframe()`` - with the pinned
             ``EVENT_STUDY_SCHEMA`` columns (``event_time, att, se, t_stat, p_value,
             conf_int_lower, conf_int_upper, cband_lower, cband_upper, n, df,
-            is_reference, estimand``), identical across estimators (4.0, ledger
-            row M-093).
+            is_reference, estimand``), identical across estimators.
             Two fit-configuration columns follow the schema: ``cohort_trends``
             and ``aggregation_weights`` (the weighting scheme of the stored
             event-study aggregation). The event-study aggregation is computed

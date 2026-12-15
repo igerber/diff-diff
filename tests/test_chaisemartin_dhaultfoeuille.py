@@ -8,6 +8,7 @@ plumbing, and the results dataclass round-trip. Methodology validation
 against R) lives in ``test_methodology_chaisemartin_dhaultfoeuille.py``.
 """
 
+import dataclasses
 import json
 import warnings
 from pathlib import Path
@@ -21,6 +22,7 @@ from diff_diff import (
     ChaisemartinDHaultfoeuille,
     ChaisemartinDHaultfoeuilleResults,
     DCDHBootstrapResults,
+    SurveyDesign,
     twowayfeweights,
 )
 from diff_diff.prep import generate_reversible_did_data
@@ -1189,7 +1191,7 @@ class TestBootstrap:
         # the analytical-CI conservativeness note (which only applies
         # when n_bootstrap=0). This pins the P2 fix from Round 11.
         assert "multiplier-bootstrap percentile inference" in summary_text
-        assert "analytical CI is conservative" not in summary_text
+        assert "Note: analytical CI" not in summary_text
         df_overall = results.to_dataframe(level="overall")
         assert df_overall.iloc[0]["p_value"] == pytest.approx(br.overall_p_value)
         assert df_overall.iloc[0]["conf_int_lower"] == pytest.approx(br.overall_ci[0])
@@ -1237,8 +1239,8 @@ class TestResultsDataclass:
         assert "DID_M" in out
         assert "DID_+" in out
         assert "DID_-" in out
-        # Analytical mode (n_bootstrap=0) shows the conservative-CI note
-        assert "analytical CI is conservative" in out
+        # Analytical mode (n_bootstrap=0) shows the analytical-CI note
+        assert "Note: analytical CI" in out and "scope of its coverage" in out
         assert "multiplier-bootstrap" not in out
 
     def test_print_summary(self, results, capsys):
@@ -1847,6 +1849,131 @@ class TestMultiHorizon:
         assert df_jl[df_jl["estimand"] == "DID_1"].iloc[0]["n_obs"] > 0
         assert not df_jl[df_jl["estimand"] == "DID_+"].iloc[0]["available"]
         assert not df_jl[df_jl["estimand"] == "DID_-"].iloc[0]["available"]
+
+    def test_delta_headline_summary_states_covariance_caveat(self, ci_params):
+        """With the L_max >= 2 delta headline, the summary note says the
+        delta SE omits cross-horizon covariance (analytical and bootstrap)
+        and makes no coverage claim. DID_1 and DID_M headlines point to the
+        Registry for the variance method and coverage scope without citing a theorem (which
+        would not hold for covariate, trend or survey fits), survey fits
+        name the survey-design variance, and a headline without finite CI
+        endpoints (trends_linear, or NaN endpoints) prints no coverage
+        note."""
+        data = generate_reversible_did_data(
+            n_groups=50, n_periods=8, pattern="single_switch", seed=7
+        )
+        est = ChaisemartinDHaultfoeuille(placebo=False, twfe_diagnostic=False)
+        est_boot = ChaisemartinDHaultfoeuille(
+            placebo=False, twfe_diagnostic=False, n_bootstrap=ci_params.bootstrap(49), seed=3
+        )
+        kwargs = dict(outcome="outcome", unit="group", time="period", treatment="treatment")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            r_delta = est.fit(data, L_max=2, **kwargs)
+            r_delta_boot = est_boot.fit(data, L_max=2, **kwargs)
+            r_did1 = est.fit(data, L_max=1, **kwargs)
+            r_didm = est.fit(data, **kwargs)
+            r_trends = est.fit(data, L_max=2, trends_linear=True, **kwargs)
+            r_trends1 = est.fit(data, L_max=1, trends_linear=True, **kwargs)
+            rng = np.random.default_rng(5)
+            data_x = data.assign(X1=rng.normal(size=len(data)), pw=1.0 + (data["group"] % 3))
+            r_cov = est.fit(data_x, L_max=1, covariates=["X1"], **kwargs)
+            r_svy = est.fit(data_x, L_max=1, survey_design=SurveyDesign(weights="pw"), **kwargs)
+            r_svy_m = est.fit(data_x, survey_design=SurveyDesign(weights="pw"), **kwargs)
+        assert r_delta.cost_benefit_delta is not None
+        for r in (r_delta, r_delta_boot):
+            s = r.summary()
+            assert "omits" in s and "cross-horizon" in s
+            assert "conservative" not in s
+            assert "normal-theory" not in s
+        assert "are analytical" in r_delta_boot.summary()
+        for r in (r_did1, r_didm, r_trends1, r_cov):
+            assert np.isfinite(r.se) and np.all(np.isfinite(r.conf_int))
+            s = r.summary()
+            assert "Note: analytical CI" in s and "scope of its coverage" in s
+            assert "Theorem" not in s and "conservative" not in s
+            assert "cross-horizon" not in s and "survey-design" not in s
+        for r in (r_svy, r_svy_m):
+            assert r.survey_metadata is not None
+            assert np.isfinite(r.se) and np.all(np.isfinite(r.conf_int))
+            s = r.summary()
+            assert "Note: analytical CI" in s and "survey-design variance" in s
+            assert "Theorem" not in s and "conservative" not in s
+        assert np.isnan(r_trends.att) and r_trends.cost_benefit_delta is None
+        s_trends = r_trends.summary()
+        assert "Note: analytical CI" not in s_trends
+        assert "cross-horizon" not in s_trends
+        # A finite SE with NaN CI endpoints makes no coverage claim.
+        r_nan_ci = dataclasses.replace(r_did1, conf_int=(np.nan, np.nan))
+        assert np.isfinite(r_nan_ci.se)
+        assert "Note: analytical CI" not in r_nan_ci.summary()
+
+    def test_delta_footer_omitted_without_headline_interval(self, ci_params):
+        """A finite delta with NaN headline inference (horizon 2 has no
+        influence-function variation) prints no delta note, analytical or
+        bootstrap: the note describes an interval that does not exist."""
+        rows = []
+        for g in range(4):
+            for t in (1, 2, 3):
+                treated = g < 2 and t >= 2
+                y = {(0, 2): 2.0, (1, 2): 4.0}.get((g, t), 0.0)
+                rows.append(dict(group=g, period=t, treatment=int(treated), outcome=y))
+        data = pd.DataFrame(rows)
+        kwargs = dict(outcome="outcome", unit="group", time="period", treatment="treatment")
+        for n_boot in (0, ci_params.bootstrap(49)):
+            est = ChaisemartinDHaultfoeuille(
+                placebo=False, twfe_diagnostic=False, n_bootstrap=n_boot, seed=1
+            )
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                r = est.fit(data, L_max=2, **kwargs)
+            assert r.cost_benefit_delta is not None
+            assert r.att == pytest.approx(1.5)
+            assert np.isnan(r.se) and np.all(np.isnan(r.conf_int))
+            s = r.summary()
+            assert "cross-horizon" not in s and "too narrow" not in s
+            assert "are analytical" not in s and "Note: analytical CI" not in s
+
+    def test_delta_weights_returning_groups_by_current_dose(self):
+        """Pins the documented deviation from Equation 17 (Registry
+        cost-benefit Note, tracked in TODO.md): a group back at baseline
+        adds no dose to the horizon weight while its effect stays in DID_l.
+        Equal numbers of 0 -> 1 -> 0 and 0 -> 1 -> 1 groups give horizon
+        weights 2/3 and 1/3."""
+        rng = np.random.default_rng(0)
+        rows = []
+        for g in range(60):
+            kind = "rev" if g < 20 else ("sus" if g < 40 else "ctl")
+            for t in range(1, 7):
+                d = int((kind == "rev" and t == 3) or (kind == "sus" and t >= 3))
+                eff = 0.0
+                if kind != "ctl" and t == 3:
+                    eff = 3.0
+                elif kind == "rev" and t == 4:
+                    eff = 4.0
+                elif kind == "sus" and t == 4:
+                    eff = 6.0
+                y = 0.1 * g + 0.5 * t + eff + rng.normal(0, 0.01)
+                rows.append(dict(group=g, period=t, treatment=d, outcome=y))
+        est = ChaisemartinDHaultfoeuille(
+            placebo=False, twfe_diagnostic=False, drop_larger_lower=False
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            r = est.fit(
+                pd.DataFrame(rows),
+                outcome="outcome",
+                unit="group",
+                time="period",
+                treatment="treatment",
+                L_max=2,
+            )
+        weights = r.cost_benefit_delta["weights"]
+        assert weights[1] == pytest.approx(2 / 3)
+        assert weights[2] == pytest.approx(1 / 3)
+        # Both paths enter DID_2: (4 + 6) / 2.
+        assert r.event_study_effects[2]["effect"] == pytest.approx(5.0, abs=0.05)
+        assert r.att == pytest.approx(2 / 3 * 3.0 + 1 / 3 * 5.0, abs=0.05)
 
     def test_L_max_1_bootstrap_results_overall_synced(self, data, ci_params):
         """bootstrap_results.overall_* must match event_study horizon 1,

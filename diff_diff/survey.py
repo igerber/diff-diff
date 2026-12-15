@@ -775,8 +775,7 @@ def make_pweight_design(weights: np.ndarray) -> "ResolvedSurveyDesign":
     each observation as its own PSU and no strata/FPC, so PSU-level
     multiplier-bootstrap kernels reduce bit-exactly to per-observation
     Mammen draws while sharing the survey-aware code path with full PSU /
-    strata / FPC designs (mirrors the PR #363 synthetic-trivial-resolved
-    pattern).
+    strata / FPC designs.
 
     Parameters
     ----------
@@ -786,9 +785,8 @@ def make_pweight_design(weights: np.ndarray) -> "ResolvedSurveyDesign":
         raise ``ValueError`` at the front door. Caller is responsible for
         any non-negativity / per-unit-constancy validation. Typical usage
         is positional (``make_pweight_design(arr)``); the parameter name
-        ``weights`` collides linguistically with the (removed, 3.7.x)
-        ``weights=`` kwarg the HAD surfaces once carried, so prefer the
-        positional form.
+        ``weights`` reads like a ``weights=`` keyword, which the HAD
+        surfaces do not accept, so prefer the positional form.
 
     Returns
     -------
@@ -801,9 +799,9 @@ def make_pweight_design(weights: np.ndarray) -> "ResolvedSurveyDesign":
     Raises
     ------
     ValueError
-        If ``weights`` is not 1-D (PR #376 R3 P1: catches scalar / 0-D /
-        column-vector inputs with a clear front-door message instead of
-        bubbling a low-level numpy or dataclass exception).
+        If ``weights`` is not 1-D (scalar, 0-D, and column-vector inputs
+        get a clear front-door message instead of a low-level numpy or
+        dataclass exception).
     """
     w = np.asarray(weights, dtype=np.float64)
     if w.ndim != 1:

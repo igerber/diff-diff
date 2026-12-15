@@ -875,11 +875,11 @@ class WooldridgeDiD(BaseEstimator):
         emitted -- including all cells would make each cohort dummy collinear
         with the sum of its own indicators -- so treated units' pre-treatment
         rows ARE part of the identifying comparison there, exactly as under
-        ``"not_yet_treated"``.  This asymmetry is pre-existing and structural;
-        see the REGISTRY note.  Note that ``n_control_units`` counts
+        ``"not_yet_treated"``.  This asymmetry is structural; see the REGISTRY
+        note.  Note that ``n_control_units`` counts
         never-treated UNITS on this setting regardless of method, so on the
         nonlinear paths it under-reports the rows actually doing the
-        comparison (tracked in ``TODO.md``).
+        comparison.
     anticipation : int
         Number of periods before treatment onset to include as treatment cells
         (anticipation effects).  0 means no anticipation.  Must be a
@@ -892,8 +892,8 @@ class WooldridgeDiD(BaseEstimator):
         Significance level for confidence intervals.
     cluster : str, None or False
         Column name to use for cluster-robust SEs.  Defaults to the ``unit``
-        identifier passed to ``fit()``. ``False`` (4.0, M-080) switches the
-        clustering off explicitly: the plain heteroskedasticity-robust
+        identifier passed to ``fit()``. ``False`` switches the clustering off
+        explicitly: the plain heteroskedasticity-robust
         sandwich on the OLS arms (within-transform hc1 carries the
         absorbed-FE full-K rescale; residual-df t inference) and the plain
         QMLE sandwich on the logit/poisson arms; rejected with
@@ -910,8 +910,8 @@ class WooldridgeDiD(BaseEstimator):
         How to handle rank-deficient design matrices.
     vcov_type : {"classical", "hc1", "hc2", "hc2_bm", "conley"}, default "hc1"
         Variance-covariance family for the analytical sandwich, OLS path only.
-        ``hc1`` (default) preserves the prior bit-equal CR1 Liang-Zeger
-        cluster-robust behavior via the within-transform path. ``hc2_bm``
+        ``hc1`` (default) is the CR1 Liang-Zeger cluster-robust sandwich via
+        the within-transform path. ``hc2_bm``
         auto-routes to a full-dummy saturated design (intercept + treatment
         cells + unit dummies + time dummies) — FWL preserves cohort coefficients
         but NOT the hat matrix, so HC2 leverage and Bell-McCaffrey Satterthwaite
@@ -935,7 +935,7 @@ class WooldridgeDiD(BaseEstimator):
         ``method`` in ``{"logit","poisson"}`` + ``vcov_type != "hc1"`` is
         REJECTED at ``__init__``: the GLM QMLE sandwich path uses pseudo-
         residuals, and CR2-BM composition with QMLE on canonical-link pseudo-
-        residuals needs derivation + R parity (tracked in DEFERRED.md). Survey
+        residuals is not supported. Survey
         designs combined with ``vcov_type != "hc1"`` raise
         ``NotImplementedError`` at ``fit()`` because the survey TSL / replicate-
         refit variance overrides the analytical sandwich.
@@ -958,7 +958,7 @@ class WooldridgeDiD(BaseEstimator):
         per paper Section 5.4, matching the cell-level normalization
         applied to the design, so ``cohort_trend_coefs`` carries ``G-1``
         entries. ``cohort_trends=True`` + ``survey_design`` raises
-        ``NotImplementedError`` at ``fit()`` (deferred follow-up).
+        ``NotImplementedError`` at ``fit()``.
         ``cohort_trends=True`` + ``control_group="never_treated"``
         also raises ``NotImplementedError`` at ``fit()``. The
         OLS + never_treated branch emits the ``(g, t)`` placebo cell
@@ -971,17 +971,18 @@ class WooldridgeDiD(BaseEstimator):
         the cohort_trends surface.
     df_convention : {"residual", "cluster", "normal"}, default "cluster"
         Degrees-of-freedom convention for the OLS analytical t/p/CI (per-cell
-        and aggregated). ``"cluster"`` (default since 4.0) uses the
-        Stata/fixest cluster df ``G − 1`` on hc1-clustered fits (inert on
-        one-way and conley families); ``"residual"`` (the 3.x default) uses
-        the fitted residual df — the 3.9 fix: the hc1 arms previously used
-        silent normal-theory z; classical/hc2 keep their historical
-        ``n − rank(X)`` values bit-for-bit; ``"normal"`` deliberately uses normal-theory z at the
-        fallback level. Survey design df and hc2_bm Bell-McCaffrey DOF
+        and aggregated). ``"cluster"`` (default) uses the Stata/fixest cluster
+        df ``G − 1`` on hc1-clustered fits (inert on one-way and conley
+        families); ``"residual"`` uses the fitted residual df (``n − rank(X)``
+        on the classical/hc2 arms); ``"normal"`` deliberately uses
+        normal-theory z at the fallback level. Survey design df and hc2_bm Bell-McCaffrey DOF
         always take precedence; the logit/poisson arms are knob-independent
         (survey df or normal theory — an explicitly non-default value warns
-        at fit time). The default flipped to ``"cluster"`` at 4.0 (row
-        M-129); pass ``df_convention="residual"`` for 3.x OLS inference.
+        at fit time).
+
+        .. versionchanged:: 4.0
+           The default changed from ``"residual"`` to ``"cluster"``; pass
+           ``df_convention="residual"`` to reproduce 3.x OLS inference.
     unsupported_period_action : {"drop", "error"}, default "drop"
         How to handle periods lacking the required comparison support.
         ``"drop"`` removes those periods before estimation and warns;

@@ -795,10 +795,15 @@ def describe_target_parameter(results: Any) -> Dict[str, Any]:
             )
             definition_core = (
                 "The cost-benefit aggregate "
-                "``delta = sum_l w_l * DID_l`` (Lemma 4 of the dCDH "
-                "dynamic companion paper), a weighted cross-horizon "
-                "combination where ``w_l`` reflects the cumulative dose at "
-                "each horizon. ``att`` holds this delta when "
+                "``delta = sum_l w_l * DID_l`` over horizons ``1..L_max``, "
+                "where ``w_l`` is horizon ``l``'s share of the summed "
+                "current dose increments. It equals Lemma 4 of the dCDH "
+                "dynamic companion paper (truncated at ``L_max``) under "
+                "sustained binary adoption; otherwise it is a dose-share "
+                "weighted average on the outcome scale, not a per-unit-of-"
+                "treatment effect (see the Methodology Registry, "
+                "ChaisemartinDHaultfoeuille section). ``att`` holds this "
+                "delta when "
                 "``L_max >= 2``; if delta is non-estimable (no eligible "
                 "switchers at any horizon) it is NaN with the same "
                 "``overall_se`` / CI surface."
@@ -959,7 +964,7 @@ def describe_target_parameter(results: Any) -> Dict[str, Any]:
             ),
             "aggregation": "diagnostic",
             "headline_attribute": "",
-            "reference": "docs/v4-design.md Sec. 3.5",
+            "reference": "API reference: diff_diff.Diagnostic (Results page)",
         }
 
     # Default: unrecognized result class. Fall through with a neutral

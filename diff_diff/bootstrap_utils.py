@@ -691,11 +691,11 @@ def apply_stratum_centering(
 
     - HAD sup-t is a multiplier bootstrap on a precomputed influence
       tensor. The correction is applied to the tensor before
-      ``perturbations = psu_weights @ Psi_psu`` — see ``had.py:2264-2317``.
+      ``perturbations = psu_weights @ Psi_psu``.
     - Stute is a wild residual bootstrap with refit-in-loop and a
       nonlinear functional. The correction is applied to the multipliers
       before the per-obs broadcast ``eta_obs = psu_mults[b,
-      psu_col_idx]`` — see ``had_pretests.py:1988-2007``.
+      psu_col_idx]``.
 
     Locks the algebraic identity architecturally (so future drift in
     one site cannot silently diverge from the other) and makes both
@@ -750,14 +750,13 @@ def apply_stratum_centering(
     along ``psu_axis`` and rescale by ``sqrt(n_psu / (n_psu - 1))``.
     This is the standard small-sample correction for an iid cluster
     wild bootstrap (Wu 1986; Liu 1988) and matches the HAD sup-t
-    convention at ``had.py:2312-2317``.
+    convention.
 
-    The Stute call site has historically NOT applied this correction
-    (pre-PR Phase 4.5 C). Lifting the gate on stratified designs +
-    introducing this shared helper makes the non-strata Stute path
-    apply the correction uniformly, which is a deliberate calibration
-    improvement (~1-2% p-value shift for typical ``n_psu``) — see
-    REGISTRY § "Note (Stute stratified survey-bootstrap calibration)".
+    The Stute path applies the correction uniformly, including on
+    non-stratified designs - a deliberate calibration choice (~1-2%
+    p-value shift for typical ``n_psu`` relative to an uncorrected
+    bootstrap) - see the Stute stratified survey-bootstrap calibration Note
+    in the Methodology Registry.
     """
     n_psu = tensor.shape[psu_axis]
 

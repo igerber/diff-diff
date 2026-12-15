@@ -46,8 +46,7 @@ def plot_cohort_trends(
     """Plot pre/post outcome trajectories by treatment group or cohort.
 
     Without ``cohort=``, shows average outcomes over time for the
-    ever-treated vs control groups. With ``cohort=`` (round-23 review:
-    the parameter was previously accepted but silently ignored), one
+    ever-treated vs control groups. With ``cohort=``, one
     trajectory is drawn PER treated cohort (never-treated encodings
     0/NaN form the control line) with a per-cohort onset marker.
     Optional confidence bands in both modes.

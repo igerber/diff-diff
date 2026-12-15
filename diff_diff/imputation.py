@@ -93,7 +93,7 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
     alpha : float, default=0.05
         Significance level for confidence intervals.
     cluster : str, None or False, optional
-        ``False`` (4.0, M-080) is an accepted explicit no-op: the default
+        ``False`` is an accepted explicit no-op: the default
         ``cluster_var = unit`` lives inside the unit-level influence-function
         variance, so no unclustered variance exists. Column labels must be ``str``.
         Column name for cluster-robust standard errors.
@@ -162,18 +162,20 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
         Degrees-of-freedom convention for the PRETRENDS lead regression's
         per-lead t/p/CI — the one ImputationDiD surface running the shared
         clustered CR1 sandwich (``pretrends=True``, surfaced via
-        ``results.aggregate('event_study')``). ``"cluster"`` (default since
-        4.0) uses ``G − 1``; ``"residual"`` (the 3.x default) uses the lead
-        regression's residual df (``n − k_kept − absorbed [time, unit]
-        rank``) — the 3.9 fix: previously silent normal-theory z on plain
-        clustered fits; ``"normal"`` deliberately uses z. The full-design survey df keeps
+        ``results.aggregate('event_study')``). ``"cluster"`` (default) uses
+        ``G − 1``; ``"residual"`` uses the lead regression's residual df
+        (``n − k_kept − absorbed [time, unit] rank``); ``"normal"``
+        deliberately uses z. The full-design survey df keeps
         precedence on survey fits. Everything else — the BJS Theorem-3
         overall/event-study inference and the joint pretrend Wald F (which
         keeps its cluster-robust ``F(q, G − 1)`` reference) — is
         knob-independent; an explicitly non-default value on a
         configuration that never surfaces the per-lead inference warns at
-        fit time. The default flipped to ``"cluster"`` at 4.0 (row M-131);
-        pass ``df_convention="residual"`` for 3.x per-lead inference.
+        fit time.
+
+        .. versionchanged:: 4.0
+           The default changed from ``"residual"`` to ``"cluster"``; pass
+           ``df_convention="residual"`` to reproduce 3.x per-lead inference.
 
     Attributes
     ----------
@@ -193,7 +195,7 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
     ...                   time='time', first_treat='first_treat')
     >>> results.print_summary()
 
-    With a post-fit event study (M-021):
+    With a post-fit event study:
 
     >>> est = ImputationDiD()
     >>> results = est.fit(data, outcome='outcome', unit='unit',

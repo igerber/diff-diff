@@ -459,7 +459,7 @@ class SunAbrahamResults(BaseResults):
 
     n_clusters: Optional[int] = None
     """Effective cluster count of the ids the analytical regression
-    clustered on (4.0, M-080): G under the unit auto-cluster or an explicit
+    clustered on: G under the unit auto-cluster or an explicit
     ``cluster=`` (incl. the Conley product-kernel column); None on
     unclustered (``cluster=False`` / one-way) fits, under a survey design
     (the survey block owns PSU reporting) and on pairs-bootstrap fits."""
@@ -478,11 +478,9 @@ class SunAbrahamResults(BaseResults):
     def __setstate__(self, state: Dict[str, Any]) -> None:
         """Migrate 3.x pickles written under the ``overall_*`` storage names.
 
-        The canonical quintet became the native fields at the 4.0 cut
-        (``docs/v4-design.md`` section 5; ``SyntheticDiDResults.__setstate__``
-        precedent): legacy keys are rewritten on load so the fields populate
-        under their canonical names and ``overall_*`` never reappear in
-        ``__dict__``.
+        The canonical quintet is stored in the native fields: legacy keys are
+        rewritten on load so the fields populate under their canonical names
+        and ``overall_*`` never reappear in ``__dict__``.
         """
         self.__dict__.update(migrate_renamed_state_keys(state, LEGACY_OVERALL_QUINTET))
 
@@ -677,8 +675,7 @@ class SunAbrahamResults(BaseResults):
             ``build_event_study_surface(self).to_dataframe()`` - with the pinned
             ``EVENT_STUDY_SCHEMA`` columns (``event_time, att, se, t_stat, p_value,
             conf_int_lower, conf_int_upper, cband_lower, cband_upper, n, df,
-            is_reference, estimand``), identical across estimators (4.0, ledger
-            row M-093).
+            is_reference, estimand``), identical across estimators.
             The omitted reference period (``reference_period``) appears as a
             synthesized ``is_reference`` row; ``n`` is the number of
             contributing cohorts per event time.
@@ -793,8 +790,8 @@ class SunAbraham(BaseEstimator):
     alpha : float, default=0.05
         Significance level for confidence intervals.
     cluster : str, None or False, optional
-        Column name for cluster-robust standard errors. ``False`` (4.0,
-        M-080) switches clustering off explicitly: the plain
+        Column name for cluster-robust standard errors. ``False``
+        switches clustering off explicitly: the plain
         heteroskedasticity-robust sandwich on the saturated regression
         (residual-df t inference; rejected with ``vcov_type="hc2_bm"``,
         whose Bell-McCaffrey DOF lane is cluster-only; an accepted no-op
@@ -885,16 +882,17 @@ class SunAbraham(BaseEstimator):
         Degrees-of-freedom convention for analytical t/p/CI, applied to BOTH
         the per-cohort-cell inference and the aggregated event-study /
         overall-ATT inference (one df source per fit). ``"cluster"``
-        (default since 4.0) uses the Stata/fixest cluster df ``G − 1``
-        (inert under ``vcov_type="conley"``); ``"residual"`` (the 3.x
-        default) uses the saturated regression's residual df — the 3.9 fix:
-        aggregates previously dropped to normal theory on plain clustered
-        fits; ``"normal"`` deliberately uses
+        (default) uses the Stata/fixest cluster df ``G − 1``
+        (inert under ``vcov_type="conley"``); ``"residual"`` uses the
+        saturated regression's residual df; ``"normal"`` deliberately uses
         normal-theory z at the fallback level everywhere (cells included).
         Survey/replicate df and hc2_bm Bell-McCaffrey contrast DOF always
         take precedence; bootstrap p/CI (``n_bootstrap>0``) are percentile-
-        based and unaffected. The default flipped to ``"cluster"`` at 4.0
-        (row M-128); pass ``df_convention="residual"`` for 3.x inference.
+        based and unaffected.
+
+        .. versionchanged:: 4.0
+           The default is ``"cluster"`` (was ``"residual"``); pass
+           ``df_convention="residual"`` to reproduce 3.x inference.
 
     Attributes
     ----------

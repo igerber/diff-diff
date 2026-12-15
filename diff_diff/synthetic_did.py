@@ -85,7 +85,7 @@ class SyntheticDiD(DifferenceInDifferences):
           synthdid::vcov(method="bootstrap") (which rebinds ``attr(estimate, "opts")``
           with ``update.omega=TRUE``, so the renormalized ω is only Frank-Wolfe
           initialization). Re-estimates ω̂_b and λ̂_b via two-pass sparsified
-          Frank-Wolfe on each bootstrap draw. **Survey support (PR #352):**
+          Frank-Wolfe on each bootstrap draw. **Survey support:**
           pweight-only fits use the constant per-control survey weight as ``rw``;
           full-design fits (strata/PSU/FPC) use Rao-Wu rescaled weights per draw.
           Both compose with the **weighted Frank-Wolfe** kernel
@@ -179,8 +179,7 @@ class SyntheticDiD(DifferenceInDifferences):
     bootstrap / jackknife / placebo resampling (Arkhangelsky et al. 2021
     Algorithms 2–4), not the sandwich identity Conley plugs into. Adding
     Conley support would require either an analytical SDID sandwich path
-    or a spatial-block bootstrap (Politis-Romano 1994 territory). Tracked
-    as a follow-up in ``DEFERRED.md``.
+    or a spatial-block bootstrap (Politis-Romano 1994 territory).
 
     References
     ----------
@@ -317,7 +316,7 @@ class SyntheticDiD(DifferenceInDifferences):
             strata/PSU/FPC designs:
 
                 method     pweight-only     strata/PSU/FPC
-                bootstrap  ✓ weighted FW    ✓ weighted FW + Rao-Wu (PR #355)
+                bootstrap  ✓ weighted FW    ✓ weighted FW + Rao-Wu
                 placebo    ✓                ✓ stratified permutation + weighted FW
                 jackknife  ✓                ✓ PSU-level LOO + stratum aggregation
 
@@ -352,14 +351,14 @@ class SyntheticDiD(DifferenceInDifferences):
             - The total survey mass on either arm is zero
               (``w_control.sum() == 0`` or ``w_treated.sum() == 0``).
               Every unit on that arm would have weight 0, encoding an
-              unidentified target population (PR #355 R7 P1).
+              unidentified target population.
             - The composed effective-control mass
               ``(unit_weights * w_control).sum()`` is zero. Frank-Wolfe
               sparsifies ``unit_weights`` to exact zeros by design, so
               even when at least one control has positive survey weight,
               the FW solution may concentrate all mass on controls whose
               survey weights are 0. Raising up front avoids a silent
-              ``0/0`` in the ``omega_eff`` normalization (PR #355 R12 P1).
+              ``0/0`` in the ``omega_eff`` normalization.
             - ``survey_design`` declares ``fpc`` with no explicit
               ``psu=``. SDID Rao-Wu then treats each unit as its own
               PSU, so ``fpc`` must be ``>=`` the number of units
@@ -367,7 +366,7 @@ class SyntheticDiD(DifferenceInDifferences):
               (stratified). Front-door checked after
               ``collapse_survey_to_unit_level`` so the user sees a
               targeted error instead of a bootstrap-exhaustion
-              failure (PR #355 R8 P1).
+              failure.
         NotImplementedError
             If ``survey_design`` carries replicate weights (BRR/Fay/JK1/
             JKn/SDR) — SyntheticDiD has no replicate-weight variance

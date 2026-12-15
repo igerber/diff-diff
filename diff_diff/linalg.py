@@ -1144,10 +1144,12 @@ def solve_ols(
     cluster_k_adjustment : int, default 0, keyword-only
         Signed K_reference adjustment added to the visible column count in
         the CLUSTERED CR1 finite-sample factor only: absorbed FE not nested
-        in the cluster add their conditional rank; cluster-nested explicit
-        FE dummies subtract theirs (the reghdfe / fixest
-        ``ssc(K.fixef="nested")`` convention; see
-        ``docs/methodology/variance-conventions.md`` defect D2). Validated
+        in the cluster add their conditional rank (the reghdfe / fixest
+        ``ssc(K.fixef="nested")`` convention); cluster-nested explicit FE
+        dummies subtract theirs, a deliberate deviation from fixest, which
+        counts explicit dummy regressors (see the clustered CR1 deviation
+        Note in the Methodology Registry, *TwoWayFixedEffects* section).
+        Validated
         at this front door on EVERY route — a nonzero value with
         ``cluster_ids=None`` or ``vcov_type != "hc1"`` raises
         :class:`InvalidClusterKAdjustment` even on ``return_vcov=False``
@@ -1201,7 +1203,7 @@ def solve_ols(
           ``weights`` raises ``NotImplementedError`` regardless of
           ``weight_type``: weighted Conley is not implemented on the generic
           linalg surface. For probability-sampling weights (``pweight`` /
-          ``survey_design``) the deferral additionally reflects an open
+          ``survey_design``) the restriction additionally reflects an open
           methodological question — no canonical extension of Conley (1999)
           exists for weighted spatial-HAC under probability sampling.
     conley_coords : ndarray of shape (n, 2), optional
@@ -2163,13 +2165,13 @@ def compute_robust_vcov(
       ``conley_unit`` / ``conley_lag_cutoff``, matching R ``conleyreg`` with
       ``lag_cutoff > 0``). Combining with ``cluster_ids`` applies the
       combined spatial + cluster product kernel
-      ``K_total[i, j] = K_space(d_ij/h) · 1{c_i = c_j}`` (Wave A #119; on
-      the panel path the cluster must be constant within each unit across
+      ``K_total[i, j] = K_space(d_ij/h) · 1{c_i = c_j}`` (on the panel
+      path the cluster must be constant within each unit across
       periods). Combining with ``weights`` still raises
       ``NotImplementedError`` regardless of ``weight_type`` (weighted
       Conley is not implemented on the generic linalg surface); for
       probability-sampling weights (``pweight`` / ``survey_design``) the
-      deferral additionally reflects an open methodological question, with
+      restriction additionally reflects an open methodological question, with
       no canonical extension of Conley (1999) for weighted spatial-HAC
       under probability sampling.
 
@@ -2227,8 +2229,7 @@ def compute_robust_vcov(
         Signed K_reference adjustment added to the visible column count in
         the CLUSTERED CR1 finite-sample factor only (absorbed FE not nested
         in the cluster add rank; cluster-nested explicit FE dummies
-        subtract; see ``docs/methodology/variance-conventions.md`` D2).
-        Nonzero values require ``cluster_ids`` and ``vcov_type="hc1"``
+        subtract). Nonzero values require ``cluster_ids`` and ``vcov_type="hc1"``
         (raises :class:`InvalidClusterKAdjustment` otherwise). Never affects
         the reported ``dof_vec`` (tail df).
 
@@ -4383,14 +4384,14 @@ class LinearRegression:
         ``conley_lag_cutoff``). Requires ``conley_coords`` (n × 2 array) and
         a positive ``conley_cutoff_km``. Combining ``vcov_type="conley"``
         with ``cluster_ids`` applies the combined spatial + cluster product
-        kernel (Wave A #119; cluster must be constant within each unit on
-        the panel path). Combining with ``weights`` raises
+        kernel (the cluster must be constant within each unit on the panel
+        path). Combining with ``weights`` raises
         ``NotImplementedError`` regardless of ``weight_type`` (weighted
         Conley is not implemented on the generic linalg surface);
         combining with ``survey_design`` (``LinearRegression`` only;
         ``compute_robust_vcov`` has no survey-design surface) likewise
         raises ``NotImplementedError``. For probability-sampling weights
-        (``pweight`` / ``survey_design``) the deferral additionally
+        (``pweight`` / ``survey_design``) the restriction additionally
         reflects an open methodological question, with no canonical
         extension of Conley (1999) for weighted spatial-HAC under
         probability sampling. The DiD / TWFE
@@ -4421,17 +4422,20 @@ class LinearRegression:
         product window, Eq 3.14, not the 1-D radial pairwise form).
     df_convention : {"residual", "cluster", "normal"}, default "cluster"
         Degrees-of-freedom convention for ``get_inference`` t/p/CI.
-        ``"cluster"`` (default since 4.0) uses the Stata/fixest cluster df
-        ``G − 1`` (from ``n_clusters_``); ``"residual"`` (the 3.x default)
-        uses the fitted residual df —
+        ``"cluster"`` (default) uses the Stata/fixest cluster df
+        ``G − 1`` (from ``n_clusters_``); ``"residual"`` uses the fitted
+        residual df —
         ``"cluster"`` has no effect on unclustered fits or
         ``vcov_type="conley"`` (no documented ``G − 1`` reference for the
         Conley+cluster product kernel); ``"normal"`` deliberately uses
         normal-theory z inference at the fallback level on every fit,
         clustered or not. Fallback-level only under every value: survey df
         and per-coefficient Bell-McCaffrey DOF always take precedence. No
-        effect on coefficients, SEs, or t-statistics. The default flipped
-        to ``"cluster"`` at 4.0 (row M-006).
+        effect on coefficients, SEs, or t-statistics.
+
+        .. versionchanged:: 4.0
+           The default is ``"cluster"`` (was ``"residual"``); pass
+           ``df_convention="residual"`` for the residual-df convention.
 
     Attributes
     ----------
@@ -4594,8 +4598,7 @@ class LinearRegression:
         cluster_k_adjustment : int, default 0
             Signed K_reference adjustment for the CLUSTERED CR1 finite-sample
             factor only (absorbed FE not nested in the cluster add rank;
-            cluster-nested explicit FE dummies subtract; see
-            ``docs/methodology/variance-conventions.md`` D2). Unlike the
+            cluster-nested explicit FE dummies subtract). Unlike the
             non-negative ``df_adjustment``, this value is signed, never moves
             the reported residual ``df_``, and is validated fail-loud: a
             nonzero value on a fit that resolves to classical/unclustered

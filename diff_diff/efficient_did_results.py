@@ -212,9 +212,9 @@ class EfficientDiDResults(BaseResults, AggregationMixin):
         ``{(g, t): ndarray(n_units,)}`` — per-unit EIF values for each
         group-time cell.  Only populated when ``store_eif=True`` in
         :meth:`~EfficientDiD.fit` (used internally by ``hausman_pretest``).
-        Since 3.9 (row M-023) the private aggregation kit ALWAYS retains
-        the same per-(g,t) EIF dict to power post-fit
-        :meth:`aggregate` — ``store_eif`` governs only this public field.
+        The private aggregation kit ALWAYS retains the same per-(g,t) EIF
+        dict to power post-fit :meth:`aggregate` - ``store_eif`` governs only
+        this public field.
     bootstrap_results : EDiDBootstrapResults, optional
         Bootstrap inference results.
     estimation_path : str
@@ -310,11 +310,8 @@ class EfficientDiDResults(BaseResults, AggregationMixin):
     def __setstate__(self, state: Dict[str, Any]) -> None:
         """Migrate 3.x pickles written under the ``overall_*`` storage names.
 
-        The canonical quintet became the native fields at the 4.0 cut
-        (``docs/v4-design.md`` section 5; ``SyntheticDiDResults.__setstate__``
-        precedent): legacy keys are rewritten on load so the fields populate
-        under their canonical names and ``overall_*`` never reappear in
-        ``__dict__``.
+        Legacy keys are rewritten on load so the fields populate under their
+        canonical names and ``overall_*`` never reappear in ``__dict__``.
         """
         self.__dict__.update(migrate_renamed_state_keys(state, LEGACY_OVERALL_QUINTET))
 
@@ -808,8 +805,7 @@ class EfficientDiDResults(BaseResults, AggregationMixin):
             ``self.aggregate("event_study").to_dataframe()`` - with the pinned
             ``EVENT_STUDY_SCHEMA`` columns (``event_time, att, se, t_stat, p_value,
             conf_int_lower, conf_int_upper, cband_lower, cband_upper, n, df,
-            is_reference, estimand``), identical across estimators (4.0, ledger
-            row M-093).
+            is_reference, estimand``), identical across estimators.
             Bootstrapped fits replay the fit-time multiplier bootstrap on
             every call; ``"group"`` raises on 4.0 fits with a pointer to
             ``aggregate('group')``.

@@ -498,7 +498,7 @@ class CallawaySantAnna(
     alpha : float, default=0.05
         Significance level for confidence intervals.
     cluster : str, None or False, optional
-        ``False`` (4.0, M-080) is an accepted explicit no-op: the variance is
+        ``False`` is an accepted explicit no-op: the variance is
         unit-level by construction, so there is nothing to switch off. Column
         labels must be ``str``.
         Column name for cluster-robust standard errors. When set, the

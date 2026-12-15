@@ -401,9 +401,9 @@ class SpilloverDiDResults(DiDResults):
         Per-ring spillover-on-control estimates. Columns: ``["coef", "se",
         "t_stat", "p_value", "ci_low", "ci_high"]`` plus, in event-study
         output, ``"n_obs"`` and the boolean ``"is_reference"`` (True on the
-        per-ring reference-period rows, whose ``n_obs`` is NaN; 4.0, ledger
-        row M-093). Index: ring label like ``"[0, 50)"``; for event-study
-        output the index is a ``MultiIndex`` over ``(ring_label, event_time)``.
+        per-ring reference-period rows, whose ``n_obs`` is NaN). Index: ring
+        label like ``"[0, 50)"``; for event-study output the index is a
+        ``MultiIndex`` over ``(ring_label, event_time)``.
     ring_breakpoints : list of float
         Sorted distance breakpoints used to construct the rings.
     d_bar : float
@@ -422,12 +422,12 @@ class SpilloverDiDResults(DiDResults):
     n_far_away_obs : int
         Number of observations with ``D_it = 0`` AND ``d_it > d_bar``;
         these observations identify the counterfactual trend (Butts
-        Assumption 5(ii)). Under Wave E.3, on the survey path this count
-        is reported on the EFFECTIVE WEIGHTED ESTIMATION SAMPLE
+        Assumption 5(ii)). On the survey path this count is reported on
+        the EFFECTIVE WEIGHTED ESTIMATION SAMPLE
         (``count_mask = survey_finite_mask`` = finite_mask AND
         ``survey_weights > 0``), so zero-weight rows from
-        ``SurveyDesign.subpopulation()`` are excluded — matches the
-        Wave E.3 ``n_obs`` / ``n_treated`` / ``n_control`` contract.
+        ``SurveyDesign.subpopulation()`` are excluded - matching the
+        ``n_obs`` / ``n_treated`` / ``n_control`` contract.
         The upstream ``_validate_far_away_exists`` gate still fires on
         the FULL DOMAIN at fit-time (Assumption 5(ii) requires at
         least one far-away identifying row); this metadata only
@@ -484,16 +484,16 @@ class SpilloverDiDResults(DiDResults):
     n_strata: Optional[int] = field(default=None)
 
     def __setstate__(self, state: Dict[str, Any]) -> None:
-        """Migrate 3.x pickles to the 4.0 reference-row marking (row M-093).
+        """Migrate 3.x pickles to the current reference-row marking.
 
-        Through 3.x the event-study reference row was marked by the
+        3.x pickles mark the event-study reference row with the
         ``n_obs == 0`` sentinel in ``event_study_effects`` and in the
-        ``att_dynamic`` / ``spillover_effects`` frames. Since 4.0 the dict row
-        carries ``is_reference: True`` (no count key) and the event-study
-        frames carry a boolean ``is_reference`` column with NaN ``n_obs`` on
-        the reference rows. Aggregate-mode fits (``reference_period`` None)
-        have no reference row and pass through untouched; a fresh 4.0 pickle
-        round-trips as a no-op.
+        ``att_dynamic`` / ``spillover_effects`` frames. The current layout
+        marks it with ``is_reference: True`` on the dict row (no count key)
+        and a boolean ``is_reference`` column with NaN ``n_obs`` on the
+        reference rows of the event-study frames. Aggregate-mode fits
+        (``reference_period`` None) have no reference row and pass through
+        untouched; a current pickle round-trips as a no-op.
         """
         state = dict(state)
         if "event_study_effects" in state:
@@ -531,7 +531,7 @@ class SpilloverDiDResults(DiDResults):
             (``att_dynamic``) - with the pinned ``EVENT_STUDY_SCHEMA`` columns
             (``event_time, att, se, t_stat, p_value, conf_int_lower,
             conf_int_upper, cband_lower, cband_upper, n, df, is_reference,
-            estimand``), identical across estimators (4.0, ledger row M-093).
+            estimand``), identical across estimators.
             An aggregate-mode fit (``event_study=False``) carries no
             event-study surface and raises ``ValueError``; the per-ring
             spillover dynamics stay on ``spillover_effects``.
@@ -877,8 +877,8 @@ class SyntheticDiDResults(BaseResults):
         Results pickled before the ``placebo_effects`` → ``variance_effects``
         rename (<= 3.5.x) carry the old key in their state; map it so the
         stored variance draws survive and remain reachable through
-        ``variance_effects`` (the ``placebo_effects`` alias itself was
-        removed at 4.0; this migration keeps 3.x pickles loadable).
+        ``variance_effects``; results expose no ``placebo_effects``
+        attribute.
         """
         if "placebo_effects" in state and "variance_effects" not in state:
             state = dict(state)

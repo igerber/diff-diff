@@ -87,28 +87,28 @@ class TreatmentDoseShape:
        ``first_treat == 0`` to ``D_i == 0``). When it is ``False``,
        ``control_group="lowest_dose"`` (Remark 3.1) is the route —
        the lowest-dose group becomes the comparison (needs a mass
-       point at the minimum dose) — so failure of (1) no longer rules
+       point at the minimum dose) — so failure of (1) does not rule
        ``ContinuousDiD`` out; see routing notes below.
     2. ``PanelProfile.treatment_varies_within_unit == False``
        (per-unit full-path dose constancy on the dose column). This
        IS the actual fit-time gate, matching
        ``ContinuousDiD.fit()``'s
-       ``df.groupby(unit)[dose].nunique() > 1`` rejection at line
-       222-228; holds regardless of ``first_treat``. ``True`` rules
+       ``df.groupby(unit)[dose].nunique() > 1`` rejection; holds
+       regardless of ``first_treat``. ``True`` rules
        ``ContinuousDiD`` out — for graded-adoption panels with
        dose changes use ``HeterogeneousAdoptionDiD``.
     3. ``PanelProfile.is_balanced == True``. Actual fit-time gate
-       (``continuous_did.py:653-661``); not ``first_treat``-dependent.
+       in ``ContinuousDiD.fit()``; not ``first_treat``-dependent.
     4. Absence of the ``duplicate_unit_time_rows`` alert. The
        precompute path silently resolves duplicate ``(unit, time)``
-       cells via last-row-wins (``continuous_did.py:1256-1261``);
+       cells via last-row-wins;
        **not** a fit-time raise. The agent must deduplicate before
        fit because ``ContinuousDiD`` will otherwise overwrite
        silently.
     5. ``treatment_dose.dose_min > 0`` (over non-zero doses).
        Predicts ``ContinuousDiD.fit()``'s strictly-positive-treated-
        dose requirement (raises ``ValueError`` on negative dose for
-       ``first_treat > 0`` units, ``continuous_did.py:586-593``).
+       ``first_treat > 0`` units).
        Failure means some treated units have negative dose; see
        routing notes below.
 
@@ -125,8 +125,8 @@ class TreatmentDoseShape:
       continuous covariate is another.
     - When (5) fails (negative treated doses):
       ``HeterogeneousAdoptionDiD`` is **not** a fallback either —
-      HAD raises on negative post-period dose (``had.py:1563-1572``,
-      paper Section 2). Linear DiD with the treatment as a signed
+      HAD raises on negative post-period dose (paper Section 2).
+      Linear DiD with the treatment as a signed
       continuous covariate is the applicable routing alternative.
     - Re-encoding the treatment column (shifting, absolute value,
       etc.) is an agent-side preprocessing choice that changes the

@@ -1,5 +1,5 @@
 """
-Shared event-study aggregation machinery for ContinuousDiD (row M-025).
+Shared event-study aggregation machinery for ContinuousDiD.
 
 Leaf module: hosts ``_ContinuousDiDAggregationMixin``, the binarized
 event-study aggregation shared between the fit-time surface a BOOTSTRAPPED
@@ -11,16 +11,15 @@ DAG forces the split: ``continuous_did.py`` imports
 estimator module - both instead import this leaf (numpy + diff_diff.utils
 / diff_diff.survey only).
 
-The mixin's two methods are the verbatim bodies previously private to
-``continuous_did.py``:
+The mixin's two methods:
 
 - ``_aggregate_event_study`` - the per-relative-period reweighting of
   per-(g, t) binarized ``att_glob`` values (cohort survey mass or
   ``n_treated`` weights).
-- ``_compute_event_study_inference`` - fit's formerly-inline analytical
-  ES-SE block: per-bin per-unit influence functions from the pruned
-  per-cell payload, with plain / TSL-survey / replicate-weight variance
-  and ``safe_inference`` at the fit's ``alpha`` and survey df.
+- ``_compute_event_study_inference`` - the analytical ES-SE block: per-bin
+  per-unit influence functions from the pruned per-cell payload, with
+  plain / TSL-survey / replicate-weight variance and ``safe_inference`` at
+  the fit's ``alpha`` and survey df.
 
 The post-fit route calls both on a throwaway
 ``_ContinuousKitAggregator`` host (``continuous_did_results.py``) whose

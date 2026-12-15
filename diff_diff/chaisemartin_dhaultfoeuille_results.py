@@ -7,8 +7,11 @@ This module contains ``ChaisemartinDHaultfoeuilleResults`` and
 estimator is the most general library estimator for non-absorbing
 (reversible) treatments (``LPDiD`` and ``TROP`` also support non-absorbing
 treatment under stronger assumptions; see their ``non_absorbing`` parameters).
-Phase 1 ships the contemporaneous-switch case ``DID_M`` (= ``DID_1`` of the
-dynamic companion paper).
+The default fit (``L_max=None``) computes the contemporaneous-switch
+``DID_M`` of the AER 2020 paper; ``L_max >= 1`` computes the dynamic
+``DID_l`` estimands of the companion paper. ``DID_M`` uses period-based
+stable controls, so it can differ from the dynamic ``DID_1`` on
+mixed-direction panels.
 
 References
 ----------
@@ -62,19 +65,25 @@ class DCDHBootstrapResults:
     for consistency with CallawaySantAnna / ImputationDiD / TwoStageDiD.
 
     Per-target SE / CI / p-value are populated for the three scalar
-    dCDH estimands implemented in Phase 1: overall (``DID_M``), joiners
+    contemporaneous-switch estimands: overall (``DID_M``), joiners
     (``DID_+``), and leavers (``DID_-``). When a target is not available
     in the underlying data (e.g., no leavers), the matching fields are
-    ``None``.
+    ``None``. With ``L_max=1`` the ``overall_*`` fields hold the dynamic
+    ``DID_1`` bootstrap statistics instead (the same values as
+    ``event_study_ses/cis/p_values[1]``) and ``bootstrap_distribution`` is
+    ``None``; with ``L_max >= 2`` they stay on the ``DID_M`` bootstrap,
+    while the headline cost-benefit ``delta`` on the results object uses
+    analytical inference.
 
-    **Phase 1 per-period placebo (L_max=None) bootstrap is NOT computed.**
+    **The per-period placebo (``L_max=None``) bootstrap is not computed.**
     The dynamic companion paper Section 3.7.3 derives the cohort-recentered
     analytical variance for ``DID_l`` only, not for the per-period
     ``DID_M^pl``. The ``placebo_se`` / ``placebo_ci`` / ``placebo_p_value``
-    fields below remain ``None`` for Phase 1. Multi-horizon placebos
+    fields below remain ``None`` when ``L_max=None``. Multi-horizon placebos
     (``L_max >= 1``) have valid SE via ``placebo_horizon_ses`` - this is
     a library extension applying the same IF/variance structure to the
-    placebo estimand (see REGISTRY.md dynamic placebo SE Note).
+    placebo estimand (see the dynamic placebo SE Note in the Methodology
+    Registry).
 
     Attributes
     ----------
@@ -86,11 +95,12 @@ class DCDHBootstrapResults:
     alpha : float
         Significance level used for confidence intervals.
     overall_se : float
-        Bootstrap standard error for ``DID_M``.
+        Bootstrap standard error for ``DID_M`` (``DID_1`` when ``L_max=1``).
     overall_ci : tuple of float
-        Bootstrap confidence interval for ``DID_M``.
+        Bootstrap confidence interval for ``DID_M`` (``DID_1`` when
+        ``L_max=1``).
     overall_p_value : float
-        Bootstrap p-value for ``DID_M``.
+        Bootstrap p-value for ``DID_M`` (``DID_1`` when ``L_max=1``).
     joiners_se : float, optional
         Bootstrap SE for joiners-only ``DID_+`` (``None`` if no joiners).
     joiners_ci : tuple of float, optional
@@ -104,7 +114,7 @@ class DCDHBootstrapResults:
     leavers_p_value : float, optional
         Bootstrap p-value for leavers-only ``DID_-``.
     placebo_se : float, optional
-        ``None`` for the Phase 1 single-period placebo (``L_max=None``).
+        ``None`` for the single-period placebo (``L_max=None``).
         Multi-horizon placebo bootstrap SE is on
         ``placebo_horizon_ses``.
     placebo_ci : tuple of float, optional
@@ -114,8 +124,8 @@ class DCDHBootstrapResults:
         ``placebo_horizon_p_values``.
     bootstrap_distribution : np.ndarray, optional
         Full bootstrap distribution of the overall ``DID_M`` estimator
-        (shape: ``(n_bootstrap,)``). Stored for advanced diagnostics;
-        suppressed from ``__repr__``.
+        (shape: ``(n_bootstrap,)``); ``None`` when ``L_max=1``. Stored for
+        advanced diagnostics; suppressed from ``__repr__``.
     """
 
     n_bootstrap: int
@@ -194,53 +204,88 @@ class DCDHBootstrapResults:
 @dataclass
 class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
     """
-    Results from de Chaisemartin-D'Haultfoeuille (dCDH) Phase 1 estimation.
+    Results from de Chaisemartin-D'Haultfoeuille (dCDH) estimation.
 
-    Phase 1 ships the contemporaneous-switch estimator ``DID_M`` (= ``DID_1``
-    at horizon ``l = 1`` of the dynamic companion paper) plus the joiners-
+    Holds the contemporaneous-switch estimator ``DID_M`` (or, when
+    ``L_max`` is set, the dynamic ``DID_l`` estimands) plus the joiners-
     only / leavers-only views, the single-lag placebo ``DID_M^pl``, and
     optionally the TWFE decomposition diagnostic (per-cell weights,
-    fraction negative, ``sigma_fe``).
+    fraction negative, ``sigma_fe``). ``DID_M`` uses period-based stable
+    controls, so it can differ from the dynamic ``DID_1`` on
+    mixed-direction panels.
 
     Notes
     -----
-    The analytical confidence interval is **conservative** under
-    Assumption 8 (independent groups) of the dynamic companion paper, and
-    exact only under iid sampling. This is documented as a deliberate
-    deviation from "default nominal coverage" in the methodology registry.
+    For each dynamic horizon ``DID_l`` of a fit without covariates, trends
+    or a survey design, Theorem 1 of the dynamic companion paper
+    (Assumptions 3, 4 and 8-10, with the number of switchers at the horizon
+    growing) gives an analytical confidence interval whose coverage is
+    asymptotically at least nominal, and asymptotically exact with iid
+    groups. Intervals from the covariate, trend and survey extensions rest
+    on other assumptions or another variance and are not covered by that
+    statement. The ``DID_M`` interval applies the dynamic paper's plug-in
+    variance at the first horizon, a library extension: the 2020 paper's
+    online appendix defines its own plug-in variance for ``DID_M`` and
+    shows (Theorem S6) that its interval is asymptotically conservative,
+    a result about that estimator, not this one. See the coverage Note in
+    the methodology registry. None of this covers the ``L_max >= 2``
+    headline ``delta`` described below.
 
-    For binary treatment in Phase 1, multi-switch groups (i.e., groups
-    that switch treatment more than once) are dropped before estimation
-    when ``drop_larger_lower=True`` (the default), matching the R
-    ``DIDmultiplegtDYN`` reference. The number of dropped groups is
-    exposed via ``n_groups_dropped_crossers``.
+    With ``drop_larger_lower=True`` (the default), groups whose
+    treatment changes more than once are dropped before estimation, so a
+    binary ``0 -> 1 -> 0`` group is removed. This differs from R
+    ``DIDmultiplegtDYN``, whose default keeps such groups. The number of
+    dropped groups is exposed via ``n_groups_dropped_crossers``.
 
-    **Inference-method switch when bootstrap is enabled.** The
-    ``p_value`` / ``conf_int`` (and joiners/leavers
-    analogues) fields are populated by *normal-theory* inference from
-    the cohort-recentered analytical SE when ``n_bootstrap=0`` (the
-    default). When ``n_bootstrap > 0``, the same fields are populated
-    by *percentile-based bootstrap inference* from the multiplier
-    bootstrap distribution computed by ``_compute_dcdh_bootstrap()``.
-    The t-stat (``t_stat``, etc.) is computed from the SE in
-    both cases, since percentile bootstrap does not define an
-    alternative t-stat semantic. ``event_study_effects[1]``,
-    ``summary()``, ``to_dataframe()``, ``is_significant``, and
-    ``significance_stars`` all read from these top-level fields and
-    therefore reflect the bootstrap inference automatically. The
-    single-period placebo (``L_max=None``) still has NaN bootstrap
-    fields; multi-horizon placebos (``L_max >= 1``) have valid
-    bootstrap SE/CI/p via ``placebo_horizon_ses/cis/p_values``.
-    See the methodology registry
-    ``Note (bootstrap inference surface)`` for the full contract and
-    library precedent.
+    **Inference by mode.** With ``n_bootstrap=0`` (the default), the
+    ``p_value`` / ``conf_int`` fields (and the joiners/leavers analogues)
+    come from the cohort-recentered analytical SE, with a normal reference
+    on plain fits and a t reference on the survey design's degrees of
+    freedom on survey fits. With ``n_bootstrap > 0`` they hold
+    *percentile-based bootstrap inference* from the multiplier bootstrap,
+    except for the ``L_max >= 2`` ``delta`` below. ``t_stat`` is always
+    computed from the SE, since percentile bootstrap does not define an
+    alternative t-stat. The headline depends on ``L_max``:
+
+    - ``L_max=None``: ``DID_M``, with the joiners (``DID_+``) and leavers
+      (``DID_-``) decomposition.
+    - ``L_max=1``: ``DID_1``, the same row as ``event_study_effects[1]``.
+      The top-level joiners/leavers fields are NaN for every
+      ``L_max >= 1``: the decomposition belongs to ``DID_M``.
+    - ``L_max >= 2``: the cost-benefit ``delta``. Its SE combines the
+      per-horizon SEs (bootstrap SEs when ``n_bootstrap > 0``) by the
+      delta method, and its ``p_value`` / ``conf_int`` are analytical
+      (normal, or the survey t reference) - not percentile bootstrap.
+      The delta method treats the horizons as independent and omits the
+      covariance between them (typically positive), so the SE can be too
+      small and the interval too narrow, on analytical and bootstrap fits
+      alike; ``summary()`` says so under the headline.
+      ``event_study_effects[1]`` keeps its own ``DID_1`` inference.
+
+    ``summary()``, ``to_dataframe()``, ``is_significant`` and
+    ``significance_stars`` read the headline fields. The single-period
+    placebo (``L_max=None``) has no bootstrap inference: its top-level
+    inference fields are NaN and the nested ``bootstrap_results.placebo_*``
+    fields are ``None``. Multi-horizon placebos (``L_max >= 1``) have
+    bootstrap SE/CI/p in ``bootstrap_results.placebo_horizon_ses/cis/p_values``
+    for each requested horizon that can be estimated. See the bootstrap inference
+    surface and cost-benefit delta SE Notes in the Methodology Registry,
+    *ChaisemartinDHaultfoeuille* section.
 
     Attributes
     ----------
     att : float
-        ``DID_M = DID_1``: the contemporaneous-switch dCDH point estimate.
+        The overall (headline) dCDH point estimate: ``DID_M`` when
+        ``L_max=None``, ``DID_1`` when ``L_max=1``, and the cost-benefit
+        ``delta`` when ``L_max >= 2`` (outside sustained binary adoption
+        a dose-share weighted average of the horizon effects, on the
+        outcome scale rather than per unit of treatment; see
+        ``cost_benefit_delta``). With ``trends_linear=True`` and
+        ``L_max >= 2`` no overall estimand is reported, and ``att``,
+        ``se``, ``t_stat``, ``p_value`` and ``conf_int`` are NaN; the
+        cumulated level effects are on ``linear_trends_effects``.
     se : float
-        Standard error of ``DID_M``.
+        Standard error of the overall estimand reported in ``att``.
     t_stat : float
     p_value : float
     conf_int : tuple of float
@@ -344,23 +389,21 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
     n_switcher_cells : int
         When ``L_max=None``: number of switching ``(g, t)`` cells
         (``N_S = sum_t (n_10_t + n_01_t)``). When ``L_max >= 1``:
-        number of eligible switcher groups at horizon 1 (``N_1``).
-        Previously this field always held the cell count; for
-        ``L_max >= 1`` it was repurposed to hold the per-group count
-        that matches the ``DID_1`` estimand. Originally equals
-        once regardless of how many original observations fed into it.
-        This is the ``N_S`` denominator of ``DID_M`` under the library's
+        number of eligible switcher groups at horizon 1 (``N_1``), the
+        count that matches the ``DID_1`` estimand. Each switching cell
+        counts once regardless of how many original observations fed
+        into it: the ``N_S`` denominator of ``DID_M`` uses the library's
         equal-cell weighting convention (cell counts, not within-cell
         observation sums). The AER 2020 paper's Equation 3 defines
         ``N_{d,d',t} = sum_g N_{g,t}`` (observation sums); the
-        library's choice is a documented deviation - see
-        ``docs/methodology/REGISTRY.md`` ``## ChaisemartinDHaultfoeuille``
-        L517 for the full Note.
+        library's choice is a documented deviation - see the
+        equal-cell weighting Note in the Methodology Registry, *ChaisemartinDHaultfoeuille* section.
     n_cohorts : int
         Distinct cohorts ``(D_{g,1}, F_g, S_g)`` after filtering.
     n_groups_dropped_crossers : int
-        Number of groups dropped because they were multi-switch (matches
-        R's ``drop_larger_lower=TRUE`` behavior). ``0`` when
+        Number of groups dropped because their treatment changes more
+        than once (R ``DIDmultiplegtDYN``'s default keeps binary
+        ``0 -> 1 -> 0`` groups instead). ``0`` when
         ``drop_larger_lower=False`` or no crossers exist.
     n_groups_dropped_singleton_baseline : int
         Number of groups whose baseline ``D_{g,1}`` is unique in the
@@ -395,7 +438,25 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
     normalized_effects : dict, optional
         Normalized estimator ``DID^n_l``. Populated when ``L_max >= 1``.
     cost_benefit_delta : dict, optional
-        Cost-benefit aggregate ``delta``. Populated when ``L_max >= 2``.
+        Cost-benefit aggregate ``delta``. Populated when ``L_max >= 2``
+        and ``trends_linear=False`` (``None`` with ``trends_linear=True``,
+        whose cumulated effects are on ``linear_trends_effects``).
+        ``delta`` weights each horizon effect ``DID_l`` by that horizon's
+        share of the summed current dose increments
+        ``|D_{g,F_g-1+l} - D_{g,1}|``, over horizons ``1..L_max`` only
+        (a ratio truncated at ``L_max``, a shorter-horizon version the paper
+        allows). It equals the paper's cost-benefit ratio (Lemma 4,
+        Equation 17) truncated at ``L_max`` when Assumption 7 holds and
+        every switcher's increment is 1 at every horizon (sustained binary
+        adoption), with both computed over the same eligible group-horizon
+        cells. Otherwise it is a
+        dose-share weighted average on the outcome scale, not an effect
+        per unit of treatment: larger doses do not rescale it, and a group
+        back at its baseline treatment adds no dose to that horizon's
+        weight while its effect stays in ``DID_l`` (a horizon gets zero
+        weight only when every eligible group is back at baseline). See
+        the cost-benefit Note in the Methodology Registry,
+        *ChaisemartinDHaultfoeuille* section.
     sup_t_bands : dict, optional
         Sup-t simultaneous confidence-band metadata for the OVERALL
         event-study surface. Holds ``{"crit_value": float, "alpha":
@@ -450,8 +511,8 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
         with the same ``UserWarning`` at fit-time). Downstream callers
         should distinguish the two states. Inherits the cross-path
         cohort-sharing SE deviation from R documented for
-        ``path_effects``. See REGISTRY.md
-        ``Note (Phase 3 by_path ...)`` → "Per-path placebos".
+        ``path_effects``. See the ``by_path`` Note in the Methodology Registry, *ChaisemartinDHaultfoeuille* section
+        ("Per-path placebos").
     path_heterogeneity_effects : dict, optional
         Per-path heterogeneity test results (Web Appendix Section 1.5,
         Lemma 7) when ``heterogeneity`` is set AND (``by_path=k`` or
@@ -465,8 +526,8 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
         Empty-state contract mirrors ``path_effects``: ``None`` when not
         requested; ``{}`` when requested but no path has eligible
         switchers. Mirrors R ``did_multiplegt_dyn(..., by_path,
-        predict_het)`` per-by_level dispatch. See REGISTRY.md
-        ``Note (Phase 3 by_path ...)`` → "Per-path heterogeneity testing".
+        predict_het)`` per-by_level dispatch. See the ``by_path`` Note
+        in the Methodology Registry, *ChaisemartinDHaultfoeuille* section ("Per-path heterogeneity testing").
     path_cumulated_event_study : dict, optional
         Per-path cumulated level effects ``delta_{path, l} =
         sum_{l'=1..l} DID^{fd}_{path, l'}`` for ``l = 1..L_max``,
@@ -485,8 +546,8 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
         / ``cumulated_se`` columns on
         ``to_dataframe(level="by_path")`` (always-present, NaN-when-
         None) and as a per-path "Cumulated Level Effects" sub-section
-        in ``summary()``. See REGISTRY.md ``Note (Phase 3 by_path
-        ...)`` → "Per-path linear-trends DID^{fd}".
+        in ``summary()``. See the ``by_path`` Note in
+        the Methodology Registry, *ChaisemartinDHaultfoeuille* section ("Per-path linear-trends DID^{fd}").
     path_sup_t_bands : dict, optional
         Per-path joint sup-t simultaneous-band metadata, keyed by
         observed treatment trajectory (tuple of int). Each entry holds
@@ -510,8 +571,8 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
         bootstrap SE used as the t-stat denominator carries the same
         deviation). Python-only library extension; R
         ``did_multiplegt_dyn`` provides no joint / sup-t bands at any
-        surface. See REGISTRY.md ``Note (Phase 3 by_path per-path
-        joint sup-t bands)``.
+        surface. See the ``by_path`` per-path joint sup-t bands Note in
+        the Methodology Registry, *ChaisemartinDHaultfoeuille* section.
     honest_did_results : HonestDiDResults, optional
         HonestDiD sensitivity analysis bounds (Rambachan & Roth 2023).
         Populated when ``honest_did=True`` in ``fit()`` or by calling
@@ -692,9 +753,8 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
     event_study_df: Optional[float] = field(default=None, repr=False)
 
     def __setstate__(self, state: Dict[str, Any]) -> None:
-        """Migrate 3.x pickles: the ``groups`` -> ``units`` rename and the 4.0
-        ``overall_*`` -> canonical-quintet storage flip (``docs/v4-design.md``
-        section 5).
+        """Migrate 3.x pickles: the ``groups`` -> ``units`` rename and the
+        ``overall_*`` -> canonical-quintet storage change.
 
         Results pickled under the old names stored the list under ``groups``
         and the DID_M aggregate under ``overall_att``/``overall_se``/...;
@@ -875,7 +935,7 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
 
     @property
     def coef_var(self) -> float:
-        """SE / abs(DID_M); NaN when DID_M is 0 or SE non-finite."""
+        """SE / abs(att) for the overall estimand; NaN when ``att`` is 0 or SE non-finite."""
         if not (np.isfinite(self.se) and self.se >= 0):
             return np.nan
         if not np.isfinite(self.att) or self.att == 0:
@@ -884,12 +944,12 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
 
     @property
     def is_significant(self) -> bool:
-        """True iff overall ``DID_M`` p-value is below ``alpha``."""
+        """True iff the overall estimand's p-value (``p_value``) is below ``alpha``."""
         return bool(self.p_value < self.alpha)
 
     @property
     def significance_stars(self) -> str:
-        """Significance stars for the overall ``DID_M``."""
+        """Significance stars for the overall estimand reported in ``att``."""
         return _get_significance_stars(self.p_value)
 
     # ------------------------------------------------------------------
@@ -1073,6 +1133,8 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
             or path_placebo_has_finite_bootstrap_se
             or path_sup_t_has_finite_crit
         )
+        # The delta notes describe the headline interval, so they need one.
+        headline_ci_finite = bool(np.isfinite(self.se)) and bool(np.all(np.isfinite(self.conf_int)))
         if self.bootstrap_results is not None and np.isfinite(self.se) and not is_delta:
             lines.append("Note: p-value and CI are multiplier-bootstrap percentile inference")
             lines.append(
@@ -1080,12 +1142,18 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
                 f"{self.bootstrap_results.weight_type} weights)."
             )
         elif (
-            self.bootstrap_results is not None and is_delta and event_study_has_finite_bootstrap_se
+            self.bootstrap_results is not None
+            and is_delta
+            and headline_ci_finite
+            and event_study_has_finite_bootstrap_se
         ):
+            n_boot = self.bootstrap_results.n_bootstrap
             lines.append(
-                f"Note: delta SE is delta-method (normal-theory) from per-horizon "
-                f"bootstrap SEs ({self.bootstrap_results.n_bootstrap} iterations)."
+                f"Note: delta SE is delta-method from per-horizon bootstrap SEs "
+                f"({n_boot} iterations);"
             )
+            lines.append("      p-value and CI are analytical. The SE omits cross-horizon")
+            lines.append("      covariance, so the CI can be too narrow.")
         elif self.bootstrap_results is not None and event_study_has_finite_bootstrap_se:
             lines.append(
                 f"Note: bootstrap ({self.bootstrap_results.n_bootstrap} iterations) "
@@ -1118,12 +1186,24 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
                 f"was requested but produced non-finite SE on every target; all "
                 f"inference fields are NaN-consistent per the bootstrap contract."
             )
-        else:
-            lines.append(
-                "Note: dCDH analytical CI is conservative under Assumption 8"
-                " (independent groups);"
-            )
-            lines.append("      exact under iid sampling.")
+        elif is_delta and headline_ci_finite:
+            lines.append("Note: delta SE is delta-method from per-horizon SEs and omits")
+            lines.append("      cross-horizon covariance, so the CI can be too narrow.")
+        elif not is_delta and headline_ci_finite:
+            # The coverage result depends on the fit options (covariates,
+            # trends, survey design), which the results object does not
+            # all record, so the note points to the Registry instead of
+            # citing a theorem.
+            if self.survey_metadata is not None:
+                lines.append(
+                    f"Note: analytical CI for {overall_row_label} from the survey-design variance;"
+                )
+                lines.append("      see the Methodology Registry.")
+            else:
+                lines.append(
+                    f"Note: analytical CI for {overall_row_label}; see the Methodology Registry"
+                )
+                lines.append("      for its variance method and the scope of its coverage results.")
         lines.append("")
 
         # --- Joiners and leavers ---
@@ -1676,7 +1756,7 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
               pinned ``EVENT_STUDY_SCHEMA`` columns (``event_time, att, se,
               t_stat, p_value, conf_int_lower, conf_int_upper, cband_lower,
               cband_upper, n, df, is_reference, estimand``), identical across
-              estimators (4.0, ledger row M-093). One row per horizon on the
+              estimators. One row per horizon on the
               paper's ``l1_first_switch`` convention: placebos at negative
               ``event_time``, the reference marked ``is_reference`` at 0,
               ``DID_l`` at ``l >= 1``. The per-horizon estimand labels

@@ -4,8 +4,7 @@ Wüthrich & Zhu 2021, *JASA* 116(536):1849–1864).
 Pure, numpy-only building blocks for the conformal-inference layer surfaced as
 opt-in methods on :class:`SyntheticControlResults`
 (:meth:`~diff_diff.synthetic_control_results.SyntheticControlResults.conformal_test`,
-``conformal_confidence_intervals``, ``conformal_average_effect``). See
-``docs/methodology/papers/chernozhukov-wuthrich-zhu-2021-review.md`` and the
+``conformal_confidence_intervals``, ``conformal_average_effect``). See the
 ``## SyntheticControl`` section of ``docs/methodology/REGISTRY.md``.
 
 **Method (CWZ §2.2).** Under a sharp null ``H0: θ = θ0`` over the post period,
