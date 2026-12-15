@@ -29,7 +29,10 @@
 - **A universal base period with no observed outcome is refused.** With
   `base_period="universal"`, `CallawaySantAnna` and `DMLDiD` raise
   `ValueError` when a cohort's base period has no observed outcome (every
-  route, survey designs included). Before this, the cohort's zero reference
+  route, survey designs included, where only outcomes with a positive weight
+  count and a cohort outside the domain is not checked). A delete-one refit of
+  the `CallawaySantAnna` jackknife leaves such a cohort out instead, so the
+  other cohorts keep their jackknife standard errors. Before this, the cohort's zero reference
   cell entered the event study with the cohort's full weight and silently
   diluted any other cohort's estimate at that event time (an estimate of 4.09
   was reported as 2.05). `base_period="varying"` leaves the cells that need

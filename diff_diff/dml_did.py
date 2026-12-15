@@ -80,6 +80,9 @@ from diff_diff.staggered import (
     select_base_period as _select_base_period_impl,
 )
 from diff_diff.staggered import (
+    universal_base_support as _universal_base_support,
+)
+from diff_diff.staggered import (
     valid_periods_for_group as _valid_periods_for_group_impl,
 )
 from diff_diff.staggered_aggregation import CallawaySantAnnaAggregationMixin
@@ -3098,13 +3101,22 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
         observed_sorted = precomputed["observed_sorted"]
         unit_cohorts = precomputed["unit_cohorts"]
         if self.base_period == "universal":
+            _check_groups, _observed_periods = _universal_base_support(
+                df,
+                outcome,
+                time,
+                first_treat,
+                treatment_groups,
+                resolved_survey.weights if resolved_survey is not None else None,
+            )
             _check_universal_bases_impl(
                 type(self).__name__,
                 self.base_period,
                 self.anticipation,
-                treatment_groups,
+                _check_groups,
                 observed_sorted,
-                set(df.loc[df[outcome].notna(), time].unique()),
+                _observed_periods,
+                weighted=resolved_survey is not None,
             )
 
         root_entropy = self.seed if self.seed is not None else secrets.randbits(63)

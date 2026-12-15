@@ -426,6 +426,7 @@ def run_replicates(
                 "rows. This is a bug in diff-diff; please report it."
             )
         refit = type(estimator)(**params)
+        refit._jackknife_refit = True
         reason: Optional[str] = None
         rep_results = None
         with warnings.catch_warnings(record=True) as caught:

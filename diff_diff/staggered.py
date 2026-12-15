@@ -414,7 +414,10 @@ def check_universal_bases(
     groups: List,
     observed_sorted: List,
     observed_periods: set,
-) -> None:
+    *,
+    refuse: bool = True,
+    weighted: bool = False,
+) -> set:
     """Refuse a universal base period that has no observed outcome.
 
     Under ``base_period="universal"`` every cell of cohort ``g`` is measured
@@ -424,22 +427,59 @@ def check_universal_bases(
     the cohort can then be measured against it, and its normalization cell
     (ATT = 0 at the base) would enter the event study with the cohort's full
     weight. Shared with ``DMLDiD``.
+
+    Returns the cohorts whose base is empty. With ``refuse=False`` (a
+    delete-one jackknife refit, whose cohorts the caller then leaves out)
+    nothing is raised. ``weighted`` names the survey-weight rule in the
+    message (see :func:`universal_base_support`).
     """
     if base_period != "universal":
-        return
-    empty = []
+        return set()
+    empty: Dict[Any, Any] = {}
     for g in groups:
         b = select_base_period(base_period, anticipation, g, g, observed_sorted)
         if b is not None and b not in observed_periods:
-            empty.append(f"cohort {g} (base period {b})")
-    if empty:
+            empty[g] = b
+    if empty and refuse:
+        what = (
+            "has no observed outcome with a positive survey weight"
+            if weighted
+            else "has no observed outcome"
+        )
+        listed = ", ".join(f"cohort {g} (base period {b})" for g, b in empty.items())
         raise ValueError(
             f"{owner}(base_period='universal'): the universal base period of "
-            f"{', '.join(empty)} has no observed outcome, so the cohort's effects "
+            f"{listed} {what}, so the cohort's effects "
             "cannot be measured against it. Use base_period='varying', or remove "
             "that period or those cohorts from the data (docs/input-contract.md, "
             "IC-03)."
         )
+    return set(empty)
+
+
+def universal_base_support(
+    df: pd.DataFrame,
+    outcome: str,
+    time: str,
+    cohort: str,
+    groups: List,
+    weights: Optional[np.ndarray],
+) -> Tuple[List, set]:
+    """Cohorts to check and periods with an observed outcome, for the universal-base guard.
+
+    Without a survey design (``weights=None``) every row with an observed
+    outcome counts. With one, only rows with a positive weight count, and a
+    cohort with no positive-weight row (outside the domain) is not checked:
+    it has no mass and gets no reference cell. ``weights`` is row-aligned
+    with ``df``.
+    """
+    seen = df[outcome].notna().to_numpy()
+    if weights is not None:
+        pos = np.asarray(weights, dtype=float) > 0
+        seen = seen & pos
+        in_domain = set(df.loc[pos, cohort].unique())
+        groups = [g for g in groups if g in in_domain]
+    return groups, set(df.loc[seen, time].unique())
 
 
 def valid_periods_for_group(
@@ -2645,14 +2685,27 @@ class CallawaySantAnna(
                 treatment_groups,
                 resolved_survey=resolved_survey,
             )
+        _empty_base_cohorts: set = set()
         if self.base_period == "universal":
-            check_universal_bases(
+            _check_groups, _observed_periods = universal_base_support(
+                df,
+                outcome,
+                time,
+                first_treat,
+                treatment_groups,
+                resolved_survey.weights if resolved_survey is not None else None,
+            )
+            # A delete-one jackknife refit leaves such a cohort out instead of
+            # refusing (REGISTRY, cluster jackknife, deleted cells).
+            _empty_base_cohorts = check_universal_bases(
                 type(self).__name__,
                 self.base_period,
                 self.anticipation,
-                treatment_groups,
+                _check_groups,
                 precomputed["observed_sorted"],
-                set(df.loc[df[outcome].notna(), time].unique()),
+                _observed_periods,
+                refuse=not self._jackknife_refit,
+                weighted=resolved_survey is not None,
             )
 
         # Recompute survey metadata from the unit-level resolved survey so
@@ -2976,6 +3029,8 @@ class CallawaySantAnna(
                 _base = self._select_base_period(_g, _g, _obs_sorted)
                 if _base is None or (_g, _base) in group_time_effects or _unit_cohorts is None:
                     continue
+                if _g in _empty_base_cohorts:
+                    continue  # jackknife refit: no data at the base, cohort left out
                 _cmask = np.asarray(_unit_cohorts) == _g
                 _mass = (
                     float(np.sum(np.asarray(_survey_w)[_cmask]))
@@ -5394,6 +5449,11 @@ class CallawaySantAnna(
 
     # get_params/set_params come from BaseEstimator.
     _DERIVED_CONFIG_ATTRS = ("_vcov_type_explicit",)
+
+    # Set only on the throwaway instances of the delete-one jackknife refits
+    # (``staggered_jackknife.run_replicates``): there a cohort whose universal
+    # base has no observed outcome is left out instead of refused.
+    _jackknife_refit: bool = False
 
     def summary(self) -> str:
         """Get summary of estimation results."""

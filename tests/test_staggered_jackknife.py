@@ -399,6 +399,59 @@ class TestEstimationSample:
             )
         assert not any("different base period" in str(w.message) for w in caught)
 
+    @pytest.mark.parametrize("panel", [True, False])
+    def test_deletion_that_empties_a_universal_base_drops_the_cohort(self, panel):
+        # Periods 1, 3, ..., 8; every period-1 outcome outside cluster c0 is
+        # missing (IC-03). Cohort 3's universal base is period 1, so deleting
+        # c0 leaves it with no data: that refit does not refuse, it leaves
+        # cohort 3 out (no cells and no reference cell). Cohort 7 (base 6)
+        # keeps its cells; its (7, 5) sits at e = -2, the horizon of cohort
+        # 3's reference cell, which the c0 replicate must not carry.
+        rng = np.random.default_rng(0)
+        rows = []
+        for u in range(140):
+            g, c = [0, 3, 7][u % 3], u % 7
+            for t in (1, 3, 4, 5, 6, 7, 8):
+                effect = (1.0 if g == 3 else 2 + 0.2 * (c - 3)) if g and t >= g else 0.0
+                y = 0.1 * u + 0.3 * t + effect + rng.normal(0, 0.1)
+                rows.append((u, f"c{c}", t, g, np.nan if t == 1 and c != 0 else y))
+        data = pd.DataFrame(rows, columns=["unit", "state", "t", "g", "y"])
+        if not panel:
+            data["unit"] = np.arange(len(data))
+        params = dict(base_period="universal", cluster="state", panel=panel)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            jk = CallawaySantAnna(vcov_type="jackknife", **params).fit(data, **FIT_KW)
+        messages = [str(w.message) for w in caught]
+        assert not any("leaves no estimate" in m for m in messages)
+        changed = [m for m in messages if "changes which ATT(g,t) cells are estimable" in m]
+        assert len(changed) == 1 and "('c0')" in changed[0]
+        for (g, t), cell in jk.group_time_effects.items():
+            if g == 3 and not cell.get("is_reference"):
+                assert_nan_inference(cell)
+
+        # By hand: the c0 replicate is the fit without c0 and without cohort 3,
+        # which is never a comparison unit of a cohort-7 cell here.
+        labels = [f"c{c}" for c in range(7)]
+        full = quiet_fit(CallawaySantAnna(**params), data)
+        reps = [
+            quiet_fit(
+                CallawaySantAnna(**params),
+                data[(data["state"] != lab) & ((data["g"] != 3) | (lab != "c0"))],
+            )
+            for lab in labels
+        ]
+        ref = full.group_time_effects[(7, 7)]["effect"]
+        rep_cells = [r.group_time_effects[(7, 7)]["effect"] for r in reps]
+        np.testing.assert_allclose(
+            jk.group_time_effects[(7, 7)]["se"], eq20(ref, rep_cells), rtol=1e-10
+        )
+        got = es_frame(jk)
+        rep_es = [es_frame(r)["att"].loc[-2] for r in reps]
+        np.testing.assert_allclose(
+            got["se"].loc[-2], eq20(es_frame(full)["att"].loc[-2], rep_es), rtol=1e-10
+        )
+
     def test_always_treated_cluster_is_not_a_deletion_unit(self):
         data = make_panel({**TWO_COHORTS, 9: 1}, seed=13)
         jk = quiet_fit(CallawaySantAnna(cluster="state", vcov_type="jackknife"), data)

@@ -3069,8 +3069,46 @@ class TestIC03UniversalEmptyBase:
     def test_empty_universal_base_raises_with_a_survey_design(self, name):
         make, kw = self._make(name, True)
         design = diff_diff.SurveyDesign(weights="w")
-        with pytest.raises(ValueError, match="has no observed outcome"):
+        with pytest.raises(ValueError, match="has no observed outcome with a positive survey"):
             _ic03_fit(make, self._gapped(), survey_design=design, **kw)
+
+    @staticmethod
+    def _domain(df, keep, panel):
+        """A subpopulation design (weights, strata, PSUs) keeping ``keep``."""
+        df = df.assign(stratum=df.unit % 2, psu=df.unit // 4 * 2 + df.unit % 2)
+        if not panel:
+            df["unit"] = np.arange(len(df))
+        design = diff_diff.SurveyDesign(weights="w", strata="stratum", psu="psu")
+        return design.subpopulation(df, keep.to_numpy())
+
+    @pytest.mark.parametrize("name", ["CS", "DMLDiD"])
+    @pytest.mark.parametrize("panel", [True, False])
+    def test_survey_domain_without_the_empty_base_cohort_fits(self, name, panel):
+        # Cohort 3's base (period 1) has no observed outcome, but the domain
+        # excludes cohort 3: it has no mass and nothing to refuse.
+        df = self._gapped()
+        design, data = self._domain(df, df.first_treat != 3, panel)
+        make, kw = self._make(name, panel)
+        res = _ic03_fit(make, data, survey_design=design, **kw)
+        assert np.isfinite(res.att)
+        assert np.isfinite(res.group_time_effects[(7, 7)]["effect"])
+        assert (3, 1) not in res.group_time_effects
+
+    @pytest.mark.parametrize("name", ["CS", "DMLDiD"])
+    @pytest.mark.parametrize("panel", [True, False])
+    def test_survey_base_observed_only_outside_the_domain_raises(self, name, panel):
+        # Period 1 is observed only on never-treated units the domain excludes,
+        # so in-domain cohort 3 has no positive-weight outcome at its base.
+        df = self._gapped()
+        outside = (df.first_treat == 0) & (df.unit < 12)
+        df.loc[outside & (df.time == 1), "outcome"] = 1.0
+        design, data = self._domain(df, ~outside, panel)
+        make, kw = self._make(name, panel)
+        with pytest.raises(
+            ValueError,
+            match=r"cohort 3 \(base period 1\) has no observed outcome with a positive survey",
+        ):
+            _ic03_fit(make, data, survey_design=design, **kw)
 
     def test_empty_universal_base_raises_with_the_bootstrap(self):
         make, kw = self._make("CS", True, n_bootstrap=49, seed=0)
