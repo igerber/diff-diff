@@ -18,7 +18,7 @@
   positive-scale replicate beside a single-column stratum, the variance is now
   0 and inference is NaN, as it already was with the equivalent explicit
   scales.
-- **Replicate variance no longer overflows or underflows when the variance
+- **Replicate variance sums no longer overflow or underflow when the variance
   itself fits in `float64`**: every replicate method (JK1, JKn, BRR, Fay, SDR,
   explicit `replicate_rscales`) squared the centred replicate deviations and
   summed them before applying the method factor, `replicate_scale` and
@@ -29,8 +29,10 @@
   drops zero-scale replicates and forms `sqrt(factor) * deviation` in
   mantissa-exponent form before squaring (JKn estimates
   `[1.35, -0.45, -0.45, -0.45, 1.5] x 1e154` on replicate strata
-  `[0, 0, 1, 1, 2]`: variance `1.215e308` instead of `inf`). Other results are
-  unchanged up to floating-point rounding.
+  `[0, 0, 1, 1, 2]`: variance `1.215e308` instead of `inf`). This covers the
+  sum once the replicate estimates and their centred deviations are finite;
+  forming those can still overflow. Other results are unchanged up to
+  floating-point rounding.
 - **BRR, Fay and SDR ignore custom replicate scales for centering too**: these
   methods warn that custom `replicate_rscales` are ignored (fixed scaling), but
   with `mse=False` a zero in those scales still removed that replicate from the
@@ -41,8 +43,10 @@
 
 ### Documentation
 - **Numerical range convention**: the methodology registry now states the range
-  in which results are guaranteed for every estimator: outcomes, covariates,
-  weights, survey scales, point estimates and standard errors of magnitude
-  between about `1e-150` and `1e150` (roughly the square root of the `float64`
-  range, where second moments stay representable). Data outside it is still
-  accepted, but its results are not guaranteed.
+  in which results are guaranteed for every estimator: the inputs (outcomes,
+  covariates, weights, survey scales) and the quantities a method forms from
+  them (weight ratios, replicate estimates and their deviations, point
+  estimates and standard errors) of magnitude between about `1e-150` and
+  `1e150` (roughly the square root of the `float64` range, where second moments
+  stay representable). Data outside it is still accepted, but its results are
+  not guaranteed.
