@@ -8646,7 +8646,12 @@ variance from the distribution of replicate estimates.
   coefficient's column is shifted by its largest power of two before the
   cross-product, and the powers of two are restored last. A variance that is
   representable in `float64` therefore does not overflow or underflow in an
-  intermediate product, square or partial sum.
+  intermediate product, square or partial sum. The guarantee starts once the
+  deviations exist: the centre and the deviations from it are formed in
+  ordinary `float64`, so replicate estimates near the `float64` maximum (about
+  `1e308`), whose sum or difference overflows, are outside it. An off-diagonal
+  covariance negligible next to the product of its two columns' largest
+  deviations (below about `2^-1074` of it) can round to zero.
 - **Note:** When no valid replicate has a positive scale (JK1/JKn), the
   centre falls back to the mean of all valid replicates, so the variance is
   0 under JKn (NaN inference) given at least two finite replicate estimates.

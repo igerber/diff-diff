@@ -2458,7 +2458,7 @@ class TestJKnZeroScaleCentering:
                 v = float(m[0, 0])
         # Centre 0 over the two positive-scale replicates: 0.5 * 2 * theta[1]^2.
         assert n_valid == 3
-        assert v == pytest.approx(expected, rel=1e-12)
+        assert v == pytest.approx(expected, rel=1e-12, abs=0.0)
 
     @pytest.mark.parametrize(
         "method, theta, strata, rscales, scale, expected",
@@ -2558,4 +2558,4 @@ class TestJKnZeroScaleCentering:
                 )
                 v = float(m[0, 0])
         assert n_valid == R
-        assert v == pytest.approx(expected, rel=1e-12)
+        assert v == pytest.approx(expected, rel=1e-12, abs=0.0)
