@@ -2389,8 +2389,6 @@ def compute_replicate_vcov(
     center = _replicate_center(coef_valid, resolved, valid, c)
     diffs = coef_valid - center[np.newaxis, :]
 
-    outer_sum = diffs.T @ diffs  # (k, k)
-
     # BRR/Fay: use fixed scaling, ignore user-supplied scale/rscales (R convention)
     if method in ("BRR", "Fay", "SDR"):
         if resolved.replicate_scale is not None or resolved.replicate_rscales is not None:
@@ -2401,7 +2399,7 @@ def compute_replicate_vcov(
                 stacklevel=2,
             )
         factor = _replicate_variance_factor(method, R, resolved.fay_rho)
-        return factor * outer_sum, n_valid
+        return factor * (diffs.T @ diffs), n_valid
 
     # JK1/JKn: apply scale * rscales multiplicatively (R's svrVar contract)
     scale = resolved.replicate_scale if resolved.replicate_scale is not None else 1.0
@@ -2410,12 +2408,13 @@ def compute_replicate_vcov(
         valid_rscales = resolved.replicate_rscales[valid]
         V = np.zeros((k, k))
         for i in range(len(diffs)):
-            V += valid_rscales[i] * np.outer(diffs[i], diffs[i])
+            if valid_rscales[i] > 0:  # a zero-scale term is never squared
+                V += valid_rscales[i] * np.outer(diffs[i], diffs[i])
         return scale * V, n_valid
 
     if method == "JK1":
         factor = _replicate_variance_factor(method, R, resolved.fay_rho)
-        return scale * factor * outer_sum, n_valid
+        return scale * factor * (diffs.T @ diffs), n_valid
     elif method == "JKn":
         # JKn: V = sum_h ((n_h-1)/n_h) * sum_{r in h} (c_r - c)(c_r - c)^T
         rep_strata = resolved.replicate_strata
@@ -2426,7 +2425,8 @@ def compute_replicate_vcov(
         for h in np.unique(rep_strata):
             n_h_original = int(np.sum(rep_strata == h))
             mask_h = valid_strata == h
-            if not np.any(mask_h):
+            # A single-column stratum has factor 0: skip it rather than square it.
+            if n_h_original < 2 or not np.any(mask_h):
                 continue
             diffs_h = diffs[mask_h]
             V += ((n_h_original - 1.0) / n_h_original) * (diffs_h.T @ diffs_h)
@@ -2513,8 +2513,6 @@ def compute_replicate_if_variance(
     center = float(_replicate_center(theta_reps[valid], resolved, valid, theta_full))
     diffs = theta_reps[valid] - center
 
-    ss = float(np.sum(diffs**2))
-
     # BRR/Fay: use fixed scaling, ignore user-supplied scale/rscales (R convention)
     if method in ("BRR", "Fay", "SDR"):
         if resolved.replicate_scale is not None or resolved.replicate_rscales is not None:
@@ -2525,18 +2523,19 @@ def compute_replicate_if_variance(
                 stacklevel=2,
             )
         factor = _replicate_variance_factor(method, R, resolved.fay_rho)
-        return factor * ss, n_valid
+        return factor * float(np.sum(diffs**2)), n_valid
 
     # JK1/JKn: apply scale * rscales multiplicatively (R's svrVar contract)
     scale = resolved.replicate_scale if resolved.replicate_scale is not None else 1.0
 
     if resolved.replicate_rscales is not None:
         valid_rscales = resolved.replicate_rscales[valid]
-        return scale * float(np.sum(valid_rscales * diffs**2)), n_valid
+        keep = valid_rscales > 0  # a zero-scale term is never squared
+        return scale * float(np.sum(valid_rscales[keep] * diffs[keep] ** 2)), n_valid
 
     if method == "JK1":
         factor = _replicate_variance_factor(method, R, resolved.fay_rho)
-        return scale * factor * ss, n_valid
+        return scale * factor * float(np.sum(diffs**2)), n_valid
     elif method == "JKn":
         rep_strata = resolved.replicate_strata
         if rep_strata is None:
@@ -2546,7 +2545,8 @@ def compute_replicate_if_variance(
         for h in np.unique(rep_strata):
             n_h_original = int(np.sum(rep_strata == h))
             mask_h = valid_strata == h
-            if not np.any(mask_h):
+            # A single-column stratum has factor 0: skip it rather than square it.
+            if n_h_original < 2 or not np.any(mask_h):
                 continue
             result += ((n_h_original - 1.0) / n_h_original) * float(np.sum(diffs[mask_h] ** 2))
         return scale * result, n_valid
@@ -2691,8 +2691,6 @@ def compute_replicate_refit_variance(
     center = _replicate_center(est_valid, resolved, valid, c)
     diffs = est_valid - center[np.newaxis, :]
 
-    outer_sum = diffs.T @ diffs  # (k, k)
-
     # --- Method-specific scaling ---
     # BRR/Fay: fixed scaling, ignore user-supplied scale/rscales
     if method in ("BRR", "Fay", "SDR"):
@@ -2704,7 +2702,7 @@ def compute_replicate_refit_variance(
                 stacklevel=2,
             )
         factor = _replicate_variance_factor(method, R, resolved.fay_rho)
-        return factor * outer_sum, n_valid
+        return factor * (diffs.T @ diffs), n_valid
 
     # JK1/JKn: apply scale * rscales multiplicatively
     scale = resolved.replicate_scale if resolved.replicate_scale is not None else 1.0
@@ -2713,12 +2711,13 @@ def compute_replicate_refit_variance(
         valid_rscales = resolved.replicate_rscales[valid]
         V = np.zeros((k, k))
         for i in range(len(diffs)):
-            V += valid_rscales[i] * np.outer(diffs[i], diffs[i])
+            if valid_rscales[i] > 0:  # a zero-scale term is never squared
+                V += valid_rscales[i] * np.outer(diffs[i], diffs[i])
         return scale * V, n_valid
 
     if method == "JK1":
         factor = _replicate_variance_factor(method, R, resolved.fay_rho)
-        return scale * factor * outer_sum, n_valid
+        return scale * factor * (diffs.T @ diffs), n_valid
     elif method == "JKn":
         rep_strata = resolved.replicate_strata
         if rep_strata is None:
@@ -2728,7 +2727,8 @@ def compute_replicate_refit_variance(
         for h in np.unique(rep_strata):
             n_h_original = int(np.sum(rep_strata == h))
             mask_h = valid_strata == h
-            if not np.any(mask_h):
+            # A single-column stratum has factor 0: skip it rather than square it.
+            if n_h_original < 2 or not np.any(mask_h):
                 continue
             diffs_h = diffs[mask_h]
             V += ((n_h_original - 1.0) / n_h_original) * (diffs_h.T @ diffs_h)

@@ -2413,3 +2413,40 @@ class TestJKnZeroScaleCentering:
                 ),
             }
         )
+
+    @pytest.mark.parametrize("rscales", [None, [0.5, 0.5, 0.0]])
+    @pytest.mark.parametrize("route", ["if", "vcov", "refit"])
+    def test_zero_scale_term_is_never_squared(self, route, rscales):
+        """A zero-scale replicate far from the centre cannot overflow the variance
+        (0 * inf = NaN): its term is skipped, not squared then multiplied by 0."""
+        import warnings
+
+        from diff_diff.survey import (
+            compute_replicate_if_variance,
+            compute_replicate_refit_variance,
+            compute_replicate_vcov,
+        )
+
+        theta = np.array([-1e153, 1e153, 1.5e154])
+        # Column r weights units 2r and 2r+1, whose outcomes both equal theta_r.
+        y = np.repeat(theta, 2)
+        rep = np.zeros((6, 3))
+        for r in range(3):
+            rep[2 * r : 2 * r + 2, r] = 1.0
+        resolved = _rep_resolved_jkn(rep, rep_strata=[0, 0, 1], rscales=rscales)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")  # no overflow RuntimeWarning either
+            if route == "if":
+                v, n_valid = compute_replicate_if_variance(y / 2.0, resolved)
+            elif route == "vcov":
+                X = np.ones((6, 1))
+                m, n_valid = compute_replicate_vcov(X, y, np.array([0.0]), resolved)
+                v = float(m[0, 0])
+            else:
+                m, n_valid = compute_replicate_refit_variance(
+                    lambda w: np.array([np.sum(w * y) / np.sum(w)]), np.array([0.0]), resolved
+                )
+                v = float(m[0, 0])
+        # Centre 0 over the two positive-scale replicates: 0.5 * 2 * (1e153)^2.
+        assert n_valid == 3
+        assert v == pytest.approx(1e306, rel=1e-12)

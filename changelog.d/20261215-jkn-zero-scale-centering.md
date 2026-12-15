@@ -6,16 +6,23 @@
   variance is centred on, while the equivalent explicit `replicate_rscales`
   (with a 0 for that column) left it out. The implicit scales now decide the
   centre the same way, so implicit and explicit scales give the same standard
-  error. This applies to every estimator that accepts replicate-weight designs,
-  on both the influence-function route (e.g. `CallawaySantAnna`,
-  `EfficientDiD`, `ContinuousDiD`) and the refit route (e.g. `SunAbraham`,
-  `ImputationDiD`). On a 90-unit panel with replicate strata `[0, 0, 1]` the
-  overall SE moves from 0.3741 (influence-function route) and 0.3829 (refit
-  route) to 0.3672, the explicit-scales value. Fits without a single-column
-  JKn stratum, JK1/JKn fits with explicit `replicate_rscales` and `mse=True`
-  fits are unchanged. When a dropped replicate leaves only one positive-scale replicate
-  beside a single-column stratum, the variance is now 0 and inference is NaN,
-  as it already was with the equivalent explicit scales.
+  error for every estimator that accepts replicate-weight designs, on both the
+  influence-function and the refit routes. On a 90-unit panel with replicate
+  strata `[0, 0, 1]`, the overall SE of `CallawaySantAnna` and `EfficientDiD`
+  moves from 0.3741 to 0.3672, and that of `SunAbraham` and `ImputationDiD`
+  from 0.3829 to 0.3672, the explicit-scales value; `ContinuousDiD` likewise
+  now gives the same SE with implicit and explicit scales (its level is
+  affected by a separate, tracked survey-weighting defect). Fits without a
+  single-column JKn stratum, JK1/JKn fits with explicit `replicate_rscales`
+  and `mse=True` fits are unchanged. When a dropped replicate leaves only one
+  positive-scale replicate beside a single-column stratum, the variance is now
+  0 and inference is NaN, as it already was with the equivalent explicit
+  scales.
+- **Zero-scale replicates no longer overflow the variance**: a replicate with
+  scale 0 (an explicit zero in `replicate_rscales`, or a single-column JKn
+  stratum) is now skipped in the variance sum instead of being squared and
+  multiplied by 0, so a replicate estimate far from the centre can no longer
+  turn a finite variance into NaN (`0 * inf`). Results are otherwise unchanged.
 - **BRR, Fay and SDR ignore custom replicate scales for centering too**: these
   methods warn that custom `replicate_rscales` are ignored (fixed scaling), but
   with `mse=False` a zero in those scales still removed that replicate from the
