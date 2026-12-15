@@ -196,6 +196,12 @@ notice:
   other tools (ids 0-2 and 5 are reserved for debuggers, coverage, profilers and
   optimizers; 3 and 4 are unassigned).
 
+On 3.12 and later a user subclass whose plain-function `fit` monitoring cannot
+target (decorated, defined inside a function, and the other cases on the API
+page) is wrapped on its own, with no notice; a `fit` that is not a plain function
+(a classmethod, staticmethod, `functools.lru_cache`) is not watched at all. The
+API page (`docs/api/fit_ledger.rst`) lists both.
+
 Tests run the recording tests under both mechanisms (the `mechanism` fixture
 in `tests/test_fit_ledger.py`); CI has no 3.12 leg, so 3.13-3.15 exercise the
 monitoring path there.

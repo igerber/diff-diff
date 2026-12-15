@@ -3529,23 +3529,30 @@ FitLedger.from_json(text).verify()   # None when the hash chain is intact
   `power_by_M`, `PreTrendsPower.power_at` / `sensitivity_to_honest_did`,
   `EfficientDiD.hausman_pretest`, placebo helpers, `TwoWayFixedEffects.decompose`,
   `DiagnosticReport` / `BusinessReport` checks, `LinearRegression`, fits in a
-  context that does not inherit the ledger (a `ContextVar`). Fits started from a
-  debugger or trace callback may not be recorded.
+  context that does not inherit the ledger (a `ContextVar`), a `fit` on your
+  own subclass that is not a plain function (classmethod, staticmethod,
+  `functools.lru_cache`, `partialmethod`; a diff-diff `fit` it calls through
+  the class is recorded). Fits started from a debugger or trace callback may
+  not be recorded. A fit started in a context copied inside another fit counts
+  as part of that fit for as long as it runs.
 - `arguments` holds every `fit()` parameter with its default filled in (a
-  "not passed" sentinel default is left out). A call that Python rejects before
+  "not passed" sentinel default is left out; for a `fit` decorated with
+  `functools.wraps`, the arguments that were passed). A call that Python rejects before
   `fit` runs (a missing required argument) leaves no entry.
 - On Python 3.12 and later the ledger watches `fit` through `sys.monitoring`:
   no class is changed and warnings inside `fit` are attributed as without a
-  ledger. On Python 3.9-3.11 each `fit` is wrapped while a ledger is open, so
+  ledger. On Python 3.9-3.11 each plain-function `fit` is wrapped while a ledger is open, so
   a warning inside `fit` that names its caller (`stacklevel=2`) is attributed
   to `diff_diff/fit_ledger.py`, and opening the first ledger warns that this
   is so. On 3.12 and later the same holds for a
-  user subclass whose `fit` is decorated, defined inside a function rather
+  user subclass whose `fit` is decorated (it has `__wrapped__`, or the
+  decorator returns a function defined inside it), defined inside a function rather
   than in a class at module level, takes its receiver through `*args`, or
   is a function of another name assigned as `fit`, or is a generator or
   coroutine (that class is wrapped, with no notice; a generator or coroutine
-  `fit` is recorded when it returns its generator or coroutine object) and for every class when `sys.monitoring` tool ids
-  3 and 4 are both taken (with the notice).
+  `fit` is recorded when it returns its generator or coroutine object) and for
+  every plain-function `fit` when `sys.monitoring` tool ids 3 and 4 are both
+  taken (with the notice).
 - Non-finite numbers are stored as `{"$float": "nan" | "inf" | "-inf"}`.
 - `verify()` catches edited, deleted, reordered and truncated entries and an
   edited header; the chain is unkeyed, so a full rewrite can be made to verify.

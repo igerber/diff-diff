@@ -17,13 +17,19 @@
   - On Python 3.12 and later the ledger watches `fit` through `sys.monitoring`
     (PEP 669): library classes are not modified and warnings raised inside a
     library estimator's `fit` keep their attribution. A user subclass whose
-    `fit` is decorated, or defined inside a function rather than in a class at
-    module level, is wrapped instead, and if
-    `sys.monitoring` tool ids 3 and 4 are both taken every class is wrapped.
-    On Python 3.9-3.11 every `fit` is wrapped while a ledger is open, so
+    `fit` is decorated (it has `__wrapped__`, as `functools.wraps` sets, or the
+    decorator returns a function defined inside it), or defined inside a
+    function rather than in a class at module level, is wrapped instead, and if
+    `sys.monitoring` tool ids 3 and 4 are both taken every `fit` that is a
+    plain function is wrapped. A `fit` that is not a plain function (a
+    classmethod, staticmethod, `functools.lru_cache` or `partialmethod`) is
+    not watched itself.
+    On Python 3.9-3.11 every plain-function `fit` is wrapped while a ledger is open, so
     warnings raised inside it are attributed to `diff_diff/fit_ledger.py`, and
     opening the first ledger warns once that this is so.
-  - `arguments` records every `fit()` parameter with its default filled in.
+  - `arguments` records every `fit()` parameter with its default filled in
+    (for a `fit` decorated with `functools.wraps`, the arguments that were
+    passed).
 
 ### Testing
 - **No-network guard** (`tests/test_no_network.py`): library modules other than

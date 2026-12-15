@@ -11,12 +11,12 @@ sent anywhere: :meth:`FitLedger.to_json` returns a string and the caller
 decides where it goes.
 
 Mechanism. While at least one ledger is open anywhere in the process, every
-:class:`~diff_diff._base.BaseEstimator` subclass's ``fit`` is watched. On
-Python 3.12 and later its code object is enrolled with ``sys.monitoring``
-(PEP 669), which adds no frame and changes no class; a user ``fit`` that a
-code object cannot identify on its own (decorated, or defined inside a
-function) is wrapped instead, and every ``fit`` is wrapped when no tool id is free. On
-Python 3.9-3.11 each ``fit`` is replaced by a thin wrapper. The last ledger to
+:class:`~diff_diff._base.BaseEstimator` subclass's ``fit`` that is a plain
+function is watched. On Python 3.12 and later its code object is enrolled with
+``sys.monitoring`` (PEP 669), which adds no frame and changes no class; a user
+``fit`` that a code object cannot identify on its own (decorated, or defined
+inside a function) is wrapped instead, and every one is wrapped when no tool id
+is free. On Python 3.9-3.11 each one is replaced by a thin wrapper. The last ledger to
 close restores the originals and releases the tool, so the default path (no
 ledger) is untouched. A call is recorded only when the ledger is active in the
 current context (a ``ContextVar``) and the caller is user code: fits that the library makes internally (bootstrap and
@@ -61,19 +61,32 @@ _FINGERPRINT_ALGORITHM = "pandas-rowhash-v1"
 
 
 class _BusyMark:
-    """A recorded or library-made fit in progress in a context.
+    """A fit in progress in a context: recorded, library-made, or part of
+    another (busy) fit.
 
-    The context is busy while the mark held in ``_BUSY`` is live. The fit that
-    set the mark clears ``live`` when it ends. A fit whose end was never
-    reported (see ``_sweep_stale``) has its mark cleared by the sweep, from any
-    thread, which a ``ContextVar`` token reset cannot do: a token resets only
-    in the context that created it.
+    The fit that set the mark clears ``live`` when it ends. A fit whose end
+    was never reported (see ``_sweep_stale``) has its mark cleared by the
+    sweep, from any thread, which a ``ContextVar`` token reset cannot do: a
+    token resets only in the context that created it.
+
+    Marks are chained: a fit started while another is in progress links its
+    mark to that one (``parent``, the nearest live mark), and the context is
+    busy while any mark in the chain held by ``_BUSY`` is live. A context
+    copied inside a nested fit therefore stays busy until the outermost fit
+    returns, and clearing a stranded nested mark leaves its outer fit's mark
+    in force. A chain is as long as the nesting depth at which the context
+    was copied, plus any overlapping handoffs across copied contexts; the
+    walk stops at the first live mark. ``thread`` is the thread of a
+    monitored fit (None for a wrapper's mark, which its ``finally`` always
+    clears): ``_live_mark`` sweeps that thread before trusting the mark.
     """
 
-    __slots__ = ("live",)
+    __slots__ = ("live", "parent", "thread")
 
-    def __init__(self) -> None:
+    def __init__(self, parent: Optional["_BusyMark"] = None, thread: Optional[int] = None) -> None:
         self.live = True
+        self.parent = parent
+        self.thread = thread
 
 
 # Active ledger of the current context; the mark of the recorded or
@@ -84,10 +97,53 @@ _BUSY: "ContextVar[Optional[_BusyMark]]" = ContextVar("diff_diff_fit_ledger_busy
 _MARKER: "ContextVar[Optional[_user_fit]]" = ContextVar("diff_diff_fit_ledger_marker", default=None)
 
 
-def _busy() -> bool:
-    """True while a recorded or library-made fit is in progress in this context."""
+def _first_live() -> Optional[_BusyMark]:
     mark = _BUSY.get()
-    return mark is not None and mark.live
+    while mark is not None and not mark.live:
+        mark = mark.parent
+    return mark
+
+
+def _live_mark(sweep_current: bool) -> Optional[_BusyMark]:
+    """The mark of the fit in progress in this context, or None (not busy).
+
+    Never a stale mark: a monitored fit's mark (it has a ``thread``) stays
+    live when another tool hid the fit's end, so before one is trusted its
+    thread is swept: this thread from the caller's frame (skipped when
+    ``sweep_current`` is false, for a caller that has just swept it), any
+    other thread through ``sys._current_frames()``. Each sweep runs at most
+    once per call. A refused frame read keeps the mark: the fit is then
+    treated as part of the one in progress and not recorded, and nothing
+    raises. A wrapper's mark is never stale (its ``finally`` clears it).
+    Call with no ledger lock held: recorder errors for swept fits are
+    delivered here, and delivering may warn.
+    """
+    swept_here = not sweep_current
+    swept_all = False
+    deferred: List["FitLedger"] = []
+    try:
+        while True:
+            mark = _first_live()
+            if mark is None or mark.thread is None:
+                return mark
+            if mark.thread == threading.get_ident():
+                if swept_here:
+                    return mark
+                swept_here = True
+                try:
+                    frame = sys._getframe(1)
+                except Exception:  # noqa: BLE001
+                    return mark
+                with _MON_LOCK:
+                    _sweep_stale(frame, deferred)
+            else:
+                if swept_all:
+                    return mark
+                swept_all = True
+                with _MON_LOCK:
+                    _sweep_stale(None, deferred)
+    finally:
+        _deliver(deferred)
 
 
 class _Unrecordable(Exception):
@@ -717,25 +773,28 @@ def _bind(
     """``signature.bind``, as Python binds the call.
 
     Python puts a keyword that names a positional-only parameter into
-    ``**kwargs`` when there is one; ``Signature.bind`` before Python 3.12
-    raises ``TypeError`` instead, so those keywords are bound here.
+    ``**kwargs``, or rejects the call when there is none. ``Signature.bind``
+    raises before Python 3.12, and from 3.12 binds the keyword to the
+    parameter when an earlier positional-only parameter is left unfilled, so
+    these keywords are routed here first.
     """
-    try:
+    parameters = signature.parameters.values()
+    moved = {p.name for p in parameters if p.kind is inspect.Parameter.POSITIONAL_ONLY} & set(
+        kwargs
+    )
+    if not moved:
         return signature.bind(*args, **kwargs)
-    except TypeError:
-        parameters = signature.parameters.values()
-        varkw = next((p.name for p in parameters if p.kind is inspect.Parameter.VAR_KEYWORD), None)
-        moved = {p.name for p in parameters if p.kind is inspect.Parameter.POSITIONAL_ONLY} & set(
-            kwargs
+    varkw = next((p.name for p in parameters if p.kind is inspect.Parameter.VAR_KEYWORD), None)
+    if varkw is None:
+        raise TypeError(
+            "positional-only arguments passed as keyword arguments: " + ", ".join(sorted(moved))
         )
-        if varkw is None or not moved:
-            raise
-        bound = signature.bind(*args, **{k: v for k, v in kwargs.items() if k not in moved})
-        extra = bound.arguments.get(varkw, {})
-        bound.arguments[varkw] = {
-            k: (kwargs[k] if k in moved else extra[k]) for k in kwargs if k in moved or k in extra
-        }
-        return bound
+    bound = signature.bind(*args, **{k: v for k, v in kwargs.items() if k not in moved})
+    extra = bound.arguments.get(varkw, {})
+    bound.arguments[varkw] = {
+        k: (kwargs[k] if k in moved else extra[k]) for k in kwargs if k in moved or k in extra
+    }
+    return bound
 
 
 def _split_receiver(
@@ -916,8 +975,19 @@ def _make_wrapper(original: Callable[..., Any]) -> Callable[..., Any]:
                 pass
             return original(*args, **kwargs)
         ledger = _ACTIVE.get()
-        if ledger is None or ledger._closed or _busy():
+        if ledger is None or ledger._closed:
             return original(*args, **kwargs)
+        outer = _live_mark(True)
+        if outer is not None:
+            # Part of the fit in progress. Busy for as long as this call runs,
+            # even if that fit returns first (a worker in a copied context).
+            mark = _BusyMark(outer)
+            token = _BUSY.set(mark)
+            try:
+                return original(*args, **kwargs)
+            finally:
+                mark.live = False
+                _BUSY.reset(token)
         marker = _MARKER.get()
         if marker is not None and marker.consumed:
             marker = None
@@ -1241,9 +1311,10 @@ class _Entry:
         pending: Optional[_Pending],
         marker: Optional["_user_fit"],
         ledger: "FitLedger",
+        parent: Optional[_BusyMark] = None,
     ) -> None:
         self.frame = frame
-        self.mark = _BusyMark()
+        self.mark = _BusyMark(parent, threading.get_ident())
         self.token: Optional[Token] = None
         self.pending = pending
         self.marker = marker
@@ -1518,7 +1589,15 @@ def _start(code: Any, frame: Any, pushed: List[bool]) -> None:
     if not isinstance(receiver, BaseEstimator):
         return
     ledger = _ACTIVE.get()
-    if ledger is None or ledger._closed or _busy():
+    if ledger is None or ledger._closed:
+        return
+    # _on_start has just swept this thread.
+    outer = _live_mark(False)
+    if outer is not None:
+        # Part of the fit in progress: busy until this call ends (see
+        # _make_wrapper), never recorded.
+        _push(_Entry(frame, None, None, ledger, parent=outer))
+        pushed[0] = True
         return
     marker = _MARKER.get()
     if marker is not None and marker.consumed:
@@ -1604,24 +1683,34 @@ def _end(code: Any, result: Any, error: Optional[BaseException]) -> None:
         frame = sys._getframe(2)
     except Exception:  # noqa: BLE001
         return
+    deferred: List["FitLedger"] = []
+    entry: Optional[_Entry] = None
     with _MON_LOCK:
         stack = _STACKS.get(ident)
-        if not stack or stack[-1].frame is not frame:
-            return
-        entry = stack.pop()
-        if not stack:
-            del _STACKS[ident]
+        if stack and stack[-1].frame is not frame and any(e.frame is frame for e in stack):
+            # Fits above this one whose end was hidden have ended (this frame
+            # is returning): sweep them, then finish this one.
+            _sweep_stale(frame, deferred)
+            stack = _STACKS.get(ident)
+        if stack and stack[-1].frame is frame:
+            entry = stack.pop()
+            if not stack:
+                del _STACKS[ident]
     try:
-        entry.mark.live = False
-        if entry.token is not None:
+        if entry is not None:
             try:
-                _BUSY.reset(entry.token)
-            except Exception:  # noqa: BLE001
-                pass
+                entry.mark.live = False
+                if entry.token is not None:
+                    try:
+                        _BUSY.reset(entry.token)
+                    except Exception:  # noqa: BLE001
+                        pass
+            finally:
+                _release_slot()
+            if entry.pending is not None:
+                _finish(entry.ledger, entry.marker, entry.pending, result, error)
     finally:
-        _release_slot()
-    if entry.pending is not None:
-        _finish(entry.ledger, entry.marker, entry.pending, result, error)
+        _deliver(deferred)
 
 
 def _on_return(code: Any, offset: int, value: Any) -> Any:
@@ -1677,7 +1766,7 @@ class _user_fit:
         self._token: Optional[Token] = None
         try:
             ledger = _ACTIVE.get()
-            if ledger is not None and not ledger._closed and not _busy():
+            if ledger is not None and not ledger._closed and _live_mark(True) is None:
                 caller = sys._getframe(2).f_globals.get("__name__", "")
                 if not _is_library(caller):
                     self.armed = True
@@ -1825,16 +1914,24 @@ class FitLedger:
       ``sensitivity_plot`` and the diagnostics ``DiagnosticReport`` and
       ``BusinessReport`` run.
     - ``LinearRegression`` and ``SieveLearner`` fits (utilities, not
-      diff-diff estimators), and a ``fit`` defined as a classmethod or
-      staticmethod on your own subclass.
+      diff-diff estimators).
+    - A ``fit`` on your own subclass that is not a plain function: a
+      classmethod or staticmethod, or one a decorator turns into another
+      kind of object (``functools.lru_cache``, ``functools.partialmethod``,
+      a callable instance). The ledger does not watch such a ``fit`` itself.
+      A diff-diff ``fit`` it calls through the class when it runs
+      (``super().fit(...)``) is recorded as usual; one it captured when the
+      class was defined (``partialmethod(DifferenceInDifferences.fit, ...)``)
+      is recorded where ``fit`` is monitored, not where it is wrapped.
     - Where ``fit`` is wrapped (see below): a bound method captured before
       the block (``f = est.fit``).
     - A fit started from code the ledger runs while recording a fit's
       arguments (``get_params()``, ``repr()``): it is part of that fit.
     - Where ``fit`` is monitored: a fit started from a debugger or trace
-      function. A fit whose end is hidden from the
-      ledger (quitting ``pdb`` at the return of a ``fit`` that raised)
-      leaves no entry and counts as a recorder error.
+      function. A fit whose end is hidden from the ledger (quitting ``pdb``
+      at the return of a ``fit`` that raised) leaves no entry, and counts as
+      a recorder error if it was being recorded; a fit that encloses it is
+      still recorded.
     - A call that Python rejects before ``fit`` runs (a missing required
       argument).
     - Work done outside diff-diff (other packages, hand-written code).
@@ -1845,8 +1942,10 @@ class FitLedger:
       with an empty context. Fits that finish after the block exits are
       not recorded. A context copied while a fit is running (for example
       ``copy_context()`` inside your subclass's ``fit``) inherits the
-      "fit in progress" state, so its fits made while that fit is still
-      running count as part of it; once it returns, they are recorded.
+      "fit in progress" state: a fit started in it while that fit is
+      running counts as part of it for as long as it runs, even after that
+      fit returns. Fits started in it once both have returned are
+      recorded.
 
     Nothing is written or sent by diff-diff's own code. To record an unusual
     argument the ledger may call its ``repr()``, which runs whatever that
@@ -1872,17 +1971,19 @@ class FitLedger:
     ``arguments`` holds every ``fit()`` parameter with its default filled
     in, except a "not passed" sentinel default; the elements of ``*args``
     as a list; and ``**kwargs`` entries by name, a name that repeats a
-    parameter's or starts with ``*`` prefixed with ``**``. For a decorated
-    ``fit`` on your own subclass, only the arguments passed.
+    parameter's or starts with ``*`` prefixed with ``**``. For a ``fit`` on
+    your own subclass decorated with ``functools.wraps`` (it has
+    ``__wrapped__``), only the arguments passed.
 
     Python 3.12 and later: ``fit`` is watched through ``sys.monitoring``
     (tool id 3, or 4), so warnings raised inside it are attributed as
     without a ledger and no notice is shown. A ``fit`` on your own subclass
-    that is decorated, defined inside a function (a factory, a class defined
-    in a test), takes its receiver through ``*args``, is a function of
-    another name assigned as ``fit``, or is a generator or coroutine is
-    wrapped instead, as is every ``fit`` when tool
-    ids 3 and 4 are both taken. While monitoring is on, every exception that
+    that is decorated (it has ``__wrapped__``, as ``functools.wraps`` sets,
+    or the decorator returns a function defined inside it), defined inside a
+    function (a factory, a class defined in a test), takes its receiver
+    through ``*args``, is a function of another name assigned as ``fit``,
+    or is a generator or coroutine is wrapped instead, as is every ``fit``
+    that is a plain function when tool ids 3 and 4 are both taken. While monitoring is on, every exception that
     leaves a Python function costs about 0.1 microseconds more, in every
     thread.
 
@@ -1891,7 +1992,7 @@ class FitLedger:
     caller of ``fit`` (``stacklevel=2``) is attributed to the recording
     wrapper, not to the caller: warning filters scoped by
     module stop matching them and once-per-location deduplication merges
-    call sites. Where every ``fit`` is wrapped, opening the first ledger warns
+    call sites. Where every plain-function ``fit`` is wrapped, opening the first ledger warns
     once that this is so; a class wrapped on its own gets no notice. A
     generator or coroutine ``fit`` is recorded when it returns its generator
     or coroutine object; its body runs later, outside the wrapper, so

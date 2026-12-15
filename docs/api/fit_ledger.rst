@@ -70,8 +70,9 @@ Each entry holds:
   ``TwoWayFixedEffects``' ``time`` when ``post`` is given) is left out. The
   elements of ``*args`` are recorded as a list. ``**kwargs`` entries are
   recorded by name; a name that repeats a parameter's, or starts with ``*``,
-  is prefixed with ``**``. For a ``fit`` on your own subclass that is wrapped
-  by a decorator, only the arguments that were passed are recorded, since the
+  is prefixed with ``**``. For a ``fit`` on your own subclass decorated with
+  ``functools.wraps`` (it has ``__wrapped__``), only the arguments that were
+  passed are recorded, since the
   defaults that run are not known; they are named by the signature the
   decorator reports (``functools.wraps``) where it agrees with the decorator's
   own parameters, and by those parameters otherwise. A DataFrame is recorded as a
@@ -116,21 +117,30 @@ What is not recorded
   ``TwoWayFixedEffects.decompose``, ``sensitivity_plot``, and the checks that
   ``DiagnosticReport`` and ``BusinessReport`` run.
 - ``LinearRegression`` and ``SieveLearner``, and work done outside diff-diff.
-- Fits run in a context copied while another fit was running (for example a
-  ``copy_context()`` taken inside your own estimator subclass's ``fit``),
-  while that fit is still running: the context inherits its "fit in
-  progress" state, so those fits count as part of it. Once it returns, fits
-  in the copied context are recorded.
-- A ``fit`` defined as a classmethod or staticmethod on your own subclass.
+- Fits started in a context copied while another fit was running (for
+  example a ``copy_context()`` taken inside your own estimator subclass's
+  ``fit``), while that fit is still running: the context inherits its "fit in
+  progress" state, so such a fit counts as part of it for as long as it runs,
+  even after the original fit returns. Fits started in the copied context
+  once both have returned are recorded.
+- A ``fit`` on your own subclass that is not a plain function: a classmethod
+  or staticmethod, or one a decorator turns into another kind of object
+  (``functools.lru_cache``, ``functools.partialmethod``, a callable
+  instance). The ledger does not watch such a ``fit`` itself. A diff-diff
+  ``fit`` it calls through the class when it runs (``super().fit(...)``) is
+  recorded as usual; one it captured when the class was defined
+  (``partialmethod(DifferenceInDifferences.fit, ...)``) is recorded on
+  Python 3.12 and later but not where ``fit`` is wrapped.
 - On Python 3.9-3.11 (and wherever the ledger falls back to wrapping, see
   below): a bound method saved before the block (``f = est.fit``).
 - A fit started from code the ledger itself runs while recording a fit's
   arguments (an object's ``get_params()`` or ``repr()``): it is part of the
   fit being recorded.
 - On Python 3.12 and later: a fit started from a debugger or trace function
-  (for example evaluated at a ``pdb`` prompt). A fit whose end is hidden from the ledger, as when you quit
-  ``pdb`` at the return of a ``fit`` that raised, leaves no entry and counts
-  as a recorder error.
+  (for example evaluated at a ``pdb`` prompt). A fit whose end is hidden from
+  the ledger, as when you quit ``pdb`` at the return of a ``fit`` that raised,
+  leaves no entry, and counts as a recorder error if it was being recorded. A
+  fit that encloses it is still recorded.
 - Fits in a thread or context that does not inherit the ledger. The ledger
   lives in a ``contextvars.ContextVar``: ``contextvars.copy_context()``,
   asyncio tasks and ``asyncio.to_thread`` inherit it; plain
@@ -169,13 +179,15 @@ are without a ledger, and no notice is shown. A ``fit`` saved before the block
 or called under another name (``other = DifferenceInDifferences.fit``, or
 another estimator class's ``fit`` assigned as a different method) is
 recorded. While monitoring is on, which lasts until the last ledger closes and
-the last fit it recorded returns (or, for a fit whose end was hidden from the
+the last fit it recorded, or counted as part of one, returns (or, for a fit whose end was hidden from the
 ledger, until the next monitored fit starts or a ledger opens or closes), every exception that passes through a Python
 function costs a little more (about 0.1 microseconds per function it leaves),
 in every thread.
 
 Some classes are wrapped instead, as on older Pythons (below): a ``fit`` on
-your own subclass that is decorated, defined inside a function (a factory, or
+your own subclass that is decorated (it has ``__wrapped__``, as
+``functools.wraps`` sets, or the decorator returns a function defined inside
+it), defined inside a function (a factory, or
 a class defined in a function or test) rather than in a class at module level,
 takes its receiver through ``*args`` (``def fit(*args, **kwargs)``), is a
 function of another name assigned as ``fit`` (``fit = fit_impl``), or is a
@@ -187,10 +199,11 @@ library ``fit`` it calls, are not. No notice is shown for such a class. A
 generator or coroutine ``fit`` is recorded when it returns its generator or
 coroutine object, not when that is consumed; its body runs later, outside the
 wrapper, and its warnings keep their attribution. If tool ids 3 and 4 are both
-in use by other tools, every class is wrapped and the notice below is shown.
+in use by other tools, every ``fit`` that is a plain function is wrapped and
+the notice below is shown.
 
 **Python 3.9-3.11.** While a ledger is open anywhere in the process, each
-estimator's ``fit`` is wrapped, in every thread, whether or not that thread
+estimator's ``fit`` that is a plain function is wrapped, in every thread, whether or not that thread
 records. A warning raised inside ``fit`` that names the caller of ``fit``
 (``stacklevel=2`` in ``fit`` itself) is then attributed to the
 wrapper in ``diff_diff/fit_ledger.py`` instead of the line that called
