@@ -997,7 +997,8 @@ class CallawaySantAnnaAggregationMixin:
             tuple(sorted(_ref_es)) if _ref_es else None
         )
 
-        # Universal base period: each cohort's positional base is materialized in
+        # Universal base period: the positional base of each cohort with an
+        # estimated cell is materialized in
         # `group_time_effects` / `influence_func_info` (with a zero effect and a
         # zero influence function) by `fit()` before aggregation, so it is already
         # grouped into `effects_by_e` above and weighted into the dynamic horizon

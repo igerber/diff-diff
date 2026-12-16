@@ -2547,6 +2547,8 @@ class TestIC09IC10Followups:
 # --------------------------------------------------------------------------- #
 
 _IC03_KW = dict(outcome="outcome", unit="unit", time="time", first_treat="first_treat")
+_LEFT_OUT = "reference cell (att = 0) is left out"
+_LEFT_OUT_RE = r"reference cell \(att = 0\) is left out"
 
 
 def _ic03_panel(**kw):
@@ -3086,13 +3088,18 @@ class TestIC03UniversalEmptyBase:
     def test_survey_domain_without_the_empty_base_cohort_fits(self, name, panel):
         # Cohort 3's base (period 1) has no observed outcome, but the domain
         # excludes cohort 3: it has no mass and nothing to refuse.
+        # Its cells are not estimated, but it is outside the domain, so no
+        # reference-cell warning is issued for it either.
         df = self._gapped()
         design, data = self._domain(df, df.first_treat != 3, panel)
         make, kw = self._make(name, panel)
-        res = _ic03_fit(make, data, survey_design=design, **kw)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = make().fit(data, **_IC03_KW, survey_design=design, **kw)
         assert np.isfinite(res.att)
         assert np.isfinite(res.group_time_effects[(7, 7)]["effect"])
         assert (3, 1) not in res.group_time_effects
+        assert not [w for w in caught if _LEFT_OUT in str(w.message)]
 
     @pytest.mark.parametrize("name", ["CS", "DMLDiD"])
     @pytest.mark.parametrize("panel", [True, False])
@@ -3172,12 +3179,69 @@ class TestIC03UniversalEmptyBase:
     def test_not_yet_treated_without_never_treated_units_fits(self, name):
         # The last cohort has no comparison group at any period, by design; the
         # check is on the cohort's own units, so the fit goes ahead.
+        # None of cohort 7's cells is estimated, so its reference (7, 6), the
+        # only cell at e = -1, is left out with a warning.
         df = self._gapped(empty_base=False)
         df = df[df.first_treat > 0].reset_index(drop=True)
         make, kw = self._make(name, True, control_group="not_yet_treated")
-        res = _ic03_fit(make, df, **kw)
+        with pytest.warns(UserWarning, match=_LEFT_OUT_RE) as rec:
+            res = make().fit(df, **_IC03_KW, **kw)
         assert np.isfinite(res.att)
         assert np.isfinite(res.group_time_effects[(3, 3)]["effect"])
+        assert (7, 6) not in res.group_time_effects
+        left_out = [str(w.message) for w in rec if _LEFT_OUT in str(w.message)]
+        assert len(left_out) == 1 and "cohort(s) 7 could" in left_out[0]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            es = res.aggregate("event_study")
+        assert -1 not in list(es.to_dataframe()["event_time"])
+
+    @pytest.mark.parametrize("name", ["CS", "DMLDiD"])
+    @pytest.mark.parametrize("panel", [True, False])
+    @pytest.mark.parametrize("mode", ["missing", "absent"])
+    def test_comparison_unobserved_at_base_leaves_the_reference_out(self, name, panel, mode):
+        # Cohort 3's own units are observed at its base (period 1), but no
+        # never-treated unit is, so none of its cells is estimated. Its zero
+        # reference (3, 1) would sit at e = -2 with cohort 7's (7, 5) and pull
+        # it toward zero; it is left out with a warning.
+        df = self._gapped(panel, empty_base=False)
+        base_ctrl = (df.first_treat == 0) & (df.time == 1)
+        if mode == "missing":
+            df.loc[base_ctrl, "outcome"] = np.nan
+        else:
+            df = df[~base_ctrl].reset_index(drop=True)
+        make, kw = self._make(name, panel)
+        with pytest.warns(UserWarning, match=_LEFT_OUT_RE) as rec:
+            res = make().fit(df, **_IC03_KW, **kw)
+        gt = res.group_time_effects
+        assert (3, 1) not in gt
+        assert not any(np.isfinite(c["effect"]) for (g, _t), c in gt.items() if g == 3)
+        left_out = [str(w.message) for w in rec if _LEFT_OUT in str(w.message)]
+        assert len(left_out) == 1 and "cohort(s) 3 could" in left_out[0]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            es = res.aggregate("event_study")
+        frame = es.to_dataframe().set_index("event_time")
+        assert frame.loc[-2, "att"] == pytest.approx(gt[(7, 5)]["effect"], rel=1e-12)
+        assert res.reference_event_times == es.reference_event_times == (-1,)
+
+    def test_comparison_observed_at_base_only_outside_the_domain_leaves_the_reference_out(
+        self,
+    ):
+        # In-domain never-treated units have no observed outcome at period 1;
+        # the never-treated units observed there are outside the domain.
+        df = self._gapped(empty_base=False)
+        never = df.first_treat == 0
+        outside = never & (df.unit < 30)
+        df.loc[never & ~outside & (df.time == 1), "outcome"] = np.nan
+        design, data = self._domain(df, ~outside, True)
+        make, kw = self._make("CS", True)
+        with pytest.warns(UserWarning, match=_LEFT_OUT_RE) as rec:
+            res = make().fit(data, **_IC03_KW, survey_design=design, **kw)
+        assert (3, 1) not in res.group_time_effects
+        assert np.isfinite(res.group_time_effects[(7, 5)]["effect"])
+        left_out = [str(w.message) for w in rec if _LEFT_OUT in str(w.message)]
+        assert len(left_out) == 1 and "cohort(s) 3 could" in left_out[0]
 
     def test_empty_universal_base_raises_with_the_bootstrap(self):
         make, kw = self._make("CS", True, n_bootstrap=49, seed=0)

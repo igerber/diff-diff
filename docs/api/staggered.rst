@@ -42,8 +42,11 @@ an observed outcome. A period with no observed outcome stays on the time axis
 estimated; under ``base_period="universal"`` a cohort none of whose units has
 an observed outcome at its base period (missing outcomes or absent rows) raises
 ``ValueError`` (with a survey design only outcomes with a positive weight count;
-a jackknife delete-one refit leaves such a cohort out instead).
-``allow_unbalanced_panel=True`` on unbalanced data instead drops
+a jackknife delete-one refit leaves such a cohort out instead). When the
+cohort's own units are observed at its base but none of its cells can be
+estimated (for example, no comparison unit is observed there), its reference
+cell is left out with a warning; a fit with no estimable cell at all still
+raises. ``allow_unbalanced_panel=True`` on unbalanced data instead drops
 every missing-outcome row, as R ``did`` does. With ``vcov_type="jackknife"``
 the standard errors can differ from the fit without those rows when a single
 cluster holds every observed outcome of some period (see *Few clusters*).

@@ -598,6 +598,17 @@ class TestSingletonGroup:
             grp = res.aggregate("group")
         return res, es, grp, caught
 
+    def test_flagged_cell_keeps_its_cohorts_reference(self):
+        # A point estimate with a NaN SE is an estimate: under the universal
+        # base the cohort keeps its reference cell (2, 1).
+        data = self._two_period(missing_outcomes=False)
+        est = CallawaySantAnna(panel=False, base_period="universal")
+        res, _, _, caught = self._fit(est, data)
+        cell = res.group_time_effects[(2, 2)]
+        assert np.isfinite(cell["effect"]) and np.isnan(cell["se"])
+        assert res.group_time_effects[(2, 1)].get("is_reference") is True
+        assert not [w for w in caught if "reference cell (att = 0) is left out" in str(w.message)]
+
     @pytest.mark.parametrize("missing_outcomes", [False, True])
     def test_single_comparison_observation(self, missing_outcomes):
         data = self._two_period(missing_outcomes)

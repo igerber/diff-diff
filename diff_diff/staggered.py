@@ -485,6 +485,38 @@ def universal_base_support(
     return groups, pairs
 
 
+def cohorts_without_estimates(group_time_effects: Dict) -> set:
+    """Cohorts none of whose ATT(g,t) cells has a finite point estimate.
+
+    Such a cohort gets no universal-base reference cell: its zero would back
+    no estimate and would only dilute another cohort's cell at the same event
+    time (REGISTRY, CallawaySantAnna, universal-mode zero reference cells). A
+    finite estimate with a NaN standard error counts as an estimate. Shared
+    with ``DMLDiD``.
+    """
+    groups = {g for (g, _t) in group_time_effects}
+    estimated = {
+        g
+        for (g, _t), cell in group_time_effects.items()
+        if not cell.get("is_reference") and np.isfinite(cell["effect"])
+    }
+    return groups - estimated
+
+
+def warn_reference_left_out(owner: str, cohorts: List) -> None:
+    """Warn that the reference cells of ``cohorts`` were left out."""
+    labels = ", ".join(str(g) for g in sorted(cohorts))
+    warnings.warn(
+        f"{owner}: no ATT(g,t) cell of cohort(s) {labels} could be estimated, so "
+        "each such cohort's universal-base reference cell (att = 0) is left out of "
+        "the group-time effects and the event study. R `did` keeps it, which can "
+        "pull another cohort's estimate at the same event time toward zero. Each "
+        "cell's `skip_reason` in `group_time_effects` says why it was not estimated.",
+        UserWarning,
+        stacklevel=3,
+    )
+
+
 def valid_periods_for_group(
     base_period: str, anticipation: int, g: Any, time_periods: List, observed_sorted: List
 ) -> List:
@@ -669,8 +701,9 @@ class CallawaySantAnna(
         On consecutive grids these reduce to ``t-1`` / ``g-1-anticipation``.
         Both produce identical post-treatment effects. Matches R's
         ``did::att_gt()`` on gapped panels (base selection, estimable ATT/SE
-        cells, the ``"universal"`` zero reference cells, and all aggregations).
-        See :func:`_select_base_period`.
+        cells, the ``"universal"`` zero reference cells, and all aggregations),
+        except that a cohort with no estimated cell gets no zero reference cell
+        (with a warning). See :func:`_select_base_period`.
     cband : bool, default=True
         Whether to compute simultaneous confidence bands (sup-t) for
         event study aggregation. Requires ``n_bootstrap > 0``.
@@ -3028,32 +3061,48 @@ class CallawaySantAnna(
                 stacklevel=2,
             )
 
-        # Universal base period: materialize each cohort's positional base as a
-        # zero reference cell (att=0, se=NaN, zero influence function) so it
-        # appears in the group-time table AND is weighted into the dynamic
-        # event-study aggregation and the multiplier bootstrap exactly like R
-        # `did` (which lists the base as a zero att_gt cell and includes it in
-        # aggte(type="dynamic")). Injected once here — before every aggregation
-        # and the bootstrap — so all consumers see the same cells uniformly. The
-        # `group` / `simple` aggregations filter to post-treatment cells
-        # (t >= g - anticipation) and so exclude the reference (t = base is the
-        # last observed period with base + anticipation < g).
+        # Universal base period: materialize the positional base of each cohort
+        # with at least one estimated ATT(g,t) cell as a zero reference cell
+        # (att=0, se=NaN, zero influence function) so it appears in the
+        # group-time table AND is weighted into the dynamic event-study
+        # aggregation and the multiplier bootstrap like R `did` (which lists the
+        # base as a zero att_gt cell and includes it in aggte(type="dynamic")).
+        # Injected once here - before every aggregation and the bootstrap - so
+        # all consumers see the same cells uniformly. The `group` / `simple`
+        # aggregations filter to post-treatment cells (t >= g - anticipation)
+        # and so exclude the reference (t = base is the last observed period
+        # with base + anticipation < g).
+        #
+        # Deviation from R: a cohort none of whose cells has a finite estimate
+        # gets no reference cell (with a warning). R materializes the zero
+        # before estimating, so it would back no estimate and only dilute
+        # another cohort's cell at the same event time (REGISTRY, universal-mode
+        # zero reference cells).
+        #
+        # reference_event_times is the common-reference provenance: the
+        # DISTINCT base EVENT TIMES (base - g) of the materialized reference
+        # cells, the same anchors the event-study container reads. On gapped
+        # grids the positional bases land at different event times - and a
+        # cohort's base can OVERLAP another cohort's estimated horizon, where
+        # NO reference-only row marks it - so consumers that require one common
+        # reference (HonestDiD / PreTrendsPower) read this field, not the marker
+        # rows. Varying base has no constant per-cohort reference -> None.
+        reference_event_times: Optional[Tuple[Any, ...]] = None
         if self.base_period == "universal":
             _obs_sorted = precomputed["observed_sorted"]
             # Each cohort's reference weight is the FIXED cohort mass = R's aggte
             # `pg` numerator: the survey-weighted sum (else the unit / observation
             # count) over the WHOLE cohort, read straight from the cohort column.
             # NOT a single cell's valid-treated count (which under-weights the
-            # reference on unbalanced panels). Because it needs no estimable cell,
-            # the reference is materialized for every cohort with a valid base --
-            # matching R, which materializes the base zero cell before estimating
-            # the other cells, even for a cohort whose non-reference cells are all
-            # non-estimable. RCS cells carry `agg_weight` (fixed mass); panel cells
-            # read `n_treated`; survey aggregation overrides both with the cohort
-            # survey mass.
+            # reference on unbalanced panels). RCS cells carry `agg_weight`
+            # (fixed mass); panel cells read `n_treated`; survey aggregation
+            # overrides both with the cohort survey mass.
             _unit_cohorts = precomputed.get("unit_cohorts")
             _survey_w = precomputed.get("survey_weights")
             _is_panel = precomputed.get("is_panel", True)
+            _unestimated = cohorts_without_estimates(group_time_effects)
+            _left_out: List[Any] = []
+            _ref_event_times = set()
             for _g in treatment_groups:
                 _base = self._select_base_period(_g, _g, _obs_sorted)
                 if _base is None or (_g, _base) in group_time_effects or _unit_cohorts is None:
@@ -3067,7 +3116,10 @@ class CallawaySantAnna(
                     else float(np.count_nonzero(_cmask))
                 )
                 if _mass <= 0:
-                    continue  # cohort has no units -> nothing to weight
+                    continue  # cohort has no units (or is outside the domain)
+                if _g in _unestimated:
+                    _left_out.append(_g)
+                    continue
                 _ref: Dict[str, Any] = {
                     "effect": 0.0,
                     "se": np.nan,
@@ -3090,25 +3142,12 @@ class CallawaySantAnna(
                     "treated_inf": np.array([]),
                     "control_inf": np.array([]),
                 }
-
-        # Common-reference provenance (universal base only): the DISTINCT
-        # per-cohort base EVENT TIMES (base - g). On gapped grids the
-        # positional bases land at different event times - and a cohort's
-        # base can OVERLAP another cohort's estimated horizon, where NO
-        # reference-only row marks it - so consumers that require one
-        # common reference (HonestDiD / PreTrendsPower) read this field,
-        # not the marker rows. Computed for every cohort with a valid
-        # base, independent of the materialization conditions above.
-        # Varying base has no constant per-cohort reference -> None.
-        reference_event_times: Optional[Tuple[Any, ...]] = None
-        if self.base_period == "universal":
-            _ref_event_times = set()
-            for _g in treatment_groups:
-                _b = self._select_base_period(_g, _g, precomputed["observed_sorted"])
-                if _b is not None:
-                    _ref_event_times.add(_b - _g)
+                _ref_event_times.add(_base - _g)
             if _ref_event_times:
                 reference_event_times = tuple(sorted(_ref_event_times))
+            # A refit's changed cells are reported by the deleted-cells warning.
+            if _left_out and not self._jackknife_refit:
+                warn_reference_left_out(type(self).__name__, _left_out)
 
         # Compute overall ATT (simple aggregation)
         overall_att, overall_se, overall_effective_df = self._aggregate_simple(

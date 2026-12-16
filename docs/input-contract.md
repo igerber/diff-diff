@@ -91,7 +91,7 @@ is `CallawaySantAnna(allow_unbalanced_panel=True)` when the rows with an observe
 outcome form an unbalanced panel: it drops every missing-outcome row, as R does, so
 such a period leaves the grid there. Under `base_period="universal"`, a cohort none of
 whose units has an observed outcome at its base period (missing outcomes or absent
-rows) is refused with `ValueError` (with a survey design, only outcomes with a positive weight count, and a cohort outside the domain is not checked; a `CallawaySantAnna` jackknife delete-one refit leaves such a cohort out instead). A unit observed in some periods keeps its rows and
+rows) is refused with `ValueError` (with a survey design, only outcomes with a positive weight count, and a cohort outside the domain is not checked; a `CallawaySantAnna` jackknife delete-one refit leaves such a cohort out instead). When the cohort's own units are observed at its base but none of its cells can be estimated (for example, no comparison unit is observed there), its reference cell is left out with a warning; a fit with no estimable cell at all still raises. A unit observed in some periods keeps its rows and
 is left out of each cell that needs a missing outcome. The `CallawaySantAnna`
 jackknife standard errors can still differ from the absent-row fit's when a single
 cluster holds every observed outcome of some period: deleting that cluster drops the

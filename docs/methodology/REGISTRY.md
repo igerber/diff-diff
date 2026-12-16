@@ -1377,16 +1377,20 @@ The multiplier bootstrap uses random weights w_i with E[w]=0 and Var(w)=1:
     `p + anticipation < g`, moving it further from treatment and strengthening the
     parallel trends assumption (it does not change the pre/post split).
   - Matches R `did::att_gt()` base_period parameter, including on gapped panels (base
-    selection, estimable ATT/SE cells, zero reference cells, and all aggregations).
-  - **Event study output**: With "universal", each cohort's positional base contributes a
+    selection, estimable ATT/SE cells, zero reference cells, and all aggregations),
+    except that a cohort with no estimated cell has no zero reference cell (Deviation
+    from R below).
+  - **Event study output**: With "universal", the positional base of each cohort with an
+    estimated cell contributes a
     zero reference row at `e = base - g` (effect=0, se=NaN, conf_int=(NaN, NaN)); on a
     consecutive grid these coincide at `e = -1-anticipation`, on a gapped grid they can fall
     at `e = -2, -3, …`. Inference fields are NaN since this is a normalization constraint, not
     an estimated effect (see the full-R-parity note below).
-  - **Universal-mode zero reference cells (full R parity):** with `base_period="universal"`,
+  - **Universal-mode zero reference cells (R parity, one deviation):** with `base_period="universal"`,
     R `did::att_gt()` materializes each cohort's base reference period as a zero cell
     (`att = 0`, `se = NA`) in its `att_gt` table and includes it in `aggte(type="dynamic")`.
-    diff-diff now does the same: `fit()` materializes each cohort's positional base as a zero
+    diff-diff does the same for every cohort with an estimated cell (Deviation below):
+    `fit()` materializes the cohort's positional base as a zero
     reference cell (`att = 0`, `se = NaN`, zero influence function, flagged `is_reference`) in
     `group_time_effects` / `to_dataframe("group_time")` **at its positional base event time**
     (`e = base - g`, which on gapped grids can be `-2`, `-3`, … not just `-1`). Because the
@@ -1402,6 +1406,22 @@ The multiplier bootstrap uses random weights w_i with E[w]=0 and Var(w)=1:
     function, so it adds nothing to any variance; the `group` / `simple` aggregations use
     post-treatment cells only (`t >= g - anticipation`) and exclude it. Regression-guarded by
     `tests/test_csdid_ported.py::TestCSDIDPositionalBasePeriod`.
+    - **Deviation from R:** a cohort none of whose ATT(g,t) cells has a finite point
+      estimate gets no reference cell, and the fit warns, naming the cohort. A finite
+      estimate with a NaN SE counts as an estimate. R materializes the zero before
+      estimating, so on a gapped grid its event study averages a zero that backs no
+      estimate into another cohort's estimate at the same event time, at the cohort's
+      full weight (cohorts 3 and 7 on periods 1, 3, ..., 8 with no never-treated outcome
+      at period 1: e = -2 reports half of the (7, 5) estimate). Causes: no comparison
+      unit observed at the base; `control_group="not_yet_treated"` with no never-treated
+      units, where the last cohort has no comparison group at any period (it warns even
+      on a consecutive grid, where no number changes); the cohort's units observed only
+      at the base; every cell skipped for zero survey-weight mass (a cohort outside the
+      survey domain has no mass and is skipped without the warning); a jackknife
+      deletion (the refit leaves the reference out; the deleted-cells warning, rule (b),
+      reports it). A horizon whose only cell was such a reference has no event-study row,
+      and `reference_event_times` (the fit's and the event-study container's) holds only
+      the base event times of the reference cells that are kept. Same rule for DMLDiD.
 - Base period interaction with Sun-Abraham comparison:
   - CS with `base_period="varying"` produces different pre-treatment estimates than SA
   - This is expected: CS uses consecutive comparisons, SA uses fixed reference (e=-1-anticipation)
@@ -3649,8 +3669,14 @@ the finite-dimensional `p_0` is handled by the variance correction below.
     cohort none of whose units has an observed outcome at its universal base
     (missing outcomes or absent rows) raises `ValueError`
     (the CallawaySantAnna Deviation from R; under a survey design only
-    positive-weight outcomes count, and out-of-domain cohorts are not checked). `n_obs` counts rows with an observed
-    outcome. With a survey design the estimates are unchanged for now: units
+    positive-weight outcomes count, and out-of-domain cohorts are not checked).
+    When the cohort's own units are observed at its base but none of its
+    cells can be estimated (for example, no comparison unit is observed
+    there), its reference cell is left out with a warning, as for
+    CallawaySantAnna (Deviation from R under "Universal-mode zero reference
+    cells"). `n_obs` counts rows with an observed
+    outcome. With a survey design the estimates are otherwise unchanged for
+    now (a cohort with no estimated cell has no reference cell): units
     (rows) with no observed outcome still count in the cohort masses and the
     unit counts; the warning says the aggregated estimates and SEs may be
     wrong, and `TODO.md` tracks the fix (IC-03, part 1b).
@@ -7048,7 +7074,7 @@ CRITICAL: δ_pre = β_pre pins pre-treatment violations to observed coefficients
 
   At `M = 0` the smoothness interval is the minimum-variance estimator among those neutral to a linear trend, and the weights on the pre-period slopes are chosen from each fit's own estimated covariance; with 10 treated units that variance is understated and the interval excludes zero far too often. This is a property of the method with an estimated covariance, not of the planning step, and `HonestDiD.fit` on a fitted model is unchanged. The size rule allows only for Monte Carlo error, so it catches gross departures (every 40-unit `M = 0` row) and can let a mild one through: the six reported `M = 0` rows at 200 units counted 4.6% to 6.4% on the diagnosis draws and 4.7% to 9.4% on fresh draws. More replicates make the rule sharper. `placebo_rejection_rate` is on every row for that reason.
 - **Note (planned MDE against real injection):** in the same simulation each row's planned `mde` was really added to the treated units' outcomes after adoption in 1,000 fresh placebo draws, with the sign that sets the `mde`, and the share of draws whose interval lay entirely on the effect's side of zero was counted: 76.4% to 84.8% over the 72 rows, mean 80.3% (target 80%). No row differed from 80% by more than 5 points plus two Monte Carlo standard errors, among the 60 the size rule reports or the 12 it withholds (run at the value that would have been reported). The spread of the planned `mde` over 10 diagnosis seeds was 1.5% to 5.9% of its mean at 200 replicates and 1.4% to 2.2% at 500. A smoothness row with `M > 0` solves an optimization per draw: 102 to 180 seconds per row at 500 draws; every other row took under a second.
-- **Note (common-reference guard — gapped universal grids):** CallawaySantAnna `base_period="universal"` fits record `reference_event_times` — the distinct per-cohort positional-base event times (also carried on the `EventStudyResults` container). On a gapped time grid the positional bases land at different event times, and a cohort's base can OVERLAP another cohort's estimated horizon, where the aggregated row is a real estimate and NO reference-only row marks the anchor — `is_reference` cannot see it. When the field carries more than one entry, HonestDiD raises on BOTH input routes (native results and container) rather than returning bounds over coefficients normalized against different bases: Rambachan-Roth's `δ₀ = 0` normalization is defined around one common reference. PreTrendsPower applies the same guard (its hypothesized violation `δ` is likewise defined relative to one reference). SunAbraham fits record the field too - the distinct per-cohort omitted relative periods, more than one when a cohort cannot be normalized at `e = -1 - anticipation` (SunAbraham per-cohort reference Note) - and the native SunAbraham route of PreTrendsPower applies the guard; HonestDiD has no SunAbraham route. Varying-base fits carry `reference_event_times=None` (no constant per-cohort reference exists) and are covered by the varying-base warnings instead. Universal-base inputs WITHOUT the field are never failed open: the native route re-derives the bases from the materialized reference cells (covers pre-3.9 pickles), and a provenance-less universal container (hand-built; producer-built containers always record the field) warns fail-safe that the common reference cannot be verified. Container admission covers CS- and Stacked-sourced containers (row M-024): StackedDiD threads `base_period="universal"` and a singleton `reference_event_times` by construction (one omitted reference per fit), needs `kappa_pre >= 2` for estimated pre-periods, and HonestDiD additionally requires the full retained event-study covariance (pre+post sub-block) non-singular — see the StackedDiD section's container-admission Note for the df_survey and withheld-inference semantics.
+- **Note (common-reference guard — gapped universal grids):** CallawaySantAnna `base_period="universal"` fits record `reference_event_times` — the distinct positional-base event times of the cohorts with an estimated cell (also carried on the `EventStudyResults` container). On a gapped time grid the positional bases land at different event times, and a cohort's base can OVERLAP another cohort's estimated horizon, where the aggregated row is a real estimate and NO reference-only row marks the anchor — `is_reference` cannot see it. When the field carries more than one entry, HonestDiD raises on BOTH input routes (native results and container) rather than returning bounds over coefficients normalized against different bases: Rambachan-Roth's `δ₀ = 0` normalization is defined around one common reference. PreTrendsPower applies the same guard (its hypothesized violation `δ` is likewise defined relative to one reference). SunAbraham fits record the field too - the distinct per-cohort omitted relative periods, more than one when a cohort cannot be normalized at `e = -1 - anticipation` (SunAbraham per-cohort reference Note) - and the native SunAbraham route of PreTrendsPower applies the guard; HonestDiD has no SunAbraham route. Varying-base fits carry `reference_event_times=None` (no constant per-cohort reference exists) and are covered by the varying-base warnings instead. Universal-base inputs WITHOUT the field are never failed open: the native route re-derives the bases from the materialized reference cells (covers pre-3.9 pickles), and a provenance-less universal container (hand-built; producer-built containers always record the field) warns fail-safe that the common reference cannot be verified. Container admission covers CS- and Stacked-sourced containers (row M-024): StackedDiD threads `base_period="universal"` and a singleton `reference_event_times` by construction (one omitted reference per fit), needs `kappa_pre >= 2` for estimated pre-periods, and HonestDiD additionally requires the full retained event-study covariance (pre+post sub-block) non-singular — see the StackedDiD section's container-admission Note for the df_survey and withheld-inference semantics.
 
 **Reference implementation(s):**
 - R: `HonestDiD` package (Rambachan & Roth's official package)

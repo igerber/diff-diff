@@ -50,6 +50,19 @@
   diluted any other cohort's estimate at that event time (an estimate of 4.09
   was reported as 2.05). `base_period="varying"` leaves the cells that need
   such a period unestimated, with a warning.
+- **A cohort with no estimated cell gets no universal-base reference cell.**
+  With `base_period="universal"`, when none of a cohort's ATT(g,t) cells can
+  be estimated although its own units are observed at its base (for example,
+  no comparison unit is observed there, or `control_group="not_yet_treated"`
+  leaves the last cohort without a comparison group), `CallawaySantAnna` and
+  `DMLDiD` leave its zero reference cell out of the group-time effects and the
+  event study, with a warning naming the cohort. Before this, that zero
+  entered the event study with the cohort's full weight and silently diluted
+  another cohort's estimate at the same event time (an estimate of 2.11 was
+  reported as 1.05), as R `did` does (documented in REGISTRY.md as a
+  deviation). An event-study horizon whose only cell was such a reference no
+  longer has a row, and `reference_event_times` lists only the kept
+  references.
 - **The `CallawaySantAnna` cluster jackknife warns when a deletion moves a base
   period.** Deleting the only cluster with rows at some period drops that
   period from the delete-one refit, so cells whose base it was are measured
@@ -71,7 +84,8 @@
 - **The cluster ID of rows that leave the sample is not checked** (missing, or
   varying within the unit), as on the `allow_unbalanced_panel=True` route.
 - **Survey-design fits are otherwise unchanged** apart from `n_obs` (and the
-  universal-base refusal and the single-observation guard above): units with no
+  universal-base refusal, the single-observation guard and the reference-cell
+  rule above): units with no
   observed outcome still count in the cohort masses and the unit counts, and
   the missing-outcome warning now says the aggregated estimates and standard
   errors may be wrong. The survey case is tracked for a follow-up.

@@ -77,6 +77,9 @@ from diff_diff.staggered import (
     check_universal_bases as _check_universal_bases_impl,
 )
 from diff_diff.staggered import (
+    cohorts_without_estimates as _cohorts_without_estimates,
+)
+from diff_diff.staggered import (
     select_base_period as _select_base_period_impl,
 )
 from diff_diff.staggered import (
@@ -84,6 +87,9 @@ from diff_diff.staggered import (
 )
 from diff_diff.staggered import (
     valid_periods_for_group as _valid_periods_for_group_impl,
+)
+from diff_diff.staggered import (
+    warn_reference_left_out as _warn_reference_left_out,
 )
 from diff_diff.staggered_aggregation import CallawaySantAnnaAggregationMixin
 from diff_diff.staggered_bootstrap import CallawaySantAnnaBootstrapMixin
@@ -338,7 +344,8 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
         internal RNG.
     base_period : str, default "varying"
         ``"varying"`` or ``"universal"`` (CS semantics; universal
-        materializes per-cohort zero reference cells).
+        materializes a zero reference cell for each cohort with an estimated
+        cell, and warns about a cohort without one).
     cband : bool, default True
         Uniform (sup-t) bands on the post-fit event-study aggregation's
         bootstrap replay.
@@ -3237,9 +3244,15 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
 
         # Universal base period: per-cohort zero reference cells (full
         # nine-key CS dict; the kit hard-reads effect AND n_treated, the
-        # aggregators read n_treated as the pg mass, renderers read se).
+        # aggregators read n_treated as the pg mass, renderers read se). A
+        # cohort with no estimated cell gets none, with a warning (CS rule,
+        # REGISTRY universal-mode zero reference cells). reference_event_times
+        # holds the base event times of the materialized reference cells.
         reference_event_times: Optional[Tuple[Any, ...]] = None
         if self.base_period == "universal":
+            unestimated = _cohorts_without_estimates(group_time_effects)
+            left_out: List[Any] = []
+            ref_event_times = set()
             for g in treatment_groups:
                 base = _select_base_period_impl(
                     self.base_period, self.anticipation, g, g, observed_sorted
@@ -3263,6 +3276,9 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
                     )
                     if _ref_weighted_mass <= 0.0:
                         continue
+                if g in unestimated:
+                    left_out.append(g)
+                    continue
                 ref_entry: Dict[str, Any] = {
                     "effect": 0.0,
                     "se": np.nan,
@@ -3289,15 +3305,11 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
                     "treated_inf": np.array([]),
                     "control_inf": np.array([]),
                 }
-            ref_event_times = set()
-            for g in treatment_groups:
-                b = _select_base_period_impl(
-                    self.base_period, self.anticipation, g, g, observed_sorted
-                )
-                if b is not None:
-                    ref_event_times.add(b - g)
+                ref_event_times.add(base - g)
             if ref_event_times:
                 reference_event_times = tuple(sorted(ref_event_times))
+            if left_out:
+                _warn_reference_left_out("DMLDiD", left_out)
 
         # Overall ATT (simple aggregation over post-treatment finite cells).
         # overall_effective_df is non-None only when dropped replicates

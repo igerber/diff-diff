@@ -303,7 +303,11 @@ Restrictions
   periods but can differ in value from the fit without those rows. Under
   ``base_period="universal"`` a cohort none of whose units has an observed
   outcome at its base period raises ``ValueError`` (with a survey design,
-  only outcomes with a positive weight count). ``n_obs`` counts rows
+  only outcomes with a positive weight count). When the cohort's own units
+  are observed at its base but none of its cells can be estimated (for
+  example, no comparison unit is observed there), its reference cell is left
+  out with a warning; a fit with no estimable cell at all still raises.
+  ``n_obs`` counts rows
   with an observed outcome. Survey-design fits keep those units for now and
   say so in their warning.
 - **Degenerate cells skip loudly** — a cell that cannot be cross-fitted

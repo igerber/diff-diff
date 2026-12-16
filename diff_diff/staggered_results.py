@@ -319,8 +319,8 @@ class CallawaySantAnnaResults(BaseResults, AggregationMixin):
     # Excluded from repr and equality: it is internal bookkeeping, not a
     # reportable result, and its arrays would make `==` raise.
     # Distinct per-cohort normalization-base EVENT TIMES under
-    # base_period="universal" (each cohort's positional base minus its
-    # cohort, deduplicated, sorted): the common-reference provenance
+    # base_period="universal" (the positional base minus the cohort of each
+    # cohort with an estimated cell, deduplicated, sorted): the common-reference provenance
     # HonestDiD / PreTrendsPower need on gapped grids, where a cohort's
     # base can overlap another cohort's estimated horizon and no
     # reference-only event-study row marks it. None on varying-base fits
