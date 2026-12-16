@@ -13,6 +13,17 @@
     estimates that differed from the fit without the rows;
   - aggregated standard errors, `n_obs`, `n_treated_units` and
     `n_control_units` counted units with no observed outcome.
+- **`CallawaySantAnna` repeated cross-sections no longer report a falsely
+  small standard error when a treated or comparison group of a (group, time)
+  cell has a single observation.** That group's sampling variance dropped out
+  of the influence function (a group of 100/100/100/1 rows reported 0.17
+  against a true 1.02, silently). The cell keeps its point estimate; its
+  inference, and that of every aggregate over it, is `NaN`, with a warning,
+  and its event-study horizon leaves the event-study covariance. The cluster
+  jackknife's inference is unaffected. With covariates, `estimation_method="dr"`
+  (and `"reg"` for the comparison groups) leaves a cell whose regression group
+  has fewer observations than parameters unestimated instead of aborting the
+  fit.
 
 ### Behavioral Changes
 - **`n_obs` counts rows with an observed outcome** on `CallawaySantAnna` and
@@ -28,9 +39,11 @@
   data keeps dropping every missing-outcome row, as R does.
 - **A universal base period with no observed outcome is refused.** With
   `base_period="universal"`, `CallawaySantAnna` and `DMLDiD` raise
-  `ValueError` when a cohort's base period has no observed outcome (every
-  route, survey designs included, where only outcomes with a positive weight
-  count and a cohort outside the domain is not checked). A delete-one refit of
+  `ValueError` when none of a cohort's units has an observed outcome at its
+  base period, whether those outcomes are missing or the rows are absent, so
+  data with no missing value can be refused too (every route, including
+  `allow_unbalanced_panel=True`, and survey designs, where only outcomes with
+  a positive weight count and a cohort outside the domain is not checked). A delete-one refit of
   the `CallawaySantAnna` jackknife leaves such a cohort out instead, so the
   other cohorts keep their jackknife standard errors. Before this, the cohort's zero reference
   cell entered the event study with the cohort's full weight and silently
@@ -41,8 +54,11 @@
   period.** Deleting the only cluster with rows at some period drops that
   period from the delete-one refit, so cells whose base it was are measured
   against an earlier period in that replicate. This happened silently before
-  when the set of estimable cells did not change; standard errors are
-  unchanged. For the same reason, jackknife standard errors can differ from
+  when the set of estimable cells did not change. Standard errors are
+  unchanged, except that a cell which became a replicate's reference cell
+  (0 by construction) now gets a `NaN` standard error instead of reading that
+  0 as an estimate; an event-study horizon that mixes it with another
+  cohort's cell still uses the replicate as it is. For the same reason, jackknife standard errors can differ from
   the fit without unobserved rows when one cluster holds every observed
   outcome of a period.
 - **Units with no observed outcome no longer count anywhere** (no survey
@@ -55,7 +71,7 @@
 - **The cluster ID of rows that leave the sample is not checked** (missing, or
   varying within the unit), as on the `allow_unbalanced_panel=True` route.
 - **Survey-design fits are otherwise unchanged** apart from `n_obs` (and the
-  universal-base refusal above): units with no
+  universal-base refusal and the single-observation guard above): units with no
   observed outcome still count in the cohort masses and the unit counts, and
   the missing-outcome warning now says the aggregated estimates and standard
   errors may be wrong. The survey case is tracked for a follow-up.

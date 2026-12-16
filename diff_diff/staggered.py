@@ -413,46 +413,48 @@ def check_universal_bases(
     anticipation: int,
     groups: List,
     observed_sorted: List,
-    observed_periods: set,
+    observed_pairs: set,
     *,
     refuse: bool = True,
     weighted: bool = False,
 ) -> set:
-    """Refuse a universal base period that has no observed outcome.
+    """Refuse a universal base period at which the cohort has no observed outcome.
 
     Under ``base_period="universal"`` every cell of cohort ``g`` is measured
     against one base period, the last period before ``g - anticipation``.
-    The time axis keeps a period with no observed outcome (input contract
-    IC-03), so that base can be a period with no data at all; no effect of
-    the cohort can then be measured against it, and its normalization cell
-    (ATT = 0 at the base) would enter the event study with the cohort's full
-    weight. Shared with ``DMLDiD``.
+    When none of the cohort's own units has an observed outcome there (its
+    outcomes are missing, input contract IC-03, or its rows are absent), no
+    effect of the cohort can be measured against it, and its normalization
+    cell (ATT = 0 at the base) would still enter the event study with the
+    cohort's full weight, diluting any other cohort's cell at that event
+    time. ``observed_pairs`` holds the ``(cohort, period)`` pairs with an
+    observed outcome (see :func:`universal_base_support`). Shared with
+    ``DMLDiD``.
 
     Returns the cohorts whose base is empty. With ``refuse=False`` (a
     delete-one jackknife refit, whose cohorts the caller then leaves out)
     nothing is raised. ``weighted`` names the survey-weight rule in the
-    message (see :func:`universal_base_support`).
+    message.
     """
     if base_period != "universal":
         return set()
     empty: Dict[Any, Any] = {}
     for g in groups:
         b = select_base_period(base_period, anticipation, g, g, observed_sorted)
-        if b is not None and b not in observed_periods:
+        if b is not None and (g, b) not in observed_pairs:
             empty[g] = b
     if empty and refuse:
         what = (
-            "has no observed outcome with a positive survey weight"
+            "has no observed outcome with a positive survey weight among the cohort's units"
             if weighted
-            else "has no observed outcome"
+            else "has no observed outcome among the cohort's units"
         )
         listed = ", ".join(f"cohort {g} (base period {b})" for g, b in empty.items())
         raise ValueError(
             f"{owner}(base_period='universal'): the universal base period of "
             f"{listed} {what}, so the cohort's effects "
             "cannot be measured against it. Use base_period='varying', or remove "
-            "that period or those cohorts from the data (docs/input-contract.md, "
-            "IC-03)."
+            "those cohorts from the data (docs/input-contract.md, IC-03)."
         )
     return set(empty)
 
@@ -465,13 +467,13 @@ def universal_base_support(
     groups: List,
     weights: Optional[np.ndarray],
 ) -> Tuple[List, set]:
-    """Cohorts to check and periods with an observed outcome, for the universal-base guard.
+    """Cohorts to check and ``(cohort, period)`` pairs with an observed outcome.
 
-    Without a survey design (``weights=None``) every row with an observed
-    outcome counts. With one, only rows with a positive weight count, and a
-    cohort with no positive-weight row (outside the domain) is not checked:
-    it has no mass and gets no reference cell. ``weights`` is row-aligned
-    with ``df``.
+    Input of :func:`check_universal_bases`. Without a survey design
+    (``weights=None``) every row with an observed outcome counts. With one,
+    only rows with a positive weight count, and a cohort with no
+    positive-weight row (outside the domain) is not checked: it has no mass
+    and gets no reference cell. ``weights`` is row-aligned with ``df``.
     """
     seen = df[outcome].notna().to_numpy()
     if weights is not None:
@@ -479,7 +481,8 @@ def universal_base_support(
         seen = seen & pos
         in_domain = set(df.loc[pos, cohort].unique())
         groups = [g for g in groups if g in in_domain]
-    return groups, set(df.loc[seen, time].unique())
+    pairs = set(zip(df.loc[seen, cohort].tolist(), df.loc[seen, time].tolist()))
+    return groups, pairs
 
 
 def valid_periods_for_group(
@@ -2092,9 +2095,10 @@ class CallawaySantAnna(
             design, units with no observed outcome (rows, with
             ``panel=False``) leave the sample, and a period with no observed
             outcome stays on the time axis with its cells not estimated
-            (under ``base_period="universal"``, a cohort whose base is such a
-            period raises ``ValueError``). A partly observed unit is left out
-            of each cell that needs one of its missing outcomes.
+            (under ``base_period="universal"``, a cohort none of whose units
+            has an observed outcome at its base period raises
+            ``ValueError``). A partly observed unit is left out of each cell
+            that needs one of its missing outcomes.
         unit : str
             Name of unit identifier column.
         time : str
@@ -2687,7 +2691,7 @@ class CallawaySantAnna(
             )
         _empty_base_cohorts: set = set()
         if self.base_period == "universal":
-            _check_groups, _observed_periods = universal_base_support(
+            _check_groups, _observed_pairs = universal_base_support(
                 df,
                 outcome,
                 time,
@@ -2703,9 +2707,9 @@ class CallawaySantAnna(
                 self.anticipation,
                 _check_groups,
                 precomputed["observed_sorted"],
-                _observed_periods,
+                _observed_pairs,
                 refuse=not self._jackknife_refit,
-                weighted=resolved_survey is not None,
+                weighted=survey_design is not None,
             )
 
         # Recompute survey metadata from the unit-level resolved survey so
@@ -2761,6 +2765,7 @@ class CallawaySantAnna(
 
         _skip_info = {"missing_period": [], "empty_cell": []}
         _n_skipped_other = 0
+        _single_obs_cells: List[Tuple[Any, Any]] = []
 
         if _use_rc:
             # --- Repeated cross-section path ---
@@ -2819,6 +2824,9 @@ class CallawaySantAnna(
                         # design has neither a PSU nor replicate weights.
                         rs_for_gt = precomputed.get("resolved_survey") if precomputed else None
                         se_gt, cell_df = _design_se_for_cell(inf_info, rs_for_gt, se_gt, df_survey)
+                        if inf_info is not None and inf_info.get("variance_unidentified"):
+                            se_gt = np.nan
+                            _single_obs_cells.append((g, t))
 
                         t_stat, p_val, ci = safe_inference(
                             att_gt,
@@ -2995,6 +3003,22 @@ class CallawaySantAnna(
             warnings.warn(
                 f"{_n_total_skipped} (group, time) cell(s) could not be "
                 f"estimated: {'; '.join(_parts)}.",
+                UserWarning,
+                stacklevel=2,
+            )
+        # The jackknife builds its standard errors from refits, not from the
+        # influence function, so its inference on these cells stands.
+        if _single_obs_cells and self.vcov_type != "jackknife":
+            _shown = ", ".join(f"({g}, {t})" for g, t in _single_obs_cells[:5])
+            _more = f" and {len(_single_obs_cells) - 5} more" if len(_single_obs_cells) > 5 else ""
+            warnings.warn(
+                f"CallawaySantAnna (repeated cross-section): in "
+                f"{len(_single_obs_cells)} ATT(g,t) cell(s) ({_shown}{_more}) a treated "
+                "or comparison group at the base period or at t has a single "
+                "observation, so its sampling variance cannot be estimated. The point "
+                "estimate is kept; the standard error, t-statistic, p-value and "
+                "confidence interval of the cell and of every aggregate that uses it "
+                "are NaN.",
                 UserWarning,
                 stacklevel=2,
             )
@@ -4412,6 +4436,20 @@ class CallawaySantAnna(
                 )
                 has_covariates = False
 
+        # The outcome regressions (on the comparison groups for "reg"; on all
+        # four groups for the locally efficient "dr") need at least as many
+        # observations as parameters; with fewer the solve has no unique finite
+        # solution, so the cell is not estimable (``non_finite_regression``,
+        # recorded in the consolidated skip warning) rather than the whole fit
+        # aborting on the underdetermined solve.
+        if has_covariates and self.estimation_method in ("reg", "dr"):
+            n_params = X_gt.shape[1] + 1
+            regressed = (
+                (y_ct, y_cs) if self.estimation_method == "reg" else (y_gt, y_gs, y_ct, y_cs)
+            )
+            if min(len(y) for y in regressed) < n_params:
+                return None, 0.0, n_gt, n_ct, None, None, None, "non_finite_regression"
+
         if has_covariates and self.estimation_method == "reg":
             att, se, inf_func_all, idx_all = self._outcome_regression_rc(
                 y_gt,
@@ -4500,6 +4538,23 @@ class CallawaySantAnna(
             "treated_inf": inf_func_all[:n_treated_combined],
             "control_inf": inf_func_all[n_treated_combined:],
         }
+
+        # A group (treated/control at the base period or at t) with a single
+        # observation (with positive weight, under a survey design) has an
+        # influence function of exactly 0, since its one observation is its own
+        # mean: its sampling variance drops out of every SE built from the IF.
+        # Keep the point estimate and withhold the inference: a NaN IF makes the
+        # cell's SE and every aggregate over it NaN (REGISTRY, CallawaySantAnna,
+        # repeated cross-sections, single-observation groups).
+        group_sizes = [
+            (len(y) if w is None else int(np.count_nonzero(np.asarray(w) > 0)))
+            for y, w in ((y_gt, sw_gt), (y_gs, sw_gs), (y_ct, sw_ct), (y_cs, sw_cs))
+        ]
+        if min(group_sizes) < 2:
+            inf_func_info["treated_inf"] = np.full(n_treated_combined, np.nan)
+            inf_func_info["control_inf"] = np.full(len(control_idx), np.nan)
+            inf_func_info["variance_unidentified"] = True
+            se = np.nan
 
         sw_sum = float(np.sum(sw_gt)) if sw_gt is not None else None
         # n_treated = per-cell treated count at period t (for display).
@@ -5451,8 +5506,8 @@ class CallawaySantAnna(
     _DERIVED_CONFIG_ATTRS = ("_vcov_type_explicit",)
 
     # Set only on the throwaway instances of the delete-one jackknife refits
-    # (``staggered_jackknife.run_replicates``): there a cohort whose universal
-    # base has no observed outcome is left out instead of refused.
+    # (``staggered_jackknife.run_replicates``): there a cohort whose units have
+    # no observed outcome at its universal base is left out instead of refused.
     _jackknife_refit: bool = False
 
     def summary(self) -> str:

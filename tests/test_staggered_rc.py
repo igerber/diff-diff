@@ -5,10 +5,14 @@ aggregation, bootstrap, control group options, base period options,
 and edge cases.
 """
 
+import warnings
+
 import numpy as np
+import pandas as pd
 import pytest
 
 from diff_diff import CallawaySantAnna, SurveyDesign, generate_staggered_data
+from tests.conftest import assert_nan_inference
 
 # =============================================================================
 # Fixtures
@@ -519,3 +523,190 @@ class TestUnequalCohortCounts:
         )
         assert result.bootstrap_results is not None
         assert np.isfinite(result.att)
+
+
+# =============================================================================
+# A group with a single observation
+# =============================================================================
+
+
+def _single_obs_warnings(caught):
+    return [w for w in caught if "has a single observation" in str(w.message)]
+
+
+class TestSingletonGroup:
+    """A treated or comparison group of one observation withholds inference.
+
+    Each of the four groups of an RC cell (treated/comparison at the base
+    period and at t) enters the influence function as ``(y - mean) / n``,
+    which is identically 0 when the group has one observation: its sampling
+    variance would drop out of every SE. The cell keeps its point estimate;
+    its inference, and that of every aggregate over it, is NaN, with a
+    warning.
+    """
+
+    @staticmethod
+    def _two_period(missing_outcomes):
+        """Cohort 2 and never-treated, periods 1-2; the never-treated group at
+        period 2 has one observed outcome (the other 99 rows are absent, or
+        present with a missing outcome: the IC-03 route)."""
+        rng = np.random.default_rng(0)
+        rows = []
+        for g in (0, 2):
+            for t in (1, 2):
+                for k in range(100):
+                    y = rng.normal()
+                    if g == 0 and t == 2 and k > 0:
+                        if not missing_outcomes:
+                            continue
+                        y = np.nan
+                    rows.append(dict(unit=len(rows), period=t, first_treat=g, y=y))
+        return pd.DataFrame(rows)
+
+    @staticmethod
+    def _three_period(keep=1, panel=False, seed=1):
+        """Cohorts 2 and 3 plus never-treated, periods 1-3, 60 rows per group and
+        period; cohort 2 keeps ``keep`` rows at period 3, so only (2, 3) has a
+        small group. ``panel=True`` gives a panel with cohort 2 unbalanced."""
+        rng = np.random.default_rng(seed)
+        rows = []
+        if panel:
+            for u in range(180):
+                g = (0, 2, 3)[u // 60]
+                for t in (1, 2, 3):
+                    if g == 2 and t == 3 and u >= 60 + keep:
+                        continue
+                    y = 0.2 * t + 1.5 * (g > 0 and t >= g) + rng.normal()
+                    rows.append(dict(unit=u, period=t, first_treat=g, y=y))
+            return pd.DataFrame(rows)
+        for g in (0, 2, 3):
+            for t in (1, 2, 3):
+                for _ in range(keep if (g == 2 and t == 3) else 60):
+                    y = 0.2 * t + 1.5 * (g > 0 and t >= g) + rng.normal()
+                    i = len(rows)
+                    rows.append(
+                        dict(unit=i, period=t, first_treat=g, y=y, x=rng.normal(), cl=i % 10)
+                    )
+        return pd.DataFrame(rows)
+
+    @staticmethod
+    def _fit(est, data, **kw):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = est.fit(data, "y", "unit", "period", "first_treat", **kw)
+            es = res.aggregate("event_study")
+            grp = res.aggregate("group")
+        return res, es, grp, caught
+
+    @pytest.mark.parametrize("missing_outcomes", [False, True])
+    def test_single_comparison_observation(self, missing_outcomes):
+        data = self._two_period(missing_outcomes)
+        res, es, _, caught = self._fit(CallawaySantAnna(panel=False), data)
+        obs = data.dropna(subset=["y"])
+
+        def mean(g, t):
+            return obs.loc[(obs.first_treat == g) & (obs.period == t), "y"].mean()
+
+        cell = res.group_time_effects[(2, 2)]
+        assert cell["effect"] == pytest.approx(
+            (mean(2, 2) - mean(2, 1)) - (mean(0, 2) - mean(0, 1))
+        )
+        assert np.isnan(cell["se"])
+        assert_nan_inference({k: cell[k] for k in ("se", "t_stat", "p_value", "conf_int")})
+        assert np.isfinite(res.att) and np.isnan(res.se)
+        assert np.isnan(res.p_value) and np.all(np.isnan(res.conf_int))
+        e0 = list(es.event_time).index(0)
+        assert np.isfinite(es.att[e0]) and np.isnan(es.se[e0]) and np.isnan(es.p_value[e0])
+        msgs = _single_obs_warnings(caught)
+        assert len(msgs) == 1 and "(2, 2)" in str(msgs[0].message)
+
+    @pytest.mark.parametrize(
+        "lane",
+        ["plain", "cluster", "unbalanced_panel", "bootstrap"],
+    )
+    def test_exposure_is_limited_to_aggregates_over_the_cell(self, lane):
+        if lane == "unbalanced_panel":
+            est = CallawaySantAnna(allow_unbalanced_panel=True)
+            data = self._three_period(panel=True)
+        else:
+            kw = {"cluster": "cl"} if lane == "cluster" else {}
+            if lane == "bootstrap":
+                kw = {"n_bootstrap": 99, "seed": 0}
+            est = CallawaySantAnna(panel=False, **kw)
+            data = self._three_period()
+        res, es, grp, caught = self._fit(est, data)
+        assert np.isfinite(res.group_time_effects[(2, 3)]["effect"])
+        assert np.isnan(res.group_time_effects[(2, 3)]["se"])
+        assert np.isnan(res.se)
+        e = list(es.event_time)
+        assert np.isnan(es.se[e.index(1)]) and np.isfinite(es.att[e.index(1)])
+        assert np.isfinite(es.se[e.index(0)]) and np.isfinite(es.se[e.index(-1)])
+        g = list(grp.label)
+        assert np.isnan(grp.se[g.index(2)]) and np.isfinite(grp.se[g.index(3)])
+        # A horizon with withheld inference is left out of the VCV, as the
+        # bootstrap and jackknife VCVs leave out a horizon with a NaN SE.
+        assert list(es.vcov_index) == [-1, 0]
+        assert np.all(np.isfinite(es.vcov))
+        assert len(_single_obs_warnings(caught)) == 1
+
+    @pytest.mark.parametrize("method", ["reg", "ipw", "dr"])
+    def test_covariates(self, method):
+        data = self._three_period()
+        res, es, _, caught = self._fit(
+            CallawaySantAnna(panel=False, estimation_method=method), data, covariates=["x"]
+        )
+        cell = res.group_time_effects[(2, 3)]
+        if method == "dr":
+            # The locally efficient DR fits an outcome regression on the treated
+            # groups too, which one observation cannot identify: the cell is
+            # not estimable (skipped, with the consolidated skip warning).
+            assert np.isnan(cell["effect"])
+            assert cell["skip_reason"] == "non_finite_regression"
+            assert any("could not be estimated" in str(w.message) for w in caught)
+            assert np.isfinite(res.se)
+            return
+        assert np.isfinite(cell["effect"]) and np.isnan(cell["se"])
+        assert np.isnan(res.se)
+        assert np.isnan(es.se[list(es.event_time).index(1)])
+        assert len(_single_obs_warnings(caught)) == 1
+
+    def test_two_observations_are_not_flagged(self):
+        res, es, _, caught = self._fit(CallawaySantAnna(panel=False), self._three_period(keep=2))
+        assert np.isfinite(res.group_time_effects[(2, 3)]["se"])
+        assert np.isfinite(res.se)
+        assert 1 in list(es.vcov_index)
+        assert not _single_obs_warnings(caught)
+
+    def test_survey_counts_positive_weight_observations(self):
+        # Two rows at (2, 3), one outside the domain: one positive-weight
+        # observation, so the cell is flagged.
+        data = self._three_period(keep=2).assign(w=1.0)
+        keep = np.ones(len(data), dtype=bool)
+        keep[np.flatnonzero((data.first_treat == 2) & (data.period == 3))[0]] = False
+        design, sub = SurveyDesign(weights="w").subpopulation(data, keep)
+        res, es, _, caught = self._fit(CallawaySantAnna(panel=False), sub, survey_design=design)
+        assert np.isfinite(res.group_time_effects[(2, 3)]["effect"])
+        assert np.isnan(res.group_time_effects[(2, 3)]["se"])
+        assert np.isnan(res.se)
+        assert len(_single_obs_warnings(caught)) == 1
+
+    @pytest.mark.parametrize("keep", [1, 2])
+    def test_jackknife_inference_stands_without_the_warning(self, keep):
+        # The jackknife builds its SEs from refits, not from the influence
+        # function. With keep=2 (rows in clusters 0 and 1) deleting either
+        # cluster leaves a group of one in that refit, whose warning concerns
+        # only the refit's analytical variance and is not relayed.
+        data = self._three_period(keep=keep)
+        res, es, _, caught = self._fit(
+            CallawaySantAnna(panel=False, cluster="cl", vcov_type="jackknife"), data
+        )
+        assert not _single_obs_warnings(caught)
+        assert np.isfinite(res.group_time_effects[(2, 2)]["se"])
+        assert np.isfinite(es.se[list(es.event_time).index(0)])
+        se_23 = res.group_time_effects[(2, 3)]["se"]
+        if keep == 1:
+            # Deleting the singleton's cluster leaves the cell unestimated in
+            # that replicate (rule (c)).
+            assert np.isnan(se_23)
+        else:
+            assert np.isfinite(se_23)

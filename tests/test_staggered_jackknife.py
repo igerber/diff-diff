@@ -452,6 +452,82 @@ class TestEstimationSample:
             got["se"].loc[-2], eq20(es_frame(full)["att"].loc[-2], rep_es), rtol=1e-10
         )
 
+    def test_deletion_that_empties_only_one_cohorts_base_drops_that_cohort(self):
+        # Periods 1, 3, ..., 8; cohort 3's period-1 outcomes outside cluster c0
+        # are missing, while never-treated and cohort-7 units stay observed at
+        # period 1 in every cluster. Deleting c0 leaves cohort 3 with no
+        # observed outcome at its universal base (period 1) although the
+        # period stays observed: that refit leaves cohort 3 out, it does not
+        # refuse (rule (e), per cohort).
+        rng = np.random.default_rng(0)
+        rows = []
+        for u in range(140):
+            g, c = [0, 3, 7][u % 3], u % 7
+            for t in (1, 3, 4, 5, 6, 7, 8):
+                effect = (1.0 if g == 3 else 2 + 0.2 * (c - 3)) if g and t >= g else 0.0
+                y = 0.1 * u + 0.3 * t + effect + rng.normal(0, 0.1)
+                rows.append((u, f"c{c}", t, g, np.nan if t == 1 and g == 3 and c != 0 else y))
+        data = pd.DataFrame(rows, columns=["unit", "state", "t", "g", "y"])
+        params = dict(base_period="universal", cluster="state")
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            jk = CallawaySantAnna(vcov_type="jackknife", **params).fit(data, **FIT_KW)
+        messages = [str(w.message) for w in caught]
+        changed = [m for m in messages if "changes which ATT(g,t) cells are estimable" in m]
+        assert len(changed) == 1 and "('c0')" in changed[0]
+        labels = [f"c{c}" for c in range(7)]
+        full = quiet_fit(CallawaySantAnna(**params), data)
+        reps = [
+            quiet_fit(
+                CallawaySantAnna(**params),
+                data[(data["state"] != lab) & ((data["g"] != 3) | (lab != "c0"))],
+            )
+            for lab in labels
+        ]
+        ref = full.group_time_effects[(7, 7)]["effect"]
+        rep_cells = [r.group_time_effects[(7, 7)]["effect"] for r in reps]
+        np.testing.assert_allclose(
+            jk.group_time_effects[(7, 7)]["se"], eq20(ref, rep_cells), rtol=1e-10
+        )
+
+    def test_cell_that_is_a_replicates_reference_cell_has_no_jackknife_se(self):
+        # Period 2 is observed only in cluster c0. Deleting c0 removes it from
+        # the grid, so cohort 3's universal base moves to period 1 and (3, 1)
+        # becomes that replicate's reference cell (0 by construction, not an
+        # estimate): the cell is not estimable there (rule (c)), so its SE is
+        # NaN. The full-sample reference (3, 2) and (3, 3) are unaffected.
+        rng = np.random.default_rng(2)
+        rows = []
+        for u in range(140):
+            g, c = [0, 3, 5][u % 3], u % 7
+            for t in (1, 2, 3, 4, 5):
+                if t == 2 and c != 0:
+                    continue
+                rows.append(
+                    (u, f"c{c}", t, g, 0.3 * t + (2.0 if g and t >= g else 0) + rng.normal())
+                )
+        data = pd.DataFrame(rows, columns=["unit", "state", "t", "g", "y"])
+        data["unit"] = np.arange(len(data))
+        params = dict(panel=False, base_period="universal", cluster="state")
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            jk = CallawaySantAnna(vcov_type="jackknife", **params).fit(data, **FIT_KW)
+        assert any("removes every row of a period" in str(w.message) for w in caught)
+        cell = jk.group_time_effects[(3, 1)]
+        assert np.isfinite(cell["effect"])
+        assert np.isnan(cell["se"])
+        assert_nan_inference(cell)
+        assert np.isfinite(jk.group_time_effects[(3, 3)]["se"])
+        # The replicate's cell count leaves its reference cells out.
+        loo = jk.get_loo_effects_df()
+        rep = quiet_fit(CallawaySantAnna(**params), data[data["state"] != "c0"])
+        assert rep.group_time_effects[(3, 1)].get("is_reference")
+        expected = sum(
+            bool(np.isfinite(c["effect"])) and not c.get("is_reference")
+            for c in rep.group_time_effects.values()
+        )
+        assert int(loo.loc[loo["cluster"] == "c0", "n_cells"].iloc[0]) == expected
+
     def test_always_treated_cluster_is_not_a_deletion_unit(self):
         data = make_panel({**TWO_COHORTS, 9: 1}, seed=13)
         jk = quiet_fit(CallawaySantAnna(cluster="state", vcov_type="jackknife"), data)

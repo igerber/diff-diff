@@ -3101,7 +3101,7 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
         observed_sorted = precomputed["observed_sorted"]
         unit_cohorts = precomputed["unit_cohorts"]
         if self.base_period == "universal":
-            _check_groups, _observed_periods = _universal_base_support(
+            _check_groups, _observed_pairs = _universal_base_support(
                 df,
                 outcome,
                 time,
@@ -3115,8 +3115,8 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
                 self.anticipation,
                 _check_groups,
                 observed_sorted,
-                _observed_periods,
-                weighted=resolved_survey is not None,
+                _observed_pairs,
+                weighted=survey_design is not None,
             )
 
         root_entropy = self.seed if self.seed is not None else secrets.randbits(63)

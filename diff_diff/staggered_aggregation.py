@@ -1167,7 +1167,16 @@ class CallawaySantAnnaAggregationMixin:
         event_study_vcov = None
         # Pair event times with their IF vectors and keep only non-empty psi, so
         # the stored VCV index (below) always aligns 1:1 with the VCV columns.
-        _valid_pairs = [(et, p) for et, p in zip(_psi_event_times, _psi_vectors) if len(p) > 0]
+        # A horizon whose IF is non-finite (a cell with withheld inference, e.g.
+        # a single-observation group on the repeated-cross-section path) is left
+        # out, as the bootstrap and jackknife VCVs leave out horizons with a NaN
+        # SE: the PSU meat sums with a NaN-skipping groupby and would otherwise
+        # give it a finite (often zero) variance.
+        _valid_pairs = [
+            (et, p)
+            for et, p in zip(_psi_event_times, _psi_vectors)
+            if len(p) > 0 and np.all(np.isfinite(p))
+        ]
         valid_psi = [p for _, p in _valid_pairs]
         valid_event_times = [et for et, _ in _valid_pairs]
         if valid_psi:

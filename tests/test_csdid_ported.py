@@ -1884,11 +1884,12 @@ class TestCSDIDPositionalBasePeriod:
                 for p in (1, 3, 4, 5, 7):
                     tr = cohort != 0 and p >= cohort
                     y = ui + 0.5 * p + (1.5 if tr else 0.0) + float(rng.normal(0, 0.5))
-                    # NaN out cohort 7's outcomes except at period 1 -> every
-                    # (7,t) cell skips (each needs the base period 5), while the
-                    # cohort stays observed and so stays in the sample (IC-03:
-                    # a unit with no observed outcome would leave it).
-                    if cohort == 7 and p != 1:
+                    # NaN out cohort 7's outcomes except at its base period 5 ->
+                    # every (7,t) cell skips (each needs an outcome at t != 5),
+                    # while the cohort stays observed at its base, so the
+                    # universal base is supported (a cohort with no observed
+                    # outcome at its base is refused).
+                    if cohort == 7 and p != 5:
                         y = np.nan
                     rows.append({"unit": uid, "period": p, "first_treat": cohort, "y": y})
                 uid += 1

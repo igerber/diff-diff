@@ -39,9 +39,10 @@ any period (with ``panel=False``, a row whose outcome is missing) leaves the
 sample, so the fit equals the fit without those rows when every period keeps
 an observed outcome. A period with no observed outcome stays on the time axis
 (the fit without those rows would drop it) and the cells that need it are not
-estimated; under ``base_period="universal"`` a cohort whose base is such a
-period raises ``ValueError`` (with a survey design only outcomes with a positive
-weight count; a jackknife delete-one refit leaves such a cohort out instead).
+estimated; under ``base_period="universal"`` a cohort none of whose units has
+an observed outcome at its base period (missing outcomes or absent rows) raises
+``ValueError`` (with a survey design only outcomes with a positive weight count;
+a jackknife delete-one refit leaves such a cohort out instead).
 ``allow_unbalanced_panel=True`` on unbalanced data instead drops
 every missing-outcome row, as R ``did`` does. With ``vcov_type="jackknife"``
 the standard errors can differ from the fit without those rows when a single

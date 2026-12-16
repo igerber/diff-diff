@@ -3110,6 +3110,75 @@ class TestIC03UniversalEmptyBase:
         ):
             _ic03_fit(make, data, survey_design=design, **kw)
 
+    @pytest.mark.parametrize("name", ["CS", "DMLDiD"])
+    @pytest.mark.parametrize("panel", [True, False])
+    def test_cohort_unobserved_at_its_own_base_raises(self, name, panel):
+        # Period 1 is observed for every other cohort; only cohort 3's own units
+        # have no observed outcome there. The check is per cohort: its
+        # normalization cell would still dilute cohort 7's cell at e = -2.
+        df = self._gapped(panel, empty_base=False)
+        df.loc[(df.first_treat == 3) & (df.time == 1), "outcome"] = np.nan
+        make, kw = self._make(name, panel)
+        with pytest.raises(
+            ValueError,
+            match=r"cohort 3 \(base period 1\) has no observed outcome among the cohort's units",
+        ):
+            _ic03_fit(make, df, **kw)
+
+    @pytest.mark.parametrize("name", ["CS", "DMLDiD"])
+    @pytest.mark.parametrize("panel", [True, False])
+    def test_cohort_base_observed_only_outside_the_domain_raises(self, name, panel):
+        # Cohort 3's period-1 outcomes are observed only on cohort-3 units the
+        # domain excludes, while the other cohorts are observed at period 1
+        # with positive weight: the pair rule reads the weights.
+        df = self._gapped(empty_base=False)
+        cohort3_base = (df.first_treat == 3) & (df.time == 1)
+        outside = (df.first_treat == 3) & (df.unit < 12)
+        df.loc[cohort3_base & ~outside, "outcome"] = np.nan
+        design, data = self._domain(df, ~outside, panel)
+        make, kw = self._make(name, panel)
+        with pytest.raises(
+            ValueError,
+            match=(
+                r"cohort 3 \(base period 1\) has no observed outcome with a positive "
+                r"survey weight among the cohort's units"
+            ),
+        ):
+            _ic03_fit(make, data, survey_design=design, **kw)
+
+    @pytest.mark.parametrize(
+        "name, panel, extra",
+        [
+            ("CS", True, {}),
+            ("CS", False, {}),
+            ("CS", True, {"allow_unbalanced_panel": True}),
+            ("DMLDiD", False, {}),
+        ],
+    )
+    def test_cohort_without_rows_at_its_base_raises(self, name, panel, extra):
+        # No missing value anywhere: cohort 3 simply has no rows at its base.
+        # That includes the allow_unbalanced_panel route, whose grid comes from
+        # the observed rows (period 1 stays: other cohorts are observed there).
+        df = self._gapped(panel, empty_base=False)
+        df = df[~((df.first_treat == 3) & (df.time == 1))].reset_index(drop=True)
+        make, kw = self._make(name, panel, **extra)
+        with pytest.raises(
+            ValueError,
+            match=r"cohort 3 \(base period 1\) has no observed outcome among the cohort's units",
+        ):
+            _ic03_fit(make, df, **kw)
+
+    @pytest.mark.parametrize("name", ["CS", "DMLDiD"])
+    def test_not_yet_treated_without_never_treated_units_fits(self, name):
+        # The last cohort has no comparison group at any period, by design; the
+        # check is on the cohort's own units, so the fit goes ahead.
+        df = self._gapped(empty_base=False)
+        df = df[df.first_treat > 0].reset_index(drop=True)
+        make, kw = self._make(name, True, control_group="not_yet_treated")
+        res = _ic03_fit(make, df, **kw)
+        assert np.isfinite(res.att)
+        assert np.isfinite(res.group_time_effects[(3, 3)]["effect"])
+
     def test_empty_universal_base_raises_with_the_bootstrap(self):
         make, kw = self._make("CS", True, n_bootstrap=49, seed=0)
         with pytest.raises(ValueError, match="has no observed outcome"):

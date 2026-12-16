@@ -45,7 +45,11 @@ _CELL_KEYS: Tuple[str, ...] = ("effect", "n_treated", "agg_weight", "is_referenc
 
 #: Refit warnings that concern only the refit's own analytical variance,
 #: which the jackknife discards.
-_VARIANCE_ONLY_WARNINGS: Tuple[str, ...] = ("PSU(s) found", "analytical SE paths")
+_VARIANCE_ONLY_WARNINGS: Tuple[str, ...] = (
+    "PSU(s) found",
+    "analytical SE paths",
+    "has a single observation, so its sampling variance",
+)
 
 #: Deletion-unit count above which ``fit()`` warns about the refit cost.
 _MANY_REPLICATES = 500
@@ -297,8 +301,16 @@ def resolve_deletion_units(
 
 
 def _finite_cells(cells: Dict[Any, Dict[str, Any]]) -> frozenset:
-    """Keys of the cells with a finite effect (a cell can keep its key with NaN)."""
-    return frozenset(gt for gt, cell in cells.items() if np.isfinite(cell["effect"]))
+    """Keys of the estimated cells: a finite effect and not a reference cell.
+
+    A cell can keep its key with NaN, and a universal-base reference cell (0
+    by construction) is a normalization, not an estimate.
+    """
+    return frozenset(
+        gt
+        for gt, cell in cells.items()
+        if np.isfinite(cell["effect"]) and not cell.get("is_reference")
+    )
 
 
 def _normalize(message: str) -> str:
@@ -675,8 +687,15 @@ def apply_to_fit(
         ses = np.full(len(keys), np.nan)
         if not undefined:
             for i, gt in enumerate(keys):
+                # A replicate in which the cell is a reference cell (its base
+                # moved onto it) has no estimate of it: rule (c), NaN SE.
                 reps = [
-                    float(cells[gt]["effect"]) if gt in cells else np.nan for cells in payload.cells
+                    (
+                        float(cells[gt]["effect"])
+                        if gt in cells and not cells[gt].get("is_reference")
+                        else np.nan
+                    )
+                    for cells in payload.cells
                 ]
                 ses[i] = jackknife_se(effects[i], reps)
         t_stats, p_values, ci_lo, ci_hi = safe_inference_batch(effects, ses, alpha=alpha, df=df)

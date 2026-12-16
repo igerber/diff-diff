@@ -301,9 +301,9 @@ Restrictions
   would drop it): the cells that need it are not estimated, and since the
   cross-fitting folds depend on the calendar, the other cells keep their base
   periods but can differ in value from the fit without those rows. Under
-  ``base_period="universal"`` a cohort whose base is such a period raises
-  ``ValueError`` (with a survey design, only outcomes with a positive weight
-  count). ``n_obs`` counts rows
+  ``base_period="universal"`` a cohort none of whose units has an observed
+  outcome at its base period raises ``ValueError`` (with a survey design,
+  only outcomes with a positive weight count). ``n_obs`` counts rows
   with an observed outcome. Survey-design fits keep those units for now and
   say so in their warning.
 - **Degenerate cells skip loudly** — a cell that cannot be cross-fitted
