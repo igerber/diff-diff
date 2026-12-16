@@ -7,6 +7,7 @@ import contextvars
 import copy
 import dataclasses
 import functools
+import gc
 import inspect
 import io
 import json
@@ -730,11 +731,20 @@ class TestRecorderFailures:
             raise KeyboardInterrupt
 
         ledger = FitLedger()
+        frame = sys._getframe()
+        pending = fit_ledger._Pending(ledger, dd.DifferenceInDifferences(), "fit")
+        # Two recorded fits and a busy one (no pending: not counted).
+        released = [
+            fit_ledger._Entry(frame, pending, None, ledger),
+            fit_ledger._Entry(frame, pending, None, ledger),
+            fit_ledger._Entry(frame, None, None, ledger),
+        ]
         with warnings.catch_warnings():
             warnings.simplefilter("always")
             warnings.showwarning = handler
-            fit_ledger._deliver([ledger, ledger])
+            fit_ledger._deliver(released)
         assert ledger._recorder_errors == 2 and not ledger._warned
+        assert released == []  # what the sweeps released is freed here
 
     def test_awkward_frame_fits_and_fingerprints(self, two_period):
         frame = two_period.copy()
@@ -3472,6 +3482,67 @@ class TestMonitoring:
         # The close warns, naming the line that closed the ledger.
         assert [w.filename for w in late()] == [__file__]
         assert [e["class_name"] for e in ledger.entries] == ["DifferenceInDifferences"]
+        _idle()
+
+    def test_a_swept_fit_is_freed_outside_the_locks(self, two_period):
+        # The stranded fit's frame holds its estimator; the sweep that drops
+        # the frame must not free it under the ledger's locks, where a
+        # finalizer that waits on a thread opening a ledger would hang.
+        outcome = {}
+
+        def worker():
+            with FitLedger() as inner:
+                dd.DifferenceInDifferences().fit(two_period, **DID)
+            outcome["entries"] = len(inner)
+
+        def finalizer(_ref):
+            thread = threading.Thread(target=worker)
+            thread.start()
+            thread.join(timeout=10)
+            outcome["joined"] = not thread.is_alive()
+            outcome["thread"] = thread
+
+        # The close warns for the stranded fit (its outcome is unknown).
+        with pytest.warns(UserWarning, match="could not record"):
+            with FitLedger() as ledger:
+                estimator = _Raises()
+                ref = weakref.ref(estimator, finalizer)
+                with _traced(_quit_on_return(_Raises.fit.__code__)):
+                    try:
+                        estimator.fit(two_period, **DID)
+                    except (RuntimeError, ValueError):
+                        pass
+                del estimator
+                assert ref() is not None  # the stranded entry keeps its frame
+                dd.DifferenceInDifferences().fit(two_period, **DID)  # sweeps it
+                assert ref() is None
+        outcome["thread"].join(timeout=30)
+        assert outcome == {"joined": True, "entries": 1, "thread": outcome["thread"]}
+        assert [e["class_name"] for e in ledger.entries] == ["DifferenceInDifferences"]
+        _idle()
+
+    def test_a_sweep_of_every_thread_keeps_no_frame(self, two_period):
+        # Closing sweeps every thread from a snapshot of their frames; the
+        # snapshot must not outlive the sweep in a reference cycle, which
+        # would keep a worker's arguments until cyclic garbage collection.
+        panel = two_period.copy()
+        ref = weakref.ref(panel)
+        _Gate.reset()
+        gc.disable()
+        try:
+            with FitLedger():
+                # In a copy of this context: the worker's fit is recorded.
+                copied = contextvars.copy_context()
+                thread = threading.Thread(target=copied.run, args=(_Gate().fit, panel), kwargs=DID)
+                del panel, copied
+                thread.start()
+                assert _Gate.started.wait(timeout=30)
+            _Gate.release.set()
+            thread.join(timeout=30)
+            assert not thread.is_alive()
+            assert ref() is None
+        finally:
+            gc.enable()
         _idle()
 
     def test_a_raising_warning_handler_interrupts_only_the_close(self, two_period):

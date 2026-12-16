@@ -137,7 +137,7 @@ def _live_mark(sweep_current: bool) -> Optional[_BusyMark]:
     """
     swept_here = not sweep_current
     swept_all = False
-    deferred: List["FitLedger"] = []
+    deferred: List[Any] = []
     try:
         while True:
             mark = _first_live()
@@ -1171,7 +1171,7 @@ def _install() -> bool:
     again (see ``_deliver_notice``).
     """
     global _INSTALL_COUNT, _NOTICE_OWNER, _MECHANISM, _MON_OPEN
-    deferred: List["FitLedger"] = []
+    deferred: List[Any] = []
     try:
         with _INSTALL_LOCK:
             if _NOTICE_OWNER is not None:
@@ -1264,7 +1264,7 @@ def _remove(counted: bool) -> None:
     once no counted ledger is open and no recorded fit is still running.
     """
     global _INSTALL_COUNT, _PATCHED, _MON_OPEN
-    deferred: List["FitLedger"] = []
+    deferred: List[Any] = []
     try:
         with _INSTALL_LOCK:
             _INSTALL_COUNT = max(_INSTALL_COUNT - 1, 0)
@@ -1405,7 +1405,7 @@ def _enroll(
     return _patch(cls)
 
 
-def _setup_monitoring(deferred: List["FitLedger"]) -> bool:
+def _setup_monitoring(deferred: List[Any]) -> bool:
     """Start monitoring at a first open (caller holds ``_INSTALL_LOCK``).
 
     Returns False, changing nothing, when tool ids 3 and 4 are both taken.
@@ -1513,7 +1513,7 @@ def _release_slot(count: int = 1) -> None:
         _teardown_if_idle()
 
 
-def _sweep_stale(frame: Any, deferred: List["FitLedger"]) -> None:
+def _sweep_stale(frame: Any, deferred: List[Any]) -> None:
     """Drop stack entries whose fit is no longer running (caller holds ``_MON_LOCK``).
 
     Another tool can suppress a fit's PY_RETURN/PY_UNWIND event: a trace
@@ -1523,16 +1523,29 @@ def _sweep_stale(frame: Any, deferred: List["FitLedger"]) -> None:
     frame chain: from ``frame`` up for the current thread, or from
     ``sys._current_frames()`` for every thread when ``frame`` is None. A
     stale entry's busy mark is cleared, its slot released, and nothing is
-    appended for it (its outcome is unknown); a recorded one adds its
-    ledger to ``deferred``, for a recorder error delivered after the locks
-    are released.
+    appended for it (its outcome is unknown).
+
+    The swept entries, and the snapshot of every thread's frames, go to
+    ``deferred``, which ``_deliver`` empties once the locks are released: a
+    swept entry holds its fit's frame, and freeing that frame frees the
+    fit's estimator and arguments, which can run finalizers (``__del__``, a
+    weakref callback) that must not run under the ledger's locks. A recorded
+    entry also counts a recorder error there. The snapshot holds this
+    frame, so it is not kept in a local past the sweep, which would make a
+    reference cycle that keeps other threads' frames, and their fits'
+    arguments, until cyclic garbage collection.
     """
     if not _STACKS:
         return
     swept = 0
+    tops: Any = None
     try:
         current = threading.get_ident()
-        tops = {current: frame} if frame is not None else sys._current_frames()
+        if frame is not None:
+            tops = {current: frame}
+        else:
+            tops = sys._current_frames()
+            deferred.append(tops)
         for ident in list(_STACKS):
             if frame is not None and ident != current:
                 continue
@@ -1550,8 +1563,7 @@ def _sweep_stale(frame: Any, deferred: List["FitLedger"]) -> None:
                     continue
                 entry.mark.live = False
                 swept += 1
-                if entry.pending is not None:
-                    deferred.append(entry.ledger)
+                deferred.append(entry)
             if keep:
                 _STACKS[ident] = keep
             else:
@@ -1559,12 +1571,14 @@ def _sweep_stale(frame: Any, deferred: List["FitLedger"]) -> None:
     except Exception:  # noqa: BLE001 - a refused frame read skips the sweep
         pass
     finally:
+        tops = top = None
         if swept:
             _release_slot(swept)
 
 
-def _deliver(ledgers: List["FitLedger"]) -> None:
-    """Count the recorder errors of swept fits (call with no lock held).
+def _deliver(released: List[Any]) -> None:
+    """Count the recorder errors of swept fits, then free what the sweeps
+    released (call with no lock held; see ``_sweep_stale``).
 
     Never warns. A sweep runs on a path the user did not call on that
     ledger (another fit's start or end, an open or close, a busy check, a
@@ -1573,11 +1587,15 @@ def _deliver(ledgers: List["FitLedger"]) -> None:
     and one that joins a thread would wait on that thread. Each ledger warns
     for its swept fits when it closes (``FitLedger.__exit__``).
     """
-    for ledger in ledgers:
-        try:
-            ledger._count_recorder_error()
-        except Exception:  # noqa: BLE001
-            pass
+    try:
+        for item in released:
+            if isinstance(item, _Entry) and item.pending is not None:
+                try:
+                    item.ledger._count_recorder_error()
+                except Exception:  # noqa: BLE001
+                    pass
+    finally:
+        released.clear()
 
 
 def _frame_arguments(
@@ -1626,7 +1644,7 @@ class _ThreadExit:
     __slots__ = ()
 
     def __del__(self) -> None:
-        deferred: List["FitLedger"] = []
+        deferred: List[Any] = []
         try:
             if threading.get_ident() not in _STACKS:
                 return
@@ -1718,7 +1736,7 @@ def _on_start(code: Any, offset: int) -> Any:
         frame = sys._getframe(1)
     except Exception:  # noqa: BLE001
         return None
-    deferred: List["FitLedger"] = []
+    deferred: List[Any] = []
     with _MON_LOCK:
         if _MON_OPEN == 0:
             # Only fits draining from the last close keep the tool. One
@@ -1755,7 +1773,7 @@ def _end(code: Any, result: Any, error: Optional[BaseException]) -> None:
         frame = sys._getframe(2)
     except Exception:  # noqa: BLE001
         return
-    deferred: List["FitLedger"] = []
+    deferred: List[Any] = []
     entry: Optional[_Entry] = None
     with _MON_LOCK:
         stack = _STACKS.get(ident)
