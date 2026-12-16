@@ -57,6 +57,23 @@ from diff_diff.results_base import BaseResults, Diagnostic
 __all__ = ["FitLedger"]
 
 _SCHEMA_VERSION = "1.0"
+
+if sys.version_info >= (3, 14):
+    import annotationlib
+
+    def _signature(function: Callable[..., Any], **options: Any) -> inspect.Signature:
+        """``inspect.signature`` with annotations read as written, never
+        evaluated: annotations are deferred from Python 3.14, so evaluating one
+        that names a type imported only for type checking would raise."""
+        return inspect.signature(function, annotation_format=annotationlib.Format.STRING, **options)
+
+else:
+
+    def _signature(function: Callable[..., Any], **options: Any) -> inspect.Signature:
+        """``inspect.signature`` (annotations are evaluated before 3.14)."""
+        return inspect.signature(function, **options)
+
+
 _FINGERPRINT_ALGORITHM = "pandas-rowhash-v1"
 
 
@@ -312,13 +329,22 @@ def _frame_meta(value: Any) -> Optional[Dict[str, Any]]:
 
 def _argument_frames(arguments: Any) -> List[Dict[str, Any]]:
     """Recorded DataFrame arguments: top-level values, and the elements of a
-    recorded ``*args`` list, ``data`` first, then by name."""
+    recorded ``*args`` list, ``data`` first, then by name; a ``**kwargs``
+    name prefixed with ``**`` sorts under the name that was passed, after the
+    parameter of that name."""
     found: List[Dict[str, Any]] = []
     if not isinstance(arguments, dict):
         return found
+
     # A fixed order, the same before and after a JSON round trip (which
-    # sorts keys): ``data`` first, then by name, an escaped ``**`` name last.
-    names = sorted(arguments, key=lambda name: (name != "data", name.startswith("*"), name))
+    # sorts keys): ``data`` first, then by the name that was passed, a
+    # parameter before the ``**``-prefixed keyword of the same name.
+    def passed(name: str) -> str:
+        return name[2:] if name.startswith("**") else name
+
+    names = sorted(
+        arguments, key=lambda name: (passed(name) != "data", passed(name), name != passed(name))
+    )
     for value in (arguments[name] for name in names):
         meta = _frame_meta(value)
         if meta is not None:
@@ -394,7 +420,7 @@ def _init_params(value: Any) -> Optional[Dict[str, Any]]:
     if not inspect.isfunction(init):
         return None
     try:
-        signature = inspect.signature(init)
+        signature = _signature(init)
     except (TypeError, ValueError):
         return None
     params: Dict[str, Any] = {}
@@ -836,7 +862,7 @@ def _bind_call(
     decorator names explicitly the same value. Only the arguments passed are
     kept, since the defaults that run are not known.
     """
-    own_signature = inspect.signature(original, follow_wrapped=False)
+    own_signature = _signature(original, follow_wrapped=False)
     try:
         own_bound = _bind(own_signature, args, kwargs)
     except TypeError:
@@ -847,7 +873,7 @@ def _bind_call(
     own = _split_receiver(own_signature, own_bound)
     if own is None:
         return None
-    reported_signature = inspect.signature(original)
+    reported_signature = _signature(original)
     try:
         reported = _split_receiver(reported_signature, _bind(reported_signature, args, kwargs))
     except TypeError:
@@ -2305,7 +2331,9 @@ class FitLedger:
         """One row per entry, with the headline result decoded to floats.
 
         ``data_fingerprint`` and ``n_rows`` describe one DataFrame argument:
-        ``data`` when it is one, otherwise the first by name.
+        ``data`` when it is one, otherwise the first by name (a ``**kwargs``
+        name prefixed with ``**`` sorts under the name that was passed, so a
+        ``data=`` keyword that reached ``**kwargs`` comes next).
 
         ``result_fields`` holds a diagnostic's recorded scalar fields as a
         dict (None for estimators).

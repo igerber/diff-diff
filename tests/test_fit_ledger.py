@@ -2453,6 +2453,48 @@ class _PositionalOnlyNoVarkw(dd.DifferenceInDifferences):
         return None
 
 
+class _DataKeywordAndAnother(dd.DifferenceInDifferences):
+    """``data=`` reaches ``**kwargs`` (recorded as ``**data``) beside another
+    DataFrame keyword whose name sorts before it."""
+
+    def fit(self, data=None, /, **kwargs):
+        kwargs.pop("validation")
+        return dd.DifferenceInDifferences().fit(kwargs.pop("data"), **kwargs)
+
+
+# Annotations are deferred from Python 3.14: this module defines its classes
+# only when they are run, so a name imported only for type checking is never
+# evaluated by Python itself.
+_DEFERRED_ANNOTATIONS = """
+import functools
+from typing import TYPE_CHECKING
+
+import diff_diff as dd
+
+if TYPE_CHECKING:
+    from pandas import DataFrame
+
+
+class Plain(dd.DifferenceInDifferences):
+    def fit(self, data: DataFrame, **kwargs):
+        return super().fit(data, **kwargs)
+
+
+def _passes(fit):
+    @functools.wraps(fit)
+    def inner(self, data: DataFrame, **kwargs):
+        return fit(self, data, **kwargs)
+
+    return inner
+
+
+class Decorated(dd.DifferenceInDifferences):
+    @_passes
+    def fit(self, data: DataFrame, **kwargs):
+        return dd.DifferenceInDifferences.fit(self, data, **kwargs)
+"""
+
+
 class _Varargs(dd.DifferenceInDifferences):
     def fit(self, *args, **kwargs):
         return None
@@ -2628,6 +2670,42 @@ class TestArguments:
         assert arguments["other"] is None and arguments["data"] is None
         assert arguments["**data"]["$frame"]["n_rows"] == len(two_period)
         assert ledger.to_dataframe()["n_rows"].iloc[0] == len(two_period)
+
+    def test_table_reports_a_data_keyword_before_other_frames(self, two_period, mechanism):
+        # ``data=`` is recorded as ``**data``; the table still reports it, not
+        # ``validation`` (which sorts before it by its stored name), before
+        # and after a round trip.
+        with FitLedger() as ledger:
+            _check_enrolled(mechanism, _DataKeywordAndAnother)
+            _DataKeywordAndAnother().fit(data=two_period, validation=two_period.iloc[:30], **DID)
+        arguments = ledger.entries[0]["arguments"]
+        assert arguments["data"] is None
+        assert arguments["validation"]["$frame"]["n_rows"] == 30
+        fingerprint = arguments["**data"]["$frame"]["fingerprint"]
+        reloaded = FitLedger.from_json(ledger.to_json())
+        reloaded.verify()
+        for led in (ledger, reloaded):
+            row = led.to_dataframe().iloc[0]
+            assert row["n_rows"] == len(two_period)
+            assert row["data_fingerprint"] == fingerprint
+
+    @pytest.mark.skipif(sys.version_info < (3, 14), reason="annotations are deferred from 3.14")
+    @pytest.mark.parametrize("name", ["Plain", "Decorated"])
+    def test_fit_with_an_annotation_that_is_not_defined(self, two_period, name):
+        # Wrapped under the wrapper param; ``Decorated`` is wrapped under both.
+        namespace = {"__name__": "_deferred_annotations"}
+        exec(_DEFERRED_ANNOTATIONS, namespace)
+        cls = namespace[name]
+        with warnings.catch_warnings():
+            warnings.filterwarnings("error", message="FitLedger could not record")
+            with FitLedger() as ledger:
+                cls().fit(two_period, **DID)
+                # Python rejects this call before fit runs: no entry.
+                with pytest.raises(TypeError, match="data"):
+                    cls().fit()
+        (entry,) = ledger.entries
+        assert entry["status"] == "ok" and "recorder_error" not in entry
+        assert entry["arguments"]["data"]["$frame"]["n_rows"] == len(two_period)
 
     def test_decorated_keyword_past_an_unfilled_positional_only_parameter(self, two_period):
         # A decorated fit records only what was passed, named by the reported
