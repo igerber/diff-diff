@@ -941,6 +941,24 @@ class TestSurveyDeltaInference:
                 {"replicate_method": "JKn", "replicate_strata": [0] * 4 + [1, 1], "mse": True},
                 True,
             ),
+            # Extreme but positive scales: membership must not depend on
+            # their product (1e-200 * 1e-125 underflows to zero).
+            (
+                {
+                    "replicate_method": "JK1",
+                    "replicate_scale": 1e-200,
+                    "replicate_rscales": [1.0] * 5 + [1e-125],
+                },
+                True,
+            ),
+            (
+                {
+                    "replicate_method": "JKn",
+                    "replicate_strata": [0] * 4 + [1, 1],
+                    "replicate_scale": 1e300,
+                },
+                True,
+            ),
         ],
     )
     def test_delta_warning_ignores_zero_scaled_replicate(self, design_kw, warns):
@@ -978,6 +996,13 @@ class TestSurveyDeltaInference:
                 survey_design=design,
             )
         assert np.isfinite(r.att)
+        if design_kw.get("replicate_rscales") == [0.0] * 6:
+            # Every scale zero: no variance, so no inference.
+            assert_nan_inference(
+                {"se": r.se, "t_stat": r.t_stat, "p_value": r.p_value, "conf_int": r.conf_int}
+            )
+        else:
+            assert np.isfinite(r.se) and r.se > 0
         n_warn = len([w for w in caught if "shared baseline period" in str(w.message)])
         assert n_warn == (1 if warns else 0)
 

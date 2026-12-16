@@ -8596,20 +8596,22 @@ def _variance_replicate_columns(resolved: Any) -> Optional[np.ndarray]:
     n_rep = int(np.shape(rep)[1]) if np.ndim(rep) == 2 else 0
     method = getattr(resolved, "replicate_method", None)
     rscales = getattr(resolved, "replicate_rscales", None)
+    # Which columns have a positive scale, decided without multiplying
+    # scale magnitudes (a tiny or huge product can underflow or overflow).
     if method in ("JK1", "JKn"):
         base = getattr(resolved, "replicate_scale", None)
-        base = 1.0 if base is None else float(base)
+        base_positive = base is None or float(base) > 0
         if rscales is not None:
-            col_scale = base * np.asarray(rscales, dtype=np.float64)
+            active = np.asarray(rscales, dtype=np.float64) > 0
         elif method == "JKn":
             strata = np.asarray(getattr(resolved, "replicate_strata", None))
             _, inv, counts = np.unique(strata, return_inverse=True, return_counts=True)
-            col_scale = base * (counts[inv] - 1.0) / counts[inv]
+            active = counts[inv] > 1
         else:
-            col_scale = np.full(n_rep, base * (n_rep - 1.0) / max(n_rep, 1))
+            active = np.full(n_rep, n_rep > 1)
+        active = active & base_positive
     else:
-        col_scale = np.ones(n_rep)
-    active = col_scale > 0
+        active = np.ones(n_rep, dtype=bool)
     if not active.any():
         return np.zeros(0, dtype=int)
     if not bool(getattr(resolved, "mse", False)) and rscales is None:
