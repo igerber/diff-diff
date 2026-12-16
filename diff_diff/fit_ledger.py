@@ -329,22 +329,26 @@ def _frame_meta(value: Any) -> Optional[Dict[str, Any]]:
 
 def _argument_frames(arguments: Any) -> List[Dict[str, Any]]:
     """Recorded DataFrame arguments: top-level values, and the elements of a
-    recorded ``*args`` list, ``data`` first, then by name; a ``**kwargs``
-    name prefixed with ``**`` sorts under the name that was passed, after the
-    parameter of that name."""
+    recorded ``*args`` list. A DataFrame passed as ``data`` comes first (the
+    parameter, then a ``data=`` keyword that reached ``**kwargs``), then the
+    rest by name; a ``**kwargs`` name prefixed with ``**`` sorts under the
+    name that was passed, after the parameter of that name."""
     found: List[Dict[str, Any]] = []
     if not isinstance(arguments, dict):
         return found
 
     # A fixed order, the same before and after a JSON round trip (which
-    # sorts keys): ``data`` first, then by the name that was passed, a
+    # sorts keys): a DataFrame passed as ``data`` first (not the list a
+    # ``*data`` parameter records), then by the name that was passed, a
     # parameter before the ``**``-prefixed keyword of the same name.
     def passed(name: str) -> str:
         return name[2:] if name.startswith("**") else name
 
-    names = sorted(
-        arguments, key=lambda name: (passed(name) != "data", passed(name), name != passed(name))
-    )
+    def key(name: str) -> Tuple[bool, str, bool]:
+        primary = passed(name) == "data" and _frame_meta(arguments[name]) is not None
+        return (not primary, passed(name), name != passed(name))
+
+    names = sorted(arguments, key=key)
     for value in (arguments[name] for name in names):
         meta = _frame_meta(value)
         if meta is not None:
@@ -2349,9 +2353,9 @@ class FitLedger:
         """One row per entry, with the headline result decoded to floats.
 
         ``data_fingerprint`` and ``n_rows`` describe one DataFrame argument:
-        ``data`` when it is one, otherwise the first by name (a ``**kwargs``
-        name prefixed with ``**`` sorts under the name that was passed, so a
-        ``data=`` keyword that reached ``**kwargs`` comes next).
+        a DataFrame passed as ``data`` (the parameter, or a ``data=`` keyword
+        that reached ``**kwargs``), otherwise the first by name. The frames
+        a ``*data`` parameter collects come after a ``data=`` keyword.
 
         ``result_fields`` holds a diagnostic's recorded scalar fields as a
         dict (None for estimators).

@@ -2463,6 +2463,11 @@ class _PositionalOnlyNoVarkw(dd.DifferenceInDifferences):
         return None
 
 
+class _StarData(dd.DifferenceInDifferences):
+    def fit(self, *data, **kwargs):
+        return super().fit(kwargs.pop("data"), **kwargs)
+
+
 class _DataKeywordAndAnother(dd.DifferenceInDifferences):
     """``data=`` reaches ``**kwargs`` (recorded as ``**data``) beside another
     DataFrame keyword whose name sorts before it."""
@@ -2691,6 +2696,23 @@ class TestArguments:
         arguments = ledger.entries[0]["arguments"]
         assert arguments["data"] is None
         assert arguments["validation"]["$frame"]["n_rows"] == 30
+        fingerprint = arguments["**data"]["$frame"]["fingerprint"]
+        reloaded = FitLedger.from_json(ledger.to_json())
+        reloaded.verify()
+        for led in (ledger, reloaded):
+            row = led.to_dataframe().iloc[0]
+            assert row["n_rows"] == len(two_period)
+            assert row["data_fingerprint"] == fingerprint
+
+    def test_table_reports_a_data_keyword_before_star_data(self, two_period, mechanism):
+        # A ``*data`` parameter records its frames as a list under ``data``;
+        # the table still reports the ``data=`` keyword (``**data``), before
+        # and after a round trip.
+        with FitLedger() as ledger:
+            _check_enrolled(mechanism, _StarData)
+            _StarData().fit(two_period.iloc[:10], data=two_period, **DID)
+        arguments = ledger.entries[0]["arguments"]
+        assert [item["$frame"]["n_rows"] for item in arguments["data"]] == [10]
         fingerprint = arguments["**data"]["$frame"]["fingerprint"]
         reloaded = FitLedger.from_json(ledger.to_json())
         reloaded.verify()
