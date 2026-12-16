@@ -754,8 +754,9 @@ class CallawaySantAnna(
         (Sant'Anna & Zhao 2020, Section 4) with per-observation influence
         functions. A cell in which a treated or comparison group has a single
         observation, or an outcome regression fits one of its rows exactly
-        (leverage 1), keeps its point estimate with NaN inference, with a
-        warning (REGISTRY).
+        (leverage 1), keeps its point estimate with NaN analytical and
+        multiplier-bootstrap inference, with a warning (REGISTRY); the cluster
+        jackknife builds its standard errors from refits and is unaffected.
     allow_unbalanced_panel : bool, default=False
         When ``True`` and the input panel is unbalanced (some units are not
         observed in every period), route the pooled observations through the
