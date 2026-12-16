@@ -826,6 +826,58 @@ class TestSurveyDeltaInference:
         assert np.isfinite(r.se) and r.se > 0
         assert len([w for w in caught if "shared baseline period" in str(w.message)]) == 1
 
+    @pytest.mark.parametrize("route", ["psu", "psu_bootstrap", "jk1"])
+    def test_delta_warning_silent_when_every_contrast_stays_in_one_psu(self, route):
+        """trends_nonparam, set A adopting at period 1 and set B at period 4
+        over six periods (L_max=2); every group's rows in periods 0-2 sit in
+        one PSU (or share one JK1 factor) and periods 3-5 in another. Every
+        contrast, cohort peers' included, has both endpoints in one block,
+        so the allocation loses nothing and the warning stays silent."""
+        rng = np.random.default_rng(6)
+        paths = (
+            [[0, 1, 1, 1, 1, 1]] * 10 + [[0] * 6] * 10 + [[0, 0, 0, 0, 1, 1]] * 10 + [[0] * 6] * 10
+        )
+        rows = [
+            (g, t, d, int(g >= 20), rng.standard_normal() + 0.25 * d)
+            for g, path in enumerate(paths)
+            for t, d in enumerate(path)
+        ]
+        df_ = pd.DataFrame(rows, columns=["group", "period", "treatment", "set", "outcome"])
+        df_ = df_.assign(pw=1.0)
+        late = (df_["period"] >= 3).to_numpy()
+        n_boot = 49 if route == "psu_bootstrap" else 0
+        if route == "jk1":
+            R = 6
+            frng = np.random.default_rng(1)
+            early_f = frng.uniform(0.5, 1.5, (40, R))
+            late_f = frng.uniform(0.5, 1.5, (40, R))
+            g_arr = df_["group"].to_numpy()
+            factors = np.where(late[:, None], late_f[g_arr], early_f[g_arr])
+            for r in range(R):
+                df_[f"rep{r}"] = factors[:, r]
+            design = SurveyDesign(
+                weights="pw",
+                replicate_weights=[f"rep{r}" for r in range(R)],
+                replicate_method="JK1",
+            )
+        else:
+            df_["psu_v"] = df_["group"] * 2 + late
+            design = SurveyDesign(weights="pw", psu="psu_v")
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            r = ChaisemartinDHaultfoeuille(placebo=False, n_bootstrap=n_boot, seed=1).fit(
+                df_,
+                outcome="outcome",
+                unit="group",
+                time="period",
+                treatment="treatment",
+                L_max=2,
+                trends_nonparam="set",
+                survey_design=design,
+            )
+        assert np.isfinite(r.se) and r.se > 0
+        assert not any("shared baseline period" in str(w.message) for w in caught)
+
     def test_erased_share_ignores_caller_column_names(self):
         """The effective cell sizes come from a private frame: naming the
         treatment column ``_w2_`` or the unit column ``n_eff_gt`` changes

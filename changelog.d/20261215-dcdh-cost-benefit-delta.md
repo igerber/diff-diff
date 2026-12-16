@@ -89,13 +89,13 @@
     every horizon SE is exactly zero (for example a survey census under
     the finite-population correction), the delta's inference is NaN
     without that warning.
-- The survey split-group delta warning now checks the outcome and
-  baseline cells of the delta's contrasts, including cells a group reaches
-  through its variance cohort's recentering: a split confined to the shared
-  baseline period now warns (the SE misplaces that period's design
-  variance), while a group dropped by the multi-switch filter, alone in its
-  cohort, or never used by a positive-weight horizon no longer triggers
-  it.
+- The survey split-group delta warning now checks each contrast of the
+  delta's positive-weight horizons: it fires when a contrast's baseline
+  and outcome cells differ in PSU (or replicate factor) for a group that
+  enters it, or that shares a variance cohort with one that does. A split
+  confined to the shared baseline period now warns; a split between periods
+  no contrast spans, or in a group dropped by the multi-switch filter or
+  alone in its cohort, does not.
 - Survey fits whose cell allocator applies (PSU varying within groups, or
   replicate weights) now check for zero variance on the per-cell scores
   rather than the group totals, so a surface whose group totals are all
