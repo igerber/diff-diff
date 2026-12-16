@@ -3543,12 +3543,14 @@ FitLedger.from_json(text).verify()   # None when the hash chain is intact
   no class is changed and warnings inside `fit` are attributed as without a
   ledger. On Python 3.9-3.11 each plain-function `fit` is wrapped while a
   ledger is open, and opening the first ledger warns that this is so. A
-  wrapped `fit` is called through a frame of the ledger's wrapper, and a
-  warning that names that frame (by its `stacklevel`) is attributed to
-  `diff_diff/fit_ledger.py`: most often `stacklevel=2` in a wrapped `fit`
-  itself, a library `fit` called through `super().fit(...)` included, or a
-  larger `stacklevel` from code running inside a wrapped `fit`. A warning
-  that names any other frame (the default `stacklevel=1`) is unaffected. On
+  wrapped `fit` is called through extra frames in `diff_diff/fit_ledger.py`
+  (two while the call is recorded, one otherwise), so a warning whose
+  `stacklevel` count crosses them lands that many frames short: on
+  `diff_diff/fit_ledger.py` when the count ends there (most often
+  `stacklevel=2` in a wrapped `fit`, a library `fit` called through
+  `super().fit(...)` included), on a frame below the usual one when it
+  passes them. A count that stays inside the wrapped `fit` (the default
+  `stacklevel=1`) is unaffected. On
   3.12 and later the same holds for a
   user subclass whose `fit` is decorated (it has `__wrapped__`, or the
   decorator returns a function defined inside it), defined inside a function
@@ -3558,8 +3560,8 @@ FitLedger.from_json(text).verify()   # None when the hash chain is intact
   every plain-function `fit` when `sys.monitoring` tool ids 3 and 4 are both
   taken (with the notice). A generator or coroutine `fit` is recorded when it
   returns its generator or coroutine object; its body runs after that
-  wrapper has returned, and the same rule applies to the frames above it
-  then.
+  wrapper has returned and counts through whatever resumed it, by the same
+  rule.
 - Non-finite numbers are stored as `{"$float": "nan" | "inf" | "-inf"}`.
 - `verify()` catches edited, deleted, reordered and truncated entries and an
   edited header; the chain is unkeyed, so a full rewrite can be made to verify.

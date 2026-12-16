@@ -1016,12 +1016,13 @@ def _make_wrapper(original: Callable[..., Any]) -> Callable[..., Any]:
 
 _ATTRIBUTION_WARNING = (
     "FitLedger is open: until the last open ledger closes, each diff-diff "
-    "estimator's fit() is called through the ledger's wrapper (in every "
-    "thread), so a warning that names the wrapper's frame (most often "
-    "stacklevel=2 inside fit()) is attributed to diff_diff/fit_ledger.py "
-    "instead of your code: warning filters limited to a module "
-    "(filterwarnings(..., module=...)) do not match it and an 'error' filter "
-    "of that kind will not stop the fit. Warnings that name any other frame, "
+    "estimator's fit() is called through extra frames of the ledger (in "
+    "every thread). A warning whose stacklevel counts up to one of them "
+    "(most often stacklevel=2 inside fit()) is attributed to "
+    "diff_diff/fit_ledger.py instead of your code: warning filters limited to "
+    "a module (filterwarnings(..., module=...)) do not match it and an "
+    "'error' filter of that kind will not stop the fit. One that counts past "
+    "them lands that many frames short. Warnings that stay inside fit(), "
     "such as the default stacklevel=1, and filters on category or message "
     "are unaffected."
 )
@@ -1029,9 +1030,10 @@ _ATTRIBUTION_WARNING = (
 _STALE_WARNING = (
     "A fit method saved while a FitLedger was open (e.g. f = estimator.fit) "
     "was called after the last ledger closed. It still goes through the "
-    "ledger's wrapper, so a warning that names the wrapper's frame (most "
-    "often stacklevel=2 inside fit) is attributed to diff_diff/fit_ledger.py "
-    "and module-scoped warning filters do not match it. Look the method up "
+    "ledger's wrapper, an extra frame, so a warning whose stacklevel counts "
+    "up to it (most often stacklevel=2 inside fit) is attributed to "
+    "diff_diff/fit_ledger.py, one that counts past it lands a frame short, "
+    "and module-scoped warning filters stop matching. Look the method up "
     "again (estimator.fit) to call the original."
 )
 
@@ -2033,16 +2035,18 @@ class FitLedger:
     about 0.1 microseconds more, in every thread.
 
     Python 3.9-3.11, and wrapped classes: while a ledger is open anywhere in
-    the process (any thread), a wrapped ``fit`` is called through a frame of
-    the recording wrapper, and a warning that names that frame (it is
-    attributed to the frame its ``stacklevel`` names) is attributed to the
-    wrapper, not to your code: warning filters scoped by module stop
-    matching it and once-per-location deduplication merges call sites. Most
-    often that is ``stacklevel=2`` in a wrapped ``fit`` itself (a library
-    ``fit`` called through ``super().fit(...)`` included, where library
-    classes are wrapped too); a larger ``stacklevel`` from code running
-    inside a wrapped ``fit`` can name it as well. A warning that names any
-    other frame, such as the default ``stacklevel=1``, is unaffected. Where
+    the process (any thread), a wrapped ``fit`` is called through extra
+    frames of this module (two while the call is recorded, one otherwise). A
+    warning's ``stacklevel`` counts frames up from where it is raised, so a
+    count that crosses them lands that many frames short: one that ends on
+    them is attributed to this module, not to your code (warning filters
+    scoped by module stop matching it and once-per-location deduplication
+    merges call sites), and one that passes them names a frame below the one
+    it names without a ledger. Most often
+    that is ``stacklevel=2`` in a wrapped ``fit`` itself (a library ``fit``
+    called through ``super().fit(...)`` included, where library classes are
+    wrapped too). A count that stays below every wrapper frame, such as the
+    default ``stacklevel=1``, is unaffected. Where
     every plain-function ``fit`` is wrapped, opening the first ledger warns
     once that this is so; a class wrapped on its own gets no notice. A
     generator or coroutine ``fit`` is recorded when it returns its generator

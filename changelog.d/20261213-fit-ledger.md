@@ -27,13 +27,15 @@
     not watched itself.
     On Python 3.9-3.11 every plain-function `fit` is wrapped while a ledger is
     open, and opening the first ledger warns once that this is so. A wrapped
-    `fit` is called through a frame of the ledger's wrapper, and a warning
-    that names that frame (by its `stacklevel`) is attributed to
-    `diff_diff/fit_ledger.py`: most often `stacklevel=2` in a wrapped `fit`
-    itself, a library `fit` called through `super().fit(...)` included. A
-    warning that names any other frame, such as the default `stacklevel=1`,
-    is unaffected. A user subclass wrapped on its own on 3.12 and later
-    follows the same rule, with no notice.
+    `fit` is called through extra frames in `diff_diff/fit_ledger.py` (two
+    while the call is recorded, one otherwise), so a warning whose
+    `stacklevel` count crosses them lands that many frames short: on
+    `diff_diff/fit_ledger.py` when the count ends there (most often
+    `stacklevel=2` in a wrapped `fit`, a library `fit` called through
+    `super().fit(...)` included), on a frame below the usual one when it
+    passes them. A count that stays inside the wrapped `fit`, such as the
+    default `stacklevel=1`, is unaffected. A user subclass wrapped on its own
+    on 3.12 and later follows the same rule, with no notice.
   - `arguments` records every `fit()` parameter with its default filled in
     (for a `fit` decorated with `functools.wraps`, the arguments that were
     passed).

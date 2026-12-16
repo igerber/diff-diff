@@ -208,18 +208,26 @@ below is shown.
 estimator's ``fit`` that is a plain function is wrapped, in every thread,
 whether or not that thread records.
 
-**Wrapped fit methods.** A warning is attributed to the frame its
-``stacklevel`` names. A wrapped ``fit`` is called through a frame of the
-ledger's wrapper, directly above it, and a warning that names that frame is
-attributed to ``diff_diff/fit_ledger.py`` instead of your code. Most often
-that is ``stacklevel=2`` in a wrapped ``fit`` itself, a library ``fit`` that
-your subclass's ``fit`` calls (``super().fit(...)``) included where library
-classes are wrapped too; a larger ``stacklevel``, from code that runs inside
-a wrapped ``fit``, can name it as well. The body of a generator or coroutine
-``fit`` runs after its own wrapper has returned, so the frames above it are
-whatever resumed it, by the same rule. A warning that names any other frame,
-such as the default ``stacklevel=1``, is attributed as without a ledger. Two
-things follow for the warnings that move:
+**Wrapped fit methods.** A wrapped ``fit`` is called through extra frames in
+``diff_diff/fit_ledger.py``, directly above it: two while the call is being
+recorded, one otherwise. A warning's ``stacklevel`` counts frames up from
+where it is raised, so a count that crosses them lands that many frames short
+of where it lands without a ledger:
+
+- a count that ends on one of them attributes the warning to
+  ``diff_diff/fit_ledger.py`` instead of your code. Most often that is
+  ``stacklevel=2`` in a wrapped ``fit`` itself, a library ``fit`` that your
+  subclass's ``fit`` calls (``super().fit(...)``) included where library
+  classes are wrapped too;
+- a count that passes them names a frame below the one it names without a
+  ledger: in a recorded call, ``stacklevel=4`` in ``fit`` names the line that
+  called ``fit``, not that line's caller's caller.
+
+A count that stays below every wrapper frame, such as the default
+``stacklevel=1``, is unaffected. The body of a generator or coroutine ``fit``
+runs after its own wrapper has returned, so it counts through whatever
+resumed it, by the same rule. Two things follow for the warnings that land on
+the ledger's frames:
 
 - A warning filter limited to a module (``warnings.filterwarnings(...,
   module="mypackage")``, or ``-W`` with a module field) no longer matches those

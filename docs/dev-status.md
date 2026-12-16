@@ -187,11 +187,12 @@ finds the installed pair broken; the pandas 1.5.3 test runs pin
 `FitLedger` (`diff_diff/fit_ledger.py`) records fits through `sys.monitoring`
 (PEP 669) on Python 3.12 and later, so warnings raised inside `fit` keep their
 attribution and no notice is shown. Two cases fall back to wrapping `fit` and
-show the opening notice. There, a wrapped `fit` is called through a frame of
-the ledger's wrapper, and a warning that names that frame (by its
-`stacklevel`; most often `stacklevel=2` in a wrapped `fit`) is attributed to
-`diff_diff/fit_ledger.py`; one that names any other frame is unaffected. The
-API page states the rule in full:
+show the opening notice. There, a wrapped `fit` is called through extra frames
+in `diff_diff/fit_ledger.py` (two while the call is recorded, one otherwise),
+so a warning whose `stacklevel` count crosses them lands that many frames
+short: on `diff_diff/fit_ledger.py` when the count ends there (most often
+`stacklevel=2` in a wrapped `fit`), on a frame below the usual one when it
+passes them. The API page states the rule in full:
 
 - Python 3.9-3.11, which have no `sys.monitoring`. This lasts until the
   library's minimum Python is 3.12.

@@ -1563,9 +1563,11 @@ class TestWarningAttribution:
     """Pins the documented effect of the wrapper on warning attribution.
 
     Where the ledger wraps ``fit`` (Python 3.9-3.11, or no free
-    ``sys.monitoring`` tool id), while any ledger is open a warning that
-    names a wrapper frame (by its ``stacklevel``) is attributed to
-    ``fit_ledger.py`` (in every context); before and after, to the caller.
+    ``sys.monitoring`` tool id), while any ledger is open a warning whose
+    ``stacklevel`` count crosses the ledger's frames (two in a recorded
+    call) lands that many frames short: on ``fit_ledger.py`` when it ends
+    there (in every context); before and after, where it lands without a
+    ledger.
     The monitoring path keeps the caller's attribution: see
     ``TestMonitoring``.
     """
@@ -1630,6 +1632,37 @@ class TestWarningAttribution:
                 assert next(self.WarnsDeep().fit()) == "fitted"  # not enclosed
         files = [w.filename for w in caught if "probe" in str(w.message)]
         assert files[0] == fit_ledger.__file__ and files[1] != fit_ledger.__file__
+
+    class WarnsUp4(dd.DifferenceInDifferences):
+        def fit(self):
+            warnings.warn("up probe", UserWarning, stacklevel=4)
+            return "fitted"
+
+    def call_up4(self):
+        # Recorded: fit (1), _record_call (2), the wrapper (3), here (4).
+        return self.WarnsUp4().fit()
+
+    def test_a_count_past_the_ledgers_frames_lands_short(self):
+        def lines():
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                self.call_up4()  # lines() is where it lands without a ledger
+            return [w.lineno for w in caught if "up probe" in str(w.message)]
+
+        without = lines()
+        with FitLedger():
+            assert _wrapped(self.WarnsUp4)
+            during = lines()
+        source = inspect.getsource(type(self).call_up4).splitlines()
+        offset = next(i for i, text in enumerate(source) if "WarnsUp4().fit()" in text)
+        start = type(self).call_up4.__code__.co_firstlineno
+        assert during == [start + offset]
+        # Without a ledger, before and after, it lands on the line that
+        # called lines(), outside call_up4.
+        body = range(start, start + len(source))
+        assert len(without) == 1 and without[0] not in body
+        after = lines()
+        assert len(after) == 1 and after[0] not in body
 
     def test_delegated_fit_warning_names_the_wrapper(self):
         with FitLedger():
