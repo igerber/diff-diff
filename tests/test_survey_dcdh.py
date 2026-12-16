@@ -709,7 +709,7 @@ class TestSurveyDeltaInference:
             "cost-benefit delta (about 95%)",
         ):
             assert label in msgs[0], msgs[0]
-        assert "whole cohort shares one survey PSU" in msgs[0]
+        assert "land in one survey PSU" in msgs[0]
         assert np.isfinite(r.att) and np.isfinite(r.se) and r.se > 0
         _, msgs = self._erased_messages(one, design, None, n_boot)
         assert len(msgs) == 1 and "DID_M (about 95%)" in msgs[0]
@@ -791,6 +791,42 @@ class TestSurveyDeltaInference:
         assert len(msgs) == 1 and "horizon 1 (about 95%)" in msgs[0], msgs
         assert "horizon 2" not in msgs[0] and "cost-benefit delta" not in msgs[0]
         assert np.isfinite(r.se) and r.se > 0
+
+    @pytest.mark.parametrize("design_kind", ["psu", "jk1"])
+    def test_erased_share_one_unit_check_ignores_realized_outcomes(self, design_kind):
+        """Five never-treated controls in five separate design units, each
+        with a constant integer outcome, and one control's unused period-0
+        row moved into an adopter's unit. Which periods carry the score is
+        read from the contrasts' coefficients, not from realized changes,
+        so the controls' zero changes do not make their cohort look erased:
+        the warning decision is the same as with outcomes shifted by one in
+        both post-periods (silent in both)."""
+        rng = np.random.default_rng(4)
+        unit_of = [g // 5 for g in range(100)] + [20 + i for i in range(5)]
+        rows = []
+        for g in range(105):
+            path = [0, 0, 1, 1] if g < 100 else [0, 0, 0, 0]
+            for t, d in enumerate(path):
+                y = float(g % 7) if g >= 100 else rng.standard_normal() + d
+                rows.append((g, t, d, y, unit_of[g]))
+        base = pd.DataFrame(rows, columns=["group", "period", "treatment", "outcome", "unit"])
+        base = base.assign(pw=1.0)
+        base.loc[(base["group"] == 100) & (base["period"] == 0), "unit"] = 0
+        shifted = base.assign(outcome=base["outcome"] + (base["period"] >= 2))
+        for df_ in (base, shifted):
+            if design_kind == "psu":
+                design = SurveyDesign(weights="pw", psu="unit")
+            else:
+                unit = df_["unit"].to_numpy()
+                cols = []
+                for k in range(25):
+                    df_[f"rep{k}"] = np.where(unit == k, 0.0, 25 / 24)
+                    cols.append(f"rep{k}")
+                design = SurveyDesign(weights="pw", replicate_weights=cols, replicate_method="JK1")
+            for l_max in (2, None):
+                r, msgs = self._erased_messages(df_, design, l_max, 0)
+                assert msgs == [], (l_max, msgs)
+                assert np.isfinite(r.att)
 
     def test_erased_share_uses_effective_cell_size(self):
         """3 groups adopting at period 1, 3 at period 3 and one never-treated
