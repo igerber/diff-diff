@@ -144,10 +144,12 @@ def _validate_and_aggregate_to_cells(
     When ``weights`` is provided (survey pweights), cell means use weighted
     averages: ``y_gt = sum(w_i * y_i) / sum(w_i)``.  An additional column
     ``w_gt`` (total weight per cell) is included in the output for downstream
-    IF expansion.
+    IF expansion, and ``n_eff_gt`` (the Kish effective cell size
+    ``w_gt**2 / sum(w_i**2)``) for the erased-variance diagnostic.
 
     Returns the aggregated cell DataFrame with columns
-    ``[group, time, y_gt, d_gt, n_gt]`` (plus ``w_gt`` when weighted),
+    ``[group, time, y_gt, d_gt, n_gt]`` (plus ``w_gt`` and ``n_eff_gt``
+    when weighted),
     sorted by ``[group, time]`` with a fresh index.
 
     Raises
@@ -255,9 +257,11 @@ def _validate_and_aggregate_to_cells(
         # and unweighted means are identical for d_gt.
         df["_w_"] = weights
         df["_wy_"] = weights * df[outcome].values
+        df["_w2_"] = np.square(weights)
         g_obj = df.groupby([group, time], as_index=False)
         cell = g_obj.agg(
             _wy_sum=("_wy_", "sum"),
+            _w2_sum=("_w2_", "sum"),
             w_gt=("_w_", "sum"),
             d_gt=(treatment, "mean"),
             d_min=(treatment, "min"),
@@ -265,13 +269,16 @@ def _validate_and_aggregate_to_cells(
             n_gt=(treatment, "count"),
         )
         cell["y_gt"] = cell["_wy_sum"] / cell["w_gt"]
-        cell = cell.drop(columns=["_wy_sum"])
+        # Kish effective cell size: the weighted cell mean of independent
+        # unit-variance outcomes has variance sum(w^2) / sum(w)^2.
+        cell["n_eff_gt"] = np.square(cell["w_gt"]) / cell["_w2_sum"]
+        cell = cell.drop(columns=["_wy_sum", "_w2_sum"])
         # Zero-weight cells: drop entirely so downstream validators
         # (ragged-panel, baseline requirement) don't see them.
         zero_w_mask = cell["w_gt"] <= 0
         if zero_w_mask.any():
             cell = cell[~zero_w_mask].reset_index(drop=True)
-        df.drop(columns=["_w_", "_wy_"], inplace=True)
+        df.drop(columns=["_w_", "_wy_", "_w2_"], inplace=True)
     else:
         cell = df.groupby([group, time], as_index=False).agg(
             y_gt=(outcome, "mean"),
@@ -1744,6 +1751,17 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         D_mat = d_pivot.to_numpy()
         Y_mat = y_pivot.to_numpy()
         N_mat = n_pivot.to_numpy()
+        # Cell sizes for the erased-variance share: the observation count,
+        # or the Kish effective size under survey weights.
+        if "n_eff_gt" in cell.columns:
+            n_eff_mat = (
+                cell.pivot(index=group, columns=time, values="n_eff_gt")
+                .reindex(index=all_groups, columns=all_periods)
+                .fillna(0.0)
+                .to_numpy(dtype=float)
+            )
+        else:
+            n_eff_mat = N_mat.astype(float)
 
         # Finalize survey obs-info with the pivot's column index so that
         # cell-level IF expansion can map per-row time values to matrix
@@ -2331,7 +2349,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                     baselines, first_switch_idx_arr, switch_direction_arr, eligible_mask_var
                 ),
                 # Level cell sizes (before any first-differencing).
-                inv_n=_inverse_cell_size(N_mat_orig),
+                inv_n=_inverse_cell_size(n_eff_mat),
                 differenced=_is_trends_linear,
                 delta_horizons=(
                     {l_w for l_w, w in _cb_pre["weights"].items() if w > 0}
@@ -2759,7 +2777,13 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                             _obs_survey_info["resolved"],
                             _obs_survey_info["group_ids"],
                             _obs_survey_info["weights"],
-                            eligible_groups=eligible_groups_var,
+                            row_mask=_delta_score_rows(
+                                _erased_spec,
+                                _obs_survey_info["group_ids"],
+                                _obs_survey_info["time_ids"],
+                                all_groups,
+                                all_periods,
+                            ),
                         )
                     ):
                         warnings.warn(
@@ -2813,6 +2837,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             # DID_M / DID_+ / DID_- are the reported effects only at
             # L_max=None.
             erased_share_out=_did_m_erased_shares if L_max is None else None,
+            erased_share_cell_size=n_eff_mat,
         )
 
         # Analytical SE for DID_M (survey-aware when survey_design provided)
@@ -6141,6 +6166,9 @@ class _ErasedShareSpec:
     delta_horizons: Set[int]
     horizon_shares: Dict[int, float] = field(default_factory=dict)
     delta_share: float = float("nan")
+    # Cells with a nonzero coefficient in the cost-benefit delta's score
+    # (bool, n_groups x n_periods); None when delta has no positive weight.
+    delta_cells: Optional[np.ndarray] = None
     # Test hook: when a dict, the raw per-horizon coefficient arrays
     # (before the level mapping) are kept here.
     coef_out: Optional[Dict[int, np.ndarray]] = None
@@ -6358,6 +6386,7 @@ def _compute_per_group_if_multi_horizon(
         erased_share_spec.delta_share = _erased_share(
             delta_coef, erased_share_spec.erased, erased_share_spec.inv_n
         )
+        erased_share_spec.delta_cells = np.abs(delta_coef) > 1e-12
 
     return results
 
@@ -8129,6 +8158,7 @@ def _compute_cohort_recentered_inputs(
     singleton_baseline_groups: List[Any],
     compute_per_period: bool = True,
     erased_share_out: Optional[Dict[str, float]] = None,
+    erased_share_cell_size: Optional[np.ndarray] = None,
 ) -> Tuple[
     np.ndarray,  # U_centered_overall (n_eligible,)
     int,  # n_groups_for_overall
@@ -8187,7 +8217,8 @@ def _compute_cohort_recentered_inputs(
 
     When ``erased_share_out`` is a dict, it receives the share of each
     score's variance carried by groups that cohort recentering zeroes
-    (``"overall"``, ``"joiners"``, ``"leavers"``; see ``_erased_share``).
+    (``"overall"``, ``"joiners"``, ``"leavers"``; see ``_erased_share``),
+    with cells sized by ``erased_share_cell_size`` (default ``N_mat``).
     """
     n_groups, n_periods = D_mat.shape
 
@@ -8270,7 +8301,9 @@ def _compute_cohort_recentered_inputs(
         erased = _recentering_erased_mask(
             baselines, first_switch_idx, switch_direction, eligible_mask
         )
-        inv_n = _inverse_cell_size(N_mat)
+        inv_n = _inverse_cell_size(
+            N_mat if erased_share_cell_size is None else erased_share_cell_size
+        )
         coef_joiners, coef_leavers = share_coef
         erased_share_out["joiners"] = _erased_share(coef_joiners, erased, inv_n)
         erased_share_out["leavers"] = _erased_share(coef_leavers, erased, inv_n)
@@ -8470,11 +8503,35 @@ def _cost_benefit_delta_se(
     return se, n_valid
 
 
+def _delta_score_rows(
+    spec: Optional[_ErasedShareSpec],
+    group_ids: np.ndarray,
+    time_ids: np.ndarray,
+    all_groups: List[Any],
+    all_periods: List[Any],
+) -> Optional[np.ndarray]:
+    """Rows whose cell enters the cost-benefit delta's standard error.
+
+    A row qualifies when its cell has a nonzero coefficient in the delta's
+    score and its group's cohort-recentered score is not identically zero
+    (``spec.erased``). None (no restriction) when the cells are unknown.
+    """
+    if spec is None or spec.delta_cells is None:
+        return None
+    g_idx = pd.Index(all_groups).get_indexer(np.asarray(group_ids))
+    t_idx = pd.Index(all_periods).get_indexer(np.asarray(time_ids))
+    known = (g_idx >= 0) & (t_idx >= 0)
+    used = np.zeros(len(g_idx), dtype=bool)
+    used[known] = spec.delta_cells[g_idx[known], t_idx[known]] & ~spec.erased[g_idx[known]]
+    return used
+
+
 def _survey_design_splits_groups(
     resolved: Any,
     group_ids: np.ndarray,
     weights: np.ndarray,
     eligible_groups: Optional[List[Any]] = None,
+    row_mask: Optional[np.ndarray] = None,
 ) -> bool:
     """Whether the survey design treats rows of one group differently.
 
@@ -8486,7 +8543,9 @@ def _survey_design_splits_groups(
     baseline. Positive-weight rows only (subpopulation contract) and,
     when ``eligible_groups`` is given, only rows of the groups that enter
     the variance (groups dropped by the multi-switch filter or excluded as
-    singleton baselines cannot split a horizon's score).
+    singleton baselines cannot split a horizon's score), and when
+    ``row_mask`` is given, only the rows it selects (the cells that enter
+    the delta's score, from ``_delta_score_rows``).
     """
     if resolved is None:
         return False
@@ -8494,6 +8553,8 @@ def _survey_design_splits_groups(
     pos = w > 0
     if eligible_groups is not None:
         pos &= pd.Index(eligible_groups).get_indexer(np.asarray(group_ids)) >= 0
+    if row_mask is not None:
+        pos &= np.asarray(row_mask, dtype=bool)
     if not pos.any():
         return False
     g_eff = np.asarray(group_ids)[pos]

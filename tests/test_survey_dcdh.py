@@ -622,6 +622,81 @@ class TestSurveyDeltaInference:
         assert split_msgs() == []
         assert len(split_msgs(drop_larger_lower=False)) == 1
 
+    def test_varying_psu_delta_warning_ignores_cells_outside_delta_score(self):
+        """Ten adopters, ten never-treated and two always-treated groups:
+        the always-treated groups serve no positive-weight horizon, so
+        swapping their last-period PSUs splits no cell of the delta's score
+        and the warning stays silent. The same swap on two never-treated
+        controls does split the score, and the warning fires."""
+        rng = np.random.default_rng(4)
+        paths = [[0, 1, 1]] * 10 + [[0, 0, 0]] * 10 + [[1, 1, 1]] * 2
+        rows = [
+            (g, t, d, rng.standard_normal())
+            for g, path in enumerate(paths)
+            for t, d in enumerate(path)
+        ]
+        df0 = pd.DataFrame(rows, columns=["group", "period", "treatment", "outcome"])
+        kw = dict(outcome="outcome", unit="group", time="period", treatment="treatment", L_max=2)
+
+        def split_msgs(swap):
+            df_ = df0.assign(pw=1.0, psu_v=df0["group"])
+            last = df_["period"] == 2
+            a, b = swap
+            df_.loc[last & (df_["group"] == a), "psu_v"] = b
+            df_.loc[last & (df_["group"] == b), "psu_v"] = a
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                r = ChaisemartinDHaultfoeuille(placebo=False).fit(
+                    df_, survey_design=SurveyDesign(weights="pw", psu="psu_v"), **kw
+                )
+            assert np.isfinite(r.se) and r.se > 0
+            return [w for w in caught if "shared baseline period" in str(w.message)]
+
+        assert split_msgs((20, 21)) == []
+        assert len(split_msgs((10, 11))) == 1
+
+    def test_erased_share_uses_effective_cell_size(self):
+        """One never-treated control against 100 adopters, the control's
+        cells holding 150 rows with weights 1, 0.01, ...: its Kish effective
+        cell size is about 6.1, so it carries about 94% of the variance under
+        independent unit-variance rows (raw counts would say 40%) and every
+        reported effect is listed, on both inference routes."""
+        rng = np.random.default_rng(0)
+        rows = []
+        for g in range(100):
+            rows += [(g, t, int(t >= 1), rng.standard_normal(), 1.0) for t in range(3)]
+        w_ctrl = [1.0] + [0.01] * 149
+        for t in range(3):
+            rows += [(100, t, 0, rng.standard_normal(), w) for w in w_ctrl]
+        df_ = pd.DataFrame(rows, columns=["group", "period", "treatment", "outcome", "pw"])
+        kw = dict(outcome="outcome", unit="group", time="period", treatment="treatment")
+        for l_max, labels in (
+            (None, ["DID_M (about 94%)", "DID_+ (about 94%)"]),
+            (
+                2,
+                [
+                    "horizon 1 (about 94%)",
+                    "horizon 2 (about 94%)",
+                    "cost-benefit delta (about 94%)",
+                ],
+            ),
+        ):
+            for n_boot in (0, 49):
+                with warnings.catch_warnings(record=True) as caught:
+                    warnings.simplefilter("always")
+                    ChaisemartinDHaultfoeuille(
+                        placebo=False, twfe_diagnostic=False, n_bootstrap=n_boot, seed=1
+                    ).fit(
+                        df_,
+                        L_max=l_max,
+                        survey_design=SurveyDesign(weights="pw", psu="group"),
+                        **kw,
+                    )
+                msgs = [str(w.message) for w in caught if "removes most" in str(w.message)]
+                assert len(msgs) == 1, (l_max, n_boot)
+                for label in labels:
+                    assert label in msgs[0], (l_max, n_boot, msgs[0])
+
     def test_delta_variance_uses_cell_scores_when_group_totals_cancel(self):
         """Horizons that cancel within each group's total but not within
         its cells: under PSUs that split groups the cell allocator weights

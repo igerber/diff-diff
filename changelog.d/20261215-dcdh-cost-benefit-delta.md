@@ -38,7 +38,8 @@
   against 100 switchers: 95% coverage 0.19). `ChaisemartinDHaultfoeuille`
   now warns, naming each event-study horizon, the cost-benefit `delta` or
   `DID_M` / `DID_+` / `DID_-` for which such groups carry more than half of
-  the variance. Standard errors are unchanged.
+  the variance (with survey weights, each cell counts by its effective
+  sample size). Standard errors are unchanged.
 - The `DID_M` zero-variance warning no longer blames singleton cohorts when
   the cohorts have several groups whose contributions are identical, and
   no longer fires when the SE is NaN for another reason (a survey design
@@ -66,8 +67,9 @@
     (the library computes `DID_M` only for binary treatment; on non-binary
     fits the `DID_1` bootstrap inference is in `event_study_effects[1]`),
     dropping the options that need a dynamic horizon (`covariates`,
-    `trends_nonparam`, `heterogeneity`, `honest_did`, `by_path` /
-    `paths_of_interest`).
+    `trends_linear`, `trends_nonparam`, `heterogeneity`, `honest_did`,
+    `by_path` / `paths_of_interest`); a binary `trends_linear` fit reports
+    no headline, so its `overall_*` already describes `DID_M`.
     On non-binary fits with `trends_linear=True`, the nested bootstrap's
     `DID_M` statistics and joiners/leavers fields are now NaN / `None`
     instead of a per-period contrast over only the 0/1 switches.
@@ -87,9 +89,11 @@
     every horizon SE is exactly zero (for example a survey census under
     the finite-population correction), the delta's inference is NaN
     without that warning.
-- The survey split-group delta warning now checks only the groups that
-  enter the variance, so a group dropped by the multi-switch filter (or
-  excluded as a singleton baseline) no longer triggers it.
+- The survey split-group delta warning now checks only the cells that
+  enter the delta's standard error (nonzero weight in its score, in a
+  group whose cohort-recentered score is not identically zero), so a group
+  dropped by the multi-switch filter, excluded as a singleton baseline, or
+  never used by a positive-weight horizon no longer triggers it.
 - Survey fits whose cell allocator applies (PSU varying within groups, or
   replicate weights) now check for zero variance on the per-cell scores
   rather than the group totals, so a surface whose group totals are all

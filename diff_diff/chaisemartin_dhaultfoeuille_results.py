@@ -139,8 +139,10 @@ class DCDHBootstrapResults:
         ``DID_1`` bootstrap inference is in ``event_study_effects[1]``).
         That refit computes the per-period ``DID_M`` and accepts none of
         the options that need a dynamic horizon (``covariates``,
-        ``trends_nonparam``, ``heterogeneity``, ``honest_did``,
-        ``by_path`` / ``paths_of_interest``), so drop them for it.
+        ``trends_linear``, ``trends_nonparam``, ``heterogeneity``,
+        ``honest_did``, ``by_path`` / ``paths_of_interest``), so drop them
+        for it. A binary fit with ``trends_linear`` needs no refit: it
+        reports no headline, so ``overall_*`` already describes ``DID_M``.
         On a non-binary fit with ``trends_linear`` the ``DID_M``
         statistics, and the joiners/leavers fields, are NaN / ``None``.
         ``None`` on results pickled by earlier versions.
