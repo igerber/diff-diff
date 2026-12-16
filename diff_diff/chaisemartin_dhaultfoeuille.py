@@ -6201,16 +6201,25 @@ def _erased_share(level_coef: np.ndarray, erased: np.ndarray, inv_n: np.ndarray)
     Share of a score's variance carried by groups flagged in ``erased``.
 
     ``level_coef[g, t]`` is the coefficient of the cell mean ``Y_{g,t}`` in
-    the raw (pre-recentering) score. Treating cell means as independent
-    with variance proportional to ``1 / N_{g,t}``, the variance carried by
-    group ``g`` is ``sum_t level_coef[g, t]**2 / N_{g,t}``; the share is the
-    flagged groups' part of the total. NaN when the total is zero.
+    the raw (pre-recentering) score. Cell means are treated as independent
+    with variance ``tau^2 + sigma^2 / N_{g,t}``: a group-period shock shared
+    by the cell's rows plus independent row noise. The variance carried by
+    group ``g`` is then ``sum_t level_coef[g, t]**2 * (tau^2 + sigma^2 /
+    N_{g,t})`` and the flagged groups' share of the total is a ratio of two
+    functions linear in ``(tau^2, sigma^2)``, hence monotone in
+    ``tau^2 / sigma^2``; its largest value over all ratios is the larger of
+    the two endpoints, ``sigma^2`` only (``1 / N_{g,t}`` weights) and
+    ``tau^2`` only (equal weights on observed cells), which is returned.
+    NaN when the score has no variance.
     """
-    per_group = (level_coef * level_coef * inv_n).sum(axis=1)
-    total = float(per_group.sum())
-    if not total > 0:
-        return float("nan")
-    return float(per_group[erased].sum() / total)
+    sq = level_coef * level_coef
+    shares = []
+    for cell_weight in (inv_n, (inv_n > 0).astype(float)):
+        per_group = (sq * cell_weight).sum(axis=1)
+        total = float(per_group.sum())
+        if total > 0:
+            shares.append(float(per_group[erased].sum() / total))
+    return max(shares) if shares else float("nan")
 
 
 @dataclass
@@ -6265,7 +6274,8 @@ def _erased_variance_warning(candidates: List[Tuple[str, float, float]]) -> Opti
         f"carried by groups that are alone in their (D_{{g,1}}, F_g, S_g) "
         f"cohort, such as a "
         f"lone never-treated control (an approximation assuming independent "
-        f"cell means with variance inversely proportional to cell size). "
+        f"cell means, each with a shared shock plus row noise, taking the "
+        f"largest share over their relative size). "
         f"Their influence-function values are set to zero, so these "
         f"standard errors omit that variance and can be far too small. "
         f"Placebo, path and cumulated trend effects built on the same "
@@ -8588,9 +8598,10 @@ def _variance_replicate_columns(resolved: Any) -> Optional[np.ndarray]:
     Mirrors ``compute_replicate_if_variance``: a column enters through a
     positive own scale (its ``replicate_rscales`` entry, or its JK1 / JKn
     stratum factor ``(n_h - 1) / n_h``; BRR, Fay and SDR scale every
-    column) or, when ``mse`` is False, through the center
-    (the columns with positive explicit rscale, else all columns). When no
-    column has a positive scale the variance is zero and none is returned.
+    column). Under ``mse=False`` the center is the mean of those same
+    positive-scale columns (``survey._centering_scales``), so it adds none.
+    When no column has a positive scale the variance is zero and none is
+    returned.
     """
     rep = getattr(resolved, "replicate_weights", None)
     if not getattr(resolved, "uses_replicate_variance", False) or rep is None:
@@ -8614,9 +8625,6 @@ def _variance_replicate_columns(resolved: Any) -> Optional[np.ndarray]:
         active = np.ones(n_rep, dtype=bool)
     if not active.any():
         return np.zeros(0, dtype=int)
-    if not bool(getattr(resolved, "mse", False)) and rscales is None:
-        # Centered on the mean of all replicates.
-        active[:] = True
     return np.flatnonzero(active)
 
 

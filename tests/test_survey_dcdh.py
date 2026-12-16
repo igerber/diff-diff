@@ -656,46 +656,49 @@ class TestSurveyDeltaInference:
         assert len(split_msgs((10, 11))) == 1
 
     def test_erased_share_uses_effective_cell_size(self):
-        """One never-treated control against 100 adopters, the control's
-        cells holding 150 rows with weights 1, 0.01, ...: its Kish effective
-        cell size is about 6.1, so it carries about 94% of the variance under
-        independent unit-variance rows (raw counts would say 40%) and every
-        reported effect is listed, on both inference routes."""
-        rng = np.random.default_rng(0)
-        rows = []
-        for g in range(100):
-            rows += [(g, t, int(t >= 1), rng.standard_normal(), 1.0) for t in range(3)]
-        w_ctrl = [1.0] + [0.01] * 149
-        for t in range(3):
-            rows += [(100, t, 0, rng.standard_normal(), w) for w in w_ctrl]
-        df_ = pd.DataFrame(rows, columns=["group", "period", "treatment", "outcome", "pw"])
+        """3 groups adopting at period 1, 3 at period 3 and one never-treated
+        control over periods 0-4, every cell holding 150 rows. Adopters'
+        rows weigh 1; the control's weigh 1, 0.01, ..., a Kish effective
+        cell size of about 6.1. With that size the control carries 95% of
+        horizon 2 and 96% of delta, and both are listed on both inference
+        routes; uniform control weights (effective size 150, the same as
+        raw counts) leave horizon 2 at 42% and delta below one half."""
         kw = dict(outcome="outcome", unit="group", time="period", treatment="treatment")
-        for l_max, labels in (
-            (None, ["DID_M (about 94%)", "DID_+ (about 94%)"]),
-            (
-                2,
-                [
-                    "horizon 1 (about 94%)",
-                    "horizon 2 (about 94%)",
-                    "cost-benefit delta (about 94%)",
-                ],
-            ),
-        ):
-            for n_boot in (0, 49):
-                with warnings.catch_warnings(record=True) as caught:
-                    warnings.simplefilter("always")
-                    ChaisemartinDHaultfoeuille(
-                        placebo=False, twfe_diagnostic=False, n_bootstrap=n_boot, seed=1
-                    ).fit(
-                        df_,
-                        L_max=l_max,
-                        survey_design=SurveyDesign(weights="pw", psu="group"),
-                        **kw,
-                    )
-                msgs = [str(w.message) for w in caught if "removes most" in str(w.message)]
-                assert len(msgs) == 1, (l_max, n_boot)
-                for label in labels:
-                    assert label in msgs[0], (l_max, n_boot, msgs[0])
+        paths = [[0, 1, 1, 1, 1]] * 3 + [[0, 0, 0, 1, 1]] * 3 + [[0, 0, 0, 0, 0]]
+
+        def panel(w_ctrl):
+            rng = np.random.default_rng(0)
+            rows = []
+            for g, path in enumerate(paths):
+                ws = w_ctrl if g == len(paths) - 1 else [1.0] * 150
+                for t, d in enumerate(path):
+                    rows += [(g, t, d, rng.standard_normal(), w) for w in ws]
+            return pd.DataFrame(rows, columns=["group", "period", "treatment", "outcome", "pw"])
+
+        def messages(df_, l_max, n_boot=0):
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                ChaisemartinDHaultfoeuille(
+                    placebo=False, twfe_diagnostic=False, n_bootstrap=n_boot, seed=1
+                ).fit(
+                    df_,
+                    L_max=l_max,
+                    survey_design=SurveyDesign(weights="pw", psu="group"),
+                    **kw,
+                )
+            return [str(w.message) for w in caught if "removes most" in str(w.message)]
+
+        skewed = panel([1.0] + [0.01] * 149)
+        for n_boot in (0, 49):
+            msgs = messages(skewed, 2, n_boot)
+            assert len(msgs) == 1, n_boot
+            for label in ("horizon 2 (about 95%)", "cost-benefit delta (about 96%)"):
+                assert label in msgs[0], (n_boot, msgs[0])
+            msgs = messages(skewed, None, n_boot)
+            assert len(msgs) == 1 and "DID_M (about 97%)" in msgs[0], (n_boot, msgs)
+        msgs = messages(panel([1.0] * 150), 2)
+        assert len(msgs) == 1 and "horizon 1 (about 55%)" in msgs[0]
+        assert "horizon 2" not in msgs[0] and "cost-benefit delta" not in msgs[0]
 
     @pytest.mark.parametrize("n_boot", [0, 49])
     def test_varying_psu_delta_warning_sees_cells_whose_levels_cancel(self, n_boot):
@@ -937,6 +940,9 @@ class TestSurveyDeltaInference:
                 {"replicate_method": "JKn", "replicate_strata": [0] * 5 + [1], "mse": True},
                 False,
             ),
+            # Default mse=False centers on the positive-scale columns only,
+            # so the singleton stratum's column stays out of the center too.
+            ({"replicate_method": "JKn", "replicate_strata": [0] * 5 + [1]}, False),
             (
                 {"replicate_method": "JKn", "replicate_strata": [0] * 4 + [1, 1], "mse": True},
                 True,
@@ -1006,6 +1012,47 @@ class TestSurveyDeltaInference:
             assert np.isfinite(r.se) and r.se > 0
         n_warn = len([w for w in caught if "shared baseline period" in str(w.message)])
         assert n_warn == (1 if warns else 0)
+
+    def test_delta_se_jkn_implicit_scales_match_explicit(self):
+        """Default JKn (mse=False) with a single-column replicate stratum:
+        that column's factor (n_h - 1) / n_h is zero, so it stays out of the
+        centering mean and the delta SE equals the one from the equivalent
+        explicit replicate_rscales."""
+        rng = np.random.default_rng(5)
+        paths = [[0, 1, 1]] * 4 + [[0, 0, 0]] * 4
+        rows = [
+            (g, t, d, rng.standard_normal() + 0.3 * d)
+            for g, path in enumerate(paths)
+            for t, d in enumerate(path)
+        ]
+        df_ = pd.DataFrame(rows, columns=["group", "period", "treatment", "outcome"])
+        df_ = df_.assign(pw=1.0)
+        factors = np.random.default_rng(3).uniform(0.5, 1.5, (8, 5))[df_["group"].to_numpy()]
+        for r in range(5):
+            df_[f"rep{r}"] = factors[:, r]
+        ses = []
+        for extra in ({}, {"replicate_rscales": [0.75] * 4 + [0.0]}):
+            design = SurveyDesign(
+                weights="pw",
+                replicate_weights=[f"rep{r}" for r in range(5)],
+                replicate_method="JKn",
+                replicate_strata=[0, 0, 0, 0, 1],
+                **extra,
+            )
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                r = ChaisemartinDHaultfoeuille(placebo=False).fit(
+                    df_,
+                    outcome="outcome",
+                    unit="group",
+                    time="period",
+                    treatment="treatment",
+                    L_max=2,
+                    survey_design=design,
+                )
+            assert np.isfinite(r.se) and r.se > 0
+            ses.append(r.se)
+        assert ses[0] == pytest.approx(ses[1], rel=1e-12)
 
     def test_erased_share_ignores_caller_column_names(self):
         """The effective cell sizes come from a private frame: naming the

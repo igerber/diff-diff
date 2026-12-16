@@ -12976,7 +12976,9 @@ class TestErasedComparisonVarianceWarning:
     """A group alone in its (D_{g,1}, F_g, S_g) cohort has an identically
     zero cohort-recentered score, so its outcome variance never reaches the
     SE. The fit warns when such groups carry more than half of a reported
-    effect's variance (cell means independent, variance 1 / N_{g,t})."""
+    effect's variance (cell means independent with variance
+    tau^2 + sigma^2 / N_{g,t}, the share taken at its largest over
+    tau^2 / sigma^2)."""
 
     @pytest.mark.parametrize("n_boot", [0, 49])
     def test_lone_control_warns_on_horizons_and_delta(self, n_boot, ci_params):
@@ -12989,6 +12991,32 @@ class TestErasedComparisonVarianceWarning:
             assert label in msgs[0]
         assert "(D_{g,1}, F_g, S_g)" in msgs[0]
         assert np.isfinite(r.se) and r.se > 0
+
+    @pytest.mark.parametrize("n_boot", [0, 49])
+    def test_lone_control_with_shared_cell_shock_warns(self, n_boot, ci_params):
+        """The lone control has 200 rows per cell sharing a group-period
+        shock, so its cell means are no less variable than the adopters'
+        single rows. Weighting cells by 1 / N alone would give it about a
+        third of the variance; the share taken over cell-variance models
+        gives about 99%, and the fit warns."""
+        n_boot = ci_params.bootstrap(n_boot) if n_boot else 0
+        rng = np.random.default_rng(0)
+        rows = []
+        for g, path in enumerate(_LONE):
+            n_rows = 200 if g == len(_LONE) - 1 else 1
+            for t, d in enumerate(path):
+                shock = rng.standard_normal()
+                rows += [(g, t, d, shock + 0.1 * rng.standard_normal()) for _ in range(n_rows)]
+        data = pd.DataFrame(rows, columns=["group", "period", "treatment", "outcome"])
+        r, msgs = _fit_erased(data, est_kwargs=dict(n_bootstrap=n_boot, seed=1), L_max=2)
+        assert len(msgs) == 1
+        for label in (
+            "horizon 1 (about 99%)",
+            "horizon 2 (about 99%)",
+            "cost-benefit delta (about 99%)",
+        ):
+            assert label in msgs[0]
+        assert np.isfinite(r.att) and np.isfinite(r.se) and r.se > 0
 
     def test_lone_control_warns_on_did_m(self):
         r, msgs = _fit_erased(_paths_panel(_LONE))
@@ -13229,15 +13257,22 @@ class TestErasedShareHelpers:
             _differenced_to_level_coef(np.array([[0.0, -1.0, 1.0]])), [[1.0, -2.0, 1.0]]
         )
 
-    def test_erased_share_weights_by_cell_size(self):
+    def test_erased_share_takes_largest_over_cell_variance_models(self):
+        """Cell-mean variance tau^2 + sigma^2 / N: the share is monotone in
+        tau^2 / sigma^2, so the largest is the 1 / N-weighted share (row
+        noise only) or the equal-weight share (cell shock only)."""
         from diff_diff.chaisemartin_dhaultfoeuille import _erased_share, _inverse_cell_size
 
         coef = np.array([[1.0, -1.0], [-1.0, 1.0]])
         erased = np.array([False, True])
         assert _erased_share(coef, erased, _inverse_cell_size(np.ones((2, 2)))) == 0.5
-        # The erased group's cells hold 3 observations each: 2/3 / (2 + 2/3).
+        # Erased cells of 3 rows: row noise alone gives 2/3 / (2 + 2/3) =
+        # 0.25, a shared cell shock alone 0.5; the larger is returned.
         inv_n = _inverse_cell_size(np.array([[1.0, 1.0], [3.0, 3.0]]))
-        assert _erased_share(coef, erased, inv_n) == pytest.approx(0.25)
+        assert _erased_share(coef, erased, inv_n) == pytest.approx(0.5)
+        # Kept cells of 3 rows: row noise alone gives 2 / (2/3 + 2) = 0.75.
+        inv_n_small = _inverse_cell_size(np.array([[3.0, 3.0], [1.0, 1.0]]))
+        assert _erased_share(coef, erased, inv_n_small) == pytest.approx(0.75)
         assert np.isnan(_erased_share(np.zeros((2, 2)), erased, inv_n))
         np.testing.assert_array_equal(_inverse_cell_size(np.array([[0.0, 2.0]])), [[0.0, 0.5]])
 
