@@ -13177,6 +13177,17 @@ class TestErasedComparisonVarianceWarning:
         np.testing.assert_allclose(((coef[0] + coef[1]) * Y).sum(axis=1), U_all, atol=1e-12)
 
 
+def test_delta_contrasts_recorded_only_on_survey_fits():
+    """The split-group check's contrast record is built only when a survey
+    design is present; unweighted fits skip it."""
+    df_ = _paths_panel(_LONE)
+    captured, patch = _spy_erased_spec()
+    with patch:
+        _fit_erased(df_, L_max=2)
+    assert captured["spec"].track_delta_pairs is False
+    assert captured["spec"].delta_pairs is None
+
+
 class TestErasedShareHelpers:
     def test_erased_mask(self):
         from diff_diff.chaisemartin_dhaultfoeuille import _recentering_erased_mask

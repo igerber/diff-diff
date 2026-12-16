@@ -2354,6 +2354,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                     if _cb_pre is not None
                     else set()
                 ),
+                track_delta_pairs=_obs_survey_info is not None,
             )
 
             multi_horizon_if = _compute_per_group_if_multi_horizon(
@@ -6214,11 +6215,13 @@ class _ErasedShareSpec:
     delta_horizons: Set[int]
     horizon_shares: Dict[int, float] = field(default_factory=dict)
     delta_share: float = float("nan")
-    # (ref, horizon) pairs of the contrasts of each positive-weight horizon
-    # a group enters, as switcher or control: bool (n_groups, n_periods,
-    # L_max), pair (g, ref, l - 1) for the cells ref and ref + l. None when
-    # delta has no positive weight.
-    delta_pairs: Optional[np.ndarray] = None
+    # Record the contrasts of the positive-weight horizons (survey fits
+    # only, where the split-group check reads them).
+    track_delta_pairs: bool = False
+    # (ref, horizon) -> bool per group: the groups that enter, as switcher
+    # or control, a contrast of that horizon between the cells ref and
+    # ref + horizon. None until a contrast is recorded.
+    delta_pairs: Optional[Dict[Tuple[int, int], np.ndarray]] = None
     # Variance cohort of each group (-1 outside the variance-eligible set);
     # recentering spreads a cohort's cells to all of its members.
     cohort_ids: Optional[np.ndarray] = None
@@ -6355,11 +6358,15 @@ def _compute_per_group_if_multi_horizon(
         coef_l: Optional[np.ndarray] = (
             np.zeros((n_groups, n_periods), dtype=float) if erased_share_spec is not None else None
         )
-        pairs_l: Optional[np.ndarray] = None
-        if erased_share_spec is not None and l in erased_share_spec.delta_horizons:
+        pairs_l: Optional[Dict[Tuple[int, int], np.ndarray]] = None
+        if (
+            erased_share_spec is not None
+            and erased_share_spec.track_delta_pairs
+            and l in erased_share_spec.delta_horizons
+        ):
             if erased_share_spec.delta_pairs is None:
-                erased_share_spec.delta_pairs = np.zeros((n_groups, n_periods, L_max), dtype=bool)
-            pairs_l = erased_share_spec.delta_pairs[:, :, l - 1]
+                erased_share_spec.delta_pairs = {}
+            pairs_l = erased_share_spec.delta_pairs
 
         for g in range(n_groups):
             if not is_switcher[g]:
@@ -6410,8 +6417,10 @@ def _compute_per_group_if_multi_horizon(
             if coef_l is not None:
                 coef_l[g, out_idx] += S_g
                 coef_l[g, ref_idx] -= S_g
+            pair_mask: Optional[np.ndarray] = None
             if pairs_l is not None:
-                pairs_l[g, ref_idx] = True
+                pair_mask = pairs_l.setdefault((int(ref_idx), l), np.zeros(n_groups, dtype=bool))
+                pair_mask[g] = True
 
             # Control contributions: each control g' in the pool gets
             # -S_g * (1/n_ctrl) * (Y_{g', out} - Y_{g', ref}). Same
@@ -6424,8 +6433,8 @@ def _compute_per_group_if_multi_horizon(
             if coef_l is not None:
                 coef_l[ctrl_pool, out_idx] -= S_g / n_ctrl
                 coef_l[ctrl_pool, ref_idx] += S_g / n_ctrl
-            if pairs_l is not None:
-                pairs_l[ctrl_pool, ref_idx] = True
+            if pair_mask is not None:
+                pair_mask[ctrl_pool] = True
 
         results[l] = (U_l, U_per_period_l)
 
@@ -8570,46 +8579,121 @@ def _delta_contrast_blocks(
     time_ids: np.ndarray,
     all_groups: List[Any],
     all_periods: List[Any],
-) -> Optional[Tuple[np.ndarray, np.ndarray]]:
+) -> Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]]:
     """Row blocks of the cost-benefit delta's contrasts, one per
-    ``(group, baseline, horizon)``: the group's rows in the baseline and
-    outcome cells of that contrast.
+    ``(group, baseline, horizon)``: the group's rows in the baseline cell
+    (endpoint 0) and the outcome cell (endpoint 1) of that contrast.
 
     The survey allocator places a contrast whole on its outcome cell, so
     the variance is misstated exactly when the two endpoints of some
-    contrast differ in PSU (or replicate factor). Pairs are recorded
-    before contributions net out and widened to every pair any member of
-    the group's variance cohort uses (recentering subtracts the cohort's
-    mean score); groups whose recentered score is identically zero are
-    skipped. Returns ``(row_index, block_id)`` (a row may sit in several
-    blocks), or None when the pairs are unknown.
+    contrast differ in design. Pairs are recorded before contributions net
+    out and widened to every pair any member of the group's variance
+    cohort uses (recentering subtracts the cohort's mean score); groups
+    whose recentered score is identically zero are skipped. Returns
+    ``(row_index, block_id, endpoint)`` (a row may sit in several blocks),
+    or None when the pairs are unknown.
     """
-    if spec is None or spec.delta_pairs is None:
+    if spec is None or not spec.delta_pairs:
         return None
-    pairs = spec.delta_pairs
-    if spec.cohort_ids is not None:
-        pairs = pairs.copy()
-        for k in np.unique(spec.cohort_ids[spec.cohort_ids >= 0]):
-            members = spec.cohort_ids == k
-            pairs[members] = pairs[members].any(axis=0)
-    pairs = pairs & ~spec.erased[:, None, None]
-    n_periods, n_horizons = pairs.shape[1], pairs.shape[2]
+    cohort = spec.cohort_ids
+    n_cohorts = int(cohort.max()) + 1 if cohort is not None and cohort.size else 0
     g_idx = pd.Index(all_groups).get_indexer(np.asarray(group_ids))
     t_idx = pd.Index(all_periods).get_indexer(np.asarray(time_ids))
     known = np.flatnonzero((g_idx >= 0) & (t_idx >= 0))
     g_k, t_k = g_idx[known], t_idx[known]
+    n_groups = len(spec.erased)
     rows: List[np.ndarray] = []
     blocks: List[np.ndarray] = []
-    for h in range(n_horizons):
-        lag = h + 1
-        # The row's cell as the baseline (ref = t) or the outcome (ref = t - lag).
-        for ref in (t_k, t_k - lag):
-            ok = (ref >= 0) & (ref < n_periods)
-            hit = np.zeros(len(known), dtype=bool)
-            hit[ok] = pairs[g_k[ok], ref[ok], h]
+    ends: List[np.ndarray] = []
+    for k, ((ref, lag), mask) in enumerate(sorted(spec.delta_pairs.items())):
+        if cohort is not None and n_cohorts > 0:
+            in_cohort = cohort >= 0
+            hit_cohorts = np.zeros(n_cohorts, dtype=bool)
+            hit_cohorts[cohort[mask & in_cohort]] = True
+            mask = mask.copy()
+            mask[in_cohort] |= hit_cohorts[cohort[in_cohort]]
+        mask = mask & ~spec.erased
+        for end_flag, period in ((0, ref), (1, ref + lag)):
+            hit = mask[g_k] & (t_k == period)
             rows.append(known[hit])
-            blocks.append((g_k[hit] * n_periods + ref[hit]) * n_horizons + h)
-    return np.concatenate(rows), np.concatenate(blocks)
+            blocks.append(k * n_groups + g_k[hit])
+            ends.append(np.full(int(hit.sum()), end_flag, dtype=np.int8))
+    return np.concatenate(rows), np.concatenate(blocks), np.concatenate(ends)
+
+
+def _contrast_endpoints_differ(
+    resolved: Any,
+    weights: np.ndarray,
+    row_blocks: Tuple[np.ndarray, np.ndarray, np.ndarray],
+) -> bool:
+    """Whether some contrast's two endpoint cells differ in design.
+
+    Within a cell the allocator spreads the score over rows in proportion
+    to their survey weight, so a cell's design enters only through its PSU
+    (one per cell) and its weight-averaged replicate factor in each column
+    (replicate variance is linear in the factors).
+    Moving a contrast from one endpoint to the other changes nothing when
+    these agree; the check compares them per block. Blocks with rows at
+    only one endpoint are skipped.
+    """
+    w_all = np.asarray(weights, dtype=np.float64)
+    rows, blocks, ends = row_blocks
+    keep = w_all[rows] > 0
+    rows, blocks, ends = rows[keep], blocks[keep], ends[keep]
+    if not len(rows):
+        return False
+    w = w_all[rows]
+    cell_codes, cell_keys = pd.factorize(pd.MultiIndex.from_arrays([blocks, ends]))
+    w_cell = np.bincount(cell_codes, weights=w)
+    cell_block = cell_keys.get_level_values(0).to_numpy()
+    cell_end = cell_keys.get_level_values(1).to_numpy()
+    n_ends = pd.Series(cell_end).groupby(cell_block).nunique()
+    paired_blocks = n_ends.index[n_ends.to_numpy() == 2]
+    if not len(paired_blocks):
+        return False
+    psu = getattr(resolved, "psu", None)
+    if psu is not None:
+        # The fit requires one PSU per (group, period) cell, so each
+        # endpoint cell has a single PSU.
+        cell_psu = pd.Series(np.asarray(psu)[rows]).groupby(cell_codes).first()
+        by_end = pd.DataFrame(
+            {
+                "b": cell_block,
+                "e": cell_end,
+                "p": cell_psu.reindex(range(len(cell_keys))).to_numpy(),
+            }
+        )
+        by_end = by_end[by_end["b"].isin(paired_blocks)].pivot(index="b", columns="e", values="p")
+        if bool((by_end[0] != by_end[1]).any()):
+            return True
+    rep = getattr(resolved, "replicate_weights", None)
+    if getattr(resolved, "uses_replicate_variance", False) and rep is not None:
+        rep_arr = np.asarray(rep, dtype=np.float64)
+        if rep_arr.ndim == 2 and rep_arr.shape[1] > 0:
+            # The factor each row gets in a replicate: the column divided by
+            # the full-sample weight for combined weights, the column itself
+            # (already a perturbation factor) otherwise - the same ratio
+            # compute_replicate_if_variance applies.
+            combined = bool(getattr(resolved, "combined_weights", True))
+            block_pos = pd.Index(paired_blocks)
+            b_code = block_pos.get_indexer(cell_block)
+            sel = b_code >= 0
+            chunk = 32
+            for start in range(0, rep_arr.shape[1], chunk):
+                factors = rep_arr[rows, start : start + chunk]
+                if combined:
+                    factors = factors / w[:, None]
+                sums = np.zeros((len(cell_keys), factors.shape[1]))
+                np.add.at(sums, cell_codes, factors * w[:, None])
+                means = sums / w_cell[:, None]
+                m0 = np.zeros((len(block_pos), factors.shape[1]))
+                m1 = np.zeros_like(m0)
+                m0[b_code[sel & (cell_end == 0)]] = means[sel & (cell_end == 0)]
+                m1[b_code[sel & (cell_end == 1)]] = means[sel & (cell_end == 1)]
+                scale = np.maximum(np.abs(m0), np.abs(m1))
+                if bool((np.abs(m0 - m1) > 1e-10 * scale).any()):
+                    return True
+    return False
 
 
 def _survey_design_splits_groups(
@@ -8617,7 +8701,7 @@ def _survey_design_splits_groups(
     group_ids: np.ndarray,
     weights: np.ndarray,
     eligible_groups: Optional[List[Any]] = None,
-    row_blocks: Optional[Tuple[np.ndarray, np.ndarray]] = None,
+    row_blocks: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None,
 ) -> bool:
     """Whether the survey design treats rows of one group differently.
 
@@ -8630,28 +8714,21 @@ def _survey_design_splits_groups(
     when ``eligible_groups`` is given, only rows of the groups that enter
     the variance (groups dropped by the multi-switch filter or excluded as
     singleton baselines cannot split a horizon's score). When
-    ``row_blocks`` (``(row_index, block_id)``, from
-    ``_delta_contrast_blocks``) is given, the check runs within each block
-    instead of each group: a split only matters between the two endpoints
-    of one contrast.
+    ``row_blocks`` (from ``_delta_contrast_blocks``) is given, the check
+    instead compares the two endpoint cells of each contrast
+    (``_contrast_endpoints_differ``): a split only matters there.
     """
     if resolved is None:
         return False
-    w = np.asarray(weights, dtype=np.float64)
     if row_blocks is not None:
-        sel_rows, sel_keys = row_blocks
-        keep = w[sel_rows] > 0
-        sel_rows, sel_keys = sel_rows[keep], sel_keys[keep]
-    else:
-        pos = w > 0
-        if eligible_groups is not None:
-            pos &= pd.Index(eligible_groups).get_indexer(np.asarray(group_ids)) >= 0
-        sel_rows = np.flatnonzero(pos)
-        sel_keys = np.asarray(group_ids)[sel_rows]
-    pos = sel_rows
-    if not len(pos):
+        return _contrast_endpoints_differ(resolved, weights, row_blocks)
+    w = np.asarray(weights, dtype=np.float64)
+    pos = w > 0
+    if eligible_groups is not None:
+        pos &= pd.Index(eligible_groups).get_indexer(np.asarray(group_ids)) >= 0
+    if not pos.any():
         return False
-    g_eff = sel_keys
+    g_eff = np.asarray(group_ids)[pos]
     psu = getattr(resolved, "psu", None)
     if psu is not None:
         p_eff = np.asarray(psu)[pos]

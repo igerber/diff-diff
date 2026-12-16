@@ -878,6 +878,53 @@ class TestSurveyDeltaInference:
         assert np.isfinite(r.se) and r.se > 0
         assert not any("shared baseline period" in str(w.message) for w in caught)
 
+    @pytest.mark.parametrize("shift,warns", [("balanced", False), ("unbalanced", True)])
+    def test_delta_warning_compares_cell_factor_not_rows(self, shift, warns):
+        """JK1; 10 adopters at period 1 and 10 never-treated, 3 periods,
+        L_max=2, two rows per cell weighted 1 and 3. The allocator spreads a
+        cell's score over its rows by weight, so only each cell's
+        weight-averaged replicate factor matters. "balanced" scales the
+        baseline rows' factors by 1.3 and 0.9 (1.3 * 1 + 0.9 * 3 == 4), which
+        leaves that average unchanged, and the warning stays silent;
+        "unbalanced" scales both by 1.3 and warns."""
+        rng = np.random.default_rng(7)
+        paths = [[0, 1, 1]] * 10 + [[0, 0, 0]] * 10
+        rows = [
+            (g, t, d, pw, rng.standard_normal() + 0.25 * d)
+            for g, path in enumerate(paths)
+            for t, d in enumerate(path)
+            for pw in (1.0, 3.0)
+        ]
+        df_ = pd.DataFrame(rows, columns=["group", "period", "treatment", "pw", "outcome"])
+        base = (df_["period"] == 0).to_numpy()
+        light = (df_["pw"] == 1.0).to_numpy()
+        R = 6
+        factors = np.random.default_rng(1).uniform(0.5, 1.5, (20, R))[df_["group"].to_numpy()]
+        lo, hi = (1.3, 0.9) if shift == "balanced" else (1.3, 1.3)
+        factors[base & light] *= lo
+        factors[base & ~light] *= hi
+        for r in range(R):
+            df_[f"rep{r}"] = factors[:, r] * df_["pw"]
+        design = SurveyDesign(
+            weights="pw",
+            replicate_weights=[f"rep{r}" for r in range(R)],
+            replicate_method="JK1",
+        )
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            r = ChaisemartinDHaultfoeuille(placebo=False, seed=1).fit(
+                df_,
+                outcome="outcome",
+                unit="group",
+                time="period",
+                treatment="treatment",
+                L_max=2,
+                survey_design=design,
+            )
+        assert np.isfinite(r.se) and r.se > 0
+        n_warn = len([w for w in caught if "shared baseline period" in str(w.message)])
+        assert n_warn == (1 if warns else 0)
+
     def test_erased_share_ignores_caller_column_names(self):
         """The effective cell sizes come from a private frame: naming the
         treatment column ``_w2_`` or the unit column ``n_eff_gt`` changes

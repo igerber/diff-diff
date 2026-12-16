@@ -91,8 +91,8 @@
     without that warning.
 - The survey split-group delta warning now checks each contrast of the
   delta's positive-weight horizons: it fires when a contrast's baseline
-  and outcome cells differ in PSU (or replicate factor) for a group that
-  enters it, or that shares a variance cohort with one that does. A split
+  and outcome cells differ in PSU (or in weight-averaged replicate factor)
+  for a group that enters it, or that shares a variance cohort with one that does. A split
   confined to the shared baseline period now warns; a split between periods
   no contrast spans, or in a group dropped by the multi-switch filter or
   alone in its cohort, does not.
