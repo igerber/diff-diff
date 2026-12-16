@@ -655,6 +655,89 @@ class TestSurveyDeltaInference:
         assert split_msgs((20, 21)) == []
         assert len(split_msgs((10, 11))) == 1
 
+    @staticmethod
+    def _psu_shock_panel(n_ctrl_units):
+        """100 adopters (0 -> 1 -> 1) in 20 design units of five groups and
+        five never-treated controls spread over ``n_ctrl_units`` more
+        units; each unit draws an outcome shock per period shared by its
+        groups."""
+        rng = np.random.default_rng(0)
+        unit_of = [g // 5 for g in range(100)] + [20 + i % n_ctrl_units for i in range(5)]
+        shocks = rng.standard_normal((20 + n_ctrl_units, 3))
+        rows = []
+        for g in range(105):
+            path = [0, 1, 1] if g < 100 else [0, 0, 0]
+            for t, d in enumerate(path):
+                y = shocks[unit_of[g], t] + 0.1 * rng.standard_normal()
+                rows.append((g, t, d, y, unit_of[g]))
+        df_ = pd.DataFrame(rows, columns=["group", "period", "treatment", "outcome", "unit"])
+        return df_.assign(pw=1.0)
+
+    @staticmethod
+    def _erased_messages(df_, design, l_max, n_boot):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            r = ChaisemartinDHaultfoeuille(
+                placebo=False, twfe_diagnostic=False, n_bootstrap=n_boot, seed=1
+            ).fit(
+                df_,
+                outcome="outcome",
+                unit="group",
+                time="period",
+                treatment="treatment",
+                L_max=l_max,
+                survey_design=design,
+            )
+        return r, [str(w.message) for w in caught if "removes most" in str(w.message)]
+
+    @pytest.mark.parametrize("n_boot", [0, 49])
+    def test_erased_share_flags_cohort_in_one_psu(self, n_boot, ci_params):
+        """Recentering makes the control cohort's scores sum to zero, so
+        when all five controls share one PSU their contributions cancel in
+        that PSU's total (and under the PSU-level bootstrap): the cohort is
+        erased like a cohort of one, and every reported effect is listed.
+        Spread over five PSUs, the controls keep their variance and the fit
+        stays silent."""
+        n_boot = ci_params.bootstrap(n_boot) if n_boot else 0
+        design = SurveyDesign(weights="pw", psu="unit")
+        one = self._psu_shock_panel(1)
+        r, msgs = self._erased_messages(one, design, 2, n_boot)
+        assert len(msgs) == 1
+        for label in (
+            "horizon 1 (about 95%)",
+            "horizon 2 (about 95%)",
+            "cost-benefit delta (about 95%)",
+        ):
+            assert label in msgs[0], msgs[0]
+        assert "whole cohort shares one survey PSU" in msgs[0]
+        assert np.isfinite(r.att) and np.isfinite(r.se) and r.se > 0
+        _, msgs = self._erased_messages(one, design, None, n_boot)
+        assert len(msgs) == 1 and "DID_M (about 95%)" in msgs[0]
+        for l_max in (2, None):
+            r, msgs = self._erased_messages(self._psu_shock_panel(5), design, l_max, n_boot)
+            assert msgs == [] and np.isfinite(r.se) and r.se > 0
+
+    def test_erased_share_flags_cohort_with_one_replicate_factor(self):
+        """Replicate twin: JK1 deleting one design unit per column. When the
+        five controls share a unit, every column scales them alike, their
+        recentered scores cancel inside each replicate estimate, and the
+        fit warns; spread over five units, it stays silent."""
+        for n_ctrl_units, warns in ((1, True), (5, False)):
+            df_ = self._psu_shock_panel(n_ctrl_units)
+            n_units = 20 + n_ctrl_units
+            unit = df_["unit"].to_numpy()
+            cols = []
+            for k in range(n_units):
+                df_[f"rep{k}"] = np.where(unit == k, 0.0, n_units / (n_units - 1))
+                cols.append(f"rep{k}")
+            design = SurveyDesign(weights="pw", replicate_weights=cols, replicate_method="JK1")
+            r, msgs = self._erased_messages(df_, design, 2, 0)
+            assert np.isfinite(r.se) and r.se > 0
+            if warns:
+                assert len(msgs) == 1 and "cost-benefit delta" in msgs[0], msgs
+            else:
+                assert msgs == []
+
     def test_erased_share_uses_effective_cell_size(self):
         """3 groups adopting at period 1, 3 at period 3 and one never-treated
         control over periods 0-4, every cell holding 150 rows. Adopters'

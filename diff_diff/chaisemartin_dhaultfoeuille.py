@@ -32,7 +32,7 @@ References
 
 import warnings
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 import numpy as np
 import pandas as pd
@@ -2283,6 +2283,20 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         # once the final standard errors are known.
         _erased_spec: Optional[_ErasedShareSpec] = None
         _did_m_erased_shares: Dict[str, float] = {}
+
+        def _erased_by_design(cohort_ids: np.ndarray) -> np.ndarray:
+            """Groups of variance cohorts that share one survey design
+            unit (``_cohorts_in_one_design_unit``); none without a survey."""
+            if _obs_survey_info is None:
+                return np.zeros(len(cohort_ids), dtype=bool)
+            return _cohorts_in_one_design_unit(
+                _obs_survey_info["resolved"],
+                _obs_survey_info["group_ids"],
+                _obs_survey_info["weights"],
+                all_groups,
+                cohort_ids,
+            )
+
         _cb_pre: Optional[Dict[str, Any]] = None
 
         if L_max is not None and L_max >= 1:
@@ -2341,13 +2355,15 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                     switch_direction=switch_direction_arr,
                     L_max=L_max,
                 )
+            _cohort_ids_var = _variance_cohort_ids(
+                baselines, first_switch_idx_arr, switch_direction_arr, eligible_mask_var
+            )
             _erased_spec = _ErasedShareSpec(
                 erased=_recentering_erased_mask(
                     baselines, first_switch_idx_arr, switch_direction_arr, eligible_mask_var
-                ),
-                cohort_ids=_variance_cohort_ids(
-                    baselines, first_switch_idx_arr, switch_direction_arr, eligible_mask_var
-                ),
+                )
+                | _erased_by_design(_cohort_ids_var),
+                cohort_ids=_cohort_ids_var,
                 # Level cell sizes (before any first-differencing).
                 inv_n=_inverse_cell_size(n_eff_mat),
                 differenced=_is_trends_linear,
@@ -2847,6 +2863,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             # L_max=None.
             erased_share_out=_did_m_erased_shares if L_max is None else None,
             erased_share_cell_size=n_eff_mat,
+            erased_by_design=_erased_by_design,
         )
 
         # Analytical SE for DID_M (survey-aware when survey_design provided)
@@ -6272,8 +6289,8 @@ def _erased_variance_warning(candidates: List[Tuple[str, float, float]]) -> Opti
         f"ChaisemartinDHaultfoeuille: cohort recentering removes most of the "
         f"variance of {', '.join(listed)}. Each percentage is the share "
         f"carried by groups that are alone in their (D_{{g,1}}, F_g, S_g) "
-        f"cohort, such as a "
-        f"lone never-treated control (an approximation assuming independent "
+        f"cohort, or whose whole cohort shares one survey PSU (or one set "
+        f"of replicate factors), such as a lone never-treated control (an approximation assuming independent "
         f"cell means, each with a shared shock plus row noise, taking the "
         f"largest share over their relative size). "
         f"Their influence-function values are set to zero, so these "
@@ -8247,6 +8264,7 @@ def _compute_cohort_recentered_inputs(
     compute_per_period: bool = True,
     erased_share_out: Optional[Dict[str, float]] = None,
     erased_share_cell_size: Optional[np.ndarray] = None,
+    erased_by_design: Optional[Callable[[np.ndarray], np.ndarray]] = None,
 ) -> Tuple[
     np.ndarray,  # U_centered_overall (n_eligible,)
     int,  # n_groups_for_overall
@@ -8389,6 +8407,10 @@ def _compute_cohort_recentered_inputs(
         erased = _recentering_erased_mask(
             baselines, first_switch_idx, switch_direction, eligible_mask
         )
+        if erased_by_design is not None:
+            erased |= erased_by_design(
+                _variance_cohort_ids(baselines, first_switch_idx, switch_direction, eligible_mask)
+            )
         inv_n = _inverse_cell_size(
             N_mat if erased_share_cell_size is None else erased_share_cell_size
         )
@@ -8720,6 +8742,48 @@ def _delta_endpoints_differ(
     return False
 
 
+def _design_constant_by_key(
+    resolved: Any, codes: np.ndarray, rows: np.ndarray, w_rows: np.ndarray
+) -> Optional[np.ndarray]:
+    """For each key code ``0..K-1`` of the given rows, whether the survey
+    design treats all of that key's rows alike: one PSU, and (replicate
+    designs) one factor per variance replicate column
+    (``_variance_replicate_columns``; ``w_r / w`` for combined weights).
+
+    None when the design has neither a PSU column nor variance replicate
+    columns, so rows are not grouped into shared design units.
+    """
+    n_keys = int(codes.max()) + 1 if len(codes) else 0
+    psu = getattr(resolved, "psu", None)
+    cols = _variance_replicate_columns(resolved)
+    has_reps = cols is not None and len(cols) > 0
+    if psu is None and not has_reps:
+        return None
+    constant = np.ones(n_keys, dtype=bool)
+    if psu is not None:
+        p_rows = np.asarray(psu)[rows]
+        n_psu = pd.DataFrame({"k": codes, "p": p_rows}).groupby("k")["p"].nunique()
+        constant &= n_psu.reindex(range(n_keys), fill_value=1).to_numpy() <= 1
+    if has_reps:
+        assert cols is not None
+        rep_arr = np.asarray(resolved.replicate_weights, dtype=np.float64)
+        combined = bool(getattr(resolved, "combined_weights", True))
+        block = 32
+        for start in range(0, len(cols), block):
+            factors = rep_arr[np.ix_(rows, cols[start : start + block])]
+            if combined:
+                factors = factors / w_rows[:, None]
+            grouped = pd.DataFrame(factors).groupby(codes)
+            k_max = grouped.max().reindex(range(n_keys)).to_numpy()
+            k_min = grouped.min().reindex(range(n_keys)).to_numpy()
+            # Relative to each key's own factor size in each column, so a
+            # large factor elsewhere cannot mask a difference.
+            scale = np.maximum(np.abs(k_max), np.abs(k_min))
+            varies = np.nan_to_num(k_max - k_min) > 1e-10 * np.nan_to_num(scale)
+            constant &= ~varies.any(axis=1)
+    return constant
+
+
 def _survey_design_splits_groups(
     resolved: Any,
     group_ids: np.ndarray,
@@ -8730,7 +8794,7 @@ def _survey_design_splits_groups(
 
     True when the PSU varies within a group, or (replicate-weight
     designs) when some variance replicate column's factor varies within a
-    group (``_variance_replicate_columns``). Positive-weight rows only
+    group (``_design_constant_by_key``). Positive-weight rows only
     (subpopulation contract) and, when ``eligible_groups`` is given, only
     rows of those groups. When False, no contrast can have endpoints that
     differ in design, so the fit skips the per-contrast check
@@ -8744,33 +8808,46 @@ def _survey_design_splits_groups(
         pos &= pd.Index(eligible_groups).get_indexer(np.asarray(group_ids)) >= 0
     if not pos.any():
         return False
-    g_eff = np.asarray(group_ids)[pos]
-    psu = getattr(resolved, "psu", None)
-    if psu is not None:
-        p_eff = np.asarray(psu)[pos]
-        if bool(pd.DataFrame({"g": g_eff, "p": p_eff}).groupby("g")["p"].nunique().gt(1).any()):
-            return True
-    cols = _variance_replicate_columns(resolved)
-    if cols is not None and len(cols):
-        rep_arr = np.asarray(resolved.replicate_weights, dtype=np.float64)
-        combined = bool(getattr(resolved, "combined_weights", True))
-        pos_rows = np.flatnonzero(pos)
-        codes = pd.factorize(g_eff)[0]
-        w_pos = w[pos]
-        block = 32
-        for start in range(0, len(cols), block):
-            factors = rep_arr[np.ix_(pos_rows, cols[start : start + block])]
-            if combined:
-                factors = factors / w_pos[:, None]
-            grouped = pd.DataFrame(factors).groupby(codes)
-            g_max = grouped.max().to_numpy()
-            g_min = grouped.min().to_numpy()
-            # Relative to each group's own factor size in each column,
-            # so a large factor elsewhere cannot mask a split.
-            scale = np.maximum(np.abs(g_max), np.abs(g_min))
-            if bool((g_max - g_min > 1e-10 * scale).any()):
-                return True
-    return False
+    rows = np.flatnonzero(pos)
+    codes = pd.factorize(np.asarray(group_ids)[pos])[0]
+    constant = _design_constant_by_key(resolved, codes, rows, w[pos])
+    return constant is not None and not bool(constant.all())
+
+
+def _cohorts_in_one_design_unit(
+    resolved: Any,
+    group_ids: np.ndarray,
+    weights: np.ndarray,
+    all_groups: List[Any],
+    cohort_ids: np.ndarray,
+) -> np.ndarray:
+    """Flag the groups of every variance cohort whose positive-weight rows
+    all sit in one design unit: one PSU, or (replicate designs) one factor
+    per variance replicate column.
+
+    Cohort recentering makes a cohort's scores sum to zero, so when the
+    whole cohort shares one design unit its contributions cancel inside
+    that unit's total (and inside every replicate estimate, and under the
+    PSU-level multiplier bootstrap), and none of its outcome variance
+    reaches the standard error, as for a cohort of one. ``cohort_ids`` is
+    per group in ``all_groups`` order, -1 outside the variance-eligible
+    set. All False when the design has neither PSUs nor replicates.
+    """
+    flagged = np.zeros(len(all_groups), dtype=bool)
+    if resolved is None:
+        return flagged
+    w = np.asarray(weights, dtype=np.float64)
+    g_idx = pd.Index(all_groups).get_indexer(np.asarray(group_ids))
+    row_cohort = np.where(g_idx >= 0, cohort_ids[np.maximum(g_idx, 0)], -1)
+    pos = (w > 0) & (row_cohort >= 0)
+    if not pos.any():
+        return flagged
+    rows = np.flatnonzero(pos)
+    codes, uniques = pd.factorize(row_cohort[pos])
+    constant = _design_constant_by_key(resolved, codes, rows, w[pos])
+    if constant is None:
+        return flagged
+    return np.isin(cohort_ids, np.asarray(uniques)[constant])
 
 
 def _strata_psu_vary_within_group(

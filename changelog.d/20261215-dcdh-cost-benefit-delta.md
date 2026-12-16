@@ -43,7 +43,11 @@
   `1 / N` (`N` the cell's row count, or with survey weights its Kish
   effective size), and a shock shared by a cell's rows, where every cell
   gets the same weight, so a lone control with many rows per cell is
-  still caught. Standard errors are unchanged.
+  still caught. Under a survey design a cohort whose rows all share one
+  PSU (or one set of replicate factors) counts as erased too, since its
+  recentered scores cancel inside that unit. The share assumes equally
+  variable groups, so a much noisier comparison group can go unflagged.
+  Standard errors are unchanged.
 - The `DID_M` zero-variance warning no longer blames singleton cohorts when
   the cohorts have several groups whose contributions are identical, and
   no longer fires when the SE is NaN for another reason (a survey design
