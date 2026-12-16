@@ -59,8 +59,8 @@
   event study, with a warning naming the cohort. Before this, that zero
   entered the event study with the cohort's full weight and silently diluted
   another cohort's estimate at the same event time (an estimate of 2.11 was
-  reported as 1.05), as R `did` does (documented in REGISTRY.md as a
-  deviation). An event-study horizon whose only cell was such a reference no
+  reported as 1.05), as R `did`'s `aggte(type="dynamic", na.rm=TRUE)` does
+  (documented in REGISTRY.md as a deviation). An event-study horizon whose only cell was such a reference no
   longer has a row, and `reference_event_times` lists only the kept
   references.
 - **The `CallawaySantAnna` cluster jackknife warns when a deletion moves a base

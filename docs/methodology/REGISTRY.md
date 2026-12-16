@@ -1426,7 +1426,8 @@ The multiplier bootstrap uses random weights w_i with E[w]=0 and Var(w)=1:
     - **Deviation from R:** a cohort none of whose ATT(g,t) cells has a finite point
       estimate gets no reference cell, and the fit warns, naming the cohort. A finite
       estimate with a NaN SE counts as an estimate. R materializes the zero before
-      estimating, so on a gapped grid its event study averages a zero that backs no
+      estimating, so on a gapped grid its event study (`aggte(type="dynamic",
+      na.rm=TRUE)`; without `na.rm` it stops on the missing cells) averages a zero that backs no
       estimate into another cohort's estimate at the same event time, at the cohort's
       full weight (cohorts 3 and 7 on periods 1, 3, ..., 8 with no never-treated outcome
       at period 1: e = -2 reports half of the (7, 5) estimate). Causes: no comparison
