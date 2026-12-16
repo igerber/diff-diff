@@ -730,6 +730,54 @@ class TestSurveyDeltaInference:
         assert np.isfinite(r.se) and r.se > 0
         assert len([w for w in caught if "shared baseline period" in str(w.message)]) == 1
 
+    @pytest.mark.parametrize("route", ["psu", "psu_bootstrap", "jk1"])
+    def test_delta_warning_on_baseline_only_split(self, route):
+        """10 adopters at period 1 and 10 never-treated, 3 periods, L_max=2:
+        every group's period-0 cell is the baseline of both horizons. Only
+        that cell sits apart (its own PSU, or its own JK1 factors); the
+        allocator places each whole contrast on its outcome cell, so the
+        baseline's design variance is misplaced and the warning fires."""
+        rng = np.random.default_rng(4)
+        paths = [[0, 1, 1]] * 10 + [[0, 0, 0]] * 10
+        rows = [
+            (g, t, d, rng.standard_normal() + 0.25 * d)
+            for g, path in enumerate(paths)
+            for t, d in enumerate(path)
+        ]
+        df_ = pd.DataFrame(rows, columns=["group", "period", "treatment", "outcome"])
+        df_ = df_.assign(pw=1.0)
+        base_cell = (df_["period"] == 0).to_numpy()
+        n_boot = 49 if route == "psu_bootstrap" else 0
+        if route == "jk1":
+            R = 6
+            frng = np.random.default_rng(1)
+            # Group-constant factors, with the baseline rows drawn apart.
+            factors = frng.uniform(0.5, 1.5, (20, R))[df_["group"].to_numpy()]
+            factors[base_cell] = frng.uniform(0.5, 1.5, (base_cell.sum(), R))
+            for r in range(R):
+                df_[f"rep{r}"] = factors[:, r]
+            design = SurveyDesign(
+                weights="pw",
+                replicate_weights=[f"rep{r}" for r in range(R)],
+                replicate_method="JK1",
+            )
+        else:
+            df_["psu_v"] = np.where(base_cell, 1000 + df_["group"], df_["group"])
+            design = SurveyDesign(weights="pw", psu="psu_v")
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            r = ChaisemartinDHaultfoeuille(placebo=False, n_bootstrap=n_boot, seed=1).fit(
+                df_,
+                outcome="outcome",
+                unit="group",
+                time="period",
+                treatment="treatment",
+                L_max=2,
+                survey_design=design,
+            )
+        assert np.isfinite(r.se) and r.se > 0
+        assert len([w for w in caught if "shared baseline period" in str(w.message)]) == 1
+
     def test_erased_share_ignores_caller_column_names(self):
         """The effective cell sizes come from a private frame: naming the
         treatment column ``_w2_`` or the unit column ``n_eff_gt`` changes

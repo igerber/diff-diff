@@ -2773,13 +2773,11 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                             _obs_survey_info["group_ids"],
                             _obs_survey_info["weights"],
                             row_mask=_delta_score_rows(
-                                cost_benefit_result.get("weights", {}),
-                                multi_horizon_dids,
-                                _mh_pp_cache,
-                                eligible_groups_var,
-                                all_periods,
+                                _erased_spec,
                                 _obs_survey_info["group_ids"],
                                 _obs_survey_info["time_ids"],
+                                all_groups,
+                                all_periods,
                             ),
                         )
                     ):
@@ -2787,10 +2785,12 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                             "The survey design assigns observations of the same "
                             "group to different PSUs (or gives them different "
                             "replicate-weight ratios). The cost-benefit delta's "
-                            "SE (analytical or bootstrap) then omits the "
-                            "covariance between horizons carried through their "
-                            "shared baseline period and can be too small; per-"
-                            "horizon SEs are not affected in the same way. See "
+                            "SE (analytical or bootstrap) places each horizon's "
+                            "whole contrast with its outcome cell, so it omits "
+                            "the covariance between horizons carried through "
+                            "their shared baseline period, and the baseline's "
+                            "own design variance when that period sits in "
+                            "another PSU; it can be too small. See "
                             "the cost-benefit delta SE Note in the Methodology "
                             "Registry.",
                             UserWarning,
@@ -6193,6 +6193,10 @@ class _ErasedShareSpec:
     delta_horizons: Set[int]
     horizon_shares: Dict[int, float] = field(default_factory=dict)
     delta_share: float = float("nan")
+    # Cells that enter any contrast of a positive-weight horizon, as an
+    # outcome or a baseline, before contributions net out (bool, n_groups x
+    # n_periods); None when delta has no positive weight.
+    delta_cells: Optional[np.ndarray] = None
     # Test hook: when a dict, the raw per-horizon coefficient arrays
     # (before the level mapping) are kept here.
     coef_out: Optional[Dict[int, np.ndarray]] = None
@@ -6326,6 +6330,11 @@ def _compute_per_group_if_multi_horizon(
         coef_l: Optional[np.ndarray] = (
             np.zeros((n_groups, n_periods), dtype=float) if erased_share_spec is not None else None
         )
+        cells_l: Optional[np.ndarray] = None
+        if erased_share_spec is not None and l in erased_share_spec.delta_horizons:
+            if erased_share_spec.delta_cells is None:
+                erased_share_spec.delta_cells = np.zeros((n_groups, n_periods), dtype=bool)
+            cells_l = erased_share_spec.delta_cells
 
         for g in range(n_groups):
             if not is_switcher[g]:
@@ -6376,6 +6385,9 @@ def _compute_per_group_if_multi_horizon(
             if coef_l is not None:
                 coef_l[g, out_idx] += S_g
                 coef_l[g, ref_idx] -= S_g
+            if cells_l is not None:
+                cells_l[g, out_idx] = True
+                cells_l[g, ref_idx] = True
 
             # Control contributions: each control g' in the pool gets
             # -S_g * (1/n_ctrl) * (Y_{g', out} - Y_{g', ref}). Same
@@ -6388,6 +6400,9 @@ def _compute_per_group_if_multi_horizon(
             if coef_l is not None:
                 coef_l[ctrl_pool, out_idx] -= S_g / n_ctrl
                 coef_l[ctrl_pool, ref_idx] += S_g / n_ctrl
+            if cells_l is not None:
+                cells_l[ctrl_pool, out_idx] = True
+                cells_l[ctrl_pool, ref_idx] = True
 
         results[l] = (U_l, U_per_period_l)
 
@@ -8527,41 +8542,28 @@ def _cost_benefit_delta_se(
 
 
 def _delta_score_rows(
-    weights: Dict[int, float],
-    multi_horizon_dids: Dict[int, Dict[str, Any]],
-    centered_pp: Dict[int, np.ndarray],
-    eligible_groups: List[Any],
-    all_periods: List[Any],
+    spec: Optional[_ErasedShareSpec],
     group_ids: np.ndarray,
     time_ids: np.ndarray,
+    all_groups: List[Any],
+    all_periods: List[Any],
 ) -> Optional[np.ndarray]:
-    """Rows whose cell carries mass in the delta's survey score.
+    """Rows whose cell enters a contrast of the cost-benefit delta.
 
-    The survey allocator expands the cohort-recentered per-cell scores
-    (``centered_pp``, rows aligned to ``eligible_groups``); the delta's is
-    ``sum_{w_l > 0} (w_l / N_l) * centered_pp[l]``. A row qualifies when its
-    cell's entry is nonzero. None (no restriction) when a positive-weight
-    horizon has no per-cell tensor.
+    A row qualifies when its cell is the outcome or the baseline of some
+    contrast of a positive-weight horizon (``spec.delta_cells``, recorded
+    before contributions net out, since the survey allocator moves each
+    baseline term onto its outcome cell) and its group's cohort-recentered
+    score is not identically zero (``spec.erased``). None (no restriction)
+    when the cells are unknown.
     """
-    combined: Optional[np.ndarray] = None
-    for l_w, w in weights.items():
-        if not w > 0:
-            continue
-        pp = centered_pp.get(l_w)
-        n_l = multi_horizon_dids.get(l_w, {}).get("N_l", 0)
-        if pp is None or not n_l > 0:
-            return None
-        term = (w / n_l) * pp
-        combined = term if combined is None else combined + term
-    if combined is None:
+    if spec is None or spec.delta_cells is None:
         return None
-    scale = float(np.max(np.abs(combined))) if combined.size else 0.0
-    cells = np.abs(combined) > 1e-12 * scale
-    g_idx = pd.Index(eligible_groups).get_indexer(np.asarray(group_ids))
+    g_idx = pd.Index(all_groups).get_indexer(np.asarray(group_ids))
     t_idx = pd.Index(all_periods).get_indexer(np.asarray(time_ids))
     known = (g_idx >= 0) & (t_idx >= 0)
     used = np.zeros(len(g_idx), dtype=bool)
-    used[known] = cells[g_idx[known], t_idx[known]]
+    used[known] = spec.delta_cells[g_idx[known], t_idx[known]] & ~spec.erased[g_idx[known]]
     return used
 
 
@@ -8583,8 +8585,8 @@ def _survey_design_splits_groups(
     when ``eligible_groups`` is given, only rows of the groups that enter
     the variance (groups dropped by the multi-switch filter or excluded as
     singleton baselines cannot split a horizon's score), and when
-    ``row_mask`` is given, only the rows it selects (the cells that carry
-    mass in the delta's survey score, from ``_delta_score_rows``).
+    ``row_mask`` is given, only the rows it selects (the outcome and
+    baseline cells of the delta's contrasts, from ``_delta_score_rows``).
     """
     if resolved is None:
         return False
