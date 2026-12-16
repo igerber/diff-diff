@@ -723,6 +723,19 @@ class TestErrorPath:
 class TestRecorderFailures:
     pytestmark = pytest.mark.usefixtures("mechanism")
 
+    def test_counting_a_swept_fit_never_warns(self):
+        # Sweeps run inside other calls (an open, another fit's start), so a
+        # warning handler must never run there.
+        def handler(message, category, filename, lineno, file=None, line=None):
+            raise KeyboardInterrupt
+
+        ledger = FitLedger()
+        with warnings.catch_warnings():
+            warnings.simplefilter("always")
+            warnings.showwarning = handler
+            fit_ledger._deliver([ledger, ledger])
+        assert ledger._recorder_errors == 2 and not ledger._warned
+
     def test_awkward_frame_fits_and_fingerprints(self, two_period):
         frame = two_period.copy()
         frame["lists"] = [[i] for i in range(len(frame))]
@@ -1550,10 +1563,11 @@ class TestWarningAttribution:
     """Pins the documented effect of the wrapper on warning attribution.
 
     Where the ledger wraps ``fit`` (Python 3.9-3.11, or no free
-    ``sys.monitoring`` tool id), while any ledger is open a warning raised
-    inside ``fit`` with ``stacklevel=2`` is attributed to ``fit_ledger.py``
-    (in every context); before and after, to the caller. The monitoring
-    path keeps the caller's attribution: see ``TestMonitoring``.
+    ``sys.monitoring`` tool id), while any ledger is open a warning that
+    names a wrapper frame (by its ``stacklevel``) is attributed to
+    ``fit_ledger.py`` (in every context); before and after, to the caller.
+    The monitoring path keeps the caller's attribution: see
+    ``TestMonitoring``.
     """
 
     pytestmark = pytest.mark.usefixtures("wrapper_only")
@@ -1596,6 +1610,26 @@ class TestWarningAttribution:
     class Delegates(WarnsBase):
         def fit(self):
             return super().fit()
+
+    class WarnsDeep(dd.DifferenceInDifferences):
+        def fit(self):
+            warnings.warn("deep probe", UserWarning, stacklevel=3)
+            yield "fitted"
+
+    class ConsumesDeep(dd.DifferenceInDifferences):
+        def fit(self):
+            return next(TestWarningAttribution.WarnsDeep().fit())
+
+    def test_a_larger_stacklevel_can_name_an_enclosing_wrapper(self):
+        # body (1) -> ConsumesDeep.fit (2) -> ConsumesDeep's wrapper (3)
+        with FitLedger():
+            assert _wrapped(self.WarnsDeep) and _wrapped(self.ConsumesDeep)
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                assert self.ConsumesDeep().fit() == "fitted"
+                assert next(self.WarnsDeep().fit()) == "fitted"  # not enclosed
+        files = [w.filename for w in caught if "probe" in str(w.message)]
+        assert files[0] == fit_ledger.__file__ and files[1] != fit_ledger.__file__
 
     def test_delegated_fit_warning_names_the_wrapper(self):
         with FitLedger():
@@ -2893,7 +2927,6 @@ def _idle():
     assert fit_ledger._MON_TOOL is None
     assert fit_ledger._MON_OPEN == 0 and fit_ledger._IN_FLIGHT == 0
     assert fit_ledger._STACKS == {} and fit_ledger._CODES == {}
-    assert fit_ledger._LATE == []
     assert fit_ledger._INSTALL_COUNT == 0
 
 
@@ -3310,18 +3343,48 @@ class TestMonitoring:
         assert entry["status"] == "error" and "KeyboardInterrupt" in entry["error"]
         _idle()
 
-    def test_stranded_entry_is_swept(self, two_period):
-        with FitLedger() as ledger:
-            with _traced(_quit_on_return(_Raises.fit.__code__)):
-                with pytest.raises((RuntimeError, ValueError)):
-                    _Raises().fit(two_period, **DID)
-            assert fit_ledger._IN_FLIGHT == 1  # its end was never reported
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
-                dd.DifferenceInDifferences().fit(two_period, **DID)
-            assert fit_ledger._IN_FLIGHT == 0
+    def test_stranded_entry_is_swept_and_warned_at_close(self, two_period):
+        def late():
+            return [w for w in caught if "could not record" in str(w.message)]
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            with FitLedger() as ledger:
+                with _traced(_quit_on_return(_Raises.fit.__code__)):
+                    with pytest.raises((RuntimeError, ValueError)):
+                        _Raises().fit(two_period, **DID)
+                assert fit_ledger._IN_FLIGHT == 1  # its end was never reported
+                dd.DifferenceInDifferences().fit(two_period, **DID)  # sweeps it
+                assert fit_ledger._IN_FLIGHT == 0
+                assert "recorder errors:   1" in ledger.summary()
+                assert late() == []  # a sweep never warns
+        # The close warns, naming the line that closed the ledger.
+        assert [w.filename for w in late()] == [__file__]
         assert [e["class_name"] for e in ledger.entries] == ["DifferenceInDifferences"]
-        assert "recorder errors:   1" in ledger.summary()
+        _idle()
+
+    def test_a_raising_warning_handler_interrupts_only_the_close(self, two_period):
+        reached = []
+
+        def handler(message, category, filename, lineno, file=None, line=None):
+            if "could not record" in str(message):
+                raise KeyboardInterrupt
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("always")
+            warnings.showwarning = handler
+            with pytest.raises(KeyboardInterrupt):
+                with FitLedger() as ledger:
+                    with _traced(_quit_on_return(_Raises.fit.__code__)):
+                        with pytest.raises((RuntimeError, ValueError)):
+                            _Raises().fit(two_period, **DID)
+                    dd.DifferenceInDifferences().fit(two_period, **DID)  # sweeps
+                    reached.append(len(ledger))  # the fit was not interrupted
+            assert reached == [1]
+            _idle()  # teardown was done before the warning
+            with FitLedger() as again:
+                dd.DifferenceInDifferences().fit(two_period, **DID)
+        assert len(again) == 1
         _idle()
 
     def test_stranded_after_the_last_close_releases_the_tool(self, two_period):
@@ -3346,10 +3409,13 @@ class TestMonitoring:
         # The worker's exit swept its stranded fit and released the tool,
         # with no other fit started.
         assert fit_ledger._MON_TOOL is None and fit_ledger._STACKS == {}
+        # Swept after its ledger closed: counted, never warned.
         assert len(ledger) == 0 and "recorder errors:   1" in ledger.summary()
-        with pytest.warns(UserWarning, match="could not record"):
-            with FitLedger():  # the next delivery warns
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            with FitLedger():
                 pass
+        assert not [w for w in caught if "could not record" in str(w.message)]
         _idle()
 
     def test_thread_exit_does_not_warn_while_the_thread_exits(self, two_period):
@@ -3384,15 +3450,8 @@ class TestMonitoring:
         finally:
             _Gate.release.set()
         assert outcome == {"joined": True}
-        # Released at the worker's exit; only the warning is still to come.
-        assert fit_ledger._MON_TOOL is None and fit_ledger._STACKS == {}
-        assert fit_ledger._LATE == [ledger]
         assert "recorder errors:   1" in ledger.summary()
-        # Its warning comes at the next delivery: here, the next open.
-        with pytest.warns(UserWarning, match="could not record"):
-            with FitLedger():
-                pass
-        _idle()
+        _idle()  # released at the worker's exit
 
     def test_thread_exit_sweeps_only_that_threads_fits(self, two_period):
         _Gate.reset()
@@ -3450,7 +3509,8 @@ class TestMonitoring:
                 with _traced(_quit_on_return(_Raises.fit.__code__)):
                     with pytest.raises((RuntimeError, ValueError)):
                         _Raises().fit(two_period, **DID)
-                dd.DifferenceInDifferences().fit(two_period, **DID)  # sweeps, then warns
+                dd.DifferenceInDifferences().fit(two_period, **DID)  # sweeps
+            # The close warns, with the ledger's locks released.
         assert outcome == {"opened": True, "joined": True}
         _idle()
 

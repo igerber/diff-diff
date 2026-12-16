@@ -140,7 +140,11 @@ What is not recorded
   (for example evaluated at a ``pdb`` prompt). A fit whose end is hidden from
   the ledger, as when you quit ``pdb`` at the return of a ``fit`` that raised,
   leaves no entry, and counts as a recorder error if it was being recorded. A
-  fit that encloses it is still recorded.
+  fit that encloses it is still recorded. The ledger finds such a fit later
+  (when another fit starts or ends, a ledger opens or closes, or its thread
+  exits) and only counts it then; its warning is issued when its ledger
+  closes, and one found after that shows only in
+  :meth:`~diff_diff.FitLedger.summary`.
 - Fits in a thread or context that does not inherit the ledger. The ledger
   lives in a ``contextvars.ContextVar``: ``contextvars.copy_context()``,
   asyncio tasks and ``asyncio.to_thread`` inherit it; plain
@@ -193,25 +197,29 @@ a class defined in a function or test) rather than in a class at module level,
 takes its receiver through ``*args`` (``def fit(*args, **kwargs)``), is a
 function of another name assigned as ``fit`` (``fit = fit_impl``), or is a
 generator or coroutine. A ledger can tell such a ``fit`` apart from other
-functions only by wrapping it. A warning raised in that ``fit`` that names
-its caller (``stacklevel=2``) is attributed to ``diff_diff/fit_ledger.py``; one
-that names its own line (the default ``stacklevel=1``), and warnings from the
-library ``fit`` it calls, are not. No notice is shown for such a class. A
-generator or coroutine ``fit`` is recorded when it returns its generator or
-coroutine object, not when that is consumed; its body runs later, outside the
-wrapper, and its warnings keep their attribution. If tool ids 3 and 4 are both
-in use by other tools, every ``fit`` that is a plain function is wrapped and
-the notice below is shown.
+functions only by wrapping it, and the rule for wrapped ``fit`` methods below
+then applies to it. No notice is shown for such a class. A generator or
+coroutine ``fit`` is recorded when it returns its generator or coroutine
+object, not when that is consumed. If tool ids 3 and 4 are both in use by
+other tools, every ``fit`` that is a plain function is wrapped and the notice
+below is shown.
 
 **Python 3.9-3.11.** While a ledger is open anywhere in the process, each
-estimator's ``fit`` that is a plain function is wrapped, in every thread, whether or not that thread
-records. A warning raised inside ``fit`` that names the caller of ``fit``
-(``stacklevel=2`` in ``fit`` itself) is then attributed to the
-wrapper in ``diff_diff/fit_ledger.py`` instead of the line that called
-``fit``. This holds for every wrapped ``fit``, so a library ``fit`` that your
-subclass's ``fit`` calls (``super().fit(...)``) attributes such a warning to
-the wrapper too. One that names a line inside the ``fit`` that raised it (the
-default ``stacklevel=1``) is unchanged. Two things follow:
+estimator's ``fit`` that is a plain function is wrapped, in every thread,
+whether or not that thread records.
+
+**Wrapped fit methods.** A warning is attributed to the frame its
+``stacklevel`` names. A wrapped ``fit`` is called through a frame of the
+ledger's wrapper, directly above it, and a warning that names that frame is
+attributed to ``diff_diff/fit_ledger.py`` instead of your code. Most often
+that is ``stacklevel=2`` in a wrapped ``fit`` itself, a library ``fit`` that
+your subclass's ``fit`` calls (``super().fit(...)``) included where library
+classes are wrapped too; a larger ``stacklevel``, from code that runs inside
+a wrapped ``fit``, can name it as well. The body of a generator or coroutine
+``fit`` runs after its own wrapper has returned, so the frames above it are
+whatever resumed it, by the same rule. A warning that names any other frame,
+such as the default ``stacklevel=1``, is attributed as without a ledger. Two
+things follow for the warnings that move:
 
 - A warning filter limited to a module (``warnings.filterwarnings(...,
   module="mypackage")``, or ``-W`` with a module field) no longer matches those

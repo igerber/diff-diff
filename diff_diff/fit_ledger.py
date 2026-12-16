@@ -1015,24 +1015,24 @@ def _make_wrapper(original: Callable[..., Any]) -> Callable[..., Any]:
 # ---------------------------------------------------------------------------
 
 _ATTRIBUTION_WARNING = (
-    "FitLedger is open: until the last open ledger closes, a warning raised "
-    "inside a diff-diff estimator's fit() (in every thread) that names the "
-    "caller of fit() (stacklevel=2 in fit itself) is attributed to "
-    "diff_diff/fit_ledger.py instead of your code, so warning filters limited "
-    "to a module (filterwarnings(..., module=...)) do not match it and an "
-    "'error' filter of that kind will not stop the fit. Warnings that name a "
-    "line inside the fit() that raised them keep their attribution, and "
-    "filters on category or message are unaffected."
+    "FitLedger is open: until the last open ledger closes, each diff-diff "
+    "estimator's fit() is called through the ledger's wrapper (in every "
+    "thread), so a warning that names the wrapper's frame (most often "
+    "stacklevel=2 inside fit()) is attributed to diff_diff/fit_ledger.py "
+    "instead of your code: warning filters limited to a module "
+    "(filterwarnings(..., module=...)) do not match it and an 'error' filter "
+    "of that kind will not stop the fit. Warnings that name any other frame, "
+    "such as the default stacklevel=1, and filters on category or message "
+    "are unaffected."
 )
 
 _STALE_WARNING = (
     "A fit method saved while a FitLedger was open (e.g. f = estimator.fit) "
     "was called after the last ledger closed. It still goes through the "
-    "ledger's wrapper, so a warning that names its caller (stacklevel=2 in "
-    "the fit itself, not in the body of a generator or coroutine fit, which "
-    "runs later) is attributed to diff_diff/fit_ledger.py and module-scoped "
-    "warning filters do not match it. Look the method up again "
-    "(estimator.fit) to call the original."
+    "ledger's wrapper, so a warning that names the wrapper's frame (most "
+    "often stacklevel=2 inside fit) is attributed to diff_diff/fit_ledger.py "
+    "and module-scoped warning filters do not match it. Look the method up "
+    "again (estimator.fit) to call the original."
 )
 
 # Wrappers currently installed on a class. Cleared only after the last close
@@ -1535,30 +1535,19 @@ def _sweep_stale(frame: Any, deferred: List["FitLedger"]) -> None:
             _release_slot(swept)
 
 
-# Ledgers whose recorder error was counted at a thread's exit, waiting for
-# their warning (see _ThreadExit). Guarded by _MON_LOCK.
-_LATE: List["FitLedger"] = []
-
-
 def _deliver(ledgers: List["FitLedger"]) -> None:
-    """Count the recorder errors found under a lock (call with no lock held).
+    """Count the recorder errors of swept fits (call with no lock held).
 
-    Also warns for the errors counted at a thread's exit since the last
-    delivery.
+    Never warns. A sweep runs on a path the user did not call on that
+    ledger (another fit's start or end, an open or close, a busy check, a
+    thread's exit), where a warning would run warning handlers inside
+    someone else's call: a handler that raised there would interrupt it,
+    and one that joins a thread would wait on that thread. Each ledger warns
+    for its swept fits when it closes (``FitLedger.__exit__``).
     """
-    late: List["FitLedger"] = []
-    if _LATE:
-        with _MON_LOCK:
-            late = _LATE[:]
-            _LATE.clear()
     for ledger in ledgers:
         try:
-            ledger._note_recorder_error()
-        except Exception:  # noqa: BLE001
-            pass
-    for ledger in late:
-        try:
-            ledger._warn_once()
+            ledger._count_recorder_error()
         except Exception:  # noqa: BLE001
             pass
 
@@ -1602,11 +1591,8 @@ class _ThreadExit:
     stack is then stale: one whose end another tool hid. Sweeping that
     thread then releases the tool held for it, instead of at the next fit
     that starts. Wherever it runs, the sweep keeps the fits on the running
-    thread's frame chain.
-
-    The recorder errors are counted here but warned at the next delivery
-    (``_LATE``): a warning issued while the thread exits could wait on the
-    warnings lock held by a handler that is joining this thread.
+    thread's frame chain. Like every sweep, it counts recorder errors and
+    issues no warning (see ``_deliver``).
     """
 
     __slots__ = ()
@@ -1618,9 +1604,7 @@ class _ThreadExit:
                 return
             with _MON_LOCK:
                 _sweep_stale(sys._getframe(), deferred)
-                _LATE.extend(deferred)
-            for ledger in deferred:
-                ledger._count_recorder_error()
+            _deliver(deferred)
         except Exception:  # noqa: BLE001 - also at interpreter shutdown
             pass
 
@@ -1991,7 +1975,8 @@ class FitLedger:
       function. A fit whose end is hidden from the ledger (quitting ``pdb``
       at the return of a ``fit`` that raised) leaves no entry, and counts as
       a recorder error if it was being recorded; a fit that encloses it is
-      still recorded.
+      still recorded. Its warning is issued when its ledger closes; one
+      found after that shows only in :meth:`summary`.
     - A call that Python rejects before ``fit`` runs (a missing required
       argument).
     - Work done outside diff-diff (other packages, hand-written code).
@@ -2048,19 +2033,20 @@ class FitLedger:
     about 0.1 microseconds more, in every thread.
 
     Python 3.9-3.11, and wrapped classes: while a ledger is open anywhere in
-    the process (any thread), a warning raised inside ``fit`` that names the
-    caller of ``fit`` (``stacklevel=2``) is attributed to the recording
-    wrapper, not to the caller: warning filters scoped by
-    module stop matching them and once-per-location deduplication merges
-    call sites. This holds for every wrapped ``fit``: where library classes
-    are wrapped too, a library ``fit`` that your subclass's ``fit`` calls
-    (``super().fit(...)``) attributes a ``stacklevel=2`` warning to the
-    wrapper as well. A warning that names a line inside a ``fit`` (the
-    default ``stacklevel=1``) keeps its attribution. Where every plain-function ``fit`` is wrapped,
-    opening the first ledger warns once that this is so; a class wrapped on
-    its own gets no notice. A generator or coroutine ``fit`` is recorded
-    when it returns its generator or coroutine object; its body runs later,
-    outside the wrapper, so warnings from the body keep their attribution.
+    the process (any thread), a wrapped ``fit`` is called through a frame of
+    the recording wrapper, and a warning that names that frame (it is
+    attributed to the frame its ``stacklevel`` names) is attributed to the
+    wrapper, not to your code: warning filters scoped by module stop
+    matching it and once-per-location deduplication merges call sites. Most
+    often that is ``stacklevel=2`` in a wrapped ``fit`` itself (a library
+    ``fit`` called through ``super().fit(...)`` included, where library
+    classes are wrapped too); a larger ``stacklevel`` from code running
+    inside a wrapped ``fit`` can name it as well. A warning that names any
+    other frame, such as the default ``stacklevel=1``, is unaffected. Where
+    every plain-function ``fit`` is wrapped, opening the first ledger warns
+    once that this is so; a class wrapped on its own gets no notice. A
+    generator or coroutine ``fit`` is recorded when it returns its generator
+    or coroutine object; its body runs after that wrapper has returned.
     Attribution returns to normal when the last ledger closes, except for a
     ``fit`` method saved inside the block (``f = est.fit``): it keeps the
     wrapper, and calling it after the last ledger closes issues a
@@ -2133,6 +2119,14 @@ class FitLedger:
                         _ACTIVE.set(None)
         finally:
             _remove(self._counted)
+        # Fits whose end was hidden were counted by a sweep without a warning
+        # (see _deliver): warn for them here, once teardown is done, naming
+        # the line that closed the ledger. One swept after this point shows
+        # only in summary().
+        with self._lock:
+            counted = self._recorder_errors > 0
+        if counted:
+            self._warn_once(stacklevel=3)
         return None
 
     # -- recording ----------------------------------------------------------
@@ -2158,6 +2152,7 @@ class FitLedger:
             self._warn_once()
 
     def _note_recorder_error(self) -> None:
+        """Count and warn: for a failure in the call being recorded."""
         self._count_recorder_error()
         self._warn_once()
 
@@ -2165,7 +2160,7 @@ class FitLedger:
         with self._lock:
             self._recorder_errors += 1
 
-    def _warn_once(self) -> None:
+    def _warn_once(self, stacklevel: int = 2) -> None:
         if self._warned:
             return
         self._warned = True
@@ -2175,7 +2170,7 @@ class FitLedger:
                 "'recorder_error', or summary() for a fit that left no entry). "
                 "The fit itself was not affected.",
                 UserWarning,
-                stacklevel=2,
+                stacklevel=stacklevel,
             )
         except Exception:  # noqa: BLE001 - never replace the fit's own outcome
             pass

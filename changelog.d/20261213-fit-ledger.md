@@ -15,8 +15,9 @@
     originals are restored when the last ledger closes. Nothing is written to
     disk and nothing leaves the process.
   - On Python 3.12 and later the ledger watches `fit` through `sys.monitoring`
-    (PEP 669): library classes are not modified and warnings raised inside a
-    library estimator's `fit` keep their attribution. A user subclass whose
+    (PEP 669): library classes are not modified, and warnings are attributed
+    as without a ledger except where a class falls back to wrapping. A user
+    subclass whose
     `fit` is decorated (it has `__wrapped__`, as `functools.wraps` sets, or the
     decorator returns a function defined inside it), or defined inside a
     function rather than in a class at module level, is wrapped instead, and if
@@ -25,15 +26,14 @@
     classmethod, staticmethod, `functools.lru_cache` or `partialmethod`) is
     not watched itself.
     On Python 3.9-3.11 every plain-function `fit` is wrapped while a ledger is
-    open, so a warning raised inside `fit` that names its caller
-    (`stacklevel=2`) is attributed to `diff_diff/fit_ledger.py`, and opening
-    the first ledger warns once that this is so. This holds for every wrapped
-    `fit`, including a library `fit` called through `super().fit(...)`. A
-    warning that names a line inside the `fit` that raised it, and one from
-    the body of a generator or coroutine `fit` (which runs later, outside the
-    wrapper), keeps its attribution. A
-    user subclass wrapped on its own on 3.12 and later gets the same
-    attribution, with no notice.
+    open, and opening the first ledger warns once that this is so. A wrapped
+    `fit` is called through a frame of the ledger's wrapper, and a warning
+    that names that frame (by its `stacklevel`) is attributed to
+    `diff_diff/fit_ledger.py`: most often `stacklevel=2` in a wrapped `fit`
+    itself, a library `fit` called through `super().fit(...)` included. A
+    warning that names any other frame, such as the default `stacklevel=1`,
+    is unaffected. A user subclass wrapped on its own on 3.12 and later
+    follows the same rule, with no notice.
   - `arguments` records every `fit()` parameter with its default filled in
     (for a `fit` decorated with `functools.wraps`, the arguments that were
     passed).
