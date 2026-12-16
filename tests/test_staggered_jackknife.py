@@ -490,6 +490,40 @@ class TestEstimationSample:
             jk.group_time_effects[(7, 7)]["se"], eq20(ref, rep_cells), rtol=1e-10
         )
 
+    def test_deleting_a_reference_only_cohort_warns(self):
+        # Periods 1, 3, ..., 8. Cohort 3 sits in cluster k alone and is
+        # observed only at its universal base (period 1), so its only finite
+        # cell is the reference (3, 1), at e = -2 with cohort 7's (7, 5).
+        # Deleting k removes that reference and changes the e = -2 mix, which
+        # the deleted-cell rule (b) warning must name.
+        rng = np.random.default_rng(0)
+        rows = []
+        for u in range(140):
+            g = [0, 3, 7][u % 3]
+            state = "k" if g == 3 else f"c{u % 6}"
+            for t in (1, 3, 4, 5, 6, 7, 8):
+                y = 0.3 * t + (2.0 if g and t >= g else 0.0) + rng.normal(0, 0.3)
+                rows.append((u, state, t, g, np.nan if g == 3 and t != 1 else y))
+        data = pd.DataFrame(rows, columns=["unit", "state", "t", "g", "y"])
+        params = dict(base_period="universal", cluster="state")
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            jk = CallawaySantAnna(vcov_type="jackknife", **params).fit(data, **FIT_KW)
+        assert jk.group_time_effects[(3, 1)].get("is_reference")
+        changed = [
+            str(w.message)
+            for w in caught
+            if "changes which ATT(g,t) cells are estimable" in str(w.message)
+        ]
+        assert len(changed) == 1 and "('k')" in changed[0]
+        # Replicate cell counts leave the reference cell out.
+        loo = jk.get_loo_effects_df()
+        full_estimated = sum(
+            bool(np.isfinite(c["effect"])) and not c.get("is_reference")
+            for c in jk.group_time_effects.values()
+        )
+        assert int(loo.loc[loo["cluster"] == "k", "n_cells"].iloc[0]) == full_estimated
+
     def test_cell_that_is_a_replicates_reference_cell_has_no_jackknife_se(self):
         # Period 2 is observed only in cluster c0. Deleting c0 removes it from
         # the grid, so cohort 3's universal base moves to period 1 and (3, 1)

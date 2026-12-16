@@ -4436,18 +4436,23 @@ class CallawaySantAnna(
                 )
                 has_covariates = False
 
+        # Observations per group (treated/comparison at t and at the base),
+        # counting only positive-weight rows under a survey design: a
+        # zero-weight row carries no information into a weighted mean or WLS.
+        n_pos = [
+            (len(y) if w is None else int(np.count_nonzero(np.asarray(w) > 0)))
+            for y, w in ((y_gt, sw_gt), (y_gs, sw_gs), (y_ct, sw_ct), (y_cs, sw_cs))
+        ]
+
         # The outcome regressions (on the comparison groups for "reg"; on all
         # four groups for the locally efficient "dr") need at least as many
         # observations as parameters; with fewer the solve has no unique finite
         # solution, so the cell is not estimable (``non_finite_regression``,
         # recorded in the consolidated skip warning) rather than the whole fit
-        # aborting on the underdetermined solve.
+        # aborting on the underdetermined solve, whatever ``rank_deficient_action``.
         if has_covariates and self.estimation_method in ("reg", "dr"):
-            n_params = X_gt.shape[1] + 1
-            regressed = (
-                (y_ct, y_cs) if self.estimation_method == "reg" else (y_gt, y_gs, y_ct, y_cs)
-            )
-            if min(len(y) for y in regressed) < n_params:
+            regressed = n_pos[2:] if self.estimation_method == "reg" else n_pos
+            if min(regressed) < X_gt.shape[1] + 1:
                 return None, 0.0, n_gt, n_ct, None, None, None, "non_finite_regression"
 
         if has_covariates and self.estimation_method == "reg":
@@ -4546,11 +4551,7 @@ class CallawaySantAnna(
         # Keep the point estimate and withhold the inference: a NaN IF makes the
         # cell's SE and every aggregate over it NaN (REGISTRY, CallawaySantAnna,
         # repeated cross-sections, single-observation groups).
-        group_sizes = [
-            (len(y) if w is None else int(np.count_nonzero(np.asarray(w) > 0)))
-            for y, w in ((y_gt, sw_gt), (y_gs, sw_gs), (y_ct, sw_ct), (y_cs, sw_cs))
-        ]
-        if min(group_sizes) < 2:
+        if min(n_pos) < 2:
             inf_func_info["treated_inf"] = np.full(n_treated_combined, np.nan)
             inf_func_info["control_inf"] = np.full(len(control_idx), np.nan)
             inf_func_info["variance_unidentified"] = True

@@ -670,6 +670,39 @@ class TestSingletonGroup:
         assert np.isnan(es.se[list(es.event_time).index(1)])
         assert len(_single_obs_warnings(caught)) == 1
 
+    @pytest.mark.parametrize("method", ["reg", "dr"])
+    @pytest.mark.parametrize("rank_deficient_action", ["warn", "error"])
+    def test_zero_weight_rows_do_not_identify_a_regression(self, method, rank_deficient_action):
+        # A regression group (the treated group at t for "dr", the comparison
+        # group at t for "reg") with one positive-weight observation cannot
+        # identify a one-covariate regression. Padding it with a row outside
+        # the survey domain must not change that: the cell is skipped either
+        # way, under every rank_deficient_action, and the aggregates match.
+        data = self._three_period(keep=1 if method == "dr" else 60)
+        group = (data.period == 3) & (data.first_treat == (2 if method == "dr" else 0))
+        if method == "reg":
+            data = data[~group | (data.index == data.index[group][0])].reset_index(drop=True)
+            group = (data.period == 3) & (data.first_treat == 0)
+        pad = data[group].iloc[[0]].assign(y=5.0, x=3.0)
+        padded = pd.concat([data, pad], ignore_index=True)
+        padded["unit"] = np.arange(len(padded))
+        fits = []
+        for df, n_out in ((data, 0), (padded, 1)):
+            df = df.assign(w=1.0)
+            keep = np.ones(len(df), dtype=bool)
+            keep[len(df) - n_out :] = False
+            design, sub = SurveyDesign(weights="w").subpopulation(df, keep)
+            est = CallawaySantAnna(
+                panel=False, estimation_method=method, rank_deficient_action=rank_deficient_action
+            )
+            res, _, _, _ = self._fit(est, sub, covariates=["x"], survey_design=design)
+            fits.append(res)
+        for res in fits:
+            cell = res.group_time_effects[(2, 3)]
+            assert np.isnan(cell["effect"])
+            assert cell["skip_reason"] == "non_finite_regression"
+        assert fits[1].att == pytest.approx(fits[0].att, rel=1e-10)
+
     def test_two_observations_are_not_flagged(self):
         res, es, _, caught = self._fit(CallawaySantAnna(panel=False), self._three_period(keep=2))
         assert np.isfinite(res.group_time_effects[(2, 3)]["se"])

@@ -22,8 +22,8 @@
   and its event-study horizon leaves the event-study covariance. The cluster
   jackknife's inference is unaffected. With covariates, `estimation_method="dr"`
   (and `"reg"` for the comparison groups) leaves a cell whose regression group
-  has fewer observations than parameters unestimated instead of aborting the
-  fit.
+  has fewer (positive-weight) observations than parameters unestimated
+  instead of aborting the fit.
 
 ### Behavioral Changes
 - **`n_obs` counts rows with an observed outcome** on `CallawaySantAnna` and

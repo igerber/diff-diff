@@ -301,16 +301,12 @@ def resolve_deletion_units(
 
 
 def _finite_cells(cells: Dict[Any, Dict[str, Any]]) -> frozenset:
-    """Keys of the estimated cells: a finite effect and not a reference cell.
+    """Keys of the cells with a finite effect (a cell can keep its key with NaN).
 
-    A cell can keep its key with NaN, and a universal-base reference cell (0
-    by construction) is a normalization, not an estimate.
+    Universal-base reference cells are included: they carry weight in the
+    event-study aggregation, so a deletion that removes one changes the mix.
     """
-    return frozenset(
-        gt
-        for gt, cell in cells.items()
-        if np.isfinite(cell["effect"]) and not cell.get("is_reference")
-    )
+    return frozenset(gt for gt, cell in cells.items() if np.isfinite(cell["effect"]))
 
 
 def _normalize(message: str) -> str:
@@ -490,7 +486,9 @@ def run_replicates(
         atts.append(rep_att)
         cells.append(rep_cells)
         masses.append(rep_masses)
-        n_cells.append(len(rep_finite))
+        # Estimated cells only: a reference cell (0 by construction) is a
+        # normalization, not an estimate (rule (c)).
+        n_cells.append(sum(1 for gt in rep_finite if not rep_cells[gt].get("is_reference")))
         changed.append(rep_finite != full_finite)
         undefined.append(reason)
 
