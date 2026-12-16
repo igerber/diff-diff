@@ -23,7 +23,11 @@
   jackknife's inference is unaffected. With covariates, `estimation_method="dr"`
   (and `"reg"` for the comparison groups) leaves a cell whose regression group
   has fewer (positive-weight) observations than parameters unestimated
-  instead of aborting the fit.
+  instead of aborting the fit. The same holds when a covariate outcome
+  regression (the comparison groups for `"reg"`, all four groups for `"dr"`)
+  fits one of its rows exactly (leverage 1), which a missing outcome could
+  newly cause: two comparison rows left for a two-parameter regression
+  reported 0.04 against 0.40 under `"ipw"`, silently.
 
 ### Behavioral Changes
 - **`n_obs` counts rows with an observed outcome** on `CallawaySantAnna` and

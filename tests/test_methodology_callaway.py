@@ -23,6 +23,7 @@ import pytest
 from legacy_surface import es_dict, group_dict
 
 from diff_diff import CallawaySantAnna, SurveyDesign
+from diff_diff.bootstrap_chunking import effective_weight_backend
 from diff_diff.bootstrap_utils import (
     generate_bootstrap_weights_batch as _generate_bootstrap_weights_batch,
 )
@@ -1485,10 +1486,16 @@ class TestEventStudySEWithWIF:
 
         assert n_compared > 0, "No event times had finite SEs for comparison"
 
-        # Units outside every influence function add nothing: both SEs equal the
-        # fit without them (the unit-indexed multiplier draws of the first units
-        # are unchanged, and the extra units' IF entries are zero).
-        for cs, res in ((cs_analytical, results_a), (cs_boot, results_b)):
+        # Units outside every influence function add nothing: the SEs equal the
+        # fit without them (the extra units' IF entries are zero). The bootstrap
+        # arm also needs the first units' multiplier draws to be unchanged when
+        # units are added. The Rust generator seeds each replicate's row from one
+        # base seed, so they are; the NumPy fallback fills the whole (B, n)
+        # matrix from one stream, so adding units moves every draw.
+        arms = [(cs_analytical, results_a)]
+        if effective_weight_backend() == "rust":
+            arms.append((cs_boot, results_b))
+        for cs, res in arms:
             ref = cs.fit(
                 data, outcome="outcome", unit="unit", time="period", first_treat="first_treat"
             )

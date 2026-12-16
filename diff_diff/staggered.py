@@ -20,6 +20,7 @@ from diff_diff.aggregation import (
     JackknifeReplicates,
 )
 from diff_diff.linalg import (
+    _HC_LEVERAGE_THRESHOLD,
     _check_propensity_diagnostics,
     _detect_rank_deficiency,
     _equilibrated_lstsq,
@@ -517,6 +518,34 @@ def warn_reference_left_out(owner: str, cohorts: List) -> None:
     )
 
 
+def max_regression_leverage(X: np.ndarray, weights: Optional[np.ndarray] = None) -> float:
+    """Largest hat-matrix diagonal of the outcome regression of ``y`` on ``[1, X]``.
+
+    Measured over the rows with a positive weight (all rows when ``weights`` is
+    None), on the ``sqrt(w)``-scaled design, using only the columns ``solve_ols``
+    keeps (the same pivoted-QR rank rule on the same weighted design). A row at
+    leverage 1 is fitted exactly: its residual is forced to zero, so its share of
+    the regression's sampling variance cannot be estimated. This includes zero
+    residual degrees of freedom (as many rows as kept columns). Unit-norm columns
+    plus QR keep the measure scale-stable, as in ContinuousDiD.
+    """
+    X = np.asarray(X, dtype=float)
+    Xi = np.column_stack([np.ones(X.shape[0]), X])
+    if weights is not None:
+        w = np.asarray(weights, dtype=float)
+        pos = w > 0
+        Xi = Xi[pos] * np.sqrt(w[pos])[:, None]
+    if Xi.shape[0] == 0:
+        return 0.0
+    _rank, dropped, _pivot = _detect_rank_deficiency(Xi)
+    if len(dropped):
+        Xi = np.delete(Xi, dropped, axis=1)
+    col_norm = np.linalg.norm(Xi, axis=0)
+    col_norm[col_norm == 0] = 1.0  # defensive: the rank rule drops all-zero columns
+    q, _ = np.linalg.qr(Xi / col_norm)
+    return float(np.max(np.sum(q**2, axis=1)))
+
+
 def valid_periods_for_group(
     base_period: str, anticipation: int, g: Any, time_periods: List, observed_sorted: List
 ) -> List:
@@ -723,7 +752,10 @@ class CallawaySantAnna(
         cross-sectional samples are drawn from the same population in
         each period (stationarity). Uses cross-sectional DRDID
         (Sant'Anna & Zhao 2020, Section 4) with per-observation influence
-        functions.
+        functions. A cell in which a treated or comparison group has a single
+        observation, or an outcome regression fits one of its rows exactly
+        (leverage 1), keeps its point estimate with NaN inference, with a
+        warning (REGISTRY).
     allow_unbalanced_panel : bool, default=False
         When ``True`` and the input panel is unbalanced (some units are not
         observed in every period), route the pooled observations through the
@@ -734,7 +766,9 @@ class CallawaySantAnna(
         (results are byte-identical to the default). When ``False`` (default)
         an unbalanced panel is handled by within-cell differencing and a
         ``UserWarning`` is emitted. ATT matches R bit-for-bit; the SE matches
-        up to the documented CR1 ``sqrt(G/(G-1))`` finite-sample factor.
+        up to the documented CR1 ``sqrt(G/(G-1))`` finite-sample factor,
+        except where the standard error is withheld (a group with a single
+        observation or an exactly fitted outcome regression; REGISTRY).
         ``survey_design=`` combined with this flag raises ``NotImplementedError``.
     epv_threshold : float, default=10
         Events Per Variable threshold for propensity score logit.
@@ -3053,7 +3087,9 @@ class CallawaySantAnna(
                 f"CallawaySantAnna (repeated cross-section): in "
                 f"{len(_single_obs_cells)} ATT(g,t) cell(s) ({_shown}{_more}) a treated "
                 "or comparison group at the base period or at t has a single "
-                "observation, so its sampling variance cannot be estimated. The point "
+                "observation, or an observation that its outcome regression fits "
+                "exactly (leverage 1), so its sampling variance cannot be estimated. "
+                "The point "
                 "estimate is kept; the standard error, t-statistic, p-value and "
                 "confidence interval of the cell and of every aggregate that uses it "
                 "are NaN.",
@@ -4499,6 +4535,22 @@ class CallawaySantAnna(
             if min(regressed) < X_gt.shape[1] + 1:
                 return None, 0.0, n_gt, n_ct, None, None, None, "non_finite_regression"
 
+        # An outcome regression that fits one of its rows exactly (leverage 1, on
+        # the columns the solve keeps: zero residual degrees of freedom, or a
+        # covariate profile only that row has) forces that row's residual to zero,
+        # so its share of the regression's sampling variance drops out of the
+        # influence function. For "dr" this includes the treated-group regressions,
+        # whose residuals carry the treated groups' variance. Handled below like a
+        # single-observation group.
+        exact_fit = False
+        if has_covariates and self.estimation_method in ("reg", "dr"):
+            fitted = [(X_ct, sw_ct), (X_cs, sw_cs)]
+            if self.estimation_method == "dr":
+                fitted += [(X_gt, sw_gt), (X_gs, sw_gs)]
+            exact_fit = any(
+                max_regression_leverage(X, w) >= _HC_LEVERAGE_THRESHOLD for X, w in fitted
+            )
+
         if has_covariates and self.estimation_method == "reg":
             att, se, inf_func_all, idx_all = self._outcome_regression_rc(
                 y_gt,
@@ -4588,14 +4640,15 @@ class CallawaySantAnna(
             "control_inf": inf_func_all[n_treated_combined:],
         }
 
-        # A group (treated/control at the base period or at t) with a single
-        # observation (with positive weight, under a survey design) has an
-        # influence function of exactly 0, since its one observation is its own
-        # mean: its sampling variance drops out of every SE built from the IF.
-        # Keep the point estimate and withhold the inference: a NaN IF makes the
-        # cell's SE and every aggregate over it NaN (REGISTRY, CallawaySantAnna,
-        # repeated cross-sections, single-observation groups).
-        if min(n_pos) < 2:
+        # An observation whose residual is forced to zero leaves its own share of
+        # the variance unidentified: a group (treated/control at the base period or
+        # at t) with a single observation (with positive weight, under a survey
+        # design) is its own mean, and a regression row at leverage 1 is its own
+        # fitted value (``exact_fit`` above). Keep the point estimate and withhold
+        # the inference: a NaN IF makes the cell's SE and every aggregate over it
+        # NaN (REGISTRY, CallawaySantAnna, repeated cross-sections). The rule is
+        # conservative: it does not derive whether the ATT is exposed to that row.
+        if min(n_pos) < 2 or exact_fit:
             inf_func_info["treated_inf"] = np.full(n_treated_combined, np.nan)
             inf_func_info["control_inf"] = np.full(len(control_idx), np.nan)
             inf_func_info["variance_unidentified"] = True

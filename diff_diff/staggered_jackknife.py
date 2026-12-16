@@ -48,7 +48,7 @@ _CELL_KEYS: Tuple[str, ...] = ("effect", "n_treated", "agg_weight", "is_referenc
 _VARIANCE_ONLY_WARNINGS: Tuple[str, ...] = (
     "PSU(s) found",
     "analytical SE paths",
-    "has a single observation, so its sampling variance",
+    "so its sampling variance cannot be estimated",
 )
 
 #: Deletion-unit count above which ``fit()`` warns about the refit cost.
