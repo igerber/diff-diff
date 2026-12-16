@@ -823,10 +823,15 @@ class TestSurveyDeltaInference:
                     df_[f"rep{k}"] = np.where(unit == k, 0.0, 25 / 24)
                     cols.append(f"rep{k}")
                 design = SurveyDesign(weights="pw", replicate_weights=cols, replicate_method="JK1")
+            boots = (0, 49) if design_kind == "psu" else (0,)
             for l_max in (2, None):
-                r, msgs = self._erased_messages(df_, design, l_max, 0)
-                assert msgs == [], (l_max, msgs)
-                assert np.isfinite(r.att)
+                for n_boot in boots:
+                    r, msgs = self._erased_messages(df_, design, l_max, n_boot)
+                    assert msgs == [], (l_max, n_boot, msgs)
+                    # The warning gates on a finite, positive SE, so pin it.
+                    assert np.isfinite(r.att) and np.isfinite(r.se) and r.se > 0
+                    for e in (r.event_study_effects or {}).values():
+                        assert np.isfinite(e["se"]) and e["se"] > 0
 
     def test_erased_share_uses_effective_cell_size(self):
         """3 groups adopting at period 1, 3 at period 3 and one never-treated

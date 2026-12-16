@@ -2370,7 +2370,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 erased=_recentering_erased_mask(
                     baselines, first_switch_idx_arr, switch_direction_arr, eligible_mask_var
                 ),
-                erased_by_design=_erased_by_design,
+                erased_by_design=_erased_by_design if _obs_survey_info is not None else None,
                 cohort_ids=_cohort_ids_var,
                 # Level cell sizes (before any first-differencing).
                 inv_n=_inverse_cell_size(n_eff_mat),
@@ -2871,7 +2871,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             # L_max=None.
             erased_share_out=_did_m_erased_shares if L_max is None else None,
             erased_share_cell_size=n_eff_mat,
-            erased_by_design=_erased_by_design,
+            erased_by_design=_erased_by_design if _obs_survey_info is not None else None,
         )
 
         # Analytical SE for DID_M (survey-aware when survey_design provided)
