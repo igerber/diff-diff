@@ -719,17 +719,34 @@ class TestSurveyDeltaInference:
 
     def test_erased_share_flags_cohort_with_one_replicate_factor(self):
         """Replicate twin: JK1 deleting one design unit per column. When the
-        five controls share a unit, every column scales them alike, their
-        recentered scores cancel inside each replicate estimate, and the
-        fit warns; spread over five units, it stays silent."""
-        for n_ctrl_units, warns in ((1, True), (5, False)):
+        five controls share a unit, every column scales their cells alike,
+        their recentered scores cancel inside each replicate estimate, and
+        the fit warns, also when their rows differ but each cell's
+        weight-averaged factor does not; spread over five units, it stays
+        silent."""
+        for n_ctrl_units, warns, split_rows in (
+            (1, True, False),
+            (5, False, False),
+            (1, True, True),
+        ):
             df_ = self._psu_shock_panel(n_ctrl_units)
+            if split_rows:
+                # Two rows per cell; the controls' copies get factors
+                # +0.25 / -0.25 around the cell's own in one column, so
+                # rows differ but every cell's weighted average (what the
+                # cell's score sees) is unchanged: still erased.
+                df_ = pd.concat([df_, df_], ignore_index=True)
             n_units = 20 + n_ctrl_units
             unit = df_["unit"].to_numpy()
             cols = []
             for k in range(n_units):
                 df_[f"rep{k}"] = np.where(unit == k, 0.0, n_units / (n_units - 1))
                 cols.append(f"rep{k}")
+            if split_rows:
+                ctrl = (df_["group"] >= 100).to_numpy()
+                half = np.arange(len(df_)) < len(df_) // 2
+                df_.loc[ctrl & half, "rep0"] += 0.25
+                df_.loc[ctrl & ~half, "rep0"] -= 0.25
             design = SurveyDesign(weights="pw", replicate_weights=cols, replicate_method="JK1")
             r, msgs = self._erased_messages(df_, design, 2, 0)
             assert np.isfinite(r.se) and r.se > 0

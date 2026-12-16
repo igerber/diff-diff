@@ -45,8 +45,10 @@
   gets the same weight, so a lone control with many rows per cell is
   still caught. Under a survey design a cohort whose rows all share one
   PSU (or one set of replicate factors) counts as erased too, since its
-  recentered scores cancel inside that unit. The share assumes equally
-  variable groups, so a much noisier comparison group can go unflagged.
+  recentered scores sum to zero inside that unit. The share treats groups'
+  cell means as independent and equally variable, so a much noisier
+  comparison group, or shocks shared by the groups of one PSU, can keep it
+  below one half while the variance is still lost.
   Standard errors are unchanged.
 - The `DID_M` zero-variance warning no longer blames singleton cohorts when
   the cohorts have several groups whose contributions are identical, and

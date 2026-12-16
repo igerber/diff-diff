@@ -2292,6 +2292,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             return _cohorts_in_one_design_unit(
                 _obs_survey_info["resolved"],
                 _obs_survey_info["group_ids"],
+                _obs_survey_info["time_ids"],
                 _obs_survey_info["weights"],
                 all_groups,
                 cohort_ids,
@@ -8743,15 +8744,26 @@ def _delta_endpoints_differ(
 
 
 def _design_constant_by_key(
-    resolved: Any, codes: np.ndarray, rows: np.ndarray, w_rows: np.ndarray
+    resolved: Any,
+    codes: np.ndarray,
+    rows: np.ndarray,
+    w_rows: np.ndarray,
+    cell_codes: Optional[np.ndarray] = None,
+    stop_early: bool = False,
 ) -> Optional[np.ndarray]:
     """For each key code ``0..K-1`` of the given rows, whether the survey
     design treats all of that key's rows alike: one PSU, and (replicate
     designs) one factor per variance replicate column
     (``_variance_replicate_columns``; ``w_r / w`` for combined weights).
 
-    None when the design has neither a PSU column nor variance replicate
-    columns, so rows are not grouped into shared design units.
+    With ``cell_codes`` (one code per row, each cell inside one key), the
+    replicate factors are first averaged within each cell with the survey
+    weights, the factor a cell's score sees when the allocator spreads it
+    over the cell's rows by weight, and the cells' averages are compared.
+    ``stop_early`` returns as soon as some key is found to vary (the
+    remaining keys are then left True). None when the design has neither
+    a PSU column nor variance replicate columns, so rows are not grouped
+    into shared design units.
     """
     n_keys = int(codes.max()) + 1 if len(codes) else 0
     psu = getattr(resolved, "psu", None)
@@ -8764,16 +8776,29 @@ def _design_constant_by_key(
         p_rows = np.asarray(psu)[rows]
         n_psu = pd.DataFrame({"k": codes, "p": p_rows}).groupby("k")["p"].nunique()
         constant &= n_psu.reindex(range(n_keys), fill_value=1).to_numpy() <= 1
+        if stop_early and not constant.all():
+            return constant
     if has_reps:
         assert cols is not None
         rep_arr = np.asarray(resolved.replicate_weights, dtype=np.float64)
         combined = bool(getattr(resolved, "combined_weights", True))
+        if cell_codes is not None:
+            cell_w = np.bincount(cell_codes, weights=w_rows)
+            cell_key = np.zeros(len(cell_w), dtype=int)
+            cell_key[cell_codes] = codes
+            key_of = cell_key
+        else:
+            key_of = codes
         block = 32
         for start in range(0, len(cols), block):
             factors = rep_arr[np.ix_(rows, cols[start : start + block])]
             if combined:
                 factors = factors / w_rows[:, None]
-            grouped = pd.DataFrame(factors).groupby(codes)
+            if cell_codes is not None:
+                sums = np.zeros((len(cell_w), factors.shape[1]))
+                np.add.at(sums, cell_codes, factors * w_rows[:, None])
+                factors = sums / cell_w[:, None]
+            grouped = pd.DataFrame(factors).groupby(key_of)
             k_max = grouped.max().reindex(range(n_keys)).to_numpy()
             k_min = grouped.min().reindex(range(n_keys)).to_numpy()
             # Relative to each key's own factor size in each column, so a
@@ -8781,6 +8806,8 @@ def _design_constant_by_key(
             scale = np.maximum(np.abs(k_max), np.abs(k_min))
             varies = np.nan_to_num(k_max - k_min) > 1e-10 * np.nan_to_num(scale)
             constant &= ~varies.any(axis=1)
+            if stop_early and not constant.all():
+                return constant
     return constant
 
 
@@ -8810,13 +8837,14 @@ def _survey_design_splits_groups(
         return False
     rows = np.flatnonzero(pos)
     codes = pd.factorize(np.asarray(group_ids)[pos])[0]
-    constant = _design_constant_by_key(resolved, codes, rows, w[pos])
+    constant = _design_constant_by_key(resolved, codes, rows, w[pos], stop_early=True)
     return constant is not None and not bool(constant.all())
 
 
 def _cohorts_in_one_design_unit(
     resolved: Any,
     group_ids: np.ndarray,
+    time_ids: np.ndarray,
     weights: np.ndarray,
     all_groups: List[Any],
     cohort_ids: np.ndarray,
@@ -8829,7 +8857,9 @@ def _cohorts_in_one_design_unit(
     whole cohort shares one design unit its contributions cancel inside
     that unit's total (and inside every replicate estimate, and under the
     PSU-level multiplier bootstrap), and none of its outcome variance
-    reaches the standard error, as for a cohort of one. ``cohort_ids`` is
+    reaches the standard error, as for a cohort of one. Replicate factors
+    are compared as each cell's survey-weighted average, the factor the
+    cell's score sees. ``cohort_ids`` is
     per group in ``all_groups`` order, -1 outside the variance-eligible
     set. All False when the design has neither PSUs nor replicates.
     """
@@ -8844,7 +8874,10 @@ def _cohorts_in_one_design_unit(
         return flagged
     rows = np.flatnonzero(pos)
     codes, uniques = pd.factorize(row_cohort[pos])
-    constant = _design_constant_by_key(resolved, codes, rows, w[pos])
+    cell_codes = pd.MultiIndex.from_arrays(
+        [np.asarray(group_ids)[pos], np.asarray(time_ids)[pos]]
+    ).factorize()[0]
+    constant = _design_constant_by_key(resolved, codes, rows, w[pos], cell_codes=cell_codes)
     if constant is None:
         return flagged
     return np.isin(cohort_ids, np.asarray(uniques)[constant])
