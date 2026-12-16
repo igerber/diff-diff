@@ -2284,19 +2284,28 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         _erased_spec: Optional[_ErasedShareSpec] = None
         _did_m_erased_shares: Dict[str, float] = {}
 
-        def _erased_by_design(cohort_ids: np.ndarray) -> np.ndarray:
-            """Groups of variance cohorts that share one survey design
-            unit (``_cohorts_in_one_design_unit``); none without a survey."""
+        _design_constancy_cache: Dict[bytes, Optional[Tuple[str, np.ndarray]]] = {}
+
+        def _erased_by_design(
+            cohort_ids: np.ndarray, score_per_period: Optional[np.ndarray]
+        ) -> np.ndarray:
+            """Groups whose cohort's score for one effect lands in a single
+            survey design unit (``_design_erased_groups``); none without a
+            survey."""
             if _obs_survey_info is None:
                 return np.zeros(len(cohort_ids), dtype=bool)
-            return _cohorts_in_one_design_unit(
-                _obs_survey_info["resolved"],
-                _obs_survey_info["group_ids"],
-                _obs_survey_info["time_ids"],
-                _obs_survey_info["weights"],
-                all_groups,
-                cohort_ids,
-            )
+            key = cohort_ids.tobytes()
+            if key not in _design_constancy_cache:
+                _design_constancy_cache[key] = _cohort_design_constancy(
+                    _obs_survey_info["resolved"],
+                    _obs_survey_info["group_ids"],
+                    _obs_survey_info["time_ids"],
+                    _obs_survey_info["weights"],
+                    all_groups,
+                    all_periods,
+                    cohort_ids,
+                )
+            return _design_erased_groups(_design_constancy_cache[key], cohort_ids, score_per_period)
 
         _cb_pre: Optional[Dict[str, Any]] = None
 
@@ -2362,8 +2371,8 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             _erased_spec = _ErasedShareSpec(
                 erased=_recentering_erased_mask(
                     baselines, first_switch_idx_arr, switch_direction_arr, eligible_mask_var
-                )
-                | _erased_by_design(_cohort_ids_var),
+                ),
+                erased_by_design=_erased_by_design,
                 cohort_ids=_cohort_ids_var,
                 # Level cell sizes (before any first-differencing).
                 inv_n=_inverse_cell_size(n_eff_mat),
@@ -6248,6 +6257,9 @@ class _ErasedShareSpec:
     inv_n: np.ndarray
     differenced: bool
     delta_horizons: Set[int]
+    # Per effect: (cohort_ids, per-period score) -> groups whose cohort's
+    # score lands in one survey design unit; None without a survey.
+    erased_by_design: Optional[Callable[[np.ndarray, Optional[np.ndarray]], np.ndarray]] = None
     horizon_shares: Dict[int, float] = field(default_factory=dict)
     delta_share: float = float("nan")
     # Record the contrasts of the positive-weight horizons (survey fits
@@ -6385,6 +6397,16 @@ def _compute_per_group_if_multi_horizon(
 
     results: Dict[int, Tuple[np.ndarray, Optional[np.ndarray]]] = {}
     delta_coef: Optional[np.ndarray] = None
+    # Periods carrying each group's delta score (any positive-weight
+    # horizon), for the design-unit part of the erased mask.
+    delta_carried: Optional[np.ndarray] = None
+
+    def _erased_for(score_per_period: Optional[np.ndarray]) -> np.ndarray:
+        assert erased_share_spec is not None
+        fn = erased_share_spec.erased_by_design
+        if fn is None or erased_share_spec.cohort_ids is None:
+            return erased_share_spec.erased
+        return erased_share_spec.erased | fn(erased_share_spec.cohort_ids, score_per_period)
 
     for l in range(1, L_max + 1):  # noqa: E741
         U_l = np.zeros(n_groups, dtype=float)
@@ -6481,17 +6503,22 @@ def _compute_per_group_if_multi_horizon(
                 _differenced_to_level_coef(coef_l) if erased_share_spec.differenced else coef_l
             )
             erased_share_spec.horizon_shares[l] = _erased_share(
-                level_l, erased_share_spec.erased, erased_share_spec.inv_n
+                level_l, _erased_for(U_per_period_l), erased_share_spec.inv_n
             )
             if l in erased_share_spec.delta_horizons:
                 if delta_coef is None:
                     delta_coef = level_l
                 else:
                     delta_coef += level_l
+                if U_per_period_l is not None:
+                    carried_l = U_per_period_l != 0
+                    delta_carried = (
+                        carried_l if delta_carried is None else (delta_carried | carried_l)
+                    )
 
     if erased_share_spec is not None and delta_coef is not None:
         erased_share_spec.delta_share = _erased_share(
-            delta_coef, erased_share_spec.erased, erased_share_spec.inv_n
+            delta_coef, _erased_for(delta_carried), erased_share_spec.inv_n
         )
 
     return results
@@ -8265,7 +8292,7 @@ def _compute_cohort_recentered_inputs(
     compute_per_period: bool = True,
     erased_share_out: Optional[Dict[str, float]] = None,
     erased_share_cell_size: Optional[np.ndarray] = None,
-    erased_by_design: Optional[Callable[[np.ndarray], np.ndarray]] = None,
+    erased_by_design: Optional[Callable[[np.ndarray, Optional[np.ndarray]], np.ndarray]] = None,
 ) -> Tuple[
     np.ndarray,  # U_centered_overall (n_eligible,)
     int,  # n_groups_for_overall
@@ -8404,23 +8431,6 @@ def _compute_cohort_recentered_inputs(
         compute_per_period=compute_per_period,
         level_coef_out=share_coef,
     )
-    if erased_share_out is not None and share_coef is not None:
-        erased = _recentering_erased_mask(
-            baselines, first_switch_idx, switch_direction, eligible_mask
-        )
-        if erased_by_design is not None:
-            erased |= erased_by_design(
-                _variance_cohort_ids(baselines, first_switch_idx, switch_direction, eligible_mask)
-            )
-        inv_n = _inverse_cell_size(
-            N_mat if erased_share_cell_size is None else erased_share_cell_size
-        )
-        coef_joiners, coef_leavers = share_coef
-        erased_share_out["joiners"] = _erased_share(coef_joiners, erased, inv_n)
-        erased_share_out["leavers"] = _erased_share(coef_leavers, erased, inv_n)
-        coef_joiners += coef_leavers
-        erased_share_out["overall"] = _erased_share(coef_joiners, erased, inv_n)
-        del share_coef, coef_joiners, coef_leavers
     U_joiners_full, U_per_period_joiners_full = _compute_full_per_group_contributions(
         D_mat=D_mat,
         Y_mat=Y_mat,
@@ -8447,6 +8457,35 @@ def _compute_cohort_recentered_inputs(
         side="leavers",
         compute_per_period=compute_per_period,
     )
+
+    if erased_share_out is not None and share_coef is not None:
+        erased = _recentering_erased_mask(
+            baselines, first_switch_idx, switch_direction, eligible_mask
+        )
+        cohort_full = _variance_cohort_ids(
+            baselines, first_switch_idx, switch_direction, eligible_mask
+        )
+
+        def _erased_for(score_per_period: Optional[np.ndarray]) -> np.ndarray:
+            if erased_by_design is None:
+                return erased
+            return erased | erased_by_design(cohort_full, score_per_period)
+
+        inv_n = _inverse_cell_size(
+            N_mat if erased_share_cell_size is None else erased_share_cell_size
+        )
+        coef_joiners, coef_leavers = share_coef
+        erased_share_out["joiners"] = _erased_share(
+            coef_joiners, _erased_for(U_per_period_joiners_full), inv_n
+        )
+        erased_share_out["leavers"] = _erased_share(
+            coef_leavers, _erased_for(U_per_period_leavers_full), inv_n
+        )
+        coef_joiners += coef_leavers
+        erased_share_out["overall"] = _erased_share(
+            coef_joiners, _erased_for(U_per_period_overall_full), inv_n
+        )
+        del share_coef, coef_joiners, coef_leavers
 
     # Restrict to variance-eligible groups (drop singleton-baseline groups)
     U_overall = U_overall_full[eligible_mask]
@@ -8841,46 +8880,91 @@ def _survey_design_splits_groups(
     return constant is not None and not bool(constant.all())
 
 
-def _cohorts_in_one_design_unit(
+def _cohort_design_constancy(
     resolved: Any,
     group_ids: np.ndarray,
     time_ids: np.ndarray,
     weights: np.ndarray,
     all_groups: List[Any],
+    all_periods: List[Any],
     cohort_ids: np.ndarray,
-) -> np.ndarray:
-    """Flag the groups of every variance cohort whose positive-weight rows
-    all sit in one design unit: one PSU, or (replicate designs) one factor
-    per variance replicate column.
+) -> Optional[Tuple[str, np.ndarray]]:
+    """Where each variance cohort sits in the survey design, for
+    ``_design_erased_groups``.
 
     Cohort recentering makes a cohort's scores sum to zero, so when the
-    whole cohort shares one design unit its contributions cancel inside
-    that unit's total (and inside every replicate estimate, and under the
-    PSU-level multiplier bootstrap), and none of its outcome variance
-    reaches the standard error, as for a cohort of one. Replicate factors
-    are compared as each cell's survey-weighted average, the factor the
-    cell's score sees. ``cohort_ids`` is
-    per group in ``all_groups`` order, -1 outside the variance-eligible
-    set. All False when the design has neither PSUs nor replicates.
+    cohort's score lands in a single design unit (one PSU, or one
+    weight-averaged factor per variance replicate column) its
+    contributions cancel inside that unit's total, inside every replicate
+    estimate and under the PSU-level bootstrap, and none of its outcome
+    variance reaches the standard error, as for a cohort of one.
+
+    When no group's rows differ in design (``_survey_design_splits_groups``
+    is False) the variance works on group-level scores, and the result is
+    ``("group", flags)``: per group, whether its whole cohort shares one
+    design unit. Otherwise the cell allocator places the per-period,
+    per-period-recentered scores on cells, and the result is
+    ``("cell", const)`` with ``const[k, t]`` True when cohort ``k``'s
+    positive-weight cells in period ``t`` share one design unit (or there
+    are none). None without PSUs or replicates. ``cohort_ids`` is per
+    group in ``all_groups`` order, -1 outside the variance-eligible set.
     """
-    flagged = np.zeros(len(all_groups), dtype=bool)
     if resolved is None:
-        return flagged
+        return None
     w = np.asarray(weights, dtype=np.float64)
     g_idx = pd.Index(all_groups).get_indexer(np.asarray(group_ids))
     row_cohort = np.where(g_idx >= 0, cohort_ids[np.maximum(g_idx, 0)], -1)
     pos = (w > 0) & (row_cohort >= 0)
-    if not pos.any():
-        return flagged
+    n_cohorts = int(cohort_ids.max()) + 1 if len(cohort_ids) else 0
+    if not pos.any() or n_cohorts == 0:
+        return None
     rows = np.flatnonzero(pos)
-    codes, uniques = pd.factorize(row_cohort[pos])
-    cell_codes = pd.MultiIndex.from_arrays(
-        [np.asarray(group_ids)[pos], np.asarray(time_ids)[pos]]
-    ).factorize()[0]
+    g_pos = np.asarray(group_ids)[pos]
+    t_pos = np.asarray(time_ids)[pos]
+    cell_codes = pd.MultiIndex.from_arrays([g_pos, t_pos]).factorize()[0]
+    if not _survey_design_splits_groups(resolved, group_ids, weights):
+        codes, uniques = pd.factorize(row_cohort[pos])
+        constant = _design_constant_by_key(resolved, codes, rows, w[pos], cell_codes=cell_codes)
+        if constant is None:
+            return None
+        return "group", np.isin(cohort_ids, np.asarray(uniques)[constant])
+    t_idx = pd.Index(all_periods).get_indexer(t_pos)
+    n_periods = len(all_periods)
+    keys = row_cohort[pos] * n_periods + t_idx
+    codes, uniques = pd.factorize(keys)
     constant = _design_constant_by_key(resolved, codes, rows, w[pos], cell_codes=cell_codes)
     if constant is None:
+        return None
+    const = np.ones(n_cohorts * n_periods, dtype=bool)
+    const[np.asarray(uniques)] = constant
+    return "cell", const.reshape(n_cohorts, n_periods)
+
+
+def _design_erased_groups(
+    constancy: Optional[Tuple[str, np.ndarray]],
+    cohort_ids: np.ndarray,
+    score_per_period: Optional[np.ndarray],
+) -> np.ndarray:
+    """Groups whose cohort's score for one effect lands in a single design
+    unit (``_cohort_design_constancy``). In the cell regime only the
+    periods where some member of the cohort carries that effect's
+    per-period score (``score_per_period``, groups x periods, before
+    recentering) are compared, since recentering only moves score within
+    those periods."""
+    flagged = np.zeros(len(cohort_ids), dtype=bool)
+    if constancy is None:
         return flagged
-    return np.isin(cohort_ids, np.asarray(uniques)[constant])
+    mode, arr = constancy
+    if mode == "group":
+        return arr.copy()
+    if score_per_period is None:
+        return flagged
+    elig = cohort_ids >= 0
+    carried = np.zeros(arr.shape, dtype=bool)
+    np.logical_or.at(carried, cohort_ids[elig], score_per_period[elig] != 0)
+    ok = (arr | ~carried).all(axis=1)
+    flagged[elig] = ok[cohort_ids[elig]]
+    return flagged
 
 
 def _strata_psu_vary_within_group(

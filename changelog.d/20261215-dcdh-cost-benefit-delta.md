@@ -43,9 +43,10 @@
   `1 / N` (`N` the cell's row count, or with survey weights its Kish
   effective size), and a shock shared by a cell's rows, where every cell
   gets the same weight, so a lone control with many rows per cell is
-  still caught. Under a survey design a cohort whose rows all share one
-  PSU (or one set of replicate factors) counts as erased too, since its
-  recentered scores sum to zero inside that unit. The share treats groups'
+  still caught. Under a survey design a cohort whose score for an effect
+  lands in one PSU (or one set of weight-averaged replicate factors)
+  counts as erased too, since its recentered scores sum to zero inside
+  that unit; only the periods that carry the effect's score are compared. The share treats groups'
   cell means as independent and equally variable, so a much noisier
   comparison group, or shocks shared by the groups of one PSU, can keep it
   below one half while the variance is still lost.

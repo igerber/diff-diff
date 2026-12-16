@@ -755,6 +755,43 @@ class TestSurveyDeltaInference:
             else:
                 assert msgs == []
 
+    @pytest.mark.parametrize("design_kind", ["psu", "jk1"])
+    def test_erased_share_one_unit_check_uses_score_periods(self, design_kind):
+        """An untreated period 0 is prepended and one control's period-0 row
+        moved into an adopter's design unit. That period carries no score
+        (placebo=False), and recentering moves score only within the
+        periods that do, so the controls' score still cancels in their own
+        unit and the fit warns. Moving a control's period-3 row instead
+        splits the cohort's score for horizon 2 and delta (period 3 is
+        their outcome period) but not for horizon 1, whose score sits in
+        period 2: only horizon 1 is listed."""
+
+        def panel(moved_period):
+            base = self._psu_shock_panel(1)
+            pre = base[base["period"] == 0].copy()
+            pre["outcome"] = np.random.default_rng(9).standard_normal(len(pre))
+            df_ = pd.concat([pre, base.assign(period=base["period"] + 1)], ignore_index=True)
+            df_.loc[(df_["group"] == 100) & (df_["period"] == moved_period), "unit"] = 0
+            if design_kind == "psu":
+                return df_, SurveyDesign(weights="pw", psu="unit")
+            unit = df_["unit"].to_numpy()
+            cols = []
+            for k in range(21):
+                df_[f"rep{k}"] = np.where(unit == k, 0.0, 21 / 20)
+                cols.append(f"rep{k}")
+            return df_, SurveyDesign(weights="pw", replicate_weights=cols, replicate_method="JK1")
+
+        df_, design = panel(0)
+        for l_max, label in ((2, "cost-benefit delta (about 95%)"), (None, "DID_M (about 95%)")):
+            r, msgs = self._erased_messages(df_, design, l_max, 0)
+            assert len(msgs) == 1 and label in msgs[0], (l_max, msgs)
+            assert np.isfinite(r.se) and r.se > 0
+        df_, design = panel(3)
+        r, msgs = self._erased_messages(df_, design, 2, 0)
+        assert len(msgs) == 1 and "horizon 1 (about 95%)" in msgs[0], msgs
+        assert "horizon 2" not in msgs[0] and "cost-benefit delta" not in msgs[0]
+        assert np.isfinite(r.se) and r.se > 0
+
     def test_erased_share_uses_effective_cell_size(self):
         """3 groups adopting at period 1, 3 at period 3 and one never-treated
         control over periods 0-4, every cell holding 150 rows. Adopters'
