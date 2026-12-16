@@ -8583,10 +8583,10 @@ def _variance_replicate_columns(resolved: Any) -> Optional[np.ndarray]:
     """Indices of the replicate columns that can move the replicate
     variance; None for non-replicate designs.
 
-    Mirrors ``compute_replicate_if_variance``: a column enters through its
-    own scale (``replicate_scale`` times its ``replicate_rscales`` entry,
-    or its JK1 / JKn stratum factor ``(n_h - 1) / n_h``; BRR, Fay and SDR
-    scale every column) or, when ``mse`` is False, through the center
+    Mirrors ``compute_replicate_if_variance``: a column enters through a
+    positive own scale (its ``replicate_rscales`` entry, or its JK1 / JKn
+    stratum factor ``(n_h - 1) / n_h``; BRR, Fay and SDR scale every
+    column) or, when ``mse`` is False, through the center
     (the columns with positive explicit rscale, else all columns). When no
     column has a positive scale the variance is zero and none is returned.
     """
@@ -8597,10 +8597,9 @@ def _variance_replicate_columns(resolved: Any) -> Optional[np.ndarray]:
     method = getattr(resolved, "replicate_method", None)
     rscales = getattr(resolved, "replicate_rscales", None)
     # Which columns have a positive scale, decided without multiplying
-    # scale magnitudes (a tiny or huge product can underflow or overflow).
+    # scale magnitudes (a tiny or huge product can underflow or overflow);
+    # SurveyDesign guarantees a positive replicate_scale.
     if method in ("JK1", "JKn"):
-        base = getattr(resolved, "replicate_scale", None)
-        base_positive = base is None or float(base) > 0
         if rscales is not None:
             active = np.asarray(rscales, dtype=np.float64) > 0
         elif method == "JKn":
@@ -8609,7 +8608,6 @@ def _variance_replicate_columns(resolved: Any) -> Optional[np.ndarray]:
             active = counts[inv] > 1
         else:
             active = np.full(n_rep, n_rep > 1)
-        active = active & base_positive
     else:
         active = np.ones(n_rep, dtype=bool)
     if not active.any():

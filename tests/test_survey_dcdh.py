@@ -955,7 +955,7 @@ class TestSurveyDeltaInference:
                 {
                     "replicate_method": "JKn",
                     "replicate_strata": [0] * 4 + [1, 1],
-                    "replicate_scale": 1e300,
+                    "replicate_scale": 1e308,
                 },
                 True,
             ),
@@ -984,7 +984,8 @@ class TestSurveyDeltaInference:
         design = SurveyDesign(
             weights="pw", replicate_weights=[f"rep{r}" for r in range(R)], **design_kw
         )
-        with warnings.catch_warnings(record=True) as caught:
+        # A huge scale must not overflow in the column selection.
+        with warnings.catch_warnings(record=True) as caught, np.errstate(over="raise"):
             warnings.simplefilter("always")
             r = ChaisemartinDHaultfoeuille(placebo=False, seed=1).fit(
                 df_,
