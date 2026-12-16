@@ -3496,7 +3496,9 @@ class TestMonitoring:
             outcome["entries"] = len(inner)
 
         def finalizer(_ref):
-            thread = threading.Thread(target=worker)
+            # An empty context: a thread inherits this one where context
+            # inheritance is on (free-threaded builds), and nested ledgers raise.
+            thread = threading.Thread(target=contextvars.Context().run, args=(worker,))
             thread.start()
             thread.join(timeout=10)
             outcome["joined"] = not thread.is_alive()
