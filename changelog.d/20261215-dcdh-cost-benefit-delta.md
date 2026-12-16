@@ -90,7 +90,8 @@
     the finite-population correction), the delta's inference is NaN
     without that warning.
 - The survey split-group delta warning now checks the outcome and
-  baseline cells of the delta's contrasts: a split confined to the shared
+  baseline cells of the delta's contrasts, including cells a group reaches
+  through its variance cohort's recentering: a split confined to the shared
   baseline period now warns (the SE misplaces that period's design
   variance), while a group dropped by the multi-switch filter, alone in its
   cohort, or never used by a positive-weight horizon no longer triggers

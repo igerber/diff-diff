@@ -2343,6 +2343,9 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 erased=_recentering_erased_mask(
                     baselines, first_switch_idx_arr, switch_direction_arr, eligible_mask_var
                 ),
+                cohort_ids=_variance_cohort_ids(
+                    baselines, first_switch_idx_arr, switch_direction_arr, eligible_mask_var
+                ),
                 # Level cell sizes (before any first-differencing).
                 inv_n=_inverse_cell_size(n_eff_mat),
                 differenced=_is_trends_linear,
@@ -6116,6 +6119,24 @@ def _recentering_erased_mask(
     )
 
 
+def _variance_cohort_ids(
+    baselines: np.ndarray,
+    first_switch_idx: np.ndarray,
+    switch_direction: np.ndarray,
+    eligible_mask: np.ndarray,
+) -> np.ndarray:
+    """``(D_{g,1}, F_g, S_g)`` cohort index of each variance-eligible group;
+    -1 for groups outside the variance-eligible set."""
+    ids = np.full(len(baselines), -1, dtype=int)
+    seen: Dict[Tuple[float, int, int], int] = {}
+    for g in range(len(baselines)):
+        if not eligible_mask[g]:
+            continue
+        key = (float(baselines[g]), int(first_switch_idx[g]), int(switch_direction[g]))
+        ids[g] = seen.setdefault(key, len(seen))
+    return ids
+
+
 def _differenced_to_level_coef(coef: np.ndarray) -> np.ndarray:
     """
     Map coefficients on first-differenced cells to coefficients on levels.
@@ -6197,6 +6218,9 @@ class _ErasedShareSpec:
     # outcome or a baseline, before contributions net out (bool, n_groups x
     # n_periods); None when delta has no positive weight.
     delta_cells: Optional[np.ndarray] = None
+    # Variance cohort of each group (-1 outside the variance-eligible set);
+    # recentering spreads a cohort's cells to all of its members.
+    cohort_ids: Optional[np.ndarray] = None
     # Test hook: when a dict, the raw per-horizon coefficient arrays
     # (before the level mapping) are kept here.
     coef_out: Optional[Dict[int, np.ndarray]] = None
@@ -8553,17 +8577,26 @@ def _delta_score_rows(
     A row qualifies when its cell is the outcome or the baseline of some
     contrast of a positive-weight horizon (``spec.delta_cells``, recorded
     before contributions net out, since the survey allocator moves each
-    baseline term onto its outcome cell) and its group's cohort-recentered
-    score is not identically zero (``spec.erased``). None (no restriction)
-    when the cells are unknown.
+    baseline term onto its outcome cell), widened to every cell any member
+    of its variance cohort uses (recentering subtracts the cohort mean),
+    and its group's cohort-recentered score is not identically zero
+    (``spec.erased``). None (no restriction) when the cells are unknown.
     """
     if spec is None or spec.delta_cells is None:
         return None
+    cells = spec.delta_cells
+    if spec.cohort_ids is not None:
+        # Cohort recentering subtracts the cohort's mean score, which puts
+        # mass on every member at the cells any member uses.
+        cells = cells.copy()
+        for k in np.unique(spec.cohort_ids[spec.cohort_ids >= 0]):
+            members = spec.cohort_ids == k
+            cells[members] = cells[members].any(axis=0)
     g_idx = pd.Index(all_groups).get_indexer(np.asarray(group_ids))
     t_idx = pd.Index(all_periods).get_indexer(np.asarray(time_ids))
     known = (g_idx >= 0) & (t_idx >= 0)
     used = np.zeros(len(g_idx), dtype=bool)
-    used[known] = spec.delta_cells[g_idx[known], t_idx[known]] & ~spec.erased[g_idx[known]]
+    used[known] = cells[g_idx[known], t_idx[known]] & ~spec.erased[g_idx[known]]
     return used
 
 
