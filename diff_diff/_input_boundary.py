@@ -354,6 +354,17 @@ def _encoded_arrow_to_float64(column: pd.Series, *, owner: str, name: Hashable) 
     Arrow's kernels and converted like a plain Arrow column. A nested encoding
     or an extension value type is refused with a hint to decode it first.
     """
+    plain = _decode_encoded_arrow(column, owner=owner, name=name)
+    return _outcome_to_float64(plain, owner=owner, name=name)
+
+
+def _decode_encoded_arrow(column: pd.Series, *, owner: str, name: Hashable) -> pd.Series:
+    """One level of run-end or dictionary encoding, decoded to its plain Arrow type.
+
+    The value type must be a plain integer, floating or boolean type (IC-02);
+    anything else raises ``TypeError``. The values are not converted, so the
+    caller can take rows first and check exactness on the rows it keeps.
+    """
     import pyarrow as pa
     import pyarrow.compute as pc
 
@@ -386,8 +397,7 @@ def _encoded_arrow_to_float64(column: pd.Series, *, owner: str, name: Hashable) 
         decoded = pa.chunked_array(chunks, type=value_type)
     except (pa.ArrowNotImplementedError, pa.ArrowInvalid, pa.ArrowTypeError):
         raise TypeError(_dtype_message(owner, name, dtype, decode_first)) from None
-    plain = pd.Series(pd.arrays.ArrowExtensionArray(decoded), index=column.index)
-    return _outcome_to_float64(plain, owner=owner, name=name)
+    return pd.Series(pd.arrays.ArrowExtensionArray(decoded), index=column.index, name=column.name)
 
 
 _ARROW_UNSUPPORTED = (

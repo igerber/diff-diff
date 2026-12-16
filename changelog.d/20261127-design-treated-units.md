@@ -34,7 +34,7 @@
     random-units draws than the check needs (81 at `alpha=0.05`), and an
     estimator that clusters on a column other than `unit`.
   - Not yet supported with declared units (`NotImplementedError`): several
-    adoption periods and `lock()`.
+    adoption periods.
 
 ### Behavioral Changes
 - **`diagnose_design(resample_units=...)` defaults to `None`** (was `True`).

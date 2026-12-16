@@ -1560,3 +1560,380 @@ class TestLowestDose:
             assert np.all(
                 (rate >= lo_band) & (rate <= 0.995)
             ), f"{'boot' if use_boot else 'analytic'} coverage {rate} off nominal"
+
+
+# =============================================================================
+# Survey-weighted analytical standard errors (once-weighted influence function)
+# =============================================================================
+#
+# The per-unit influence functions already carry the survey weights, so the
+# design-based variance must be taken of them as they are. These oracles are
+# independent numpy re-derivations: a once-weighted 2x2 linearization, a
+# stratified-PSU variance with FPC, a JK1 replicate variance, and (for the
+# B-spline path) a weighted cubic regression.
+
+
+def _once_weighted_2x2_if(dy, w, treated, level_mask=None):
+    """Per-unit IF of the weighted 2x2 DiD: treated w(dY - m1)/W1, control
+    -w(dY - m0)/W0. ``level_mask`` restricts the treated side to one level."""
+    t_mask = treated if level_mask is None else (treated & level_mask)
+    c_mask = ~treated
+    W1, W0 = w[t_mask].sum(), w[c_mask].sum()
+    m1 = np.sum(w[t_mask] * dy[t_mask]) / W1
+    m0 = np.sum(w[c_mask] * dy[c_mask]) / W0
+    psi = np.zeros(len(dy))
+    psi[t_mask] = w[t_mask] * (dy[t_mask] - m1) / W1
+    psi[c_mask] = -w[c_mask] * (dy[c_mask] - m0) / W0
+    return psi, m1 - m0
+
+
+def _design_var(psi, strata=None, psu=None, fpc=None):
+    """Stratified-PSU variance: (1 - f_h) n_h/(n_h - 1) sum_j (psi_hj - mean_h)^2."""
+    n = len(psi)
+    strata = np.zeros(n, dtype=int) if strata is None else np.asarray(strata)
+    psu = np.arange(n) if psu is None else np.asarray(psu)
+    total = 0.0
+    for h in np.unique(strata):
+        m = strata == h
+        ids, inv = np.unique(psu[m], return_inverse=True)
+        psu_sums = np.bincount(inv, weights=psi[m])
+        n_h = len(ids)
+        f_h = 0.0 if fpc is None else n_h / float(np.asarray(fpc)[m][0])
+        total += (1.0 - f_h) * n_h / (n_h - 1) * np.sum((psu_sums - psu_sums.mean()) ** 2)
+    return total
+
+
+def _jk1_var(psi, rep_w, full_w):
+    """JK1 on the IF: theta_r = sum (w_r / w) psi, V = (R-1)/R sum (theta_r - mean)^2."""
+    R = rep_w.shape[1]
+    theta = (rep_w / full_w[:, None] * psi[:, None]).sum(axis=0)
+    return (R - 1) / R * np.sum((theta - theta.mean()) ** 2)
+
+
+def _jk1_columns(full_w, groups):
+    """Delete-one-group JK1 replicate weights (combined: scaled full weights)."""
+    labels = np.unique(groups)
+    R = len(labels)
+    cols = np.zeros((len(full_w), R))
+    for r, g in enumerate(labels):
+        cols[:, r] = np.where(groups == g, 0.0, full_w * R / (R - 1))
+    return cols
+
+
+def _two_period(seed, w_rule, n_t=100, n_c=20, dose="one", noise=None):
+    """Two-period panel: units 0..n_t-1 treated at period 2, the rest never treated.
+
+    ``dose``: "one" (1.0), "two_levels" ({1, 2}), "two" (2.0) or "uniform"
+    (Uniform(0.5, 2), effect 1 + d^2). ``noise``: per-unit noise sd (array) or None.
+    """
+    rng = np.random.default_rng(seed)
+    n = n_t + n_c
+    units = np.arange(n)
+    treated = units < n_t
+    if dose == "one":
+        d = np.where(treated, 1.0, 0.0)
+    elif dose == "two_levels":
+        d = np.where(treated, np.where(units % 2 == 0, 1.0, 2.0), 0.0)
+    elif dose == "two":
+        d = np.where(treated, 2.0, 0.0)
+    else:
+        d = np.where(treated, rng.uniform(0.5, 2.0, n), 0.0)
+    effect = np.where(treated, 1.0 + d**2 if dose == "uniform" else 1.5 * d, 0.0)
+    sd = np.ones(n) if noise is None else np.asarray(noise, dtype=float)
+    a = rng.normal(0, 1, n)
+    y1 = a + rng.normal(0, 1, n) * sd
+    y2 = a + 0.5 + effect + rng.normal(0, 1, n) * sd
+    w = np.array([w_rule(u) for u in units], dtype=float)
+    rows = []
+    for u in units:
+        ft = 2 if treated[u] else 0
+        rows.append(dict(unit=u, period=1, outcome=y1[u], first_treat=ft, dose=d[u], w=w[u]))
+        rows.append(dict(unit=u, period=2, outcome=y2[u], first_treat=ft, dose=d[u], w=w[u]))
+    df = pd.DataFrame(rows)
+    return df, y2 - y1, w, treated, d
+
+
+def _cdid_fit(df, survey_design, **est_kw):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return ContinuousDiD(**est_kw).fit(
+            df,
+            outcome="outcome",
+            unit="unit",
+            time="period",
+            first_treat="first_treat",
+            dose="dose",
+            survey_design=survey_design,
+        )
+
+
+def _w_unequal(u):
+    return 10.0 if u % 5 == 0 else 1.0
+
+
+def _es_panel(seed=5):
+    """One cohort (first_treat=4) of 10 units, 6 never-treated, periods 1-6."""
+    rng = np.random.default_rng(seed)
+    rows = []
+    w = np.array([1.2 if u % 2 == 0 else 0.8 for u in range(10)] + [0.5, 1.5] * 3)
+    y = np.zeros((16, 7))
+    for u in range(16):
+        a = rng.normal()
+        for t in range(1, 7):
+            eff = (1.0 + 0.3 * (t - 4)) if (u < 10 and t >= 4) else 0.0
+            y[u, t] = a + 0.2 * t + eff + rng.normal()
+            rows.append(
+                dict(
+                    unit=u,
+                    period=t,
+                    outcome=y[u, t],
+                    first_treat=4 if u < 10 else 0,
+                    dose=1.0 if u < 10 else 0.0,
+                    w=w[u],
+                )
+            )
+    return pd.DataFrame(rows), y, w, np.arange(16) < 10
+
+
+class TestSurveyAnalyticalSE:
+    """Survey-weighted analytical SEs equal the design-based variance of the
+    once-weighted influence function (the weights are not applied twice)."""
+
+    RTOL = 1e-10
+
+    def _sd(self, **kw):
+        from diff_diff import SurveyDesign
+
+        return SurveyDesign(**kw)
+
+    def test_unequal_pweights_overall_att_discrete_and_continuous(self):
+        for dose in ("one", "uniform"):
+            df, dy, w, tr, _ = _two_period(11, _w_unequal, dose=dose)
+            res = _cdid_fit(
+                df,
+                self._sd(weights="w"),
+                treatment_type="discrete" if dose == "one" else "continuous",
+            )
+            psi, att = _once_weighted_2x2_if(dy, w, tr)
+            np.testing.assert_allclose(res.att, att, rtol=self.RTOL)
+            np.testing.assert_allclose(res.se, np.sqrt(_design_var(psi)), rtol=self.RTOL)
+
+    def test_two_level_att_d(self):
+        df, dy, w, tr, d = _two_period(12, _w_unequal, dose="two_levels")
+        res = _cdid_fit(df, self._sd(weights="w"), treatment_type="discrete")
+        curve = res.dose_response_att
+        for j, level in enumerate(curve.dose_grid):
+            psi, att = _once_weighted_2x2_if(dy, w, tr, level_mask=(d == level))
+            np.testing.assert_allclose(curve.effects[j], att, rtol=self.RTOL)
+            np.testing.assert_allclose(curve.se[j], np.sqrt(_design_var(psi)), rtol=self.RTOL)
+
+    def test_single_level_acrt(self):
+        df, dy, w, tr, _ = _two_period(13, _w_unequal, dose="two")
+        res = _cdid_fit(df, self._sd(weights="w"), treatment_type="discrete")
+        psi, att = _once_weighted_2x2_if(dy, w, tr)
+        se = np.sqrt(_design_var(psi))
+        np.testing.assert_allclose(res.overall_acrt, att / 2, rtol=self.RTOL)
+        np.testing.assert_allclose(res.overall_acrt_se, se / 2, rtol=self.RTOL)
+        np.testing.assert_allclose(res.dose_response_acrt.se[0], se / 2, rtol=self.RTOL)
+
+    def test_strata_psu_fpc(self):
+        df, dy, w, tr, _ = _two_period(14, _w_unequal)
+        units = df["unit"].to_numpy()
+        df["psu"] = units // 2
+        df["strata"] = (units // 2) % 2
+        n_psu = 30  # 60 PSUs in all, 30 per stratum; population 50 per stratum
+        df["fpc"] = 50.0
+        res = _cdid_fit(
+            df,
+            self._sd(weights="w", strata="strata", psu="psu", fpc="fpc"),
+            treatment_type="discrete",
+        )
+        u = np.arange(len(dy))
+        psi, _ = _once_weighted_2x2_if(dy, w, tr)
+        v = _design_var(psi, strata=(u // 2) % 2, psu=u // 2, fpc=np.full(len(u), 50.0))
+        assert len(np.unique(u // 2)) == 2 * n_psu
+        np.testing.assert_allclose(res.se, np.sqrt(v), rtol=self.RTOL)
+
+    def test_jk1_overall_and_att_d(self):
+        df, dy, w, tr, _ = _two_period(15, _w_unequal)
+        groups = np.arange(len(dy)) // 10  # 12 groups of 10 units
+        cols = _jk1_columns(w, groups)
+        names = [f"rw{r}" for r in range(cols.shape[1])]
+        for r, nm in enumerate(names):
+            df[nm] = df["unit"].map(dict(enumerate(cols[:, r])))
+        res = _cdid_fit(
+            df,
+            self._sd(weights="w", replicate_weights=names, replicate_method="JK1"),
+            treatment_type="discrete",
+        )
+        psi, _ = _once_weighted_2x2_if(dy, w, tr)
+        se = np.sqrt(_jk1_var(psi, cols, w))
+        np.testing.assert_allclose(res.se, se, rtol=self.RTOL)
+        np.testing.assert_allclose(res.dose_response_att.se[0], se, rtol=self.RTOL)
+
+    def test_small_residual_heavy_weights(self):
+        n = 120
+        noise = np.array([0.1 if u % 5 == 0 else 1.0 for u in range(n)])
+        df, dy, w, tr, _ = _two_period(16, lambda u: 2.5 if u % 5 == 0 else 0.625, noise=noise)
+        res = _cdid_fit(df, self._sd(weights="w"), treatment_type="discrete")
+        psi, _ = _once_weighted_2x2_if(dy, w, tr)
+        np.testing.assert_allclose(res.se, np.sqrt(_design_var(psi)), rtol=self.RTOL)
+
+    @staticmethod
+    def _se_vector(res):
+        return np.concatenate(
+            [
+                [res.se, res.overall_acrt_se],
+                np.asarray(res.dose_response_att.se, dtype=float),
+                np.asarray(res.dose_response_acrt.se, dtype=float),
+            ]
+        )
+
+    @pytest.mark.parametrize("dose", ["one", "uniform"])
+    def test_scale_invariance_jk1(self, dose):
+        """Doubling the full-sample and replicate weights leaves every ``w_r / w``
+        ratio unchanged, so the replicate SEs must not move (before the fix the
+        extra weight factor doubled them). Equal frequency weights are not used
+        here: under a survey design the library's Taylor linearization treats
+        them like probability weights rather than as expanded copies (tracked)."""
+        kw = dict(treatment_type="discrete") if dose == "one" else {}
+        if dose == "uniform":
+            kw["dvals"] = np.linspace(0.7, 1.8, 5)
+        df, dy, w, tr, _ = _two_period(17, lambda u: 1.0, dose=dose)
+        groups = np.arange(len(dy)) // 10
+        cols = _jk1_columns(np.ones(len(dy)), groups)
+        names = [f"rw{r}" for r in range(cols.shape[1])]
+        dfj, dfj2 = df.copy(), df.copy()
+        dfj2["w"] = 2.0
+        for r, nm in enumerate(names):
+            dfj[nm] = dfj["unit"].map(dict(enumerate(cols[:, r])))
+            dfj2[nm] = dfj2["unit"].map(dict(enumerate(2.0 * cols[:, r])))
+        sd_kw = dict(weights="w", replicate_weights=names, replicate_method="JK1")
+        jb = _cdid_fit(dfj, self._sd(**sd_kw), **kw)
+        jd = _cdid_fit(dfj2, self._sd(**sd_kw), **kw)
+        np.testing.assert_allclose(self._se_vector(jd), self._se_vector(jb), rtol=self.RTOL)
+        v = self._se_vector(jb)
+        assert np.all(np.isfinite(v)) and np.all(v > 0)
+
+    def test_bspline_matches_weighted_cubic_regression(self):
+        dvals = np.linspace(0.7, 1.8, 5)
+        df, dy, w, tr, d = _two_period(18, _w_unequal, dose="uniform")
+        res = _cdid_fit(df, self._sd(weights="w"), degree=3, num_knots=0, dvals=dvals)
+        c = ~tr
+        W0 = w[c].sum()
+        mu0 = np.sum(w[c] * dy[c]) / W0
+        dt, wt = d[tr], w[tr]
+        X = np.column_stack([np.ones_like(dt), dt, dt**2, dt**3])
+        XtWX_inv = np.linalg.inv(X.T @ (X * wt[:, None]))
+        beta = XtWX_inv @ (X.T @ (wt * (dy[tr] - mu0)))
+        e = dy[tr] - mu0 - X @ beta
+        for j, dv in enumerate(dvals):
+            x = np.array([1.0, dv, dv**2, dv**3])
+            xp = np.array([0.0, 1.0, 2 * dv, 3 * dv**2])
+            np.testing.assert_allclose(res.dose_response_att.effects[j], x @ beta, rtol=1e-8)
+            np.testing.assert_allclose(res.dose_response_acrt.effects[j], xp @ beta, rtol=1e-8)
+            for vec, curve, has_control in (
+                (x, res.dose_response_att, True),
+                (xp, res.dose_response_acrt, False),
+            ):
+                psi = np.zeros(len(dy))
+                psi[tr] = (vec @ XtWX_inv @ X.T) * wt * e
+                if has_control:
+                    psi[c] = -w[c] * (dy[c] - mu0) / W0
+                np.testing.assert_allclose(curve.se[j], np.sqrt(_design_var(psi)), rtol=1e-8)
+
+    def test_aweight_unchanged(self):
+        df, dy, w, tr, _ = _two_period(19, _w_unequal)
+        res = _cdid_fit(df, self._sd(weights="w", weight_type="aweight"), treatment_type="discrete")
+        psi, _ = _once_weighted_2x2_if(dy, w, tr)
+        np.testing.assert_allclose(res.se, np.sqrt(_design_var(psi)), rtol=self.RTOL)
+
+    @staticmethod
+    def _all_inference(res, es):
+        out = [
+            dict(se=res.se, t_stat=res.t_stat, p_value=res.p_value, conf_int=res.conf_int),
+            dict(
+                se=res.overall_acrt_se,
+                t_stat=res.overall_acrt_t_stat,
+                p_value=res.overall_acrt_p_value,
+                conf_int=res.overall_acrt_conf_int,
+            ),
+        ]
+        for curve in (res.dose_response_att, res.dose_response_acrt):
+            frame = curve.to_dataframe()
+            for _, row in frame.iterrows():
+                out.append(
+                    dict(
+                        se=row["se"],
+                        t_stat=row["t_stat"],
+                        p_value=row["p_value"],
+                        conf_int=(row["conf_int_lower"], row["conf_int_upper"]),
+                    )
+                )
+        ref = np.asarray(es.is_reference, dtype=bool)
+        for i in range(len(ref)):
+            if not ref[i]:
+                out.append(
+                    dict(
+                        se=es.se[i],
+                        t_stat=es.t_stat[i],
+                        p_value=es.p_value[i],
+                        conf_int=(es.conf_int_lower[i], es.conf_int_upper[i]),
+                    )
+                )
+        return out
+
+    def _es_fit(self, df, sd):
+        res = _cdid_fit(df, sd, treatment_type="discrete", base_period="universal")
+        return res, res.aggregate("event_study")
+
+    def test_census_fpc_zero_se_and_nan_inference(self):
+        from tests.conftest import assert_nan_inference
+
+        df, *_ = _es_panel()
+        units = df["unit"].to_numpy()
+        df["psu"] = units // 2
+        df["strata"] = (units // 2) % 2
+        df["fpc"] = 4.0  # every stratum holds all 4 of its PSUs
+        res, es = self._es_fit(df, self._sd(weights="w", strata="strata", psu="psu", fpc="fpc"))
+        fields = self._all_inference(res, es)
+        assert len(fields) > 4
+        for f in fields:
+            assert f["se"] == 0.0, f
+            assert_nan_inference(f)
+
+    def test_unidentified_variance_is_nan(self):
+        from tests.conftest import assert_nan_inference
+
+        df, *_ = _es_panel()
+        df["psu"] = df["unit"]
+        df["strata"] = df["unit"]  # one PSU per stratum, all removed
+        res, es = self._es_fit(
+            df, self._sd(weights="w", strata="strata", psu="psu", lonely_psu="remove")
+        )
+        fields = self._all_inference(res, es)
+        assert len(fields) > 4
+        for f in fields:
+            assert np.isnan(f["se"]), f
+            assert_nan_inference(f)
+
+    @pytest.mark.parametrize("design", ["tsl", "jk1"])
+    def test_event_study_leads_and_lags(self, design):
+        df, y, w, tr = _es_panel()
+        if design == "tsl":
+            sd = self._sd(weights="w")
+            rep = None
+        else:
+            rep = _jk1_columns(w, np.arange(16) % 4)
+            names = [f"rw{r}" for r in range(4)]
+            for r, nm in enumerate(names):
+                df[nm] = df["unit"].map(dict(enumerate(rep[:, r])))
+            sd = self._sd(weights="w", replicate_weights=names, replicate_method="JK1")
+        _, es = self._es_fit(df, sd)
+        labels = list(es.event_time)
+        for e in (-3, -2, 0, 1, 2):
+            i = labels.index(e)
+            psi, att = _once_weighted_2x2_if(y[:, 4 + e] - y[:, 3], w, tr)
+            v = _design_var(psi) if rep is None else _jk1_var(psi, rep, w)
+            np.testing.assert_allclose(es.att[i], att, rtol=self.RTOL)
+            np.testing.assert_allclose(es.se[i], np.sqrt(v), rtol=self.RTOL)

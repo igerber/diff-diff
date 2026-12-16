@@ -1,5 +1,5 @@
 """
-Heterogeneous Adoption Difference-in-Differences (HAD) estimator (Phase 2a).
+Heterogeneous Adoption Difference-in-Differences (HAD) estimator.
 
 Implements the de Chaisemartin, Ciccia, D'Haultfoeuille, and Knau (2026)
 Weighted-Average-Slope (WAS) estimator with three design-dispatch paths.
@@ -38,17 +38,16 @@ family) or the Wald-IV ratio (mass-point), then route inference through
    error via the structural-residual 2SLS sandwich
    (see ``_fit_mass_point_2sls``).
 
-Phase 2a ships the single-period WAS estimator (the two-period "overall"
-mode). Phase 2b adds the multi-period event-study extension (paper
-Appendix B.2) - the "event_study" mode, selected automatically from the
-panel shape (rows M-027/M-139): per-horizon WAS estimates with pointwise
-CIs, including pre-period placebos, reusing the three Phase 2a design
+Two modes are selected automatically from the panel shape. The "overall"
+mode (two periods) estimates the single-period WAS. The "event_study" mode
+(multi-period panels; paper Appendix B.2) gives per-horizon WAS estimates
+with pointwise CIs, including pre-period placebos, reusing the three design
 paths on per-horizon first differences anchored at ``Y_{g, F-1}``.
 Staggered-timing panels are auto-filtered to the last-treatment cohort
 per paper Appendix B.2 prescription.
 
-Infrastructure reused from Phase 1:
-- ``diff_diff.local_linear.bias_corrected_local_linear`` (Phase 1c)
+Infrastructure reused:
+- ``diff_diff.local_linear.bias_corrected_local_linear``
 - ``diff_diff.local_linear.BiasCorrectedFit``, ``BandwidthResult``
 - ``diff_diff.utils.safe_inference`` (NaN-safe CI gating)
 - ``diff_diff.prep.balance_panel`` (panel validation)
@@ -276,7 +275,9 @@ class HeterogeneousAdoptionDiDResults(BaseResults, AggregationMixin):
     se : float
         Standard error on the beta-scale. For continuous designs:
 
-        - Unweighted: CCT-2014 robust SE from Phase 1c divided by ``|den|``
+        - Unweighted: CCT-2014 robust SE from
+          :func:`~diff_diff.local_linear.bias_corrected_local_linear`
+          divided by ``|den|``
           (``den`` = raw denominator).
         - ``survey_design=SurveyDesign(...)``: Binder (1983) Taylor-series
           linearization of the per-unit IF (bias-corrected scale,
@@ -323,8 +324,9 @@ class HeterogeneousAdoptionDiDResults(BaseResults, AggregationMixin):
         ``"analytical_2sls"`` (mass-point).
     vcov_type : str or None
         Effective variance-covariance family used. On continuous paths:
-        ``None`` when unclustered (they use the CCT-2014 robust SE from
-        Phase 1c, not the library's ``vcov_type`` enum) and ``"cr1"`` when
+        ``None`` when unclustered (they use the CCT-2014 robust SE of the
+        bias-corrected local-linear fit, not the library's ``vcov_type``
+        enum) and ``"cr1"`` when
         ``cluster`` is supplied (the CCT SE becomes cluster-robust; paired
         with ``inference_method="analytical_nonparametric"`` this identifies
         the clustered CCT variance, distinct from the mass-point 2SLS CR1
@@ -337,7 +339,7 @@ class HeterogeneousAdoptionDiDResults(BaseResults, AggregationMixin):
     cluster_name : str or None
         Column name of the cluster variable when cluster-robust SE is
         requested — on the mass-point path (2SLS CR1) or the continuous
-        paths (clustered CCT SE, Phase 2a). ``None`` otherwise.
+        paths (clustered CCT SE). ``None`` otherwise.
     survey_metadata : SurveyMetadata or None
         Repo-standard survey metadata dataclass from
         :class:`diff_diff.survey.SurveyMetadata`. ``None`` when ``fit()``
@@ -351,11 +353,11 @@ class HeterogeneousAdoptionDiDResults(BaseResults, AggregationMixin):
         HAD-specific inference-method info (Binder-TSL) is carried on
         ``inference_method`` and ``variance_formula``.
     bandwidth_diagnostics : BandwidthResult or None
-        Full Phase 1b MSE-DPI selector output on the continuous paths
+        Full MSE-DPI bandwidth selector output on the continuous paths
         (when bandwidths were auto-selected). ``None`` on the mass-point
         path (parametric, no bandwidth).
     bias_corrected_fit : BiasCorrectedFit or None
-        Full Phase 1c bias-corrected local-linear fit on the continuous
+        Full bias-corrected local-linear fit on the continuous
         paths. ``None`` on the mass-point path.
     """
 
@@ -393,7 +395,7 @@ class HeterogeneousAdoptionDiDResults(BaseResults, AggregationMixin):
     # Phase 4.5 weighted-path extras (optional so unweighted fits stay unchanged)
     variance_formula: Optional[str] = None
     """HAD-specific label for the SE formula on weighted fits, populated
-    on BOTH continuous and mass-point designs (Phase 4.5 A / B):
+    on BOTH continuous and mass-point designs:
     ``"survey_binder_tsl"`` (continuous, Binder 1983 TSL with PSU/strata/FPC
     under ``survey_design=SurveyDesign(...)``) or ``"survey_binder_tsl_2sls"``
     (mass-point, Binder 1983 TSL under ``survey_design=``; requires
@@ -533,7 +535,7 @@ class HeterogeneousAdoptionDiDResults(BaseResults, AggregationMixin):
           ``n_strata`` / ``n_psu`` / ``df_survey`` (populated from the
           resolved ``survey_design=``).
         - ``variance_formula``: HAD-specific SE label, populated on BOTH
-          continuous and mass-point designs (Phase 4.5 A / B):
+          continuous and mass-point designs:
           ``"survey_binder_tsl"`` (continuous, Binder 1983 TSL under
           ``survey_design=``) or ``"survey_binder_tsl_2sls"`` (mass-point,
           Binder 1983 TSL under ``survey_design=``; requires
@@ -636,7 +638,7 @@ class HeterogeneousAdoptionDiDResults(BaseResults, AggregationMixin):
 
 @dataclass
 class HeterogeneousAdoptionDiDEventStudyResults(BaseResults, AggregationMixin):
-    """Event-study results for :class:`HeterogeneousAdoptionDiD` (Phase 2b).
+    """Event-study results for :class:`HeterogeneousAdoptionDiD`.
 
     Per-horizon arrays align with ``event_times`` by index; all per-horizon
     arrays have shape ``(n_horizons,)``. The anchor horizon ``e = -1``
@@ -684,17 +686,15 @@ class HeterogeneousAdoptionDiDEventStudyResults(BaseResults, AggregationMixin):
         band (``cband_*`` below) is available on the weighted/survey path
         OR whenever ``cluster=`` is set (the clustered band fires even on
         an unweighted fit). Joint cross-horizon analytical covariance is
-        not computed in this release (tracked in DEFERRED.md).
+        not computed.
     t_stat, p_value : np.ndarray, shape (n_horizons,)
         Per-horizon inference triple element.
     conf_int_low, conf_int_high : np.ndarray, shape (n_horizons,)
         Per-horizon CI endpoints at level ``alpha``.
     n_obs_per_horizon : np.ndarray, shape (n_horizons,)
         Per-horizon sample size (units contributing at that event time).
-        In Phase 2b this equals ``n_units`` for every horizon because the
-        validator rejects NaN in outcome / dose / unit columns upstream;
-        tracked as a field for future flexibility (e.g., per-period
-        missingness).
+        This equals ``n_units`` for every horizon, because the validator
+        rejects NaN in the outcome, dose and unit columns.
     alpha : float
         CI level used at fit time (0.05 for a 95% CI).
     design : str
@@ -734,7 +734,7 @@ class HeterogeneousAdoptionDiDEventStudyResults(BaseResults, AggregationMixin):
         Repo-standard survey metadata dataclass from
         :class:`diff_diff.survey.SurveyMetadata`. ``None`` when
         ``fit()`` was called without ``survey_design=``;
-        populated on the weighted event-study path (Phase 4.5 B). See
+        populated on the weighted event-study path. See
         :class:`HeterogeneousAdoptionDiDResults.survey_metadata` for
         the attribute contract.
     variance_formula : str or None
@@ -1020,8 +1020,8 @@ class HeterogeneousAdoptionDiDEventStudyResults(BaseResults, AggregationMixin):
             ``self.aggregate("event_study").to_dataframe()`` - with the pinned
             ``EVENT_STUDY_SCHEMA`` columns (``event_time, att, se, t_stat,
             p_value, conf_int_lower, conf_int_upper, cband_lower, cband_upper,
-            n, df, is_reference, estimand``), identical across estimators
-            (4.0, ledger row M-093). One row per estimated horizon (no
+            n, df, is_reference, estimand``), identical across estimators.
+            One row per estimated horizon (no
             reference row - the ``F-1`` anchor is identically zero and the
             WAS is not identified there); ``n`` counts units
             (``n_kind="units"``); ``estimand`` carries ``target_parameter``
@@ -2779,9 +2779,9 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
     d_lower, and Design 1 mass-point (2SLS sample-average per paper
     Section 3.2.4). Two aggregation modes:
 
-    - The "overall" mode (Phase 2a; selected on two-period panels)
-      returns a single-period :class:`HeterogeneousAdoptionDiDResults`.
-    - The "event_study" mode (Phase 2b, paper Appendix B.2; selected on
+    - The "overall" mode (selected on two-period panels) returns a
+      single-period :class:`HeterogeneousAdoptionDiDResults`.
+    - The "event_study" mode (paper Appendix B.2; selected on
       multi-period panels) returns a
       :class:`HeterogeneousAdoptionDiDEventStudyResults` with per-
       event-time WAS estimates, using a uniform ``F-1`` anchor and
@@ -2799,16 +2799,16 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
     ----------
     design : {"auto", "continuous_at_zero", "continuous_near_d_lower", "mass_point"}
         Design-dispatch strategy. Defaults to ``"auto"`` which resolves
-        via the REGISTRY auto-detect rule on the fitted dose data
+        via the Methodology Registry's auto-detect rule on the fitted dose
+        data
         (see :func:`_detect_design`).
 
         Explicit overrides are checked against the paper's
         regime-partition contract (Section 3.2) at fit time:
 
         - ``"continuous_at_zero"`` (Design 1'): paper requires the
-          support infimum ``d_lower = 0``. Phase 1c's
-          ``_validate_had_inputs`` rejects mass-point samples passed
-          to this path.
+          support infimum ``d_lower = 0``. Mass-point samples passed
+          to this path are rejected.
         - ``"continuous_near_d_lower"`` (Design 1, continuous density
           near ``d_lower``): requires ``d_lower > 0`` and a
           non-mass-point sample (modal fraction at ``d.min()`` must be
@@ -2844,16 +2844,16 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
         the effective family is ``"classical"``. Explicit ``"hc2"`` and
         ``"hc2_bm"`` raise ``NotImplementedError`` pending a 2SLS-specific
         leverage derivation. Ignored on the continuous paths (which use
-        the CCT-2014 robust SE from Phase 1c); passing a non-default
+        the CCT-2014 robust SE); passing a non-default
         ``vcov_type`` on a continuous path emits a ``UserWarning`` per fit
         call.
     cluster : str, None or False
-        ``False`` (4.0, M-080) is an accepted explicit no-op: the variance is
+        ``False`` is an accepted explicit no-op: the variance is
         unit-level by construction, so there is nothing to switch off. Column
         labels must be ``str``.
         Column name for cluster-robust SE. On the mass-point path this is
         the 2SLS CR1 sandwich; on the continuous (``continuous_at_zero`` /
-        ``continuous_near_d_lower``) paths (Phase 2a) it threads the cluster
+        ``continuous_near_d_lower``) paths it threads the cluster
         IDs into ``bias_corrected_local_linear`` so ``se_robust`` is the
         cluster-robust CCT-2014 nonparametric SE (``β̂``-scale
         ``se = se_robust / |den|``). A bare ``cluster=`` gives unweighted
@@ -2863,7 +2863,7 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
         clustering route through
         ``survey_design=SurveyDesign(weights='<weight_col>', psu='<cluster_col>')`` instead).
         Cluster must be constant within unit. On the event-study path
-        (multi-period panel, Phase 2b) ``cluster=`` provides
+        (multi-period panel) ``cluster=`` provides
         cluster-robust per-horizon pointwise CIs (both designs) AND a
         cluster-robust simultaneous sup-t band (``cband=True``, fires even
         on unweighted fits); ``cluster=`` + ``survey_design=`` is rejected
@@ -2910,7 +2910,7 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
 
     None of these test Assumptions 5 or 6 directly. The Assumption 5/6
     non-testability caveat is surfaced by the Design 1 fit-time
-    ``UserWarning`` and by T21 (HAD pretest workflow tutorial) prose,
+    ``UserWarning`` and by the HAD pretest workflow tutorial,
     NOT by the composite workflow verdict string (which only flags the
     Assumption 7 step-2 gap on the two-period overall
     path).
@@ -2923,13 +2923,13 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
 
     **Clone idempotence.** ``self.design`` stores the RAW user input
     (e.g., ``"auto"``); the resolved mode is stored on the result object
-    at fit time. This mirrors Phase 1a's ``_vcov_type_arg`` pattern and
-    keeps ``get_params()`` / ``sklearn.clone()`` round-trips exact.
+    at fit time. This keeps ``get_params()`` / ``sklearn.clone()``
+    round-trips exact.
 
     Examples
     --------
-    Construct a two-period HAD panel by hand. Phase 2a requires exactly
-    two periods with ``D_{g,1} = 0`` for every unit.
+    Construct a two-period HAD panel by hand. The overall mode needs
+    exactly two periods with ``D_{g,1} = 0`` for every unit.
 
     >>> import numpy as np
     >>> import pandas as pd
@@ -3074,10 +3074,9 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
         ``ΔY_{g,t} = Y_{g,t} - Y_{g,t_anchor}`` can be formed.
         Repeated-cross-section inputs (disjoint unit IDs between
         periods) are rejected by the balanced-panel validator.
-        Repeated-cross-section support is queued for a follow-up PR
-        (tracked in ``DEFERRED.md``); it requires a separate identification
-        path based on pre/post cell means rather than unit-level
-        differences.
+        Repeated cross-sections are not supported: they would need a
+        separate identification path based on pre/post cell means rather
+        than unit-level differences.
 
         Parameters
         ----------
@@ -3101,12 +3100,13 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
               user to either pass ``first_treat`` (activates the
               auto-filter) or use :class:`ChaisemartinDHaultfoeuille`
               (``did_multiplegt_dyn``) for full staggered support. See
-              REGISTRY § "Library extension: Staggered-timing fail-
-              closed" for the rationale on raising vs. warning.
+              the Methodology Registry, HeterogeneousAdoptionDiD section,
+              "Library extension: Staggered-timing fail-closed", for the
+              rationale on raising vs. warning.
         survey_design : SurveyDesign or None, keyword-only
             Survey design (sampling weights + optional strata / PSU / FPC)
             for design-based inference. Supported on ALL design × mode
-            combinations after Phase 4.5 B: continuous paths
+            combinations: continuous paths
             (``continuous_at_zero``, ``continuous_near_d_lower``) on both
             the two-period (overall) and the multi-period (event-study)
             panel, AND the ``mass_point`` design on both. Continuous paths
@@ -3122,17 +3122,22 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
             Survey design columns (strata / PSU / FPC) must be constant
             within unit (sampling-unit-level assignment); within-unit
             variance raises ``ValueError``. Replicate-weight designs raise
-            ``NotImplementedError``. See
-            ``docs/methodology/REGISTRY.md`` § HeterogeneousAdoptionDiD —
-            "Note (HAD survey-design API consolidation)" for the full
-            dispatch matrix.
+            ``NotImplementedError``. See the Methodology Registry,
+            HeterogeneousAdoptionDiD section, "Note (HAD survey-design API
+            consolidation)", for the full dispatch matrix. On the
+            event-study path with ``first_treat`` and several cohorts, the
+            design is resolved on the retained sample (last cohort plus
+            never-treated units), not as a domain of the full design: when
+            the filter drops whole PSUs or strata, the PSU and stratum
+            counts, ``df_survey``, the FPC sampling fractions and the SEs
+            can differ from their full-design values.
         cband : bool, default True
             Controls the multiplier-bootstrap simultaneous confidence band
             on the event-study path. When ``True`` (default) on a
             multi-period panel AND either (a) ``survey_design=``
-            is supplied (weighted/survey band,
-            Phase 4.5 B) OR (b) ``cluster=`` is supplied (cluster-robust
-            band — fires even on an unweighted fit, Phase 2b), the fit
+            is supplied (weighted/survey band) OR (b) ``cluster=`` is
+            supplied (cluster-robust band — fires even on an unweighted
+            fit), the fit
             populates ``cband_low`` / ``cband_high`` / ``cband_crit_value``
             / ``cband_method`` / ``cband_n_bootstrap`` on the result. When
             ``False`` those fields stay ``None``. No effect on a
@@ -3155,8 +3160,7 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
             placebo lag by 1 with the same effect). Mutually
             exclusive with survey weighting (``survey_design``);
             raises ``NotImplementedError`` if combined. Default
-            ``False`` preserves bit-exact
-            backcompat with all pre-PR fits.
+            ``False`` applies no detrending.
         covariates : array-like or None, default None, keyword-only
             NOT YET IMPLEMENTED. Reserved for the covariate-adjusted HAD
             identification of de Chaisemartin et al. (2026), Appendix B.1 /

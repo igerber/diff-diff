@@ -103,6 +103,29 @@ estimator, with the aggregation equivalence established by the original capture
 plus the pre-correction `--check`. A future change to the EfficientDiD
 estimator repeats the same two steps (`--check` before, `--write` after).
 
+**ContinuousDiD re-baseline (`provenance.rebaselines.ContinuousDiD`).** Four
+ContinuousDiD analytic arms (`survey_tsl_eventstudy`,
+`survey_zero_dose_drop_eventstudy`, `replicate_healthy_eventstudy`,
+`replicate_dropped_eventstudy`) no longer hold the original capture. They were
+captured while the estimator's analytical survey standard errors applied the
+survey weights twice (the per-unit influence functions already carry them, and
+the Taylor-linearization and replicate routes weighted them again). The fix
+does not touch the point estimates or the aggregation layer, so
+`tests/_recapture_v4_cdid_oracles.py` rewrote only the inference leaves:
+
+- on the pre-fix source its `--check` reproduced every leaf of the four arms
+  exactly (largest relative difference 0);
+- `--write` refuses unless every fresh point estimate (`effect`, `overall.att`)
+  matches the stored one at the contract tolerance, keeps the stored point
+  estimates verbatim, and refuses any non-finite leaf, any label-set,
+  `ref_labels` or `event_study_df` change, and any change outside the four arms,
+  so only `se / t_stat / p_value / ci_lo / ci_hi` moved;
+- the analytic section is backend-independent: one write, then `--check` passes
+  under both backends. The other ten ContinuousDiD arms are unchanged.
+
+A future change to ContinuousDiD's analytical survey inference repeats the same
+steps.
+
 ## `v4_twfe_event_study_oracles.json` - TWFE event-study decoupling oracles (4.0 PR 4c-i)
 
 Numeric reference for `tests/test_twfe_event_study_decoupling.py`, captured by

@@ -8,9 +8,10 @@ helpers), so it is runnable only at the recorded
 (``8724fecd``, whose ``diff_diff/`` is byte-identical to the capture tree) - the
 same convention as ``tests/_capture_v4_merge_ddd_oracles.py``. It is kept as the
 fixture's provenance record for every arm it still describes; the EfficientDiD
-arms have since been re-baselined from the public API by
-``tests/_recapture_v4_edid_oracles.py`` (``provenance.rebaselines`` in the
-fixture), which also imports this module's ``dump_fixture``. Re-capturing the
+arms, and four ContinuousDiD analytic survey arms, have since been re-baselined
+from the public API by ``tests/_recapture_v4_edid_oracles.py`` and
+``tests/_recapture_v4_cdid_oracles.py`` (``provenance.rebaselines`` in the
+fixture), which also import this module's ``dump_fixture``. Re-capturing the
 original means checking out that commit, ONCE PER BACKEND::
 
     DIFF_DIFF_BACKEND=python python tests/_capture_v4_aggregate_oracles.py > numpy.json

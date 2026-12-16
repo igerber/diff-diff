@@ -238,8 +238,8 @@ class TWFEDecompositionResult(Diagnostic):
         places on that cell's ATT(g, t) - R's ``alpha_weight``.
     method : str
         ``"fwl"`` - Frisch-Waugh-Lovell residual weights from the TWFE
-        regression. (The only method currently implemented; upstream's AIPW
-        decomposition is a documented follow-up.)
+        regression. (The only method implemented; upstream's AIPW
+        decomposition is not implemented.)
     estimate : float
         The estimate being decomposed - ``decomposition + remainder``.
     decomposition : float
