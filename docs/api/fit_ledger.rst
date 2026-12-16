@@ -261,8 +261,11 @@ and reads, or for a wrapped class assigns, its ``fit``, and a metaclass
 an audit hook (``sys.addaudithook``) that opens a ledger, waits on another
 thread that does, or refuses ``sys.monitoring.register_callback``,
 ``sys._getframe`` or ``sys._current_frames``: the ledger can trigger those
-events while it holds its locks. A refused frame read only means the fit is not
-recorded.
+events while it holds its locks. A refused frame read means the fit is not
+recorded. If reads are refused once the fit has started, the ledger also cannot
+see it end: it keeps the fit's frame, and monitoring stays on after the last
+ledger closes, until a frame read succeeds at the next monitored fit start or
+the next time a ledger opens or closes.
 
 .. autoclass:: diff_diff.FitLedger
    :members: entries, entry_for, to_dataframe, to_dict, to_json, from_json, verify, summary

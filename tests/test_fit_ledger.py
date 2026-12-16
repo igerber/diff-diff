@@ -3813,6 +3813,23 @@ class TestMonitoring:
         assert result == 42, result
         assert len(ledger) == 0, ledger.entries
         assert fit_ledger._MON_TOOL is None and fit_ledger._IN_FLIGHT == 0
+
+        # Reads refused from inside the fit through the close: the end is
+        # hidden, and the next open and close release what it held.
+        class DeniesInside(dd.DifferenceInDifferences):
+            def fit(self, value):
+                deny[0] = True
+                return value * 2
+
+        with dd.FitLedger() as ledger:
+            result = DeniesInside().fit(21)
+        deny[0] = False
+        assert result == 42, result
+        assert len(ledger) == 0, ledger.entries
+        with dd.FitLedger():
+            pass
+        assert fit_ledger._MON_TOOL is None and fit_ledger._IN_FLIGHT == 0
+        assert not fit_ledger._STACKS
         print("ok")
         """)
 
