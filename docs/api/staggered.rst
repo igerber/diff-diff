@@ -33,6 +33,26 @@ covariate-unconfoundedness approach with extra covariates :math:`W`, use
 :class:`~diff_diff.DMLDiD` with ``fit(..., bad_control=,
 bad_control_covariates=)``.
 
+**Missing outcomes.** A missing outcome is read as unobserved (input
+contract IC-03). Without a survey design, a unit with no observed outcome in
+any period (with ``panel=False``, a row whose outcome is missing) leaves the
+sample, so the fit equals the fit without those rows when every period keeps
+an observed outcome. A period with no observed outcome stays on the time axis
+(the fit without those rows would drop it) and the cells that need it are not
+estimated; under ``base_period="universal"`` a cohort none of whose units has
+an observed outcome at its base period (missing outcomes or absent rows) raises
+``ValueError`` (with a survey design only outcomes with a positive weight count;
+a jackknife delete-one refit leaves such a cohort out instead). When the
+cohort's own units are observed at its base but none of its cells can be
+estimated (for example, no comparison unit is observed there), its reference
+cell is left out with a warning; a fit with no estimable cell at all still
+raises. ``allow_unbalanced_panel=True`` on unbalanced data instead drops
+every missing-outcome row, as R ``did`` does. With ``vcov_type="jackknife"``
+the standard errors can differ from the fit without those rows when a single
+cluster holds every observed outcome of some period (see *Few clusters*).
+``n_obs`` counts rows with an observed outcome. Survey-design fits keep the unobserved units for now and
+warn that the aggregated estimates and standard errors may be wrong.
+
 **Few clusters.** With few clusters, and above all few treated clusters, the
 default influence-function standard errors and the multiplier bootstrap
 reject a true null too often. ``vcov_type="jackknife"`` selects the cluster
@@ -47,7 +67,10 @@ over-rejection but does not remove it when very few treated clusters stand
 behind a number: the fit and ``aggregate()`` warn when a reported quantity
 rests on fewer than three. It cannot be combined with ``n_bootstrap > 0``,
 ``survey_design=`` or ``allow_unbalanced_panel=True``, and with
-``panel=False`` it needs ``cluster=``. Measured rejection rates and the
+``panel=False`` it needs ``cluster=``. A delete-one refit builds its time
+grid from its own rows, so deleting the only cluster with rows at some period
+measures the cells whose base period it was against an earlier one; the fit
+warns when that happens. Measured rejection rates and the
 library's rules for deletions that remove cells are in the Methodology
 Registry (CallawaySantAnna, "Cluster jackknife").
 

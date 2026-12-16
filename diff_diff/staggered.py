@@ -20,6 +20,7 @@ from diff_diff.aggregation import (
     JackknifeReplicates,
 )
 from diff_diff.linalg import (
+    _HC_LEVERAGE_THRESHOLD,
     _check_propensity_diagnostics,
     _detect_rank_deficiency,
     _equilibrated_lstsq,
@@ -407,6 +408,144 @@ def select_base_period(
     return observed_sorted[idx - 1] if idx > 0 else None
 
 
+def check_universal_bases(
+    owner: str,
+    base_period: str,
+    anticipation: int,
+    groups: List,
+    observed_sorted: List,
+    observed_pairs: set,
+    *,
+    refuse: bool = True,
+    weighted: bool = False,
+) -> set:
+    """Refuse a universal base period at which the cohort has no observed outcome.
+
+    Under ``base_period="universal"`` every cell of cohort ``g`` is measured
+    against one base period, the last period before ``g - anticipation``.
+    When none of the cohort's own units has an observed outcome there (its
+    outcomes are missing, input contract IC-03, or its rows are absent), no
+    effect of the cohort can be measured against it, and its normalization
+    cell (ATT = 0 at the base) would still enter the event study with the
+    cohort's full weight, diluting any other cohort's cell at that event
+    time. ``observed_pairs`` holds the ``(cohort, period)`` pairs with an
+    observed outcome (see :func:`universal_base_support`). Shared with
+    ``DMLDiD``.
+
+    Returns the cohorts whose base is empty. With ``refuse=False`` (a
+    delete-one jackknife refit, whose cohorts the caller then leaves out)
+    nothing is raised. ``weighted`` names the survey-weight rule in the
+    message.
+    """
+    if base_period != "universal":
+        return set()
+    empty: Dict[Any, Any] = {}
+    for g in groups:
+        b = select_base_period(base_period, anticipation, g, g, observed_sorted)
+        if b is not None and (g, b) not in observed_pairs:
+            empty[g] = b
+    if empty and refuse:
+        what = (
+            "has no observed outcome with a positive survey weight among the cohort's units"
+            if weighted
+            else "has no observed outcome among the cohort's units"
+        )
+        listed = ", ".join(f"cohort {g} (base period {b})" for g, b in empty.items())
+        raise ValueError(
+            f"{owner}(base_period='universal'): the universal base period of "
+            f"{listed} {what}, so the cohort's effects "
+            "cannot be measured against it. Use base_period='varying', or remove "
+            "those cohorts from the data (docs/input-contract.md, IC-03)."
+        )
+    return set(empty)
+
+
+def universal_base_support(
+    df: pd.DataFrame,
+    outcome: str,
+    time: str,
+    cohort: str,
+    groups: List,
+    weights: Optional[np.ndarray],
+) -> Tuple[List, set]:
+    """Cohorts to check and ``(cohort, period)`` pairs with an observed outcome.
+
+    Input of :func:`check_universal_bases`. Without a survey design
+    (``weights=None``) every row with an observed outcome counts. With one,
+    only rows with a positive weight count, and a cohort with no
+    positive-weight row (outside the domain) is not checked: it has no mass
+    and gets no reference cell. ``weights`` is row-aligned with ``df``.
+    """
+    seen = df[outcome].notna().to_numpy()
+    if weights is not None:
+        pos = np.asarray(weights, dtype=float) > 0
+        seen = seen & pos
+        in_domain = set(df.loc[pos, cohort].unique())
+        groups = [g for g in groups if g in in_domain]
+    pairs = set(zip(df.loc[seen, cohort].tolist(), df.loc[seen, time].tolist()))
+    return groups, pairs
+
+
+def cohorts_without_estimates(group_time_effects: Dict) -> set:
+    """Cohorts none of whose ATT(g,t) cells has a finite point estimate.
+
+    Such a cohort gets no universal-base reference cell: its zero would back
+    no estimate and would only dilute another cohort's cell at the same event
+    time (REGISTRY, CallawaySantAnna, universal-mode zero reference cells). A
+    finite estimate with a NaN standard error counts as an estimate. Shared
+    with ``DMLDiD``.
+    """
+    groups = {g for (g, _t) in group_time_effects}
+    estimated = {
+        g
+        for (g, _t), cell in group_time_effects.items()
+        if not cell.get("is_reference") and np.isfinite(cell["effect"])
+    }
+    return groups - estimated
+
+
+def warn_reference_left_out(owner: str, cohorts: List) -> None:
+    """Warn that the reference cells of ``cohorts`` were left out."""
+    labels = ", ".join(str(g) for g in sorted(cohorts))
+    warnings.warn(
+        f"{owner}: no ATT(g,t) cell of cohort(s) {labels} could be estimated, so "
+        "each such cohort's universal-base reference cell (att = 0) is left out of "
+        "the group-time effects and the event study. R `did` keeps it, which can "
+        "pull another cohort's estimate at the same event time toward zero. Each "
+        "cell's `skip_reason` in `group_time_effects` says why it was not estimated.",
+        UserWarning,
+        stacklevel=3,
+    )
+
+
+def max_regression_leverage(X: np.ndarray, weights: Optional[np.ndarray] = None) -> float:
+    """Largest hat-matrix diagonal of the outcome regression of ``y`` on ``[1, X]``.
+
+    Measured over the rows with a positive weight (all rows when ``weights`` is
+    None), on the ``sqrt(w)``-scaled design, using only the columns ``solve_ols``
+    keeps (the same pivoted-QR rank rule on the same weighted design). A row at
+    leverage 1 is fitted exactly: its residual is forced to zero, so its share of
+    the regression's sampling variance cannot be estimated. This includes zero
+    residual degrees of freedom (as many rows as kept columns). Unit-norm columns
+    plus QR keep the measure scale-stable, as in ContinuousDiD.
+    """
+    X = np.asarray(X, dtype=float)
+    Xi = np.column_stack([np.ones(X.shape[0]), X])
+    if weights is not None:
+        w = np.asarray(weights, dtype=float)
+        pos = w > 0
+        Xi = Xi[pos] * np.sqrt(w[pos])[:, None]
+    if Xi.shape[0] == 0:
+        return 0.0
+    _rank, dropped, _pivot = _detect_rank_deficiency(Xi)
+    if len(dropped):
+        Xi = np.delete(Xi, dropped, axis=1)
+    col_norm = np.linalg.norm(Xi, axis=0)
+    col_norm[col_norm == 0] = 1.0  # defensive: the rank rule drops all-zero columns
+    q, _ = np.linalg.qr(Xi / col_norm)
+    return float(np.max(np.sum(q**2, axis=1)))
+
+
 def valid_periods_for_group(
     base_period: str, anticipation: int, g: Any, time_periods: List, observed_sorted: List
 ) -> List:
@@ -567,6 +706,11 @@ class CallawaySantAnna(
         - "warn": Issue warning and drop linearly dependent columns (default)
         - "error": Raise ValueError
         - "silent": Drop columns silently without warning
+
+        On the repeated-cross-section routes, a covariate outcome regression
+        whose group has fewer (positive-weight) observations than parameters
+        leaves that ATT(g,t) cell unestimated under every action
+        (``skip_reason="non_finite_regression"``), before the solver runs.
     base_period : str, default="varying"
         Method for selecting the base (reference) period for computing
         ATT(g,t). Base periods are selected *positionally* (by the nearest
@@ -586,8 +730,9 @@ class CallawaySantAnna(
         On consecutive grids these reduce to ``t-1`` / ``g-1-anticipation``.
         Both produce identical post-treatment effects. Matches R's
         ``did::att_gt()`` on gapped panels (base selection, estimable ATT/SE
-        cells, the ``"universal"`` zero reference cells, and all aggregations).
-        See :func:`_select_base_period`.
+        cells, the ``"universal"`` zero reference cells, and all aggregations),
+        except that a cohort with no estimated cell gets no zero reference cell
+        (with a warning). See :func:`_select_base_period`.
     cband : bool, default=True
         Whether to compute simultaneous confidence bands (sup-t) for
         event study aggregation. Requires ``n_bootstrap > 0``.
@@ -607,7 +752,11 @@ class CallawaySantAnna(
         cross-sectional samples are drawn from the same population in
         each period (stationarity). Uses cross-sectional DRDID
         (Sant'Anna & Zhao 2020, Section 4) with per-observation influence
-        functions.
+        functions. A cell in which a treated or comparison group has a single
+        observation, or an outcome regression fits one of its rows exactly
+        (leverage 1), keeps its point estimate with NaN analytical and
+        multiplier-bootstrap inference, with a warning (REGISTRY); the cluster
+        jackknife builds its standard errors from refits and is unaffected.
     allow_unbalanced_panel : bool, default=False
         When ``True`` and the input panel is unbalanced (some units are not
         observed in every period), route the pooled observations through the
@@ -618,7 +767,9 @@ class CallawaySantAnna(
         (results are byte-identical to the default). When ``False`` (default)
         an unbalanced panel is handled by within-cell differencing and a
         ``UserWarning`` is emitted. ATT matches R bit-for-bit; the SE matches
-        up to the documented CR1 ``sqrt(G/(G-1))`` finite-sample factor.
+        up to the documented CR1 ``sqrt(G/(G-1))`` finite-sample factor,
+        except where the standard error is withheld (a group with a single
+        observation or an exactly fitted outcome regression; REGISTRY).
         ``survey_design=`` combined with this flag raises ``NotImplementedError``.
     epv_threshold : float, default=10
         Events Per Variable threshold for propensity score logit.
@@ -1026,7 +1177,9 @@ class CallawaySantAnna(
         # Pivot outcome to wide format: rows = units, columns = time periods
         outcome_wide = df.pivot(index=unit, columns=time, values=outcome)
         # Reindex to ensure all units are present (handles unbalanced panels)
-        outcome_wide = outcome_wide.reindex(all_units)
+        # and the fit's full time axis (IC-03: a period with no observed outcome
+        # stays, with an all-NaN column)
+        outcome_wide = outcome_wide.reindex(index=all_units, columns=time_periods)
         outcome_matrix = outcome_wide.values  # Shape: (n_units, n_periods)
         period_to_col = {t: i for i, t in enumerate(outcome_wide.columns)}
 
@@ -2010,7 +2163,15 @@ class CallawaySantAnna(
             cross-sections (``panel=False``), each observation should
             have a unique unit ID — units do not repeat across periods.
         outcome : str
-            Name of outcome variable column.
+            Name of outcome variable column. Missing values are accepted and
+            treated as unobserved (input contract IC-03): without a survey
+            design, units with no observed outcome (rows, with
+            ``panel=False``) leave the sample, and a period with no observed
+            outcome stays on the time axis with its cells not estimated
+            (under ``base_period="universal"``, a cohort none of whose units
+            has an observed outcome at its base period raises
+            ``ValueError``). A partly observed unit is left out of each cell
+            that needs one of its missing outcomes.
         unit : str
             Name of unit identifier column.
         time : str
@@ -2088,21 +2249,31 @@ class CallawaySantAnna(
         if isinstance(data, pd.DataFrame) and outcome in data.columns:
             _n_missing = int(data[outcome].isna().sum())
             if _n_missing:
-                if not self.panel:
+                _what = "rows" if not self.panel else "units"
+                if survey_design is not None:
                     _route = (
-                        "with panel=False, a (group, time) cell that holds one is not "
-                        "estimated (its ATT(g,t) is NaN)"
+                        "each (group, time) cell leaves out the units (rows, with "
+                        "panel=False) whose outcome it needs and is missing. With a "
+                        "survey design, units (rows, with panel=False) with no observed "
+                        "outcome still count in the cohort masses and the unit counts, "
+                        "and with panel=False a cell that holds a missing outcome is not "
+                        "estimated, so the aggregated estimates and standard errors may "
+                        "be wrong (a known limitation)"
                     )
-                elif self.allow_unbalanced_panel:
+                elif self.panel and self.allow_unbalanced_panel:
                     _route = (
-                        "with allow_unbalanced_panel=True, if the rows with an observed "
+                        "units with no observed outcome are left out of the sample; with "
+                        "allow_unbalanced_panel=True, if the rows with an observed "
                         "outcome form an unbalanced panel, the other rows are dropped and "
                         "the fit uses the repeated-cross-section route; otherwise a unit "
                         "is left out of each (group, time) cell that needs one of them"
                     )
                 else:
-                    _route = (
-                        "a unit is left out of each (group, time) cell that needs one of " "them"
+                    _route = f"{_what} with no observed outcome are left out of the sample" + (
+                        ", and a unit is left out of each (group, time) cell that "
+                        "needs one of its missing outcomes"
+                        if self.panel
+                        else ""
                     )
                 warnings.warn(
                     f"CallawaySantAnna: outcome column '{outcome}' has {_n_missing} "
@@ -2285,6 +2456,36 @@ class CallawaySantAnna(
                     "Found duplicate unit IDs. If your data is a panel, use panel=True."
                 )
 
+        # IC-03 (docs/input-contract.md): without a survey design, units (rows,
+        # with panel=False) with no observed outcome leave the estimation sample
+        # here, before the cluster design is resolved, so cohorts, controls,
+        # masses and counts follow the observed units. The time axis is kept:
+        # ``_input_times`` holds every input period, converted once on the full
+        # column. ``_jackknife_data`` stays the caller's frame; each delete-one
+        # refit applies the same rule to its own input. The RC route of
+        # allow_unbalanced_panel=True has already dropped every missing-outcome
+        # row above, so the helper returns None there.
+        _input_times = None
+        _input_times_kept: Optional[np.ndarray] = None
+        _keep = None
+        _dropped_units = False
+        if survey_design is None:
+            _keep = _input_boundary.observed_rows(
+                data,
+                owner=type(self).__name__,
+                outcome=outcome,
+                unit=unit if self.panel else None,
+            )
+        if _keep is not None:
+            if time in data.columns:
+                # Converted before the drop, so a label that cannot be
+                # converted raises even when only a dropped row carries it.
+                _input_times = pd.to_numeric(data[time])
+            data = _input_boundary.take_rows(data, _keep, unit).reset_index(drop=True)
+            _dropped_units = True
+            if _input_times is not None:
+                _input_times_kept = _input_times.to_numpy()[_keep]
+
         # Normalize empty covariates list to None
         if covariates is not None and len(covariates) == 0:
             covariates = None
@@ -2459,8 +2660,13 @@ class CallawaySantAnna(
         # Create working copy
         df = data.copy()
 
-        # Ensure numeric types
-        df[time] = pd.to_numeric(df[time])
+        # Ensure numeric types. After an IC-03 drop the time column takes its
+        # values from the one conversion of the full input column, so the kept
+        # rows and the time axis below never come from two different conversions.
+        if _input_times_kept is not None:
+            df[time] = _input_times_kept
+        else:
+            df[time] = pd.to_numeric(df[time])
         df[first_treat] = pd.to_numeric(df[first_treat])
 
         # Standardize the first_treat column name for internal use
@@ -2481,8 +2687,14 @@ class CallawaySantAnna(
             )
         df.loc[_inf_mask, first_treat] = 0
 
-        # Identify groups and time periods
-        time_periods = sorted(df[time].unique())
+        # Identify groups and time periods. IC-03: the time axis is that of the
+        # input, so a period whose rows all left the sample stays on the grid and
+        # its cells are not estimated (the RC route of allow_unbalanced_panel=True
+        # drops such periods, as R does, and never sets ``_input_times``).
+        if _input_times is not None and not _route_as_rc:
+            time_periods = sorted(_input_times.unique())
+        else:
+            time_periods = sorted(df[time].unique())
         treatment_groups = sorted([g for g in df[first_treat].unique() if g > 0])
 
         if self.panel:
@@ -2504,8 +2716,14 @@ class CallawaySantAnna(
 
         if n_control_units == 0 and self.control_group == "never_treated":
             raise ValueError(
-                "No never-treated units found. Check 'first_treat' column. "
-                "Use control_group='not_yet_treated' if all units are eventually treated."
+                "No never-treated units found. Check 'first_treat' column"
+                + (
+                    " (units with no observed outcome are left out; see "
+                    "docs/input-contract.md, IC-03)"
+                    if _dropped_units
+                    else ""
+                )
+                + ". Use control_group='not_yet_treated' if all units are eventually treated."
             )
         if n_control_units == 0 and self.control_group == "not_yet_treated":
             # With not_yet_treated, controls are units not yet treated at each
@@ -2543,6 +2761,28 @@ class CallawaySantAnna(
                 time_periods,
                 treatment_groups,
                 resolved_survey=resolved_survey,
+            )
+        _empty_base_cohorts: set = set()
+        if self.base_period == "universal":
+            _check_groups, _observed_pairs = universal_base_support(
+                df,
+                outcome,
+                time,
+                first_treat,
+                treatment_groups,
+                resolved_survey.weights if resolved_survey is not None else None,
+            )
+            # A delete-one jackknife refit leaves such a cohort out instead of
+            # refusing (REGISTRY, cluster jackknife, deleted cells).
+            _empty_base_cohorts = check_universal_bases(
+                type(self).__name__,
+                self.base_period,
+                self.anticipation,
+                _check_groups,
+                precomputed["observed_sorted"],
+                _observed_pairs,
+                refuse=not self._jackknife_refit,
+                weighted=survey_design is not None,
             )
 
         # Recompute survey metadata from the unit-level resolved survey so
@@ -2598,6 +2838,7 @@ class CallawaySantAnna(
 
         _skip_info = {"missing_period": [], "empty_cell": []}
         _n_skipped_other = 0
+        _single_obs_cells: List[Tuple[Any, Any]] = []
 
         if _use_rc:
             # --- Repeated cross-section path ---
@@ -2656,6 +2897,9 @@ class CallawaySantAnna(
                         # design has neither a PSU nor replicate weights.
                         rs_for_gt = precomputed.get("resolved_survey") if precomputed else None
                         se_gt, cell_df = _design_se_for_cell(inf_info, rs_for_gt, se_gt, df_survey)
+                        if inf_info is not None and inf_info.get("variance_unidentified"):
+                            se_gt = np.nan
+                            _single_obs_cells.append((g, t))
 
                         t_stat, p_val, ci = safe_inference(
                             att_gt,
@@ -2835,37 +3079,73 @@ class CallawaySantAnna(
                 UserWarning,
                 stacklevel=2,
             )
+        # The jackknife builds its standard errors from refits, not from the
+        # influence function, so its inference on these cells stands.
+        if _single_obs_cells and self.vcov_type != "jackknife":
+            _shown = ", ".join(f"({g}, {t})" for g, t in _single_obs_cells[:5])
+            _more = f" and {len(_single_obs_cells) - 5} more" if len(_single_obs_cells) > 5 else ""
+            warnings.warn(
+                f"CallawaySantAnna (repeated cross-section): in "
+                f"{len(_single_obs_cells)} ATT(g,t) cell(s) ({_shown}{_more}) a treated "
+                "or comparison group at the base period or at t has a single "
+                "observation, or an observation that its outcome regression fits "
+                "exactly (leverage 1), so its sampling variance cannot be estimated. "
+                "The point "
+                "estimate is kept; the standard error, t-statistic, p-value and "
+                "confidence interval of the cell and of every aggregate that uses it "
+                "are NaN.",
+                UserWarning,
+                stacklevel=2,
+            )
 
-        # Universal base period: materialize each cohort's positional base as a
-        # zero reference cell (att=0, se=NaN, zero influence function) so it
-        # appears in the group-time table AND is weighted into the dynamic
-        # event-study aggregation and the multiplier bootstrap exactly like R
-        # `did` (which lists the base as a zero att_gt cell and includes it in
-        # aggte(type="dynamic")). Injected once here — before every aggregation
-        # and the bootstrap — so all consumers see the same cells uniformly. The
-        # `group` / `simple` aggregations filter to post-treatment cells
-        # (t >= g - anticipation) and so exclude the reference (t = base is the
-        # last observed period with base + anticipation < g).
+        # Universal base period: materialize the positional base of each cohort
+        # with at least one estimated ATT(g,t) cell as a zero reference cell
+        # (att=0, se=NaN, zero influence function) so it appears in the
+        # group-time table AND is weighted into the dynamic event-study
+        # aggregation and the multiplier bootstrap like R `did` (which lists the
+        # base as a zero att_gt cell and includes it in aggte(type="dynamic")).
+        # Injected once here - before every aggregation and the bootstrap - so
+        # all consumers see the same cells uniformly. The `group` / `simple`
+        # aggregations filter to post-treatment cells (t >= g - anticipation)
+        # and so exclude the reference (t = base is the last observed period
+        # with base + anticipation < g).
+        #
+        # Deviation from R: a cohort none of whose cells has a finite estimate
+        # gets no reference cell (with a warning). R materializes the zero
+        # before estimating, so it would back no estimate and only dilute
+        # another cohort's cell at the same event time (REGISTRY, universal-mode
+        # zero reference cells).
+        #
+        # reference_event_times is the common-reference provenance: the
+        # DISTINCT base EVENT TIMES (base - g) of the materialized reference
+        # cells, the same anchors the event-study container reads. On gapped
+        # grids the positional bases land at different event times - and a
+        # cohort's base can OVERLAP another cohort's estimated horizon, where
+        # NO reference-only row marks it - so consumers that require one common
+        # reference (HonestDiD / PreTrendsPower) read this field, not the marker
+        # rows. Varying base has no constant per-cohort reference -> None.
+        reference_event_times: Optional[Tuple[Any, ...]] = None
         if self.base_period == "universal":
             _obs_sorted = precomputed["observed_sorted"]
             # Each cohort's reference weight is the FIXED cohort mass = R's aggte
             # `pg` numerator: the survey-weighted sum (else the unit / observation
             # count) over the WHOLE cohort, read straight from the cohort column.
             # NOT a single cell's valid-treated count (which under-weights the
-            # reference on unbalanced panels). Because it needs no estimable cell,
-            # the reference is materialized for every cohort with a valid base --
-            # matching R, which materializes the base zero cell before estimating
-            # the other cells, even for a cohort whose non-reference cells are all
-            # non-estimable. RCS cells carry `agg_weight` (fixed mass); panel cells
-            # read `n_treated`; survey aggregation overrides both with the cohort
-            # survey mass.
+            # reference on unbalanced panels). RCS cells carry `agg_weight`
+            # (fixed mass); panel cells read `n_treated`; survey aggregation
+            # overrides both with the cohort survey mass.
             _unit_cohorts = precomputed.get("unit_cohorts")
             _survey_w = precomputed.get("survey_weights")
             _is_panel = precomputed.get("is_panel", True)
+            _unestimated = cohorts_without_estimates(group_time_effects)
+            _left_out: List[Any] = []
+            _ref_event_times = set()
             for _g in treatment_groups:
                 _base = self._select_base_period(_g, _g, _obs_sorted)
                 if _base is None or (_g, _base) in group_time_effects or _unit_cohorts is None:
                     continue
+                if _g in _empty_base_cohorts:
+                    continue  # jackknife refit: no data at the base, cohort left out
                 _cmask = np.asarray(_unit_cohorts) == _g
                 _mass = (
                     float(np.sum(np.asarray(_survey_w)[_cmask]))
@@ -2873,7 +3153,10 @@ class CallawaySantAnna(
                     else float(np.count_nonzero(_cmask))
                 )
                 if _mass <= 0:
-                    continue  # cohort has no units -> nothing to weight
+                    continue  # cohort has no units (or is outside the domain)
+                if _g in _unestimated:
+                    _left_out.append(_g)
+                    continue
                 _ref: Dict[str, Any] = {
                     "effect": 0.0,
                     "se": np.nan,
@@ -2896,25 +3179,12 @@ class CallawaySantAnna(
                     "treated_inf": np.array([]),
                     "control_inf": np.array([]),
                 }
-
-        # Common-reference provenance (universal base only): the DISTINCT
-        # per-cohort base EVENT TIMES (base - g). On gapped grids the
-        # positional bases land at different event times - and a cohort's
-        # base can OVERLAP another cohort's estimated horizon, where NO
-        # reference-only row marks it - so consumers that require one
-        # common reference (HonestDiD / PreTrendsPower) read this field,
-        # not the marker rows. Computed for every cohort with a valid
-        # base, independent of the materialization conditions above.
-        # Varying base has no constant per-cohort reference -> None.
-        reference_event_times: Optional[Tuple[Any, ...]] = None
-        if self.base_period == "universal":
-            _ref_event_times = set()
-            for _g in treatment_groups:
-                _b = self._select_base_period(_g, _g, precomputed["observed_sorted"])
-                if _b is not None:
-                    _ref_event_times.add(_b - _g)
+                _ref_event_times.add(_base - _g)
             if _ref_event_times:
                 reference_event_times = tuple(sorted(_ref_event_times))
+            # A refit's changed cells are reported by the deleted-cells warning.
+            if _left_out and not self._jackknife_refit:
+                warn_reference_left_out(type(self).__name__, _left_out)
 
         # Compute overall ATT (simple aggregation)
         overall_att, overall_se, overall_effective_df = self._aggregate_simple(
@@ -3018,8 +3288,10 @@ class CallawaySantAnna(
                 run_replicates,
             )
 
+            # The caller's frame after the IC-03 drop, before any recoding:
+            # row-aligned with the working copy, which this reads by position.
             _deletion_units = resolve_deletion_units(
-                _jackknife_data,
+                data,
                 unit,
                 user_cluster,
                 precomputed,
@@ -3032,7 +3304,7 @@ class CallawaySantAnna(
             # estimate, and it then counts.
             if len(_deletion_units.values) + len(_deletion_units.spare_values) < 2:
                 raise ValueError(_too_few_clusters_message(len(_deletion_units.values)))
-            jackknife_payload, _refit_warnings, _n_refits = run_replicates(
+            jackknife_payload, _refit_warnings, _n_refits, _rebased = run_replicates(
                 self,
                 _jackknife_data,
                 {
@@ -3046,6 +3318,7 @@ class CallawaySantAnna(
                 float(overall_att),
                 group_time_effects,
                 fixed_cohort_agg_weights(precomputed),
+                time_periods,
             )
             if jackknife_payload.n_replicates < 2:
                 raise ValueError(_too_few_clusters_message(jackknife_payload.n_replicates))
@@ -3058,6 +3331,7 @@ class CallawaySantAnna(
                 group_time_effects,
                 self.anticipation,
                 _n_refits,
+                _rebased,
             ):
                 warnings.warn(_message, UserWarning, stacklevel=2)
 
@@ -3156,7 +3430,7 @@ class CallawaySantAnna(
             conf_int=overall_ci,
             groups=treatment_groups,
             time_periods=time_periods,
-            n_obs=len(df),
+            n_obs=int(np.isfinite(df[outcome].to_numpy(dtype=np.float64)).sum()),
             n_treated_units=n_treated_units,
             n_control_units=n_control_units,
             alpha=self.alpha,
@@ -4243,6 +4517,41 @@ class CallawaySantAnna(
                 )
                 has_covariates = False
 
+        # Observations per group (treated/comparison at t and at the base),
+        # counting only positive-weight rows under a survey design: a
+        # zero-weight row carries no information into a weighted mean or WLS.
+        n_pos = [
+            (len(y) if w is None else int(np.count_nonzero(np.asarray(w) > 0)))
+            for y, w in ((y_gt, sw_gt), (y_gs, sw_gs), (y_ct, sw_ct), (y_cs, sw_cs))
+        ]
+
+        # The outcome regressions (on the comparison groups for "reg"; on all
+        # four groups for the locally efficient "dr") need at least as many
+        # observations as parameters; with fewer the solve has no unique finite
+        # solution, so the cell is not estimable (``non_finite_regression``,
+        # recorded in the consolidated skip warning) rather than the whole fit
+        # aborting on the underdetermined solve, whatever ``rank_deficient_action``.
+        if has_covariates and self.estimation_method in ("reg", "dr"):
+            regressed = n_pos[2:] if self.estimation_method == "reg" else n_pos
+            if min(regressed) < X_gt.shape[1] + 1:
+                return None, 0.0, n_gt, n_ct, None, None, None, "non_finite_regression"
+
+        # An outcome regression that fits one of its rows exactly (leverage 1, on
+        # the columns the solve keeps: zero residual degrees of freedom, or a
+        # covariate profile only that row has) forces that row's residual to zero,
+        # so its share of the regression's sampling variance drops out of the
+        # influence function. For "dr" this includes the treated-group regressions,
+        # whose residuals carry the treated groups' variance. Handled below like a
+        # single-observation group.
+        exact_fit = False
+        if has_covariates and self.estimation_method in ("reg", "dr"):
+            fitted = [(X_ct, sw_ct), (X_cs, sw_cs)]
+            if self.estimation_method == "dr":
+                fitted += [(X_gt, sw_gt), (X_gs, sw_gs)]
+            exact_fit = any(
+                max_regression_leverage(X, w) >= _HC_LEVERAGE_THRESHOLD for X, w in fitted
+            )
+
         if has_covariates and self.estimation_method == "reg":
             att, se, inf_func_all, idx_all = self._outcome_regression_rc(
                 y_gt,
@@ -4331,6 +4640,20 @@ class CallawaySantAnna(
             "treated_inf": inf_func_all[:n_treated_combined],
             "control_inf": inf_func_all[n_treated_combined:],
         }
+
+        # An observation whose residual is forced to zero leaves its own share of
+        # the variance unidentified: a group (treated/control at the base period or
+        # at t) with a single observation (with positive weight, under a survey
+        # design) is its own mean, and a regression row at leverage 1 is its own
+        # fitted value (``exact_fit`` above). Keep the point estimate and withhold
+        # the inference: a NaN IF makes the cell's SE and every aggregate over it
+        # NaN (REGISTRY, CallawaySantAnna, repeated cross-sections). The rule is
+        # conservative: it does not derive whether the ATT is exposed to that row.
+        if min(n_pos) < 2 or exact_fit:
+            inf_func_info["treated_inf"] = np.full(n_treated_combined, np.nan)
+            inf_func_info["control_inf"] = np.full(len(control_idx), np.nan)
+            inf_func_info["variance_unidentified"] = True
+            se = np.nan
 
         sw_sum = float(np.sum(sw_gt)) if sw_gt is not None else None
         # n_treated = per-cell treated count at period t (for display).
@@ -5280,6 +5603,11 @@ class CallawaySantAnna(
 
     # get_params/set_params come from BaseEstimator.
     _DERIVED_CONFIG_ATTRS = ("_vcov_type_explicit",)
+
+    # Set only on the throwaway instances of the delete-one jackknife refits
+    # (``staggered_jackknife.run_replicates``): there a cohort whose units have
+    # no observed outcome at its universal base is left out instead of refused.
+    _jackknife_refit: bool = False
 
     def summary(self) -> str:
         """Get summary of estimation results."""

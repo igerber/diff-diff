@@ -1557,11 +1557,16 @@ class TestCallawaySantAnnaNonEstimableMaterialization:
                         }
                     )
                 uid += 1
-        # Never-treated controls present (passes the upfront control check) but with
-        # all-NaN outcomes -> every cell has zero VALID controls -> all cells NaN.
+        # Never-treated controls present (passes the upfront control check), each
+        # observed in exactly one period -> no control is observed at both a cell's
+        # base period and t, so every cell has zero VALID controls -> all cells
+        # NaN. (A control with no observed outcome at all would leave the sample,
+        # IC-03, and the upfront control check would refuse the fit instead.)
         for _ in range(20):
             for t in range(1, 5):
-                rows.append({"unit": uid, "time": t, "outcome": np.nan, "first_treat": np.inf})
+                rows.append(
+                    {"unit": uid, "time": t, "outcome": rng.normal(), "first_treat": np.inf}
+                )
                 uid += 1
         data = pd.DataFrame(rows)
         cs = CallawaySantAnna(n_bootstrap=0, control_group="never_treated")
