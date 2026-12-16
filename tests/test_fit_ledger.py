@@ -3823,6 +3823,9 @@ class TestMonitoring:
 
         with dd.FitLedger() as ledger:
             result = DeniesInside().fit(21)
+        stranded = [e.frame.f_code for s in fit_ledger._STACKS.values() for e in s]
+        assert stranded == [DeniesInside.fit.__code__], stranded
+        assert fit_ledger._MON_TOOL is not None and fit_ledger._IN_FLIGHT == 1
         deny[0] = False
         assert result == 42, result
         assert len(ledger) == 0, ledger.entries
