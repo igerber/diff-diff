@@ -13188,6 +13188,20 @@ def test_delta_contrasts_recorded_only_on_survey_fits():
     assert captured["spec"].delta_pairs is None
 
 
+def test_delta_contrasts_not_recorded_when_design_constant_within_groups():
+    """A survey design whose PSU is constant within each group cannot give
+    a contrast's endpoints different designs, so no contrast is recorded;
+    a PSU that varies within a group turns the record on."""
+    df_ = _paths_panel([[0, 1, 1]] * 10 + [[0, 0, 0]] * 10).assign(pw=1.0)
+    for psu, tracked in (("group", False), ("psu_v", True)):
+        df_["psu_v"] = df_["group"] * 2 + (df_["period"] == 0)
+        captured, patch = _spy_erased_spec()
+        with patch:
+            _fit_erased(df_, L_max=2, survey_design=SurveyDesign(weights="pw", psu=psu))
+        assert captured["spec"].track_delta_pairs is tracked
+        assert (captured["spec"].delta_pairs is not None) is tracked
+
+
 class TestErasedShareHelpers:
     def test_erased_mask(self):
         from diff_diff.chaisemartin_dhaultfoeuille import _recentering_erased_mask

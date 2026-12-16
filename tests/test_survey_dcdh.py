@@ -925,6 +925,47 @@ class TestSurveyDeltaInference:
         n_warn = len([w for w in caught if "shared baseline period" in str(w.message)])
         assert n_warn == (1 if warns else 0)
 
+    @pytest.mark.parametrize("rscale,warns", [(0.0, False), (1.0, True)])
+    def test_delta_warning_ignores_zero_scaled_replicate(self, rscale, warns):
+        """JK1 with replicate_rscales [1, 1, 1, 1, 1, rscale]; the only
+        split (the baseline factors scaled by 1.3) is in the sixth column.
+        A zero-scaled column adds nothing to the variance or its centering,
+        so the warning stays silent; with rscale 1 it warns."""
+        rng = np.random.default_rng(7)
+        paths = [[0, 1, 1]] * 10 + [[0, 0, 0]] * 10
+        rows = [
+            (g, t, d, rng.standard_normal() + 0.25 * d)
+            for g, path in enumerate(paths)
+            for t, d in enumerate(path)
+        ]
+        df_ = pd.DataFrame(rows, columns=["group", "period", "treatment", "outcome"])
+        df_ = df_.assign(pw=1.0)
+        R = 6
+        factors = np.random.default_rng(1).uniform(0.5, 1.5, (20, R))[df_["group"].to_numpy()]
+        factors[(df_["period"] == 0).to_numpy(), R - 1] *= 1.3
+        for r in range(R):
+            df_[f"rep{r}"] = factors[:, r]
+        design = SurveyDesign(
+            weights="pw",
+            replicate_weights=[f"rep{r}" for r in range(R)],
+            replicate_method="JK1",
+            replicate_rscales=[1.0] * (R - 1) + [rscale],
+        )
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            r = ChaisemartinDHaultfoeuille(placebo=False, seed=1).fit(
+                df_,
+                outcome="outcome",
+                unit="group",
+                time="period",
+                treatment="treatment",
+                L_max=2,
+                survey_design=design,
+            )
+        assert np.isfinite(r.se) and r.se > 0
+        n_warn = len([w for w in caught if "shared baseline period" in str(w.message)])
+        assert n_warn == (1 if warns else 0)
+
     def test_erased_share_ignores_caller_column_names(self):
         """The effective cell sizes come from a private frame: naming the
         treatment column ``_w2_`` or the unit column ``n_eff_gt`` changes
