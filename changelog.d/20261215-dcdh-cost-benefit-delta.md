@@ -39,9 +39,10 @@
   now warns, naming each event-study horizon, the cost-benefit `delta` or
   `DID_M` / `DID_+` / `DID_-` for which such groups carry more than half of
   the variance. The share is the larger of two cell-variance models:
-  independent rows, where a cell counts by its size (with survey weights,
-  its effective sample size), and a shock shared by a cell's rows, where
-  every cell counts equally, so a lone control with many rows per cell is
+  independent rows, where each squared cell coefficient is weighted by
+  `1 / N` (`N` the cell's row count, or with survey weights its Kish
+  effective size), and a shock shared by a cell's rows, where every cell
+  gets the same weight, so a lone control with many rows per cell is
   still caught. Standard errors are unchanged.
 - The `DID_M` zero-variance warning no longer blames singleton cohorts when
   the cohorts have several groups whose contributions are identical, and
