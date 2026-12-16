@@ -264,8 +264,9 @@ thread that does, or refuses ``sys.monitoring.register_callback``,
 events while it holds its locks. A frame read refused when a monitored fit
 starts or ends can leave the fit unrecorded. When the read at its end is
 refused, the ledger keeps the fit's frame, and monitoring can stay on after the
-last ledger closes, until a later sweep can read frames: when a ledger opens or
-closes, when a monitored fit starts, or when the fit's thread exits.
+last ledger closes, until a later sweep can read frames: for example when a
+ledger opens or closes, when a monitored fit starts or a monitored fit enclosing
+it returns, or when the fit's thread exits.
 
 .. autoclass:: diff_diff.FitLedger
    :members: entries, entry_for, to_dataframe, to_dict, to_json, from_json, verify, summary
