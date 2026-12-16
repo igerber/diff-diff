@@ -2468,6 +2468,11 @@ class _StarData(dd.DifferenceInDifferences):
         return super().fit(kwargs.pop("data"), **kwargs)
 
 
+class _StarAux(dd.DifferenceInDifferences):
+    def fit(self, *data, **kwargs):
+        return super().fit(kwargs.pop("aux"), **kwargs)
+
+
 class _DataKeywordAndAnother(dd.DifferenceInDifferences):
     """``data=`` reaches ``**kwargs`` (recorded as ``**data``) beside another
     DataFrame keyword whose name sorts before it."""
@@ -2649,7 +2654,7 @@ class TestArguments:
         # The table reports ``data``, before and after a round trip (JSON
         # sorts keys, which puts ``**data`` first).
         reloaded = FitLedger.from_json(ledger.to_json())
-        reloaded.verify()
+        assert reloaded.verify() is None
         for led in (ledger, reloaded):
             row = led.to_dataframe().iloc[0]
             assert row["n_rows"] == len(two_period)
@@ -2698,7 +2703,7 @@ class TestArguments:
         assert arguments["validation"]["$frame"]["n_rows"] == 30
         fingerprint = arguments["**data"]["$frame"]["fingerprint"]
         reloaded = FitLedger.from_json(ledger.to_json())
-        reloaded.verify()
+        assert reloaded.verify() is None
         for led in (ledger, reloaded):
             row = led.to_dataframe().iloc[0]
             assert row["n_rows"] == len(two_period)
@@ -2715,7 +2720,26 @@ class TestArguments:
         assert [item["$frame"]["n_rows"] for item in arguments["data"]] == [10]
         fingerprint = arguments["**data"]["$frame"]["fingerprint"]
         reloaded = FitLedger.from_json(ledger.to_json())
-        reloaded.verify()
+        assert reloaded.verify() is None
+        for led in (ledger, reloaded):
+            row = led.to_dataframe().iloc[0]
+            assert row["n_rows"] == len(two_period)
+            assert row["data_fingerprint"] == fingerprint
+
+    def test_table_reports_a_name_before_star_data_without_a_data_frame(
+        self, two_period, mechanism
+    ):
+        # With no DataFrame passed as ``data``, the frames ``*data`` collects
+        # sort by their name like the rest, so ``aux`` comes first, before and
+        # after a round trip.
+        with FitLedger() as ledger:
+            _check_enrolled(mechanism, _StarAux)
+            _StarAux().fit(two_period.iloc[:10], aux=two_period, **DID)
+        arguments = ledger.entries[0]["arguments"]
+        assert [item["$frame"]["n_rows"] for item in arguments["data"]] == [10]
+        fingerprint = arguments["aux"]["$frame"]["fingerprint"]
+        reloaded = FitLedger.from_json(ledger.to_json())
+        assert reloaded.verify() is None
         for led in (ledger, reloaded):
             row = led.to_dataframe().iloc[0]
             assert row["n_rows"] == len(two_period)
