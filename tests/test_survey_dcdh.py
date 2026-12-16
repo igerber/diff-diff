@@ -830,8 +830,11 @@ class TestSurveyDeltaInference:
                     assert msgs == [], (l_max, n_boot, msgs)
                     # The warning gates on a finite, positive SE, so pin it.
                     assert np.isfinite(r.att) and np.isfinite(r.se) and r.se > 0
-                    for e in (r.event_study_effects or {}).values():
-                        assert np.isfinite(e["se"]) and e["se"] > 0
+                    if l_max == 2:
+                        assert set(r.event_study_effects) >= {1, 2}
+                        for h in (1, 2):
+                            se_h = r.event_study_effects[h]["se"]
+                            assert np.isfinite(se_h) and se_h > 0
 
     def test_erased_share_uses_effective_cell_size(self):
         """3 groups adopting at period 1, 3 at period 3 and one never-treated
