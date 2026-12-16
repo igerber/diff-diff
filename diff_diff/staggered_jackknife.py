@@ -554,7 +554,8 @@ def changed_cells_message(payload: JackknifeReplicates, what: str) -> Optional[s
     return (
         f"Cluster jackknife: deleting {len(labels)} of {payload.n_replicates} "
         f"{payload.unit_name} deletion unit(s){coded} ({_describe(labels)}) changes "
-        f"which ATT(g,t) cells are estimable, so those delete-one estimates of "
+        f"which ATT(g,t) cells are estimable (a universal-base reference cell "
+        f"counts), so where they use those cells, those delete-one estimates of "
         f"{what} average different cohorts than the full sample (Karim, Nielsen, "
         "MacKinnon & Webb 2026, Section 4). A cell or aggregate that is not "
         "estimable in every delete-one sample has a NaN standard error. Inspect "

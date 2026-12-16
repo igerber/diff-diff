@@ -645,6 +645,11 @@ class CallawaySantAnna(
         - "warn": Issue warning and drop linearly dependent columns (default)
         - "error": Raise ValueError
         - "silent": Drop columns silently without warning
+
+        On the repeated-cross-section routes, a covariate outcome regression
+        whose group has fewer (positive-weight) observations than parameters
+        leaves that ATT(g,t) cell unestimated under every action
+        (``skip_reason="non_finite_regression"``), before the solver runs.
     base_period : str, default="varying"
         Method for selecting the base (reference) period for computing
         ATT(g,t). Base periods are selected *positionally* (by the nearest
