@@ -31,6 +31,14 @@
   first-stage covariate coefficients as known, so its intervals can be too
   narrow (95% coverage about 0.70 in a simulation where the covariates
   shift after adoption).
+- **Warning when a tiny comparison cohort drops most of the variance**: a
+  group alone in its `(D_{g,1}, F_g, S_g)` cohort, such as a lone
+  never-treated control, has a zero cohort-recentered score, so its outcome
+  variance is missing from the analytical and bootstrap SEs (one control
+  against 100 switchers: 95% coverage 0.19). `ChaisemartinDHaultfoeuille`
+  now warns, naming each event-study horizon, the cost-benefit `delta` or
+  `DID_M` / `DID_+` / `DID_-` for which such groups carry more than half of
+  the variance. Standard errors are unchanged.
 - The `DID_M` zero-variance warning no longer blames singleton cohorts when
   the cohorts have several groups whose contributions are identical, and
   no longer fires when the SE is NaN for another reason (a survey design
