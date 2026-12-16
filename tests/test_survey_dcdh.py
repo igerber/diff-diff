@@ -697,6 +697,74 @@ class TestSurveyDeltaInference:
                 for label in labels:
                     assert label in msgs[0], (l_max, n_boot, msgs[0])
 
+    @pytest.mark.parametrize("n_boot", [0, 49])
+    def test_varying_psu_delta_warning_sees_cells_whose_levels_cancel(self, n_boot):
+        """32 adopters at period 1, 8 at period 2 and 8 never-treated over
+        periods 0-3, L_max=2. A never-treated group's period-1 outcome is
+        the early cohort's horizon-1 outcome and the late cohort's reference:
+        its coefficients on that level cancel, but the survey allocator puts
+        the early horizon-1 contrast on that cell. Giving only those cells
+        their own PSUs splits the delta's score, and the warning fires."""
+        rng = np.random.default_rng(4)
+        paths = [[0, 1, 1, 1]] * 32 + [[0, 0, 1, 1]] * 8 + [[0, 0, 0, 0]] * 8
+        rows = [
+            (g, t, d, rng.standard_normal())
+            for g, path in enumerate(paths)
+            for t, d in enumerate(path)
+        ]
+        df_ = pd.DataFrame(rows, columns=["group", "period", "treatment", "outcome"])
+        df_ = df_.assign(pw=1.0, psu_v=df_["group"])
+        cell1 = (df_["group"] >= 40) & (df_["period"] == 1)
+        df_.loc[cell1, "psu_v"] = 1000 + df_.loc[cell1, "group"]
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            r = ChaisemartinDHaultfoeuille(placebo=False, n_bootstrap=n_boot, seed=1).fit(
+                df_,
+                outcome="outcome",
+                unit="group",
+                time="period",
+                treatment="treatment",
+                L_max=2,
+                survey_design=SurveyDesign(weights="pw", psu="psu_v"),
+            )
+        assert np.isfinite(r.se) and r.se > 0
+        assert len([w for w in caught if "shared baseline period" in str(w.message)]) == 1
+
+    def test_erased_share_ignores_caller_column_names(self):
+        """The effective cell sizes come from a private frame: naming the
+        treatment column ``_w2_`` or the unit column ``n_eff_gt`` changes
+        neither the estimates nor the erased-variance warning."""
+        rng = np.random.default_rng(0)
+        rows = [
+            (g, t, int(g < 100 and t >= 1), rng.standard_normal())
+            for g in range(101)
+            for t in range(3)
+        ]
+        base = pd.DataFrame(rows, columns=["group", "period", "treatment", "outcome"])
+        base = base.assign(pw=np.where(base["period"] == 2, 1.5, 0.75))
+
+        def fit(df_, unit, treatment):
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                r = ChaisemartinDHaultfoeuille(placebo=False, twfe_diagnostic=False).fit(
+                    df_,
+                    outcome="outcome",
+                    unit=unit,
+                    time="period",
+                    treatment=treatment,
+                    L_max=2,
+                    survey_design=SurveyDesign(weights="pw"),
+                )
+            msgs = [str(w.message) for w in caught if "removes most" in str(w.message)]
+            return (r.att, r.se), msgs
+
+        ref, ref_msgs = fit(base, "group", "treatment")
+        renamed, msgs = fit(
+            base.rename(columns={"group": "n_eff_gt", "treatment": "_w2_"}), "n_eff_gt", "_w2_"
+        )
+        assert renamed == ref
+        assert len(ref_msgs) == 1 and msgs == ref_msgs
+
     def test_delta_variance_uses_cell_scores_when_group_totals_cancel(self):
         """Horizons that cancel within each group's total but not within
         its cells: under PSUs that split groups the cell allocator weights

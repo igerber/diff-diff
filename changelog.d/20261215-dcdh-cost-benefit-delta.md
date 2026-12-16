@@ -90,10 +90,10 @@
     the finite-population correction), the delta's inference is NaN
     without that warning.
 - The survey split-group delta warning now checks only the cells that
-  enter the delta's standard error (nonzero weight in its score, in a
-  group whose cohort-recentered score is not identically zero), so a group
-  dropped by the multi-switch filter, excluded as a singleton baseline, or
-  never used by a positive-weight horizon no longer triggers it.
+  carry mass in the delta's cohort-recentered per-cell score, so a group
+  dropped by the multi-switch filter, excluded as a singleton baseline,
+  never used by a positive-weight horizon, or whose delta score sits in a
+  single cell no longer triggers it.
 - Survey fits whose cell allocator applies (PSU varying within groups, or
   replicate weights) now check for zero variance on the per-cell scores
   rather than the group totals, so a surface whose group totals are all

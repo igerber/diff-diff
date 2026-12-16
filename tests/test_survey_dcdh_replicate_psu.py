@@ -51,6 +51,30 @@ def _make_reversible_panel(
     return pd.DataFrame(rows)
 
 
+def _with_never_treated(df: pd.DataFrame, n_extra: int = 10, seed: int = 7) -> pd.DataFrame:
+    """Append never-treated groups, so each switcher's delta score spans
+    two cells (horizons 1 and 2 both have controls) and a within-group
+    split of its replicate factors or PSUs loses covariance. Without them,
+    horizon 2 has no controls and each group's delta score sits in one
+    cell, which no split can affect."""
+    rng = np.random.default_rng(seed)
+    start = int(df["group"].max()) + 1
+    periods = sorted(df["period"].unique())
+    extra = [
+        {
+            "group": g,
+            "period": t,
+            "treatment": 0,
+            "outcome": float(g) + 0.5 * t + rng.normal(scale=0.3),
+            "pw": 1.0,
+            "x_het": float(g) * 0.1,
+        }
+        for g in range(start, start + n_extra)
+        for t in periods
+    ]
+    return pd.concat([df, pd.DataFrame(extra)], ignore_index=True)
+
+
 def _attach_replicate_weights(
     df: pd.DataFrame,
     R: int,
@@ -1153,7 +1177,9 @@ class TestInvariants:
         R = 8
         msg = "shared baseline period"
         kw = dict(outcome="outcome", unit="group", time="period", treatment="treatment", L_max=2)
-        varying = _attach_replicate_weights(base_panel, R=R, method="JK1", seed=3)
+        varying = _attach_replicate_weights(
+            _with_never_treated(base_panel), R=R, method="JK1", seed=3
+        )
         const = varying.copy()
         for c in _rep_cols(R):
             const[c] = const.groupby("group")[c].transform("first")
@@ -1175,7 +1201,7 @@ class TestInvariants:
         kw = dict(outcome="outcome", unit="group", time="period", treatment="treatment", L_max=2)
         msg = "shared baseline period"
         rng = np.random.default_rng(11)
-        panel = base_panel.copy()
+        panel = _with_never_treated(base_panel)
         panel["pw"] = 1.0 + (panel["period"] % 2)
         groups = panel["group"].to_numpy()
         uniq = np.unique(groups)
@@ -1213,7 +1239,7 @@ class TestInvariants:
         R = 33
         kw = dict(outcome="outcome", unit="group", time="period", treatment="treatment", L_max=2)
         msg = "shared baseline period"
-        panel = base_panel.copy()
+        panel = _with_never_treated(base_panel)
         panel["pw"] = 1.0 + (panel["period"] % 2)
         groups = panel["group"].to_numpy()
         uniq = np.unique(groups)

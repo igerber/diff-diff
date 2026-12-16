@@ -144,12 +144,10 @@ def _validate_and_aggregate_to_cells(
     When ``weights`` is provided (survey pweights), cell means use weighted
     averages: ``y_gt = sum(w_i * y_i) / sum(w_i)``.  An additional column
     ``w_gt`` (total weight per cell) is included in the output for downstream
-    IF expansion, and ``n_eff_gt`` (the Kish effective cell size
-    ``w_gt**2 / sum(w_i**2)``) for the erased-variance diagnostic.
+    IF expansion.
 
     Returns the aggregated cell DataFrame with columns
-    ``[group, time, y_gt, d_gt, n_gt]`` (plus ``w_gt`` and ``n_eff_gt``
-    when weighted),
+    ``[group, time, y_gt, d_gt, n_gt]`` (plus ``w_gt`` when weighted),
     sorted by ``[group, time]`` with a fresh index.
 
     Raises
@@ -257,11 +255,9 @@ def _validate_and_aggregate_to_cells(
         # and unweighted means are identical for d_gt.
         df["_w_"] = weights
         df["_wy_"] = weights * df[outcome].values
-        df["_w2_"] = np.square(weights)
         g_obj = df.groupby([group, time], as_index=False)
         cell = g_obj.agg(
             _wy_sum=("_wy_", "sum"),
-            _w2_sum=("_w2_", "sum"),
             w_gt=("_w_", "sum"),
             d_gt=(treatment, "mean"),
             d_min=(treatment, "min"),
@@ -269,16 +265,13 @@ def _validate_and_aggregate_to_cells(
             n_gt=(treatment, "count"),
         )
         cell["y_gt"] = cell["_wy_sum"] / cell["w_gt"]
-        # Kish effective cell size: the weighted cell mean of independent
-        # unit-variance outcomes has variance sum(w^2) / sum(w)^2.
-        cell["n_eff_gt"] = np.square(cell["w_gt"]) / cell["_w2_sum"]
-        cell = cell.drop(columns=["_wy_sum", "_w2_sum"])
+        cell = cell.drop(columns=["_wy_sum"])
         # Zero-weight cells: drop entirely so downstream validators
         # (ragged-panel, baseline requirement) don't see them.
         zero_w_mask = cell["w_gt"] <= 0
         if zero_w_mask.any():
             cell = cell[~zero_w_mask].reset_index(drop=True)
-        df.drop(columns=["_w_", "_wy_", "_w2_"], inplace=True)
+        df.drop(columns=["_w_", "_wy_"], inplace=True)
     else:
         cell = df.groupby([group, time], as_index=False).agg(
             y_gt=(outcome, "mean"),
@@ -1753,15 +1746,17 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         N_mat = n_pivot.to_numpy()
         # Cell sizes for the erased-variance share: the observation count,
         # or the Kish effective size under survey weights.
-        if "n_eff_gt" in cell.columns:
-            n_eff_mat = (
-                cell.pivot(index=group, columns=time, values="n_eff_gt")
-                .reindex(index=all_groups, columns=all_periods)
-                .fillna(0.0)
-                .to_numpy(dtype=float)
+        n_eff_mat = (
+            _kish_cell_sizes(
+                _obs_survey_info["group_ids"],
+                _obs_survey_info["time_ids"],
+                _obs_survey_info["weights"],
+                all_groups,
+                all_periods,
             )
-        else:
-            n_eff_mat = N_mat.astype(float)
+            if _obs_survey_info is not None
+            else N_mat.astype(float)
+        )
 
         # Finalize survey obs-info with the pivot's column index so that
         # cell-level IF expansion can map per-row time values to matrix
@@ -2778,11 +2773,13 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                             _obs_survey_info["group_ids"],
                             _obs_survey_info["weights"],
                             row_mask=_delta_score_rows(
-                                _erased_spec,
+                                cost_benefit_result.get("weights", {}),
+                                multi_horizon_dids,
+                                _mh_pp_cache,
+                                eligible_groups_var,
+                                all_periods,
                                 _obs_survey_info["group_ids"],
                                 _obs_survey_info["time_ids"],
-                                all_groups,
-                                all_periods,
                             ),
                         )
                     ):
@@ -6133,6 +6130,36 @@ def _differenced_to_level_coef(coef: np.ndarray) -> np.ndarray:
     return level
 
 
+def _kish_cell_sizes(
+    group_ids: np.ndarray,
+    time_ids: np.ndarray,
+    weights: np.ndarray,
+    all_groups: List[Any],
+    all_periods: List[Any],
+) -> np.ndarray:
+    """
+    Kish effective size ``(sum_i w_i)^2 / sum_i w_i^2`` of each ``(g, t)``
+    cell, over positive-weight rows; 0 for empty cells.
+
+    The weighted cell mean of independent unit-variance outcomes has
+    variance ``sum w^2 / (sum w)^2``, the inverse of this size. Built on a
+    private frame so no caller column name can collide with it.
+    """
+    w = np.asarray(weights, dtype=float)
+    pos = w > 0
+    frame = pd.DataFrame(
+        {
+            "g": np.asarray(group_ids)[pos],
+            "t": np.asarray(time_ids)[pos],
+            "w": w[pos],
+            "w2": np.square(w[pos]),
+        }
+    )
+    sums = frame.groupby(["g", "t"])[["w", "w2"]].sum()
+    n_eff = (np.square(sums["w"]) / sums["w2"]).unstack("t")
+    return n_eff.reindex(index=all_groups, columns=all_periods).fillna(0.0).to_numpy(dtype=float)
+
+
 def _inverse_cell_size(N_mat: np.ndarray) -> np.ndarray:
     """``1 / N_{g,t}`` on observed cells, 0 elsewhere."""
     N_float = np.asarray(N_mat, dtype=float)
@@ -6166,9 +6193,6 @@ class _ErasedShareSpec:
     delta_horizons: Set[int]
     horizon_shares: Dict[int, float] = field(default_factory=dict)
     delta_share: float = float("nan")
-    # Cells with a nonzero coefficient in the cost-benefit delta's score
-    # (bool, n_groups x n_periods); None when delta has no positive weight.
-    delta_cells: Optional[np.ndarray] = None
     # Test hook: when a dict, the raw per-horizon coefficient arrays
     # (before the level mapping) are kept here.
     coef_out: Optional[Dict[int, np.ndarray]] = None
@@ -6386,7 +6410,6 @@ def _compute_per_group_if_multi_horizon(
         erased_share_spec.delta_share = _erased_share(
             delta_coef, erased_share_spec.erased, erased_share_spec.inv_n
         )
-        erased_share_spec.delta_cells = np.abs(delta_coef) > 1e-12
 
     return results
 
@@ -8504,25 +8527,41 @@ def _cost_benefit_delta_se(
 
 
 def _delta_score_rows(
-    spec: Optional[_ErasedShareSpec],
+    weights: Dict[int, float],
+    multi_horizon_dids: Dict[int, Dict[str, Any]],
+    centered_pp: Dict[int, np.ndarray],
+    eligible_groups: List[Any],
+    all_periods: List[Any],
     group_ids: np.ndarray,
     time_ids: np.ndarray,
-    all_groups: List[Any],
-    all_periods: List[Any],
 ) -> Optional[np.ndarray]:
-    """Rows whose cell enters the cost-benefit delta's standard error.
+    """Rows whose cell carries mass in the delta's survey score.
 
-    A row qualifies when its cell has a nonzero coefficient in the delta's
-    score and its group's cohort-recentered score is not identically zero
-    (``spec.erased``). None (no restriction) when the cells are unknown.
+    The survey allocator expands the cohort-recentered per-cell scores
+    (``centered_pp``, rows aligned to ``eligible_groups``); the delta's is
+    ``sum_{w_l > 0} (w_l / N_l) * centered_pp[l]``. A row qualifies when its
+    cell's entry is nonzero. None (no restriction) when a positive-weight
+    horizon has no per-cell tensor.
     """
-    if spec is None or spec.delta_cells is None:
+    combined: Optional[np.ndarray] = None
+    for l_w, w in weights.items():
+        if not w > 0:
+            continue
+        pp = centered_pp.get(l_w)
+        n_l = multi_horizon_dids.get(l_w, {}).get("N_l", 0)
+        if pp is None or not n_l > 0:
+            return None
+        term = (w / n_l) * pp
+        combined = term if combined is None else combined + term
+    if combined is None:
         return None
-    g_idx = pd.Index(all_groups).get_indexer(np.asarray(group_ids))
+    scale = float(np.max(np.abs(combined))) if combined.size else 0.0
+    cells = np.abs(combined) > 1e-12 * scale
+    g_idx = pd.Index(eligible_groups).get_indexer(np.asarray(group_ids))
     t_idx = pd.Index(all_periods).get_indexer(np.asarray(time_ids))
     known = (g_idx >= 0) & (t_idx >= 0)
     used = np.zeros(len(g_idx), dtype=bool)
-    used[known] = spec.delta_cells[g_idx[known], t_idx[known]] & ~spec.erased[g_idx[known]]
+    used[known] = cells[g_idx[known], t_idx[known]]
     return used
 
 
@@ -8544,8 +8583,8 @@ def _survey_design_splits_groups(
     when ``eligible_groups`` is given, only rows of the groups that enter
     the variance (groups dropped by the multi-switch filter or excluded as
     singleton baselines cannot split a horizon's score), and when
-    ``row_mask`` is given, only the rows it selects (the cells that enter
-    the delta's score, from ``_delta_score_rows``).
+    ``row_mask`` is given, only the rows it selects (the cells that carry
+    mass in the delta's survey score, from ``_delta_score_rows``).
     """
     if resolved is None:
         return False
