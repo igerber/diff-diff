@@ -176,6 +176,17 @@ def test_bootstrap_cell_period_coverage_varying_psu():
             failed += 1
             continue
 
+        # Overall DID_M bootstrap CI. Checked first: a replication with a
+        # non-finite DID_M interval is a failure, so it must not reach the
+        # delta counters below (their denominator is ``completed``).
+        overall_ci = res_m.bootstrap_results.overall_ci
+        if overall_ci is None or not all(np.isfinite(overall_ci)):
+            failed += 1
+            continue
+        lo_o, hi_o = float(overall_ci[0]), float(overall_ci[1])
+        if lo_o <= tau_true <= hi_o:
+            covered_overall += 1
+
         # Cost-benefit delta (binary adoption, constant effect: delta = tau).
         assert res.bootstrap_results.overall_target == "delta"
         if any("shared baseline period" in str(w.message) for w in caught):
@@ -186,15 +197,6 @@ def test_bootstrap_cell_period_coverage_varying_psu():
         a_ci = res_a.conf_int
         if all(np.isfinite(a_ci)) and a_ci[0] <= tau_true <= a_ci[1]:
             covered_delta_an += 1
-
-        # Overall DID_M bootstrap CI.
-        overall_ci = res_m.bootstrap_results.overall_ci
-        if overall_ci is None or not all(np.isfinite(overall_ci)):
-            failed += 1
-            continue
-        lo_o, hi_o = float(overall_ci[0]), float(overall_ci[1])
-        if lo_o <= tau_true <= hi_o:
-            covered_overall += 1
 
         # Horizon-1 and horizon-2 bootstrap CIs (guard the shared-
         # PSU-weight multi-horizon path). Horizon-2 in particular

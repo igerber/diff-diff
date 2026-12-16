@@ -75,8 +75,9 @@ class DCDHBootstrapResults:
     ``None``); and the cost-benefit ``delta`` when ``L_max >= 2``. The
     ``delta`` draws are ``sum_l w_l * draw_l`` over the shared-multiplier
     per-horizon draws, summarized with the same percentile CI and p-value
-    as every other target. Under ``trends_linear`` (no ``delta``
-    headline) they stay on ``DID_M``.
+    as every other target. Under ``trends_linear`` with ``L_max >= 2``
+    (no ``delta`` headline) they stay on ``DID_M``; at ``L_max=1`` they
+    describe ``DID_1`` as above.
 
     **The per-period placebo (``L_max=None``) bootstrap is not computed.**
     The dynamic companion paper Section 3.7.3 derives the cohort-recentered
@@ -141,8 +142,8 @@ class DCDHBootstrapResults:
         the options that need a dynamic horizon (``covariates``,
         ``trends_linear``, ``trends_nonparam``, ``heterogeneity``,
         ``honest_did``, ``by_path`` / ``paths_of_interest``), so drop them
-        for it. A binary fit with ``trends_linear`` needs no refit: it
-        reports no headline, so ``overall_*`` already describes ``DID_M``.
+        for it. A binary ``L_max >= 2`` fit with ``trends_linear`` needs no
+        refit: it reports no headline, so ``overall_*`` already describes ``DID_M``.
         On a non-binary fit with ``trends_linear`` the ``DID_M``
         statistics, and the joiners/leavers fields, are NaN / ``None``.
         ``None`` on results pickled by earlier versions.

@@ -79,8 +79,8 @@
     fits the `DID_1` bootstrap inference is in `event_study_effects[1]`),
     dropping the options that need a dynamic horizon (`covariates`,
     `trends_linear`, `trends_nonparam`, `heterogeneity`, `honest_did`,
-    `by_path` / `paths_of_interest`); a binary `trends_linear` fit reports
-    no headline, so its `overall_*` already describes `DID_M`.
+    `by_path` / `paths_of_interest`); a binary `trends_linear` fit at
+    `L_max >= 2` reports no headline, so its `overall_*` already describes `DID_M`.
     On non-binary fits with `trends_linear=True`, the nested bootstrap's
     `DID_M` statistics and joiners/leavers fields are now NaN / `None`
     instead of a per-period contrast over only the 0/1 switches.

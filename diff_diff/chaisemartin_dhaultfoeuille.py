@@ -8997,7 +8997,7 @@ def _design_erased_groups(
     elig = cohort_ids >= 0
     carried = np.zeros(arr.shape, dtype=bool)
     np.logical_or.at(carried, cohort_ids[elig], active[elig])
-    ok = (arr | ~carried).all(axis=1)
+    ok = np.asarray(np.all(arr | ~carried, axis=1), dtype=bool)
     flagged[elig] = ok[cohort_ids[elig]]
     return flagged
 
