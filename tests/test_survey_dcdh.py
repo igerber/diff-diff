@@ -925,12 +925,30 @@ class TestSurveyDeltaInference:
         n_warn = len([w for w in caught if "shared baseline period" in str(w.message)])
         assert n_warn == (1 if warns else 0)
 
-    @pytest.mark.parametrize("rscale,warns", [(0.0, False), (1.0, True)])
-    def test_delta_warning_ignores_zero_scaled_replicate(self, rscale, warns):
-        """JK1 with replicate_rscales [1, 1, 1, 1, 1, rscale]; the only
-        split (the baseline factors scaled by 1.3) is in the sixth column.
-        A zero-scaled column adds nothing to the variance or its centering,
-        so the warning stays silent; with rscale 1 it warns."""
+    @pytest.mark.parametrize(
+        "design_kw,warns",
+        [
+            ({"replicate_method": "JK1", "replicate_rscales": [1.0] * 5 + [0.0]}, False),
+            ({"replicate_method": "JK1", "replicate_rscales": [1.0] * 6}, True),
+            ({"replicate_method": "JK1", "replicate_rscales": [0.0] * 6}, False),
+            # JKn with mse: the sixth column is alone in its replicate
+            # stratum, so its factor (n_h - 1) / n_h is zero.
+            (
+                {"replicate_method": "JKn", "replicate_strata": [0] * 5 + [1], "mse": True},
+                False,
+            ),
+            (
+                {"replicate_method": "JKn", "replicate_strata": [0] * 4 + [1, 1], "mse": True},
+                True,
+            ),
+        ],
+    )
+    def test_delta_warning_ignores_zero_scaled_replicate(self, design_kw, warns):
+        """JK1 / JKn with six replicate columns; the only split (the
+        baseline factors scaled by 1.3) is in the sixth column. A column
+        with zero scale that does not enter the center (explicit zero
+        rscale, or a singleton JKn stratum under mse) adds nothing to the
+        variance, so the warning stays silent; a scaled column warns."""
         rng = np.random.default_rng(7)
         paths = [[0, 1, 1]] * 10 + [[0, 0, 0]] * 10
         rows = [
@@ -946,10 +964,7 @@ class TestSurveyDeltaInference:
         for r in range(R):
             df_[f"rep{r}"] = factors[:, r]
         design = SurveyDesign(
-            weights="pw",
-            replicate_weights=[f"rep{r}" for r in range(R)],
-            replicate_method="JK1",
-            replicate_rscales=[1.0] * (R - 1) + [rscale],
+            weights="pw", replicate_weights=[f"rep{r}" for r in range(R)], **design_kw
         )
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
@@ -962,7 +977,7 @@ class TestSurveyDeltaInference:
                 L_max=2,
                 survey_design=design,
             )
-        assert np.isfinite(r.se) and r.se > 0
+        assert np.isfinite(r.att)
         n_warn = len([w for w in caught if "shared baseline period" in str(w.message)])
         assert n_warn == (1 if warns else 0)
 

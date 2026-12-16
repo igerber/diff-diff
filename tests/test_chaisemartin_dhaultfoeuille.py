@@ -13200,6 +13200,11 @@ def test_delta_contrasts_not_recorded_when_design_constant_within_groups():
             _fit_erased(df_, L_max=2, survey_design=SurveyDesign(weights="pw", psu=psu))
         assert captured["spec"].track_delta_pairs is tracked
         assert (captured["spec"].delta_pairs is not None) is tracked
+    # No delta (L_max=1): nothing to record even with a varying PSU.
+    captured, patch = _spy_erased_spec()
+    with patch:
+        _fit_erased(df_, L_max=1, survey_design=SurveyDesign(weights="pw", psu="psu_v"))
+    assert captured["spec"].track_delta_pairs is False
 
 
 class TestErasedShareHelpers:

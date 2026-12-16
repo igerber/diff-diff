@@ -2357,6 +2357,8 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 # Only when some group's rows differ in design; otherwise
                 # no contrast's endpoints can.
                 track_delta_pairs=_obs_survey_info is not None
+                and _cb_pre is not None
+                and any(w > 0 for w in _cb_pre["weights"].values())
                 and _survey_design_splits_groups(
                     _obs_survey_info["resolved"],
                     _obs_survey_info["group_ids"],
@@ -8577,29 +8579,43 @@ def _cost_benefit_delta_se(
     return se, n_valid
 
 
-def _variance_replicate_factors(resolved: Any) -> Optional[np.ndarray]:
-    """Replicate columns that enter the replicate variance, as the column
-    divided by the full-sample weight for combined weights (the column
-    itself, already a perturbation factor, otherwise) - the ratio
-    ``compute_replicate_if_variance`` applies. JK1/JKn columns with a zero
-    ``replicate_rscales`` entry add nothing to the variance or to its
-    centering, so they are left out. None for non-replicate designs.
+def _variance_replicate_columns(resolved: Any) -> Optional[np.ndarray]:
+    """Indices of the replicate columns that can move the replicate
+    variance; None for non-replicate designs.
 
-    Returns the raw replicate columns; callers divide by the weights when
-    ``resolved.combined_weights`` is set.
+    Mirrors ``compute_replicate_if_variance``: a column enters through its
+    own scale (``replicate_scale`` times its ``replicate_rscales`` entry,
+    or its JK1 / JKn stratum factor ``(n_h - 1) / n_h``; BRR, Fay and SDR
+    scale every column) or, when ``mse`` is False, through the center
+    (the columns with positive explicit rscale, else all columns). When no
+    column has a positive scale the variance is zero and none is returned.
     """
     rep = getattr(resolved, "replicate_weights", None)
     if not getattr(resolved, "uses_replicate_variance", False) or rep is None:
         return None
-    rep_arr = np.asarray(rep, dtype=np.float64)
-    if rep_arr.ndim != 2 or rep_arr.shape[1] == 0:
-        return None
+    n_rep = int(np.shape(rep)[1]) if np.ndim(rep) == 2 else 0
+    method = getattr(resolved, "replicate_method", None)
     rscales = getattr(resolved, "replicate_rscales", None)
-    if rscales is not None and getattr(resolved, "replicate_method", None) in ("JK1", "JKn"):
-        keep = np.asarray(rscales, dtype=np.float64) > 0
-        if keep.any():
-            rep_arr = rep_arr[:, keep]
-    return rep_arr
+    if method in ("JK1", "JKn"):
+        base = getattr(resolved, "replicate_scale", None)
+        base = 1.0 if base is None else float(base)
+        if rscales is not None:
+            col_scale = base * np.asarray(rscales, dtype=np.float64)
+        elif method == "JKn":
+            strata = np.asarray(getattr(resolved, "replicate_strata", None))
+            _, inv, counts = np.unique(strata, return_inverse=True, return_counts=True)
+            col_scale = base * (counts[inv] - 1.0) / counts[inv]
+        else:
+            col_scale = np.full(n_rep, base * (n_rep - 1.0) / max(n_rep, 1))
+    else:
+        col_scale = np.ones(n_rep)
+    active = col_scale > 0
+    if not active.any():
+        return np.zeros(0, dtype=int)
+    if not bool(getattr(resolved, "mse", False)) and rscales is None:
+        # Centered on the mean of all replicates.
+        active[:] = True
+    return np.flatnonzero(active)
 
 
 def _delta_endpoints_differ(
@@ -8617,7 +8633,8 @@ def _delta_endpoints_differ(
     The survey allocator places a contrast whole on its outcome cell and
     spreads a cell's score over its rows by survey weight, so a cell's
     design enters only through its PSU (one per cell) and its
-    weight-averaged replicate factor in each variance column (replicate
+    weight-averaged replicate factor in each column that can move the
+    variance (``_variance_replicate_columns``) (replicate
     variance is linear in the factors). Moving a contrast between two
     cells that agree on these changes nothing. Contrasts are those of the
     positive-weight horizons that a group enters as switcher or control
@@ -8667,13 +8684,14 @@ def _delta_endpoints_differ(
         cell_psu[cell] = pd.factorize(np.asarray(psu)[rows])[0]
         if any(bool((cell_psu[c0] != cell_psu[c1]).any()) for c0, c1 in contrasts):
             return True
-    rep_arr = _variance_replicate_factors(resolved)
-    if rep_arr is not None:
+    cols = _variance_replicate_columns(resolved)
+    if cols is not None and len(cols):
+        rep_arr = np.asarray(resolved.replicate_weights, dtype=np.float64)
         combined = bool(getattr(resolved, "combined_weights", True))
         safe_w = np.where(w_cell > 0, w_cell, 1.0)
         chunk = 32
-        for start in range(0, rep_arr.shape[1], chunk):
-            factors = rep_arr[rows, start : start + chunk]
+        for start in range(0, len(cols), chunk):
+            factors = rep_arr[np.ix_(rows, cols[start : start + chunk])]
             if combined:
                 factors = factors / w[:, None]
             means = np.column_stack(
@@ -8702,7 +8720,7 @@ def _survey_design_splits_groups(
 
     True when the PSU varies within a group, or (replicate-weight
     designs) when some variance replicate column's factor varies within a
-    group (``_variance_replicate_factors``). Positive-weight rows only
+    group (``_variance_replicate_columns``). Positive-weight rows only
     (subpopulation contract) and, when ``eligible_groups`` is given, only
     rows of those groups. When False, no contrast can have endpoints that
     differ in design, so the fit skips the per-contrast check
@@ -8722,14 +8740,16 @@ def _survey_design_splits_groups(
         p_eff = np.asarray(psu)[pos]
         if bool(pd.DataFrame({"g": g_eff, "p": p_eff}).groupby("g")["p"].nunique().gt(1).any()):
             return True
-    rep_arr = _variance_replicate_factors(resolved)
-    if rep_arr is not None:
+    cols = _variance_replicate_columns(resolved)
+    if cols is not None and len(cols):
+        rep_arr = np.asarray(resolved.replicate_weights, dtype=np.float64)
         combined = bool(getattr(resolved, "combined_weights", True))
+        pos_rows = np.flatnonzero(pos)
         codes = pd.factorize(g_eff)[0]
         w_pos = w[pos]
         block = 32
-        for start in range(0, rep_arr.shape[1], block):
-            factors = rep_arr[pos, start : start + block]
+        for start in range(0, len(cols), block):
+            factors = rep_arr[np.ix_(pos_rows, cols[start : start + block])]
             if combined:
                 factors = factors / w_pos[:, None]
             grouped = pd.DataFrame(factors).groupby(codes)
