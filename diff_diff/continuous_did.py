@@ -44,7 +44,7 @@ from diff_diff.survey import (
     _resolve_survey_for_fit,
     _validate_unit_constant_survey,
     build_unit_first_row_index,
-    compute_survey_vcov,
+    compute_survey_if_variance,
 )
 from diff_diff.utils import (
     safe_inference,
@@ -343,11 +343,9 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         analytical standard error reduces to the per-level 2×2 DiD standard
         error (except in a cell whose control-side variance is not identified,
         where the exposed inference is NaN - see ``fit`` Warns). With survey
-        weights the analytical (not the bootstrap) SE currently applies the
-        weights twice, and can be too large or too small, for probability and
-        frequency weights under Taylor linearization (equal probability
-        weights excepted) and for every replicate design; analytic weights
-        under Taylor linearization are unaffected (a tracked defect).
+        weights the analytical SE is the design-based variance of the
+        survey-weighted per-unit influence function (Taylor linearization or
+        replicate weights).
         Multi-cohort fits must share the same dose support across cohorts (else
         ``NotImplementedError``); an off-support ``dvals`` value raises
         ``ValueError``.
@@ -2369,9 +2367,11 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
 
         # Compute SEs from influence functions
         if resolved_survey is not None:
-            # Survey design: use TSL variance on the aggregate influence functions.
-            # The IFs serve as "residuals" in the TSL sandwich; X is a column of ones
-            # (the estimand is a scalar/vector mean of the IFs).
+            # Survey design: design-based variance of the aggregate influence
+            # functions. The per-unit IFs already carry the survey weights once
+            # (w * resid on the treated side, w * (dY - mu_0) on the control
+            # side), so they go to the IF-variance helpers as-is: weighting
+            # them again would square the weights.
             #
             # The resolved_survey has panel-level arrays (n_obs = n_units * n_periods),
             # but influence functions are unit-level (n_units). Build a unit-level
@@ -2388,21 +2388,16 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 )
             )
 
-            X_ones = np.ones((n_units, 1))
-
             if unit_resolved.uses_replicate_variance:
-                # Replicate-weight variance: score-scale IFs to match TSL bread.
-                # TSL path does: scores = w * (if * tsl_scale), bread = 1/sum(w)^2
-                # Equivalent psi for replicate: w * if_vals * tsl_scale / sum(w) = w * if_vals
+                # Replicate-weight variance on the once-weighted IFs
+                # (compute_replicate_if_variance reweights by w_r / w).
                 from diff_diff.survey import compute_replicate_if_variance
 
-                _w_rep = unit_resolved.weights
                 _rep_n_valid = unit_resolved.n_replicates  # track effective count
 
                 def _rep_se(if_vals):
                     nonlocal _rep_n_valid
-                    psi_scaled = _w_rep * if_vals
-                    v, nv = compute_replicate_if_variance(psi_scaled, unit_resolved)
+                    v, nv = compute_replicate_if_variance(if_vals, unit_resolved)
                     # Worst-case valid count over statistics that HAVE a
                     # variance. A statistic with fewer than two valid
                     # replicates has a NaN variance (NaN inference at any df)
@@ -2426,27 +2421,15 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                         np.nan if withhold["acrt_d"][d_idx] else _rep_se(if_acrt_d[:, d_idx])
                     )
             else:
-                # TSL: rescale IFs from 1/n convention to score scale for sandwich.
-                tsl_scale = float(unit_resolved.weights.sum())
-                if_att_glob_tsl = if_att_glob * tsl_scale
-                if_acrt_glob_tsl = if_acrt_glob * tsl_scale
-                if_att_d_tsl = if_att_d * tsl_scale
-                if_acrt_d_tsl = if_acrt_d * tsl_scale
+                # Taylor linearization: stratified-PSU variance of the IFs.
+                def _tsl_se(if_vals):
+                    v = compute_survey_if_variance(if_vals, unit_resolved)
+                    return float(np.sqrt(max(v, 0.0))) if np.isfinite(v) else np.nan
 
-                vcov_att = compute_survey_vcov(X_ones, if_att_glob_tsl, unit_resolved)
-                overall_att_se = float(np.sqrt(np.abs(vcov_att[0, 0])))
-
-                vcov_acrt = compute_survey_vcov(X_ones, if_acrt_glob_tsl, unit_resolved)
-                overall_acrt_se = float(np.sqrt(np.abs(vcov_acrt[0, 0])))
-
-                att_d_se = np.zeros(n_grid)
-                acrt_d_se = np.zeros(n_grid)
-                for d_idx in range(n_grid):
-                    vcov_d = compute_survey_vcov(X_ones, if_att_d_tsl[:, d_idx], unit_resolved)
-                    att_d_se[d_idx] = float(np.sqrt(np.abs(vcov_d[0, 0])))
-
-                    vcov_d = compute_survey_vcov(X_ones, if_acrt_d_tsl[:, d_idx], unit_resolved)
-                    acrt_d_se[d_idx] = float(np.sqrt(np.abs(vcov_d[0, 0])))
+                overall_att_se = _tsl_se(if_att_glob)
+                overall_acrt_se = _tsl_se(if_acrt_glob)
+                att_d_se = np.array([_tsl_se(if_att_d[:, j]) for j in range(n_grid)])
+                acrt_d_se = np.array([_tsl_se(if_acrt_d[:, j]) for j in range(n_grid)])
         else:
             # SE = sqrt(sum(IF_i^2)), matching CallawaySantAnna's convention
             # (per-unit IFs already contain 1/n_t, 1/n_c scaling)

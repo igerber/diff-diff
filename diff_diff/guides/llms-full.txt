@@ -848,10 +848,9 @@ distinct dose level, so `ATT(d_j) = mean_{D=d_j}(ΔY) − control` (a per-level 
 is the paper's backward finite difference on `{0, d_1, …, d_J}` (`ACRT(d_1) = ATT(d_1)/d_1`, so binary
 `D ∈ {0,1}` gives `ACRT = ATT`). It reuses the full inference stack (analytical / bootstrap /
 covariate / survey); without survey weights its analytical SE reduces to the per-level 2×2 DiD SE (NaN
-where the control-side variance is not identified, above). With survey weights the analytical SE
-currently applies the weights twice, and can be too large or too small, for pweight/fweight under
-Taylor linearization (equal pweights excepted) and for every replicate design; aweight under Taylor
-linearization and the survey bootstrap are unaffected (known defect). Multi-cohort fits need a shared dose
+where the control-side variance is not identified, above). With survey weights the analytical SE is
+the design-based variance of the survey-weighted influence function (Taylor linearization or
+replicate weights). Multi-cohort fits need a shared dose
 support across cohorts (else `NotImplementedError`); an off-support `dvals` value raises `ValueError`.
 
 **Alias:** none (the pre-4.0 `CDiD` alias was removed in 4.0; use `ContinuousDiD`)
