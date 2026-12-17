@@ -2568,6 +2568,7 @@ class TestCostBenefitDeltaEquation17:
             assert "leavers are also present" in definition
             assert "does not restore that reading" in definition
             assert "no-crossing Assumption 5" in definition
+            assert "pooled ratio is undefined and the headline is NaN" in definition
             if n_boot:
                 b = r.bootstrap_results
                 assert b.overall_target == "delta"

@@ -803,8 +803,9 @@ def describe_target_parameter(results: Any) -> Dict[str, Any]:
                 "Methodology Registry, ChaisemartinDHaultfoeuille "
                 "section). ``att`` holds this delta when "
                 "``L_max >= 2``; if delta is non-estimable (no eligible "
-                "switchers at any horizon) it is NaN with the same "
-                "``overall_se`` / CI surface. Equation 17 is stated under "
+                "switchers at any horizon, or a pooled denominator "
+                "``total_dose`` that is not positive) it is NaN with the "
+                "same ``overall_se`` / CI surface. Equation 17 is stated under "
                 "Assumption 7 (no treatment below its baseline)."
             )
             _cb = getattr(results, "cost_benefit_delta", None)
@@ -824,6 +825,15 @@ def describe_target_parameter(results: Any) -> Dict[str, Any]:
                 )
             elif isinstance(_cb, dict) and _cb.get("has_baseline_crossing"):
                 _also = " (leavers are also present)" if _cb.get("has_leavers") else ""
+                _td = _cb.get("total_dose")
+                if isinstance(_td, (int, float)) and not _td > 0:
+                    # Only crossing paths can make the signed increments of
+                    # eligible switchers sum to a non-positive total.
+                    definition_core += (
+                        " On this fit the signed treatment increments sum to "
+                        f"{_td:g} (``total_dose``), so the pooled ratio is "
+                        "undefined and the headline is NaN."
+                    )
                 definition_core += (
                     " On this fit a switcher's treatment crosses back past "
                     f"its baseline{_also}, so Assumption 7 fails within a "
