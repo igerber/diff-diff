@@ -2572,6 +2572,8 @@ class TestCostBenefitDeltaEquation17:
             assert "no-crossing Assumption 5" in definition
             assert f"sum to {total_dose:g} (``total_dose``)" in definition
             assert "computes delta only for a positive" in definition
+            assert "``se``, ``t_stat``, ``p_value`` and ``conf_int`` are NaN" in definition
+            assert "overall_se" not in definition
             if n_boot:
                 b = r.bootstrap_results
                 assert b.overall_target == "delta"
