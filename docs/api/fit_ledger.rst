@@ -12,11 +12,12 @@ It is off unless you open one. Nothing is written to disk and nothing leaves
 the process: :meth:`~diff_diff.FitLedger.to_json` returns a string, and you
 decide where it goes. (This is a statement about diff-diff's own code: to
 record an unusual argument the ledger may call its ``repr()``, which runs
-whatever that object's class defines. And Python's default warning display
-reads the source line the opening notice described below is attributed to, to
-print it with the notice: normally your ``with`` statement, or the code that
-called ``__enter__`` when something else opens the ledger, such as
-``contextlib.ExitStack``. That read is done by the ``warnings`` module.)
+whatever that object's class defines. And where the ledger shows its opening
+notice (Python 3.9-3.11, see below), Python's default warning display reads the
+source line the notice is attributed to, to print it with the notice: normally
+your ``with`` statement, or the code that called ``__enter__`` when something
+else opens the ledger, such as ``contextlib.ExitStack``. That read is done by
+the ``warnings`` module.)
 
 .. code-block:: python
 
@@ -64,7 +65,17 @@ Each entry holds:
   otherwise (for example a learner whose constructor takes ``**kwargs``) as
   ``["<not recordable>", class name]``, which marks that part of the record
   incomplete and counts as a recorder error (see below);
-- ``arguments``: the ``fit()`` arguments. A DataFrame is recorded as a
+- ``arguments``: every ``fit()`` parameter, with defaults filled in. A
+  parameter whose default means "not passed" (for example
+  ``TwoWayFixedEffects``' ``time`` when ``post`` is given) is left out. The
+  elements of ``*args`` are recorded as a list. ``**kwargs`` entries are
+  recorded by name; a name that repeats a parameter's, or starts with ``*``,
+  is prefixed with ``**``. For a ``fit`` on your own subclass decorated with
+  ``functools.wraps`` (it has ``__wrapped__``), only the arguments that were
+  passed are recorded, since the
+  defaults that run are not known; they are named by the signature the
+  decorator reports (``functools.wraps``) where it agrees with the decorator's
+  own parameters, and by those parameters otherwise. A DataFrame is recorded as a
   fingerprint plus its shape and column names, never its values; a Series
   (a weight vector, a selector) as a digest of its values and index in order. A results
   object fitted earlier in the same ledger is recorded as a reference to that
@@ -81,7 +92,8 @@ Each entry holds:
   ``BaconDecomposition``).
 
 A fit that raises is recorded with ``status="error"``, and its exception is
-re-raised unchanged. The entry keeps the exception's message, which can quote
+re-raised unchanged. A call that Python rejects before ``fit`` runs (a missing
+required argument, for example) is not a fit and leaves no entry. The entry keeps the exception's message, which can quote
 values from the data (a unit identifier, for example): read an export before
 sharing it. If the ledger itself fails to record part of a call, the
 fit is unaffected: the entry carries ``recorder_error`` and one warning is
@@ -105,12 +117,34 @@ What is not recorded
   ``TwoWayFixedEffects.decompose``, ``sensitivity_plot``, and the checks that
   ``DiagnosticReport`` and ``BusinessReport`` run.
 - ``LinearRegression`` and ``SieveLearner``, and work done outside diff-diff.
-- Fits run in a context copied while another fit was running (for example a
-  ``copy_context()`` taken inside your own estimator subclass's ``fit``):
-  that context inherits the "fit in progress" state, so its fits count as
-  part of the outer one.
-- A bound method saved before the block (``f = est.fit``), and a ``fit``
-  defined as a classmethod or staticmethod on your own subclass.
+- Fits started in a context copied while another fit was running (for
+  example a ``copy_context()`` taken inside your own estimator subclass's
+  ``fit``), while that fit is still running: the context inherits its "fit in
+  progress" state, so such a fit counts as part of it for as long as it runs,
+  even after the original fit returns. Fits started in the copied context
+  once both have returned are recorded.
+- A ``fit`` on your own subclass that is not a plain function: a classmethod
+  or staticmethod, or one a decorator turns into another kind of object
+  (``functools.lru_cache``, ``functools.partialmethod``, a callable
+  instance). The ledger does not watch such a ``fit`` itself. A diff-diff
+  ``fit`` it calls through the class when it runs (``super().fit(...)``) is
+  recorded as usual; one it captured when the class was defined
+  (``partialmethod(DifferenceInDifferences.fit, ...)``) is recorded on
+  Python 3.12 and later but not where ``fit`` is wrapped.
+- On Python 3.9-3.11 (and wherever the ledger falls back to wrapping, see
+  below): a bound method saved before the block (``f = est.fit``).
+- A fit started from code the ledger itself runs while recording a fit's
+  arguments (an object's ``get_params()`` or ``repr()``): it is part of the
+  fit being recorded.
+- On Python 3.12 and later: a fit started from a debugger or trace function
+  (for example evaluated at a ``pdb`` prompt). A fit whose end is hidden from
+  the ledger, as when you quit ``pdb`` at the return of a ``fit`` that raised,
+  leaves no entry, and counts as a recorder error if it was being recorded. A
+  fit that encloses it is still recorded. The ledger finds such a fit later
+  (when another fit starts or ends, a ledger opens or closes, or its thread
+  exits) and only counts it then; its warning is issued when its ledger
+  closes, and one found after that shows only in
+  :meth:`~diff_diff.FitLedger.summary`.
 - Fits in a thread or context that does not inherit the ledger. The ledger
   lives in a ``contextvars.ContextVar``: ``contextvars.copy_context()``,
   asyncio tasks and ``asyncio.to_thread`` inherit it; plain
@@ -138,13 +172,62 @@ every recorded fit, unused columns included: about 2 ms at 10,000 rows and
 specification uses when fitting large frames in a loop.
 ``recorded_at`` comes from the local clock and shows order, not proof of time.
 
-Warnings while a ledger is open
--------------------------------
+How fits are recorded, and warnings
+-----------------------------------
 
-While a ledger is open anywhere in the process, each estimator's ``fit`` is
-wrapped, in every thread, whether or not that thread records. A warning raised
-inside ``fit`` is then attributed to the wrapper in ``diff_diff/fit_ledger.py``
-instead of the line that called ``fit``. Two things follow:
+**Python 3.12 and later.** The ledger watches the code of each estimator's
+``fit`` through ``sys.monitoring`` (PEP 669), using tool id 3, or 4 if 3 is
+taken, under the name ``diff_diff.FitLedger``. Nothing is wrapped and no class
+is modified, so warnings raised inside ``fit`` are attributed exactly as they
+are without a ledger, and no notice is shown. A ``fit`` saved before the block
+or called under another name (``other = DifferenceInDifferences.fit``, or
+another estimator class's ``fit`` assigned as a different method) is
+recorded. While monitoring is on, every exception that passes through a
+Python function costs a little more (about 0.1 microseconds per function it
+leaves), in every thread. It is on until the last ledger closes and the last
+fit it recorded, or counted as part of one, returns. For a fit whose end was
+hidden from the ledger, that is when its thread exits, the next monitored fit
+starts, or a ledger opens or closes, whichever comes first.
+
+Some classes are wrapped instead, as on older Pythons (below): a ``fit`` on
+your own subclass that is decorated (it has ``__wrapped__``, as
+``functools.wraps`` sets, or the decorator returns a function defined inside
+it), defined inside a function (a factory, or
+a class defined in a function or test) rather than in a class at module level,
+takes its receiver through ``*args`` (``def fit(*args, **kwargs)``), is a
+function of another name assigned as ``fit`` (``fit = fit_impl``), or is a
+generator or coroutine. A ledger can tell such a ``fit`` apart from other
+functions only by wrapping it, and the rule for wrapped ``fit`` methods below
+then applies to it. No notice is shown for such a class. A generator or
+coroutine ``fit`` is recorded when it returns its generator or coroutine
+object, not when that is consumed. If tool ids 3 and 4 are both in use by
+other tools, every ``fit`` that is a plain function is wrapped and the notice
+below is shown.
+
+**Python 3.9-3.11.** While a ledger is open anywhere in the process, each
+estimator's ``fit`` that is a plain function is wrapped, in every thread,
+whether or not that thread records.
+
+**Wrapped fit methods.** A wrapped ``fit`` is called through extra frames in
+``diff_diff/fit_ledger.py``, directly above it: two while the call is being
+recorded, one otherwise. A warning's ``stacklevel`` counts frames up from
+where it is raised, so a count that crosses them lands that many frames short
+of where it lands without a ledger:
+
+- a count that ends on one of them attributes the warning to
+  ``diff_diff/fit_ledger.py`` instead of your code. Most often that is
+  ``stacklevel=2`` in a wrapped ``fit`` itself, a library ``fit`` that your
+  subclass's ``fit`` calls (``super().fit(...)``) included where library
+  classes are wrapped too;
+- a count that passes them names a frame below the one it names without a
+  ledger: in a recorded call, ``stacklevel=4`` in ``fit`` names the line that
+  called ``fit``, not that line's caller's caller.
+
+A count that stays below every wrapper frame, such as the default
+``stacklevel=1``, is unaffected. The body of a generator or coroutine ``fit``
+runs after its own wrapper has returned, so it counts through whatever
+resumed it, by the same rule. Two things follow for the warnings that land on
+the ledger's frames:
 
 - A warning filter limited to a module (``warnings.filterwarnings(...,
   module="mypackage")``, or ``-W`` with a module field) no longer matches those
@@ -172,9 +255,18 @@ ledger around a script, not around a long-running service.
 
 Estimator subclasses with a custom metaclass are not supported with a ledger
 (input contract IC-17): in a process that defines one, opening the first ledger
-or closing the last one may deadlock, because it assigns ``fit`` on every
-estimator class and a metaclass ``__setattr__`` that waits on another thread
-can block it.
+or closing the last one may deadlock, because it scans every estimator class
+and reads, or for a wrapped class assigns, its ``fit``, and a metaclass
+``__setattr__`` that waits on another thread can block it. The same holds for
+an audit hook (``sys.addaudithook``) that opens a ledger, waits on another
+thread that does, or refuses ``sys.monitoring.register_callback``,
+``sys._getframe`` or ``sys._current_frames``: the ledger can trigger those
+events while it holds its locks. A frame read refused when a monitored fit
+starts or ends can leave the fit unrecorded. When the read at its end is
+refused, the ledger keeps the fit's frame, and monitoring can stay on after the
+last ledger closes, until a later sweep can read frames: for example when a
+ledger opens or closes, when a monitored fit starts or a monitored fit enclosing
+it returns, or when the fit's thread exits.
 
 .. autoclass:: diff_diff.FitLedger
    :members: entries, entry_for, to_dataframe, to_dict, to_json, from_json, verify, summary

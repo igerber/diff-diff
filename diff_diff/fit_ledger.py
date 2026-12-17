@@ -10,12 +10,16 @@ Nothing is recorded unless a ledger is entered. Nothing is written to disk or
 sent anywhere: :meth:`FitLedger.to_json` returns a string and the caller
 decides where it goes.
 
-Mechanism. While at least one ledger is open anywhere in the process, the
-``fit`` method of every :class:`~diff_diff._base.BaseEstimator` subclass is
-replaced by a thin wrapper; the last ledger to close restores the originals,
-so the default path (no ledger) is untouched. The wrapper records a call only
-when the ledger is active in the current context (a ``ContextVar``) and the
-caller is user code: fits that the library makes internally (bootstrap and
+Mechanism. While at least one ledger is open anywhere in the process, every
+:class:`~diff_diff._base.BaseEstimator` subclass's ``fit`` that is a plain
+function is watched. On Python 3.12 and later its code object is enrolled with
+``sys.monitoring`` (PEP 669), which adds no frame and changes no class; a user
+``fit`` that a code object cannot identify on its own (decorated, or defined
+inside a function) is wrapped instead, and every one is wrapped when no tool id
+is free. On Python 3.9-3.11 each one is replaced by a thin wrapper. The last ledger to
+close restores the originals and releases the tool, so the default path (no
+ledger) is untouched. A call is recorded only when the ledger is active in the
+current context (a ``ContextVar``) and the caller is user code: fits that the library makes internally (bootstrap and
 jackknife refits, ``diagnose_design`` placebo draws, ``simulate_power``
 replicates, sensitivity grids, placebo helpers, report diagnostics) are not
 specifications and are not recorded. A few library functions that are plain
@@ -47,18 +51,116 @@ from pandas.util import hash_array, hash_pandas_object
 
 from diff_diff import _base
 from diff_diff._base import BaseEstimator
+from diff_diff._deprecation import NOT_SUPPLIED
 from diff_diff.results_base import BaseResults, Diagnostic
 
 __all__ = ["FitLedger"]
 
 _SCHEMA_VERSION = "1.0"
+
+if sys.version_info >= (3, 14):
+    import annotationlib
+
+    def _signature(function: Callable[..., Any], **options: Any) -> inspect.Signature:
+        """``inspect.signature`` with annotations read as written, never
+        evaluated: annotations are deferred from Python 3.14, so evaluating one
+        that names a type imported only for type checking would raise."""
+        return inspect.signature(function, annotation_format=annotationlib.Format.STRING, **options)
+
+else:
+
+    def _signature(function: Callable[..., Any], **options: Any) -> inspect.Signature:
+        """``inspect.signature`` (annotations are evaluated before 3.14)."""
+        return inspect.signature(function, **options)
+
+
 _FINGERPRINT_ALGORITHM = "pandas-rowhash-v1"
 
-# Active ledger of the current context; whether a recorded or library-made fit
-# is in progress in this context; the pending explicit-record marker.
+
+class _BusyMark:
+    """A fit in progress in a context: recorded, library-made, or part of
+    another (busy) fit.
+
+    The fit that set the mark clears ``live`` when it ends. A fit whose end
+    was never reported (see ``_sweep_stale``) has its mark cleared by the
+    sweep, from any thread, which a ``ContextVar`` token reset cannot do: a
+    token resets only in the context that created it.
+
+    Marks are chained: a fit started while another is in progress links its
+    mark to that one (``parent``, the nearest live mark), and the context is
+    busy while any mark in the chain held by ``_BUSY`` is live. A context
+    copied inside a nested fit therefore stays busy until the outermost fit
+    returns, and clearing a stranded nested mark leaves its outer fit's mark
+    in force. A chain is as long as the nesting depth at which the context
+    was copied, plus any overlapping handoffs across copied contexts; the
+    walk stops at the first live mark. ``thread`` is the thread of a
+    monitored fit (None for a wrapper's mark, which its ``finally`` always
+    clears): ``_live_mark`` sweeps that thread before trusting the mark.
+    """
+
+    __slots__ = ("live", "parent", "thread")
+
+    def __init__(self, parent: Optional["_BusyMark"] = None, thread: Optional[int] = None) -> None:
+        self.live = True
+        self.parent = parent
+        self.thread = thread
+
+
+# Active ledger of the current context; the mark of the recorded or
+# library-made fit in progress in this context; the pending explicit-record
+# marker.
 _ACTIVE: "ContextVar[Optional[FitLedger]]" = ContextVar("diff_diff_fit_ledger", default=None)
-_BUSY: "ContextVar[bool]" = ContextVar("diff_diff_fit_ledger_busy", default=False)
+_BUSY: "ContextVar[Optional[_BusyMark]]" = ContextVar("diff_diff_fit_ledger_busy", default=None)
 _MARKER: "ContextVar[Optional[_user_fit]]" = ContextVar("diff_diff_fit_ledger_marker", default=None)
+
+
+def _first_live() -> Optional[_BusyMark]:
+    mark = _BUSY.get()
+    while mark is not None and not mark.live:
+        mark = mark.parent
+    return mark
+
+
+def _live_mark(sweep_current: bool) -> Optional[_BusyMark]:
+    """The mark of the fit in progress in this context, or None (not busy).
+
+    Never a stale mark: a monitored fit's mark (it has a ``thread``) stays
+    live when another tool hid the fit's end, so before one is trusted its
+    thread is swept: this thread from the caller's frame (skipped when
+    ``sweep_current`` is false, for a caller that has just swept it), any
+    other thread through ``sys._current_frames()``. Each sweep runs at most
+    once per call. A refused frame read keeps the mark: the fit is then
+    treated as part of the one in progress and not recorded, and nothing
+    raises. A wrapper's mark is never stale (its ``finally`` clears it).
+    Call with no ledger lock held: recorder errors for swept fits are
+    delivered here, and delivering may warn.
+    """
+    swept_here = not sweep_current
+    swept_all = False
+    deferred: List[Any] = []
+    try:
+        while True:
+            mark = _first_live()
+            if mark is None or mark.thread is None:
+                return mark
+            if mark.thread == threading.get_ident():
+                if swept_here:
+                    return mark
+                swept_here = True
+                try:
+                    frame = sys._getframe(1)
+                except Exception:  # noqa: BLE001
+                    return mark
+                with _MON_LOCK:
+                    _sweep_stale(frame, deferred)
+            else:
+                if swept_all:
+                    return mark
+                swept_all = True
+                with _MON_LOCK:
+                    _sweep_stale(None, deferred)
+    finally:
+        _deliver(deferred)
 
 
 class _Unrecordable(Exception):
@@ -225,6 +327,37 @@ def _frame_meta(value: Any) -> Optional[Dict[str, Any]]:
     return None
 
 
+def _argument_frames(arguments: Any) -> List[Dict[str, Any]]:
+    """Recorded DataFrame arguments: top-level values, and the elements of a
+    recorded ``*args`` list. A DataFrame passed as ``data`` comes first (the
+    parameter, then a ``data=`` keyword that reached ``**kwargs``), then the
+    rest by name; a ``**kwargs`` name prefixed with ``**`` sorts under the
+    name that was passed, after the parameter of that name."""
+    found: List[Dict[str, Any]] = []
+    if not isinstance(arguments, dict):
+        return found
+
+    # A fixed order, the same before and after a JSON round trip (which
+    # sorts keys): a DataFrame passed as ``data`` first (not the list a
+    # ``*data`` parameter records), then by the name that was passed, a
+    # parameter before the ``**``-prefixed keyword of the same name.
+    def passed(name: str) -> str:
+        return name[2:] if name.startswith("**") else name
+
+    def key(name: str) -> Tuple[bool, str, bool]:
+        primary = passed(name) == "data" and _frame_meta(arguments[name]) is not None
+        return (not primary, passed(name), name != passed(name))
+
+    names = sorted(arguments, key=key)
+    for value in (arguments[name] for name in names):
+        meta = _frame_meta(value)
+        if meta is not None:
+            found.append(meta)
+        elif isinstance(value, list):
+            found.extend(item for item in map(_frame_meta, value) if item is not None)
+    return found
+
+
 def _series_record(series: pd.Series) -> Dict[str, Any]:
     """A Series argument by position: values and index, in order.
 
@@ -291,7 +424,7 @@ def _init_params(value: Any) -> Optional[Dict[str, Any]]:
     if not inspect.isfunction(init):
         return None
     try:
-        signature = inspect.signature(init)
+        signature = _signature(init)
     except (TypeError, ValueError):
         return None
     params: Dict[str, Any] = {}
@@ -566,42 +699,74 @@ class _Pending:
         self.recorder_errors: List[str] = []
 
     def snapshot(
-        self, original: Callable[..., Any], estimator: Any, args: Any, kwargs: Any
+        self,
+        estimator: Any,
+        arguments: Optional[Dict[str, Any]],
+        varargs: Optional[str] = None,
+        varkw: Optional[str] = None,
     ) -> None:
-        """Record parameters and arguments before the call (never raises)."""
+        """Record parameters and arguments before the call (never raises).
+
+        ``arguments`` maps each parameter of the call except the receiver to
+        its value, in signature order, or is None when the call could not be
+        bound. ``varargs`` and ``varkw`` name its ``*args`` and ``**kwargs``
+        parameters.
+        """
         try:
             params = estimator.get_params()
             self.params = {str(k): _value_record(v) for k, v in params.items()}
         except Exception as exc:  # noqa: BLE001
             self.recorder_errors.append(_error_text(exc))
-        try:
-            bound = inspect.signature(original).bind(estimator, *args, **kwargs)
-        except TypeError:
-            self.arguments = {"<unbound>": True}
-        except Exception as exc:  # noqa: BLE001
-            self.recorder_errors.append(_error_text(exc))
-        else:
-            arguments: Dict[str, Any] = {}
-            items = list(bound.arguments.items())[1:]
-            for name, value in items:
-                try:
-                    if isinstance(value, dict) and (
-                        inspect.signature(original).parameters[name].kind
-                        is inspect.Parameter.VAR_KEYWORD
-                    ):
-                        for key, item in value.items():
-                            arguments[str(key)] = _argument_record(item, self.ledger)
-                    else:
-                        arguments[name] = _argument_record(value, self.ledger)
-                except Exception as exc:  # noqa: BLE001
-                    arguments[name] = _Gap(type(value).__name__)
-                    self.recorder_errors.append(f"{name}: {_error_text(exc)}")
-            self.arguments = arguments
+        if arguments is not None:
+            try:
+                self.arguments = self._argument_records(arguments, varargs, varkw)
+            except Exception as exc:  # noqa: BLE001
+                self.recorder_errors.append(_error_text(exc))
         try:
             for label, record in (("params", self.params), ("arguments", self.arguments)):
                 self.recorder_errors.extend(_unrecorded(record, label, []))
         except Exception as exc:  # noqa: BLE001
             self.recorder_errors.append(_error_text(exc))
+
+    def _argument_records(
+        self, arguments: Dict[str, Any], varargs: Optional[str], varkw: Optional[str]
+    ) -> Dict[str, Any]:
+        """The ``arguments`` record of a call.
+
+        A parameter left at the ``NOT_SUPPLIED`` sentinel is omitted. Each
+        ``*args`` element is recorded like an argument (a DataFrame keeps its
+        fingerprint). ``**kwargs`` entries are recorded at the top level; a
+        key that equals a parameter name or starts with ``"*"`` is prefixed
+        with ``"**"``, so no two keys collide.
+        """
+        records: Dict[str, Any] = {}
+        names = {name for name in arguments if name != varkw}
+        extra: Dict[str, Any] = {}
+        for name, value in arguments.items():
+            if value is NOT_SUPPLIED:
+                continue
+            if name == varkw and isinstance(value, dict):
+                extra = value
+                continue
+            if name == varargs and isinstance(value, tuple):
+                records[name] = [self._record_one(f"{name}[{i}]", v) for i, v in enumerate(value)]
+            else:
+                records[name] = self._record_one(name, value)
+        for key, value in extra.items():
+            if value is NOT_SUPPLIED:
+                continue
+            label = str(key)
+            if label in names or label.startswith("*"):
+                label = "**" + label
+            records[label] = self._record_one(label, value)
+        return records
+
+    def _record_one(self, label: str, value: Any) -> Any:
+        try:
+            return _argument_record(value, self.ledger)
+        except Exception as exc:  # noqa: BLE001
+            self.recorder_errors.append(f"{label}: {_error_text(exc)}")
+            return _Gap(type(value).__name__)
 
     def entry(self, result: Any, error: Optional[BaseException]) -> Dict[str, Any]:
         entry: Dict[str, Any] = {
@@ -628,33 +793,155 @@ class _Pending:
         return entry
 
 
+# Marks a name absent from a binding (None is a value an argument can hold).
+_UNSET = object()
+
+
+def _bind(
+    signature: inspect.Signature, args: Tuple[Any, ...], kwargs: Dict[str, Any]
+) -> inspect.BoundArguments:
+    """``signature.bind``, as Python binds the call.
+
+    Python puts a keyword that names a positional-only parameter into
+    ``**kwargs``, or rejects the call when there is none. ``Signature.bind``
+    raises before Python 3.12, and from 3.12 binds the keyword to the
+    parameter when an earlier positional-only parameter is left unfilled, so
+    these keywords are routed here first.
+    """
+    parameters = signature.parameters.values()
+    moved = {p.name for p in parameters if p.kind is inspect.Parameter.POSITIONAL_ONLY} & set(
+        kwargs
+    )
+    if not moved:
+        return signature.bind(*args, **kwargs)
+    varkw = next((p.name for p in parameters if p.kind is inspect.Parameter.VAR_KEYWORD), None)
+    if varkw is None:
+        raise TypeError(
+            "positional-only arguments passed as keyword arguments: " + ", ".join(sorted(moved))
+        )
+    bound = signature.bind(*args, **{k: v for k, v in kwargs.items() if k not in moved})
+    extra = bound.arguments.get(varkw, {})
+    bound.arguments[varkw] = {
+        k: (kwargs[k] if k in moved else extra[k]) for k in kwargs if k in moved or k in extra
+    }
+    return bound
+
+
+def _split_receiver(
+    signature: inspect.Signature, bound: inspect.BoundArguments
+) -> Optional[Tuple[Any, Dict[str, Any], Optional[str], Optional[str]]]:
+    """(receiver, arguments, ``*args`` name, ``**kwargs`` name) of a binding,
+    or None when it has no receiver."""
+    parameters = list(signature.parameters.values())
+    if not parameters:
+        return None
+    first = parameters[0]
+    arguments = dict(bound.arguments)
+    if first.kind is inspect.Parameter.VAR_POSITIONAL:
+        rest = arguments.get(first.name, ())
+        if not rest:
+            return None
+        receiver = rest[0]
+        arguments[first.name] = tuple(rest[1:])
+    elif first.kind is inspect.Parameter.VAR_KEYWORD or first.name not in arguments:
+        return None
+    else:
+        receiver = arguments.pop(first.name)
+    varargs = next((p.name for p in parameters if p.kind is inspect.Parameter.VAR_POSITIONAL), None)
+    varkw = next((p.name for p in parameters if p.kind is inspect.Parameter.VAR_KEYWORD), None)
+    return receiver, arguments, varargs, varkw
+
+
+def _bind_call(
+    original: Callable[..., Any], args: Tuple[Any, ...], kwargs: Dict[str, Any]
+) -> Optional[Tuple[Any, Dict[str, Any], Optional[str], Optional[str]]]:
+    """Bind a wrapped call: (receiver, arguments, ``*args`` name, ``**kwargs`` name).
+
+    None when the function's own signature rejects the call (Python then
+    rejects it before ``fit`` runs) or the call has no receiver. A plain
+    ``fit`` is bound with its defaults filled in. A decorated one (it has
+    ``__wrapped__``) is bound against its own signature, which is what
+    Python does; the signature it reports (the wrapped function's) names the
+    arguments instead when it accepts the call and gives every parameter the
+    decorator names explicitly the same value. Only the arguments passed are
+    kept, since the defaults that run are not known.
+    """
+    own_signature = _signature(original, follow_wrapped=False)
+    try:
+        own_bound = _bind(own_signature, args, kwargs)
+    except TypeError:
+        return None
+    if not hasattr(original, "__wrapped__"):
+        own_bound.apply_defaults()
+        return _split_receiver(own_signature, own_bound)
+    own = _split_receiver(own_signature, own_bound)
+    if own is None:
+        return None
+    reported_signature = _signature(original)
+    try:
+        reported = _split_receiver(reported_signature, _bind(reported_signature, args, kwargs))
+    except TypeError:
+        return own
+    if reported is None or reported[0] is not own[0]:
+        return own
+    variadic = {own[2], own[3]}
+    for name, value in own[1].items():
+        if name not in variadic and reported[1].get(name, _UNSET) is not value:
+            return own
+    return reported
+
+
 def _record_call(
     ledger: "FitLedger",
     marker: Optional["_user_fit"],
     original: Callable[..., Any],
-    estimator: Any,
-    args: Any,
-    kwargs: Any,
+    args: Tuple[Any, ...],
+    kwargs: Dict[str, Any],
 ) -> Any:
+    bind_error: Optional[BaseException] = None
+    call = None
+    try:
+        call = _bind_call(original, args, kwargs)
+    except Exception as exc:  # noqa: BLE001
+        bind_error = exc
+    if bind_error is None and call is None:
+        # No signature accepts the call: Python rejects it before fit runs.
+        return original(*args, **kwargs)
+    estimator = call[0] if call is not None else (args[0] if args else None)
+    if not isinstance(estimator, BaseEstimator):
+        return original(*args, **kwargs)
     source = "fit"
     if marker is not None:
         marker.consumed = True
         source = marker.source
     pending: Optional[_Pending] = None
+    # Busy from here: a fit run by user code the snapshot calls (get_params,
+    # repr) is part of this one and not recorded, as under monitoring, where
+    # no events are reported while a callback runs.
+    mark = _BusyMark()
+    token = _BUSY.set(mark)
+    started = False
     try:
-        pending = _Pending(ledger, estimator, source)
-        pending.snapshot(original, estimator, args, kwargs)
-    except Exception:  # noqa: BLE001
-        ledger._note_recorder_error()
-    token = _BUSY.set(True)
-    try:
-        result = original(estimator, *args, **kwargs)
+        try:
+            pending = _Pending(ledger, estimator, source)
+            if call is None:
+                pending.recorder_errors.append(_error_text(bind_error))
+                pending.snapshot(estimator, None)
+            else:
+                pending.snapshot(estimator, call[1], call[2], call[3])
+        except Exception:  # noqa: BLE001
+            ledger._note_recorder_error()
+        started = True
+        result = original(*args, **kwargs)
     except BaseException as exc:
         # Includes KeyboardInterrupt: an attempt that did not finish is still
-        # an attempt.
+        # an attempt. One raised before fit started leaves no entry.
+        mark.live = False
         _BUSY.reset(token)
-        _finish(ledger, marker, pending, None, exc)
+        if started:
+            _finish(ledger, marker, pending, None, exc)
         raise
+    mark.live = False
     _BUSY.reset(token)
     _finish(ledger, marker, pending, result, None)
     return result
@@ -702,8 +989,10 @@ def _is_wrapper(function: Any) -> bool:
 
 
 def _make_wrapper(original: Callable[..., Any]) -> Callable[..., Any]:
+    # The receiver travels in ``args`` so the wrapper accepts every call the
+    # original does (``fit(self=...)``, a positional-only receiver).
     @functools.wraps(original)
-    def fit(self: Any, *args: Any, **kwargs: Any) -> Any:
+    def fit(*args: Any, **kwargs: Any) -> Any:
         if not _PATCHED and fit not in _LIVE:
             # A reference saved while a ledger was open, called after the
             # last one closed: the wrapper frame is still in the call chain.
@@ -714,10 +1003,21 @@ def _make_wrapper(original: Callable[..., Any]) -> Callable[..., Any]:
                 warnings.warn(_STALE_WARNING, UserWarning, stacklevel=2)
             except Exception:  # noqa: BLE001
                 pass
-            return original(self, *args, **kwargs)
+            return original(*args, **kwargs)
         ledger = _ACTIVE.get()
-        if ledger is None or ledger._closed or _BUSY.get():
-            return original(self, *args, **kwargs)
+        if ledger is None or ledger._closed:
+            return original(*args, **kwargs)
+        outer = _live_mark(True)
+        if outer is not None:
+            # Part of the fit in progress. Busy for as long as this call runs,
+            # even if that fit returns first (a worker in a copied context).
+            mark = _BusyMark(outer)
+            token = _BUSY.set(mark)
+            try:
+                return original(*args, **kwargs)
+            finally:
+                mark.live = False
+                _BUSY.reset(token)
         marker = _MARKER.get()
         if marker is not None and marker.consumed:
             marker = None
@@ -727,12 +1027,14 @@ def _make_wrapper(original: Callable[..., Any]) -> Callable[..., Any]:
             except Exception:  # noqa: BLE001
                 caller = ""
             if _is_library(caller):
-                token = _BUSY.set(True)
+                mark = _BusyMark()
+                token = _BUSY.set(mark)
                 try:
-                    return original(self, *args, **kwargs)
+                    return original(*args, **kwargs)
                 finally:
+                    mark.live = False
                     _BUSY.reset(token)
-        return _record_call(ledger, marker, original, self, args, kwargs)
+        return _record_call(ledger, marker, original, args, kwargs)
 
     _WRAPPERS[fit] = weakref.ref(original)
     return fit
@@ -743,20 +1045,26 @@ def _make_wrapper(original: Callable[..., Any]) -> Callable[..., Any]:
 # ---------------------------------------------------------------------------
 
 _ATTRIBUTION_WARNING = (
-    "FitLedger is open: until the last open ledger closes, warnings raised "
-    "inside any diff-diff estimator's fit() (in every thread) are attributed "
-    "to diff_diff/fit_ledger.py instead of your code, so warning filters "
-    "limited to a module (filterwarnings(..., module=...)) do not match them "
-    "and an 'error' filter of that kind will not stop the fit. Filters on "
-    "category or message are unaffected."
+    "FitLedger is open: until the last open ledger closes, each diff-diff "
+    "estimator's fit() is called through extra frames of the ledger (in "
+    "every thread). A warning whose stacklevel counts up to one of them "
+    "(most often stacklevel=2 inside fit()) is attributed to "
+    "diff_diff/fit_ledger.py instead of your code: warning filters limited to "
+    "a module (filterwarnings(..., module=...)) do not match it and an "
+    "'error' filter of that kind will not stop the fit. One that counts past "
+    "them lands that many frames short. Warnings that stay inside fit(), "
+    "such as the default stacklevel=1, and filters on category or message "
+    "are unaffected."
 )
 
 _STALE_WARNING = (
     "A fit method saved while a FitLedger was open (e.g. f = estimator.fit) "
     "was called after the last ledger closed. It still goes through the "
-    "ledger's wrapper, so warnings raised inside it are attributed to "
-    "diff_diff/fit_ledger.py and module-scoped warning filters do not match "
-    "them. Look the method up again (estimator.fit) to call the original."
+    "ledger's wrapper, an extra frame, so a warning whose stacklevel counts "
+    "up to it (most often stacklevel=2 inside fit) is attributed to "
+    "diff_diff/fit_ledger.py, one that counts past it lands a frame short, "
+    "and module-scoped warning filters stop matching. Look the method up "
+    "again (estimator.fit) to call the original."
 )
 
 # Wrappers currently installed on a class. Cleared only after the last close
@@ -764,8 +1072,9 @@ _STALE_WARNING = (
 _LIVE: "set[Callable[..., Any]]" = set()
 
 # Never held while user-reachable code runs (see _install), except a metaclass
-# __setattr__ run by the fit assignments; re-entrant so such a metaclass can
-# define or patch classes itself.
+# __setattr__ run by the fit assignments and an audit hook run by the
+# sys.monitoring and frame calls; re-entrant so such a metaclass can define or
+# patch classes itself.
 _INSTALL_LOCK = threading.RLock()
 # Ident of the thread delivering the opening notice, else None (under the lock).
 _NOTICE_OWNER: Optional[int] = None
@@ -809,7 +1118,7 @@ def _patch(cls: type) -> Optional[Tuple[Callable[..., Any], Callable[..., Any]]]
 
 
 def _on_new_subclass(cls: type) -> None:
-    """``BaseEstimator.__init_subclass__`` hook: wrap classes defined while open.
+    """``BaseEstimator.__init_subclass__`` hook: enrol classes defined while open.
 
     Stays registered after the last close, to unwrap a wrapper copied into a
     class created after it (``@dataclass(slots=True)`` rebuilds its class
@@ -831,7 +1140,7 @@ def _on_new_subclass(cls: type) -> None:
                 return
             if cls in _INSTALLED:
                 return
-            pair = _patch(cls)
+            pair = _enroll(cls, None)
         except Exception:  # noqa: BLE001 - never break a class definition
             return
         if pair is not None:
@@ -839,32 +1148,52 @@ def _on_new_subclass(cls: type) -> None:
             _LIVE.add(pair[1])
 
 
-def _install() -> None:
-    """Install the wrappers on the first open ledger; count every open.
+def _install() -> bool:
+    """Start recording on the first open ledger; count every open.
 
-    Invariants: no user-reachable code runs while ``_INSTALL_LOCK`` is held
-    (except a metaclass ``__setattr__`` on an estimator subclass, run by the
-    ``fit`` assignments; tracked in TODO.md);
-    no open waits for the opening notice; and no wrapper is in place until
-    the notice has been delivered. The notice goes through ``warnings.warn``,
-    which can call warning filters, ``showwarning`` and logging handlers
-    (they can take their own locks, and on CPython 3.14 the warnings module
-    holds its own lock while they run), so it is issued with the install lock
-    released, by the one thread that reserved it. While it is in flight,
-    every other open, from any thread and from the notice's own handlers,
-    raises ``RuntimeError`` at once: it neither waits on locks the delivery
-    holds nor installs wrappers before the notice is out. If the notice
-    raises (an "error" filter, a failing handler), nothing is installed, and
-    the next first open delivers it again (see ``_deliver_notice``).
+    Returns whether this open counts toward the monitoring path's open
+    ledgers (``_remove`` takes it back). On Python 3.12 and later, with a
+    ``sys.monitoring`` tool id free, the first open enrols every subclass's
+    ``fit`` with ``sys.monitoring`` (see ``_setup_monitoring``): no notice, no
+    wrappers on library classes. Otherwise it installs the wrappers, after
+    the opening notice.
+
+    Invariants: no user-reachable code runs while ``_INSTALL_LOCK`` is held,
+    except a metaclass ``__setattr__`` on an estimator subclass, run by the
+    ``fit`` assignments, and an audit hook run by the ``sys.monitoring`` and
+    frame calls (both out of contract, IC-17); no open waits for the opening
+    notice; and no wrapper is in place until the notice has been delivered.
+    The notice goes through ``warnings.warn``, which can call warning filters,
+    ``showwarning`` and logging handlers (they can take their own locks, and
+    on CPython 3.14 the warnings module holds its own lock while they run), so
+    it is issued with the install lock released, by the one thread that
+    reserved it. While it is in flight, every other open, from any thread and
+    from the notice's own handlers, raises ``RuntimeError`` at once: it
+    neither waits on locks the delivery holds nor installs wrappers before
+    the notice is out. If the notice raises (an "error" filter, a failing
+    handler), nothing is installed, and the next first open delivers it
+    again (see ``_deliver_notice``).
     """
-    global _INSTALL_COUNT, _NOTICE_OWNER
-    with _INSTALL_LOCK:
-        if _NOTICE_OWNER is not None:
-            raise RuntimeError(_NOTICE_IN_FLIGHT)
-        if _INSTALL_COUNT > 0:
-            _INSTALL_COUNT += 1
-            return
-        _NOTICE_OWNER = threading.get_ident()
+    global _INSTALL_COUNT, _NOTICE_OWNER, _MECHANISM, _MON_OPEN
+    deferred: List[Any] = []
+    try:
+        with _INSTALL_LOCK:
+            if _NOTICE_OWNER is not None:
+                raise RuntimeError(_NOTICE_IN_FLIGHT)
+            if _INSTALL_COUNT > 0:
+                counted = _MECHANISM == "monitoring"
+                if counted:
+                    with _MON_LOCK:
+                        _MON_OPEN += 1
+                _INSTALL_COUNT += 1
+                return counted
+            if _monitoring_wanted() and _setup_monitoring(deferred):
+                _INSTALL_COUNT += 1
+                return True
+            _MECHANISM = "wrapper"
+            _NOTICE_OWNER = threading.get_ident()
+    finally:
+        _deliver(deferred)
     try:
         _deliver_notice()
     except BaseException:
@@ -876,6 +1205,7 @@ def _install() -> None:
         if _INSTALL_COUNT == 0:
             _patch_all()
         _INSTALL_COUNT += 1
+    return False
 
 
 def _deliver_notice() -> None:
@@ -931,20 +1261,563 @@ def _patch_all() -> None:
     _LIVE.update(wrapper for _original, wrapper in patched.values())
 
 
-def _remove() -> None:
-    global _INSTALL_COUNT, _PATCHED
-    with _INSTALL_LOCK:
-        _INSTALL_COUNT = max(_INSTALL_COUNT - 1, 0)
-        if _INSTALL_COUNT == 0:
-            _PATCHED = False
-            # The subclass hook stays: see _on_new_subclass.
-            for cls, (original, wrapper) in _INSTALLED.items():
-                # Restore only where our wrapper is still in place, so a
-                # replacement made while the ledger was open survives.
-                if cls.__dict__.get("fit") is wrapper:
-                    setattr(cls, "fit", original)
-            _INSTALLED.clear()
-            _LIVE.clear()
+def _remove(counted: bool) -> None:
+    """Count a close; the last one restores wrapped classes and stops monitoring.
+
+    ``counted`` is what ``_install`` returned for the ledger. Monitoring stops
+    once no counted ledger is open and no recorded fit is still running.
+    """
+    global _INSTALL_COUNT, _PATCHED, _MON_OPEN
+    deferred: List[Any] = []
+    try:
+        with _INSTALL_LOCK:
+            _INSTALL_COUNT = max(_INSTALL_COUNT - 1, 0)
+            if counted:
+                with _MON_LOCK:
+                    _MON_OPEN = max(_MON_OPEN - 1, 0)
+            if _INSTALL_COUNT == 0:
+                _PATCHED = False
+                # The subclass hook stays: see _on_new_subclass.
+                for cls, (original, wrapper) in _INSTALLED.items():
+                    # Restore only where our wrapper is still in place, so a
+                    # replacement made while the ledger was open survives.
+                    if cls.__dict__.get("fit") is wrapper:
+                        setattr(cls, "fit", original)
+                _INSTALLED.clear()
+                _LIVE.clear()
+            with _MON_LOCK:
+                _sweep_stale(None, deferred)
+                _teardown_if_idle()
+    finally:
+        _deliver(deferred)
+
+
+# ---------------------------------------------------------------------------
+# Recording through sys.monitoring (Python 3.12 and later)
+# ---------------------------------------------------------------------------
+#
+# The first open enrols the code object of every subclass's own ``fit`` for
+# PY_START and PY_RETURN events (PY_UNWIND can only be set globally). No frame
+# is added to the call, so warnings raised inside ``fit`` keep their
+# attribution, and library classes are not modified. A class whose ``fit``
+# cannot be told apart by its code object (see ``_monitorable``) gets the
+# wrapper instead. The callbacks repeat the wrapper's decisions: record a fit
+# that user code calls while this context's ledger is open, mark a fit that
+# the library calls as busy, ignore everything else.
+
+_monitoring: Any = getattr(sys, "monitoring", None)
+# Tests set this to False to use the wrappers on any Python.
+_PREFER_MONITORING = True
+# "monitoring" or "wrapper": chosen at each first open (under _INSTALL_LOCK).
+_MECHANISM: Optional[str] = None
+_TOOL_IDS = (3, 4)
+_TOOL_NAME = "diff_diff.FitLedger"
+_NOT_PLAIN = (
+    inspect.CO_GENERATOR
+    | inspect.CO_COROUTINE
+    | inspect.CO_ASYNC_GENERATOR
+    | inspect.CO_ITERABLE_COROUTINE
+)
+
+# Guards the state below. Taken after _INSTALL_LOCK, never before it. The
+# callbacks take only this lock, and nothing that can warn or run user code
+# runs while it is held (recorder errors found under it are delivered after).
+_MON_LOCK = threading.RLock()
+# The tool id held, or None.
+_MON_TOOL: Optional[int] = None
+# Open ledgers counted on the monitoring path (see _install).
+_MON_OPEN = 0
+# Reserved slots and live stack entries, in every thread.
+_IN_FLIGHT = 0
+# Enrolled code objects by id, held so ids are not reused (code objects
+# compare by content, so membership is checked by identity).
+_CODES: Dict[int, Any] = {}
+# Per-thread stacks of the monitored fits in progress.
+_STACKS: Dict[int, List["_Entry"]] = {}
+
+
+class _Entry:
+    """A monitored fit in progress: recorded (``pending``) or library-made."""
+
+    __slots__ = ("frame", "mark", "token", "pending", "marker", "ledger")
+
+    def __init__(
+        self,
+        frame: Any,
+        pending: Optional[_Pending],
+        marker: Optional["_user_fit"],
+        ledger: "FitLedger",
+        parent: Optional[_BusyMark] = None,
+    ) -> None:
+        self.frame = frame
+        self.mark = _BusyMark(parent, threading.get_ident())
+        self.token: Optional[Token] = None
+        self.pending = pending
+        self.marker = marker
+        self.ledger = ledger
+
+
+def _monitoring_wanted() -> bool:
+    return sys.version_info >= (3, 12) and _monitoring is not None and _PREFER_MONITORING
+
+
+def _monitorable(cls: type, function: Any) -> bool:
+    """Whether ``cls``'s own ``fit`` can be recorded through its code object.
+
+    The code object must belong to this function alone, so the ``def`` must
+    sit in a class body at module level (``co_qualname`` without
+    ``<locals>``). A ``def`` run inside a function (a factory, a decorator,
+    a class defined in a test) makes a new function from the same code at
+    each call, and those functions can be methods of classes that are not
+    estimators; a frame names its code, not its function, so they cannot be
+    told apart.
+    """
+    if sys.version_info >= (3, 12):
+        if not inspect.isfunction(function) or hasattr(function, "__wrapped__"):
+            return False
+        code = function.__code__
+        if code.co_name != "fit" or code.co_flags & _NOT_PLAIN or code.co_argcount < 1:
+            return False
+        if not set(code.co_freevars) <= {"__class__"}:
+            return False
+        return "<locals>" not in code.co_qualname
+    return False
+
+
+def _enroll(
+    cls: type, newly: Optional[List[Any]]
+) -> Optional[Tuple[Callable[..., Any], Callable[..., Any]]]:
+    """Record ``cls``'s own ``fit`` (caller holds ``_INSTALL_LOCK``).
+
+    On the monitoring path a monitorable ``fit`` is enrolled (appended to
+    ``newly`` when it was not enrolled already) and None is returned; any
+    other plain-function ``fit`` is wrapped, and the pair is returned.
+    """
+    function = cls.__dict__.get("fit")
+    if not inspect.isfunction(function):
+        return None
+    if _MECHANISM == "monitoring" and _monitorable(cls, function):
+        code = function.__code__
+        with _MON_LOCK:
+            if _MON_TOOL is not None and _CODES.get(id(code)) is not code:
+                events = _monitoring.events
+                _monitoring.set_local_events(_MON_TOOL, code, events.PY_START | events.PY_RETURN)
+                _CODES[id(code)] = code
+                if newly is not None:
+                    newly.append(code)
+        return None
+    return _patch(cls)
+
+
+def _setup_monitoring(deferred: List[Any]) -> bool:
+    """Start monitoring at a first open (caller holds ``_INSTALL_LOCK``).
+
+    Returns False, changing nothing, when tool ids 3 and 4 are both taken.
+    The slot in ``_MON_OPEN`` is reserved before anything is registered, so
+    a fit still draining from the last close cannot tear the tool down
+    under this open. All or nothing: a failure undoes what this setup did.
+    """
+    global _MON_TOOL, _MON_OPEN, _MECHANISM, _PATCHED
+    events = _monitoring.events
+    with _MON_LOCK:
+        _sweep_stale(None, deferred)
+        fresh = False
+        if _MON_TOOL is None:
+            for candidate in _TOOL_IDS:
+                try:
+                    _monitoring.use_tool_id(candidate, _TOOL_NAME)
+                except ValueError:
+                    continue
+                _MON_TOOL = candidate
+                fresh = True
+                break
+            else:
+                return False
+        _MON_OPEN += 1
+        tool = _MON_TOOL
+    newly: List[Any] = []
+    patched: Dict[type, Tuple[Callable[..., Any], Callable[..., Any]]] = {}
+    try:
+        _MECHANISM = "monitoring"
+        if fresh:
+            _monitoring.register_callback(tool, events.PY_START, _on_start)
+            _monitoring.register_callback(tool, events.PY_RETURN, _on_return)
+            _monitoring.register_callback(tool, events.PY_UNWIND, _on_unwind)
+        _monitoring.set_events(tool, events.PY_UNWIND)
+        _PATCHED = True
+        _base._SUBCLASS_HOOK = _on_new_subclass
+        for cls in _all_subclasses(BaseEstimator):
+            pair = _enroll(cls, newly)
+            if pair is not None:
+                patched[cls] = pair
+    except BaseException:
+        _PATCHED = False
+        _MECHANISM = None
+        for cls, (original, _wrapper) in patched.items():
+            try:
+                setattr(cls, "fit", original)
+            except Exception:  # noqa: BLE001
+                pass
+        with _MON_LOCK:
+            for code in newly:
+                try:
+                    _monitoring.set_local_events(tool, code, 0)
+                except Exception:  # noqa: BLE001
+                    pass
+                _CODES.pop(id(code), None)
+            _MON_OPEN = max(_MON_OPEN - 1, 0)
+            _teardown_if_idle()
+        raise
+    _INSTALLED.update(patched)
+    _LIVE.update(wrapper for _original, wrapper in patched.values())
+    return True
+
+
+def _teardown_if_idle() -> None:
+    """Release the tool once nothing uses it (caller holds ``_MON_LOCK``).
+
+    Each step is attempted on its own and the state is always reset, so a
+    refused call cannot leave the ledger holding a tool it thinks is free.
+    """
+    global _MON_TOOL
+    if _MON_TOOL is None or _MON_OPEN > 0 or _IN_FLIGHT > 0:
+        return
+    tool = _MON_TOOL
+    try:
+        events = _monitoring.events
+        for code in list(_CODES.values()):
+            try:
+                _monitoring.set_local_events(tool, code, 0)
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            _monitoring.set_events(tool, 0)
+        except Exception:  # noqa: BLE001
+            pass
+        for event in (events.PY_START, events.PY_RETURN, events.PY_UNWIND):
+            try:
+                _monitoring.register_callback(tool, event, None)
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            _monitoring.free_tool_id(tool)
+        except Exception:  # noqa: BLE001
+            pass
+    finally:
+        _CODES.clear()
+        _STACKS.clear()
+        _MON_TOOL = None
+
+
+def _release_slot(count: int = 1) -> None:
+    """Give back reserved slots or finished entries; tear down if idle."""
+    global _IN_FLIGHT
+    with _MON_LOCK:
+        _IN_FLIGHT = max(_IN_FLIGHT - count, 0)
+        _teardown_if_idle()
+
+
+def _sweep_stale(frame: Any, deferred: List[Any]) -> None:
+    """Drop stack entries whose fit is no longer running (caller holds ``_MON_LOCK``).
+
+    Another tool can suppress a fit's PY_RETURN/PY_UNWIND event: a trace
+    function that raises on the ``return`` event of a fit that is raising
+    (quitting pdb at its ``--Return--`` stop does this). The entry is then
+    stranded. An entry is stale when its frame is not on its thread's live
+    frame chain: from ``frame`` up for the current thread, or from
+    ``sys._current_frames()`` for every thread when ``frame`` is None. A
+    stale entry's busy mark is cleared, its slot released, and nothing is
+    appended for it (its outcome is unknown).
+
+    The swept entries, and the snapshot of every thread's frames, go to
+    ``deferred``, which ``_deliver`` empties once the locks are released: a
+    swept entry holds its fit's frame, and freeing that frame frees the
+    fit's estimator and arguments, which can run finalizers (``__del__``, a
+    weakref callback) that must not run under the ledger's locks. A recorded
+    entry also counts a recorder error there. The snapshot holds this
+    frame, so it is not kept in a local past the sweep, which would make a
+    reference cycle that keeps other threads' frames, and their fits'
+    arguments, until cyclic garbage collection.
+    """
+    if not _STACKS:
+        return
+    swept = 0
+    tops: Any = None
+    try:
+        current = threading.get_ident()
+        if frame is not None:
+            tops = {current: frame}
+        else:
+            tops = sys._current_frames()
+            deferred.append(tops)
+        for ident in list(_STACKS):
+            if frame is not None and ident != current:
+                continue
+            live = set()
+            top = tops.get(ident)
+            while top is not None:
+                live.add(id(top))
+                top = top.f_back
+            stack = _STACKS[ident]
+            keep = [entry for entry in stack if id(entry.frame) in live]
+            if len(keep) == len(stack):
+                continue
+            for entry in reversed(stack):
+                if id(entry.frame) in live:
+                    continue
+                entry.mark.live = False
+                swept += 1
+                deferred.append(entry)
+            if keep:
+                _STACKS[ident] = keep
+            else:
+                del _STACKS[ident]
+    except Exception:  # noqa: BLE001 - a refused frame read skips the sweep
+        pass
+    finally:
+        tops = top = None
+        if swept:
+            _release_slot(swept)
+
+
+def _deliver(released: List[Any]) -> None:
+    """Count the recorder errors of swept fits, then free what the sweeps
+    released (call with no lock held; see ``_sweep_stale``).
+
+    Never warns. A sweep runs on a path the user did not call on that
+    ledger (another fit's start or end, an open or close, a busy check, a
+    thread's exit), where a warning would run warning handlers inside
+    someone else's call: a handler that raised there would interrupt it,
+    and one that joins a thread would wait on that thread. Each ledger warns
+    for its swept fits when it closes (``FitLedger.__exit__``).
+    """
+    try:
+        for item in released:
+            if isinstance(item, _Entry) and item.pending is not None:
+                try:
+                    item.ledger._count_recorder_error()
+                except Exception:  # noqa: BLE001
+                    pass
+    finally:
+        released.clear()
+
+
+def _frame_arguments(
+    code: Any, frame: Any
+) -> Tuple[Any, Dict[str, Any], Optional[str], Optional[str]]:
+    """(receiver, arguments, ``*args`` name, ``**kwargs`` name) from a starting frame.
+
+    Every parameter is a local at the start of the call, with its default
+    already applied. The order is the signature's.
+    """
+    names = code.co_varnames
+    n_positional = code.co_argcount
+    n_keyword = code.co_kwonlyargcount
+    index = n_positional + n_keyword
+    varargs: Optional[str] = None
+    varkw: Optional[str] = None
+    if code.co_flags & inspect.CO_VARARGS:
+        varargs = names[index]
+        index += 1
+    if code.co_flags & inspect.CO_VARKEYWORDS:
+        varkw = names[index]
+    local = frame.f_locals
+    order = list(names[1:n_positional])
+    if varargs is not None:
+        order.append(varargs)
+    order.extend(names[n_positional : n_positional + n_keyword])
+    if varkw is not None:
+        order.append(varkw)
+    arguments = {name: local[name] for name in order if name in local}
+    return local[names[0]], arguments, varargs, varkw
+
+
+class _ThreadExit:
+    """Sweeps stranded fits when the thread that holds it exits.
+
+    Each thread that runs a monitored fit keeps one in ``_THREAD``. A
+    thread's ``threading.local`` values are freed when it exits, in that
+    thread, with none of its earlier frames left, so every fit still on its
+    stack is then stale: one whose end another tool hid. Sweeping that
+    thread then releases the tool held for it, instead of at the next fit
+    that starts. Wherever it runs, the sweep keeps the fits on the running
+    thread's frame chain. Like every sweep, it counts recorder errors and
+    issues no warning (see ``_deliver``).
+    """
+
+    __slots__ = ()
+
+    def __del__(self) -> None:
+        deferred: List[Any] = []
+        try:
+            if threading.get_ident() not in _STACKS:
+                return
+            with _MON_LOCK:
+                _sweep_stale(sys._getframe(), deferred)
+            _deliver(deferred)
+        except Exception:  # noqa: BLE001 - also at interpreter shutdown
+            pass
+
+
+_THREAD = threading.local()
+
+
+def _push(entry: _Entry) -> None:
+    # Push first: an interruption between the two steps leaves an entry
+    # without a busy mark (its return pops it as usual), never a live busy
+    # mark without an entry.
+    if getattr(_THREAD, "exit", None) is None:
+        _THREAD.exit = _ThreadExit()
+    with _MON_LOCK:
+        _STACKS.setdefault(threading.get_ident(), []).append(entry)
+    entry.token = _BUSY.set(entry.mark)
+
+
+def _start(code: Any, frame: Any, pushed: List[bool]) -> None:
+    """The wrapper's decisions for a monitored fit; sets ``pushed[0]`` once an
+    entry is pushed (it then owns the in-flight slot)."""
+    try:
+        receiver = frame.f_locals[code.co_varnames[0]]
+    except Exception:  # noqa: BLE001
+        return
+    if not isinstance(receiver, BaseEstimator):
+        return
+    ledger = _ACTIVE.get()
+    if ledger is None or ledger._closed:
+        return
+    # _on_start has just swept this thread.
+    outer = _live_mark(False)
+    if outer is not None:
+        # Part of the fit in progress: busy until this call ends (see
+        # _make_wrapper), never recorded.
+        _push(_Entry(frame, None, None, ledger, parent=outer))
+        pushed[0] = True
+        return
+    marker = _MARKER.get()
+    if marker is not None and marker.consumed:
+        marker = None
+    if marker is None:
+        try:
+            back = frame.f_back
+            caller = back.f_globals.get("__name__", "") if back is not None else ""
+        except Exception:  # noqa: BLE001
+            caller = ""
+        if _is_library(caller):
+            _push(_Entry(frame, None, None, ledger))
+            pushed[0] = True
+            return
+        source = "fit"
+    else:
+        marker.consumed = True
+        source = marker.source
+    # Pushed, so busy, before the snapshot: a fit that user code it calls
+    # (get_params, repr) starts, wrapped or in a worker with a copied
+    # context, is part of this one. The pending is attached only once
+    # complete; an entry without one records nothing when it ends.
+    entry = _Entry(frame, None, marker, ledger)
+    _push(entry)
+    pushed[0] = True
+    pending: Optional[_Pending] = None
+    try:
+        pending = _Pending(ledger, receiver, source)
+        try:
+            call = _frame_arguments(code, frame)
+        except Exception as exc:  # noqa: BLE001
+            pending.recorder_errors.append(_error_text(exc))
+            pending.snapshot(receiver, None)
+        else:
+            pending.snapshot(receiver, call[1], call[2], call[3])
+    except Exception:  # noqa: BLE001
+        ledger._note_recorder_error()
+    entry.pending = pending
+
+
+def _on_start(code: Any, offset: int) -> Any:
+    global _IN_FLIGHT
+    if _CODES.get(id(code)) is not code:
+        return None
+    try:
+        frame = sys._getframe(1)
+    except Exception:  # noqa: BLE001
+        return None
+    deferred: List[Any] = []
+    with _MON_LOCK:
+        if _MON_OPEN == 0:
+            # Only fits draining from the last close keep the tool. One
+            # stranded in any thread must not keep it, so sweep them all
+            # (rare: only while a drained tool is still held).
+            _sweep_stale(None, deferred)
+            _teardown_if_idle()
+            reserved = False
+        else:
+            _sweep_stale(frame, deferred)
+            # Reserved before any user code runs (the snapshot can), so a
+            # close in the meantime cannot tear the tool down under this fit.
+            _IN_FLIGHT += 1
+            reserved = True
+    pushed = [False]
+    try:
+        if reserved:
+            _start(code, frame, pushed)
+    finally:
+        if reserved and not pushed[0]:
+            _release_slot()
+        _deliver(deferred)
+    return None
+
+
+def _end(code: Any, result: Any, error: Optional[BaseException]) -> None:
+    if _CODES.get(id(code)) is not code:
+        return
+    ident = threading.get_ident()
+    if not _STACKS.get(ident):
+        return
+    try:
+        # _end <- _on_return / _on_unwind <- the fit's frame.
+        frame = sys._getframe(2)
+    except Exception:  # noqa: BLE001
+        return
+    deferred: List[Any] = []
+    entry: Optional[_Entry] = None
+    with _MON_LOCK:
+        stack = _STACKS.get(ident)
+        if stack and stack[-1].frame is not frame and any(e.frame is frame for e in stack):
+            # Fits above this one whose end was hidden have ended (this frame
+            # is returning): sweep them, then finish this one.
+            _sweep_stale(frame, deferred)
+            stack = _STACKS.get(ident)
+        if stack and stack[-1].frame is frame:
+            entry = stack.pop()
+            if not stack:
+                del _STACKS[ident]
+    try:
+        if entry is not None:
+            try:
+                entry.mark.live = False
+                if entry.token is not None:
+                    try:
+                        _BUSY.reset(entry.token)
+                    except Exception:  # noqa: BLE001
+                        pass
+            finally:
+                _release_slot()
+            if entry.pending is not None:
+                _finish(entry.ledger, entry.marker, entry.pending, result, error)
+    finally:
+        _deliver(deferred)
+
+
+def _on_return(code: Any, offset: int, value: Any) -> Any:
+    _end(code, value, None)
+    return None
+
+
+def _on_unwind(code: Any, offset: int, exception: BaseException) -> Any:
+    # Called for every frame an exception leaves, in every thread: return
+    # before any other work unless the code is an enrolled fit.
+    if _CODES.get(id(code)) is code:
+        _end(code, None, exception)
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -987,7 +1860,7 @@ class _user_fit:
         self._token: Optional[Token] = None
         try:
             ledger = _ACTIVE.get()
-            if ledger is not None and not ledger._closed and not _BUSY.get():
+            if ledger is not None and not ledger._closed and _live_mark(True) is None:
                 caller = sys._getframe(2).f_globals.get("__name__", "")
                 if not _is_library(caller):
                     self.armed = True
@@ -1135,9 +2008,27 @@ class FitLedger:
       ``sensitivity_plot`` and the diagnostics ``DiagnosticReport`` and
       ``BusinessReport`` run.
     - ``LinearRegression`` and ``SieveLearner`` fits (utilities, not
-      diff-diff estimators), and a ``fit`` defined as a classmethod or
-      staticmethod on your own subclass.
-    - A bound method captured before the block (``f = est.fit``).
+      diff-diff estimators).
+    - A ``fit`` on your own subclass that is not a plain function: a
+      classmethod or staticmethod, or one a decorator turns into another
+      kind of object (``functools.lru_cache``, ``functools.partialmethod``,
+      a callable instance). The ledger does not watch such a ``fit`` itself.
+      A diff-diff ``fit`` it calls through the class when it runs
+      (``super().fit(...)``) is recorded as usual; one it captured when the
+      class was defined (``partialmethod(DifferenceInDifferences.fit, ...)``)
+      is recorded where ``fit`` is monitored, not where it is wrapped.
+    - Where ``fit`` is wrapped (see below): a bound method captured before
+      the block (``f = est.fit``).
+    - A fit started from code the ledger runs while recording a fit's
+      arguments (``get_params()``, ``repr()``): it is part of that fit.
+    - Where ``fit`` is monitored: a fit started from a debugger or trace
+      function. A fit whose end is hidden from the ledger (quitting ``pdb``
+      at the return of a ``fit`` that raised) leaves no entry, and counts as
+      a recorder error if it was being recorded; a fit that encloses it is
+      still recorded. Its warning is issued when its ledger closes; one
+      found after that shows only in :meth:`summary`.
+    - A call that Python rejects before ``fit`` runs (a missing required
+      argument).
     - Work done outside diff-diff (other packages, hand-written code).
     - Fits in a thread or context that does not inherit the ledger: the
       ledger is held in a ``ContextVar``. ``contextvars.copy_context()``,
@@ -1146,7 +2037,10 @@ class FitLedger:
       with an empty context. Fits that finish after the block exits are
       not recorded. A context copied while a fit is running (for example
       ``copy_context()`` inside your subclass's ``fit``) inherits the
-      "fit in progress" state, so its fits count as part of that fit.
+      "fit in progress" state: a fit started in it while that fit is
+      running counts as part of it for as long as it runs, even after that
+      fit returns. Fits started in it once both have returned are
+      recorded.
 
     Nothing is written or sent by diff-diff's own code. To record an unusual
     argument the ledger may call its ``repr()``, which runs whatever that
@@ -1169,13 +2063,53 @@ class FitLedger:
     cross-version identity. Timestamps are the local clock and show order
     within the ledger, not when anything happened.
 
-    While a ledger is open anywhere in the process (any thread), warnings
-    raised inside ``fit`` are attributed to the recording wrapper, not to the
-    caller: warning filters scoped by module stop matching them and
-    once-per-location deduplication merges call sites. Attribution returns
-    to normal when the last ledger closes, except for a ``fit`` method saved
-    inside the block (``f = est.fit``): it keeps the wrapper, and calling it
-    after the last ledger closes issues a ``UserWarning`` saying so.
+    ``arguments`` holds every ``fit()`` parameter with its default filled
+    in, except a "not passed" sentinel default; the elements of ``*args``
+    as a list; and ``**kwargs`` entries by name, a name that repeats a
+    parameter's or starts with ``*`` prefixed with ``**``. For a ``fit`` on
+    your own subclass decorated with ``functools.wraps`` (it has
+    ``__wrapped__``), only the arguments passed.
+
+    Python 3.12 and later: ``fit`` is watched through ``sys.monitoring``
+    (tool id 3, or 4), so warnings raised inside it are attributed as
+    without a ledger and no notice is shown. A ``fit`` on your own subclass
+    that is decorated (it has ``__wrapped__``, as ``functools.wraps`` sets,
+    or the decorator returns a function defined inside it), defined inside a
+    function (a factory, a class defined in a test), takes its receiver
+    through ``*args``, is a function of another name assigned as ``fit``,
+    or is a generator or coroutine is wrapped instead, as is every ``fit``
+    that is a plain function when tool ids 3 and 4 are both taken. While
+    monitoring is on, every exception that leaves a Python function costs
+    about 0.1 microseconds more, in every thread.
+
+    Python 3.9-3.11, and wrapped classes: while a ledger is open anywhere in
+    the process (any thread), a wrapped ``fit`` is called through extra
+    frames of this module (two while the call is recorded, one otherwise). A
+    warning's ``stacklevel`` counts frames up from where it is raised, so a
+    count that crosses them lands that many frames short: one that ends on
+    them is attributed to this module, not to your code (warning filters
+    scoped by module stop matching it and once-per-location deduplication
+    merges call sites), and one that passes them names a frame below the one
+    it names without a ledger. Most often
+    that is ``stacklevel=2`` in a wrapped ``fit`` itself (a library ``fit``
+    called through ``super().fit(...)`` included, where library classes are
+    wrapped too). A count that stays below every wrapper frame, such as the
+    default ``stacklevel=1``, is unaffected. Where
+    every plain-function ``fit`` is wrapped, opening the first ledger warns
+    once that this is so; a class wrapped on its own gets no notice. A
+    generator or coroutine ``fit`` is recorded when it returns its generator
+    or coroutine object; its body runs after that wrapper has returned.
+    Attribution returns to normal when the last ledger closes, except for a
+    ``fit`` method saved inside the block (``f = est.fit``): it keeps the
+    wrapper, and calling it after the last ledger closes issues a
+    ``UserWarning`` saying so.
+
+    Not supported: estimator subclasses with a custom metaclass, and audit
+    hooks that open a ledger, wait on another thread that does, or refuse
+    the frame and ``sys.monitoring`` calls the ledger makes (both input
+    contract IC-17); greenlet-style switching of a thread's frames while a
+    fit runs; and a ``__signature__`` that does not match the function's
+    real parameters.
     """
 
     def __init__(self) -> None:
@@ -1186,6 +2120,7 @@ class FitLedger:
         self._closed = False
         self._read_only = False
         self._token: Optional[Token] = None
+        self._counted = False
         self._recorder_errors = 0
         self._warned = False
         self._stored_header: Optional[Dict[str, Any]] = None
@@ -1213,7 +2148,7 @@ class FitLedger:
                 )
             self._entered = True
         try:
-            _install()
+            self._counted = _install()
         except BaseException:
             with self._lock:
                 self._entered = False
@@ -1235,7 +2170,15 @@ class FitLedger:
                     if _ACTIVE.get() is self:
                         _ACTIVE.set(None)
         finally:
-            _remove()
+            _remove(self._counted)
+        # Fits whose end was hidden were counted by a sweep without a warning
+        # (see _deliver): warn for them here, once teardown is done, naming
+        # the line that closed the ledger. One swept after this point shows
+        # only in summary().
+        with self._lock:
+            counted = self._recorder_errors > 0
+        if counted:
+            self._warn_once(stacklevel=3)
         return None
 
     # -- recording ----------------------------------------------------------
@@ -1261,11 +2204,15 @@ class FitLedger:
             self._warn_once()
 
     def _note_recorder_error(self) -> None:
-        with self._lock:
-            self._recorder_errors += 1
+        """Count and warn: for a failure in the call being recorded."""
+        self._count_recorder_error()
         self._warn_once()
 
-    def _warn_once(self) -> None:
+    def _count_recorder_error(self) -> None:
+        with self._lock:
+            self._recorder_errors += 1
+
+    def _warn_once(self, stacklevel: int = 2) -> None:
         if self._warned:
             return
         self._warned = True
@@ -1275,7 +2222,7 @@ class FitLedger:
                 "'recorder_error', or summary() for a fit that left no entry). "
                 "The fit itself was not affected.",
                 UserWarning,
-                stacklevel=2,
+                stacklevel=stacklevel,
             )
         except Exception:  # noqa: BLE001 - never replace the fit's own outcome
             pass
@@ -1405,6 +2352,11 @@ class FitLedger:
     def to_dataframe(self) -> pd.DataFrame:
         """One row per entry, with the headline result decoded to floats.
 
+        ``data_fingerprint`` and ``n_rows`` describe one DataFrame argument:
+        a DataFrame passed as ``data`` (the parameter, or a ``data=`` keyword
+        that reached ``**kwargs``), otherwise the first by name. The frames
+        a ``*data`` parameter collects come after a ``data=`` keyword.
+
         ``result_fields`` holds a diagnostic's recorded scalar fields as a
         dict (None for estimators).
         """
@@ -1416,13 +2368,10 @@ class FitLedger:
             ci = ci if isinstance(ci, list) and len(ci) == 2 else [None, None]
             fingerprint = None
             n_rows = None
-            arguments = entry.get("arguments")
-            for value in (arguments.values() if isinstance(arguments, dict) else ()):
-                meta = _frame_meta(value)
-                if meta is not None:
-                    fingerprint = meta.get("fingerprint")
-                    n_rows = meta.get("n_rows")
-                    break
+            frames = _argument_frames(entry.get("arguments"))
+            if frames:
+                fingerprint = frames[0].get("fingerprint")
+                n_rows = frames[0].get("n_rows")
             rows.append(
                 {
                     "seq": decoded.get("seq"),
@@ -1467,9 +2416,7 @@ class FitLedger:
             {
                 str(meta.get("fingerprint"))
                 for e in entries
-                if isinstance(e.get("arguments"), dict)
-                for meta in map(_frame_meta, e["arguments"].values())
-                if meta is not None
+                for meta in _argument_frames(e.get("arguments"))
             }
         )
         status = self.verify()

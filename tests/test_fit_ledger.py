@@ -7,6 +7,7 @@ import contextvars
 import copy
 import dataclasses
 import functools
+import gc
 import inspect
 import io
 import json
@@ -73,6 +74,49 @@ def _wrapped(cls):
     return fit_ledger._is_wrapper(cls.__dict__["fit"])
 
 
+def _monitored(cls):
+    """True while ``cls``'s own ``fit`` is enrolled with ``sys.monitoring``."""
+    function = cls.__dict__.get("fit")
+    code = getattr(function, "__code__", None)
+    return code is not None and fit_ledger._CODES.get(id(code)) is code
+
+
+_HAS_MONITORING = sys.version_info >= (3, 12)
+needs_monitoring = pytest.mark.skipif(
+    not _HAS_MONITORING, reason="sys.monitoring needs Python 3.12 or later"
+)
+
+
+@pytest.fixture(params=["wrapper", "monitoring"])
+def mechanism(request, monkeypatch):
+    """Run the test once per recording mechanism (monitoring on 3.12+ only)."""
+    if request.param == "monitoring" and not _HAS_MONITORING:
+        pytest.skip("sys.monitoring needs Python 3.12 or later")
+    monkeypatch.setattr(fit_ledger, "_PREFER_MONITORING", request.param == "monitoring")
+    return request.param
+
+
+@pytest.fixture
+def wrapper_only(monkeypatch):
+    """Force the wrapper mechanism (what Python 3.9-3.11 always use)."""
+    monkeypatch.setattr(fit_ledger, "_PREFER_MONITORING", False)
+
+
+def _check_enrolled(mechanism, cls):
+    """Under the monitoring param, ``cls`` must really be monitored (call inside
+    the ledger block): a ``fit`` that closes over test locals falls back to the
+    wrapper and would test the wrong mechanism without failing."""
+    if mechanism == "monitoring":
+        assert _monitored(cls), f"{cls.__qualname__}.fit is not monitored"
+
+
+@pytest.fixture
+def monitoring_only(monkeypatch):
+    if not _HAS_MONITORING:
+        pytest.skip("sys.monitoring needs Python 3.12 or later")
+    monkeypatch.setattr(fit_ledger, "_PREFER_MONITORING", True)
+
+
 class UserDiD(dd.DifferenceInDifferences):
     """A user subclass whose fit delegates to the library."""
 
@@ -83,12 +127,26 @@ class UserDiD(dd.DifferenceInDifferences):
         return super().fit(data, **kwargs)
 
 
+class _WithHonest(UserDiD):
+    """Runs ``compute_honest_did`` inside its fit; state lives on the class."""
+
+    event_study = None
+    runs: list = []
+
+    def fit(self, data, **kwargs):
+        result = super().fit(data, **kwargs)
+        self.runs.append(dd.compute_honest_did(self.event_study))
+        return result
+
+
 # ---------------------------------------------------------------------------
 # Off by default
 # ---------------------------------------------------------------------------
 
 
 class TestOffByDefault:
+    pytestmark = pytest.mark.usefixtures("wrapper_only")
+
     def test_no_wrapper_without_a_ledger(self):
         for cls in fit_ledger._all_subclasses(BaseEstimator):
             if "fit" in cls.__dict__:
@@ -113,6 +171,8 @@ class TestOffByDefault:
 
 
 class TestRecordsUserFits:
+    pytestmark = pytest.mark.usefixtures("mechanism")
+
     def test_estimators_record_scalar_quintet(self, two_period, staggered):
         with _quiet(), FitLedger() as ledger:
             did = dd.DifferenceInDifferences().fit(two_period, **DID)
@@ -214,6 +274,7 @@ class TestRecordsUserFits:
         assert first["fields"]["weights"] == "w1" and second["fields"]["weights"] == "w2"
 
 
+@pytest.mark.usefixtures("mechanism")
 def test_lpdid_event_only_records_its_event_study_size(staggered):
     panel = staggered.copy()
     panel["treat"] = (
@@ -230,6 +291,8 @@ def test_lpdid_event_only_records_its_event_study_size(staggered):
 
 
 class TestParamsRecord:
+    pytestmark = pytest.mark.usefixtures("mechanism")
+
     def test_learner_settings_distinguish_specifications(self):
         from diff_diff._learners import RidgeLearner
 
@@ -306,7 +369,54 @@ def _to_json_params(estimator):
 # ---------------------------------------------------------------------------
 
 
+class _Nosy(dd.DifferenceInDifferences):
+    """Its get_params runs ``inner`` once, while the ledger records arguments."""
+
+    inner = None
+
+    def get_params(self, deep=True):
+        if type(self).inner is not None:
+            inner, type(self).inner = type(self).inner, None
+            inner()
+        return super().get_params(deep=deep)
+
+
 class TestInternalFitsExcluded:
+    pytestmark = pytest.mark.usefixtures("mechanism")
+
+    def test_fit_from_get_params_during_the_snapshot_is_not_recorded(self, two_period, mechanism):
+        class LocalNosy(_Nosy):
+            def fit(self, data, **kwargs):  # defined in a function: wrapped
+                return super().fit(data, **kwargs)
+
+        class LocalDiD(dd.DifferenceInDifferences):
+            def fit(self, data, **kwargs):  # wrapped under either mechanism
+                return super().fit(data, **kwargs)
+
+        ran = []
+
+        def library_fit():
+            ran.append(dd.DifferenceInDifferences().fit(two_period, **DID))
+
+        def wrapped_fit():
+            ran.append(LocalDiD().fit(two_period, **DID))
+
+        def worker_fit():
+            worker = threading.Thread(target=contextvars.copy_context().run, args=(library_fit,))
+            worker.start()
+            worker.join()
+
+        for cls in (_Nosy, LocalNosy):
+            for inner in (library_fit, wrapped_fit, worker_fit):
+                ran.clear()
+                with FitLedger() as ledger:
+                    if cls is _Nosy:
+                        _check_enrolled(mechanism, dd.DifferenceInDifferences)
+                    cls.inner = inner
+                    cls().fit(two_period, **DID)
+                assert len(ran) == 1  # the inner fit ran
+                assert [e["class_name"] for e in ledger.entries] == [cls.__name__]
+
     def test_jackknife_refits_record_one_entry(self, staggered):
         with _quiet(), FitLedger() as ledger:
             dd.CallawaySantAnna(vcov_type="jackknife").fit(staggered, **STAG)
@@ -384,16 +494,12 @@ class TestInternalFitsExcluded:
         assert len(ledger) == 0
         assert UserDiD.calls - before >= 3
 
-    def test_alias_helper_inside_a_library_fit_records_nothing(self, cs_event_study):
-        honest_runs = []
-
-        class WithHonest(UserDiD):
-            def fit(self, data, **kwargs):
-                result = super().fit(data, **kwargs)
-                honest_runs.append(dd.compute_honest_did(cs_event_study))
-                return result
-
+    def test_alias_helper_inside_a_library_fit_records_nothing(self, cs_event_study, mechanism):
+        WithHonest = _WithHonest
+        WithHonest.event_study = cs_event_study
+        WithHonest.runs = honest_runs = []
         with _quiet(), FitLedger() as ledger:
+            _check_enrolled(mechanism, WithHonest)
             dd.simulate_power(
                 _named("DifferenceInDifferences", WithHonest)(),
                 n_units=40,
@@ -432,6 +538,8 @@ def _named(name, base):
 
 
 class TestAliasHelpers:
+    pytestmark = pytest.mark.usefixtures("mechanism")
+
     def test_each_alias_records_one_entry_with_its_source(self, cs_event_study):
         with _quiet(), FitLedger() as ledger:
             dd.compute_honest_did(cs_event_study)
@@ -498,6 +606,8 @@ def did_lock():
 
 
 class TestDesignLockFit:
+    pytestmark = pytest.mark.usefixtures("mechanism")
+
     def test_success_records_one_linked_entry(self, did_lock):
         frame, lock = did_lock
         with _quiet(), FitLedger() as ledger:
@@ -559,6 +669,8 @@ class TestDesignLockFit:
 
 
 class TestErrorPath:
+    pytestmark = pytest.mark.usefixtures("mechanism")
+
     def test_interrupted_fit_is_recorded_and_reraised(self, two_period):
         class Interrupted(dd.DifferenceInDifferences):
             def fit(self, data, **kwargs):
@@ -587,33 +699,53 @@ class TestErrorPath:
         tampered["header"]["recorder_errors"] = 0
         assert FitLedger.from_json(json.dumps(tampered)).verify() is not None
 
-    def test_failed_fit_recorded_and_same_exception_reraised(self, two_period):
-        seen = {}
-
-        class Failing(dd.DifferenceInDifferences):
-            def fit(self, data, **kwargs):
-                seen["exc"] = KeyError("boom")
-                raise seen["exc"]
-
+    def test_failed_fit_recorded_and_same_exception_reraised(self, two_period, mechanism):
+        Failing = _Failing
         with FitLedger() as ledger:
+            _check_enrolled(mechanism, Failing)
             with pytest.raises(KeyError) as info:
                 Failing().fit(two_period, **DID)
-        assert info.value is seen["exc"]
+        assert info.value is Failing.raised
         (entry,) = ledger.entries
         assert entry["status"] == "error" and "KeyError" in entry["error"]
 
     def test_missing_argument_raises_the_estimators_own_error(self, two_period):
+        # Python rejects the call before fit runs, so there is nothing to record.
         with pytest.raises(TypeError) as plain:
             dd.DifferenceInDifferences().fit()
         with FitLedger() as ledger:
             with pytest.raises(TypeError) as recorded:
                 dd.DifferenceInDifferences().fit()
         assert str(recorded.value) == str(plain.value)
-        assert ledger.entries[0]["arguments"] == {"<unbound>": True}
-        assert ledger.entries[0]["status"] == "error"
+        assert len(ledger) == 0
+        assert "recorder errors:   0" in ledger.summary()
 
 
 class TestRecorderFailures:
+    pytestmark = pytest.mark.usefixtures("mechanism")
+
+    def test_counting_a_swept_fit_never_warns(self):
+        # Sweeps run inside other calls (an open, another fit's start), so a
+        # warning handler must never run there.
+        def handler(message, category, filename, lineno, file=None, line=None):
+            raise KeyboardInterrupt
+
+        ledger = FitLedger()
+        frame = sys._getframe()
+        pending = fit_ledger._Pending(ledger, dd.DifferenceInDifferences(), "fit")
+        # Two recorded fits and a busy one (no pending: not counted).
+        released = [
+            fit_ledger._Entry(frame, pending, None, ledger),
+            fit_ledger._Entry(frame, pending, None, ledger),
+            fit_ledger._Entry(frame, None, None, ledger),
+        ]
+        with warnings.catch_warnings():
+            warnings.simplefilter("always")
+            warnings.showwarning = handler
+            fit_ledger._deliver(released)
+        assert ledger._recorder_errors == 2 and not ledger._warned
+        assert released == []  # what the sweeps released is freed here
+
     def test_awkward_frame_fits_and_fingerprints(self, two_period):
         frame = two_period.copy()
         frame["lists"] = [[i] for i in range(len(frame))]
@@ -653,7 +785,7 @@ class TestRecorderFailures:
                 with pytest.raises(TypeError):
                     dd.DifferenceInDifferences().fit()
         assert np.isfinite(result.att)
-        assert len(ledger) == 2
+        assert len(ledger) == 1  # the rejected call never ran
 
     def test_exec_without_module_name_is_user_code(self, two_period):
         namespace = {"dd": dd, "df": two_period, "kw": DID}
@@ -930,7 +1062,122 @@ class TestChain:
 # ---------------------------------------------------------------------------
 
 
+class _CopiesContext(dd.DifferenceInDifferences):
+    """Copies the context inside fit and fits in the copy."""
+
+    copied: "contextvars.Context | None" = None
+
+    def fit(self, data, **kwargs):
+        type(self).copied = contextvars.copy_context()
+        type(self).copied.run(lambda: dd.DifferenceInDifferences().fit(data, **kwargs))
+        return super().fit(data, **kwargs)
+
+
+class _Worker(dd.DifferenceInDifferences):
+    """Started inside a parent fit; delegates only after the parent returns."""
+
+    started = threading.Event()
+    release = threading.Event()
+    error: "BaseException | None" = None
+
+    def fit(self, data, **kwargs):
+        type(self).started.set()
+        assert type(self).release.wait(timeout=30)
+        return super().fit(data, **kwargs)
+
+    @classmethod
+    def reset(cls):
+        cls.started = threading.Event()
+        cls.release = threading.Event()
+        cls.error = None
+
+
+def _run_worker(copied, data, kwargs):
+    try:
+        copied.run(_Worker().fit, data, **kwargs)
+    except BaseException as exc:  # noqa: BLE001 - reported by the test
+        _Worker.error = exc
+
+
+class _SpawnsWorker(dd.DifferenceInDifferences):
+    """Starts ``_Worker().fit`` in a copied context, then returns first."""
+
+    copied: "contextvars.Context | None" = None
+    thread: "threading.Thread | None" = None
+
+    def fit(self, data, **kwargs):
+        cls = type(self)
+        cls.copied = contextvars.copy_context()
+        cls.thread = threading.Thread(target=_run_worker, args=(cls.copied, data, kwargs))
+        cls.thread.start()
+        assert _Worker.started.wait(timeout=30)
+        return super().fit(data, **kwargs)
+
+
+class _CopiesInNested(dd.DifferenceInDifferences):
+    """A nested fit that copies its context."""
+
+    copied: "contextvars.Context | None" = None
+
+    def fit(self, data, **kwargs):
+        type(self).copied = contextvars.copy_context()
+        return super().fit(data, **kwargs)
+
+
+class _RunsNested(dd.DifferenceInDifferences):
+    """Fits in a context copied inside a nested fit that has returned."""
+
+    def fit(self, data, **kwargs):
+        _CopiesInNested().fit(data, **kwargs)
+        _CopiesInNested.copied.run(lambda: dd.DifferenceInDifferences().fit(data, **kwargs))
+        return super().fit(data, **kwargs)
+
+
 class TestContext:
+    pytestmark = pytest.mark.usefixtures("mechanism")
+
+    def test_worker_fit_stays_part_of_its_parent_after_the_parent_returns(
+        self, two_period, mechanism
+    ):
+        _Worker.reset()
+        with FitLedger() as ledger:
+            _check_enrolled(mechanism, _SpawnsWorker)
+            _check_enrolled(mechanism, _Worker)
+            try:
+                _SpawnsWorker().fit(two_period, **DID)
+            finally:
+                _Worker.release.set()
+                if _SpawnsWorker.thread is not None:
+                    _SpawnsWorker.thread.join(timeout=30)
+            assert not _SpawnsWorker.thread.is_alive()
+            assert _Worker.error is None
+            # The worker's fit has returned: a new fit in its context is recorded.
+            _SpawnsWorker.copied.run(lambda: dd.DifferenceInDifferences().fit(two_period, **DID))
+        assert [e["class_name"] for e in ledger.entries] == [
+            "_SpawnsWorker",
+            "DifferenceInDifferences",
+        ]
+
+    def test_context_copied_inside_a_nested_fit_is_busy_until_the_outer_fit_returns(
+        self, two_period, mechanism
+    ):
+        with FitLedger() as ledger:
+            _check_enrolled(mechanism, _RunsNested)
+            _check_enrolled(mechanism, _CopiesInNested)
+            _RunsNested().fit(two_period, **DID)
+        assert [e["class_name"] for e in ledger.entries] == ["_RunsNested"]
+
+    def test_copied_context_is_busy_only_while_its_fit_runs(self, two_period, mechanism):
+        with FitLedger() as ledger:
+            _check_enrolled(mechanism, _CopiesContext)
+            _CopiesContext().fit(two_period, **DID)
+            assert [e["class_name"] for e in ledger.entries] == ["_CopiesContext"]
+            _CopiesContext.copied.run(lambda: dd.DifferenceInDifferences().fit(two_period, **DID))
+        assert [e["class_name"] for e in ledger.entries] == [
+            "_CopiesContext",
+            "DifferenceInDifferences",
+        ]
+
     def test_nesting_and_reentry_raise(self):
         with FitLedger():
             with pytest.raises(RuntimeError, match="do not nest"):
@@ -993,6 +1240,27 @@ class TestContext:
         assert sorted(e["seq"] for e in ledger.entries) == list(range(6))
         assert ledger.verify() is None
 
+    def test_in_flight_fit_after_close_not_appended(self, two_period, mechanism):
+        Slow = _Slow
+        Slow.started, Slow.release = threading.Event(), threading.Event()
+        started, release = Slow.started, Slow.release
+        with FitLedger() as ledger:
+            _check_enrolled(mechanism, Slow)
+            ctx = contextvars.copy_context()
+            thread = threading.Thread(target=ctx.run, args=(lambda: Slow().fit(two_period, **DID),))
+            thread.start()
+            started.wait(timeout=10)
+        release.set()
+        thread.join()
+        assert len(ledger) == 0
+        assert ledger.verify() is None
+
+
+class TestWrapperContext:
+    """Context behavior that is specific to the wrapper mechanism."""
+
+    pytestmark = pytest.mark.usefixtures("wrapper_only")
+
     def test_overlapping_ledgers_keep_wrappers_until_last_exit(self, two_period):
         first = FitLedger()
         second_done = threading.Event()
@@ -1015,26 +1283,6 @@ class TestContext:
         assert counts["second"] == 1
         assert not _wrapped(dd.DifferenceInDifferences)
 
-    def test_in_flight_fit_after_close_not_appended(self, two_period):
-        started = threading.Event()
-        release = threading.Event()
-
-        class Slow(dd.DifferenceInDifferences):
-            def fit(self, data, **kwargs):
-                started.set()
-                release.wait(timeout=10)
-                return super().fit(data, **kwargs)
-
-        with FitLedger() as ledger:
-            ctx = contextvars.copy_context()
-            thread = threading.Thread(target=ctx.run, args=(lambda: Slow().fit(two_period, **DID),))
-            thread.start()
-            started.wait(timeout=10)
-        release.set()
-        thread.join()
-        assert len(ledger) == 0
-        assert ledger.verify() is None
-
 
 async def _fit_async(two_period):
     return dd.DifferenceInDifferences().fit(two_period, **DID)
@@ -1045,7 +1293,9 @@ async def _fit_async(two_period):
 # ---------------------------------------------------------------------------
 
 
-class TestNoIO:
+class TestNoIOInProcess:
+    pytestmark = pytest.mark.usefixtures("mechanism")
+
     def test_recording_and_export_touch_no_files_or_sockets(self, two_period, monkeypatch):
         calls = {"open": 0, "socket": 0}
 
@@ -1068,19 +1318,27 @@ class TestNoIO:
             monkeypatch.undo()
         assert calls == {"open": 0, "socket": 0}
         assert status is None
+        assert len(ledger) == 1
         assert all("recorder_error" not in e for e in ledger.entries)
+
+
+class TestNoIO:
+    """A first open, in a fresh process, audited for file and socket use."""
 
     _AUDITED_FIRST_OPEN = """
 import sys, linecache, warnings
 import diff_diff as dd
+from diff_diff import fit_ledger
+
+fit_ledger._PREFER_MONITORING = __PREFER__
 
 data = dd.generate_did_data(n_units=40, n_periods=4, seed=1)
 kwargs = dict(outcome="outcome", treatment="treated", post="post")
 
 def cycle():
-    with dd.FitLedger() as ledger:  # a first open: the notice is shown
+    with dd.FitLedger() as ledger:  # a first open (the wrapper shows the notice)
         dd.DifferenceInDifferences().fit(data, **kwargs)
-    return dd.FitLedger.from_json(ledger.to_json()).verify()
+    return dd.FitLedger.from_json(ledger.to_json()).verify(), len(ledger)
 
 with warnings.catch_warnings():
     warnings.simplefilter("ignore")
@@ -1095,15 +1353,30 @@ def hook(event, args):
 
 sys.addaudithook(hook)
 recording[0] = True
-status = cycle()  # default warning filters: the notice is displayed
+status, recorded = cycle()  # default warning filters
 recording[0] = False
 assert status is None, status
+assert recorded == 1, recorded
 sockets = [e for e in events if e[0].startswith("socket.")]
 opened = {path for event, path in events if event == "open"}
 assert not sockets, sockets
-assert opened <= {__file__}, opened  # only Python reading this script's line
+if fit_ledger._PREFER_MONITORING:
+    assert fit_ledger._MECHANISM == "monitoring"
+    assert not opened, opened  # no notice, so not even the caller's line is read
+else:
+    assert opened <= {__file__}, opened  # only Python reading this script's line
 print("ok")
 """
+
+    def _run_first_open(self, tmp_path, prefer_monitoring):
+        script = tmp_path / "first_open.py"
+        script.write_text(self._AUDITED_FIRST_OPEN.replace("__PREFER__", repr(prefer_monitoring)))
+        done = subprocess.run(
+            [sys.executable, str(script)], capture_output=True, text=True, timeout=300
+        )
+        assert done.returncode == 0, done.stderr[-2000:]
+        assert done.stdout.strip().endswith("ok")
+        return done
 
     def test_first_open_with_the_notice_shown_opens_only_the_callers_source(self, tmp_path):
         """With default warnings, the only file touched is the caller's own script.
@@ -1111,17 +1384,18 @@ print("ok")
         Covers a direct ``with`` statement; a ledger entered through another
         frame (``contextlib.ExitStack``) has the notice, and the read, there.
         """
-        script = tmp_path / "first_open.py"
-        script.write_text(self._AUDITED_FIRST_OPEN)
-        done = subprocess.run(
-            [sys.executable, str(script)], capture_output=True, text=True, timeout=300
-        )
-        assert done.returncode == 0, done.stderr[-2000:]
-        assert done.stdout.strip().endswith("ok")
+        done = self._run_first_open(tmp_path, prefer_monitoring=False)
         assert "FitLedger is open" in done.stderr  # the notice was displayed
+
+    @needs_monitoring
+    def test_monitoring_first_open_touches_no_files_or_sockets(self, tmp_path):
+        done = self._run_first_open(tmp_path, prefer_monitoring=True)
+        assert "FitLedger is open" not in done.stderr
 
 
 class TestTransparency:
+    pytestmark = pytest.mark.usefixtures("wrapper_only")
+
     def test_signature_and_docstring_while_installed(self):
         original = dd.CallawaySantAnna.__dict__["fit"]
         with FitLedger():
@@ -1298,11 +1572,17 @@ class TestTransparency:
 class TestWarningAttribution:
     """Pins the documented effect of the wrapper on warning attribution.
 
-    While any ledger is open, a warning raised inside ``fit`` with
-    ``stacklevel=2`` is attributed to ``fit_ledger.py`` (in every context);
-    before and after, to the caller. A move to a zero-frame hook is tracked
-    in TODO.md; this test changes with it.
+    Where the ledger wraps ``fit`` (Python 3.9-3.11, or no free
+    ``sys.monitoring`` tool id), while any ledger is open a warning whose
+    ``stacklevel`` count crosses the ledger's frames (two in a recorded
+    call) lands that many frames short: on ``fit_ledger.py`` when it ends
+    there (in every context); before and after, where it lands without a
+    ledger.
+    The monitoring path keeps the caller's attribution: see
+    ``TestMonitoring``.
     """
+
+    pytestmark = pytest.mark.usefixtures("wrapper_only")
 
     class Warns(dd.DifferenceInDifferences):
         def fit(self, *args, **kwargs):
@@ -1323,6 +1603,106 @@ class TestWarningAttribution:
             except UserWarning:
                 return True
             return False
+
+    class WarnsAt(dd.DifferenceInDifferences):
+        def fit(self, level):
+            warnings.warn("level probe", UserWarning, stacklevel=level)
+            return "fitted"
+
+    class WarnsLater(dd.DifferenceInDifferences):
+        def fit(self):
+            warnings.warn("body probe", UserWarning, stacklevel=2)
+            yield "fitted"
+
+    class WarnsBase(dd.DifferenceInDifferences):
+        def fit(self):
+            warnings.warn("base probe", UserWarning, stacklevel=2)
+            return "fitted"
+
+    class Delegates(WarnsBase):
+        def fit(self):
+            return super().fit()
+
+    class WarnsDeep(dd.DifferenceInDifferences):
+        def fit(self):
+            warnings.warn("deep probe", UserWarning, stacklevel=3)
+            yield "fitted"
+
+    class ConsumesDeep(dd.DifferenceInDifferences):
+        def fit(self):
+            return next(TestWarningAttribution.WarnsDeep().fit())
+
+    def test_a_larger_stacklevel_can_name_an_enclosing_wrapper(self):
+        # body (1) -> ConsumesDeep.fit (2) -> ConsumesDeep's wrapper (3)
+        with FitLedger():
+            assert _wrapped(self.WarnsDeep) and _wrapped(self.ConsumesDeep)
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                assert self.ConsumesDeep().fit() == "fitted"
+                assert next(self.WarnsDeep().fit()) == "fitted"  # not enclosed
+        files = [w.filename for w in caught if "probe" in str(w.message)]
+        assert files[0] == fit_ledger.__file__ and files[1] != fit_ledger.__file__
+
+    class WarnsUp4(dd.DifferenceInDifferences):
+        def fit(self):
+            warnings.warn("up probe", UserWarning, stacklevel=4)
+            return "fitted"
+
+    def call_up4(self):
+        # Recorded: fit (1), _record_call (2), the wrapper (3), here (4).
+        return self.WarnsUp4().fit()
+
+    def test_a_count_past_the_ledgers_frames_lands_short(self):
+        def lines():
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                self.call_up4()  # lines() is where it lands without a ledger
+            return [w.lineno for w in caught if "up probe" in str(w.message)]
+
+        without = lines()
+        with FitLedger():
+            assert _wrapped(self.WarnsUp4)
+            during = lines()
+        source = inspect.getsource(type(self).call_up4).splitlines()
+        offset = next(i for i, text in enumerate(source) if "WarnsUp4().fit()" in text)
+        start = type(self).call_up4.__code__.co_firstlineno
+        assert during == [start + offset]
+        # Without a ledger, before and after, it lands on the line that
+        # called lines(), outside call_up4.
+        body = range(start, start + len(source))
+        assert len(without) == 1 and without[0] not in body
+        after = lines()
+        assert len(after) == 1 and after[0] not in body
+
+    def test_delegated_fit_warning_names_the_wrapper(self):
+        with FitLedger():
+            assert _wrapped(self.WarnsBase) and _wrapped(self.Delegates)
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                self.Delegates().fit()
+        files = [w.filename for w in caught if "probe" in str(w.message)]
+        assert files == [fit_ledger.__file__]
+
+    def test_saved_generator_body_keeps_its_attribution_after_close(self):
+        with FitLedger():
+            saved = self.WarnsLater().fit
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            assert next(saved()) == "fitted"
+        stale = [w for w in caught if "saved while a FitLedger was open" in str(w.message)]
+        body = [w.filename for w in caught if "body probe" in str(w.message)]
+        assert len(stale) == 1 and body == [__file__]
+
+    def test_only_a_warning_that_names_the_caller_moves(self):
+        with FitLedger():
+            assert _wrapped(self.WarnsAt) and _wrapped(self.WarnsLater)
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                self.WarnsAt().fit(1)  # names its own line in fit
+                self.WarnsAt().fit(2)  # names fit's caller: the wrapper
+                assert next(self.WarnsLater().fit()) == "fitted"  # runs later
+        files = [w.filename for w in caught if "probe" in str(w.message)]
+        assert files == [__file__, fit_ledger.__file__, __file__]
 
     def test_opening_the_first_ledger_warns_once(self, two_period):
         with warnings.catch_warnings(record=True) as caught:
@@ -1553,6 +1933,8 @@ class TestWarningAttribution:
         import diff_diff as dd
         from diff_diff import fit_ledger
 
+        fit_ledger._PREFER_MONITORING = False
+
         seen = {}
 
         def handler(message, category, filename, lineno, file=None, line=None):
@@ -1579,6 +1961,8 @@ class TestWarningAttribution:
         import threading, warnings
         import diff_diff as dd
         from diff_diff import fit_ledger
+
+        fit_ledger._PREFER_MONITORING = False
 
         # While the opening notice is being shown, another thread must be able
         # to take the install lock: no diff-diff lock is held while warnings
@@ -1611,6 +1995,8 @@ class TestWarningAttribution:
         import pandas as pd
         import diff_diff as dd
         from diff_diff import fit_ledger
+
+        fit_ledger._PREFER_MONITORING = False
 
         # One handler shared by py.warnings and an application logger. Thread
         # B logs; its emit holds the handler lock and opens a ledger (and fits)
@@ -1696,6 +2082,7 @@ assert isinstance(warnings.warn_explicit, types.FunctionType) == {pure_python!r}
 import diff_diff as dd
 from diff_diff import fit_ledger
 
+fit_ledger._PREFER_MONITORING = False
 ACTION, FAILS = {action!r}, 2
 if ACTION is not None:
     warnings.simplefilter(ACTION)
@@ -1920,6 +2307,8 @@ print("ok")
 
 
 class TestProvenance:
+    pytestmark = pytest.mark.usefixtures("mechanism")
+
     def test_results_digest_covers_fields_outside_to_dict(self):
         """Two dCDH results that differ only in a placebo horizon digest differently."""
         df = dd.generate_reversible_did_data(n_groups=40, n_periods=6, seed=42)
@@ -1993,6 +2382,8 @@ class TestProvenance:
 
 
 class TestReading:
+    pytestmark = pytest.mark.usefixtures("mechanism")
+
     def test_dataframe_and_summary(self, two_period):
         ledger = _ledger_with(2, two_period)
         frame = ledger.to_dataframe()
@@ -2001,3 +2392,1502 @@ class TestReading:
         text = ledger.summary()
         assert "fits recorded:     2" in text and "intact" in text
         assert repr(ledger) == "FitLedger(2 entries, closed)"
+
+
+# ---------------------------------------------------------------------------
+# Arguments, on both mechanisms
+# ---------------------------------------------------------------------------
+
+
+class _Signature(dd.DifferenceInDifferences):
+    """A fit with every kind of parameter (module level, so it is monitored)."""
+
+    def fit(self, a, /, b, c=3, *rest, d, e=5, **extra):
+        return None
+
+
+class _PositionalOnly(dd.DifferenceInDifferences):
+    def fit(self, data, /, **kwargs):
+        return None
+
+
+class _Failing(dd.DifferenceInDifferences):
+    raised: "KeyError | None" = None
+
+    def fit(self, data, **kwargs):
+        type(self).raised = KeyError("boom")
+        raise type(self).raised
+
+
+class _Slow(dd.DifferenceInDifferences):
+    started = threading.Event()
+    release = threading.Event()
+
+    def fit(self, data, **kwargs):
+        self.started.set()
+        self.release.wait(timeout=10)
+        return super().fit(data, **kwargs)
+
+
+class _PositionalOnlyDefault(dd.DifferenceInDifferences):
+    """``data=`` reaches ``**kwargs``: Python accepts the call."""
+
+    def fit(self, data=None, /, **kwargs):
+        return dd.DifferenceInDifferences().fit(kwargs.pop("data"), **kwargs)
+
+
+class _DecoratedPositionalOnly(dd.DifferenceInDifferences):
+    @functools.wraps(dd.DifferenceInDifferences.fit)
+    def fit(self, data=None, /, **kwargs):
+        return dd.DifferenceInDifferences().fit(kwargs.pop("data"), **kwargs)
+
+
+class _PositionalOnlySkipped(dd.DifferenceInDifferences):
+    """``data=`` reaches ``**kwargs`` past an unfilled positional-only ``other``
+    (``Signature.bind`` from 3.12 binds it to ``data`` instead)."""
+
+    def fit(self, other=None, data=None, /, **kwargs):
+        return dd.DifferenceInDifferences().fit(kwargs.pop("data"), **kwargs)
+
+
+class _DecoratedPositionalOnlySkipped(dd.DifferenceInDifferences):
+    @functools.wraps(dd.DifferenceInDifferences.fit)
+    def fit(self, other=None, data=None, /, **kwargs):
+        return dd.DifferenceInDifferences().fit(kwargs.pop("data"), **kwargs)
+
+
+class _PositionalOnlyNoVarkw(dd.DifferenceInDifferences):
+    """``data=`` has nowhere to go: Python rejects the call."""
+
+    def fit(self, other=None, data=None, /):
+        return None
+
+
+class _StarData(dd.DifferenceInDifferences):
+    def fit(self, *data, **kwargs):
+        return super().fit(kwargs.pop("data"), **kwargs)
+
+
+class _StarAux(dd.DifferenceInDifferences):
+    def fit(self, *data, **kwargs):
+        return super().fit(kwargs.pop("aux"), **kwargs)
+
+
+class _DataKeywordAndAnother(dd.DifferenceInDifferences):
+    """``data=`` reaches ``**kwargs`` (recorded as ``**data``) beside another
+    DataFrame keyword whose name sorts before it."""
+
+    def fit(self, data=None, /, **kwargs):
+        kwargs.pop("validation")
+        return dd.DifferenceInDifferences().fit(kwargs.pop("data"), **kwargs)
+
+
+# Annotations are deferred from Python 3.14: this module defines its classes
+# only when they are run, so a name imported only for type checking is never
+# evaluated by Python itself.
+_DEFERRED_ANNOTATIONS = """
+import functools
+from typing import TYPE_CHECKING
+
+import diff_diff as dd
+
+if TYPE_CHECKING:
+    from pandas import DataFrame
+
+
+class Plain(dd.DifferenceInDifferences):
+    def fit(self, data: DataFrame, **kwargs):
+        return super().fit(data, **kwargs)
+
+
+def _passes(fit):
+    @functools.wraps(fit)
+    def inner(self, data: DataFrame, **kwargs):
+        return fit(self, data, **kwargs)
+
+    return inner
+
+
+class Decorated(dd.DifferenceInDifferences):
+    @_passes
+    def fit(self, data: DataFrame, **kwargs):
+        return dd.DifferenceInDifferences.fit(self, data, **kwargs)
+"""
+
+
+class _Varargs(dd.DifferenceInDifferences):
+    def fit(self, *args, **kwargs):
+        return None
+
+
+class _StarReceiver(dd.DifferenceInDifferences):
+    """The receiver arrives in ``*args``: kept off monitoring, so wrapped."""
+
+    def fit(*args, **kwargs):
+        receiver, *rest = args
+        return dd.DifferenceInDifferences.fit(receiver, *rest, **kwargs)
+
+
+class _Decorated(dd.DifferenceInDifferences):
+    @functools.wraps(dd.DifferenceInDifferences.fit)
+    def fit(self, *args, **kwargs):
+        return super().fit(*args, **kwargs)
+
+
+def _cached_fit(self, x):
+    return x
+
+
+_CACHE_FRAME = dd.generate_did_data(n_units=20, n_periods=4, seed=5)
+
+
+class _CachedFit(dd.DifferenceInDifferences):
+    """A ``fit`` that is not a plain function, running no diff-diff fit."""
+
+    fit = functools.lru_cache(maxsize=None)(_cached_fit)
+
+
+class _PartialFit(dd.DifferenceInDifferences):
+    """Captures the library ``fit`` when the class is defined."""
+
+    fit = functools.partialmethod(dd.DifferenceInDifferences.fit, **DID)
+
+
+class _CachedSuper(dd.DifferenceInDifferences):
+    """Not a plain function; calls the library ``fit`` through the class."""
+
+    @functools.lru_cache(maxsize=None)
+    def fit(self, key):
+        return super().fit(_CACHE_FRAME, **DID)
+
+
+class TestNonFunctionFit:
+    """A ``fit`` that is not a plain function is not watched itself."""
+
+    pytestmark = pytest.mark.usefixtures("mechanism")
+
+    def test_cached_fit_is_not_recorded(self):
+        with FitLedger() as ledger:
+            assert _CachedFit().fit(1) == 1
+        assert len(ledger) == 0
+        assert "recorder errors:   0" in ledger.summary()
+
+    def test_library_fit_captured_at_class_definition(self, two_period, mechanism):
+        # Recorded only where the library fit's own code is watched.
+        with FitLedger() as ledger:
+            _PartialFit().fit(two_period)
+        expected = ["_PartialFit"] if mechanism == "monitoring" else []
+        assert [e["class_name"] for e in ledger.entries] == expected
+
+    def test_library_fit_called_through_the_class_is_recorded(self):
+        with FitLedger() as ledger:
+            _CachedSuper().fit("key")
+        assert [e["class_name"] for e in ledger.entries] == ["_CachedSuper"]
+
+
+class _NarrowDecorated(dd.DifferenceInDifferences):
+    """Reports the parent's signature but accepts fewer arguments."""
+
+    @functools.wraps(dd.DifferenceInDifferences.fit)
+    def fit(self, data, outcome, treatment, post):
+        return super().fit(data, outcome=outcome, treatment=treatment, post=post)
+
+
+class _ReorderedDecorated(dd.DifferenceInDifferences):
+    """Reports the parent's signature but takes treatment before outcome."""
+
+    @functools.wraps(dd.DifferenceInDifferences.fit)
+    def fit(self, data, treatment, outcome, post):
+        return super().fit(data, outcome=outcome, treatment=treatment, post=post)
+
+
+class _TwoFrames(dd.DifferenceInDifferences):
+    def fit(self, other, data):
+        return None
+
+
+class TestArguments:
+    pytestmark = pytest.mark.usefixtures("mechanism")
+
+    def test_sentinel_defaults_are_left_out(self, two_period, staggered):
+        panel = two_period.copy()
+        with _quiet(), FitLedger() as ledger:
+            dd.TwoWayFixedEffects().fit(panel, unit="unit", **DID)
+            ddd = dd.generate_ddd_data(n_per_cell=20, seed=1)
+            dd.TripleDifference().fit(
+                ddd, outcome="outcome", group="group", partition="partition", post="time"
+            )
+        twfe, triple = ledger.entries
+        assert all("recorder_error" not in e for e in (twfe, triple))
+        assert "time" not in twfe["arguments"]
+        assert twfe["arguments"]["post"] == "post" and twfe["arguments"]["unit"] == "unit"
+        assert twfe["arguments"]["spec"] == "within"  # an ordinary default is recorded
+        for name in ("time", "unit", "first_treat"):
+            assert name not in triple["arguments"]
+
+    def test_defaults_are_recorded(self, two_period):
+        with FitLedger() as ledger:
+            dd.DifferenceInDifferences().fit(two_period, **DID)
+        arguments = ledger.entries[0]["arguments"]
+        assert arguments["covariates"] is None and arguments["formula"] is None
+
+    def test_every_parameter_kind(self, two_period, mechanism):
+        with FitLedger() as ledger:
+            _check_enrolled(mechanism, _Signature)
+            _Signature().fit(1, 2, 3, two_period, 9, d=4, z=7, a=10, **{"*x": 8})
+        arguments = ledger.entries[0]["arguments"]
+        assert list(arguments) == ["a", "b", "c", "rest", "d", "e", "z", "**a", "***x"]
+        assert arguments["rest"][0]["$frame"]["n_rows"] == len(two_period)
+        assert arguments["rest"][1] == 9
+        assert arguments["e"] == 5
+        assert ledger.to_dataframe()["n_rows"].iloc[0] == len(two_period)
+
+    def test_positional_only_collision_keeps_both_values(self, two_period, mechanism):
+        other = two_period.iloc[:20]
+        with FitLedger() as ledger:
+            _check_enrolled(mechanism, _PositionalOnly)
+            _PositionalOnly().fit(two_period, data=other)
+        arguments = ledger.entries[0]["arguments"]
+        assert arguments["data"]["$frame"]["n_rows"] == len(two_period)
+        assert arguments["**data"]["$frame"]["n_rows"] == 20
+        assert "distinct datasets: 2" in ledger.summary()
+        # The table reports ``data``, before and after a round trip (JSON
+        # sorts keys, which puts ``**data`` first).
+        reloaded = FitLedger.from_json(ledger.to_json())
+        assert reloaded.verify() is None
+        for led in (ledger, reloaded):
+            row = led.to_dataframe().iloc[0]
+            assert row["n_rows"] == len(two_period)
+            assert row["data_fingerprint"] == arguments["data"]["$frame"]["fingerprint"]
+
+    def test_table_frame_order_survives_a_round_trip(self, two_period):
+        with FitLedger() as ledger:
+            _TwoFrames().fit(two_period.iloc[:30], two_period)
+        reloaded = FitLedger.from_json(ledger.to_json())
+        for led in (ledger, reloaded):
+            assert led.to_dataframe()["n_rows"].iloc[0] == len(two_period)
+
+    @pytest.mark.parametrize("cls", [_PositionalOnlyDefault, _DecoratedPositionalOnly])
+    def test_keyword_naming_a_positional_only_parameter(self, two_period, cls):
+        # Python binds data= into **kwargs (Signature.bind before 3.12 does not).
+        with FitLedger() as ledger:
+            cls().fit(data=two_period, **DID)
+        assert [e["class_name"] for e in ledger.entries] == [cls.__name__]
+        arguments = ledger.entries[0]["arguments"]
+        # The decorated fit's reported signature names it ``data``.
+        name = "data" if cls is _DecoratedPositionalOnly else "**data"
+        assert arguments[name]["$frame"]["n_rows"] == len(two_period)
+        assert ledger.to_dataframe()["n_rows"].iloc[0] == len(two_period)
+
+    def test_keyword_past_an_unfilled_positional_only_parameter(self, two_period, mechanism):
+        # Python leaves ``other`` and ``data`` at their defaults and passes
+        # data= through **kwargs; Signature.bind from 3.12 binds it to ``data``.
+        with FitLedger() as ledger:
+            _check_enrolled(mechanism, _PositionalOnlySkipped)
+            _PositionalOnlySkipped().fit(data=two_period, **DID)
+        (entry,) = ledger.entries
+        arguments = entry["arguments"]
+        assert arguments["other"] is None and arguments["data"] is None
+        assert arguments["**data"]["$frame"]["n_rows"] == len(two_period)
+        assert ledger.to_dataframe()["n_rows"].iloc[0] == len(two_period)
+
+    def test_table_reports_a_data_keyword_before_other_frames(self, two_period, mechanism):
+        # ``data=`` is recorded as ``**data``; the table still reports it, not
+        # ``validation`` (which sorts before it by its stored name), before
+        # and after a round trip.
+        with FitLedger() as ledger:
+            _check_enrolled(mechanism, _DataKeywordAndAnother)
+            _DataKeywordAndAnother().fit(data=two_period, validation=two_period.iloc[:30], **DID)
+        arguments = ledger.entries[0]["arguments"]
+        assert arguments["data"] is None
+        assert arguments["validation"]["$frame"]["n_rows"] == 30
+        fingerprint = arguments["**data"]["$frame"]["fingerprint"]
+        reloaded = FitLedger.from_json(ledger.to_json())
+        assert reloaded.verify() is None
+        for led in (ledger, reloaded):
+            row = led.to_dataframe().iloc[0]
+            assert row["n_rows"] == len(two_period)
+            assert row["data_fingerprint"] == fingerprint
+
+    def test_table_reports_a_data_keyword_before_star_data(self, two_period, mechanism):
+        # A ``*data`` parameter records its frames as a list under ``data``;
+        # the table still reports the ``data=`` keyword (``**data``), before
+        # and after a round trip.
+        with FitLedger() as ledger:
+            _check_enrolled(mechanism, _StarData)
+            _StarData().fit(two_period.iloc[:10], data=two_period, **DID)
+        arguments = ledger.entries[0]["arguments"]
+        assert [item["$frame"]["n_rows"] for item in arguments["data"]] == [10]
+        fingerprint = arguments["**data"]["$frame"]["fingerprint"]
+        reloaded = FitLedger.from_json(ledger.to_json())
+        assert reloaded.verify() is None
+        for led in (ledger, reloaded):
+            row = led.to_dataframe().iloc[0]
+            assert row["n_rows"] == len(two_period)
+            assert row["data_fingerprint"] == fingerprint
+
+    def test_table_reports_a_name_before_star_data_without_a_data_frame(
+        self, two_period, mechanism
+    ):
+        # With no DataFrame passed as ``data``, the frames ``*data`` collects
+        # sort by their name like the rest, so ``aux`` comes first, before and
+        # after a round trip.
+        with FitLedger() as ledger:
+            _check_enrolled(mechanism, _StarAux)
+            _StarAux().fit(two_period.iloc[:10], aux=two_period, **DID)
+        arguments = ledger.entries[0]["arguments"]
+        assert [item["$frame"]["n_rows"] for item in arguments["data"]] == [10]
+        fingerprint = arguments["aux"]["$frame"]["fingerprint"]
+        reloaded = FitLedger.from_json(ledger.to_json())
+        assert reloaded.verify() is None
+        for led in (ledger, reloaded):
+            row = led.to_dataframe().iloc[0]
+            assert row["n_rows"] == len(two_period)
+            assert row["data_fingerprint"] == fingerprint
+
+    @pytest.mark.skipif(sys.version_info < (3, 14), reason="annotations are deferred from 3.14")
+    @pytest.mark.parametrize("name", ["Plain", "Decorated"])
+    def test_fit_with_an_annotation_that_is_not_defined(self, two_period, name):
+        # Wrapped under the wrapper param; ``Decorated`` is wrapped under both.
+        namespace = {"__name__": "_deferred_annotations"}
+        exec(_DEFERRED_ANNOTATIONS, namespace)
+        cls = namespace[name]
+        with warnings.catch_warnings():
+            warnings.filterwarnings("error", message="FitLedger could not record")
+            with FitLedger() as ledger:
+                cls().fit(two_period, **DID)
+                # Python rejects this call before fit runs: no entry.
+                with pytest.raises(TypeError, match="data"):
+                    cls().fit()
+        (entry,) = ledger.entries
+        assert entry["status"] == "ok" and "recorder_error" not in entry
+        assert entry["arguments"]["data"]["$frame"]["n_rows"] == len(two_period)
+
+    def test_decorated_keyword_past_an_unfilled_positional_only_parameter(self, two_period):
+        # A decorated fit records only what was passed, named by the reported
+        # signature, which takes ``data`` by keyword.
+        with FitLedger() as ledger:
+            _DecoratedPositionalOnlySkipped().fit(data=two_period, **DID)
+        (entry,) = ledger.entries
+        arguments = entry["arguments"]
+        assert arguments["data"]["$frame"]["n_rows"] == len(two_period)
+        assert "**data" not in arguments and "other" not in arguments
+
+    def test_keyword_naming_a_positional_only_parameter_without_kwargs(self, two_period, mechanism):
+        # Python rejects the call before fit runs, so nothing is recorded.
+        with FitLedger() as ledger:
+            _check_enrolled(mechanism, _PositionalOnlyNoVarkw)
+            with pytest.raises(TypeError, match="positional-only"):
+                _PositionalOnlyNoVarkw().fit(data=two_period)
+        assert len(ledger) == 0
+
+    def test_varargs_name_is_a_collision(self, two_period, mechanism):
+        with FitLedger() as ledger:
+            _check_enrolled(mechanism, _Varargs)
+            _Varargs().fit(two_period, args=1)
+        arguments = ledger.entries[0]["arguments"]
+        assert arguments["args"][0]["$frame"]["n_rows"] == len(two_period)
+        assert arguments["**args"] == 1
+
+    def test_receiver_in_varargs(self, two_period):
+        with FitLedger() as ledger:
+            _StarReceiver().fit(two_period, **DID)
+        (entry,) = ledger.entries
+        assert entry["class_name"] == "_StarReceiver"
+        assert entry["arguments"]["args"][0]["$frame"]["n_rows"] == len(two_period)
+        assert ledger.to_dataframe()["n_rows"].iloc[0] == len(two_period)
+
+    def test_keyword_receiver(self, two_period):
+        estimator = dd.DifferenceInDifferences()
+        with FitLedger() as ledger:
+            dd.DifferenceInDifferences.fit(self=estimator, data=two_period, **DID)
+        (entry,) = ledger.entries
+        assert entry["status"] == "ok" and "self" not in entry["arguments"]
+
+    def test_decorated_fit_records_only_what_was_passed(self, two_period):
+        with FitLedger() as ledger:
+            _Decorated().fit(two_period, **DID)
+        (entry,) = ledger.entries
+        assert set(entry["arguments"]) == {"data", "outcome", "treatment", "post"}
+        assert "recorder_error" not in entry
+
+    def test_decorated_fit_with_an_unknown_keyword(self, two_period):
+        with FitLedger() as ledger:
+            with pytest.raises(TypeError):
+                _Decorated().fit(two_period, extra=1, **DID)
+        (entry,) = ledger.entries
+        assert entry["status"] == "error"
+        assert entry["arguments"]["extra"] == 1  # bound by the decorator's own signature
+        assert entry["arguments"]["args"][0]["$frame"]["n_rows"] == len(two_period)
+
+    def test_decorated_fit_whose_own_signature_rejects_the_call(self, two_period):
+        # Python rejects the call at the decorator, before fit runs: no entry.
+        with FitLedger() as ledger:
+            with pytest.raises(TypeError):
+                _NarrowDecorated().fit(two_period, covariates=None, **DID)
+        assert len(ledger) == 0
+
+    def test_decorated_fit_with_its_own_parameter_order(self, two_period):
+        expected = dd.DifferenceInDifferences().fit(two_period, **DID).att
+        with FitLedger() as ledger:
+            result = _ReorderedDecorated().fit(two_period, "treated", "outcome", "post")
+        assert result.att == expected
+        (entry,) = ledger.entries
+        arguments = entry["arguments"]
+        assert (arguments["treatment"], arguments["outcome"]) == ("treated", "outcome")
+
+    @needs_monitoring
+    def test_same_arguments_under_both_mechanisms(self, two_period, monkeypatch):
+        calls = [
+            lambda: _Signature().fit(1, 2, 3, two_period, 9, d=4, z=7, a=10, **{"*x": 8}),
+            lambda: _Signature().fit(1, b=2, d=4),
+            lambda: _PositionalOnly().fit(two_period, data=1),
+            lambda: _PositionalOnlyDefault().fit(data=two_period, **DID),
+            lambda: _PositionalOnlySkipped().fit(data=two_period, **DID),
+            lambda: _Varargs().fit(two_period, 2, args=3, key=4),
+            lambda: dd.DifferenceInDifferences().fit(two_period, **DID),
+        ]
+        recorded = {}
+        for prefer in (False, True):
+            monkeypatch.setattr(fit_ledger, "_PREFER_MONITORING", prefer)
+            with FitLedger() as ledger:
+                for call in calls:
+                    call()
+            assert all("recorder_error" not in e for e in ledger.entries)
+            recorded[prefer] = [list(e["arguments"].items()) for e in ledger.entries]
+        assert recorded[True] == recorded[False]
+
+
+# ---------------------------------------------------------------------------
+# The sys.monitoring mechanism (Python 3.12 and later)
+# ---------------------------------------------------------------------------
+
+
+class _Warns(dd.DifferenceInDifferences):
+    def fit(self, *args, **kwargs):
+        warnings.warn(f"monitoring probe {args[0] if args else ''}", UserWarning, stacklevel=2)
+        return "fitted"
+
+
+class _Gate(dd.DifferenceInDifferences):
+    """A fit that blocks until released (events on the class, not a closure)."""
+
+    started = threading.Event()
+    release = threading.Event()
+    fail = False
+
+    def fit(self, data, **kwargs):
+        type(self).started.set()
+        assert type(self).release.wait(timeout=30)
+        if type(self).fail:
+            raise ValueError("gate failed")
+        return super().fit(data, **kwargs)
+
+    @classmethod
+    def reset(cls, fail=False):
+        cls.started = threading.Event()
+        cls.release = threading.Event()
+        cls.fail = fail
+
+
+class _Raises(dd.DifferenceInDifferences):
+    def fit(self, data, **kwargs):
+        raise ValueError("raised in fit")
+
+
+class _Interrupted(dd.DifferenceInDifferences):
+    def fit(self, data, **kwargs):
+        raise KeyboardInterrupt
+
+
+def _quit_on_return(code):
+    """A trace function that raises on ``code``'s return event, as pdb's quit does."""
+
+    def local(frame, event, arg):
+        if event == "return":
+            raise RuntimeError("debugger quit")
+        return local
+
+    def tracer(frame, event, arg):
+        return local if frame.f_code is code else None
+
+    return tracer
+
+
+@contextlib.contextmanager
+def _traced(tracer):
+    """Install ``tracer`` with ``sys.settrace``, then restore the previous one
+    (a coverage or debugger hook keeps working for later tests)."""
+    previous = sys.gettrace()
+    sys.settrace(tracer)
+    try:
+        yield
+    finally:
+        sys.settrace(previous)
+
+
+class _RaisingWorker(dd.DifferenceInDifferences):
+    """A worker fit that raises once released; run under a quitting tracer, its
+    end is hidden from the ledger."""
+
+    started = threading.Event()
+    release = threading.Event()
+
+    def fit(self, data, **kwargs):
+        type(self).started.set()
+        assert type(self).release.wait(timeout=30)
+        raise ValueError("worker failed")
+
+    @classmethod
+    def reset(cls):
+        cls.started = threading.Event()
+        cls.release = threading.Event()
+
+
+def _run_raising_worker(copied, data, kwargs):
+    with _traced(_quit_on_return(_RaisingWorker.fit.__code__)):
+        try:
+            copied.run(_RaisingWorker().fit, data, **kwargs)
+        except (RuntimeError, ValueError):
+            pass
+
+
+class _SpawnsRaisingWorker(dd.DifferenceInDifferences):
+    """Starts a ``_RaisingWorker`` (busy: part of this fit) in a copied context."""
+
+    copied: "contextvars.Context | None" = None
+    thread: "threading.Thread | None" = None
+
+    def fit(self, data, **kwargs):
+        cls = type(self)
+        cls.copied = contextvars.copy_context()
+        cls.thread = threading.Thread(target=_run_raising_worker, args=(cls.copied, data, kwargs))
+        cls.thread.start()
+        assert _RaisingWorker.started.wait(timeout=30)
+        return super().fit(data, **kwargs)
+
+
+def _strand_raises(data, kwargs):
+    """Run ``_Raises().fit`` with its end hidden, as quitting pdb does."""
+    with _traced(_quit_on_return(_Raises.fit.__code__)):
+        try:
+            _Raises().fit(data, **kwargs)
+        except (RuntimeError, ValueError):
+            pass
+
+
+class _WrappedParent(dd.DifferenceInDifferences):
+    """Wrapped (decorated); strands a nested fit, then copies its context."""
+
+    copied: "contextvars.Context | None" = None
+
+    @functools.wraps(dd.DifferenceInDifferences.fit)
+    def fit(self, data, **kwargs):
+        result = super().fit(data, **kwargs)
+        _strand_raises(data, kwargs)  # no monitored fit starts after this
+        type(self).copied = contextvars.copy_context()
+        return result
+
+
+class _OuterOfStranded(dd.DifferenceInDifferences):
+    """Strands a fit recorded by its own ledger in a fresh context, then returns."""
+
+    ctx: "contextvars.Context | None" = None
+    inner: "FitLedger | None" = None
+
+    def fit(self, data, **kwargs):
+        result = super().fit(data, **kwargs)
+        cls = type(self)
+        cls.ctx = contextvars.Context()
+        cls.inner = FitLedger()
+        cls.ctx.run(cls.inner.__enter__)
+        cls.ctx.run(_strand_raises, data, kwargs)
+        return result
+
+
+class _OuterOfBusyStranded(dd.DifferenceInDifferences):
+    """Strands a nested (busy) fit, then returns with no other fit started."""
+
+    def fit(self, data, **kwargs):
+        result = super().fit(data, **kwargs)
+        _strand_raises(data, kwargs)
+        return result
+
+
+class _OuterOfBusyStranded2(dd.DifferenceInDifferences):
+    """Strands a nested fit, then starts another nested fit (which sweeps it)."""
+
+    def fit(self, data, **kwargs):
+        _strand_raises(data, kwargs)
+        dd.DifferenceInDifferences().fit(data, **kwargs)
+        return super().fit(data, **kwargs)
+
+
+class TestLiveMark:
+    """``_live_mark`` sweeps before it trusts a monitored fit's mark."""
+
+    @staticmethod
+    def _chain():
+        here = threading.get_ident()
+        parent = fit_ledger._BusyMark(None, here + 1)  # another thread's fit
+        child = fit_ledger._BusyMark(parent, here)
+        return parent, child
+
+    @staticmethod
+    def _fake_sweep(calls, marks):
+        here = threading.get_ident()
+
+        def sweep(frame, deferred):
+            calls.append("this thread" if frame is not None else "all threads")
+            for mark in marks:
+                if frame is None or mark.thread == here:
+                    mark.live = False
+
+        return sweep
+
+    def test_sweeps_this_thread_then_all_threads(self, monkeypatch):
+        parent, child = self._chain()
+        calls = []
+        monkeypatch.setattr(fit_ledger, "_sweep_stale", self._fake_sweep(calls, [parent, child]))
+        context = contextvars.Context()
+        context.run(fit_ledger._BUSY.set, child)
+        assert context.run(fit_ledger._live_mark, True) is None
+        assert calls == ["this thread", "all threads"]
+
+    def test_caller_that_just_swept_this_thread_skips_it(self, monkeypatch):
+        parent, child = self._chain()
+        calls = []
+        monkeypatch.setattr(fit_ledger, "_sweep_stale", self._fake_sweep(calls, [parent]))
+        context = contextvars.Context()
+        context.run(fit_ledger._BUSY.set, child)
+        assert context.run(fit_ledger._live_mark, False) is child
+        assert calls == []
+
+    def test_a_refused_frame_read_keeps_the_mark(self, monkeypatch):
+        parent, child = self._chain()
+        calls = []
+        monkeypatch.setattr(fit_ledger, "_sweep_stale", self._fake_sweep(calls, [parent, child]))
+
+        def refuse(depth=0):
+            raise RuntimeError("denied")
+
+        context = contextvars.Context()
+        context.run(fit_ledger._BUSY.set, child)
+        monkeypatch.setattr(fit_ledger.sys, "_getframe", refuse)
+        try:
+            assert context.run(fit_ledger._live_mark, True) is child
+        finally:
+            monkeypatch.undo()
+        assert calls == []
+
+    def test_wrapper_marks_are_trusted_without_a_sweep(self, monkeypatch):
+        calls = []
+        monkeypatch.setattr(fit_ledger, "_sweep_stale", self._fake_sweep(calls, []))
+        mark = fit_ledger._BusyMark()
+        context = contextvars.Context()
+        context.run(fit_ledger._BUSY.set, mark)
+        assert context.run(fit_ledger._live_mark, True) is mark
+        assert calls == []
+
+
+def _idle():
+    assert fit_ledger._MON_TOOL is None
+    assert fit_ledger._MON_OPEN == 0 and fit_ledger._IN_FLIGHT == 0
+    assert fit_ledger._STACKS == {} and fit_ledger._CODES == {}
+    assert fit_ledger._INSTALL_COUNT == 0
+
+
+@needs_monitoring
+class TestMonitoring:
+    pytestmark = pytest.mark.usefixtures("monitoring_only")
+
+    # -- attribution --------------------------------------------------------
+
+    def test_warning_is_attributed_to_the_caller(self):
+        with FitLedger():
+            assert _monitored(_Warns)
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                _Warns().fit()
+        assert caught[0].filename == __file__
+
+    def test_module_scoped_error_filter_matches(self):
+        with FitLedger():
+            with warnings.catch_warnings():
+                warnings.filterwarnings("error", category=UserWarning, module=__name__)
+                with pytest.raises(UserWarning):
+                    _Warns().fit()
+
+    def test_two_call_lines_warn_twice_under_the_default_action(self):
+        tag = f"dedup-{id(object())}"
+        with FitLedger():
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("default")
+                _Warns().fit(tag)
+                _Warns().fit(tag)
+        assert len(caught) == 2
+
+    def test_opening_a_ledger_emits_no_notice(self):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            with FitLedger():
+                pass
+        assert not [w for w in caught if "FitLedger is open" in str(w.message)]
+
+    # -- classes and saved methods ------------------------------------------
+
+    def test_library_classes_are_untouched(self, two_period):
+        original = dd.DifferenceInDifferences.__dict__["fit"]
+        with FitLedger() as ledger:
+            assert dd.DifferenceInDifferences.__dict__["fit"] is original
+            assert _monitored(dd.DifferenceInDifferences)
+            dd.DifferenceInDifferences().fit(two_period, **DID)
+        assert len(ledger) == 1
+
+    def test_saved_methods_and_aliases(self, two_period):
+        saved_before = dd.DifferenceInDifferences().fit
+        alias = dd.DifferenceInDifferences.fit
+        with FitLedger() as ledger:
+            saved_inside = dd.DifferenceInDifferences().fit
+            saved_before(two_period, **DID)
+            alias(dd.DifferenceInDifferences(), two_period, **DID)
+        assert len(ledger) == 2
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            saved_inside(two_period, **DID)
+        assert not caught or all("saved while a FitLedger" not in str(w.message) for w in caught)
+        assert len(ledger) == 2
+
+    def test_alias_class_is_monitored(self, two_period):
+        class Alias(dd.DifferenceInDifferences):
+            fit = dd.DifferenceInDifferences.fit
+
+        with FitLedger() as ledger:
+            assert _monitored(Alias)
+            Alias().fit(two_period, **DID)
+        assert [e["class_name"] for e in ledger.entries] == ["Alias"]
+
+    # -- lifecycle ----------------------------------------------------------
+
+    def test_clean_teardown(self, two_period, monkeypatch):
+        with FitLedger():
+            tool = fit_ledger._MON_TOOL
+            codes = list(fit_ledger._CODES.values())
+            assert tool is not None and codes
+        _idle()
+        monitoring = sys.monitoring
+        assert monitoring.get_tool(tool) is None
+        assert monitoring.get_events(tool) == 0
+        assert all(monitoring.get_local_events(tool, code) == 0 for code in codes)
+
+        class Counting(dict):
+            calls = 0
+
+            def get(self, *args):
+                Counting.calls += 1
+                return super().get(*args)
+
+        monkeypatch.setattr(fit_ledger, "_CODES", Counting())
+        dd.DifferenceInDifferences().fit(two_period, **DID)
+        assert Counting.calls == 0  # no callback ran
+
+    def test_overlapping_ledgers(self, two_period):
+        first, second = FitLedger(), FitLedger()
+        other = contextvars.Context()
+        first.__enter__()
+        other.run(second.__enter__)
+        first.__exit__(None, None, None)
+        assert fit_ledger._MON_TOOL is not None
+        other.run(lambda: dd.DifferenceInDifferences().fit(two_period, **DID))
+        assert len(second) == 1
+        other.run(second.__exit__, None, None, None)
+        _idle()
+
+    def _start_gate(self, two_period, fail=False):
+        _Gate.reset(fail=fail)
+        ctx = contextvars.copy_context()
+
+        def run():
+            try:
+                _Gate().fit(two_period, **DID)
+            except ValueError:
+                pass
+
+        thread = threading.Thread(target=ctx.run, args=(run,))
+        thread.start()
+        assert _Gate.started.wait(timeout=30)
+        return ctx, thread
+
+    def _ledger_records(self, ctx, two_period):
+        def inside():
+            with FitLedger() as fresh:
+                dd.DifferenceInDifferences().fit(two_period, **DID)
+            return len(fresh)
+
+        return ctx.run(inside) == 1
+
+    def test_drain_keeps_the_tool_until_the_fit_returns(self, two_period):
+        with FitLedger() as ledger:
+            assert _monitored(_Gate)
+            ctx, thread = self._start_gate(two_period)
+        assert fit_ledger._MON_TOOL is not None and fit_ledger._IN_FLIGHT == 1
+        _Gate.release.set()
+        thread.join(timeout=30)
+        assert len(ledger) == 0
+        _idle()
+        assert self._ledger_records(ctx, two_period)  # busy state not stuck
+
+    def test_close_while_the_snapshot_runs(self, two_period, monkeypatch):
+        real = fit_ledger._Pending.snapshot
+        in_snapshot, resume = threading.Event(), threading.Event()
+
+        def blocking(self, *args, **kwargs):
+            in_snapshot.set()
+            assert resume.wait(timeout=30)
+            return real(self, *args, **kwargs)
+
+        monkeypatch.setattr(fit_ledger._Pending, "snapshot", blocking)
+        with FitLedger() as ledger:
+            ctx = contextvars.copy_context()
+            thread = threading.Thread(
+                target=ctx.run, args=(lambda: dd.DifferenceInDifferences().fit(two_period, **DID),)
+            )
+            thread.start()
+            assert in_snapshot.wait(timeout=30)
+        assert fit_ledger._MON_TOOL is not None  # the reserved slot keeps it
+        resume.set()
+        thread.join(timeout=30)
+        monkeypatch.setattr(fit_ledger._Pending, "snapshot", real)
+        assert len(ledger) == 0
+        _idle()
+        assert self._ledger_records(ctx, two_period)
+
+    def test_reopen_while_draining(self, two_period):
+        with FitLedger():
+            ctx, thread = self._start_gate(two_period)
+        tool = fit_ledger._MON_TOOL
+        with FitLedger() as second:
+            assert fit_ledger._MON_TOOL == tool
+            _Gate.release.set()
+            thread.join(timeout=30)
+            assert fit_ledger._MON_TOOL == tool  # the drained return did not tear down
+            dd.DifferenceInDifferences().fit(two_period, **DID)
+        assert len(second) == 1
+        _idle()
+
+    def test_failed_reopen_while_draining(self, two_period, monkeypatch):
+        with FitLedger():
+            ctx, thread = self._start_gate(two_period)
+        code = _Gate.fit.__code__
+        tool = fit_ledger._MON_TOOL
+
+        def failing_scan(root):
+            raise RuntimeError("scan failed")
+
+        monkeypatch.setattr(fit_ledger, "_all_subclasses", failing_scan)
+        with pytest.raises(RuntimeError, match="scan failed"):
+            with FitLedger():
+                pass
+        monkeypatch.undo()
+        assert sys.monitoring.get_local_events(tool, code) != 0  # still draining
+        _Gate.release.set()
+        thread.join(timeout=30)
+        _idle()
+        assert self._ledger_records(ctx, two_period)
+
+    def test_concurrent_open(self, two_period):
+        stop = threading.Event()
+        errors = []
+
+        def loop():
+            try:
+                while not stop.is_set():
+                    dd.DifferenceInDifferences().fit(two_period, **DID)
+            except Exception as exc:  # pragma: no cover - reported below
+                errors.append(exc)
+
+        thread = threading.Thread(target=contextvars.Context().run, args=(loop,))
+        thread.start()
+        try:
+            for _ in range(20):
+                with FitLedger() as ledger:
+                    dd.DifferenceInDifferences().fit(two_period, **DID)
+                assert len(ledger) == 1
+        finally:
+            stop.set()
+            thread.join(timeout=30)
+        assert not errors
+        _idle()
+
+    def test_failed_setup_mid_scan_undoes_everything(self, monkeypatch):
+        class Decorated(dd.DifferenceInDifferences):
+            @functools.wraps(dd.DifferenceInDifferences.fit)
+            def fit(self, *args, **kwargs):
+                return super().fit(*args, **kwargs)
+
+        original = Decorated.__dict__["fit"]
+        boom = object()
+        real_enroll = fit_ledger._enroll
+        roster = [dd.DifferenceInDifferences, dd.TwoWayFixedEffects, Decorated, boom]
+
+        def enroll(cls, newly):
+            if cls is boom:
+                assert len(newly) == 2 and _wrapped(Decorated)
+                raise RuntimeError("scan failed")
+            return real_enroll(cls, newly)
+
+        monkeypatch.setattr(fit_ledger, "_all_subclasses", lambda root: roster)
+        monkeypatch.setattr(fit_ledger, "_enroll", enroll)
+        with pytest.raises(RuntimeError, match="scan failed"):
+            with FitLedger():
+                pass
+        assert Decorated.__dict__["fit"] is original
+        tool = fit_ledger._TOOL_IDS[0]
+        for cls in (dd.DifferenceInDifferences, dd.TwoWayFixedEffects):
+            assert sys.monitoring.get_local_events(tool, cls.fit.__code__) == 0
+        _idle()
+
+    def test_subclass_defined_while_open_is_enrolled(self, two_period):
+        with FitLedger() as ledger:
+            # Compiled as module-level code, so its fit is a module-level def.
+            namespace = {"dd": dd}
+            source = (
+                "class Late(dd.DifferenceInDifferences):\n"
+                "    def fit(self, data, **kwargs):\n"
+                "        return dd.DifferenceInDifferences.fit(self, data, **kwargs)\n"
+            )
+            exec(compile(source, __file__, "exec"), namespace)
+            Late = namespace["Late"]
+            assert _monitored(Late)
+            Late().fit(two_period, **DID)
+        assert [e["class_name"] for e in ledger.entries] == ["Late"]
+
+    def test_tools_taken(self, two_period):
+        monitoring = sys.monitoring
+        held = []
+        try:
+            for tool in fit_ledger._TOOL_IDS:
+                if monitoring.get_tool(tool) is None:
+                    monitoring.use_tool_id(tool, "test")
+                    held.append(tool)
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                with FitLedger() as ledger:
+                    assert fit_ledger._MECHANISM == "wrapper"
+                    assert _wrapped(dd.DifferenceInDifferences)
+                    dd.DifferenceInDifferences().fit(two_period, **DID)
+            assert any("FitLedger is open" in str(w.message) for w in caught)
+            assert len(ledger) == 1
+        finally:
+            for tool in held:
+                monitoring.free_tool_id(tool)
+
+    def test_first_tool_taken_uses_the_second(self, two_period):
+        monitoring = sys.monitoring
+        first, second = fit_ledger._TOOL_IDS
+        if monitoring.get_tool(first) is not None or monitoring.get_tool(second) is not None:
+            pytest.skip("tool ids in use by another tool")
+        monitoring.use_tool_id(first, "test")
+        try:
+            with FitLedger() as ledger:
+                assert fit_ledger._MON_TOOL == second
+                dd.DifferenceInDifferences().fit(two_period, **DID)
+            assert len(ledger) == 1
+        finally:
+            monitoring.free_tool_id(first)
+        _idle()
+
+    # -- fallback classes ---------------------------------------------------
+
+    def test_decorated_subclass_is_wrapped_and_recorded_once(self, two_period):
+        with FitLedger() as ledger:
+            assert _wrapped(_Decorated) and not _monitored(_Decorated)
+            _Decorated().fit(two_period, **DID)
+        assert [e["class_name"] for e in ledger.entries] == ["_Decorated"]
+        assert not _wrapped(_Decorated)
+
+    def test_shared_code_falls_back(self, two_period):
+        def passthrough(function):
+            def inner(self, *args, **kwargs):
+                return function(self, *args, **kwargs)
+
+            return inner
+
+        def make(value):
+            class Built(dd.DifferenceInDifferences):
+                def fit(self, data=value, **kwargs):
+                    return value
+
+            return Built.fit
+
+        def make_function(value):
+            def fit(self, data=value, **kwargs):
+                return value
+
+            return fit
+
+        class Closure(dd.DifferenceInDifferences):
+            fit = passthrough(dd.DifferenceInDifferences.fit)
+            predict = passthrough(dd.DifferenceInDifferences.get_params)
+
+        class Factory(dd.DifferenceInDifferences):
+            fit = make(1)
+            predict = make(2)
+
+        class FactoryFunction(dd.DifferenceInDifferences):
+            fit = make_function(1)
+            predict = make_function(2)
+
+        def make_class(label, base):
+            class Made(base):
+                def fit(self, label=label):
+                    return label
+
+            return Made
+
+        # One def makes an estimator's fit and a plain helper's method.
+        Made = make_class("fit", dd.DifferenceInDifferences)
+
+        class Helper(Made):
+            predict = make_class("predict", object).fit
+
+        with FitLedger() as ledger:
+            assert _wrapped(Made) and not _monitored(Made)
+            assert Helper().predict() == "predict"
+            for cls in (Closure, Factory, FactoryFunction):
+                assert _wrapped(cls) and not _monitored(cls)
+                cls().predict()
+            assert len(ledger) == 0
+            Closure().fit(two_period, **DID)
+            Factory().fit()
+            FactoryFunction().fit()
+            assert Helper().fit() == "fit"
+        assert [e["class_name"] for e in ledger.entries] == [
+            "Closure",
+            "Factory",
+            "FactoryFunction",
+            "Helper",
+        ]
+
+    def test_class_defined_in_a_function_is_wrapped_and_recorded(self, two_period):
+        class Local(dd.DifferenceInDifferences):
+            def fit(self, data, **kwargs):
+                return super().fit(data, **kwargs)
+
+        with FitLedger() as ledger:
+            assert _wrapped(Local) and not _monitored(Local)
+            assert _monitored(UserDiD)
+            Local().fit(two_period, **DID)
+        assert [e["class_name"] for e in ledger.entries] == ["Local"]
+
+    # -- what monitoring does not record ------------------------------------
+
+    def test_fit_from_a_trace_function_is_not_recorded(self, two_period):
+        done = []
+
+        def trigger():
+            return None
+
+        def tracer(frame, event, arg):
+            if frame.f_code is trigger.__code__ and not done:
+                done.append(dd.DifferenceInDifferences().fit(two_period, **DID))
+            return None
+
+        with FitLedger() as ledger:
+            with _traced(tracer):
+                trigger()
+            dd.DifferenceInDifferences().fit(two_period, **DID)
+        assert done and len(ledger) == 1
+
+    # -- interruption and stranded entries ----------------------------------
+
+    def test_keyboard_interrupt_leaves_no_state(self, two_period):
+        with FitLedger() as ledger:
+            with pytest.raises(KeyboardInterrupt):
+                _Interrupted().fit(two_period, **DID)
+            assert fit_ledger._STACKS == {} and fit_ledger._IN_FLIGHT == 0
+        (entry,) = ledger.entries
+        assert entry["status"] == "error" and "KeyboardInterrupt" in entry["error"]
+        _idle()
+
+    def test_stranded_entry_is_swept_and_warned_at_close(self, two_period):
+        def late():
+            return [w for w in caught if "could not record" in str(w.message)]
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            with FitLedger() as ledger:
+                with _traced(_quit_on_return(_Raises.fit.__code__)):
+                    with pytest.raises((RuntimeError, ValueError)):
+                        _Raises().fit(two_period, **DID)
+                assert fit_ledger._IN_FLIGHT == 1  # its end was never reported
+                dd.DifferenceInDifferences().fit(two_period, **DID)  # sweeps it
+                assert fit_ledger._IN_FLIGHT == 0
+                assert "recorder errors:   1" in ledger.summary()
+                assert late() == []  # a sweep never warns
+        # The close warns, naming the line that closed the ledger.
+        assert [w.filename for w in late()] == [__file__]
+        assert [e["class_name"] for e in ledger.entries] == ["DifferenceInDifferences"]
+        _idle()
+
+    def test_a_swept_fit_is_freed_outside_the_locks(self, two_period):
+        # The stranded fit's frame holds its estimator; the sweep that drops
+        # the frame must not free it under the ledger's locks, where a
+        # finalizer that waits on a thread opening a ledger would hang.
+        outcome = {}
+
+        def worker():
+            with FitLedger() as inner:
+                dd.DifferenceInDifferences().fit(two_period, **DID)
+            outcome["entries"] = len(inner)
+
+        def finalizer(_ref):
+            # An empty context: a thread inherits this one where context
+            # inheritance is on (free-threaded builds), and nested ledgers raise.
+            thread = threading.Thread(target=contextvars.Context().run, args=(worker,))
+            thread.start()
+            thread.join(timeout=10)
+            outcome["joined"] = not thread.is_alive()
+            outcome["thread"] = thread
+
+        # The close warns for the stranded fit (its outcome is unknown).
+        with pytest.warns(UserWarning, match="could not record"):
+            with FitLedger() as ledger:
+                estimator = _Raises()
+                ref = weakref.ref(estimator, finalizer)
+                with _traced(_quit_on_return(_Raises.fit.__code__)):
+                    try:
+                        estimator.fit(two_period, **DID)
+                    except (RuntimeError, ValueError):
+                        pass
+                del estimator
+                assert ref() is not None  # the stranded entry keeps its frame
+                dd.DifferenceInDifferences().fit(two_period, **DID)  # sweeps it
+                assert ref() is None
+        outcome["thread"].join(timeout=30)
+        assert outcome == {"joined": True, "entries": 1, "thread": outcome["thread"]}
+        assert [e["class_name"] for e in ledger.entries] == ["DifferenceInDifferences"]
+        _idle()
+
+    def test_a_sweep_of_every_thread_keeps_no_frame(self, two_period):
+        # Closing sweeps every thread from a snapshot of their frames; the
+        # snapshot must not outlive the sweep in a reference cycle, which
+        # would keep a worker's arguments until cyclic garbage collection.
+        panel = two_period.copy()
+        ref = weakref.ref(panel)
+        _Gate.reset()
+        gc.disable()
+        try:
+            with FitLedger():
+                # In a copy of this context: the worker's fit is recorded.
+                copied = contextvars.copy_context()
+                thread = threading.Thread(target=copied.run, args=(_Gate().fit, panel), kwargs=DID)
+                del panel, copied
+                thread.start()
+                assert _Gate.started.wait(timeout=30)
+            _Gate.release.set()
+            thread.join(timeout=30)
+            assert not thread.is_alive()
+            assert ref() is None
+        finally:
+            gc.enable()
+        _idle()
+
+    def test_a_raising_warning_handler_interrupts_only_the_close(self, two_period):
+        reached = []
+
+        def handler(message, category, filename, lineno, file=None, line=None):
+            if "could not record" in str(message):
+                raise KeyboardInterrupt
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("always")
+            warnings.showwarning = handler
+            with pytest.raises(KeyboardInterrupt):
+                with FitLedger() as ledger:
+                    with _traced(_quit_on_return(_Raises.fit.__code__)):
+                        with pytest.raises((RuntimeError, ValueError)):
+                            _Raises().fit(two_period, **DID)
+                    dd.DifferenceInDifferences().fit(two_period, **DID)  # sweeps
+                    reached.append(len(ledger))  # the fit was not interrupted
+            assert reached == [1]
+            _idle()  # teardown was done before the warning
+            with FitLedger() as again:
+                dd.DifferenceInDifferences().fit(two_period, **DID)
+        assert len(again) == 1
+        _idle()
+
+    def test_stranded_after_the_last_close_releases_the_tool(self, two_period):
+        _Gate.reset(fail=True)
+
+        def run():
+            with _traced(_quit_on_return(_Gate.fit.__code__)):
+                try:
+                    _Gate().fit(two_period, **DID)
+                except (RuntimeError, ValueError):
+                    pass
+
+        with FitLedger() as ledger:
+            thread = threading.Thread(target=contextvars.copy_context().run, args=(run,))
+            thread.start()
+            assert _Gate.started.wait(timeout=30)
+            assert fit_ledger._IN_FLIGHT == 1
+        assert fit_ledger._MON_TOOL is not None  # draining the worker's fit
+        _Gate.release.set()
+        thread.join(timeout=30)
+        assert not thread.is_alive()
+        # The worker's exit swept its stranded fit and released the tool,
+        # with no other fit started.
+        assert fit_ledger._MON_TOOL is None and fit_ledger._STACKS == {}
+        # Swept after its ledger closed: counted, never warned.
+        assert len(ledger) == 0 and "recorder errors:   1" in ledger.summary()
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            with FitLedger():
+                pass
+        assert not [w for w in caught if "could not record" in str(w.message)]
+        _idle()
+
+    def test_thread_exit_does_not_warn_while_the_thread_exits(self, two_period):
+        # A handler that joins the worker holds the warnings lock; a warning
+        # issued from the worker's exit would wait on it (CPython 3.14).
+        _Gate.reset(fail=True)
+        outcome = {}
+
+        def run():
+            with _traced(_quit_on_return(_Gate.fit.__code__)):
+                try:
+                    _Gate().fit(two_period, **DID)
+                except (RuntimeError, ValueError):
+                    pass
+
+        with FitLedger() as ledger:
+            thread = threading.Thread(target=contextvars.copy_context().run, args=(run,))
+            thread.start()
+            assert _Gate.started.wait(timeout=30)
+
+        def handler(message, category, filename, lineno, file=None, line=None):
+            if "join probe" in str(message):
+                _Gate.release.set()
+                thread.join(timeout=10)
+                outcome["joined"] = not thread.is_alive()
+
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("always")
+                warnings.showwarning = handler
+                warnings.warn("join probe", UserWarning)
+        finally:
+            _Gate.release.set()
+        assert outcome == {"joined": True}
+        assert "recorder errors:   1" in ledger.summary()
+        _idle()  # released at the worker's exit
+
+    def test_thread_exit_sweeps_only_that_threads_fits(self, two_period):
+        _Gate.reset()
+        outcome = {}
+
+        def run():
+            outcome["result"] = dd.DifferenceInDifferences().fit(two_period, **DID)
+
+        def gated():
+            try:
+                _Gate().fit(two_period, **DID)
+            except Exception as exc:  # noqa: BLE001 - reported by the test
+                outcome["error"] = exc
+
+        with FitLedger() as ledger:
+            assert _monitored(_Gate)
+            held = threading.Thread(target=contextvars.copy_context().run, args=(gated,))
+            held.start()
+            assert _Gate.started.wait(timeout=30)
+            try:
+                short = threading.Thread(target=contextvars.copy_context().run, args=(run,))
+                short.start()
+                short.join(timeout=30)
+                # Another thread's exit leaves the running fit alone.
+                assert fit_ledger._IN_FLIGHT == 1
+            finally:
+                _Gate.release.set()
+                held.join(timeout=30)
+        assert "error" not in outcome and "result" in outcome
+        assert [e["class_name"] for e in ledger.entries] == [
+            "DifferenceInDifferences",
+            "_Gate",
+        ]
+        _idle()
+
+    def test_recorder_error_is_delivered_outside_the_locks(self, two_period):
+        outcome = {}
+
+        def open_elsewhere():
+            with FitLedger():
+                pass
+            outcome["opened"] = True
+
+        def handler(message, category, filename, lineno, file=None, line=None):
+            if "could not record" in str(message):
+                worker = threading.Thread(target=contextvars.Context().run, args=(open_elsewhere,))
+                worker.start()
+                worker.join(timeout=10)
+                outcome["joined"] = not worker.is_alive()
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("always")
+            warnings.showwarning = handler
+            with FitLedger():
+                with _traced(_quit_on_return(_Raises.fit.__code__)):
+                    with pytest.raises((RuntimeError, ValueError)):
+                        _Raises().fit(two_period, **DID)
+                dd.DifferenceInDifferences().fit(two_period, **DID)  # sweeps
+            # The close warns, with the ledger's locks released.
+        assert outcome == {"opened": True, "joined": True}
+        _idle()
+
+    # -- stranded fits and busy state ----------------------------------------
+
+    def test_outer_fit_is_recorded_when_an_inner_fit_is_stranded(self, two_period):
+        with _quiet(), FitLedger() as outer:
+            assert _monitored(_OuterOfStranded)
+            _OuterOfStranded().fit(two_period, **DID)
+            _OuterOfStranded.ctx.run(_OuterOfStranded.inner.__exit__, None, None, None)
+        assert [(e["class_name"], e["status"]) for e in outer.entries] == [
+            ("_OuterOfStranded", "ok")
+        ]
+        assert "recorder errors:   0" in outer.summary()
+        inner = _OuterOfStranded.inner
+        assert len(inner) == 0 and "recorder errors:   1" in inner.summary()
+        _idle()
+
+    def test_outer_fit_is_recorded_when_a_nested_fit_is_stranded(self, two_period):
+        with _quiet(), FitLedger() as ledger:
+            assert _monitored(_OuterOfBusyStranded)
+            _OuterOfBusyStranded().fit(two_period, **DID)
+        assert [(e["class_name"], e["status"]) for e in ledger.entries] == [
+            ("_OuterOfBusyStranded", "ok")
+        ]
+        assert "recorder errors:   0" in ledger.summary()
+        _idle()
+
+    def test_stranded_nested_fit_keeps_its_outer_fit_busy(self, two_period):
+        with _quiet(), FitLedger() as ledger:
+            assert _monitored(_OuterOfBusyStranded2)
+            _OuterOfBusyStranded2().fit(two_period, **DID)
+        assert [e["class_name"] for e in ledger.entries] == ["_OuterOfBusyStranded2"]
+        _idle()
+
+    @pytest.mark.parametrize("path", ["monitored", "wrapped", "helper"])
+    @pytest.mark.parametrize("worker", ["busy", "recorded"])
+    def test_fit_stranded_in_another_thread_leaves_its_context_free(
+        self, two_period, cs_event_study, path, worker
+    ):
+        calls = {
+            "monitored": lambda: dd.DifferenceInDifferences().fit(two_period, **DID),
+            "wrapped": lambda: _Decorated().fit(two_period, **DID),
+            "helper": lambda: dd.compute_pretrends_power(cs_event_study),
+        }
+        names = {
+            "monitored": "DifferenceInDifferences",
+            "wrapped": "_Decorated",
+            "helper": "PreTrendsPower",
+        }
+        _RaisingWorker.reset()
+        thread = None
+        with _quiet(), FitLedger() as ledger:
+            try:
+                if worker == "busy":
+                    assert _monitored(_SpawnsRaisingWorker)
+                    _SpawnsRaisingWorker().fit(two_period, **DID)
+                    copied, thread = _SpawnsRaisingWorker.copied, _SpawnsRaisingWorker.thread
+                else:
+                    copied = contextvars.copy_context()
+                    thread = threading.Thread(
+                        target=_run_raising_worker, args=(copied, two_period, DID)
+                    )
+                    thread.start()
+                    assert _RaisingWorker.started.wait(timeout=30)
+            finally:
+                _RaisingWorker.release.set()
+                if thread is not None:
+                    thread.join(timeout=30)
+            assert not thread.is_alive()
+            copied.run(calls[path])
+        expected = ["_SpawnsRaisingWorker"] if worker == "busy" else []
+        assert [e["class_name"] for e in ledger.entries] == expected + [names[path]]
+        errors = 1 if worker == "recorded" else 0
+        assert f"recorder errors:   {errors}" in ledger.summary()
+        _idle()
+
+    @pytest.mark.parametrize("path", ["wrapped", "helper"])
+    def test_fit_stranded_inside_a_wrapped_fit_leaves_its_context_free(
+        self, two_period, cs_event_study, path
+    ):
+        calls = {
+            "wrapped": lambda: _Decorated().fit(two_period, **DID),
+            "helper": lambda: dd.compute_pretrends_power(cs_event_study),
+        }
+        names = {"wrapped": "_Decorated", "helper": "PreTrendsPower"}
+        with _quiet(), FitLedger() as ledger:
+            _WrappedParent().fit(two_period, **DID)
+            assert _wrapped(_WrappedParent)
+            _WrappedParent.copied.run(calls[path])
+        assert [e["class_name"] for e in ledger.entries] == ["_WrappedParent", names[path]]
+        _idle()
+
+    _DENIED_FRAMES = textwrap.dedent("""
+        import sys
+        import diff_diff as dd
+        from diff_diff import fit_ledger
+
+        fit_ledger._PREFER_MONITORING = True
+        deny = [False]
+
+        def hook(event, args):
+            if deny[0] and event in ("sys._getframe", "sys._current_frames"):
+                raise RuntimeError("denied")
+
+        sys.addaudithook(hook)
+
+        class Plain(dd.DifferenceInDifferences):
+            def fit(self, value):
+                return value * 2
+
+        with dd.FitLedger() as ledger:
+            deny[0] = True
+            result = Plain().fit(21)
+            deny[0] = False
+        assert result == 42, result
+        assert len(ledger) == 0, ledger.entries
+        assert fit_ledger._MON_TOOL is None and fit_ledger._IN_FLIGHT == 0
+
+        # Reads refused from inside the fit through the close: the end is
+        # hidden, and the next open and close release what it held.
+        class DeniesInside(dd.DifferenceInDifferences):
+            def fit(self, value):
+                deny[0] = True
+                return value * 2
+
+        with dd.FitLedger() as ledger:
+            result = DeniesInside().fit(21)
+        stranded = [e.frame.f_code for s in fit_ledger._STACKS.values() for e in s]
+        assert stranded == [DeniesInside.fit.__code__], stranded
+        assert fit_ledger._MON_TOOL is not None and fit_ledger._IN_FLIGHT == 1
+        deny[0] = False
+        assert result == 42, result
+        assert len(ledger) == 0, ledger.entries
+        with dd.FitLedger():
+            pass
+        assert fit_ledger._MON_TOOL is None and fit_ledger._IN_FLIGHT == 0
+        assert not fit_ledger._STACKS
+        print("ok")
+        """)
+
+    def test_denied_frame_access_leaves_the_fit_alone(self):
+        done = subprocess.run(
+            [sys.executable, "-c", self._DENIED_FRAMES],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        assert done.returncode == 0, done.stderr[-2000:]
+        assert done.stdout.strip().endswith("ok")
