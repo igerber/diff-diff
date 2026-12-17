@@ -15,6 +15,8 @@
   unchanged, and replicate-weight fits are unchanged.
   - A design with an FPC and no PSU column (stratified or not) whose FPC counted only
     the retained units now raises the existing FPC `ValueError` when the variance is
-    computed, because the dropped units are part of the sampled design.
+    computed in a stratum with two or more sampled units, because the dropped units
+    are part of the sampled design. A stratum with a single sampled unit is handled by
+    `lonely_psu` before the FPC is checked.
   - Refit to get the corrected values. A saved result keeps its stored SEs, and its
     `aggregate("event_study")` keeps using the design it stored.
