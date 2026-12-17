@@ -26,6 +26,7 @@ from diff_diff import (
     twowayfeweights,
 )
 from diff_diff.prep import generate_reversible_did_data
+from tests.conftest import assert_nan_inference
 
 # =============================================================================
 # Basic API
@@ -645,6 +646,8 @@ class TestDropLargerLower:
         # Other groups still present
         assert len(results.units) == 9
 
+    # Tiny panel: most of the variance sits with a group alone in its cohort.
+    @pytest.mark.filterwarnings("ignore:.*cohort recentering removes most")
     def test_terminal_missingness_retained(self):
         """
         Per fit() Step 5b contract: groups observed at the baseline but
@@ -688,6 +691,8 @@ class TestDropLargerLower:
         # was populated rather than asserting specific counts)
         assert len(results.per_period_effects) > 0
 
+    # Tiny panel: most of the variance sits with a group alone in its cohort.
+    @pytest.mark.filterwarnings("ignore:.*cohort recentering removes most")
     def test_global_period_gap_treated_as_adjacent(self):
         """
         Per the REGISTRY.md period-index semantics contract: the
@@ -1850,10 +1855,13 @@ class TestMultiHorizon:
         assert not df_jl[df_jl["estimand"] == "DID_+"].iloc[0]["available"]
         assert not df_jl[df_jl["estimand"] == "DID_-"].iloc[0]["available"]
 
-    def test_delta_headline_summary_states_covariance_caveat(self, ci_params):
-        """With the L_max >= 2 delta headline, the summary note says the
-        delta SE omits cross-horizon covariance (analytical and bootstrap)
-        and makes no coverage claim. DID_1 and DID_M headlines point to the
+    def test_delta_headline_summary_notes(self, ci_params):
+        """With the L_max >= 2 delta headline, a bootstrapped delta prints
+        the percentile note and an analytical delta the Registry-pointer
+        note; neither mentions an omitted covariance, and neither makes a
+        coverage claim. A legacy result (no ``total_dose`` key, pickled when
+        the delta SE was diagonal) keeps the "omits cross-horizon" note on
+        both routes. DID_1 and DID_M headlines point to the
         Registry for the variance method and coverage scope without citing a theorem (which
         would not hold for covariate, trend or survey fits), survey fits
         name the survey-design variance, and a headline without finite CI
@@ -1881,12 +1889,36 @@ class TestMultiHorizon:
             r_svy = est.fit(data_x, L_max=1, survey_design=SurveyDesign(weights="pw"), **kwargs)
             r_svy_m = est.fit(data_x, survey_design=SurveyDesign(weights="pw"), **kwargs)
         assert r_delta.cost_benefit_delta is not None
+        assert r_delta_boot.bootstrap_results.overall_target == "delta"
         for r in (r_delta, r_delta_boot):
+            assert np.isfinite(r.se) and np.all(np.isfinite(r.conf_int))
             s = r.summary()
-            assert "omits" in s and "cross-horizon" in s
-            assert "conservative" not in s
-            assert "normal-theory" not in s
-        assert "are analytical" in r_delta_boot.summary()
+            assert "omits" not in s and "cross-horizon" not in s
+            assert "conservative" not in s and "Theorem" not in s
+            assert "normal-theory" not in s and "are analytical" not in s
+        assert "multiplier-bootstrap percentile" in r_delta_boot.summary()
+        s_delta = r_delta.summary()
+        assert "Note: analytical CI" in s_delta and "scope of its coverage" in s_delta
+        # Legacy delta results (no total_dose key; bootstrapped ones also
+        # without overall_target) keep the diagonal-SE caveat.
+        legacy_cb = {k: v for k, v in r_delta.cost_benefit_delta.items() if k != "total_dose"}
+        r_legacy = dataclasses.replace(r_delta, cost_benefit_delta=legacy_cb)
+        assert "omits" in r_legacy.summary() and "cross-horizon" in r_legacy.summary()
+        # The report describes the stored legacy value in its own units.
+        from diff_diff._reporting_helpers import describe_target_parameter
+
+        legacy_def = describe_target_parameter(r_legacy)["definition"]
+        assert "dose-share weights" in legacy_def and "before the Equation 17" in legacy_def
+        assert "Lemma 4 weights" in describe_target_parameter(r_delta)["definition"]
+        r_legacy_boot = dataclasses.replace(
+            r_delta_boot,
+            cost_benefit_delta=legacy_cb,
+            bootstrap_results=dataclasses.replace(
+                r_delta_boot.bootstrap_results, overall_target=None
+            ),
+        )
+        s_lb = r_legacy_boot.summary()
+        assert "omits" in s_lb and "are analytical" in s_lb
         for r in (r_did1, r_didm, r_trends1, r_cov):
             assert np.isfinite(r.se) and np.all(np.isfinite(r.conf_int))
             s = r.summary()
@@ -1929,17 +1961,19 @@ class TestMultiHorizon:
                 r = est.fit(data, L_max=2, **kwargs)
             assert r.cost_benefit_delta is not None
             assert r.att == pytest.approx(1.5)
-            assert np.isnan(r.se) and np.all(np.isnan(r.conf_int))
+            assert_nan_inference(
+                dict(se=r.se, t_stat=r.t_stat, p_value=r.p_value, conf_int=r.conf_int)
+            )
             s = r.summary()
             assert "cross-horizon" not in s and "too narrow" not in s
             assert "are analytical" not in s and "Note: analytical CI" not in s
 
-    def test_delta_weights_returning_groups_by_current_dose(self):
-        """Pins the documented deviation from Equation 17 (Registry
-        cost-benefit Note, tracked in TODO.md): a group back at baseline
-        adds no dose to the horizon weight while its effect stays in DID_l.
-        Equal numbers of 0 -> 1 -> 0 and 0 -> 1 -> 1 groups give horizon
-        weights 2/3 and 1/3."""
+    def test_delta_weights_follow_equation_17_for_returning_groups(self):
+        """Equation 17 / Lemma 4: w_l = N_l / sum of increments. A group back
+        at baseline adds no treatment to the denominator while its effect
+        stays in DID_l. Equal numbers of 0 -> 1 -> 0 and 0 -> 1 -> 1 groups:
+        N_1 = N_2 = 40 and the increments sum to 40 + 20 = 60, so both
+        weights are 2/3 and delta = (40 * 3 + 40 * 5) / 60 = 16/3."""
         rng = np.random.default_rng(0)
         rows = []
         for g in range(60):
@@ -1970,10 +2004,16 @@ class TestMultiHorizon:
             )
         weights = r.cost_benefit_delta["weights"]
         assert weights[1] == pytest.approx(2 / 3)
-        assert weights[2] == pytest.approx(1 / 3)
+        assert weights[2] == pytest.approx(2 / 3)
+        assert r.cost_benefit_delta["total_dose"] == pytest.approx(60.0)
         # Both paths enter DID_2: (4 + 6) / 2.
         assert r.event_study_effects[2]["effect"] == pytest.approx(5.0, abs=0.05)
-        assert r.att == pytest.approx(2 / 3 * 3.0 + 1 / 3 * 5.0, abs=0.05)
+        assert r.att == pytest.approx(16 / 3, abs=0.05)
+        assert r.att == pytest.approx(
+            weights[1] * r.event_study_effects[1]["effect"]
+            + weights[2] * r.event_study_effects[2]["effect"],
+            rel=1e-12,
+        )
 
     def test_L_max_1_bootstrap_results_overall_synced(self, data, ci_params):
         """bootstrap_results.overall_* must match event_study horizon 1,
@@ -2278,6 +2318,8 @@ class TestCostBenefitDelta:
         )
 
     def test_delta_weights_sum_to_one(self, data):
+        """Lemma 4 weights N_l / total_dose sum to 1 here because every
+        switcher's increment is 1 at every horizon (binary joiners)."""
         est = ChaisemartinDHaultfoeuille(placebo=False, twfe_diagnostic=False)
         r = est.fit(
             data,
@@ -2292,7 +2334,8 @@ class TestCostBenefitDelta:
         assert sum(weights.values()) == pytest.approx(1.0, abs=1e-10)
 
     def test_delta_is_consistent(self, data):
-        """Cost-benefit delta is a weighted average with weights summing to 1."""
+        """With binary joiners (every increment 1) the Lemma 4 weights sum to
+        1, so delta is a weighted average of the horizon effects."""
         est = ChaisemartinDHaultfoeuille(placebo=False, twfe_diagnostic=False)
         r = est.fit(
             data,
@@ -2309,6 +2352,404 @@ class TestCostBenefitDelta:
         assert sum(cb["weights"].values()) == pytest.approx(1.0, abs=1e-10)
         # delta == overall_att when L_max > 1
         assert r.att == pytest.approx(cb["delta"])
+
+
+def _delta_path_panel(specs, n_periods=6, noise=0.001, seed=0):
+    """Panel from ``(n_groups, treatment_path, effect_path)`` specs.
+
+    Outcome = 0.1 * group + 0.5 * period + effect + N(0, noise), so every
+    DID_{g,l} equals the effect change from the period before the switch.
+    """
+    rng = np.random.default_rng(seed)
+    rows = []
+    g = 0
+    for n, d_path, eff_path in specs:
+        for _ in range(n):
+            for t in range(1, n_periods + 1):
+                rows.append(
+                    dict(
+                        group=g,
+                        period=t,
+                        treatment=d_path[t - 1],
+                        outcome=0.1 * g + 0.5 * t + eff_path[t - 1] + rng.normal(0, noise),
+                    )
+                )
+            g += 1
+    return pd.DataFrame(rows)
+
+
+_DELTA_KW = dict(outcome="outcome", unit="group", time="period", treatment="treatment")
+
+
+class TestCostBenefitDeltaEquation17:
+    """delta follows Equation 17 / Lemma 4 (an effect per unit of treatment)
+    and its SE carries the cross-horizon covariance."""
+
+    def _fit(self, data, **kwargs):
+        est_kwargs = {
+            k: kwargs.pop(k) for k in list(kwargs) if k in ("n_bootstrap", "seed", "alpha")
+        }
+        est_kwargs.setdefault("placebo", False)
+        est_kwargs.setdefault("twfe_diagnostic", False)
+        if "drop_larger_lower" in kwargs:
+            est_kwargs["drop_larger_lower"] = kwargs.pop("drop_larger_lower")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return ChaisemartinDHaultfoeuille(**est_kwargs).fit(data, **_DELTA_KW, **kwargs)
+
+    def test_dose_doubling_halves_delta_and_se(self):
+        data = generate_reversible_did_data(
+            n_groups=60, n_periods=8, pattern="joiners_only", seed=11
+        )
+        r1 = self._fit(data, L_max=3)
+        r2 = self._fit(data.assign(treatment=2 * data["treatment"]), L_max=3)
+        assert np.isfinite(r1.att) and np.isfinite(r1.se)
+        assert r2.att == pytest.approx(r1.att / 2, rel=1e-12)
+        assert r2.se == pytest.approx(r1.se / 2, rel=1e-12)
+        for l_h, w in r1.cost_benefit_delta["weights"].items():
+            assert r2.cost_benefit_delta["weights"][l_h] == pytest.approx(w / 2, rel=1e-12)
+        assert r2.cost_benefit_delta["total_dose"] == pytest.approx(
+            2 * r1.cost_benefit_delta["total_dose"]
+        )
+
+    def test_baseline_crossing_signed_increment_and_warning(self):
+        """0 -> 1 -> -1 joiners (kept with drop_larger_lower=False) add -1
+        at horizon 2. With equal 0 -> 1 -> 1 joiners the increments sum to
+        40 + 0, both weights are 40 / 40 = 1 and delta = DID_1 + DID_2 =
+        3 + (-2 + 6) / 2 = 5. The joiners-only fit still warns that
+        Assumption 7 fails, naming the baseline crossing."""
+        data = _delta_path_panel(
+            [
+                (20, [0, 0, 1, -1, -1, -1], [0, 0, 3, -2, -2, -2]),
+                (20, [0, 0, 1, 1, 1, 1], [0, 0, 3, 6, 6, 6]),
+                (20, [0] * 6, [0] * 6),
+            ]
+        )
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            r = ChaisemartinDHaultfoeuille(
+                placebo=False, twfe_diagnostic=False, drop_larger_lower=False
+            ).fit(data, L_max=2, **_DELTA_KW)
+        cb = r.cost_benefit_delta
+        assert cb["has_leavers"] is False and cb["has_baseline_crossing"] is True
+        assert cb["total_dose"] == pytest.approx(40.0)
+        assert cb["weights"] == pytest.approx({1: 1.0, 2: 1.0})
+        assert r.att == pytest.approx(5.0, abs=0.01)
+        a7 = [str(w.message) for w in caught if "Assumption 7" in str(w.message)]
+        assert len(a7) == 1
+        assert "crosses back past their baseline" in a7[0]
+        assert "leavers present" not in a7[0]
+        # The target-parameter description (used by the reports) does not
+        # call this fit's delta the paper's Equation 17 quantity.
+        from diff_diff._reporting_helpers import describe_target_parameter
+
+        definition = describe_target_parameter(r)["definition"]
+        assert "Assumption 7 fails" in definition
+        assert "crosses back past its baseline" in definition
+        assert "not the paper's cost-benefit quantity" in definition
+        assert "does not restore that reading" in definition
+        assert "no-crossing Assumption 5" in definition
+        assert "leavers are also present" not in definition
+
+    def test_trends_linear_skips_delta_and_its_warnings(self):
+        """With trends_linear=True the fit reports no delta, so leavers do
+        not trigger the Assumption 7 delta warning that points to fields
+        the fit never fills."""
+        data = _delta_path_panel(
+            [
+                (20, [0, 0, 1, 1, 1, 1], [0, 0, 3, 5, 5, 5]),
+                (20, [1, 1, 0, 0, 0, 0], [0, 0, -2, -4, -4, -4]),
+                (20, [0] * 6, [0] * 6),
+                (20, [1] * 6, [0] * 6),
+            ]
+        )
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            r = ChaisemartinDHaultfoeuille(placebo=False, twfe_diagnostic=False).fit(
+                data, L_max=2, trends_linear=True, **_DELTA_KW
+            )
+        assert r.cost_benefit_delta is None
+        assert np.isnan(r.att)
+        assert not any("Assumption 7" in str(w.message) for w in caught)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            r = ChaisemartinDHaultfoeuille(placebo=False, twfe_diagnostic=False).fit(
+                data, L_max=2, **_DELTA_KW
+            )
+        assert r.cost_benefit_delta is not None
+        assert sum("Assumption 7" in str(w.message) for w in caught) == 1
+
+    def test_trends_linear_non_binary_bootstrap_clears_did_m(self, ci_params):
+        """Non-binary doses with trends_linear=True: the nested bootstrap's
+        DID_M statistics are a binary-only per-period contrast over the 0/1
+        switches, so they are NaN (they once reported a finite CI and
+        p-value labelled DID_M); on the same panel with binary doses they
+        stay finite."""
+        rng = np.random.default_rng(0)
+
+        def panel(dose_b):
+            rows = []
+            for g in range(50):
+                for t in range(6):
+                    if g < 30:  # joiners (dose 1 or dose_b) and never-treated
+                        dose = 1 if g < 10 else (dose_b if g < 20 else 0)
+                        d = dose if t >= 3 else 0
+                    else:  # leavers 1 -> 0, and always-treated controls
+                        d = 0 if (g < 40 and t >= 3) else 1
+                    rows.append((g, t, d, 0.3 * t + 1.5 * d + rng.standard_normal()))
+            return pd.DataFrame(rows, columns=["group", "period", "treatment", "outcome"])
+
+        def fit(df_):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                return ChaisemartinDHaultfoeuille(
+                    twfe_diagnostic=False, n_bootstrap=ci_params.bootstrap(99), seed=1
+                ).fit(df_, L_max=2, trends_linear=True, **_DELTA_KW)
+
+        directional = [
+            f"{side}_{f}" for side in ("joiners", "leavers") for f in ("se", "ci", "p_value")
+        ]
+        r = fit(panel(2))
+        b = r.bootstrap_results
+        assert b.overall_target == "DID_M"
+        assert_nan_inference(
+            dict(se=b.overall_se, t_stat=np.nan, p_value=b.overall_p_value, conf_int=b.overall_ci)
+        )
+        assert b.bootstrap_distribution is None
+        assert all(getattr(b, f) is None for f in directional)
+        assert np.isfinite(r.event_study_effects[1]["se"])
+        b = fit(panel(1)).bootstrap_results
+        assert b.overall_target == "DID_M"
+        assert np.isfinite(b.overall_se) and b.bootstrap_distribution is not None
+        assert np.isfinite(b.joiners_se) and np.isfinite(b.leavers_se)
+        assert np.all(np.isfinite(b.joiners_ci)) and np.all(np.isfinite(b.leavers_ci))
+        assert np.isfinite(b.joiners_p_value) and np.isfinite(b.leavers_p_value)
+
+    @pytest.mark.parametrize("crossing, total_dose", [(-3, 0.0), (-4, -20.0)])
+    def test_nonpositive_pooled_denominator_nans_headline_only(self, crossing, total_dose):
+        """Joiners 0 -> 1 -> -3 and leavers 1 -> 0 -> 0 in equal numbers:
+        the signed increments sum to 20 - 60 + 20 + 20 = 0 (with -4: to
+        -20), so the pooled headline is NaN, while delta_leavers (S_g * DID:
+        2 then 4, increments 1 and 1) is still (20 * 2 + 20 * 4) / 40 = 3."""
+        c = crossing
+        data = _delta_path_panel(
+            [
+                (20, [0, 0, 1, c, c, c], [0, 0, 3, 1, 1, 1]),
+                (20, [1, 1, 0, 0, 0, 0], [0, 0, -2, -4, -4, -4]),
+                (20, [0] * 6, [0] * 6),
+                (20, [1] * 6, [0] * 6),
+            ]
+        )
+        for n_boot in (0, 49):
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                r = ChaisemartinDHaultfoeuille(
+                    placebo=False,
+                    twfe_diagnostic=False,
+                    drop_larger_lower=False,
+                    n_bootstrap=n_boot,
+                    seed=1,
+                ).fit(data, L_max=2, **_DELTA_KW)
+            cb = r.cost_benefit_delta
+            assert np.isnan(r.att) and np.isnan(cb["delta"])
+            assert_nan_inference(
+                dict(se=r.se, t_stat=r.t_stat, p_value=r.p_value, conf_int=r.conf_int)
+            )
+            assert cb["weights"] == {} and cb["total_dose"] == pytest.approx(total_dose)
+            assert cb["has_leavers"] is True
+            assert cb["delta_leavers"] == pytest.approx(3.0, abs=0.01)
+            assert np.isnan(cb["delta_joiners"])  # joiners' own increments are negative
+            a7 = [str(w.message) for w in caught if "Assumption 7" in str(w.message)]
+            assert len(a7) == 1
+            assert "leavers present" in a7[0] and "headline is NaN" in a7[0]
+            # Mixed directions with crossing joiners: the report does not
+            # offer the direction split as a remedy.
+            from diff_diff._reporting_helpers import describe_target_parameter
+
+            definition = describe_target_parameter(r)["definition"]
+            assert "leavers are also present" in definition
+            assert "does not restore that reading" in definition
+            assert "no-crossing Assumption 5" in definition
+            assert f"sum to {total_dose:g} (``total_dose``)" in definition
+            assert "computes delta only for a positive" in definition
+            assert "``se``, ``t_stat``, ``p_value`` and ``conf_int`` are NaN" in definition
+            assert "overall_se" not in definition
+            if n_boot:
+                b = r.bootstrap_results
+                assert b.overall_target == "delta"
+                assert np.isnan(b.overall_se) and b.bootstrap_distribution is None
+
+    def test_per_direction_deltas_and_pooled_ratio(self):
+        """Dose-2 joiners (effects 4, 6) and binary leavers (effects -1, -3):
+        delta_joiners = (20*4 + 20*6) / 80 = 2.5, delta_leavers =
+        (20*1 + 20*3) / 40 = 2, pooled = (200 + 80) / (80 + 40) = 7/3."""
+        data = _delta_path_panel(
+            [
+                (20, [0, 0, 2, 2, 2, 2], [0, 0, 4, 6, 6, 6]),
+                (20, [1, 1, 0, 0, 0, 0], [0, 0, -1, -3, -3, -3]),
+                (20, [0] * 6, [0] * 6),
+                (20, [1] * 6, [0] * 6),
+            ]
+        )
+        r = self._fit(data, L_max=2)
+        cb = r.cost_benefit_delta
+        assert cb["delta_joiners"] == pytest.approx(2.5, abs=0.01)
+        assert cb["delta_leavers"] == pytest.approx(2.0, abs=0.01)
+        assert r.att == pytest.approx(7 / 3, abs=0.01)
+        assert cb["total_dose"] == pytest.approx(120.0)
+
+    def test_se_includes_cross_horizon_covariance(self):
+        data = generate_reversible_did_data(
+            n_groups=60, n_periods=8, pattern="joiners_only", seed=5
+        )
+        r = self._fit(data, L_max=3)
+        w = r.cost_benefit_delta["weights"]
+        diag = np.sqrt(
+            sum((w[l_h] * r.event_study_effects[l_h]["se"]) ** 2 for l_h in w if w[l_h] > 0)
+        )
+        assert np.isfinite(r.se) and r.se > diag
+
+    def test_monte_carlo_se_tracks_sampling_sd(self):
+        """400 groups (200 switch at period 2), 4 periods, iid shocks,
+        L_max=2: the mean SE matches the delta's sampling SD and the 95%
+        interval covers. The diagonal SE this replaced gave a ratio of
+        about 0.83."""
+        n_g, n_t, reps = 400, 4, 200
+        g = np.repeat(np.arange(n_g), n_t)
+        t = np.tile(np.arange(1, n_t + 1), n_g)
+        d = ((g < 200) & (t >= 2)).astype(int)
+        est = ChaisemartinDHaultfoeuille(placebo=False, twfe_diagnostic=False)
+        atts, ses = [], []
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            for rep in range(reps):
+                rng = np.random.default_rng(1000 + rep)
+                y = rng.normal(size=n_g * n_t) + d * 1.0
+                r = est.fit(
+                    pd.DataFrame(dict(group=g, period=t, treatment=d, outcome=y)),
+                    L_max=2,
+                    **_DELTA_KW,
+                )
+                atts.append(r.att)
+                ses.append(r.se)
+        atts_a, ses_a = np.array(atts), np.array(ses)
+        ratio = ses_a.mean() / atts_a.std(ddof=1)
+        coverage = np.mean(np.abs(atts_a - 1.0) <= 1.959964 * ses_a)
+        assert 0.92 <= ratio <= 1.25, ratio
+        assert coverage >= 0.92, coverage
+
+    def test_bootstrap_headline_is_percentile_delta(self, ci_params):
+        data = generate_reversible_did_data(
+            n_groups=80, n_periods=8, pattern="joiners_only", seed=21
+        )
+        n_boot = ci_params.bootstrap(199, min_n=199)
+        r_a = self._fit(data, L_max=3)
+        r_b = self._fit(data, L_max=3, n_bootstrap=n_boot, seed=4)
+        b = r_b.bootstrap_results
+        assert b.overall_target == "delta"
+        assert b.bootstrap_distribution is not None
+        assert b.bootstrap_distribution.shape == (n_boot,)
+        assert r_b.att == r_a.att
+        assert r_b.se == b.overall_se
+        assert r_b.p_value == b.overall_p_value
+        assert tuple(r_b.conf_int) == tuple(b.overall_ci)
+        threshold = 0.40 if n_boot < 100 else 0.15
+        assert abs(r_b.se - r_a.se) / r_a.se < threshold
+        # alpha=0.10 narrows the interval on both routes.
+        r_a10 = self._fit(data, L_max=3, alpha=0.10)
+        r_b10 = self._fit(data, L_max=3, n_bootstrap=n_boot, seed=4, alpha=0.10)
+        for wide, narrow in ((r_a, r_a10), (r_b, r_b10)):
+            assert narrow.conf_int[1] - narrow.conf_int[0] < wide.conf_int[1] - wide.conf_int[0]
+
+    def test_L_max_1_bootstrap_target_is_did_1(self, ci_params):
+        data = generate_reversible_did_data(
+            n_groups=40, n_periods=6, pattern="joiners_only", seed=3
+        )
+        r1 = self._fit(data, L_max=1, n_bootstrap=ci_params.bootstrap(49), seed=2)
+        rm = self._fit(data, n_bootstrap=ci_params.bootstrap(49), seed=2)
+        assert r1.bootstrap_results.overall_target == "DID_1"
+        assert rm.bootstrap_results.overall_target == "DID_M"
+
+    def test_bootstrap_delta_draws_are_weighted_horizon_draws(self):
+        """The delta draws are sum_l w_l * draw_l over the shared per-horizon
+        draws; requesting them changes no other bootstrap output."""
+        rng = np.random.default_rng(8)
+        n_groups = 30
+        u_overall = rng.normal(size=n_groups)
+        mh = {
+            l_h: (rng.normal(size=n_groups), 20 - 3 * l_h, 1.0 + 0.2 * l_h, None)
+            for l_h in (1, 2, 3)
+        }
+        pl = {1: (rng.normal(size=n_groups), 15, 0.05, None)}
+        # Dose-2 increments: weights N_l / total_dose sum to 0.5.
+        n_tot = sum(v[1] for v in mh.values())
+        weights = {l_h: v[1] / (2 * n_tot) for l_h, v in mh.items()}
+        delta = sum(weights[l_h] * mh[l_h][2] for l_h in mh)
+        base = dict(
+            n_groups_for_overall=n_groups,
+            u_centered_overall=u_overall,
+            divisor_overall=40,
+            original_overall=0.5,
+            multi_horizon_inputs=mh,
+            placebo_horizon_inputs=pl,
+        )
+
+        def run(cb):
+            est = ChaisemartinDHaultfoeuille(n_bootstrap=99, seed=13)
+            return est._compute_dcdh_bootstrap(**base, cost_benefit_inputs=cb)
+
+        plain = run(None)
+        with_delta = run((weights, delta))
+        assert plain.overall_target == "DID_M" and with_delta.overall_target == "delta"
+        for attr in (
+            "event_study_ses",
+            "event_study_cis",
+            "event_study_p_values",
+            "placebo_horizon_ses",
+            "placebo_horizon_cis",
+            "placebo_horizon_p_values",
+            "cband_crit_value",
+        ):
+            assert getattr(plain, attr) == getattr(with_delta, attr), attr
+        per_h = {l_h: run(({l_h: 1.0}, mh[l_h][2])).bootstrap_distribution for l_h in mh}
+        expected = sum(weights[l_h] * per_h[l_h] for l_h in mh)
+        np.testing.assert_allclose(with_delta.bootstrap_distribution, expected, rtol=1e-12)
+        assert with_delta.overall_se == pytest.approx(np.std(expected, ddof=1), rel=1e-12)
+        # A positive-weight horizon without draws leaves delta undefined.
+        bad = run(({1: 0.3, 9: 0.2}, delta))
+        assert np.isnan(bad.overall_se) and bad.bootstrap_distribution is None
+
+    def test_cancelling_horizon_scores_give_nan_delta_inference(self, ci_params):
+        """Two noisy horizons whose centered scores cancel exactly: the
+        variance of delta is not identified, so both routes warn once and
+        leave every delta inference field NaN instead of reporting a
+        rounding-sized SE (the bootstrap once gave SE ~1e-16 and p = 0.005).
+        The per-horizon SEs stay finite."""
+        rows = []
+        for i, u in enumerate([-2.0, -1.0, 0.0, 1.0, 2.0]):
+            rows += [(i, 1, 0, 0.0), (i, 2, 1, 4 + u), (i, 3, 1, -3.5 - u)]
+            rows += [(10 + i, 1, 0, 0.0), (10 + i, 2, 0, u), (10 + i, 3, 0, -u)]
+        data = pd.DataFrame(rows, columns=["group", "period", "treatment", "outcome"])
+        for n_boot in (0, ci_params.bootstrap(199)):
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                r = ChaisemartinDHaultfoeuille(n_bootstrap=n_boot, seed=17, placebo=False).fit(
+                    data, L_max=2, **_DELTA_KW
+                )
+            assert r.att == pytest.approx(0.25)
+            assert all(np.isfinite(e["se"]) and e["se"] > 0 for e in r.event_study_effects.values())
+            assert_nan_inference(
+                dict(se=r.se, t_stat=r.t_stat, p_value=r.p_value, conf_int=r.conf_int)
+            )
+            msgs = [
+                str(w.message)
+                for w in caught
+                if "combined influence function is zero up to" in str(w.message)
+            ]
+            assert len(msgs) == 1, (n_boot, msgs)
+            if n_boot:
+                assert r.bootstrap_results.overall_target == "delta"
+                assert r.bootstrap_results.bootstrap_distribution is None
 
 
 class TestSupTBands:
@@ -2470,6 +2911,27 @@ class TestCovariateAdjustment:
         assert "theta_hat" in r_x.covariate_residuals.columns
         # SE should be finite
         assert np.isfinite(r_x.se)
+
+    def test_first_stage_uncertainty_warning(self, ci_params):
+        """Every covariate-adjusted fit warns, on both inference routes, that
+        the SEs hold the first-stage coefficients fixed; fits without
+        covariates do not."""
+        df = self._make_panel_with_covariates()
+        kw = dict(outcome="outcome", unit="group", time="period", treatment="treatment")
+        msg = "omit their estimation uncertainty"
+
+        def hits(n_boot, covariates):
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                r = ChaisemartinDHaultfoeuille(n_bootstrap=n_boot, seed=1).fit(
+                    df, L_max=2, covariates=covariates, **kw
+                )
+            assert np.isfinite(r.att) and np.isfinite(r.se)
+            return sum(msg in str(w.message) for w in caught)
+
+        assert hits(0, ["X1"]) == 1
+        assert hits(ci_params.bootstrap(49), ["X1"]) == 1
+        assert hits(0, None) == 0
 
     def test_multiple_covariates(self):
         """Multiple covariates are accepted and produce diagnostics."""
@@ -12455,3 +12917,407 @@ class TestSummaryAlphaContract:
 
     def test_summary_accepts_fit_alpha(self, alpha_fitted):
         assert alpha_fitted.summary(alpha=alpha_fitted.alpha) == alpha_fitted.summary()
+
+
+# =============================================================================
+# Warning when cohort recentering erases most of a reported effect's variance
+# =============================================================================
+
+_ERASED_MSG = "cohort recentering removes most"
+
+
+def _paths_panel(paths, seed=0):
+    """One row per (group, period) from treatment paths; N(0, 1) outcomes
+    drawn group-major, then period."""
+    rng = np.random.default_rng(seed)
+    rows = [
+        (g, t, d, rng.standard_normal()) for g, path in enumerate(paths) for t, d in enumerate(path)
+    ]
+    return pd.DataFrame(rows, columns=["group", "period", "treatment", "outcome"])
+
+
+def _fit_erased(data, est_kwargs=None, **fit_kwargs):
+    """Fit and return (results, list of erased-variance warning messages)."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        r = ChaisemartinDHaultfoeuille(twfe_diagnostic=False, **(est_kwargs or {})).fit(
+            data,
+            outcome="outcome",
+            unit="group",
+            time="period",
+            treatment="treatment",
+            **fit_kwargs,
+        )
+    return r, [str(w.message) for w in caught if _ERASED_MSG in str(w.message)]
+
+
+def _spy_erased_spec():
+    """Patch the horizon IF pass to keep its erased-share spec (and the raw
+    coefficient arrays) for inspection."""
+    import unittest.mock as _mock
+
+    import diff_diff.chaisemartin_dhaultfoeuille as _mod
+
+    captured = {}
+    orig = _mod._compute_per_group_if_multi_horizon
+
+    def spy(*args, **kwargs):
+        spec = kwargs.get("erased_share_spec")
+        if spec is not None:
+            spec.coef_out = {}
+            captured["spec"] = spec
+            captured["Y_mat"] = kwargs["Y_mat"]
+        out = orig(*args, **kwargs)
+        if spec is not None:
+            captured["if"] = out
+        return out
+
+    return captured, _mock.patch.object(_mod, "_compute_per_group_if_multi_horizon", spy)
+
+
+_LONE = [[0, 1, 1]] * 100 + [[0, 0, 0]]
+
+
+class TestErasedComparisonVarianceWarning:
+    """A group alone in its (D_{g,1}, F_g, S_g) cohort has an identically
+    zero cohort-recentered score, so its outcome variance never reaches the
+    SE. The fit warns when such groups carry more than half of a reported
+    effect's variance (cell means independent with variance
+    tau^2 + sigma^2 / N_{g,t}, the share taken at its largest over
+    tau^2 / sigma^2)."""
+
+    @pytest.mark.parametrize("n_boot", [0, 49])
+    def test_lone_control_warns_on_horizons_and_delta(self, n_boot, ci_params):
+        n_boot = ci_params.bootstrap(n_boot) if n_boot else 0
+        r, msgs = _fit_erased(
+            _paths_panel(_LONE), est_kwargs=dict(n_bootstrap=n_boot, seed=1), L_max=2
+        )
+        assert len(msgs) == 1
+        for label in ("horizon 1 (about 99%)", "horizon 2 (about 99%)", "cost-benefit delta"):
+            assert label in msgs[0]
+        assert "(D_{g,1}, F_g, S_g)" in msgs[0]
+        assert np.isfinite(r.se) and r.se > 0
+
+    @pytest.mark.parametrize("n_boot", [0, 49])
+    def test_lone_control_with_shared_cell_shock_warns(self, n_boot, ci_params):
+        """The lone control has 200 rows per cell sharing a group-period
+        shock, so its cell means are no less variable than the adopters'
+        single rows. Weighting cells by 1 / N alone would give it about a
+        third of the variance; the share taken over cell-variance models
+        gives about 99%, and the fit warns."""
+        n_boot = ci_params.bootstrap(n_boot) if n_boot else 0
+        rng = np.random.default_rng(0)
+        rows = []
+        for g, path in enumerate(_LONE):
+            n_rows = 200 if g == len(_LONE) - 1 else 1
+            for t, d in enumerate(path):
+                shock = rng.standard_normal()
+                rows += [(g, t, d, shock + 0.1 * rng.standard_normal()) for _ in range(n_rows)]
+        data = pd.DataFrame(rows, columns=["group", "period", "treatment", "outcome"])
+        r, msgs = _fit_erased(data, est_kwargs=dict(n_bootstrap=n_boot, seed=1), L_max=2)
+        assert len(msgs) == 1
+        for label in (
+            "horizon 1 (about 99%)",
+            "horizon 2 (about 99%)",
+            "cost-benefit delta (about 99%)",
+        ):
+            assert label in msgs[0]
+        assert np.isfinite(r.att) and np.isfinite(r.se) and r.se > 0
+
+    def test_lone_control_warns_on_did_m(self):
+        r, msgs = _fit_erased(_paths_panel(_LONE))
+        assert len(msgs) == 1
+        assert "DID_M (about 99%)" in msgs[0] and "DID_+ (about 99%)" in msgs[0]
+        assert "DID_-" not in msgs[0]
+
+    def test_nan_bootstrap_se_does_not_warn(self):
+        """One bootstrap draw gives NaN SEs: the warning gates on the
+        reported SE, so nothing is listed."""
+        r, msgs = _fit_erased(_paths_panel(_LONE), est_kwargs=dict(n_bootstrap=1, seed=1), L_max=2)
+        assert np.isnan(r.se)
+        assert all(np.isnan(r.event_study_effects[h]["se"]) for h in (1, 2))
+        assert msgs == []
+
+    def test_lone_always_treated_control_warns_on_leavers(self):
+        r, msgs = _fit_erased(_paths_panel([[1, 0, 0]] * 100 + [[1, 1, 1]]))
+        assert len(msgs) == 1
+        assert "DID_M (about 99%)" in msgs[0] and "DID_- (about 99%)" in msgs[0]
+        assert "DID_+" not in msgs[0]
+
+    def test_two_controls_do_not_warn(self):
+        r, msgs = _fit_erased(_paths_panel([[0, 1, 1]] * 100 + [[0, 0, 0]] * 2), L_max=2)
+        assert msgs == []
+        assert np.isfinite(r.se) and r.se > 0
+
+    def test_delta_uses_its_own_share(self):
+        """3 adopters at period 1 and 3 at period 3, one never-treated, 5
+        periods: horizon 1 is 55% erased, horizon 2 42% and the delta 47%
+        (each computed on its own score), so only horizon 1 is listed."""
+        r, msgs = _fit_erased(
+            _paths_panel([[0, 1, 1, 1, 1]] * 3 + [[0, 0, 0, 1, 1]] * 3 + [[0] * 5]), L_max=2
+        )
+        assert len(msgs) == 1
+        assert "horizon 1 (about 55%)" in msgs[0]
+        assert "horizon 2" not in msgs[0] and "cost-benefit delta" not in msgs[0]
+        assert all(np.isfinite(r.event_study_effects[h]["se"]) for h in (1, 2))
+        assert all(r.event_study_effects[h]["se"] > 0 for h in (1, 2))
+        assert np.isfinite(r.se) and r.se > 0
+
+    def test_cancelling_contrasts_do_not_warn(self):
+        """The lone stable D=1 control serves the 1->2 joiners and the 1->0
+        leavers at the same dates with opposite signs: its coefficients
+        cancel cell by cell, so it carries no variance and nothing warns."""
+        r, msgs = _fit_erased(
+            _paths_panel([[1, 2, 2]] * 10 + [[1, 0, 0]] * 10 + [[1, 1, 1]] + [[0, 0, 0]] * 3),
+            L_max=2,
+        )
+        assert msgs == []
+        for h in (1, 2):
+            se = r.event_study_effects[h]["se"]
+            assert np.isfinite(r.event_study_effects[h]["effect"])
+            assert np.isfinite(se) and se > 0
+
+    def test_staggered_panel_with_one_never_treated(self):
+        stag = [[0, 0, 1, 1, 1, 1]] * 10 + [[0, 0, 0, 0, 1, 1]] * 10
+        _, msgs = _fit_erased(_paths_panel(stag + [[0] * 6]), L_max=2)
+        assert len(msgs) == 1
+        for label in ("horizon 1 (about 78%)", "horizon 2 (about 71%)", "delta (about 73%)"):
+            assert label in msgs[0]
+        _, msgs = _fit_erased(_paths_panel(stag + [[0] * 6] * 5), L_max=2)
+        assert msgs == []
+
+    def test_trends_linear_share_is_on_levels(self):
+        """Under trends_linear the horizon scores are written on
+        first-differenced cells; the share maps them back to levels. On this
+        panel horizon 2 is 48% erased on levels but would read 51% on the
+        differenced cells, so the fit does not warn."""
+        from diff_diff.chaisemartin_dhaultfoeuille import _erased_share
+
+        data = generate_reversible_did_data(n_groups=30, n_periods=6, seed=96)
+        captured, patch = _spy_erased_spec()
+        with patch, warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            r = ChaisemartinDHaultfoeuille(twfe_diagnostic=False).fit(
+                data,
+                outcome="outcome",
+                unit="group",
+                time="period",
+                treatment="treatment",
+                L_max=2,
+                trends_linear=True,
+            )
+        spec = captured["spec"]
+        assert spec.differenced
+        assert spec.horizon_shares[2] == pytest.approx(0.4824, abs=1e-4)
+        assert _erased_share(spec.coef_out[2], spec.erased, spec.inv_n) == pytest.approx(
+            0.5118, abs=1e-4
+        )
+        assert np.isfinite(r.event_study_effects[2]["se"])
+        assert not any(_ERASED_MSG in str(w.message) for w in caught)
+
+    def test_no_positive_delta_weight_skips_delta_share(self):
+        """Pooled signed increments sum to zero, so delta has no weights:
+        its share is not computed and it is never listed."""
+        data = _delta_path_panel(
+            [
+                (20, [0, 0, 1, -3, -3, -3], [0, 0, 3, 1, 1, 1]),
+                (20, [1, 1, 0, 0, 0, 0], [0, 0, -2, -4, -4, -4]),
+                (20, [0] * 6, [0] * 6),
+                (20, [1] * 6, [0] * 6),
+            ]
+        )
+        captured, patch = _spy_erased_spec()
+        with patch:
+            r, msgs = _fit_erased(
+                data, est_kwargs=dict(placebo=False, drop_larger_lower=False), L_max=2
+            )
+        assert r.cost_benefit_delta["weights"] == {}
+        assert captured["spec"].delta_horizons == set()
+        assert np.isnan(captured["spec"].delta_share)
+        assert not any("cost-benefit delta" in m for m in msgs)
+
+    def test_survey_census_zero_se_does_not_warn(self):
+        """A census zeroes every variance through the finite-population
+        correction: an SE of 0 already reports no usable variance, so the
+        effects are not listed."""
+        data = _paths_panel(_LONE)
+        data = data.assign(pw=1.0, fpc=float(data["group"].nunique()))
+        r, msgs = _fit_erased(
+            data,
+            est_kwargs=dict(placebo=False),
+            L_max=2,
+            survey_design=SurveyDesign(weights="pw", psu="group", fpc="fpc"),
+        )
+        assert all(r.event_study_effects[h]["se"] == 0.0 for h in (1, 2))
+        assert msgs == []
+
+    @pytest.mark.parametrize("trends_linear", [False, True])
+    def test_coefficients_reproduce_horizon_scores(self, trends_linear):
+        """The coefficient arrays the share is built from reproduce each
+        horizon's raw score: sum_t C[g, t] * Y[g, t] == U_l[g] (on the
+        first-differenced cells under trends_linear)."""
+        data = generate_reversible_did_data(n_groups=30, n_periods=6, seed=7)
+        # Unequal cell sizes: duplicate some rows with perturbed outcomes.
+        extra = data.sample(frac=0.3, random_state=0).assign(outcome=lambda d: d["outcome"] + 0.5)
+        data = pd.concat([data, extra], ignore_index=True)
+        captured, patch = _spy_erased_spec()
+        with patch, warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            ChaisemartinDHaultfoeuille(twfe_diagnostic=False).fit(
+                data,
+                outcome="outcome",
+                unit="group",
+                time="period",
+                treatment="treatment",
+                L_max=3,
+                trends_linear=trends_linear,
+            )
+        Y = captured["Y_mat"]
+        for l_h, coef in captured["spec"].coef_out.items():
+            rebuilt = np.where(coef != 0, coef * np.nan_to_num(Y), 0.0).sum(axis=1)
+            np.testing.assert_allclose(rebuilt, captured["if"][l_h][0], atol=1e-10)
+
+    def test_did_m_coefficients_reproduce_scores(self):
+        from diff_diff.chaisemartin_dhaultfoeuille import _compute_full_per_group_contributions
+
+        rng = np.random.default_rng(3)
+        D = rng.integers(0, 2, size=(25, 6)).astype(float)
+        Y = rng.standard_normal((25, 6))
+        N = rng.integers(1, 4, size=(25, 6)).astype(float)
+        trans = [(D[:, t - 1], D[:, t]) for t in range(1, 6)]
+        counts = {
+            key: np.array([int(((p == a) & (c == b)).sum()) for p, c in trans])
+            for key, (a, b) in dict(n10=(0, 1), n00=(0, 0), n01=(1, 0), n11=(1, 1)).items()
+        }
+        no_a11 = np.zeros(5, dtype=bool)
+        kw = dict(
+            D_mat=D,
+            Y_mat=Y,
+            N_mat=N,
+            n_10_t_arr=counts["n10"],
+            n_00_t_arr=counts["n00"],
+            n_01_t_arr=counts["n01"],
+            n_11_t_arr=counts["n11"],
+            a11_plus_zeroed_arr=no_a11,
+            a11_minus_zeroed_arr=no_a11,
+            compute_per_period=False,
+        )
+        coef = (np.zeros((25, 6)), np.zeros((25, 6)))
+        U_all, _ = _compute_full_per_group_contributions(side="overall", level_coef_out=coef, **kw)
+        U_j, _ = _compute_full_per_group_contributions(side="joiners", **kw)
+        U_l, _ = _compute_full_per_group_contributions(side="leavers", **kw)
+        np.testing.assert_allclose((coef[0] * Y).sum(axis=1), U_j, atol=1e-12)
+        np.testing.assert_allclose((coef[1] * Y).sum(axis=1), U_l, atol=1e-12)
+        np.testing.assert_allclose(((coef[0] + coef[1]) * Y).sum(axis=1), U_all, atol=1e-12)
+
+
+def test_delta_contrasts_recorded_only_on_survey_fits():
+    """The split-group check's contrast record is built only when a survey
+    design is present; unweighted fits skip it."""
+    df_ = _paths_panel(_LONE)
+    captured, patch = _spy_erased_spec()
+    with patch:
+        _fit_erased(df_, L_max=2)
+    assert captured["spec"].track_delta_pairs is False
+    assert captured["spec"].delta_pairs is None
+
+
+def test_delta_contrasts_not_recorded_when_design_constant_within_groups():
+    """A survey design whose PSU is constant within each group cannot give
+    a contrast's endpoints different designs, so no contrast is recorded;
+    a PSU that varies within a group turns the record on."""
+    df_ = _paths_panel([[0, 1, 1]] * 10 + [[0, 0, 0]] * 10).assign(pw=1.0)
+    for psu, tracked in (("group", False), ("psu_v", True)):
+        df_["psu_v"] = df_["group"] * 2 + (df_["period"] == 0)
+        captured, patch = _spy_erased_spec()
+        with patch:
+            _fit_erased(df_, L_max=2, survey_design=SurveyDesign(weights="pw", psu=psu))
+        assert captured["spec"].track_delta_pairs is tracked
+        assert (captured["spec"].delta_pairs is not None) is tracked
+    # No delta (L_max=1): nothing to record even with a varying PSU.
+    captured, patch = _spy_erased_spec()
+    with patch:
+        _fit_erased(df_, L_max=1, survey_design=SurveyDesign(weights="pw", psu="psu_v"))
+    assert captured["spec"].track_delta_pairs is False
+
+
+class TestErasedShareHelpers:
+    def test_erased_mask(self):
+        from diff_diff.chaisemartin_dhaultfoeuille import _recentering_erased_mask
+
+        baselines = np.array([0.0, 0.0, 0.0, 0.0, 1.0])
+        first = np.array([1, 1, -1, 2, -1])
+        direction = np.array([1, 1, 0, 1, 0])
+        eligible = np.array([True, True, True, True, False])
+        # Groups 0-1 share a cohort; 2 and 3 are alone; 4 is ineligible.
+        np.testing.assert_array_equal(
+            _recentering_erased_mask(baselines, first, direction, eligible),
+            [False, False, True, True, True],
+        )
+
+    def test_differenced_to_level_coef(self):
+        from diff_diff.chaisemartin_dhaultfoeuille import _differenced_to_level_coef
+
+        # +1 on Z_2 and -1 on Z_1 (Z_t = Y_t - Y_{t-1}) is Y_2 - 2 Y_1 + Y_0.
+        np.testing.assert_array_equal(
+            _differenced_to_level_coef(np.array([[0.0, -1.0, 1.0]])), [[1.0, -2.0, 1.0]]
+        )
+
+    def test_erased_share_takes_largest_over_cell_variance_models(self):
+        """Cell-mean variance tau^2 + sigma^2 / N: the share is monotone in
+        tau^2 / sigma^2, so the largest is the 1 / N-weighted share (row
+        noise only) or the equal-weight share (cell shock only)."""
+        from diff_diff.chaisemartin_dhaultfoeuille import _erased_share, _inverse_cell_size
+
+        coef = np.array([[1.0, -1.0], [-1.0, 1.0]])
+        erased = np.array([False, True])
+        assert _erased_share(coef, erased, _inverse_cell_size(np.ones((2, 2)))) == 0.5
+        # Erased cells of 3 rows: row noise alone gives 2/3 / (2 + 2/3) =
+        # 0.25, a shared cell shock alone 0.5; the larger is returned.
+        inv_n = _inverse_cell_size(np.array([[1.0, 1.0], [3.0, 3.0]]))
+        assert _erased_share(coef, erased, inv_n) == pytest.approx(0.5)
+        # Kept cells of 3 rows: row noise alone gives 2 / (2/3 + 2) = 0.75.
+        inv_n_small = _inverse_cell_size(np.array([[3.0, 3.0], [1.0, 1.0]]))
+        assert _erased_share(coef, erased, inv_n_small) == pytest.approx(0.75)
+        assert np.isnan(_erased_share(np.zeros((2, 2)), erased, inv_n))
+        np.testing.assert_array_equal(_inverse_cell_size(np.array([[0.0, 2.0]])), [[0.0, 0.5]])
+
+    def test_consecutive_adoption_shares(self):
+        """3 adopters at period 1, 3 at period 2 and one never-treated over
+        3 periods, L_max=2: the never-treated group is the only control at
+        horizon 2 and carries 75% of it; horizon 1 is 42% and the delta
+        (the sum of both horizons' coefficients) 63%."""
+        from diff_diff.chaisemartin_dhaultfoeuille import (
+            _compute_per_group_if_multi_horizon,
+            _ErasedShareSpec,
+            _inverse_cell_size,
+            _recentering_erased_mask,
+        )
+
+        D = np.array([[0, 1, 1]] * 3 + [[0, 0, 1]] * 3 + [[0, 0, 0]], dtype=float)
+        N = np.ones_like(D)
+        baselines = np.zeros(7)
+        first = np.array([1, 1, 1, 2, 2, 2, -1])
+        direction = np.array([1, 1, 1, 1, 1, 1, 0])
+        spec = _ErasedShareSpec(
+            erased=_recentering_erased_mask(baselines, first, direction, np.ones(7, dtype=bool)),
+            inv_n=_inverse_cell_size(N),
+            differenced=False,
+            delta_horizons={1, 2},
+        )
+        _compute_per_group_if_multi_horizon(
+            D_mat=D,
+            Y_mat=np.zeros_like(D),
+            N_mat=N,
+            baselines=baselines,
+            first_switch_idx=first,
+            switch_direction=direction,
+            T_g=np.full(7, 2),
+            L_max=2,
+            compute_per_period=False,
+            erased_share_spec=spec,
+        )
+        assert spec.erased.tolist() == [False] * 6 + [True]
+        assert spec.horizon_shares[1] == pytest.approx(0.4239, abs=1e-4)
+        assert spec.horizon_shares[2] == pytest.approx(0.75)
+        assert spec.delta_share == pytest.approx(0.6336, abs=1e-4)

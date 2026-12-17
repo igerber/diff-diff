@@ -62,7 +62,15 @@ The estimator:
 9. Inference uses the cohort-recentered analytical plug-in variance from
    Web Appendix Section 3.7.3 of the dynamic paper, optionally
    complemented by a multiplier bootstrap clustered at the group level
-   (with sup-t simultaneous confidence bands when ``L_max >= 2``)
+   (with sup-t simultaneous confidence bands when ``L_max >= 2``). A group
+   alone in its comparison cohort (such as a lone never-treated control)
+   contributes no variance, nor does a cohort whose groups all share one
+   survey PSU (its recentered scores sum to zero inside that PSU), so the
+   fit warns when such groups carry most of a reported effect's variance.
+   That share treats groups' cell means as independent and equally
+   variable, so the warning can stay silent when a comparison group is
+   much noisier than the others or when groups in one PSU share outcome
+   shocks
 
 **When to use ChaisemartinDHaultfoeuille:**
 

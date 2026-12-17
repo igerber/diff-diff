@@ -51,6 +51,30 @@ def _make_reversible_panel(
     return pd.DataFrame(rows)
 
 
+def _with_never_treated(df: pd.DataFrame, n_extra: int = 10, seed: int = 7) -> pd.DataFrame:
+    """Append never-treated groups, so each switcher's delta score spans
+    two cells (horizons 1 and 2 both have controls) and a within-group
+    split of its replicate factors or PSUs loses covariance. Without them,
+    horizon 2 has no controls and each group's delta score sits in one
+    cell, which no split can affect."""
+    rng = np.random.default_rng(seed)
+    start = int(df["group"].max()) + 1
+    periods = sorted(df["period"].unique())
+    extra = [
+        {
+            "group": g,
+            "period": t,
+            "treatment": 0,
+            "outcome": float(g) + 0.5 * t + rng.normal(scale=0.3),
+            "pw": 1.0,
+            "x_het": float(g) * 0.1,
+        }
+        for g in range(start, start + n_extra)
+        for t in periods
+    ]
+    return pd.concat([df, pd.DataFrame(extra)], ignore_index=True)
+
+
 def _attach_replicate_weights(
     df: pd.DataFrame,
     R: int,
@@ -1104,6 +1128,178 @@ class TestInvariants:
         # asserting the result attribute is populated confirms the df
         # flow-through was exercised.
         assert res.honest_did_results is not None
+
+    def test_cost_benefit_delta_nvalid_enters_survey_df(self, base_panel, monkeypatch):
+        """The delta's replicate count joins the fit-wide df minimum: a
+        reduced n_valid returned ONLY by the delta SE site lowers the final
+        survey df to n_valid - 1 (the other sites are left untouched)."""
+        import diff_diff.chaisemartin_dhaultfoeuille as _dcdh_mod
+
+        R = 20
+        df = _attach_replicate_weights(base_panel, R=R, method="JK1", seed=5)
+        sd = _build_replicate_design(R, "JK1")
+        kw = dict(
+            outcome="outcome",
+            unit="group",
+            time="period",
+            treatment="treatment",
+            survey_design=sd,
+            L_max=2,
+        )
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore")
+            base = ChaisemartinDHaultfoeuille(seed=1, placebo=False).fit(df, **kw)
+        assert base.survey_metadata is not None
+        assert base.survey_metadata.df_survey == R - 1
+
+        original = _dcdh_mod._cost_benefit_delta_se
+        calls = {"n": 0}
+
+        def reduced(*args, **kwargs):
+            calls["n"] += 1
+            se, n_valid = original(*args, **kwargs)
+            assert n_valid is not None
+            return se, 3
+
+        monkeypatch.setattr(_dcdh_mod, "_cost_benefit_delta_se", reduced)
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore")
+            res = ChaisemartinDHaultfoeuille(seed=1, placebo=False).fit(df, **kw)
+        assert calls["n"] == 1
+        assert res.survey_metadata.df_survey == 2
+        assert res.se == base.se
+        assert res.p_value != base.p_value
+
+    def test_varying_replicate_ratio_delta_warning(self, base_panel):
+        """Replicate designs carry no PSU, but per-row replicate ratios that
+        vary within a group split the group the same way: the delta SE
+        warning fires at L_max >= 2. Group-constant ratios stay silent."""
+        R = 8
+        msg = "shared baseline period"
+        kw = dict(outcome="outcome", unit="group", time="period", treatment="treatment", L_max=2)
+        varying = _attach_replicate_weights(
+            _with_never_treated(base_panel), R=R, method="JK1", seed=3
+        )
+        const = varying.copy()
+        for c in _rep_cols(R):
+            const[c] = const.groupby("group")[c].transform("first")
+        for frame, expected in ((varying, 1), (const, 0)):
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                ChaisemartinDHaultfoeuille(seed=1, placebo=False).fit(
+                    frame, survey_design=_build_replicate_design(R, "JK1"), **kw
+                )
+            assert sum(msg in str(w.message) for w in caught) == expected
+
+    def test_split_warning_matches_across_replicate_weight_encodings(self, base_panel):
+        """``combined_weights=False`` columns are perturbation factors, not
+        analysis weights: the split-group check must read the same factor
+        under both encodings. Full-sample weights vary within groups, so
+        dividing the non-combined factors by them would invent a split for
+        group-constant factors (and could hide a real one)."""
+        R = 6
+        kw = dict(outcome="outcome", unit="group", time="period", treatment="treatment", L_max=2)
+        msg = "shared baseline period"
+        rng = np.random.default_rng(11)
+        panel = _with_never_treated(base_panel)
+        panel["pw"] = 1.0 + (panel["period"] % 2)
+        groups = panel["group"].to_numpy()
+        uniq = np.unique(groups)
+        per_group = rng.uniform(0.5, 1.5, size=(len(uniq), R))
+        const = per_group[np.searchsorted(uniq, groups)]
+        vary = rng.uniform(0.5, 1.5, size=(len(panel), R))
+        for factors, expected in ((const, 0), (vary, 1)):
+            ses = []
+            for combined in (False, True):
+                frame = panel.copy()
+                cols = factors * frame["pw"].to_numpy()[:, None] if combined else factors
+                for r in range(R):
+                    frame[f"rep{r}"] = cols[:, r]
+                design = SurveyDesign(
+                    weights="pw",
+                    replicate_weights=_rep_cols(R),
+                    replicate_method="JK1",
+                    combined_weights=combined,
+                )
+                with warnings.catch_warnings(record=True) as caught:
+                    warnings.simplefilter("always")
+                    res = ChaisemartinDHaultfoeuille(seed=1, placebo=False).fit(
+                        frame, survey_design=design, **kw
+                    )
+                assert sum(msg in str(w.message) for w in caught) == expected, (combined, expected)
+                ses.append(res.se)
+            assert np.isfinite(ses[0])
+            assert ses[0] == pytest.approx(ses[1], rel=1e-10)
+
+    def test_split_warning_independent_of_replicate_column_order(self, base_panel):
+        """A very large group-constant factor in one replicate column must
+        not mask a within-group split in another column of the same check
+        block (the tolerance is per group and column). Both orders, both
+        encodings."""
+        R = 33
+        kw = dict(outcome="outcome", unit="group", time="period", treatment="treatment", L_max=2)
+        msg = "shared baseline period"
+        panel = _with_never_treated(base_panel)
+        panel["pw"] = 1.0 + (panel["period"] % 2)
+        groups = panel["group"].to_numpy()
+        uniq = np.unique(groups)
+        factors = np.ones((len(panel), R))
+        factors[groups == uniq[0], 0] = 1e11  # large, constant within its group
+        target = groups == uniq[1]
+        factors[target, 1] = np.where(np.arange(target.sum()) % 2 == 0, 1.0, 2.0)  # split
+        moved = factors[:, list(range(1, R)) + [0]]  # large column into the next block
+        for cols_f in (factors, moved):
+            for combined in (False, True):
+                frame = panel.copy()
+                cols = cols_f * frame["pw"].to_numpy()[:, None] if combined else cols_f
+                for r in range(R):
+                    frame[f"rep{r}"] = cols[:, r]
+                design = SurveyDesign(
+                    weights="pw",
+                    replicate_weights=_rep_cols(R),
+                    replicate_method="JK1",
+                    combined_weights=combined,
+                )
+                with warnings.catch_warnings(record=True) as caught:
+                    warnings.simplefilter("always")
+                    ChaisemartinDHaultfoeuille(seed=1, placebo=False).fit(
+                        frame, survey_design=design, **kw
+                    )
+                assert sum(msg in str(w.message) for w in caught) == 1, combined
+
+    def test_group_constant_replicate_factors_on_cancelling_totals_give_nan(self):
+        """Horizons that cancel within each group's total, with Fay factors
+        constant within groups: every replicate contrast is zero in exact
+        arithmetic, so the delta SE is NaN with one warning in every row
+        order (one order once reported SE ~1e-17 and p ~1e-102)."""
+        rows = []
+        for i, u in enumerate([-2.0, -1.0, 0.0, 1.0, 2.0]):
+            rows += [(i, 1, 0, 0.0), (i, 2, 1, 2 + u), (i, 3, 1, 3 - u)]
+            rows += [(10 + i, 1, 0, 0.0), (10 + i, 2, 0, u), (10 + i, 3, 0, -u)]
+        base = pd.DataFrame(rows, columns=["group", "period", "treatment", "outcome"])
+        base["pw"] = 1.0
+        rng = np.random.default_rng(0)
+        factors = {g: rng.choice([0.3, 1.7], 8) for g in sorted(base["group"].unique())}
+        for r in range(8):
+            base[f"rep{r}"] = [factors[g][r] for g in base["group"]]
+        design = SurveyDesign(
+            weights="pw", replicate_weights=_rep_cols(8), replicate_method="Fay", fay_rho=0.3
+        )
+        for order in range(4):
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                res = ChaisemartinDHaultfoeuille(placebo=False).fit(
+                    base.sample(frac=1, random_state=order),
+                    outcome="outcome",
+                    unit="group",
+                    time="period",
+                    treatment="treatment",
+                    L_max=2,
+                    survey_design=design,
+                )
+            assert np.isnan(res.se) and np.isnan(res.p_value)
+            assert all(e["se"] > 0.1 for e in res.event_study_effects.values())
+            assert sum("zero up to rounding" in str(w.message) for w in caught) == 1
 
     def test_heterogeneity_late_nvalid_propagates_to_all_surfaces(
         self,

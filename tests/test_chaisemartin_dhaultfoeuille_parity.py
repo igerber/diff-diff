@@ -360,6 +360,50 @@ class TestDCDHDynRParityMultiHorizon:
             golden_values, "joiners_only_long_multi_horizon", L_max=5, se_rtol=0.15
         )
 
+    # Cost-benefit delta vs R's ``Av_tot_eff``. The estimate is exact
+    # (Equation 17 / Lemma 4 weights with direction-signed increments).
+    # The SE shares the per-horizon binary-scenario gap: Python about 4%
+    # below R on the short pure-direction scenarios (5% tolerance) and
+    # about 9% below on the mixed-direction and long ones (10%). The
+    # non-binary scenario's per-horizon SE gap vs R is a tracked open
+    # item, so only its estimate is pinned.
+    DELTA_POINT_RTOL = 1e-8
+
+    def _check_delta(self, golden_values, scenario_name, L_max, se_rtol):
+        scenario = golden_values.get(scenario_name)
+        if scenario is None:
+            pytest.skip(f"scenario '{scenario_name}' not in golden values")
+        r_delta = scenario["results"].get("av_tot_eff")
+        if r_delta is None:
+            pytest.skip(f"scenario '{scenario_name}' has no av_tot_eff")
+        results = _fit_dcdh_multi(_golden_to_df(scenario["data"]), L_max=L_max)
+        assert results.cost_benefit_delta is not None
+        assert results.att == pytest.approx(r_delta["estimate"], rel=self.DELTA_POINT_RTOL)
+        if se_rtol is not None:
+            assert results.se < r_delta["se"]
+            assert results.se == pytest.approx(r_delta["se"], rel=se_rtol)
+
+    @pytest.mark.parametrize(
+        "scenario_name,L_max,se_rtol",
+        [
+            ("joiners_only_multi_horizon", 3, 0.05),
+            ("leavers_only_multi_horizon", 3, 0.05),
+            ("mixed_single_switch_multi_horizon", 5, 0.10),
+            ("joiners_only_long_multi_horizon", 5, 0.10),
+            ("joiners_only_non_binary_multi_horizon", 3, None),
+        ],
+    )
+    def test_parity_cost_benefit_delta(self, golden_values, scenario_name, L_max, se_rtol):
+        self._check_delta(golden_values, scenario_name, L_max=L_max, se_rtol=se_rtol)
+
+    def test_parity_non_binary_multi_horizon_effects(self, golden_values):
+        self._check_multi_horizon(
+            golden_values,
+            "joiners_only_non_binary_multi_horizon",
+            L_max=3,
+            rtol=self.POINT_RTOL,
+        )
+
 
 # ---------------------------------------------------------------------------
 # Phase 3: Covariate and trend parity tests

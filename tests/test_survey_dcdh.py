@@ -1,5 +1,6 @@
 """Survey support tests for ChaisemartinDHaultfoeuille (dCDH)."""
 
+import warnings
 from typing import Optional
 
 import numpy as np
@@ -8,6 +9,7 @@ import pytest
 
 from diff_diff import ChaisemartinDHaultfoeuille, SurveyDesign
 from diff_diff.prep_dgp import generate_reversible_did_data
+from tests.conftest import assert_nan_inference
 
 # ── Fixtures ────────────────────────────────────────────────────────
 
@@ -543,12 +545,910 @@ class TestSurveyDeltaInference:
 
         t_stat = r.att / r.se
         p_t = 2.0 * (1.0 - stats.t.cdf(abs(t_stat), df=df_s))
-        p_z = 2.0 * (1.0 - stats.norm.cdf(abs(t_stat)))
         # Threaded p-value must match t, not z
         assert r.p_value == pytest.approx(p_t, abs=1e-10)
+        # The CI half-width uses the t quantile, which differs measurably
+        # from z at this df (robust even when both p-values are ~0).
+        half = (r.conf_int[1] - r.conf_int[0]) / 2
+        assert half == pytest.approx(stats.t.ppf(0.975, df_s) * r.se, rel=1e-8)
         assert (
-            abs(r.p_value - p_z) > 1e-6
-        ), "overall_p_value must differ from z-inference when df_survey is small"
+            abs(half - stats.norm.ppf(0.975) * r.se) > 0.1 * r.se
+        ), "overall CI must differ from z-inference when df_survey is small"
+
+    def test_survey_delta_identity_design_scales_like_did_1(self, base_data):
+        """With unit weights and PSU = group, the survey SE differs from the
+        plug-in SE only by the design's small-sample factor, identically
+        for DID_1 and the delta (the delta is one combined score)."""
+        df_ = base_data.assign(pw=1.0)
+        kw = dict(outcome="outcome", unit="group", time="period", treatment="treatment", L_max=2)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            plain = ChaisemartinDHaultfoeuille(placebo=False).fit(df_, **kw)
+            svy = ChaisemartinDHaultfoeuille(placebo=False).fit(
+                df_, survey_design=SurveyDesign(weights="pw", psu="group"), **kw
+            )
+        assert np.isfinite(plain.se) and np.isfinite(svy.se)
+        ratio_d1 = svy.event_study_effects[1]["se"] / plain.event_study_effects[1]["se"]
+        assert svy.se / plain.se == pytest.approx(ratio_d1, rel=1e-10)
+
+    def test_varying_psu_delta_warning(self, base_data):
+        """The delta SE warning fires when a group's rows sit in different
+        PSUs (L_max >= 2) and stays silent with PSU = group, without a
+        survey design, at L_max = 1, and under trends_linear."""
+        df_ = base_data.assign(pw=1.0, psu_v=base_data["group"] * 10 + base_data["period"] % 2)
+        kw = dict(outcome="outcome", unit="group", time="period", treatment="treatment")
+        msg = "shared baseline period"
+
+        def fit_msgs(**fit_kw):
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                ChaisemartinDHaultfoeuille(placebo=False).fit(df_, **kw, **fit_kw)
+            return [str(w.message) for w in caught if msg in str(w.message)]
+
+        varying = SurveyDesign(weights="pw", psu="psu_v")
+        assert len(fit_msgs(L_max=2, survey_design=varying)) == 1
+        assert fit_msgs(L_max=2, survey_design=SurveyDesign(weights="pw", psu="group")) == []
+        assert fit_msgs(L_max=2) == []
+        assert fit_msgs(L_max=1, survey_design=varying) == []
+        assert fit_msgs(L_max=2, survey_design=varying, trends_linear=True) == []
+
+    def test_varying_psu_delta_warning_ignores_filtered_groups(self, base_data):
+        """The only group whose rows sit in different PSUs switches twice
+        (0 -> 1 -> 0) and is dropped by the default multi-switch filter, so
+        it never enters the variance and the split warning stays silent;
+        kept with drop_larger_lower=False, it splits a score and the
+        warning fires."""
+        periods = sorted(base_data["period"].unique())
+        extra = pd.DataFrame(
+            {
+                "group": 10_000,
+                "period": periods,
+                "treatment": [0, 0, 1, 1, 0, 0],
+                "outcome": np.linspace(0.0, 1.0, len(periods)),
+            }
+        )
+        df_ = pd.concat([base_data, extra], ignore_index=True).assign(pw=1.0)
+        df_["psu_v"] = np.where(df_["group"] == 10_000, 10_000 + df_["period"] % 2, df_["group"])
+        kw = dict(outcome="outcome", unit="group", time="period", treatment="treatment")
+
+        def split_msgs(**fit_kw):
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                ChaisemartinDHaultfoeuille(placebo=False, **fit_kw).fit(
+                    df_, L_max=2, survey_design=SurveyDesign(weights="pw", psu="psu_v"), **kw
+                )
+            return [w for w in caught if "shared baseline period" in str(w.message)]
+
+        assert split_msgs() == []
+        assert len(split_msgs(drop_larger_lower=False)) == 1
+
+    def test_varying_psu_delta_warning_ignores_cells_outside_delta_score(self):
+        """Ten adopters, ten never-treated and two always-treated groups:
+        the always-treated groups serve no positive-weight horizon, so
+        swapping their last-period PSUs splits no cell of the delta's score
+        and the warning stays silent. The same swap on two never-treated
+        controls does split the score, and the warning fires."""
+        rng = np.random.default_rng(4)
+        paths = [[0, 1, 1]] * 10 + [[0, 0, 0]] * 10 + [[1, 1, 1]] * 2
+        rows = [
+            (g, t, d, rng.standard_normal())
+            for g, path in enumerate(paths)
+            for t, d in enumerate(path)
+        ]
+        df0 = pd.DataFrame(rows, columns=["group", "period", "treatment", "outcome"])
+        kw = dict(outcome="outcome", unit="group", time="period", treatment="treatment", L_max=2)
+
+        def split_msgs(swap):
+            df_ = df0.assign(pw=1.0, psu_v=df0["group"])
+            last = df_["period"] == 2
+            a, b = swap
+            df_.loc[last & (df_["group"] == a), "psu_v"] = b
+            df_.loc[last & (df_["group"] == b), "psu_v"] = a
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                r = ChaisemartinDHaultfoeuille(placebo=False).fit(
+                    df_, survey_design=SurveyDesign(weights="pw", psu="psu_v"), **kw
+                )
+            assert np.isfinite(r.se) and r.se > 0
+            return [w for w in caught if "shared baseline period" in str(w.message)]
+
+        assert split_msgs((20, 21)) == []
+        assert len(split_msgs((10, 11))) == 1
+
+    @staticmethod
+    def _psu_shock_panel(n_ctrl_units):
+        """100 adopters (0 -> 1 -> 1) in 20 design units of five groups and
+        five never-treated controls spread over ``n_ctrl_units`` more
+        units; each unit draws an outcome shock per period shared by its
+        groups."""
+        rng = np.random.default_rng(0)
+        unit_of = [g // 5 for g in range(100)] + [20 + i % n_ctrl_units for i in range(5)]
+        shocks = rng.standard_normal((20 + n_ctrl_units, 3))
+        rows = []
+        for g in range(105):
+            path = [0, 1, 1] if g < 100 else [0, 0, 0]
+            for t, d in enumerate(path):
+                y = shocks[unit_of[g], t] + 0.1 * rng.standard_normal()
+                rows.append((g, t, d, y, unit_of[g]))
+        df_ = pd.DataFrame(rows, columns=["group", "period", "treatment", "outcome", "unit"])
+        return df_.assign(pw=1.0)
+
+    @staticmethod
+    def _erased_messages(df_, design, l_max, n_boot):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            r = ChaisemartinDHaultfoeuille(
+                placebo=False, twfe_diagnostic=False, n_bootstrap=n_boot, seed=1
+            ).fit(
+                df_,
+                outcome="outcome",
+                unit="group",
+                time="period",
+                treatment="treatment",
+                L_max=l_max,
+                survey_design=design,
+            )
+        return r, [str(w.message) for w in caught if "removes most" in str(w.message)]
+
+    @pytest.mark.parametrize("n_boot", [0, 49])
+    def test_erased_share_flags_cohort_in_one_psu(self, n_boot, ci_params):
+        """Recentering makes the control cohort's scores sum to zero, so
+        when all five controls share one PSU their contributions cancel in
+        that PSU's total (and under the PSU-level bootstrap): the cohort is
+        erased like a cohort of one, and every reported effect is listed.
+        Spread over five PSUs, the controls keep their variance and the fit
+        stays silent."""
+        n_boot = ci_params.bootstrap(n_boot) if n_boot else 0
+        design = SurveyDesign(weights="pw", psu="unit")
+        one = self._psu_shock_panel(1)
+        r, msgs = self._erased_messages(one, design, 2, n_boot)
+        assert len(msgs) == 1
+        for label in (
+            "horizon 1 (about 95%)",
+            "horizon 2 (about 95%)",
+            "cost-benefit delta (about 95%)",
+        ):
+            assert label in msgs[0], msgs[0]
+        assert "land in one survey PSU" in msgs[0]
+        assert np.isfinite(r.att) and np.isfinite(r.se) and r.se > 0
+        _, msgs = self._erased_messages(one, design, None, n_boot)
+        assert len(msgs) == 1 and "DID_M (about 95%)" in msgs[0]
+        for l_max in (2, None):
+            r, msgs = self._erased_messages(self._psu_shock_panel(5), design, l_max, n_boot)
+            assert msgs == [] and np.isfinite(r.se) and r.se > 0
+
+    def test_erased_share_flags_cohort_with_one_replicate_factor(self):
+        """Replicate twin: JK1 deleting one design unit per column. When the
+        five controls share a unit, every column scales their cells alike,
+        their recentered scores cancel inside each replicate estimate, and
+        the fit warns, also when their rows differ but each cell's
+        weight-averaged factor does not; spread over five units, it stays
+        silent."""
+        for n_ctrl_units, warns, split_rows in (
+            (1, True, False),
+            (5, False, False),
+            (1, True, True),
+        ):
+            df_ = self._psu_shock_panel(n_ctrl_units)
+            if split_rows:
+                # Two rows per cell; the controls' copies get factors
+                # +0.25 / -0.25 around the cell's own in one column, so
+                # rows differ but every cell's weighted average (what the
+                # cell's score sees) is unchanged: still erased.
+                df_ = pd.concat([df_, df_], ignore_index=True)
+            n_units = 20 + n_ctrl_units
+            unit = df_["unit"].to_numpy()
+            cols = []
+            for k in range(n_units):
+                df_[f"rep{k}"] = np.where(unit == k, 0.0, n_units / (n_units - 1))
+                cols.append(f"rep{k}")
+            if split_rows:
+                ctrl = (df_["group"] >= 100).to_numpy()
+                half = np.arange(len(df_)) < len(df_) // 2
+                df_.loc[ctrl & half, "rep0"] += 0.25
+                df_.loc[ctrl & ~half, "rep0"] -= 0.25
+            design = SurveyDesign(weights="pw", replicate_weights=cols, replicate_method="JK1")
+            r, msgs = self._erased_messages(df_, design, 2, 0)
+            assert np.isfinite(r.se) and r.se > 0
+            if warns:
+                assert len(msgs) == 1 and "cost-benefit delta" in msgs[0], msgs
+            else:
+                assert msgs == []
+
+    @pytest.mark.parametrize("design_kind", ["psu", "jk1"])
+    def test_erased_share_one_unit_check_uses_score_periods(self, design_kind):
+        """An untreated period 0 is prepended and one control's period-0 row
+        moved into an adopter's design unit. That period carries no score
+        (placebo=False), and recentering moves score only within the
+        periods that do, so the controls' score still cancels in their own
+        unit and the fit warns. Moving a control's period-3 row instead
+        splits the cohort's score for horizon 2 and delta (period 3 is
+        their outcome period) but not for horizon 1, whose score sits in
+        period 2: only horizon 1 is listed."""
+
+        def panel(moved_period):
+            base = self._psu_shock_panel(1)
+            pre = base[base["period"] == 0].copy()
+            pre["outcome"] = np.random.default_rng(9).standard_normal(len(pre))
+            df_ = pd.concat([pre, base.assign(period=base["period"] + 1)], ignore_index=True)
+            df_.loc[(df_["group"] == 100) & (df_["period"] == moved_period), "unit"] = 0
+            if design_kind == "psu":
+                return df_, SurveyDesign(weights="pw", psu="unit")
+            unit = df_["unit"].to_numpy()
+            cols = []
+            for k in range(21):
+                df_[f"rep{k}"] = np.where(unit == k, 0.0, 21 / 20)
+                cols.append(f"rep{k}")
+            return df_, SurveyDesign(weights="pw", replicate_weights=cols, replicate_method="JK1")
+
+        df_, design = panel(0)
+        for l_max, label in ((2, "cost-benefit delta (about 95%)"), (None, "DID_M (about 95%)")):
+            r, msgs = self._erased_messages(df_, design, l_max, 0)
+            assert len(msgs) == 1 and label in msgs[0], (l_max, msgs)
+            assert np.isfinite(r.se) and r.se > 0
+        df_, design = panel(3)
+        r, msgs = self._erased_messages(df_, design, 2, 0)
+        assert len(msgs) == 1 and "horizon 1 (about 95%)" in msgs[0], msgs
+        assert "horizon 2" not in msgs[0] and "cost-benefit delta" not in msgs[0]
+        assert np.isfinite(r.se) and r.se > 0
+
+    @pytest.mark.parametrize("design_kind", ["psu", "jk1"])
+    def test_erased_share_one_unit_check_ignores_realized_outcomes(self, design_kind):
+        """Five never-treated controls in five separate design units, each
+        with a constant integer outcome, and one control's unused period-0
+        row moved into an adopter's unit. Which periods carry the score is
+        read from the contrasts' coefficients, not from realized changes,
+        so the controls' zero changes do not make their cohort look erased:
+        the warning decision is the same as with outcomes shifted by one in
+        both post-periods (silent in both)."""
+        rng = np.random.default_rng(4)
+        unit_of = [g // 5 for g in range(100)] + [20 + i for i in range(5)]
+        rows = []
+        for g in range(105):
+            path = [0, 0, 1, 1] if g < 100 else [0, 0, 0, 0]
+            for t, d in enumerate(path):
+                y = float(g % 7) if g >= 100 else rng.standard_normal() + d
+                rows.append((g, t, d, y, unit_of[g]))
+        base = pd.DataFrame(rows, columns=["group", "period", "treatment", "outcome", "unit"])
+        base = base.assign(pw=1.0)
+        base.loc[(base["group"] == 100) & (base["period"] == 0), "unit"] = 0
+        shifted = base.assign(outcome=base["outcome"] + (base["period"] >= 2))
+        for df_ in (base, shifted):
+            if design_kind == "psu":
+                design = SurveyDesign(weights="pw", psu="unit")
+            else:
+                unit = df_["unit"].to_numpy()
+                cols = []
+                for k in range(25):
+                    df_[f"rep{k}"] = np.where(unit == k, 0.0, 25 / 24)
+                    cols.append(f"rep{k}")
+                design = SurveyDesign(weights="pw", replicate_weights=cols, replicate_method="JK1")
+            boots = (0, 49) if design_kind == "psu" else (0,)
+            for l_max in (2, None):
+                for n_boot in boots:
+                    r, msgs = self._erased_messages(df_, design, l_max, n_boot)
+                    assert msgs == [], (l_max, n_boot, msgs)
+                    # The warning gates on a finite, positive SE, so pin it.
+                    assert np.isfinite(r.att) and np.isfinite(r.se) and r.se > 0
+                    if l_max == 2:
+                        assert set(r.event_study_effects) >= {1, 2}
+                        for h in (1, 2):
+                            se_h = r.event_study_effects[h]["se"]
+                            assert np.isfinite(se_h) and se_h > 0
+
+    def test_erased_share_uses_effective_cell_size(self):
+        """3 groups adopting at period 1, 3 at period 3 and one never-treated
+        control over periods 0-4, every cell holding 150 rows. Adopters'
+        rows weigh 1; the control's weigh 1, 0.01, ..., a Kish effective
+        cell size of about 6.1. With that size the control carries 95% of
+        horizon 2 and 96% of delta, and both are listed on both inference
+        routes; uniform control weights (effective size 150, the same as
+        raw counts) leave horizon 2 at 42% and delta below one half."""
+        kw = dict(outcome="outcome", unit="group", time="period", treatment="treatment")
+        paths = [[0, 1, 1, 1, 1]] * 3 + [[0, 0, 0, 1, 1]] * 3 + [[0, 0, 0, 0, 0]]
+
+        def panel(w_ctrl):
+            rng = np.random.default_rng(0)
+            rows = []
+            for g, path in enumerate(paths):
+                ws = w_ctrl if g == len(paths) - 1 else [1.0] * 150
+                for t, d in enumerate(path):
+                    rows += [(g, t, d, rng.standard_normal(), w) for w in ws]
+            return pd.DataFrame(rows, columns=["group", "period", "treatment", "outcome", "pw"])
+
+        def messages(df_, l_max, n_boot=0):
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                ChaisemartinDHaultfoeuille(
+                    placebo=False, twfe_diagnostic=False, n_bootstrap=n_boot, seed=1
+                ).fit(
+                    df_,
+                    L_max=l_max,
+                    survey_design=SurveyDesign(weights="pw", psu="group"),
+                    **kw,
+                )
+            return [str(w.message) for w in caught if "removes most" in str(w.message)]
+
+        skewed = panel([1.0] + [0.01] * 149)
+        for n_boot in (0, 49):
+            msgs = messages(skewed, 2, n_boot)
+            assert len(msgs) == 1, n_boot
+            for label in ("horizon 2 (about 95%)", "cost-benefit delta (about 96%)"):
+                assert label in msgs[0], (n_boot, msgs[0])
+            msgs = messages(skewed, None, n_boot)
+            assert len(msgs) == 1 and "DID_M (about 97%)" in msgs[0], (n_boot, msgs)
+        msgs = messages(panel([1.0] * 150), 2)
+        assert len(msgs) == 1 and "horizon 1 (about 55%)" in msgs[0]
+        assert "horizon 2" not in msgs[0] and "cost-benefit delta" not in msgs[0]
+
+    @pytest.mark.parametrize("n_boot", [0, 49])
+    def test_varying_psu_delta_warning_sees_cells_whose_levels_cancel(self, n_boot):
+        """32 adopters at period 1, 8 at period 2 and 8 never-treated over
+        periods 0-3, L_max=2. A never-treated group's period-1 outcome is
+        the early cohort's horizon-1 outcome and the late cohort's reference:
+        its coefficients on that level cancel, but the survey allocator puts
+        the early horizon-1 contrast on that cell. Giving only those cells
+        their own PSUs splits the delta's score, and the warning fires."""
+        rng = np.random.default_rng(4)
+        paths = [[0, 1, 1, 1]] * 32 + [[0, 0, 1, 1]] * 8 + [[0, 0, 0, 0]] * 8
+        rows = [
+            (g, t, d, rng.standard_normal())
+            for g, path in enumerate(paths)
+            for t, d in enumerate(path)
+        ]
+        df_ = pd.DataFrame(rows, columns=["group", "period", "treatment", "outcome"])
+        df_ = df_.assign(pw=1.0, psu_v=df_["group"])
+        cell1 = (df_["group"] >= 40) & (df_["period"] == 1)
+        df_.loc[cell1, "psu_v"] = 1000 + df_.loc[cell1, "group"]
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            r = ChaisemartinDHaultfoeuille(placebo=False, n_bootstrap=n_boot, seed=1).fit(
+                df_,
+                outcome="outcome",
+                unit="group",
+                time="period",
+                treatment="treatment",
+                L_max=2,
+                survey_design=SurveyDesign(weights="pw", psu="psu_v"),
+            )
+        assert np.isfinite(r.se) and r.se > 0
+        assert len([w for w in caught if "shared baseline period" in str(w.message)]) == 1
+
+    @pytest.mark.parametrize("route", ["psu", "psu_bootstrap", "jk1"])
+    def test_delta_warning_on_baseline_only_split(self, route):
+        """10 adopters at period 1 and 10 never-treated, 3 periods, L_max=2:
+        every group's period-0 cell is the baseline of both horizons. Only
+        that cell sits apart (its own PSU, or its own JK1 factors); the
+        allocator places each whole contrast on its outcome cell, so the
+        baseline's design variance is misplaced and the warning fires."""
+        rng = np.random.default_rng(4)
+        paths = [[0, 1, 1]] * 10 + [[0, 0, 0]] * 10
+        rows = [
+            (g, t, d, rng.standard_normal() + 0.25 * d)
+            for g, path in enumerate(paths)
+            for t, d in enumerate(path)
+        ]
+        df_ = pd.DataFrame(rows, columns=["group", "period", "treatment", "outcome"])
+        df_ = df_.assign(pw=1.0)
+        base_cell = (df_["period"] == 0).to_numpy()
+        n_boot = 49 if route == "psu_bootstrap" else 0
+        if route == "jk1":
+            R = 6
+            frng = np.random.default_rng(1)
+            # Group-constant factors, with the baseline rows drawn apart.
+            factors = frng.uniform(0.5, 1.5, (20, R))[df_["group"].to_numpy()]
+            factors[base_cell] = frng.uniform(0.5, 1.5, (base_cell.sum(), R))
+            for r in range(R):
+                df_[f"rep{r}"] = factors[:, r]
+            design = SurveyDesign(
+                weights="pw",
+                replicate_weights=[f"rep{r}" for r in range(R)],
+                replicate_method="JK1",
+            )
+        else:
+            df_["psu_v"] = np.where(base_cell, 1000 + df_["group"], df_["group"])
+            design = SurveyDesign(weights="pw", psu="psu_v")
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            r = ChaisemartinDHaultfoeuille(placebo=False, n_bootstrap=n_boot, seed=1).fit(
+                df_,
+                outcome="outcome",
+                unit="group",
+                time="period",
+                treatment="treatment",
+                L_max=2,
+                survey_design=design,
+            )
+        assert np.isfinite(r.se) and r.se > 0
+        assert len([w for w in caught if "shared baseline period" in str(w.message)]) == 1
+
+    @pytest.mark.parametrize("route", ["psu", "psu_bootstrap", "jk1"])
+    def test_delta_warning_on_cells_reached_by_recentering(self, route):
+        """trends_nonparam: set A adopts at period 1 and set B at period 3,
+        each with its own never-treated controls (L_max=2). Set B's controls
+        never use periods 0-1 in a contrast, but they share a variance
+        cohort with set A's controls, whose contrasts do, so recentering
+        puts score mass on those cells. Splitting only those cells warns."""
+        rng = np.random.default_rng(5)
+        paths = [[0, 1, 1, 1, 1]] * 10 + [[0] * 5] * 10 + [[0, 0, 0, 1, 1]] * 10 + [[0] * 5] * 10
+        rows = [
+            (g, t, d, int(g >= 20), rng.standard_normal() + 0.25 * d)
+            for g, path in enumerate(paths)
+            for t, d in enumerate(path)
+        ]
+        df_ = pd.DataFrame(rows, columns=["group", "period", "treatment", "set", "outcome"])
+        df_ = df_.assign(pw=1.0)
+        split = ((df_["group"] >= 30) & (df_["period"] <= 1)).to_numpy()
+        n_boot = 49 if route == "psu_bootstrap" else 0
+        if route == "jk1":
+            R = 6
+            frng = np.random.default_rng(1)
+            factors = frng.uniform(0.5, 1.5, (40, R))[df_["group"].to_numpy()]
+            factors[split] = frng.uniform(0.5, 1.5, (split.sum(), R))
+            for r in range(R):
+                df_[f"rep{r}"] = factors[:, r]
+            design = SurveyDesign(
+                weights="pw",
+                replicate_weights=[f"rep{r}" for r in range(R)],
+                replicate_method="JK1",
+            )
+        else:
+            df_["psu_v"] = np.where(split, 1000 + df_["group"], df_["group"])
+            design = SurveyDesign(weights="pw", psu="psu_v")
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            r = ChaisemartinDHaultfoeuille(placebo=False, n_bootstrap=n_boot, seed=1).fit(
+                df_,
+                outcome="outcome",
+                unit="group",
+                time="period",
+                treatment="treatment",
+                L_max=2,
+                trends_nonparam="set",
+                survey_design=design,
+            )
+        assert np.isfinite(r.se) and r.se > 0
+        assert len([w for w in caught if "shared baseline period" in str(w.message)]) == 1
+
+    @pytest.mark.parametrize("route", ["psu", "psu_bootstrap", "jk1"])
+    def test_delta_warning_silent_when_every_contrast_stays_in_one_psu(self, route):
+        """trends_nonparam, set A adopting at period 1 and set B at period 4
+        over six periods (L_max=2); every group's rows in periods 0-2 sit in
+        one PSU (or share one JK1 factor) and periods 3-5 in another. Every
+        contrast, cohort peers' included, has both endpoints in one block,
+        so the allocation loses nothing and the warning stays silent."""
+        rng = np.random.default_rng(6)
+        paths = (
+            [[0, 1, 1, 1, 1, 1]] * 10 + [[0] * 6] * 10 + [[0, 0, 0, 0, 1, 1]] * 10 + [[0] * 6] * 10
+        )
+        rows = [
+            (g, t, d, int(g >= 20), rng.standard_normal() + 0.25 * d)
+            for g, path in enumerate(paths)
+            for t, d in enumerate(path)
+        ]
+        df_ = pd.DataFrame(rows, columns=["group", "period", "treatment", "set", "outcome"])
+        df_ = df_.assign(pw=1.0)
+        late = (df_["period"] >= 3).to_numpy()
+        n_boot = 49 if route == "psu_bootstrap" else 0
+        if route == "jk1":
+            R = 6
+            frng = np.random.default_rng(1)
+            early_f = frng.uniform(0.5, 1.5, (40, R))
+            late_f = frng.uniform(0.5, 1.5, (40, R))
+            g_arr = df_["group"].to_numpy()
+            factors = np.where(late[:, None], late_f[g_arr], early_f[g_arr])
+            for r in range(R):
+                df_[f"rep{r}"] = factors[:, r]
+            design = SurveyDesign(
+                weights="pw",
+                replicate_weights=[f"rep{r}" for r in range(R)],
+                replicate_method="JK1",
+            )
+        else:
+            df_["psu_v"] = df_["group"] * 2 + late
+            design = SurveyDesign(weights="pw", psu="psu_v")
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            r = ChaisemartinDHaultfoeuille(placebo=False, n_bootstrap=n_boot, seed=1).fit(
+                df_,
+                outcome="outcome",
+                unit="group",
+                time="period",
+                treatment="treatment",
+                L_max=2,
+                trends_nonparam="set",
+                survey_design=design,
+            )
+        assert np.isfinite(r.se) and r.se > 0
+        assert not any("shared baseline period" in str(w.message) for w in caught)
+
+    @pytest.mark.parametrize("shift,warns", [("balanced", False), ("unbalanced", True)])
+    def test_delta_warning_compares_cell_factor_not_rows(self, shift, warns):
+        """JK1; 10 adopters at period 1 and 10 never-treated, 3 periods,
+        L_max=2, two rows per cell weighted 1 and 3. The allocator spreads a
+        cell's score over its rows by weight, so only each cell's
+        weight-averaged replicate factor matters. "balanced" scales the
+        baseline rows' factors by 1.3 and 0.9 (1.3 * 1 + 0.9 * 3 == 4), which
+        leaves that average unchanged, and the warning stays silent;
+        "unbalanced" scales both by 1.3 and warns."""
+        rng = np.random.default_rng(7)
+        paths = [[0, 1, 1]] * 10 + [[0, 0, 0]] * 10
+        rows = [
+            (g, t, d, pw, rng.standard_normal() + 0.25 * d)
+            for g, path in enumerate(paths)
+            for t, d in enumerate(path)
+            for pw in (1.0, 3.0)
+        ]
+        df_ = pd.DataFrame(rows, columns=["group", "period", "treatment", "pw", "outcome"])
+        base = (df_["period"] == 0).to_numpy()
+        light = (df_["pw"] == 1.0).to_numpy()
+        R = 6
+        factors = np.random.default_rng(1).uniform(0.5, 1.5, (20, R))[df_["group"].to_numpy()]
+        lo, hi = (1.3, 0.9) if shift == "balanced" else (1.3, 1.3)
+        factors[base & light] *= lo
+        factors[base & ~light] *= hi
+        for r in range(R):
+            df_[f"rep{r}"] = factors[:, r] * df_["pw"]
+        design = SurveyDesign(
+            weights="pw",
+            replicate_weights=[f"rep{r}" for r in range(R)],
+            replicate_method="JK1",
+        )
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            r = ChaisemartinDHaultfoeuille(placebo=False, seed=1).fit(
+                df_,
+                outcome="outcome",
+                unit="group",
+                time="period",
+                treatment="treatment",
+                L_max=2,
+                survey_design=design,
+            )
+        assert np.isfinite(r.se) and r.se > 0
+        n_warn = len([w for w in caught if "shared baseline period" in str(w.message)])
+        assert n_warn == (1 if warns else 0)
+
+    @pytest.mark.parametrize(
+        "design_kw,warns",
+        [
+            ({"replicate_method": "JK1", "replicate_rscales": [1.0] * 5 + [0.0]}, False),
+            ({"replicate_method": "JK1", "replicate_rscales": [1.0] * 6}, True),
+            ({"replicate_method": "JK1", "replicate_rscales": [0.0] * 6}, False),
+            # JKn with mse: the sixth column is alone in its replicate
+            # stratum, so its factor (n_h - 1) / n_h is zero.
+            (
+                {"replicate_method": "JKn", "replicate_strata": [0] * 5 + [1], "mse": True},
+                False,
+            ),
+            # Default mse=False centers on the positive-scale columns only,
+            # so the singleton stratum's column stays out of the center too.
+            ({"replicate_method": "JKn", "replicate_strata": [0] * 5 + [1]}, False),
+            (
+                {"replicate_method": "JKn", "replicate_strata": [0] * 4 + [1, 1], "mse": True},
+                True,
+            ),
+            # Extreme but positive scales: membership must not depend on
+            # their product (1e-200 * 1e-125 underflows to zero).
+            (
+                {
+                    "replicate_method": "JK1",
+                    "replicate_scale": 1e-200,
+                    "replicate_rscales": [1.0] * 5 + [1e-125],
+                },
+                True,
+            ),
+            (
+                {
+                    "replicate_method": "JKn",
+                    "replicate_strata": [0] * 4 + [1, 1],
+                    "replicate_scale": 1e308,
+                },
+                True,
+            ),
+        ],
+    )
+    def test_delta_warning_ignores_zero_scaled_replicate(self, design_kw, warns):
+        """JK1 / JKn with six replicate columns; the only split (the
+        baseline factors scaled by 1.3) is in the sixth column. A column
+        with zero scale that does not enter the center (explicit zero
+        rscale, or a singleton JKn stratum under mse) adds nothing to the
+        variance, so the warning stays silent; a scaled column warns."""
+        rng = np.random.default_rng(7)
+        paths = [[0, 1, 1]] * 10 + [[0, 0, 0]] * 10
+        rows = [
+            (g, t, d, rng.standard_normal() + 0.25 * d)
+            for g, path in enumerate(paths)
+            for t, d in enumerate(path)
+        ]
+        df_ = pd.DataFrame(rows, columns=["group", "period", "treatment", "outcome"])
+        df_ = df_.assign(pw=1.0)
+        R = 6
+        factors = np.random.default_rng(1).uniform(0.5, 1.5, (20, R))[df_["group"].to_numpy()]
+        factors[(df_["period"] == 0).to_numpy(), R - 1] *= 1.3
+        for r in range(R):
+            df_[f"rep{r}"] = factors[:, r]
+        design = SurveyDesign(
+            weights="pw", replicate_weights=[f"rep{r}" for r in range(R)], **design_kw
+        )
+        # A huge scale must not overflow in the column selection.
+        with warnings.catch_warnings(record=True) as caught, np.errstate(over="raise"):
+            warnings.simplefilter("always")
+            r = ChaisemartinDHaultfoeuille(placebo=False, seed=1).fit(
+                df_,
+                outcome="outcome",
+                unit="group",
+                time="period",
+                treatment="treatment",
+                L_max=2,
+                survey_design=design,
+            )
+        assert np.isfinite(r.att)
+        if design_kw.get("replicate_rscales") == [0.0] * 6:
+            # Every scale zero: no variance, so no inference.
+            assert_nan_inference(
+                {"se": r.se, "t_stat": r.t_stat, "p_value": r.p_value, "conf_int": r.conf_int}
+            )
+        else:
+            assert np.isfinite(r.se) and r.se > 0
+        n_warn = len([w for w in caught if "shared baseline period" in str(w.message)])
+        assert n_warn == (1 if warns else 0)
+
+    def test_delta_se_jkn_implicit_scales_match_explicit(self):
+        """Default JKn (mse=False) with a single-column replicate stratum:
+        that column's factor (n_h - 1) / n_h is zero, so it stays out of the
+        centering mean and the delta SE equals the one from the equivalent
+        explicit replicate_rscales."""
+        rng = np.random.default_rng(5)
+        paths = [[0, 1, 1]] * 4 + [[0, 0, 0]] * 4
+        rows = [
+            (g, t, d, rng.standard_normal() + 0.3 * d)
+            for g, path in enumerate(paths)
+            for t, d in enumerate(path)
+        ]
+        df_ = pd.DataFrame(rows, columns=["group", "period", "treatment", "outcome"])
+        df_ = df_.assign(pw=1.0)
+        factors = np.random.default_rng(3).uniform(0.5, 1.5, (8, 5))[df_["group"].to_numpy()]
+        for r in range(5):
+            df_[f"rep{r}"] = factors[:, r]
+        ses = []
+        for extra in ({}, {"replicate_rscales": [0.75] * 4 + [0.0]}):
+            design = SurveyDesign(
+                weights="pw",
+                replicate_weights=[f"rep{r}" for r in range(5)],
+                replicate_method="JKn",
+                replicate_strata=[0, 0, 0, 0, 1],
+                **extra,
+            )
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                r = ChaisemartinDHaultfoeuille(placebo=False).fit(
+                    df_,
+                    outcome="outcome",
+                    unit="group",
+                    time="period",
+                    treatment="treatment",
+                    L_max=2,
+                    survey_design=design,
+                )
+            assert np.isfinite(r.se) and r.se > 0
+            ses.append(r.se)
+        assert ses[0] == pytest.approx(ses[1], rel=1e-12)
+
+    def test_erased_share_ignores_caller_column_names(self):
+        """The effective cell sizes come from a private frame: naming the
+        treatment column ``_w2_`` or the unit column ``n_eff_gt`` changes
+        neither the estimates nor the erased-variance warning."""
+        rng = np.random.default_rng(0)
+        rows = [
+            (g, t, int(g < 100 and t >= 1), rng.standard_normal())
+            for g in range(101)
+            for t in range(3)
+        ]
+        base = pd.DataFrame(rows, columns=["group", "period", "treatment", "outcome"])
+        base = base.assign(pw=np.where(base["period"] == 2, 1.5, 0.75))
+
+        def fit(df_, unit, treatment):
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                r = ChaisemartinDHaultfoeuille(placebo=False, twfe_diagnostic=False).fit(
+                    df_,
+                    outcome="outcome",
+                    unit=unit,
+                    time="period",
+                    treatment=treatment,
+                    L_max=2,
+                    survey_design=SurveyDesign(weights="pw"),
+                )
+            msgs = [str(w.message) for w in caught if "removes most" in str(w.message)]
+            return (r.att, r.se), msgs
+
+        ref, ref_msgs = fit(base, "group", "treatment")
+        renamed, msgs = fit(
+            base.rename(columns={"group": "n_eff_gt", "treatment": "_w2_"}), "n_eff_gt", "_w2_"
+        )
+        assert renamed == ref
+        assert len(ref_msgs) == 1 and msgs == ref_msgs
+
+    def test_delta_variance_uses_cell_scores_when_group_totals_cancel(self):
+        """Horizons that cancel within each group's total but not within
+        its cells: under PSUs that split groups the cell allocator weights
+        the cells by their own PSUs, so delta gets a finite SE (it was NaN
+        when the zero check used the group totals). With PSU = group the
+        cells telescope back to zero, so the variance is not identified and
+        the fit warns."""
+        rows = []
+        for i, u in enumerate([-2.0, -1.0, 0.0, 1.0, 2.0]):
+            rows += [(i, 1, 0, 0.0), (i, 2, 1, 2 + u), (i, 3, 1, 3 - u)]
+            rows += [(10 + i, 1, 0, 0.0), (10 + i, 2, 0, u), (10 + i, 3, 0, -u)]
+        df_ = pd.DataFrame(rows, columns=["group", "period", "treatment", "outcome"])
+        df_ = df_.assign(pw=1.0, psu_v=df_["group"] * 10 + df_["period"] % 2)
+        kw = dict(outcome="outcome", unit="group", time="period", treatment="treatment", L_max=2)
+
+        def fit(design):
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                r = ChaisemartinDHaultfoeuille(placebo=False).fit(df_, survey_design=design, **kw)
+            return r, [str(w.message) for w in caught if "cancel" in str(w.message)]
+
+        split, msgs = fit(SurveyDesign(weights="pw", psu="psu_v"))
+        assert split.att == pytest.approx(2.5)
+        assert msgs == []
+        assert all(np.isfinite(e["se"]) for e in split.event_study_effects.values())
+        # Binder variance of the explicitly combined cell scores, computed
+        # outside the library (one observation per cell, unit weights).
+        assert split.se == pytest.approx(0.648886, rel=1e-5)
+        whole, msgs = fit(SurveyDesign(weights="pw", psu="group"))
+        assert np.isnan(whole.se) and len(msgs) == 1
+
+        # The same cancelling panel under JK1 factors that vary within
+        # groups: the replicate route also reads the cell scores. Capture
+        # the observation-level scores each variance call receives.
+        import diff_diff.survey as survey_mod
+
+        captured = []
+        orig_tsl = survey_mod.compute_survey_if_variance
+        orig_rep = survey_mod.compute_replicate_if_variance
+
+        def tsl(psi, resolved):
+            var = orig_tsl(psi, resolved)
+            captured.append(("tsl", np.array(psi), np.sqrt(var)))
+            return var
+
+        def rep(psi, resolved):
+            var, n_valid = orig_rep(psi, resolved)
+            captured.append(("rep", np.array(psi), np.sqrt(var)))
+            return var, n_valid
+
+        R = 6
+        rng = np.random.default_rng(5)
+        rep_df = df_.copy()
+        factors = rng.uniform(0.5, 1.5, size=(len(rep_df), R))
+        for r in range(R):
+            rep_df[f"rep{r}"] = factors[:, r]
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(survey_mod, "compute_survey_if_variance", tsl)
+            mp.setattr(survey_mod, "compute_replicate_if_variance", rep)
+            split_again, _ = fit(SurveyDesign(weights="pw", psu="psu_v"))
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                jk = ChaisemartinDHaultfoeuille(placebo=False).fit(
+                    rep_df,
+                    survey_design=SurveyDesign(
+                        weights="pw",
+                        replicate_weights=[f"rep{r}" for r in range(R)],
+                        replicate_method="JK1",
+                    ),
+                    **kw,
+                )
+        assert split_again.se == split.se
+        assert not any("cancel" in str(w.message) for w in caught)
+        # The delta's call on each route is the one returning its SE. Both
+        # routes receive the same cell scores, non-zero per row yet summing
+        # to zero within every group.
+        psi_tsl = [p for kind, p, se in captured if kind == "tsl" and se == split.se]
+        psi_rep = [p for kind, p, se in captured if kind == "rep" and se == jk.se]
+        assert len(psi_tsl) == 1 and len(psi_rep) == 1
+        psi_tsl, psi_rep = psi_tsl[0], psi_rep[0]
+        np.testing.assert_allclose(psi_rep, psi_tsl, rtol=1e-12, atol=1e-15)
+        assert np.abs(psi_rep).max() > 0.01
+        group_sums = pd.Series(psi_rep).groupby(rep_df["group"].to_numpy()).sum()
+        assert np.abs(group_sums.to_numpy()).max() < 1e-12
+        # Hand-derived scores: delta = 2.5 with Lemma 4 weights 5/10, so each
+        # horizon enters with w_l / N_l = 0.1. A joiner with shift u has
+        # centered horizon scores u (period 2) and -u (period 3); its
+        # control has the opposite. Per row, (period 1, 2, 3):
+        # joiner (0, u/10, -u/10), control (0, -u/10, u/10).
+        u_of = {i: u for i, u in enumerate([-2.0, -1.0, 0.0, 1.0, 2.0])}
+        u_of.update({10 + i: -u for i, u in enumerate([-2.0, -1.0, 0.0, 1.0, 2.0])})
+        sign = {1: 0.0, 2: 1.0, 3: -1.0}
+        expected_psi = np.array(
+            [u_of[g] / 10 * sign[t] for g, t in zip(rep_df["group"], rep_df["period"])]
+        )
+        np.testing.assert_allclose(psi_rep, expected_psi, rtol=1e-10, atol=1e-12)
+        # Explicit JK1 variance from the hand-derived scores: replicate
+        # contrasts (unit full-sample weights, so the factors are the
+        # columns), centered at their mean, scaled by (R - 1) / R.
+        theta = factors.T @ expected_psi
+        expected = np.sqrt((R - 1) / R * np.sum((theta - theta.mean()) ** 2))
+        assert jk.se == pytest.approx(expected, rel=1e-10)
+
+    def test_fpc_with_bootstrap_warns(self, base_data):
+        """The multiplier bootstrap does not apply the finite-population
+        correction, so a design with fpc and n_bootstrap > 0 warns; the
+        analytical route (which applies it) and fpc-free designs do not."""
+        n_psu = base_data["group"].nunique()
+        df_ = base_data.assign(pw=1.0, fpc=float(2 * n_psu))
+        kw = dict(outcome="outcome", unit="group", time="period", treatment="treatment")
+        msg = "finite-population correction"
+
+        def msgs(design, n_boot):
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                ChaisemartinDHaultfoeuille(n_bootstrap=n_boot, seed=1, placebo=False).fit(
+                    df_, survey_design=design, L_max=2, **kw
+                )
+            return [str(w.message) for w in caught if msg in str(w.message)]
+
+        with_fpc = SurveyDesign(weights="pw", psu="group", fpc="fpc")
+        assert len(msgs(with_fpc, 49)) == 1
+        assert msgs(with_fpc, 0) == []
+        assert msgs(SurveyDesign(weights="pw", psu="group"), 49) == []
+
+    def test_census_zero_variance_is_not_reported_as_cancellation(self, base_data):
+        """A census (fpc equal to the PSU count) zeroes every analytical
+        variance through the finite-population correction, with nonzero
+        scores: the horizon SEs are 0, the delta's inference is NaN, and
+        the score-cancellation warning does not fire (it once said the
+        horizons' scores cancelled)."""
+        n_psu = base_data["group"].nunique()
+        df_ = base_data.assign(pw=1.0, fpc=float(n_psu))
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            r = ChaisemartinDHaultfoeuille(placebo=False).fit(
+                df_,
+                outcome="outcome",
+                unit="group",
+                time="period",
+                treatment="treatment",
+                L_max=2,
+                survey_design=SurveyDesign(weights="pw", psu="group", fpc="fpc"),
+            )
+        assert all(r.event_study_effects[h]["se"] == 0.0 for h in (1, 2))
+        assert np.isfinite(r.att)
+        assert_nan_inference(dict(se=r.se, t_stat=r.t_stat, p_value=r.p_value, conf_int=r.conf_int))
+        assert not any("scores cancel" in str(w.message) for w in caught)
+
+    def test_zero_se_horizon_does_not_disable_delta_cancellation_check(self):
+        """Horizons 1 and 2 cancel and horizon 3 sums to zero within every
+        PSU (its SE is exactly 0): the delta's SE is rounding residue, so
+        the fit warns and every delta inference field is NaN (it once
+        reported SE ~5e-17 and p ~1e-83)."""
+        rows = []
+        for i, u in enumerate([0.0, 1.0, 2.0, 3.0, 4.0, 6.0]):
+            v = -1.0 if i % 2 == 0 else 1.0
+            rows += [(i, 1, 0, 0.0), (i, 2, 1, 2 + u), (i, 3, 1, 3 - u), (i, 4, 1, 5 + v)]
+            rows += [(10 + i, 1, 0, 0.0), (10 + i, 2, 0, u), (10 + i, 3, 0, -u), (10 + i, 4, 0, v)]
+        df_ = pd.DataFrame(rows, columns=["group", "period", "treatment", "outcome"])
+        df_ = df_.assign(pw=1.0, psu=df_["group"] // 2)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            r = ChaisemartinDHaultfoeuille(placebo=False).fit(
+                df_,
+                outcome="outcome",
+                unit="group",
+                time="period",
+                treatment="treatment",
+                L_max=3,
+                survey_design=SurveyDesign(weights="pw", psu="psu"),
+            )
+        h_se = [r.event_study_effects[h]["se"] for h in (1, 2, 3)]
+        assert h_se[0] > 0 and h_se[1] > 0 and h_se[2] == 0.0
+        assert r.att == pytest.approx(10 / 3)
+        assert_nan_inference(dict(se=r.se, t_stat=r.t_stat, p_value=r.p_value, conf_int=r.conf_int))
+        assert (
+            sum("combined influence function is zero up to" in str(w.message) for w in caught) == 1
+        )
 
 
 # ── Test: Survey + controls (DID^X) ─────────────────────────────────
@@ -1144,9 +2044,12 @@ class TestSurveyWithinGroupValidation:
         df_ = base_data.copy()
         df_["pw"] = 1.0
         df_["stratum"] = 0
-        # PSU varies within each group (alternates by period). Still
-        # constant within each (g, t) cell because one obs per cell.
-        df_["psu"] = df_["period"] % 2
+        # PSU varies within each group (alternates by period, within five
+        # group blocks). Still constant within each (g, t) cell because one
+        # obs per cell. (PSU = period parity alone would make every PSU a
+        # union of whole periods; cohort centering zeroes each period's
+        # column, so that design has zero variance.)
+        df_["psu"] = (df_["group"] % 5) * 2 + df_["period"] % 2
         sd = SurveyDesign(weights="pw", strata="stratum", psu="psu")
         result = ChaisemartinDHaultfoeuille(seed=1).fit(
             df_,

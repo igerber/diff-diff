@@ -391,6 +391,18 @@ extract_dcdh_multi <- function(res, n_effects, n_placebos = 0) {
     )
   }
 
+  # Cost-benefit delta (R's Av_tot_eff); NA when R reports none (e.g.
+  # trends_lin fits, which no parity test reads it from).
+  ate <- res$results$ATE
+  if (!is.null(ate) && nrow(ate) >= 1) {
+    out$av_tot_eff <- list(
+      estimate = as.numeric(ate[1, "Estimate"]),
+      se = as.numeric(ate[1, "SE"])
+    )
+  } else {
+    out$av_tot_eff <- list(estimate = NA_real_, se = NA_real_)
+  }
+
   placebos <- res$results$Placebos
   if (!is.null(placebos) && n_placebos > 0) {
     for (i in seq_len(min(n_placebos, nrow(placebos)))) {
@@ -468,6 +480,50 @@ scenarios$joiners_only_long_multi_horizon <- list(
                 seed = 109, effects = 5, placebo = 5, ci_level = 95),
   results = extract_dcdh_multi(res9, n_effects = 5, n_placebos = 5)
 )
+
+# Scenario 9b: joiners_only non-binary sustained doses (L_max=3). Inline
+# DGP: 80 switchers adopt once at F in {3..6} a sustained dose in {1,2,3};
+# 40 never-treated controls. Pins the cost-benefit delta (Equation 17) on
+# increments other than 1, where its weights no longer sum to 1.
+cat("  Scenario 9b: joiners_only_non_binary_multi_horizon\n")
+{
+  set.seed(131L)
+  n_g9b <- 120L
+  n_t9b <- 8L
+  F9b <- c(sample(3:6, 80L, replace = TRUE), rep(NA_integer_, 40L))
+  dose9b <- c(sample(1:3, 80L, replace = TRUE), rep(0L, 40L))
+  alpha9b <- rnorm(n_g9b)
+  rows9b <- vector("list", n_g9b)
+  for (g in seq_len(n_g9b)) {
+    tt <- seq_len(n_t9b)
+    if (is.na(F9b[g])) {
+      d_g <- rep(0L, n_t9b)
+      elapsed <- rep(0, n_t9b)
+    } else {
+      d_g <- ifelse(tt >= F9b[g], dose9b[g], 0L)
+      elapsed <- pmax(tt - F9b[g], 0)
+    }
+    y_g <- alpha9b[g] + 0.3 * tt + 0.8 * d_g * (1 + 0.2 * elapsed) + rnorm(n_t9b)
+    rows9b[[g]] <- data.frame(group = g - 1L, period = tt, treatment = d_g, outcome = y_g)
+  }
+  d9b <- do.call(rbind, rows9b)
+  res9b <- did_multiplegt_dyn(
+    df = d9b, outcome = "outcome", group = "group", time = "period",
+    treatment = "treatment", effects = 3, ci_level = 95
+  )
+  scenarios$joiners_only_non_binary_multi_horizon <- list(
+    data = list(
+      group = as.numeric(d9b$group),
+      period = as.numeric(d9b$period),
+      treatment = as.numeric(d9b$treatment),
+      outcome = as.numeric(d9b$outcome)
+    ),
+    params = list(pattern = "joiners_only_non_binary", n_groups = n_g9b,
+                  n_periods = n_t9b, seed = 131L, effects = 3, placebo = 0,
+                  ci_level = 95),
+    results = extract_dcdh_multi(res9b, n_effects = 3)
+  )
+}
 
 # ---------------------------------------------------------------------------
 # Phase 3: Covariate and linear-trends scenarios
