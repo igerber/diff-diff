@@ -24,7 +24,11 @@ from diff_diff.bootstrap_utils import (
     compute_effect_bootstrap_stats,
     generate_bootstrap_weights_batch,
 )
-from diff_diff.continuous_did_aggregation import _ContinuousDiDAggregationMixin
+from diff_diff.continuous_did_aggregation import (
+    _ContinuousDiDAggregationMixin,
+    _domain_unit_design,
+    _pad_to_design,
+)
 from diff_diff.continuous_did_bspline import (
     SATURATED_TOL,
     bspline_derivative_design_matrix,
@@ -195,6 +199,7 @@ def _build_continuous_aggregation_kit(
     has_post_cells: bool,
     survey_df: Optional[int],
     survey_metadata: Optional[Any],
+    design_unit_rows: Optional[np.ndarray] = None,
 ) -> AggregationKit:
     """Build the post-fit aggregation kit for ContinuousDiD (row M-025).
 
@@ -247,6 +252,13 @@ def _build_continuous_aggregation_kit(
         # this carries the (n_obs x R) replicate matrix - documented in
         # the REGISTRY memory contract).
         "resolved_survey": None if is_bootstrap else resolved_survey,
+        # Unit rows of ``resolved_survey`` for the variance collapse - the
+        # fit's matched (design, rows) pair; with dropped zero-dose units on
+        # a TSL design the rows include them, appended at zero weight
+        # (REGISTRY ContinuousDiD Note #13). Read with .get by the recompute:
+        # kits pickled before the key existed collapse at
+        # unit_first_panel_row, matching the design they stored.
+        "design_unit_rows": None if is_bootstrap else design_unit_rows,
         "has_post_cells": has_post_cells,
         "survey_df": survey_df,
         "n_bootstrap": estimator.n_bootstrap,
@@ -484,7 +496,11 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         survey_design : SurveyDesign, optional
             Survey design specification for design-based inference.
             Supports weighted estimation and Taylor series linearization
-            variance with strata, PSU, and FPC.
+            variance with strata, PSU, and FPC. Treated units with zero dose
+            are dropped from estimation but kept in the variance design at
+            zero weight, so strata, PSU counts, FPC and the survey degrees of
+            freedom come from the full design (for replicate-weight designs
+            this equals using the retained units' design).
 
         covariates : list of str, optional
             Column names of covariates for **conditional** parallel trends
@@ -842,21 +858,46 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 )
             lowest_dose = d_L
 
-        # Re-resolve survey design on the filtered rows if rows were dropped
-        # (survey arrays must align with df, not the original data). Resolve
-        # from PRISTINE ``data`` rows, not the mutated working frame: the
-        # unfiltered path resolves from ``data``, and df's role-column
-        # coercions (never-treated dose zeroing, first_treat inf->0,
-        # to_numeric) must not leak into a design whose column aliases a
-        # mutated role column — resolving on df previously zero-weighted
-        # every never-treated unit when ``weights == dose``. The dose filter
-        # drops whole units and preserves row order, so the pristine
-        # unit-mask selection is row-for-row identical to df.
+        # Zero-dose drop under a survey design (REGISTRY ContinuousDiD Note
+        # #13): estimation runs on the retained units, but variance keeps the
+        # FULL design with the dropped units at zero weight and zero influence
+        # (domain estimation, REGISTRY *Subpopulation Analysis*).
+        #
+        # - The estimation weights come from a resolve on the retained rows,
+        #   exactly as before, so point estimates are unchanged. Resolve from
+        #   PRISTINE ``data`` rows, not the mutated working frame: df's
+        #   role-column coercions (never-treated dose zeroing, first_treat
+        #   inf->0, to_numeric) must not leak into a design whose column
+        #   aliases a mutated role column. The dose filter drops whole units
+        #   and preserves row order, so the pristine unit-mask selection is
+        #   row-for-row identical to df. Its warnings are silenced: the
+        #   full-data resolve above already reported on the user's design, and
+        #   singleton-stratum warnings about the retained-row design would be
+        #   false where that design no longer drives variance.
+        # - ``_design_rows`` (built after precompute) holds one panel row of
+        #   ``resolved_survey`` per unit for the unit-level variance design;
+        #   the two are always a matched pair.
+        _dropped_first_rows: Optional[np.ndarray] = None
+        _kept_row_mask: Optional[np.ndarray] = None
         if resolved_survey is not None and len(df) < len(data):
             _kept_row_mask = data[unit].isin(set(df[unit].unique())).to_numpy()
-            resolved_survey, survey_weights, survey_weight_type, survey_metadata = (
-                _resolve_survey_for_fit(survey_design, data[_kept_row_mask], "analytical")
-            )
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                resolved_kept, survey_weights, _, _ = _resolve_survey_for_fit(
+                    survey_design, data[_kept_row_mask], "analytical"
+                )
+            if resolved_kept is not None and resolved_kept.uses_replicate_variance:
+                # Replicate designs: the retained-row design is already the
+                # domain answer (dropped units would carry zero influence and
+                # zero replicate weights, changing no replicate estimate and
+                # adding no rank to the df), and keeping it avoids padding,
+                # which would change np.sum's grouping at rounding level.
+                resolved_survey = resolved_kept
+                _kept_row_mask = None
+            else:
+                _unit_codes = data[unit].to_numpy()
+                _first_pos = pd.Series(np.arange(len(data))).groupby(_unit_codes).first()
+                _dropped_first_rows = _first_pos.reindex(list(drop_units)).to_numpy(dtype=np.int64)
 
         # 2. Precompute structures
         precomp = self._precompute_structures(
@@ -992,12 +1033,32 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         # control-variance rule and the analytical/bootstrap helpers (they
         # previously rebuilt it - on replicate designs that copied the
         # unit-by-replicate matrix twice).
+        #
+        # ``_design_rows`` index ``resolved_survey``: with dropped zero-dose
+        # units (TSL / bootstrap designs) that is the full-data design, the
+        # retained units' rows mapped from df to data positions and the
+        # dropped units' rows appended (zero weight, zero influence); otherwise
+        # it is the precompute collapse. Retained units keep positions
+        # 0..n_units-1 either way.
         _unit_resolved_shared = None
+        _design_rows: Optional[np.ndarray] = None
         if resolved_survey is not None:
-            _unit_resolved_shared = resolved_survey.subset_to_units_by_row_idx(
-                precomp["unit_first_panel_row"],
-                unit_weights=precomp.get("unit_survey_weights"),
-            )
+            if _kept_row_mask is not None and _dropped_first_rows is not None:
+                _design_rows = np.concatenate(
+                    [
+                        np.flatnonzero(_kept_row_mask)[precomp["unit_first_panel_row"]],
+                        _dropped_first_rows,
+                    ]
+                )
+                _unit_resolved_shared = _domain_unit_design(
+                    resolved_survey, _design_rows, precomp["n_units"]
+                )
+            else:
+                _design_rows = np.asarray(precomp["unit_first_panel_row"])
+                _unit_resolved_shared = resolved_survey.subset_to_units_by_row_idx(
+                    _design_rows,
+                    unit_weights=precomp.get("unit_survey_weights"),
+                )
         precomp["control_design"] = _control_design_info(_unit_resolved_shared)
 
         # 3. Iterate over (g,t) cells
@@ -1454,6 +1515,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             has_post_cells=len(post_gt) > 0,
             survey_df=_survey_df,
             survey_metadata=survey_metadata,
+            design_unit_rows=_design_rows,
         )
         return results
 
@@ -2373,20 +2435,13 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             # side), so they go to the IF-variance helpers as-is: weighting
             # them again would square the weights.
             #
-            # The resolved_survey has panel-level arrays (n_obs = n_units * n_periods),
-            # but influence functions are unit-level (n_units). Build a unit-level
-            # ResolvedSurveyDesign by subsetting to one obs per unit.
-            # Reuse the fit-level collapse when supplied (avoids copying
-            # the unit-by-replicate matrix a second time on replicate
-            # designs); construction is byte-identical.
-            unit_resolved = (
-                pre_unit_resolved
-                if pre_unit_resolved is not None
-                else resolved_survey.subset_to_units_by_row_idx(
-                    precomp["unit_first_panel_row"],
-                    unit_weights=precomp.get("unit_survey_weights"),
-                )
-            )
+            # The influence functions are unit-level, so the variance uses the
+            # unit-level design fit() built once (``pre_unit_resolved``). It is
+            # required: with dropped zero-dose units it is the full design
+            # (dropped units appended at zero weight, REGISTRY ContinuousDiD
+            # Note #13), which a collapse at unit_first_panel_row cannot rebuild.
+            assert pre_unit_resolved is not None
+            unit_resolved = pre_unit_resolved
 
             if unit_resolved.uses_replicate_variance:
                 # Replicate-weight variance on the once-weighted IFs
@@ -2423,7 +2478,11 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             else:
                 # Taylor linearization: stratified-PSU variance of the IFs.
                 def _tsl_se(if_vals):
-                    v = compute_survey_if_variance(if_vals, unit_resolved)
+                    # Zero influence for any dropped units appended to the
+                    # design (domain estimation; no-op otherwise).
+                    v = compute_survey_if_variance(
+                        _pad_to_design(if_vals, unit_resolved), unit_resolved
+                    )
                     return float(np.sqrt(max(v, 0.0))) if np.isfinite(v) else np.nan
 
                 overall_att_se = _tsl_se(if_att_glob)
@@ -2524,16 +2583,13 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         # Build unit-level ResolvedSurveyDesign for survey-aware bootstrap
         unit_resolved = None
         if resolved_survey is not None:
-            # Reuse the fit-level collapse when supplied (byte-identical
-            # construction; avoids a second unit-by-replicate copy).
-            unit_resolved = (
-                pre_unit_resolved
-                if pre_unit_resolved is not None
-                else resolved_survey.subset_to_units_by_row_idx(
-                    precomp["unit_first_panel_row"],
-                    unit_weights=precomp.get("unit_survey_weights"),
-                )
-            )
+            # The fit-level unit design is required: with dropped zero-dose
+            # units it is the full design (dropped units appended at zero
+            # weight after the retained units, so PSU ids below are indexed by
+            # retained-unit position), which a collapse at
+            # unit_first_panel_row cannot rebuild.
+            assert pre_unit_resolved is not None
+            unit_resolved = pre_unit_resolved
 
         # Generate bootstrap weights — PSU-level when survey design is present
         _use_survey_bootstrap = unit_resolved is not None and (
