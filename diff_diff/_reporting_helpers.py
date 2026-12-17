@@ -802,10 +802,11 @@ def describe_target_parameter(results: Any) -> Dict[str, Any]:
                 "the Lemma 4 weights ``w_l = N_l / total_dose`` (see the "
                 "Methodology Registry, ChaisemartinDHaultfoeuille "
                 "section). ``att`` holds this delta when "
-                "``L_max >= 2``; if delta is non-estimable (no eligible "
-                "switchers at any horizon, or a pooled denominator "
-                "``total_dose`` that is not positive) it is NaN with the "
-                "same ``overall_se`` / CI surface. Equation 17 is stated under "
+                "``L_max >= 2``. The library computes delta only when the "
+                "pooled denominator ``total_dose`` is positive; otherwise "
+                "it is NaN with the same ``overall_se`` / CI surface (a fit "
+                "with no eligible switcher at horizon 1 raises an error "
+                "instead). Equation 17 is stated under "
                 "Assumption 7 (no treatment below its baseline)."
             )
             _cb = getattr(results, "cost_benefit_delta", None)
@@ -831,8 +832,9 @@ def describe_target_parameter(results: Any) -> Dict[str, Any]:
                     # eligible switchers sum to a non-positive total.
                     definition_core += (
                         " On this fit the signed treatment increments sum to "
-                        f"{_td:g} (``total_dose``), so the pooled ratio is "
-                        "undefined and the headline is NaN."
+                        f"{_td:g} (``total_dose``), and the library computes "
+                        "delta only for a positive pooled dose, so the "
+                        "headline is NaN."
                     )
                 definition_core += (
                     " On this fit a switcher's treatment crosses back past "

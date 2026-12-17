@@ -2525,14 +2525,16 @@ class TestCostBenefitDeltaEquation17:
         assert np.all(np.isfinite(b.joiners_ci)) and np.all(np.isfinite(b.leavers_ci))
         assert np.isfinite(b.joiners_p_value) and np.isfinite(b.leavers_p_value)
 
-    def test_nonpositive_pooled_denominator_nans_headline_only(self):
+    @pytest.mark.parametrize("crossing, total_dose", [(-3, 0.0), (-4, -20.0)])
+    def test_nonpositive_pooled_denominator_nans_headline_only(self, crossing, total_dose):
         """Joiners 0 -> 1 -> -3 and leavers 1 -> 0 -> 0 in equal numbers:
-        the signed increments sum to 20 - 60 + 20 + 20 = 0, so the pooled
-        headline is NaN, while delta_leavers (S_g * DID: 2 then 4, increments
-        1 and 1) is still (20 * 2 + 20 * 4) / 40 = 3."""
+        the signed increments sum to 20 - 60 + 20 + 20 = 0 (with -4: to
+        -20), so the pooled headline is NaN, while delta_leavers (S_g * DID:
+        2 then 4, increments 1 and 1) is still (20 * 2 + 20 * 4) / 40 = 3."""
+        c = crossing
         data = _delta_path_panel(
             [
-                (20, [0, 0, 1, -3, -3, -3], [0, 0, 3, 1, 1, 1]),
+                (20, [0, 0, 1, c, c, c], [0, 0, 3, 1, 1, 1]),
                 (20, [1, 1, 0, 0, 0, 0], [0, 0, -2, -4, -4, -4]),
                 (20, [0] * 6, [0] * 6),
                 (20, [1] * 6, [0] * 6),
@@ -2553,10 +2555,10 @@ class TestCostBenefitDeltaEquation17:
             assert_nan_inference(
                 dict(se=r.se, t_stat=r.t_stat, p_value=r.p_value, conf_int=r.conf_int)
             )
-            assert cb["weights"] == {} and cb["total_dose"] == pytest.approx(0.0)
+            assert cb["weights"] == {} and cb["total_dose"] == pytest.approx(total_dose)
             assert cb["has_leavers"] is True
             assert cb["delta_leavers"] == pytest.approx(3.0, abs=0.01)
-            assert np.isnan(cb["delta_joiners"])  # joiners' own increments sum to -40
+            assert np.isnan(cb["delta_joiners"])  # joiners' own increments are negative
             a7 = [str(w.message) for w in caught if "Assumption 7" in str(w.message)]
             assert len(a7) == 1
             assert "leavers present" in a7[0] and "headline is NaN" in a7[0]
@@ -2568,7 +2570,8 @@ class TestCostBenefitDeltaEquation17:
             assert "leavers are also present" in definition
             assert "does not restore that reading" in definition
             assert "no-crossing Assumption 5" in definition
-            assert "pooled ratio is undefined and the headline is NaN" in definition
+            assert f"sum to {total_dose:g} (``total_dose``)" in definition
+            assert "computes delta only for a positive" in definition
             if n_boot:
                 b = r.bootstrap_results
                 assert b.overall_target == "delta"
