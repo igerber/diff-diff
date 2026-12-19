@@ -74,6 +74,13 @@ warns when that happens. Measured rejection rates and the
 library's rules for deletions that remove cells are in the Methodology
 Registry (CallawaySantAnna, "Cluster jackknife").
 
+With ``panel=False``, a cohort or comparison wave whose observations all sit in
+one cluster, or whose outcome regression absorbs a cluster's level (for example
+a covariate constant within clusters, with two comparison clusters), gets NaN analytical and multiplier-bootstrap
+inference, with a warning: the cluster's common shock cannot be estimated from
+the influence function. The cluster jackknife is computed from refits and
+follows its own rules.
+
 .. autoclass:: diff_diff.CallawaySantAnna
    :no-index:
    :members:

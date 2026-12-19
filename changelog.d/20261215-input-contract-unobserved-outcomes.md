@@ -20,7 +20,7 @@
   against a true 1.02, silently). The cell keeps its point estimate; its
   inference, and that of every aggregate over it, is `NaN`, with a warning,
   and its event-study horizon leaves the event-study covariance. The cluster
-  jackknife's inference is unaffected. With covariates, `estimation_method="dr"`
+  jackknife builds its SEs from refits and is outside this rule. With covariates, `estimation_method="dr"`
   (and `"reg"` for the comparison groups) leaves a cell whose regression group
   has fewer (positive-weight) observations than parameters unestimated
   instead of aborting the fit. A covariate outcome regression (the comparison
@@ -30,6 +30,16 @@
   analytical and multiplier-bootstrap inference is `NaN`, with the warning.
   Two comparison rows left for a two-parameter regression had reported an SE
   of 0.04 (`"reg"`), against 0.40 from `"ipw"` on the same data, silently.
+  Under `cluster=` or a survey design with PSUs, the same holds for a group
+  whose positive-weight rows all sit in one cluster, and for an outcome
+  regression that absorbs a cluster's level (its column space contains a vector
+  confined to one cluster, e.g. a covariate constant within clusters with two
+  comparison clusters): a missing outcome that left every observed comparison
+  row in one cluster had reported an SE of 0.022 against a sampling SD of 0.95,
+  silently. This also flags a treated cohort that sits in one cluster, and
+  covariates that encode cluster membership (state dummies with
+  `cluster="state"`) flag every cell they enter. Strata of zero design variance
+  (certainty, full census) are exempt.
 
 ### Behavioral Changes
 - **`n_obs` counts rows with an observed outcome** on `CallawaySantAnna` and

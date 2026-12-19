@@ -860,7 +860,7 @@ class TestExactlyFittedRegression:
         assert np.isnan(es.se[e0]) and np.isnan(es.p_value[e0])
         msgs = _single_obs_warnings(caught)
         assert len(msgs) == 1 and "(2, 2)" in str(msgs[0].message)
-        assert "fits exactly (leverage 1)" in str(msgs[0].message)
+        assert "(leverage 1)" in str(msgs[0].message)
 
     def test_exactly_fitted_base_period_group(self):
         data = self._two_period(where="base")
@@ -975,3 +975,332 @@ class TestExactlyFittedRegression:
             assert np.isfinite(eff["effect"])
             assert np.isnan(eff["se"]) if method == "dr" else np.isfinite(eff["se"])
         assert len(_single_obs_warnings(caught)) == (1 if method == "dr" else 0)
+
+
+# =============================================================================
+# A group whose variance sits in one cluster
+# =============================================================================
+
+
+def _cluster_wave(variant="missing", n_ctrl_t=100):
+    """Cohort 2 and never-treated, periods 1-2, every row its own PSU except the
+    never-treated rows at period 2, which sit in PSU "A". ``variant``: "missing"
+    adds a never-treated period-2 row in PSU "B" with a missing outcome (IC-03),
+    "absent" leaves it out, "two" moves half of the period-2 never-treated rows
+    to PSU "B" (and "zero" adds the B row with an observed outcome, for the
+    weight tests)."""
+    rng = np.random.default_rng(0)
+    rows = []
+    for t, level in ((1, 0.0), (2, 2.0)):
+        for k in range(100):
+            y = level + (0.1 if k % 2 else -0.1) + 0.1 * rng.normal()
+            rows.append(dict(period=t, first_treat=2, y=y, psu=f"p{len(rows)}"))
+    for _ in range(100):
+        rows.append(dict(period=1, first_treat=0, y=0.1 * rng.normal(), psu=f"p{len(rows)}"))
+    for k in range(n_ctrl_t):
+        psu = "B" if (variant == "two" and k % 2) else "A"
+        rows.append(dict(period=2, first_treat=0, y=0.1 * rng.normal(), psu=psu))
+    if variant == "missing":
+        rows.append(dict(period=2, first_treat=0, y=np.nan, psu="B"))
+    elif variant == "zero":
+        rows.append(dict(period=2, first_treat=0, y=0.1 * rng.normal(), psu="B"))
+    df = pd.DataFrame(rows)
+    df["unit"] = np.arange(len(df))
+    df["w"] = 1.0
+    return df
+
+
+def _absorbed(n_clusters=2, with_z=False, seed=0):
+    """Cohort 2 and never-treated, periods 1-2, every row its own PSU except the
+    never-treated rows at period 2: 50 per cluster, with ``x`` constant within a
+    cluster (-1, 1, or -1, 0, 1 for three clusters) and a per-cluster shock."""
+    rng = np.random.default_rng(seed)
+    levels = (-1.0, 1.0) if n_clusters == 2 else (-1.0, 0.0, 1.0)
+    rows = []
+    for t in (1, 2):
+        for _ in range(100):
+            x = rng.choice(levels)
+            y = x + 2.0 * (t == 2) + 0.1 * rng.normal()
+            rows.append(dict(period=t, first_treat=2, x=x, y=y, psu=f"p{len(rows)}"))
+    for _ in range(100):
+        x = rng.choice(levels)
+        rows.append(
+            dict(period=1, first_treat=0, x=x, y=x + 0.1 * rng.normal(), psu=f"p{len(rows)}")
+        )
+    for j, x in enumerate(levels):
+        shock = rng.normal()
+        for _ in range(50):
+            y = x + shock + 0.1 * rng.normal()
+            rows.append(dict(period=2, first_treat=0, x=x, y=y, psu=f"C{j}"))
+    df = pd.DataFrame(rows)
+    df["unit"] = np.arange(len(df))
+    df["z"] = rng.normal(size=len(df))
+    return df
+
+
+def _variance_warnings(caught):
+    return [w for w in caught if "so its sampling variance cannot be estimated" in str(w.message)]
+
+
+class TestSingleClusterGroup:
+    """A group whose variance sits in one cluster withholds inference.
+
+    A sampling unit is a PSU (``cluster=`` or ``SurveyDesign(psu=...)``), or a
+    row without one. A treated or comparison group whose positive-weight rows
+    all sit in one PSU, or whose outcome regression absorbs variation confined to
+    one PSU (leverage 1 of the PSU: its indicator in the fit's column space),
+    loses that PSU's common shock from every residual and score. The cell keeps
+    its point estimate; its analytical and bootstrap inference, and that of every
+    aggregate over it, is NaN, with a warning.
+    """
+
+    _fit = staticmethod(TestSingletonGroup._fit)
+
+    @staticmethod
+    def _assert_flagged(res, cell=(2, 2)):
+        eff = res.group_time_effects[cell]
+        assert np.isfinite(eff["effect"])
+        assert np.isnan(eff["se"])
+        assert_nan_inference(_inference(eff))
+
+    @pytest.mark.parametrize("n_bootstrap", [0, 99])
+    def test_comparison_wave_in_one_cluster(self, n_bootstrap):
+        est = CallawaySantAnna(panel=False, cluster="psu", n_bootstrap=n_bootstrap, seed=0)
+        res, es, grp, caught = self._fit(est, _cluster_wave("missing"))
+        ref, _, _, _ = self._fit(est, _cluster_wave("absent"))
+        cell = res.group_time_effects[(2, 2)]
+        assert cell["effect"] == pytest.approx(ref.group_time_effects[(2, 2)]["effect"], rel=1e-12)
+        assert cell["effect"] == pytest.approx(2.0, abs=0.1)
+        self._assert_flagged(res)
+        assert np.isnan(res.se)
+        assert_nan_inference(
+            {"se": res.se, "t_stat": res.t_stat, "p_value": res.p_value, "conf_int": res.conf_int}
+        )
+        assert np.isnan(grp.se[list(grp.label).index(2)])
+        e0 = list(es.event_time).index(0)
+        assert np.isnan(es.se[e0]) and np.isnan(es.p_value[e0])
+        assert es.vcov is None
+        msgs = _variance_warnings(caught)
+        assert len(msgs) == 1
+        assert "(2, 2)" in str(msgs[0].message) and "one cluster (PSU)" in str(msgs[0].message)
+
+    def test_treated_wave_in_one_cluster(self):
+        # Cohort 2's period-1 rows (the base of its post cells) all in one
+        # cluster: its cells are flagged, cohort 3's are not.
+        data = TestSingletonGroup._three_period(keep=60)
+        data.loc[(data.first_treat == 2) & (data.period == 1), "cl"] = 99
+        res, es, grp, caught = self._fit(CallawaySantAnna(panel=False, cluster="cl"), data)
+        for cell in ((2, 2), (2, 3)):
+            self._assert_flagged(res, cell)
+        assert np.isfinite(res.group_time_effects[(3, 3)]["se"])
+        g = list(grp.label)
+        assert np.isnan(grp.se[g.index(2)]) and np.isfinite(grp.se[g.index(3)])
+        assert list(es.vcov_index) == [-1]
+        assert np.all(np.isfinite(es.vcov))
+        assert len(_variance_warnings(caught)) == 1
+
+    def test_explicit_survey_psu_absent_row(self):
+        res, _, _, caught = self._fit(
+            CallawaySantAnna(panel=False),
+            _cluster_wave("absent"),
+            survey_design=SurveyDesign(psu="psu"),
+        )
+        self._assert_flagged(res)
+        assert len(_variance_warnings(caught)) == 1
+
+    def test_two_clusters_not_flagged(self):
+        res, _, _, caught = self._fit(
+            CallawaySantAnna(panel=False, cluster="psu"), _cluster_wave("two")
+        )
+        assert np.isfinite(res.group_time_effects[(2, 2)]["se"]) and np.isfinite(res.se)
+        assert not _variance_warnings(caught)
+
+    @pytest.mark.parametrize("method", ["reg", "dr"])
+    @pytest.mark.parametrize(
+        "n_clusters,with_z,flagged", [(2, False, True), (2, True, True), (3, False, False)]
+    )
+    def test_absorbed_cluster_regression(self, method, n_clusters, with_z, flagged):
+        covs = ["x", "z"] if with_z else ["x"]
+        res, _, _, caught = self._fit(
+            CallawaySantAnna(panel=False, cluster="psu", estimation_method=method),
+            _absorbed(n_clusters, with_z),
+            covariates=covs,
+        )
+        if flagged:
+            self._assert_flagged(res)
+            assert len(_variance_warnings(caught)) == 1
+        else:
+            assert np.isfinite(res.group_time_effects[(2, 2)]["se"])
+            assert not _variance_warnings(caught)
+
+    @pytest.mark.parametrize("method", ["reg", "dr"])
+    def test_dr_treated_cluster_absorbed(self, method):
+        # Cohort 2's period-1 rows in two clusters with x constant in each: the
+        # "dr" treated regression absorbs both clusters' levels; "reg" fits no
+        # treated regression, and the treated group spans two clusters.
+        rng = np.random.default_rng(3)
+        rows = []
+        for t in (1, 2):
+            for g in (0, 2):
+                for k in range(100):
+                    if g == 2 and t == 1:
+                        x, psu = (-1.0, "T1") if k < 50 else (1.0, "T2")
+                    else:
+                        x, psu = rng.normal(), f"p{len(rows)}"
+                    y = x + 2.0 * (g == 2 and t == 2) + rng.normal()
+                    rows.append(dict(period=t, first_treat=g, x=x, y=y, psu=psu))
+        data = pd.DataFrame(rows).assign(unit=lambda d: np.arange(len(d)))
+        res, _, _, caught = self._fit(
+            CallawaySantAnna(panel=False, cluster="psu", estimation_method=method),
+            data,
+            covariates=["x"],
+        )
+        if method == "dr":
+            self._assert_flagged(res)
+            assert len(_variance_warnings(caught)) == 1
+        else:
+            assert np.isfinite(res.group_time_effects[(2, 2)]["se"])
+            assert not _variance_warnings(caught)
+
+    def test_ipw_cluster_level_covariate_not_flagged(self):
+        res, _, _, caught = self._fit(
+            CallawaySantAnna(panel=False, cluster="psu", estimation_method="ipw"),
+            _absorbed(2),
+            covariates=["x"],
+        )
+        assert np.isfinite(res.group_time_effects[(2, 2)]["se"])
+        assert not _variance_warnings(caught)
+
+    @pytest.mark.parametrize("design", ["certainty_psu", "certainty_no_psu", "census_fpc"])
+    @pytest.mark.parametrize("zero_variance", [True, False])
+    def test_known_zero_stratum_exempt(self, design, zero_variance):
+        # The flagged group sits in a stratum of zero design variance: exempt.
+        # Without the certainty or census declaration it is flagged.
+        if design == "census_fpc":
+            data = _cluster_wave("absent")
+            sc = (data.psu == "A") | ((data.first_treat == 0) & (data.period == 1))
+            pre = sc & (data.psu != "A")
+            data.loc[pre[pre].index[:50], "psu"] = "B"
+            sc = data.psu.isin(["A", "B"])
+            data["st"] = np.where(sc, "SC", "S")
+            data["fpc"] = np.where(sc, 2.0, 1e6)
+            kw = dict(psu="psu", strata="st")
+            if zero_variance:
+                kw["fpc"] = "fpc"
+        else:
+            data = _cluster_wave("absent", n_ctrl_t=1 if design == "certainty_no_psu" else 100)
+            data["st"] = np.where(data.psu == "A", "SA", "S")
+            kw = dict(strata="st")
+            if design == "certainty_psu":
+                kw["psu"] = "psu"
+            if zero_variance:
+                kw["lonely_psu"] = "certainty"
+        res, _, _, caught = self._fit(
+            CallawaySantAnna(panel=False), data, survey_design=SurveyDesign(**kw)
+        )
+        if zero_variance:
+            assert np.isfinite(res.group_time_effects[(2, 2)]["se"])
+            assert not _variance_warnings(caught)
+        else:
+            self._assert_flagged(res)
+            assert len(_variance_warnings(caught)) == 1
+
+    @pytest.mark.parametrize("zero_weight", [True, False])
+    def test_zero_weight_row_on_psu_route(self, zero_weight):
+        # The only period-2 never-treated row in PSU "B": outside the domain,
+        # the group sits in PSU "A" alone.
+        data = _cluster_wave("zero")
+        keep = np.ones(len(data), dtype=bool)
+        if zero_weight:
+            keep[len(data) - 1] = False
+        design, sub = SurveyDesign(weights="w", psu="psu").subpopulation(data, keep)
+        res, _, _, caught = self._fit(CallawaySantAnna(panel=False), sub, survey_design=design)
+        if zero_weight:
+            self._assert_flagged(res)
+            assert len(_variance_warnings(caught)) == 1
+        else:
+            assert np.isfinite(res.group_time_effects[(2, 2)]["se"])
+            assert not _variance_warnings(caught)
+
+    def test_survey_weights_with_cluster(self):
+        # Under a survey design a missing outcome leaves its cell unestimated
+        # (tracked), so this uses the absent-row data.
+        res, _, _, caught = self._fit(
+            CallawaySantAnna(panel=False, cluster="psu"),
+            _cluster_wave("absent"),
+            survey_design=SurveyDesign(weights="w"),
+        )
+        self._assert_flagged(res)
+        assert len(_variance_warnings(caught)) == 1
+
+    @pytest.mark.parametrize("n_states", [1, 2])
+    def test_unbalanced_panel_with_cluster(self, n_states):
+        # Never-treated units all in one state: on the RC route of
+        # allow_unbalanced_panel the PSU is the state, so each comparison group
+        # (several units) sits in one PSU.
+        rng = np.random.default_rng(5)
+        rows = []
+        for u in range(160):
+            g = 2 if u < 80 else 0
+            state = f"s{u}" if g == 2 else ("A" if (n_states == 1 or u % 2) else "B")
+            for t in (1, 2):
+                if u == 0 and t == 1:
+                    continue  # unbalanced
+                y = 2.0 * (g == 2 and t == 2) + rng.normal()
+                rows.append(dict(unit=u, period=t, first_treat=g, y=y, state=state))
+        res, _, _, caught = self._fit(
+            CallawaySantAnna(allow_unbalanced_panel=True, cluster="state"), pd.DataFrame(rows)
+        )
+        if n_states == 1:
+            self._assert_flagged(res)
+            assert len(_variance_warnings(caught)) == 1
+        else:
+            assert np.isfinite(res.group_time_effects[(2, 2)]["se"])
+            assert not _variance_warnings(caught)
+
+
+class TestSamplingUnitLeverage:
+    """``max_regression_leverage`` with PSUs: ``lambda_max(Q_c' Q_c)``."""
+
+    @staticmethod
+    def _lev(*args, **kw):
+        from diff_diff.staggered import max_regression_leverage
+
+        return max_regression_leverage(*args, **kw)
+
+    def test_distinct_psus_match_rows(self):
+        X = np.random.default_rng(0).normal(size=(30, 2))
+        assert self._lev(X, psu=np.arange(30)) == pytest.approx(self._lev(X), rel=1e-12)
+
+    def test_single_psu(self):
+        X = np.random.default_rng(0).normal(size=(10, 2))
+        assert self._lev(X, psu=np.zeros(10, dtype=int)) == pytest.approx(1.0)
+        assert self._lev(np.zeros((10, 0)), psu=np.zeros(10, dtype=int)) == pytest.approx(1.0)
+
+    def test_cluster_constant_covariate(self):
+        rng = np.random.default_rng(0)
+        x2 = np.repeat([-1.0, 1.0], 50)
+        c2 = np.repeat([0, 1], 50)
+        z = rng.normal(size=100)
+        assert self._lev(x2[:, None], psu=c2) == pytest.approx(1.0)
+        assert self._lev(np.c_[x2, z], psu=c2) == pytest.approx(1.0)
+        x3 = np.repeat([-1.0, 0.0, 1.0], 50)
+        assert self._lev(x3[:, None], psu=np.repeat([0, 1, 2], 50)) < 1 - 1e-6
+
+    def test_trace_above_one_without_absorption(self):
+        # One large PSU carries summed hat diagonals above 1, but no vector
+        # supported on it lies in the column space: the exact value is below 1.
+        rng = np.random.default_rng(0)
+        n = [200, 20, 20]
+        c = np.repeat([0, 1, 2], n)
+        X = np.c_[np.repeat([-1.0, 0.0, 1.0], n), rng.normal(size=240)]
+        q, _ = np.linalg.qr(np.c_[np.ones(240), X] / np.linalg.norm(np.c_[np.ones(240), X], axis=0))
+        assert np.sum(q[c == 0] ** 2) > 1
+        assert self._lev(X, psu=c) < 1 - 1e-6
+
+    def test_zero_weight_psu(self):
+        x = np.r_[np.repeat([-1.0, 1.0], 50), np.full(50, 0.0)]
+        c = np.repeat([0, 1, 2], 50)
+        w = np.r_[np.ones(100), np.zeros(50)]
+        assert self._lev(x[:, None], weights=w, psu=c) == pytest.approx(1.0)
+        assert self._lev(x[:, None], weights=np.ones(150), psu=c) < 1 - 1e-6

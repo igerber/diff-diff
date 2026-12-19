@@ -672,9 +672,10 @@ class TestCallawaySantAnnaEdgeCases:
 
     def test_single_obs_group_produces_valid_result(self):
         """
-        Groups with single observation: included but may have high variance.
+        Small groups on a panel: the fit runs and gives a finite ATT.
 
-        REGISTRY.md line 202: "Groups with single observation: included but may have high variance"
+        REGISTRY.md CallawaySantAnna edge cases, "Groups with a single observation"
+        (repeated cross-sections withhold inference: tests/test_staggered_rc.py).
         """
         # Create data with one group having very few units
         data = generate_staggered_data(

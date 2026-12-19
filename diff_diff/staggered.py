@@ -518,23 +518,51 @@ def warn_reference_left_out(owner: str, cohorts: List) -> None:
     )
 
 
-def max_regression_leverage(X: np.ndarray, weights: Optional[np.ndarray] = None) -> float:
-    """Largest hat-matrix diagonal of the outcome regression of ``y`` on ``[1, X]``.
+def max_regression_leverage(
+    X: np.ndarray,
+    weights: Optional[np.ndarray] = None,
+    psu: Optional[np.ndarray] = None,
+) -> float:
+    """Largest leverage of a sampling unit in the outcome regression of ``y`` on ``[1, X]``.
 
     Measured over the rows with a positive weight (all rows when ``weights`` is
     None), on the ``sqrt(w)``-scaled design, using only the columns ``solve_ols``
-    keeps (the same pivoted-QR rank rule on the same weighted design). A row at
-    leverage 1 is fitted exactly: its residual is forced to zero, so its share of
-    the regression's sampling variance cannot be estimated. This includes zero
-    residual degrees of freedom (as many rows as kept columns). Unit-norm columns
-    plus QR keep the measure scale-stable, as in ContinuousDiD.
+    keeps (the same pivoted-QR rank rule on the same weighted design). Unit-norm
+    columns plus QR keep the measure scale-stable, as in ContinuousDiD. ``X`` may
+    have zero columns (an intercept-only fit).
+
+    Without ``psu`` each row is its own sampling unit and this is the largest
+    hat-matrix diagonal. A row at leverage 1 is fitted exactly: its residual is
+    forced to zero, so its share of the regression's sampling variance cannot be
+    estimated. This includes zero residual degrees of freedom (as many rows as kept
+    columns).
+
+    With ``psu`` (codes aligned to the rows of ``X``) the leverage of PSU ``c`` is
+    ``lambda_max(Q_c' Q_c)``, where ``Q_c`` holds the rows of the orthonormal basis
+    of the design that fall in ``c``. It is 1 exactly when the regression's column
+    space contains a nonzero vector supported on ``c`` (the PSU's indicator, for
+    instance, when a covariate is constant within PSUs). An outcome shock along that
+    vector moves the fitted coefficients but never reaches a residual, so it adds
+    nothing to the PSU's score total and its variance cannot be estimated. Only that
+    projection of the PSU's score is forced to zero, not the whole score. A
+    single-row PSU has its hat diagonal as leverage, and a PSU holding a leverage-1
+    row has leverage 1, so the row rule is a special case. Because
+    ``lambda_max <= trace(Q_c' Q_c)``, the eigenvalue is computed only for PSUs whose
+    summed hat diagonals reach ``_HC_LEVERAGE_THRESHOLD`` (at most ``rank`` of them).
+    The returned value is exact at and above that threshold; below it, it is an upper
+    bound that stays below it.
     """
     X = np.asarray(X, dtype=float)
+    if X.ndim == 1:
+        X = X.reshape(-1, 1)
     Xi = np.column_stack([np.ones(X.shape[0]), X])
+    codes = None if psu is None else np.asarray(psu)
     if weights is not None:
         w = np.asarray(weights, dtype=float)
         pos = w > 0
         Xi = Xi[pos] * np.sqrt(w[pos])[:, None]
+        if codes is not None:
+            codes = codes[pos]
     if Xi.shape[0] == 0:
         return 0.0
     _rank, dropped, _pivot = _detect_rank_deficiency(Xi)
@@ -543,7 +571,19 @@ def max_regression_leverage(X: np.ndarray, weights: Optional[np.ndarray] = None)
     col_norm = np.linalg.norm(Xi, axis=0)
     col_norm[col_norm == 0] = 1.0  # defensive: the rank rule drops all-zero columns
     q, _ = np.linalg.qr(Xi / col_norm)
-    return float(np.max(np.sum(q**2, axis=1)))
+    h = np.sum(q**2, axis=1)
+    if codes is None:
+        return float(np.max(h))
+    _labels, inverse = np.unique(codes, return_inverse=True)
+    inverse = inverse.ravel()
+    trace = np.bincount(inverse, weights=h)
+    candidates = np.flatnonzero(trace >= _HC_LEVERAGE_THRESHOLD)
+    others = np.delete(trace, candidates)
+    leverage = float(np.max(others)) if others.size else 0.0
+    for c in candidates:
+        top = np.linalg.svd(q[inverse == c], compute_uv=False)[0]
+        leverage = max(leverage, float(top**2))
+    return leverage
 
 
 def valid_periods_for_group(
@@ -648,7 +688,9 @@ class CallawaySantAnna(
         aggregator uses per-unit IF variance (Williams 2000 form). When
         ``survey_design=SurveyDesign(psu=...)`` is also provided, the
         explicit PSU takes precedence; a ``UserWarning`` fires if the bare
-        ``cluster=`` partition differs from the explicit PSU partition.
+        ``cluster=`` partition differs from the explicit PSU partition. With
+        ``panel=False``, a cell whose variance sits in one cluster gets NaN
+        analytical and bootstrap inference (see ``panel``).
     vcov_type : str, default="hc1"
         Variance estimator. CallawaySantAnna accepts ``"hc1"`` and
         ``"jackknife"``.
@@ -753,10 +795,16 @@ class CallawaySantAnna(
         each period (stationarity). Uses cross-sectional DRDID
         (Sant'Anna & Zhao 2020, Section 4) with per-observation influence
         functions. A cell in which a treated or comparison group has a single
-        observation, or an outcome regression fits one of its rows exactly
-        (leverage 1), keeps its point estimate with NaN analytical and
-        multiplier-bootstrap inference, with a warning (REGISTRY); the cluster
-        jackknife builds its standard errors from refits and is unaffected.
+        positive-weight observation or all of them in one cluster (PSU), or
+        whose outcome regression absorbs variation confined to one observation
+        or cluster (leverage 1), keeps its point estimate with NaN analytical
+        and multiplier-bootstrap inference, with a warning (strata of zero
+        design variance are exempt; REGISTRY). With ``cluster=``, this covers a
+        treated cohort or a comparison wave that sits in one cluster, and
+        covariates that encode cluster membership (state dummies with
+        ``cluster="state"``, for instance) flag every cell they enter. The
+        cluster jackknife builds its standard errors from refits and is outside
+        this rule (its own rules apply; REGISTRY).
     allow_unbalanced_panel : bool, default=False
         When ``True`` and the input panel is unbalanced (some units are not
         observed in every period), route the pooled observations through the
@@ -769,7 +817,9 @@ class CallawaySantAnna(
         ``UserWarning`` is emitted. ATT matches R bit-for-bit; the SE matches
         up to the documented CR1 ``sqrt(G/(G-1))`` finite-sample factor,
         except where the standard error is withheld (a group with a single
-        observation or an exactly fitted outcome regression; REGISTRY).
+        positive-weight observation or all of them in one cluster, or an outcome
+        regression that absorbs variation confined to one observation or
+        cluster; REGISTRY).
         ``survey_design=`` combined with this flag raises ``NotImplementedError``.
     epv_threshold : float, default=10
         Events Per Variable threshold for propensity score logit.
@@ -3088,8 +3138,9 @@ class CallawaySantAnna(
                 f"CallawaySantAnna (repeated cross-section): in "
                 f"{len(_single_obs_cells)} ATT(g,t) cell(s) ({_shown}{_more}) a treated "
                 "or comparison group at the base period or at t has a single "
-                "observation, or an observation that its outcome regression fits "
-                "exactly (leverage 1), so its sampling variance cannot be estimated. "
+                "observation, or all its observations in one cluster (PSU), or its "
+                "outcome regression absorbs variation confined to one observation or "
+                "cluster (leverage 1), so its sampling variance cannot be estimated. "
                 "The point "
                 "estimate is kept; the standard error, t-statistic, p-value and "
                 "confidence interval of the cell and of every aggregate that uses it "
@@ -4308,6 +4359,22 @@ class CallawaySantAnna(
         # For RCS, the resolved survey is already per-observation
         resolved_survey_rc = resolved_survey
 
+        # Sampling units for the variance-identification rule in
+        # _compute_att_gt_rc: PSU codes (None when rows are their own PSUs) and the
+        # rows in strata of zero design variance (certainty or full census; None
+        # when there are none), classified as ContinuousDiD does. A replicate
+        # design keeps the row rule.
+        rc_psu = None
+        rc_known_zero = None
+        if resolved_survey is not None and not resolved_survey.uses_replicate_variance:
+            from diff_diff.continuous_did import _control_design_info
+
+            _design = _control_design_info(resolved_survey)
+            if _design is not None:
+                rc_psu = _design["psu"]
+                if np.any(_design["known_zero"]):
+                    rc_known_zero = _design["known_zero"]
+
         # Fixed cohort masses used as aggregation weights (R's pg = n_g / N).
         # Count UNIQUE UNITS per cohort, not observations: for a genuine repeated
         # cross-section each obs is a distinct unit, so unique-unit-count ==
@@ -4369,6 +4436,7 @@ class CallawaySantAnna(
                 else None
             ),
             "rcs_cohort_masses": rcs_cohort_masses,
+            "rc_sampling_units": (rc_psu, rc_known_zero),
             "agg_cohort_masses": agg_cohort_masses,
             "agg_total_weight": agg_total_weight,
             "obs_per_unit": obs_per_unit,
@@ -4536,21 +4604,49 @@ class CallawaySantAnna(
             if min(regressed) < X_gt.shape[1] + 1:
                 return None, 0.0, n_gt, n_ct, None, None, None, "non_finite_regression"
 
-        # An outcome regression that fits one of its rows exactly (leverage 1, on
-        # the columns the solve keeps: zero residual degrees of freedom, or a
-        # covariate profile only that row has) forces that row's residual to zero,
-        # so its share of the regression's sampling variance drops out of the
-        # influence function. For "dr" this includes the treated-group regressions,
-        # whose residuals carry the treated groups' variance. Handled below like a
-        # single-observation group.
-        exact_fit = False
+        # Variance identification, per group (treated/comparison at t and at the
+        # base). A sampling unit is a PSU, or a row when the design has none. Each
+        # group's influence-function component is centered within the group (for
+        # an outcome regression, through its normal equations), so outcome
+        # variation confined to one sampling unit that the group's fit absorbs
+        # moves the estimate but never reaches a residual: it adds nothing to that
+        # unit's score total, and its variance cannot be estimated. That happens
+        # when the group's positive-weight rows span fewer than two sampling units,
+        # and, for the outcome regressions (comparison groups for "reg"; all four
+        # groups for "dr", whose treated-group regressions carry the treated
+        # variance), when a row or a PSU has leverage 1 on the columns the solve
+        # keeps (zero residual degrees of freedom, a covariate profile only that
+        # row has, or a covariate constant within PSUs that spans a PSU's
+        # indicator). Handled below like a single-observation group. A group whose
+        # positive-weight rows all lie in strata of zero design variance (certainty
+        # or full census) has no sampling variance to lose and is exempt.
+        rc_psu, rc_known_zero = precomputed.get("rc_sampling_units", (None, None))
+        group_masks = (treated_t, treated_s, control_t, control_s)
+        group_weights = (sw_gt, sw_gs, sw_ct, sw_cs)
+        regressed_designs: Dict[int, np.ndarray] = {}
         if has_covariates and self.estimation_method in ("reg", "dr"):
-            fitted = [(X_ct, sw_ct), (X_cs, sw_cs)]
+            regressed_designs = {2: X_ct, 3: X_cs}
             if self.estimation_method == "dr":
-                fitted += [(X_gt, sw_gt), (X_gs, sw_gs)]
-            exact_fit = any(
-                max_regression_leverage(X, w) >= _HC_LEVERAGE_THRESHOLD for X, w in fitted
-            )
+                regressed_designs.update({0: X_gt, 1: X_gs})
+        variance_unidentified = False
+        for k, (mask, w) in enumerate(zip(group_masks, group_weights)):
+            rows = np.flatnonzero(mask)
+            if w is not None:
+                rows = rows[np.asarray(w) > 0]
+            if rc_known_zero is not None and rows.size and np.all(rc_known_zero[rows]):
+                continue
+            n_units = n_pos[k] if rc_psu is None else np.unique(rc_psu[rows]).size
+            if n_units < 2:
+                variance_unidentified = True
+                break
+            if k in regressed_designs:
+                psu_k = None if rc_psu is None else rc_psu[mask]
+                if (
+                    max_regression_leverage(regressed_designs[k], w, psu_k)
+                    >= _HC_LEVERAGE_THRESHOLD
+                ):
+                    variance_unidentified = True
+                    break
 
         if has_covariates and self.estimation_method == "reg":
             att, se, inf_func_all, idx_all = self._outcome_regression_rc(
@@ -4641,15 +4737,12 @@ class CallawaySantAnna(
             "control_inf": inf_func_all[n_treated_combined:],
         }
 
-        # An observation whose residual is forced to zero leaves its own share of
-        # the variance unidentified: a group (treated/control at the base period or
-        # at t) with a single observation (with positive weight, under a survey
-        # design) is its own mean, and a regression row at leverage 1 is its own
-        # fitted value (``exact_fit`` above). Keep the point estimate and withhold
-        # the inference: a NaN IF makes the cell's SE and every aggregate over it
-        # NaN (REGISTRY, CallawaySantAnna, repeated cross-sections). The rule is
-        # conservative: it does not derive whether the ATT is exposed to that row.
-        if min(n_pos) < 2 or exact_fit:
+        # A group whose variance is not identified (``variance_unidentified``
+        # above): keep the point estimate and withhold the inference. A NaN IF
+        # makes the cell's SE and every aggregate over it NaN (REGISTRY,
+        # CallawaySantAnna, repeated cross-sections). The rule is conservative: it
+        # does not derive whether the ATT is exposed to the absorbed variation.
+        if variance_unidentified:
             inf_func_info["treated_inf"] = np.full(n_treated_combined, np.nan)
             inf_func_info["control_inf"] = np.full(len(control_idx), np.nan)
             inf_func_info["variance_unidentified"] = True
