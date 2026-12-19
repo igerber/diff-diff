@@ -28,7 +28,7 @@ def generate_butts_nonstaggered_dgp(
     error_sd: float = 0.05,
     seed: int = 42,
 ) -> pd.DataFrame:
-    """Non-staggered panel with known direct + spillover effects.
+    """Non-staggered panel with known treated-unit + spillover effects.
 
     All treated units share onset at ``t_treat``. Layout:
 
@@ -164,7 +164,7 @@ def generate_butts_staggered_dgp(
         as ``tau_per_event_time(k)`` where ``k = t - first_treat[unit]`` is the
         event-time relative to own onset (``k >= 0`` for treated rows). Used
         by Wave C event-study identification regression tests to verify
-        recovery of per-event-time direct effects.
+        recovery of per-event-time total effects on treated units.
     delta_per_ring_per_event_time : callable, optional
         If supplied, overrides scalar ``delta_1`` for spillover rows. Called
         as ``delta_per_ring_per_event_time(ring_idx, k)`` where ``ring_idx``
@@ -250,7 +250,7 @@ def generate_butts_staggered_dgp(
         spillover_onset = spillover_onset_by_unit.get(u, np.inf)
         for t in range(n_periods):
             y_clean = mu[u] + lambda_t[t]
-            # Direct effect for own treated unit
+            # Treated-unit effect (tau_k) for own treated unit
             if is_treat and t >= ft:
                 if tau_per_event_time is not None:
                     k_direct = int(t - ft)

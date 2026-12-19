@@ -507,7 +507,9 @@ estimators:
 - `ChaisemartinDHaultfoeuille` - DID_M / DID_l estimators robust to
   non-absorbing / reversible treatment (see §4.5). Interference /
   between-unit spillovers are not supported natively - SUTVA is
-  assumed like every other DiD estimator in the suite.
+  assumed, as in every other DiD estimator in the suite except
+  `SpilloverDiD`, which models distance-based spillovers onto nearby
+  untreated units.
 - `ImputationDiD` (Borusyak, Jaravel, Spiess) - imputation-based,
   efficient under homoskedasticity, produces an imputation-based
   residual at the observation level.

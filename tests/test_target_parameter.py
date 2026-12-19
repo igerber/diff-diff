@@ -329,6 +329,10 @@ class TestTargetParameterPerEstimator:
         assert tp["headline_attribute"] == "att"
         assert "Butts" in tp["reference"]
         assert "far-away" in tp["definition"].lower()
+        # Butts Section 2: tau_total is the total effect on treated units
+        # (own treatment plus spillovers received), not a "direct" effect.
+        assert "own treatment" in tp["definition"].lower()
+        assert "direct" not in tp["definition"].lower()
 
     def test_bacon_decomposition(self):
         """PR #347 R8 P3: BaconDecompositionResults is accepted by DR

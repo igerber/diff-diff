@@ -986,15 +986,20 @@ def describe_target_parameter(results: Any) -> Dict[str, Any]:
             "name": "total effect on the treated (Butts spillover-aware ATT)",
             "definition": (
                 "The total effect on the treated ``tau_total`` from Butts (2021) "
-                "ring-indicator spillover DiD, identified off FAR-AWAY control "
-                "observations (``d_it > d_bar``, Assumption 5) rather than any "
-                "not-yet-/never-treated pool. The estimator decomposes into the "
-                "DIRECT effect on treated units plus per-ring spillover-on-control "
-                "effects that relax SUTVA within the treated units' spatial "
-                "neighborhood; ``att`` is the headline total effect, while the "
-                "per-ring ``spillover_effects`` and (when ``event_study=True``) the "
-                "per-event-time direct dynamics are available on the result object "
-                "for disaggregated inference."
+                "ring-indicator spillover DiD: the effect of a unit's own "
+                "treatment plus the spillovers it receives from nearby treated "
+                "units, relative to no treatment and no exposure. It is "
+                "identified off FAR-AWAY control observations: currently "
+                "untreated rows (never- or not-yet-treated units) beyond "
+                "``d_bar`` (Assumption 5). The per-ring ``spillover_effects`` "
+                "are separate estimates of the spillover onto near-control "
+                "units, relaxing SUTVA within the treated units' spatial "
+                "neighborhood. ``att`` is the headline total effect; with "
+                "``event_study=True`` it is the share-weighted average of the "
+                "post-treatment event-study coefficients (``k >= 0``, with "
+                "event time measured from ``first_treat - anticipation``), which "
+                "are available on the result object for disaggregated "
+                "inference."
             ),
             "aggregation": "spillover",
             "headline_attribute": "att",

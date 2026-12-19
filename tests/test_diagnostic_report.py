@@ -2858,7 +2858,8 @@ class TestSpilloverDiDDiagnosticReportRouting:
     """``SpilloverDiDResults`` registration in ``_APPLICABILITY`` / ``_PT_METHOD``.
 
     Applicable set is TwoStageDiD's MINUS ``bacon``: ``parallel_trends``
-    (event-study joint test on the per-event-time DIRECT-effect dynamics),
+    (event-study joint test on the pre-period coefficients of the treated-unit
+    event-study series),
     ``design_effect`` (survey-weighted fits), ``heterogeneity``. ``bacon`` is
     excluded because SpilloverDiD identifies off far-away controls, not TWFE
     2x2 comparisons; ``pretrends_power`` / ``sensitivity`` / ``epv`` /
@@ -2943,6 +2944,8 @@ class TestSpilloverDiDDiagnosticReportRouting:
         assert "parallel_trends" in skipped
         assert "event_study=True" in skipped["parallel_trends"]
         assert "aggregate='event_study'" not in skipped["parallel_trends"]
+        assert "per-event-time event-study output" in skipped["parallel_trends"]
+        assert "direct" not in skipped["parallel_trends"].lower()
         assert "parallel_trends" not in dr.applicable_checks
         assert "heterogeneity" in skipped
         assert "group/event-study effects" in skipped["heterogeneity"]

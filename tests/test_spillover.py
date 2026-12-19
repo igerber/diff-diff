@@ -596,7 +596,7 @@ def _make_butts_2period_dgp(
     d_bar: float = 100.0,
     seed: int = 42,
 ) -> pd.DataFrame:
-    """Build a 2-period panel with known direct + spillover effects.
+    """Build a 2-period panel with known treated-unit + spillover effects.
 
     Layout:
       - Treated units cluster near (lat=0, lon=0).
@@ -3431,7 +3431,7 @@ class TestSpilloverDiDEventStudyReduceToAggregate:
 
     Note: horizon_max=0 is REJECTED under event_study=True (PR #456 R5 fix):
     single bin k=0 leaves no event-time pair to anchor the reference period
-    against. Users wanting a single aggregate direct effect should use
+    against. Users wanting a single aggregate total effect should use
     event_study=False instead.
     """
 
@@ -3518,8 +3518,11 @@ class TestSpilloverDiDEventStudyValidation:
             event_study=True,
             horizon_max=0,
         )
-        with pytest.raises(ValueError, match="horizon_max=0 is not supported"):
+        with pytest.raises(ValueError, match="horizon_max=0 is not supported") as excinfo:
             est.fit(df, outcome="y", unit="unit", time="time", first_treat="first_treat")
+        msg = str(excinfo.value)
+        assert "aggregate total effect" in msg
+        assert "direct" not in msg.lower()
 
     def test_mutated_anticipation_raises_targeted_value_error(self):
         """Direct-mutation defense on the event-study path (ledger row
@@ -3902,8 +3905,31 @@ class TestSpilloverDiDEventStudySummaryRoundTrip:
         df = generate_butts_staggered_dgp(seed=42)
         res = _fit_event_study(df, horizon_max=2)
         s = res.summary()
-        assert "Dynamic Direct Effects" in s
+        assert "Treated-Unit Event Study (k >= 0: total effects on treated)" in s
+        assert "Direct Effects" not in s
         assert "k=" in s or "+" in s  # event-time labels rendered
+        assert "k = period - (first_treat - anticipation), anticipation = 0" in s
+
+    def test_summary_states_anticipation_clock(self):
+        df = generate_butts_staggered_dgp(seed=42)
+        res = _fit_event_study(df, horizon_max=2, anticipation=1)
+        s = res.summary()
+        assert "k = period - (first_treat - anticipation), anticipation = 1" in s
+        assert "Rows -2 and +2 pool all event times at or beyond the cap" in s
+        assert "-1 (ref)" in s
+
+    def test_summary_reference_bin_with_horizon_cap_one(self):
+        df = generate_butts_staggered_dgp(seed=42)
+        res = _fit_event_study(df, horizon_max=1, anticipation=1)
+        s = res.summary()
+        assert "-1 (ref)" in s
+        assert "the omitted reference row -1 absorbs all earlier ones" in s
+        assert "Rows -1 and +1 pool" not in s
+
+    def test_summary_omits_pooling_note_without_horizon_cap(self):
+        df = generate_butts_staggered_dgp(seed=42)
+        res = _fit_event_study(df)
+        assert "pool all event times" not in res.summary()
 
     def test_pickle_round_trip_preserves_multiindex(self):
         import pickle
@@ -4109,16 +4135,19 @@ class TestSpilloverDiDEventStudyRankDeficientFailClosed:
             event_study=True,
             horizon_max=2,
         )
-        with pytest.warns(UserWarning, match="scalar `att` is NaN"):
+        with pytest.warns(UserWarning, match="scalar `att` is NaN") as rec:
             res = est.fit(df, outcome="y", unit="unit", time="time", first_treat="first_treat")
+        nan_msgs = [str(w.message) for w in rec if "scalar `att` is NaN" in str(w.message)]
+        assert nan_msgs and "post-treatment total-effect coefficient" in nan_msgs[0]
+        assert "direct" not in nan_msgs[0].lower()
         assert np.isnan(res.att), f"Expected att=NaN, got {res.att}"
         assert np.isnan(res.se), f"Expected se=NaN, got {res.se}"
 
 
 class TestSpilloverDiDEventStudyReferencePeriodSpilloverRows:
     """PR #456 R1 fix (P3): rectangular spillover_effects must include
-    (ring, ref_period) rows with coef=0.0, se=0.0, n_obs=0 (matching the
-    direct-effect reference row convention)."""
+    (ring, ref_period) rows with coef=0.0, se=0.0, is_reference=True and
+    n_obs=NaN (matching the treated-unit series' reference row convention)."""
 
     def test_ref_period_row_present_per_ring(self):
         df = generate_butts_staggered_dgp(seed=42)
@@ -5571,14 +5600,14 @@ class TestSpilloverDiDWaveE1SurveyDesignEventStudy:
         #
         # The impl computes per-horizon shares as:
         #   share_k = sum_{i: X_2[i, col_k] != 0} survey_weights_normalized[i]
-        # where col_k is the direct-effect column for horizon k after
+        # where col_k is the treated-unit event-time column for horizon k after
         # `_apply_horizon_binning(K_arr, horizon_max)` (np.clip(-H, +H)).
         # We replicate this externally:
         H = 2  # horizon_max
         # Hájek-normalize over the full sample to match _resolve_survey_for_fit
         w_norm = df_s["w"] / df_s["w"].mean()
         # K_direct for treated rows (D=1); D=0 rows carry NaN K and don't
-        # contribute to any direct-effect column.
+        # contribute to any treated-unit event-time column.
         treated_rows = df_s[df_s["D"] == 1].copy()
         treated_rows["K_raw"] = treated_rows["time"] - treated_rows["first_treat"]
         # Apply the same endpoint-pooling clip the impl uses

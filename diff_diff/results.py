@@ -453,7 +453,8 @@ class SpilloverDiDResults(DiDResults):
     anticipation: Optional[int] = field(default=None)
     # Wave C event-study fields (None when event_study=False):
     att_dynamic: Optional[pd.DataFrame] = field(default=None)
-    # Per-event-time direct effects DataFrame indexed by integer k.
+    # Per-event-time treated-unit coefficients indexed by integer k
+    # (post-treatment rows k >= 0 are total effects on treated units).
     # Columns: ["coef", "se", "t_stat", "p_value", "ci_low", "ci_high", "n_obs",
     # "is_reference"]. Includes the reference period row with coef=0.0,
     # se=0.0, is_reference=True and n_obs=NaN (4.0, row M-093 item 8a: the
@@ -464,9 +465,10 @@ class SpilloverDiDResults(DiDResults):
     # attribute fallback in ``_extract_plot_data``). ``DiagnosticReport``
     # routing is now wired: ``SpilloverDiDResults`` is registered in
     # ``DiagnosticReport``'s ``_APPLICABILITY`` / ``_PT_METHOD`` tables with
-    # applicable checks {parallel_trends (event-study on these direct-effect
-    # dynamics), design_effect, heterogeneity}; bacon is excluded (spillover
-    # identifies off far-away units, not TWFE 2x2 comparisons).
+    # applicable checks {parallel_trends (event-study on the pre-period
+    # coefficients of this treated-unit series), design_effect,
+    # heterogeneity}; bacon is excluded (spillover identifies off far-away
+    # units, not TWFE 2x2 comparisons).
     # Schema mirrors TwoStageDiD's ``_stage2_event_study``:
     #   {k: {"effect", "se", "n_obs", "t_stat", "p_value", "conf_int": (low, high)}}
     # Reference row uses ``conf_int = (0.0, 0.0)`` (TwoStageDiD parity) and
@@ -527,8 +529,10 @@ class SpilloverDiDResults(DiDResults):
             ``"simple"``: the one-row headline frame (the inherited
             :meth:`DiDResults.to_dataframe`). ``"event_study"`` returns the
             unified event-study table - ``build_event_study_surface(self)
-            .to_dataframe()`` over the per-event-time DIRECT effects
-            (``att_dynamic``) - with the pinned ``EVENT_STUDY_SCHEMA`` columns
+            .to_dataframe()`` over the per-event-time treated-unit
+            coefficients (``att_dynamic``; post-treatment rows are total
+            effects on treated units) - with the pinned
+            ``EVENT_STUDY_SCHEMA`` columns
             (``event_time, att, se, t_stat, p_value, conf_int_lower,
             conf_int_upper, cband_lower, cband_upper, n, df, is_reference,
             estimand``), identical across estimators.
@@ -543,7 +547,7 @@ class SpilloverDiDResults(DiDResults):
         raise ValueError(f"Unknown level: {level!r}. Use 'simple' or 'event_study'.")
 
     def summary(self, alpha: Optional[float] = None) -> str:
-        """Extended summary with ATT row, per-event-time direct block, and
+        """Extended summary with ATT row, per-event-time treated-unit block, and
         per-(ring, event-time) spillover block.
 
         ``alpha`` must equal the fit alpha (None = fit alpha): the inherited
@@ -553,10 +557,13 @@ class SpilloverDiDResults(DiDResults):
         base = super().summary(alpha=alpha)
         insert_blocks: List[str] = []
 
-        # Wave C event-study: per-event-time direct effects block.
+        # Event-study: per-event-time treated-unit block (leads, the
+        # reference row and post-treatment total effects).
         if self.att_dynamic is not None and not self.att_dynamic.empty:
             insert_blocks.append("")
-            insert_blocks.append("Dynamic Direct Effects by Event Time".center(70))
+            insert_blocks.append(
+                "Treated-Unit Event Study (k >= 0: total effects on treated)".center(70)
+            )
             insert_blocks.append("-" * 70)
             insert_blocks.append(
                 f"{'k':<15} {'Estimate':>12} {'Std. Err.':>12} "
@@ -570,11 +577,29 @@ class SpilloverDiDResults(DiDResults):
                 p_value = row.get("p_value", np.nan)
                 stars = _get_significance_stars(p_value)
                 k_str = f"{int(k):+d}"
+                if row.get("is_reference") is True:
+                    k_str += " (ref)"
                 insert_blocks.append(
                     f"{k_str:<15} {coef:>12.4f} {se:>12.4f} "
                     f"{t_stat:>10.3f} {p_value:>10.4f} {stars:>5}"
                 )
             insert_blocks.append("-" * 70)
+            antic = self.anticipation or 0
+            insert_blocks.append(
+                f"k = period - (first_treat - anticipation), anticipation = {antic}"
+            )
+            if self.horizon_max is not None:
+                h = int(self.horizon_max)
+                if h >= 2:
+                    insert_blocks.append(
+                        f"Rows -{h} and +{h} pool all event times at or beyond "
+                        f"the cap (horizon_max = {h})."
+                    )
+                else:
+                    insert_blocks.append(
+                        f"Row +{h} pools all event times at or beyond +{h}; the "
+                        f"omitted reference row -{h} absorbs all earlier ones."
+                    )
 
         # Spillover block (per-ring OR per-(ring, k) under MultiIndex).
         # When the index is a MultiIndex (event-study mode), the ring and `k`
