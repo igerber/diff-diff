@@ -119,6 +119,13 @@ attribute comments that autodoc and `help()` publish, enforced by
 `tests/test_docstring_internal_language.py` (public names in public modules,
 objects re-exported through `__all__`, and members inherited from private base
 classes, including definitions inside module- or class-level control flow).
+The AI-agent guides (`diff_diff/guides/*.txt`, the repo-root `llms.txt`) and
+`README.md` follow it too; `tests/test_docs_internal_language.py` scans them
+for the known internal-language wordings, and review covers the rest. Agents
+trained on 3.x code call removed names, so the guides keep a one-sentence upgrade
+note where a 3.x name or default would break a call or change results, in one
+form: "`X` was removed in 4.0 - use `Y`" (or "the default changed in 4.0 from
+`A`"). Write no other release narration; the guard flags the common forms of it.
 
 ### Changelog fragments (CI-enforced by `tests/test_changelog_fragments.py`)
 

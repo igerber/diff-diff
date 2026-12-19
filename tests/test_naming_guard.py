@@ -1142,8 +1142,8 @@ CONSUMER_ALLOWLIST = {
     ("weight_col", "diff_diff/prep.py"): (
         "body-local alias in trim_weights plus an unrelated local `weight_col = ...` variable"
     ),
-    # (d) docs/guides residue after the migrate-first rewording: historical
-    # "removed in 4.0" migration notes that NAME the old spelling once, and
+    # (d) docs/guides residue after the migrate-first rewording: canonical
+    # "`X` was removed in 4.0 - use `Y`" upgrade notes that NAME the old spelling once, and
     # canonical vocabulary that shares the word (calendar `time`, CS/Wooldridge
     # `cohort`, the `group` aggregation level, the `aggregation` report-schema key,
     # the CiC `method` tag's history, variable names in code examples).
@@ -1154,7 +1154,7 @@ CONSUMER_ALLOWLIST = {
     ): "calendar `time=` column (canonical, rule 1)",
     ("time", "docs/methodology/REGISTRY.md"): "calendar `time` column (canonical, rule 1)",
     ("cohort", "diff_diff/guides/llms-full.txt"): (
-        "historical 'removed in 4.0' note + the `aux_partition='cohort'` value and the "
+        "canonical 4.0 upgrade note + the `aux_partition='cohort'` value and the "
         "LWDiD `to_dataframe(level='cohort')` vocabulary"
     ),
     ("cohort", "docs/methodology/REGISTRY.md"): (
@@ -1193,17 +1193,19 @@ CONSUMER_ALLOWLIST = {
     ("estimator", "docs/methodology/REGISTRY.md"): (
         "CiC Notes recording the M-143 rename history and `scale='auto'` routing prose"
     ),
-    ("robust", "diff_diff/guides/llms-full.txt"): "historical 'removed in 4.0' migration note",
+    ("robust", "diff_diff/guides/llms-full.txt"): "canonical 4.0 upgrade note",
     ("robust", "docs/methodology/REGISTRY.md"): "historical notes on the pre-4.0 flag",
+    ("period_effects", "diff_diff/guides/llms-full.txt"): "canonical 4.0 upgrade note",
     ("placebo_effects", "diff_diff/guides/llms-full.txt"): (
-        "`variance_effects` field description mentions 'placebo effects' draws"
+        "`variance_effects` field description mentions 'placebo effects' draws, plus the "
+        "canonical 4.0 upgrade note"
     ),
-    ("outcome_col", "diff_diff/guides/llms-full.txt"): "historical 'removed in 4.0' migration note",
-    ("running_col", "diff_diff/guides/llms-full.txt"): "historical 'removed in 4.0' migration note",
+    ("outcome_col", "diff_diff/guides/llms-full.txt"): "canonical 4.0 upgrade note",
+    ("running_col", "diff_diff/guides/llms-full.txt"): "canonical 4.0 upgrade note",
     (
         "treatment_col",
         "diff_diff/guides/llms-full.txt",
-    ): "historical 'removed in 4.0' migration note",
+    ): "canonical 4.0 upgrade note",
     (
         "treatment_col",
         "docs/methodology/REGISTRY.md",
@@ -1215,7 +1217,7 @@ CONSUMER_ALLOWLIST = {
     (
         "bacon_decompose",
         "diff_diff/guides/llms-full.txt",
-    ): "historical 'removed in 4.0' migration note",
+    ): "canonical 4.0 upgrade note",
     (
         "imputation_did",
         "docs/methodology/REGISTRY.md",

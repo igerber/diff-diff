@@ -18,6 +18,12 @@ One pattern table, shared by the guards that scan published surfaces:
   strings and the docstrings, not the notebooks: pointers to paper reviews and memory
   files, line-range references, and promises of future work. These rows
   have hits in notebooks that are not yet rewritten.
+- ``GUIDE_EXTRA_PATTERNS`` and ``UPGRADE_NOTE`` - used only for the AI-agent
+  guides (``diff_diff/guides/*.txt``, the repo-root ``llms.txt``) and
+  ``README.md`` in ``tests/test_docs_internal_language.py``: extra forms
+  (test-suite pointers, "SHIPPED", "in this release", bare PR numbers), and the
+  single upgrade-note form those surfaces keep ("`X` was removed in 4.0 - use
+  `Y`"), which agents trained on 3.x code need next to the API.
 
 A reader of the docs cannot resolve any of these: the ledger, the tracking
 files and the paper reviews are not published, and milestone names and PR
@@ -126,3 +132,42 @@ RST_EXTRA_PATTERNS: Tuple[Tuple[str, "re.Pattern[str]"], ...] = (
     ("queued-work promise", re.compile(r"\bqueued\b")),
     ("planned-work promise", re.compile(r"\bplanned\s+(?:follow-ups?|extensions?)\b")),
 )
+
+# Forms checked on the AI-agent guides (``diff_diff/guides/*.txt``, the
+# repo-root ``llms.txt``) and ``README.md`` only: test-suite and fixture
+# pointers, release-status words, and removal narration the shared
+# removal-history row does not catch ("removed at 4.0 (AttributeError)").
+# Whitespace inside an upgrade note: spaces, or one line break (optionally into a
+# "# " code-comment continuation), never a blank line.
+_W = r"(?:[ \t]+|[ \t]*\n[ \t]*(?:#[ \t]*)?)"
+
+GUIDE_EXTRA_PATTERNS: Tuple[Tuple[str, "re.Pattern[str]"], ...] = (
+    ("test-suite pointer", re.compile(r"\btests/test_\w+\.py\b")),
+    ("release-status word", re.compile(r"\bSHIPPED\b")),
+    ("release scoping", re.compile(r"\bin\s+this\s+release\b")),
+    ("follow-up promise", re.compile(r"\bdeferred\s+to\s+follow-up|\bdocumented\s+follow-ups?\b")),
+    ("future-work promise", re.compile(r"\bdeferred\s+to\s+future\b")),
+    ("fixture pointer", re.compile(r"golden\.json\b")),
+    ("removal history", re.compile(r"\bremoved\s+at\s+4\.0\s*\(|\b(?:GONE|retired)\s+at\s+4\.0\b")),
+    ("bare PR number", re.compile(r"(?<![\w&/])#\d{2,4}\b")),
+    ("release-status word", re.compile(r"(?i)\bshipped\s+(?:in|at|with)\s+v?\d+\.\d")),
+    # The canonical default note names the old value: "the default changed in
+    # 4.0 from `A`" (a closed, non-empty code span or quoted value, or a plain
+    # value such as "observation-level HC1"; not "the prior setting"). Any other
+    # default-history sentence fires.
+    (
+        "default history",
+        re.compile(
+            rf"(?i)\bdefault{_W}(?:was{_W})?changed{_W}in{_W}4\.0\b"
+            rf"(?!{_W}from{_W}(?:`[^`\s][^`]*`|\"[^\"\s][^\"]*\""
+            r"|(?!(?:the|a|an|its|their)\b)[a-z][\w-]*))"
+        ),
+    ),
+)
+
+# The one upgrade-note form the guides keep: "`X` was removed in 4.0 - use `Y`".
+# Only the "was/were removed in 4.0" phrase is blanked before matching, and only
+# when a backticked replacement follows and a backticked old name precedes it in
+# the same sentence (checked in the scan), so the removal-history row stays quiet
+# on canonical notes while every other pattern still sees the named symbols.
+UPGRADE_NOTE = re.compile(rf"\b(?:was|were){_W}removed{_W}in{_W}4\.0(?={_W}-{_W}use{_W}`[^`\s]+`)")

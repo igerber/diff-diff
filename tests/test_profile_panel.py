@@ -759,8 +759,7 @@ def test_guide_api_strings_resolve_against_public_api():
     # duplicate (unit, time) rows don't flip is_balanced. Guide must
     # require BOTH is_balanced == True AND absence of the
     # duplicate_unit_time_rows alert before routing to the duplicate-
-    # intolerant estimators (ContinuousDiD silently overwrites
-    # duplicates via last-row-wins; EfficientDiD/HAD raise).
+    # intolerant estimators (ContinuousDiD, EfficientDiD and HAD raise).
     assert "duplicate_unit_time_rows" in text, (
         "Guide must name the duplicate_unit_time_rows alert as part of "
         "the balanced-panel eligibility gate"

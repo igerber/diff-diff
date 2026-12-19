@@ -67,9 +67,9 @@ results.conf_int     # Confidence interval
 results.att       # Overall ATT
 results.se        # Standard error
 results.aggregate('group')        # Per-cohort ATTs (results.group_effects is
-                                  # None on every 4.0 fit)
+                                  # None on every fit)
 results.aggregate('event_study')  # Dynamic effects (results.event_study_effects
-                                  # is None on every 4.0 fit)
+                                  # is None on every fit)
 
 # SunAbraham (no aggregate parameter — effects computed automatically):
 results.att           # Overall ATT
@@ -81,10 +81,10 @@ results.att       # Overall ATT
 results.se        # Standard error
 
 # Canonical quintet: every estimator result class above exposes the
-# headline inference as `att` / `se` / `conf_int` / `p_value` / `t_stat`
-# (spec section 5 of the 4.0 design). The staggered containers' 3.x
-# `overall_*` / `overall_att_*` spellings were removed at 4.0 (AttributeError);
-# read the canonical names.
+# headline inference as `att` / `se` / `conf_int` / `p_value` / `t_stat`.
+# The staggered containers' `overall_*` / `overall_att_*` spellings
+# were removed in 4.0 - use `att` and the other canonical names (reading
+# the old names raises AttributeError).
 results.att               # headline ATT (ContinuousDiD: the ATT side; ACRT stays overall_acrt)
 results.se                # its standard error
 ```
@@ -198,7 +198,7 @@ see REGISTRY HeterogeneousAdoptionDiD edge cases):
 |        as controls and do not break HAD's identification (paper
 |        Appendix B.2; REGISTRY edge cases). Panel-shape contract
 |        is load-bearing on HAD, and fit() selects the mode from
-|        it (M-027): two-period panels run the overall (single-
+|        it: two-period panels run the overall (single-
 |        period WAS) estimator; multi-period panels run the per-
 |        horizon event-study estimator. On
 |        STAGGERED multi-cohort panels HAD's event-study path auto-
@@ -357,8 +357,9 @@ print(results.summary())
 ```python
 from diff_diff import TwoWayFixedEffects
 
-# TwoWayFixedEffects event-study mode (the MultiPeriodDiD class was removed
-# at the 4.0 cut; spec='pooled' runs its design). post_periods= is REQUIRED:
+# TwoWayFixedEffects event-study mode (spec='pooled' runs the design of the
+# former class: `MultiPeriodDiD` was removed in 4.0 - use `TwoWayFixedEffects`).
+# post_periods= is REQUIRED:
 # the treatment boundary cannot be inferred from a time-invariant
 # ever-treated indicator.
 es = TwoWayFixedEffects(cluster='unit_id')
@@ -370,10 +371,17 @@ print(results.summary())
 ### Reversible (non-absorbing) treatment with survey design
 Use `ChaisemartinDHaultfoeuille` (dCDH) when treatment switches ON and OFF.
 Pass `survey_design=SurveyDesign(...)` for design-based inference via Taylor
-Series Linearization. Only `weight_type='pweight'` is supported; replicate
-weights are deferred. When combined with `n_bootstrap > 0`, dCDH emits a
-`UserWarning` and falls back to group-level multiplier bootstrap — prefer
-the analytical TSL path for survey-aware inference.
+Series Linearization or replicate-weight variance (BRR / Fay / JK1 / JKn /
+SDR). Only `weight_type='pweight'` is supported. With `n_bootstrap > 0` on a
+TSL design, the multiplier bootstrap draws Hall-Mammen wild weights per
+resolved PSU. Without an explicit `psu=`, the group is the PSU, so draws are
+group-level when each group maps to one PSU; when strata vary across a group's
+cells (`nest=True`), each group-stratum pair is its own PSU. With PSUs
+strictly coarser than groups, `fit()` warns that the wild bootstrap may
+under-cover relative to TSL (prefer `n_bootstrap=0` there). The bootstrap
+draws do not apply `fpc` (the fit warns; the analytical route does). Replicate-weight
+designs with `n_bootstrap > 0` raise `NotImplementedError`, because the
+replicate variance is already closed-form.
 
 ```python
 from diff_diff import ChaisemartinDHaultfoeuille, SurveyDesign
@@ -403,7 +411,7 @@ estimated pre-periods exist).
 
 - For CS: pass the post-fit container - `compute_honest_did(
   results.aggregate('event_study'))` - no refit needed (`fit()` takes no
-  `aggregate=` keyword since 4.0). BOOTSTRAPPED fits
+  `aggregate=` keyword). BOOTSTRAPPED fits
   (`n_bootstrap > 0`) included: the recompute levels REPLAY the
   fit-time multiplier bootstrap from the kit-retained RNG state
   (percentile inference; the container's vcov is the covariance of the
@@ -482,15 +490,17 @@ Aggregate treatment effects may mask important variation.
 
 ### For CallawaySantAnna, EfficientDiD, ImputationDiD, TwoStageDiD (post-fit `aggregate()`)
 ```python
-# Post-fit, no refit needed (the fit-time aggregate= / balance_e= keywords
-# were removed at 4.0 on CS/StackedDiD/EfficientDiD/ImputationDiD/TwoStageDiD):
+# Post-fit, no refit needed. On CS/EfficientDiD/ImputationDiD/TwoStageDiD the
+# fit-time `aggregate=` and `balance_e=` keywords were removed in 4.0 - use `results.aggregate(type)`;
+# StackedDiD's `aggregate=` keyword was removed in 4.0 - use `results.aggregate(type)`
+# (StackedDiD has no balance_e: its kappa trimming already balances each window):
 results = cs.fit(data, ...)
 print(results.att)                              # Overall ATT
 print(results.aggregate('group').to_dataframe())        # Per-cohort ATTs
 print(results.aggregate('event_study').to_dataframe())  # Dynamic effects
 # balance_e moves onto aggregate() too:
 print(results.aggregate('event_study', balance_e=2).to_dataframe())
-# NEW in 3.10 - the estimator-owned TOTAL incremental outcome (exact
+# The estimator-owned TOTAL incremental outcome (exact
 # relay C x overall; single row; panel non-survey fits only):
 print(results.aggregate('total').to_dataframe())
 # BOOTSTRAPPED fits: the CS, DMLDiD, and EfficientDiD recompute levels
@@ -504,16 +514,16 @@ results = imp.fit(data, ...)                            # ImputationDiD(n_bootst
 print(results.aggregate('event_study').to_dataframe())  # relayed percentile surface
 ```
 
-### For ContinuousDiD (MIXED post-fit `aggregate()`, row M-025)
+### For ContinuousDiD (MIXED post-fit `aggregate()`)
 ```python
 # Dose-response curves + overall ATT/ACRT are ALWAYS computed by fit();
 # 'dose' and 'simple' are views that work on ANY fit (bootstrapped too):
-results = cdid.fit(data, ...)          # no aggregate= kwarg (removed at 4.0)
+results = cdid.fit(data, ...)          # fit() takes no aggregate= keyword
 print(results.aggregate('dose').to_dataframe())    # ATT(d) + ACRT(d) rows
 print(results.aggregate('simple').to_dataframe())  # att + acrt overall rows
 # The binarized event study RECOMPUTES from the retained kit on analytical
 # fits; a bootstrapped fit (n_bootstrap > 0) computes the percentile event
-# study at fit and aggregate('event_study') relays it (4.0):
+# study at fit and aggregate('event_study') relays it:
 print(results.aggregate('event_study').to_dataframe())
 ```
 
@@ -522,7 +532,7 @@ SA computes event-study and cohort effects automatically during `fit()`:
 ```python
 sa = SunAbraham()
 results = sa.fit(data, ...)
-# Event-study effects (dynamic; the unified EVENT_STUDY_SCHEMA frame, 4.0):
+# Event-study effects (dynamic; the unified EVENT_STUDY_SCHEMA frame):
 es_df = results.to_dataframe(level='event_study')
 # Cohort-specific effects:
 cohort_df = results.to_dataframe(level='cohort')

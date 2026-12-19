@@ -1,4 +1,4 @@
-"""Published ``.rst`` pages carry no internal process vocabulary.
+"""Published ``.rst`` pages, AI-agent guides and README carry no internal process vocabulary.
 
 The Read the Docs pages are versioned through the site's version menu, so
 their bodies describe current behaviour only. Plan ledger ids, milestone
@@ -12,21 +12,36 @@ Scope: ``docs/*.rst``, ``docs/api/*.rst`` and ``docs/tutorials/index.rst``. ``do
 (an internal methodology record) and ``docs/migration-4.0.md`` (version
 specific by design) are markdown and out of scope. Version history that a
 reader needs belongs in ``.. versionchanged::`` / ``.. deprecated::`` boxes.
+
+The AI-agent guides (``diff_diff/guides/*.txt``, bundled in the wheel and
+published on the docs site; the repo-root ``llms.txt``) and ``README.md`` are
+scanned too, with ``GUIDE_EXTRA_PATTERNS`` added. They keep one upgrade-note
+form, "`X` was removed in 4.0 - use `Y`" (``UPGRADE_NOTE``), because agents
+trained on 3.x code otherwise call removed names. The scan catches the known
+removal and release wordings (a heuristic, not a grammar check; see the guard
+decision in ``DEFERRED.md``), and review covers the rest.
 """
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import List
 
 import pytest
 
-from tests._internal_language import JARGON_PATTERNS, RST_EXTRA_PATTERNS
+from tests._internal_language import (
+    GUIDE_EXTRA_PATTERNS,
+    JARGON_PATTERNS,
+    RST_EXTRA_PATTERNS,
+    UPGRADE_NOTE,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DOCS = REPO_ROOT / "docs"
 
 PATTERNS = JARGON_PATTERNS + RST_EXTRA_PATTERNS
+GUIDE_PATTERNS = PATTERNS + GUIDE_EXTRA_PATTERNS
 
 
 def _rst_pages() -> List[Path]:
@@ -45,6 +60,60 @@ def find_internal_language(text: str) -> List[str]:
     """
     findings = []
     for label, pattern in PATTERNS:
+        for m in pattern.finditer(text):
+            lineno = text.count("\n", 0, m.start()) + 1
+            findings.append(f"line {lineno}: {label} ({m.group(0)!r})")
+    return findings
+
+
+def _guide_pages() -> List[Path]:
+    return sorted((REPO_ROOT / "diff_diff" / "guides").glob("*.txt")) + [
+        REPO_ROOT / "llms.txt",
+        REPO_ROOT / "README.md",
+    ]
+
+
+# The removal clause's subject: a backticked name directly before "was/were",
+# or followed by one descriptor noun ("`QDiD` class", "`overall_*` spellings"),
+# on the same line or across a "# " comment break, never across a blank line.
+_NOTE_DESCRIPTORS = (
+    "class|classes|alias|aliases|spelling|spellings|keyword|keywords|wrapper|"
+    "field|fields|flag|flags|name|names|parameter|parameters|argument|arguments|dict"
+)
+_NOTE_SUBJECT = re.compile(
+    r"`[^`\s]+`\)?(?:[ \t]*\n?[ \t]*(?:#[ \t]*)?(?:" + _NOTE_DESCRIPTORS + r"))?"
+    r"[ \t]*\n?[ \t]*(?:#[ \t]*)?\Z"
+)
+
+
+def _blank(match: "re.Match[str]") -> str:
+    # Same length, newlines kept, so line numbers after the span still hold.
+    return "".join("\n" if ch == "\n" else " " for ch in match.group(0))
+
+
+def _blank_upgrade_notes(text: str) -> str:
+    # Blank the "was/were removed in 4.0" phrase of a canonical note only when
+    # its subject names the old symbol in backticks.
+    def repl(m: "re.Match[str]") -> str:
+        prefix = text[max(0, m.start() - 200) : m.start()]
+        subject = _NOTE_SUBJECT.search(prefix)
+        # At most one line break between the name and the phrase.
+        ok = subject is not None and subject.group(0).count("\n") <= 1
+        return _blank(m) if ok else m.group(0)
+
+    return UPGRADE_NOTE.sub(repl, text)
+
+
+def find_guide_internal_language(text: str) -> List[str]:
+    """``find_internal_language`` for the guides and README.
+
+    In canonical upgrade notes ("`X` was removed in 4.0 - use `Y`") the
+    "removed in 4.0" phrase is blanked first; ``GUIDE_EXTRA_PATTERNS`` are added
+    to the shared tables.
+    """
+    text = _blank_upgrade_notes(text)
+    findings = []
+    for label, pattern in GUIDE_PATTERNS:
         for m in pattern.finditer(text):
             lineno = text.count("\n", 0, m.start()) + 1
             findings.append(f"line {lineno}: {label} ({m.group(0)!r})")
@@ -77,6 +146,112 @@ class TestPublishedPages:
             "behaviour instead; version history goes in a versionchanged box):\n  "
             + "\n  ".join(failures)
         )
+
+
+class TestGuidesAndReadme:
+    # A full checkout is detected from the docs tree, not from the files under
+    # test, so deleting the root llms.txt or README.md fails the coverage test
+    # instead of skipping the whole class.
+    pytestmark = pytest.mark.skipif(
+        not (DOCS / "index.rst").exists(),
+        reason="repo checkout not present (isolated-install CI)",
+    )
+
+    def test_scan_covers_the_guides_and_readme(self):
+        # Repo-relative paths: the root and packaged guides share the
+        # basename llms.txt, so a name check would miss either one.
+        pages = {p.relative_to(REPO_ROOT).as_posix() for p in _guide_pages()}
+        assert {
+            "llms.txt",
+            "README.md",
+            "diff_diff/guides/llms.txt",
+            "diff_diff/guides/llms-full.txt",
+            "diff_diff/guides/llms-practitioner.txt",
+            "diff_diff/guides/llms-autonomous.txt",
+        } <= pages
+        assert all((REPO_ROOT / p).exists() for p in pages)
+
+    def test_no_internal_language(self):
+        failures = []
+        for page in _guide_pages():
+            for finding in find_guide_internal_language(page.read_text(encoding="utf-8")):
+                failures.append(f"{page.relative_to(REPO_ROOT)} {finding}")
+        assert not failures, (
+            "Internal process language in the AI-agent guides or README (describe "
+            "current behaviour; an upgrade note reads '`X` was removed in 4.0 - use "
+            "`Y`'):\n  " + "\n  ".join(failures)
+        )
+
+
+class TestGuidePatterns:
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "the class was removed in 4.0.",
+            "`cohort=` was removed in 3.7 - use `first_treat=`",
+            "`Stacked` was removed in 4.0 - use it instead",
+            "`Stacked` was removed in 4.0 - use `` instead",
+            "the class removed at the 4.0 cut",
+            "pinned by `tests/test_guides.py`",
+            "`event_study=True` SHIPPED",
+            "Restrictions in this release:",
+            "remain deferred to follow-up PRs",
+            "both are documented follow-ups",
+            "deferred to future work",
+            "see `benchmarks/data/r_conleyreg_conley_golden.json`",
+            "the property was removed at 4.0 (AttributeError)",
+            "the alias is GONE at 4.0",
+            "the window was retired at 4.0",
+            "supported (#118)",
+            "the class was removed in 4.0 - use `New`",
+            "`Old` was removed in 4.0 - use `tests/test_guides.py`",
+            "Use `fit()` after the class was removed in 4.0 - use `New`",
+            "See `fit()` if it was removed in 4.0 - use `New`.",
+            "See `fit()`\n\nwas removed in 4.0 - use `New`.",
+            "This shipped in 4.0.",
+            "The default was changed in 4.0.",
+            "Default changed in 4.0.",
+            "The default changed in 4.0 from.",
+            "The default changed in 4.0 from the prior setting.",
+            "The default changed in 4.0 from ``.",
+            "The default changed in 4.0 from `foo.",
+            "`Old` was removed in 4.0-use `New`",
+            "`Old` was\n\nremoved in 4.0 - use `New`",
+            "`Old` was removed in 4.0 - use\n\n`New`",
+            "the default changed in 4.0; see the migration guide",
+        ],
+    )
+    def test_fires(self, text):
+        assert find_guide_internal_language(text)
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "`Stacked` was removed in 4.0 - use `StackedDiD`.",
+            "The names `outcome_col=` and `running_col=` were removed in 4.0 - use `outcome=`"
+            " and `running=`.",
+            "`Gardner` was removed\nin 4.0 - use\n`TwoStageDiD`",
+            "The standalone `QDiD` class and the `QDiDResults` alias were removed in 4.0 - use `x`",
+            "# The `overall_*` spellings\n# were removed in 4.0 - use `att`",
+            "this alias will be removed in 5.0",
+            '# G-1; the default changed in 4.0 from "residual"',
+            "the default changed in 4.0 from `cluster=False` (observation-level HC1)",
+            "the default changed in 4.0 from observation-level HC1",
+            "the wheel shipped with the guides",
+            "The package shipped with 2 guides.",
+            "see §4.5 of this guide; colour #fff; issue-free text",
+            "https://diff-diff.readthedocs.io/en/stable/api/had.html#module-diff_diff",
+        ],
+    )
+    def test_quiet(self, text):
+        assert find_guide_internal_language(text) == []
+
+    def test_blanking_keeps_line_numbers(self):
+        text = "`A` was removed\nin 4.0 - use `B`.\nfixed in PR #12"
+        assert find_guide_internal_language(text) == [
+            "line 3: PR number ('PR #12')",
+            "line 3: bare PR number ('#12')",
+        ]
 
 
 class TestPatterns:
@@ -249,6 +424,9 @@ class TestWorkflowPins:
         block = self._trigger_block(self._text(), trigger)
         for entry in (
             "docs/**",
+            "diff_diff/**",
+            "README.md",
+            "llms.txt",
             "tests/test_docs_internal_language.py",
             "tests/_internal_language.py",
         ):
