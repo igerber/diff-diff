@@ -1,0 +1,323 @@
+"""Command line of the fit-ledger evaluation. See README.md for the order.
+
+Run it with the evaluation venv's Python:
+``~/.ar/env/bin/python tools/ledger-eval/run_eval.py <command>``
+"""
+
+import argparse
+import contextlib
+import itertools
+import json
+import os
+import random
+import subprocess
+import sys
+import time
+import xml.etree.ElementTree as ElementTree
+from concurrent.futures import ThreadPoolExecutor
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(os.path.dirname(HERE))
+for _path in (HERE, os.path.join(REPO, "tools")):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
+
+from ledger_eval import agent_run, judging, panel  # noqa: E402
+
+RUNS = os.path.join(HERE, "runs")
+PINS = os.path.join(HERE, "data_pins.json")
+WHEEL_COMMIT = "478a8e68"
+BLOCKS = {"pilot": 1, "main": 20}
+SECOND_JUDGE_BLOCKS = 5
+PARALLEL = 4
+
+
+def launch_order(blocks, seed=20261219):
+    """The groups of each block in the order they start: balanced and fixed.
+
+    Every six blocks use each of the six orders once, so no group is always
+    first when a usage limit or the time of day matters.
+    """
+    draw, orders = random.Random(seed), []
+    while len(orders) < blocks:
+        six = list(itertools.permutations(agent_run.GROUPS))
+        draw.shuffle(six)
+        orders += six
+    return orders[:blocks]
+
+
+@contextlib.contextmanager
+def exclusive(results_dir):
+    """Only one process may write to a results folder at a time."""
+    import fcntl
+
+    os.makedirs(results_dir, exist_ok=True)
+    with open(os.path.join(results_dir, "lock"), "a", encoding="utf-8") as fh:
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            sys.exit(f"another process is using {results_dir}")
+        yield
+
+
+def run_set(name, runner=None, runs_root=RUNS, progress=print, blocks=None, parallel=PARALLEL):
+    """Run one set of the matrix: every group once per block."""
+    from eval_core.models import Case, Config
+    from eval_core.runner import run_matrix
+    from eval_core.store import RunStore, write_json
+
+    results_dir = os.path.join(runs_root, name)
+    with exclusive(results_dir):
+        runner = runner or agent_run.AgentRunner(results_dir)
+        blocks = blocks or BLOCKS[name]
+        cases = [Case(id=f"block-{n:02d}", stratum=name) for n in range(1, blocks + 1)]
+        groups = dict(zip([case.id for case in cases], launch_order(blocks)))
+        configs = [
+            Config(
+                id=group,
+                model=agent_run.MODEL,
+                effort=agent_run.EFFORT,
+                sandbox="claude-code-bash-sandbox",
+                cli_version=agent_run.CLI_VERSION,
+                variant=group,
+            )
+            for group in agent_run.GROUPS
+        ]
+        return run_matrix(
+            cases,
+            configs,
+            runner,
+            RunStore(os.path.join(results_dir, "results")),
+            k=1,
+            max_parallel=parallel,
+            progress=progress,
+            treatment_fields=("variant",),
+            order=lambda case, config, _: (case.id, groups[case.id].index(config.id)),
+            on_plan=lambda keys: write_json(os.path.join(results_dir, "matrix.json"), keys),
+        )
+
+
+def load_runs(name, runs_root=RUNS):
+    """The finished runs of a set's matrix: ``{run id: run}``, and what is missing."""
+    from eval_core.store import RunStore, read_json
+
+    results_dir = os.path.join(runs_root, name)
+    store = RunStore(os.path.join(results_dir, "results"))
+    runs, missing = {}, []
+    for key in read_json(os.path.join(results_dir, "matrix.json")):
+        stored = store.load(key)
+        if stored is None or not stored.ok:
+            missing.append(key)
+            continue
+        folder = os.path.join(results_dir, "attempts", stored.usage["folder"])
+        try:
+            results = json.loads(
+                agent_run.read_agent_file(os.path.join(folder, "work"), "results.json") or ""
+            )
+        except ValueError:
+            results = None
+        runs[key] = {
+            "block": stored.case_id,
+            "group": stored.config_id,
+            "folder": folder,
+            "usage": stored.usage,
+            "seconds": stored.latency_s,
+            "report": stored.review_markdown,
+            "results": results,
+            "events": agent_run.read_jsonl(os.path.join(folder, "log", "events.jsonl")),
+            "judge": None,
+        }
+    return runs, missing
+
+
+def judge_path(name, key, model, runs_root=RUNS):
+    return os.path.join(runs_root, name, "judge", f"{key}.{model}.json")
+
+
+def load_judge(path, model):
+    """A stored answer, if it was made by the current judge."""
+    if not os.path.exists(path):
+        return None
+    answer = json.loads(agent_run.read_text(path))
+    return answer if answer.get("identity") == judging.identity(model) else None
+
+
+# --------------------------------------------------------------------------- #
+# Commands
+# --------------------------------------------------------------------------- #
+
+
+def cmd_data(args):
+    data = os.path.join(HERE, "data")
+    pins = panel.build(os.path.join(data, "sources"), os.path.join(data, "state_panel.csv"))
+    print(f"panel: {pins['rows']} rows, {panel.check_pins(pins, PINS)}")
+    dictionary = {"sha256": agent_run.sha256_file(os.path.join(HERE, "prompts/DATA_DICTIONARY.md"))}
+    print(f"dictionary: {panel.check_pins(dictionary, PINS, 'dictionary')}")
+    wheel = agent_run.wheel_path()
+    pin = {
+        "file": os.path.basename(wheel),
+        "sha256": agent_run.sha256_file(wheel),
+        "commit": WHEEL_COMMIT,
+    }
+    print(f"wheel: {panel.check_pins(pin, PINS, 'wheel')}")
+    agent_run.install_recorder()
+    print("recorder installed")
+
+
+def check_ready():
+    """Stop unless the venv and the pinned inputs are the recorded ones."""
+    problems = agent_run.check_env()
+    pins = json.loads(agent_run.read_text(PINS))
+    for path, pinned in (
+        (os.path.join(HERE, "data", "state_panel.csv"), pins["data"]["panel"]),
+        (os.path.join(HERE, "prompts", "DATA_DICTIONARY.md"), pins["dictionary"]["sha256"]),
+        (agent_run.wheel_path(), pins["wheel"]["sha256"]),
+    ):
+        if agent_run.sha256_file(path) != pinned:
+            problems.append(f"{os.path.basename(path)} differs from data_pins.json")
+    if problems:
+        sys.exit("not ready:\n- " + "\n- ".join(problems))
+
+
+def cmd_selfcheck(args):
+    check_ready()
+    os.makedirs(RUNS, exist_ok=True)
+    report = os.path.join(RUNS, "selfcheck.xml")
+    command = [sys.executable, "-m", "pytest", "tests/test_ledger_eval.py", "-q", "-rs"]
+    command += ["-p", "no:cacheprovider", f"--junitxml={report}"]
+    code = subprocess.run(command, cwd=REPO, env={**os.environ, "LEDGER_EVAL_SELFCHECK": "1"})
+    suite = ElementTree.parse(report).getroot().find("testsuite")
+    skipped = int(suite.get("skipped"))
+    if code.returncode or skipped:
+        sys.exit(f"selfcheck failed (exit {code.returncode}, {skipped} skipped)")
+    print(f"selfcheck passed: {suite.get('tests')} tests, none skipped")
+
+
+def cmd_preflight(args):
+    check_ready()
+    out = os.path.join(RUNS, "preflight")
+    os.makedirs(out, exist_ok=True)
+    checks = agent_run.preflight(out)
+    for check, passed, detail in checks:
+        print(f"{'ok  ' if passed else 'FAIL'} {check}" + ("" if passed else f"  [{detail}]"))
+    failed = sum(not passed for _, passed, _ in checks)
+    agent_run_hash = agent_run.frozen_hash()
+    record = {"frozen": agent_run_hash, "failed": failed, "checks": checks, "time": time.time()}
+    judging.save(os.path.join(out, "latest.json"), record)
+    if failed:
+        sys.exit(f"{failed} checks failed: do not start any run")
+
+
+def check_preflight():
+    path = os.path.join(RUNS, "preflight", "latest.json")
+    record = json.loads(agent_run.read_text(path)) if os.path.exists(path) else {}
+    if record.get("failed") != 0 or record.get("frozen") != agent_run.frozen_hash():
+        sys.exit("run preflight first: no passing preflight for the current inputs")
+
+
+def report_set(name):
+    runs, missing = load_runs(name)
+    costs = [r["usage"].get("cost_usd") or 0.0 for r in runs.values()]
+    print(f"{len(runs)} finished, {len(missing)} missing; ${sum(costs):.2f} at API prices")
+    for key in missing:
+        print(f"missing: {key}")
+
+
+def cmd_pilot(args):
+    check_ready()
+    check_preflight()
+    run_set("pilot")
+    report_set("pilot")
+
+
+def cmd_run(args):
+    check_ready()
+    check_preflight()
+    git = ["git", "status", "--porcelain", "--", HERE, os.path.join(REPO, "tests")]
+    if subprocess.run(git, cwd=REPO, capture_output=True, text=True, check=True).stdout.strip():
+        sys.exit("commit the harness first: the counted runs use a frozen, committed version")
+    run_set("main")
+    check_ready()
+    report_set("main")
+
+
+def cmd_judge(args):
+    runs, missing = load_runs(args.set)
+    if missing:
+        print(f"note: {len(missing)} runs are missing")
+    model = judging.SECOND_JUDGE if args.second else judging.JUDGE_MODEL
+    token = agent_run.read_token()
+    os.makedirs(os.path.join(RUNS, args.set, "judge"), exist_ok=True)
+    jobs = {
+        key: run
+        for key, run in runs.items()
+        if not args.second or int(run["block"].split("-")[1]) <= SECOND_JUDGE_BLOCKS
+    }
+
+    def one(item):
+        key, run = item
+        path = judge_path(args.set, key, model)
+        if load_judge(path, model):
+            return key, "already judged", 0.0
+        transcript = agent_run.read_jsonl(os.path.join(run["folder"], "transcript.jsonl"))
+        try:
+            answer = judging.judge_run(run, transcript, model, token)
+        except agent_run.HarnessFailure as exc:
+            return key, str(exc), 0.0
+        judging.save(path, {**answer, "identity": judging.identity(model), "model": model})
+        return key, "judged", answer["cost_usd"]
+
+    with exclusive(os.path.join(RUNS, args.set)), ThreadPoolExecutor(PARALLEL) as pool:
+        done = list(pool.map(one, jobs.items()))
+    for key, outcome, cost in done:
+        print(f"{key}: {outcome}" + (f" (${cost:.3f})" if cost else ""))
+    print(f"${sum(cost for _, _, cost in done):.2f} at API prices")
+    if any(outcome not in ("judged", "already judged") for _, outcome, _ in done):
+        sys.exit("some runs were not judged: run the command again")
+
+
+def cmd_analyze(args):
+    from ledger_eval import tables
+
+    runs, missing = load_runs(args.set)
+    second = {}
+    for key, run in runs.items():
+        run["judge"] = load_judge(
+            judge_path(args.set, key, judging.JUDGE_MODEL), judging.JUDGE_MODEL
+        )
+        second[key] = load_judge(
+            judge_path(args.set, key, judging.SECOND_JUDGE), judging.SECOND_JUDGE
+        )
+    attempts = agent_run.read_jsonl(os.path.join(RUNS, args.set, "attempts.jsonl"))
+    text, data = tables.build(runs, second, attempts, missing)
+    out = os.path.join(RUNS, args.set)
+    judging.save(os.path.join(out, "analysis.json"), data)
+    with open(os.path.join(out, "analysis.md"), "w", encoding="utf-8") as fh:
+        fh.write(text)
+    print(text)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name, function, text in (
+        ("data", cmd_data, "build and pin the panel; install the recorder in the venv"),
+        ("selfcheck", cmd_selfcheck, "run the harness tests in the venv, with no skips"),
+        ("preflight", cmd_preflight, "check the isolation with two short agent sessions"),
+        ("pilot", cmd_pilot, "three uncounted runs, one per group"),
+        ("run", cmd_run, "the 60 counted runs"),
+        ("judge", cmd_judge, "judge a set of runs"),
+        ("analyze", cmd_analyze, "compute the tables for a set of runs"),
+    ):
+        command = commands.add_parser(name, help=text)
+        command.set_defaults(function=function)
+        if name in ("judge", "analyze"):
+            command.add_argument("--set", choices=sorted(BLOCKS), default="main")
+        if name == "judge":
+            command.add_argument("--second", action="store_true", help="the second judge's runs")
+    args = parser.parse_args(argv)
+    args.function(args)
+
+
+if __name__ == "__main__":
+    main()
