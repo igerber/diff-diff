@@ -167,6 +167,8 @@ class TestCounts:
     def test_units_with_no_influence_still_count(self):
         # Constant outcomes in a comparison group give its units zero influence.
         data = make_panel({5: 100, 0: 100})
+        for cell in _fit("DMLDiD", data)._aggregation_kit.influence.values():
+            assert "support_idx" not in cell  # stored only where it adds units
         data.loc[data["g"] == 0, "y"] = 1.0
         assert support_of(_fit("DMLDiD", data)).counts[-2] == 100
         data = make_panel({5: 100, 0: 100})
@@ -469,6 +471,18 @@ class TestPretrendPolicy:
         assert section["warnings"][0] in quiet(business.summary)
         assert section["warnings"][0] in quiet(business.full_report)
 
+    @pytest.mark.parametrize("count", [np.nan, np.inf])
+    def test_a_replayed_section_survives_a_non_finite_count(self, count):
+        fit = _fit("CallawaySantAnna", make_panel({5: 6, 0: 30}))
+        section = {**pretrend_section(fit), "n_smallest_group": count}
+        given = {"precomputed": {"parallel_trends": section}}
+        replay = quiet(lambda: DiagnosticReport(fit, **given).to_dict())["parallel_trends"]
+        assert replay["joint_p_value"] == section["joint_p_value"]
+        assert replay["verdict"] == section["verdict"] and "n_smallest_group" not in replay
+        assert quiet(BusinessReport(fit, **given).to_dict)["pre_trends"]["verdict"] == (
+            section["verdict"]
+        )
+
     def test_a_fit_without_counts_keeps_the_joint_wald(self):
         fit = _fit("CallawaySantAnna", make_panel({5: 14, 0: 30}))
         assert pretrend_section(pickle.loads(pickle.dumps(fit)))["method"] == "bonferroni"
@@ -570,6 +584,14 @@ class TestBenchmark:
         shared.event_study_effects[-2]["p_value"] = np.nan
         assert pretrend_section(shared)["verdict"] == "inconclusive"
         assert bench.surface(shared) is None
+
+        # Half-step periods: event time -0.5 is a lead, not the treatment period.
+        halves = make_panel({5: 14, 0: 30})
+        halves[["t", "g"]] = halves[["t", "g"]] / 2
+        times, _, p, _, counts = bench.surface(_fit("TripleDifference", halves))
+        rows = pretrend_section(_fit("TripleDifference", halves))["per_period"]
+        assert -0.5 in times and set(times) <= set(counts)
+        assert dict(zip(times, p)) == {row["period"]: row["p_value"] for row in rows}
 
         assert bench.checks([], [])["largest_chi2_rate_at_or_above_rule"] is None
         assert bench.rate(3, 4) == 0.75 and bench.rate(0, 0) is None

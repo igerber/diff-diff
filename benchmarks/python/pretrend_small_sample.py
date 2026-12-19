@@ -149,9 +149,9 @@ def surface(results):
         source = es = results.aggregate("event_study")
         vcov, index = es.vcov, es.vcov_index
         rows = [i for i, e in enumerate(es.event_time) if e < 0 and not es.is_reference[i]]
-        times = [int(es.event_time[i]) for i in rows]
+        times = [es.event_time[i] for i in rows]
         att, p = np.asarray(es.att)[rows], np.asarray(es.p_value)[rows]
-    index = [] if vcov is None or index is None else [int(e) for e in index]
+    index = [] if vcov is None or index is None else list(index)
     if not times or not np.isfinite(p).all() or not set(times) <= set(index):
         return None
     at = [index.index(e) for e in times]

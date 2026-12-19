@@ -1683,15 +1683,17 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
             inf_full[cell_idx] = psi_bar / n_cell
         treated_idx = np.flatnonzero(treated_valid).astype(np.int64)
         control_idx = np.flatnonzero((inf_full != 0.0) & ~treated_valid).astype(np.int64)
-        in_cell = np.zeros(n_units, dtype=bool)
-        in_cell[cell_idx] = True
-        if_entry = {
+        if_entry: Dict[str, Any] = {
             "treated_idx": treated_idx,
             "control_idx": control_idx,
             "treated_inf": inf_full[treated_idx],
             "control_inf": inf_full[control_idx],
-            "support_idx": (treated_idx, np.flatnonzero(in_cell & ~treated_valid)),
         }
+        in_cell = np.zeros(n_units, dtype=bool)
+        in_cell[cell_idx] = True
+        controls = np.flatnonzero(in_cell & ~treated_valid)
+        if controls.size > control_idx.size:  # some controls have zero influence
+            if_entry["support_idx"] = (treated_idx, controls)
         return inf_full, if_entry
 
     def _finish_panel_cell(
