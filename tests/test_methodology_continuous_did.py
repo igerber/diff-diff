@@ -2342,6 +2342,25 @@ class TestZeroDoseSurveyDomain:
         assert np.isnan(res.se)
         assert all(np.isnan(f["se"]) for f in _es_rows(res.aggregate("event_study")))
 
+        # Varying draws do not by themselves give finite inference: with the
+        # sole control in an adjusted singleton stratum, the cell
+        # control-variance rule (Deviation #11) warns and withholds it.
+        sole_control = [
+            dict(role="drop", dy=1.0, w=1.0, strata=0, psu=0, fpc=3.0),
+            dict(role="treat", dy=4.0, w=1.0, strata=0, psu=1, fpc=3.0),
+            dict(role="treat", dy=6.0, w=1.0, strata=0, psu=2, fpc=3.0),
+            dict(role="treat", dy=8.0, w=1.0, strata=1, psu=3, fpc=1.0),
+            dict(role="ctrl", dy=0.0, w=1.0, strata=2, psu=4, fpc=1.0),
+        ]
+        data, _ = _zd_panel(sole_control)
+        sd = self._sd(weights="w", strata="strata", psu="psu", fpc="fpc", lonely_psu="adjust")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            with pytest.warns(UserWarning, match="control-side variance is not identified"):
+                res = _zd_fit(data, sd, n_bootstrap=n_boot, seed=5)
+        assert res.att == pytest.approx(6.0)
+        assert np.isnan(res.se) and np.isnan(res.overall_acrt_se)
+
     def test_bootstrap_psu_mapping(self, ci_params):
         from diff_diff.bootstrap_utils import (
             compute_effect_bootstrap_stats,
