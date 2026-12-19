@@ -748,8 +748,22 @@ what is reconciled.
   carries `n_smallest_group` and `smallest_group_kind` (`"units"` or
   `"clusters"`), and the verdict names the reason ("joint p = 0.29,
   Bonferroni over the pre-periods because the smallest group has 30
-  units"). Below 12 units Bonferroni over-rejects as well, and the
-  section's `warnings` say so, also when the section is replayed through
+  units"). Below 12 units Bonferroni over-rejects as well, most of all
+  with 1 or 2: a standard error cannot reflect how much units vary when
+  one or two stand behind the coefficient. Measured without a violation
+  at a nominal 5% (300 panels per cell; `CallawaySantAnna` and
+  `SunAbraham`; unit effects and independent noise; either all treated
+  units are few, with 40 never-treated and 3 tested pre-periods, or a few
+  late adopters alone reach the earliest 4 of 9, beside 20 earlier
+  adopters and 27 never-treated units):
+
+  | Units in the smallest group | 1 | 2 | 3 | 4 | 5 |
+  |---|---|---|---|---|---|
+  | Bonferroni | 96% to 99% | 44% to 57% | 24% to 33% | 18% to 25% | 12% to 18% |
+
+  One such pre-period is enough to decide the verdict, also when the
+  others are well supported. The section's `warnings` say so, graded by
+  the count, also when the section is replayed through
   `precomputed=`; `BusinessReport` shows the caution in its summary and
   full report (caveat topic `pretrends_small_sample`, severity
   `warning`). The `pretrends_power` section is

@@ -4781,11 +4781,18 @@ def _small_group_caution(pt: Dict[str, Any]) -> Optional[str]:
     few = pt.get("n_smallest_group")
     if not isinstance(few, int) or few >= _FEW_FOR_BONFERRONI:
         return None
+    # Measured rates: REPORTING.md, "Small-sample pre-trend policy".
+    if few <= 2:
+        rate, advice = "about half the time or more with 1 or 2", "is not evidence of one"
+    elif few <= 5:
+        rate, advice = "12% to 33% of the time with 3 to 5", "is weak evidence"
+    else:
+        rate, advice = "7% to 13% of the time with 6", "needs caution"
     return (
         f"Only {few} treated or comparison {pt.get('smallest_group_kind') or 'units'} stand "
         "behind one of the pre-period coefficients. With so few, the pre-trend check still "
-        "finds a violation too often when there is none (7% to 13% of the time with 6 in the "
-        "library's simulations, at a nominal 5%), so treat a detected violation with caution."
+        f"finds a violation too often when there is none ({rate} in the library's "
+        f"simulations, at a nominal 5%), so a detected violation {advice}."
     )
 
 

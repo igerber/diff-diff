@@ -385,6 +385,22 @@ class TestPretrendPolicy:
         if pre == 2:
             assert section["n_smallest_group"] == 2
 
+    @pytest.mark.parametrize(
+        "few, rate, advice",
+        [
+            (1, "about half the time or more with 1 or 2", "is not evidence of one."),
+            (2, "about half the time or more with 1 or 2", "is not evidence of one."),
+            (3, "12% to 33% of the time with 3 to 5", "is weak evidence."),
+            (5, "12% to 33% of the time with 3 to 5", "is weak evidence."),
+            (6, "7% to 13% of the time with 6", "needs caution."),
+        ],
+    )
+    def test_caution_is_graded_by_the_smallest_group(self, few, rate, advice):
+        fit = _fit("CallawaySantAnna", make_panel({4: 40, 6: few, 0: 60}))
+        (caution,) = pretrend_section(fit)["warnings"]
+        assert caution.startswith(f"Only {few} treated or comparison units stand")
+        assert rate in caution and caution.endswith(advice)
+
     def test_balanced_container_counts_the_balanced_cohorts(self):
         fit = _fit("CallawaySantAnna", make_panel({4: 12, 6: 90, 0: 150}))
         assert support_of(fit).counts[-2] == 102
