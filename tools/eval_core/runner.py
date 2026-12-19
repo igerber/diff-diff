@@ -111,7 +111,9 @@ def run_matrix(
     including an artifact persisted an instant before the interrupt.
 
     ``order`` (if given) is a sort key over (case, config, repeat) that decides
-    the order in which runs start. Default: case by case, configs as given.
+    the order in which runs are submitted. With ``max_parallel`` above 1, runs
+    submitted together can start in another order. Default: case by case, configs
+    as given.
 
     ``treatment_fields`` declares which Config fields are the experimental
     treatment (default: model only — the classic A/B); everything else in

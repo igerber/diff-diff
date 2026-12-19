@@ -26,9 +26,8 @@ The groups differ in one paragraph of the prompt:
 3. **Displacement.** No sign of it. The share of results made outside diff-diff was 2% in
    `silent` and below 1% in the other two groups.
 4. **Dispersion.** Thirty runs gave an elasticity, from -0.27 to 0.01, with 23 distinct
-   values at 2 digits. One headline of 60 was significant at the 5% level in a two-sided
-   test (estimate over standard error of -2.25, reported 95% interval [-0.51, -0.04]). The
-   next largest ratio is 1.62 in size. Counted afterwards, not a planned measure.
+   values at 2 digits. All 60 reports give a 95% interval for the headline, and one of them
+   leaves out zero ([-0.51, -0.04]). Counted afterwards, not a planned measure.
 5. **Headlines.** 31 of 60 were computed afterwards from package results, in the judge's
    reading, for example an elasticity as the ratio of two effects. A check added afterwards
    traced 28 of them to fits that the ledger recorded: in 21 runs it recorded every fit, and
@@ -77,12 +76,13 @@ tables. Each issue was checked against the saved runs, and no agent or judge was
 | Intervals for differences resample each group by itself, not whole blocks | With whole blocks, no entry under "a difference?" changes. Judged: `told` +18 [4, 31], `disclosed` +19 [7, 29]. Mechanical: +18 [9, 28] and +11 [-3, 25] |
 | The number matcher skips printed zeros, and reads table rows without outer pipes as one block | None: a corrected matcher gives all 60 reports the same score |
 | The judge is not asked about package fits that the recorder does not list | None found in a search of the agents' code for imports and fitting calls |
-| Runs are submitted in the drawn order, but nothing makes them start in it | Start times follow the drawn order. The three runs of block 1 share the same second, so their order is not known |
-| If the judge answers twice for one alternative, the last answer counts | **Not known.** Only the checked answers were saved, not the judge's raw replies |
+| Runs are submitted in the drawn order, but nothing makes them start in it | The first four sessions (block 1 and the first run of block 2) began within 0.1 seconds of each other, not in the drawn order. The other 56 began in it, by the first time in each transcript |
+| If the judge answers twice for one alternative, the last answer counts | **Not known.** Only the checked answers were saved, not the judge's raw replies. A wrong answer kept this way would count as a judge error in the reading of 16 runs by hand above; the other 44 were not read |
 | The recorder keeps every closed ledger in memory until the process ends | None on the figures |
 
-Fixed after the runs, with no effect on the figures: if a file name held the access token,
-or copying a run failed, the token could stay in a log or a partial copy. Neither happened:
+Fixed after the runs, with no effect on the figures: a run is now cleaned of the access
+token before it is copied. Before, if a file name held the token, or copying a run failed,
+the token could stay in a log or a partial copy. Neither happened:
 all 60 runs finished on the first attempt, and a search of the saved files did not find the
 token.
 

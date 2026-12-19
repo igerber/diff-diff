@@ -8,6 +8,7 @@ results folder and the short folder is removed. If copying fails, it is kept.
 ``AgentRunner`` follows the reviewer interface of ``eval_core.runner``.
 """
 
+import contextlib
 import datetime
 import hashlib
 import json
@@ -380,8 +381,11 @@ def remove_files_with(token, folder):
             if os.path.islink(path):
                 found = found or token in os.readlink(path)
             elif os.path.isfile(path) and not found:  # opening a pipe would wait for a writer
-                with open(path, "rb") as fh:
-                    found = needle in fh.read()
+                try:
+                    with open(path, "rb") as fh:
+                        found = needle in fh.read()
+                except PermissionError:
+                    found = True  # it cannot be checked, so it goes
             if not found:
                 continue
             if os.path.isdir(path) and not os.path.islink(path):
@@ -434,12 +438,23 @@ MASK = "<token>"
 SAVED = ("work", "log", "t", os.path.join("home", ".claude", "projects"))
 
 
+@contextlib.contextmanager
+def token_masked(token):
+    """Errors from inside never show the token; a copy error names its files."""
+    try:
+        yield
+    except Exception as exc:
+        if token not in str(exc):
+            raise
+        raise HarnessFailure("harness error", str(exc).replace(token, MASK)) from None
+
+
 def save_attempt(base, target, token):
     """Copy the attempt out of the short folder; returns what held the token.
 
-    ``target`` appears only when the copy is complete and free of the token. When
-    copying fails, the partial copy goes and ``base``, also cleaned, is the evidence.
-    Links stay links, and sockets and pipes are left out.
+    ``base`` is cleaned of the token before anything is copied, so neither a whole nor
+    a partial copy can hold it. ``target`` appears only when complete. Links stay
+    links, and sockets and pipes are left out.
     """
 
     def special(folder, names):
@@ -450,6 +465,8 @@ def save_attempt(base, target, token):
             if not (os.path.islink(p) or os.path.isfile(p) or os.path.isdir(p))
         ]
 
+    singles = ("transcript.jsonl", "stderr.txt")
+    removed = remove_files_with(token, base)
     part = target + ".part"
     os.makedirs(part)
     try:
@@ -457,17 +474,15 @@ def save_attempt(base, target, token):
             source = os.path.join(base, name)
             if os.path.isdir(source) and not os.path.islink(source):
                 shutil.copytree(source, os.path.join(part, name), symlinks=True, ignore=special)
-        for name in ("transcript.jsonl", "stderr.txt"):
-            shutil.copyfile(os.path.join(base, name), os.path.join(part, name))
-        leaked = remove_files_with(token, part)
+        for name in singles:
+            if name not in removed:
+                shutil.copyfile(os.path.join(base, name), os.path.join(part, name))
         os.replace(part, target)
-    except Exception as exc:
+    except Exception:
         shutil.rmtree(part, ignore_errors=True)
-        remove_files_with(token, base)
-        if token in str(exc):  # a copy error names the files it failed on
-            raise HarnessFailure("harness error", str(exc).replace(token, MASK)) from None
         raise
-    return leaked
+    inside = tuple(os.path.join(name, "") for name in SAVED)
+    return [name for name in removed if name in singles or name.startswith(inside)]
 
 
 class AgentRunner:
@@ -539,6 +554,10 @@ class AgentRunner:
         if frozen_hash() != self.frozen:
             raise HarnessFailure("inputs changed", "a frozen file was edited during the run")
         token = read_token(self.token_file)
+        with token_masked(token):
+            return self._attempt_with(token, name, config, record)
+
+    def _attempt_with(self, token, name, config, record):
         session, base = new_session(ledger_mode(config.variant), self.runtime)
         record["session"] = session
         record["base"] = base  # absolute paths in the transcript start here
@@ -683,7 +702,8 @@ def preflight(out_dir, runtime=RUNTIME, token_file=TOKEN_FILE):
     checks = []
     for index, (session, base) in enumerate(sessions):
         target = os.path.join(out_dir, f"{int(time.time())}-{session}")
-        leaked = save_attempt(base, target, token)
+        with token_masked(token):
+            leaked = save_attempt(base, target, token)
         shutil.rmtree(base, ignore_errors=True)
 
         def add(check, passed, detail="", n=index + 1):

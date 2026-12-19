@@ -1169,27 +1169,72 @@ def test_names_and_links_that_hold_the_token_are_removed_and_masked(tmp_path):
     assert [p.name for p in tmp_path.iterdir()] == ["kept"]
 
 
-def test_a_failed_copy_leaves_no_token(tmp_path, monkeypatch):
+def test_nothing_is_copied_before_the_token_is_gone(tmp_path, monkeypatch):
     token = "fake-token-123456789"
     base = tmp_path / "base"
     (base / "work").mkdir(parents=True)
     (base / "work" / "REPORT.md").write_text("report")
     (base / "work" / "a.txt").write_text(token)
-    copied, copyfile = [], agent_run.shutil.copyfile
+    (base / "outside.txt").write_text(token)  # removed, but it is never saved
+    (base / "transcript.jsonl").write_text(token)
+    (base / "stderr.txt").write_text("")
 
-    def broken(source, target, **options):
-        if not str(source).endswith("transcript.jsonl"):
-            return copyfile(source, target, **options)
-        copied.append((tmp_path / "saved.part" / "work" / "a.txt").read_text())
-        raise OSError(f"cannot copy {token}.txt")
+    def stopped(source, target):
+        left = [p for p in tmp_path.rglob("*") if p.is_file()]
+        assert str(source).endswith("saved.part") and len(left) >= 3
+        assert not any(token in p.read_text() for p in left)
+        raise KeyboardInterrupt  # not even a cleanup handler runs for this one
 
-    monkeypatch.setattr(agent_run.shutil, "copyfile", broken)
-    with pytest.raises(agent_run.HarnessFailure) as caught:
-        agent_run.save_attempt(str(base), str(tmp_path / "saved"), token)
-    assert copied == [token]  # the partial copy did hold it
-    assert "<token>.txt" in str(caught.value) and token not in str(caught.value)
-    assert [p.name for p in tmp_path.iterdir()] == ["base"]
-    assert [p.name for p in (base / "work").iterdir()] == ["REPORT.md"]
+    with monkeypatch.context() as patch:
+        patch.setattr(agent_run.os, "replace", stopped)
+        with pytest.raises(KeyboardInterrupt):
+            agent_run.save_attempt(str(base), str(tmp_path / "saved"), token)
+    (base / "work" / "a.txt").write_text(token)
+    (base / "transcript.jsonl").write_text("")
+    leaked = agent_run.save_attempt(str(base), str(tmp_path / "again"), token)
+    assert leaked == [os.path.join("work", "a.txt")]
+    assert [p.name for p in (tmp_path / "again" / "work").iterdir()] == ["REPORT.md"]
+
+
+def test_a_removed_transcript_is_reported(tmp_path):
+    token = "fake-token-123456789"
+    (tmp_path / "base").mkdir()
+    (tmp_path / "base" / "transcript.jsonl").write_text(token)
+    (tmp_path / "base" / "stderr.txt").write_text("")
+    leaked = agent_run.save_attempt(str(tmp_path / "base"), str(tmp_path / "saved"), token)
+    assert leaked == ["transcript.jsonl"]
+    assert [p.name for p in (tmp_path / "saved").iterdir()] == ["stderr.txt"]
+
+
+def test_a_file_that_cannot_be_read_is_removed(tmp_path):
+    (tmp_path / "closed.txt").write_text("x")
+    (tmp_path / "closed.txt").chmod(0)
+    if os.access(tmp_path / "closed.txt", os.R_OK):
+        pytest.skip("this user can read every file")
+    assert agent_run.remove_files_with("fake-token-123456789", str(tmp_path)) == ["closed.txt"]
+
+
+def test_a_failed_cleanup_shows_no_token_and_saves_nothing(fake_agent, monkeypatch):
+    run, state, root, _ = fake_agent
+    token = "fake-token-1234567890123"
+    state["fail"] = {1: token}
+
+    remove = os.remove
+
+    def refused(path, *args, **kwargs):
+        if token in str(path):
+            raise PermissionError(f"cannot delete {path}")
+        remove(path, *args, **kwargs)
+
+    monkeypatch.setattr(agent_run.os, "remove", refused)
+    assert sum(r.ok for r in run()) == 2
+    log = agent_run.read_jsonl(str(root / "pilot" / "attempts.jsonl"))
+    assert log[0]["outcome"] == "harness error" and "<token>.txt" in log[0]["detail"]
+    assert len(list((root / "pilot" / "attempts").iterdir())) == 2
+    for path in root.rglob("*"):
+        assert token not in path.name
+        if path.is_file():
+            assert token.encode() not in path.read_bytes(), path
 
 
 def test_token_file_must_be_private(tmp_path):
