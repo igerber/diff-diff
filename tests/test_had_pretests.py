@@ -4213,9 +4213,9 @@ class TestPhase45CR1Regressions:
 
     def _make_singleton_strata_resolved(self, G=30, lonely_psu="adjust"):
         """Resolved survey design with one PSU per stratum (singleton strata).
-        Under lonely_psu='adjust' the bootstrap helper pools singletons with
-        nonzero multipliers, but the variance target requires a pseudo-stratum
-        centering transform not derived for the Stute CvM."""
+        Under lonely_psu='adjust' the Stute multiplier bootstrap refuses
+        these designs (its calibration has not been validated against the
+        generator's singleton grand-mean rule)."""
         from diff_diff.survey import ResolvedSurveyDesign
 
         # G strata, each with exactly 1 PSU (each unit is its own stratum +
@@ -4239,10 +4239,10 @@ class TestPhase45CR1Regressions:
         (within-stratum demean + ``sqrt(n_h/(n_h-1))`` on PSU
         multipliers; see REGISTRY § "Note (Stute stratified survey-
         bootstrap calibration)"). But the ``lonely_psu='adjust'`` +
-        singleton-strata subcase remains rejected — the pseudo-stratum
-        centering transform has not been derived for the Stute CvM (same
-        gap as the HAD sup-t deviation at REGISTRY:2382). This test
-        verifies the preserved gate."""
+        singleton-strata subcase remains rejected — the Stute CvM
+        calibration has not been validated against the generator's
+        singleton grand-mean rule (same refusal as the HAD sup-t
+        bootstrap). This test verifies the preserved gate."""
         d, dy = _linear_dgp(G=30)
         resolved = self._make_singleton_strata_resolved(G=30, lonely_psu="adjust")
         with pytest.raises(NotImplementedError, match="lonely_psu='adjust'"):
@@ -4337,7 +4337,8 @@ class TestPhase45CR1Regressions:
     def test_joint_homogeneity_test_stratified_design_supported(self):
         """Stratified designs (``SurveyDesign(weights, strata, psu)``)
         now run end-to-end on ``joint_homogeneity_test`` via the inner
-        ``stute_joint_pretest`` -> ``apply_stratum_centering`` chain.
+        ``stute_joint_pretest`` path, whose multipliers the shared
+        generator centers within strata.
         Previously raised ``NotImplementedError`` (pre-this-PR Phase 4.5
         C gate). Now expected to return a finite, well-formed
         ``StuteJointResult`` for a non-singleton stratified design."""
@@ -5421,14 +5422,11 @@ class TestStuteStratifiedSurveyBootstrap:
       pre-PR baseline capture was considered but is redundant with
       the helper-level bit-parity regression at atol=1e-14 (which
       catches any revert of apply_stratum_centering's algebra) AND
-      the call-site wiring regression below (which catches
-      disconnection of the helper from the Stute call sites).
-    - Stute call-site wiring regression: monkey-patches
-      ``apply_stratum_centering`` and asserts both Stute call sites
-      (``stute_test`` at had_pretests.py:1985,
-      ``stute_joint_pretest`` at :3312) invoke it with psu_axis=1.
-      Catches the disconnection case the helper bit-parity test
-      cannot.
+      the Stute p-value pins below.
+    - Stute p-value pins: both Stute entry points on a stratified
+      design, pinned to values captured before the centering moved
+      into the shared generator. A second centering or a dropped
+      Bessel factor moves them.
     - MC oracle consistency (``@pytest.mark.slow``): empirical Type
       I error under a stratified null DGP at α=0.05 sits in
       [0.0, 0.10] (3σ at 200 draws).
@@ -5616,35 +5614,19 @@ class TestStuteStratifiedSurveyBootstrap:
             f"vs implicit p={r_implicit.p_value!r} differ by more than the "
             f"bootstrap-noise band (0.15). The algebraic equivalence between "
             f"SurveyDesign(strata='all_ones') and SurveyDesign(strata=None) "
-            f"may be broken; check apply_stratum_centering's strata-None branch."
+            f"may be broken; check the generator's strata-None centering branch."
         )
 
-    def test_stute_call_sites_invoke_apply_stratum_centering(self, monkeypatch):
-        """Regression: ensure the Stute survey-bootstrap call sites
-        actually invoke ``apply_stratum_centering`` on the PSU multipliers
-        before the per-obs broadcast. A future change that silently
-        removed the calls at ``had_pretests.py:1985`` (``stute_test``)
-        or ``had_pretests.py:3312`` (``stute_joint_pretest``) would
-        disable the stratified clustered wild-bootstrap correction
-        without failing the helper-level bit-parity regression at
-        ``tests/test_bootstrap_utils.py::TestApplyStratumCentering::
-        test_bit_parity_vs_pre_refactor_inline_block`` (which only
-        covers the HAD sup-t ``psu_axis=0`` layout). This test closes
-        the disconnection-detection gap surfaced by PR #432 R2 review."""
-        import diff_diff.had_pretests as hp
+    def test_stute_p_values_pinned(self):
+        """Pin both Stute survey-bootstrap entry points on a stratified
+        design. The shared multiplier generator now centers within strata
+        and applies sqrt(n_h/(n_h-1)) itself, so the Stute call sites no
+        longer center again; the p-values must equal the ones captured
+        on 56fc2fce (before the generator change), when Stute centered
+        the uncentered multipliers itself. Centering twice moves them to
+        about 0.574 / 0.352, so a reintroduced second centering (or a
+        dropped Bessel factor) fails here."""
         from diff_diff import SurveyDesign
-
-        calls: list = []
-        real_helper = hp.apply_stratum_centering
-
-        def spy(*args, **kwargs):
-            # Record psu_axis from kwarg or positional (the call sites
-            # use kwarg, but be defensive).
-            psu_axis = kwargs.get("psu_axis", args[3] if len(args) > 3 else 0)
-            calls.append(psu_axis)
-            return real_helper(*args, **kwargs)
-
-        monkeypatch.setattr(hp, "apply_stratum_centering", spy)
 
         df = self._stratified_panel(n_strata=4, n_psu_per_stratum=4)
         sd = SurveyDesign(weights="w", strata="stratum", psu="psu")
@@ -5660,40 +5642,31 @@ class TestStuteStratifiedSurveyBootstrap:
         )
         resolved = sd.resolve(unit_df)
 
-        # Single-horizon call site.
-        calls.clear()
-        stute_test(d=d_arr, dy=dy, survey_design=resolved, n_bootstrap=99, seed=0)
-        assert calls == [1], (
-            "stute_test did not invoke apply_stratum_centering on the "
-            f"Stute multiplier matrix (psu_axis=1). Recorded calls: {calls}. "
-            "The stratified clustered wild-bootstrap correction is "
-            "disconnected from had_pretests.py:1985."
-        )
-
-        # Multi-horizon call site.
-        calls.clear()
+        r_single = stute_test(d=d_arr, dy=dy, survey_design=resolved, n_bootstrap=999, seed=0)
         G = len(d_arr)
-        residuals_by_horizon = {
-            "0": np.random.default_rng(7).normal(size=G),
-            "1": np.random.default_rng(8).normal(size=G),
-        }
-        fitted_by_horizon = {"0": np.zeros(G), "1": np.zeros(G)}
-        design_matrix = np.column_stack([np.ones(G), d_arr])
-        stute_joint_pretest(
-            residuals_by_horizon=residuals_by_horizon,
-            fitted_by_horizon=fitted_by_horizon,
+        r_joint = stute_joint_pretest(
+            residuals_by_horizon={
+                "0": np.random.default_rng(7).normal(size=G),
+                "1": np.random.default_rng(8).normal(size=G),
+            },
+            fitted_by_horizon={"0": np.zeros(G), "1": np.zeros(G)},
             doses=d_arr,
-            design_matrix=design_matrix,
-            n_bootstrap=99,
+            design_matrix=np.column_stack([np.ones(G), d_arr]),
+            n_bootstrap=999,
             seed=0,
             survey_design=resolved,
         )
-        assert calls == [1], (
-            "stute_joint_pretest did not invoke apply_stratum_centering on "
-            f"the joint Stute multiplier matrix (psu_axis=1). Recorded "
-            f"calls: {calls}. The stratified clustered wild-bootstrap "
-            "correction is disconnected from had_pretests.py:3312."
-        )
+        # p-values are (1 + count) / (B + 1): exact rationals.
+        assert r_single.p_value == pytest.approx(0.419, abs=1e-12)
+        assert r_joint.p_value == pytest.approx(0.199, abs=1e-12)
+
+    def test_had_pretests_does_not_center_again(self):
+        """The Stute call sites take already-centered multipliers from
+        generate_survey_multiplier_weights_batch; had_pretests must not
+        carry its own centering step."""
+        import diff_diff.had_pretests as hp
+
+        assert not hasattr(hp, "apply_stratum_centering")
 
     def test_calibration_shift_non_strata_end_to_end_smoke(self):
         """End-to-end smoke for the non-strata Stute path after the
@@ -5708,7 +5681,7 @@ class TestStuteStratifiedSurveyBootstrap:
         regression at ``tests/test_bootstrap_utils.py::TestApplyStratumCentering::
         test_bit_parity_vs_pre_refactor_inline_block`` (locked at
         ``atol=1e-14``), which fails the instant ``apply_stratum_centering``
-        stops centering — regardless of which call site consumes it.
+        (now called by the shared multiplier generator) stops centering.
         That helper-level invariant lock catches any revert of the
         non-strata calibration end-to-end.
 

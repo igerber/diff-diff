@@ -135,6 +135,32 @@ again matched every leaf exactly, and only the inference leaves and
 A future change to ContinuousDiD's analytical survey inference repeats the same
 steps.
 
+**Survey multiplier-bootstrap re-baseline
+(`provenance.rebaselines["bootstrap.survey_centering"]`).** The survey
+multiplier bootstrap now centers its PSU multipliers within strata and rescales
+them by `sqrt(n_h / (n_h - 1))` (one implicit stratum when the design has none),
+so the bootstrap variance equals the Taylor design variance. Every bootstrap arm
+whose fit takes the PSU multiplier path moved, in both backend sections:
+CallawaySantAnna `psu_cluster_all`, `stratified_survey_all`, `fpc_survey_all`
+and `unbalanced_all`; EfficientDiD `stratified_psu_survey_all` and
+`fpc_survey_all`; ImputationDiD `survey_tsl_all` and `survey_tsl_plain_overall`.
+`tests/_recapture_v4_survey_boot_oracles.py` rewrote them, once per backend:
+
+- its leaf walker is the inverse of the contract test's oracle assertions, so it
+  writes exactly the leaves those assertions read; on the pre-fix source its
+  `--check` reproduced every registered arm on both backends;
+- it writes only inference leaves (`se / t_stat / p_value / ci_lo / ci_hi`,
+  `cband_lo / cband_hi`, `cband_crit_value`, the `event_study_vcov` entries) and
+  refuses if a point estimate, count, label set, `ref_labels`, vcov index or
+  null pattern would change, if a leaf is infinite, or if any arm outside
+  `--arms` moved;
+- EfficientDiD `clustered_all` and `survey_weights_all` are registered as
+  controls (neither takes the PSU path) and matched before and after; the
+  stratified arms draw through the portable generator and are identical across
+  the two backend sections. The SE moves match the algebra: `sqrt(7/6)` (+8.0%)
+  for the 7-PSU arms, `sqrt(20/19)` (+2.6%) for the 20-PSU EfficientDiD FPC arm,
+  under 1% for the unit-PSU arms, and up to 20% on the stratified arm.
+
 ## `v4_twfe_event_study_oracles.json` - TWFE event-study decoupling oracles (4.0 PR 4c-i)
 
 Numeric reference for `tests/test_twfe_event_study_decoupling.py`, captured by

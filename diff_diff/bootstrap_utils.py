@@ -7,7 +7,7 @@ bootstrap engines.
 """
 
 import warnings
-from typing import TYPE_CHECKING, Any, Dict, Optional, Protocol, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Protocol, Tuple
 
 import numpy as np
 
@@ -529,16 +529,27 @@ def generate_survey_multiplier_weights_batch(
     resolved_survey: "ResolvedSurveyDesign",
     weight_type: str,
     rng: np.random.Generator,
+    *,
+    center_unstratified: bool = True,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """Generate PSU-level multiplier weights for survey-aware bootstrap.
 
-    Within each stratum, weights are generated independently.  When FPC
-    is present, weights are scaled by ``sqrt(1 - f_h)`` per stratum so
-    the bootstrap variance matches the TSL variance.
+    Raw iid multipliers are drawn per PSU (independently within each
+    stratum) and then passed through :func:`_center_survey_multipliers`,
+    which applies the ``sqrt(1 - f_h)`` FPC factor, centers the draws
+    within each stratum and rescales them by ``sqrt(n_h / (n_h - 1))``.
+    For PSU totals ``z`` the bootstrap variance of ``w @ z`` then equals
+    the Taylor-linearization variance
+    ``sum_{h: n_h >= 2} (1 - f_h) n_h/(n_h - 1) sum_j (z_hj - zbar_h)^2``
+    exactly, plus ``sum_s (z_s - G)^2`` over ``lonely_psu="adjust"``
+    singleton PSUs (``G`` the mean of all PSU totals; see below).
+    Unstratified designs are one implicit stratum.
 
-    For ``lonely_psu="adjust"``, singleton PSUs from different strata are
-    pooled into a combined pseudo-stratum and weights are generated for
-    the pooled group (no FPC scaling on pooled singletons).
+    Singleton strata follow ``lonely_psu``: ``"remove"`` / ``"certainty"``
+    give them zero weight; ``"adjust"`` gives each singleton PSU its own
+    multiplier (no FPC) and subtracts the mean singleton multiplier sum
+    from every column, which reproduces the Taylor rule that centers a
+    singleton PSU total at the grand mean of all PSU totals.
 
     Parameters
     ----------
@@ -550,6 +561,11 @@ def generate_survey_multiplier_weights_batch(
         Multiplier distribution: ``"rademacher"``, ``"mammen"``, or ``"webb"``.
     rng : np.random.Generator
         Random number generator.
+    center_unstratified : bool, default True
+        When False, designs with neither strata nor FPC keep their raw
+        draws (no centering, no ``n/(n-1)`` factor), so the bootstrap
+        targets the uncentered meat ``sum_j z_j^2``. TwoStageDiD uses this
+        to match its analytical GMM sandwich on those designs.
 
     Returns
     -------
@@ -561,8 +577,6 @@ def generate_survey_multiplier_weights_batch(
     psu = resolved_survey.psu
     strata = resolved_survey.strata
 
-    _lonely_psu = resolved_survey.lonely_psu
-
     if psu is None:
         # Each observation is its own PSU
         n_psu = len(resolved_survey.weights)
@@ -572,104 +586,225 @@ def generate_survey_multiplier_weights_batch(
         n_psu = len(psu_ids)
 
     if strata is None:
-        # No stratification — generate a single block of weights
         if n_psu < 2:
-            # Single PSU — variance unidentified (matches compute_survey_vcov)
+            # Single PSU — variance unidentified (matches compute_survey_vcov).
+            # Return before any draw or FPC check.
             weights = np.zeros((n_bootstrap, n_psu), dtype=np.float64)
             return weights, psu_ids
-        weights = generate_bootstrap_weights_batch(n_bootstrap, n_psu, weight_type, rng)
-        # FPC scaling (unstratified)
-        if resolved_survey.fpc is not None:
-            if psu is not None:
-                n_units_for_fpc = n_psu
-            else:
-                n_units_for_fpc = len(resolved_survey.weights)
-            if resolved_survey.fpc[0] < n_units_for_fpc:
-                raise ValueError(
-                    f"FPC ({resolved_survey.fpc[0]}) is less than the number of PSUs "
-                    f"({n_units_for_fpc}). FPC must be >= number of PSUs."
-                )
-            f = n_units_for_fpc / resolved_survey.fpc[0]
-            if f < 1.0:
-                weights = weights * np.sqrt(1.0 - f)
-            else:
-                weights = np.zeros_like(weights)
+        _unstratified_fpc_fraction(resolved_survey, n_psu)  # validate first
+        raw = generate_bootstrap_weights_batch(n_bootstrap, n_psu, weight_type, rng)
     else:
-        # Stratified — generate independently within strata
-        weights = np.empty((n_bootstrap, n_psu), dtype=np.float64)
-
-        # Build PSU → column-index map
-        psu_to_col = {int(p): i for i, p in enumerate(psu_ids)}
-
-        unique_strata = np.unique(strata)
-        _singleton_cols = []  # For lonely_psu="adjust" pooling
-        for h in unique_strata:
-            mask_h = strata == h
-
-            if psu is not None:
-                psus_in_h = np.unique(psu[mask_h])
-            else:
-                psus_in_h = np.where(mask_h)[0]
-
-            n_h = len(psus_in_h)
-            cols = np.array([psu_to_col[int(p)] for p in psus_in_h])
-
-            if n_h < 2:
-                if _lonely_psu == "adjust":
-                    # Collect for pooled pseudo-stratum processing
-                    _singleton_cols.extend(cols.tolist())
-                else:
-                    # remove / certainty — zero weight
-                    weights[:, cols] = 0.0
+        groups = _stratum_groups(_psu_strata(resolved_survey, psu_ids))
+        # Validate every stratum's FPC before drawing, so an error leaves
+        # the caller's RNG untouched.
+        _stratified_fpc_fractions(resolved_survey, groups)
+        raw = np.zeros((n_bootstrap, n_psu), dtype=np.float64)
+        singleton_cols: list = []
+        for _h, cols in groups:
+            if len(cols) < 2:
+                if resolved_survey.lonely_psu == "adjust":
+                    singleton_cols.extend(cols.tolist())
                 continue
-
-            # Generate weights for this stratum
-            stratum_weights = generate_bootstrap_weights_batch_numpy(
-                n_bootstrap, n_h, weight_type, rng
+            raw[:, cols] = generate_bootstrap_weights_batch_numpy(
+                n_bootstrap, len(cols), weight_type, rng
+            )
+        if singleton_cols:
+            raw[:, np.asarray(singleton_cols)] = generate_bootstrap_weights_batch_numpy(
+                n_bootstrap, len(singleton_cols), weight_type, rng
             )
 
-            # FPC scaling
-            if resolved_survey.fpc is not None:
-                N_h = resolved_survey.fpc[mask_h][0]
-                if N_h < n_h:
-                    raise ValueError(
-                        f"FPC ({N_h}) is less than the number of PSUs "
-                        f"({n_h}) in stratum {h}. FPC must be >= n_PSU."
-                    )
-                f_h = n_h / N_h
-                if f_h < 1.0:
-                    stratum_weights = stratum_weights * np.sqrt(1.0 - f_h)
-                else:
-                    stratum_weights = np.zeros_like(stratum_weights)
-
-            weights[:, cols] = stratum_weights
-
-        # Pool singleton PSUs into a pseudo-stratum for "adjust"
-        if _singleton_cols:
-            n_pooled = len(_singleton_cols)
-            if n_pooled >= 2:
-                pooled_weights = generate_bootstrap_weights_batch_numpy(
-                    n_bootstrap, n_pooled, weight_type, rng
-                )
-                # No FPC scaling for pooled singletons (conservative)
-                pooled_cols = np.array(_singleton_cols)
-                weights[:, pooled_cols] = pooled_weights
-            else:
-                # Single singleton — cannot pool, zero weight (library-specific
-                # fallback; bootstrap adjust with one singleton = remove).
-                import warnings
-
-                warnings.warn(
-                    "lonely_psu='adjust' with only 1 singleton stratum in "
-                    "bootstrap: singleton PSU contributes zero variance "
-                    "(same as 'remove'). At least 2 singleton strata are "
-                    "needed for pooled pseudo-stratum bootstrap.",
-                    UserWarning,
-                    stacklevel=3,
-                )
-                weights[:, _singleton_cols[0]] = 0.0
-
+    weights = _center_survey_multipliers(
+        raw,
+        resolved_survey,
+        psu_ids,
+        center_unstratified=center_unstratified,
+        overwrite_raw=True,
+        _groups=groups if strata is not None else None,
+    )
     return weights, psu_ids
+
+
+def _psu_strata(resolved_survey: "ResolvedSurveyDesign", psu_ids: np.ndarray) -> np.ndarray:
+    """Stratum label of each PSU in ``psu_ids`` (requires ``strata``).
+
+    PSUs are nested in strata by the ``SurveyDesign.resolve`` contract, so
+    the stratum of a PSU's first unit is the PSU's stratum.
+    """
+    strata = np.asarray(resolved_survey.strata)
+    n_psu = len(psu_ids)
+    if resolved_survey.psu is None:
+        # Each unit is its own PSU; psu_ids = arange(n_psu).
+        return strata.copy()
+    unit_psu = np.asarray(resolved_survey.psu)
+    psu_ids = np.asarray(psu_ids)
+    order = np.argsort(psu_ids, kind="stable")
+    unit_cols = order[np.searchsorted(psu_ids[order], unit_psu)]
+    cols, first_unit = np.unique(unit_cols, return_index=True)
+    psu_stratum = np.empty(n_psu, dtype=strata.dtype)
+    psu_stratum[cols] = strata[first_unit]
+    return psu_stratum
+
+
+def _stratum_groups(psu_stratum: np.ndarray) -> List[Tuple[Any, np.ndarray]]:
+    """``(label, cols)`` per stratum, labels ascending, ``cols`` ascending.
+
+    One stable sort instead of a full ``psu_stratum == h`` scan per stratum:
+    the same groups, in the same order, as
+    ``[(h, np.flatnonzero(psu_stratum == h)) for h in np.unique(psu_stratum)]``.
+    """
+    order = np.argsort(psu_stratum, kind="stable")
+    labels, starts = np.unique(psu_stratum[order], return_index=True)
+    bounds = list(starts[1:]) + [len(order)]
+    return [(h, order[a:b]) for h, a, b in zip(labels, starts, bounds)]
+
+
+def _unstratified_fpc_fraction(resolved_survey: "ResolvedSurveyDesign", n_psu: int) -> float:
+    """Sampling fraction ``n / N`` of an unstratified design (0 without FPC)."""
+    fpc = resolved_survey.fpc
+    if fpc is None:
+        return 0.0
+    if fpc[0] < n_psu:
+        raise ValueError(
+            f"FPC ({fpc[0]}) is less than the number of PSUs "
+            f"({n_psu}). FPC must be >= number of PSUs."
+        )
+    return float(n_psu / fpc[0])
+
+
+def _stratified_fpc_fractions(
+    resolved_survey: "ResolvedSurveyDesign", groups: List[Tuple[Any, np.ndarray]]
+) -> Dict[Any, float]:
+    """Sampling fraction ``n_h / N_h`` per stratum with 2+ PSUs (0 without FPC).
+
+    Singleton strata get no FPC, matching the Taylor lonely-PSU rules.
+    Raises the FPC ``ValueError`` when ``N_h < n_h``.
+    """
+    fractions: Dict[Any, float] = {}
+    fpc = resolved_survey.fpc
+    stratum_fpc: Dict[Any, Any] = {}
+    if fpc is not None:
+        # The FPC is constant within a stratum: read it at each stratum's
+        # first unit (one pass, not one scan per stratum).
+        labels, first = np.unique(np.asarray(resolved_survey.strata), return_index=True)
+        stratum_fpc = dict(zip(labels, np.asarray(fpc)[first]))
+    for h, cols in groups:
+        n_h = len(cols)
+        if n_h < 2:
+            continue
+        if fpc is None:
+            fractions[h] = 0.0
+            continue
+        N_h = stratum_fpc[h]
+        if N_h < n_h:
+            raise ValueError(
+                f"FPC ({N_h}) is less than the number of PSUs "
+                f"({n_h}) in stratum {h}. FPC must be >= n_PSU."
+            )
+        fractions[h] = float(n_h / N_h)
+    return fractions
+
+
+def _center_survey_multipliers(
+    raw: np.ndarray,
+    resolved_survey: "ResolvedSurveyDesign",
+    psu_ids: np.ndarray,
+    *,
+    center_unstratified: bool = True,
+    overwrite_raw: bool = False,
+    _groups: Optional[List[Tuple[Any, np.ndarray]]] = None,
+) -> np.ndarray:
+    """Turn raw iid PSU multipliers into design-calibrated multipliers.
+
+    ``raw`` has shape ``(B, n_psu)``, columns aligned to ``psu_ids``, with
+    mean-0 / variance-1 entries. Returns an array ``w`` (a new one, or
+    ``raw`` itself transformed in place when ``overwrite_raw=True`` and
+    ``raw`` is a writable float64 array) such that, for
+    PSU totals ``z``, ``Var(w @ z)`` over the multiplier distribution
+    equals the Taylor-linearization variance of ``z`` under the design
+    (the formula in :func:`generate_survey_multiplier_weights_batch`).
+    Steps, applied row by row (so draw-blocks can be transformed
+    independently):
+
+    1. FPC: stratum ``h`` (2+ PSUs) is multiplied by ``sqrt(1 - f_h)``,
+       or zeroed when ``f_h >= 1``. Singleton strata get no FPC.
+    2. ``lonely_psu="remove"`` / ``"certainty"`` singleton columns are
+       zeroed.
+    3. Within-stratum centering and ``sqrt(n_h / (n_h - 1))`` rescale via
+       :func:`apply_stratum_centering`. Skipped when
+       ``center_unstratified=False`` and the design has neither strata
+       nor FPC.
+    4. ``lonely_psu="adjust"``: subtract ``S / n_psu`` from every column,
+       where ``S`` is the row's sum of singleton multipliers. Each
+       singleton then contributes ``(z_s - G)^2``, with ``G`` the mean of
+       all PSU totals, as in the Taylor rule.
+    """
+    if (
+        overwrite_raw
+        and isinstance(raw, np.ndarray)
+        and raw.dtype == np.float64
+        and raw.flags.writeable
+    ):
+        out = raw
+    else:
+        out = np.array(raw, dtype=np.float64, copy=True)
+    n_psu = out.shape[1]
+
+    if resolved_survey.strata is None:
+        if n_psu < 2:
+            return np.zeros_like(out)
+        f = _unstratified_fpc_fraction(resolved_survey, n_psu)
+        if f >= 1.0:
+            out[:] = 0.0
+        elif f > 0.0:
+            out *= np.sqrt(1.0 - f)
+        if center_unstratified or resolved_survey.fpc is not None:
+            apply_stratum_centering(out, resolved_survey, psu_ids, psu_axis=1)
+        return out
+
+    groups = (
+        _groups if _groups is not None else _stratum_groups(_psu_strata(resolved_survey, psu_ids))
+    )
+    fractions = _stratified_fpc_fractions(resolved_survey, groups)
+    singleton_cols = []
+    for h, cols in groups:
+        if len(cols) < 2:
+            singleton_cols.extend(cols.tolist())
+            if resolved_survey.lonely_psu != "adjust":
+                out[:, cols] = 0.0
+            continue
+        f_h = fractions[h]
+        if f_h >= 1.0:
+            out[:, cols] = 0.0
+        elif f_h > 0.0:
+            out[:, cols] *= np.sqrt(1.0 - f_h)
+
+    _center_groups(out, groups, psu_axis=1)
+
+    if resolved_survey.lonely_psu == "adjust" and singleton_cols:
+        out -= out[:, np.asarray(singleton_cols)].sum(axis=1, keepdims=True) / n_psu
+    return out
+
+
+def _center_groups(tensor: np.ndarray, groups: List[Tuple[Any, np.ndarray]], psu_axis: int) -> None:
+    """Within-stratum demean + ``sqrt(n_h / (n_h - 1))`` rescale, in place.
+
+    One integer-index gather per stratum: extra memory is one stratum block,
+    not the whole tensor. The gathered block has the layout of a boolean-mask
+    gather, so its mean (and every result) is bit-identical to the
+    per-stratum mask version. Singleton strata are skipped (the caller's
+    lonely-PSU handling decides them; no ``sqrt(n_h / 0)``).
+    """
+    slc_list: list = [slice(None)] * tensor.ndim
+    for _h, cols in groups:
+        n_h = len(cols)
+        if n_h < 2:
+            continue
+        slc_list[psu_axis] = cols
+        slc = tuple(slc_list)
+        block = tensor[slc]
+        block -= block.mean(axis=psu_axis, keepdims=True)
+        block *= np.sqrt(n_h / (n_h - 1))
+        tensor[slc] = block
 
 
 def apply_stratum_centering(
@@ -681,38 +816,20 @@ def apply_stratum_centering(
     """Within-stratum demean + sqrt(n_h/(n_h-1)) Bessel rescale along the
     PSU axis of a tensor. Mutates ``tensor`` in place AND returns it.
 
-    Shared by the HAD sup-t event-study bootstrap
-    (``had._sup_t_multiplier_bootstrap``, PSU axis = 0 on the
-    PSU-aggregated influence tensor ``Psi_psu`` of shape ``(n_psu,
-    n_horizons)``) AND the HAD Stute survey-bootstrap family
-    (``stute_test``, ``stute_joint_pretest``, PSU axis = 1 on the
-    multiplier matrix ``psu_mults`` of shape ``(n_bootstrap, n_psu)``).
-    Same algebra applied at different points in the two pipelines:
-
-    - HAD sup-t is a multiplier bootstrap on a precomputed influence
-      tensor. The correction is applied to the tensor before
-      ``perturbations = psu_weights @ Psi_psu``.
-    - Stute is a wild residual bootstrap with refit-in-loop and a
-      nonlinear functional. The correction is applied to the multipliers
-      before the per-obs broadcast ``eta_obs = psu_mults[b,
-      psu_col_idx]``.
-
-    Locks the algebraic identity architecturally (so future drift in
-    one site cannot silently diverge from the other) and makes both
-    sites consume the same battle-tested code path.
+    :func:`generate_survey_multiplier_weights_batch` applies this to its
+    raw draws (PSU axis = 1 on the ``(n_bootstrap, n_psu)`` multiplier
+    matrix, after the ``(1 - f_h)`` FPC factor), so every consumer of the
+    shared generator receives centered multipliers. Because the
+    multipliers enter linearly, centering them is equivalent to centering
+    the PSU-aggregated influence tensor (PSU axis = 0 on a
+    ``(n_psu, k)`` tensor) instead: ``center(W) @ Psi == W @ center(Psi)``
+    up to floating-point reassociation.
 
     The combined correction makes ``Var_xi[xi @ Psi_psu]`` match the
     analytical Binder-TSL stratified target
     ``V = sum_h (1 - f_h) (n_h / (n_h - 1)) sum_j (psi_hj - psi_h_bar)²``
-    exactly (the ``(1 - f_h)`` factor is already baked into
-    ``psu_mults`` by :func:`generate_survey_multiplier_weights_batch`;
-    this helper bakes the remaining ``(n_h / (n_h - 1))`` factor and
-    enforces the within-stratum-zero centering required for cluster
-    wild bootstrap consistency under stratification).
-
-    See REGISTRY § HeterogeneousAdoptionDiD —
-    "Note (Stute stratified survey-bootstrap calibration)" for the
-    derivation.
+    exactly. See REGISTRY § Survey Data Support — "Survey-Aware
+    Bootstrap" for the derivation.
 
     Parameters
     ----------
@@ -729,19 +846,14 @@ def apply_stratum_centering(
         ``tensor``. Output of
         :func:`generate_survey_multiplier_weights_batch`.
     psu_axis : int, default 0
-        Axis of ``tensor`` along which PSUs are indexed. 0 for HAD
-        sup-t ``Psi_psu`` (shape ``(n_psu, n_horizons)``); 1 for Stute
-        ``psu_mults`` (shape ``(n_bootstrap, n_psu)``).
+        Axis of ``tensor`` along which PSUs are indexed.
 
     Returns
     -------
     np.ndarray
         Same object as ``tensor`` (in-place mutation; returned for
-        chaining). Singleton strata under ``lonely_psu='remove'`` /
-        ``'certainty'`` have all-zero entries along ``psu_axis``
-        (set by :func:`generate_survey_multiplier_weights_batch`'s
-        lonely-PSU handling); the centering here skips them to avoid
-        a divide-by-zero on ``sqrt(n_h / 0)``.
+        chaining). Singleton strata are skipped (no ``sqrt(n_h / 0)``);
+        the caller's lonely-PSU handling decides their entries.
 
     Notes
     -----
@@ -749,49 +861,13 @@ def apply_stratum_centering(
     single implicit stratum (``n_h = n_psu``) — demean across all PSUs
     along ``psu_axis`` and rescale by ``sqrt(n_psu / (n_psu - 1))``.
     This is the standard small-sample correction for an iid cluster
-    wild bootstrap (Wu 1986; Liu 1988) and matches the HAD sup-t
-    convention.
-
-    The Stute path applies the correction uniformly, including on
-    non-stratified designs - a deliberate calibration choice (~1-2%
-    p-value shift for typical ``n_psu`` relative to an uncorrected
-    bootstrap) - see the Stute stratified survey-bootstrap calibration Note
-    in the Methodology Registry.
+    wild bootstrap (Wu 1986; Liu 1988).
     """
     n_psu = tensor.shape[psu_axis]
 
     if resolved_survey.strata is not None:
-        strata = np.asarray(resolved_survey.strata)
-        # Build PSU -> stratum map. Constant-within-PSU by the
-        # SurveyDesign.resolve contract — assert defensively in tests.
-        psu_id_to_col = {int(p): c for c, p in enumerate(psu_ids)}
-        psu_stratum = np.empty(n_psu, dtype=strata.dtype)
-        if resolved_survey.psu is not None:
-            unit_psu = np.asarray(resolved_survey.psu)
-            seen = np.zeros(n_psu, dtype=bool)
-            for i in range(len(unit_psu)):
-                col = psu_id_to_col[int(unit_psu[i])]
-                if not seen[col]:
-                    psu_stratum[col] = strata[i]
-                    seen[col] = True
-        else:
-            # Each unit is its own PSU; psu_ids = arange(n_psu).
-            psu_stratum = strata.copy()
-
-        for h in np.unique(psu_stratum):
-            mask_h = psu_stratum == h
-            n_h = int(mask_h.sum())
-            if n_h < 2:
-                # Singleton / empty stratum: caller's lonely_psu logic
-                # has already zeroed the corresponding multipliers (or
-                # the contribution is zero by construction). Skip to
-                # avoid a divide-by-zero on sqrt(n_h / 0).
-                continue
-            slc_list: list = [slice(None)] * tensor.ndim
-            slc_list[psu_axis] = mask_h
-            slc = tuple(slc_list)
-            tensor[slc] -= tensor[slc].mean(axis=psu_axis, keepdims=True)
-            tensor[slc] *= np.sqrt(n_h / (n_h - 1))
+        psu_stratum = _psu_strata(resolved_survey, psu_ids)
+        _center_groups(tensor, _stratum_groups(psu_stratum), psu_axis)
     else:
         # Single implicit stratum — demean across all PSUs along
         # psu_axis, rescale by sqrt(n_psu / (n_psu - 1)).

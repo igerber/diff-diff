@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, Tuple
 
 import numpy as np
 
+from diff_diff.aggregation import takes_survey_multiplier_path
 from diff_diff.bootstrap_chunking import (
     ReplayableWeightStream,
     compute_block_size,
@@ -102,11 +103,12 @@ class EfficientDiDBootstrapMixin:
         Aggregations (overall, event study, group) are recomputed from
         the perturbed ATT(g,t) values.
 
-        Note: Bootstrap aggregation uses fixed cohort-size weights, consistent
-        with the Callaway-Sant'Anna bootstrap pattern (staggered_bootstrap.py).
-        The analytical path includes a WIF correction for aggregated SEs, but
-        the bootstrap captures weight uncertainty through EIF perturbation.
-        This matches the R ``did`` package approach.
+        Note: Bootstrap aggregation uses fixed cohort-size weights. The
+        analytical aggregate SEs include the cohort-share term (WIF); these
+        draws do not, so the overall and event-study bootstrap SEs target a
+        different variance and can be larger or smaller than the analytical
+        ones. CallawaySantAnna's bootstrap perturbs the combined score
+        (staggered_bootstrap.py). Tracked in TODO.md.
         """
         if self.n_bootstrap < 50:
             warnings.warn(
@@ -140,11 +142,9 @@ class EfficientDiDBootstrapMixin:
         # otherwise. The weight stream is bit-identical to the un-chunked path; the
         # BLAS weights @ eif reductions may reassociate, so SEs match to within
         # ~1 ULP (far below bootstrap Monte-Carlo error), not bit-for-bit.
-        _use_survey_bootstrap = resolved_survey is not None and (
-            resolved_survey.strata is not None
-            or resolved_survey.psu is not None
-            or resolved_survey.fpc is not None
-        )
+        # Shared with the replay stamp (BootstrapReplaySpec.multiplier_scheme),
+        # so the recorded scheme always names the stream drawn here.
+        _use_survey_bootstrap = takes_survey_multiplier_path(resolved_survey)
 
         if _use_survey_bootstrap:
             # The flag definition above guarantees this (mypy can't track it).
@@ -333,12 +333,9 @@ class EfficientDiDBootstrapMixin:
         )
         post_indices = np.where(post_mask)[0]
 
-        # Overall ATT: fixed-weight re-aggregation of perturbed cell ATTs.
-        # This matches CallawaySantAnna._run_multiplier_bootstrap's overall
-        # aggregation (staggered_bootstrap.py). The analytical path includes a WIF
-        # correction; bootstrap captures sampling variability through per-cell
-        # EIF perturbation without re-estimating weights — this is standard
-        # in both this library's CS implementation and the R did package.
+        # Overall ATT: fixed-weight re-aggregation of perturbed cell ATTs. The
+        # cohort-share term (WIF) of the analytical aggregate is not perturbed
+        # here (see the docstring Note; tracked in TODO.md).
         skip_overall = len(post_indices) == 0
         if skip_overall:
             bootstrap_overall = np.full(self.n_bootstrap, np.nan)
@@ -352,7 +349,7 @@ class EfficientDiDBootstrapMixin:
                 bootstrap_overall = _replicate_reduce(bootstrap_atts[:, post_indices], agg_w)
 
         # Event study: fixed-weight re-aggregation (same pattern as overall).
-        # See note above re: WIF — analytical WIF is not needed in bootstrap.
+        # The cohort-share term is not perturbed here either (see above).
         bootstrap_event_study = None
         event_study_info = None
         if aggregate in ("event_study", "all"):

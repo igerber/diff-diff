@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, Tuple
 
 import numpy as np
 
+from diff_diff.aggregation import takes_survey_multiplier_path
 from diff_diff.bootstrap_chunking import (
     ReplayableWeightStream,
     compute_block_size,
@@ -405,11 +406,9 @@ class CallawaySantAnnaBootstrapMixin:
         resolved_survey_unit = (
             precomputed.get("resolved_survey_unit") if precomputed is not None else None
         )
-        _use_survey_bootstrap = resolved_survey_unit is not None and (
-            resolved_survey_unit.strata is not None
-            or resolved_survey_unit.psu is not None
-            or resolved_survey_unit.fpc is not None
-        )
+        # Shared with the replay stamp (BootstrapReplaySpec.multiplier_scheme),
+        # so the recorded scheme always names the stream drawn here.
+        _use_survey_bootstrap = takes_survey_multiplier_path(resolved_survey_unit)
 
         # When the bootstrap routes through PSU-multiplier weights, the
         # bootstrap variance is unidentified if there are fewer than 2

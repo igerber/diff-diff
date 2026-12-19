@@ -858,11 +858,12 @@ class TestBootstrapLonelyPSUAdjust:
 
         # With remove, column 0 (singleton PSU) is all zeros
         assert np.all(w_remove[:, 0] == 0.0)
-        # With adjust, column 0 gets nonzero pooled weights
+        # With adjust, each singleton gets its own multiplier, centered at the
+        # grand mean: column 0 is nonzero
         assert not np.all(w_adjust[:, 0] == 0.0)
 
     def test_adjust_all_singleton(self):
-        """All singleton strata: adjust pools them into one pseudo-stratum."""
+        """All singleton strata: adjust centers each one at the grand mean."""
         from diff_diff import CallawaySantAnna
 
         np.random.seed(99)
@@ -910,10 +911,15 @@ class TestBootstrapLonelyPSUAdjust:
 
 
 class TestSingleSingletonAdjust:
-    """Single singleton stratum with adjust: warns and contributes zero variance."""
+    """Single singleton stratum with adjust.
 
-    def test_multiplier_single_singleton_warns(self):
-        """Multiplier bootstrap with 1 singleton warns."""
+    The multiplier bootstrap centers the singleton at the grand mean of all PSU
+    totals (the Taylor rule), so it contributes variance and nothing warns;
+    Rao-Wu still warns and contributes zero variance.
+    """
+
+    def test_multiplier_single_singleton_contributes_variance(self):
+        """Multiplier bootstrap with 1 singleton: no warning, grand-mean centering."""
         from diff_diff.bootstrap_utils import generate_survey_multiplier_weights_batch
         from diff_diff.survey import ResolvedSurveyDesign
 
@@ -945,9 +951,10 @@ class TestSingleSingletonAdjust:
                 rng,
             )
             user_warns = [x for x in w if issubclass(x.category, UserWarning)]
-            assert any("1 singleton" in str(x.message) for x in user_warns)
-        # Singleton column is zero (same as remove)
-        assert np.all(weights[:, 0] == 0.0)
+            assert not any("singleton" in str(x.message) for x in user_warns)
+        # The singleton keeps its own Rademacher draw minus its 1/N share of
+        # the grand mean: |w_s| = 1 - 1/11 in every replicate.
+        np.testing.assert_allclose(np.abs(weights[:, 0]), 10.0 / 11.0, rtol=1e-14)
 
     def test_rao_wu_single_singleton_warns(self):
         """Rao-Wu with 1 singleton warns."""

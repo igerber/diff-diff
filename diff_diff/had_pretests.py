@@ -77,10 +77,7 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
-from diff_diff.bootstrap_utils import (
-    apply_stratum_centering,
-    generate_survey_multiplier_weights_batch,
-)
+from diff_diff.bootstrap_utils import generate_survey_multiplier_weights_batch
 from diff_diff.had import (
     _aggregate_first_difference,
     _aggregate_unit_resolved_survey,
@@ -1168,12 +1165,11 @@ def _has_lonely_psu_adjust_singletons(resolved: Any) -> bool:
 
     Returns ``True`` iff (a) the resolved design uses
     ``lonely_psu='adjust'`` AND (b) at least one stratum has fewer than
-    2 PSUs. Under those conditions, the bootstrap multiplier helper
-    pools singletons into a pseudo-stratum with NONZERO multipliers
-    while the analytical variance target requires a pseudo-stratum
-    centering transform that is not derived for the Stute CvM
-    (Phase 4.5 C R5 P1; mirrors the explicit lonely-PSU reject on
-    HeterogeneousAdoptionDiD's sup-t bootstrap at ``had.py:2194-2231``).
+    2 PSUs. Those designs are refused on the Stute multiplier bootstrap:
+    the shared generator now implements the singleton grand-mean rule,
+    but the Stute CvM calibration has not been validated against it
+    (lifting the refusal is tracked in TODO.md; mirrors the lonely-PSU
+    refusal on HeterogeneousAdoptionDiD's sup-t bootstrap).
     """
     if getattr(resolved, "lonely_psu", "remove") != "adjust":
         return False
@@ -1904,24 +1900,20 @@ def stute_test(
         # Stratified designs are supported via the standard stratified
         # clustered wild-bootstrap correction on the PSU multipliers
         # (within-stratum demean + sqrt(n_h/(n_h-1)) Bessel rescale),
-        # applied uniformly before the per-obs broadcast eta_obs =
+        # which generate_survey_multiplier_weights_batch applies to every
+        # design before the per-obs broadcast eta_obs =
         # psu_mults[b, psu_col_idx] below. See REGISTRY
-        # § "Note (Stute stratified survey-bootstrap calibration)" and
-        # ``apply_stratum_centering`` (bootstrap_utils.py) for the
-        # derivation; the same helper backs the HAD sup-t event-study
-        # bootstrap at had.py:2264+.
-        # R5 P1: reject lonely_psu='adjust' singleton-strata designs.
-        # This pseudo-stratum centering transform has not been derived
-        # for the Stute CvM (same gap as the HAD sup-t deviation at
-        # REGISTRY § 'Note (HAD sup-t lonely_psu="adjust") deviation').
+        # § "Note (Stute stratified survey-bootstrap calibration)".
+        # Reject lonely_psu='adjust' singleton-strata designs: the Stute
+        # CvM calibration has not been validated against the generator's
+        # singleton grand-mean rule (tracked in TODO.md).
         if _has_lonely_psu_adjust_singletons(resolved_for_boot):
             raise NotImplementedError(
                 "stute_test: SurveyDesign(lonely_psu='adjust') with "
                 "singleton strata is not yet supported on the multiplier "
-                "bootstrap. The bootstrap helper pools singletons with "
-                "nonzero multipliers but the matching analytical "
-                "variance target requires a pseudo-stratum centering "
-                "transform that has not been derived for the Stute CvM. "
+                "bootstrap: the Stute CvM calibration has not been "
+                "validated against the singleton-variance rule (singleton "
+                "PSU scores centered at the grand mean). "
                 "Use lonely_psu='remove' (drops singleton contributions) "
                 "or 'certainty' (zero-variance singletons), or pre-"
                 "process the panel to remove singleton strata."
@@ -1936,7 +1928,7 @@ def stute_test(
         # rejection). Mirrors compute_survey_vcov's df_survey-driven
         # NaN treatment elsewhere in the package. The lonely_psu='adjust'
         # singleton case (which has nonzero multipliers but a separate
-        # methodology gap) is already rejected above, so this branch
+        # refusal) is already rejected above, so this branch
         # only catches genuinely degenerate designs.
         df_survey = resolved_for_boot.df_survey
         if df_survey is None or df_survey <= 0:
@@ -1960,15 +1952,9 @@ def stute_test(
         psu_mults, psu_ids = generate_survey_multiplier_weights_batch(
             n_bootstrap, resolved_for_boot, weight_type="mammen", rng=rng
         )
-        # Stratum centering + Bessel rescale on the PSU multipliers
-        # before broadcast. Same algebra as the HAD sup-t bootstrap at
-        # had.py:2264+ (applied to the influence tensor there), but
-        # applied here to ``psu_mults`` because the Stute bootstrap is a
-        # wild-residual / refit-in-loop bootstrap (no precomputed
-        # influence tensor exists). See REGISTRY § "Note (Stute
-        # stratified survey-bootstrap calibration)" for the derivation
-        # and the non-strata calibration shift it introduces.
-        apply_stratum_centering(psu_mults, resolved_for_boot, psu_ids, psu_axis=1)
+        # psu_mults are already centered within each stratum (one implicit
+        # stratum when unstratified) and rescaled by sqrt(n_h/(n_h-1)) by
+        # the generator; do not center them again.
         # Build per-obs PSU-column index. When psu is None (trivial path),
         # each obs is its own PSU and psu_ids = arange(G) - so psu_col_idx
         # is just arange(G).
@@ -3172,24 +3158,23 @@ def stute_joint_pretest(
         # Stratified designs are supported via the standard stratified
         # clustered wild-bootstrap correction on the PSU multipliers
         # (within-stratum demean + sqrt(n_h/(n_h-1)) Bessel rescale),
-        # applied uniformly before the per-obs broadcast eta_obs =
-        # psu_mults[b, psu_col_idx] below. The joint variant shares the
-        # SAME multiplier row across horizons within each replicate, so
-        # the stratum correction applies once and inherits across
-        # horizons (preserving cross-horizon empirical-process
-        # dependence per Hlávka & Huškova 2020 § 3). See REGISTRY
-        # § "Note (Stute stratified survey-bootstrap calibration)".
-        # R5 P1: reject lonely_psu='adjust' singleton-strata designs.
-        # Same pseudo-stratum centering gap as stute_test / HAD sup-t.
+        # which generate_survey_multiplier_weights_batch applies before the
+        # per-obs broadcast eta_obs = psu_mults[b, psu_col_idx] below. The
+        # joint variant shares the SAME multiplier row across horizons
+        # within each replicate, so the correction applies once and
+        # inherits across horizons (preserving cross-horizon
+        # empirical-process dependence per Hlávka & Huškova 2020 § 3). See
+        # REGISTRY § "Note (Stute stratified survey-bootstrap calibration)".
+        # Reject lonely_psu='adjust' singleton-strata designs (same
+        # refusal as stute_test / HAD sup-t; tracked in TODO.md).
         if _has_lonely_psu_adjust_singletons(resolved_for_boot):
             raise NotImplementedError(
                 "stute_joint_pretest: SurveyDesign(lonely_psu='adjust') "
                 "with singleton strata is not yet supported on the "
-                "multiplier bootstrap. The bootstrap helper pools "
-                "singletons with nonzero multipliers but the matching "
-                "analytical variance target requires a pseudo-stratum "
-                "centering transform that has not been derived for the "
-                "Stute CvM. Use lonely_psu='remove' (drops singleton "
+                "multiplier bootstrap: the Stute CvM calibration has not "
+                "been validated against the singleton-variance rule "
+                "(singleton PSU scores centered at the grand mean). Use "
+                "lonely_psu='remove' (drops singleton "
                 "contributions) or 'certainty' (zero-variance "
                 "singletons), or pre-process the panel to remove "
                 "singleton strata."
@@ -3223,14 +3208,9 @@ def stute_joint_pretest(
         psu_mults, psu_ids = generate_survey_multiplier_weights_batch(
             n_bootstrap, resolved_for_boot, weight_type="mammen", rng=rng
         )
-        # Stratum centering + Bessel rescale on the PSU multipliers
-        # before broadcast. Single application here (shared with the
-        # per-horizon loop below) propagates the same centered
-        # multipliers across all horizons in each replicate, preserving
-        # the joint Stute's cross-horizon empirical-process dependence.
-        # See REGISTRY § "Note (Stute stratified survey-bootstrap
-        # calibration)".
-        apply_stratum_centering(psu_mults, resolved_for_boot, psu_ids, psu_axis=1)
+        # psu_mults arrive centered and Bessel-rescaled from the generator;
+        # the same rows are shared across all horizons in each replicate,
+        # preserving the joint Stute's cross-horizon dependence.
         if resolved_for_boot.psu is None:
             psu_col_idx = np.arange(G)
         else:

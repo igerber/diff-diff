@@ -30,7 +30,11 @@ import pandas as pd
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
-from diff_diff.aggregation import AggregationKit, BootstrapReplaySpec
+from diff_diff.aggregation import (
+    AggregationKit,
+    BootstrapReplaySpec,
+    replay_multiplier_scheme,
+)
 from diff_diff.efficient_did_aggregation import (
     _cluster_aggregate,
     _compute_se_from_eif,
@@ -160,6 +164,7 @@ def _build_edid_aggregation_kit(
             n_units=int(n_units),
             weight_type=bootstrap_results.weight_type,
             backend=bootstrap_results._replay_backend,
+            multiplier_scheme=replay_multiplier_scheme(resolved_survey_unit),
         )
     return AggregationKit(
         bookkeeping={
