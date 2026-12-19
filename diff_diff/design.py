@@ -5585,14 +5585,14 @@ def _realized_design(
             else:
                 _, flags = _post_by_period(data, time, post)
                 realized["n_post_by_cohort"] = [int(flags.sum())]
-                if declared:
+                if declared and not flags.any():
+                    problems["n_pre"] = f"no period has {post} == 1"
+                elif declared:
                     adoption = int(np.argmax(flags))
-                    if not flags.any():
-                        problems["n_pre"] = f"no period has {post} == 1"
-                    elif not flags[adoption:].all():
-                        problems["n_pre"] = f"{post} returns to 0 after its first 1"
-                    else:
+                    if flags[adoption:].all():
                         realized["n_pre"] = adoption
+                    else:
+                        problems["n_pre"] = f"{post} returns to 0 after its first 1"
             if declared and "n_pre" not in realized:
                 problems.setdefault("n_pre", problems.get("n_post_by_cohort", "could not be read"))
 

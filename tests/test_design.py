@@ -3938,6 +3938,22 @@ class TestDeclaredLockLabelsAndOutcomes:
         rows = {c["item"]: c for c in other.checks}
         assert rows["n_pre"]["realized"] == lock.n_pre
 
+    def test_an_empty_frame_names_the_missing_post_period(self, declared_did_lock):
+        panel, lock = declared_did_lock
+        frame = declared_frame(panel)
+        result = lock.reconcile(
+            lock.to_estimator(),
+            outcome="y",
+            unit="unit",
+            time="period",
+            treatment="treated",
+            post="post",
+            data=frame.iloc[:0],
+        )
+        rows = {c["item"]: c for c in result.checks}
+        assert result.status == "deviates"
+        assert "no period has post == 1" in str(rows["n_pre"])
+
     @pytest.mark.parametrize("change", ["gap", "code"])
     def test_post_must_be_one_binary_window(self, declared_did_lock, change):
         """reconcile does not match a post column that fit refuses."""

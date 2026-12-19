@@ -2096,14 +2096,9 @@ class DiagnosticReport:
         if few is not None and support is not None:
             out["n_smallest_group"] = few
             out["smallest_group_kind"] = support.kind
-            if few < _FEW_FOR_BONFERRONI:
-                out["warnings"] = [
-                    f"Only {few} treated or comparison {support.kind} stand behind one "
-                    "of the pre-period coefficients. With so few, the pre-trend check "
-                    "still finds a violation too often when there is none (7% to 13% of "
-                    "the time with 6 in the library's simulations, at a nominal 5%), so "
-                    "treat a detected violation with caution."
-                ]
+            caution = _small_group_caution(out)
+            if caution is not None:
+                out["warnings"] = [caution]
         return _mark_derived(out)
 
     def _check_pretrends_power(self) -> Dict[str, Any]:
@@ -3942,6 +3937,9 @@ class DiagnosticReport:
         if few is not None:
             out["n_smallest_group"] = int(few)
             out["smallest_group_kind"] = _read("smallest_group_kind")
+        section_warnings = _read("warnings")
+        if isinstance(section_warnings, (list, tuple)) and section_warnings:
+            out["warnings"] = [str(message) for message in section_warnings]
         return out
 
     # -- Headline metric extraction ----------------------------------------
@@ -4775,6 +4773,19 @@ def _pt_subject_phrase(method: Optional[str]) -> str:
     if method == "factor":
         return "The factor-model pre-treatment fit"
     return "Pre-treatment data"
+
+
+def _small_group_caution(pt: Dict[str, Any]) -> Optional[str]:
+    """The false-alarm caution of a pre-trend check on very small groups."""
+    few = pt.get("n_smallest_group")
+    if not isinstance(few, int) or few >= _FEW_FOR_BONFERRONI:
+        return None
+    return (
+        f"Only {few} treated or comparison {pt.get('smallest_group_kind') or 'units'} stand "
+        "behind one of the pre-period coefficients. With so few, the pre-trend check still "
+        "finds a violation too often when there is none (7% to 13% of the time with 6 in the "
+        "library's simulations, at a nominal 5%), so treat a detected violation with caution."
+    )
 
 
 def _pt_reference_clause(pt: Dict[str, Any]) -> str:

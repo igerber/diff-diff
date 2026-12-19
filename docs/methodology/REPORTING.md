@@ -744,7 +744,10 @@ what is reconciled.
   `"clusters"`), and the verdict names the reason ("joint p = 0.29,
   Bonferroni over the pre-periods because the smallest group has 30
   units"). Below 12 units Bonferroni over-rejects as well, and the
-  section's `warnings` say so. The `pretrends_power` section is
+  section's `warnings` say so, also when the section is replayed through
+  `precomputed=`; `BusinessReport` shows the caution in its summary and
+  full report (caveat topic `pretrends_small_sample`, severity
+  `warning`). The `pretrends_power` section is
   unchanged: it names the test its benchmark uses, which is not the
   Bonferroni check. Fits that carry no count (event studies saved by an older release)
   keep the joint Wald.

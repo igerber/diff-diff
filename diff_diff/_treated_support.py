@@ -42,13 +42,14 @@ class EventSupport:
 
 def too_few_for(support: Any, event_times: Iterable[Any], n_pre: int) -> Optional[int]:
     """The smallest count behind ``event_times`` when it is below
-    ``UNITS_PER_PRE_PERIOD`` per pre-period, else None (also when unknown)."""
+    ``UNITS_PER_PRE_PERIOD`` per pre-period, else None (also without a record).
+    An event time that the record does not hold has no unit behind it."""
     if not isinstance(support, EventSupport):
         return None
-    known = [support.counts[e] for e in event_times if e in support.counts]
-    if not known or min(known) >= UNITS_PER_PRE_PERIOD * n_pre:
+    smallest = min((support.counts.get(e, 0) for e in event_times), default=None)
+    if smallest is None or smallest >= UNITS_PER_PRE_PERIOD * n_pre:
         return None
-    return min(known)
+    return smallest
 
 
 def smallest_group(cells: List[List[np.ndarray]]) -> int:
@@ -67,6 +68,7 @@ def support_from_rows(
     event_time: np.ndarray,
     period: np.ndarray,
     cohort: np.ndarray,
+    used: np.ndarray,
     treated: np.ndarray,
     untreated: np.ndarray,
     codes: np.ndarray,
@@ -74,15 +76,17 @@ def support_from_rows(
 ) -> EventSupport:
     """Support of a regression on relative-time dummies with unit and time effects.
 
-    ``treated`` marks the rows that carry a dummy and ``untreated`` the rows
-    that estimate the time effects. A cohort's cell at a period is compared
+    ``used`` marks every row of the regression (reference rows too), ``treated``
+    the ones that carry a dummy and ``untreated`` the ones that estimate the
+    time effects. A cohort's cell at a period is compared
     with the units of other cohorts that have an untreated row in that period
     and in another one: a single row is absorbed by the unit effect. This counts
     observed units, not regression weights, so it can be too high when many
     comparison units are observed in a few scattered periods (REPORTING.md).
     """
     _, at = np.unique(units, return_inverse=True)
-    treated = treated & (np.bincount(at, weights=treated | untreated)[at] > 1)
+    treated = used & treated & (np.bincount(at, weights=used)[at] > 1)
+    untreated = used & untreated
     untreated = untreated & (np.bincount(at, weights=untreated)[at] > 1)
     free = {t: rows for t, rows in pd.Series(np.flatnonzero(untreated)).groupby(period[untreated])}
     cells: Dict[Any, List[List[np.ndarray]]] = {}

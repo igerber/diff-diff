@@ -129,7 +129,10 @@ def fit(name, design, frame, n_pre, n_post, seed):
 
 
 def surface(results):
-    """``(event times, att, p, covariance, counts)`` of the estimated pre-periods."""
+    """``(event times, att, p, covariance, counts)`` of the estimated pre-periods.
+
+    None when one of them has no p-value: the report's check is then inconclusive.
+    """
     source = results
     if getattr(results, "event_study_effects", None) is not None and hasattr(
         results, "event_study_vcov_index"
@@ -149,23 +152,34 @@ def surface(results):
         ]
         times = [int(es.event_time[i]) for i in rows]
         att, p = np.asarray(es.att)[rows], np.asarray(es.p_value)[rows]
-    keep = np.isfinite(p)
-    times = [e for e, k in zip(times, keep) if k]
+    if not np.isfinite(p).all():
+        return None
     at = [index.index(e) for e in times]
     counts = getattr(source, SUPPORT_ATTR).counts
-    return times, att[keep], p[keep], np.asarray(vcov)[np.ix_(at, at)], counts
+    return times, att, p, np.asarray(vcov)[np.ix_(at, at)], counts
+
+
+def excludes_zero(interval):
+    """Whether the interval excludes zero; None when an endpoint is undefined."""
+    if np.isnan([interval.ci_lb, interval.ci_ub]).any():
+        return None
+    return bool(interval.ci_lb > 0 or interval.ci_ub < 0)
 
 
 def pretrend_cell(job):
     index, (name, design, n_small, n_pre, trend, reps) = job
     rng = np.random.default_rng([SEED, 1, index])
     count = {"chi2": 0, "f": 0, "bonferroni": 0}
-    scored, ratio, tested = 0, np.nan, 0
+    scored, inconclusive, ratio, tested = 0, 0, np.nan, 0
     warnings.simplefilter("ignore")
     for draw in range(reps):
         frame = panel(rng, design, n_small, n_pre, 2, trend)
         results = fit(name, design, frame, n_pre, 2, seed=draw)
-        times, att, p, vcov, counts = surface(results)
+        drawn = surface(results)
+        if drawn is None:
+            inconclusive += 1
+            continue
+        times, att, p, vcov, counts = drawn
         tested = len(times)
         groups = frame["cluster" if design in ("clusters", "survey") else "unit"].nunique()
         ratio = min(counts[e] for e in times) / tested
@@ -187,6 +201,7 @@ def pretrend_cell(job):
         "trend": trend,
         "units_per_pre_period": round(ratio, 2),
         "n_replications": scored,
+        "n_inconclusive": inconclusive,
         **{f"{k}_rate": round(v / scored, 4) for k, v in count.items()},
     }
 
@@ -195,12 +210,14 @@ def smoothness_cell(job):
     index, (name, design, n_small, n_pre, reps) = job
     rng = np.random.default_rng([SEED, 2, index])
     warnings.simplefilter("ignore")
-    excluded, ratio = 0, np.nan
+    excluded, inconclusive, ratio = 0, 0, np.nan
     for draw in range(reps):
         frame = panel(rng, design, n_small, n_pre, 3, 0.0)
         es = fit(name, design, frame, n_pre, 3, seed=draw).aggregate("event_study")
         out = dd.HonestDiD(method="smoothness", M=0.0).fit(es)
-        excluded += bool(out.ci_lb > 0 or out.ci_ub < 0)
+        verdict = excludes_zero(out)
+        inconclusive += verdict is None
+        excluded += bool(verdict)
         used = [e for e, ref in zip(es.event_time, es.is_reference) if not ref]
         counts = getattr(es, SUPPORT_ATTR).counts
         ratio = min(counts[e] for e in used) / sum(e < 0 for e in used)
@@ -210,8 +227,9 @@ def smoothness_cell(job):
         "n_small": n_small,
         "n_pre": int(sum(e < 0 for e in used)),
         "units_per_pre_period": round(ratio, 2),
-        "n_replications": reps,
-        "excludes_zero_rate": round(excluded / reps, 4),
+        "n_replications": reps - inconclusive,
+        "n_inconclusive": inconclusive,
+        "excludes_zero_rate": round(excluded / (reps - inconclusive), 4),
     }
 
 

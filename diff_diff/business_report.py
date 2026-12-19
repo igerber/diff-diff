@@ -60,7 +60,11 @@ from diff_diff._reporting_helpers import (
     results_design,
     stacked_control_cutoff_wording,
 )
-from diff_diff.diagnostic_report import DiagnosticReport, DiagnosticReportResults
+from diff_diff.diagnostic_report import (
+    DiagnosticReport,
+    DiagnosticReportResults,
+    _small_group_caution,
+)
 from diff_diff.results_base import Diagnostic, _coverage_level, _coverage_pct
 
 BUSINESS_REPORT_SCHEMA_VERSION = "4.0"
@@ -1964,6 +1968,11 @@ def _build_caveats(
     # are already robust.
     _TWFE_STYLE_RESULTS: FrozenSet[str] = frozenset({"DiDResults"})
     if dr_schema:
+        caution = _small_group_caution(dr_schema.get("parallel_trends") or {})
+        if caution is not None:
+            caveats.append(
+                {"severity": "warning", "topic": "pretrends_small_sample", "message": caution}
+            )
         bacon = dr_schema.get("bacon") or {}
         if bacon.get("status") == "ran":
             fw = bacon.get("forbidden_weight")
@@ -2812,15 +2821,16 @@ def _render_summary(schema: Dict[str, Any]) -> str:
 
     # Highest-severity caveat (if any).
     caveats = schema.get("caveats", [])
-    # A design deviation already has its own sentence above.
+    # A design deviation already has its own sentence above; the small-sample
+    # caution qualifies the pre-trend verdict above, so it always shows.
     warning_caveats = [
         c
         for c in caveats
         if c.get("severity") == "warning" and c.get("topic") != "design_deviation"
     ]
-    if warning_caveats:
-        top = warning_caveats[0]
-        sentences.append(f"Caveat: {top.get('message')}")
+    for position, caveat in enumerate(warning_caveats):
+        if position == 0 or caveat.get("topic") == "pretrends_small_sample":
+            sentences.append(f"Caveat: {caveat.get('message')}")
 
     return " ".join(s for s in sentences if s)
 

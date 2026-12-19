@@ -4,10 +4,12 @@ The counts come from ``diff_diff._treated_support``; ``DiagnosticReport`` uses
 them to pick the pre-trend check and ``HonestDiD`` to warn at ``M = 0``.
 """
 
+import importlib.util
 import json
 import pickle
 import warnings
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -181,6 +183,22 @@ class TestCounts:
         section = pretrend_section(fit)
         assert section["method"] == "bonferroni" and section["n_smallest_group"] == 8
 
+    @pytest.mark.parametrize("name", ["SunAbraham", "TwoStageDiD", "CallawaySantAnna"])
+    def test_a_reference_row_counts_as_the_second_row_of_a_treated_unit(self, name):
+        # Six treated units seen at each lead and at the reference period alone.
+        data = make_panel({4: 18, 0: 40}, n_periods=4)
+        waves = {0: (1, 3), 1: (2, 3), 2: (3, 4)}
+        seen = [t in waves[u % 3] for u, t in zip(data["unit"], data["t"])]
+        data = data[(data["g"] == 0) | np.array(seen)]
+        fit = _fit(name, data)
+        counts = support_of(fit).counts
+        assert counts[-3] == counts[-2] == 6
+        section = pretrend_section(fit)
+        assert section["method"] == "bonferroni" and section["n_smallest_group"] == 6
+        p = [row["p_value"] for row in section["per_period"]]
+        assert section["joint_p_value"] == pytest.approx(min(1.0, 2 * min(p)), rel=1e-12)
+        assert section["warnings"][0].startswith("Only 6 ")
+
     def test_cohorts_that_are_each_others_comparison(self):
         data = make_panel({5: 50, 8: 8})
         two_stage = dd.TwoStageDiD(pretrends=True, horizon_max=3)
@@ -262,7 +280,8 @@ class TestCounts:
         support = EventSupport({-4: 30, -3: 50}, "units")
         assert too_few_for(support, [-4, -3], 3) is None
         assert too_few_for(support, [-4, -3], 4) == 30
-        assert too_few_for(None, [-4], 4) is too_few_for(support, [7], 4) is None
+        assert too_few_for(None, [-4], 4) is None
+        assert too_few_for(support, [-4, 7], 1) == 0  # an event time with no unit on record
 
 
 class TestPretrendPolicy:
@@ -366,6 +385,13 @@ class TestPretrendPolicy:
         (message,) = pretrend_section(few)["warnings"]
         assert message.startswith("Only 6 treated or comparison units")
         assert any(message in w for w in quiet(lambda: DiagnosticReport(few).to_dict())["warnings"])
+        business = BusinessReport(few)
+        assert message in quiet(business.summary) and message in quiet(business.full_report)
+        topics = [c["topic"] for c in quiet(business.caveats)]
+        assert topics.count("pretrends_small_sample") == 1
+        assert "pretrends_small_sample" not in [
+            c["topic"] for c in quiet(BusinessReport(fit).caveats)
+        ]
 
     def test_a_replayed_section_keeps_the_reason(self):
         fit = _fit("CallawaySantAnna", make_panel({5: 14, 0: 30}))
@@ -374,7 +400,17 @@ class TestPretrendPolicy:
             lambda: DiagnosticReport(fit, precomputed={"parallel_trends": section}).to_dict()
         )["parallel_trends"]
         assert replay["n_smallest_group"] == 14
-        assert replay["smallest_group_kind"] == "units"
+        assert replay["smallest_group_kind"] == "units" and "warnings" not in replay
+
+        few = _fit("CallawaySantAnna", make_panel({5: 6, 0: 30}))
+        section = pretrend_section(few)
+        given = {"precomputed": {"parallel_trends": section}}
+        report = quiet(lambda: DiagnosticReport(few, **given).to_dict())
+        assert report["parallel_trends"]["warnings"] == section["warnings"]
+        assert any(section["warnings"][0] in w for w in report["warnings"])
+        business = BusinessReport(few, **given)
+        assert section["warnings"][0] in quiet(business.summary)
+        assert section["warnings"][0] in quiet(business.full_report)
 
     def test_a_fit_without_counts_keeps_the_joint_wald(self):
         fit = _fit("CallawaySantAnna", make_panel({5: 14, 0: 30}))
@@ -436,6 +472,22 @@ class TestSmoothnessWarning:
 
 
 class TestBenchmark:
+    def test_undefined_draws_are_inconclusive_not_non_rejections(self):
+        path = Path(__file__).parents[1] / "benchmarks" / "python" / "pretrend_small_sample.py"
+        if not path.exists():
+            pytest.skip("benchmark script not shipped with this checkout")
+        spec = importlib.util.spec_from_file_location("pretrend_small_sample", path)
+        bench = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bench)
+        fit = _fit("SunAbraham", make_panel({5: 14, 0: 30}))
+        assert len(bench.surface(fit)[0]) == 3
+        fit.event_study_effects[-3]["p_value"] = np.nan
+        assert bench.surface(fit) is None
+        assert pretrend_section(fit)["verdict"] == "inconclusive"
+        assert bench.excludes_zero(SimpleNamespace(ci_lb=0.1, ci_ub=0.2)) is True
+        assert bench.excludes_zero(SimpleNamespace(ci_lb=-0.1, ci_ub=0.2)) is False
+        assert bench.excludes_zero(SimpleNamespace(ci_lb=np.nan, ci_ub=0.2)) is None
+
     def test_committed_numbers_support_the_rule(self):
         path = Path(__file__).parents[1] / "benchmarks" / "data" / "pretrend_small_sample.json"
         if not path.exists():

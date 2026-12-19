@@ -2026,11 +2026,9 @@ class SunAbraham(BaseEstimator):
                 df_reg["_rel_time"].to_numpy(),
                 df_reg[time].to_numpy(),
                 df_reg[first_treat].to_numpy(),
-                _used
-                & pd.MultiIndex.from_arrays([df_reg[first_treat], df_reg["_rel_time"]]).isin(
-                    _cells
-                ),
-                _used & df_reg[first_treat].isin([0, np.inf]).to_numpy(),
+                _used,
+                pd.MultiIndex.from_arrays([df_reg[first_treat], df_reg["_rel_time"]]).isin(_cells),
+                df_reg[first_treat].isin([0, np.inf]).to_numpy(),
                 _codes,
                 df_reg[unit].to_numpy(),
             ),

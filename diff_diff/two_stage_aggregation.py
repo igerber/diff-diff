@@ -666,8 +666,9 @@ class _TwoStageAggregationMixin:
                 rel_times,
                 df[time].to_numpy(),
                 df[first_treat].to_numpy(),
-                used & X_2.any(axis=1),
-                used & omega_0_mask.to_numpy(),
+                used,
+                X_2.any(axis=1),
+                omega_0_mask.to_numpy(),
                 df[cluster_var].to_numpy(),
                 df[unit].to_numpy(),
             )
