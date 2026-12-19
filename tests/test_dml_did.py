@@ -2441,6 +2441,11 @@ class TestBadControlAPI:
         for k in ia:
             assert set(ia[k]) == set(ib[k])
             for name, val in ia[k].items():
+                if name == "support_idx":  # a tuple of index arrays of different lengths
+                    assert len(val) == len(ib[k][name])
+                    for x, y in zip(val, ib[k][name]):
+                        np.testing.assert_array_equal(x, y)
+                    continue
                 np.testing.assert_array_equal(np.asarray(val), np.asarray(ib[k][name]))
         pd.testing.assert_frame_equal(a.to_dataframe(), b.to_dataframe())
         assert set(a.to_dict()) == set(b.to_dict())

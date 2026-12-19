@@ -17,6 +17,7 @@ from diff_diff._deprecation import (
     migrate_event_study_reference_sentinel,
     migrate_renamed_state_keys,
 )
+from diff_diff._treated_support import SUPPORT_ATTR
 from diff_diff.aggregation import (
     AggregationMixin,
     AggregationResult,
@@ -363,7 +364,7 @@ class TwoStageDiDResults(BaseResults, AggregationMixin):
                 )
             return self._group_effects_to_aggregation(effects, kit, group_df=replay_df_g)
         # level == "event_study" (the mixin validated the vocabulary)
-        es, es_vcov, es_vcov_index = agg._stage2_event_study(
+        es, es_vcov, es_vcov_index, support = agg._stage2_event_study(
             ref_period=bk["ref_period"], balance_e=balance_e, **common
         )
         replay_df: Optional[int] = None
@@ -423,7 +424,9 @@ class TwoStageDiDResults(BaseResults, AggregationMixin):
             anticipation=kit.anticipation,
             alpha=kit.alpha,
         )
-        return build_event_study_surface(carrier)
+        surface = build_event_study_surface(carrier)
+        setattr(surface, SUPPORT_ATTR, support)
+        return surface
 
     def _aggregate_simple_result(self, kit: Any) -> AggregationResult:
         """One-row relay of the stored overall inference (bit-exact).

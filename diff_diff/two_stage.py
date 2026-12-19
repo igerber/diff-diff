@@ -32,6 +32,7 @@ from scipy.sparse.linalg import factorized as sparse_factorized
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
+from diff_diff._treated_support import SUPPORT_ATTR, EventSupport
 from diff_diff.aggregation import AggregationKit
 from diff_diff.conley import (
     ConleyMetric,
@@ -1789,33 +1790,36 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
         group_effects: Optional[Dict[Any, Dict[str, Any]]] = None
         _es_vcov_ts: Optional[np.ndarray] = None
         _es_vcov_index_ts: Optional[List[int]] = None
+        _es_support: Optional[EventSupport] = None
         _surface_failure: Optional[BaseException] = None
 
         if self.n_bootstrap > 0:
             try:
-                event_study_effects, _es_vcov_ts, _es_vcov_index_ts = self._stage2_event_study(
-                    df=df,
-                    unit=unit,
-                    time=time,
-                    first_treat=first_treat,
-                    covariates=covariates,
-                    omega_0_mask=omega_0_mask,
-                    omega_1_mask=omega_1_mask,
-                    unit_fe=unit_fe,
-                    time_fe=time_fe,
-                    grand_mean=grand_mean,
-                    delta_hat=delta_hat,
-                    cluster_var=cluster_var,
-                    treatment_groups=treatment_groups,
-                    ref_period=ref_period,
-                    balance_e=None,
-                    kept_cov_mask=kept_cov_mask,
-                    survey_weights=survey_weights,
-                    survey_weight_type=survey_weight_type,
-                    survey_df=_survey_df,
-                    resolved_survey=(resolved_survey if not _uses_replicate_ts else None),
-                    score_pad_mask=score_pad_mask_arg,
-                    cluster_ids_full=cluster_ids_full_arg,
+                event_study_effects, _es_vcov_ts, _es_vcov_index_ts, _es_support = (
+                    self._stage2_event_study(
+                        df=df,
+                        unit=unit,
+                        time=time,
+                        first_treat=first_treat,
+                        covariates=covariates,
+                        omega_0_mask=omega_0_mask,
+                        omega_1_mask=omega_1_mask,
+                        unit_fe=unit_fe,
+                        time_fe=time_fe,
+                        grand_mean=grand_mean,
+                        delta_hat=delta_hat,
+                        cluster_var=cluster_var,
+                        treatment_groups=treatment_groups,
+                        ref_period=ref_period,
+                        balance_e=None,
+                        kept_cov_mask=kept_cov_mask,
+                        survey_weights=survey_weights,
+                        survey_weight_type=survey_weight_type,
+                        survey_df=_survey_df,
+                        resolved_survey=(resolved_survey if not _uses_replicate_ts else None),
+                        score_pad_mask=score_pad_mask_arg,
+                        cluster_ids_full=cluster_ids_full_arg,
+                    )
                 )
                 group_effects = self._stage2_group(
                     df=df,
@@ -2173,6 +2177,8 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
             alpha=self.alpha,
             anticipation=self.anticipation,
         )
+        if self.results_.event_study_effects is not None:
+            setattr(self.results_, SUPPORT_ATTR, _es_support)
 
         self.is_fitted_ = True
         return self.results_

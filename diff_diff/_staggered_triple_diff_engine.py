@@ -486,6 +486,17 @@ class _StaggeredTripleDiffEngineMixin:
                         "control_idx": control_idx,
                         "treated_inf": treated_inf,
                         "control_inf": control_inf,
+                        # The four groups of the contrast, for the event study's
+                        # small-sample counts.
+                        "support_idx": tuple(
+                            np.where(
+                                surviving_units
+                                & (eligibility_per_unit == q)
+                                & ((unit_cohorts == g) == own)
+                            )[0]
+                            for own in (True, False)
+                            for q in (1, 0)
+                        ),
                     }
 
                     # Design-aware per-(g,t) SE - the CallawaySantAnna per-cell

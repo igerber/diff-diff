@@ -1152,6 +1152,9 @@ def _lift_pre_trends(dr: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         # correction without re-consulting the DR schema (round-28 P3
         # CI review on PR #318).
         "df_denom": pt.get("df_denom"),
+        # Set when the small-sample policy replaced the joint Wald test.
+        "n_smallest_group": pt.get("n_smallest_group"),
+        "smallest_group_kind": pt.get("smallest_group_kind"),
         **power,
     }
 

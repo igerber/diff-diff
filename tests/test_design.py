@@ -3906,7 +3906,7 @@ class TestDeclaredLockLabelsAndOutcomes:
             rows = {c["item"]: c for c in checks}
             assert rows["n_pre"]["realized"] == lock.n_pre, rows["n_pre"]
 
-    @pytest.mark.parametrize("calendar", ["reordered", "text", "window_text"])
+    @pytest.mark.parametrize("calendar", ["reordered", "text", "window_text", "mixed"])
     def test_categorical_calendar_order(self, declared_did_lock, calendar):
         """The window is taken in calendar order: an ordered categorical's own
         (text labels sort m10 before m9), else the labels', whatever order the
@@ -3926,6 +3926,9 @@ class TestDeclaredLockLabelsAndOutcomes:
             names = {p: f"m{p - ADOPTION + 100}" for p in periods}
             levels = [names[p] for p in periods]
             assert sorted(levels) != levels
+            if calendar == "mixed":  # labels that cannot be sorted at all
+                names[periods[0]] = 0
+                levels[0] = 0
             labels = pd.Categorical(frame["period"].map(names), categories=levels, ordered=True)
         other = quiet(lock.fit, frame.assign(period=labels), treatment="treated", post="post")
         assert other.status == reference.status == "match"

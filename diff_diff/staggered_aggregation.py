@@ -59,6 +59,8 @@ class EventStudyAggregation:
     #: container's common-reference guard must reflect the cohorts that
     #: actually entered the reported estimand.
     reference_event_times: Optional[Tuple[Any, ...]] = None
+    #: The estimated ``(g, t)`` cells behind each non-reference row.
+    cells: Dict[Any, List[Any]] = field(default_factory=dict)
 
 
 def fixed_cohort_agg_weights(
@@ -1021,6 +1023,7 @@ class CallawaySantAnnaAggregationMixin:
         agg_is_reference: List[bool] = []
         agg_effective_dfs = []  # Per-horizon effective df (replicate designs)
         agg_periods = []  # Relative times that yielded an estimable aggregate row
+        agg_cells: Dict[Any, List[Any]] = {}
         _psi_vectors = []  # Per-event-time combined IF vectors for VCV
         _psi_event_times = []  # Event times that contributed a psi column
         for e, effect_list in sorted_periods:
@@ -1098,6 +1101,7 @@ class CallawaySantAnnaAggregationMixin:
             agg_is_reference.append(False)
             agg_effective_dfs.append(eff_df)
             agg_periods.append(e)
+            agg_cells[e] = [gt for gt in gt_pairs if gt not in reference_cells]
             _psi_vectors.append(psi_e)
             _psi_event_times.append(e)
 
@@ -1268,6 +1272,7 @@ class CallawaySantAnnaAggregationMixin:
             vcov=event_study_vcov,
             vcov_index=event_study_vcov_index,
             reference_event_times=es_reference_event_times,
+            cells=agg_cells,
         )
 
     def _aggregate_by_group(

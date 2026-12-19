@@ -5071,8 +5071,8 @@ class DesignLock(Diagnostic):
         # unsigned periods held as int64) and columns in native byte order, so
         # rows can be taken; the estimator is fitted on these too.
         data = _with_exact_keys(data, self.unit, time)
-        periods = np.sort(pd.unique(data[time].dropna()))
         if first_treat is not None:
+            periods = np.sort(pd.unique(data[time]))
             problem, values, _ids = _realized_first_treat(data, self.unit, first_treat)
             if problem is not None:
                 raise ValueError(f"Cannot read '{first_treat}': {problem}.")

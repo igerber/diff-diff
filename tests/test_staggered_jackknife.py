@@ -1246,8 +1246,11 @@ class TestConsumers:
         )
         assert jk_report["pretrends_power"]["status"] == "skipped"
         assert "cluster-jackknife" in jk_report["pretrends_power"]["reason"]
-        # The default variance keeps its covariance-based test and its power section.
-        assert hc1_report["parallel_trends"]["method"].startswith("joint_wald")
+        # The default variance keeps its power section. Its check is Bonferroni too,
+        # but by the small-sample policy, which the section names.
+        assert hc1_report["parallel_trends"]["method"] == "bonferroni"
+        assert hc1_report["parallel_trends"]["smallest_group_kind"] == "clusters"
+        assert "n_smallest_group" not in pt
         assert hc1_report["pretrends_power"]["status"] == "ran"
 
     def test_design_diagnosis_accepts_a_jackknife_candidate(self):

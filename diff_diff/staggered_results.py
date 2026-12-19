@@ -17,6 +17,7 @@ from diff_diff._deprecation import (
     migrate_event_study_reference_sentinel,
     migrate_renamed_state_keys,
 )
+from diff_diff._treated_support import SUPPORT_ATTR, support_from_influence
 from diff_diff.aggregation import (
     AggregationMixin,
     AggregationResult,
@@ -569,7 +570,13 @@ class CallawaySantAnnaResults(BaseResults, AggregationMixin):
             # Applies to the bootstrap branch identically.
             reference_event_times=es.reference_event_times,
         )
-        return build_event_study_surface(carrier)
+        surface = build_event_study_surface(carrier)
+        setattr(
+            surface,
+            SUPPORT_ATTR,
+            support_from_influence(es.cells, kit.influence, kit.bookkeeping),
+        )
+        return surface
 
     def _aggregate_simple_result(self, kit: Any) -> AggregationResult:
         """The overall ATT as a one-row table.

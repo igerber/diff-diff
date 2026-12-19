@@ -207,7 +207,7 @@ def cross_fit(cross):
 def half_step_fit():
     # A half-step calendar: periods 0.5..4.0 and cohorts 2.0 / 2.5, so the
     # event-study horizons e = t - g are fractional (-1.0, -0.5, 0.0, 0.5, ...).
-    df = generate_staggered_ddd_data(n_units=96, n_periods=8, cohort_periods=[4, 5], seed=42)
+    df = generate_staggered_ddd_data(n_units=192, n_periods=8, cohort_periods=[4, 5], seed=42)
     df["period"] = df["period"] / 2.0
     df["first_treat"] = df["first_treat"] / 2.0
     return _fit_stag(df)

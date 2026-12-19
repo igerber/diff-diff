@@ -331,7 +331,8 @@ what is reconciled.
   or, when the raw `event_study_effects` field is absent, off the
   internally derived post-fit `aggregate('event_study')` container,
   which carries the same coefficients — and constructs a joint
-  Wald statistic (or Bonferroni fallback when `vcov` is missing). On
+  Wald statistic (or Bonferroni when `vcov` is missing or the sample is
+  small; see the small-sample pre-trend policy below). On
   the derived route the PT / pre-trends-power / sensitivity sections
   carry the additive schema key
   `pre_period_source = "aggregate_event_study"` (raw-field fits omit
@@ -421,7 +422,8 @@ what is reconciled.
   (e.g., `joint_wald_survey`, `joint_wald_event_study_survey`) and
   exposes the denominator df as `df_denom`, so BR / DR prose can flag
   the finite-sample correction rather than silently presenting a
-  chi-square-style result. Non-finite `df_survey` (NaN / inf /
+  chi-square-style result. With few PSUs per pre-period the small-sample
+  pre-trend policy applies instead. Non-finite `df_survey` (NaN / inf /
   non-positive) falls back to the chi-square path.
 
 - **Note:** Estimator-native validation surfaces are surfaced rather
@@ -691,6 +693,61 @@ what is reconciled.
   finite, numerically full-rank, PSD block and a non-negative finite
   statistic; otherwise it falls back to Bonferroni over the per-row
   p-values (a documented conservative downgrade, not a defect).
+
+- **Note:** Small-sample pre-trend policy (a library choice). The
+  event-study PT check does NOT run the joint Wald when fewer than 10
+  independent units per tested pre-period stand behind one of the
+  pre-period coefficients; it runs Bonferroni over the per-row p-values
+  instead (`method="bonferroni"`). The count is the smallest, over the
+  tested event times, of the treated units behind the coefficient, or of
+  the comparison units when they are fewer (clusters on a clustered fit,
+  PSUs on a survey fit with a `psu`). Each estimator counts where it
+  builds its event study, so the count has the sample of the estimate.
+  A cohort's cell brings its treated units and the units it is compared
+  with: for `CallawaySantAnna` and `DMLDiD` the members of the group-time
+  contrast (the smaller of the two samples on a repeated cross-section),
+  for `TripleDifference` its four groups, for `StackedDiD` the weighted
+  rows of a sub-experiment, and for `SunAbraham` and `TwoStageDiD` the
+  units of other cohorts with an untreated row in the cell's calendar
+  period and in another one (never-treated units for `SunAbraham`). An
+  event time counts each group over its cells, and no more than the sum
+  of the cells' smallest groups. `StackedDiD` counts original units under
+  either clustering, `cluster="unit_subexp"` included: a unit that serves
+  in several sub-experiments is one independent unit. **Limit:** this is a
+  count of observed units, not of regression weights. On a `SunAbraham` or
+  `TwoStageDiD` fit where many comparison units are observed in only a few
+  scattered periods, some of them can carry no weight in a coefficient and
+  still count; the count is then too high, and the check can keep the
+  joint Wald (and omit the caution) with fewer effective units than the
+  rule asks for. Reason: the
+  Wald statistic uses the inverse of an estimated covariance, which is
+  poorly estimated with few units per pre-period, so it rejects far too
+  often, and an F reference with the cluster degrees of freedom removes
+  only part of the excess. Measured with no violation at a nominal 5%
+  (`benchmarks/data/pretrend_small_sample.json`, 2,000 replications per
+  cell; `CallawaySantAnna`, `SunAbraham`, `StackedDiD`, `TwoStageDiD`,
+  `DMLDiD` and `TripleDifference`; unit, clustered, survey, few-control
+  and staggered designs, 2 to 6 pre-periods):
+
+  | Units per pre-period | Wald, chi-square | Wald, F | Bonferroni |
+  |---|---|---|---|
+  | below 2 | 17% to 46% | 15% to 36% | 7% to 22% |
+  | 2 to 4 | 9% to 23% | 8% to 18% | 5% to 11% |
+  | 4 to 7 | 7% to 12% | 6% to 10% | 4% to 8% |
+  | 10 or more | 6% to 9% | 5% to 8% | 4% to 7% |
+
+  Bonferroni has less power: against a linear pre-trend it detected 23%
+  where the Wald detected 29% at 3 units per pre-period (whose rate
+  without a trend was 16%), and 18% against 19% at 10. The policy also
+  replaces the survey F reference below the threshold. The section then
+  carries `n_smallest_group` and `smallest_group_kind` (`"units"` or
+  `"clusters"`), and the verdict names the reason ("joint p = 0.29,
+  Bonferroni over the pre-periods because the smallest group has 30
+  units"). Below 12 units Bonferroni over-rejects as well, and the
+  section's `warnings` say so. The `pretrends_power` section is
+  unchanged: it names the test its benchmark uses, which is not the
+  Bonferroni check. Fits that carry no count (event studies saved by an older release)
+  keep the joint Wald.
 
 - **Note:** Planned pre-trends power is refused. A
   `PreTrendsPowerResults` computed from a placebo event study of
