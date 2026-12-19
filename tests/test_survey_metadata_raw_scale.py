@@ -107,9 +107,10 @@ def _make_sddd_data(n_units=200, n_periods=6, seed=42):
 
 def _make_continuous_data(n_u=80, n_t=4, seed=42):
     """Units 0-4 are TREATED with dose 0: the drop_units dose filter fires,
-    so ``len(df) < len(data)`` inside fit and the survey re-resolve runs on
-    the FILTERED frame — expected metadata below must be computed on the
-    filtered frame (a raw capture reading the unfiltered input would fail)."""
+    so ``len(df) < len(data)`` inside fit. The weight summaries in the
+    metadata describe the RETAINED units (expected values below are computed
+    on the filtered frame; a raw capture reading the unfiltered input would
+    fail), while the design counts come from the full design."""
     rng = np.random.default_rng(seed)
     units = np.repeat(range(n_u), n_t)
     times = np.tile(range(1, n_t + 1), n_u)
@@ -565,8 +566,8 @@ class TestContinuousDiDRawScale:
 
     def test_filtered_aliased_weights_match_immutable_duplicate(self):
         # COMBINED interaction: zero-dose TREATED units (the drop_units
-        # filter fires -> the survey is re-resolved on the filtered rows)
-        # AND weights == dose (the never-treated nonzero-dose coercion
+        # filter fires -> the estimation weights are resolved on the filtered
+        # rows) AND weights == dose (the never-treated nonzero-dose coercion
         # mutates that column on the working frame). The re-resolve must
         # read PRISTINE data rows: resolving on the mutated frame
         # zero-weighted every never-treated unit (previously "No valid

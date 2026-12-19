@@ -511,18 +511,18 @@
    "survey_zero_dose_drop_eventstudy": {
     "cband_crit_value": null,
     "es": {
-     "-1": {"ci_hi": 0.18847059237107175, "ci_lo": -0.6128691854416863, "effect": -0.2121992965353073, "p_value": 0.29597929703715126, "se": 0.20200193934251207, "t_stat": -1.0504814816431278},
-     "-2": {"ci_hi": 0.46199684010972597, "ci_lo": -0.913833656731346, "effect": -0.22591840831081, "p_value": 0.5162531723990138, "se": 0.3468197090216176, "t_stat": -0.651400143746526},
-     "0": {"ci_hi": 5.876968669040817, "ci_lo": 4.422733092838953, "effect": 5.149850880939885, "p_value": 1.3747138424002558e-25, "se": 0.36658408179294444, "t_stat": 14.048211956591846},
-     "1": {"ci_hi": 6.00501806326568, "ci_lo": 4.426478317173306, "effect": 5.215748190219493, "p_value": 1.3309170423260117e-23, "se": 0.39791870922749006, "t_stat": 13.107572147952588},
-     "2": {"ci_hi": 5.806744791714315, "ci_lo": 4.235751833568817, "effect": 5.021248312641566, "p_value": 1.0993542312588846e-22, "se": 0.3960163129615304, "t_stat": 12.67939766190727},
-     "3": {"ci_hi": 6.078549865217438, "ci_lo": 3.394573595527445, "effect": 4.736561730372442, "p_value": 2.765918761202121e-10, "se": 0.6765774352378942, "t_stat": 7.000768106768148}
+     "-1": {"ci_hi": 0.18821379717955658, "ci_lo": -0.6126123902501712, "effect": -0.2121992965353073, "p_value": 0.2957953826744294, "se": 0.2019639093813216, "t_stat": -1.0506792881230111},
+     "-2": {"ci_hi": 0.46149201650293603, "ci_lo": -0.913328833124556, "effect": -0.22591840831081, "p_value": 0.5160801956403119, "se": 0.34672216998908184, "t_stat": -0.6515833940411832},
+     "0": {"ci_hi": 5.876480718391561, "ci_lo": 4.423221043488209, "effect": 5.149850880939885, "p_value": 5.900831256949021e-26, "se": 0.3665040053594207, "t_stat": 14.051281311072069},
+     "1": {"ci_hi": 6.005114157495608, "ci_lo": 4.426382222943378, "effect": 5.215748190219493, "p_value": 6.750182331535887e-24, "se": 0.39814741122621433, "t_stat": 13.100042956843629},
+     "2": {"ci_hi": 5.806500574275866, "ci_lo": 4.235996051007266, "effect": 5.021248312641566, "p_value": 5.698699567898119e-23, "se": 0.39607250387052073, "t_stat": 12.677598832467936},
+     "3": {"ci_hi": 6.077395138952358, "ci_lo": 3.395728321792525, "effect": 4.736561730372442, "p_value": 2.376677857758264e-10, "se": 0.6763014528658766, "t_stat": 7.003624952010552}
     },
-    "event_study_df": 102.0,
+    "event_study_df": 106.0,
     "event_study_vcov": null,
     "event_study_vcov_index": null,
     "group": null,
-    "overall": {"att": 5.078141579779009, "ci_hi": 5.802963554086112, "ci_lo": 4.353319605471906, "p_value": 2.856041662401509e-25, "se": 0.36542662311795227, "t_stat": 13.896474034788342},
+    "overall": {"att": 5.078141579779009, "ci_hi": 5.802817398044606, "ci_lo": 4.353465761513412, "p_value": 1.290075014320303e-25, "se": 0.36551841982283106, "t_stat": 13.892984058752537},
     "ref_labels": [],
     "reference_event_times": null
    }
@@ -2616,6 +2616,23 @@
     "pre_fix_check": "--check on the pre-fix ContinuousDiD source (origin/main 5052f4ba): every leaf of the four arms matched, max relative shift 0.000e+00",
     "reason": "ContinuousDiD analytical survey SEs applied the survey weights twice (TSL pweight/fweight and every replicate design); the fix passes the once-weighted per-unit influence functions directly to compute_survey_if_variance / compute_replicate_if_variance. Inference leaves only; point estimates are carried over verbatim.",
     "rebased_onto": "5052f4bac430b5fd4979c152c9d01d62580b1d62",
+    "scipy": "1.18.1",
+    "script": "tests/_recapture_v4_cdid_oracles.py"
+   },
+   "ContinuousDiD.zero_dose_domain": {
+    "analytic_arms": ["survey_zero_dose_drop_eventstudy"],
+    "diff_diff_version": "4.1.0",
+    "event_study_df": {
+     "survey_zero_dose_drop_eventstudy": {"after": 106.0, "before": 102.0}
+    },
+    "fix_commit": "the squashed commit of the PR that writes this record",
+    "leaves_rewritten": ["ci_hi", "ci_lo", "p_value", "se", "t_stat"],
+    "numpy": "2.5.5",
+    "pandas": "3.1.2",
+    "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+    "pre_fix_check": "--check --arms survey_zero_dose_drop_eventstudy on the source at 2bf48337: OK, every leaf matches the fixture (max leaf shift 0.000e+00)",
+    "reason": "ContinuousDiD keeps zero-dose treated units in the survey variance design at zero weight (domain estimation) instead of re-resolving the design on the retained rows; the arm's dropped units sit alone in PSUs, so its PSU count, centring and survey df change. Point estimates unchanged.",
+    "rebased_onto": "2bf483377c58a8f4a67cfbfb8bd88e68019e7022",
     "scipy": "1.18.1",
     "script": "tests/_recapture_v4_cdid_oracles.py"
    },
