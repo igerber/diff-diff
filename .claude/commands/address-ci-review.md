@@ -164,8 +164,9 @@ python3 .claude/scripts/pr_review_watch.py watch --pr "$PR" --sha "$SHA"
 ### 9. Nothing needed changing
 
 Do not push. Look at `mergeable`, running `watch --once` again if it is `UNKNOWN`. If it is
-`CONFLICTING`, follow "Conflict". Otherwise report that the PR is ready for the user's label, or
-already has it.
+`CONFLICTING`, follow "Conflict". If it is `MERGEABLE`, report that the PR is ready for the user's
+label, or already has it. If it is still `UNKNOWN`, report that nothing needs fixing, but that GitHub
+has not yet said whether the PR has conflicts.
 
 ## Conflict
 

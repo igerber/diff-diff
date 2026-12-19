@@ -5823,6 +5823,22 @@ class TestApiUploadSecretScan:
         assert ".env" in capsys.readouterr().err
         assert sent == []
 
+    def test_dry_run_does_not_show_a_secret(self, run_main, review_mod, capsys):
+        run, sent = run_main
+        self.source.write_text(f"key = '{self.SECRET}'\n")
+        with pytest.raises(SystemExit) as exc:
+            run("--dry-run")
+        shown = capsys.readouterr()
+        assert exc.value.code == review_mod.SECRETS_FOUND_EXIT
+        assert self.SECRET not in shown.out + shown.err
+        assert "diff_diff/mod.py" in shown.err and "Estimated input tokens" in shown.err
+
+        prompt_id = shown.err.split("--secrets-confirmed ")[1].split()[0]
+        with pytest.raises(SystemExit) as exc:
+            run("--dry-run", "--secrets-confirmed", prompt_id)
+        assert exc.value.code == 0 and self.SECRET in capsys.readouterr().out
+        assert sent == []
+
     @pytest.mark.parametrize("context", ["standard", "deep"])
     def test_symlink_out_of_the_repository_is_not_uploaded(
         self, run_main, tmp_path, capsys, context

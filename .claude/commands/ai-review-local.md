@@ -365,8 +365,8 @@ generated in Step 4 and is NOT passed to the script.
 - Run the Bash command with `run_in_background: true` (bypasses the 600s Bash tool timeout cap)
 - After the background command completes, continue to Step 6
 
-**Exit code 3 (api backend): possible secrets.** Nothing was sent. The script lists the files and a
-prompt id. Use AskUserQuestion:
+**Exit code 3 (api backend): possible secrets.** Nothing was sent, and `--dry-run` did not show the
+prompt. The script lists the files and a prompt id. Use AskUserQuestion:
 ```
 Warning: Potential secrets detected in the upload to OpenAI:
 - <list filenames>

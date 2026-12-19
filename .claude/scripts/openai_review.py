@@ -2352,9 +2352,23 @@ def main() -> None:
     max_out = REASONING_MAX_TOKENS if _is_reasoning_model(args.model) else DEFAULT_MAX_TOKENS
     cost_str = estimate_cost(est_tokens, max_out, args.model)
 
+    # Before the prompt is sent or shown anywhere.
+    hits: "list[str]" = []
+    prompt_id = hashlib.sha256(prompt.encode("utf-8", "replace")).hexdigest()[:16]
+    if backend == "api" and args.secrets_confirmed != prompt_id:
+        # `git diff --name-status` lists: status, then one or two paths, separated by tabs.
+        name_status = changed_files_text + "\n" + (delta_changed_files_text or "")
+        names = re.split(r"[\t\n]", name_status)
+        names += [os.path.relpath(path, args.repo_root) for path in uploaded_paths]
+        # A symlink inside the repository can hide the name of the file it points to.
+        real_root = os.path.realpath(args.repo_root or ".")
+        names += [os.path.relpath(os.path.realpath(path), real_root) for path in uploaded_paths]
+        hits = files_to_confirm(prompt, names)
+
     # Dry-run: print prompt and exit
     if args.dry_run:
-        print(prompt)
+        if not hits:
+            print(prompt)
         print("\n--- Dry run ---", file=sys.stderr)
         print(f"Backend: {backend}", file=sys.stderr)
         print(f"Estimated input tokens: ~{est_tokens:,}", file=sys.stderr)
@@ -2366,27 +2380,22 @@ def main() -> None:
             print("Mode: Re-review (previous review included)", file=sys.stderr)
         if delta_diff_text:
             print("Mode: Delta-diff (changes since last review)", file=sys.stderr)
-        sys.exit(0)
+        if not hits:
+            sys.exit(0)
 
-    if backend == "api":
-        # `git diff --name-status` lists: status, then one or two paths, separated by tabs.
-        name_status = changed_files_text + "\n" + (delta_changed_files_text or "")
-        names = re.split(r"[\t\n]", name_status)
-        names += [os.path.relpath(path, args.repo_root) for path in uploaded_paths]
-        # A symlink inside the repository can hide the name of the file it points to.
-        real_root = os.path.realpath(args.repo_root or ".")
-        names += [os.path.relpath(os.path.realpath(path), real_root) for path in uploaded_paths]
-        hits = files_to_confirm(prompt, names)
-        prompt_id = hashlib.sha256(prompt.encode("utf-8", "replace")).hexdigest()[:16]
-        if hits and args.secrets_confirmed != prompt_id:
-            print("Not sent: possible secrets in the upload to OpenAI, in:", file=sys.stderr)
-            for hit in hits:
-                print(f"  - {hit}", file=sys.stderr)
-            print(
-                f"If none of them is a real secret: --secrets-confirmed {prompt_id}",
-                file=sys.stderr,
-            )
-            sys.exit(SECRETS_FOUND_EXIT)
+    if hits:
+        withheld = "shown" if args.dry_run else "sent"
+        print(
+            f"Not {withheld}: possible secrets in the upload to OpenAI, in:",
+            file=sys.stderr,
+        )
+        for hit in hits:
+            print(f"  - {hit}", file=sys.stderr)
+        print(
+            f"If none of them is a real secret: --secrets-confirmed {prompt_id}",
+            file=sys.stderr,
+        )
+        sys.exit(SECRETS_FOUND_EXIT)
 
     # Dispatch on backend.
     if backend == "codex":
