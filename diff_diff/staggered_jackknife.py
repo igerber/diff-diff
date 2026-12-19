@@ -45,7 +45,11 @@ _CELL_KEYS: Tuple[str, ...] = ("effect", "n_treated", "agg_weight", "is_referenc
 
 #: Refit warnings that concern only the refit's own analytical variance,
 #: which the jackknife discards.
-_VARIANCE_ONLY_WARNINGS: Tuple[str, ...] = ("PSU(s) found", "analytical SE paths")
+_VARIANCE_ONLY_WARNINGS: Tuple[str, ...] = (
+    "PSU(s) found",
+    "analytical SE paths",
+    "so its sampling variance cannot be estimated",
+)
 
 #: Deletion-unit count above which ``fit()`` warns about the refit cost.
 _MANY_REPLICATES = 500
@@ -143,8 +147,9 @@ def resolve_deletion_units(
       with a cluster column (or any route that weights by fixed cohort
       masses) that is every cohort with a finite cell, and under a universal
       base period it is every cohort with a materialized reference cell,
-      whose weight is the cohort mass. Such a unit can have no usable
-      outcome at all and still shift the weights when it is deleted.
+      whose weight is the cohort mass. Such a unit can enter no cell (for
+      example, one observed in a single period) and still shift the weights
+      when it is deleted.
 
     Every other cluster label of the caller's frame - an always-treated
     cluster, a cluster made only of rows with a missing unit ID - is returned
@@ -152,7 +157,10 @@ def resolve_deletion_units(
     that changes nothing. So ``H`` counts exactly the clusters whose omission
     moves an estimate, and no label of the frame escapes the check.
 
-    ``data`` is the caller's frame, row-aligned with the fit's working copy.
+    ``data`` is the caller's frame after the input contract's IC-03 drop
+    (units with no observed outcome removed, without a survey design), before
+    any recoding, row-aligned with the fit's working copy. A label found only
+    on the removed rows is therefore neither a deletion unit nor a spare.
     Cluster labels are read from it and never from the working copy: the fit
     recodes the first-treatment and time columns there (``inf`` to 0, numeric
     coercion), and a cluster column may be one of them, so a label taken from
@@ -293,7 +301,11 @@ def resolve_deletion_units(
 
 
 def _finite_cells(cells: Dict[Any, Dict[str, Any]]) -> frozenset:
-    """Keys of the cells with a finite effect (a cell can keep its key with NaN)."""
+    """Keys of the cells with a finite effect (a cell can keep its key with NaN).
+
+    Universal-base reference cells are included: they carry weight in the
+    event-study aggregation, so a deletion that removes one changes the mix.
+    """
     return frozenset(gt for gt, cell in cells.items() if np.isfinite(cell["effect"]))
 
 
@@ -352,7 +364,8 @@ def run_replicates(
     full_att: float,
     full_cells: Dict[Any, Dict[str, Any]],
     full_masses: Optional[Dict[Any, float]],
-) -> Tuple[JackknifeReplicates, List[str], int]:
+    full_time_periods: Sequence[Any],
+) -> Tuple[JackknifeReplicates, List[str], int, List[Any]]:
     """Re-estimate on every delete-one sample.
 
     Each refit is a fresh estimator with the fitted estimator's parameters
@@ -360,8 +373,18 @@ def run_replicates(
     unchanged, so a refit takes the same routing and the same aggregation
     weights as the full-sample fit. Returns the replicate payload, the
     refit warnings that the full-sample configuration does not raise itself,
-    and the number of delete-one refits actually run (which exceeds ``H``
-    when spare clusters were audited and dropped).
+    the number of delete-one refits actually run (which exceeds ``H``
+    when spare clusters were audited and dropped), and the labels of the
+    deletion units whose refit measures some cell against a different base
+    period than the full sample.
+
+    A refit builds its time grid from its own input. Deleting the only
+    cluster with rows at some period drops that period from the refit's
+    grid, and a cell whose base period it was is then measured against an
+    earlier one. The base of every cell the refit estimates is compared with
+    the base the full-sample grid gives it (a cell the full sample could not
+    estimate included), so that re-basing is reported instead of entering
+    the variance silently.
 
     The clusters the structural rule left out (``units.spare_*``) are
     refitted as well. One whose omission moves any point input is a deletion
@@ -374,6 +397,7 @@ def run_replicates(
     full_point_cells = {
         gt: {k: cell[k] for k in _CELL_KEYS if k in cell} for gt, cell in full_cells.items()
     }
+    full_grid = sorted(full_time_periods)
 
     # Warnings the same configuration raises on the full sample are not news.
     with warnings.catch_warnings(record=True) as baseline_caught:
@@ -390,6 +414,7 @@ def run_replicates(
     changed: List[bool] = []
     undefined: List[Optional[str]] = []
     extra: Dict[str, Tuple[str, int]] = {}
+    rebased: List[Any] = []
 
     candidates = [
         (value, label, role, False)
@@ -409,6 +434,7 @@ def run_replicates(
                 "rows. This is a bug in diff-diff; please report it."
             )
         refit = type(estimator)(**params)
+        refit._jackknife_refit = True
         reason: Optional[str] = None
         rep_results = None
         with warnings.catch_warnings(record=True) as caught:
@@ -446,12 +472,23 @@ def run_replicates(
                 continue
             extra[key] = (message, extra.get(key, (message, 0))[1] + 1)
         rep_finite = _finite_cells(rep_cells)
+        if rep_results is not None:
+            rep_grid = sorted(rep_results.time_periods)
+            if any(
+                estimator._select_base_period(gt[0], gt[1], rep_grid)
+                != estimator._select_base_period(gt[0], gt[1], full_grid)
+                for gt in rep_finite
+                if not rep_cells[gt].get("is_reference")
+            ):
+                rebased.append(label)
         labels.append(label)
         roles.append(role)
         atts.append(rep_att)
         cells.append(rep_cells)
         masses.append(rep_masses)
-        n_cells.append(len(rep_finite))
+        # Estimated cells only: a reference cell (0 by construction) is a
+        # normalization, not an estimate (rule (c)).
+        n_cells.append(sum(1 for gt in rep_finite if not rep_cells[gt].get("is_reference")))
         changed.append(rep_finite != full_finite)
         undefined.append(reason)
 
@@ -471,7 +508,7 @@ def run_replicates(
     extra_messages = [
         f"{message} ({count} refit{'s' if count != 1 else ''})" for message, count in extra.values()
     ]
-    return payload, extra_messages, len(candidates)
+    return payload, extra_messages, len(candidates), rebased
 
 
 def _any_undefined(payload: JackknifeReplicates) -> bool:
@@ -485,6 +522,22 @@ def _describe(labels: Sequence[Any], limit: int = 5) -> str:
     if len(labels) > limit:
         shown += f" and {len(labels) - limit} more"
     return shown
+
+
+def rebased_message(payload: JackknifeReplicates, rebased: Sequence[Any]) -> Optional[str]:
+    """Warning for deletions that move a cell's base period."""
+    if not rebased:
+        return None
+    coded = " (position codes)" if payload.labels_are_codes else ""
+    return (
+        f"Cluster jackknife: deleting {len(rebased)} of {payload.n_replicates} "
+        f"{payload.unit_name} deletion unit(s){coded} ({_describe(list(rebased))}) "
+        "removes every row of a period, so the delete-one refit measures some "
+        "ATT(g,t) cells against a different base period than the full sample. "
+        "Those delete-one estimates are not comparable with the full-sample ones, "
+        "and the jackknife standard errors may be wrong (a known limitation). "
+        "Inspect results.get_loo_effects_df() before relying on this inference."
+    )
 
 
 def changed_cells_message(payload: JackknifeReplicates, what: str) -> Optional[str]:
@@ -501,7 +554,8 @@ def changed_cells_message(payload: JackknifeReplicates, what: str) -> Optional[s
     return (
         f"Cluster jackknife: deleting {len(labels)} of {payload.n_replicates} "
         f"{payload.unit_name} deletion unit(s){coded} ({_describe(labels)}) changes "
-        f"which ATT(g,t) cells are estimable, so those delete-one estimates of "
+        f"which ATT(g,t) cells are estimable (a universal-base reference cell "
+        f"counts), so where they use those cells, those delete-one estimates of "
         f"{what} average different cohorts than the full sample (Karim, Nielsen, "
         "MacKinnon & Webb 2026, Section 4). A cell or aggregate that is not "
         "estimable in every delete-one sample has a NaN standard error. Inspect "
@@ -559,6 +613,7 @@ def fit_messages(
     group_time_effects: Dict[Any, Dict[str, Any]],
     anticipation: int,
     n_refits: int,
+    rebased: Sequence[Any] = (),
 ) -> List[str]:
     """The consolidated warnings a jackknife fit emits."""
     messages: List[str] = []
@@ -580,6 +635,9 @@ def fit_messages(
     )
     if changed is not None:
         messages.append(changed)
+    moved = rebased_message(payload, rebased)
+    if moved is not None:
+        messages.append(moved)
     if extra:
         messages.append(
             "Cluster jackknife: delete-one refits raised warnings the full-sample "
@@ -628,8 +686,15 @@ def apply_to_fit(
         ses = np.full(len(keys), np.nan)
         if not undefined:
             for i, gt in enumerate(keys):
+                # A replicate in which the cell is a reference cell (its base
+                # moved onto it) has no estimate of it: rule (c), NaN SE.
                 reps = [
-                    float(cells[gt]["effect"]) if gt in cells else np.nan for cells in payload.cells
+                    (
+                        float(cells[gt]["effect"])
+                        if gt in cells and not cells[gt].get("is_reference")
+                        else np.nan
+                    )
+                    for cells in payload.cells
                 ]
                 ses[i] = jackknife_se(effects[i], reps)
         t_stats, p_values, ci_lo, ci_hi = safe_inference_batch(effects, ses, alpha=alpha, df=df)

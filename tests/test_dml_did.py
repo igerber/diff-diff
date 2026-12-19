@@ -2328,15 +2328,23 @@ class TestRCSSemantics:
 
 
 class TestRCSCompleteCases:
-    def test_missing_outcome_row_drops_from_cell_only(self):
+    def test_missing_outcome_row_leaves_the_sample(self):
+        # IC-03 without a survey design: the row leaves the sample at entry, so
+        # the fit equals the fit without it and no cell-level exclusion is left.
         df = make_rcs_dml_data(n_rows=1200, seed=21)
         victim = df.index[(df["first_treat"] == 2) & (df["time"] == 2)][0]
         df.loc[victim, "y"] = np.nan
-        with pytest.warns(UserWarning, match="observation.s. were excluded"):
-            with warnings.catch_warnings():
-                warnings.simplefilter("always")
-                res = DMLDiD(panel=False, seed=0).fit(df, **FIT_KW, **COV)
-        assert np.isfinite(res.att)
+        with warnings.catch_warnings(record=True) as rec:
+            warnings.simplefilter("always")
+            res = DMLDiD(panel=False, seed=0).fit(df, **FIT_KW, **COV)
+        texts = [str(w.message) for w in rec]
+        assert any("rows with no observed outcome are left out of the sample" in t for t in texts)
+        assert not any("were excluded" in t for t in texts)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            ref = DMLDiD(panel=False, seed=0).fit(df.drop(index=victim), **FIT_KW, **COV)
+        np.testing.assert_allclose([res.att, res.se], [ref.att, ref.se], rtol=1e-12)
+        assert res.n_obs == len(df) - 1
 
     def test_non_finite_covariate_row_excluded(self):
         df = make_rcs_dml_data(n_rows=1200, seed=23)

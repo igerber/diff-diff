@@ -19,6 +19,9 @@ handling of them, ``missing_outcome="unobserved"``), IC-09 (duplicate unit-time 
 are refused on fit paths that declare one row per unit and period, ``unit_time=``)
 and IC-10 (integer time and cohort labels of any width are converted to ``int64``,
 ``labels=``).
+
+For the estimators exempt from IC-03, :func:`observed_rows` gives the rows that stay
+in the estimation sample: units (rows) with no observed outcome leave it.
 """
 
 import numbers
@@ -28,7 +31,7 @@ from typing import Any, Hashable, Iterable, Optional, Tuple
 import numpy as np
 import pandas as pd
 
-__all__ = ["check_inputs"]
+__all__ = ["check_inputs", "observed_rows", "take_rows"]
 
 # Python and numpy scalar types an ``object`` outcome column may hold (IC-01).
 _REAL_SCALARS = (bool, int, float, np.bool_, np.integer, np.floating)
@@ -181,6 +184,66 @@ def _check_finite(
         raise ValueError(
             _missing_message(owner, name, int(np.count_nonzero(refused)), column.iloc[first])
         )
+
+
+def observed_rows(
+    data: Any, *, owner: str, outcome: Hashable, unit: Optional[Hashable] = None
+) -> Optional[np.ndarray]:
+    """IC-03 exempt estimators: a boolean mask of the rows to keep, or ``None``.
+
+    With ``unit=<column>``, a row is kept when its unit has at least one observed
+    (finite) outcome; rows with a missing unit ID are kept for the estimator's own
+    handling. With ``unit=None``, a row is kept when its own outcome is observed.
+    ``None`` means every row is kept, and is also returned when ``data`` is not a
+    DataFrame or a named column is absent (the estimator's own checks report that).
+
+    Raises
+    ------
+    ValueError
+        No outcome is observed at all.
+    """
+    if not isinstance(data, pd.DataFrame):
+        return None
+    column = _single_column(data, outcome)
+    if column is None:
+        return None
+    try:
+        values = np.asarray(column.to_numpy(), dtype=np.float64)
+    except (TypeError, ValueError):
+        return None
+    observed = np.isfinite(values)
+    if observed.all():
+        return None
+    if not observed.any():
+        raise ValueError(
+            f"{owner}: outcome column {outcome!r} has no observed value; there is "
+            "nothing to estimate."
+        )
+    if unit is None:
+        return observed
+    units = _single_column(data, unit)
+    if units is None:
+        return None
+    seen = units[observed].dropna().unique()
+    keep = (units.isin(seen) | units.isna()).to_numpy(dtype=bool)
+    return None if keep.all() else keep
+
+
+def take_rows(
+    data: pd.DataFrame, keep: np.ndarray, unit: Optional[Hashable] = None
+) -> pd.DataFrame:
+    """``data`` restricted to the rows ``keep`` marks (positional), index unchanged.
+
+    A categorical ``unit`` column loses the categories of the units that left, so a
+    ``groupby`` that keeps unused categories (pandas < 3) does not bring them back.
+    """
+    out = data[np.asarray(keep, dtype=bool)]
+    if unit is not None:
+        units = _single_column(out, unit)
+        if units is not None and isinstance(units.dtype, pd.CategoricalDtype):
+            out = out.copy()
+            out[unit] = units.cat.remove_unused_categories()
+    return out
 
 
 def _single_column(data: pd.DataFrame, name: Any) -> Optional[pd.Series]:
