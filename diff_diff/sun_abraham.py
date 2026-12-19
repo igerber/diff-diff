@@ -2020,7 +2020,8 @@ class SunAbraham(BaseEstimator):
         # The caller's clusters also count on a pairs-bootstrap fit, which resamples
         # units: the named clusters are still the independent units of the data.
         _psu = getattr(resolved_survey, "psu", None)
-        _codes = np.asarray(_psu) if _psu is not None else df_reg[cluster_var or unit].to_numpy()
+        _cluster_col = cluster_var if cluster_var is not None else unit
+        _codes = np.asarray(_psu) if _psu is not None else df_reg[_cluster_col].to_numpy()
         setattr(
             self.results_,
             SUPPORT_ATTR,

@@ -140,12 +140,11 @@ def surface(results):
     ):
         effects = results.event_study_effects
         vcov, index = results.event_study_vcov, results.event_study_vcov_index
-        reference = set(getattr(results, "reference_event_times", None) or ())
-        # One cohort's reference can be another cohort's estimate (a finite p-value).
-        every = {e: row["p_value"] for e, row in effects.items() if e < 0}
-        times = [e for e, value in every.items() if e not in reference or np.isfinite(value)]
+        # Only a row marked as the reference is left out: one cohort's reference
+        # can be another cohort's estimate.
+        times = [e for e, row in effects.items() if e < 0 and not row.get("is_reference")]
         att = np.array([effects[e]["effect"] for e in times])
-        p = np.array([every[e] for e in times])
+        p = np.array([effects[e]["p_value"] for e in times])
     else:
         source = es = results.aggregate("event_study")
         vcov, index = es.vcov, es.vcov_index

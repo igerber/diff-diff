@@ -229,6 +229,24 @@ class TestCounts:
         support = support_of(quiet(estimator.fit, data, **KW, survey_design=design))
         assert support.kind == "clusters" and support.counts[-2] == 8
 
+    def test_a_blank_cluster_column_name_still_counts_clusters(self):
+        data = make_panel({5: 8, 0: 16}, per_cluster=5).rename(columns={"cluster": ""})
+        fit = quiet(dd.SunAbraham(cluster="").fit, data, **KW)
+        support = support_of(fit)
+        assert support.kind == "clusters" and support.counts[-2] == 8
+        section = pretrend_section(fit)
+        assert section["method"] == "bonferroni" and section["n_smallest_group"] == 8
+        assert section["warnings"][0].startswith("Only 8 ")
+
+    @pytest.mark.parametrize("n_treated, few", [(9, True), (10, False), (11, False)])
+    def test_the_caution_needs_the_small_sample_rule(self, n_treated, few):
+        # One tested lead: the rule stops at 10 units, below the caution's limit of 12.
+        fit = quiet(dd.SunAbraham().fit, make_panel({3: n_treated, 0: 60}), **KW)
+        section = pretrend_section(fit)
+        assert section["n_pre_periods"] == 1
+        assert (section["method"] == "bonferroni") is few
+        assert bool(section.get("warnings")) is few
+
     def test_cohorts_that_are_each_others_comparison(self):
         data = make_panel({5: 50, 8: 8})
         two_stage = dd.TwoStageDiD(pretrends=True, horizon_max=3)
@@ -549,6 +567,9 @@ class TestBenchmark:
         shared = quiet(dd.SunAbraham().fit, data[~((data["g"] == 4) & (data["t"] == 3))], **KW)
         assert -2 in shared.reference_event_times
         assert len(bench.surface(shared)[0]) == len(pretrend_section(shared)["per_period"])
+        shared.event_study_effects[-2]["p_value"] = np.nan
+        assert pretrend_section(shared)["verdict"] == "inconclusive"
+        assert bench.surface(shared) is None
 
         assert bench.checks([], [])["largest_chi2_rate_at_or_above_rule"] is None
         assert bench.rate(3, 4) == 0.75 and bench.rate(0, 0) is None

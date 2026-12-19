@@ -5,9 +5,9 @@
   four pre-periods for `CallawaySantAnna`, `SunAbraham`, `StackedDiD` and
   `TwoStageDiD`, at a nominal 5%. With fewer than 10 treated (or comparison)
   units or clusters per tested pre-period the check now takes the smallest
-  per-period p-value with a Bonferroni correction, and the verdict says so. Below
-  12 units the report also warns that false alarms remain likely. Larger samples
-  are unchanged. New section keys: `n_smallest_group` and `smallest_group_kind`.
+  per-period p-value with a Bonferroni correction, and the verdict says so. When
+  this rule applies and the smallest group has fewer than 12 units, the report
+  also warns that false alarms remain likely. Larger samples are unchanged. New section keys: `n_smallest_group` and `smallest_group_kind`.
 - **`HonestDiD(method="smoothness")` warns at `M=0` on small samples.** The
   interval is unchanged, but it excludes zero too often with few units: 11% to
   28% of the time with 5 to 10 treated units and four pre-periods, at a nominal
