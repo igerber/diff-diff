@@ -78,7 +78,8 @@ With ``panel=False``, a cohort or comparison wave whose observations all sit in
 one cluster, or whose outcome regression absorbs a cluster's level (for example
 a covariate constant within clusters, with two comparison clusters), gets NaN analytical and multiplier-bootstrap
 inference, with a warning: the cluster's common shock cannot be estimated from
-the influence function. The cluster jackknife is computed from refits and
+the influence function (strata of zero design variance, certainty or full
+census, are exempt). The cluster jackknife is computed from refits and
 follows its own rules.
 
 .. autoclass:: diff_diff.CallawaySantAnna
