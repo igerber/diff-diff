@@ -365,6 +365,7 @@ class _ImputationAggregationMixin:
             # [unit, time]; [time, unit] here preserves the historical
             # time-then-unit sweep order of the per-estimator loops.
             narrow = df_0[[outcome, *covariates, time, unit]].copy()
+            pre_norms = pre_demean_norms(narrow, covariates, weights=w_0)
             demeaned, _ = demean_by_groups(
                 narrow,
                 [outcome, *covariates],
@@ -373,6 +374,19 @@ class _ImputationAggregationMixin:
                 weights=w_0,
                 max_iter=10_000,
                 tol=1e-10,
+            )
+            # A covariate that unit and time effects fully explain on Omega_0
+            # demeans to rounding noise, not exact zero. Unsnapped, the solver
+            # fits a huge coefficient to that noise, which is then applied to
+            # the treated rows, where the covariate can vary.
+            snap_absorbed_regressors(
+                demeaned,
+                covariates,
+                pre_norms,
+                absorbed_desc="unit and time fixed effects among untreated observations",
+                group_vars=[time, unit],
+                rank_deficient_action=self.rank_deficient_action,
+                weights=w_0,
             )
             y_dm = demeaned[outcome].to_numpy(dtype=np.float64)
             X_dm = demeaned[covariates].to_numpy(dtype=np.float64)
@@ -1706,6 +1720,7 @@ class _ImputationAggregationMixin:
         time: str,
         first_treat: str,
         covariates: Optional[List[str]],
+        kept_cov_mask: Optional[np.ndarray],
         omega_0_mask: pd.Series,
         omega_1_mask: pd.Series,
         resolved_survey: Any,
@@ -1739,6 +1754,12 @@ class _ImputationAggregationMixin:
         pass per call (R refits), the same work the fit-time path does.
         """
         from diff_diff.survey import compute_replicate_refit_variance
+
+        # Refit with the covariates the full-sample fit kept. One it dropped is
+        # already reported; one that only a replicate loses follows
+        # ``rank_deficient_action`` ("error" fails that replicate).
+        if covariates and kept_cov_mask is not None:
+            covariates = [c for c, kept in zip(covariates, kept_cov_mask) if kept]
 
         _rel_times_treated = df.loc[omega_1_mask, "_rel_time"].values
         _cohorts_treated = df.loc[omega_1_mask, first_treat].values

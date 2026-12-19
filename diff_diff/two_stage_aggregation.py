@@ -28,7 +28,13 @@ from scipy import sparse
 from scipy.sparse.linalg import factorized as sparse_factorized
 
 from diff_diff.linalg import _rank_guarded_inv, solve_ols
-from diff_diff.utils import _iterative_fe_solve, demean_by_groups, safe_inference
+from diff_diff.utils import (
+    _iterative_fe_solve,
+    demean_by_groups,
+    pre_demean_norms,
+    safe_inference,
+    snap_absorbed_regressors,
+)
 
 # Maximum number of elements before falling back to per-column sparse aggregation.
 # 10M float64 elements ≈ 80 MB peak allocation. Above this, per-column .getcol()
@@ -229,6 +235,7 @@ class _TwoStageAggregationMixin:
             # [time, unit] here preserves the historical time-then-unit sweep
             # order of the per-estimator loops.
             narrow = df_0[[outcome, *covariates, time, unit]].copy()
+            pre_norms = pre_demean_norms(narrow, covariates, weights=w_0)
             demeaned, _ = demean_by_groups(
                 narrow,
                 [outcome, *covariates],
@@ -237,6 +244,19 @@ class _TwoStageAggregationMixin:
                 weights=w_0,
                 max_iter=10_000,
                 tol=1e-10,
+            )
+            # A covariate that unit and time effects fully explain on Omega_0
+            # demeans to rounding noise, not exact zero. Unsnapped, the solver
+            # fits a huge coefficient to that noise, which is then applied to
+            # the treated rows, where the covariate can vary.
+            snap_absorbed_regressors(
+                demeaned,
+                covariates,
+                pre_norms,
+                absorbed_desc="unit and time fixed effects among untreated observations",
+                group_vars=[time, unit],
+                rank_deficient_action=self.rank_deficient_action,
+                weights=w_0,
             )
             y_dm = demeaned[outcome].to_numpy(dtype=np.float64)
             X_dm = demeaned[covariates].to_numpy(dtype=np.float64)
@@ -1359,6 +1379,7 @@ class _TwoStageAggregationMixin:
         time: str,
         first_treat: str,
         covariates: Optional[List[str]],
+        kept_cov_mask: Optional[np.ndarray],
         omega_0_mask: pd.Series,
         omega_1_mask: pd.Series,
         cluster_var: str,
@@ -1394,6 +1415,12 @@ class _TwoStageAggregationMixin:
         (R refits + R frame copies), the same work the fit-time path does.
         """
         from diff_diff.survey import compute_replicate_refit_variance
+
+        # Refit with the covariates the full-sample fit kept. One it dropped is
+        # already reported; one that only a replicate loses follows
+        # ``rank_deficient_action`` ("error" fails that replicate).
+        if covariates and kept_cov_mask is not None:
+            covariates = [c for c, kept in zip(covariates, kept_cov_mask) if kept]
 
         # Derive keys from actual outputs (excludes filtered/Prop5 horizons)
         _es_effects_ts = event_study_effects or {}

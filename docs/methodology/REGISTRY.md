@@ -2443,6 +2443,8 @@ Observation weights `v_it`:
 
 **Note (pretrends lead FE-span guard, 2026-07):** the Test-1 lead model (`_compute_lead_coefficients`) routes its lead indicators + covariates through `snap_absorbed_regressors` after the within-transform (same two-stage snap + LSMR confirmation as the `absorb=` estimators; see "Absorbed Fixed Effects"). Lead indicators are the most plausible FE-spanned regressors: when a lead's calendar period contains only that cohort's rows on Omega_0 (e.g. never-treated units unobserved there), the lead collapses to a calendar-time dummy in the span of the absorbed time FE — it now snaps to exact zero and reports a deterministic NaN coefficient with a cause-specific warning (label `lead[h]`), instead of relying on the raw rank check alone (which the truncated-MAP-iterate exposure can defeat in slow-convergence regimes). Identified leads are unchanged (snap is a no-op; suite bit-stable).
 
+**Note (covariates absorbed on Omega_0):** Step 1 routes its covariates through the same guard. A covariate that unit and time effects fully explain on `Omega_0` (a fixed unit trait, a unit level plus a common trend) has no identified coefficient. It is dropped with a warning, or raises under `rank_deficient_action="error"`, and results equal a fit without it. If the covariate changes for treated observations, the imputation is not adjusted for that change: the untreated observations carry no information on its effect. TwoStageDiD's Stage 1 does the same. Replicate-weight refits use the covariates the full-sample fit kept; one that only a replicate loses follows `rank_deficient_action`, so `"error"` fails that replicate. Limits: the guard's tolerances are relative (1e-10 of the covariate's size) but the demeaning stops at an absolute 1e-10, so a covariate with values below about 1e-8 can escape it, and one whose variation is below 1e-10 of its size is dropped as absorbed. Rescale or centre such a covariate.
+
 **Note on v_it derivation:** The paper's Supplementary Proposition A3 gives the explicit `v_it^*` formula; it is not in the reviewed main-article PDF, so the projection is validated *empirically* against R `didimputation` (`tests/test_methodology_imputation.py::TestImputationDiDParityR`, SEs match to ~1e-10; the covariate branch — first stage `y ~ x | unit + time` on the untreated sample — is anchored separately by `TestImputationDiDCovariateParityR` on a time-varying-X panel, SEs ~2e-10). **Deviation note (superseded closed form):** the FE-only path previously used a closed form `-(w_i./n_{0,i} + w_.t/n_{0,t} - w../N_0)`, which is exact only for a *balanced* untreated set; because `Omega_0` is generically unbalanced in staggered designs (treated observations are removed), that form biased the SE (~27% on the parity panel) and was replaced by the exact projection above during the ImputationDiD methodology validation. A genuinely rank-deficient `A_0' A_0` (e.g. an unidentified period FE) routes to a sparse LSMR least-squares fallback with a `UserWarning` (no dense materialization; see the sparse-variance-solver Note below).
 
 Auxiliary model residuals (Equation 8):
@@ -8511,8 +8513,10 @@ unequal selection probabilities).
   coefficients at the ~1e-5 level (tolerance- and implementation-dependent).
   `diff_diff.utils.snap_absorbed_regressors` now zeroes spanned regressors at
   every demeaning consumer (DiD `absorb=`, the TWFE event-study within spec, TwoWayFixedEffects,
-  SunAbraham, BaconDecomposition, WooldridgeDiD) — including the replicate-refit
-  closures (silently, matching their `rank_deficient_action="silent"` solves) —
+  SunAbraham, BaconDecomposition, WooldridgeDiD, and the untreated first stage of ImputationDiD
+  and TwoStageDiD) — including the replicate-refit
+  closures (silently, matching their `rank_deficient_action="silent"` solves; ImputationDiD and
+  TwoStageDiD refits follow the estimator's setting instead) —
   so the rank-deficiency machinery drops them deterministically (coefficient
   NaN). Detection is **two-stage**, because the MAP stopping rule bounds the
   last iteration step, not the distance to the limit, and a spanned column in a
@@ -8530,7 +8534,12 @@ unequal selection probabilities).
   cannot mask spanning on the positive-weight sample. A cause-specific
   `UserWarning` naming the spanned regressors is emitted under
   `rank_deficient_action="warn"`; `"silent"` and `"error"` defer to the rank
-  machinery per that parameter's existing contract. Identified coefficients are
+  machinery per that parameter's existing contract. These guarantees hold for a
+  column the two stages detect: where the demeaning stops at an absolute
+  tolerance, a spanned column with very small values can keep a relative norm
+  above 1e-3 and pass unsnapped, with no warning or error (see the ImputationDiD
+  note on covariates absorbed on Omega_0). Rescaling such a column avoids this.
+  Identified coefficients are
   consequently stable in the demeaning tolerance (verified to ~1e-14 across
   tol=1e-8..1e-12, previously ~1e-5 swings).
 

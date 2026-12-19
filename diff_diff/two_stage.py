@@ -1264,6 +1264,10 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
         - "warn": Issue warning and drop linearly dependent columns
         - "error": Raise ValueError
         - "silent": Drop columns silently
+
+        This includes a covariate that unit and time effects fully explain among
+        the untreated observations, such as a fixed unit trait. The estimate is
+        then not adjusted for any change in it after treatment.
     horizon_max : int, optional
         Maximum event-study horizon. If set, event study effects are only
         computed for abs(h) <= horizon_max.
@@ -1861,6 +1865,7 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
                 time=time,
                 first_treat=first_treat,
                 covariates=covariates,
+                kept_cov_mask=kept_cov_mask,
                 omega_0_mask=omega_0_mask,
                 omega_1_mask=omega_1_mask,
                 cluster_var=cluster_var,
