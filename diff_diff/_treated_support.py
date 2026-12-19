@@ -104,16 +104,31 @@ def support_from_rows(
     )
 
 
+def record_no_influence(info: Dict[str, Any], in_cell: np.ndarray) -> None:
+    """Note the units of a cell that its influence lists omit.
+
+    ``control_idx`` holds the comparison units with a nonzero influence. The
+    others stand behind the estimate too, and only they are stored.
+    """
+    listed = np.zeros(len(in_cell), dtype=bool)
+    listed[info["treated_idx"]] = True
+    listed[info["control_idx"]] = True
+    omitted = np.flatnonzero(in_cell & ~listed)
+    if omitted.size:
+        info["no_influence_idx"] = omitted
+
+
 def support_from_influence(
     cells: Dict[Any, List[Any]], influence: Dict[Any, Any], bookkeeping: Dict[str, Any]
 ) -> Optional[EventSupport]:
     """Support of an event study aggregated from group-time effects.
 
     ``cells`` lists the estimated ``(g, t)`` cells behind each event time. The
-    influence function of a cell names its treated and its comparison units;
-    ``"support_idx"`` names the groups where those lists omit members whose
-    influence is zero, or where there are four (a triple difference). On a
-    repeated cross-section each group is two samples, and the smaller counts.
+    influence function of a cell names its treated and its comparison units,
+    with those of zero influence apart (``record_no_influence``). A triple
+    difference has three comparison groups, told apart by ``"ddd_groups"`` (the
+    cohort and the eligibility of each unit). On a repeated cross-section each
+    group is two samples, and the smaller counts.
     """
     n = int(bookkeeping.get("canonical_size") or len(bookkeeping["all_units"]))
     psu = getattr(bookkeeping.get("resolved_survey_unit"), "psu", None)
@@ -136,12 +151,19 @@ def support_from_influence(
         now = np.asarray(period)[rows] == t
         return min(np.unique(codes[rows[now]]), np.unique(codes[rows[~now]]), key=len)
 
+    ddd = bookkeeping.get("ddd_groups")
     counts: Dict[Any, int] = {}
     for e, pairs in cells.items():
         found = []
         for g, t in pairs:
             info = influence[(g, t)]
-            groups = info.get("support_idx") or (info["treated_idx"], info["control_idx"])
+            rest = info["control_idx"]
+            if "no_influence_idx" in info:
+                rest = np.concatenate([rest, info["no_influence_idx"]])
+            groups = [info["treated_idx"], rest]
+            if ddd is not None:
+                own, eligible = ddd[0][rest] == g, ddd[1][rest] == 1
+                groups[1:] = [rest[own], rest[~own & eligible], rest[~own & ~eligible]]
             found.append([group(rows, t) for rows in groups])
         if found:
             counts[e] = smallest_group(found)

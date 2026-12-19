@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, cast
 import numpy as np
 import pandas as pd
 
+from diff_diff._treated_support import record_no_influence
 from diff_diff.linalg import (
     _check_propensity_diagnostics,
     _rank_guarded_inv,
@@ -486,18 +487,8 @@ class _StaggeredTripleDiffEngineMixin:
                         "control_idx": control_idx,
                         "treated_inf": treated_inf,
                         "control_inf": control_inf,
-                        # The four groups of the contrast, for the event study's
-                        # small-sample counts.
-                        "support_idx": tuple(
-                            np.where(
-                                surviving_units
-                                & (eligibility_per_unit == q)
-                                & ((unit_cohorts == g) == own)
-                            )[0]
-                            for own in (True, False)
-                            for q in (1, 0)
-                        ),
                     }
+                    record_no_influence(inf_info_gt, surviving_units)
 
                     # Design-aware per-(g,t) SE - the CallawaySantAnna per-cell
                     # contract (staggered._design_se_for_cell). Under a
@@ -777,6 +768,9 @@ class _StaggeredTripleDiffEngineMixin:
                 # bookkeeping key is the RAW precomputed value, so carry the
                 # engine's resolved one as a fit-time derived key.
                 kit.bookkeeping["ddd_df_survey_original"] = df_survey_original
+                # "unit_cohorts" there has the ineligible units zeroed; the event
+                # study's support counts need the four groups of each contrast.
+                kit.bookkeeping["ddd_groups"] = (unit_cohorts, eligibility_per_unit)
             results._aggregation_kit = kit
             self.results_ = results
             self.is_fitted_ = True

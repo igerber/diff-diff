@@ -3933,8 +3933,9 @@ class DiagnosticReport:
         if df_denom is not None:
             out["df_denom"] = df_denom
         # Likewise the group size that selected the small-sample Bonferroni check.
+        # A value that is not a count is dropped, the verdict stays.
         few = _to_python_float(_read("n_smallest_group"))
-        if few is not None and np.isfinite(few):
+        if few is not None and few >= 0 and few.is_integer():
             out["n_smallest_group"] = int(few)
             out["smallest_group_kind"] = _read("smallest_group_kind")
         section_warnings = _read("warnings")

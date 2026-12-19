@@ -167,8 +167,9 @@ class TestCounts:
     def test_units_with_no_influence_still_count(self):
         # Constant outcomes in a comparison group give its units zero influence.
         data = make_panel({5: 100, 0: 100})
-        for cell in _fit("DMLDiD", data)._aggregation_kit.influence.values():
-            assert "support_idx" not in cell  # stored only where it adds units
+        for name in ("DMLDiD", "TripleDifference"):
+            for cell in _fit(name, data)._aggregation_kit.influence.values():
+                assert "no_influence_idx" not in cell  # stored only where it adds units
         data.loc[data["g"] == 0, "y"] = 1.0
         assert support_of(_fit("DMLDiD", data)).counts[-2] == 100
         data = make_panel({5: 100, 0: 100})
@@ -471,17 +472,18 @@ class TestPretrendPolicy:
         assert section["warnings"][0] in quiet(business.summary)
         assert section["warnings"][0] in quiet(business.full_report)
 
-    @pytest.mark.parametrize("count", [np.nan, np.inf])
-    def test_a_replayed_section_survives_a_non_finite_count(self, count):
+    @pytest.mark.parametrize("count", [np.nan, np.inf, 5.5, -0.5, -3])
+    def test_a_replayed_section_drops_a_value_that_is_not_a_count(self, count):
         fit = _fit("CallawaySantAnna", make_panel({5: 6, 0: 30}))
         section = {**pretrend_section(fit), "n_smallest_group": count}
         given = {"precomputed": {"parallel_trends": section}}
         replay = quiet(lambda: DiagnosticReport(fit, **given).to_dict())["parallel_trends"]
         assert replay["joint_p_value"] == section["joint_p_value"]
         assert replay["verdict"] == section["verdict"] and "n_smallest_group" not in replay
-        assert quiet(BusinessReport(fit, **given).to_dict)["pre_trends"]["verdict"] == (
-            section["verdict"]
-        )
+        section.pop("warnings")
+        business = BusinessReport(fit, **given)
+        assert quiet(business.to_dict)["pre_trends"]["verdict"] == section["verdict"]
+        assert "pretrends_small_sample" not in [c["topic"] for c in quiet(business.caveats)]
 
     def test_a_fit_without_counts_keeps_the_joint_wald(self):
         fit = _fit("CallawaySantAnna", make_panel({5: 14, 0: 30}))
