@@ -71,22 +71,24 @@ def support_from_rows(
     used: np.ndarray,
     treated: np.ndarray,
     untreated: np.ndarray,
+    anchors: np.ndarray,
     codes: np.ndarray,
     units: np.ndarray,
 ) -> EventSupport:
     """Support of a regression on relative-time dummies with unit and time effects.
 
-    ``used`` marks every row of the regression (reference rows too), ``treated``
-    the ones that carry a dummy and ``untreated`` the ones that estimate the
-    time effects. A cohort's cell at a period is compared
-    with the units of other cohorts that have an untreated row in that period
-    and in another one: a single row is absorbed by the unit effect. This counts
-    observed units, not regression weights, so it can be too high when many
-    comparison units are observed in a few scattered periods (REPORTING.md).
+    ``treated`` marks the rows that carry a dummy, ``untreated`` the rows that
+    estimate the time effects and ``anchors`` the rows that estimate the unit
+    effects; only the ``used`` ones enter. A treated row counts when its unit
+    has another anchor, else the unit effect absorbs it. A cohort's cell at a
+    period is compared with the units of other cohorts that have an untreated
+    row in that period and in another one. This counts observed units, not
+    regression weights, so it can be too high when many units are observed in a
+    few scattered periods (REPORTING.md).
     """
     _, at = np.unique(units, return_inverse=True)
-    treated = used & treated & (np.bincount(at, weights=used)[at] > 1)
-    untreated = used & untreated
+    treated, untreated, anchors = used & treated, used & untreated, used & anchors
+    treated = treated & (np.bincount(at, weights=anchors)[at] - anchors > 0)
     untreated = untreated & (np.bincount(at, weights=untreated)[at] > 1)
     free = {t: rows for t, rows in pd.Series(np.flatnonzero(untreated)).groupby(period[untreated])}
     cells: Dict[Any, List[List[np.ndarray]]] = {}

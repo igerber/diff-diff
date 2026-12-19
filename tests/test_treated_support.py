@@ -199,6 +199,22 @@ class TestCounts:
         assert section["joint_p_value"] == pytest.approx(min(1.0, 2 * min(p)), rel=1e-12)
         assert section["warnings"][0].startswith("Only 6 ")
 
+    @pytest.mark.parametrize("n_bootstrap", [0, 20])
+    def test_two_stage_needs_a_second_untreated_row_behind_a_lead(self, n_bootstrap):
+        # 60 treated units seen at one lead and at period 8, which horizon_max
+        # leaves out: the first-stage unit effect absorbs their only lead.
+        data = make_panel({4: 66, 0: 90}, seed=20)
+        one_lead = {0: (1, 8), 1: (2, 8)}
+        seen = [u < 6 or t in one_lead[u % 2] for u, t in zip(data["unit"], data["t"])]
+        data = data[(data["g"] == 0) | np.array(seen)]
+        estimator = dd.TwoStageDiD(pretrends=True, horizon_max=3, n_bootstrap=n_bootstrap, seed=1)
+        fit = quiet(estimator.fit, data, **KW)
+        counts = support_of(fit).counts
+        assert counts[-3] == counts[-2] == 6
+        section = pretrend_section(fit)
+        assert section["method"] == "bonferroni" and section["n_smallest_group"] == 6
+        assert section["warnings"][0].startswith("Only 6 ")
+
     def test_cohorts_that_are_each_others_comparison(self):
         data = make_panel({5: 50, 8: 8})
         two_stage = dd.TwoStageDiD(pretrends=True, horizon_max=3)
@@ -484,6 +500,23 @@ class TestBenchmark:
         fit.event_study_effects[-3]["p_value"] = np.nan
         assert bench.surface(fit) is None
         assert pretrend_section(fit)["verdict"] == "inconclusive"
+
+        # One treated respondent in the first wave: that lead has no inference and
+        # no covariance entry.
+        rows = [(t, g) for t in range(1, 7) for g in (5, 0) for _ in range(12)]
+        waves = pd.DataFrame(rows, columns=["t", "g"])
+        waves["unit"] = np.arange(len(waves))
+        waves["y"] = np.random.default_rng(4).normal(size=len(waves))
+        first = waves.index[(waves["t"] == 1) & (waves["g"] == 5)]
+        single = quiet(
+            dd.CallawaySantAnna(panel=False, base_period="universal").fit,
+            waves.drop(first[1:]),
+            **KW,
+        )
+        assert bench.surface(single) is None
+        assert pretrend_section(single)["verdict"] == "inconclusive"
+
+        assert bench.rate(3, 4) == 0.75 and bench.rate(0, 0) is None
         assert bench.excludes_zero(SimpleNamespace(ci_lb=0.1, ci_ub=0.2)) is True
         assert bench.excludes_zero(SimpleNamespace(ci_lb=-0.1, ci_ub=0.2)) is False
         assert bench.excludes_zero(SimpleNamespace(ci_lb=np.nan, ci_ub=0.2)) is None

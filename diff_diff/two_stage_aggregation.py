@@ -669,6 +669,7 @@ class _TwoStageAggregationMixin:
                 used,
                 X_2.any(axis=1),
                 omega_0_mask.to_numpy(),
+                omega_0_mask.to_numpy(),  # the first stage estimates the unit effects
                 df[cluster_var].to_numpy(),
                 df[unit].to_numpy(),
             )

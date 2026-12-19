@@ -139,24 +139,28 @@ def surface(results):
     ):
         effects = results.event_study_effects
         vcov, index = results.event_study_vcov, [int(e) for e in results.event_study_vcov_index]
-        times = [e for e in index if e < 0]
+        reference = set(getattr(results, "reference_event_times", None) or ())
+        times = [e for e in effects if e < 0 and e not in reference]
         att = np.array([effects[e]["effect"] for e in times])
         p = np.array([effects[e]["p_value"] for e in times])
     else:
         source = es = results.aggregate("event_study")
         vcov, index = es.vcov, [int(e) for e in es.vcov_index]
-        rows = [
-            i
-            for i, e in enumerate(es.event_time)
-            if e < 0 and not es.is_reference[i] and int(e) in index
-        ]
+        rows = [i for i, e in enumerate(es.event_time) if e < 0 and not es.is_reference[i]]
         times = [int(es.event_time[i]) for i in rows]
         att, p = np.asarray(es.att)[rows], np.asarray(es.p_value)[rows]
     if not np.isfinite(p).all():
         return None
+    if not set(times) <= set(index):
+        return None
     at = [index.index(e) for e in times]
     counts = getattr(source, SUPPORT_ATTR).counts
     return times, att, p, np.asarray(vcov)[np.ix_(at, at)], counts
+
+
+def rate(count, scored):
+    """Share of the scored draws; None when no draw could be scored."""
+    return round(float(count / scored), 4) if scored else None
 
 
 def excludes_zero(interval):
@@ -202,7 +206,7 @@ def pretrend_cell(job):
         "units_per_pre_period": round(ratio, 2),
         "n_replications": scored,
         "n_inconclusive": inconclusive,
-        **{f"{k}_rate": round(v / scored, 4) for k, v in count.items()},
+        **{f"{k}_rate": rate(v, scored) for k, v in count.items()},
     }
 
 
@@ -229,7 +233,7 @@ def smoothness_cell(job):
         "units_per_pre_period": round(ratio, 2),
         "n_replications": reps - inconclusive,
         "n_inconclusive": inconclusive,
-        "excludes_zero_rate": round(excluded / (reps - inconclusive), 4),
+        "excludes_zero_rate": rate(excluded, reps - inconclusive),
     }
 
 
@@ -259,6 +263,7 @@ def smoothness_jobs():
 
 
 def checks(pre, smooth):
+    pre, smooth = ([c for c in cells if c["n_replications"]] for cells in (pre, smooth))
     null = [c for c in pre if c["trend"] == 0.0]
     large = [c for c in null if c["units_per_pre_period"] >= UNITS_PER_PRE_PERIOD]
     small = [c for c in null if c["units_per_pre_period"] < UNITS_PER_PRE_PERIOD]

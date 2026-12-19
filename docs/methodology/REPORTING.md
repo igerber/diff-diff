@@ -715,8 +715,9 @@ what is reconciled.
   either clustering, `cluster="unit_subexp"` included: a unit that serves
   in several sub-experiments is one independent unit. **Limit:** this is a
   count of observed units, not of regression weights. On a `SunAbraham` or
-  `TwoStageDiD` fit where many comparison units are observed in only a few
-  scattered periods, some of them can carry no weight in a coefficient and
+  `TwoStageDiD` fit where many units, treated or comparison, are observed
+  in only a few scattered periods, some of them can carry little or no
+  weight in a coefficient and
   still count; the count is then too high, and the check can keep the
   joint Wald (and omit the caution) with fewer effective units than the
   rule asks for. Reason: the
