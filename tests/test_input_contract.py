@@ -1954,8 +1954,7 @@ class TestCallawaySantAnnaMissingOutcomeRoutes:
         assert np.isnan(res.group_time_effects[(3, 4)]["effect"])
         assert np.isfinite(res.att)
         assert any(
-            "with panel=False a cell that holds a missing outcome is not estimated"
-            in str(w.message)
+            "a (group, time) cell that holds a missing outcome is not estimated" in str(w.message)
             and "may be wrong" in str(w.message)
             for w in rec
         )
@@ -3012,13 +3011,11 @@ class TestIC03SurveyGap:
         assert res.n_obs == int(df.outcome.notna().sum())
         texts = [str(w.message) for w in rec]
         assert any(
-            "With a survey design, units (rows, with panel=False) with no observed outcome "
-            "still count in the cohort masses" in t
-            and "may be wrong" in t
+            "with no observed outcome still count in the cohort masses" in t and "may be wrong" in t
             for t in texts
         )
-        cell_clause = "with panel=False a cell that holds a missing outcome is not estimated"
-        assert any(cell_clause in t for t in texts) == (name == "CS")
+        # Panel fits leave out units per cell; only panel=False skips the cell.
+        assert not any("a missing outcome is not estimated" in t for t in texts)
 
 
 class TestIC03UniversalEmptyBase:

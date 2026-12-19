@@ -2302,13 +2302,20 @@ class CallawaySantAnna(
                 _what = "rows" if not self.panel else "units"
                 if survey_design is not None:
                     _route = (
-                        "each (group, time) cell leaves out the units (rows, with "
-                        "panel=False) whose outcome it needs and is missing. With a "
-                        "survey design, units (rows, with panel=False) with no observed "
-                        "outcome still count in the cohort masses and the unit counts, "
-                        "and with panel=False a cell that holds a missing outcome is not "
-                        "estimated, so the aggregated estimates and standard errors may "
-                        "be wrong (a known limitation)"
+                        (
+                            "each (group, time) cell leaves out the units whose outcome "
+                            "it needs and is missing. With a survey design, units with "
+                            "no observed outcome still count"
+                        )
+                        if self.panel
+                        else (
+                            "with a survey design, a (group, time) cell that holds a "
+                            "missing outcome is not estimated, and rows with no observed "
+                            "outcome still count"
+                        )
+                    ) + (
+                        " in the cohort masses and the unit counts, so the aggregated "
+                        "estimates and standard errors may be wrong (a known limitation)"
                     )
                 elif self.panel and self.allow_unbalanced_panel:
                     _route = (
