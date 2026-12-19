@@ -240,7 +240,8 @@ enters heterogeneity, whatever the ``anticipation`` value; the event-study
 plot shades the same pre-periods.
 
 Current limitation: a future adopter that already receives spillover from an
-earlier cohort enters both a lead and a ring coefficient in the same row. When
+earlier cohort enters both a lead and a ring coefficient in the same row,
+whenever that row falls in an estimated (non-reference) lead bin. When
 spillovers differ within a ring (say, larger on exposed future adopters than on
 exposed never-treated units), the lead absorbs part of the difference, the ring
 coefficient no longer equals the ring's average spillover, and the
@@ -291,8 +292,9 @@ the full survey-aggregation contract.
 
 Current limitation: if sample filtering (a dropped baseline-treated cohort, or
 a survey subpopulation that excludes a cohort) leaves a post-treatment horizon
-with no rows, the fit currently returns ``att = NaN`` with a warning, even when
-every horizon that has rows is estimated.
+with no rows after the design is built, the fit currently returns
+``att = NaN`` with a warning by default (``rank_deficient_action="error"``
+raises instead), even when every horizon that has rows is estimated.
 
 Survey designs
 --------------
