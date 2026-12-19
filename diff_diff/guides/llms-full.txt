@@ -60,7 +60,7 @@ DifferenceInDifferences(
     bootstrap_weights: str = "rademacher",  # "rademacher", "webb", or "mammen"
     seed: int | None = None,                # Random seed
     rank_deficient_action: str = "warn",    # "warn", "error", or "silent"
-    df_convention: str = "cluster",         # Analytical t/p/CI df: "cluster" (Stata/fixest G-1 on clustered fits; default since 4.0), "residual" (n-K; the 3.x default), or "normal" (deliberate z); survey df + hc2_bm BM-DOF keep precedence
+    df_convention: str = "cluster",         # Analytical t/p/CI df: "cluster" (Stata/fixest G-1 on clustered fits; default), "residual" (n-K), or "normal" (deliberate z); survey df + hc2_bm BM-DOF keep precedence; the default changed in 4.0 from "residual"
 )
 ```
 
@@ -81,7 +81,7 @@ did.fit(
 ) -> DiDResults
 ```
 
-The pre-4.0 `time=` alias for `post=` and the `robust=` constructor flag (alias for `vcov_type=`) were removed in 4.0: `fit()` takes `post=` and the constructor takes `vcov_type=` only.
+The `time=` alias for `post=` and the `robust=` constructor flag (alias for `vcov_type=`) were removed in 4.0 - use `post=` in `fit()` and `vcov_type=` in the constructor.
 
 **Usage:**
 
@@ -106,9 +106,9 @@ Two-Way Fixed Effects estimator for panel data. Inherits from DifferenceInDiffer
 
 ```python
 TwoWayFixedEffects(
-    cluster: str | None | False = None,  # Auto-clusters at unit level if None; False = plain HC sandwich (4.0 off-switch; rejected under wild bootstrap)
+    cluster: str | None | False = None,  # Auto-clusters at unit level if None; False = plain HC sandwich (rejected under wild bootstrap)
     alpha: float = 0.05,
-    df_convention: str = "cluster",   # Analytical t/p/CI df: "cluster" (G-1; default since 4.0), "residual" (n-K; 3.x default), or "normal" (z)
+    df_convention: str = "cluster",   # Analytical t/p/CI df: "cluster" (G-1; default), "residual" (n-K), or "normal" (z); the default changed in 4.0 from "residual"
 )
 ```
 
@@ -121,11 +121,11 @@ twfe.fit(
     data: pd.DataFrame,
     outcome: str,
     treatment: str,
-    post: str,                    # the static 0/1 post dummy; time= in static mode raises since 4.0 (M-083)
+    post: str,                    # the static 0/1 post dummy; passing time= in static mode raises (use post=)
     unit: str,
     covariates: list[str] = None,
     event_study: bool = False,    # per-period event study returning EventStudyResults
-    spec: str = "within",         # "within" (unit-FE event study) | "pooled" (the pre-4.0 pooled event-study design)
+    spec: str = "within",         # "within" (unit-FE event study) | "pooled" (the pooled design of the former MultiPeriodDiD class)
     reference_period: Any = None, # ES mode: omitted period (default: last pre-period, e=-1)
     post_periods: list = None,    # ES mode: post-treatment period values
     time: str = ...,              # ES mode: the CALENDAR column (keyword); static mode: raises - pass post=
@@ -141,7 +141,7 @@ twfe = TwoWayFixedEffects()
 results = twfe.fit(data, outcome='y', treatment='treated', post='post', unit='unit_id')
 results.print_summary()
 
-# Event-study mode (the MultiPeriodDiD class was removed at the 4.0 cut;
+# Event-study mode (`MultiPeriodDiD` was removed in 4.0 - use `TwoWayFixedEffects`;
 # spec="pooled" runs its design; wild bootstrap raises in this mode; the
 # unit auto-cluster applies with the static carve-outs; cluster=False switches it off)
 es = twfe.fit(data, outcome='y', treatment='treated', unit='unit_id',
@@ -154,12 +154,10 @@ print(es.summary())
 ### Per-period effects on the TWFE event-study surface
 
 The `MultiPeriodDiD` class, `MultiPeriodDiDResults`, `PeriodEffect` and the
-`EventStudy` alias were removed at the 4.0 cut (ledger rows M-010/M-011/M-012/
-M-060); `TwoWayFixedEffects(...).fit(..., event_study=True)` is the estimator
-and the `EventStudyResults` it returns is the only per-period surface. The old
-calendar-keyed per-period dict has NO successor attribute (the planned 4.0 -> 5.0
-compatibility view, ledger row M-016, was retired at 4.0 - item 9b): read
-`to_dataframe()` (one row per `event_time`, reference row included, columns
+`EventStudy` alias were removed in 4.0 - use `TwoWayFixedEffects` with
+`event_study=True`; the `EventStudyResults` it returns is the only per-period
+surface. The calendar-keyed `period_effects` dict was removed in 4.0 - use
+`to_dataframe()`; it has no successor attribute. Read `to_dataframe()` (one row per `event_time`, reference row included, columns
 `att` / `se` / `t_stat` / `p_value` / `conf_int_lower` / `conf_int_upper` /
 `is_reference`) or the columnar arrays of the same names.
 
@@ -226,8 +224,8 @@ event_study = results.aggregate('event_study')   # -> EventStudyResults
 by_cohort   = results.aggregate('group')         # -> AggregationResult
 ```
 
-`fit()` takes no `aggregate=` / `balance_e=` keyword (removed at 4.0, ledger
-rows M-020 / M-117; passing them is a `TypeError`) and computes no event-study
+`fit()` takes no `aggregate=` / `balance_e=` keyword (passing them is a
+`TypeError`: `aggregate=` and `balance_e=` were removed in 4.0 - use `results.aggregate(type)`) and computes no event-study
 or group surface: `results.event_study_effects` / `results.group_effects` are
 `None` after every fit. Aggregation is post-fit, and the downstream consumers
 all accept the container directly - `plot_event_study`, `compute_honest_did`
@@ -362,7 +360,7 @@ est.fit(
 ) -> ChaisemartinDHaultfoeuilleResults
 ```
 
-`L_max` controls multi-horizon computation. `covariates`, `trends_linear`, `trends_nonparam`, `honest_did`, `heterogeneity`, `design2`, and `survey_design` are all supported. `fit()` takes no `aggregate=` keyword (removed at 4.0, row M-026: it never computed anything here) - aggregation is post-fit: `results.aggregate('event_study')` returns the unified `EventStudyResults` view (Phase-1 fits the 2-row l=1 view, `L_max>=1` the multi-horizon surface) and `results.aggregate('simple')` a one-row `AggregationResult` relaying the overall estimand (DID_M / DID_1 / delta) bit-exactly; both are pure views, so bootstrap fits are permitted. The dCDH container is deliberately NOT accepted by `compute_honest_did`/`compute_pretrends_power` (their l1 placebo semantics need the native dCDH branch - pass the results object itself). The 3.8 names `group=` and `controls=` were removed in 4.0 - use `unit=` and `covariates=`.
+`L_max` controls multi-horizon computation. `covariates`, `trends_linear`, `trends_nonparam`, `honest_did`, `heterogeneity`, `design2`, and `survey_design` are all supported. `fit()` takes no `aggregate=` keyword (`aggregate=` was removed in 4.0 - use `results.aggregate(type)`) - aggregation is post-fit: `results.aggregate('event_study')` returns the unified `EventStudyResults` view (a fit with `L_max=None` gives the 2-row l=1 view, `L_max>=1` the multi-horizon surface) and `results.aggregate('simple')` a one-row `AggregationResult` relaying the overall estimand (DID_M / DID_1 / delta) bit-exactly; both are pure views, so bootstrap fits are permitted. The dCDH container is deliberately NOT accepted by `compute_honest_did`/`compute_pretrends_power` (their l1 placebo semantics need the native dCDH branch - pass the results object itself). The names `group=` and `controls=` were removed in 4.0 - use `unit=` and `covariates=`.
 
 **Usage:**
 
@@ -411,7 +409,7 @@ print(f"sigma_fe (sign-flipping threshold): {diagnostic.sigma_fe:.3f}")
 ```
 
 **Notes:**
-- Validated against R `DIDmultiplegtDYN` v2.3.3 at horizon `l = 1` via `tests/test_chaisemartin_dhaultfoeuille_parity.py`
+- Validated against R `DIDmultiplegtDYN` v2.3.3 at horizon `l = 1`
 - Placebo SE contract: single-period placebo `DID_M^pl` (`L_max=None`) has `NaN` SE because the per-period aggregation path has no influence-function derivation; inference fields stay NaN-consistent **even when `n_bootstrap > 0`** for the single-period path (single-period bootstrap covers only `DID_M`, `DID_+`, and `DID_-`). Multi-horizon dynamic placebos `DID^{pl}_l` (`L_max >= 1`) have valid analytical SE via the placebo influence function (same cohort-recentered structure as positive horizons, applied to backward outcome differences), with bootstrap SE override when `n_bootstrap > 0` — bootstrap at `L_max >= 1` covers `DID_M`, `DID_+`, `DID_-`, per-horizon event-study effects (`event_study_effects[l]`), placebo horizons (`placebo_event_study[-l]`), and at `L_max >= 2` the cost-benefit `delta` headline (draws are the Lemma 4 weighted sum of the shared per-horizon draws; percentile CI and p-value), with shared weights across horizons for valid joint (sup-t) bands. This is a library extension beyond the dynamic companion paper, which states Theorem 1 variance for `DID_l` only.
 - For each dynamic horizon `DID_l` (no covariates, trends or survey design), Theorem 1 of the dynamic companion paper (Assumptions 3, 4 and 8-10, as the horizon's switcher count `N_l` grows) makes the analytical CI asymptotically conservative, with asymptotic equality under iid groups; it is not a finite-sample guarantee. The `L_max >= 2` cost-benefit `delta` CI is a library extension outside that result (its SE combines the horizons' influence functions, so it carries their covariance)
 - Tiny comparison cohorts: a group alone in its `(D_{g,1}, F_g, S_g)` cohort (for example a lone never-treated control) has a zero cohort-recentered score (and a cohort whose groups all share one survey PSU has recentered scores that sum to zero inside it), so its outcome variance is missing from the SEs, which can be far too small (one control against 100 switchers: 95% coverage about 0.19). The fit emits a `UserWarning` naming each reported effect (with a finite, positive SE) for which such groups carry more than half of the variance as modeled with independent, equally variable cell means, so a much noisier comparison group, or outcome shocks shared by the groups of one PSU, can keep it silent; point estimates are unaffected
@@ -426,7 +424,7 @@ SunAbraham(
     control_group: str = "never_treated",        # "never_treated" or "not_yet_treated"
     anticipation: int = 0,  # non-negative integer; bool rejected
     alpha: float = 0.05,
-    cluster: str | None | False = None,  # Defaults to unit-level clustering (dropped on explicit vcov_type='hc2' / 'classical'); False = plain HC sandwich (4.0 off-switch; rejected with hc2_bm)
+    cluster: str | None | False = None,  # Defaults to unit-level clustering (dropped on explicit vcov_type='hc2' / 'classical'); False = plain HC sandwich (rejected with hc2_bm)
     n_bootstrap: int = 0,                        # 0 = analytical cluster-robust SEs
     seed: int | None = None,
     rank_deficient_action: str = "warn",
@@ -436,7 +434,7 @@ SunAbraham(
     conley_metric: str = "haversine",             # "haversine" | "euclidean"
     conley_kernel: str = "bartlett",              # "bartlett" | "uniform"
     conley_lag_cutoff: int | None = None,         # within-unit Bartlett max lag (0 = spatial-only)
-    df_convention: str = "cluster",               # Analytical t/p/CI df for cells AND aggregates (3.9: aggregates share the cells' df — previously z): "cluster" (G-1; default since 4.0), "residual" (3.x default), "normal" (z); survey/BM DOF keep precedence
+    df_convention: str = "cluster",               # Analytical t/p/CI df for cells AND aggregates (aggregates share the cells' df): "cluster" (G-1; default), "residual", "normal" (z); survey/BM DOF keep precedence; the default changed in 4.0 from "residual"
 )
 ```
 
@@ -486,7 +484,7 @@ ImputationDiD(
     aux_partition: str = "cohort_horizon",        # "cohort_horizon", "cohort", or "horizon"
     pretrends: bool = False,                     # Include pre-treatment horizons in event study
     leave_one_out: bool = False,                 # BJS 2024 App. A.9 leave-one-out finite-sample variance (larger, less-downward-biased SE)
-    df_convention: str = "cluster",              # Pretrends lead-regression per-lead t/p/CI only (3.9: leads moved z -> t(residual); 4.0: default G-1): "cluster" (default since 4.0), "residual" (3.x default), "normal" (z); BJS overall/post inference + Wald F knob-independent
+    df_convention: str = "cluster",              # Pretrends lead-regression per-lead t/p/CI only: "cluster" (G-1; default), "residual", "normal" (z); BJS overall/post inference + Wald F knob-independent; the default changed in 4.0 from "residual"
 )
 ```
 
@@ -515,7 +513,7 @@ est = ImputationDiD()
 results = est.fit(data, outcome='outcome', unit='unit',
                   time='period', first_treat='first_treat')
 results.print_summary()
-es = results.aggregate('event_study')   # post-fit (M-021); balance_e= lives here (analytical fits)
+es = results.aggregate('event_study')   # post-fit; balance_e= lives here (analytical fits)
 plot_event_study(es)
 # n_bootstrap > 0: the percentile ES/group surfaces are computed at fit and
 # aggregate('event_study') / aggregate('group') relay them (balance_e unavailable).
@@ -539,7 +537,7 @@ TwoStageDiD(
 )
 ```
 
-**Alias:** none (the pre-4.0 `Gardner` alias was removed in 4.0; use `TwoStageDiD`)
+**Alias:** none (`Gardner` was removed in 4.0 - use `TwoStageDiD`)
 
 **fit() parameters:**
 
@@ -563,7 +561,7 @@ est = TwoStageDiD()
 results = est.fit(data, outcome='outcome', unit='unit',
                   time='period', first_treat='first_treat')
 results.print_summary()
-es = results.aggregate('event_study')   # post-fit (M-022); balance_e= lives here (analytical fits)
+es = results.aggregate('event_study')   # post-fit; balance_e= lives here (analytical fits)
 # n_bootstrap > 0: the percentile ES/group surfaces are computed at fit and
 # aggregate('event_study') / aggregate('group') relay them (balance_e unavailable).
 ```
@@ -576,16 +574,16 @@ Butts (2021) ring-indicator spillover-aware DiD. Augments two-stage Gardner with
 SpilloverDiD(
     rings: list[float],                  # K+1 sorted breakpoints; K rings
     d_bar: float | None = None,          # Far-away cutoff (defaults to max(rings))
-    vcov_type: str = "hc1",              # "hc1" (CR1 at unit by default since 4.0) or "conley"
+    vcov_type: str = "hc1",              # "hc1" (CR1 at unit by default) or "conley"
     conley_coords: tuple[str, str] | None = None,  # (lat_col, lon_col), required
     conley_metric: str = "haversine",    # or "euclidean" / callable
     conley_cutoff_km: float | None = None,
     conley_lag_cutoff: int | None = None,
-    cluster: str | None | False = None,  # None = auto-cluster at unit (4.0; dropped on Conley, never a survey PSU); False = observation-level HC1 (the 3.x default); str = that column
-    df_convention: str = "cluster",   # Analytical t/p/CI df (4.0, M-154): "cluster" (G-1 on the unit auto-cluster / explicit cluster=; default), "residual" (n-k; the 3.x inference), "normal" (z); "cluster" falls back to n-k on Conley and cluster=False ("normal" still z there); survey df keeps precedence under every value; results carry df_convention / inference_df
+    cluster: str | None | False = None,  # None = auto-cluster at unit (dropped on Conley, never a survey PSU); False = observation-level HC1; str = that column; the default changed in 4.0 from observation-level HC1; pass cluster=False to reproduce it
+    df_convention: str = "cluster",   # Analytical t/p/CI df: "cluster" (G-1 on the unit auto-cluster / explicit cluster=; default), "residual" (n-k), "normal" (z); "cluster" falls back to n-k on Conley and cluster=False ("normal" still z there); survey df keeps precedence under every value; results carry df_convention / inference_df
     alpha: float = 0.05,
     anticipation: int = 0,  # non-negative integer; bool rejected
-    event_study: bool = False,           # Wave C: per-event-time × ring decomposition (Butts Table 2)
+    event_study: bool = False,           # per-event-time × ring decomposition (Butts Table 2)
     horizon_max: int | None = None,      # Bin event-times outside [-H,+H] into endpoint pools (event-study mode); H>=1 or None — H=0 rejected (use event_study=False for aggregate spec)
     rank_deficient_action: str = "warn",
 )
@@ -602,17 +600,17 @@ sp.fit(
     treatment: str | None = None,        # binary D_it; auto-converted to first_treat
     first_treat: str | None = None,      # OR onset time per unit (Gardner)
     covariates: list[str] | None = None, # Deferred: NotImplementedError if non-None
-    survey_design: object = None,        # Supported (Wave E): analytical/TSL HC1 / CR1 / Conley; replicate weights not yet
+    survey_design: object = None,        # Supported: analytical/TSL HC1 / CR1 / Conley; replicate weights not supported
 ) -> SpilloverDiDResults
 ```
 
-**Restrictions and Wave C/D status:**
+**Restrictions and status:**
 
-- `covariates=` raises `NotImplementedError` (planned follow-up). Gardner two-stage requires covariate effects estimated on the untreated-and-unexposed Omega_0 subsample at stage 1; appending raw covariates only at stage 2 silently biases `tau_total` / `delta_j` on panels with time-varying covariates.
-- `survey_design=` is **supported** (Wave E): design-based variance via Binder (1983) Taylor-series linearization for `vcov_type="hc1"` (HC1) and `cluster=<col>` (CR1), and for `vcov_type="conley"` via a panel-aware stratified-Conley sandwich on per-period PSU totals (`conley_lag_cutoff > 0` adds a within-PSU serial Bartlett HAC and requires an effective PSU — supply `survey_design.psu` or inject one via `cluster=<col>`). Accepts `pweight` with strata / PSU / FPC. Replicate-weight variance (BRR / Fay / JK1 / JKn / SDR) is NOT yet supported (`NotImplementedError`): per Gerber (2026) Appendix A the IF-reweighting shortcut does not apply because `gamma_hat` is weight-sensitive, so correct support requires a per-replicate full re-fit.
-- `vcov_type="classical"` raises `NotImplementedError` (Wave D restriction). Wave D GMM first-stage correction has not been derived for the homoskedastic meat structure `sigma_hat^2 * (X_10' X_10)`. Use `vcov_type="hc1"`, `vcov_type="conley"`, or pair with `cluster=<col>` for CR1 — all three apply the Wave D GMM correction.
-- `event_study=True` SHIPPED (Wave C): emits per-event-time `tau_k` and per-(ring, event-time) `delta_jk` as `att_dynamic: pd.DataFrame` (indexed by event-time `k`) plus MultiIndex `spillover_effects: pd.DataFrame` (levels `(ring_label, event_time)`). TwoStageDiD-compatible `event_study_effects: Dict[int, Dict]` alias also emitted for `plot_event_study` consumption — `_extract_plot_data` reads the `reference_period` attribute, else the row's `is_reference` key (4.0, M-093: the reference row carries `is_reference: True` and no `n_obs` in the dict; the frames carry a boolean `is_reference` column with NaN `n_obs` on the reference rows). (DiagnosticReport integration: WIRED — `SpilloverDiDResults` routes to parallel_trends (event-study on these direct-effect dynamics), design_effect, and heterogeneity; bacon excluded since spillover identifies off far-away controls, not TWFE 2x2 comparisons.) (schema: `{k: {"effect", "se", "n_obs", "t_stat", "p_value", "conf_int": (low, high)}}` mirroring `two_stage.py:1355-1389`). Reference period `ref_period = -1` on the anticipation-adjusted clock (event time from `g - anticipation`), i.e. calendar `g - 1 - anticipation` (TwoStageDiD labels that period `-1 - anticipation`, so raw SpilloverDiD event times are `anticipation` higher; binning can change which periods each omits); reference row uses `coef=0.0, se=0.0, conf_int=(0.0, 0.0)` with `is_reference=True` (no `n_obs` key in the dict; `n_obs=NaN` in the frames - 4.0, M-093). Scalar `att` field becomes a sample-share-weighted average of post-treatment `tau_k` (`att = sum_{k>=0} w_k * tau_k` with `w_k = n_treated_at_k / total`) with SE from linear-combination inference `Var(att) = w' V_subset w` on the post-treatment vcov block — no separate fit. **Two-clock K_it:** direct-effect clock is `K_direct = t - effective_first_treat(i)` for ever-treated rows; spillover clock is `K_spill = t - earliest-in-range-cohort-onset(i)` (running min across activated cohorts, NaN pre-trigger). `K_spill >= 0` structurally; negative-k spillover cells are rectangularly emitted with `coef = NaN, n_obs = 0`. **`horizon_max` semantics:** bins event-times outside `[-H, +H]` into endpoint pools (no observations dropped — divergence from TwoStageDiD which filters; intentional, per `feedback_no_silent_failures`). With `horizon_max=None`, auto-detects bin set from observed K. **Validation:** `horizon_max < 0` raises `ValueError`, and so does `horizon_max = 0` with `event_study=True`; the reference (`-1`) lies inside the binning window for every `horizon_max >= 1`. **Reduce-to-aggregate:** under constant-tau DGP with `horizon_max=None`, the share-weighted scalar `att` reproduces Wave B's aggregate bit-identically. **Note:** `horizon_max=0` does NOT reduce to Wave B (binning collapses pre-treatment K values to `k=0`, making `D^0 = D_i` ever-treated indicator rather than `D_it`). Per-event-time SEs include the Wave D Gardner GMM first-stage correction (see next bullet).
-- Stage-2 variance applies the Gardner GMM first-stage uncertainty correction across HC1 / Conley / cluster (Wave D, SHIPPED). The IF outer-product formula `psi_i = gamma_hat' X_{10,i} eps_{10,i} - X_{2,i} eps_{2,i}` is used unconditionally; kernel `K` is path-dependent (identity for HC1, block-indicator for cluster, spatial kernel for Conley). Documented synthesis of Butts (2021) §3.1 + Gardner (2022) §4 + Conley (1999); no reference software combines all three. Point estimates unchanged from Wave B/C; SE values shift upward by 1-few percent.
+- `covariates=` raises `NotImplementedError`. Gardner two-stage requires covariate effects estimated on the untreated-and-unexposed Omega_0 subsample at stage 1; appending raw covariates only at stage 2 silently biases `tau_total` / `delta_j` on panels with time-varying covariates.
+- `survey_design=` is **supported**: design-based variance via Binder (1983) Taylor-series linearization for `vcov_type="hc1"` (HC1) and `cluster=<col>` (CR1), and for `vcov_type="conley"` via a panel-aware stratified-Conley sandwich on per-period PSU totals (`conley_lag_cutoff > 0` adds a within-PSU serial Bartlett HAC and requires an effective PSU — supply `survey_design.psu` or inject one via `cluster=<col>`). Accepts `pweight` with strata / PSU / FPC. Replicate-weight variance (BRR / Fay / JK1 / JKn / SDR) is not supported (`NotImplementedError`): per Gerber (2026) Appendix A the IF-reweighting shortcut does not apply because `gamma_hat` is weight-sensitive, so correct support requires a per-replicate full re-fit.
+- `vcov_type="classical"` raises `NotImplementedError`. The Gardner GMM first-stage correction has not been derived for the homoskedastic meat structure `sigma_hat^2 * (X_10' X_10)`. Use `vcov_type="hc1"`, `vcov_type="conley"`, or pair with `cluster=<col>` for CR1 — all three apply the GMM correction.
+- `event_study=True` emits per-event-time `tau_k` and per-(ring, event-time) `delta_jk` as `att_dynamic: pd.DataFrame` (indexed by event-time `k`) plus MultiIndex `spillover_effects: pd.DataFrame` (levels `(ring_label, event_time)`). TwoStageDiD-compatible `event_study_effects: Dict[int, Dict]` alias also emitted for `plot_event_study` consumption — `_extract_plot_data` reads the `reference_period` attribute, else the row's `is_reference` key (the reference row carries `is_reference: True` and no `n_obs` in the dict; the frames carry a boolean `is_reference` column with NaN `n_obs` on the reference rows). (DiagnosticReport routes `SpilloverDiDResults` to parallel_trends (event-study on these direct-effect dynamics), design_effect, and heterogeneity; bacon excluded since spillover identifies off far-away controls, not TWFE 2x2 comparisons.) (schema: `{k: {"effect", "se", "n_obs", "t_stat", "p_value", "conf_int": (low, high)}}` mirroring TwoStageDiD's event-study dict). Reference period `ref_period = -1` on the anticipation-adjusted clock (event time from `g - anticipation`), i.e. calendar `g - 1 - anticipation` (TwoStageDiD labels that period `-1 - anticipation`, so raw SpilloverDiD event times are `anticipation` higher; binning can change which periods each omits); reference row uses `coef=0.0, se=0.0, conf_int=(0.0, 0.0)` with `is_reference=True` (no `n_obs` key in the dict; `n_obs=NaN` in the frames). Scalar `att` field becomes a sample-share-weighted average of post-treatment `tau_k` (`att = sum_{k>=0} w_k * tau_k` with `w_k = share_k / sum_{k>=0} share_k`, where `share_k = n_treated_at_k` on unweighted fits and the treated survey-weight total at horizon `k` under `survey_design=`) with SE from linear-combination inference `Var(att) = w' V_subset w` on the post-treatment vcov block, using the same `w` — no separate fit. **Two-clock K_it:** direct-effect clock is `K_direct = t - effective_first_treat(i)` for ever-treated rows; spillover clock is `K_spill = t - earliest-in-range-cohort-onset(i)` (running min across activated cohorts, NaN pre-trigger). `K_spill >= 0` structurally; negative-k spillover cells are rectangularly emitted with `coef = NaN, n_obs = 0`. **`horizon_max` semantics:** bins event-times outside `[-H, +H]` into endpoint pools (no observations dropped — unlike TwoStageDiD, which filters; intentional, so no data is silently lost). With `horizon_max=None`, auto-detects bin set from observed K. **Validation:** `horizon_max < 0` raises `ValueError`, and so does `horizon_max = 0` with `event_study=True`; the reference (`-1`) lies inside the binning window for every `horizon_max >= 1`. **Reduce-to-aggregate:** under constant-tau DGP with `horizon_max=None`, the share-weighted scalar `att` reproduces the aggregate (`event_study=False`) fit bit-identically. **Note:** `horizon_max=0` does NOT reduce to the aggregate fit (binning collapses pre-treatment K values to `k=0`, making `D^0 = D_i` ever-treated indicator rather than `D_it`). Per-event-time SEs include the Gardner GMM first-stage correction (see next bullet).
+- Stage-2 variance applies the Gardner GMM first-stage uncertainty correction across HC1 / Conley / cluster. The IF outer-product formula `psi_i = gamma_hat' X_{10,i} eps_{10,i} - X_{2,i} eps_{2,i}` is used unconditionally; kernel `K` is path-dependent (identity for HC1, block-indicator for cluster, spatial kernel for Conley). Documented synthesis of Butts (2021) §3.1 + Gardner (2022) §4 + Conley (1999); no reference software combines all three.
 - Only nearest-treated rings supported; `ring_method="count"` (count of treated neighbors in ring) not yet exposed
 
 **Usage:**
@@ -751,7 +749,7 @@ TripleDifference(
 
 **Alias:** `DDD`
 
-Staggered mode (`fit(first_treat=...)`) adds constructor params not shown here — `anticipation` (non-negative integer; `bool` rejected), `control_group`, `base_period`, `n_bootstrap` (non-default values of these FOUR are rejected in 2x2x2 mode; the defaults are fine), plus `bootstrap_weights`/`seed`/`cband` (accepted but inert in 2x2x2 — unreachable without `n_bootstrap > 0`, per the M-013 ledger note).
+Staggered mode (`fit(first_treat=...)`) adds constructor params not shown here — `anticipation` (non-negative integer; `bool` rejected), `control_group`, `base_period`, `n_bootstrap` (non-default values of these FOUR are rejected in 2x2x2 mode; the defaults are fine), plus `bootstrap_weights`/`seed`/`cband` (accepted but inert in 2x2x2 — unreachable without `n_bootstrap > 0`).
 
 **fit() parameters:**
 
@@ -777,7 +775,7 @@ results = ddd.fit(data, outcome='outcome', group='group',
 results.print_summary()
 ```
 
-**Staggered mode** (Ortiz-Villavicencio & Sant'Anna 2025 staggered DDD with group-time ATT; the former `StaggeredTripleDifference` class, removed at 4.0). `first_treat=` selects it; the staggered fit parameters are keyword-only. Panel-only (balanced `(unit, time)` structure); `control_group` takes `'not_yet_treated'`/`'never_treated'`; `cluster=` raises in this mode (use `n_bootstrap > 0` for unit-level clustered inference); mixing the two designs' parameters raises.
+**Staggered mode** (Ortiz-Villavicencio & Sant'Anna 2025 staggered DDD with group-time ATT; `StaggeredTripleDifference` was removed in 4.0 - use `TripleDifference`). `first_treat=` selects it; the staggered fit parameters are keyword-only. Panel-only (balanced `(unit, time)` structure); `control_group` takes `'not_yet_treated'`/`'never_treated'`; `cluster=` raises in this mode (use `n_bootstrap > 0` for unit-level clustered inference); mixing the two designs' parameters raises.
 
 ```python
 ddd.fit(
@@ -854,7 +852,7 @@ the design-based variance of the survey-weighted influence function (Taylor line
 replicate weights). Multi-cohort fits need a shared dose
 support across cohorts (else `NotImplementedError`); an off-support `dvals` value raises `ValueError`.
 
-**Alias:** none (the pre-4.0 `CDiD` alias was removed in 4.0; use `ContinuousDiD`)
+**Alias:** none (`CDiD` was removed in 4.0 - use `ContinuousDiD`)
 
 **fit() parameters:**
 
@@ -883,7 +881,7 @@ dose_table = results.aggregate('dose')      # ATT(d) + ACRT(d) rows (view; any f
 overall = results.aggregate('simple')       # att + acrt rows (view; any fit)
 # Binarized event study: an analytical fit recomputes it from the retained
 # kit; a bootstrapped fit (n_bootstrap > 0) computes the percentile surface
-# at fit and aggregate('event_study') relays it (4.0):
+# at fit and aggregate('event_study') relays it:
 es = results.aggregate('event_study')
 ```
 
@@ -920,7 +918,7 @@ had.fit(
     cband: bool = True,                        # Simultaneous (sup-t) confidence bands on event-study fits that are survey-weighted OR clustered (keyword-only)
     survey_design: SurveyDesign | None = None, # Survey-design kwarg (weights, strata, PSU, FPC) — the sole weighting entry
     trends_lin: bool = False,                  # Eq 17 linear-trend detrending. Requires a multi-period panel (the event-study mode); needs F>=3 (pre-period depth) for the regression; rejects survey_design= (raises NotImplementedError under trends_lin).
-    covariates: Any | None = None,             # NOT IMPLEMENTED — non-None raises NotImplementedError (deferred Appendix B.1 / Theorem 6 covariate-adjusted extension; pre-residualize the outcome on covariates as a workaround)
+    covariates: Any | None = None,             # NOT IMPLEMENTED — non-None raises NotImplementedError (the Appendix B.1 / Theorem 6 covariate-adjusted extension is not implemented; pre-residualizing the outcome is not a substitute for it)
 ) -> HeterogeneousAdoptionDiDResults | HeterogeneousAdoptionDiDEventStudyResults
 ```
 
@@ -929,7 +927,7 @@ had.fit(
 ```python
 from diff_diff import HeterogeneousAdoptionDiD, did_had_pretest_workflow
 
-# Both surfaces select their mode from the panel shape (M-027/M-139): a
+# Both surfaces select their mode from the panel shape: a
 # two-period panel runs the overall (single-period WAS) estimator / pretest
 # battery, a multi-period panel runs the event-study ones. Use distinct data
 # objects for the two regimes.
@@ -952,7 +950,7 @@ es = est.fit(data_mp, outcome='y', unit='unit',
              time='t', dose='d',
              first_treat='first_treat')
 
-# Post-fit aggregation (rows M-027/M-122) - pure views, no kit:
+# Post-fit aggregation - pure views, no kit:
 print(results.aggregate('simple').to_dataframe())   # 1-row WAS relay (target = the estimand label)
 print(es.aggregate('event_study').to_dataframe())   # unified EventStudyResults container
 ```
@@ -975,7 +973,7 @@ RegressionDiscontinuity(
     h: float | None = None,            # Manual main bandwidth (both sides); h alone -> b = h
     b: float | None = None,            # Manual bias bandwidth (requires h; ignored with a warning otherwise)
     rho: float | None = None,          # h/b ratio; with h -> b = h/rho; without h applies to SELECTED bandwidths
-    vcov_type: str = "nn",             # Only "nn" in this release (same-side nearest-neighbor variance)
+    vcov_type: str = "nn",             # Only "nn" (same-side nearest-neighbor variance)
     nnmatch: int = 3,                  # Minimum NN matches for the variance
     masspoints: str = "adjust",        # "adjust" (rdrobust default) / "check" / "off"
     bwcheck: int | None = None,        # Force >= this many unique support points into the window
@@ -1001,7 +999,7 @@ rd.fit(
 ) -> RegressionDiscontinuityResults
 ```
 
-The 3.8 names `outcome_col=`, `running_col=`, and `treatment_col=` were removed in 4.0 - use `outcome=`, `running=`, `takeup=`.
+The names `outcome_col=`, `running_col=`, and `treatment_col=` were removed in 4.0 - use `outcome=`, `running=`, `takeup=`.
 
 ```python
 from diff_diff import RegressionDiscontinuity
@@ -1035,7 +1033,7 @@ strict error) and guard degenerate adjustments (constant covariates are
 excluded, full dummy sets take a stabilized cut - both warned; R silently
 returns platform-dependent noise there). Cluster-robust variance, weights,
 kink estimands, weak-IV-robust fuzzy inference, and a packaged
-covariate-balance helper are documented follow-ups; missing rows are dropped
+covariate-balance helper are not supported; missing rows are dropped
 WITH a warning (R drops silently); N < 20 falls back to full-range bandwidths
 exactly as rdrobust does (overriding manual h).
 
@@ -1053,13 +1051,13 @@ StackedDiD(
     alpha: float = 0.05,
     anticipation: int = 0,  # non-negative integer; bool rejected
     rank_deficient_action: str = "warn",
-    vcov_type: str = "hc1",                   # {"hc1","hc2_bm"}; classical/hc2 rejected (intrinsically clustered), conley deferred. survey_design=... requires hc1
+    vcov_type: str = "hc1",                   # {"hc1","hc2_bm"}; classical/hc2 rejected (intrinsically clustered), conley rejected (no reference covers this design). survey_design=... requires hc1
     balance: str = "none",                    # {"none","entropy"}; "entropy" = CBWSDID covariate balancing (Ustyuzhanin 2026), requires fit(covariates=[...]) + weighting="aggregate", no survey_design
-    df_convention: str = "cluster",           # Analytical t/p/CI df (3.9: hc1 lane moved z -> t(pooled residual df); 4.0: default G-1): "cluster" (G-1, positive-weight clusters; default since 4.0), "residual" (3.x default), "normal" (z); BM/survey df keep precedence
+    df_convention: str = "cluster",           # Analytical t/p/CI df (hc1 lane: t): "cluster" (G-1, positive-weight clusters; default), "residual" (pooled residual df), "normal" (z); BM/survey df keep precedence; the default changed in 4.0 from "residual"
 )
 ```
 
-**Alias:** none (the pre-4.0 `Stacked` alias was removed in 4.0; use `StackedDiD`)
+**Alias:** none (`Stacked` was removed in 4.0 - use `StackedDiD`)
 
 **Weighting schemes (Wing et al. 2024, Table 1):** each scheme fixes the share `pi_a` with which sub-experiment `a` enters the aggregate `sum_a pi_a ATT(a, a+e)`: the share of treated units (`"aggregate"`), of the treated units' population (`"population"`, needs `fit(population=...)`: finite, non-negative, constant within a unit) or of all units (`"sample_share"`). Treated AND control rows are weighted so that each arm carries `pi_a`; treated rows have weight 1 only under `"aggregate"`. Under `survey_design=` the shares are formed from survey-weighted unit masses (the design-weighted aggregate), survey columns must be constant within a unit, and replicate refits recompute the weights. A sub-experiment with no treated or control unit of positive weight, or a zero treated population, carries zero weight and is named in a `UserWarning`.
 
@@ -1091,7 +1089,7 @@ results = est.fit(data, outcome='outcome', unit='unit',
                   time='period', first_treat='first_treat')
 results.print_summary()
 plot_event_study(results)
-es = results.aggregate('event_study')  # unified container (M-024)
+es = results.aggregate('event_study')  # unified container
 simple = results.aggregate('simple')   # one-row overall relay
 ```
 
@@ -1159,11 +1157,11 @@ LPDiD(
     no_composition: bool = False,            # Hold the post-treatment composition fixed across post horizons
     pmd: str | int | None = None,            # Base period: None=first-lag (t-1), "max"=premean over all pretreatment periods, int=last-k premean
     alpha: float = 0.05,
-    cluster: str | None | False = None,  # Cluster column for cluster-robust SEs; defaults to the unit identifier; False = unclustered per-horizon regressions (4.0 off-switch)
+    cluster: str | None | False = None,  # Cluster column for cluster-robust SEs; defaults to the unit identifier; False = unclustered per-horizon regressions
     rank_deficient_action: str = "warn",     # "warn", "error", or "silent"
     non_absorbing: str | None = None,        # None=absorbing; "first_entry" (Eq. 12); "effect_stabilization" (Eq. 13)
     stabilization_window: int | None = None, # The paper's L; required when non_absorbing="effect_stabilization"
-    df_convention: str = "cluster",          # DEFAULT "cluster" = the existing Stata lpdid t(G-1) reference (nothing moved in 3.9); "residual" (per-horizon n_eff-k; RA path n_total-k0-1) and "normal" (z) opt in
+    df_convention: str = "cluster",          # DEFAULT "cluster" = the Stata lpdid t(G-1) reference; "residual" (per-horizon n_eff-k; RA path n_total-k0-1) and "normal" (z) opt in
 )
 ```
 
@@ -1202,7 +1200,7 @@ print(results.pooled)        # pooled pre (placebo) / post (ATT) rows
 
 ### ChangesInChanges
 
-Changes-in-Changes (Athey & Imbens 2006) for the canonical 2x2 design with continuous outcomes. Recovers the treated group's full counterfactual outcome distribution `F_10(F_00^{-1}(F_01(y)))` and reports the ATT plus quantile treatment effects on a grid (default 0.05-0.95 by 0.05, matching R `qte`). The model is invariant to monotone transformations of the outcome (exact for unconditional fits; the covariate QR branch is not equivariant to nonlinear monotone transforms) and, with continuous data, places no testable restrictions. Point estimation matches `qte::CiC()` (v1.3.1) exactly: R type-1 (ceiling-order-statistic) quantiles - the paper's empirical-inverse convention - throughout, no smoothing anywhere. Inference is bootstrap-only in this release: panel mode resamples units (both periods together), repeated cross-section mode draws a pooled row resample; SEs are replicate SDs with symmetric normal-approximation CIs, plus a sup-t critical value for uniform bands at a FIXED 95% level (qte parity - does not follow `alpha`). Quantile effects outside the point-identified interior range keep their point estimates but report NaN inference with a warning (unconditional fits; with covariates the interior bounds do not apply and `q_lower`/`q_upper` are NaN). Covariates (`covariates=[...]` or trailing formula terms) port qte's `xformla` branch exactly: linear quantile regressions in the control cells on qte's fixed internal 0.01-0.99 tau grid, conditional-rank imputation per treated pre-period observation, a conditional-envelope support warning (Melly-Santangelo Assumption 4), and quantile regressions refit inside every bootstrap replicate (~40k small LPs at n_bootstrap=200 - tens of seconds, same cost profile as qte). Covariates must be numeric (dummy-encode categoricals). Deferred (documented in REGISTRY.md): the full Melly-Santangelo covariate estimator, discrete-outcome bounds (a ties warning fires on discrete-looking outcomes), analytical SEs, staggered designs, treatment-on-controls. Note: additive random group-time shocks BIAS CiC (not just its inference) and are undetectable in a 2x2 design (Athey-Imbens p. 476).
+Changes-in-Changes (Athey & Imbens 2006) for the canonical 2x2 design with continuous outcomes. Recovers the treated group's full counterfactual outcome distribution `F_10(F_00^{-1}(F_01(y)))` and reports the ATT plus quantile treatment effects on a grid (default 0.05-0.95 by 0.05, matching R `qte`). The model is invariant to monotone transformations of the outcome (exact for unconditional fits; the covariate QR branch is not equivariant to nonlinear monotone transforms) and, with continuous data, places no testable restrictions. Point estimation matches `qte::CiC()` (v1.3.1) exactly: R type-1 (ceiling-order-statistic) quantiles - the paper's empirical-inverse convention - throughout, no smoothing anywhere. Inference is bootstrap-only: panel mode resamples units (both periods together), repeated cross-section mode draws a pooled row resample; SEs are replicate SDs with symmetric normal-approximation CIs, plus a sup-t critical value for uniform bands at a FIXED 95% level (qte parity - does not follow `alpha`). Quantile effects outside the point-identified interior range keep their point estimates but report NaN inference with a warning (unconditional fits; with covariates the interior bounds do not apply and `q_lower`/`q_upper` are NaN). Covariates (`covariates=[...]` or trailing formula terms) port qte's `xformla` branch exactly: linear quantile regressions in the control cells on qte's fixed internal 0.01-0.99 tau grid, conditional-rank imputation per treated pre-period observation, a conditional-envelope support warning (Melly-Santangelo Assumption 4), and quantile regressions refit inside every bootstrap replicate (~40k small LPs at n_bootstrap=200 - tens of seconds, same cost profile as qte). Covariates must be numeric (dummy-encode categoricals). Deferred (documented in REGISTRY.md): the full Melly-Santangelo covariate estimator, discrete-outcome bounds (a ties warning fires on discrete-looking outcomes), analytical SEs, staggered designs, treatment-on-controls. Note: additive random group-time shocks BIAS CiC (not just its inference) and are undetectable in a 2x2 design (Athey-Imbens p. 476).
 
 ```python
 ChangesInChanges(
@@ -1245,7 +1243,7 @@ print(results.uniform_bands())    # sup-t simultaneous bands (fixed 95%)
 
 ### ChangesInChanges(method="qdid") - the QDiD comparison estimator
 
-Quantile Difference-in-Differences comparison estimator (Athey & Imbens 2006, Section 3.3) for the 2x2 design, selected with `method="qdid"` on `ChangesInChanges`: `QTE(tau) = Q(y11,tau) - [Q(y10,tau) + Q(y01,tau) - Q(y00,tau)]` with R type-7 linear-interpolation quantiles, matching `qte::QDiD()` (v1.3.1) exactly - including its ATT formula (control-group quantile functions evaluated at treated pre-period own-sample ranks; population-equivalent to the paper's k^QDID transformation but a different finite-sample estimator, see the REGISTRY.md Note). The paper recommends ChangesInChanges over QDiD: QDiD's justifying model is not scale-invariant, forces identical unobservable distributions in all four cells, and places testable restrictions on the data (a warning fires when the implied counterfactual quantile function is non-monotone; unconditional fits only - the covariate-path counterfactual quantile curve is monotone by construction). QDiD's mean effect equals standard DiD's ATT in population. The standalone `QDiD` class (and the `QDiDResults` alias) was removed at the 4.0 cut; the estimator itself is fully supported through `method="qdid"` (same engine, identical numbers). Fit signature (including `covariates=`), bootstrap machinery, and results container are the ChangesInChanges ones (no interior-range guard on this method; `q_lower`/`q_upper` are NaN). Covariate fits use quantile regressions in THREE cells with own-cell conditional ranks and qte's verbatim-ported asymmetric quantile types (type-7 treated-post, type-1 imputed counterfactual).
+Quantile Difference-in-Differences comparison estimator (Athey & Imbens 2006, Section 3.3) for the 2x2 design, selected with `method="qdid"` on `ChangesInChanges`: `QTE(tau) = Q(y11,tau) - [Q(y10,tau) + Q(y01,tau) - Q(y00,tau)]` with R type-7 linear-interpolation quantiles, matching `qte::QDiD()` (v1.3.1) exactly - including its ATT formula (control-group quantile functions evaluated at treated pre-period own-sample ranks; population-equivalent to the paper's k^QDID transformation but a different finite-sample estimator, see the REGISTRY.md Note). The paper recommends ChangesInChanges over QDiD: QDiD's justifying model is not scale-invariant, forces identical unobservable distributions in all four cells, and places testable restrictions on the data (a warning fires when the implied counterfactual quantile function is non-monotone; unconditional fits only - the covariate-path counterfactual quantile curve is monotone by construction). QDiD's mean effect equals standard DiD's ATT in population. The standalone `QDiD` class and the `QDiDResults` alias were removed in 4.0 - use `ChangesInChanges(method="qdid")` (same engine, identical numbers). Fit signature (including `covariates=`), bootstrap machinery, and results container are the ChangesInChanges ones (no interior-range guard on this method; `q_lower`/`q_upper` are NaN). Covariate fits use quantile regressions in THREE cells with own-cell conditional ranks and qte's verbatim-ported asymmetric quantile types (type-7 treated-post, type-1 imputed counterfactual).
 
 **Usage** (constructor params as for ChangesInChanges, plus `method='qdid'`):
 
@@ -1333,7 +1331,7 @@ ri = res.randomization_test(n_reps=999, seed=42)
 Caveats and contracts:
 
 - **`.att` estimand differs by timing mode.** Common timing: the papers' fixed-window post average (units lacking any finite post outcome are complete-case dropped with a warning). Staggered: `.att` is the papers' composite `tau_omega` ONLY on the composite gate (`rolling` demean/detrend + `control_group='never_treated'` + `estimation_method='reg'` + no covariates + zero complete-case drops); on every other route - including the DEFAULT `control_group='not_yet_treated'` - it is the influence-weighted cohort-mass point. A cell-mass overall comparable to CallawaySantAnna's `"simple"` convention is not yet exposed (TODO). Do not compare `LWDiD.att` to `CallawaySantAnna.aggregate('simple')` as if they were the same estimand.
-- **PSM is point-only.** `estimation_method='psm'` reports NaN for the full inference tuple (no valid matching variance is implemented - Abadie-Imbens is deferred), rejects `n_bootstrap > 0`, and requires covariates.
+- **PSM is point-only.** `estimation_method='psm'` reports NaN for the full inference tuple (no valid matching variance is implemented; Abadie-Imbens is not supported), rejects `n_bootstrap > 0`, and requires covariates.
 - **Sensitivity helpers are single-cohort.** `diff_diff.lwdid_sensitivity.robustness_pre_periods` / `sensitivity_no_anticipation` accept a single treated cohort only; multi-cohort staggered inputs are rejected.
 - **Scope limits:** panel data only - no direct repeated-cross-section API (the transformation requires repeated observation of each unit; LW 2026 permits pre-aggregating microdata to assignment-unit-by-period cell means, which can then be fitted here, but within-cell sampling uncertainty is NOT propagated); no sampling weights or `survey_design=` on any path; no `anticipation=` parameter (no-anticipation is assumed; the sensitivity helper above is the diagnostic); `compute_honest_did` does NOT accept LWDiD event studies.
 
@@ -1452,7 +1450,7 @@ WooldridgeDiD(
     anticipation: int = 0,                  # Number of anticipation periods (non-negative integer; bool rejected)
     demean_covariates: bool = True,         # Demean covariates within cohort*period cells
     alpha: float = 0.05,
-    cluster: str | None | False = None,  # Defaults to unit-level clustering; False = plain HC / QMLE sandwich (4.0 off-switch; rejected with n_bootstrap > 0 and hc2_bm)
+    cluster: str | None | False = None,  # Defaults to unit-level clustering; False = plain HC / QMLE sandwich (rejected with n_bootstrap > 0 and hc2_bm)
     n_bootstrap: int = 0,
     bootstrap_weights: str = "rademacher",
     seed: int | None = None,
@@ -1474,7 +1472,7 @@ WooldridgeDiD(
                                             # column is dropped per Sec 5.4, so cohort_trend_coefs
                                             # carries G-1 entries. Rejected with survey_design= and
                                             # with control_group="never_treated".
-    df_convention: str = "cluster",         # OLS analytical t/p/CI df (3.9: hc1 arms moved z -> t(residual); 4.0: default G-1): "cluster" (G-1, hc1-clustered only; default since 4.0), "residual" (3.x default), "normal" (z); survey/BM DOF keep precedence; GLM arms knob-independent (explicit non-default warns)
+    df_convention: str = "cluster",         # OLS analytical t/p/CI df (hc1 arms: t): "cluster" (G-1, hc1-clustered only; default), "residual", "normal" (z); survey/BM DOF keep precedence; GLM arms knob-independent (explicit non-default warns); the default changed in 4.0 from "residual"
     unsupported_period_action: str = "drop", # "drop" warns and filters; "error" refuses unsupported periods
 )
 ```
@@ -1539,7 +1537,7 @@ etwfe.fit(
 ) -> WooldridgeDiDResults
 ```
 
-The 3.8 name `cohort=` was removed in 4.0 - use `first_treat=`.
+The name `cohort=` was removed in 4.0 - use `first_treat=`.
 
 **Aggregation types:**
 
@@ -1576,13 +1574,11 @@ results = etwfe_pois.fit(data, outcome='y_count', unit='id', time='t', first_tre
 
 **Canonical quintet note.** Every staggered result class in this
 section stores the headline inference under the canonical names
-`att` / `se` / `t_stat` / `p_value` / `conf_int` (4.0 design spec section
-5; the storage flipped at the 4.0 cut, ledger rows M-050..M-058) - read
-and construct with those. The 3.x `overall_*` spellings (and
-ContinuousDiD's `overall_att_*`-style spellings) are GONE at 4.0 - the
-planned FutureWarning window was retired at item 9b before any release
-carried it, so reading one raises `AttributeError`; they are not constructor
-keywords and never appear in `to_dict()`. 3.x pickles still load (the legacy
+`att` / `se` / `t_stat` / `p_value` / `conf_int` - read and construct with
+those. ContinuousDiD's `overall_att_*` spellings and the other `overall_*`
+spellings were removed in 4.0 - use `att` and the other canonical names;
+reading one raises `AttributeError`, and they are not constructor keywords
+and never appear in `to_dict()`. 3.x pickles still load (the legacy
 keys are rewritten on load). The bootstrap
 draw containers (`bootstrap_results.overall_att_se` etc.) keep their
 payload names. External adapters that `getattr(res, "se", None)`-style
@@ -1592,8 +1588,9 @@ every staggered class; assume the canonical names are present unless
 explicitly noted otherwise.
 
 **balance interop.** Meta's `balance` package (>= 0.21) ships the
-one-way adapter `balance.interop.diff_diff` (`pip install "balance[did]"`,
-pins `diff-diff>=3.3,<4`): `to_survey_design(sample)` builds a
+one-way adapter `balance.interop.diff_diff` (install with
+`pip install "balance>=0.21"`; its `balance[did]` extra pins `diff-diff<4`):
+`to_survey_design(sample)` builds a
 `SurveyDesign` from a balance `Sample`'s active weight column plus the
 convention columns `stratum`/`psu`/`fpc`; `to_panel_for_did(sample, by=,
 outcomes=)` wraps `diff_diff.aggregate_survey` to collapse respondent
@@ -1604,7 +1601,7 @@ name or short alias (`CS`/`DiD`/`BJS`/`HAD`) and forwards
 `_balance_adjustment` for provenance; `as_balance_diagnostic(sample,
 res)` joins balance's ASMD/Kish-ESS with `res.survey_metadata`'s
 DEFF/effective-n into one flat dict. The diff-diff surface it consumes
-is pinned by `tests/test_balance_interop_contract.py`; the workflow is
+is covered by diff-diff's own contract tests; the workflow is
 demonstrated in Tutorial 26 (composition drift & calibration).
 
 ### DiDResults
@@ -1651,16 +1648,16 @@ Returned by `CallawaySantAnna.fit()`.
 | `groups` | `list` | Treatment cohorts |
 | `time_periods` | `list` | All time periods |
 | `n_obs` | `int` | Rows with an observed (finite) outcome |
-| `event_study_effects` | `dict[int, dict] | None` | Legacy field - `None` on EVERY fit since 4.0 (fit() computes no event-study surface); use `aggregate("event_study")` |
-| `group_effects` | `dict | None` | Legacy field - `None` on EVERY fit since 4.0; use `aggregate("group")` |
+| `event_study_effects` | `dict[int, dict] | None` | Legacy field - `None` on EVERY fit (fit() computes no event-study surface); use `aggregate("event_study")` |
+| `group_effects` | `dict | None` | Legacy field - `None` on EVERY fit; use `aggregate("group")` |
 
-**Methods:** `aggregate(type, weights=None, *, balance_e=None)`, `get_loo_effects_df()` (cluster-jackknife fits only: delete-one overall ATTs), `summary()`, `print_summary()`, `to_dataframe(level="group_time")` (`level="event_study"` returns `aggregate('event_study').to_dataframe()` - the unified `EVENT_STUDY_SCHEMA` frame, 4.0 M-093; `level="group"` raises on 4.0 fits)
+**Methods:** `aggregate(type, weights=None, *, balance_e=None)`, `get_loo_effects_df()` (cluster-jackknife fits only: delete-one overall ATTs), `summary()`, `print_summary()`, `to_dataframe(level="group_time")` (`level="event_study"` returns `aggregate('event_study').to_dataframe()` - the unified `EVENT_STUDY_SCHEMA` frame; `level="group"` raises)
 
 `aggregate("simple"|"event_study"|"group"|"total")` re-aggregates POST-FIT
 with no
 refit, returning a NEW object and leaving the result unchanged.
 `"event_study"` returns `EventStudyResults`; the others return
-`AggregationResult`. `"total"` (3.10) is the estimator-owned total
+`AggregationResult`. `"total"` is the estimator-owned total
 incremental outcome - an exact relay C x overall over the finite-masked
 complete-case support (single `target="total"` row; panel non-survey fits
 only: repeated-cross-section-routed and declared-`survey_design` fits raise
@@ -1712,15 +1709,15 @@ Returned by `SunAbraham.fit()`.
 | `n_control_units` | `int` | Number of never-treated units |
 | `control_group` | `str` | Control group type used |
 | `cohort_effects` | `dict` | Cohort-level effects |
-| `df_convention` | `str | None` | The configured df convention echoed onto the results ("residual" | "cluster" | "normal"; 3.9) |
+| `df_convention` | `str | None` | The configured df convention echoed onto the results ("residual" | "cluster" | "normal") |
 | `inference_df` | `float | None` | The df the overall-ATT p/CI actually used (BM contrast df / survey df / knob-resolved fallback; None under bootstrap or "normal") |
-| `cluster_name` | `str | None` | Cluster ids the analytical regression received (`"unit"` on the default, the explicit column; 4.0); None on unclustered, survey and pairs-bootstrap fits |
-| `n_clusters` | `int | None` | Effective count of those clusters (4.0, appended field); None when `cluster_name` is None |
-| `event_study_df` | `dict[int, float] | None` | Per-event-time df provenance (G-1 on plain clustered analytic fits under the 4.0 default; the finite residual df under `df_convention="residual"`; None under bootstrap) |
+| `cluster_name` | `str | None` | Cluster ids the analytical regression received (`"unit"` on the default, the explicit column); None on unclustered, survey and pairs-bootstrap fits |
+| `n_clusters` | `int | None` | Effective count of those clusters; None when `cluster_name` is None |
+| `event_study_df` | `dict[int, float] | None` | Per-event-time df provenance (G-1 on plain clustered analytic fits under the default; the finite residual df under `df_convention="residual"`; None under bootstrap) |
 | `reference_period` | `float | None` | The reference relative period: `-1 - anticipation`, or the one fallback period every cohort shares when no cohort is observed there |
 | `reference_event_times` | `tuple | None` | The distinct relative periods the cohorts are normalized against; more than one entry means some cohort could not be normalized at `-1 - anticipation` and is normalized at its latest usable pre-treatment period (pre-trends power refuses such a fit) |
 
-**Methods:** `summary()`, `print_summary()`, `to_dataframe(level="event_study"|"cohort")` (the event-study level is the unified `EVENT_STUDY_SCHEMA` frame with the omitted reference period as a synthesized `is_reference` row - 4.0 M-093)
+**Methods:** `summary()`, `print_summary()`, `to_dataframe(level="event_study"|"cohort")` (the event-study level is the unified `EVENT_STUDY_SCHEMA` frame with the omitted reference period as a synthesized `is_reference` row)
 
 ### SyntheticDiDResults
 
@@ -1741,7 +1738,7 @@ Returned by `SyntheticDiD.fit()`.
 | `pre_periods` | `list` | Pre-treatment periods |
 | `post_periods` | `list` | Post-treatment periods |
 | `variance_method` | `str` | "bootstrap", "jackknife", or "placebo" |
-| `variance_effects` | `np.ndarray` | Per-iteration draws (placebo effects, bootstrap ATT draws, or jackknife LOO estimates per `variance_method`); the pre-4.0 alias `placebo_effects` was removed in 4.0 |
+| `variance_effects` | `np.ndarray` | Per-iteration draws (placebo effects, bootstrap ATT draws, or jackknife LOO estimates per `variance_method`); the alias `placebo_effects` was removed in 4.0 - use `variance_effects` |
 | `noise_level` | `float` | Estimated noise level |
 | `zeta_omega` | `float` | Unit weight regularization |
 | `zeta_lambda` | `float` | Time weight regularization |
@@ -1789,7 +1786,7 @@ Returned by `SyntheticControl.fit()`.
 
 ### TripleDifferenceResults
 
-Returned by `TripleDifference.fit()` in BOTH designs (4.0, row M-014); `design` says which.
+Returned by `TripleDifference.fit()` in BOTH designs; `design` says which.
 The 2x2x2 design is the degenerate single-ATT view (empty `group_time_effects`); the
 staggered design's event-study / cohort surfaces are post-fit (`aggregate()`).
 
@@ -1819,11 +1816,11 @@ staggered design's event-study / cohort surfaces are post-fit (`aggregate()`).
 | `bootstrap_results` | `CSBootstrapResults \| None` | Staggered multiplier-bootstrap payload |
 | `epv_diagnostics` | `dict \| None` | Keyed by subgroup (2x2x2) or `(g, t)` cell (staggered) |
 
-**Methods:** `summary()`, `print_summary()`, `to_dict()`, `to_dataframe(level=None)` (`'overall'` one-row scalars, both designs; `'group_time'` cells, staggered; `'event_study'` the unified `EVENT_STUDY_SCHEMA` frame via `aggregate('event_study')`, staggered only - 4.0 M-093), `epv_summary()`, `aggregate(type, weights=None, *, balance_e=None)` - `'simple'` relays the stored headline in both designs (one-row `AggregationResult`; `weights='event_time'` gives the paper's Eq. 4.14 overall, the unweighted mean of post-treatment ES(e), accepting `balance_e=`); `'event_study'` (`EventStudyResults`, `balance_e=`) and `'group'` (`AggregationResult`) are recomputed from the retained kit in the staggered design - bootstrapped fits REPLAY the fit-time multiplier bootstrap - and raise in the 2x2x2 design. No `'total'`. The 3.x `StaggeredTripleDiffResults`, its `overall_*` fields and the fit-time `aggregate=` / `balance_e=` keywords were removed at 4.0 (rows M-014 / M-140 / M-141).
+**Methods:** `summary()`, `print_summary()`, `to_dict()`, `to_dataframe(level=None)` (`'overall'` one-row scalars, both designs; `'group_time'` cells, staggered; `'event_study'` the unified `EVENT_STUDY_SCHEMA` frame via `aggregate('event_study')`, staggered only), `epv_summary()`, `aggregate(type, weights=None, *, balance_e=None)` - `'simple'` relays the stored headline in both designs (one-row `AggregationResult`; `weights='event_time'` gives the paper's Eq. 4.14 overall, the unweighted mean of post-treatment ES(e), accepting `balance_e=`); `'event_study'` (`EventStudyResults`, `balance_e=`) and `'group'` (`AggregationResult`) are recomputed from the retained kit in the staggered design - bootstrapped fits REPLAY the fit-time multiplier bootstrap - and raise in the 2x2x2 design. No `'total'`. `StaggeredTripleDiffResults`, its `overall_*` fields and the fit-time `aggregate=` / `balance_e=` keywords were removed in 4.0 - use `TripleDifferenceResults`, `att` and `results.aggregate(type)`.
 
 ### BaconDecompositionResults
 
-Returned by `BaconDecomposition.fit()` (the `bacon_decompose()` wrapper was removed in 4.0).
+Returned by `BaconDecomposition.fit()` (the `bacon_decompose()` wrapper was removed in 4.0 - use `BaconDecomposition().fit()`).
 
 | Attribute | Type | Description |
 |-----------|------|-------------|
@@ -1891,7 +1888,7 @@ Individual 2x2 DiD comparison (used in BaconDecompositionResults).
 
 ### Common Results Pattern for Staggered Estimators
 
-**`to_dataframe(level="event_study")` (4.0, ledger row M-093):** every results class that carries an event-study surface returns the unified `EVENT_STUDY_SCHEMA` frame (`event_time, att, se, t_stat, p_value, conf_int_lower, conf_int_upper, cband_lower, cband_upper, n, df, is_reference, estimand`) - identical to `results.aggregate('event_study').to_dataframe()` (CallawaySantAnna/DMLDiD, EfficientDiD, ImputationDiD, TwoStageDiD, StackedDiD, ContinuousDiD, TripleDifference staggered, ChaisemartinDHaultfoeuille, HAD event-study, DurationDiD, LWDiD) or to `build_event_study_surface(results).to_dataframe()` (SunAbraham, LPDiD, WooldridgeDiD, SpilloverDiD). Analytical fits recompute from the retained kit (bootstrapped CallawaySantAnna/EfficientDiD/TripleDifference fits REPLAY the fit-time bootstrap on every call); the 3.x bespoke frames (`relative_period`, `effect`/`att_glob`, `conf_int_lo/hi`, `n_obs`, dCDH's `horizon`/`estimand 'ref'`) and the "not stored on 4.0 fits" raises are gone. Two producers append fit-configuration columns AFTER the schema: WooldridgeDiD (`cohort_trends`, `aggregation_weights`; its frame requires a prior `aggregate('event_study', weights=)` and raises otherwise) and LWDiD (`rolling`, `estimation_method`, `vcov_type`). `SpilloverDiDResults.to_dataframe(level='simple'|'event_study')` and `DurationDiDResults.to_dataframe(level='event_study')` are new levels; `level='group'` on CallawaySantAnna/EfficientDiD/TripleDifference still raises with the post-fit pointer.
+**`to_dataframe(level="event_study")`:** every results class that carries an event-study surface returns the unified `EVENT_STUDY_SCHEMA` frame (`event_time, att, se, t_stat, p_value, conf_int_lower, conf_int_upper, cband_lower, cband_upper, n, df, is_reference, estimand`) - identical to `results.aggregate('event_study').to_dataframe()` (CallawaySantAnna/DMLDiD, EfficientDiD, ImputationDiD, TwoStageDiD, StackedDiD, ContinuousDiD, TripleDifference staggered, ChaisemartinDHaultfoeuille, HAD event-study, DurationDiD, LWDiD) or to `build_event_study_surface(results).to_dataframe()` (SunAbraham, LPDiD, WooldridgeDiD, SpilloverDiD). Analytical fits recompute from the retained kit (bootstrapped CallawaySantAnna/EfficientDiD/TripleDifference fits REPLAY the fit-time bootstrap on every call). Two producers append fit-configuration columns AFTER the schema: WooldridgeDiD (`cohort_trends`, `aggregation_weights`; its frame requires a prior `aggregate('event_study', weights=)` and raises otherwise) and LWDiD (`rolling`, `estimation_method`, `vcov_type`). `SpilloverDiDResults.to_dataframe(level='simple'|'event_study')` and `DurationDiDResults.to_dataframe(level='event_study')` are new levels; `level='group'` on CallawaySantAnna/EfficientDiD/TripleDifference still raises with the post-fit pointer.
 
 ImputationDiDResults, TwoStageDiDResults, StackedDiDResults, and EfficientDiDResults share a similar structure:
 
@@ -1902,8 +1899,8 @@ ImputationDiDResults, TwoStageDiDResults, StackedDiDResults, and EfficientDiDRes
 | `t_stat` | `float` | T-statistic |
 | `p_value` | `float` | P-value |
 | `conf_int` | `tuple[float, float]` | CI |
-| `event_study_effects` | `dict[int, dict] | None` | Legacy field. `None` on analytical fits and on every EfficientDiD fit; populated on bootstrapped ImputationDiD/TwoStageDiD fits (the percentile surface computed at fit, relayed by `aggregate('event_study')`); StackedDiD always populates it (row M-024). The canonical surface is the `aggregate('event_study')` CONTAINER |
-| `event_study_df` | `float | dict | None` | Producer-side per-row df channel for the unified event-study container. On `EfficientDiDResults`/`ImputationDiDResults` (3.12, M-092 completion): the scalar survey df governing the ES rows' t-inference (ImputationDiD threads the FINAL replicate-override value; leads included on survey fits); `None` on non-survey fits, on bootstrapped fits (percentile inference used no df), on analytical fits (no surface is stored - the kit recomputes), and for the replicate-undefined `0` sentinel |
+| `event_study_effects` | `dict[int, dict] | None` | Legacy field. `None` on analytical fits and on every EfficientDiD fit; populated on bootstrapped ImputationDiD/TwoStageDiD fits (the percentile surface computed at fit, relayed by `aggregate('event_study')`); StackedDiD always populates it. The canonical surface is the `aggregate('event_study')` CONTAINER |
+| `event_study_df` | `float | dict | None` | Producer-side per-row df channel for the unified event-study container. On `EfficientDiDResults`/`ImputationDiDResults`: the scalar survey df governing the ES rows' t-inference (ImputationDiD threads the FINAL replicate-override value; leads included on survey fits); `None` on non-survey fits, on bootstrapped fits (percentile inference used no df), on analytical fits (no surface is stored - the kit recomputes), and for the replicate-undefined `0` sentinel |
 | `group_effects` | `dict | None` | Legacy field. `None` on analytical fits and on every EfficientDiD fit; populated on bootstrapped ImputationDiD/TwoStageDiD fits (relayed by `aggregate('group')`). The canonical surface is the `aggregate('group')` AggregationResult container |
 | `groups` | `list` | Treatment cohorts |
 | `time_periods` | `list` | All time periods |
@@ -1911,18 +1908,18 @@ ImputationDiDResults, TwoStageDiDResults, StackedDiDResults, and EfficientDiDRes
 | `n_treated_units` | `int` | Number of treated units |
 | `n_control_units` | `int` | Number of control units |
 
-Each event study effect dict contains: `effect`, `se`, `t_stat`, `p_value`, `conf_int` and, on estimated rows, `n_obs` (or `n_groups`); on the producers that materialize one, the reference row carries `is_reference: True` and no count (4.0, M-093).
+Each event study effect dict contains: `effect`, `se`, `t_stat`, `p_value`, `conf_int` and, on estimated rows, `n_obs` (or `n_groups`); on the producers that materialize one, the reference row carries `is_reference: True` and no count.
 
 **Variance metadata** (`ImputationDiDResults` and `EfficientDiDResults` carry these; other staggered Results may surface a subset):
 
 | Attribute | Type | Description |
 |-----------|------|-------------|
-| `vcov_type` | `str` | Variance estimator family (`"hc1"` for IF-based estimators; permanently narrow on `ImputationDiD` / `TripleDifference` / `EfficientDiD` per IF-vs-sandwich taxonomy; `CallawaySantAnna` also accepts `"jackknife"`, the delete-one-cluster re-estimation variance) |
+| `vcov_type` | `str` | Variance estimator family (`"hc1"` for IF-based estimators; narrow by design on `ImputationDiD` / `TripleDifference` / `EfficientDiD` per IF-vs-sandwich taxonomy; `CallawaySantAnna` also accepts `"jackknife"`, the delete-one-cluster re-estimation variance) |
 | `cluster_name` | `str | None` | Effective cluster column name (e.g. `"unit"` for default `cluster=None` on `ImputationDiD`; `None` for default on `EfficientDiD` since its per-unit EIF SE is HC1-style not CR1-at-unit); `None` under survey designs (the survey block already names PSU/strata) |
 | `n_clusters` | `int | None` | Number of effective clusters; `None` under survey designs and `None` under EfficientDiD's default unclustered fit |
-| `df_convention` | `str | None` | On the knob-carrying containers (`StackedDiDResults`, `ImputationDiDResults`, `WooldridgeDiDResults`, `LPDiDResults`, `SunAbrahamResults`): the configured df convention (3.9 / M-127); `StackedDiDResults` additionally carries `inference_df` (the overall-ATT df actually used) |
+| `df_convention` | `str | None` | On the knob-carrying containers (`StackedDiDResults`, `ImputationDiDResults`, `WooldridgeDiDResults`, `LPDiDResults`, `SunAbrahamResults`): the configured df convention; `StackedDiDResults` additionally carries `inference_df` (the overall-ATT df actually used) |
 
-**Methods:** `summary()`, `print_summary()`, `to_dataframe()`, `to_dict()` (flat dict of headline aliases + `vcov_type` + conditional `cluster_name`/`n_clusters`/`n_bootstrap`/`inference_method`); `aggregate(type, weights=None, *, balance_e=None)` on the shipped post-fit adopters (`StackedDiDResults` views since 3.9/M-024; `EfficientDiDResults` recomputes from retained EIFs since 3.9/M-023 - on bootstrapped fits its recompute levels REPLAY the fit-time multiplier bootstrap (percentile inference; M-023); `ImputationDiDResults` and `TwoStageDiDResults` recompute from their PANEL-BACKED kits since 3.9/M-021/M-022 on analytical fits - on bootstrapped fits the ES/group percentile surfaces are computed at fit and `'event_study'`/`'group'` RELAY them (4.0; `balance_e=` unavailable there) while `'simple'` and, where supported, `'total'` relay the stored bootstrap inference with a NaN df column (the per-level rule, converged with M-027); `'total'` (3.10) is the estimator-owned total incremental outcome on `CallawaySantAnnaResults`/`EfficientDiDResults`/`ImputationDiDResults`/`TwoStageDiDResults` - panel non-survey fits only, fails closed with the reason elsewhere; `ContinuousDiDResults` is MIXED since 3.9/M-025 - `'simple'`/`'dose'` are views over stored fields that work on any fit incl. bootstrapped, `'event_study'` recomputes from a pruned per-cell IF kit on analytical fits and relays the percentile surface computed at fit on bootstrapped fits (4.0); `HeterogeneousAdoptionDiDResults` and `HeterogeneousAdoptionDiDEventStudyResults` are pure views since 3.9/M-027 - `'simple'` on the overall class, `'event_study'` on the event-study class, no kit, work on pickles from any release)
+**Methods:** `summary()`, `print_summary()`, `to_dataframe()`, `to_dict()` (flat dict of headline aliases + `vcov_type` + conditional `cluster_name`/`n_clusters`/`n_bootstrap`/`inference_method`); `aggregate(type, weights=None, *, balance_e=None)` on the post-fit adopters (`StackedDiDResults` views; `EfficientDiDResults` recomputes from retained EIFs - on bootstrapped fits its recompute levels REPLAY the fit-time multiplier bootstrap (percentile inference); `ImputationDiDResults` and `TwoStageDiDResults` recompute from their PANEL-BACKED kits on analytical fits - on bootstrapped fits the ES/group percentile surfaces are computed at fit and `'event_study'`/`'group'` RELAY them (`balance_e=` unavailable there) while `'simple'` and, where supported, `'total'` relay the stored bootstrap inference with a NaN df column (the same per-level rule as HAD); `'total'` is the estimator-owned total incremental outcome on `CallawaySantAnnaResults`/`EfficientDiDResults`/`ImputationDiDResults`/`TwoStageDiDResults` - panel non-survey fits only, fails closed with the reason elsewhere; `ContinuousDiDResults` is MIXED - `'simple'`/`'dose'` are views over stored fields that work on any fit incl. bootstrapped, `'event_study'` recomputes from a pruned per-cell IF kit on analytical fits and relays the percentile surface computed at fit on bootstrapped fits; `HeterogeneousAdoptionDiDResults` and `HeterogeneousAdoptionDiDEventStudyResults` are pure views - `'simple'` on the overall class, `'event_study'` on the event-study class, no kit, work on pickles from any release)
 
 ### ContinuousDiDResults
 
@@ -1948,7 +1945,7 @@ Each event study effect dict contains: `effect`, `se`, `t_stat`, `p_value`, `con
 | `n_treated_units` | `int` | Treated units |
 | `n_control_units` | `int` | Control units |
 | `event_study_effects` | `dict[int, dict] or None` | Legacy field - `None` on analytical fits; on bootstrapped fits (`n_bootstrap > 0`) the percentile event study computed at fit, which `results.aggregate('event_study')` relays as a unified `EventStudyResults` container |
-| `event_study_df` | `float | None` | Scalar survey df governing the ES rows' t-inference (3.12, M-092 completion); `None` on non-survey fits, on bootstrapped fits, on analytical fits (no surface stored), and for the replicate-undefined `0` sentinel |
+| `event_study_df` | `float | None` | Scalar survey df governing the ES rows' t-inference; `None` on non-survey fits, on bootstrapped fits, on analytical fits (no surface stored), and for the replicate-undefined `0` sentinel |
 
 **DoseResponseCurve** sub-dataclass:
 
@@ -1961,11 +1958,11 @@ Each event study effect dict contains: `effect`, `se`, `t_stat`, `p_value`, `con
 | `conf_int_upper` | `np.ndarray` | Upper CI bound |
 | `target` | `str` | `"att"` or `"acrt"` |
 
-**Methods:** `summary()`, `print_summary()`, `to_dataframe()`, `aggregate(type, ...)` (M-025 MIXED adopter: `'simple'` = 2-row att+acrt view, `'dose'` = 2N-row target-discriminated curve view - both work on any fit; `'event_study'` = kit recompute on analytical fits, relay of the percentile surface computed at fit on bootstrapped fits - 4.0)
+**Methods:** `summary()`, `print_summary()`, `to_dataframe()`, `aggregate(type, ...)` (MIXED adopter: `'simple'` = 2-row att+acrt view, `'dose'` = 2N-row target-discriminated curve view - both work on any fit; `'event_study'` = kit recompute on analytical fits, relay of the percentile surface computed at fit on bootstrapped fits)
 
 ### HeterogeneousAdoptionDiDResults
 
-Single-period results container for `HeterogeneousAdoptionDiD`. The table below enumerates every public dataclass field; a regression test in `tests/test_guides.py` (`test_llms_full_had_results_class_field_lists_match_real_dataclass`) compares this list against the real `dataclasses.fields()` of the result class.
+Single-period results container for `HeterogeneousAdoptionDiD`. The table below enumerates every public dataclass field of the result class.
 
 | Attribute | Type | Description |
 |-----------|------|-------------|
@@ -1989,15 +1986,15 @@ Single-period results container for `HeterogeneousAdoptionDiD`. The table below 
 | `cluster_name` | `str | None` | Cluster column name when CR1 cluster-robust SE is requested; `None` otherwise |
 | `survey_metadata` | `SurveyMetadata | None` | Repo-standard survey metadata when `survey_design=` is supplied |
 | `bandwidth_diagnostics` | `BandwidthResult | None` | MSE-DPI selector output (continuous designs); `None` on `mass_point` |
-| `bias_corrected_fit` | `BiasCorrectedFit | None` | Phase 1c bias-corrected local-linear fit object (continuous designs); `None` on `mass_point` |
+| `bias_corrected_fit` | `BiasCorrectedFit | None` | Bias-corrected local-linear fit object (continuous designs); `None` on `mass_point` |
 | `variance_formula` | `str | None` | HAD-specific SE label on weighted fits, populated on BOTH continuous and mass-point designs: `"survey_binder_tsl"` (continuous, Binder 1983 TSL on the `survey_design=` path) or `"survey_binder_tsl_2sls"` (mass-point, Binder 1983 TSL on the `survey_design=` path; requires `vcov_type="hc1"` — the mass-point survey path rejects `vcov_type="classical"`, and `cluster=` + `survey_design=` is rejected, so PSU clustering is expressed via `SurveyDesign(weights='<weight_col>', psu='<cluster_col>')`). `None` on unweighted fits |
 | `effective_dose_mean` | `float | None` | Weighted denominator used by the β̂-scale rescaling, populated on weighted fits across all designs: weighted `mean(d)` (`continuous_at_zero`), weighted `mean(d − d_lower)` (`continuous_near_d_lower`), or weighted Wald-IV dose gap `mean(d | Z=1, w) − mean(d | Z=0, w)` (`mass_point`). `None` on unweighted fits |
 
-**Methods:** `summary()`, `print_summary()`, `to_dict()`, `to_dataframe()`, `aggregate(type, ...)` (M-027 pure view: `'simple'` only - a one-row bit-exact relay whose `target` is the estimand label `WAS`/`WAS_d_lower`; no kit, works on pickles from any release; `'event_study'` needs a multi-period fit)
+**Methods:** `summary()`, `print_summary()`, `to_dict()`, `to_dataframe()`, `aggregate(type, ...)` (pure view: `'simple'` only - a one-row bit-exact relay whose `target` is the estimand label `WAS`/`WAS_d_lower`; no kit, works on pickles from any release; `'event_study'` needs a multi-period fit)
 
 ### HeterogeneousAdoptionDiDEventStudyResults
 
-Per-horizon event-study results container for `HeterogeneousAdoptionDiD`'s event-study mode (multi-period panels; M-027). The anchor horizon `e = -1` is excluded by construction. The table below enumerates every public dataclass field; a regression test (`test_llms_full_had_results_class_field_lists_match_real_dataclass`) compares this list against the real `dataclasses.fields()`.
+Per-horizon event-study results container for `HeterogeneousAdoptionDiD`'s event-study mode (multi-period panels). The anchor horizon `e = -1` is excluded by construction. The table below enumerates every public dataclass field.
 
 | Attribute | Type | Description |
 |-----------|------|-------------|
@@ -2021,7 +2018,7 @@ Per-horizon event-study results container for `HeterogeneousAdoptionDiD`'s event
 | `cluster_name` | `str | None` | Cluster column name when CR1 is requested; `None` otherwise |
 | `survey_metadata` | `SurveyMetadata | None` | Populated on weighted fits |
 | `bandwidth_diagnostics` | `list[BandwidthResult | None] | None` | Per-horizon MSE-DPI selector output (continuous designs); `None` on `mass_point`; entries can be `None` on degenerate horizons |
-| `bias_corrected_fit` | `list[BiasCorrectedFit | None] | None` | Per-horizon Phase 1c bias-corrected local-linear fit objects; `None` on `mass_point`; entries can be `None` on degenerate horizons |
+| `bias_corrected_fit` | `list[BiasCorrectedFit | None] | None` | Per-horizon bias-corrected local-linear fit objects; `None` on `mass_point`; entries can be `None` on degenerate horizons |
 | `filter_info` | `dict | None` | Staggered last-cohort auto-filter metadata (`F_last`, `n_kept`, `n_dropped`, `dropped_cohorts`); `None` when no filter applied |
 | `variance_formula` | `str | None` | HAD-specific SE label applied UNIFORMLY across all horizons, populated on BOTH continuous and mass-point designs: `"survey_binder_tsl"` (continuous, Binder 1983 TSL on the `survey_design=` path) or `"survey_binder_tsl_2sls"` (mass-point, Binder 1983 TSL on the `survey_design=` path; requires `vcov_type="hc1"` — the mass-point survey path rejects `vcov_type="classical"`, and `cluster=` + `survey_design=` is rejected, so PSU clustering is expressed via `SurveyDesign(weights='<weight_col>', psu='<cluster_col>')`). `None` on unweighted fits |
 | `effective_dose_mean` | `float | None` | Weighted denominator used by the β̂-scale rescaling, populated on weighted fits across all designs: weighted `sum(w·d)/sum(w)` (`continuous_at_zero`), weighted `sum(w·(d − d_lower))/sum(w)` (`continuous_near_d_lower`), or weighted Wald-IV dose gap (`mass_point`). Scalar (not per-horizon) because the β̂-scale denominator is computed once on the fit sample. `None` on unweighted fits |
@@ -2032,15 +2029,15 @@ Per-horizon event-study results container for `HeterogeneousAdoptionDiD`'s event
 | `cband_n_bootstrap` | `int | None` | Bootstrap iterations used for the band |
 | `event_study_df` | `float | None` | Scalar survey df governing every horizon's t-inference (the unit-level design's `df_survey`); `None` on non-survey fits. Threaded into the unified container's per-row `df` column via `_from_had` |
 
-**Methods:** `summary()`, `print_summary()`, `to_dict()`, `to_dataframe(level="event_study")` (the unified `EVENT_STUDY_SCHEMA` frame via `aggregate('event_study')`; `estimand` carries the WAS label - 4.0 M-093), `aggregate(type, ...)` (M-027 pure view: `'event_study'` only - the unified `EventStudyResults` container via the `_from_had` passthrough, cband fields included; no kit; `'simple'` needs a two-period fit - no overall WAS is stored here)
+**Methods:** `summary()`, `print_summary()`, `to_dict()`, `to_dataframe(level="event_study")` (the unified `EVENT_STUDY_SCHEMA` frame via `aggregate('event_study')`; `estimand` carries the WAS label), `aggregate(type, ...)` (pure view: `'event_study'` only - the unified `EventStudyResults` container via the `_from_had` passthrough, cband fields included; no kit; `'simple'` needs a two-period fit - no overall WAS is stored here)
 
 ### ChangesInChangesResults
 
-Results container for `ChangesInChanges` under both methods (the `method` field is `"cic"` or `"qdid"`; the pre-3.9 name `estimator` and the `QDiDResults` alias were removed in 4.0). Flat-native headline fields `att`, `se`, `t_stat`, `p_value`, `conf_int`; `quantile_effects` is a DataFrame with columns `quantile`, `qte`, `se`, `t_stat`, `p_value`, `conf_low`, `conf_high`. `q_lower`/`q_upper` bound the point-identified interior quantile range for unconditional CiC fits (NaN for QDiD and for covariate fits); `sup_t_crit` is the qte sup-t critical value backing `uniform_bands()` (fixed 95% level). Also carries `n_obs`, `cell_sizes`, `n_bootstrap`, `n_bootstrap_valid`, `panel`, `quantiles`, `alpha`, and `covariates` (the covariate columns of a conditional fit, else None). Methods: `summary()`, `print_summary()`, `to_dict()`, `to_dataframe(level="quantiles"|"att")`, `uniform_bands()`. All inference flows through `safe_inference`/`safe_inference_batch` (joint-NaN contract; `n_bootstrap=0` yields NaN inference everywhere).
+Results container for `ChangesInChanges` under both methods (the `method` field is `"cic"` or `"qdid"`; the field `estimator` and the `QDiDResults` alias were removed in 4.0 - use `method` and `ChangesInChangesResults`). Flat-native headline fields `att`, `se`, `t_stat`, `p_value`, `conf_int`; `quantile_effects` is a DataFrame with columns `quantile`, `qte`, `se`, `t_stat`, `p_value`, `conf_low`, `conf_high`. `q_lower`/`q_upper` bound the point-identified interior quantile range for unconditional CiC fits (NaN for QDiD and for covariate fits); `sup_t_crit` is the qte sup-t critical value backing `uniform_bands()` (fixed 95% level). Also carries `n_obs`, `cell_sizes`, `n_bootstrap`, `n_bootstrap_valid`, `panel`, `quantiles`, `alpha`, and `covariates` (the covariate columns of a conditional fit, else None). Methods: `summary()`, `print_summary()`, `to_dict()`, `to_dataframe(level="quantiles"|"att")`, `uniform_bands()`. All inference flows through `safe_inference`/`safe_inference_batch` (joint-NaN contract; `n_bootstrap=0` yields NaN inference everywhere).
 
 ### LWDiDResults
 
-Results from `LWDiD.fit()` (both timing modes). Flat-native headline fields `att`, `se`, `t_stat`, `p_value`, `conf_int` (when inference is unavailable - e.g. psm, degenerate designs - `se`/`t_stat`/`p_value` and both CI bounds are jointly NaN while `att` is RETAINED: the fail-closed contract), plus `n_obs`, `n_treated`, `n_control`, `df_inference`, `cluster_name`/`n_clusters`, and fit provenance (`rolling`, `estimation_method`, `vcov_type`, `alpha`, `control_group`, `n_bootstrap`, `seed`, `pscore_trim`, `psm_config`, `inference_basis`). Staggered fits also carry `cohort_effects` and `cohort_time_effects` dicts. Methods: `summary(alpha=None)` / `print_summary(alpha=None)` (alpha must equal the fit-time alpha - the family-wide guard), `to_dict()`, `to_dataframe(level='simple')` / `to_csv(path, level='simple')` (4.0: aggregate-backed - `aggregate(level).to_dataframe()` plus the `rolling`/`estimation_method`/`vcov_type` columns; `level` in `'simple'` (one headline row, default), `'group'` (per-cohort rows, staggered only), `'event_study'`; columns `conf_int_lower`/`conf_int_upper`, `n` = treated units - `n_obs`/`n_control` live in `to_dict()`), `aggregate(level)` with levels `'simple'` (view-relay of the fitted headline -> AggregationResult), `'event_study'` (per-event-time effects -> EventStudyResults), and `'group'` (per-cohort effects -> AggregationResult; staggered fits only - common-timing fits raise), and - common-timing `estimation_method='reg'` fits ONLY - `randomization_test()` and `wild_cluster_bootstrap()` (the latter ADDITIONALLY requires a `cluster=` fit - unclustered fits raise; both REPLAY the fitted collapsed design; no data arguments accepted; other fits reject informatively). NOTE: LWDiDResults never had the 3.x `overall_*` headline spelling or a per-period dict (and since 4.0 no container does - item 9b removed them library-wide); use `.att` for the overall effect and `aggregate('event_study')` for per-period effects.
+Results from `LWDiD.fit()` (both timing modes). Flat-native headline fields `att`, `se`, `t_stat`, `p_value`, `conf_int` (when inference is unavailable - e.g. psm, degenerate designs - `se`/`t_stat`/`p_value` and both CI bounds are jointly NaN while `att` is RETAINED: the fail-closed contract), plus `n_obs`, `n_treated`, `n_control`, `df_inference`, `cluster_name`/`n_clusters`, and fit provenance (`rolling`, `estimation_method`, `vcov_type`, `alpha`, `control_group`, `n_bootstrap`, `seed`, `pscore_trim`, `psm_config`, `inference_basis`). Staggered fits also carry `cohort_effects` and `cohort_time_effects` dicts. Methods: `summary(alpha=None)` / `print_summary(alpha=None)` (alpha must equal the fit-time alpha - the family-wide guard), `to_dict()`, `to_dataframe(level='simple')` / `to_csv(path, level='simple')` (aggregate-backed - `aggregate(level).to_dataframe()` plus the `rolling`/`estimation_method`/`vcov_type` columns; `level` in `'simple'` (one headline row, default), `'group'` (per-cohort rows, staggered only), `'event_study'`; columns `conf_int_lower`/`conf_int_upper`, `n` = treated units - `n_obs`/`n_control` live in `to_dict()`), `aggregate(level)` with levels `'simple'` (view-relay of the fitted headline -> AggregationResult), `'event_study'` (per-event-time effects -> EventStudyResults), and `'group'` (per-cohort effects -> AggregationResult; staggered fits only - common-timing fits raise), and - common-timing `estimation_method='reg'` fits ONLY - `randomization_test()` and `wild_cluster_bootstrap()` (the latter ADDITIONALLY requires a `cluster=` fit - unclustered fits raise; both REPLAY the fitted collapsed design; no data arguments accepted; other fits reject informatively). NOTE: LWDiDResults has no `overall_*` headline spelling and no per-period dict (no results container does); use `.att` for the overall effect and `aggregate('event_study')` for per-period effects.
 
 ### TROPResults
 
@@ -2204,7 +2201,7 @@ rp.fit(
 ) -> RDPlotResult
 ```
 
-The 3.8 names `outcome_col=` and `running_col=` were removed in 4.0 - use `outcome=` and `running=`.
+The names `outcome_col=` and `running_col=` were removed in 4.0 - use `outcome=` and `running=`.
 
 ```python
 from diff_diff import RDPlot
@@ -2329,7 +2326,7 @@ permutation_test(data, outcome, treatment, post, unit,
 leave_one_out_test(data, outcome, treatment, post, unit, alpha=0.05)
 ```
 
-`permutation_test` / `leave_one_out_test` take `post=` (the pre-4.0 `time=` alias was removed in 4.0). The `run_placebo_test` / `run_all_placebo_tests` wrappers take `time=` as the calendar period column only and derive the 0/1 post dummy for those two tests as `data[time].isin(post_periods)`; `post_periods` is required on both wrappers (4.0, ledger rows M-156 / M-157).
+`permutation_test` / `leave_one_out_test` take `post=` (the `time=` alias was removed in 4.0 - use `post=`). The `run_placebo_test` / `run_all_placebo_tests` wrappers take `time=` as the calendar period column only and derive the 0/1 post dummy for those two tests as `data[time].isin(post_periods)`; `post_periods` is required on both wrappers.
 
 All return `PlaceboTestResults` with attributes: `test_type`, `placebo_effect`, `se`, `t_stat`, `p_value`, `conf_int`, `n_obs`, `is_significant`.
 
@@ -2372,7 +2369,7 @@ results = did.fit(data, outcome='y', treatment='treated', post='post')
 
 ## HAD Pretests
 
-Diagnostic pretests for the `HeterogeneousAdoptionDiD` identifying assumptions (de Chaisemartin, Ciccia, D'Haultfœuille & Knau 2026). The composite workflow `did_had_pretest_workflow` is the recommended entry point — call it before reporting WAS as causal. The workflow follows paper Section 4.2's three-step battery: **step 1** is the QUG support-infimum test (decides whether Design 1' or Design 1 applies); **step 2** is the Assumption 7 pre-trends test (joint Stute on the event-study path; explicitly NOT covered on the overall path because a single-pre-period panel cannot support the joint variant); **step 3** is the Assumption 8 linearity test (`stute_test` or `yatchew_hr_test`). On a two-period panel the workflow runs the overall battery (steps 1 + 3 only) and the returned `verdict` flags the Assumption 7 gap; a multi-period panel selects the event-study battery (M-139 - the mode is panel-inferred, like `fit()`), which closes that gap **when at least one earlier placebo pre-period beyond the base `F-1` exists**. With only the base `F-1` pre-period available (minimal 3-period event-study, or 4-period under `trends_lin=True` where the consumed `F-2` placebo is dropped), the workflow still sets `pretrends_joint=None`, `all_pass=False`, and appends `joint pre-trends skipped (no earlier pre-period)` to the verdict — step 2 stays uncovered.
+Diagnostic pretests for the `HeterogeneousAdoptionDiD` identifying assumptions (de Chaisemartin, Ciccia, D'Haultfœuille & Knau 2026). The composite workflow `did_had_pretest_workflow` is the recommended entry point — call it before reporting WAS as causal. The workflow follows paper Section 4.2's three-step battery: **step 1** is the QUG support-infimum test (decides whether Design 1' or Design 1 applies); **step 2** is the Assumption 7 pre-trends test (joint Stute on the event-study path; explicitly NOT covered on the overall path because a single-pre-period panel cannot support the joint variant); **step 3** is the Assumption 8 linearity test (`stute_test` or `yatchew_hr_test`). On a two-period panel the workflow runs the overall battery (steps 1 + 3 only) and the returned `verdict` flags the Assumption 7 gap; a multi-period panel selects the event-study battery (the mode is panel-inferred, like `fit()`), which closes that gap **when at least one earlier placebo pre-period beyond the base `F-1` exists**. With only the base `F-1` pre-period available (minimal 3-period event-study, or 4-period under `trends_lin=True` where the consumed `F-2` placebo is dropped), the workflow still sets `pretrends_joint=None`, `all_pass=False`, and appends `joint pre-trends skipped (no earlier pre-period)` to the verdict — step 2 stays uncovered.
 
 ```python
 from diff_diff import (
@@ -2381,7 +2378,7 @@ from diff_diff import (
     stute_joint_pretest, joint_pretrends_test, joint_homogeneity_test,
 )
 
-# Composite workflow - the battery is selected from the panel shape (M-139):
+# Composite workflow - the battery is selected from the panel shape:
 #   two-period panel   -> steps 1 + 3 (QUG + Assumption 8 linearity)
 #                         step 2 (Assumption 7 pre-trends) NOT covered;
 #                         verdict explicitly flags this gap.
@@ -2390,21 +2387,21 @@ from diff_diff import (
 report = did_had_pretest_workflow(
     data, outcome='y', unit='unit', time='t',
     dose='d', first_treat='first_treat',
-    survey_design=None)   # SurveyDesign for survey-aware pretests (Phase 4.5 C)
+    survey_design=None)   # SurveyDesign for survey-aware pretests
 print(report.summary())
 print(report.all_pass, report.verdict)
 ```
 
 Individual tests:
 
-- `qug_test(d)` — paper Theorem 4 support-infimum test (`H_0: d_lower = 0`; the QUG decides whether Design 1' or Design 1 applies in step 1 of the workflow). Extreme order statistics, Exp(1)/Exp(1) limit law. The QUG itself does NOT test Assumption 5 (which is the Design 1 sign-identification condition and is not testable via pre-trends per registry). **Permanently rejects** non-`None` `survey_design=` (`NotImplementedError`) per Phase 4.5 C0 deferral (the deprecated `survey=`/`weights=` aliases were removed in 3.7.x and now raise `TypeError` on all 7 pretest helpers) — extreme-value functionals are not smooth in the empirical CDF, so standard survey machinery does not yield a calibrated test.
+- `qug_test(d)` — paper Theorem 4 support-infimum test (`H_0: d_lower = 0`; the QUG decides whether Design 1' or Design 1 applies in step 1 of the workflow). Extreme order statistics, Exp(1)/Exp(1) limit law. The QUG itself does NOT test Assumption 5 (which is the Design 1 sign-identification condition and is not testable via pre-trends per registry). **Rejects** non-`None` `survey_design=` (`NotImplementedError`; passing `survey=` or `weights=` raises `TypeError` on all 7 pretest helpers - use `survey_design=`) — extreme-value functionals are not smooth in the empirical CDF, so standard survey machinery does not yield a calibrated test.
 - `stute_test(d, dy)` — Assumption 8 linearity of `E[ΔY|D]` (paper Section 4.2 step 3) via Stute Cramér-von Mises functional with Mammen wild bootstrap. Survey-aware via PSU-level Mammen multiplier bootstrap.
 - `yatchew_hr_test(d, dy, *, null="linearity")` — Assumption 8 linearity of `E[ΔY|D]` (alternative test for step 3) via Yatchew (1997) heteroskedasticity-robust variance-ratio test. The `null="mean_independence"` mode (R `YatchewTest::yatchew_test(order=0)`) is also exposed for placebo-style mean-independence testing. Survey-aware via closed-form weighted variance components (no bootstrap).
 - `stute_joint_pretest(residuals_dict, d)` — joint Cramér-von Mises across K horizons with shared-η Mammen wild bootstrap (Delgado-Manteiga 2001 / Hlávka-Hušková 2020). Residuals-in core; the two data-in wrappers below construct residuals for the two paper-spelled nulls.
 - `joint_pretrends_test(...)` — Assumption 7 joint pre-trends on K pre-periods (paper Section 4.2 step 2 closure on the event-study path).
 - `joint_homogeneity_test(...)` — joint linearity-and-homogeneity on K post-periods (event-study step 3 alternative).
 
-The QUG-under-survey deferral is permanent; the linearity-family pretests support `survey_design=` (pweight, PSU, FPC, strata — the stratified Stute calibration shipped with the Phase 4.5 C strata extension) per Phase 4.5 C. Replicate-weight designs and `lonely_psu='adjust'` under singleton strata remain deferred to follow-up PRs.
+The QUG rejects `survey_design=`, so `did_had_pretest_workflow` skips it under a survey design and the verdict rests on the remaining tests: the linearity tests, and on multi-period panels also the joint pre-trends test. The linearity-family pretests accept `survey_design=`, but not equally: the Stute tests (`stute_test`, `stute_joint_pretest` and its wrappers) use a PSU-level multiplier bootstrap that accounts for PSUs, strata and FPC (with a stratified calibration), while `yatchew_hr_test` uses the probability weights only (closed-form weighted variance components; PSU clustering, strata and FPC do not enter it). On a two-period panel the overall battery's `all_pass` needs only one conclusive test among Stute and Yatchew, so a verdict resting on Yatchew alone is not calibrated to the survey design. Replicate-weight designs raise `NotImplementedError` on every pretest, and `lonely_psu='adjust'` under singleton strata raises it on the Stute tests. When every stratum contributes zero bootstrap variation, the survey multipliers are all zero and the bootstrap has no sampling variation. This happens when each stratum is a census (`fpc` equal to its sampled PSU count) or a singleton stratum under `lonely_psu="remove"` or `"certainty"`, for example census strata plus one singleton. The Stute p-values are not meaningful there and, when the design still has positive survey degrees of freedom, no warning is raised (with zero survey df both helpers warn and return NaN once they reach the bootstrap calibration; an exact linear fit returns p = 1 before that), so disregard those rejections and the workflow `verdict` / `all_pass` built on them.
 
 ## Honest DiD Sensitivity Analysis
 
@@ -3098,7 +3095,7 @@ sd_female, data_female = sd.subpopulation(data, mask=lambda df: df['sex'] == 'F'
 **Key features:**
 - Taylor Series Linearization (TSL) variance with strata + PSU + FPC
 - Replicate weight variance: BRR, Fay's BRR, JK1, JKn, SDR (the survey-capable estimators listed in the Survey Design Support table of docs/choosing_estimator.rst, including dCDH and DMLDiD)
-- Survey-aware bootstrap: multiplier at PSU (Hall-Mammen wild; dCDH, staggered; dCDH's draws do not apply `fpc` and the fit warns) or Rao-Wu rescaled (SunAbraham, SyntheticDiD, TROP). SyntheticDiD bootstrap composes Rao-Wu rescaled per-draw weights with the weighted Frank-Wolfe variant of `_sc_weight_fw` (PR #355): each draw solves `min ||A·diag(rw)·ω - b||² + ζ²·Σ rw_i ω_i²` and composes `ω_eff = rw·ω/Σ(rw·ω)` for the SDID estimator. Pweight-only fits use constant `rw = w_control`; full designs use Rao-Wu. SDID's placebo (stratified permutation + weighted FW) and jackknife (PSU-level LOO with stratum aggregation, Rust & Rao 1996) paths also support pweight-only and full strata/PSU/FPC designs
+- Survey-aware bootstrap: multiplier at PSU (Hall-Mammen wild; dCDH, staggered; dCDH's draws do not apply `fpc` and the fit warns) or Rao-Wu rescaled (SunAbraham, SyntheticDiD, TROP). SyntheticDiD bootstrap composes Rao-Wu rescaled per-draw weights with the weighted Frank-Wolfe variant of `_sc_weight_fw`: each draw solves `min ||A·diag(rw)·ω - b||² + ζ²·Σ rw_i ω_i²` and composes `ω_eff = rw·ω/Σ(rw·ω)` for the SDID estimator. Pweight-only fits use constant `rw = w_control`; full designs use Rao-Wu. SDID's placebo (stratified permutation + weighted FW) and jackknife (PSU-level LOO with stratum aggregation, Rust & Rao 1996) paths also support pweight-only and full strata/PSU/FPC designs
 - DEFF diagnostics, subpopulation analysis, weight trimming (`trim_weights`)
 - Repeated cross-sections: `CallawaySantAnna(panel=False)`
 - Compatibility matrix: see `docs/choosing_estimator.rst` Survey Design Support section
@@ -3146,7 +3143,7 @@ modes:
   product kernel.
 
 `DifferenceInDifferences(vcov_type="conley").fit(..., unit="<col>")` is
-supported (Wave A #118). `unit` is a fit-time kwarg (NOT on `__init__`;
+supported. `unit` is a fit-time kwarg (NOT on `__init__`;
 unused unless Conley is set; not part of `get_params()` / `set_params()`)
 mirroring `TwoWayFixedEffects.fit(unit=...)`.
 
@@ -3168,11 +3165,11 @@ se = np.sqrt(np.diag(reg.vcov_))
 
 # Panel design: TWFE with within-unit Bartlett serial HAC.
 # Static TWFE's `post` column is a binary post indicator (treatment * post
-# interaction; passing `time=` in static mode raises since 4.0 - M-083); only
+# interaction; passing `time=` in static mode raises - use `post`); only
 # numeric encodings are supported on this surface. `conley_lag_cutoff=1`
 # includes the cross-period pair under the Bartlett taper. For multi-period
 # panels, use the TWFE event-study mode (`event_study=True, time=<calendar
-# col>`; the MultiPeriodDiD class was removed at the 4.0 cut).
+# col>`; `MultiPeriodDiD` was removed in 4.0 - use `TwoWayFixedEffects`).
 res = TwoWayFixedEffects(
     vcov_type="conley",
     conley_coords=("lat", "lon"),        # column names on `data`
@@ -3264,20 +3261,19 @@ Both kernels: `UserWarning` is emitted if the resulting meat has a materially ne
 recommends a sensitivity grid (e.g., 50, 100, 200, 500 km) and reporting the
 SE range.
 
-**Restrictions in this release:**
+**Restrictions:**
 - `DifferenceInDifferences` / `TwoWayFixedEffects` `+ vcov_type="conley"` without `conley_lag_cutoff` → `ValueError` (no defensible default; explicit user choice required).
 - `DifferenceInDifferences` `+ vcov_type="conley"` without `unit=` at fit-time → `ValueError`.
-- Combining `vcov_type="conley"` with explicit `cluster=<col>` applies the combined spatial + cluster product kernel (Wave A #119). On the panel path the cluster must be constant within each unit across periods (validator raises `ValueError` otherwise). TWFE's default auto-cluster on the Conley path is silently dropped; users opt into the combined kernel explicitly.
+- Combining `vcov_type="conley"` with explicit `cluster=<col>` applies the combined spatial + cluster product kernel. On the panel path the cluster must be constant within each unit across periods (validator raises `ValueError` otherwise). TWFE's default auto-cluster on the Conley path is silently dropped; users opt into the combined kernel explicitly.
 - `DifferenceInDifferences` / `TwoWayFixedEffects` `(vcov_type="conley", inference="wild_bootstrap")` → `NotImplementedError` (wild bootstrap does not consume the analytical sandwich).
 - `DifferenceInDifferences` / `TwoWayFixedEffects` `(vcov_type="conley")` + `survey_design=` → `NotImplementedError` (estimator-level gate; weighted spatial-HAC under probability sampling is an open methodological question).
 - `SyntheticDiD(vcov_type="conley")` → `TypeError` (uses bootstrap, not analytical sandwich).
 - Generic `LinearRegression(vcov_type="conley", survey_design=...)` → `NotImplementedError`. Generic `LinearRegression` / `compute_robust_vcov` Conley rejects `weights=` for any `weight_type` (`pweight` / `aweight` / `fweight`) → `NotImplementedError` (weighted Conley is not implemented on the generic linalg surface; `compute_robust_vcov` does not accept `survey_design=`, the survey-design surface is `LinearRegression` only). The `pweight` / `survey_design` subset additionally reflects an open methodological question — no canonical extension of Conley (1999) exists for weighted spatial-HAC under probability sampling.
-- A sparse k-d-tree fast path auto-activates for `n > 5_000` with `conley_kernel="bartlett"` AND `conley_metric` in `{"haversine", "euclidean"}` (Wave A #120); callable metrics and uniform kernel fall back to the dense path. `n > 20_000` with the dense fallback still emits a memory-OOM `UserWarning`.
-- Callable `conley_metric` is validated at the boundary (shape `(n, n)`, finite, non-negative, symmetric to `atol=1e-10`, AND zero on the diagonal `|d(i, i)| ≤ 1e-10` so the kernel reduces to `K(0) = 1` on the HC0 contribution); each failure raises a targeted `ValueError` (Wave A #123).
+- A sparse k-d-tree fast path auto-activates for `n > 5_000` with `conley_kernel="bartlett"` AND `conley_metric` in `{"haversine", "euclidean"}`; callable metrics and uniform kernel fall back to the dense path. `n > 20_000` with the dense fallback still emits a memory-OOM `UserWarning`.
+- Callable `conley_metric` is validated at the boundary (shape `(n, n)`, finite, non-negative, symmetric to `atol=1e-10`, AND zero on the diagonal `|d(i, i)| ≤ 1e-10` so the kernel reduces to `K(0) = 1` on the HC0 contribution); each failure raises a targeted `ValueError`.
 
 **Parity:** matches R `conleyreg` (Düsterhöft 2021, CRAN v0.1.9) to ≤ 1e-6
-on six benchmark fixtures in
-`benchmarks/data/r_conleyreg_conley_golden.json`: three cross-sectional and
+on six benchmark fixtures: three cross-sectional and
 three panel fixtures with `lag_cutoff > 0` (`panel_haversine_lag1`,
 `panel_haversine_lag2`, `panel_lat_lon_realistic_lag1`). Earth radius
 6371.01 km matches conleyreg.
@@ -3306,7 +3302,7 @@ DIFF_DIFF_BACKEND=rust pytest     # Force Rust (fail if unavailable)
 |----------|----------------------|
 | Classic 2x2 design (one treated group, one time split) | `DifferenceInDifferences` |
 | Panel data with unit + time FE | `TwoWayFixedEffects` |
-| Event study with multiple periods (simultaneous adoption) | `TwoWayFixedEffects` with `event_study=True` (`spec="pooled"` runs the design of the `MultiPeriodDiD` class removed at the 4.0 cut) |
+| Event study with multiple periods (simultaneous adoption) | `TwoWayFixedEffects` with `event_study=True` (`spec="pooled"` runs the design of the former class: `MultiPeriodDiD` was removed in 4.0 - use `TwoWayFixedEffects`) |
 | Staggered treatment timing | `CallawaySantAnna`, `ImputationDiD`, or `SunAbraham` |
 | Few treated units / synthetic control | `SyntheticDiD` |
 | Very few treated units, exact small-sample inference (valid down to one treated unit) | `LWDiD` |
@@ -3413,7 +3409,7 @@ dr = DiagnosticReport(
     # Opt-outs (all default True except placebo)
     run_parallel_trends=True,
     run_sensitivity=True,
-    run_placebo=False,          # opt-in; not implemented in MVP
+    run_placebo=False,          # opt-in; not implemented
     run_bacon=True,
     run_design_effect=True,
     run_heterogeneity=True,
@@ -3582,7 +3578,7 @@ population/window one MMM row represents). Alternatively both exporters
 take aggregation_result= (the AggregationResult from post-fit
 results.aggregate('simple'|'group')) + scale=, deriving effect =
 att * scale and se = se * scale per row in to_dataframe() order, OR a
-results.aggregate('total') container ALONE (3.10: its single row is the
+results.aggregate('total') container ALONE (its single row is the
 estimator-owned total incremental outcome - scale is REJECTED, and for
 overall totals this supersedes scale="auto", eliminating the documented
 Imputation/TwoStage raw-support overcount for that use; the total remains
@@ -3662,8 +3658,8 @@ print(prior.to_code(                  # ready-to-paste PriorDistribution +
 ))                                    # full_model_window=True; sets
                                       # media_prior_type accordingly.
 
-# Container route: the estimator-owned total needs no scale at all (3.10;
-# CS/EfficientDiD/ImputationDiD/TwoStageDiD, panel non-survey fits).
+# Container route: the estimator-owned total needs no scale at all
+# (CS/EfficientDiD/ImputationDiD/TwoStageDiD, panel non-survey fits).
 res = ImputationDiD().fit(data, outcome="outcome", unit="unit",
                           time="period", first_treat="first_treat")
 prior2 = to_meridian_roi_prior(

@@ -3166,9 +3166,12 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
             identification of de Chaisemartin et al. (2026), Appendix B.1 /
             Theorem 6 (the multivariate-covariate extension). A non-None
             value raises ``NotImplementedError`` with a pointer to that
-            extension; pre-residualize the outcome on the covariates before
-            calling ``fit()``, or omit ``covariates=`` for the unconditional
-            WAS estimand.
+            extension. Omit ``covariates=`` for an unadjusted fit, whose
+            target follows the design: ``WAS`` under Design 1' (dose
+            support reaching zero) and ``WAS_d_lower`` under Design 1
+            (positive lowest dose, Assumption 6). Residualizing the outcome on the covariates before
+            ``fit()`` is not a substitute: when dose and covariates are
+            correlated it can remove part of the treatment signal.
 
         Returns
         -------
@@ -3224,9 +3227,12 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
                 "Chaisemartin et al. 2026, Appendix B.1 / Theorem 6 — the "
                 "multivariate-covariate extension) requires a multivariate "
                 "nonparametric regression of dY on (D, X) at the dose boundary, "
-                "which is not derived here. Pre-residualize the outcome on the "
-                "covariates before calling fit(), or omit covariates= for the "
-                "unconditional WAS estimand."
+                "which is not derived here. Omit covariates= for an unadjusted "
+                "fit (WAS under Design 1', WAS_d_lower under Design 1); "
+                "residualizing the outcome on the "
+                "covariates before fit() is not a substitute, because it can "
+                "remove part of the treatment signal when dose and covariates "
+                "are correlated."
             )
 
         # ---- trends_lin scope gates (PR #389 / Phase 4 R-parity).

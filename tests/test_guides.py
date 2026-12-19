@@ -75,15 +75,14 @@ def test_content_stability_autonomous_fingerprints():
     assert "has_never_treated" in text
     # The ContinuousDiD prerequisite summary must continue to mention
     # the duplicate-row hard stop alongside the field-based gates -
-    # `_precompute_structures()` silently resolves duplicate cells via
-    # last-row-wins, so a reader treating the summary as exhaustive
-    # could route duplicate-containing panels into a silent-overwrite
-    # path. Guard against that wording regression.
+    # `fit()` raises `ValueError` on duplicate (unit, time) rows, so a
+    # reader treating the summary as exhaustive would route
+    # duplicate-containing panels into a failed fit. Guard against that
+    # wording regression.
     assert "duplicate_unit_time_rows" in text, (
         "ContinuousDiD prerequisite summary must mention the "
-        "`duplicate_unit_time_rows` alert: the precompute path resolves "
-        "duplicate (unit, time) cells via last-row-wins, so duplicates "
-        "must be removed before fitting."
+        "`duplicate_unit_time_rows` alert: `fit()` rejects duplicate "
+        "(unit, time) rows, so duplicates must be resolved before fitting."
     )
     # ContinuousDiD also requires strictly positive treated doses
     # (`continuous_did.py:586-593` raises on negative dose support).
@@ -195,8 +194,8 @@ def test_autonomous_negative_dose_path_does_not_route_to_had():
     """The §5.2 negative-dose counter-example must not present
     `HeterogeneousAdoptionDiD` as a direct routing alternative
     when `dose_min < 0`. HAD's contract requires non-negative
-    dose support and raises on negative post-period dose
-    (`had.py:1563-1572`, paper Section 2). Routing to HAD on a
+    dose support and its fit-time validation rejects negative
+    post-period dose (paper Section 2). Routing to HAD on a
     negative-dose panel without re-encoding would steer the agent
     into an unsupported estimator path. Guards against the wording
     regressing back to a too-broad "HAD as fallback" framing on
@@ -215,11 +214,11 @@ def test_autonomous_negative_dose_path_does_not_route_to_had():
         "§5.2 must mention HAD by name on the negative-dose branch "
         "so its non-applicability can be explicitly called out."
     )
-    assert "had.py:1563-1572" in sec_5_2, (
-        "§5.2 must cite `had.py:1563-1572` on the negative-dose "
-        "branch to anchor HAD's non-negative-dose contract (HAD "
-        "raises on negative post-period dose, paper Section 2). "
-        "Without this citation, the agent could route a "
+    assert "rejects negative post-period" in sec_5_2, (
+        "§5.2 must state that HAD's fit-time validation rejects "
+        "negative post-period dose on the negative-dose branch to "
+        "anchor HAD's non-negative-dose contract (paper Section 2). "
+        "Without this statement, the agent could route a "
         "negative-dose panel directly to HAD and hit a fit-time "
         "error."
     )
@@ -1382,8 +1381,12 @@ class TestLLMsFullMigrationSentences:
     def _migration_line(section_heading: str) -> str:
         text = get_llm_guide("full")
         start = text.index(section_heading)
-        nxt = text.find("\n### ", start + 1)
-        section = text[start : nxt if nxt != -1 else len(text)]
+        # A section ends at the next heading of level 2 or 3, so the last
+        # estimator section does not run into "## Results Objects".
+        ends = [
+            i for i in (text.find("\n### ", start + 1), text.find("\n## ", start + 1)) if i != -1
+        ]
+        section = text[start : min(ends) if ends else len(text)]
         lines = [ln for ln in section.splitlines() if "removed in 4.0 - use" in ln]
         assert len(lines) == 1, (
             f"expected exactly one 4.0 migration sentence under "

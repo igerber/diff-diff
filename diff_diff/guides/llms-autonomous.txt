@@ -219,8 +219,8 @@ view. Every field below appears as a top-level key in that dict.
   `first_treat == 0`, force-zeroes nonzero `dose` on those rows
   with a `UserWarning`, drops units where `first_treat > 0` AND
   `dose == 0`, and rejects negative dose only among treated units
-  where `first_treat > 0`; see `continuous_did.py:528-593` and
-  `:632-651`).
+  where `first_treat > 0`; all of this happens in
+  `ContinuousDiD.fit()`).
 
   In the canonical `ContinuousDiD` setup (Callaway, Goodman-Bacon,
   Sant'Anna 2024), the dose `D_i` is **time-invariant per unit**
@@ -237,13 +237,13 @@ view. Every field below appears as a top-level key in that dict.
   `control_group="lowest_dose"` for Remark 3.1);
   `treatment_varies_within_unit == False` (the actual fit-time
   gate, matching `ContinuousDiD.fit()`'s
-  `df.groupby(unit)[dose].nunique() > 1` rejection at line
-  222-228; holds regardless of `first_treat`); `is_balanced ==
-  True` (the actual fit-time gate at line 329-338); absence of the
-  `duplicate_unit_time_rows` alert (the precompute path silently
-  resolves duplicate cells via last-row-wins); and
+  `df.groupby(unit)[dose].nunique() > 1` rejection; holds
+  regardless of `first_treat`); `is_balanced == True` (the actual
+  fit-time balanced-panel gate); absence of the
+  `duplicate_unit_time_rows` alert (`fit()` raises `ValueError` on
+  duplicate `(unit, time)` rows); and
   `treatment_dose.dose_min > 0` (predicts the
-  strictly-positive-treated-dose requirement at line 287-294;
+  strictly-positive-treated-dose requirement enforced in `fit()`;
   treated units carry their constant dose across all periods so
   `dose_min` over non-zero values is the smallest treated dose).
 
@@ -258,8 +258,8 @@ view. Every field below appears as a top-level key in that dict.
   continuous covariate. When `dose_min <= 0` (negative treated
   doses), the situation is different: `ContinuousDiD` does not
   apply, and `HeterogeneousAdoptionDiD` is **not** a fallback
-  either — HAD raises on negative post-period dose
-  (`had.py:1563-1572`). The applicable routing alternative on
+  either — HAD's fit-time validation rejects negative post-period
+  dose. The applicable routing alternative on
   the negative-dose branch is linear DiD with the treatment as
   a signed continuous covariate. Re-encoding the treatment
   column to a non-negative scale (shifting, absolute value, etc.)
@@ -297,7 +297,7 @@ view. Every field below appears as a top-level key in that dict.
       treated-dose requirement. A continuous panel with negative
       non-zero doses (e.g. `dose_min == -1.5`) labeled as
       `first_treat > 0` would be rejected at fit time
-      (``continuous_did.py:586-593``); the same negative-dose units
+      ("Dose must be strictly positive for treated units"); the same negative-dose units
       labeled as `first_treat == 0` would be coerced to dose=0 with
       a `UserWarning` instead. See §5.2 for the standard-workflow
       walkthrough.
@@ -400,14 +400,21 @@ supported / out of scope; `warn` supported but with documented caveats;
   so staggered adoption is handled via the D matrix. TROP `fit()` has
   no covariate surface; its local method uses every unit untreated at
   period `t` as the donor pool (not a never-treated-only set).
-- `HeterogeneousAdoptionDiD` covariate adjustment: identification with
-  covariates (paper Appendix B.1, Equation 19) is deferred to future
-  work; `fit(covariates=...)` is not yet implemented.
-- `HeterogeneousAdoptionDiD` clustered SE: `cluster=` is honored on the
-  mass-point / CR1 path; on the continuous nonparametric paths the
-  kwarg emits a `UserWarning` and is ignored (Phase 2a scope). Use
-  `bias_corrected_local_linear` directly for cluster-robust inference
-  on the nonparametric path.
+- `HeterogeneousAdoptionDiD` covariate adjustment: `fit(covariates=...)`
+  raises `NotImplementedError` (the covariate-adjusted identification of
+  paper Appendix B.1 is not implemented). Omit `covariates=` for an
+  unadjusted fit, whose target follows the design: `WAS` under Design 1'
+  (dose support reaching zero) and `WAS_d_lower` under Design 1 (positive
+  lowest dose, Assumption 6), each under the paper's unconditional
+  assumptions. Residualizing the outcome on covariates beforehand is not
+  a substitute for the conditional estimator: when dose and covariates
+  are correlated it can remove part of the treatment signal.
+- `HeterogeneousAdoptionDiD` clustered SE: `cluster=` is honored on both
+  paths - the 2SLS CR1 sandwich on the mass-point path and the
+  cluster-robust CCT-2014 local-linear SE on the continuous paths.
+  Combining `cluster=` with `survey_design=` on the continuous paths
+  raises `NotImplementedError`; for weighted clustering pass
+  `survey_design=SurveyDesign(weights=..., psu=<cluster_col>)` instead.
 - `HeterogeneousAdoptionDiD` continuous: supports partial-adoption
   intensity as a continuous first-stage variable; not a pure
   dose-response estimator - use `ContinuousDiD` for that.
@@ -432,11 +439,14 @@ unique-key support and stays `True` when duplicates exist; the
 alert is the separate signal for duplicates). Treat both
 conditions as hard gates: `EfficientDiD` and
 `HeterogeneousAdoptionDiD` raise `ValueError` at `fit()` on
-duplicate cells, and `ContinuousDiD`'s precompute path resolves
-duplicates with last-row-wins (silent overwrite that can change
-the estimand). If either condition fails, pre-process with
-`diff_diff.prep.balance_panel()` and a
-`drop_duplicates([unit, time])` pass, or pick a balance-tolerant
+duplicate cells, and so does `ContinuousDiD`. For these estimators, and
+for other fits that need one row per unit and period (input contract
+IC-09; e.g. panel `CallawaySantAnna` and `StackedDiD`), resolve duplicate
+keys first according to what the repeated rows mean (aggregate them, or
+keep the correct record). `ChaisemartinDHaultfoeuille` is exempt: it
+aggregates repeated group-period observations into cells itself. For any
+other estimator, check its input requirements. If the panel is
+unbalanced, pre-process with `diff_diff.prep.balance_panel()`, or pick a balance-tolerant
 estimator from the remaining rows (CS/SA/dCDH/Imputation/TwoStage/
 Stacked/ETWFE all accept unbalanced input, with some caveats in
 their own docs: `StackedDiD`, for one, keeps in each sub-experiment
@@ -475,7 +485,7 @@ case; the choice between them is mostly about output shape:
 When `is_staggered == False` and `n_periods > 2`, event-study dynamics
 can be estimated but cohort-mixing bias is moot:
 
-- `TwoWayFixedEffects(...).fit(..., event_study=True)` - per-period effects, standard event-study plot (`spec='pooled'` runs the design of the `MultiPeriodDiD` class removed at the 4.0 cut).
+- `TwoWayFixedEffects(...).fit(..., event_study=True)` - per-period effects, standard event-study plot (`spec='pooled'` runs the design of the former class: `MultiPeriodDiD` was removed in 4.0 - use `TwoWayFixedEffects`).
 - `TwoWayFixedEffects` with event-time dummies - similar output, no
   forbidden comparisons because there is only one cohort.
 
@@ -637,8 +647,8 @@ some states and some demographic subgroups within states):
 
 - `TripleDifference` - classic two-period DDD.
 - `TripleDifference().fit(..., unit=, time=, first_treat=, partition=)` -
-  staggered DDD, robust to cohort-mixing (the former `StaggeredTripleDifference`
-  class, removed at 4.0). `control_group` takes `not_yet_treated`/`never_treated`.
+  staggered DDD, robust to cohort-mixing (`StaggeredTripleDifference` was removed in 4.0 - use `TripleDifference`).
+  `control_group` takes `not_yet_treated`/`never_treated`.
 
 Triple-difference is not automatically detected by `profile_panel`;
 it requires the caller to identify the third comparison axis. If a
@@ -665,18 +675,16 @@ When `treatment_type == "continuous"`:
   time-invariant per unit (rule out panels where
   `PanelProfile.treatment_varies_within_unit == True`); (c) the
   panel must be balanced (`PanelProfile.is_balanced == True`);
-  (d) no `duplicate_unit_time_rows` alert (the precompute path
-  silently resolves duplicate cells via last-row-wins); and (e)
+  (d) no `duplicate_unit_time_rows` alert; and (e)
   strictly positive treated doses (`treatment_dose.dose_min > 0`).
-  `fit()` raises `ValueError` on (b) and (c) regardless of how
-  `first_treat` is constructed; duplicate rows in (d) are silently
-  overwritten with last-row-wins (a hard preflight veto, not a
-  fit-time raise — the agent must deduplicate before fitting); (a)
-  and (e) hold under the canonical setup. When (a) or (e) fails,
+  `fit()` raises `ValueError` on (b), (c) and (d) regardless of how
+  `first_treat` is constructed (the alert in (d) catches duplicates
+  before the fit; resolve the duplicate keys according to what the
+  repeated rows mean); (a) and (e) hold under the canonical setup. When (a) or (e) fails,
   see §2 for the full routing-alternatives discussion (the two
   branches differ: HAD applies on the no-never-treated branch but
-  not on the negative-dose branch, since HAD requires non-negative
-  dose support per `had.py:1563-1572`).
+  not on the negative-dose branch, since HAD's fit-time validation
+  rejects negative post-period dose).
   Note that staggered adoption IS supported natively (adoption
   timing is expressed via the `first_treat` column, not via
   within-unit dose variation), and `ContinuousDiD.fit()` applies
@@ -755,13 +763,16 @@ intensity of exposure differs):
   `target_parameter` attribute on the results object is literally
   `"WAS"` for Design 1' and `"WAS_d_lower"` for Design 1 with lower-dose
   comparison under Assumption 6. `fit()` selects the mode from the panel
-  shape: a two-period panel returns a single scalar WAS (Phase 2a);
-  a multi-period panel returns per-event-time WAS estimates (Phase
-  2b). The `aggregate=` override was removed at 4.0 (M-027). `did_had_pretest_workflow()`
+  shape: a two-period panel returns a single scalar WAS; a
+  multi-period panel returns per-event-time WAS estimates. The fit-time
+  `aggregate=` was removed in 4.0 - use `results.aggregate("simple")`
+  (two-period fits) or `results.aggregate("event_study")` (multi-period
+  fits); omit it from `fit()`, which infers the mode. `did_had_pretest_workflow()`
   runs the paper's three-step TWFE-suitability battery: (1) QUG null
   via `qug_test`, (2) Assumption 7 pre-trends via `stute_test` /
   `stute_joint_pretest` (event-study path only; the two-period overall
-  path flags this step as deferred), and (3) linearity of
+  path flags this step as not run, since a two-period panel has no
+  earlier pre-period), and (3) linearity of
   `E[ΔY | D_2]` via `stute_test` / `yatchew_hr_test`. Assumption 3
   (uniform continuity / no extensive-margin jump) is not testable; the
   pre-test battery does not and cannot validate it. Not ATT-shaped; do
@@ -820,8 +831,7 @@ Explicitly rejected for RCS (panel-only):
   dose.
 - TripleDifference staggered mode (`fit(..., first_treat=)`) - panel-only;
   it has no `panel=False` mode and rejects duplicate / unbalanced
-  `(unit, time)` structure (the former `StaggeredTripleDifference` class,
-  removed at 4.0). For cross-sectional DDD data use the two-period
+  `(unit, time)` structure. For cross-sectional DDD data use the two-period
   `TripleDifference` design above.
 
 Treat other estimators in this guide as panel-only unless their own
@@ -989,14 +999,13 @@ Reasoning chain:
    `control_group="lowest_dose"` for Remark 3.1),
    `treatment_varies_within_unit == False` (the actual fit-time
    gate matching `ContinuousDiD.fit()`'s
-   `df.groupby(unit)[dose].nunique() > 1` rejection at line
-   222-228; not first_treat-dependent), `is_balanced == True`
-   (actual fit-time gate at line 329-338), absence of a
-   `duplicate_unit_time_rows` alert (the precompute path silently
-   resolves duplicate cells via last-row-wins; the agent must
-   deduplicate before fit), and `treatment_dose.dose_min > 0`
-   (predicts the strictly-positive-treated-dose requirement at
-   line 287-294 because treated units carry their constant dose
+   `df.groupby(unit)[dose].nunique() > 1` rejection; not
+   first_treat-dependent), `is_balanced == True` (actual fit-time
+   balanced-panel gate), absence of a
+   `duplicate_unit_time_rows` alert (`fit()` raises `ValueError` on
+   duplicate `(unit, time)` rows), and `treatment_dose.dose_min > 0`
+   (predicts the strictly-positive-treated-dose requirement in
+   `fit()` because treated units carry their constant dose
    across all periods so `dose_min` over non-zero values is the
    smallest treated dose). All five pass (`dose_min == 1.0 > 0`),
    so `ContinuousDiD` is a candidate. The remaining
@@ -1035,10 +1044,10 @@ Reasoning chain:
    panel with some negative-valued treated doses, e.g. a
    centered-around-zero treatment encoding), with a `first_treat`
    column consistent with the dose column, `ContinuousDiD.fit()`
-   would raise at line 287-294 ("Dose must be strictly positive
-   for treated units"). `HeterogeneousAdoptionDiD` is **not** a
-   routing alternative here either — HAD requires non-negative
-   dose support (`had.py:1563-1572`, paper Section 2). The
+   would raise ("Dose must be strictly positive for treated
+   units"). `HeterogeneousAdoptionDiD` is **not** a
+   routing alternative here either — HAD's fit-time validation
+   rejects negative post-period dose (paper Section 2). The
    applicable alternative is linear DiD with the treatment as a
    signed continuous covariate; see §2 for the full routing
    discussion.
@@ -1212,8 +1221,8 @@ close to zero support parallel trends.
 
 ## §7. How to read BusinessReport / DiagnosticReport output
 
-`BusinessReport(results)` and `DiagnosticReport(results)` are experimental
-in the 3.2 line. Their schema is versioned (`BUSINESS_REPORT_SCHEMA_VERSION`
+`BusinessReport(results)` and `DiagnosticReport(results)` are experimental.
+Their schema is versioned (`BUSINESS_REPORT_SCHEMA_VERSION`
 and `DIAGNOSTIC_REPORT_SCHEMA_VERSION`, `"4.0"` and `"3.0"` respectively at time of writing)
 and expected to evolve. Treat `.to_dict()` output as the agent-legible
 contract; the prose renderers (`summary()`, `full_report()`) are derived
@@ -1227,7 +1236,7 @@ Top-level keys emitted by `BusinessReport.to_dict()`
 - `schema_version: str` - `BUSINESS_REPORT_SCHEMA_VERSION`, e.g. `"4.0"`.
 - `estimator: dict` - `class_name` (the fitted result class), a
   human-friendly `display_name`, and `design` (`"2x2x2"` / `"staggered"`
-  for `TripleDifferenceResults`, which serves both DDD designs since 4.0;
+  for `TripleDifferenceResults`, which serves both DDD designs;
   `None` for every other estimator).
 - `context: dict` - the `BusinessContext` bundle: `outcome_label`,
   `outcome_unit`, `outcome_direction`, `business_question`,
@@ -1280,7 +1289,7 @@ Top-level keys (source: `diff_diff/diagnostic_report.py`):
 - `schema_version: str` - `DIAGNOSTIC_REPORT_SCHEMA_VERSION`.
 - `estimator: str` - the fitted result class name.
 - `design: str | None` - `"2x2x2"` / `"staggered"` for
-  `TripleDifferenceResults` (both DDD designs share the class since 4.0);
+  `TripleDifferenceResults` (both DDD designs share the class);
   `None` for every other estimator.
 - `headline_metric: dict` - the main scalar the report headlines.
 - `target_parameter: dict` - same shape as the BR field above.
@@ -1323,11 +1332,6 @@ Each section value is a dict. Parse it in two layers:
 accompanies non-`"ran"` statuses; it may also appear on `"ran"`
 sections as supplementary context. The rest of each section dict is
 section-specific payload (e.g. p-values, coefficients, cohort tables).
-
-Forthcoming schema additions (not yet shipped): a top-level
-`sanity_checks` block (machine-legible pass/warn/fail summary) and a
-`mismatch_warnings` list (post-hoc estimator-mismatch detection) are
-queued for a later wave. Treat their current absence as expected.
 
 
 ## §8. Glossary + citations
@@ -1449,8 +1453,11 @@ This guide does **not**:
   first by fitting each covariate as the outcome); manipulation
   (density-discontinuity) testing of the running variable is in scope
   via `RDDensityTest` (McCrary-style validity check, rddensity parity).
-  Cluster-robust RD variance and weak-IV-robust fuzzy inference are
-  documented follow-ups, so point users needing those at R rdrobust.
+  Cluster-robust RD variance is not supported; point users needing it
+  at R rdrobust (`cluster=`). Weak-identification-robust fuzzy inference
+  (e.g. Feir, Lemieux & Marmer 2016) is not supported either, and
+  rdrobust's bias-corrected intervals do not provide it; with a weak
+  first stage, use a weak-IV-robust procedure instead.
 
 **If in doubt, consult the primary references in §8 and use
 `get_llm_guide("practitioner")` for the Baker et al. workflow.**
