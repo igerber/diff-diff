@@ -179,28 +179,35 @@ class TestAbsorbedCovariate:
         assert sum(RANK in m for m in messages) == 1
 
 
+@pytest.mark.parametrize("covariates", [["z", "v"], ["f"]], ids=["regressor", "fixed_effects"])
 @pytest.mark.parametrize("cls", ESTIMATORS)
 class TestCovariateLostInOneReplicate:
-    """Untreated ``v`` is ``2 * z`` outside PSU 20, so only that replicate loses it."""
+    """Outside PSU 20, untreated ``v`` is ``2 * z`` and untreated ``f`` is a unit
+    effect plus a time effect, so only the replicate without PSU 20 loses them."""
 
     @staticmethod
-    def panel():
+    def panel(covariates):
         df = absorbed_panel(7)
         other = np.random.default_rng(99).normal(size=len(df))
         own = is_treated(df) | (df["unit"] // 3 == 20)
         df["v"] = np.where(own, other, 2.0 * df["z"])
-        df["y"] += 0.5 * df["z"] + 0.5 * df["v"]
+        df["f"] = df["unit"] + 0.3 * df["time"] + np.where(own, other, 0.0)
+        df["y"] += 0.5 * df[covariates].sum(axis=1)
         return jk1(df)
 
-    def test_error_fails_that_replicate(self, cls):
-        df, design = self.panel()
-        res, messages = fit(cls, df, ["z", "v"], design, rank_deficient_action="error")
+    @staticmethod
+    def reported(messages, covariates):
+        return sum((ABSORBED if covariates == ["f"] else RANK) in m for m in messages)
+
+    def test_error_fails_that_replicate(self, cls, covariates):
+        df, design = self.panel(covariates)
+        res, messages = fit(cls, df, covariates, design, rank_deficient_action="error")
         assert any("1 of 30 replicate refits failed" in m for m in messages)
         assert res.survey_metadata.df_survey == 28
 
         # JK1 by hand, from plain fits that leave out each other PSU.
         left_out = [p for p in range(30) if p != 20]
-        loo = [fit(cls, df[df["unit"] // 3 != p], ["z", "v"])[0] for p in left_out]
+        loo = [fit(cls, df[df["unit"] // 3 != p], covariates)[0] for p in left_out]
 
         def jk1_se(estimates):
             estimates = np.array(estimates)
@@ -216,12 +223,12 @@ class TestCovariateLostInOneReplicate:
             by_hand = jk1_se([r.aggregate(kind).to_dataframe()["att"] for r in loo])
             np.testing.assert_allclose(table["se"][estimated], by_hand[estimated], rtol=1e-8)
 
-    def test_warn_reports_it(self, cls):
-        df, design = self.panel()
-        _, messages = fit(cls, df, ["z", "v"], design)
-        assert sum(RANK in m for m in messages) == 1
+    def test_warn_reports_it(self, cls, covariates):
+        df, design = self.panel(covariates)
+        _, messages = fit(cls, df, covariates, design)
+        assert self.reported(messages, covariates) == 1
 
-    def test_silent(self, cls):
-        df, design = self.panel()
-        _, messages = fit(cls, df, ["z", "v"], design, rank_deficient_action="silent")
-        assert not any(RANK in m for m in messages)
+    def test_silent(self, cls, covariates):
+        df, design = self.panel(covariates)
+        _, messages = fit(cls, df, covariates, design, rank_deficient_action="silent")
+        assert self.reported(messages, covariates) == 0
