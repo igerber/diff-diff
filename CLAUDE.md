@@ -243,6 +243,9 @@ When adding new functionality, the source of truth is:
   occurrence in the same PR (see CONTRIBUTING.md "Implementation Guidelines").
 - Before submitting: run `/pre-merge-check`, then `/ai-review-local` for pre-PR AI review.
 - Submit with `/submit-pr`.
+- After a push to an open PR, `.claude/scripts/pr_review_watch.py watch` waits for the CI AI review in
+  the background and wakes the session. `/address-ci-review` then handles it and holds the rules: what
+  is fixed without asking, what goes to the user, and the cap of 4 autonomous pushes.
 
 ## Plan Review Before Approval
 

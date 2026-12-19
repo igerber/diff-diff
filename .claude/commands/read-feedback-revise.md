@@ -7,6 +7,9 @@ argument-hint: "<comment-URL>"
 
 Read PR review feedback from a GitHub comment URL, analyze the feedback, and enter plan mode to produce an actionable implementation plan addressing the reviewer's concerns.
 
+For the AI review that CI posts after a push, use `/address-ci-review`. This command is for human
+feedback, and for feedback large enough to need a plan.
+
 ## Arguments
 
 `$ARGUMENTS` should contain:

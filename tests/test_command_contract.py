@@ -15,7 +15,7 @@ import re
 import pytest
 
 _COMMANDS = pathlib.Path(__file__).resolve().parent.parent / ".claude" / "commands"
-_FILES = ["submit-pr.md", "push-pr-update.md"]
+_FILES = ["submit-pr.md", "push-pr-update.md", "address-ci-review.md"]
 
 
 def _bash_block_lines(text):
@@ -56,7 +56,13 @@ def _read(name):
     return path.read_text()
 
 
-_REQUIRED_COMMANDS = ["submit-pr.md", "push-pr-update.md", "worktree-new.md", "worktree-rm.md"]
+_REQUIRED_COMMANDS = [
+    "submit-pr.md",
+    "push-pr-update.md",
+    "address-ci-review.md",
+    "worktree-new.md",
+    "worktree-rm.md",
+]
 
 
 @pytest.mark.parametrize("name", _REQUIRED_COMMANDS)
@@ -223,6 +229,7 @@ _PLACEHOLDER_ASSIGN = re.compile(r'^\s*[A-Za-z_][A-Za-z0-9_]*="<[^>]+>"')
 _HARDENED = [
     "submit-pr.md",
     "push-pr-update.md",
+    "address-ci-review.md",
     "pre-merge-check.md",
     "worktree-new.md",
     "worktree-rm.md",
@@ -326,3 +333,80 @@ def test_no_gnu_only_xargs_a():
 # staleness, helper-review-path lookups, scratch-init, per-ingress plan_path
 # confirmation) moved to tests/test_plan_review_skill.py when /review-plan +
 # /revise-plan were retired for the .claude/skills/plan-review/ skill.
+
+
+# ---------------------------------------------------------------------------
+# The CI review loop: pushes start the watcher, and /address-ci-review pushes only
+# through pr_review_watch.py, where the cap and the other checks are.
+# ---------------------------------------------------------------------------
+
+
+def _bash_text(name):
+    return "\n".join(ln for _, ln in _bash_block_lines(_read(name)))
+
+
+def test_review_watch_script_present_in_checkout():
+    # test_pr_review_watch.py skips when the script is absent, so its absence from a
+    # checkout has to fail here.
+    if not _COMMANDS.is_dir():
+        pytest.skip("not a repo checkout")
+    assert (_COMMANDS.parent / "scripts" / "pr_review_watch.py").exists()
+
+
+@pytest.mark.parametrize("name", ["submit-pr.md", "push-pr-update.md", "address-ci-review.md"])
+def test_pushing_commands_start_the_watcher(name):
+    assert re.search(
+        r'^\s*python3 \.claude/scripts/pr_review_watch\.py watch --pr "\$PR" --sha "\$SHA"$',
+        _bash_text(name),
+        re.MULTILINE,
+    ), f"{name} does not start the review watcher for the pushed commit"
+    text = _read(name)
+    assert "run_in_background: true" in text
+    assert "/address-ci-review" in text or name == "address-ci-review.md"
+
+
+def test_address_ci_review_pushes_only_through_the_script():
+    bash = _bash_text("address-ci-review.md")
+    assert 'pr_review_watch.py push --pr "$PR" --expect-remote "$SHA"' in bash
+    assert not re.search(r"\bgit push\b", bash)
+
+
+def test_address_ci_review_never_labels_or_merges():
+    text = _read("address-ci-review.md")
+    assert not re.search(r"gh pr (merge|edit)|--add-label|--remove-label", text)
+
+
+def test_address_ci_review_states_the_scripts_cap():
+    script = (_COMMANDS.parent / "scripts" / "pr_review_watch.py") if _COMMANDS.is_dir() else None
+    text = _read("address-ci-review.md")
+    cap = re.search(r"^MAX_AUTONOMOUS_PUSHES = (\d+)$", script.read_text(), re.MULTILINE).group(1)
+    assert f"autonomous pushes used: 1 of {cap}" in text
+
+
+def test_local_review_uses_no_shared_temp_files():
+    """Fixed /tmp names let two worktrees overwrite each other's diff mid-review."""
+    text = _read("ai-review-local.md")
+    assert "/tmp/" not in text
+    for block in re.findall(r"^```bash\n(.*?)^```", text, re.MULTILINE | re.DOTALL):
+        # Variables do not persist between Bash calls, so each block derives its own.
+        for use, derivation in (("$review_dir/", "review_dir="), ("${head_sha}", "head_sha=")):
+            assert use not in block or derivation in block, block
+        assert "${comparison_ref}...HEAD" not in block
+    # A removal whose target is a shell variable needs approval, which stalls the loop.
+    assert not re.search(r'rm -rf? "?\$', _bash_text("ai-review-local.md"))
+
+
+def test_local_review_passes_refs_as_data():
+    """A branch name inside the source of a `python3 -c` program could be executed."""
+    bash = _bash_text("ai-review-local.md")
+    program = re.search(r'python3 -c "(.*?)\n" (.*)', bash, re.DOTALL)
+    assert program and "$" not in program.group(1)
+    assert program.group(2).startswith('"$branch_name" "$comparison_ref"')
+
+
+def test_local_review_compares_with_the_remote_the_pr_goes_to():
+    bash = _bash_text("ai-review-local.md")
+    assert "git remote get-url upstream" in bash
+    assert 'gh repo view "$(git remote get-url "$base_remote")"' in bash
+    assert "gh pr view --json state,baseRefName" in bash
+    assert 'comparison_ref="$base_remote/$base_branch"' in bash

@@ -406,7 +406,7 @@ gh pr view --json url,state,baseRefName,isDraft \
 ```
 
 - **An open PR exists and its `baseRefName` == `$BASE_BRANCH` and its `isDraft`
-  matches the requested draft state** → report its URL; you are done. Do not open a
+  matches the requested draft state** → go to step 11 and report its URL. Do not open a
   second one.
 - **An open PR exists but the base or draft state differs from what was requested**
   → do NOT silently treat it as success. Report the mismatch (e.g. "an open PR for
@@ -482,7 +482,20 @@ The workaround existed for PRs created through the raw API. `gh pr create` uses 
 normal path and GitHub creates the ref itself. If a ref genuinely appears missing,
 report it — do not modify the branch to provoke it.
 
-### 11. Report Results
+### 11. Wait for the Review and Report
+
+**Direct workflow, when this run opened the PR or pushed to it:** start the watcher with Bash
+`run_in_background: true`. It uses no model time while it waits, and its exit wakes this session:
+
+```bash
+PR="$(gh pr view --json number --jq .number)"
+SHA="$(git rev-parse HEAD)"
+python3 .claude/scripts/pr_review_watch.py watch --pr "$PR" --sha "$SHA"
+```
+
+Then report and end the turn; do not poll. When the watcher finishes, follow `/address-ci-review`.
+Skip the watcher for fork PRs, which CI does not review, and when this run neither opened the PR nor
+pushed.
 
 ```
 Pull request created successfully!
@@ -503,7 +516,8 @@ Next steps:
 `pull_request` reviews only when `head.repo.full_name == github.repository`, so fork
 PRs are skipped at the workflow level as an untrusted-checkout guard.
 
-- **Direct workflow**: `AI code review starts automatically on PR open — do NOT post /ai-review`
+- **Direct workflow, watcher started**: `AI code review started automatically. I am waiting for it in the background and will handle it with /address-ci-review.` Do NOT post `/ai-review`.
+- **Direct workflow, nothing opened or pushed**: `No new AI review was started. /address-ci-review picks up the latest one.`
 - **Fork workflow**: `The CI AI reviewer is security-gated and will NOT run on fork PRs. Use /ai-review-local instead.`
 
 Telling a fork contributor to wait for a review that cannot appear is worse than

@@ -15,8 +15,7 @@ Skill/Script Contract:
 
     Skill (caller) handles:
     - Git operations: committing changes, generating diffs, determining base branch
-    - Pre-upload secret scanning for the api backend (Step 3b/3c) — diff
-      content + api-uploaded full files
+    - Asking the user when the script refuses to upload possible secrets
     - Re-review state: copies previous review file before invoking
     - User interaction: displaying results, offering next steps
     - Cleanup: removing temp files
@@ -26,6 +25,8 @@ Skill/Script Contract:
       installed + logged in, else api)
     - Prompt compilation: reading criteria, registry, diff; adapting framing
     - Registry section extraction: mapping changed files to REGISTRY.md sections
+    - Secret scan of the exact prompt the api backend is about to upload; on a hit
+      it exits with SECRETS_FOUND_EXIT until the caller confirms that prompt
     - Codex sensitive-filename notice: surfaces obvious secret-bearing
       filenames (.env, id_rsa, *.pem, etc.) in stderr before invoking
       codex — informational only, no abort gate (codex's read surface is
@@ -42,6 +43,7 @@ Skill/Script Contract:
 import argparse
 import ast
 import datetime
+import hashlib
 import io
 import json
 import os
@@ -53,6 +55,57 @@ import tempfile
 import threading
 import urllib.error
 import urllib.request
+
+# ---------------------------------------------------------------------------
+# Secret scan of the api upload
+# ---------------------------------------------------------------------------
+
+SECRETS_FOUND_EXIT = 3
+
+# The patterns of `.claude/commands/pre-merge-check.md` Section 2.6, the canonical copy, with
+# `[[:space:]]` as `\s` (equality is tested).
+_SECRET_CONTENT = re.compile(
+    r"(AKIA[A-Z0-9]{16}|ghp_[a-zA-Z0-9]{36}|sk-[a-zA-Z0-9]{48}|gho_[a-zA-Z0-9]{36}"
+    r"|[Aa][Pp][Ii][_-]?[Kk][Ee][Yy]\s*[=:]"
+    r"|[Ss][Ee][Cc][Rr][Ee][Tt][_-]?[Kk][Ee][Yy]\s*[=:]"
+    r"|[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]\s*[=:]"
+    r"|[Pp][Rr][Ii][Vv][Aa][Tt][Ee][_-]?[Kk][Ee][Yy]"
+    r"|[Bb][Ee][Aa][Rr][Ee][Rr]\s+[a-zA-Z0-9_-]+"
+    r"|[Tt][Oo][Kk][Ee][Nn]\s*[=:])"
+)
+_SECRET_FILENAME = re.compile(
+    r"(\.env|credentials|secret|\.pem|\.key|\.p12|\.pfx|id_rsa|id_ed25519)$", re.IGNORECASE
+)
+# The path prefixes in a patch depend on the user's git settings, so they are optional here.
+_PROMPT_FILE_HEADER = re.compile(
+    r'diff --git (?:.* "?b/(?P<b>.+?)|.* "?(?P<any>\S+?))"?$|<file path="(?P<file>.+?)"'
+)
+_PROMPT_OLD_NAME = re.compile(r'(?:rename|copy) from "?(.+?)"?$')
+
+
+def files_to_confirm(prompt: str, names: "list[str]") -> "list[str]":
+    """Names of the files in ``prompt`` that match a secret pattern, by content or by name.
+
+    ``names`` are the files in it. They are checked apart from the headers in the prompt, which
+    depend on the user's git settings and on quoting. A name that itself matches a content
+    pattern is not returned but described, since it could hold a credential.
+    """
+    hits = {name for name in names if _SECRET_FILENAME.search(name.rstrip('"'))}
+    current = "(text outside the diff and the source files)"
+    for line in prompt.split("\n"):
+        header = _PROMPT_FILE_HEADER.match(line)
+        if header:
+            current = header["b"] or header["any"] or header["file"]
+            if _SECRET_FILENAME.search(current):
+                hits.add(current)
+        old_name = _PROMPT_OLD_NAME.match(line)
+        if old_name and _SECRET_FILENAME.search(old_name.group(1)):
+            hits.add(old_name.group(1))
+        if _SECRET_CONTENT.search(line):
+            hits.add(current)
+    unnamed = "(a file whose name looks like a credential)"
+    return sorted({unnamed if _SECRET_CONTENT.search(hit) else hit for hit in hits})
+
 
 # ---------------------------------------------------------------------------
 # REGISTRY.md section extraction
@@ -192,6 +245,8 @@ def resolve_changed_source_files(changed_files_text: str, repo_root: str) -> "li
 def read_source_files(paths: "list[str]", repo_root: str, role: "str | None" = None) -> str:
     """Read files and wrap in XML-style tags for the prompt.
 
+    A file that is a symlink to somewhere outside ``repo_root`` is skipped.
+
     Args:
         paths: Absolute file paths to read.
         repo_root: Repository root for computing relative paths.
@@ -201,10 +256,15 @@ def read_source_files(paths: "list[str]", repo_root: str, role: "str | None" = N
         Concatenated string of tagged file contents.
     """
     parts: list[str] = []
+    real_root = os.path.realpath(repo_root)
     for abs_path in paths:
         rel_path = os.path.relpath(abs_path, repo_root)
+        real_path = os.path.realpath(abs_path)
+        if not real_path.startswith(os.path.join(real_root, "")):
+            print(f"Warning: {rel_path} is outside the repository, skipping.", file=sys.stderr)
+            continue
         try:
-            with open(abs_path) as f:
+            with open(real_path) as f:  # the path that was checked, not the link to it
                 content = f.read()
         except (OSError, IOError) as e:
             print(f"Warning: Could not read {rel_path}: {e}", file=sys.stderr)
@@ -1967,6 +2027,14 @@ def main() -> None:
         f"(default: {DEFAULT_TOKEN_BUDGET:,})",
     )
     parser.add_argument(
+        "--secrets-confirmed",
+        metavar="PROMPT_ID",
+        help=(
+            "api backend: upload although the secret scan found something. Takes the id the "
+            "scan printed, so it confirms that exact prompt and no other."
+        ),
+    )
+    parser.add_argument(
         "--timeout",
         type=_non_negative_int,
         default=None,
@@ -2131,7 +2199,16 @@ def main() -> None:
         except FileNotFoundError:
             pass
 
+    if backend == "api" and delta_diff_text and not (delta_changed_files_text or "").strip():
+        print(
+            "Error: --delta-diff needs --delta-changed-files with the api backend, so that the "
+            "names of the uploaded files can be checked.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
     # --- Context expansion ---
+    uploaded_paths: "list[str]" = []
     source_files_text = None
     import_context_text = None
 
@@ -2142,11 +2219,13 @@ def main() -> None:
         )
         changed_paths = resolve_changed_source_files(context_files_text, args.repo_root)
         if changed_paths:
+            uploaded_paths += changed_paths
             source_files_text = read_source_files(changed_paths, args.repo_root)
 
         if args.context == "deep":
             import_paths = expand_import_graph(changed_paths, args.repo_root)
             if import_paths:
+                uploaded_paths += import_paths
                 import_context_text = read_source_files(
                     import_paths, args.repo_root, role="import-context"
                 )
@@ -2190,6 +2269,7 @@ def main() -> None:
                     file=sys.stderr,
                 )
         if extra_paths:
+            uploaded_paths += extra_paths
             extra_text = read_source_files(extra_paths, args.repo_root, role="import-context")
             if import_context_text:
                 import_context_text += "\n" + extra_text
@@ -2287,6 +2367,26 @@ def main() -> None:
         if delta_diff_text:
             print("Mode: Delta-diff (changes since last review)", file=sys.stderr)
         sys.exit(0)
+
+    if backend == "api":
+        # `git diff --name-status` lists: status, then one or two paths, separated by tabs.
+        name_status = changed_files_text + "\n" + (delta_changed_files_text or "")
+        names = re.split(r"[\t\n]", name_status)
+        names += [os.path.relpath(path, args.repo_root) for path in uploaded_paths]
+        # A symlink inside the repository can hide the name of the file it points to.
+        real_root = os.path.realpath(args.repo_root or ".")
+        names += [os.path.relpath(os.path.realpath(path), real_root) for path in uploaded_paths]
+        hits = files_to_confirm(prompt, names)
+        prompt_id = hashlib.sha256(prompt.encode("utf-8", "replace")).hexdigest()[:16]
+        if hits and args.secrets_confirmed != prompt_id:
+            print("Not sent: possible secrets in the upload to OpenAI, in:", file=sys.stderr)
+            for hit in hits:
+                print(f"  - {hit}", file=sys.stderr)
+            print(
+                f"If none of them is a real secret: --secrets-confirmed {prompt_id}",
+                file=sys.stderr,
+            )
+            sys.exit(SECRETS_FOUND_EXIT)
 
     # Dispatch on backend.
     if backend == "codex":

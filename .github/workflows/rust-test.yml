@@ -42,6 +42,13 @@ on:
       # (a skill-only, command-doc-only or CLAUDE.md-only pin edit must run it).
       - '.claude/skills/plan-review/**'
       - '.claude/commands/ai-review-local.md'
+      # The CI review loop: the script and the commands whose safety contracts are
+      # tested by tests/test_pr_review_watch.py and tests/test_command_contract.py.
+      - '.claude/scripts/pr_review_watch.py'
+      - '.claude/commands/address-ci-review.md'
+      - '.claude/commands/pre-merge-check.md'
+      - '.claude/commands/push-pr-update.md'
+      - '.claude/commands/submit-pr.md'
       - 'CLAUDE.md'
   pull_request:
     branches: [main]
@@ -77,6 +84,13 @@ on:
       # (a skill-only, command-doc-only or CLAUDE.md-only pin edit must run it).
       - '.claude/skills/plan-review/**'
       - '.claude/commands/ai-review-local.md'
+      # The CI review loop: the script and the commands whose safety contracts are
+      # tested by tests/test_pr_review_watch.py and tests/test_command_contract.py.
+      - '.claude/scripts/pr_review_watch.py'
+      - '.claude/commands/address-ci-review.md'
+      - '.claude/commands/pre-merge-check.md'
+      - '.claude/commands/push-pr-update.md'
+      - '.claude/commands/submit-pr.md'
       - 'CLAUDE.md'
 
 permissions:
@@ -217,7 +231,7 @@ jobs:
         if: matrix.python-version == '3.9'
         env:
           PYTHONPATH: .
-        run: pytest tests/test_openai_review.py tests/test_evals_runtime.py tests/test_evals_engine.py tests/test_evals_adapters.py tests/test_reviewer_verdict.py tests/test_reviewer_audit.py tests/test_plan_review_eval.py tests/test_plan_review_skill.py tests/test_ledger_eval.py -q -rs
+        run: pytest tests/test_openai_review.py tests/test_evals_runtime.py tests/test_evals_engine.py tests/test_evals_adapters.py tests/test_reviewer_verdict.py tests/test_reviewer_audit.py tests/test_plan_review_eval.py tests/test_plan_review_skill.py tests/test_ledger_eval.py tests/test_pr_review_watch.py tests/test_command_contract.py -q -rs
 
       - name: Copy tests to isolated location (Unix)
         if: runner.os != 'Windows'

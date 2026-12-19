@@ -95,16 +95,17 @@ pricing tier only; a 500K budget can bill at the higher tier):
 This skill does not modify source code files. It may:
 - Create a commit if there are uncommitted changes (Step 3)
 - Create/update review artifacts in `.claude/reviews/` (gitignored)
-- Write temporary files to `/tmp/` (cleaned up in Step 8)
+- Write temporary files to this worktree's `git rev-parse --git-path ai-review` directory (each run
+  overwrites them)
 
 Step 5 invokes the chosen backend:
-- **api backend**: single external HTTP call to OpenAI Responses API. Step 3b/3c
-  run the canonical pre-upload secret scan before any data is sent.
+- **api backend**: single external HTTP call to OpenAI Responses API. The script
+  first scans the exact prompt for secrets (patterns of `/pre-merge-check` Section 2.6).
 - **codex backend**: spawns `codex exec` as a subprocess, which talks to
   OpenAI iteratively under a read-only sandbox. The script prints a stderr
   notice if obvious sensitive-filename patterns are present in the repo
-  (informational; codex still runs). The api-backend's Step 3b/3c scans
-  don't apply — Codex's read surface is the whole repo, intrinsic to using
+  (informational; codex still runs). The api backend's secret scan
+  doesn't apply — Codex's read surface is the whole repo, intrinsic to using
   it as an agentic reviewer.
 
 ## Instructions
@@ -166,27 +167,31 @@ mkdir -p .claude/reviews
 
 ### Step 3: Commit Changes and Generate Diff
 
-Determine and validate the comparison ref (matching the pattern from `/push-pr-update`):
+Determine and validate the comparison ref. Fetch first and prefer `origin/`: CI reviews against the
+remote branch that the PR targets, and a stale local one would put other people's merged commits in the diff.
+In a fork, the PR goes to `upstream` (as in `/submit-pr`), so that is the remote to compare with.
 
 ```bash
-# Get the repo's default branch name
-default_branch=$(gh repo view --json defaultBranchRef --jq '.defaultBranchRef.name' 2>/dev/null || echo "main")
+if git remote get-url upstream >/dev/null 2>&1; then base_remote=upstream; else base_remote=origin; fi
 
-# Resolve to a validated local ref (fallback chain for shallow/single-branch clones)
-if git rev-parse --verify "$default_branch" >/dev/null 2>&1; then
-    comparison_ref="$default_branch"
-elif git rev-parse --verify "origin/$default_branch" >/dev/null 2>&1; then
-    comparison_ref="origin/$default_branch"
+# The branch an open PR targets, otherwise that repository's default branch
+base_branch=$(gh pr view --json state,baseRefName --jq 'select(.state=="OPEN") | .baseRefName' 2>/dev/null || true)
+[ -n "$base_branch" ] || base_branch=$(gh repo view "$(git remote get-url "$base_remote")" --json defaultBranchRef --jq '.defaultBranchRef.name' 2>/dev/null || echo "main")
+
+git fetch --quiet "$base_remote" "$base_branch" \
+    || echo "Warning: fetch failed; comparing against the last fetched $base_branch"
+
+if git rev-parse --verify "$base_remote/$base_branch" >/dev/null 2>&1; then
+    comparison_ref="$base_remote/$base_branch"
 else
-    git fetch origin "$default_branch" --depth=1 2>/dev/null || true
-    comparison_ref="origin/$default_branch"
+    comparison_ref="$base_branch"
 fi
 ```
 
-If the comparison ref still doesn't resolve, abort:
+If the comparison ref doesn't resolve, abort:
 ```
-Error: Cannot resolve comparison ref for '$default_branch'. Ensure you have
-fetched the default branch: git fetch origin $default_branch
+Error: Cannot resolve comparison ref for '$base_branch'. Ensure you have
+fetched that branch: git fetch $base_remote $base_branch
 ```
 
 Check for uncommitted changes (modified, staged, or untracked):
@@ -204,10 +209,18 @@ If there are uncommitted changes, commit them before proceeding:
 
 If the commit fails (e.g., pre-commit hook), display the error and stop.
 
-Generate diff and metadata:
+Generate diff and metadata. The files live in a directory of this worktree, so reviews running in
+other worktrees cannot overwrite them. Shell variables do not persist between Bash calls; every
+later block derives `review_dir` again. `head.txt` fixes the commit under review for all steps.
 ```bash
-git diff --unified=5 "${comparison_ref}...HEAD" > /tmp/ai-review-diff.patch
-git diff --name-status "${comparison_ref}...HEAD" > /tmp/ai-review-files.txt
+review_dir="$(git rev-parse --git-path ai-review)"
+mkdir -p "$review_dir"
+: > "$review_dir/delta-diff.patch"   # empty = no delta; filled in Step 4
+: > "$review_dir/delta-files.txt"
+git rev-parse HEAD > "$review_dir/head.txt"
+head_sha="$(cat "$review_dir/head.txt")"
+git diff --unified=5 "${comparison_ref}...${head_sha}" > "$review_dir/diff.patch"
+git diff --name-status "${comparison_ref}...${head_sha}" > "$review_dir/files.txt"
 branch_name=$(git branch --show-current)
 ```
 
@@ -215,88 +228,7 @@ If the diff is empty, report:
 ```
 No committed changes vs ${comparison_ref} to review.
 ```
-Clean up temp files and stop.
-
-### Step 3b: Secret Scan Before API Upload
-
-Before sending any diff content to OpenAI, run the canonical secret scan patterns
-(from `/pre-merge-check` Section 2.6) against the same diff range:
-
-```bash
-# Content pattern — search diff content, output filenames only (never echo secret values)
-secret_files=$(git diff -G "(AKIA[A-Z0-9]{16}|ghp_[a-zA-Z0-9]{36}|sk-[a-zA-Z0-9]{48}|gho_[a-zA-Z0-9]{36}|[Aa][Pp][Ii][_-]?[Kk][Ee][Yy][[:space:]]*[=:]|[Ss][Ee][Cc][Rr][Ee][Tt][_-]?[Kk][Ee][Yy][[:space:]]*[=:]|[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd][[:space:]]*[=:]|[Pp][Rr][Ii][Vv][Aa][Tt][Ee][_-]?[Kk][Ee][Yy]|[Bb][Ee][Aa][Rr][Ee][Rr][[:space:]]+[a-zA-Z0-9_-]+|[Tt][Oo][Kk][Ee][Nn][[:space:]]*[=:])" --name-only "${comparison_ref}...HEAD" 2>/dev/null || true)
-
-# Sensitive filename pattern
-sensitive_files=$(git diff --name-only "${comparison_ref}...HEAD" | grep -iE "(\.env|credentials|secret|\.pem|\.key|\.p12|\.pfx|id_rsa|id_ed25519)$" || true)
-```
-
-If either `secret_files` or `sensitive_files` is non-empty, use AskUserQuestion:
-```
-Warning: Potential secrets detected in files that would be sent to OpenAI:
-- <list filenames>
-
-The diff containing these files is about to be transmitted to the OpenAI API.
-
-Options:
-1. Abort — review and remove secrets before retrying
-2. Continue — I confirm these are not real secrets
-```
-
-If user selects abort, clean up temp files and stop. If continue, proceed.
-
-### Step 3c: Full-File Secret Scan (for standard/deep context)
-
-When `--context` is not `minimal`, full source files will be uploaded to OpenAI. The diff-based scan in Step 3b only covers changed lines, so scan the full content of every file that will be transmitted:
-
-```bash
-# Category 1: Changed diff_diff/ source files (standard/deep)
-upload_scan_files=""
-if [ "$context_level" != "minimal" ]; then
-    upload_scan_files=$(git diff --name-only "${comparison_ref}...HEAD" | grep "^diff_diff/.*\.py$" || true)
-fi
-
-# Category 2: All diff_diff/*.py for deep mode (conservative superset of import expansion)
-if [ "$context_level" = "deep" ]; then
-    upload_scan_files=$(find diff_diff -name "*.py" -not -path "*/__pycache__/*" 2>/dev/null | sort -u)
-fi
-
-# Category 3: --include-files (mirror script's path confinement)
-if [ -n "$include_files" ]; then
-    repo_root_real=$(pwd -P)
-    for f in $(echo "$include_files" | tr ',' ' '); do
-        # Reject absolute paths (mirrors script's os.path.isabs check)
-        case "$f" in /*) continue ;; esac
-        # Mirror script's branching: only bare filenames (no /) resolve under diff_diff/
-        # Slash-containing inputs resolve relative to repo root only
-        case "$f" in
-            */*) if [ -f "$f" ]; then candidate="$f"; else continue; fi ;;
-            *)   if [ -f "diff_diff/$f" ]; then candidate="diff_diff/$f"; else continue; fi ;;
-        esac
-        # Verify within repo root (mirrors script's realpath containment)
-        real_candidate=$(cd "$(dirname "$candidate")" && pwd -P)/$(basename "$candidate")
-        case "$real_candidate" in "$repo_root_real"/*) upload_scan_files="$upload_scan_files $candidate" ;; esac
-    done
-fi
-
-# Scan using same canonical content patterns from Step 3b (never echo secret values)
-if [ -n "$upload_scan_files" ]; then
-    secret_hits=$(grep -rlE "(AKIA[A-Z0-9]{16}|ghp_[a-zA-Z0-9]{36}|sk-[a-zA-Z0-9]{48}|gho_[a-zA-Z0-9]{36}|[Aa][Pp][Ii][_-]?[Kk][Ee][Yy][[:space:]]*[=:]|[Ss][Ee][Cc][Rr][Ee][Tt][_-]?[Kk][Ee][Yy][[:space:]]*[=:]|[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd][[:space:]]*[=:]|[Pp][Rr][Ii][Vv][Aa][Tt][Ee][_-]?[Kk][Ee][Yy]|[Bb][Ee][Aa][Rr][Ee][Rr][[:space:]]+[a-zA-Z0-9_-]+|[Tt][Oo][Kk][Ee][Nn][[:space:]]*[=:])" $upload_scan_files 2>/dev/null || true)
-    sensitive_hits=$(echo "$upload_scan_files" | tr ' ' '\n' | grep -iE "(\.env|credentials|secret|\.pem|\.key|\.p12|\.pfx|id_rsa|id_ed25519)$" || true)
-fi
-```
-
-If either `secret_hits` or `sensitive_hits` is non-empty, use AskUserQuestion:
-```
-Warning: Potential secrets detected in source files that would be uploaded to OpenAI
-(full-file scan, not just diff hunks):
-- <list filenames>
-
-Options:
-1. Abort — review and remove secrets before retrying
-2. Continue — I confirm these are not real secrets
-```
-
-If user selects abort, clean up temp files and stop. If continue, proceed.
+Stop.
 
 ### Step 4: Handle Re-Review State
 
@@ -319,6 +251,8 @@ echo "Force-fresh: deleted all prior review state. Fresh review will seed new ba
 **Otherwise**, validate existing review state using the Python validator (single-point
 validation that checks schema version, branch/base match, and required finding fields):
 ```bash
+review_dir="$(git rev-parse --git-path ai-review)"
+head_sha="$(cat "$review_dir/head.txt")"
 if [ -f .claude/reviews/review-state.json ]; then
     # Use the script's validate_review_state() for comprehensive validation
     # Returns: last_reviewed_commit and is_valid flag
@@ -328,10 +262,10 @@ spec = importlib.util.spec_from_file_location('openai_review', '.claude/scripts/
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
 _, _, commit, valid = mod.validate_review_state(
-    '.claude/reviews/review-state.json', '$branch_name', '$comparison_ref'
+    '.claude/reviews/review-state.json', sys.argv[1], sys.argv[2]
 )
 print(f'{commit}|{valid}')
-" 2>/dev/null || echo "|False")
+" "$branch_name" "$comparison_ref" 2>/dev/null || echo "|False")
     last_reviewed_commit=$(echo "$validation_result" | cut -d'|' -f1)
     state_valid=$(echo "$validation_result" | cut -d'|' -f2)
 
@@ -343,16 +277,14 @@ print(f'{commit}|{valid}')
     fi
 
     # Only generate delta when state is valid AND commit is an ancestor of HEAD
-    if [ -n "$last_reviewed_commit" ] && git merge-base --is-ancestor "$last_reviewed_commit" HEAD 2>/dev/null; then
+    if [ -n "$last_reviewed_commit" ] && git merge-base --is-ancestor "$last_reviewed_commit" "$head_sha" 2>/dev/null; then
         # SHA is a valid ancestor — generate delta diff
-        git diff --unified=5 "${last_reviewed_commit}...HEAD" > /tmp/ai-review-delta-diff.patch
-        git diff --name-status "${last_reviewed_commit}...HEAD" > /tmp/ai-review-delta-files.txt
+        git diff --unified=5 "${last_reviewed_commit}...${head_sha}" > "$review_dir/delta-diff.patch"
+        git diff --name-status "${last_reviewed_commit}...${head_sha}" > "$review_dir/delta-files.txt"
 
         # Check if delta is empty
-        if [ ! -s /tmp/ai-review-delta-diff.patch ]; then
+        if [ ! -s "$review_dir/delta-diff.patch" ]; then
             echo "No changes since last review (commit ${last_reviewed_commit:0:7}). Use --force-fresh to re-review."
-            rm -f /tmp/ai-review-delta-diff.patch /tmp/ai-review-delta-files.txt
-            rm -f /tmp/ai-review-diff.patch /tmp/ai-review-files.txt
             # Stop here
         fi
         # State validated and delta generated — preserve previous review for re-review context
@@ -371,7 +303,7 @@ fi
 # ensure no stale previous-review file can leak into the fresh review.
 # This covers the case where review-state.json is missing entirely but
 # local-review-previous.md lingers from a prior run.
-if [ ! -f /tmp/ai-review-delta-diff.patch ]; then
+if [ ! -s "$review_dir/delta-diff.patch" ]; then
     rm -f .claude/reviews/local-review-previous.md
 fi
 ```
@@ -387,27 +319,28 @@ review via `--previous-review`.
 Build and run the command. Include optional arguments only when their conditions are met:
 - `--backend`: pass through from parsed arguments (default `auto`); the script auto-detects
 - `--previous-review`: only if `.claude/reviews/local-review-previous.md` exists AND `--force-fresh` was NOT set
-- `--delta-diff` and `--delta-changed-files`: only if delta files were generated in Step 4
+- `--delta-diff` and `--delta-changed-files`: only if Step 4 filled the delta files
 - `--review-state`, `--commit-sha`, `--base-ref`: always include (even with `--force-fresh`, to seed a new baseline)
 - `--context`, `--include-files`, `--token-budget`: pass through from parsed arguments (only meaningful for `--backend api`; ignored under codex)
 
 ```bash
+review_dir="$(git rev-parse --git-path ai-review)"
 python3 .claude/scripts/openai_review.py \
     --review-criteria .github/codex/prompts/pr_review.md \
     --registry docs/methodology/REGISTRY.md \
-    --diff /tmp/ai-review-diff.patch \
-    --changed-files /tmp/ai-review-files.txt \
+    --diff "$review_dir/diff.patch" \
+    --changed-files "$review_dir/files.txt" \
     --output .claude/reviews/local-review-latest.md \
     --branch-info "$branch_name" \
     --repo-root "$(pwd)" \
     --backend "$backend" \
     --context "$context_level" \
     --review-state .claude/reviews/review-state.json \
-    --commit-sha "$(git rev-parse HEAD)" \
+    --commit-sha "$(cat "$review_dir/head.txt")" \
     --base-ref "$comparison_ref" \
     [--previous-review .claude/reviews/local-review-previous.md] \
-    [--delta-diff /tmp/ai-review-delta-diff.patch] \
-    [--delta-changed-files /tmp/ai-review-delta-files.txt] \
+    [--delta-diff "$review_dir/delta-diff.patch"] \
+    [--delta-changed-files "$review_dir/delta-files.txt"] \
     [--include-files "$include_files"] \
     [--token-budget "$token_budget"] \
     [--full-registry] \
@@ -432,6 +365,19 @@ generated in Step 4 and is NOT passed to the script.
 - Run the Bash command with `run_in_background: true` (bypasses the 600s Bash tool timeout cap)
 - After the background command completes, continue to Step 6
 
+**Exit code 3 (api backend): possible secrets.** Nothing was sent. The script lists the files and a
+prompt id. Use AskUserQuestion:
+```
+Warning: Potential secrets detected in the upload to OpenAI:
+- <list filenames>
+
+Options:
+1. Abort - review and remove secrets before retrying
+2. Continue - I confirm these are not real secrets
+```
+On abort, stop. On continue, run the same command again with `--secrets-confirmed <prompt id>`. The id
+covers the exact prompt, so if any file changed in between, the script asks again.
+
 If `--dry-run`: display the prompt output and stop. Report the estimated token count,
 backend, and model that would be used. Cost estimate is shown only for the api
 backend (codex doesn't expose token counts up front).
@@ -443,6 +389,10 @@ If the script exits non-zero, display the error output and stop.
 Read and display the full contents of `.claude/reviews/local-review-latest.md`.
 
 ### Step 7: Summarize Findings and Offer Next Steps
+
+**When called from `/address-ci-review`**, do everything in this step except the questions: return
+the findings summary and the rulings, offer no menu, and let that command decide what happens next.
+Its limits on ruling a P0 or P1 non-blocking apply in place of the wider ones here.
 
 Parse the review output to extract ALL findings. For each finding, capture:
 - Severity (P0/P1/P2/P3)
@@ -582,12 +532,9 @@ On re-review, the script automatically activates delta-diff mode (comparing only
 changes since the last reviewed commit) and shows a structured findings table
 tracking which previous findings have been addressed.
 
-### Step 8: Cleanup
+### Step 8: What Stays on Disk
 
-```bash
-rm -f /tmp/ai-review-diff.patch /tmp/ai-review-files.txt \
-      /tmp/ai-review-delta-diff.patch /tmp/ai-review-delta-files.txt
-```
+The files in `review_dir` are overwritten by the next run, so there is nothing to delete.
 
 Note: `.claude/reviews/review-state.json` is preserved across review rounds (it
 tracks the last reviewed commit and findings). It is cleaned up when the user
