@@ -1047,8 +1047,8 @@ class TestSingleClusterGroup:
 
     A sampling unit is a PSU (``cluster=`` or ``SurveyDesign(psu=...)``), or a
     row without one. A treated or comparison group whose positive-weight rows
-    all sit in one PSU, or whose outcome regression absorbs variation confined to
-    one PSU (leverage 1 of the PSU: its indicator in the fit's column space),
+    all sit in one PSU, or whose covariate adjustment (outcome regression or
+    propensity correction) absorbs variation confined to one PSU (leverage 1 of the PSU: its indicator in the fit's column space),
     loses that PSU's common shock from every residual and score. The cell keeps
     its point estimate; its analytical and bootstrap inference, and that of every
     aggregate over it, is NaN, with a warning.
@@ -1162,14 +1162,63 @@ class TestSingleClusterGroup:
             assert np.isfinite(res.group_time_effects[(2, 2)]["se"])
             assert not _variance_warnings(caught)
 
-    def test_ipw_cluster_level_covariate_not_flagged(self):
+    @pytest.mark.parametrize("n_clusters,flagged", [(2, True), (3, False)])
+    def test_ipw_cluster_level_covariate(self, n_clusters, flagged):
+        # Under ipw the comparison-design leverage check is a conservative
+        # proxy for what the propensity correction absorbs (REGISTRY): with x
+        # constant within each of two comparison clusters the cell is withheld.
         res, _, _, caught = self._fit(
             CallawaySantAnna(panel=False, cluster="psu", estimation_method="ipw"),
-            _absorbed(2),
+            _absorbed(n_clusters),
             covariates=["x"],
         )
-        assert np.isfinite(res.group_time_effects[(2, 2)]["se"])
+        if flagged:
+            self._assert_flagged(res)
+            assert len(_variance_warnings(caught)) == 1
+        else:
+            assert np.isfinite(res.group_time_effects[(2, 2)]["se"])
+            assert not _variance_warnings(caught)
+
+    def test_ipw_unconditional_fallback_not_flagged(self):
+        # Two positive-weight rows per group and wave, and dummies that tell the
+        # rows apart: the pooled logit fails and pscore_fallback="unconditional"
+        # drops the covariates, so the comparison designs' leverage is
+        # irrelevant and the cell matches the fit without covariates.
+        rows = []
+        uid = 0
+        for t in (1, 2):
+            for g in (2, 0):
+                for j in range(2):
+                    d = [0] * 7
+                    if uid < 7:
+                        d[uid] = 1
+                    y = float(uid % 3) + (3.0 if g and t == 2 else 0.0) + 0.5 * j
+                    rows.append(
+                        dict(unit=uid, period=t, first_treat=g, w=1.0, y=y)
+                        | {f"d{i}": d[i] for i in range(7)}
+                    )
+                    uid += 1
+        rows.append(
+            dict(unit=uid, period=2, first_treat=0, w=0.0, y=9.0) | {f"d{i}": 1 for i in range(7)}
+        )
+        data = pd.DataFrame(rows)
+        design = SurveyDesign(weights="w")
+        kw = dict(outcome="y", unit="unit", time="period", first_treat="first_treat")
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = CallawaySantAnna(
+                panel=False, estimation_method="ipw", pscore_fallback="unconditional"
+            ).fit(data, covariates=[f"d{i}" for i in range(7)], survey_design=design, **kw)
+        assert any("Falling back to unconditional propensity" in str(w.message) for w in caught)
         assert not _variance_warnings(caught)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            plain = CallawaySantAnna(panel=False, estimation_method="ipw").fit(
+                data, survey_design=design, **kw
+            )
+        cell, ref = res.group_time_effects[(2, 2)], plain.group_time_effects[(2, 2)]
+        assert cell["effect"] == pytest.approx(ref["effect"], rel=1e-12)
+        assert np.isfinite(cell["se"]) and cell["se"] == pytest.approx(ref["se"], rel=1e-12)
 
     @pytest.mark.parametrize("design", ["certainty_psu", "certainty_no_psu", "census_fpc"])
     @pytest.mark.parametrize("zero_variance", [True, False])

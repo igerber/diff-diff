@@ -688,7 +688,9 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 UserWarning,
                 stacklevel=2,
             )
-            df = df[~df[unit].isin(drop_units)]
+            # take_rows also drops the categories of the units that left, so a
+            # categorical unit column adds no empty unit on pandas < 3.
+            df = _input_boundary.take_rows(df, ~df[unit].isin(drop_units).to_numpy(), unit)
 
         # Validate no negative doses among treated units
         treated_doses = df.loc[df[first_treat] > 0, dose]

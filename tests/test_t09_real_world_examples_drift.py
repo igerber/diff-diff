@@ -196,6 +196,25 @@ class TestCastleDoctrine:
         assert nyt.att == pytest.approx(0.4748, abs=5e-4)
         assert abs(nyt.att - nt.att) < 0.01  # "The two agree closely"
 
+    def test_single_state_cohorts_warn_understated(self, castle):
+        # "Two adoption cohorts are a single state each: 2005 and 2009"; their
+        # cells keep a finite SE, with a warning that it is understated.
+        cohorts = castle.drop_duplicates("state").groupby("first_treat").size()
+        assert sorted(cohorts[cohorts == 1].index) == [2005, 2009]
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = CallawaySantAnna(control_group="never_treated").fit(castle, **CASTLE_FIT)
+        msgs = [str(w.message) for w in caught if "is not in the standard error" in str(w.message)]
+        assert len(msgs) == 1 and "in 20 ATT(g,t) cell(s)" in msgs[0]
+        flagged = {g for (g, _t) in res.group_time_effects if g in (2005, 2009)}
+        assert flagged == {2005, 2009}
+        assert all(
+            np.isfinite(eff["se"])
+            for (g, _t), eff in res.group_time_effects.items()
+            if g in (2005, 2009)
+        )
+        assert_quotes_in_rendered(NB, ["the treated cohort has a single unit"], surface="output")
+
 
 class TestDivorcePanel:
     """Synthetic by design: exact, never skipped."""
@@ -217,6 +236,10 @@ class TestDivorcePanel:
         assert len(by_cohort) == 12 and 1968 not in set(by_cohort["label"])
         assert res.att == pytest.approx(0.1917, abs=5e-4)
         assert_quotes_in_rendered(NB, ["Cohorts with an estimate: 12"], surface="output")
+        # "seven of the remaining cohorts are a single state", 20 cells each
+        singles = sorted(g for g, n in cohorts.items() if n == 1 and g not in (0, 1968))
+        assert singles == [1969, 1974, 1977, 1978, 1984, 1985, 1987]
+        assert any("in 140 ATT(g,t) cell(s)" in str(w.message) for w in caught)
 
     def test_event_study_shape(self, divorce):
         with warnings.catch_warnings():
@@ -249,6 +272,9 @@ class TestNotebookSurface:
             "should not be read as the causal\neffect of the laws",
             "not proof of it",
             "**Simulated data.**",
+            "Two adoption cohorts are a\nsingle state each",
+            "seven of the remaining cohorts are a single state",
+            "the error\ncan go in either direction",
         ):
             assert needle in md, needle
         # the removed claims
