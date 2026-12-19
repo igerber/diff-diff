@@ -22,7 +22,20 @@ EfficientDiD re-baseline machinery (``tests/_recapture_v4_edid_oracles.py``):
   matches the stored one at the contract tolerance, and it then KEEPS the stored
   point estimates verbatim, so only ``se / t_stat / p_value / ci_lo / ci_hi`` change;
   it also refuses any infinite leaf, any change to the label sets, ``ref_labels``
-  or ``event_study_df``, and any change outside these four arms.
+  or ``event_study_df``, and any change outside the arms it was run on.
+
+Flags for a later, narrower re-baseline:
+
+* ``--arms NAME[,NAME]`` runs on a subset of the four arms (default: all four);
+  the "nothing else changed" guard still covers the arms left out.
+* ``--allow-df`` (``--write`` with ``--arms survey_zero_dose_drop_eventstudy``
+  only) lets that arm's ``event_study_df`` change: it is set to the fresh per-row
+  df, which must be finite, positive and the same on every non-reference row.
+  Used when ContinuousDiD started keeping zero-dose treated units in the survey
+  design (domain estimation), which changes that arm's survey df.
+* ``--record-key`` (default ``ContinuousDiD``; must be ``ContinuousDiD`` or start
+  with ``ContinuousDiD.``) names the ``provenance.rebaselines`` record the write
+  sets; every other record must be left exactly as stored.
 
 The analytic section is backend-independent, so one ``--write`` suffices; run
 ``--check`` under both backends afterwards::
@@ -95,18 +108,22 @@ def _surface(res: Any, arm: str, meta: Meta) -> Dict[str, Any]:
     return {"es": _rows(es_dict_from_container(es)), "overall": _overall(res)}
 
 
-def fresh_arms() -> Tuple[Dict[str, Dict[str, Any]], Meta]:
-    """Refit the four arms exactly as ``test_event_study_across_designs`` does."""
+def fresh_arms(arms: Tuple[str, ...] = ARMS) -> Tuple[Dict[str, Dict[str, Any]], Meta]:
+    """Refit the selected arms exactly as ``test_event_study_across_designs`` does."""
     out: Dict[str, Dict[str, Any]] = {}
     meta: Meta = {}
     arm = "survey_tsl_eventstudy"
-    data, _ = T._cont_survey_panel()
-    out[arm] = _surface(T._fit_cont(data, survey_design=T._cont_survey_design()), arm, meta)
+    if arm in arms:
+        data, _ = T._cont_survey_panel()
+        out[arm] = _surface(T._fit_cont(data, survey_design=T._cont_survey_design()), arm, meta)
     arm = "survey_zero_dose_drop_eventstudy"
-    data, _ = T._cont_survey_panel(zero_dose_treated=True)
-    out[arm] = _surface(T._fit_cont(data, survey_design=T._cont_survey_design()), arm, meta)
+    if arm in arms:
+        data, _ = T._cont_survey_panel(zero_dose_treated=True)
+        out[arm] = _surface(T._fit_cont(data, survey_design=T._cont_survey_design()), arm, meta)
     for tag, degenerate in (("healthy", None), ("dropped", "dropped")):
         arm = f"replicate_{tag}_eventstudy"
+        if arm not in arms:
+            continue
         data, rep = T._cont_survey_panel(replicate=True, degenerate=degenerate)
         out[arm] = _surface(
             T._fit_cont(data, survey_design=T._cont_survey_design(rep_cols=rep)), arm, meta
@@ -114,13 +131,31 @@ def fresh_arms() -> Tuple[Dict[str, Dict[str, Any]], Meta]:
     return out, meta
 
 
-def _metadata_drift(stored: Dict[str, Any], meta: Meta) -> List[str]:
-    """Fresh reference labels and event-study df against the stored fields."""
+def _fresh_scalar_df(arm: str, m: Dict[str, Any]) -> float:
+    """The single per-row df of an arm's fresh event study, or SystemExit."""
+    values = set(m["event_study_df"].values())
+    if len(values) != 1:
+        raise SystemExit(f"{arm}: non-reference rows disagree on df {sorted(values)}; refusing")
+    (value,) = values
+    if not (math.isfinite(value) and value > 0):
+        raise SystemExit(f"{arm}: fresh event-study df {value!r} is not finite and positive")
+    return value
+
+
+def _metadata_drift(
+    stored: Dict[str, Any], meta: Meta, allow_df_arms: frozenset = frozenset()
+) -> List[str]:
+    """Fresh reference labels and event-study df against the stored fields.
+
+    ``allow_df_arms`` skips the df comparison for those arms (``--allow-df``);
+    their reference labels are still checked."""
     bad: List[str] = []
     for arm, m in meta.items():
         want_ref = sorted(stored[arm].get("ref_labels") or [])
         if m["ref_labels"] != want_ref:
             bad.append(f"{arm}.ref_labels: stored {want_ref}, fresh {m['ref_labels']}")
+        if arm in allow_df_arms:
+            continue
         want_df = stored[arm].get("event_study_df")
         if want_df is not None:
             for label, got in sorted(m["event_study_df"].items()):
@@ -184,7 +219,32 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument(
         "--rebased-onto", default="", help="origin/main SHA the fix sits on (required with --write)"
     )
+    parser.add_argument(
+        "--arms", default=",".join(ARMS), help="comma-separated subset of the four arms"
+    )
+    parser.add_argument(
+        "--allow-df",
+        action="store_true",
+        help="--write only: let survey_zero_dose_drop_eventstudy's event_study_df change",
+    )
+    parser.add_argument(
+        "--record-key",
+        default="ContinuousDiD",
+        help="provenance.rebaselines key --write sets (ContinuousDiD or ContinuousDiD.*)",
+    )
     args = parser.parse_args(argv)
+    arms = tuple(a.strip() for a in args.arms.split(",") if a.strip())
+    unknown = [a for a in arms if a not in ARMS]
+    if unknown or not arms or len(set(arms)) != len(arms):
+        parser.error(f"--arms must name distinct arms from {list(ARMS)}; got {args.arms!r}")
+    allow_df_arms: frozenset = frozenset()
+    if args.allow_df:
+        if not args.write or arms != ("survey_zero_dose_drop_eventstudy",):
+            parser.error("--allow-df needs --write and --arms survey_zero_dose_drop_eventstudy")
+        allow_df_arms = frozenset(arms)
+    record_key = args.record_key
+    if record_key != "ContinuousDiD" and not record_key.startswith("ContinuousDiD."):
+        parser.error("--record-key must be ContinuousDiD or start with 'ContinuousDiD.'")
     if args.write:
         missing = [
             flag
@@ -196,7 +256,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             if not value.strip()
         ]
         if missing:
-            # --write replaces provenance.rebaselines.ContinuousDiD whole; refuse
+            # --write replaces provenance.rebaselines[record_key] whole; refuse
             # rather than blank the recorded rationale.
             parser.error("--write needs " + ", ".join(missing) + " (recorded in provenance)")
 
@@ -208,18 +268,18 @@ def main(argv: Optional[List[str]] = None) -> int:
     before = copy.deepcopy(fixture)
 
     stored_all = fixture["analytic"]["ContinuousDiD"]
-    missing = [a for a in ARMS if a not in stored_all]
+    missing = [a for a in arms if a not in stored_all]
     if missing:
         raise SystemExit(f"fixture has no ContinuousDiD arm(s) {missing}")
-    stored = {a: stored_all[a] for a in ARMS}
-    fresh, meta = fresh_arms()
+    stored = {a: stored_all[a] for a in arms}
+    fresh, meta = fresh_arms(arms)
 
     infinite = _infinite_leaves(stored, fresh)
-    drift = _metadata_drift(stored, meta)
+    drift = _metadata_drift(stored, meta, allow_df_arms)
     failures, shifts = compare(stored, fresh, boot=False, label="analytic.ContinuousDiD")
     moves = movement(stored, fresh)
     print("analytic.ContinuousDiD")
-    for arm in ARMS:
+    for arm in arms:
         d_att, d_se = moves[arm]
         print(
             f"  {arm:<34} max leaf shift {shifts[arm]:.3e} | point estimate moved "
@@ -233,7 +293,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         if problems:
             print(f"{len(problems)} leaf mismatch(es) at the contract tolerances")
             return 1
-        print("OK: every leaf of the four arms matches the fixture at the contract tolerances")
+        print(f"OK: every leaf of {list(arms)} matches the fixture at the contract tolerances")
         return 0
 
     # --write
@@ -251,15 +311,27 @@ def main(argv: Optional[List[str]] = None) -> int:
         )
     _keep_stored_points(stored, fresh)
     splice(stored, fresh, label="analytic.ContinuousDiD")
+    df_moves: Dict[str, Dict[str, Any]] = {}
+    for arm in sorted(allow_df_arms):
+        new_df = _fresh_scalar_df(arm, meta[arm])
+        old_df = stored_all[arm].get("event_study_df")
+        # Keep the stored field's numeric type (the fixture records df as a float).
+        stored_all[arm]["event_study_df"] = (
+            int(new_df) if isinstance(old_df, int) and float(new_df).is_integer() else float(new_df)
+        )
+        df_moves[arm] = {"before": old_df, "after": stored_all[arm]["event_study_df"]}
 
-    # Only se / t_stat / p_value / ci_lo / ci_hi of the four arms may differ.
+    # Only se / t_stat / p_value / ci_lo / ci_hi of the selected arms may differ
+    # (and event_study_df of an --allow-df arm).
     allowed = {"se", "t_stat", "p_value", "ci_lo", "ci_hi"}
-    for arm in ARMS:
+    for arm in arms:
         old_arm, new_arm = before["analytic"]["ContinuousDiD"][arm], stored_all[arm]
         if set(old_arm) != set(new_arm):
             raise SystemExit(f"{arm}: key set changed; refusing to write")
         for key in old_arm:
             if key in ("es", "overall"):
+                continue
+            if key == "event_study_df" and arm in allow_df_arms:
                 continue
             if old_arm[key] != new_arm[key]:
                 raise SystemExit(f"{arm}.{key} changed; refusing to write")
@@ -276,13 +348,13 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     def _strip(doc: Dict[str, Any]) -> Dict[str, Any]:
         d = copy.deepcopy(doc)
-        for arm in ARMS:
+        for arm in arms:
             d["analytic"]["ContinuousDiD"].pop(arm)
         d.pop("provenance")
         return d
 
     if _strip(fixture) != _strip(before):
-        raise SystemExit("something outside the four arms changed; refusing to write")
+        raise SystemExit(f"something outside {list(arms)} changed; refusing to write")
 
     import pandas
     import scipy
@@ -290,31 +362,35 @@ def main(argv: Optional[List[str]] = None) -> int:
     import diff_diff
 
     rebase = fixture["provenance"].setdefault("rebaselines", {})
-    rebase["ContinuousDiD"] = {
+    record: Dict[str, Any] = {
         "script": "tests/_recapture_v4_cdid_oracles.py",
         "reason": args.reason,
         "pre_fix_check": args.pre_fix_check,
         "rebased_onto": args.rebased_onto,
-        "fix_commit": "the squashed commit of the PR that adds this script",
+        "fix_commit": "the squashed commit of the PR that writes this record",
         "diff_diff_version": diff_diff.__version__,
         "numpy": np.__version__,
         "scipy": scipy.__version__,
         "pandas": pandas.__version__,
         "platform": platform.platform(),
-        "analytic_arms": list(ARMS),
+        "analytic_arms": list(arms),
         "leaves_rewritten": sorted(allowed),
     }
+    if df_moves:
+        record["event_study_df"] = df_moves
+    rebase[record_key] = record
     for key, value in before["provenance"].items():
         if key != "rebaselines" and fixture["provenance"].get(key) != value:
             raise SystemExit(f"provenance.{key} changed; refusing to write")
-    if {k: v for k, v in rebase.items() if k != "ContinuousDiD"} != before["provenance"].get(
-        "rebaselines", {}
-    ):
-        raise SystemExit("another estimator's re-baseline record changed; refusing to write")
+    stored_rebase = before["provenance"].get("rebaselines", {})
+    others_now = {k: v for k, v in rebase.items() if k != record_key}
+    others_before = {k: v for k, v in stored_rebase.items() if k != record_key}
+    if others_now != others_before:
+        raise SystemExit("another re-baseline record changed; refusing to write")
 
     with open(FIXTURE, "w") as fh:
         fh.write(dump_fixture(fixture))
-    print(f"wrote {FIXTURE} (four ContinuousDiD analytic arms, inference leaves only)")
+    print(f"wrote {FIXTURE} ({list(arms)}, inference leaves only)")
     return 0
 
 

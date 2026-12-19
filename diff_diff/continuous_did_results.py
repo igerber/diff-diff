@@ -689,6 +689,9 @@ class ContinuousDiDResults(BaseResults, AggregationMixin):
                 unit_first_panel_row=bk["unit_first_panel_row"],
                 resolved_survey=bk["resolved_survey"],
                 survey_df=bk["survey_df"],
+                # .get: kits pickled before the key existed collapse at
+                # unit_first_panel_row, matching the design they stored.
+                design_unit_rows=bk.get("design_unit_rows"),
             )
         # else: fit-faithful empty-post_gt quirk - the fit-time surface
         # also leaves ES rows at NaN inference when no post-treatment

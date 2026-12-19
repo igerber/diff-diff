@@ -1937,3 +1937,506 @@ class TestSurveyAnalyticalSE:
             v = _design_var(psi) if rep is None else _jk1_var(psi, rep, w)
             np.testing.assert_allclose(es.att[i], att, rtol=self.RTOL)
             np.testing.assert_allclose(es.se[i], np.sqrt(v), rtol=self.RTOL)
+
+
+# =============================================================================
+# Zero-dose treated units under a survey design: domain estimation
+# =============================================================================
+#
+# ContinuousDiD drops treated units with zero dose (R convention). Under a
+# survey design those units stay in the VARIANCE design with zero weight and
+# zero influence (REGISTRY ContinuousDiD Note #13, *Subpopulation Analysis*):
+# strata, PSU count, centering, FPC and df come from the full design. The
+# oracles below pad the once-weighted 2x2 IF with zeros at the dropped units
+# and take the design variance over the full design.
+
+
+def _zd_panel(units, n_periods=2, first_treat=2, seed=0):
+    """Panel from per-unit specs.
+
+    ``units``: list of dicts with ``role`` ("drop" = zero-dose treated,
+    "treat" = dose 1, "ctrl" = never treated), ``w`` and any design columns
+    (``strata``, ``psu``, ``fpc``, replicate columns). Two-period panels take
+    ``dy`` (Y2 - Y1); longer panels draw outcomes from ``seed``. Units appear
+    in list order, so the first spec is first in the data and in unit order.
+    Returns (data, Y matrix units x periods).
+    """
+    rng = np.random.default_rng(seed)
+    rows = []
+    Y = np.zeros((len(units), n_periods))
+    for u, spec in enumerate(units):
+        if n_periods == 2 and "dy" in spec:
+            Y[u] = [10.0 + u, 10.0 + u + spec["dy"]]
+        else:
+            a = rng.normal()
+            for t in range(n_periods):
+                eff = 1.0 + 0.5 * (t + 1 - first_treat) if spec["role"] == "treat" else 0.0
+                eff = eff if t + 1 >= first_treat else 0.0
+                Y[u, t] = a + 0.3 * (t + 1) + eff + rng.normal()
+        extra = {k: v for k, v in spec.items() if k not in ("role", "dy")}
+        for t in range(n_periods):
+            rows.append(
+                dict(
+                    unit=u,
+                    period=t + 1,
+                    outcome=Y[u, t],
+                    first_treat=0 if spec["role"] == "ctrl" else first_treat,
+                    dose=1.0 if spec["role"] == "treat" else 0.0,
+                    **extra,
+                )
+            )
+    return pd.DataFrame(rows), Y
+
+
+def _zd_fit(data, survey_design, **est_kw):
+    """Fit, asserting the zero-dose drop warning fires (other warnings pass)."""
+    est_kw.setdefault("treatment_type", "discrete")
+    with pytest.warns(UserWarning, match="zero dose"):
+        return ContinuousDiD(**est_kw).fit(
+            data,
+            outcome="outcome",
+            unit="unit",
+            time="period",
+            first_treat="first_treat",
+            dose="dose",
+            survey_design=survey_design,
+        )
+
+
+def _zd_padded_if(units, dy):
+    """Once-weighted 2x2 IF on the retained units, zero at the dropped ones."""
+    roles = np.array([s["role"] for s in units])
+    w = np.array([s["w"] for s in units], dtype=float)
+    kept = roles != "drop"
+    psi_k, att = _once_weighted_2x2_if(dy[kept], w[kept], roles[kept] == "treat")
+    psi = np.zeros(len(units))
+    psi[kept] = psi_k
+    return psi, att, kept
+
+
+def _zd_col(units, key):
+    return np.array([s[key] for s in units])
+
+
+def _jk1_var_valid(psi, rep_w, full_w):
+    """JK1 on the IF as ``compute_replicate_if_variance`` forms it: a column with
+    no positive weight is invalid; centre on the mean of the valid replicate
+    estimates; factor (R-1)/R over the ORIGINAL column count R."""
+    R = rep_w.shape[1]
+    ratio = np.divide(rep_w, full_w[:, None], out=np.zeros_like(rep_w), where=full_w[:, None] > 0)
+    theta = (ratio * psi[:, None]).sum(axis=0)
+    valid = (rep_w > 0).any(axis=0)
+    t = theta[valid]
+    return (R - 1) / R * np.sum((t - t.mean()) ** 2)
+
+
+def _nan_rows(curve):
+    """Per-grid-point inference dicts of a DoseResponseCurve (t, p from to_dataframe)."""
+    frame = curve.to_dataframe()
+    return [
+        {
+            "se": r.se,
+            "t_stat": r.t_stat,
+            "p_value": r.p_value,
+            "conf_int": (r.conf_int_lower, r.conf_int_upper),
+        }
+        for r in frame.itertuples()
+    ]
+
+
+def _es_rows(es):
+    return [
+        {
+            "se": es.se[i],
+            "t_stat": es.t_stat[i],
+            "p_value": es.p_value[i],
+            "conf_int": (es.conf_int_lower[i], es.conf_int_upper[i]),
+        }
+        for i in range(len(es.event_time))
+        if not bool(es.is_reference[i])
+    ]
+
+
+def _census_units():
+    # Unit 0 is the zero-dose treated unit; one stratum, five one-unit PSUs,
+    # fpc=5: the full design is a census.
+    roles_dy = [("drop", 1.0), ("treat", 4.0), ("treat", 6.0), ("ctrl", 0.0), ("ctrl", 2.0)]
+    return [
+        dict(role=r, dy=dy, w=1.0, strata=0, psu=u, fpc=5.0) for u, (r, dy) in enumerate(roles_dy)
+    ]
+
+
+def _three_strata_units(n_periods=2):
+    """Strata A (0) and B (1) hold the retained units in one-unit PSUs; the
+    zero-dose unit 0 sits alone in a PSU of A; stratum C (2) holds only
+    zero-dose units (two PSUs). Non-census FPC."""
+    fpc = {0: 50.0, 1: 40.0, 2: 30.0}
+    units = [dict(role="drop", w=100.0, strata=0)]
+    for k in range(14):
+        role = "treat" if k < 8 else "ctrl"
+        units.append(dict(role=role, w=1.0 + (k % 3), strata=k % 2))
+    units += [dict(role="drop", w=2.0, strata=2), dict(role="drop", w=3.0, strata=2)]
+    rng = np.random.default_rng(7)
+    for u, s in enumerate(units):
+        s["psu"] = u
+        s["fpc"] = fpc[s["strata"]]
+        if n_periods == 2:
+            s["dy"] = float(rng.normal()) + (2.0 if s["role"] == "treat" else 0.0)
+    return units
+
+
+class TestZeroDoseSurveyDomain:
+    """Zero-dose treated units stay in the variance design at zero weight."""
+
+    RTOL = 1e-10
+
+    def _sd(self, **kw):
+        from diff_diff import SurveyDesign
+
+        return SurveyDesign(**kw)
+
+    def test_census_tsl_analytic(self):
+        from tests.conftest import assert_nan_inference
+
+        units = _census_units()
+        data, _ = _zd_panel(units)
+        res = _zd_fit(data, self._sd(weights="w", strata="strata", psu="psu", fpc="fpc"))
+        assert res.att == pytest.approx(4.0)
+        for f in (
+            dict(se=res.se, t_stat=res.t_stat, p_value=res.p_value, conf_int=res.conf_int),
+            dict(
+                se=res.overall_acrt_se,
+                t_stat=res.overall_acrt_t_stat,
+                p_value=res.overall_acrt_p_value,
+                conf_int=res.overall_acrt_conf_int,
+            ),
+            *_nan_rows(res.dose_response_att),
+            *_nan_rows(res.dose_response_acrt),
+        ):
+            assert f["se"] == 0.0
+            assert_nan_inference(f)
+        assert res.survey_metadata.n_psu == 5
+        assert res.survey_metadata.df_survey == 4
+        assert res.dose_response_att.df_survey == 4
+        es = res.aggregate("event_study")
+        assert es.df_survey == 4
+        rows = _es_rows(es)
+        assert rows
+        for f in rows:
+            assert f["se"] == 0.0
+            assert_nan_inference(f)
+        # EventStudyResults masks the per-row df where p is NaN.
+        assert np.all(np.isnan(np.asarray(es.df, dtype=float)[~np.asarray(es.is_reference)]))
+
+    def test_three_strata_empty_domain_stratum(self):
+        units = _three_strata_units()
+        data, _ = _zd_panel(units)
+        res = _zd_fit(data, self._sd(weights="w", strata="strata", psu="psu", fpc="fpc"))
+        psi, att, _ = _zd_padded_if(units, _zd_col(units, "dy").astype(float))
+        v = _design_var(psi, _zd_col(units, "strata"), _zd_col(units, "psu"), _zd_col(units, "fpc"))
+        np.testing.assert_allclose(res.att, att, rtol=self.RTOL)
+        np.testing.assert_allclose(res.se, np.sqrt(v), rtol=self.RTOL)
+        # An empty-domain stratum is kept (REGISTRY *Subpopulation Analysis*).
+        assert res.survey_metadata.n_strata == 3
+        assert res.survey_metadata.n_psu == 17
+        assert res.survey_metadata.df_survey == 17 - 3
+
+    def test_three_strata_event_study(self):
+        units = _three_strata_units(n_periods=4)
+        data, Y = _zd_panel(units, n_periods=4, first_treat=3, seed=11)
+        res = _zd_fit(
+            data,
+            self._sd(weights="w", strata="strata", psu="psu", fpc="fpc"),
+            base_period="universal",
+        )
+        es = res.aggregate("event_study")
+        labels = [int(e) for e in es.event_time]
+        checked = 0
+        for i, e in enumerate(labels):
+            if bool(es.is_reference[i]):
+                continue
+            # Universal base: the 2x2 compares Y_{3+e} with Y_2 (column 1).
+            psi, att, _ = _zd_padded_if(units, Y[:, 2 + e] - Y[:, 1])
+            v = _design_var(
+                psi, _zd_col(units, "strata"), _zd_col(units, "psu"), _zd_col(units, "fpc")
+            )
+            np.testing.assert_allclose(es.att[i], att, rtol=self.RTOL)
+            np.testing.assert_allclose(es.se[i], np.sqrt(v), rtol=self.RTOL)
+            if e != -1:  # e = -1 is the universal base itself (effect and SE 0)
+                assert es.df[i] == 14
+                checked += 1
+        assert checked >= 3
+
+    def test_weights_only(self):
+        units = _three_strata_units()
+        data, _ = _zd_panel(units)
+        res = _zd_fit(data, self._sd(weights="w"))
+        psi, _, _ = _zd_padded_if(units, _zd_col(units, "dy").astype(float))
+        # Implicit one-unit PSUs: n/(n-1) uses the full n, dropped units included.
+        np.testing.assert_allclose(res.se, np.sqrt(_design_var(psi)), rtol=self.RTOL)
+        assert res.survey_metadata.df_survey == len(units) - 1
+
+    def _jk1_units(self, n_periods=2):
+        units = _three_strata_units(n_periods)
+        w = _zd_col(units, "w").astype(float)
+        groups = np.arange(len(units)) // 3
+        cols = _jk1_columns(w, groups)
+        # One extra column positive only on the zero-dose unit 0: it carries no
+        # retained unit, so it is an invalid replicate for the retained units.
+        extra = np.zeros(len(units))
+        extra[0] = w[0]
+        cols = np.column_stack([cols, extra])
+        names = [f"rep{r}" for r in range(cols.shape[1])]
+        for u, s in enumerate(units):
+            for r, name in enumerate(names):
+                s[name] = cols[u, r]
+        return units, cols, names
+
+    def test_jk1_matches_predropped_fit_bit_for_bit(self):
+        units, cols, names = self._jk1_units()
+        data, _ = _zd_panel(units)
+        sd = self._sd(weights="w", replicate_weights=names, replicate_method="JK1")
+        res = _zd_fit(data, sd)
+        psi, _, kept = _zd_padded_if(units, _zd_col(units, "dy").astype(float))
+        w = _zd_col(units, "w").astype(float)
+        np.testing.assert_allclose(
+            res.se, np.sqrt(_jk1_var_valid(psi[kept], cols[kept], w[kept])), rtol=self.RTOL
+        )
+        pre = data[data["unit"].isin(np.flatnonzero(kept))]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            ref = ContinuousDiD(treatment_type="discrete").fit(
+                pre, "outcome", "unit", "period", "first_treat", "dose", survey_design=sd
+            )
+        assert res.se == ref.se
+        assert res.overall_acrt_se == ref.overall_acrt_se
+        assert res.survey_metadata.df_survey == ref.survey_metadata.df_survey
+
+    def test_jk1_event_study_matches_predropped_fit(self):
+        units, _, names = self._jk1_units(n_periods=4)
+        data, _ = _zd_panel(units, n_periods=4, first_treat=3, seed=12)
+        sd = self._sd(weights="w", replicate_weights=names, replicate_method="JK1")
+        res = _zd_fit(data, sd, base_period="universal")
+        kept_units = [u for u, s in enumerate(units) if s["role"] != "drop"]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            ref = ContinuousDiD(treatment_type="discrete", base_period="universal").fit(
+                data[data["unit"].isin(kept_units)],
+                "outcome",
+                "unit",
+                "period",
+                "first_treat",
+                "dose",
+                survey_design=sd,
+            )
+        es, es_ref = res.aggregate("event_study"), ref.aggregate("event_study")
+        np.testing.assert_array_equal(es.se, es_ref.se)
+        np.testing.assert_array_equal(
+            np.asarray(es.df, dtype=float), np.asarray(es_ref.df, dtype=float)
+        )
+        assert np.isfinite(es.se[~np.asarray(es.is_reference)]).all()
+
+    def test_fpc_refusal_implicit_psus(self):
+        roles = ["drop", "treat", "treat", "ctrl", "ctrl"]
+        units = [dict(role=r, dy=float(u), w=1.0, fpc=4.0) for u, r in enumerate(roles)]
+        data, _ = _zd_panel(units)
+        sd = self._sd(weights="w", fpc="fpc")
+        with pytest.raises(ValueError, match="FPC"):
+            _zd_fit(data, sd)
+        with pytest.raises(ValueError, match="FPC"):
+            _zd_fit(data, sd, n_bootstrap=19, seed=0)
+        data["fpc"] = 5.0
+        res = _zd_fit(data, sd)
+        assert np.isfinite(res.se)
+
+    def test_fpc_refusal_implicit_psus_stratified(self):
+        # Stratum 0's FPC (2) counts only its retained units; the dropped unit
+        # makes three sampled units there.
+        spec = [("drop", 0), ("treat", 0), ("treat", 1), ("ctrl", 0), ("ctrl", 1), ("treat", 1)]
+        spec += [("ctrl", 1)]
+        units = [
+            dict(role=r, dy=float(u % 4), w=1.0, strata=h, fpc=2.0 if h == 0 else 10.0)
+            for u, (r, h) in enumerate(spec)
+        ]
+        data, _ = _zd_panel(units)
+        with pytest.raises(ValueError, match="FPC"):
+            _zd_fit(data, self._sd(weights="w", strata="strata", fpc="fpc"))
+
+    def test_control_side_census_rule(self):
+        # Stratum 0: PSU 100 holds both controls, PSU 101 only the zero-dose
+        # unit, fpc=2 (census). Stratum 1: three treated one-unit PSUs, fpc=100.
+        units = [
+            dict(role="drop", dy=0.5, w=1.0, strata=0, psu=101, fpc=2.0),
+            dict(role="treat", dy=3.0, w=1.0, strata=1, psu=1, fpc=100.0),
+            dict(role="treat", dy=5.0, w=2.0, strata=1, psu=2, fpc=100.0),
+            dict(role="treat", dy=4.5, w=1.0, strata=1, psu=3, fpc=100.0),
+            dict(role="ctrl", dy=0.0, w=1.0, strata=0, psu=100, fpc=2.0),
+            dict(role="ctrl", dy=1.0, w=1.5, strata=0, psu=100, fpc=2.0),
+        ]
+        data, _ = _zd_panel(units)
+        res = _zd_fit(data, self._sd(weights="w", strata="strata", psu="psu", fpc="fpc"))
+        psi, _, _ = _zd_padded_if(units, _zd_col(units, "dy").astype(float))
+        v = _design_var(psi, _zd_col(units, "strata"), _zd_col(units, "psu"), _zd_col(units, "fpc"))
+        assert np.isfinite(res.se) and res.se > 0
+        assert np.isfinite(res.p_value)
+        np.testing.assert_allclose(res.se, np.sqrt(v), rtol=self.RTOL)
+
+    def test_bootstrap_census_gives_nan(self, ci_params):
+        from tests.conftest import assert_nan_inference
+
+        data, _ = _zd_panel(_census_units())
+        sd = self._sd(weights="w", strata="strata", psu="psu", fpc="fpc")
+        with pytest.warns(RuntimeWarning):
+            res = _zd_fit(data, sd, n_bootstrap=ci_params.bootstrap(99), seed=3)
+        assert np.isnan(res.se)
+        for f in (
+            dict(se=res.se, t_stat=res.t_stat, p_value=res.p_value, conf_int=res.conf_int),
+            dict(
+                se=res.overall_acrt_se,
+                t_stat=res.overall_acrt_t_stat,
+                p_value=res.overall_acrt_p_value,
+                conf_int=res.overall_acrt_conf_int,
+            ),
+            *_nan_rows(res.dose_response_att),
+            *_nan_rows(res.dose_response_acrt),
+            *_es_rows(res.aggregate("event_study")),
+        ):
+            assert_nan_inference(f)
+
+    def test_bootstrap_census_lonely_psu_scope(self, ci_params):
+        # A census with one four-PSU stratum and two singleton strata, one of
+        # them holding only the zero-dose unit. "certainty" zeroes every
+        # multiplier (NaN inference); "adjust" pools the singletons without
+        # FPC scaling (documented survey-bootstrap convention), so inference
+        # stays finite.
+        units = [dict(role="drop", dy=1.0, w=1.0, strata=2, psu=0, fpc=1.0)]
+        for psu, (role, dy) in enumerate(
+            [("treat", 4.0), ("treat", 6.0), ("ctrl", 0.0), ("ctrl", 2.0)], start=1
+        ):
+            units.append(dict(role=role, dy=dy, w=1.0, strata=0, psu=psu, fpc=4.0))
+        units.append(dict(role="ctrl", dy=3.0, w=1.0, strata=1, psu=5, fpc=1.0))
+        data, _ = _zd_panel(units)
+        n_boot = ci_params.bootstrap(99)
+
+        def fit(lonely):
+            sd = self._sd(weights="w", strata="strata", psu="psu", fpc="fpc", lonely_psu=lonely)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)
+                return _zd_fit(data, sd, n_bootstrap=n_boot, seed=5)
+
+        assert np.isnan(fit("certainty").se)
+        adjusted = fit("adjust")
+        assert np.isfinite(adjusted.se) and adjusted.se > 0
+
+        # "adjust" gives NaN when the draws are constant: a lone singleton
+        # stratum (documented zero-variance fallback), or pooled singleton
+        # strata that hold only zero-influence (dropped) units.
+        lone = [u for u in units if u["strata"] != 1]
+        data, _ = _zd_panel(lone)
+        res = fit("adjust")
+        assert np.isnan(res.se)
+        assert all(np.isnan(f["se"]) for f in _es_rows(res.aggregate("event_study")))
+        zero_only = lone + [dict(role="drop", dy=2.0, w=1.0, strata=3, psu=6, fpc=1.0)]
+        data, _ = _zd_panel(zero_only)
+        res = fit("adjust")
+        assert np.isnan(res.se)
+        assert all(np.isnan(f["se"]) for f in _es_rows(res.aggregate("event_study")))
+
+        # Varying draws do not by themselves give finite inference: with the
+        # sole control in an adjusted singleton stratum, the cell
+        # control-variance rule (Deviation #11) warns and withholds it.
+        sole_control = [
+            dict(role="drop", dy=1.0, w=1.0, strata=0, psu=0, fpc=3.0),
+            dict(role="treat", dy=4.0, w=1.0, strata=0, psu=1, fpc=3.0),
+            dict(role="treat", dy=6.0, w=1.0, strata=0, psu=2, fpc=3.0),
+            dict(role="treat", dy=8.0, w=1.0, strata=1, psu=3, fpc=1.0),
+            dict(role="ctrl", dy=0.0, w=1.0, strata=2, psu=4, fpc=1.0),
+        ]
+        data, _ = _zd_panel(sole_control)
+        sd = self._sd(weights="w", strata="strata", psu="psu", fpc="fpc", lonely_psu="adjust")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            with pytest.warns(UserWarning, match="control-side variance is not identified"):
+                res = _zd_fit(data, sd, n_bootstrap=n_boot, seed=5)
+        assert res.att == pytest.approx(6.0)
+        assert np.isnan(res.se) and np.isnan(res.overall_acrt_se)
+
+    def test_bootstrap_psu_mapping(self, ci_params):
+        from diff_diff.bootstrap_utils import (
+            compute_effect_bootstrap_stats,
+            generate_survey_multiplier_weights_batch,
+        )
+
+        # Two strata of one-unit PSUs; zero-dose units 0 (first) and 7.
+        roles = ["drop", "treat", "ctrl", "treat", "ctrl", "treat", "ctrl", "drop"]
+        roles += ["treat", "ctrl", "treat", "ctrl"]
+        rng = np.random.default_rng(21)
+        units = [
+            dict(
+                role=r,
+                dy=float(rng.normal()) + (1.5 if r == "treat" else 0.0),
+                w=1.0 + (u % 3) * 0.5,
+                strata=u % 2,
+                psu=u,
+            )
+            for u, r in enumerate(roles)
+        ]
+        data, _ = _zd_panel(units)
+        sd = self._sd(weights="w", strata="strata", psu="psu")
+        n_boot = ci_params.bootstrap(199, min_n=199)
+        seed = 5
+        res = _zd_fit(data, sd, n_bootstrap=n_boot, seed=seed)
+
+        # Reference: the same multiplier draws over the FULL unit-level design
+        # (resolved in data order, so PSU codes match the fit's), mapped to the
+        # retained units by their PSU, applied to the once-weighted IF.
+        unit_frame = data[data["period"] == 1].reset_index(drop=True)
+        resolved_u = sd.resolve(unit_frame)
+        mult, psu_ids = generate_survey_multiplier_weights_batch(
+            n_boot, resolved_u, "rademacher", np.random.default_rng(seed)
+        )
+        psi, att, kept = _zd_padded_if(units, _zd_col(units, "dy").astype(float))
+        col_of = {int(p): c for c, p in enumerate(psu_ids)}
+        cols = np.array([col_of[int(resolved_u.psu[i])] for i in np.flatnonzero(kept)])
+        draws = att + mult[:, cols] @ psi[kept]
+        se_ref = compute_effect_bootstrap_stats(att, draws, alpha=0.05)[0]
+        np.testing.assert_allclose(res.se, se_ref, rtol=self.RTOL)
+
+    def test_metadata_split(self):
+        units = _three_strata_units()
+        data, _ = _zd_panel(units)
+        res = _zd_fit(data, self._sd(weights="w", strata="strata", psu="psu", fpc="fpc"))
+        kept_w = np.array([s["w"] for s in units if s["role"] != "drop"])
+        meta = res.survey_metadata
+        np.testing.assert_allclose(meta.sum_weights, kept_w.sum(), rtol=self.RTOL)
+        assert tuple(meta.weight_range) == pytest.approx((kept_w.min(), kept_w.max()))
+        assert meta.n_psu == len(units)
+
+    def test_legacy_kit_without_design_rows(self):
+        from diff_diff.survey import _resolve_survey_for_fit
+
+        units = _three_strata_units()
+        data, _ = _zd_panel(units)
+        sd = self._sd(weights="w")
+        res = _zd_fit(data, sd)
+        kept_units = [u for u, s in enumerate(units) if s["role"] != "drop"]
+        pre = data[data["unit"].isin(kept_units)]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            ref = ContinuousDiD(treatment_type="discrete").fit(
+                pre, "outcome", "unit", "period", "first_treat", "dose", survey_design=sd
+            )
+            kept_resolved = _resolve_survey_for_fit(sd, pre, "analytical")[0]
+        # A kit pickled before ``design_unit_rows`` existed stored the design
+        # resolved on the retained rows, and that design's df / metadata.
+        bk = res._aggregation_kit.bookkeeping
+        assert "design_unit_rows" in bk
+        bk.pop("design_unit_rows")
+        bk["resolved_survey"] = kept_resolved
+        bk["survey_df"] = ref._aggregation_kit.bookkeeping["survey_df"]
+        bk["survey_metadata"] = ref._aggregation_kit.bookkeeping["survey_metadata"]
+        es, es_ref = res.aggregate("event_study"), ref.aggregate("event_study")
+        np.testing.assert_allclose(es.se, es_ref.se, rtol=self.RTOL)
+        np.testing.assert_array_equal(
+            np.asarray(es.df, dtype=float), np.asarray(es_ref.df, dtype=float)
+        )
