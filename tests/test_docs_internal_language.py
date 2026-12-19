@@ -17,8 +17,9 @@ The AI-agent guides (``diff_diff/guides/*.txt``, bundled in the wheel and
 published on the docs site; the repo-root ``llms.txt``) and ``README.md`` are
 scanned too, with ``GUIDE_EXTRA_PATTERNS`` added. They keep one upgrade-note
 form, "`X` was removed in 4.0 - use `Y`" (``UPGRADE_NOTE``), because agents
-trained on 3.x code otherwise call removed names; any other removal wording
-still fires.
+trained on 3.x code otherwise call removed names. The scan catches the known
+removal and release wordings (a heuristic, not a grammar check; see the guard
+decision in ``DEFERRED.md``), and review covers the rest.
 """
 
 from __future__ import annotations
