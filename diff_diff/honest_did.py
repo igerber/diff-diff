@@ -26,9 +26,13 @@ import pandas as pd
 from scipy import optimize
 
 from diff_diff._base import BaseEstimator
+from diff_diff._treated_support import SUPPORT_ATTR, UNITS_PER_PRE_PERIOD, too_few_for
 from diff_diff.aggregation import resolve_inference_df
 from diff_diff.results_base import Diagnostic, _coverage_pct, _validate_vcov_subblock
 from diff_diff.utils import _get_critical_value
+
+#: Opening words of the small-sample warning for smoothness intervals at M = 0.
+_SMALL_SMOOTHNESS = "HonestDiD smoothness interval at M=0: only"
 
 # =============================================================================
 # Delta Restriction Classes
@@ -2960,6 +2964,9 @@ class HonestDiD(BaseEstimator):
         - smoothness: Max second difference
         - relative_magnitude: Scaling factor for max pre-period first difference
         Default is 1.0 for relative_magnitude, 0.0 for smoothness.
+        At ``M = 0`` the smoothness interval excludes zero too often on small
+        samples: ``fit`` warns when fewer than 10 treated (or comparison)
+        units or clusters per pre-period stand behind a coefficient.
     alpha : float
         Significance level for confidence intervals.
     l_vec : array-like or None
@@ -3129,6 +3136,23 @@ class HonestDiD(BaseEstimator):
 
         # Compute bounds based on method
         if self.method == "smoothness":
+            if M == 0:
+                used = list(pre_periods) + [e for e, w in zip(post_periods, l_vec) if w != 0]
+                support = getattr(results, SUPPORT_ATTR, None)
+                few = too_few_for(support, used, num_pre)
+                if few is not None and support is not None:
+                    warnings.warn(
+                        f"{_SMALL_SMOOTHNESS} {few} treated or comparison {support.kind} "
+                        f"stand behind one of the event-study coefficients, for {num_pre} "
+                        f"pre-period(s) (at least {UNITS_PER_PRE_PERIOD} per pre-period are "
+                        f"advised). The weights that remove a linear trend are then estimated "
+                        f"too imprecisely, and the interval excludes zero too often when there "
+                        f"is no effect: 10% to 47% of the time with 5 to 10 treated units in "
+                        f"the library's simulations, at a nominal 5%. Use fewer pre-periods, "
+                        f"or method='relative_magnitude'.",
+                        UserWarning,
+                        stacklevel=2,
+                    )
             lb, ub, ci_lb, ci_ub = self._compute_smoothness_bounds(
                 beta_pre,
                 beta_post,
@@ -3445,7 +3469,10 @@ class HonestDiD(BaseEstimator):
         breakdown_M = self._find_breakdown(results, M_values, ci_list)
 
         # Get original estimate info
-        first_result = self.fit(results, M=0)
+        with warnings.catch_warnings():
+            # Read for the estimate only; a grid that holds M=0 has warned above.
+            warnings.filterwarnings("ignore", message=_SMALL_SMOOTHNESS, category=UserWarning)
+            first_result = self.fit(results, M=0)
 
         return SensitivityResults(
             M_values=M_values,
@@ -3653,7 +3680,8 @@ class HonestDiD(BaseEstimator):
                         continue
                     ci_lb[position] = fitted.ci_lb
                     ci_ub[position] = fitted.ci_ub
-            captured.extend(caught)
+            # The draws' own rejection rate, counted below, replaces this warning.
+            captured.extend(w for w in caught if not str(w.message).startswith(_SMALL_SMOOTHNESS))
             row = _score_planned_intervals(
                 ci_lb, ci_ub, n_lost, self.alpha, float(power), effect_size, window=window
             )

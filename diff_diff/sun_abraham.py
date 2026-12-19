@@ -33,6 +33,7 @@ from diff_diff._deprecation import (
     LEGACY_OVERALL_QUINTET,
     migrate_renamed_state_keys,
 )
+from diff_diff._treated_support import SUPPORT_ATTR, support_from_rows
 from diff_diff.bootstrap_utils import compute_effect_bootstrap_stats
 
 if TYPE_CHECKING:
@@ -2013,6 +2014,28 @@ class SunAbraham(BaseEstimator):
             df_convention=self.df_convention,
             inference_df=_overall_df_final,
             n_clusters=_sa_n_clusters,
+        )
+        _cells = [cell for cell in coef_index_map if np.isfinite(cohort_effects[cell])]
+        _used = np.ones(len(df_reg), dtype=bool) if survey_weights is None else survey_weights > 0
+        # The caller's clusters also count on a pairs-bootstrap fit, which resamples
+        # units: the named clusters are still the independent units of the data.
+        _psu = getattr(resolved_survey, "psu", None)
+        _cluster_col = cluster_var if cluster_var is not None else unit
+        _codes = np.asarray(_psu) if _psu is not None else df_reg[_cluster_col].to_numpy()
+        setattr(
+            self.results_,
+            SUPPORT_ATTR,
+            support_from_rows(
+                df_reg["_rel_time"].to_numpy(),
+                df_reg[time].to_numpy(),
+                df_reg[first_treat].to_numpy(),
+                _used,
+                pd.MultiIndex.from_arrays([df_reg[first_treat], df_reg["_rel_time"]]).isin(_cells),
+                df_reg[first_treat].isin([0, np.inf]).to_numpy(),
+                np.ones(len(df_reg), dtype=bool),
+                _codes,
+                df_reg[unit].to_numpy(),
+            ),
         )
 
         self.is_fitted_ = True

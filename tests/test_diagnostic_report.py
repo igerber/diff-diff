@@ -4888,7 +4888,7 @@ class TestPretrendsPowerTierBenchmark:
         from diff_diff import BusinessReport, CallawaySantAnna, generate_staggered_data
 
         sdf = generate_staggered_data(
-            n_units=100, n_periods=12, cohort_periods=[8], treatment_effect=2.0, seed=0
+            n_units=300, n_periods=12, cohort_periods=[8], treatment_effect=2.0, seed=1
         )
         sdf = sdf[sdf["period"] != 3]
         kw = dict(outcome="outcome", unit="unit", time="period", first_treat="first_treat")

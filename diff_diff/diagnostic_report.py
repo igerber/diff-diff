@@ -59,6 +59,7 @@ from diff_diff._reporting_helpers import (  # noqa: E402 (top-level import)
     render_design_reconciliation,
     results_design,
 )
+from diff_diff._treated_support import SUPPORT_ATTR, too_few_for
 from diff_diff.results_base import (
     _ANTICIPATION_ADJUSTED_EVENT_TIME,
     Diagnostic,
@@ -332,6 +333,10 @@ _PT_METHOD: Dict[str, str] = {
     "TROPResults": "factor",
     "SyntheticControlResults": "scm_fit",
 }
+
+#: Below this many units the Bonferroni pre-trend check over-rejects too
+#: (``benchmarks/data/pretrend_small_sample.json``), and the report says so.
+_FEW_FOR_BONFERRONI = 12
 
 # Producers whose DERIVED post-fit ``aggregate('event_study')`` container may
 # be handed to the external consumers (``compute_pretrends_power`` /
@@ -1907,7 +1912,18 @@ class DiagnosticReport:
         # ignores the t(H - 1) small-sample reference the per-row jackknife
         # inference uses. Bonferroni over the per-row t(H - 1) p-values
         # keeps it.
-        if getattr(r, "vcov_type", None) not in ("hc2_bm", "jackknife"):
+        # Any other fit takes it too when fewer than UNITS_PER_PRE_PERIOD
+        # treated (or comparison) units or clusters per tested pre-period
+        # stand behind one of the coefficients: the inverse covariance is then
+        # badly estimated and the joint Wald rejects far too often, with a
+        # chi-square or an F reference (REPORTING.md, "Small-sample pre-trend
+        # policy").
+        support = getattr(surface if derived else r, SUPPORT_ATTR, None)
+        per_row_policy = getattr(r, "vcov_type", None) in ("hc2_bm", "jackknife")
+        few = (
+            None if per_row_policy else too_few_for(support, [k for (k, _, _, _) in pre_coefs], df)
+        )
+        if few is None and not per_row_policy:
             es_vcov = getattr(r, "event_study_vcov", None)
             es_vcov_index = getattr(r, "event_study_vcov_index", None)
             if es_vcov is None or es_vcov_index is None:
@@ -2062,7 +2078,7 @@ class DiagnosticReport:
             if ps:
                 joint_p = min(1.0, min(ps) * len(ps))
 
-        out = {
+        out: Dict[str, Any] = {
             "status": "ran",
             "method": method,
             "joint_p_value": joint_p,
@@ -2077,6 +2093,12 @@ class DiagnosticReport:
         # silently presenting a chi-square-style result.
         if df_denom is not None:
             out["df_denom"] = df_denom
+        if few is not None and support is not None:
+            out["n_smallest_group"] = few
+            out["smallest_group_kind"] = support.kind
+            caution = _small_group_caution(out)
+            if caution is not None:
+                out["warnings"] = [caution]
         return _mark_derived(out)
 
     def _check_pretrends_power(self) -> Dict[str, Any]:
@@ -3910,6 +3932,15 @@ class DiagnosticReport:
         df_denom = _to_python_float(_read("df_denom"))
         if df_denom is not None:
             out["df_denom"] = df_denom
+        # Likewise the group size that selected the small-sample Bonferroni check.
+        # A value that is not a count is dropped, the verdict stays.
+        few = _to_python_float(_read("n_smallest_group"))
+        if few is not None and few >= 0 and few.is_integer():
+            out["n_smallest_group"] = int(few)
+            out["smallest_group_kind"] = _read("smallest_group_kind")
+        section_warnings = _read("warnings")
+        if isinstance(section_warnings, (list, tuple)) and section_warnings:
+            out["warnings"] = [str(message) for message in section_warnings]
         return out
 
     # -- Headline metric extraction ----------------------------------------
@@ -4745,9 +4776,30 @@ def _pt_subject_phrase(method: Optional[str]) -> str:
     return "Pre-treatment data"
 
 
+def _small_group_caution(pt: Dict[str, Any]) -> Optional[str]:
+    """The false-alarm caution of a pre-trend check on very small groups."""
+    few = pt.get("n_smallest_group")
+    if not isinstance(few, int) or few >= _FEW_FOR_BONFERRONI:
+        return None
+    # Measured rates: REPORTING.md, "Small-sample pre-trend policy".
+    if few <= 2:
+        rate, advice = "about half the time or more with 1 or 2", "is not evidence of one"
+    elif few <= 5:
+        rate, advice = "12% to 33% of the time with 3 to 5", "is weak evidence"
+    else:
+        rate, advice = "7% to 13% of the time with 6", "needs caution"
+    return (
+        f"Only {few} treated or comparison {pt.get('smallest_group_kind') or 'units'} stand "
+        "behind one of the pre-period coefficients. With so few, the pre-trend check still "
+        f"finds a violation too often when there is none ({rate} in the library's "
+        f"simulations, at a nominal 5%), so a detected violation {advice}."
+    )
+
+
 def _pt_reference_clause(pt: Dict[str, Any]) -> str:
     """``", F reference with D denominator df"`` for a survey-design joint
-    Wald verdict, else empty.
+    Wald verdict, the reason for a Bonferroni check chosen by the small-sample
+    policy, else empty.
 
     The survey verdict compares the Wald statistic with an ``F(k, df_survey)``
     reference, while a Wald power benchmark uses a chi-square reference, so
@@ -4762,6 +4814,10 @@ def _pt_reference_clause(pt: Dict[str, Any]) -> str:
         and np.isfinite(df_denom)
     ):
         return f", F reference with {df_denom:.3g} denominator df"
+    few = pt.get("n_smallest_group")
+    if method == "bonferroni" and isinstance(few, int):
+        kind = pt.get("smallest_group_kind") or "units"
+        return f", Bonferroni over the pre-periods because the smallest group has {few} {kind}"
     return ""
 
 

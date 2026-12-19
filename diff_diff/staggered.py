@@ -5736,6 +5736,7 @@ _AGGREGATION_BOOKKEEPING_KEYS = (
     "unit_cohorts",
     "all_units",
     "obs_per_unit",
+    "obs_time",  # repeated cross-sections: the period label of each row
     "survey_weights",
     "resolved_survey_unit",
     "df_survey",

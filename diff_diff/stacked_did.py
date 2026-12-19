@@ -27,6 +27,7 @@ import pandas as pd
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
+from diff_diff._treated_support import SUPPORT_ATTR, EventSupport, smallest_group
 from diff_diff.balancing import BalanceError, entropy_balance
 from diff_diff.linalg import effective_cluster_count, solve_ols
 from diff_diff.stacked_did_results import StackedDiDResults  # noqa: F401 (re-export)
@@ -1528,6 +1529,34 @@ class StackedDiD(BaseEstimator):
             df_convention=self.df_convention,
             inference_df=_overall_df_used,
             control_cutoff_includes_anticipation=True,
+        )
+        # The rows the regression used: complete windows with positive weight.
+        # Original units count under either clustering: a unit reused across
+        # sub-experiments is one independent unit.
+        _psu = getattr(survey_design, "psu", None)
+        _codes = (
+            stacked_df[unit].to_numpy()
+            if _psu is None
+            else stacked_df.groupby(
+                [c for c in (survey_design.strata, _psu) if c is not None], observed=True
+            )
+            .ngroup()
+            .to_numpy()
+        )
+        _cells: Dict[Any, List[List[np.ndarray]]] = {}
+        _used = np.flatnonzero(composed_weights > 0)
+        for (h, _), _rows in pd.Series(_used).groupby(
+            [et_vals[_used], stacked_df["_sub_exp"].to_numpy()[_used]]
+        ):
+            _d = d_vals[_rows]
+            _cells.setdefault(h, []).append([np.unique(_codes[_rows[_d == arm]]) for arm in (1, 0)])
+        setattr(
+            self.results_,
+            SUPPORT_ATTR,
+            EventSupport(
+                {h: smallest_group(c) for h, c in _cells.items()},
+                "units" if _psu is None else "clusters",
+            ),
         )
 
         self.is_fitted_ = True

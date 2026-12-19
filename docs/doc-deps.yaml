@@ -1739,6 +1739,17 @@ sources:
         type: tutorial
         note: "aggregate('total') container route taught end-to-end"
 
+  diff_diff/_treated_support.py:
+    drift_risk: medium
+    docs:
+      - path: docs/methodology/REPORTING.md
+        section: "Small-sample pre-trend policy"
+        type: methodology
+        note: "the 10-per-pre-period rule and its measured rates (benchmarks/data/pretrend_small_sample.json)"
+      - path: docs/methodology/REGISTRY.md
+        section: "HonestDiD (smoothness at M = 0 on small samples)"
+        type: methodology
+
   diff_diff/_input_boundary.py:
     drift_risk: high
     docs:

@@ -4961,7 +4961,8 @@ class DesignLock(Diagnostic):
         For a lock of declared treated units the locked analysis is the
         diagnosed one: ``fit`` keeps the window of each placebo fit, the
         ``n_pre`` periods before the real adoption and the ``n_post``
-        periods from it (by position among the sorted periods of ``data``),
+        periods from it (by position among the sorted periods of ``data``; an
+        ordered categorical period column keeps its own order),
         and warns when it leaves periods out. It raises ``ValueError`` when
         ``data`` has several adoption periods or no treated unit, a missing
         unit or period label, a ``treatment`` column that holds a value
@@ -5070,8 +5071,8 @@ class DesignLock(Diagnostic):
         # unsigned periods held as int64) and columns in native byte order, so
         # rows can be taken; the estimator is fitted on these too.
         data = _with_exact_keys(data, self.unit, time)
-        periods = np.sort(pd.unique(data[time].dropna()))
         if first_treat is not None:
+            periods = np.sort(pd.unique(data[time]))
             problem, values, _ids = _realized_first_treat(data, self.unit, first_treat)
             if problem is not None:
                 raise ValueError(f"Cannot read '{first_treat}': {problem}.")
@@ -5098,7 +5099,7 @@ class DesignLock(Diagnostic):
                 raise ValueError(f"'{post}' must hold only 0 and 1.")
             if (data.groupby(time, observed=True)[post].nunique(dropna=False) > 1).any():
                 raise ValueError(f"'{post}' varies within a period.")
-            flags = (data.groupby(time, observed=True)[post].first() == 1).sort_index().to_numpy()
+            periods, flags = _post_by_period(data, time, post)
             if not flags.any():
                 raise ValueError(f"No period of data has {post} == 1.")
             adoption = int(np.argmax(flags))
@@ -5202,9 +5203,9 @@ class DesignLock(Diagnostic):
         period: its locked and realized values are digests of those
         periods' fingerprints, not the lock's ``data_sha256``. Those periods
         must be consecutive periods of the diagnosed panel (a gap deviates);
-        with none, the check is not run. Whether a ``post`` column passed
-        here is 0 before its first 1 and 1 after is not checked. A
-        ``treatment`` column with a value other than 0 and 1 deviates (an
+        with none, the check is not run. A ``post`` column that returns to 0
+        after its first 1 deviates. For every lock, a ``treatment`` or
+        ``post`` column with a value other than 0 and 1 deviates (an
         estimator multiplies the raw codes).
         """
         return self._reconcile(
@@ -5473,6 +5474,24 @@ def _column_problem(data: pd.DataFrame, column: Any) -> Optional[str]:
     return None
 
 
+def _post_by_period(data: pd.DataFrame, time: Any, post: Any) -> Tuple[np.ndarray, np.ndarray]:
+    """The observed periods in calendar order and whether ``post`` is 1 in each.
+
+    An ordered categorical states its own order (``m9`` before ``m10``); any
+    other column is ordered by its labels, so the order in which an unordered
+    categorical lists its categories does not matter. Periods and flags come
+    back in one order: ``DesignLock.fit`` takes its window by position.
+    """
+    by_period = data.groupby(time, observed=True)[post].first() == 1
+    labels = np.asarray(by_period.index)
+    dtype = data[time].dtype
+    if isinstance(dtype, pd.CategoricalDtype) and dtype.ordered:
+        order = np.argsort(dtype.categories.get_indexer(labels))
+    else:
+        order = np.argsort(labels)
+    return labels[order], by_period.to_numpy()[order]
+
+
 def _realized_design(
     data: pd.DataFrame,
     unit: str,
@@ -5559,17 +5578,21 @@ def _realized_design(
             problem = _column_problem(data, post)
             if problem is not None:
                 problems["n_post_by_cohort"] = problem
+            elif not data[post].isin([0, 1]).all():
+                problems["n_post_by_cohort"] = "holds values other than 0 and 1"
             elif (data.groupby(time, observed=True)[post].nunique(dropna=False) > 1).any():
                 problems["n_post_by_cohort"] = "varies within period"
             else:
-                by_period = data.groupby(time, observed=True)[post].first() == 1
-                realized["n_post_by_cohort"] = [int(by_period.sum())]
-                if declared:
-                    flags = by_period.sort_index().to_numpy()
-                    if flags.any():
-                        realized["n_pre"] = int(np.argmax(flags))
+                _, flags = _post_by_period(data, time, post)
+                realized["n_post_by_cohort"] = [int(flags.sum())]
+                if declared and not flags.any():
+                    problems["n_pre"] = f"no period has {post} == 1"
+                elif declared:
+                    adoption = int(np.argmax(flags))
+                    if flags[adoption:].all():
+                        realized["n_pre"] = adoption
                     else:
-                        problems["n_pre"] = f"no period has {post} == 1"
+                        problems["n_pre"] = f"{post} returns to 0 after its first 1"
             if declared and "n_pre" not in realized:
                 problems.setdefault("n_pre", problems.get("n_post_by_cohort", "could not be read"))
 

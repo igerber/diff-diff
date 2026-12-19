@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 
+from diff_diff._treated_support import SUPPORT_ATTR, support_from_influence
 from diff_diff.aggregation import (
     AggregationMixin,
     AggregationResult,
@@ -918,7 +919,13 @@ class TripleDifferenceResults(BaseResults, AggregationMixin):
             ),
             reference_event_times=es.reference_event_times,
         )
-        return build_event_study_surface(carrier)
+        surface = build_event_study_surface(carrier)
+        setattr(
+            surface,
+            SUPPORT_ATTR,
+            support_from_influence(es.cells, kit.influence, kit.bookkeeping),
+        )
+        return surface
 
     def _aggregate_simple_result(self) -> AggregationResult:
         """The stored headline ATT as a one-row table (a view, both designs).

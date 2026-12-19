@@ -25,6 +25,7 @@ from diff_diff.design import (
     _event_study_record,
     _placebo_event_study,
     _placebo_pretest_rate,
+    _size_bound,
 )
 from diff_diff.honest_did import _score_planned_intervals
 from diff_diff.pretrends import (
@@ -857,6 +858,19 @@ class TestDeclaredSensitivity:
         full = _score_planned_intervals(lower, upper, 0, 0.05, 0.8, None, window=6)
         fewer = _score_planned_intervals(lower_lost, upper, 0, 0.05, 0.8, None, window=6)
         assert full["n_simulations"] == 60 and fewer["n_simulations"] == 50
+
+    def test_size_verdict_uses_the_scored_count(self):
+        """9 rejections in 44 scored dates (20.45%) pass the 44-date bound
+        (20.77%); the bound for all 48 dates (20.10%) would fail them."""
+        lower = np.full(48, -1.0)
+        upper = np.full(48, 1.0)
+        upper[:9] = -0.1
+        lower[44:] = np.nan  # four lost dates, under the 10% limit
+        row = _score_planned_intervals(lower, upper, 0, 0.05, 0.8, None, window=6)
+        assert row["n_simulations"] == 44 and row["n_simulation_failures"] == 4
+        rate = row["placebo_rejection_rate"]
+        assert _size_bound(0.05, 48 / 6) < rate < _size_bound(0.05, 44 / 6)
+        assert row["size_controlled"]
 
     def test_power_by_m_on_a_bare_surface(self, surface):
         table = HonestDiD(method="relative_magnitude").power_by_M(

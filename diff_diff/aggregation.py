@@ -21,6 +21,7 @@ from typing import Any, ClassVar, Dict, Optional, Tuple
 import numpy as np
 import pandas as pd
 
+from diff_diff._treated_support import SUPPORT_ATTR
 from diff_diff.results_base import N_KIND_VOCABULARY, BaseResults, _json_safe_label
 
 __all__ = ["AggregationResult", "AGGREGATION_SCHEMA"]
@@ -779,7 +780,11 @@ class AggregationMixin:
                 f"silently ignored. {applies}"
             )
         self._aggregate_validate_weights(weights)
-        return self._aggregate_compute(type, weights=weights, balance_e=balance_e)
+        out = self._aggregate_compute(type, weights=weights, balance_e=balance_e)
+        if type == "event_study" and hasattr(self, SUPPORT_ATTR) and not hasattr(out, SUPPORT_ATTR):
+            # ``out`` is a view of the event study computed at fit.
+            setattr(out, SUPPORT_ATTR, getattr(self, SUPPORT_ATTR))
+        return out
 
     # -- hooks for the results class ----------------------------------- #
 

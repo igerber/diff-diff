@@ -27,6 +27,7 @@ import pandas as pd
 from scipy import sparse
 from scipy.sparse.linalg import factorized as sparse_factorized
 
+from diff_diff._treated_support import EventSupport, support_from_rows
 from diff_diff.linalg import _rank_guarded_inv, solve_ols
 from diff_diff.utils import (
     _iterative_fe_solve,
@@ -438,17 +439,23 @@ class _TwoStageAggregationMixin:
         score_pad_mask: Optional[np.ndarray] = None,
         cluster_ids_full: Optional[np.ndarray] = None,
         warn_nan: bool = True,
-    ) -> Tuple[Dict[int, Dict[str, Any]], Optional[np.ndarray], Optional[List[int]]]:
+        count_support: bool = True,
+    ) -> Tuple[
+        Dict[int, Dict[str, Any]],
+        Optional[np.ndarray],
+        Optional[List[int]],
+        Optional[EventSupport],
+    ]:
         """Event study Stage 2: OLS of y_tilde on relative-time dummies.
 
-        Returns ``(effects, vcov, vcov_index)``: the per-horizon effects
+        Returns ``(effects, vcov, vcov_index, support)``: the per-horizon effects
         dict, the full GMM variance-covariance matrix over the ESTIMATED
         horizon coefficients, and the horizon labels ordering its
         rows/columns. The reference period and Proposition-5 horizons are
         never regression columns, so they appear in ``effects`` but not in
         ``vcov_index``; all-filtered horizons (n_obs == 0) ARE columns,
-        with NaN-filled rows/columns from the rank guard. ``(dict, None,
-        None)`` on the degenerate early returns that fit no Stage-2
+        with NaN-filled rows/columns from the rank guard. ``support`` counts
+        the units behind each coefficient. ``(dict, None, None, None)`` on the degenerate early returns that fit no Stage-2
         regression.
         """
         y_tilde = df["_y_tilde"].values.copy()
@@ -496,6 +503,7 @@ class _TwoStageAggregationMixin:
                             "is_reference": True,
                         }
                     },
+                    None,
                     None,
                     None,
                 )
@@ -563,7 +571,7 @@ class _TwoStageAggregationMixin:
                 }
             }
             ref_only.update(prop5_effects)
-            return (ref_only, None, None)
+            return (ref_only, None, None, None)
 
         # Build Stage 2 design: one column per horizon (no intercept)
         # Never-treated obs get all-zero rows (undefined relative time -> NaN)
@@ -669,7 +677,23 @@ class _TwoStageAggregationMixin:
                 stacklevel=2,
             )
 
-        return event_study_effects, V, [int(h) for h in est_horizons]
+        support = None
+        if count_support:
+            used = np.ones(n, dtype=bool)
+            if survey_weights is not None:
+                used = np.asarray(survey_weights) > 0
+            support = support_from_rows(
+                rel_times,
+                df[time].to_numpy(),
+                df[first_treat].to_numpy(),
+                used,
+                X_2.any(axis=1),
+                omega_0_mask.to_numpy(),
+                omega_0_mask.to_numpy(),  # the first stage estimates the unit effects
+                df[cluster_var].to_numpy(),
+                df[unit].to_numpy(),
+            )
+        return event_study_effects, V, [int(h) for h in est_horizons], support
 
     def _stage2_group(
         self,
@@ -1500,7 +1524,7 @@ class _TwoStageAggregationMixin:
             if _sorted_es_periods_ts:
                 # Replicate refits only need the point effects; the
                 # per-replicate V is irrelevant to the refit variance.
-                es_r, _, _ = self._stage2_event_study(
+                es_r, _, _, _ = self._stage2_event_study(
                     df=df_tmp,
                     unit=unit,
                     time=time,
@@ -1521,6 +1545,7 @@ class _TwoStageAggregationMixin:
                     survey_weight_type="pweight",
                     survey_df=None,
                     warn_nan=False,
+                    count_support=False,
                 )
                 for e in _sorted_es_periods_ts:
                     results.append(es_r[e]["effect"] if e in es_r else np.nan)

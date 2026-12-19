@@ -189,12 +189,14 @@ class TestCastleDoctrineCanonicalDirection:
     laws staggered across U.S. states.
 
     Canonical finding: ~8% INCREASE in homicide rates (no deterrent
-    effect; if anything, escalation). Pre-trends violation is a
-    well-known issue with this dataset; HonestDiD sensitivity
-    flags the headline as fragile.
+    effect; if anything, escalation). HonestDiD sensitivity flags
+    the headline as fragile. The pre-trend check says little here:
+    some pre-periods rest on one state, so it finds a "violation" in
+    most panels simulated without one. The verdict must carry that
+    caution.
     """
 
-    def test_cs_positive_att_clear_violation_fragile_sensitivity(self, castle_panel):
+    def test_cs_positive_att_cautioned_pretrends_fragile_sensitivity(self, castle_panel):
         cs = CallawaySantAnna(base_period="universal", control_group="never_treated").fit(
             castle_panel,
             outcome="homicide_rate",
@@ -220,13 +222,13 @@ class TestCastleDoctrineCanonicalDirection:
             f"Castle Doctrine canonical finding is positive ATT (homicide "
             f"escalation); got sign={h['sign']!r}"
         )
-        # Canonical: clear PT violation on this dataset.
+        # Nine pre-periods, the thinnest resting on one state: Bonferroni
+        # instead of the joint Wald, and a caution.
         pt = d["pre_trends"]
-        assert pt.get("verdict") == "clear_violation", (
-            f"Castle Doctrine canonical finding is clear PT violation; "
-            f"got verdict={pt.get('verdict')!r}"
-        )
-        # Canonical: HonestDiD flags fragility given the PT violation.
+        assert (pt["method"], pt["n_smallest_group"]) == ("bonferroni", 1)
+        assert pt["verdict"] == "some_evidence_against"
+        assert any(c["topic"] == "pretrends_small_sample" for c in d["caveats"])
+        # Canonical: HonestDiD flags fragility.
         sens = d["sensitivity"]
         assert sens.get("status") == "computed"
         bkd = sens.get("breakdown_M")
@@ -303,11 +305,11 @@ class TestCastleDoctrineCanonicalDirection:
 
 class TestCastleDoctrineCrossEstimatorConsistency:
     """Running the same Castle Doctrine dataset through CS and SA must
-    produce consistent direction + PT verdict. SA is a natural
+    agree on the direction and both caution the PT verdict. SA is a natural
     cross-check on the CS finding.
     """
 
-    def test_sa_agrees_with_cs_on_direction_and_pt(self, castle_panel):
+    def test_sa_agrees_with_cs_on_direction_and_pt_caution(self, castle_panel):
         cs = CallawaySantAnna(base_period="universal", control_group="never_treated").fit(
             castle_panel,
             outcome="homicide_rate",
@@ -347,10 +349,10 @@ class TestCastleDoctrineCrossEstimatorConsistency:
         # Direction must agree: both positive (homicides up).
         assert br_cs.to_dict()["headline"]["sign"] == br_sa.to_dict()["headline"]["sign"]
         assert br_cs.to_dict()["headline"]["sign"] == "positive"
-        # PT verdict must agree on the clear-violation bin (both
-        # estimators read the same underlying pre-period coefficients).
-        assert (
-            br_cs.to_dict()["pre_trends"]["verdict"]
-            == br_sa.to_dict()["pre_trends"]["verdict"]
-            == "clear_violation"
-        )
+        # Both count one state behind the thinnest pre-period. The verdicts may
+        # differ: the check is unreliable here, and both reports say so.
+        for report in (br_cs.to_dict(), br_sa.to_dict()):
+            pt = report["pre_trends"]
+            assert (pt["method"], pt["n_smallest_group"]) == ("bonferroni", 1)
+            assert pt["verdict"] in ("some_evidence_against", "clear_violation")
+            assert any(c["topic"] == "pretrends_small_sample" for c in report["caveats"])

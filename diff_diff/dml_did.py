@@ -66,6 +66,7 @@ from diff_diff._learners import (
     make_learner,
     validate_learner,
 )
+from diff_diff._treated_support import record_no_influence
 from diff_diff.dml_did_results import DMLDiDResults
 from diff_diff.linalg import _check_propensity_diagnostics
 from diff_diff.staggered import (
@@ -1689,6 +1690,9 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
             "treated_inf": inf_full[treated_idx],
             "control_inf": inf_full[control_idx],
         }
+        in_cell = np.zeros(n_units, dtype=bool)
+        in_cell[cell_idx] = True
+        record_no_influence(if_entry, in_cell)
         return inf_full, if_entry
 
     def _finish_panel_cell(
