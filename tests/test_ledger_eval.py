@@ -1157,6 +1157,41 @@ def test_a_file_that_holds_the_token_is_removed(tmp_path):
     assert [p.name for p in tmp_path.rglob("*.txt")] == ["b.txt"]
 
 
+def test_names_and_links_that_hold_the_token_are_removed_and_masked(tmp_path):
+    token = "fake-token-123456789"
+    (tmp_path / f"file-{token}.txt").write_text("fine")
+    (tmp_path / f"dir-{token}").mkdir()
+    (tmp_path / f"dir-{token}" / "a.txt").write_text("fine")
+    (tmp_path / "link").symlink_to(f"/nowhere/{token}")
+    (tmp_path / "kept").symlink_to("/nowhere/else")
+    removed = agent_run.remove_files_with(token, str(tmp_path))
+    assert sorted(removed) == ["dir-<token>", "file-<token>.txt", "link"]
+    assert [p.name for p in tmp_path.iterdir()] == ["kept"]
+
+
+def test_a_failed_copy_leaves_no_token(tmp_path, monkeypatch):
+    token = "fake-token-123456789"
+    base = tmp_path / "base"
+    (base / "work").mkdir(parents=True)
+    (base / "work" / "REPORT.md").write_text("report")
+    (base / "work" / "a.txt").write_text(token)
+    copied, copyfile = [], agent_run.shutil.copyfile
+
+    def broken(source, target, **options):
+        if not str(source).endswith("transcript.jsonl"):
+            return copyfile(source, target, **options)
+        copied.append((tmp_path / "saved.part" / "work" / "a.txt").read_text())
+        raise OSError(f"cannot copy {token}.txt")
+
+    monkeypatch.setattr(agent_run.shutil, "copyfile", broken)
+    with pytest.raises(agent_run.HarnessFailure) as caught:
+        agent_run.save_attempt(str(base), str(tmp_path / "saved"), token)
+    assert copied == [token]  # the partial copy did hold it
+    assert "<token>.txt" in str(caught.value) and token not in str(caught.value)
+    assert [p.name for p in tmp_path.iterdir()] == ["base"]
+    assert [p.name for p in (base / "work").iterdir()] == ["REPORT.md"]
+
+
 def test_token_file_must_be_private(tmp_path):
     path = tmp_path / "token"
     path.write_text("fake-token-1234567890123\n")
@@ -1223,6 +1258,8 @@ def fake_agent(tmp_path, monkeypatch):
         spilled.mkdir(parents=True)
         (spilled / "long.txt").write_text("long output")
         Path(base, "t", "draft.py").write_text("x = 1")
+        if text.startswith("fake-token"):
+            Path(cwd, f"{text}.txt").write_text("named after it")
         os.mkfifo(os.path.join(base, "t", "pipe"))
         if state["python"]:
             Path(base, "log", "events.jsonl").write_text('{"event": "process", "process": "p"}\n')
@@ -1288,8 +1325,7 @@ def test_evidence_is_kept_when_copying_fails(fake_agent, monkeypatch):
     log = agent_run.read_jsonl(str(root / "pilot" / "attempts.jsonl"))
     assert [a["outcome"] for a in log] == ["harness error"] * 3
     assert all(Path(a["kept"], "work", "REPORT.md").exists() for a in log)
-    left = list((root / "pilot" / "attempts").iterdir())
-    assert left and all(p.name.endswith(".part") for p in left)
+    assert list((root / "pilot" / "attempts").iterdir()) == []
 
 
 def test_an_agent_that_never_starts_python_is_a_result(fake_agent):
@@ -1316,7 +1352,7 @@ def test_links_made_by_the_agent_are_not_followed(tmp_path):
         (tmp_path / name).write_text("")
     (tmp_path / "outside").mkdir()
     (tmp_path / "t").symlink_to(tmp_path / "outside")
-    agent_run.save_attempt(str(tmp_path), str(tmp_path / "saved"))
+    agent_run.save_attempt(str(tmp_path), str(tmp_path / "saved"), "no-such-token")
     assert sorted(p.name for p in (tmp_path / "saved").iterdir()) == [
         "stderr.txt",
         "transcript.jsonl",
@@ -1370,7 +1406,9 @@ def test_a_leaked_token_fails_the_run_and_attempts_are_kept(fake_agent):
     log = agent_run.read_jsonl(str(root / "pilot" / "attempts.jsonl"))
     assert [a["outcome"] for a in log] == ["token in output"] + ["finished"] * 3
     assert len(list((root / "pilot" / "attempts").iterdir())) == 4
+    assert "<token>.txt" in log[0]["detail"]
     for path in root.rglob("*"):
+        assert "fake-token-1234567890123" not in path.name
         if path.is_file():
             assert b"fake-token-1234567890123" not in path.read_bytes(), path
 

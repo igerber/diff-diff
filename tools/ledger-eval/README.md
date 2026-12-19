@@ -2,13 +2,15 @@
 
 Runs isolated agents on one empirical task and measures what `FitLedger` records and what
 the reports mention. `PROTOCOL.md` holds the questions, groups and measures; `RESULTS.md`
-holds the findings and tables. Nothing here ships in the wheel, and the recorder writes
+holds the findings and tables, and the known issues to fix before any new runs. Nothing here ships in the wheel, and the recorder writes
 only to the local folder of its run.
 
 ## Set up (macOS, Homebrew Python 3.14)
 
 1. Build the wheel from the commit in `data_pins.json` with
-   `maturin build --release --features accelerate` and put it in `data/wheel/`.
+   `maturin build --release --features accelerate` and put it in `data/wheel/`. The pinned
+   hash is that of the wheel used for the runs; a new build can differ and then needs a new
+   pin.
 2. Create the venv. The path is short on purpose: Claude Code ignores long temp paths.
 
    ```bash

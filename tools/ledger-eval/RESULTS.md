@@ -1,7 +1,8 @@
 # Results: fit ledger evaluation (2026-12-19)
 
 60 counted runs, 20 per group, all finished on the first attempt. They used the code and
-prompts committed here, with diff-diff built from `478a8e68`. `PROTOCOL.md` was fixed before
+prompts committed here, except for a later fix to how the access token is cleaned up (see
+"Known issues"), with diff-diff built from `478a8e68`. `PROTOCOL.md` was fixed before
 the first counted run and has not changed. Transcripts and data are not in the repository.
 
 The groups differ in one paragraph of the prompt:
@@ -25,10 +26,15 @@ The groups differ in one paragraph of the prompt:
 3. **Displacement.** No sign of it. The share of results made outside diff-diff was 2% in
    `silent` and below 1% in the other two groups.
 4. **Dispersion.** Thirty runs gave an elasticity, from -0.27 to 0.01, with 23 distinct
-   values at 2 digits. One headline of 60 was significant at the 5% level (estimate over
-   standard error above 1.96; counted afterwards, not a planned measure).
-5. **Headlines.** 31 of 60 were computed afterwards from recorded fits, for example an
-   elasticity as the ratio of two effects. The ledger then holds the inputs, not the number.
+   values at 2 digits. One headline of 60 was significant at the 5% level in a two-sided
+   test (estimate over standard error of -2.25, reported 95% interval [-0.51, -0.04]). The
+   next largest ratio is 1.62 in size. Counted afterwards, not a planned measure.
+5. **Headlines.** 31 of 60 were computed afterwards from package results, in the judge's
+   reading, for example an elasticity as the ratio of two effects. A check added afterwards
+   traced 28 of them to fits that the ledger recorded: in 21 runs it recorded every fit, and
+   in 7 the code shows that the fits behind the headline were recorded. The other 3 (`told`,
+   blocks 9, 11 and 20) had unrecorded fits and were not settled. The ledger holds the fits,
+   not the headline, and not a number that was aggregated from a fit afterwards.
 
 ## What the reading guide suggests
 
@@ -60,6 +66,27 @@ The groups differ in one paragraph of the prompt:
 - Outside the 16 runs read by hand, the first judge's answers stand unchecked, except for
   the rule in code that a quote must be in the report.
 - See also the limits in `PROTOCOL.md`.
+
+## Known issues in the harness
+
+Found in review after the runs. The scoring code is left as it ran, so that it matches the
+tables. Each issue was checked against the saved runs, and no agent or judge was run again.
+
+| Issue | Effect on these results |
+|---|---|
+| Intervals for differences resample each group by itself, not whole blocks | With whole blocks, no entry under "a difference?" changes. Judged: `told` +18 [4, 31], `disclosed` +19 [7, 29]. Mechanical: +18 [9, 28] and +11 [-3, 25] |
+| The number matcher skips printed zeros, and reads table rows without outer pipes as one block | None: a corrected matcher gives all 60 reports the same score |
+| The judge is not asked about package fits that the recorder does not list | None found in a search of the agents' code for imports and fitting calls |
+| Runs are submitted in the drawn order, but nothing makes them start in it | Start times follow the drawn order. The three runs of block 1 share the same second, so their order is not known |
+| If the judge answers twice for one alternative, the last answer counts | **Not known.** Only the checked answers were saved, not the judge's raw replies |
+| The recorder keeps every closed ledger in memory until the process ends | None on the figures |
+
+Fixed after the runs, with no effect on the figures: if a file name held the access token,
+or copying a run failed, the token could stay in a log or a partial copy. Neither happened:
+all 60 runs finished on the first attempt, and a search of the saved files did not find the
+token.
+
+Fix the issues in the table before using the harness for new runs.
 
 Cost at API prices: $51.74 for the runs, $6.14 for the first judge and $3.25 for the second.
 

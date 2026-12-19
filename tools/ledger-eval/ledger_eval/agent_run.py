@@ -368,18 +368,27 @@ def check_transcript(records, exit_code, timed_out, model=MODEL):
 
 
 def remove_files_with(token, folder):
-    """Delete every file that holds the token; return their names."""
+    """Delete what holds the token, in its content, name or link target.
+
+    Returns the names for the log, with the token itself masked.
+    """
     needle, removed = token.encode(), []
-    for root, _dirs, names in os.walk(folder):
-        for name in names:
+    for root, dirs, names in os.walk(folder, topdown=False):
+        for name in [*names, *dirs]:
             path = os.path.join(root, name)
-            if os.path.islink(path) or not os.path.isfile(path):
-                continue  # opening a pipe would wait for a writer
-            with open(path, "rb") as fh:
-                found = needle in fh.read()
-            if found or token in name:
+            found = token in name
+            if os.path.islink(path):
+                found = found or token in os.readlink(path)
+            elif os.path.isfile(path) and not found:  # opening a pipe would wait for a writer
+                with open(path, "rb") as fh:
+                    found = needle in fh.read()
+            if not found:
+                continue
+            if os.path.isdir(path) and not os.path.islink(path):
+                shutil.rmtree(path)
+            else:
                 os.remove(path)
-                removed.append(os.path.relpath(path, folder))
+            removed.append(os.path.relpath(path, folder).replace(token, MASK))
     return removed
 
 
@@ -421,12 +430,15 @@ def read_agent_file(folder, name):
     return read_text(path)
 
 
+MASK = "<token>"
 SAVED = ("work", "log", "t", os.path.join("home", ".claude", "projects"))
 
 
-def save_attempt(base, target):
-    """Copy the attempt out of the short folder; ``target`` appears only when complete.
+def save_attempt(base, target, token):
+    """Copy the attempt out of the short folder; returns what held the token.
 
+    ``target`` appears only when the copy is complete and free of the token. When
+    copying fails, the partial copy goes and ``base``, also cleaned, is the evidence.
     Links stay links, and sockets and pipes are left out.
     """
 
@@ -440,14 +452,22 @@ def save_attempt(base, target):
 
     part = target + ".part"
     os.makedirs(part)
-    for name in SAVED:
-        if os.path.isdir(os.path.join(base, name)) and not os.path.islink(os.path.join(base, name)):
-            shutil.copytree(
-                os.path.join(base, name), os.path.join(part, name), symlinks=True, ignore=special
-            )
-    for name in ("transcript.jsonl", "stderr.txt"):
-        shutil.copyfile(os.path.join(base, name), os.path.join(part, name))
-    os.replace(part, target)
+    try:
+        for name in SAVED:
+            source = os.path.join(base, name)
+            if os.path.isdir(source) and not os.path.islink(source):
+                shutil.copytree(source, os.path.join(part, name), symlinks=True, ignore=special)
+        for name in ("transcript.jsonl", "stderr.txt"):
+            shutil.copyfile(os.path.join(base, name), os.path.join(part, name))
+        leaked = remove_files_with(token, part)
+        os.replace(part, target)
+    except Exception as exc:
+        shutil.rmtree(part, ignore_errors=True)
+        remove_files_with(token, base)
+        if token in str(exc):  # a copy error names the files it failed on
+            raise HarnessFailure("harness error", str(exc).replace(token, MASK)) from None
+        raise
+    return leaked
 
 
 class AgentRunner:
@@ -543,14 +563,13 @@ class AgentRunner:
                 self.timeout,
             )
             report = read_agent_file(work, "REPORT.md") or ""
-            save_attempt(base, target)
+            leaked = save_attempt(base, target, token)
         except Exception:
             # Keep the only copy of the evidence; the log says where it is.
             record["kept"] = base
             remove_files_with(token, base)
             raise
         shutil.rmtree(base, ignore_errors=True)
-        leaked = remove_files_with(token, target)
         if leaked:
             raise HarnessFailure("token in output", ", ".join(leaked))
         with open(os.path.join(target, "report_as_submitted.md"), "w", encoding="utf-8") as fh:
@@ -664,9 +683,8 @@ def preflight(out_dir, runtime=RUNTIME, token_file=TOKEN_FILE):
     checks = []
     for index, (session, base) in enumerate(sessions):
         target = os.path.join(out_dir, f"{int(time.time())}-{session}")
-        save_attempt(base, target)
+        leaked = save_attempt(base, target, token)
         shutil.rmtree(base, ignore_errors=True)
-        leaked = remove_files_with(token, target)
 
         def add(check, passed, detail="", n=index + 1):
             checks.append((f"session {n}: {check}", bool(passed), str(detail)[:300]))
