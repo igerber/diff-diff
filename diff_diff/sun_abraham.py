@@ -2017,6 +2017,8 @@ class SunAbraham(BaseEstimator):
         )
         _cells = [cell for cell in coef_index_map if np.isfinite(cohort_effects[cell])]
         _used = np.ones(len(df_reg), dtype=bool) if survey_weights is None else survey_weights > 0
+        # The caller's clusters also count on a pairs-bootstrap fit, which resamples
+        # units: the named clusters are still the independent units of the data.
         _psu = getattr(resolved_survey, "psu", None)
         _codes = np.asarray(_psu) if _psu is not None else df_reg[cluster_var or unit].to_numpy()
         setattr(

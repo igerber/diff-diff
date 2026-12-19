@@ -2822,15 +2822,17 @@ def _render_summary(schema: Dict[str, Any]) -> str:
     # Highest-severity caveat (if any).
     caveats = schema.get("caveats", [])
     # A design deviation already has its own sentence above; the small-sample
-    # caution qualifies the pre-trend verdict above, so it always shows.
+    # caution qualifies the pre-trend verdict above, so it always shows, beside
+    # the first other warning.
     warning_caveats = [
         c
         for c in caveats
         if c.get("severity") == "warning" and c.get("topic") != "design_deviation"
     ]
-    for position, caveat in enumerate(warning_caveats):
-        if position == 0 or caveat.get("topic") == "pretrends_small_sample":
-            sentences.append(f"Caveat: {caveat.get('message')}")
+    small_sample = [c for c in warning_caveats if c.get("topic") == "pretrends_small_sample"]
+    others = [c for c in warning_caveats if c not in small_sample]
+    for caveat in small_sample + others[:1]:
+        sentences.append(f"Caveat: {caveat.get('message')}")
 
     return " ".join(s for s in sentences if s)
 

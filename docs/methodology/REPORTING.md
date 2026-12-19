@@ -713,7 +713,11 @@ what is reconciled.
   event time counts each group over its cells, and no more than the sum
   of the cells' smallest groups. `StackedDiD` counts original units under
   either clustering, `cluster="unit_subexp"` included: a unit that serves
-  in several sub-experiments is one independent unit. **Limit:** this is a
+  in several sub-experiments is one independent unit. A bootstrapped
+  `SunAbraham(cluster=...)` fit counts the named clusters although its pairs
+  bootstrap resamples units: the clusters are what the caller declares
+  independent, and the caution matters more there, since that bootstrap
+  ignores the correlation within them. **Limit:** this is a
   count of observed units, not of regression weights. On a `SunAbraham` or
   `TwoStageDiD` fit where many units, treated or comparison, are observed
   in only a few scattered periods, some of them can carry little or no

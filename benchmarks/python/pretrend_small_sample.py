@@ -131,27 +131,29 @@ def fit(name, design, frame, n_pre, n_post, seed):
 def surface(results):
     """``(event times, att, p, covariance, counts)`` of the estimated pre-periods.
 
-    None when one of them has no p-value: the report's check is then inconclusive.
+    None when the draw cannot be scored: no estimated pre-period, or one without a
+    p-value or a covariance entry.
     """
     source = results
     if getattr(results, "event_study_effects", None) is not None and hasattr(
         results, "event_study_vcov_index"
     ):
         effects = results.event_study_effects
-        vcov, index = results.event_study_vcov, [int(e) for e in results.event_study_vcov_index]
+        vcov, index = results.event_study_vcov, results.event_study_vcov_index
         reference = set(getattr(results, "reference_event_times", None) or ())
-        times = [e for e in effects if e < 0 and e not in reference]
+        # One cohort's reference can be another cohort's estimate (a finite p-value).
+        every = {e: row["p_value"] for e, row in effects.items() if e < 0}
+        times = [e for e, value in every.items() if e not in reference or np.isfinite(value)]
         att = np.array([effects[e]["effect"] for e in times])
-        p = np.array([effects[e]["p_value"] for e in times])
+        p = np.array([every[e] for e in times])
     else:
         source = es = results.aggregate("event_study")
-        vcov, index = es.vcov, [int(e) for e in es.vcov_index]
+        vcov, index = es.vcov, es.vcov_index
         rows = [i for i, e in enumerate(es.event_time) if e < 0 and not es.is_reference[i]]
         times = [int(es.event_time[i]) for i in rows]
         att, p = np.asarray(es.att)[rows], np.asarray(es.p_value)[rows]
-    if not np.isfinite(p).all():
-        return None
-    if not set(times) <= set(index):
+    index = [] if vcov is None or index is None else [int(e) for e in index]
+    if not times or not np.isfinite(p).all() or not set(times) <= set(index):
         return None
     at = [index.index(e) for e in times]
     counts = getattr(source, SUPPORT_ATTR).counts
@@ -269,22 +271,22 @@ def checks(pre, smooth):
     small = [c for c in null if c["units_per_pre_period"] < UNITS_PER_PRE_PERIOD]
     s_large = [c for c in smooth if c["units_per_pre_period"] >= UNITS_PER_PRE_PERIOD]
 
+    largest_chi2 = max((c["chi2_rate"] for c in large), default=None)
+    largest_smooth = max((c["excludes_zero_rate"] for c in s_large), default=None)
+
     def slack(c):
         p = c["chi2_rate"]
         return 1.96 * np.sqrt(max(p * (1 - p), 1e-4) / c["n_replications"])
 
     return {
         "large_sample_check": bool(
-            large
-            and s_large
-            and max(c["chi2_rate"] for c in large) <= 0.10
-            and max(c["excludes_zero_rate"] for c in s_large) <= 0.10
+            large and s_large and largest_chi2 <= 0.10 and largest_smooth <= 0.10
         ),
         "bonferroni_check": bool(
             small and all(c["bonferroni_rate"] <= c["chi2_rate"] + slack(c) for c in small)
         ),
-        "largest_chi2_rate_at_or_above_rule": max(c["chi2_rate"] for c in large),
-        "largest_smoothness_rate_at_or_above_rule": max(c["excludes_zero_rate"] for c in s_large),
+        "largest_chi2_rate_at_or_above_rule": largest_chi2,
+        "largest_smoothness_rate_at_or_above_rule": largest_smooth,
     }
 
 

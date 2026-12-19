@@ -215,6 +215,20 @@ class TestCounts:
         assert section["method"] == "bonferroni" and section["n_smallest_group"] == 6
         assert section["warnings"][0].startswith("Only 6 ")
 
+    @pytest.mark.parametrize("n_bootstrap", [0, 20])
+    def test_named_clusters_count_on_a_bootstrapped_sun_abraham_fit(self, n_bootstrap):
+        data = make_panel({5: 8, 0: 16}, per_cluster=5)
+        estimator = dd.SunAbraham(cluster="cluster", n_bootstrap=n_bootstrap, seed=1)
+        fit = quiet(estimator.fit, data, **KW)
+        support = support_of(fit)
+        assert support.kind == "clusters" and support.counts[-2] == 8
+        assert pretrend_section(fit)["warnings"][0].startswith("Only 8 ")
+
+        design = dd.SurveyDesign(weights="w", psu="cluster")  # Rao-Wu bootstrap
+        estimator = dd.SunAbraham(n_bootstrap=n_bootstrap, seed=1)
+        support = support_of(quiet(estimator.fit, data, **KW, survey_design=design))
+        assert support.kind == "clusters" and support.counts[-2] == 8
+
     def test_cohorts_that_are_each_others_comparison(self):
         data = make_panel({5: 50, 8: 8})
         two_stage = dd.TwoStageDiD(pretrends=True, horizon_max=3)
@@ -405,6 +419,15 @@ class TestPretrendPolicy:
         assert message in quiet(business.summary) and message in quiet(business.full_report)
         topics = [c["topic"] for c in quiet(business.caveats)]
         assert topics.count("pretrends_small_sample") == 1
+        # The summary keeps the first other warning (here: no HonestDiD run).
+        varying = quiet(
+            dd.CallawaySantAnna(base_period="varying").fit, make_panel({5: 6, 0: 30}), **KW
+        )
+        business = BusinessReport(varying)
+        shown = {c["topic"]: c["message"] for c in quiet(business.caveats)}
+        summary = quiet(business.summary)
+        assert shown["pretrends_small_sample"] in summary
+        assert shown["sensitivity_skipped"] in summary
         assert "pretrends_small_sample" not in [
             c["topic"] for c in quiet(BusinessReport(fit).caveats)
         ]
@@ -516,6 +539,18 @@ class TestBenchmark:
         assert bench.surface(single) is None
         assert pretrend_section(single)["verdict"] == "inconclusive"
 
+        # Only the reference before adoption, and a fit without a joint covariance.
+        early = quiet(dd.SunAbraham().fit, make_panel({2: 14, 0: 30}), **KW)
+        assert bench.surface(early) is None
+        replay = quiet(dd.SunAbraham(n_bootstrap=20, seed=1).fit, make_panel({5: 14, 0: 30}), **KW)
+        assert replay.event_study_vcov_index is None and bench.surface(replay) is None
+        # Event time -2 is the reference of cohort 4 and an estimate of cohort 6.
+        data = make_panel({4: 35, 6: 35, 0: 105})
+        shared = quiet(dd.SunAbraham().fit, data[~((data["g"] == 4) & (data["t"] == 3))], **KW)
+        assert -2 in shared.reference_event_times
+        assert len(bench.surface(shared)[0]) == len(pretrend_section(shared)["per_period"])
+
+        assert bench.checks([], [])["largest_chi2_rate_at_or_above_rule"] is None
         assert bench.rate(3, 4) == 0.75 and bench.rate(0, 0) is None
         assert bench.excludes_zero(SimpleNamespace(ci_lb=0.1, ci_ub=0.2)) is True
         assert bench.excludes_zero(SimpleNamespace(ci_lb=-0.1, ci_ub=0.2)) is False
