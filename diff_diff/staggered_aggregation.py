@@ -997,7 +997,8 @@ class CallawaySantAnnaAggregationMixin:
             tuple(sorted(_ref_es)) if _ref_es else None
         )
 
-        # Universal base period: each cohort's positional base is materialized in
+        # Universal base period: the positional base of each cohort with an
+        # estimated cell is materialized in
         # `group_time_effects` / `influence_func_info` (with a zero effect and a
         # zero influence function) by `fit()` before aggregation, so it is already
         # grouped into `effects_by_e` above and weighted into the dynamic horizon
@@ -1167,7 +1168,16 @@ class CallawaySantAnnaAggregationMixin:
         event_study_vcov = None
         # Pair event times with their IF vectors and keep only non-empty psi, so
         # the stored VCV index (below) always aligns 1:1 with the VCV columns.
-        _valid_pairs = [(et, p) for et, p in zip(_psi_event_times, _psi_vectors) if len(p) > 0]
+        # A horizon whose IF is non-finite (a cell with withheld inference, e.g.
+        # a single-observation group on the repeated-cross-section path) is left
+        # out, as the bootstrap and jackknife VCVs leave out horizons with a NaN
+        # SE: the PSU meat sums with a NaN-skipping groupby and would otherwise
+        # give it a finite (often zero) variance.
+        _valid_pairs = [
+            (et, p)
+            for et, p in zip(_psi_event_times, _psi_vectors)
+            if len(p) > 0 and np.all(np.isfinite(p))
+        ]
         valid_psi = [p for _, p in _valid_pairs]
         valid_event_times = [et for et, _ in _valid_pairs]
         if valid_psi:

@@ -350,9 +350,9 @@ class EventStudyResults(BaseResults):
         df to NaN wherever the p-value is non-finite.
     reference_event_times : tuple or None
         Producer provenance: the DISTINCT per-cohort normalization-base
-        event times (CallawaySantAnna ``base_period="universal"``: each
-        cohort's positional base period minus its cohort, deduplicated,
-        sorted). More than one entry means the coefficients were
+        event times (CallawaySantAnna ``base_period="universal"``: the
+        positional base period minus the cohort of each cohort with an
+        estimated cell, deduplicated, sorted). More than one entry means the coefficients were
         normalized against DIFFERENT bases (gapped time grid) - and on
         such grids a cohort's base can OVERLAP another cohort's
         estimated horizon, where NO reference-only row exists to mark

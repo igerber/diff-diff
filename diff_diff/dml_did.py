@@ -74,10 +74,22 @@ from diff_diff.staggered import (
     _nan_gt_entry,
 )
 from diff_diff.staggered import (
+    check_universal_bases as _check_universal_bases_impl,
+)
+from diff_diff.staggered import (
+    cohorts_without_estimates as _cohorts_without_estimates,
+)
+from diff_diff.staggered import (
     select_base_period as _select_base_period_impl,
 )
 from diff_diff.staggered import (
+    universal_base_support as _universal_base_support,
+)
+from diff_diff.staggered import (
     valid_periods_for_group as _valid_periods_for_group_impl,
+)
+from diff_diff.staggered import (
+    warn_reference_left_out as _warn_reference_left_out,
 )
 from diff_diff.staggered_aggregation import CallawaySantAnnaAggregationMixin
 from diff_diff.staggered_bootstrap import CallawaySantAnnaBootstrapMixin
@@ -332,7 +344,8 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
         internal RNG.
     base_period : str, default "varying"
         ``"varying"`` or ``"universal"`` (CS semantics; universal
-        materializes per-cohort zero reference cells).
+        materializes a zero reference cell for each cohort with an estimated
+        cell, and warns about a cohort without one).
     cband : bool, default True
         Uniform (sup-t) bands on the post-fit event-study aggregation's
         bootstrap replay.
@@ -501,10 +514,17 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
         has_survey_design: bool = False,
         *,
         require_sample_weight: bool = False,
-    ) -> Tuple[pd.DataFrame, List[str], Optional[List[str]]]:
+    ) -> Tuple[pd.DataFrame, List[str], Optional[List[str]], Optional[np.ndarray], List[Any]]:
         """Validate inputs; return the numeric working frame, covariate list,
-        and the materialized bad-control covariate list (``None`` when no bad
-        control is declared)."""
+        the materialized bad-control covariate list (``None`` when no bad
+        control is declared), the IC-03 positional row mask (``None`` when
+        every row is kept) and the fit's time axis.
+
+        IC-03 (docs/input-contract.md): without a survey design, units (rows,
+        with panel=False) with no observed outcome leave the working frame
+        after every structural check has run on the full frame, and before
+        control availability is checked. The time axis is the full frame's.
+        """
         # FULL config re-validation FIRST (mutation defense; anticipation
         # leads inside _revalidate_config — the ordering is load-bearing for
         # the anticipation-policy suite, which fits a bare DataFrame and
@@ -726,7 +746,15 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
                     "unit). Found duplicate unit IDs. If your data is a panel, "
                     "use panel=True."
                 )
-            self._check_control_group_availability(df, unit, first_treat)
+            periods = sorted(df[time].unique())
+            keep = None
+            if not has_survey_design:
+                keep = _input_boundary.observed_rows(df, owner=type(self).__name__, outcome=outcome)
+                if keep is not None:
+                    df = df[keep]
+            self._check_control_group_availability(
+                df, unit, first_treat, dropped_units=keep is not None
+            )
             # Emit only AFTER the declared-RCS structure has fully
             # validated — a failing call raises without the misleading
             # suggestion that estimation began.
@@ -744,7 +772,7 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
                 UserWarning,
                 stacklevel=3,
             )
-            return df, covariates, w_names
+            return df, covariates, w_names, keep, periods
 
         # Duplicate (unit, time) rows.
         dup_mask = df.duplicated(subset=[unit, time], keep=False)
@@ -764,9 +792,19 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
                 "must be constant per unit"
             )
 
-        self._check_control_group_availability(df, unit, first_treat)
+        periods = sorted(df[time].unique())
+        keep = None
+        if not has_survey_design:
+            keep = _input_boundary.observed_rows(
+                df, owner=type(self).__name__, outcome=outcome, unit=unit
+            )
+            if keep is not None:
+                df = _input_boundary.take_rows(df, keep, unit)
+        self._check_control_group_availability(
+            df, unit, first_treat, dropped_units=keep is not None
+        )
 
-        return df, covariates, w_names
+        return df, covariates, w_names, keep, periods
 
     @staticmethod
     def _validate_bad_control_names(
@@ -838,7 +876,7 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
         return w_list
 
     def _check_control_group_availability(
-        self, df: pd.DataFrame, unit: str, first_treat: str
+        self, df: pd.DataFrame, unit: str, first_treat: str, dropped_units: bool = False
     ) -> None:
         """Control-group availability (CS parity, incl. the NESTING).
 
@@ -850,8 +888,14 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
         n_cohorts = int(unit_cohorts_series[unit_cohorts_series > 0].nunique())
         if n_never == 0 and self.control_group == "never_treated":
             raise ValueError(
-                "No never-treated units found. Check 'first_treat' column. "
-                "Use control_group='not_yet_treated' if all units are eventually treated."
+                "No never-treated units found. Check 'first_treat' column"
+                + (
+                    " (units with no observed outcome are left out; see "
+                    "docs/input-contract.md, IC-03)"
+                    if dropped_units
+                    else ""
+                )
+                + ". Use control_group='not_yet_treated' if all units are eventually treated."
             )
         if n_never == 0 and self.control_group == "not_yet_treated":
             if n_cohorts < 2:
@@ -1084,7 +1128,10 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
         resolved_survey: Optional["ResolvedSurveyDesign"] = None,
         bad_control: Optional[str] = None,
         bad_control_covariates: Optional[List[str]] = None,
+        time_periods: Optional[List[Any]] = None,
     ) -> Dict[str, Any]:
+        # ``time_periods``: the fit's time axis (IC-03: the input's periods,
+        # kept when every row of a period left the sample); default: df's.
         # CS groupby form — NOT sorted(unique): sorted() raises a bare
         # TypeError on mixed-type unit labels that CS accepts.
         unit_info = df.groupby(unit)[first_treat].first()
@@ -1092,19 +1139,24 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
         unit_cohorts = unit_info.values
         unit_to_idx = {u: i for i, u in enumerate(all_units)}
 
-        outcome_wide = df.pivot(index=unit, columns=time, values=outcome).reindex(all_units)
+        time_periods = sorted(df[time].unique()) if time_periods is None else list(time_periods)
+        outcome_wide = df.pivot(index=unit, columns=time, values=outcome).reindex(
+            index=all_units, columns=time_periods
+        )
         outcome_matrix = outcome_wide.values
         period_to_col = {t: i for i, t in enumerate(outcome_wide.columns)}
 
         treatment_groups = sorted(g for g in df[first_treat].unique() if g > 0)
-        time_periods = sorted(df[time].unique())
 
         cohort_masks = {g: unit_cohorts == g for g in treatment_groups}
         never_treated_mask = unit_cohorts == 0
 
         # One pivot per covariate (not one full-frame scan per period).
         cov_wide = {
-            c: df.pivot(index=unit, columns=time, values=c).reindex(all_units) for c in covariates
+            c: df.pivot(index=unit, columns=time, values=c).reindex(
+                index=all_units, columns=time_periods
+            )
+            for c in covariates
         }
         covariate_by_period: Dict[Any, np.ndarray] = {
             t: np.column_stack([cov_wide[c][t].values for c in covariates]) for t in time_periods
@@ -1140,12 +1192,16 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
             # (read at the base period), in the user's listed order with the
             # outcome name resolving to the outcome itself at that position.
             w_names = list(bad_control_covariates or [])
-            bc_wide = df.pivot(index=unit, columns=time, values=bad_control).reindex(all_units)
+            bc_wide = df.pivot(index=unit, columns=time, values=bad_control).reindex(
+                index=all_units, columns=time_periods
+            )
             w_wide = {
                 c: (
                     outcome_wide
                     if c == outcome
-                    else df.pivot(index=unit, columns=time, values=c).reindex(all_units)
+                    else df.pivot(index=unit, columns=time, values=c).reindex(
+                        index=all_units, columns=time_periods
+                    )
                 )
                 for c in w_names
             }
@@ -1190,6 +1246,7 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
         first_treat: str,
         covariates: List[str],
         resolved_survey: Optional["ResolvedSurveyDesign"] = None,
+        time_periods: Optional[List[Any]] = None,
     ) -> Dict[str, Any]:
         """Declared-RCS bookkeeping: rows ARE the sampling units.
 
@@ -1224,7 +1281,7 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
         n_obs = len(df)
         unit_cohorts = df[first_treat].to_numpy()
         treatment_groups = sorted(g for g in df[first_treat].unique() if g > 0)
-        time_periods = sorted(df[time].unique())
+        time_periods = sorted(df[time].unique()) if time_periods is None else list(time_periods)
         period_to_col = {t: i for i, t in enumerate(time_periods)}
         out: Dict[str, Any] = {
             "all_units": np.arange(n_obs),
@@ -2804,20 +2861,37 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
             unit_time=(unit, time) if self.panel else None,
             labels=(time, first_treat),
         )
-        # IC-03 exemption (REGISTRY.md, DMLDiD): complete cases per cell.
+        # IC-03 exemption (REGISTRY.md, DMLDiD): units (rows) with no observed
+        # outcome leave the sample (no survey design); complete cases per cell.
         if isinstance(data, pd.DataFrame) and outcome in data.columns:
             _n_missing = int(data[outcome].isna().sum())
             if _n_missing:
+                if survey_design is not None:
+                    _route = (
+                        "each (group, time) cell leaves out the units (rows, with "
+                        "panel=False) whose outcome it needs and is missing. With a "
+                        "survey design, units (rows, with panel=False) with no observed "
+                        "outcome still count in the cohort masses and the unit counts, "
+                        "so the aggregated estimates and standard errors may be wrong "
+                        "(a known limitation)"
+                    )
+                elif self.panel:
+                    _route = (
+                        "units with no observed outcome are left out of the sample, and "
+                        "a unit is left out of each (group, time) cell that needs one of "
+                        "its missing outcomes"
+                    )
+                else:
+                    _route = "rows with no observed outcome are left out of the sample"
                 warnings.warn(
                     f"DMLDiD: outcome column '{outcome}' has {_n_missing} missing "
-                    "value(s); they are treated as unobserved: each (group, time) cell "
-                    "uses only the units or rows whose outcomes it needs are observed. "
+                    f"value(s); they are treated as unobserved: {_route}. "
                     "See docs/input-contract.md, IC-03.",
                     UserWarning,
                     stacklevel=2,
                 )
 
-        df, covariates, w_names = self._validate_and_prepare(
+        df, covariates, w_names, _keep, _periods = self._validate_and_prepare(
             data,
             outcome,
             unit,
@@ -2829,6 +2903,10 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
             has_survey_design=survey_design is not None,
             require_sample_weight=survey_design is not None,
         )
+        if _keep is not None:
+            # The same positional rows as the working frame (a label-based
+            # .loc would duplicate rows under a repeated index label).
+            data = _input_boundary.take_rows(data, _keep, unit if self.panel else None)
 
         # --- Survey/cluster resolution (CS transliteration, staggered.py) ---
         from diff_diff.survey import (
@@ -2957,11 +3035,19 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
                 resolved_survey=resolved_survey,
                 bad_control=bad_control,
                 bad_control_covariates=w_names,
+                time_periods=_periods,
             )
             cell_fn = self._compute_dml_gt
         else:
             precomputed = self._precompute_rcs(
-                df, outcome, unit, time, first_treat, covariates, resolved_survey=resolved_survey
+                df,
+                outcome,
+                unit,
+                time,
+                first_treat,
+                covariates,
+                resolved_survey=resolved_survey,
+                time_periods=_periods,
             )
             cell_fn = self._compute_dml_rcs_gt
 
@@ -3021,6 +3107,24 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
         time_periods = precomputed["time_periods"]
         observed_sorted = precomputed["observed_sorted"]
         unit_cohorts = precomputed["unit_cohorts"]
+        if self.base_period == "universal":
+            _check_groups, _observed_pairs = _universal_base_support(
+                df,
+                outcome,
+                time,
+                first_treat,
+                treatment_groups,
+                resolved_survey.weights if resolved_survey is not None else None,
+            )
+            _check_universal_bases_impl(
+                type(self).__name__,
+                self.base_period,
+                self.anticipation,
+                _check_groups,
+                observed_sorted,
+                _observed_pairs,
+                weighted=survey_design is not None,
+            )
 
         root_entropy = self.seed if self.seed is not None else secrets.randbits(63)
 
@@ -3140,9 +3244,15 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
 
         # Universal base period: per-cohort zero reference cells (full
         # nine-key CS dict; the kit hard-reads effect AND n_treated, the
-        # aggregators read n_treated as the pg mass, renderers read se).
+        # aggregators read n_treated as the pg mass, renderers read se). A
+        # cohort with no estimated cell gets none, with a warning (CS rule,
+        # REGISTRY universal-mode zero reference cells). reference_event_times
+        # holds the base event times of the materialized reference cells.
         reference_event_times: Optional[Tuple[Any, ...]] = None
         if self.base_period == "universal":
+            unestimated = _cohorts_without_estimates(group_time_effects)
+            left_out: List[Any] = []
+            ref_event_times = set()
             for g in treatment_groups:
                 base = _select_base_period_impl(
                     self.base_period, self.anticipation, g, g, observed_sorted
@@ -3166,6 +3276,9 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
                     )
                     if _ref_weighted_mass <= 0.0:
                         continue
+                if g in unestimated:
+                    left_out.append(g)
+                    continue
                 ref_entry: Dict[str, Any] = {
                     "effect": 0.0,
                     "se": np.nan,
@@ -3192,15 +3305,11 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
                     "treated_inf": np.array([]),
                     "control_inf": np.array([]),
                 }
-            ref_event_times = set()
-            for g in treatment_groups:
-                b = _select_base_period_impl(
-                    self.base_period, self.anticipation, g, g, observed_sorted
-                )
-                if b is not None:
-                    ref_event_times.add(b - g)
+                ref_event_times.add(base - g)
             if ref_event_times:
                 reference_event_times = tuple(sorted(ref_event_times))
+            if left_out:
+                _warn_reference_left_out("DMLDiD", left_out)
 
         # Overall ATT (simple aggregation over post-treatment finite cells).
         # overall_effective_df is non-None only when dropped replicates
@@ -3310,7 +3419,7 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
             conf_int=overall_conf_int,
             groups=treatment_groups,
             time_periods=time_periods,
-            n_obs=int(len(df)),
+            n_obs=int(np.isfinite(df[outcome].to_numpy(dtype=np.float64)).sum()),
             n_treated_units=n_treated_units,
             n_control_units=n_control_units,
             alpha=self.alpha,

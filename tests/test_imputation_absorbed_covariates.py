@@ -169,10 +169,13 @@ class TestAbsorbedCovariate:
         assert res.bootstrap_results is not None
         assert_same(res, ref)
 
-    def test_replicate_weights(self, cls):
-        df, design = jk1(absorbed_panel(6))
-        res, messages = fit(cls, df, ["x"], design)
-        ref, _ = fit(cls, df, None, design)
+    @pytest.mark.parametrize("ordinary", [[], ["z"]])
+    def test_replicate_weights(self, cls, ordinary):
+        df = absorbed_panel(6)
+        df["y"] += 0.5 * df["z"]
+        df, design = jk1(df)
+        res, messages = fit(cls, df, ["x", *ordinary], design)
+        ref, _ = fit(cls, df, ordinary or None, design)
         assert_same(res, ref, rtol=1e-8)
         # Reported by the full-sample fit only, not again by each replicate.
         assert sum(ABSORBED in m for m in messages) == 1

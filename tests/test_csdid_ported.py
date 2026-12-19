@@ -1866,14 +1866,14 @@ class TestCSDIDPositionalBasePeriod:
             # the same diluted estimand.
             assert es_dict(res)[-2]["effect"] == pytest.approx(0.5 * gt[(5, 3)]["effect"], rel=1e-6)
 
-    def test_universal_reference_materialized_for_all_skipped_cohort(self):
-        """A cohort whose non-reference cells are ALL non-estimable still gets its
-        base zero reference cell (weighted by the fixed cohort mass), matching R
-        `did`, which materializes the base zero cell before estimating others.
+    def test_universal_reference_left_out_for_all_skipped_cohort(self):
+        """A cohort whose non-reference cells are ALL non-estimable gets no base
+        zero reference cell, with a warning (deviation from R `did`, which
+        materializes it). Its zero would back no estimate and would dilute
+        cohort 5's (5, 3) cell at e = -2.
 
         Checked end to end through BOTH the analytical and the multiplier-bootstrap
-        paths -- the latter is where the reference-weight regression originally
-        surfaced.
+        paths.
         """
         rng = np.random.default_rng(11)
         rows = []
@@ -1884,38 +1884,40 @@ class TestCSDIDPositionalBasePeriod:
                 for p in (1, 3, 4, 5, 7):
                     tr = cohort != 0 and p >= cohort
                     y = ui + 0.5 * p + (1.5 if tr else 0.0) + float(rng.normal(0, 0.5))
-                    # NaN out ALL of cohort 7's outcomes -> every (7,t) cell skips.
-                    if cohort == 7:
+                    # NaN out cohort 7's outcomes except at its base period 5 ->
+                    # every (7,t) cell skips (each needs an outcome at t != 5),
+                    # while the cohort stays observed at its base, so the
+                    # universal base is supported (a cohort with no observed
+                    # outcome at its base is refused).
+                    if cohort == 7 and p != 5:
                         y = np.nan
                     rows.append({"unit": uid, "period": p, "first_treat": cohort, "y": y})
                 uid += 1
         data = pd.DataFrame(rows)
         for n_boot in (0, 199):
-            res = CallawaySantAnna(
-                estimation_method="reg", base_period="universal", n_bootstrap=n_boot, seed=5
-            ).fit(
-                data,
-                outcome="y",
-                unit="unit",
-                time="period",
-                first_treat="first_treat",
-            )
-            # the post-fit event study (bootstrap replay on the n_boot=199 arm)
-            # must also be computable on this all-skipped-cohort panel
-            assert es_dict(res)
+            with pytest.warns(UserWarning, match=r"reference cell \(att = 0\) is left out") as rec:
+                res = CallawaySantAnna(
+                    estimation_method="reg", base_period="universal", n_bootstrap=n_boot, seed=5
+                ).fit(
+                    data,
+                    outcome="y",
+                    unit="unit",
+                    time="period",
+                    first_treat="first_treat",
+                )
+            left_out = [
+                str(w.message)
+                for w in rec
+                if "reference cell (att = 0) is left out" in str(w.message)
+            ]
+            assert len(left_out) == 1 and "cohort(s) 7 could" in left_out[0]
             gt = res.group_time_effects
-            # Every non-reference cohort-7 cell is skipped, yet its base (7,5)
-            # reference is materialized with the fixed cohort mass (40), not
-            # dropped -- for the analytical AND bootstrap paths.
             assert all(gt[(7, t)]["skip_reason"] is not None for t in (1, 3, 4, 7) if (7, t) in gt)
-            ref = gt.get((7, 5))
-            assert (
-                ref is not None
-                and ref.get("is_reference")
-                and ref["effect"] == 0.0
-                and np.isnan(ref["se"])
-                and ref["n_treated"] == 40  # cohort 7's fixed mass (40 units)
-            )
+            assert (7, 5) not in gt
+            assert res.reference_event_times == (-1,)
+            # e = -2 holds only cohort 5's (5, 3) estimate: no zero dilutes it.
+            es = es_dict(res)
+            assert es[-2]["effect"] == pytest.approx(gt[(5, 3)]["effect"], rel=1e-12)
 
 
 # ---------------------------------------------------------------------------

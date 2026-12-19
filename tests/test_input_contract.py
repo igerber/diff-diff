@@ -1898,20 +1898,54 @@ class TestCallawaySantAnnaMissingOutcomeRoutes:
         df.loc[victim, "y"] = np.nan
         return df
 
-    @pytest.mark.parametrize("method", ["dr", "reg", "ipw"])
-    @pytest.mark.parametrize("covariates", [None, ["x"]])
-    def test_panel_false_missing_outcome_leaves_one_cell_unestimated(self, method, covariates):
+    def _fit(self, df, method="dr", covariates=None, **kw):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            res = diff_diff.CallawaySantAnna(
+            return diff_diff.CallawaySantAnna(
                 panel=False, estimation_method=method, n_bootstrap=0
             ).fit(
-                self._rcs(),
+                df,
                 outcome="y",
                 unit="unit",
                 time="period",
                 first_treat="first_treat",
                 covariates=covariates,
+                **kw,
+            )
+
+    @pytest.mark.parametrize("method", ["dr", "reg", "ipw"])
+    @pytest.mark.parametrize("covariates", [None, ["x"]])
+    def test_panel_false_missing_outcome_row_leaves_the_sample(self, method, covariates):
+        # IC-03 without a survey design: the row with a missing outcome leaves
+        # the sample, so the fit equals the fit without that row.
+        df = self._rcs()
+        res = self._fit(df, method, covariates)
+        ref = self._fit(df[df.y.notna()], method, covariates)
+        assert not any(v["skip_reason"] for v in res.group_time_effects.values())
+        assert res.group_time_effects.keys() == ref.group_time_effects.keys()
+        for k, v in res.group_time_effects.items():
+            np.testing.assert_allclose(
+                [v["effect"], v["se"]],
+                [ref.group_time_effects[k]["effect"], ref.group_time_effects[k]["se"]],
+                rtol=1e-12,
+            )
+        np.testing.assert_allclose([res.att, res.se], [ref.att, ref.se], rtol=1e-12)
+        assert res.n_obs == ref.n_obs == len(df) - 1
+
+    def test_survey_panel_false_missing_outcome_leaves_one_cell_unestimated(self):
+        # With a survey design the row stays (IC-03 part 1b, TODO.md): the cell
+        # that holds it is not estimated, and the warning says so.
+        df = self._rcs()
+        df["w"] = 1.0 + (df.index % 3)
+        with warnings.catch_warnings(record=True) as rec:
+            warnings.simplefilter("always")
+            res = diff_diff.CallawaySantAnna(panel=False, n_bootstrap=0).fit(
+                df,
+                outcome="y",
+                unit="unit",
+                time="period",
+                first_treat="first_treat",
+                survey_design=diff_diff.SurveyDesign(weights="w"),
             )
         skipped = {
             k: v["skip_reason"] for k, v in res.group_time_effects.items() if v["skip_reason"]
@@ -1919,6 +1953,11 @@ class TestCallawaySantAnnaMissingOutcomeRoutes:
         assert skipped == {(3, 4): "non_finite_regression"}
         assert np.isnan(res.group_time_effects[(3, 4)]["effect"])
         assert np.isfinite(res.att)
+        assert any(
+            "a (group, time) cell that holds a missing outcome is not estimated" in str(w.message)
+            and "may be wrong" in str(w.message)
+            for w in rec
+        )
 
 
 class TestSyntheticControlUnselectedUnits:
@@ -2499,3 +2538,726 @@ class TestIC09IC10Followups:
         pt = report["parallel_trends"]
         assert pt["status"] == "ran" and pt["method"] == "hausman"
         np.testing.assert_allclose(pt["test_statistic"], expected.statistic, rtol=1e-12)
+
+
+# --------------------------------------------------------------------------- #
+# IC-03, CallawaySantAnna and DMLDiD without a survey design: units (rows, with
+# panel=False) with no observed outcome leave the sample; the time axis is kept.
+# --------------------------------------------------------------------------- #
+
+_IC03_KW = dict(outcome="outcome", unit="unit", time="time", first_treat="first_treat")
+_LEFT_OUT = "reference cell (att = 0) is left out"
+_LEFT_OUT_RE = r"reference cell \(att = 0\) is left out"
+
+
+def _ic03_panel(**kw):
+    df = _staggered_panel(**kw)
+    df["cl"] = df["unit"] % 7
+    return df
+
+
+def _ic03_rcs(**kw):
+    df = _ic03_panel(**kw)
+    df["unit"] = np.arange(len(df))
+    return df
+
+
+def _ic03_fit(make, df, **fit_kw):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return make().fit(df, **_IC03_KW, **fit_kw)
+
+
+def _ic03_pattern(df, pattern, panel=True):
+    """``df`` with some outcomes missing, and the rows that leave the sample."""
+    treated = df.loc[df.first_treat > 0, "unit"].iloc[0]
+    control = df.loc[df.first_treat == 0, "unit"].iloc[0]
+    if pattern == "one_row":
+        gone = (df.first_treat == 4) & (df.time == 5)
+        gone &= df.index == df.index[gone][0]
+    elif pattern == "treated_unit":
+        gone = df.unit == treated
+    elif pattern == "control_unit":
+        gone = df.unit == control
+    else:  # a whole cohort
+        gone = df.first_treat == 6
+    missing = df.copy()
+    missing.loc[gone, "outcome"] = np.nan
+    if panel and pattern == "one_row":
+        # A partly observed unit keeps its rows; its missing cell is skipped.
+        return missing, missing
+    return missing, df[~gone]
+
+
+def _assert_same_fit(res, ref, jackknife=False):
+    fields = ["att", "se", "t_stat", "p_value"]
+    np.testing.assert_allclose(
+        [getattr(res, f) for f in fields], [getattr(ref, f) for f in fields], rtol=1e-12
+    )
+    np.testing.assert_allclose(res.conf_int, ref.conf_int, rtol=1e-12)
+    assert res.group_time_effects.keys() == ref.group_time_effects.keys()
+    for key, cell in res.group_time_effects.items():
+        other = ref.group_time_effects[key]
+        np.testing.assert_allclose(
+            [cell["effect"], cell["se"]], [other["effect"], other["se"]], rtol=1e-12
+        )
+        assert (cell["n_treated"], cell["n_control"]) == (other["n_treated"], other["n_control"])
+    for name in ("n_obs", "n_treated_units", "n_control_units"):
+        assert getattr(res, name) == getattr(ref, name), name
+    assert list(res.time_periods) == list(ref.time_periods)
+    assert list(res.groups) == list(ref.groups)
+    if jackknife:
+        assert (res.n_clusters, res.df_inference) == (ref.n_clusters, ref.df_inference)
+    for level in ("event_study", "group"):
+        got, want = (r.aggregate(level).to_dataframe() for r in (res, ref))
+        pd.testing.assert_frame_equal(got, want, rtol=1e-12)
+
+
+_CS = diff_diff.CallawaySantAnna
+_IC03_CS_FITS = {
+    "default": (lambda: _CS(), {}),
+    "cluster": (lambda: _CS(cluster="cl"), {}),
+    "jackknife": (lambda: _CS(vcov_type="jackknife"), {}),
+    "bootstrap": (lambda: _CS(n_bootstrap=99, seed=3), {}),
+    "dr_covariates": (lambda: _CS(estimation_method="dr"), dict(covariates=["x1", "x2"])),
+    "universal": (lambda: _CS(base_period="universal"), {}),
+}
+_IC03_CS_RCS_FITS = {
+    "rcs": (lambda: _CS(panel=False), {}),
+    "rcs_cluster_jackknife": (lambda: _CS(panel=False, vcov_type="jackknife", cluster="cl"), {}),
+}
+_IC03_PATTERNS = ["one_row", "treated_unit", "control_unit", "cohort"]
+
+
+def _with_control_group(make, control_group):
+    def build():
+        est = make()
+        est.set_params(control_group=control_group)
+        return est
+
+    return build
+
+
+class TestIC03UnobservedOutcomes:
+    @pytest.mark.parametrize("control_group", ["never_treated", "not_yet_treated"])
+    @pytest.mark.parametrize("pattern", _IC03_PATTERNS)
+    @pytest.mark.parametrize("fit", sorted(_IC03_CS_FITS))
+    def test_cs_panel_equals_fit_without_the_rows(self, fit, pattern, control_group):
+        make, fit_kw = _IC03_CS_FITS[fit]
+        make = _with_control_group(make, control_group)
+        missing, reference = _ic03_pattern(_ic03_panel(), pattern)
+        res = _ic03_fit(make, missing, **fit_kw)
+        if pattern == "one_row":
+            # A partly observed unit keeps its rows (its missing cell is skipped
+            # per cell); only the missing row stops counting as an observation.
+            assert res.n_obs == len(missing) - 1
+            assert res.n_treated_units + res.n_control_units == missing.unit.nunique()
+            return
+        ref = _ic03_fit(make, reference, **fit_kw)
+        _assert_same_fit(res, ref, jackknife=fit == "jackknife")
+
+    @pytest.mark.parametrize("control_group", ["never_treated", "not_yet_treated"])
+    @pytest.mark.parametrize("pattern", ["one_row", "treated_unit", "cohort"])
+    @pytest.mark.parametrize("fit", sorted(_IC03_CS_RCS_FITS))
+    def test_cs_rcs_equals_fit_without_the_rows(self, fit, pattern, control_group):
+        make, fit_kw = _IC03_CS_RCS_FITS[fit]
+        make = _with_control_group(make, control_group)
+        missing, reference = _ic03_pattern(_ic03_rcs(), pattern, panel=False)
+        res = _ic03_fit(make, missing, **fit_kw)
+        ref = _ic03_fit(make, reference, **fit_kw)
+        _assert_same_fit(res, ref, jackknife="jackknife" in fit)
+
+    @pytest.mark.parametrize("control_group", ["never_treated", "not_yet_treated"])
+    @pytest.mark.parametrize("pattern", ["treated_unit", "control_unit", "cohort"])
+    @pytest.mark.parametrize("panel", [True, False])
+    def test_dml_equals_fit_without_the_rows(self, panel, pattern, control_group):
+        def make():
+            return diff_diff.DMLDiD(seed=0, n_folds=2, panel=panel, control_group=control_group)
+
+        df = _ic03_panel() if panel else _ic03_rcs()
+        missing, reference = _ic03_pattern(df, pattern, panel=panel)
+        kw = dict(covariates=["x1", "x2"])
+        _assert_same_fit(_ic03_fit(make, missing, **kw), _ic03_fit(make, reference, **kw))
+
+    def test_one_missing_row_counts_once(self):
+        # A partly observed panel unit keeps its rows; n_obs counts observed outcomes.
+        missing, _ = _ic03_pattern(_ic03_panel(), "one_row")
+        for make, kw in [
+            (_CS, {}),
+            (lambda: diff_diff.DMLDiD(seed=0, n_folds=2), dict(covariates=["x1", "x2"])),
+        ]:
+            res = _ic03_fit(make, missing, **kw)
+            assert res.n_obs == len(missing) - 1
+            assert res.n_treated_units + res.n_control_units == missing.unit.nunique()
+
+    def test_dml_repeated_index_labels_with_cluster(self):
+        missing, reference = _ic03_pattern(_ic03_panel(), "treated_unit")
+        missing.index = np.repeat(np.arange(len(missing) // 2), 2)
+        reference = missing[missing.outcome.notna()]
+
+        def make():
+            return diff_diff.DMLDiD(seed=0, n_folds=2, cluster="cl")
+
+        kw = dict(covariates=["x1", "x2"])
+        _assert_same_fit(_ic03_fit(make, missing, **kw), _ic03_fit(make, reference, **kw))
+
+    def test_rcs_jackknife_reads_clusters_of_the_kept_rows(self):
+        # panel=False: rows are matched to clusters by position, so the cluster
+        # column must come from the kept rows. Here the first rows form a
+        # cluster whose outcomes are all missing; it leaves the sample, and the
+        # fit (H included) equals the fit without it.
+        df = _ic03_rcs()
+        ghost = df.iloc[:6].copy()
+        ghost["outcome"] = np.nan
+        ghost["cl"] = 99
+        ghost["unit"] = np.arange(len(df), len(df) + len(ghost))
+        missing = pd.concat([ghost, df], ignore_index=True)
+
+        def make():
+            return _CS(panel=False, vcov_type="jackknife", cluster="cl")
+
+        res = _ic03_fit(make, missing)
+        ref = _ic03_fit(make, df)
+        assert res.n_clusters == ref.n_clusters == 7
+        _assert_same_fit(res, ref, jackknife=True)
+
+    def test_unbalanced_rc_route_unchanged(self):
+        # allow_unbalanced_panel=True on unbalanced observed rows keeps its own
+        # rule (every missing-outcome row dropped, as R does).
+        df = _ic03_panel()
+        df.loc[(df.unit == 3) & (df.time == 5), "outcome"] = np.nan
+        df.loc[df.unit == 0, "outcome"] = np.nan
+
+        def make():
+            return _CS(allow_unbalanced_panel=True)
+
+        res = _ic03_fit(make, df)
+        ref = _ic03_fit(make, df[df.outcome.notna()])
+        _assert_same_fit(res, ref)
+
+    @pytest.mark.parametrize("dml", [False, True])
+    def test_every_never_treated_unit_unobserved_is_refused_with_hint(self, dml):
+        df = _ic03_panel()
+        df.loc[df.first_treat == 0, "outcome"] = np.nan
+        make = (lambda: diff_diff.DMLDiD(seed=0, n_folds=2)) if dml else _CS
+        kw = dict(covariates=["x1", "x2"]) if dml else {}
+        with pytest.raises(ValueError, match=r"No never-treated units found.*IC-03"):
+            _ic03_fit(make, df, **kw)
+
+    @pytest.mark.parametrize("dml", [False, True])
+    def test_cluster_id_of_rows_that_leave_is_not_checked(self, dml):
+        df = _ic03_panel().astype({"cl": float})
+        unit0 = df.unit == 0
+        df.loc[unit0, "outcome"] = np.nan
+        df.loc[unit0, "cl"] = np.nan
+
+        def make():
+            if dml:
+                return diff_diff.DMLDiD(seed=0, n_folds=2, cluster="cl")
+            return _CS(cluster="cl")
+
+        kw = dict(covariates=["x1", "x2"]) if dml else {}
+        _assert_same_fit(_ic03_fit(make, df, **kw), _ic03_fit(make, df[~unit0], **kw))
+
+    @pytest.mark.parametrize("dml", [False, True])
+    def test_panel_false_duplicate_id_with_missing_copy_is_refused(self, dml):
+        df = _ic03_rcs()
+        dup = df.iloc[[0]].assign(outcome=np.nan)
+        df = pd.concat([df, dup], ignore_index=True)
+        make = (
+            (lambda: diff_diff.DMLDiD(seed=0, n_folds=2, panel=False))
+            if dml
+            else (lambda: _CS(panel=False))
+        )
+        kw = dict(covariates=["x1", "x2"]) if dml else {}
+        with pytest.raises(ValueError, match="panel=False requires unique unit IDs"):
+            _ic03_fit(make, df, **kw)
+
+
+class TestIC03TimeAxisKept:
+    """A period with no observed outcome stays on the grid (REGISTRY Deviation from R)."""
+
+    @staticmethod
+    def _rcs_empty_period():
+        df = _ic03_rcs(cohorts=(0, 3, 5))
+        missing = df.copy()
+        missing.loc[missing.time == 2, "outcome"] = np.nan
+        return missing, df[df.time != 2]
+
+    @staticmethod
+    def _panel_empty_period():
+        # Period 2 is carried only by two units with no observed outcome.
+        df = _ic03_panel(cohorts=(0, 3, 5))
+        cols = ["unit", "time", "first_treat", "outcome", "x1", "x2", "cl"]
+        rest = df.loc[df.time != 2, cols]
+        extra = pd.DataFrame(
+            {
+                "unit": [1000, 1001],
+                "time": [2, 2],
+                "first_treat": [0, 0],
+                "outcome": [np.nan, np.nan],
+                "x1": [0.1, -0.2],
+                "x2": [0.3, 0.0],
+                "cl": [99, 99],
+            }
+        )
+        return pd.concat([rest, extra], ignore_index=True), rest
+
+    @staticmethod
+    def _needs_period(results, key, period):
+        g, t = key
+        # Varying base: post cells (t >= g) use g - 1, pre cells use t - 1.
+        base = g - 1 if t >= g else t - 1
+        return period in (t, base)
+
+    @pytest.mark.parametrize("dml", [False, True])
+    @pytest.mark.parametrize("layout", ["rcs", "panel"])
+    def test_empty_period_stays_and_its_cells_are_not_estimated(self, layout, dml):
+        missing, reference = (
+            self._rcs_empty_period() if layout == "rcs" else self._panel_empty_period()
+        )
+        panel = layout == "panel"
+        if dml:
+
+            def make():
+                return diff_diff.DMLDiD(seed=0, n_folds=2, panel=panel)
+
+            kw = dict(covariates=["x1", "x2"])
+        else:
+
+            def make():
+                return _CS(panel=panel)
+
+            kw = {}
+        with warnings.catch_warnings(record=True) as rec:
+            warnings.simplefilter("always")
+            res = make().fit(missing, **_IC03_KW, **kw)
+        ref = _ic03_fit(make, reference, **kw)
+        assert 2 in list(res.time_periods) and 2 not in list(ref.time_periods)
+        assert any("could not be estimated" in str(w.message) for w in rec)
+        assert np.isnan(res.group_time_effects[(3, 3)]["effect"])  # base 2
+        for key, cell in res.group_time_effects.items():
+            if self._needs_period(res, key, 2):
+                assert np.isnan(cell["effect"]) and np.isnan(cell["se"])
+                assert_nan_inference(
+                    {
+                        "se": cell["se"],
+                        "t_stat": cell["t_stat"],
+                        "p_value": cell["p_value"],
+                        "conf_int": cell["conf_int"],
+                    }
+                )
+                continue
+            assert np.isfinite(cell["effect"])
+            if not dml:
+                # Cross-fitting draws depend on the period index, so only CS
+                # cells are compared by value.
+                other = ref.group_time_effects[key]
+                np.testing.assert_allclose(
+                    [cell["effect"], cell["se"]], [other["effect"], other["se"]], rtol=1e-12
+                )
+
+    def test_dml_bad_control_pivots_cover_the_kept_period(self):
+        missing, _ = self._panel_empty_period()
+        rng = np.random.default_rng(0)
+        missing["bc"] = rng.normal(size=len(missing))
+        missing["w"] = rng.normal(size=len(missing))
+        res = _ic03_fit(
+            lambda: diff_diff.DMLDiD(seed=0, n_folds=2),
+            missing,
+            covariates=["x1", "x2"],
+            bad_control="bc",
+            bad_control_covariates=["w"],
+        )
+        assert 2 in list(res.time_periods)
+        assert np.isnan(res.group_time_effects[(3, 3)]["effect"])
+        assert np.isfinite(res.group_time_effects[(5, 5)]["effect"])
+
+    def test_jackknife_cluster_of_unobserved_rows_is_not_a_deletion_unit(self, monkeypatch):
+        from diff_diff import staggered_jackknife
+
+        seen = {}
+        original = staggered_jackknife.resolve_deletion_units
+
+        def spy(*args, **kwargs):
+            out = original(*args, **kwargs)
+            seen["units"] = out
+            return out
+
+        monkeypatch.setattr(staggered_jackknife, "resolve_deletion_units", spy)
+        missing, reference = self._panel_empty_period()
+        make = lambda: _CS(vcov_type="jackknife", cluster="cl")  # noqa: E731
+        res = _ic03_fit(make, missing)
+        units = seen.pop("units")  # the fit on the frame with cluster 99
+        ref = _ic03_fit(make, reference)
+        assert 2 in list(res.time_periods)
+        assert res.n_clusters == ref.n_clusters == 7
+        assert res.df_inference == ref.df_inference
+        assert 99 not in set(units.values) | set(units.spare_values)
+
+    def test_unconvertible_time_label_on_a_dropped_row_raises(self):
+        # The time column is converted on the full input, before the drop, so a
+        # label that cannot be converted is reported even when only a unit with
+        # no observed outcome carries it.
+        df = _ic03_panel()
+        df["time"] = df["time"].astype(object)
+        ghost = df.loc[df.unit == df.unit.iloc[0]].copy()
+        ghost["unit"] = df.unit.max() + 1
+        ghost["outcome"] = np.nan
+        ghost.iloc[0, ghost.columns.get_loc("time")] = "bad-period"
+        bad = pd.concat([df, ghost], ignore_index=True)
+        with pytest.raises(ValueError, match="bad-period"):
+            _ic03_fit(lambda: _CS(), bad)
+
+
+class TestIC03Guards:
+    """Public operations that refused a panel only for its unobserved units."""
+
+    @staticmethod
+    def _missing_unit():
+        df = _ic03_panel()
+        df.loc[df.unit == df.loc[df.first_treat > 0, "unit"].iloc[0], "outcome"] = np.nan
+        return df
+
+    def test_attgt_weights_balance_guard_passes(self):
+        # Refused on 5052f4ba: "attgt_weights requires a balanced panel".
+        res = _ic03_fit(lambda: _CS(base_period="universal"), self._missing_unit())
+        out = diff_diff.attgt_weights(res)
+        assert out is not None
+
+    def test_total_aggregation_with_bare_cluster_runs(self):
+        # Refused on 5052f4ba: the treated-mass guard of aggregate("total").
+        df = self._missing_unit()
+        res = _ic03_fit(lambda: _CS(cluster="cl"), df)
+        ref = _ic03_fit(lambda: _CS(cluster="cl"), df[df.outcome.notna()])
+        got, want = res.aggregate("total"), ref.aggregate("total")
+        np.testing.assert_allclose([got.att[0], got.se[0]], [want.att[0], want.se[0]], rtol=1e-12)
+
+
+class TestIC03Helper:
+    def test_none_when_nothing_drops(self):
+        df = _ic03_panel()
+        assert _input_boundary.observed_rows(df, owner="Est", outcome="outcome") is None
+        assert (
+            _input_boundary.observed_rows(df, owner="Est", outcome="outcome", unit="unit") is None
+        )
+
+    def test_nothing_observed_raises(self):
+        df = _ic03_panel().assign(outcome=np.nan)
+        with pytest.raises(ValueError, match="Est: outcome column 'outcome' has no observed"):
+            _input_boundary.observed_rows(df, owner="Est", outcome="outcome", unit="unit")
+
+    def test_unit_rule_and_row_rule(self):
+        df = pd.DataFrame({"u": [1, 1, 2, 2, np.nan], "y": [1.0, np.nan, np.nan, np.nan, np.nan]})
+        df.loc[4, "y"] = np.nan
+        keep = _input_boundary.observed_rows(df, owner="Est", outcome="y", unit="u")
+        # Unit 1 is partly observed (kept), unit 2 has none (dropped), a missing
+        # unit ID is kept for the estimator's own check.
+        assert keep.tolist() == [True, True, False, False, True]
+        rows = _input_boundary.observed_rows(df, owner="Est", outcome="y")
+        assert rows.tolist() == [True, False, False, False, False]
+
+    def test_absent_columns_give_none(self):
+        df = pd.DataFrame({"y": [1.0, np.nan]})
+        assert _input_boundary.observed_rows(df, owner="Est", outcome="nope") is None
+        assert _input_boundary.observed_rows(df, owner="Est", outcome="y", unit="nope") is None
+        assert _input_boundary.observed_rows([1.0], owner="Est", outcome="y") is None
+
+    def test_categorical_units_lose_unused_categories(self):
+        df = _ic03_panel()
+        df.loc[df.unit == 0, "outcome"] = np.nan
+        df["unit"] = df["unit"].astype("category")
+        keep = _input_boundary.observed_rows(df, owner="Est", outcome="outcome", unit="unit")
+        out = _input_boundary.take_rows(df, keep, "unit")
+        assert 0 not in out["unit"].cat.categories
+        assert len(out) == len(df) - (df.unit == 0).sum()
+        assert out.index.equals(df.index[keep])
+
+
+# Survey designs are IC-03 part 1b (TODO.md): estimates unchanged from 5052f4ba,
+# the warning names the gap, and n_obs counts observed outcomes.
+_IC03_SURVEY_PINS = {
+    "CS": (121.62038840027671, 39.00263544660571),
+    "DMLDiD": (-2.3438699611898386, 78.22963349984954),
+}
+
+
+class TestIC03SurveyGap:
+    @staticmethod
+    def _survey_panel():
+        df = _staggered_panel()
+        rng = np.random.default_rng(3)
+        u = df["unit"].to_numpy()
+        w = rng.uniform(0.5, 2, df["unit"].nunique())
+        df["w"] = w[u]
+        df["stratum"] = u % 2
+        df["psu"] = u // 4 * 2 + u % 2
+        treated = df.loc[df.first_treat > 0, "unit"].iloc[0]
+        df.loc[df.unit == treated, "outcome"] = np.nan
+        return df
+
+    @pytest.mark.parametrize("name", sorted(_IC03_SURVEY_PINS))
+    def test_survey_fit_is_pinned_and_warns(self, name):
+        df = self._survey_panel()
+        design = diff_diff.SurveyDesign(weights="w", strata="stratum", psu="psu")
+        if name == "CS":
+            est, kw = _CS(), {}
+        else:
+            est, kw = diff_diff.DMLDiD(seed=0, n_folds=2), dict(covariates=["x1", "x2"])
+        with warnings.catch_warnings(record=True) as rec:
+            warnings.simplefilter("always")
+            res = est.fit(df, **_IC03_KW, survey_design=design, **kw)
+        np.testing.assert_allclose([res.att, res.se], _IC03_SURVEY_PINS[name], rtol=1e-10)
+        assert res.n_obs == int(df.outcome.notna().sum())
+        texts = [str(w.message) for w in rec]
+        assert any(
+            "with no observed outcome still count in the cohort masses" in t and "may be wrong" in t
+            for t in texts
+        )
+        # Panel fits leave out units per cell; only panel=False skips the cell.
+        assert not any("a missing outcome is not estimated" in t for t in texts)
+
+
+class TestIC03UniversalEmptyBase:
+    """A universal base period with no observed outcome is refused.
+
+    Periods 1, 3, ..., 8 (no period 2), cohorts 3 and 7 and never-treated units;
+    every outcome at period 1 is missing. Cohort 3's universal base is period 1,
+    so none of its effects can be measured. Before the refusal, its
+    normalization cell (ATT = 0 at the base) entered the event study at e = -2
+    with the cohort's full weight, halving cohort 7's estimate there.
+    """
+
+    @staticmethod
+    def _gapped(panel=True, empty_base=True):
+        rng = np.random.default_rng(0)
+        rows = []
+        for u in range(120):
+            g = [0, 3, 7][u % 3]
+            x1, x2 = rng.normal(), rng.normal()
+            for t in (1, 3, 4, 5, 6, 7, 8):
+                y = 0.3 * t + (1.0 if g and t >= g else 0.0) + 0.5 * x1 + rng.normal(0, 0.3)
+                rows.append((u, t, g, y, x1, x2))
+        df = pd.DataFrame(rows, columns=["unit", "time", "first_treat", "outcome", "x1", "x2"])
+        if empty_base:
+            df.loc[df.time == 1, "outcome"] = np.nan
+        if not panel:
+            df["unit"] = np.arange(len(df))
+        df["w"] = 1.0 + (df["unit"] % 3)
+        return df
+
+    @staticmethod
+    def _make(name, panel, base_period="universal", **extra):
+        if name == "CS":
+            return (lambda: _CS(panel=panel, base_period=base_period, **extra)), {}
+        return (
+            lambda: diff_diff.DMLDiD(
+                seed=0, n_folds=2, panel=panel, base_period=base_period, **extra
+            ),
+            dict(covariates=["x1", "x2"]),
+        )
+
+    @pytest.mark.parametrize("name", ["CS", "DMLDiD"])
+    @pytest.mark.parametrize("panel", [True, False])
+    def test_empty_universal_base_raises(self, name, panel):
+        make, kw = self._make(name, panel)
+        with pytest.raises(ValueError, match=r"cohort 3 \(base period 1\) has no observed"):
+            _ic03_fit(make, self._gapped(panel), **kw)
+
+    @pytest.mark.parametrize("name", ["CS", "DMLDiD"])
+    def test_empty_universal_base_raises_with_a_survey_design(self, name):
+        make, kw = self._make(name, True)
+        design = diff_diff.SurveyDesign(weights="w")
+        with pytest.raises(ValueError, match="has no observed outcome with a positive survey"):
+            _ic03_fit(make, self._gapped(), survey_design=design, **kw)
+
+    @staticmethod
+    def _domain(df, keep, panel):
+        """A subpopulation design (weights, strata, PSUs) keeping ``keep``."""
+        df = df.assign(stratum=df.unit % 2, psu=df.unit // 4 * 2 + df.unit % 2)
+        if not panel:
+            df["unit"] = np.arange(len(df))
+        design = diff_diff.SurveyDesign(weights="w", strata="stratum", psu="psu")
+        return design.subpopulation(df, keep.to_numpy())
+
+    @pytest.mark.parametrize("name", ["CS", "DMLDiD"])
+    @pytest.mark.parametrize("panel", [True, False])
+    def test_survey_domain_without_the_empty_base_cohort_fits(self, name, panel):
+        # Cohort 3's base (period 1) has no observed outcome, but the domain
+        # excludes cohort 3: it has no mass and nothing to refuse.
+        # Its cells are not estimated, but it is outside the domain, so no
+        # reference-cell warning is issued for it either.
+        df = self._gapped()
+        design, data = self._domain(df, df.first_treat != 3, panel)
+        make, kw = self._make(name, panel)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = make().fit(data, **_IC03_KW, survey_design=design, **kw)
+        assert np.isfinite(res.att)
+        assert np.isfinite(res.group_time_effects[(7, 7)]["effect"])
+        assert (3, 1) not in res.group_time_effects
+        assert not [w for w in caught if _LEFT_OUT in str(w.message)]
+
+    @pytest.mark.parametrize("name", ["CS", "DMLDiD"])
+    @pytest.mark.parametrize("panel", [True, False])
+    def test_survey_base_observed_only_outside_the_domain_raises(self, name, panel):
+        # Period 1 is observed only on never-treated units the domain excludes,
+        # so in-domain cohort 3 has no positive-weight outcome at its base.
+        df = self._gapped()
+        outside = (df.first_treat == 0) & (df.unit < 12)
+        df.loc[outside & (df.time == 1), "outcome"] = 1.0
+        design, data = self._domain(df, ~outside, panel)
+        make, kw = self._make(name, panel)
+        with pytest.raises(
+            ValueError,
+            match=r"cohort 3 \(base period 1\) has no observed outcome with a positive survey",
+        ):
+            _ic03_fit(make, data, survey_design=design, **kw)
+
+    @pytest.mark.parametrize("name", ["CS", "DMLDiD"])
+    @pytest.mark.parametrize("panel", [True, False])
+    def test_cohort_unobserved_at_its_own_base_raises(self, name, panel):
+        # Period 1 is observed for every other cohort; only cohort 3's own units
+        # have no observed outcome there. The check is per cohort: its
+        # normalization cell would still dilute cohort 7's cell at e = -2.
+        df = self._gapped(panel, empty_base=False)
+        df.loc[(df.first_treat == 3) & (df.time == 1), "outcome"] = np.nan
+        make, kw = self._make(name, panel)
+        with pytest.raises(
+            ValueError,
+            match=r"cohort 3 \(base period 1\) has no observed outcome among the cohort's units",
+        ):
+            _ic03_fit(make, df, **kw)
+
+    @pytest.mark.parametrize("name", ["CS", "DMLDiD"])
+    @pytest.mark.parametrize("panel", [True, False])
+    def test_cohort_base_observed_only_outside_the_domain_raises(self, name, panel):
+        # Cohort 3's period-1 outcomes are observed only on cohort-3 units the
+        # domain excludes, while the other cohorts are observed at period 1
+        # with positive weight: the pair rule reads the weights.
+        df = self._gapped(empty_base=False)
+        cohort3_base = (df.first_treat == 3) & (df.time == 1)
+        outside = (df.first_treat == 3) & (df.unit < 12)
+        df.loc[cohort3_base & ~outside, "outcome"] = np.nan
+        design, data = self._domain(df, ~outside, panel)
+        make, kw = self._make(name, panel)
+        with pytest.raises(
+            ValueError,
+            match=(
+                r"cohort 3 \(base period 1\) has no observed outcome with a positive "
+                r"survey weight among the cohort's units"
+            ),
+        ):
+            _ic03_fit(make, data, survey_design=design, **kw)
+
+    @pytest.mark.parametrize(
+        "name, panel, extra",
+        [
+            ("CS", True, {}),
+            ("CS", False, {}),
+            ("CS", True, {"allow_unbalanced_panel": True}),
+            ("DMLDiD", False, {}),
+        ],
+    )
+    def test_cohort_without_rows_at_its_base_raises(self, name, panel, extra):
+        # No missing value anywhere: cohort 3 simply has no rows at its base.
+        # That includes the allow_unbalanced_panel route, whose grid comes from
+        # the observed rows (period 1 stays: other cohorts are observed there).
+        df = self._gapped(panel, empty_base=False)
+        df = df[~((df.first_treat == 3) & (df.time == 1))].reset_index(drop=True)
+        make, kw = self._make(name, panel, **extra)
+        with pytest.raises(
+            ValueError,
+            match=r"cohort 3 \(base period 1\) has no observed outcome among the cohort's units",
+        ):
+            _ic03_fit(make, df, **kw)
+
+    @pytest.mark.parametrize("name", ["CS", "DMLDiD"])
+    def test_not_yet_treated_without_never_treated_units_fits(self, name):
+        # The last cohort has no comparison group at any period, by design; the
+        # check is on the cohort's own units, so the fit goes ahead.
+        # None of cohort 7's cells is estimated, so its reference (7, 6), the
+        # only cell at e = -1, is left out with a warning.
+        df = self._gapped(empty_base=False)
+        df = df[df.first_treat > 0].reset_index(drop=True)
+        make, kw = self._make(name, True, control_group="not_yet_treated")
+        with pytest.warns(UserWarning, match=_LEFT_OUT_RE) as rec:
+            res = make().fit(df, **_IC03_KW, **kw)
+        assert np.isfinite(res.att)
+        assert np.isfinite(res.group_time_effects[(3, 3)]["effect"])
+        assert (7, 6) not in res.group_time_effects
+        left_out = [str(w.message) for w in rec if _LEFT_OUT in str(w.message)]
+        assert len(left_out) == 1 and "cohort(s) 7 could" in left_out[0]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            es = res.aggregate("event_study")
+        assert -1 not in list(es.to_dataframe()["event_time"])
+
+    @pytest.mark.parametrize("name", ["CS", "DMLDiD"])
+    @pytest.mark.parametrize("panel", [True, False])
+    @pytest.mark.parametrize("mode", ["missing", "absent"])
+    def test_comparison_unobserved_at_base_leaves_the_reference_out(self, name, panel, mode):
+        # Cohort 3's own units are observed at its base (period 1), but no
+        # never-treated unit is, so none of its cells is estimated. Its zero
+        # reference (3, 1) would sit at e = -2 with cohort 7's (7, 5) and pull
+        # it toward zero; it is left out with a warning.
+        df = self._gapped(panel, empty_base=False)
+        base_ctrl = (df.first_treat == 0) & (df.time == 1)
+        if mode == "missing":
+            df.loc[base_ctrl, "outcome"] = np.nan
+        else:
+            df = df[~base_ctrl].reset_index(drop=True)
+        make, kw = self._make(name, panel)
+        with pytest.warns(UserWarning, match=_LEFT_OUT_RE) as rec:
+            res = make().fit(df, **_IC03_KW, **kw)
+        gt = res.group_time_effects
+        assert (3, 1) not in gt
+        assert not any(np.isfinite(c["effect"]) for (g, _t), c in gt.items() if g == 3)
+        left_out = [str(w.message) for w in rec if _LEFT_OUT in str(w.message)]
+        assert len(left_out) == 1 and "cohort(s) 3 could" in left_out[0]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            es = res.aggregate("event_study")
+        frame = es.to_dataframe().set_index("event_time")
+        assert frame.loc[-2, "att"] == pytest.approx(gt[(7, 5)]["effect"], rel=1e-12)
+        assert res.reference_event_times == es.reference_event_times == (-1,)
+
+    def test_comparison_observed_at_base_only_outside_the_domain_leaves_the_reference_out(
+        self,
+    ):
+        # In-domain never-treated units have no observed outcome at period 1;
+        # the never-treated units observed there are outside the domain.
+        df = self._gapped(empty_base=False)
+        never = df.first_treat == 0
+        outside = never & (df.unit < 30)
+        df.loc[never & ~outside & (df.time == 1), "outcome"] = np.nan
+        design, data = self._domain(df, ~outside, True)
+        make, kw = self._make("CS", True)
+        with pytest.warns(UserWarning, match=_LEFT_OUT_RE) as rec:
+            res = make().fit(data, **_IC03_KW, survey_design=design, **kw)
+        assert (3, 1) not in res.group_time_effects
+        assert np.isfinite(res.group_time_effects[(7, 5)]["effect"])
+        left_out = [str(w.message) for w in rec if _LEFT_OUT in str(w.message)]
+        assert len(left_out) == 1 and "cohort(s) 3 could" in left_out[0]
+
+    def test_empty_universal_base_raises_with_the_bootstrap(self):
+        make, kw = self._make("CS", True, n_bootstrap=49, seed=0)
+        with pytest.raises(ValueError, match="has no observed outcome"):
+            _ic03_fit(make, self._gapped(), **kw)
+
+    @pytest.mark.parametrize("name", ["CS", "DMLDiD"])
+    @pytest.mark.parametrize("panel", [True, False])
+    def test_varying_base_fits_and_leaves_the_cells_unestimated(self, name, panel):
+        make, kw = self._make(name, panel, base_period="varying")
+        res = _ic03_fit(make, self._gapped(panel), **kw)
+        assert 1 in list(res.time_periods)
+        # Cohort 3's first post cell needs period 1 as its base.
+        assert np.isnan(res.group_time_effects[(3, 3)]["effect"])
+        assert np.isfinite(res.group_time_effects[(7, 7)]["effect"])
+
+    @pytest.mark.parametrize("name", ["CS", "DMLDiD"])
+    def test_observed_universal_base_fits(self, name):
+        make, kw = self._make(name, True)
+        res = _ic03_fit(make, self._gapped(empty_base=False), **kw)
+        assert np.isfinite(res.att)
+        assert res.group_time_effects[(3, 1)].get("is_reference") is True

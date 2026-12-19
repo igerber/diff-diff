@@ -294,7 +294,22 @@ Restrictions
   drops. A missing outcome (``NaN``, or a missing value in a nullable,
   Arrow, Sparse or ``object`` column) is accepted with a ``UserWarning`` at
   entry; an infinite outcome raises ``ValueError`` at entry (input contract
-  IC-03).
+  IC-03). Without a survey design, units with no observed outcome (rows,
+  with ``panel=False``) leave the sample at entry, so the fit equals the fit
+  without those rows when every period keeps an observed outcome. A period
+  with no observed outcome stays on the time axis (the fit without those rows
+  would drop it): the cells that need it are not estimated, and since the
+  cross-fitting folds depend on the calendar, the other cells keep their base
+  periods but can differ in value from the fit without those rows. Under
+  ``base_period="universal"`` a cohort none of whose units has an observed
+  outcome at its base period raises ``ValueError`` (with a survey design,
+  only outcomes with a positive weight count). When the cohort's own units
+  are observed at its base but none of its cells can be estimated (for
+  example, no comparison unit is observed there), its reference cell is left
+  out with a warning; a fit with no estimable cell at all still raises.
+  ``n_obs`` counts rows
+  with an observed outcome. Survey-design fits keep those units for now and
+  say so in their warning.
 - **Degenerate cells skip loudly** — a cell that cannot be cross-fitted
   (fewer members than folds, a singleton treated/control stratum, or a
   fold-time learner ``ValueError``) is recorded as a NaN cell with a

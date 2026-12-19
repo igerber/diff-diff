@@ -50,9 +50,11 @@
   "All weights are zero".
 - **`CallawaySantAnna(panel=False, estimation_method="dr")` with covariates no
   longer fails on one missing outcome.** It raised an error from the nuisance
-  regression; now, as with the other estimation methods, each (group, time)
-  cell that uses the missing outcome is left unestimated (a missing outcome in
-  a shared base period affects every cell of that cohort that uses it).
+  regression. Without a survey design the row with the missing outcome now
+  leaves the sample; with a survey design, as with the other estimation
+  methods, each (group, time) cell that uses the missing outcome is left
+  unestimated (a missing outcome in a shared base period affects every cell
+  of that cohort that uses it).
 
 ### Behavioral Changes
 - **Non-finite outcomes are refused at entry** (input contract IC-03,
