@@ -227,11 +227,7 @@ class AggregationResult(BaseResults):
         The canonical quintet, per row, carrying WHATEVER inference the fit
         stored - never recomputed. On a bootstrapped fit that usually means
         the producer's percentile-bootstrap statistics carried through
-        unchanged; view-relay producers can mix regimes per row where the
-        fit itself did (dCDH's ``L_max >= 2`` cost-benefit delta keeps
-        analytical ``safe_inference`` even under ``n_bootstrap > 0`` - see
-        the cost-benefit delta SE Note in the Methodology Registry,
-        *ChaisemartinDHaultfoeuille* section).
+        unchanged.
     conf_int_lower, conf_int_upper : np.ndarray
         Interval bounds at the fit's ``alpha``.
     n : np.ndarray
@@ -253,9 +249,7 @@ class AggregationResult(BaseResults):
     df : np.ndarray
         Per-row inference degrees of freedom, NaN where none governed the
         stored p-value. NaN on percentile-bootstrap rows (no df governs
-        them); a bootstrapped fit's rows can still carry a finite df where
-        the fit kept analytical inference for that row (the dCDH delta
-        case above).
+        them).
     alpha : float
         Significance level the interval was computed at.
     estimator : str or None

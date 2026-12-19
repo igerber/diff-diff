@@ -68,12 +68,16 @@ class DCDHBootstrapResults:
     contemporaneous-switch estimands: overall (``DID_M``), joiners
     (``DID_+``), and leavers (``DID_-``). When a target is not available
     in the underlying data (e.g., no leavers), the matching fields are
-    ``None``. With ``L_max=1`` the ``overall_*`` fields hold the dynamic
-    ``DID_1`` bootstrap statistics instead (the same values as
-    ``event_study_ses/cis/p_values[1]``) and ``bootstrap_distribution`` is
-    ``None``; with ``L_max >= 2`` they stay on the ``DID_M`` bootstrap,
-    while the headline cost-benefit ``delta`` on the results object uses
-    analytical inference.
+    ``None``. The ``overall_*`` fields always describe the fit's headline,
+    named by ``overall_target``: ``DID_M`` when ``L_max=None``; the
+    dynamic ``DID_1`` when ``L_max=1`` (the same values as
+    ``event_study_ses/cis/p_values[1]``, with ``bootstrap_distribution``
+    ``None``); and the cost-benefit ``delta`` when ``L_max >= 2``. The
+    ``delta`` draws are ``sum_l w_l * draw_l`` over the shared-multiplier
+    per-horizon draws, summarized with the same percentile CI and p-value
+    as every other target. Under ``trends_linear`` with ``L_max >= 2``
+    (no ``delta`` headline) they stay on ``DID_M``; at ``L_max=1`` they
+    describe ``DID_1`` as above.
 
     **The per-period placebo (``L_max=None``) bootstrap is not computed.**
     The dynamic companion paper Section 3.7.3 derives the cohort-recentered
@@ -95,12 +99,12 @@ class DCDHBootstrapResults:
     alpha : float
         Significance level used for confidence intervals.
     overall_se : float
-        Bootstrap standard error for ``DID_M`` (``DID_1`` when ``L_max=1``).
+        Bootstrap standard error of the headline named by
+        ``overall_target``.
     overall_ci : tuple of float
-        Bootstrap confidence interval for ``DID_M`` (``DID_1`` when
-        ``L_max=1``).
+        Percentile bootstrap confidence interval of that headline.
     overall_p_value : float
-        Bootstrap p-value for ``DID_M`` (``DID_1`` when ``L_max=1``).
+        Percentile bootstrap p-value of that headline.
     joiners_se : float, optional
         Bootstrap SE for joiners-only ``DID_+`` (``None`` if no joiners).
     joiners_ci : tuple of float, optional
@@ -123,9 +127,26 @@ class DCDHBootstrapResults:
         ``None`` for single-period placebo. See
         ``placebo_horizon_p_values``.
     bootstrap_distribution : np.ndarray, optional
-        Full bootstrap distribution of the overall ``DID_M`` estimator
-        (shape: ``(n_bootstrap,)``); ``None`` when ``L_max=1``. Stored for
+        Full bootstrap distribution of the headline named by
+        ``overall_target`` (shape: ``(n_bootstrap,)``); ``None`` when
+        ``L_max=1`` or when the ``delta`` draws are undefined. Stored for
         advanced diagnostics; suppressed from ``__repr__``.
+    overall_target : str, optional
+        ``"DID_M"``, ``"DID_1"`` or ``"delta"``: the estimand that
+        ``overall_*`` and ``bootstrap_distribution`` describe. For the
+        ``DID_M`` bootstrap on a panel analyzed at ``L_max >= 2``, refit
+        with ``L_max=None`` (binary treatment only: this library computes
+        ``DID_M`` only for binary treatment; on non-binary fits the
+        ``DID_1`` bootstrap inference is in ``event_study_effects[1]``).
+        That refit computes the per-period ``DID_M`` and accepts none of
+        the options that need a dynamic horizon (``covariates``,
+        ``trends_linear``, ``trends_nonparam``, ``heterogeneity``,
+        ``honest_did``, ``by_path`` / ``paths_of_interest``), so drop them
+        for it. A binary ``L_max >= 2`` fit with ``trends_linear`` needs no
+        refit: it reports no headline, so ``overall_*`` already describes ``DID_M``.
+        On a non-binary fit with ``trends_linear`` the ``DID_M``
+        statistics, and the joiners/leavers fields, are NaN / ``None``.
+        ``None`` on results pickled by earlier versions.
     """
 
     n_bootstrap: int
@@ -199,6 +220,11 @@ class DCDHBootstrapResults:
     path_cband_n_valid_horizons: Optional[Dict[Tuple[int, ...], int]] = field(
         default=None, repr=False
     )
+    # Which estimand ``overall_*`` / ``bootstrap_distribution`` describe:
+    # ``"DID_M"``, ``"DID_1"`` (``L_max=1``) or ``"delta"`` (``L_max >= 2``).
+    # ``None`` on objects pickled before the field existed. Last, so
+    # positional construction keeps every earlier field's position.
+    overall_target: Optional[str] = None
 
 
 @dataclass
@@ -242,8 +268,8 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
     come from the cohort-recentered analytical SE, with a normal reference
     on plain fits and a t reference on the survey design's degrees of
     freedom on survey fits. With ``n_bootstrap > 0`` they hold
-    *percentile-based bootstrap inference* from the multiplier bootstrap,
-    except for the ``L_max >= 2`` ``delta`` below. ``t_stat`` is always
+    *percentile-based bootstrap inference* from the multiplier bootstrap.
+    ``t_stat`` is always
     computed from the SE, since percentile bootstrap does not define an
     alternative t-stat. The headline depends on ``L_max``:
 
@@ -252,14 +278,19 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
     - ``L_max=1``: ``DID_1``, the same row as ``event_study_effects[1]``.
       The top-level joiners/leavers fields are NaN for every
       ``L_max >= 1``: the decomposition belongs to ``DID_M``.
-    - ``L_max >= 2``: the cost-benefit ``delta``. Its SE combines the
-      per-horizon SEs (bootstrap SEs when ``n_bootstrap > 0``) by the
-      delta method, and its ``p_value`` / ``conf_int`` are analytical
-      (normal, or the survey t reference) - not percentile bootstrap.
-      The delta method treats the horizons as independent and omits the
-      covariance between them (typically positive), so the SE can be too
-      small and the interval too narrow, on analytical and bootstrap fits
-      alike; ``summary()`` says so under the headline.
+    - ``L_max >= 2``: the cost-benefit ``delta``. Its analytical SE comes
+      from one combined influence function (the weighted sum of the
+      horizons' cohort-recentered influence functions), so it carries the
+      covariance between horizons. Under ``n_bootstrap > 0`` its draws are
+      the same weighted sum of the shared per-horizon draws, with the
+      usual bootstrap SE and percentile ``p_value`` / ``conf_int``. This
+      interval is a library extension outside the paper's Theorem 1,
+      checked by Monte Carlo. On survey designs that put a group's rows
+      in different PSUs (or give them different replicate-weight ratios)
+      it can be too narrow, and the fit warns. With ``covariates`` the
+      scores hold the first-stage coefficients fixed, so first-stage
+      uncertainty is not included and the interval can be too narrow
+      (Methodology Registry, DID^X Note).
       ``event_study_effects[1]`` keeps its own ``DID_1`` inference.
 
     ``summary()``, ``to_dataframe()``, ``is_significant`` and
@@ -277,10 +308,8 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
     att : float
         The overall (headline) dCDH point estimate: ``DID_M`` when
         ``L_max=None``, ``DID_1`` when ``L_max=1``, and the cost-benefit
-        ``delta`` when ``L_max >= 2`` (outside sustained binary adoption
-        a dose-share weighted average of the horizon effects, on the
-        outcome scale rather than per unit of treatment; see
-        ``cost_benefit_delta``). With ``trends_linear=True`` and
+        ``delta`` when ``L_max >= 2`` (an effect per unit of treatment;
+        see ``cost_benefit_delta``). With ``trends_linear=True`` and
         ``L_max >= 2`` no overall estimand is reported, and ``att``,
         ``se``, ``t_stat``, ``p_value`` and ``conf_int`` are NaN; the
         cumulated level effects are on ``linear_trends_effects``.
@@ -441,22 +470,21 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
         Cost-benefit aggregate ``delta``. Populated when ``L_max >= 2``
         and ``trends_linear=False`` (``None`` with ``trends_linear=True``,
         whose cumulated effects are on ``linear_trends_effects``).
-        ``delta`` weights each horizon effect ``DID_l`` by that horizon's
-        share of the summed current dose increments
-        ``|D_{g,F_g-1+l} - D_{g,1}|``, over horizons ``1..L_max`` only
-        (a ratio truncated at ``L_max``, a shorter-horizon version the paper
-        allows). It equals the paper's cost-benefit ratio (Lemma 4,
-        Equation 17) truncated at ``L_max`` when Assumption 7 holds and
-        every switcher's increment is 1 at every horizon (sustained binary
-        adoption), with both computed over the same eligible group-horizon
-        cells. Otherwise it is a
-        dose-share weighted average on the outcome scale, not an effect
-        per unit of treatment: larger doses do not rescale it, and a group
-        back at its baseline treatment adds no dose to that horizon's
-        weight while its effect stays in ``DID_l`` (a horizon gets zero
-        weight only when every eligible group is back at baseline). See
-        the cost-benefit Note in the Methodology Registry,
-        *ChaisemartinDHaultfoeuille* section.
+        ``delta`` is the paper's cost-benefit ratio (Equation 17, with the
+        Lemma 4 weights) truncated at ``L_max``: the summed switcher effects
+        over horizons ``1..L_max`` divided by the summed treatment
+        increments ``S_g * (D_{g,F_g-1+l} - D_{g,1})`` of the same eligible
+        group-horizon cells, an effect per unit of treatment. Equivalently
+        ``delta = sum_l w_l * DID_l`` with ``w_l = N_l / total_dose``; the
+        weights sum to 1 only when the average increment is 1 (sustained
+        binary adoption). Keys: ``delta``, ``weights``, ``total_dose``,
+        ``has_leavers``, ``has_baseline_crossing``, ``delta_joiners``,
+        ``delta_leavers``. With leavers, ``delta`` pools both directions with
+        direction-signed increments (R ``DIDmultiplegtDYN``'s
+        ``Av_tot_eff`` convention) and ``delta_joiners`` / ``delta_leavers``
+        give the paper's separate analyses; a non-positive pooled
+        ``total_dose`` leaves ``delta`` NaN. See the cost-benefit Notes in
+        the Methodology Registry, *ChaisemartinDHaultfoeuille* section.
     sup_t_bands : dict, optional
         Sup-t simultaneous confidence-band metadata for the OVERALL
         event-study surface. Holds ``{"crit_value": float, "alpha":
@@ -782,18 +810,21 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
         """The df the STORED overall p-value/CI actually used (NaN = none).
 
         Deliberately NOT the ``event_study_df`` channel alone: that
-        provenance is cleared under bootstrap, while the ``L_max >= 2``
-        cost-benefit delta keeps analytical ``safe_inference`` with a
-        (possibly finite survey) df even when ``n_bootstrap > 0`` -
-        REGISTRY ``Note (Phase 2 cost-benefit delta SE)``. Resolution:
+        provenance is cleared under bootstrap. Resolution:
 
-        - percentile-bootstrap ``DID_M`` / ``DID_1`` -> NaN (no df);
-        - analytical paths (including the delta under bootstrap) ->
-          ``event_study_df`` when recorded, else the post-fit-refreshed
-          ``survey_metadata.df_survey``, else NaN (z-inference).
+        - a percentile-bootstrap headline (``DID_M`` / ``DID_1``, or the
+          ``L_max >= 2`` delta when ``bootstrap_results.overall_target ==
+          "delta"``) -> NaN (no df);
+        - analytical paths -> ``event_study_df`` when recorded, else the
+          post-fit-refreshed ``survey_metadata.df_survey``, else NaN
+          (z-inference). This includes results pickled before
+          ``overall_target`` existed, whose bootstrapped delta kept
+          analytical ``safe_inference``.
         """
         is_delta = self.L_max is not None and self.L_max >= 2
-        if self.bootstrap_results is not None and not is_delta:
+        if self.bootstrap_results is not None and (
+            not is_delta or getattr(self.bootstrap_results, "overall_target", None) == "delta"
+        ):
             return float("nan")
         if self.event_study_df is not None:
             return float(self.event_study_df)
@@ -1081,6 +1112,14 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
         is_delta = (
             self.L_max is not None and self.L_max >= 2 and self.cost_benefit_delta is not None
         )
+        # Results from versions whose delta SE omitted the cross-horizon
+        # covariance lack the ``total_dose`` key; they keep that caveat.
+        legacy_delta = is_delta and "total_dose" not in (self.cost_benefit_delta or {})
+        delta_boot = (
+            is_delta
+            and self.bootstrap_results is not None
+            and getattr(self.bootstrap_results, "overall_target", None) == "delta"
+        )
         # Footer labeling is keyed off what the displayed fields actually
         # are — with the bootstrap-contract NaN-on-invalid fix on the fit()
         # side, ``self.se`` is NaN when the bootstrap produced
@@ -1135,7 +1174,11 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
         )
         # The delta notes describe the headline interval, so they need one.
         headline_ci_finite = bool(np.isfinite(self.se)) and bool(np.all(np.isfinite(self.conf_int)))
-        if self.bootstrap_results is not None and np.isfinite(self.se) and not is_delta:
+        if (
+            self.bootstrap_results is not None
+            and np.isfinite(self.se)
+            and (not is_delta or delta_boot)
+        ):
             lines.append("Note: p-value and CI are multiplier-bootstrap percentile inference")
             lines.append(
                 f"      ({self.bootstrap_results.n_bootstrap} iterations, "
@@ -1143,7 +1186,7 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
             )
         elif (
             self.bootstrap_results is not None
-            and is_delta
+            and legacy_delta
             and headline_ci_finite
             and event_study_has_finite_bootstrap_se
         ):
@@ -1186,10 +1229,10 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
                 f"was requested but produced non-finite SE on every target; all "
                 f"inference fields are NaN-consistent per the bootstrap contract."
             )
-        elif is_delta and headline_ci_finite:
+        elif legacy_delta and headline_ci_finite:
             lines.append("Note: delta SE is delta-method from per-horizon SEs and omits")
             lines.append("      cross-horizon covariance, so the CI can be too narrow.")
-        elif not is_delta and headline_ci_finite:
+        elif headline_ci_finite:
             # The coverage result depends on the fit options (covariates,
             # trends, survey design), which the results object does not
             # all record, so the note points to the Registry instead of

@@ -111,10 +111,95 @@ class TestMethodologyWorkedExample:
         assert np.isnan(results.p_value)
         assert np.isnan(results.conf_int[0])
         assert np.isnan(results.conf_int[1])
-        # The degenerate-cohort warning fired
-        assert any(
-            "variance is unidentified" in str(wi.message) for wi in w
-        ), "Expected the degenerate-cohort warning to fire on the worked example"
+        # The degenerate-cohort warning fired, naming singleton cohorts
+        msgs = [str(wi.message) for wi in w if "variance is unidentified" in str(wi.message)]
+        assert msgs, "Expected the degenerate-cohort warning to fire on the worked example"
+        assert "forms its own" in msgs[0]
+
+    def test_zero_variance_with_cohort_peers_names_the_right_cause(self):
+        """Ten groups in two cohorts whose contributions are identical within
+        each cohort: the SE is NaN and the warning describes identical values
+        within cohorts, not singleton cohorts."""
+        rows = []
+        for g in range(10):
+            for t in (1, 2, 3):
+                d = int(g < 5 and t >= 2)
+                rows.append((g, t, d, float(g + t + 2 * d)))
+        data = pd.DataFrame(rows, columns=["group", "period", "treatment", "outcome"])
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            res = ChaisemartinDHaultfoeuille(placebo=False, twfe_diagnostic=False).fit(
+                data, outcome="outcome", unit="group", time="period", treatment="treatment"
+            )
+        assert res.att == pytest.approx(2.0)
+        assert np.isnan(res.se) and np.isnan(res.p_value)
+        msgs = [str(wi.message) for wi in w if "variance is unidentified" in str(wi.message)]
+        assert len(msgs) == 1
+        assert "identical within each" in msgs[0] and "forms its own" not in msgs[0]
+
+    def test_zero_variance_warning_reads_group_totals_under_psu_group(self):
+        """With psu=group the variance expands group totals: totals that are
+        zero after centering give a NaN SE and the zero-variance warning,
+        even though the per-cell scores are not zero."""
+        from diff_diff import SurveyDesign
+
+        rows = []
+        for i, u in enumerate([-2.0, -1.0, 1.0, 2.0]):
+            for g, incs in (
+                (i, (2.0, 0.0)),
+                (10 + i, (2 * u, 1 + u)),
+                (20 + i, (2 * u, -u)),
+            ):
+                y = 0.0
+                for t in (1, 2, 3):
+                    if t > 1:
+                        y += incs[t - 2]
+                    first = 2 if g < 10 else (3 if g < 20 else None)
+                    d = int(first is not None and t >= first)
+                    rows.append((g, t, d, y))
+        data = pd.DataFrame(rows, columns=["group", "period", "treatment", "outcome"])
+        data["pw"] = 1.0
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            res = ChaisemartinDHaultfoeuille(placebo=False, twfe_diagnostic=False).fit(
+                data,
+                outcome="outcome",
+                unit="group",
+                time="period",
+                treatment="treatment",
+                survey_design=SurveyDesign(weights="pw", psu="group"),
+            )
+        assert res.att == pytest.approx(1.5)
+        assert np.isnan(res.se)
+        assert sum("variance is unidentified" in str(wi.message) for wi in w) == 1
+
+    def test_zero_variance_warning_silent_when_survey_removes_every_stratum(self):
+        """A NaN SE from a survey design whose strata are all removed
+        (one PSU each, lonely_psu='remove') is explained by the survey
+        warnings; the cohort zero-variance warning does not fire, since
+        the centered scores are not zero."""
+        from diff_diff import SurveyDesign
+        from diff_diff.prep_dgp import generate_reversible_did_data
+
+        data = generate_reversible_did_data(
+            n_groups=21, n_periods=6, pattern="single_switch", seed=3
+        ).assign(pw=1.0)
+        data["stratum"] = data["group"]
+        data["psu"] = data["group"]
+        design = SurveyDesign(weights="pw", strata="stratum", psu="psu", lonely_psu="remove")
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            res = ChaisemartinDHaultfoeuille(placebo=False, twfe_diagnostic=False).fit(
+                data,
+                outcome="outcome",
+                unit="group",
+                time="period",
+                treatment="treatment",
+                survey_design=design,
+            )
+        assert np.isnan(res.se)
+        assert any("lonely_psu" in str(wi.message) for wi in w)
+        assert not any("variance is unidentified" in str(wi.message) for wi in w)
 
     def test_per_period_decomposition_matches_hand_arithmetic(self, panel):
         est = ChaisemartinDHaultfoeuille()

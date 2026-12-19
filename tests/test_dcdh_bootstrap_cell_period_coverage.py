@@ -8,9 +8,10 @@ cell-level map. Under PSU-within-group-constant the dispatcher routes
 through the legacy bootstrap (covered by the pre-PR-4 test suite), so
 the coverage check here exercises only the new cell-level code path.
 
-Asserts coverage at three surfaces, each covering a distinct code path:
+Asserts coverage at these surfaces, each covering a distinct code path:
 
-1. Overall DID_M bootstrap CI (`res.bootstrap_results.overall_ci`)
+1. Overall DID_M bootstrap CI (`bootstrap_results.overall_ci` of an
+   ``L_max=None`` fit)
    — single-target cell-level branch.
 2. Event-study **horizon-1** CI (`res.bootstrap_results.event_study_cis[1]`)
    — first horizon of the shared-PSU-weight multi-horizon block.
@@ -21,6 +22,15 @@ Asserts coverage at three surfaces, each covering a distinct code path:
    ONCE and reused across horizons; a regression where each horizon
    re-draws weights would break the sup-t coherence and the finite
    critical value check below would surface it.
+4. The ``L_max=2`` cost-benefit ``delta`` headline, bootstrap
+   (`bootstrap_results.overall_ci`, ``overall_target == "delta"``) and
+   analytical (an ``n_bootstrap=0`` refit). On this design the cell
+   allocator puts each horizon's contrast on its outcome cell, so the
+   delta SE omits covariance carried through the shared baseline period
+   and under-covers (measured 0.876 bootstrap / 0.884 analytical over 500
+   reps); the fit warns, the Methodology Registry documents it, and the
+   two-cell attribution that fixes it is a tracked TODO.md row. The
+   assertion is a regression floor, not a nominal-coverage claim.
 
 Marked ``slow`` and excluded from the default pytest run. To execute:
 
@@ -100,6 +110,9 @@ def test_bootstrap_cell_period_coverage_varying_psu():
 
     rng = np.random.default_rng(20260419)
     covered_overall = 0
+    covered_delta_boot = 0
+    covered_delta_an = 0
+    delta_warned = 0
     covered_h1 = 0
     covered_h2 = 0
     cband_finite = 0
@@ -114,9 +127,16 @@ def test_bootstrap_cell_period_coverage_varying_psu():
             rng=rng,
         )
         sd = SurveyDesign(weights="pw", psu="psu")
+        fit_kw = dict(
+            outcome="outcome",
+            unit="group",
+            time="period",
+            treatment="treatment",
+            survey_design=sd,
+        )
         try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
                 # n_bootstrap=500 keeps internal bootstrap Monte-Carlo
                 # noise well below the across-reps variance (at B=500
                 # the percentile-CI endpoints are stable to ~0.3pp per
@@ -138,31 +158,45 @@ def test_bootstrap_cell_period_coverage_varying_psu():
                 res = ChaisemartinDHaultfoeuille(
                     n_bootstrap=1000,
                     seed=r + 1,
-                ).fit(
-                    df,
-                    outcome="outcome",
-                    unit="group",
-                    time="period",
-                    treatment="treatment",
-                    survey_design=sd,
-                    L_max=2,
-                )
+                ).fit(df, L_max=2, **fit_kw)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                # DID_M bootstrap: at L_max >= 2 overall_* describe the
+                # delta headline, so DID_M comes from an L_max=None fit.
+                res_m = ChaisemartinDHaultfoeuille(
+                    n_bootstrap=1000,
+                    seed=r + 1,
+                ).fit(df, **fit_kw)
+                res_a = ChaisemartinDHaultfoeuille(n_bootstrap=0).fit(df, L_max=2, **fit_kw)
         except Exception:
             failed += 1
             continue
 
-        if res.bootstrap_results is None:
+        if res.bootstrap_results is None or res_m.bootstrap_results is None:
             failed += 1
             continue
 
-        # Overall bootstrap CI.
-        overall_ci = res.bootstrap_results.overall_ci
+        # Overall DID_M bootstrap CI. Checked first: a replication with a
+        # non-finite DID_M interval is a failure, so it must not reach the
+        # delta counters below (their denominator is ``completed``).
+        overall_ci = res_m.bootstrap_results.overall_ci
         if overall_ci is None or not all(np.isfinite(overall_ci)):
             failed += 1
             continue
         lo_o, hi_o = float(overall_ci[0]), float(overall_ci[1])
         if lo_o <= tau_true <= hi_o:
             covered_overall += 1
+
+        # Cost-benefit delta (binary adoption, constant effect: delta = tau).
+        assert res.bootstrap_results.overall_target == "delta"
+        if any("shared baseline period" in str(w.message) for w in caught):
+            delta_warned += 1
+        d_ci = res.bootstrap_results.overall_ci
+        if all(np.isfinite(d_ci)) and d_ci[0] <= tau_true <= d_ci[1]:
+            covered_delta_boot += 1
+        a_ci = res_a.conf_int
+        if all(np.isfinite(a_ci)) and a_ci[0] <= tau_true <= a_ci[1]:
+            covered_delta_an += 1
 
         # Horizon-1 and horizon-2 bootstrap CIs (guard the shared-
         # PSU-weight multi-horizon path). Horizon-2 in particular
@@ -229,6 +263,25 @@ def test_bootstrap_cell_period_coverage_varying_psu():
         f"that exercises the SAME shared PSU weight matrix used "
         f"at horizon-1 — a regression here indicates the shared-"
         f"draw broadcast is not coherent across horizons."
+    )
+    # Delta: documented under-coverage on this design (see module
+    # docstring); the floor catches a further regression. Every fit warns.
+    coverage_delta_boot = covered_delta_boot / completed
+    coverage_delta_an = covered_delta_an / completed
+    assert (
+        delta_warned == completed
+    ), f"Varying-PSU delta warning fired on {delta_warned}/{completed} fits."
+    assert coverage_delta_boot >= 0.85, (
+        f"Bootstrap delta CI coverage {coverage_delta_boot:.3f} below the "
+        f"documented 0.85 floor (measured 0.876)."
+    )
+    assert coverage_delta_an >= 0.85, (
+        f"Analytical delta CI coverage {coverage_delta_an:.3f} below the "
+        f"documented 0.85 floor (measured 0.884)."
+    )
+    print(
+        f"delta coverage: bootstrap {coverage_delta_boot:.3f}, "
+        f"analytical {coverage_delta_an:.3f}; DID_M {coverage_overall:.3f}"
     )
     # Sup-t critical value must be finite in the vast majority of
     # reps; occasional NaN on degenerate draws is tolerable but

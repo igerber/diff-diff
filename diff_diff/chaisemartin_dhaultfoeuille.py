@@ -31,7 +31,8 @@ References
 """
 
 import warnings
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 import numpy as np
 import pandas as pd
@@ -39,7 +40,10 @@ import pandas as pd
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
 from diff_diff.chaisemartin_dhaultfoeuille_bootstrap import (
+    _DELTA_CANCEL_WARNING,
     ChaisemartinDHaultfoeuilleBootstrapMixin,
+    _delta_horizon_ses_all_zero,
+    _delta_spread_cancels,
 )
 from diff_diff.chaisemartin_dhaultfoeuille_results import (
     ChaisemartinDHaultfoeuilleResults,
@@ -743,8 +747,12 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
     own plug-in variance and its coverage result (Theorem S6) are for a
     different estimator of the variance (see the coverage Note in the
     Methodology Registry). Neither statement covers the ``L_max >= 2``
-    headline ``delta``, whose SE omits the covariance between horizons and
-    can be too small.
+    headline ``delta``: its SE comes from one combined influence function
+    over the horizons (so it carries their covariance), a library
+    extension checked by Monte Carlo. On survey designs that place one
+    group's rows in different PSUs (or give them different replicate-weight
+    ratios) that SE omits covariance carried through the shared baseline
+    period and can be too small; the fit warns.
 
     Examples
     --------
@@ -1738,6 +1746,19 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         D_mat = d_pivot.to_numpy()
         Y_mat = y_pivot.to_numpy()
         N_mat = n_pivot.to_numpy()
+        # Cell sizes for the erased-variance share: the observation count,
+        # or the Kish effective size under survey weights.
+        n_eff_mat = (
+            _kish_cell_sizes(
+                _obs_survey_info["group_ids"],
+                _obs_survey_info["time_ids"],
+                _obs_survey_info["weights"],
+                all_groups,
+                all_periods,
+            )
+            if _obs_survey_info is not None
+            else N_mat.astype(float)
+        )
 
         # Finalize survey obs-info with the pivot's column index so that
         # cell-level IF expansion can map per-row time values to matrix
@@ -1859,6 +1880,18 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             # per-group multi-horizon path (L_max >= 1).
             Y_mat_raw = Y_mat
             Y_mat = Y_mat_residualized
+            warnings.warn(
+                "ChaisemartinDHaultfoeuille with covariates: the standard errors "
+                "(analytical and bootstrap) treat the estimated covariate "
+                "coefficients of the residualization step as known and omit "
+                "their estimation uncertainty, so the covariate-adjusted "
+                "confidence intervals can be too narrow (95% intervals covered "
+                "0.68-0.71 in a simulation with covariates that shift after "
+                "adoption). See the Methodology Registry, "
+                "ChaisemartinDHaultfoeuille section, DID^X Note.",
+                UserWarning,
+                stacklevel=2,
+            )
 
         # ------------------------------------------------------------------
         # Step 7c: First-differencing for linear trends (DID^{fd})
@@ -2242,6 +2275,37 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         multi_horizon_if: Optional[Dict[int, Tuple[np.ndarray, np.ndarray]]] = None
         multi_horizon_se: Optional[Dict[int, float]] = None
         multi_horizon_inference: Optional[Dict[int, Dict[str, Any]]] = None
+        # Cohort-recentered per-group horizon IFs (keyed by horizon),
+        # reused by the cost-benefit delta SE.
+        _mh_centered_cache: Dict[int, np.ndarray] = {}
+        # Share of each reported effect's variance that cohort recentering
+        # erases (groups alone in their cohort); read by the warning emitted
+        # once the final standard errors are known.
+        _erased_spec: Optional[_ErasedShareSpec] = None
+        _did_m_erased_shares: Dict[str, float] = {}
+
+        _design_constancy_cache: Dict[bytes, Optional[Tuple[str, np.ndarray]]] = {}
+
+        def _erased_by_design(cohort_ids: np.ndarray, active: Optional[np.ndarray]) -> np.ndarray:
+            """Groups whose cohort's score for one effect lands in a single
+            survey design unit (``_design_erased_groups``); none without a
+            survey."""
+            if _obs_survey_info is None:
+                return np.zeros(len(cohort_ids), dtype=bool)
+            key = cohort_ids.tobytes()
+            if key not in _design_constancy_cache:
+                _design_constancy_cache[key] = _cohort_design_constancy(
+                    _obs_survey_info["resolved"],
+                    _obs_survey_info["group_ids"],
+                    _obs_survey_info["time_ids"],
+                    _obs_survey_info["weights"],
+                    all_groups,
+                    all_periods,
+                    cohort_ids,
+                )
+            return _design_erased_groups(_design_constancy_cache[key], cohort_ids, active)
+
+        _cb_pre: Optional[Dict[str, Any]] = None
 
         if L_max is not None and L_max >= 1:
             multi_horizon_dids = _compute_multi_horizon_dids(
@@ -2278,6 +2342,56 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                     "from the baseline period."
                 )
 
+            # Per-horizon analytical SE via cohort recentering.
+            # Reuse the singleton-baseline exclusion from Step 7 and
+            # build cohort IDs per horizon.
+            singleton_baseline_set = set(singleton_baseline_groups)
+            eligible_mask_var = np.array(
+                [g not in singleton_baseline_set for g in all_groups], dtype=bool
+            )
+
+            # Cost-benefit delta (only meaningful when L_max >= 2; not
+            # reported under trends_linear). Computed before the IF pass,
+            # which accumulates delta's erased-variance share over the
+            # positive-weight horizons; its warnings are emitted below.
+            if L_max >= 2 and not _is_trends_linear:
+                _cb_pre = _compute_cost_benefit_delta(
+                    multi_horizon_dids=multi_horizon_dids,
+                    D_mat=D_mat,
+                    baselines=baselines,
+                    first_switch_idx=first_switch_idx_arr,
+                    switch_direction=switch_direction_arr,
+                    L_max=L_max,
+                )
+            _cohort_ids_var = _variance_cohort_ids(
+                baselines, first_switch_idx_arr, switch_direction_arr, eligible_mask_var
+            )
+            _erased_spec = _ErasedShareSpec(
+                erased=_recentering_erased_mask(
+                    baselines, first_switch_idx_arr, switch_direction_arr, eligible_mask_var
+                ),
+                erased_by_design=_erased_by_design if _obs_survey_info is not None else None,
+                cohort_ids=_cohort_ids_var,
+                # Level cell sizes (before any first-differencing).
+                inv_n=_inverse_cell_size(n_eff_mat),
+                differenced=_is_trends_linear,
+                delta_horizons=(
+                    {l_w for l_w, w in _cb_pre["weights"].items() if w > 0}
+                    if _cb_pre is not None
+                    else set()
+                ),
+                # Only when some group's rows differ in design; otherwise
+                # no contrast's endpoints can.
+                track_delta_pairs=_obs_survey_info is not None
+                and _cb_pre is not None
+                and any(w > 0 for w in _cb_pre["weights"].values())
+                and _survey_design_splits_groups(
+                    _obs_survey_info["resolved"],
+                    _obs_survey_info["group_ids"],
+                    _obs_survey_info["weights"],
+                ),
+            )
+
             multi_horizon_if = _compute_per_group_if_multi_horizon(
                 D_mat=D_mat,
                 Y_mat=Y_mat,
@@ -2289,14 +2403,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 L_max=L_max,
                 set_ids=set_ids_arr,
                 compute_per_period=_obs_survey_info is not None,
-            )
-
-            # Per-horizon analytical SE via cohort recentering.
-            # Reuse the singleton-baseline exclusion from Step 7 and
-            # build cohort IDs per horizon.
-            singleton_baseline_set = set(singleton_baseline_groups)
-            eligible_mask_var = np.array(
-                [g not in singleton_baseline_set for g in all_groups], dtype=bool
+                erased_share_spec=_erased_spec,
             )
             # Lift eligible_groups_var once for downstream by_path /
             # paths_of_interest call sites; mirrors the inline
@@ -2355,6 +2462,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 U_l_elig = U_l[eligible_mask_var]
                 cid_elig = cid_l[eligible_mask_var]
                 U_centered_l = _cohort_recenter(U_l_elig, cid_elig)
+                _mh_centered_cache[l_h] = U_centered_l
                 # Only build the cell-level attribution when the IF
                 # helper actually produced a per-period tensor (i.e.,
                 # a survey design is present). Otherwise the plug-in
@@ -2464,6 +2572,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         placebo_horizon_inference: Optional[Dict[int, Dict[str, Any]]] = None
         normalized_effects_dict: Optional[Dict[int, Dict[str, Any]]] = None
         cost_benefit_result: Optional[Dict[str, Any]] = None
+        cost_benefit_se_analytical = float("nan")
 
         if L_max is not None and L_max >= 1 and multi_horizon_dids is not None:
             # Dynamic placebos DID^{pl}_l
@@ -2642,26 +2751,87 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                     L_max=L_max,
                 )
 
-            # Cost-benefit delta (only meaningful when L_max >= 2)
-            if L_max >= 2:
-                cost_benefit_result = _compute_cost_benefit_delta(
-                    multi_horizon_dids=multi_horizon_dids,
-                    D_mat=D_mat,
-                    baselines=baselines,
-                    first_switch_idx=first_switch_idx_arr,
-                    switch_direction=switch_direction_arr,
-                    L_max=L_max,
-                )
-                if cost_benefit_result.get("has_leavers", False):
-                    warnings.warn(
-                        "Assumption 7 (D_{g,t} >= D_{g,1}) is violated: leavers "
-                        "present. The cost-benefit delta is computed on the full "
-                        "sample (both joiners and leavers); delta_joiners and "
-                        "delta_leavers are available separately on "
-                        "results.cost_benefit_delta.",
-                        UserWarning,
-                        stacklevel=2,
+            # Cost-benefit delta (only meaningful when L_max >= 2), computed
+            # before the IF pass above. Under trends_linear the fit reports
+            # no delta (cumulated effects are on linear_trends_effects), so
+            # neither it nor its warnings are computed.
+            if _cb_pre is not None:
+                cost_benefit_result = _cb_pre
+                _cb_leavers = bool(cost_benefit_result.get("has_leavers", False))
+                _cb_crossing = bool(cost_benefit_result.get("has_baseline_crossing", False))
+                if _cb_leavers or _cb_crossing:
+                    _a7_parts = []
+                    if _cb_leavers:
+                        _a7_parts.append(
+                            "leavers present. The cost-benefit delta pools "
+                            "joiners and leavers with direction-signed treatment "
+                            "increments; the paper recommends analyzing each "
+                            "direction separately, available as delta_joiners and "
+                            "delta_leavers on results.cost_benefit_delta"
+                        )
+                    if _cb_crossing:
+                        _a7_parts.append(
+                            "some switchers' treatment crosses back past their "
+                            "baseline (a negative signed increment). Splitting by "
+                            "switch direction does not restore Assumption 7 for "
+                            "these paths, and delta is then a pooled signed ratio "
+                            "rather than the paper's cost-benefit parameter"
+                        )
+                    _a7_msg = "Assumption 7 (D_{g,t} >= D_{g,1}) is violated: " + "; ".join(
+                        _a7_parts
                     )
+                    if not cost_benefit_result.get("total_dose", 0.0) > 0:
+                        _a7_msg += (
+                            ". The pooled sum of signed treatment increments is "
+                            "not positive, so the cost-benefit delta headline is NaN"
+                        )
+                    warnings.warn(_a7_msg + ".", UserWarning, stacklevel=2)
+
+                if not _is_trends_linear:
+                    _cb_se, _cb_n_valid = _cost_benefit_delta_se(
+                        delta=float(cost_benefit_result["delta"]),
+                        weights=cost_benefit_result.get("weights", {}),
+                        multi_horizon_dids=multi_horizon_dids,
+                        centered=_mh_centered_cache,
+                        centered_pp=_mh_pp_cache,
+                        horizon_se=multi_horizon_se or {},
+                        obs_survey_info=_obs_survey_info,
+                        eligible_groups=eligible_groups_var,
+                        # Bootstrap fits report the bootstrap's delta and
+                        # warn from there; one warning per fit.
+                        warn_on_cancel=self.n_bootstrap == 0,
+                    )
+                    cost_benefit_se_analytical = _cb_se
+                    if _cb_n_valid is not None:
+                        _replicate_n_valid_list.append(_cb_n_valid)
+                    if (
+                        _obs_survey_info is not None
+                        and np.isfinite(cost_benefit_result["delta"])
+                        and _delta_endpoints_differ(
+                            _erased_spec,
+                            _obs_survey_info["resolved"],
+                            _obs_survey_info["group_ids"],
+                            _obs_survey_info["time_ids"],
+                            _obs_survey_info["weights"],
+                            all_groups,
+                            all_periods,
+                        )
+                    ):
+                        warnings.warn(
+                            "The survey design assigns observations of the same "
+                            "group to different PSUs (or gives them different "
+                            "replicate-weight ratios). The cost-benefit delta's "
+                            "SE (analytical or bootstrap) places each horizon's "
+                            "whole contrast with its outcome cell, so it omits "
+                            "the covariance between horizons carried through "
+                            "their shared baseline period, and the baseline's "
+                            "own design variance when that period sits in "
+                            "another PSU; it can be too small. See "
+                            "the cost-benefit delta SE Note in the Methodology "
+                            "Registry.",
+                            UserWarning,
+                            stacklevel=2,
+                        )
 
         # ------------------------------------------------------------------
         # Step 13-16: Cohort identification, influence-function vectors,
@@ -2697,6 +2867,11 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             all_groups=all_groups,
             singleton_baseline_groups=singleton_baseline_groups,
             compute_per_period=_obs_survey_info is not None,
+            # DID_M / DID_+ / DID_- are the reported effects only at
+            # L_max=None.
+            erased_share_out=_did_m_erased_shares if L_max is None else None,
+            erased_share_cell_size=n_eff_mat,
+            erased_by_design=_erased_by_design if _obs_survey_info is not None else None,
         )
 
         # Analytical SE for DID_M (survey-aware when survey_design provided)
@@ -2717,18 +2892,48 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         # data" or 0.0 for infinite precision. The bootstrap path inherits
         # the same degeneracy on this panel because it multiplies the
         # same all-zero centered IF by random weights.
-        if np.isnan(overall_se) and n_groups_for_overall_var > 0 and N_S > 0:
+        # Only when the centered scores themselves are zero: a NaN SE from
+        # another cause (e.g. a survey design whose strata were all removed)
+        # is explained by that path's own warning.
+        if (
+            np.isnan(overall_se)
+            and n_groups_for_overall_var > 0
+            and N_S > 0
+            and (
+                not np.any(U_centered_pp_overall)
+                if _dcdh_uses_cell_allocator(
+                    U_centered_pp_overall, _eligible_group_ids, _obs_survey_info
+                )
+                else not np.any(U_centered_overall)
+            )
+        ):
+            if n_cohorts >= n_groups_for_overall_var:
+                _cause = (
+                    f"every variance-eligible group forms its own "
+                    f"(D_{{g,1}}, F_g, S_g) cohort "
+                    f"({n_groups_for_overall_var} groups across {n_cohorts} "
+                    f"cohorts), so the centered influence function vector is "
+                    f"identically zero"
+                )
+                _remedy = (
+                    " To get a non-degenerate analytical SE, include more "
+                    "groups so cohorts have peers (real-world panels "
+                    "typically have G >> K)."
+                )
+            else:
+                _cause = (
+                    f"the groups' influence function values are identical "
+                    f"within each (D_{{g,1}}, F_g, S_g) cohort "
+                    f"({n_groups_for_overall_var} groups across {n_cohorts} "
+                    f"cohorts), so the centered influence function vector is "
+                    f"zero (no variation left to estimate the variance from)"
+                )
+                _remedy = ""
             warnings.warn(
                 f"Cohort-recentered analytical variance is unidentified: "
-                f"every variance-eligible group forms its own "
-                f"(D_{{g,1}}, F_g, S_g) cohort "
-                f"({n_groups_for_overall_var} groups across {n_cohorts} "
-                f"cohorts), so the centered influence function vector is "
-                f"identically zero. The DID_M point estimate is still "
+                f"{_cause}. The DID_M point estimate is still "
                 f"valid; SE / t_stat / p_value / conf_int are NaN-"
-                f"consistent. To get a non-degenerate analytical SE, "
-                f"include more groups so cohorts have peers (real-world "
-                f"panels typically have G >> K). The bootstrap path "
+                f"consistent.{_remedy} The bootstrap path "
                 f"inherits the same degeneracy on this data.",
                 UserWarning,
                 stacklevel=2,
@@ -2840,8 +3045,26 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                         "replicate weights and n_bootstrap > 0. Replicate-"
                         "weight variance is closed-form "
                         "(compute_replicate_if_variance); use n_bootstrap=0. "
-                        "For a bootstrap-based SE, use strata/PSU/FPC design "
+                        "For a bootstrap-based SE, use a strata/PSU design "
                         "instead of replicate weights."
+                    )
+
+                # The multiplier bootstrap draws plain PSU / group weights:
+                # the design's finite-population correction does not enter
+                # (tracked in TODO.md). Say so rather than report bootstrap
+                # inference that silently differs from the analytical route.
+                if getattr(resolved_survey, "fpc", None) is not None:
+                    warnings.warn(
+                        "ChaisemartinDHaultfoeuille's multiplier bootstrap does "
+                        "not apply the survey design's finite-population "
+                        "correction (fpc): with n_bootstrap > 0 the bootstrap "
+                        "SEs, p-values and confidence intervals ignore it, so "
+                        "they are too wide when a material share of PSUs is "
+                        "sampled (a census still shows positive bootstrap "
+                        "variance). The analytical route (n_bootstrap=0) "
+                        "applies the correction.",
+                        UserWarning,
+                        stacklevel=2,
                     )
 
                 # Warning fires only when PSU is **strictly coarser
@@ -3223,6 +3446,17 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 eligible_group_ids=eligible_group_ids_bootstrap,
                 u_per_period_overall=U_centered_pp_overall,
                 psu_codes_per_cell=psu_codes_per_cell_bootstrap,
+                cost_benefit_inputs=(
+                    (
+                        dict(cost_benefit_result.get("weights", {})),
+                        float(cost_benefit_result["delta"]),
+                    )
+                    if cost_benefit_result is not None
+                    and not _is_trends_linear
+                    and L_max is not None
+                    and L_max >= 2
+                    else None
+                ),
             )
             bootstrap_results = br
 
@@ -3257,21 +3491,25 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             # object would be a public-surface inconsistency. Same treatment
             # applies to the event_study_effects propagation below and the
             # path_effects propagation further down.
-            if np.isfinite(br.overall_se):
-                overall_se = br.overall_se
-                overall_p = br.overall_p_value if br.overall_p_value is not None else np.nan
-                overall_ci = br.overall_ci if br.overall_ci is not None else (np.nan, np.nan)
-                overall_t = safe_inference(
-                    overall_att,
-                    overall_se,
-                    alpha=self.alpha,
-                    df=_inference_df(_df_survey, resolved_survey),
-                )[0]
-            else:
-                overall_se = np.nan
-                overall_p = np.nan
-                overall_ci = (np.nan, np.nan)
-                overall_t = np.nan
+            # ``br.overall_*`` describes delta (not DID_M) when
+            # ``overall_target == "delta"``; the delta headline is applied
+            # further below, so only a DID_M bootstrap feeds overall_* here.
+            if br.overall_target == "DID_M":
+                if np.isfinite(br.overall_se):
+                    overall_se = br.overall_se
+                    overall_p = br.overall_p_value if br.overall_p_value is not None else np.nan
+                    overall_ci = br.overall_ci if br.overall_ci is not None else (np.nan, np.nan)
+                    overall_t = safe_inference(
+                        overall_att,
+                        overall_se,
+                        alpha=self.alpha,
+                        df=_inference_df(_df_survey, resolved_survey),
+                    )[0]
+                else:
+                    overall_se = np.nan
+                    overall_p = np.nan
+                    overall_ci = (np.nan, np.nan)
+                    overall_t = np.nan
             if joiners_available:
                 if br.joiners_se is not None and np.isfinite(br.joiners_se):
                     joiners_se = br.joiners_se
@@ -3569,9 +3807,9 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             overall_p = es1["p_value"]
             overall_ci = es1["conf_int"]
             # Sync nested bootstrap_results.overall_* to DID_1 only when
-            # L_max == 1. When L_max >= 2, the cost-benefit delta overrides
-            # overall_* later, so bootstrap_results.overall_* should stay
-            # on the scalar DID_M bootstrap (or be overridden by delta logic).
+            # L_max == 1. When L_max >= 2 the bootstrap already set them
+            # to the cost-benefit delta (overall_target == "delta"), or
+            # left them on DID_M under trends_linear.
             if (
                 L_max == 1
                 and bootstrap_results is not None
@@ -3588,6 +3826,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 # DID_1 summary statistics. The per-horizon bootstrap
                 # stats are accessible via event_study_ses/cis/p_values.
                 bootstrap_results.bootstrap_distribution = None
+                bootstrap_results.overall_target = "DID_1"
                 bootstrap_results.overall_p_value = (
                     bootstrap_results.event_study_p_values[1]
                     if bootstrap_results.event_study_p_values
@@ -3615,34 +3854,29 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 effective_overall_ci = (float("nan"), float("nan"))
             else:
                 effective_overall_att = delta_val
-                # Cost-benefit delta SE: compute from per-horizon bootstrap
-                # distributions if available (delta = sum w_l * DID_l, so
-                # delta_b = sum w_l * DID_l_b for each bootstrap rep).
-                # Delta-method SE: Var(delta) = sum w_l^2 * Var(DID_l)
-                # (treating horizons as independent; this omits the
-                # cross-horizon covariance and can understate the SE).
-                # Works on both analytical and bootstrap
-                # SEs since event_study_effects[l]["se"] holds whichever
-                # was propagated.
-                # Require ALL positively-weighted horizons to have finite
-                # SE. If any has NaN, delta SE is NaN (NaN-consistent
-                # inference contract: no partial aggregation).
-                weights = cost_benefit_result.get("weights", {})
-                var_delta = 0.0
-                all_finite = True
-                for l_w, w_l in weights.items():
-                    if w_l <= 0:
-                        continue
-                    se_l = event_study_effects.get(l_w, {}).get("se", float("nan"))
-                    if not np.isfinite(se_l):
-                        all_finite = False
-                        break
-                    var_delta += (w_l * se_l) ** 2
-                delta_se = (
-                    float(np.sqrt(var_delta)) if all_finite and var_delta > 0 else float("nan")
-                )
-
-                if np.isfinite(delta_se):
+                if bootstrap_results is not None and bootstrap_results.overall_target == "delta":
+                    # Bootstrap contract: bootstrap SE with percentile CI and
+                    # p-value; SE-derived t. A non-finite bootstrap SE NaNs
+                    # the whole tuple (no fallback to analytical).
+                    b_se = bootstrap_results.overall_se
+                    if np.isfinite(b_se):
+                        effective_overall_se = float(b_se)
+                        effective_overall_p = bootstrap_results.overall_p_value
+                        effective_overall_ci = bootstrap_results.overall_ci
+                        effective_overall_t = safe_inference(
+                            delta_val, effective_overall_se, alpha=self.alpha, df=None
+                        )[0]
+                    else:
+                        effective_overall_se = float("nan")
+                        effective_overall_t = float("nan")
+                        effective_overall_p = float("nan")
+                        effective_overall_ci = (float("nan"), float("nan"))
+                else:
+                    # Analytical: one combined score over the horizons
+                    # (cross-horizon covariance included), computed after
+                    # the delta itself; NaN when any positive-weight
+                    # horizon's SE is NaN (no partial aggregation).
+                    delta_se = cost_benefit_se_analytical
                     effective_overall_se = delta_se
                     effective_overall_t, effective_overall_p, effective_overall_ci = safe_inference(
                         delta_val,
@@ -3650,11 +3884,6 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                         alpha=self.alpha,
                         df=_inference_df(_df_survey, resolved_survey),
                     )
-                else:
-                    effective_overall_se = float("nan")
-                    effective_overall_t = float("nan")
-                    effective_overall_p = float("nan")
-                    effective_overall_ci = (float("nan"), float("nan"))
 
         # Phase 2: build placebo_event_study with negative keys.
         # Use analytical SE from placebo IF (computed above), with
@@ -4040,6 +4269,21 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 placebo_p = float("nan")
                 placebo_ci = (float("nan"), float("nan"))
                 placebo_available = False
+                # The nested bootstrap's DID_M-family statistics are the
+                # same binary-only per-period contrasts (a partial contrast
+                # over the 0/1 switches): clear them. ``overall_*`` still
+                # describes DID_M only under trends_linear (no headline);
+                # otherwise it already holds DID_1 or delta.
+                if bootstrap_results is not None:
+                    if bootstrap_results.overall_target == "DID_M":
+                        bootstrap_results.overall_se = float("nan")
+                        bootstrap_results.overall_ci = (float("nan"), float("nan"))
+                        bootstrap_results.overall_p_value = float("nan")
+                        bootstrap_results.bootstrap_distribution = None
+                    for _side in ("joiners", "leavers"):
+                        setattr(bootstrap_results, f"{_side}_se", None)
+                        setattr(bootstrap_results, f"{_side}_ci", None)
+                        setattr(bootstrap_results, f"{_side}_p_value", None)
             # Suppress joiner/leaver decomposition for all L_max >= 1
             # (the decomposition is a per-period DID_M concept, not
             # applicable to the per-group DID_1 estimand)
@@ -4235,6 +4479,38 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             and _final_inf_df > 0
         ):
             _es_df_provenance = float(_final_inf_df)
+
+        # Warn when cohort recentering erases most of a reported effect's
+        # variance (a group alone in its cohort, such as a lone never-
+        # treated control, has an identically zero centered score). Read
+        # after bootstrap propagation, so it gates on the reported SEs.
+        _erased_candidates: List[Tuple[str, float, float]] = []
+        if L_max is None:
+            if _did_m_erased_shares:
+                _erased_candidates.append(
+                    ("DID_M", _did_m_erased_shares["overall"], effective_overall_se)
+                )
+                if effective_joiners_available:
+                    _erased_candidates.append(
+                        ("DID_+", _did_m_erased_shares["joiners"], joiners_se)
+                    )
+                if effective_leavers_available:
+                    _erased_candidates.append(
+                        ("DID_-", _did_m_erased_shares["leavers"], leavers_se)
+                    )
+        elif _erased_spec is not None:
+            for _l_e, _share_e in sorted(_erased_spec.horizon_shares.items()):
+                if _l_e in event_study_effects:
+                    _erased_candidates.append(
+                        (f"horizon {_l_e}", _share_e, event_study_effects[_l_e]["se"])
+                    )
+            if cost_benefit_result is not None:
+                _erased_candidates.append(
+                    ("the cost-benefit delta", _erased_spec.delta_share, effective_overall_se)
+                )
+        _erased_msg = _erased_variance_warning(_erased_candidates)
+        if _erased_msg is not None:
+            warnings.warn(_erased_msg, UserWarning, stacklevel=2)
 
         results = ChaisemartinDHaultfoeuilleResults(
             att=effective_overall_att,
@@ -5844,6 +6120,201 @@ def _compute_multi_horizon_dids(
     return results
 
 
+_ERASED_SHARE_THRESHOLD = 0.5
+
+
+def _recentering_erased_mask(
+    baselines: np.ndarray,
+    first_switch_idx: np.ndarray,
+    switch_direction: np.ndarray,
+    eligible_mask: np.ndarray,
+) -> np.ndarray:
+    """
+    Flag the groups whose cohort-recentered score is identically zero.
+
+    A group is flagged when it is outside the variance-eligible set
+    (singleton baseline) or is the only eligible member of its
+    ``(D_{g,1}, F_g, S_g)`` cohort: ``_cohort_recenter`` subtracts its own
+    value, so none of its outcome variance reaches the standard error.
+    Cohort keys match the ones the variance code builds.
+    """
+    n_groups = len(baselines)
+    keys = [
+        (float(baselines[g]), int(first_switch_idx[g]), int(switch_direction[g]))
+        for g in range(n_groups)
+    ]
+    counts: Dict[Tuple[float, int, int], int] = {}
+    for g in range(n_groups):
+        if eligible_mask[g]:
+            counts[keys[g]] = counts.get(keys[g], 0) + 1
+    return np.array(
+        [(not bool(eligible_mask[g])) or counts[keys[g]] == 1 for g in range(n_groups)],
+        dtype=bool,
+    )
+
+
+def _variance_cohort_ids(
+    baselines: np.ndarray,
+    first_switch_idx: np.ndarray,
+    switch_direction: np.ndarray,
+    eligible_mask: np.ndarray,
+) -> np.ndarray:
+    """``(D_{g,1}, F_g, S_g)`` cohort index of each variance-eligible group;
+    -1 for groups outside the variance-eligible set."""
+    ids = np.full(len(baselines), -1, dtype=int)
+    seen: Dict[Tuple[float, int, int], int] = {}
+    for g in range(len(baselines)):
+        if not eligible_mask[g]:
+            continue
+        key = (float(baselines[g]), int(first_switch_idx[g]), int(switch_direction[g]))
+        ids[g] = seen.setdefault(key, len(seen))
+    return ids
+
+
+def _differenced_to_level_coef(coef: np.ndarray) -> np.ndarray:
+    """
+    Map coefficients on first-differenced cells to coefficients on levels.
+
+    A coefficient ``c`` on ``Z_{g,t} = Y_{g,t} - Y_{g,t-1}`` is ``+c`` on
+    ``Y_{g,t}`` and ``-c`` on ``Y_{g,t-1}``, so
+    ``A[:, t] = C[:, t] - C[:, t+1]``. Column 0 of a differenced matrix is
+    never used (its cell count is zero), so nothing is lost at the edge.
+    """
+    level = coef.copy()
+    level[:, :-1] -= coef[:, 1:]
+    return level
+
+
+def _kish_cell_sizes(
+    group_ids: np.ndarray,
+    time_ids: np.ndarray,
+    weights: np.ndarray,
+    all_groups: List[Any],
+    all_periods: List[Any],
+) -> np.ndarray:
+    """
+    Kish effective size ``(sum_i w_i)^2 / sum_i w_i^2`` of each ``(g, t)``
+    cell, over positive-weight rows; 0 for empty cells.
+
+    The weighted cell mean of independent unit-variance outcomes has
+    variance ``sum w^2 / (sum w)^2``, the inverse of this size. Built on a
+    private frame so no caller column name can collide with it.
+    """
+    w = np.asarray(weights, dtype=float)
+    pos = w > 0
+    frame = pd.DataFrame(
+        {
+            "g": np.asarray(group_ids)[pos],
+            "t": np.asarray(time_ids)[pos],
+            "w": w[pos],
+            "w2": np.square(w[pos]),
+        }
+    )
+    sums = frame.groupby(["g", "t"])[["w", "w2"]].sum()
+    n_eff = (np.square(sums["w"]) / sums["w2"]).unstack("t")
+    return n_eff.reindex(index=all_groups, columns=all_periods).fillna(0.0).to_numpy(dtype=float)
+
+
+def _inverse_cell_size(N_mat: np.ndarray) -> np.ndarray:
+    """``1 / N_{g,t}`` on observed cells, 0 elsewhere."""
+    N_float = np.asarray(N_mat, dtype=float)
+    return np.divide(1.0, N_float, out=np.zeros_like(N_float), where=N_float > 0)
+
+
+def _erased_share(level_coef: np.ndarray, erased: np.ndarray, inv_n: np.ndarray) -> float:
+    """
+    Share of a score's variance carried by groups flagged in ``erased``.
+
+    ``level_coef[g, t]`` is the coefficient of the cell mean ``Y_{g,t}`` in
+    the raw (pre-recentering) score. Cell means are treated as independent
+    with variance ``tau^2 + sigma^2 / N_{g,t}``: a group-period shock shared
+    by the cell's rows plus independent row noise. The variance carried by
+    group ``g`` is then ``sum_t level_coef[g, t]**2 * (tau^2 + sigma^2 /
+    N_{g,t})`` and the flagged groups' share of the total is a ratio of two
+    functions linear in ``(tau^2, sigma^2)``, hence monotone in
+    ``tau^2 / sigma^2``; its largest value over all ratios is the larger of
+    the two endpoints, ``sigma^2`` only (``1 / N_{g,t}`` weights) and
+    ``tau^2`` only (equal weights on observed cells), which is returned.
+    NaN when the score has no variance.
+    """
+    sq = level_coef * level_coef
+    shares = []
+    for cell_weight in (inv_n, (inv_n > 0).astype(float)):
+        per_group = (sq * cell_weight).sum(axis=1)
+        total = float(per_group.sum())
+        if total > 0:
+            shares.append(float(per_group[erased].sum() / total))
+    return max(shares) if shares else float("nan")
+
+
+@dataclass
+class _ErasedShareSpec:
+    """Inputs and outputs of the erased-variance share in the horizon IF pass."""
+
+    erased: np.ndarray
+    inv_n: np.ndarray
+    differenced: bool
+    delta_horizons: Set[int]
+    # Per effect: (cohort_ids, active cells) -> groups whose cohort's
+    # score lands in one survey design unit; None without a survey.
+    erased_by_design: Optional[Callable[[np.ndarray, Optional[np.ndarray]], np.ndarray]] = None
+    horizon_shares: Dict[int, float] = field(default_factory=dict)
+    delta_share: float = float("nan")
+    # Record the contrasts of the positive-weight horizons (survey fits
+    # only, where the split-group check reads them).
+    track_delta_pairs: bool = False
+    # (ref, horizon) -> bool per group: the groups that enter, as switcher
+    # or control, a contrast of that horizon between the cells ref and
+    # ref + horizon. None until a contrast is recorded.
+    delta_pairs: Optional[Dict[Tuple[int, int], np.ndarray]] = None
+    # Variance cohort of each group (-1 outside the variance-eligible set);
+    # recentering spreads a cohort's cells to all of its members.
+    cohort_ids: Optional[np.ndarray] = None
+    # Test hook: when a dict, the raw per-horizon coefficient arrays
+    # (before the level mapping) are kept here.
+    coef_out: Optional[Dict[int, np.ndarray]] = None
+
+
+def _erased_variance_warning(candidates: List[Tuple[str, float, float]]) -> Optional[str]:
+    """
+    Build the warning text for effects whose variance is mostly erased.
+
+    ``candidates`` holds ``(label, share, reported_se)``. An effect is
+    listed when its share exceeds ``_ERASED_SHARE_THRESHOLD`` and its
+    reported standard error is finite and positive (a NaN or zero SE
+    already signals that no usable variance was reported). Returns None
+    when nothing is listed.
+    """
+    listed = [
+        f"{label} (about {share:.0%})"
+        for label, share, se in candidates
+        if np.isfinite(share)
+        and share > _ERASED_SHARE_THRESHOLD
+        and se is not None
+        and np.isfinite(se)
+        and se > 0
+    ]
+    if not listed:
+        return None
+    return (
+        f"ChaisemartinDHaultfoeuille: cohort recentering removes most of the "
+        f"variance of {', '.join(listed)}. Each percentage is the share "
+        f"carried by groups that are alone in their (D_{{g,1}}, F_g, S_g) "
+        f"cohort, such as a lone never-treated control, or whose cohort's "
+        f"recentered scores for that effect land in one survey PSU (or one "
+        f"set of replicate factors) in each period that carries them (an "
+        f"approximation assuming independent cell means, each with a shared "
+        f"shock plus row noise, taking the largest share over their relative "
+        f"size). Their influence-function values are zero or cancel inside "
+        f"that unit, so these standard errors omit that variance and can be "
+        f"far too small. "
+        f"Placebo, path and cumulated trend effects built on the same "
+        f"comparisons are likely affected too. Point estimates are "
+        f"unaffected. See the Methodology Registry, "
+        f"ChaisemartinDHaultfoeuille section."
+    )
+
+
 def _compute_per_group_if_multi_horizon(
     D_mat: np.ndarray,
     Y_mat: np.ndarray,
@@ -5856,6 +6327,8 @@ def _compute_per_group_if_multi_horizon(
     set_ids: Optional[np.ndarray] = None,
     compute_per_period: bool = True,
     switcher_subset_mask: Optional[np.ndarray] = None,
+    *,
+    erased_share_spec: Optional[_ErasedShareSpec] = None,
 ) -> Dict[int, Tuple[np.ndarray, Optional[np.ndarray]]]:
     """
     Compute per-group influence function ``U^G_{g,l}`` for ``l = 1..L_max``.
@@ -5887,6 +6360,16 @@ def _compute_per_group_if_multi_horizon(
         Used by ``by_path`` to zero out switcher contributions for groups
         not in the selected path. Default ``None`` preserves the legacy
         behavior of iterating over all switchers.
+    erased_share_spec : _ErasedShareSpec, optional
+        When supplied, each horizon's score is also written as signed
+        coefficients on the outcome cells (switcher ``+S_g`` at ``out`` and
+        ``-S_g`` at ``ref``; each control ``-S_g / n_ctrl`` at ``out`` and
+        ``+S_g / n_ctrl`` at ``ref``), mapped to levels when the outcome was
+        first-differenced, and reduced to the share of variance carried by
+        the flagged groups (``horizon_shares[l]``). The horizons in
+        ``delta_horizons`` are summed into ``delta_share``: every positive-
+        weight horizon enters the cost-benefit score with the same factor
+        ``1 / total_dose``. One coefficient array is alive per horizon.
 
     Returns
     -------
@@ -5913,12 +6396,42 @@ def _compute_per_group_if_multi_horizon(
         baseline_f[float(d)] = first_switch_idx[mask]
 
     results: Dict[int, Tuple[np.ndarray, Optional[np.ndarray]]] = {}
+    delta_coef: Optional[np.ndarray] = None
+    # Periods carrying each group's delta score (any positive-weight
+    # horizon), for the design-unit part of the erased mask.
+    delta_carried: Optional[np.ndarray] = None
+
+    def _erased_for(active: Optional[np.ndarray]) -> np.ndarray:
+        assert erased_share_spec is not None
+        fn = erased_share_spec.erased_by_design
+        if fn is None or erased_share_spec.cohort_ids is None or active is None:
+            return erased_share_spec.erased
+        return erased_share_spec.erased | fn(erased_share_spec.cohort_ids, active)
 
     for l in range(1, L_max + 1):  # noqa: E741
         U_l = np.zeros(n_groups, dtype=float)
         U_per_period_l: Optional[np.ndarray] = (
             np.zeros((n_groups, n_periods), dtype=float) if compute_per_period else None
         )
+        coef_l: Optional[np.ndarray] = (
+            np.zeros((n_groups, n_periods), dtype=float) if erased_share_spec is not None else None
+        )
+        # Coefficients placed where the per-period attribution puts the
+        # score (the outcome cell), for the design-unit erased mask.
+        pcoef_l: Optional[np.ndarray] = (
+            np.zeros((n_groups, n_periods), dtype=float)
+            if erased_share_spec is not None and erased_share_spec.erased_by_design is not None
+            else None
+        )
+        pairs_l: Optional[Dict[Tuple[int, int], np.ndarray]] = None
+        if (
+            erased_share_spec is not None
+            and erased_share_spec.track_delta_pairs
+            and l in erased_share_spec.delta_horizons
+        ):
+            if erased_share_spec.delta_pairs is None:
+                erased_share_spec.delta_pairs = {}
+            pairs_l = erased_share_spec.delta_pairs
 
         for g in range(n_groups):
             if not is_switcher[g]:
@@ -5966,6 +6479,15 @@ def _compute_per_group_if_multi_horizon(
             U_l[g] += S_g * switcher_change
             if U_per_period_l is not None:
                 U_per_period_l[g, out_idx] += S_g * switcher_change
+            if coef_l is not None:
+                coef_l[g, out_idx] += S_g
+                coef_l[g, ref_idx] -= S_g
+            if pcoef_l is not None:
+                pcoef_l[g, out_idx] += S_g
+            pair_mask: Optional[np.ndarray] = None
+            if pairs_l is not None:
+                pair_mask = pairs_l.setdefault((int(ref_idx), l), np.zeros(n_groups, dtype=bool))
+                pair_mask[g] = True
 
             # Control contributions: each control g' in the pool gets
             # -S_g * (1/n_ctrl) * (Y_{g', out} - Y_{g', ref}). Same
@@ -5975,8 +6497,40 @@ def _compute_per_group_if_multi_horizon(
             U_l[ctrl_pool] -= ctrl_contrib
             if U_per_period_l is not None:
                 U_per_period_l[ctrl_pool, out_idx] -= ctrl_contrib
+            if coef_l is not None:
+                coef_l[ctrl_pool, out_idx] -= S_g / n_ctrl
+                coef_l[ctrl_pool, ref_idx] += S_g / n_ctrl
+            if pcoef_l is not None:
+                pcoef_l[ctrl_pool, out_idx] -= S_g / n_ctrl
+            if pair_mask is not None:
+                pair_mask[ctrl_pool] = True
 
         results[l] = (U_l, U_per_period_l)
+
+        if erased_share_spec is not None and coef_l is not None:
+            if erased_share_spec.coef_out is not None:
+                erased_share_spec.coef_out[l] = coef_l.copy()
+            level_l = (
+                _differenced_to_level_coef(coef_l) if erased_share_spec.differenced else coef_l
+            )
+            active_l = _active_cells(pcoef_l) if pcoef_l is not None else None
+            erased_share_spec.horizon_shares[l] = _erased_share(
+                level_l, _erased_for(active_l), erased_share_spec.inv_n
+            )
+            if l in erased_share_spec.delta_horizons:
+                if delta_coef is None:
+                    delta_coef = level_l
+                else:
+                    delta_coef += level_l
+                if active_l is not None:
+                    delta_carried = (
+                        active_l if delta_carried is None else (delta_carried | active_l)
+                    )
+
+    if erased_share_spec is not None and delta_coef is not None:
+        erased_share_spec.delta_share = _erased_share(
+            delta_coef, _erased_for(delta_carried), erased_share_spec.inv_n
+        )
 
     return results
 
@@ -7405,117 +7959,108 @@ def _compute_cost_benefit_delta(
     L_max: int,
 ) -> Dict[str, Any]:
     """
-    Compute the cost-benefit aggregate ``delta`` from Section 3.3, Lemma 4.
+    Compute the cost-benefit aggregate ``delta`` (dynamic companion paper,
+    Section 3.3, Equation 17 truncated at ``L_max``; weights from Lemma 4).
 
-    ``delta = sum_l w_l * DID_l`` where ``w_l = dose_l / sum_{l'} dose_{l'}``
-    and ``dose_l = sum_{g eligible at l} |D_{g,F_g-1+l} - D_{g,1}|``. This
-    equals Equation 17 only when every switcher's increment is 1 at every
-    horizon (sustained binary adoption).
+    ``delta = sum_l w_l * DID_l`` with ``w_l = N_l / total_dose`` and::
 
-    When leavers are present (Assumption 7 violated), also computes
-    ``delta_joiners`` and ``delta_leavers`` separately.
+        total_dose = sum_l sum_{g eligible at l} S_g * (D_{g,F_g-1+l} - D_{g,1})
+
+    Since ``N_l * DID_l = sum_g S_g * DID_{g,l}``, this is Equation 17's
+    ratio of summed effects to summed treatment increments: ``delta`` is an
+    effect per unit of treatment. The weights are non-negative under
+    Assumption 7 and sum to 1 only when the average eligible increment is 1
+    (for example sustained binary adoption).
+
+    The direction-signed increment ``S_g * (D_{g,F_g-1+l} - D_{g,1})``,
+    with ``S_g`` the direction of the group's first switch, equals
+    Equation 17's increment under Assumption 7. With leavers the pooled
+    ratio follows R ``DIDmultiplegtDYN``'s ``Av_tot_eff`` convention
+    (matched on the leavers-only and mixed-direction parity scenarios).
+    A path that crosses back past its baseline (reachable only with
+    ``drop_larger_lower=False``) violates Assumption 7 within its own
+    direction; its increments keep the first-switch sign, a library
+    convention not checked against R. The paper recommends separate
+    analyses by switch direction when Assumption 7 fails, reported here as
+    ``delta_joiners`` / ``delta_leavers`` when leavers are present. A pooled
+    ``total_dose <= 0`` leaves ``delta`` NaN and ``weights`` empty; the
+    per-direction values do not depend on the pooled denominator.
 
     Returns
     -------
-    dict with keys: delta, weights, has_leavers, delta_joiners, delta_leavers
+    dict with keys: delta, weights, total_dose, has_leavers,
+    has_baseline_crossing, delta_joiners, delta_leavers
     """
+    n_periods = D_mat.shape[1]
+    S_all = switch_direction.astype(float)
 
-    # Per-horizon dose via Lemma 4: w_l uses the PER-PERIOD dose
-    # D_{g,F_g-1+l} - D_{g,1} (NOT the cumulative delta^D_{g,l}).
-    # For binary joiners this is 1 per (g,l) pair, so w_l = N_l / sum N_l'.
+    # Per-horizon signed increments of the eligible groups.
     total_dose = 0.0
-    per_horizon_dose: Dict[int, float] = {}
+    dir_dose = {1: 0.0, -1: 0.0}
+    dir_n: Dict[int, Dict[int, int]] = {1: {}, -1: {}}
+    has_baseline_crossing = False
     for l in range(1, L_max + 1):  # noqa: E741
         h = multi_horizon_dids.get(l)
         if h is None or h["N_l"] == 0:
-            per_horizon_dose[l] = 0.0
             continue
-        eligible = h["eligible_mask"]
-        dose_l = 0.0
-        for g in np.where(eligible)[0]:
-            f_g = first_switch_idx[g]
-            col = f_g - 1 + l
-            if col < D_mat.shape[1]:
-                dose_l += abs(float(D_mat[g, col] - baselines[g]))
-        per_horizon_dose[l] = dose_l
-        total_dose += dose_l
+        elig_idx = np.where(h["eligible_mask"])[0]
+        cols = first_switch_idx[elig_idx] - 1 + l
+        in_range = (cols >= 0) & (cols < n_periods)
+        elig_idx = elig_idx[in_range]
+        cols = cols[in_range]
+        inc = S_all[elig_idx] * (
+            D_mat[elig_idx, cols].astype(float) - baselines[elig_idx].astype(float)
+        )
+        if np.any(inc < 0):
+            has_baseline_crossing = True
+        total_dose += float(inc.sum())
+        for direction in (1, -1):
+            dmask = switch_direction[elig_idx] == direction
+            dir_dose[direction] += float(inc[dmask].sum())
+            dir_n[direction][l] = int(dmask.sum())
 
-    if total_dose <= 0:
-        return {
-            "delta": float("nan"),
-            "weights": {},
-            "has_leavers": False,
-            "delta_joiners": float("nan"),
-            "delta_leavers": float("nan"),
-        }
-
-    # Horizon weights: w_l = N_l / total_dose (but using dose, not N_l)
-    # Per Lemma 4: w_l = N_l * E[|delta^D_{g,l}|] / total_dose
-    # which simplifies to per_horizon_dose[l] / total_dose
     weights: Dict[int, float] = {}
-    delta = 0.0
-    for l in range(1, L_max + 1):  # noqa: E741
-        h = multi_horizon_dids.get(l)
-        if h is None or h["N_l"] == 0:
-            weights[l] = 0.0
-            continue
-        w_l = per_horizon_dose[l] / total_dose
-        weights[l] = w_l
-        delta += w_l * h["did_l"]
+    delta = float("nan")
+    if total_dose > 0:
+        delta = 0.0
+        for l in range(1, L_max + 1):  # noqa: E741
+            h = multi_horizon_dids.get(l)
+            if h is None or h["N_l"] == 0:
+                weights[l] = 0.0
+                continue
+            w_l = h["N_l"] / total_dose
+            weights[l] = w_l
+            delta += w_l * h["did_l"]
 
-    # Check for leavers (Assumption 7 violation)
+    # Leavers present: Assumption 7 fails for the pooled ratio.
     has_leavers = bool(np.any(switch_direction < 0))
 
     delta_joiners = float("nan")
     delta_leavers = float("nan")
     if has_leavers:
-        # Compute delta separately for joiners and leavers
-        for direction, attr_name in [(1, "joiners"), (-1, "leavers")]:
-            dir_dose = 0.0
-            dir_horizon_dose: Dict[int, float] = {}
+        for direction in (1, -1):
+            d_dose = dir_dose[direction]
+            if not d_dose > 0:
+                continue
+            num = 0.0
             for l in range(1, L_max + 1):  # noqa: E741
                 h = multi_horizon_dids.get(l)
-                if h is None or h["N_l"] == 0:
-                    dir_horizon_dose[l] = 0.0
+                if h is None or h["N_l"] == 0 or dir_n[direction].get(l, 0) == 0:
                     continue
-                eligible = h["eligible_mask"]
-                dose_l = 0.0
-                for g in np.where(eligible)[0]:
-                    if switch_direction[g] != direction:
-                        continue
-                    f_g = first_switch_idx[g]
-                    col = f_g - 1 + l
-                    if col < D_mat.shape[1]:
-                        dose_l += abs(float(D_mat[g, col] - baselines[g]))
-                dir_horizon_dose[l] = dose_l
-                dir_dose += dose_l
-
-            if dir_dose > 0:
-                dir_delta = 0.0
-                for l in range(1, L_max + 1):  # noqa: E741
-                    h = multi_horizon_dids.get(l)
-                    if h is None or h["N_l"] == 0:
-                        continue
-                    eligible = h["eligible_mask"]
-                    # Per-direction DID_l
-                    dir_eligible = eligible & (switch_direction == direction)
-                    n_dir = int(dir_eligible.sum())
-                    if n_dir == 0:
-                        continue
-                    did_g_l = h["did_g_l"]
-                    S = switch_direction[dir_eligible].astype(float)
-                    did_l_dir = float((S * did_g_l[dir_eligible]).sum() / n_dir)
-                    w_dir = dir_horizon_dose[l] / dir_dose
-                    dir_delta += w_dir * did_l_dir
-                if attr_name == "joiners":
-                    delta_joiners = dir_delta
-                else:
-                    delta_leavers = dir_delta
+                dir_eligible = h["eligible_mask"] & (switch_direction == direction)
+                # sum_g S_g * DID_{g,l} over this direction's eligible groups
+                num += float((S_all[dir_eligible] * h["did_g_l"][dir_eligible]).sum())
+            if direction == 1:
+                delta_joiners = num / d_dose
+            else:
+                delta_leavers = num / d_dose
 
     return {
         "delta": delta,
         "weights": weights,
+        "total_dose": total_dose,
         "has_leavers": has_leavers,
+        "has_baseline_crossing": has_baseline_crossing,
         "delta_joiners": delta_joiners,
         "delta_leavers": delta_leavers,
     }
@@ -7533,6 +8078,8 @@ def _compute_full_per_group_contributions(
     a11_minus_zeroed_arr: np.ndarray,
     side: str = "overall",
     compute_per_period: bool = True,
+    level_coef_out: Optional[Tuple[np.ndarray, np.ndarray]] = None,
+    period_coef_out: Optional[Tuple[np.ndarray, np.ndarray]] = None,
 ) -> Tuple[np.ndarray, Optional[np.ndarray]]:
     """
     Compute the per-group influence function ``U^G_g`` for ``DID_M``,
@@ -7577,6 +8124,15 @@ def _compute_full_per_group_contributions(
           (only the joiners + stable_0 terms)
         - ``"leavers"``: returns ``U^G_g`` such that ``U.sum() == leaver_total * DID_-``
           (only the leavers + stable_1 terms, with the leavers side's sign convention)
+    level_coef_out : tuple of two np.ndarray of shape (n_groups, n_periods), optional
+        When supplied, the joiners-side and leavers-side scores are also
+        accumulated as signed coefficients on the outcome levels: a
+        coefficient ``c`` on ``(Y_{g,t} - Y_{g,t-1})`` adds ``+c`` at ``t``
+        and ``-c`` at ``t - 1`` of the first (joiners) or second (leavers)
+        array. Only the sides included by ``side`` are filled.
+    period_coef_out : tuple of two np.ndarray of shape (n_groups, n_periods), optional
+        The same coefficients placed as the per-period attribution places
+        the score: ``c`` at ``t`` only (joiners side, leavers side).
 
     Returns
     -------
@@ -7644,6 +8200,15 @@ def _compute_full_per_group_contributions(
             if U_per_period is not None:
                 U_per_period[joiner_mask, t_idx] += y_diff[joiner_mask]
                 U_per_period[stable0_mask, t_idx] -= (n_10_t / n_00_t) * y_diff[stable0_mask]
+            if level_coef_out is not None:
+                coef_j = level_coef_out[0]
+                coef_j[joiner_mask, t_idx] += 1.0
+                coef_j[joiner_mask, t_idx - 1] -= 1.0
+                coef_j[stable0_mask, t_idx] -= n_10_t / n_00_t
+                coef_j[stable0_mask, t_idx - 1] += n_10_t / n_00_t
+            if period_coef_out is not None:
+                period_coef_out[0][joiner_mask, t_idx] += 1.0
+                period_coef_out[0][stable0_mask, t_idx] -= n_10_t / n_00_t
 
         # Leavers side (-y_diff for leavers; +(n_01/n_11)*y_diff for stable_1)
         if (
@@ -7657,6 +8222,15 @@ def _compute_full_per_group_contributions(
             if U_per_period is not None:
                 U_per_period[leaver_mask, t_idx] -= y_diff[leaver_mask]
                 U_per_period[stable1_mask, t_idx] += (n_01_t / n_11_t) * y_diff[stable1_mask]
+            if level_coef_out is not None:
+                coef_lv = level_coef_out[1]
+                coef_lv[leaver_mask, t_idx] -= 1.0
+                coef_lv[leaver_mask, t_idx - 1] += 1.0
+                coef_lv[stable1_mask, t_idx] += n_01_t / n_11_t
+                coef_lv[stable1_mask, t_idx - 1] -= n_01_t / n_11_t
+            if period_coef_out is not None:
+                period_coef_out[1][leaver_mask, t_idx] -= 1.0
+                period_coef_out[1][stable1_mask, t_idx] += n_01_t / n_11_t
 
     return U, U_per_period
 
@@ -7737,6 +8311,9 @@ def _compute_cohort_recentered_inputs(
     all_groups: List[Any],
     singleton_baseline_groups: List[Any],
     compute_per_period: bool = True,
+    erased_share_out: Optional[Dict[str, float]] = None,
+    erased_share_cell_size: Optional[np.ndarray] = None,
+    erased_by_design: Optional[Callable[[np.ndarray, Optional[np.ndarray]], np.ndarray]] = None,
 ) -> Tuple[
     np.ndarray,  # U_centered_overall (n_eligible,)
     int,  # n_groups_for_overall
@@ -7792,6 +8369,11 @@ def _compute_cohort_recentered_inputs(
         Cohort-centered IF vector for ``DID_+`` (joiners-only side).
     U_centered_leavers : np.ndarray
         Cohort-centered IF vector for ``DID_-`` (leavers-only side).
+
+    When ``erased_share_out`` is a dict, it receives the share of each
+    score's variance carried by groups that cohort recentering zeroes
+    (``"overall"``, ``"joiners"``, ``"leavers"``; see ``_erased_share``),
+    with cells sized by ``erased_share_cell_size`` (default ``N_mat``).
     """
     n_groups, n_periods = D_mat.shape
 
@@ -7845,6 +8427,21 @@ def _compute_cohort_recentered_inputs(
         cohort_id[g] = unique_cohorts[key]
     n_cohorts = len(unique_cohorts)
 
+    # Level coefficients for the erased-variance share: two transient
+    # arrays (joiners side, leavers side), filled by the overall call.
+    share_coef: Optional[Tuple[np.ndarray, np.ndarray]] = (
+        (np.zeros((n_groups, n_periods)), np.zeros((n_groups, n_periods)))
+        if erased_share_out is not None
+        else None
+    )
+    # Coefficients placed where the per-period attribution puts the score,
+    # for the design-unit part of the erased mask (survey fits only).
+    period_coef: Optional[Tuple[np.ndarray, np.ndarray]] = (
+        (np.zeros((n_groups, n_periods)), np.zeros((n_groups, n_periods)))
+        if erased_share_out is not None and erased_by_design is not None
+        else None
+    )
+
     # Compute the full IF vectors + per-period attributions via the
     # helper. Skip the O(n_groups * n_periods) per-period tensor
     # allocation when the caller won't use it (no survey design).
@@ -7860,6 +8457,8 @@ def _compute_cohort_recentered_inputs(
         a11_minus_zeroed_arr=a11_minus_zeroed_arr,
         side="overall",
         compute_per_period=compute_per_period,
+        level_coef_out=share_coef,
+        period_coef_out=period_coef,
     )
     U_joiners_full, U_per_period_joiners_full = _compute_full_per_group_contributions(
         D_mat=D_mat,
@@ -7887,6 +8486,32 @@ def _compute_cohort_recentered_inputs(
         side="leavers",
         compute_per_period=compute_per_period,
     )
+
+    if erased_share_out is not None and share_coef is not None:
+        erased = _recentering_erased_mask(
+            baselines, first_switch_idx, switch_direction, eligible_mask
+        )
+        cohort_full = _variance_cohort_ids(
+            baselines, first_switch_idx, switch_direction, eligible_mask
+        )
+
+        def _erased_for(coef: Optional[np.ndarray]) -> np.ndarray:
+            if erased_by_design is None or coef is None:
+                return erased
+            return erased | erased_by_design(cohort_full, _active_cells(coef))
+
+        inv_n = _inverse_cell_size(
+            N_mat if erased_share_cell_size is None else erased_share_cell_size
+        )
+        coef_joiners, coef_leavers = share_coef
+        pc_j, pc_lv = period_coef if period_coef is not None else (None, None)
+        erased_share_out["joiners"] = _erased_share(coef_joiners, _erased_for(pc_j), inv_n)
+        erased_share_out["leavers"] = _erased_share(coef_leavers, _erased_for(pc_lv), inv_n)
+        coef_joiners += coef_leavers
+        if pc_j is not None and pc_lv is not None:
+            pc_j += pc_lv
+        erased_share_out["overall"] = _erased_share(coef_joiners, _erased_for(pc_j), inv_n)
+        del share_coef, coef_joiners, coef_leavers, period_coef, pc_j, pc_lv
 
     # Restrict to variance-eligible groups (drop singleton-baseline groups)
     U_overall = U_overall_full[eligible_mask]
@@ -7983,6 +8608,398 @@ def _plugin_se(U_centered: np.ndarray, divisor: int) -> float:
     if not np.isfinite(sigma_hat_sq) or sigma_hat_sq < 0:
         return float("nan")
     return float(np.sqrt(sigma_hat_sq) / np.sqrt(divisor))
+
+
+def _cost_benefit_delta_se(
+    delta: float,
+    weights: Dict[int, float],
+    multi_horizon_dids: Dict[int, Dict[str, Any]],
+    centered: Dict[int, np.ndarray],
+    centered_pp: Dict[int, np.ndarray],
+    horizon_se: Dict[int, float],
+    obs_survey_info: Optional[dict],
+    eligible_groups: Optional[list],
+    warn_on_cancel: bool = True,
+) -> Tuple[float, Optional[int]]:
+    """Analytical SE of the cost-benefit ``delta`` from one combined score.
+
+    ``delta = sum_l w_l * DID_l``, and each ``DID_l``'s raw per-group
+    score ``U_l`` sums to ``N_l * DID_l``, so ``sum_l (w_l / N_l) * U_l``
+    is the raw score of ``delta``. Cohort recentering subtracts cohort
+    means, a linear map, so it commutes with that weighted sum: the
+    centered score of ``delta``, which enters the variance, is
+    ``U = sum_{w_l > 0} (w_l / N_l) * U_centered_l`` (and the same
+    combination of the per-cell tensors on survey fits). Routing it
+    through ``_compute_se`` with ``divisor=1`` keeps the cross-horizon
+    covariance on the plug-in, Taylor-linearization and replicate paths.
+
+    Returns ``(nan, None)`` (no replicate count) when there is no positive
+    weight, ``delta`` is not finite, or any positive-weight horizon's own
+    SE is not finite (no partial aggregation). When the horizon scores
+    cancel (a zero or rounding-level SE against the weighted horizon
+    SEs), returns NaN and warns unless ``warn_on_cancel`` is False.
+    """
+    pos = {l_w: w for l_w, w in weights.items() if w > 0}
+    if not pos or not np.isfinite(delta):
+        return float("nan"), None
+    U: Optional[np.ndarray] = None
+    U_pp: Optional[np.ndarray] = None
+    use_pp = True
+    for l_w, w in sorted(pos.items()):
+        if not np.isfinite(horizon_se.get(l_w, float("nan"))) or l_w not in centered:
+            return float("nan"), None
+        scale = w / multi_horizon_dids[l_w]["N_l"]
+        term = scale * centered[l_w]
+        U = term if U is None else U + term
+        pp = centered_pp.get(l_w)
+        if pp is None:
+            use_pp = False
+        elif use_pp:
+            U_pp = scale * pp if U_pp is None else U_pp + scale * pp
+    assert U is not None
+    se, n_valid = _compute_se(
+        U_centered=U,
+        divisor=1,
+        obs_survey_info=obs_survey_info,
+        eligible_groups=eligible_groups,
+        U_centered_per_period=U_pp if use_pp else None,
+    )
+    # Horizon scores that cancel leave a zero (NaN-returned) or roundoff
+    # variance; a replicate NaN with fewer than two valid replicates is a
+    # replicate failure instead, reported by the replicate machinery.
+    replicate_failure = n_valid is not None and n_valid < 2
+    if _delta_horizon_ses_all_zero(pos, horizon_se):
+        # Zero variance inherited from the horizons (e.g. a survey census
+        # under FPC): NaN inference, as for each horizon; no cancellation.
+        return float("nan"), n_valid
+    if not replicate_failure and _delta_spread_cancels(se, pos, horizon_se):
+        if warn_on_cancel:
+            warnings.warn(_DELTA_CANCEL_WARNING, UserWarning, stacklevel=3)
+        return float("nan"), n_valid
+    return se, n_valid
+
+
+def _variance_replicate_columns(resolved: Any) -> Optional[np.ndarray]:
+    """Indices of the replicate columns that can move the replicate
+    variance; None for non-replicate designs.
+
+    Mirrors ``compute_replicate_if_variance``: a column enters through a
+    positive own scale (its ``replicate_rscales`` entry, or its JK1 / JKn
+    stratum factor ``(n_h - 1) / n_h``; BRR, Fay and SDR scale every
+    column). Under ``mse=False`` the center is the mean of those same
+    positive-scale columns (``survey._centering_scales``), so it adds none.
+    When no column has a positive scale the variance is zero and none is
+    returned.
+    """
+    rep = getattr(resolved, "replicate_weights", None)
+    if not getattr(resolved, "uses_replicate_variance", False) or rep is None:
+        return None
+    n_rep = int(np.shape(rep)[1]) if np.ndim(rep) == 2 else 0
+    method = getattr(resolved, "replicate_method", None)
+    rscales = getattr(resolved, "replicate_rscales", None)
+    # Which columns have a positive scale, decided without multiplying
+    # scale magnitudes (a tiny or huge product can underflow or overflow);
+    # SurveyDesign guarantees a positive replicate_scale.
+    if method in ("JK1", "JKn"):
+        if rscales is not None:
+            active = np.asarray(rscales, dtype=np.float64) > 0
+        elif method == "JKn":
+            strata = np.asarray(getattr(resolved, "replicate_strata", None))
+            _, inv, counts = np.unique(strata, return_inverse=True, return_counts=True)
+            active = counts[inv] > 1
+        else:
+            active = np.full(n_rep, n_rep > 1)
+    else:
+        active = np.ones(n_rep, dtype=bool)
+    if not active.any():
+        return np.zeros(0, dtype=int)
+    return np.flatnonzero(active)
+
+
+def _delta_endpoints_differ(
+    spec: Optional[_ErasedShareSpec],
+    resolved: Any,
+    group_ids: np.ndarray,
+    time_ids: np.ndarray,
+    weights: np.ndarray,
+    all_groups: List[Any],
+    all_periods: List[Any],
+) -> bool:
+    """Whether the two endpoint cells (baseline and outcome) of some
+    contrast of the cost-benefit delta differ in survey design.
+
+    The survey allocator places a contrast whole on its outcome cell and
+    spreads a cell's score over its rows by survey weight, so a cell's
+    design enters only through its PSU (one per cell) and its
+    weight-averaged replicate factor in each column that can move the
+    variance (``_variance_replicate_columns``) (replicate
+    variance is linear in the factors). Moving a contrast between two
+    cells that agree on these changes nothing. Contrasts are those of the
+    positive-weight horizons that a group enters as switcher or control
+    (``spec.delta_pairs``, recorded before contributions net out), widened
+    to its variance cohort (recentering subtracts the cohort's mean
+    score); groups whose recentered score is identically zero, and cells
+    with no positive-weight rows, are skipped. False when no contrast was
+    recorded.
+    """
+    if spec is None or not spec.delta_pairs or resolved is None:
+        return False
+    n_groups, n_periods = len(spec.erased), len(all_periods)
+    w_all = np.asarray(weights, dtype=np.float64)
+    g_idx = pd.Index(all_groups).get_indexer(np.asarray(group_ids))
+    t_idx = pd.Index(all_periods).get_indexer(np.asarray(time_ids))
+    rows = np.flatnonzero((g_idx >= 0) & (t_idx >= 0) & (w_all > 0))
+    if not len(rows):
+        return False
+    w = w_all[rows]
+    cell = g_idx[rows] * n_periods + t_idx[rows]
+    n_cells = n_groups * n_periods
+    w_cell = np.bincount(cell, weights=w, minlength=n_cells)
+
+    cohort = spec.cohort_ids if spec.cohort_ids is not None else np.full(n_groups, -1, dtype=int)
+    in_cohort = cohort >= 0
+    n_cohorts = int(cohort.max()) + 1 if in_cohort.any() else 0
+    contrasts: List[Tuple[np.ndarray, np.ndarray]] = []
+    for (ref, lag), mask in sorted(spec.delta_pairs.items()):
+        if n_cohorts > 0:
+            hit_cohorts = np.zeros(n_cohorts, dtype=bool)
+            hit_cohorts[cohort[mask & in_cohort]] = True
+            mask = mask.copy()
+            mask[in_cohort] |= hit_cohorts[cohort[in_cohort]]
+        g_sel = np.flatnonzero(mask & ~spec.erased)
+        c0 = g_sel * n_periods + ref
+        c1 = g_sel * n_periods + ref + lag
+        both = (w_cell[c0] > 0) & (w_cell[c1] > 0)
+        if both.any():
+            contrasts.append((c0[both], c1[both]))
+    if not contrasts:
+        return False
+
+    psu = getattr(resolved, "psu", None)
+    if psu is not None:
+        # The fit requires one PSU per (group, period) cell.
+        cell_psu = np.full(n_cells, -1, dtype=np.int64)
+        cell_psu[cell] = pd.factorize(np.asarray(psu)[rows])[0]
+        if any(bool((cell_psu[c0] != cell_psu[c1]).any()) for c0, c1 in contrasts):
+            return True
+    cols = _variance_replicate_columns(resolved)
+    if cols is not None and len(cols):
+        rep_arr = np.asarray(resolved.replicate_weights, dtype=np.float64)
+        combined = bool(getattr(resolved, "combined_weights", True))
+        safe_w = np.where(w_cell > 0, w_cell, 1.0)
+        chunk = 32
+        for start in range(0, len(cols), chunk):
+            factors = rep_arr[np.ix_(rows, cols[start : start + chunk])]
+            if combined:
+                factors = factors / w[:, None]
+            means = np.column_stack(
+                [
+                    np.bincount(cell, weights=factors[:, j] * w, minlength=n_cells) / safe_w
+                    for j in range(factors.shape[1])
+                ]
+            )
+            for c0, c1 in contrasts:
+                m0, m1 = means[c0], means[c1]
+                # Relative to the factor size in each column, so a large
+                # factor elsewhere cannot mask a difference.
+                scale = np.maximum(np.abs(m0), np.abs(m1))
+                if bool((np.abs(m0 - m1) > 1e-10 * scale).any()):
+                    return True
+    return False
+
+
+def _design_constant_by_key(
+    resolved: Any,
+    codes: np.ndarray,
+    rows: np.ndarray,
+    w_rows: np.ndarray,
+    cell_codes: Optional[np.ndarray] = None,
+    stop_early: bool = False,
+) -> Optional[np.ndarray]:
+    """For each key code ``0..K-1`` of the given rows, whether the survey
+    design treats all of that key's rows alike: one PSU, and (replicate
+    designs) one factor per variance replicate column
+    (``_variance_replicate_columns``; ``w_r / w`` for combined weights).
+
+    With ``cell_codes`` (one code per row, each cell inside one key), the
+    replicate factors are first averaged within each cell with the survey
+    weights, the factor a cell's score sees when the allocator spreads it
+    over the cell's rows by weight, and the cells' averages are compared.
+    ``stop_early`` returns as soon as some key is found to vary (the
+    remaining keys are then left True). None when the design has neither
+    a PSU column nor variance replicate columns, so rows are not grouped
+    into shared design units.
+    """
+    n_keys = int(codes.max()) + 1 if len(codes) else 0
+    psu = getattr(resolved, "psu", None)
+    cols = _variance_replicate_columns(resolved)
+    has_reps = cols is not None and len(cols) > 0
+    if psu is None and not has_reps:
+        return None
+    constant = np.ones(n_keys, dtype=bool)
+    if psu is not None:
+        p_rows = np.asarray(psu)[rows]
+        n_psu = pd.DataFrame({"k": codes, "p": p_rows}).groupby("k")["p"].nunique()
+        constant &= n_psu.reindex(range(n_keys), fill_value=1).to_numpy() <= 1
+        if stop_early and not constant.all():
+            return constant
+    if has_reps:
+        assert cols is not None
+        rep_arr = np.asarray(resolved.replicate_weights, dtype=np.float64)
+        combined = bool(getattr(resolved, "combined_weights", True))
+        if cell_codes is not None:
+            cell_w = np.bincount(cell_codes, weights=w_rows)
+            cell_key = np.zeros(len(cell_w), dtype=int)
+            cell_key[cell_codes] = codes
+            key_of = cell_key
+        else:
+            key_of = codes
+        block = 32
+        for start in range(0, len(cols), block):
+            factors = rep_arr[np.ix_(rows, cols[start : start + block])]
+            if combined:
+                factors = factors / w_rows[:, None]
+            if cell_codes is not None:
+                sums = np.zeros((len(cell_w), factors.shape[1]))
+                np.add.at(sums, cell_codes, factors * w_rows[:, None])
+                factors = sums / cell_w[:, None]
+            grouped = pd.DataFrame(factors).groupby(key_of)
+            k_max = grouped.max().reindex(range(n_keys)).to_numpy()
+            k_min = grouped.min().reindex(range(n_keys)).to_numpy()
+            # Relative to each key's own factor size in each column, so a
+            # large factor elsewhere cannot mask a difference.
+            scale = np.maximum(np.abs(k_max), np.abs(k_min))
+            varies = np.nan_to_num(k_max - k_min) > 1e-10 * np.nan_to_num(scale)
+            constant &= ~varies.any(axis=1)
+            if stop_early and not constant.all():
+                return constant
+    return constant
+
+
+def _survey_design_splits_groups(
+    resolved: Any,
+    group_ids: np.ndarray,
+    weights: np.ndarray,
+    eligible_groups: Optional[List[Any]] = None,
+) -> bool:
+    """Whether the survey design treats rows of one group differently.
+
+    True when the PSU varies within a group, or (replicate-weight
+    designs) when some variance replicate column's factor varies within a
+    group (``_design_constant_by_key``). Positive-weight rows only
+    (subpopulation contract) and, when ``eligible_groups`` is given, only
+    rows of those groups. When False, no contrast can have endpoints that
+    differ in design, so the fit skips the per-contrast check
+    (``_delta_endpoints_differ``).
+    """
+    if resolved is None:
+        return False
+    w = np.asarray(weights, dtype=np.float64)
+    pos = w > 0
+    if eligible_groups is not None:
+        pos &= pd.Index(eligible_groups).get_indexer(np.asarray(group_ids)) >= 0
+    if not pos.any():
+        return False
+    rows = np.flatnonzero(pos)
+    codes = pd.factorize(np.asarray(group_ids)[pos])[0]
+    constant = _design_constant_by_key(resolved, codes, rows, w[pos], stop_early=True)
+    return constant is not None and not bool(constant.all())
+
+
+def _cohort_design_constancy(
+    resolved: Any,
+    group_ids: np.ndarray,
+    time_ids: np.ndarray,
+    weights: np.ndarray,
+    all_groups: List[Any],
+    all_periods: List[Any],
+    cohort_ids: np.ndarray,
+) -> Optional[Tuple[str, np.ndarray]]:
+    """Where each variance cohort sits in the survey design, for
+    ``_design_erased_groups``.
+
+    Cohort recentering makes a cohort's scores sum to zero, so when the
+    cohort's score lands in a single design unit (one PSU, or one
+    weight-averaged factor per variance replicate column) its
+    contributions cancel inside that unit's total, inside every replicate
+    estimate and under the PSU-level bootstrap, and none of its outcome
+    variance reaches the standard error, as for a cohort of one.
+
+    When no group's rows differ in design (``_survey_design_splits_groups``
+    is False) the variance works on group-level scores, and the result is
+    ``("group", flags)``: per group, whether its whole cohort shares one
+    design unit. Otherwise the cell allocator places the per-period,
+    per-period-recentered scores on cells, and the result is
+    ``("cell", const)`` with ``const[k, t]`` True when cohort ``k``'s
+    positive-weight cells in period ``t`` share one design unit (or there
+    are none). None without PSUs or replicates. ``cohort_ids`` is per
+    group in ``all_groups`` order, -1 outside the variance-eligible set.
+    """
+    if resolved is None:
+        return None
+    w = np.asarray(weights, dtype=np.float64)
+    g_idx = pd.Index(all_groups).get_indexer(np.asarray(group_ids))
+    row_cohort = np.where(g_idx >= 0, cohort_ids[np.maximum(g_idx, 0)], -1)
+    pos = (w > 0) & (row_cohort >= 0)
+    n_cohorts = int(cohort_ids.max()) + 1 if len(cohort_ids) else 0
+    if not pos.any() or n_cohorts == 0:
+        return None
+    rows = np.flatnonzero(pos)
+    g_pos = np.asarray(group_ids)[pos]
+    t_pos = np.asarray(time_ids)[pos]
+    cell_codes = pd.MultiIndex.from_arrays([g_pos, t_pos]).factorize()[0]
+    if not _survey_design_splits_groups(resolved, group_ids, weights):
+        codes, uniques = pd.factorize(row_cohort[pos])
+        constant = _design_constant_by_key(resolved, codes, rows, w[pos], cell_codes=cell_codes)
+        if constant is None:
+            return None
+        return "group", np.isin(cohort_ids, np.asarray(uniques)[constant])
+    t_idx = pd.Index(all_periods).get_indexer(t_pos)
+    n_periods = len(all_periods)
+    keys = row_cohort[pos] * n_periods + t_idx
+    codes, uniques = pd.factorize(keys)
+    constant = _design_constant_by_key(resolved, codes, rows, w[pos], cell_codes=cell_codes)
+    if constant is None:
+        return None
+    const = np.ones(n_cohorts * n_periods, dtype=bool)
+    const[np.asarray(uniques)] = constant
+    return "cell", const.reshape(n_cohorts, n_periods)
+
+
+def _active_cells(period_coef: np.ndarray) -> np.ndarray:
+    """Cells whose net coefficient, placed where the per-period attribution
+    puts the score, is nonzero (beyond rounding of the summed fractions)."""
+    mag = np.abs(period_coef)
+    top = float(mag.max()) if mag.size else 0.0
+    return mag > 1e-12 * top
+
+
+def _design_erased_groups(
+    constancy: Optional[Tuple[str, np.ndarray]],
+    cohort_ids: np.ndarray,
+    active: Optional[np.ndarray],
+) -> np.ndarray:
+    """Groups whose cohort's score for one effect lands in a single design
+    unit (``_cohort_design_constancy``). In the cell regime only the
+    periods in which some member of the cohort has an active cell for that
+    effect (``active``, groups x periods: a nonzero net coefficient where
+    the per-period attribution places the score, from ``_active_cells``)
+    are compared, since recentering only moves score within those
+    periods. Decided from coefficients, not realized outcomes."""
+    flagged = np.zeros(len(cohort_ids), dtype=bool)
+    if constancy is None:
+        return flagged
+    mode, arr = constancy
+    if mode == "group":
+        return arr.copy()
+    if active is None:
+        return flagged
+    elig = cohort_ids >= 0
+    carried = np.zeros(arr.shape, dtype=bool)
+    np.logical_or.at(carried, cohort_ids[elig], active[elig])
+    ok = np.asarray(np.all(arr | ~carried, axis=1), dtype=bool)
+    flagged[elig] = ok[cohort_ids[elig]]
+    return flagged
 
 
 def _strata_psu_vary_within_group(
@@ -8256,6 +9273,82 @@ def _compute_se(
     )
 
 
+def _dcdh_uses_cell_allocator(
+    U_centered_per_period: Optional[np.ndarray],
+    eligible_groups: list,
+    obs_survey_info: Optional[dict],
+) -> bool:
+    """Whether the survey variance expands the per-cell scores (cell-period
+    allocator) rather than the group totals: a per-cell tensor exists and
+    the design is a replicate design or its PSU varies within a group.
+    Shared by ``_survey_se_from_group_if`` and the fit's zero-variance
+    diagnostics so both read the same scores."""
+    if obs_survey_info is None:
+        return False
+    time_ids = obs_survey_info.get("time_ids")
+    periods = obs_survey_info.get("periods")
+    resolved = obs_survey_info["resolved"]
+    weights_arr = np.asarray(obs_survey_info["weights"], dtype=np.float64)
+    pos_mask = weights_arr > 0
+    gids_eff = np.asarray(obs_survey_info["group_ids"])[pos_mask]
+    use_cell_allocator = (
+        U_centered_per_period is not None
+        and time_ids is not None
+        and periods is not None
+        and U_centered_per_period.size > 0
+    )
+
+    # Binder TSL fallback: when the cell allocator would apply but
+    # PSU is within-group-constant (PSU=group, strictly-coarser PSU
+    # within-group-constant, or the auto-inject default), the cell
+    # and group allocators are equivalent at PSU-level aggregation
+    # via the row-sum identity `sum_{c in g} u_cell[c] == u_centered[g]`.
+    # Prefer the legacy group-level path in that regime: it sidesteps
+    # the sentinel-mass guard (below) that would otherwise fire
+    # spuriously on terminally-missing panels whose PSU structure
+    # does not require cell-level resolution. Matches the bootstrap
+    # dispatcher's routing rule (`_compute_dcdh_bootstrap` +
+    # `_psu_varies_within_group`).
+    #
+    # **Replicate-weight carve-out:** replicate designs do not carry
+    # `resolved.psu`, but the Class A replicate contract shipped in
+    # PR #323 applies `compute_replicate_if_variance` to the cell-
+    # allocator `psi_obs` — per-row-varying replicate ratios are
+    # allocator-sensitive, so forcing replicate fits onto the legacy
+    # group-level allocator would silently change their SE. The
+    # fallback therefore skips replicate fits; the sentinel-mass
+    # guard still fires on mass leakage when it applies. The Class
+    # A replicate allocator contract is asserted by
+    # `tests/test_survey_dcdh_replicate_psu.py::TestReplicateClassA::
+    # test_att_cell_allocator_with_varying_replicate_ratios`.
+    if use_cell_allocator and not getattr(resolved, "uses_replicate_variance", False):
+        psu_arr = getattr(resolved, "psu", None)
+        if psu_arr is None:
+            use_cell_allocator = False
+        else:
+            psu_eff = np.asarray(psu_arr)[pos_mask]
+            eligible_set = set(eligible_groups)
+            elig_row_mask = np.array([g in eligible_set for g in gids_eff], dtype=bool)
+            if elig_row_mask.any():
+                psu_varies_within = bool(
+                    pd.DataFrame(
+                        {
+                            "g": gids_eff[elig_row_mask],
+                            "p": psu_eff[elig_row_mask],
+                        }
+                    )
+                    .groupby("g")["p"]
+                    .nunique()
+                    .gt(1)
+                    .any()
+                )
+                if not psu_varies_within:
+                    use_cell_allocator = False
+            else:
+                use_cell_allocator = False
+    return use_cell_allocator
+
+
 def _survey_se_from_group_if(
     U_centered: np.ndarray,
     eligible_groups: list,
@@ -8322,8 +9415,6 @@ def _survey_se_from_group_if(
     # ATT, placebos, normalized/cumulated, heterogeneity).
     if U_centered.size == 0:
         return float("nan"), None
-    if float((U_centered**2).sum()) <= 0:
-        return float("nan"), None
 
     group_ids = obs_survey_info["group_ids"]
     weights = obs_survey_info["weights"]
@@ -8348,61 +9439,20 @@ def _survey_se_from_group_if(
     gids_eff = np.asarray(group_ids)[pos_mask]
     w_eff = weights_arr[pos_mask]
 
-    use_cell_allocator = (
-        U_centered_per_period is not None
-        and time_ids is not None
-        and periods is not None
-        and U_centered_per_period.size > 0
+    use_cell_allocator = _dcdh_uses_cell_allocator(
+        U_centered_per_period, eligible_groups, obs_survey_info
     )
 
-    # Binder TSL fallback: when the cell allocator would apply but
-    # PSU is within-group-constant (PSU=group, strictly-coarser PSU
-    # within-group-constant, or the auto-inject default), the cell
-    # and group allocators are equivalent at PSU-level aggregation
-    # via the row-sum identity `sum_{c in g} u_cell[c] == u_centered[g]`.
-    # Prefer the legacy group-level path in that regime: it sidesteps
-    # the sentinel-mass guard (below) that would otherwise fire
-    # spuriously on terminally-missing panels whose PSU structure
-    # does not require cell-level resolution. Matches the bootstrap
-    # dispatcher's routing rule (`_compute_dcdh_bootstrap` +
-    # `_psu_varies_within_group`).
-    #
-    # **Replicate-weight carve-out:** replicate designs do not carry
-    # `resolved.psu`, but the Class A replicate contract shipped in
-    # PR #323 applies `compute_replicate_if_variance` to the cell-
-    # allocator `psi_obs` — per-row-varying replicate ratios are
-    # allocator-sensitive, so forcing replicate fits onto the legacy
-    # group-level allocator would silently change their SE. The
-    # fallback therefore skips replicate fits; the sentinel-mass
-    # guard still fires on mass leakage when it applies. The Class
-    # A replicate allocator contract is asserted by
-    # `tests/test_survey_dcdh_replicate_psu.py::TestReplicateClassA::
-    # test_att_cell_allocator_with_varying_replicate_ratios`.
-    if use_cell_allocator and not getattr(resolved, "uses_replicate_variance", False):
-        psu_arr = getattr(resolved, "psu", None)
-        if psu_arr is None:
-            use_cell_allocator = False
-        else:
-            psu_eff = np.asarray(psu_arr)[pos_mask]
-            eligible_set = set(eligible_groups)
-            elig_row_mask = np.array([g in eligible_set for g in gids_eff], dtype=bool)
-            if elig_row_mask.any():
-                psu_varies_within = bool(
-                    pd.DataFrame(
-                        {
-                            "g": gids_eff[elig_row_mask],
-                            "p": psu_eff[elig_row_mask],
-                        }
-                    )
-                    .groupby("g")["p"]
-                    .nunique()
-                    .gt(1)
-                    .any()
-                )
-                if not psu_varies_within:
-                    use_cell_allocator = False
-            else:
-                use_cell_allocator = False
+    # Zero-variance check on the scores the chosen allocator expands: a
+    # zero group total can hold non-zero cell scores (an aggregate whose
+    # horizons cancel within a group), which the cell allocator weights
+    # by their own PSU / replicate ratios.
+    if use_cell_allocator:
+        assert U_centered_per_period is not None
+        if float((U_centered_per_period**2).sum()) <= 0:
+            return float("nan"), None
+    elif float((U_centered**2).sum()) <= 0:
+        return float("nan"), None
 
     if use_cell_allocator:
         # The flag definition above guarantees these (mypy can't track it).
