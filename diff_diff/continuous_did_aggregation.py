@@ -38,6 +38,42 @@ if TYPE_CHECKING:
     from diff_diff.survey import ResolvedSurveyDesign
 
 
+def _domain_unit_design(
+    resolved_panel: "ResolvedSurveyDesign",
+    design_rows: np.ndarray,
+    n_kept: int,
+) -> "ResolvedSurveyDesign":
+    """Unit-level variance design with the dropped units appended at zero weight.
+
+    ``design_rows`` gives one panel row per unit of ``resolved_panel``: the
+    ``n_kept`` estimation units first, then any units the fit dropped (treated
+    units with zero dose). The dropped units keep their strata, PSUs and FPC
+    in the design but carry zero weight and, through ``_pad_to_design``, zero
+    influence: the domain estimator of REGISTRY *Subpopulation Analysis*.
+    Estimation units occupy positions ``0..n_kept-1``, so consumers that index
+    the design by estimation-unit position are unaffected.
+
+    Replicate designs are never given dropped units (the fit keeps the
+    retained-row design there, which is already the domain answer).
+    """
+    design_rows = np.asarray(design_rows)
+    assert not resolved_panel.uses_replicate_variance or n_kept == len(design_rows)
+    unit_w = np.array(resolved_panel.weights[design_rows], dtype=np.float64)
+    unit_w[n_kept:] = 0.0
+    return resolved_panel.subset_to_units_by_row_idx(design_rows, unit_weights=unit_w)
+
+
+def _pad_to_design(psi: np.ndarray, design: "ResolvedSurveyDesign") -> np.ndarray:
+    """Append zero influence for the design's dropped units (no-op if none)."""
+    psi = np.asarray(psi, dtype=np.float64)
+    n_design = len(design.weights)
+    if psi.shape[0] == n_design:
+        return psi
+    out = np.zeros(n_design, dtype=np.float64)
+    out[: psi.shape[0]] = psi
+    return out
+
+
 class _ContinuousDiDAggregationMixin:
     """Binarized event-study aggregation shared by fit-time and post-fit.
 
@@ -104,6 +140,7 @@ class _ContinuousDiDAggregationMixin:
         unit_first_panel_row: np.ndarray,
         resolved_survey: Optional["ResolvedSurveyDesign"],
         survey_df: Optional[int],
+        design_unit_rows: Optional[np.ndarray] = None,
     ) -> None:
         """Fill analytical se/t/p/CI on the binarized event-study rows.
 
@@ -116,16 +153,25 @@ class _ContinuousDiDAggregationMixin:
         ``gt_bootstrap_info`` locals by construction). Only runs when the
         fit was analytical with post-treatment cells - the caller owns
         that gating.
+
+        ``design_unit_rows`` (kits built by fits that record it) are the unit
+        rows of ``resolved_survey`` the fit used for variance: on TSL fits
+        that drop zero-dose treated units they include those units, appended
+        at zero weight (REGISTRY ContinuousDiD Note #13). Kits pickled before
+        the key existed pass None and keep the collapse at
+        ``unit_first_panel_row``, which matches the design they stored.
         """
         unit_sw = unit_survey_weights
 
         # Build unit-level ResolvedSurveyDesign once (reused per bin)
         unit_resolved_es = None
         if resolved_survey is not None:
-            row_idx = unit_first_panel_row
-            unit_resolved_es = resolved_survey.subset_to_units_by_row_idx(
-                row_idx, unit_weights=unit_survey_weights
-            )
+            if design_unit_rows is not None:
+                unit_resolved_es = _domain_unit_design(resolved_survey, design_unit_rows, n_units)
+            else:
+                unit_resolved_es = resolved_survey.subset_to_units_by_row_idx(
+                    unit_first_panel_row, unit_weights=unit_survey_weights
+                )
 
         for e_val, info_e in event_study_effects.items():
             # Collect (g,t) cells for this event-time bin
@@ -216,7 +262,9 @@ class _ContinuousDiDAggregationMixin:
                         if _reduced_df is not None:
                             es_df = _reduced_df
                 else:
-                    variance = compute_survey_if_variance(if_es, unit_resolved_es)
+                    variance = compute_survey_if_variance(
+                        _pad_to_design(if_es, unit_resolved_es), unit_resolved_es
+                    )
                     es_se = float(np.sqrt(max(variance, 0.0))) if np.isfinite(variance) else np.nan
             else:
                 es_se = float(np.sqrt(np.sum(if_es**2)))

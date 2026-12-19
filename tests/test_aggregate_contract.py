@@ -35,7 +35,10 @@ stands; see ``provenance.rebaselines`` in the fixture and
 ``tests/_recapture_v4_cdid_oracles.py`` after the estimator's analytical survey
 standard errors stopped applying the survey weights twice; only their inference
 leaves moved, and the routine reproduced the original capture on the pre-fix tree
-first.
+first. ``survey_zero_dose_drop`` was re-baselined once more (inference leaves and
+``event_study_df``) when the estimator started keeping zero-dose treated units in
+the survey design at zero weight (domain estimation); see
+``provenance.rebaselines["ContinuousDiD.zero_dose_domain"]``.
 
 Since 4.0 the fit-time keywords are gone outright: ``fit(aggregate=...)`` /
 ``fit(balance_e=...)`` raise Python's native ``TypeError`` (pinned per
@@ -4842,8 +4845,9 @@ def _cont_survey_panel(seed=29, replicate=False, degenerate=None, zero_dose_trea
                 d[col] = d["unit"].map(jitter) * d["w"]
     if zero_dose_treated:
         # Treated units with dose == 0: fires the fit-time drop (with
-        # UserWarning) AND the post-drop survey re-resolution - the exact
-        # resolved_survey object the kit snapshots.
+        # UserWarning). The variance design keeps them at zero weight
+        # (domain estimation), and the kit snapshots that full design with
+        # the matching unit rows (design_unit_rows).
         treated_units = sorted(d.loc[d["first_treat"] > 0, "unit"].unique())[:4]
         d.loc[d["unit"].isin(treated_units), "dose"] = 0.0
     return d, rep_cols
@@ -5106,7 +5110,8 @@ class TestContinuousAggregate:
             df_rows = np.asarray(es.df, dtype=float)[~ref]
             assert df_rows.size > 0 and np.all(df_rows == want_df), (arm, df_rows)
             # The overall quintet of these arms was re-baselined with the
-            # event-study rows (provenance.rebaselines.ContinuousDiD); pin it too.
+            # event-study rows (provenance.rebaselines.ContinuousDiD and, for
+            # survey_zero_dose_drop, ContinuousDiD.zero_dose_domain); pin it too.
             _assert_overall_matches_oracle(
                 plain,
                 _co_oracle(self._ORACLE_ARMS[arm])["overall"],

@@ -123,6 +123,15 @@ does not touch the point estimates or the aggregation layer, so
 - the analytic section is backend-independent: one write, then `--check` passes
   under both backends. The other ten ContinuousDiD arms are unchanged.
 
+`survey_zero_dose_drop_eventstudy` was re-baselined a second time
+(`provenance.rebaselines["ContinuousDiD.zero_dose_domain"]`) when the estimator
+started keeping its zero-dose treated units in the survey variance design at zero
+weight (domain estimation). Those units sit alone in their PSUs, so the arm's PSU
+count and survey df change: the run used `--arms survey_zero_dose_drop_eventstudy
+--allow-df --record-key ContinuousDiD.zero_dose_domain`, the pre-fix `--check`
+again matched every leaf exactly, and only the inference leaves and
+`event_study_df` (102 to 106) moved. The other three arms still match.
+
 A future change to ContinuousDiD's analytical survey inference repeats the same
 steps.
 

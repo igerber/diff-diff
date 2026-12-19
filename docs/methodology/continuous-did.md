@@ -356,6 +356,14 @@ cell's control side enters, it reports NaN inference and warns once. Those targe
 Controls in a certainty or full-census stratum are exempt, since their design variance is zero.
 The full rule is REGISTRY § ContinuousDiD Deviation #11.
 
+### Treated units with zero dose under a survey design (library rule)
+
+The fit drops treated units whose dose is zero, and the point estimates use the remaining units.
+With a survey design, the dropped units stay in the variance design with zero weight and zero
+influence (domain estimation): strata, PSU counts, FPC and the survey degrees of freedom come from
+the full design. For replicate-weight designs this gives the same result as using the remaining
+units' design. See REGISTRY § ContinuousDiD Note #13.
+
 ---
 
 ## 7. TWFE Decomposition (Theorem 3.4)
