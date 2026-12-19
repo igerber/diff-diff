@@ -999,7 +999,12 @@ def describe_target_parameter(results: Any) -> Dict[str, Any]:
                 "post-treatment event-study coefficients (``k >= 0``, with "
                 "event time measured from ``first_treat - anticipation``), which "
                 "are available on the result object for disaggregated "
-                "inference."
+                "inference. Current event-study limitations: ``att`` is NaN "
+                "when sample filtering leaves a post-treatment horizon with "
+                "no rows, and a future adopter already exposed to an earlier "
+                "cohort's spillover enters both a lead and a ring "
+                "coefficient, which can shift the ring estimates and the "
+                "pre-trend test when spillovers differ within a ring."
             ),
             "aggregation": "spillover",
             "headline_attribute": "att",

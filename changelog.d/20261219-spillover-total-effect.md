@@ -22,6 +22,11 @@
 - **Registry reference-period correction**: the SpilloverDiD `horizon_max=0`
   note now gives the reference period as `-1` on the anticipation-adjusted
   clock, matching the implementation (it said `-1 - anticipation`).
+- **Two current event-study limitations are documented** in the API page,
+  the Methodology Registry, the full AI-agent guide and the report
+  target-parameter text: `att` is NaN when filtering empties a
+  post-treatment horizon, and leads overlap the spillover rings for future
+  adopters already exposed to an earlier cohort.
 - **The autonomous AI-agent guide no longer says every estimator assumes
   SUTVA**: `SpilloverDiD` is named as the exception.
 - **Tutorial 23 and the spillover carousel state the spillover bias

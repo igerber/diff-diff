@@ -239,6 +239,13 @@ estimable lead ``k < 0`` enters the parallel-trends test and only ``k >= 0``
 enters heterogeneity, whatever the ``anticipation`` value; the event-study
 plot shades the same pre-periods.
 
+Current limitation: a future adopter that already receives spillover from an
+earlier cohort enters both a lead and a ring coefficient in the same row. When
+spillovers differ within a ring (say, larger on exposed future adopters than on
+exposed never-treated units), the lead absorbs part of the difference, the ring
+coefficient no longer equals the ring's average spillover, and the
+parallel-trends test can reject even under common untreated trends.
+
 Treated-unit event time is measured from the anticipation-adjusted onset
 ``g - anticipation`` (``g`` the first treatment period), and the reference
 period is ``-1`` on that clock: calendar period ``g - 1 - anticipation``, the
@@ -281,6 +288,11 @@ combination would mix unweighted aggregation shares with weighted WLS
 horizon coefficients and target the wrong estimand. The *SpilloverDiD*
 section of the :doc:`Methodology Registry </methodology/REGISTRY>` gives
 the full survey-aggregation contract.
+
+Current limitation: if sample filtering (a dropped baseline-treated cohort, or
+a survey subpopulation that excludes a cohort) leaves a post-treatment horizon
+with no rows, the fit currently returns ``att = NaN`` with a warning, even when
+every horizon that has rows is estimated.
 
 Survey designs
 --------------
