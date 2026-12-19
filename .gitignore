@@ -121,6 +121,10 @@ tools/reviewer-eval/runs/
 tools/plan-review-eval/runs/
 tools/plan-review-eval/corpus/cases/
 
+# Fit-ledger evaluation - agent runs, downloaded source data and the built wheel
+tools/ledger-eval/runs/
+tools/ledger-eval/data/
+
 
 # Benchmark refresh (2026-07) - venvs and raw per-rep artifacts are local-only;
 # consolidated results JSON and the version-story report ARE committed.

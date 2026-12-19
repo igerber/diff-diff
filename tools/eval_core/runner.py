@@ -94,6 +94,7 @@ def run_matrix(
     k_overrides: Optional[dict] = None,
     on_dispatch: Optional[Callable[[], None]] = None,
     on_plan: Optional[Callable[[list[str]], None]] = None,
+    order: Optional[Callable[[Case, Config, int], object]] = None,
 ) -> list[RunResult]:
     """Execute the full matrix, resuming completed runs, returning all results.
 
@@ -108,6 +109,9 @@ def run_matrix(
     interrupted mid-matrix (where this function never returns) can read the
     store for exactly those keys and learn which cells it holds on disk,
     including an artifact persisted an instant before the interrupt.
+
+    ``order`` (if given) is a sort key over (case, config, repeat) that decides
+    the order in which runs start. Default: case by case, configs as given.
 
     ``treatment_fields`` declares which Config fields are the experimental
     treatment (default: model only — the classic A/B); everything else in
@@ -223,6 +227,8 @@ def run_matrix(
     case_tags = {case.id: _case_tag(case) for case in cases}
 
     jobs = _plan_runs(cases, configs, k, k_overrides)
+    if order is not None:
+        jobs.sort(key=lambda job: order(*job))
     results: list[RunResult] = []
     pending: list[tuple[Case, Config, int]] = []
 

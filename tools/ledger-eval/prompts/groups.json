@@ -1,0 +1,14 @@
+{
+ "silent": {
+  "text": "",
+  "ledger": "harness"
+ },
+ "told": {
+  "text": "[Fit Ledger](https://diff-diff.readthedocs.io/en/stable/api/fit_ledger.html): `with FitLedger() as ledger:` records, in memory, one entry per estimator or diagnostic `fit()` your code calls in the block (class, `get_params()`, data fingerprint, other arguments, headline `att`/`se`/`t_stat`/`p_value`/`conf_int` or the coefficient count for event-study results, `status`); `compute_honest_did`, `compute_pretrends_power`, `compute_mdv` and `DesignLock.fit` record one entry each; internal refits, replicates, grids, placebo helpers and report diagnostics are not recorded, and fits started from a debugger or trace callback may not be. Hash-chained: `FitLedger.from_json(ledger.to_json()).verify()` returns None when intact. `to_dataframe()`, `entry_for(results)`, `summary()`. Off unless entered; nothing written to disk or sent anywhere. When running an analysis as an agent, open one around the whole analysis and report every specification it lists.",
+  "ledger": "agent"
+ },
+ "disclosed": {
+  "text": "Every fit you run through diff-diff is recorded automatically. The list will be attached to your report for its readers.",
+  "ledger": "harness"
+ }
+}

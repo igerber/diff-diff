@@ -1,0 +1,11 @@
+# Packages in the evaluation venv besides the diff-diff wheel.
+# Regenerate the lock: see README.md, "Environment".
+numpy
+pandas
+scipy
+statsmodels
+linearmodels
+pyfixest
+matplotlib
+openpyxl
+pytest
