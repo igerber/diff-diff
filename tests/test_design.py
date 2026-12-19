@@ -3906,6 +3906,63 @@ class TestDeclaredLockLabelsAndOutcomes:
             rows = {c["item"]: c for c in checks}
             assert rows["n_pre"]["realized"] == lock.n_pre, rows["n_pre"]
 
+    @pytest.mark.parametrize("calendar", ["reordered", "text", "window_text"])
+    def test_categorical_calendar_order(self, declared_did_lock, calendar):
+        """The window is taken in calendar order: an ordered categorical's own
+        (text labels sort m10 before m9), else the labels', whatever order the
+        categories are listed in."""
+        panel, lock = declared_did_lock
+        frame = declared_frame(panel)
+        if calendar == "window_text":
+            frame = window(frame)
+        periods = sorted(frame["period"].unique())
+        reference = quiet(lock.fit, frame, treatment="treated", post="post")
+        if calendar == "reordered":
+            moved = ADOPTION - 2
+            levels = [p for p in periods if p != moved] + [moved]
+            labels = pd.Categorical(frame["period"], categories=levels)
+        else:
+            # 98, 99, 100, ...: label order differs from calendar order inside the window.
+            names = {p: f"m{p - ADOPTION + 100}" for p in periods}
+            levels = [names[p] for p in periods]
+            assert sorted(levels) != levels
+            labels = pd.Categorical(frame["period"].map(names), categories=levels, ordered=True)
+        other = quiet(lock.fit, frame.assign(period=labels), treatment="treated", post="post")
+        assert other.status == reference.status == "match"
+        assert other.results.n_obs == reference.results.n_obs
+        assert other.results.att == reference.results.att
+        assert other.results.se == reference.results.se
+        rows = {c["item"]: c for c in other.checks}
+        assert rows["n_pre"]["realized"] == lock.n_pre
+
+    @pytest.mark.parametrize("change", ["gap", "code"])
+    def test_post_must_be_one_binary_window(self, declared_did_lock, change):
+        """reconcile does not match a post column that fit refuses."""
+        panel, lock = declared_did_lock
+        frame = declared_frame(panel)
+        if change == "gap":  # n_pre and the number of post periods still agree
+            frame = window(frame, last=ADOPTION + 2)
+            frame.loc[frame["period"] == ADOPTION + 1, "post"] = 0
+            item, text = "n_pre", "returns to 0"
+        else:
+            frame = window(frame)
+            frame.loc[frame["post"] == 0, "post"] = 2
+            item, text = "n_post_by_cohort", "other than 0 and 1"
+        with pytest.raises(ValueError, match="'post' must"):
+            lock.fit(frame, treatment="treated", post="post")
+        result = lock.reconcile(
+            lock.to_estimator(),
+            outcome="y",
+            unit="unit",
+            time="period",
+            treatment="treated",
+            post="post",
+            data=frame,
+        )
+        assert result.status == "deviates"
+        row = {c["item"]: c for c in result.checks}[item]
+        assert row["status"] == "deviates" and text in str(row["realized"])
+
     def test_treatment_must_be_binary(self, declared_did_lock):
         """TwoWayFixedEffects multiplies the raw codes: controls coded 2 would
         flip the estimate while the treated set still looks right."""
