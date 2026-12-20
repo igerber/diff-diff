@@ -2156,6 +2156,22 @@ class TestSpilloverDiDStringCodedTimeOnTreatmentPath:
             est.fit(pd.DataFrame(rows), outcome="y", unit="unit", time="time", treatment="D")
 
 
+class TestSpilloverDiDOutcomeColumnRequired:
+    """`outcome` should fail front-door with a ValueError, not late KeyError."""
+
+    def test_missing_outcome_column_raises_value_error(self):
+        df = _make_butts_2period_dgp(seed=42).drop(columns=["y"])
+        est = SpilloverDiD(rings=[0.0, 100.0], conley_coords=("lat", "lon"))
+        with pytest.raises(ValueError, match="Missing required columns"):
+            est.fit(
+                df,
+                outcome="missing_outcome",
+                unit="unit",
+                time="time",
+                treatment="D",
+            )
+
+
 # =============================================================================
 # Codex review round-7 regression tests
 # =============================================================================

@@ -2555,6 +2555,11 @@ class TestLabelClausesBoundary:
         with pytest.raises(ValueError, match=f"holds {value};.*IC-11"):
             _check_labels(_labels_frame([1, 2], pd.Series([1, value], dtype=object)))
 
+    def test_big_endian_above_int64(self):
+        labels = pd.Series(np.array([1, 2, 2**63], dtype=">u8"))
+        with pytest.raises(ValueError, match=f"holds {2**63};.*IC-11"):
+            _check_labels(_labels_frame([1, 2, 3], labels))
+
     def test_object_integer_past_the_digit_limit(self):
         with pytest.raises(ValueError, match="holds an integer of 16610 bits;.*IC-11"):
             _check_labels(_labels_frame([1, 2], pd.Series([1, 10**5000], dtype=object)))

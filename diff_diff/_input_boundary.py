@@ -382,6 +382,8 @@ def _label_values(column: pd.Series) -> _LabelValues:
     present = (column[~null] if n_missing else column).to_numpy()
     if present.dtype == object:  # nullable values on older pandas
         present = present.astype(_inner_dtype(column.dtype))
+    if not present.dtype.isnative:  # uint64 above the int64 range, which pandas cannot sort
+        present = present.astype(present.dtype.newbyteorder("="))
     if present.dtype.kind != "f":
         return _LabelValues(np.sort(pd.unique(present)).tolist(), n_missing, 0, 0)
     n_neg, n_pos = int(np.sum(np.isneginf(present))), int(np.sum(np.isposinf(present)))
