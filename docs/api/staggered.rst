@@ -75,11 +75,18 @@ library's rules for deletions that remove cells are in the Methodology
 Registry (CallawaySantAnna, "Cluster jackknife").
 
 With ``panel=False``, a cohort or comparison wave whose observations all sit in
-one cluster, or whose outcome regression absorbs a cluster's level (for example
-a covariate constant within clusters, with two comparison clusters), gets NaN analytical and multiplier-bootstrap
-inference, with a warning: the cluster's common shock cannot be estimated from
+one cluster, or whose covariate adjustment absorbs a cluster's level (for
+example a covariate constant within clusters, with two comparison clusters),
+gets NaN analytical and multiplier-bootstrap inference, with a warning: the cluster's common shock cannot be estimated from
 the influence function (strata of zero design variance, certainty or full
-census, are exempt). The cluster jackknife is computed from refits and
+census, are exempt). On the default panel route the same holds for a single
+comparison unit, a comparison group or a treated cohort that sits in one
+cluster, and a comparison covariate adjustment that absorbs a cluster's level:
+NaN analytical and multiplier-bootstrap inference, with a warning. On both
+routes the covariate check covers ``ipw`` as well as ``reg`` and ``dr``, where it
+is a conservative proxy for what the propensity correction absorbs. A
+treated cohort of a single unit keeps its standard error, with a warning that
+it is usually understated. The cluster jackknife is computed from refits and
 follows its own rules.
 
 .. autoclass:: diff_diff.CallawaySantAnna

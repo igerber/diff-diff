@@ -2028,9 +2028,11 @@ class TestRegIpwIFBehavior:
 
     def test_underdetermined_control_cell_reg_no_crash(self):
         """Cells with fewer controls than covariate columns (n_c < k+1) fit a
-        reduced design; the rank-guarded IF bread column-drops and the
-        interpolating fit leaves ~zero control residuals, so the SE is finite
-        (treated-side variation only), never a crash or a silent 0."""
+        reduced design without crashing. The interpolating fit forces every
+        control residual to zero (leverage 1), so the controls' sampling
+        variance cannot be estimated: the point estimate is kept and the
+        cell's inference is NaN with a warning (REGISTRY, panel cells whose
+        variance is not identified), never a treated-side-only SE."""
         rng = np.random.default_rng(11)
         n_units, k = 60, 5
         rows = []
@@ -2050,8 +2052,8 @@ class TestRegIpwIFBehavior:
                     }
                 )
         data = pd.DataFrame(rows)
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
             res = CallawaySantAnna(estimation_method="reg", rank_deficient_action="silent").fit(
                 data,
                 "outcome",
@@ -2060,9 +2062,14 @@ class TestRegIpwIFBehavior:
                 "first_treat",
                 covariates=[f"x{j}" for j in range(k)],
             )
+        from tests.conftest import assert_nan_inference
+
+        # The point estimate is not asserted: three controls cannot identify the
+        # treated counterfactual over six columns (TODO.md, rank-deficient
+        # comparison regressions).
         cell = res.group_time_effects[(2, 2)]
-        assert np.isfinite(cell["effect"])
-        assert np.isfinite(cell["se"]) and cell["se"] > 0
+        assert_nan_inference({key: cell[key] for key in ("se", "t_stat", "p_value", "conf_int")})
+        assert any("so its sampling variance cannot be estimated" in str(w.message) for w in caught)
 
     def test_universal_base_period_anticipation_reg_smoke(self):
         """reg+cov under base_period="universal" + anticipation=1: every

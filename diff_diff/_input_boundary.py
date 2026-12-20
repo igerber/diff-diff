@@ -80,7 +80,9 @@ def check_inputs(
         The unit and time columns of a fit path that takes one row per unit and
         period (IC-09). A (unit, time) pair on more than one row is refused. Rows
         with a missing key, and rows flagged by ``out_of_sample``, are not checked;
-        the outcome plays no part. Keys are compared as given (no coercion).
+        the outcome plays no part. Keys are compared as given (no coercion). A
+        categorical unit column loses its unused categories, so a ``groupby`` that
+        keeps them (pandas < 3) adds no unit without rows.
     labels : iterable of hashable, default ()
         The time and cohort columns the fit does label arithmetic on (IC-10). A
         column with an integer dtype of any width (numpy, nullable or Arrow, in
@@ -92,8 +94,9 @@ def check_inputs(
     -------
     pandas.DataFrame
         ``data`` itself when nothing needs converting, otherwise a shallow copy with
-        the outcome column converted to ``float64`` and the ``labels`` columns
-        converted to ``int64``.
+        the outcome column converted to ``float64``, the ``labels`` columns
+        converted to ``int64`` and unused categories dropped from a categorical
+        unit column.
 
     Raises
     ------
@@ -119,6 +122,7 @@ def check_inputs(
         return data
     data = _labels_to_int64(data, labels)
     if unit_time is not None:
+        data = _drop_unused_unit_categories(data, unit_time[0])
         _check_unique_keys(data, unit_time, owner=owner, out_of_sample=out_of_sample)
     if outcome is None:
         return data
@@ -243,6 +247,23 @@ def take_rows(
         if units is not None and isinstance(units.dtype, pd.CategoricalDtype):
             out = out.copy()
             out[unit] = units.cat.remove_unused_categories()
+    return out
+
+
+def _drop_unused_unit_categories(data: pd.DataFrame, unit: Hashable) -> pd.DataFrame:
+    """``data`` with unused categories dropped from a categorical ``unit`` column.
+
+    On pandas < 3 a ``groupby`` over a categorical keeps unused categories, which
+    would add an all-missing unit (and a missing PSU in a unit-level survey design).
+    """
+    units = _single_column(data, unit)
+    if units is None or not isinstance(units.dtype, pd.CategoricalDtype):
+        return data
+    used = units.cat.remove_unused_categories()
+    if len(used.cat.categories) == len(units.cat.categories):
+        return data
+    out = data.copy(deep=False)
+    out[unit] = used
     return out
 
 

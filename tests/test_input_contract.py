@@ -139,6 +139,52 @@ class TestConversion:
         assert check_inputs(df, owner="Est", outcome="missing") is df
         assert check_inputs(df, owner="Est", outcome=None) is df
 
+    def test_unused_unit_categories_dropped(self):
+        # On pandas < 3 a groupby over a categorical keeps unused categories,
+        # which would add a unit with no rows (IC-07): they are dropped on the
+        # fit's copy, the caller's frame is untouched.
+        df = pd.DataFrame(
+            {
+                "unit": pd.Categorical(["a", "a", "b", "b"], categories=["a", "b", "gone"]),
+                "t": [1, 2, 1, 2],
+                "y": [1.0, 2.0, 3.0, 4.0],
+            }
+        )
+        out = check_inputs(df, owner="Est", outcome="y", unit_time=("unit", "t"))
+        assert list(out["unit"].cat.categories) == ["a", "b"]
+        assert out["unit"].tolist() == df["unit"].tolist()
+        assert list(df["unit"].cat.categories) == ["a", "b", "gone"]
+        used = df.assign(unit=df["unit"].cat.remove_unused_categories())
+        assert check_inputs(used, owner="Est", outcome="y", unit_time=("unit", "t")) is used
+
+    def test_unused_unit_category_balance_checks(self):
+        # IC-07 on the balance checks that run after entry: dropping a
+        # zero-dose treated unit (ContinuousDiD) and the TWFE decomposition's
+        # own count must not see an unused category as a unit with no rows.
+        rng = np.random.default_rng(0)
+        rows = []
+        for u in range(30):
+            g = 3 if u < 15 else 0
+            for t in (1, 2, 3, 4):
+                dose = 0.0 if (g == 0 or u == 0) else 1.0 + u % 3
+                y = rng.normal() + (g > 0 and t >= g)
+                rows.append(dict(unit=f"u{u:02d}", t=t, g=g, dose=dose, y=y))
+        plain = pd.DataFrame(rows)
+        labels = sorted(plain["unit"].unique())
+        cat = plain.assign(unit=pd.Categorical(plain["unit"], categories=labels + ["gone"]))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            a = diff_diff.decompose_twfe_weights(
+                plain, outcome="y", unit="unit", time="t", first_treat="g"
+            )
+            b = diff_diff.decompose_twfe_weights(
+                cat, outcome="y", unit="unit", time="t", first_treat="g"
+            )
+            np.testing.assert_allclose(a.estimate, b.estimate, rtol=1e-12)
+            c = diff_diff.ContinuousDiD().fit(plain, "y", "unit", "t", "g", "dose")
+            d = diff_diff.ContinuousDiD().fit(cat, "y", "unit", "t", "g", "dose")
+            np.testing.assert_allclose(c.att, d.att, rtol=1e-12)
+
     def test_non_string_column_label(self):
         df = pd.DataFrame({0: np.array([1, 2], dtype="uint8"), 1: ["a", "b"]})
         out = check_inputs(df, owner="Est", outcome=0)

@@ -1221,7 +1221,11 @@ class _Panel:
                 "Balance it first, e.g. diff_diff.balance_panel(data, unit=..., "
                 "time=...)."
             )
-        counts = frame.groupby(unit, sort=True)["_twfe_time_key"].nunique().to_numpy()
+        # observed=True: an unused category of a categorical unit column is not a
+        # unit (pandas < 3 keeps it otherwise).
+        counts = (
+            frame.groupby(unit, sort=True, observed=True)["_twfe_time_key"].nunique().to_numpy()
+        )
         if not np.all(counts == n_periods):
             raise ValueError(
                 "decompose_twfe_weights requires a balanced panel: some units "

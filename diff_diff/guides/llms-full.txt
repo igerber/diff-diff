@@ -292,6 +292,18 @@ jk_res.aggregate('event_study')        # jackknife SEs, t(H-1)
   `CallawaySantAnna(vcov_type='jackknife')` (unit-level; a non-unit `cluster=`
   needs `resample_units=False`).
 
+A (g,t) cell whose sampling variance the influence function cannot carry keeps its point estimate
+but gives NaN SE/t/p/CI, on the cell and on every aggregate over it, with one UserWarning (analytical
+and multiplier-bootstrap inference; the jackknife is unaffected). On the panel route: a comparison
+group with fewer than two positive-weight units or all of them in one cluster (PSU), a treated cohort
+of two or more units all in one cluster, or a comparison covariate adjustment that fits a unit or a
+cluster's level exactly (leverage 1; e.g. a cluster-level covariate with two comparison clusters,
+under `reg`, `dr` or `ipw`; for `ipw` the check is a conservative proxy). A treated
+cohort of a single unit keeps its SE, with a second UserWarning that it is usually understated.
+With `panel=False`, any of the four groups with a single observation or all in one cluster, or a
+covariate adjustment that fits a row or a cluster exactly. Strata of zero
+design variance (certainty or full census) are exempt.
+
 ### ChainedDiD
 
 Bellégo, Benatia & Dortet-Bernadet (2025) chained difference-in-differences (experimental): group-time ATTs from panels in which units are observed at different subsets of dates.
