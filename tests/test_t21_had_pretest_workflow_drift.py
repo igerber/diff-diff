@@ -17,7 +17,7 @@ from diff_diff import (
     generate_continuous_did_data,
     yatchew_hr_test,
 )
-from tests._tutorial_drift import assert_quotes_in_rendered, notebook_calls
+from tests._tutorial_drift import _read_notebook, assert_quotes_in_rendered, notebook_calls
 
 NB = "docs/tutorials/21_had_pretest_workflow.ipynb"
 TRUE_SLOPE = 100.0
@@ -139,6 +139,14 @@ def test_full_workflow(full):
     assert_quotes_in_rendered(NB, [full.verdict, "0.6130", "0.4840"], surface="output")
 
 
+def _shown_row(label):
+    """Numbers on the committed output line that starts with ``label``."""
+    cells = [c for c in _read_notebook(NB)["cells"] if c["cell_type"] == "code"]
+    text = "\n".join("".join(o.get("text", "")) for c in cells for o in c["outputs"])
+    (row,) = [x.split()[1:] for x in text.splitlines() if x.split()[:1] == [label]]
+    return [float(x) for x in row]
+
+
 def test_yatchew_under_both_nulls(panel):
     visits = panel.pivot(index="dma", columns="week", values="visits")
     dose = panel[panel["week"] == 5].set_index("dma")["spend_k"].loc[visits.index]
@@ -149,3 +157,5 @@ def test_yatchew_under_both_nulls(panel):
         assert test.t_stat_hr == pytest.approx(statistic, abs=5e-3)
         assert test.p_value == pytest.approx(p_value, abs=5e-3)
         assert not test.reject
+        shown = _shown_row(null)
+        assert shown == pytest.approx([test.t_stat_hr, test.p_value], abs=0.0051)

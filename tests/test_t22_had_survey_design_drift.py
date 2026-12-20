@@ -52,7 +52,7 @@ def _quiet(func, *args, **kwargs):
     """Run a fit with the reminders that the tutorial explains filtered out."""
     with warnings.catch_warnings():
         for message in (
-            ".*continuous_near_d_lower.*",
+            ".*requires Assumption 6.*",
             ".*normalized to mean=1.*",
             ".*QUG step skipped.*",
         ):

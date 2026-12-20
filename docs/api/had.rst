@@ -123,10 +123,11 @@ Unit Remains Untreated" (arXiv:2405.04465v6), which:
    different doses then differ mainly because of the effect, and that difference
    is counted as noise. The typical sign is a post-treatment standard error many
    times the placebo ones, although noisier post-treatment outcomes look the
-   same. To tell them apart, subtract ``result.att * dose`` from the
-   post-treatment outcome and refit. If the standard error falls by half or
-   more, the slope was inflating it. A smaller fall is inconclusive. Use the
-   refit as a diagnostic, not as a corrected standard error.
+   same. As a rough sensitivity check, subtract ``result.att * dose`` from the
+   post-treatment outcome and refit. A large fall in the standard error suggests
+   that the slope was inflating it. It is not proof, because the refit also
+   selects new bandwidths, and a small fall does not rule the problem out. Do not
+   report the refit's standard error as a corrected one.
 
    *Similar doses within clusters: intervals too narrow.* If units in the same
    region or PSU have similar doses, their closest neighbours are each other.

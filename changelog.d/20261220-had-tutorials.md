@@ -11,8 +11,7 @@
   (continuous designs)**: the API page and the Methodology Registry now describe
   when the standard error is too large (a steep dose effect with few units) and
   when it can be far too small (similar doses within clusters, which neither
-  `cluster=` nor `survey_design=` corrects), with a check for the first and a
-  screen for the second.
+  `cluster=` nor `survey_design=` corrects), with a rough check for each.
 - **Weighted Average Slope wording**: the guides, API page and
   `practitioner_next_steps()` text no longer describe the estimate as a slope "at
   the dose support boundary". It is an average slope relative to the lowest dose.

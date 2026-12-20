@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 from diff_diff import HeterogeneousAdoptionDiD, generate_continuous_did_data
-from tests._tutorial_drift import assert_quotes_in_rendered, notebook_calls
+from tests._tutorial_drift import _read_notebook, assert_quotes_in_rendered, notebook_calls
 
 NB = "docs/tutorials/20_had_brand_campaign.ipynb"
 TRUE_SLOPE = 100.0
@@ -35,9 +35,7 @@ DGP = dict(
 
 def _fit(data, **kwargs):
     with warnings.catch_warnings():
-        warnings.filterwarnings(
-            "ignore", message=".*continuous_near_d_lower.*", category=UserWarning
-        )
+        warnings.filterwarnings("ignore", message=".*requires Assumption 6.*", category=UserWarning)
         return HeterogeneousAdoptionDiD().fit(
             data, outcome="visits", dose="spend_k", unit="dma", **kwargs
         )
@@ -114,3 +112,12 @@ def test_weekly_effects(weekly):
     assert post["conf_int_lower"].max() < post["conf_int_upper"].min()
     assert (placebo["conf_int_lower"] <= 0).all() and (placebo["conf_int_upper"] >= 0).all()
     assert_quotes_in_rendered(NB, ["run from 96 to 106"], surface="markdown")
+
+    # The committed table, row by row.
+    header = "event_time att se conf_int_lower conf_int_upper".split()
+    cells = [c for c in _read_notebook(NB)["cells"] if c["cell_type"] == "code"]
+    lines = "\n".join("".join(o.get("text", "")) for c in cells for o in c["outputs"]).splitlines()
+    start = [line.split() for line in lines].index(header) + 1
+    shown = np.array([line.split() for line in lines[start : start + 7]], dtype=float)
+    assert list(shown[:, 0]) == list(weekly.index)
+    np.testing.assert_allclose(shown[:, 1:], weekly[header[1:]].to_numpy(), atol=0.051)
