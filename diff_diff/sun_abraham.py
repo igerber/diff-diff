@@ -3102,19 +3102,23 @@ class SunAbraham(BaseEstimator):
         n_blocks = len(blocks)
         block_rows = [np.flatnonzero(block_codes == k) for k in range(n_blocks)]
         unit_codes, unit_labels = pd.factorize(df[unit])
+        copy_id = "_unit_copy"
+        while copy_id in df.columns:
+            copy_id += "_"  # never overwrite a column of the data
 
         def estimate(drawn_blocks: np.ndarray) -> _Draw:
             rows = [block_rows[k] for k in drawn_blocks]
             boot_indices = np.concatenate(rows)
             df_b = df.iloc[boot_indices].copy()
-            # Every copy of a unit is a unit of its own
+            # Every copy of a unit is a unit of its own. The caller's column stays:
+            # it may also hold the weights.
             copy = np.repeat(np.arange(len(rows)), [len(r) for r in rows])
-            df_b[unit] = copy * len(unit_labels) + unit_codes[boot_indices]
+            df_b[copy_id] = copy * len(unit_labels) + unit_codes[boot_indices]
             return self._refit_draw(
                 df_b,
                 survey_weight_col if survey_weight_col in df_b.columns else None,
                 outcome=outcome,
-                unit=unit,
+                unit=copy_id,
                 time=time,
                 first_treat=first_treat,
                 treatment_groups=treatment_groups,

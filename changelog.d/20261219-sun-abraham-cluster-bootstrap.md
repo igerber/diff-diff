@@ -29,3 +29,5 @@
   `vcov_type="hc1"` (the default) or `"conley"`; other results move by rounding only.
 - `SunAbraham` with a survey PSU and a named `cluster` column of one value returned NaN
   bootstrap inference; the column is now ignored there.
+- `SunAbraham` bootstrap draws no longer overwrite the unit column, so a weights-only
+  survey fit whose weights are in that column gets the right standard error.

@@ -3090,7 +3090,7 @@ class TestClusterBootstrap:
         original = SunAbraham._fit_saturated_regression
 
         def spy(self, df, *args, **kwargs):
-            frames.append((df.copy(), kwargs["survey_weights"]))
+            frames.append((df.assign(unit=df[args[1]]), kwargs["survey_weights"]))
             return original(self, df, *args, **kwargs)
 
         class FixedDraw:
@@ -3650,6 +3650,27 @@ class TestMissingDraws:
         for name in ("y_dm", "x_dm"):  # names the fit could use for its own columns
             np.testing.assert_array_equal(fit(unit=name), base)
             np.testing.assert_array_equal(fit(t=name), base)
+
+    @pytest.mark.parametrize("cluster", [None, "c"])
+    def test_the_unit_column_may_hold_the_weights(self, cluster):
+        from diff_diff.survey import SurveyDesign
+
+        rng = np.random.default_rng(3)
+        d = pd.DataFrame([(u, t) for u in range(1, 61) for t in range(1, 6)], columns=["u", "t"])
+        d = d.assign(c=d["u"] % 20, w=d["u"])
+        d["g"] = d["c"].map(lambda c: [0, 3, 4][c % 3])
+        d["y"] = (d["g"] > 0) * (d["t"] >= d["g"]) * d["u"] / 20 + rng.normal(size=len(d))
+
+        def fit(weights):
+            est = SunAbraham(n_bootstrap=60, seed=4, cluster=cluster)
+            survey = SurveyDesign(weights=weights)
+            return est.fit(d, "y", unit="u", time="t", first_treat="g", survey_design=survey)
+
+        res, base = fit("u"), fit("w")
+        assert np.isfinite(base.se) and base.se > 0
+        assert res.att == base.att and res.se == base.se and res.conf_int == base.conf_int
+        for e, row in base.event_study_effects.items():
+            np.testing.assert_array_equal(res.event_study_effects[e]["se"], row["se"])
 
     @pytest.mark.parametrize("path", ["pairs", "weights", "strata"])
     @pytest.mark.parametrize("unit_of_x, level", [(1.0, 0.0), (2.0**-16, 0.0), (1e-5, 1.0)])
