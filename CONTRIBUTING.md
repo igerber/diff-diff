@@ -427,8 +427,8 @@ The AI reviewer's overall verdict is not the gate. Every P0 and P1 finding gets 
    when it is a wrong result, or a supported fit that fails, on ordinary data.
 6. **Unclear which applies:** the maintainer decides.
 
-A backlog issue is an open issue with the label `backlog` that the maintainer wrote. It must
-exist before the push whose review relies on it, and the same PR must not close it
+A backlog issue is an open issue with the label `backlog` that the maintainer wrote. File it
+before the push: the review reads the list once, when it starts. The same PR must not close it
 (`Fixes #12`): what that PR leaves undone needs its own issue. When a review marks a finding
 "tracking not checked", it could not see the issue list, or not all of an issue. The ruling
 then looks the item up directly.

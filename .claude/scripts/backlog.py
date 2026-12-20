@@ -139,7 +139,9 @@ def pr_commit_messages(repo: str, pr: int, head: str) -> str:
 def closing_numbers(text: str, repo: str) -> Set[int]:
     """Issues of ``repo`` that GitHub closes when ``text`` is merged (``Fixes #12``).
 
-    The callers add the issues linked in the PR's sidebar to the text in the same form.
+    The callers add the issues linked in the PR's sidebar to the text in the same form. A keyword
+    counts wherever it stands and whatever branch the PR targets. GitHub is stricter, but an issue
+    marked closed too often only keeps a finding at its severity.
     """
     name = re.escape(repo)
     pattern = re.compile(
