@@ -62,7 +62,7 @@ Data Issues
    print(issues)
 
 "time and cohort labels must be ..."
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 **Problem:** A staggered estimator refuses the time column or the first-treatment column.
 
