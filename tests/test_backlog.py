@@ -223,6 +223,19 @@ def test_failure_after_the_first_page_gives_no_partial_list(mod, github, tmp_pat
         assert "UNAVAILABLE" in out and "First page" not in out
 
 
+def test_interrupted_run_leaves_no_earlier_list(mod, github, tmp_path, monkeypatch):
+    block, _full = _snapshot(mod, tmp_path)
+    assert "Status: OK" in block
+
+    def interrupted(_repo):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(mod, "fetch_issues", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        _snapshot(mod, tmp_path)
+    assert "UNAVAILABLE" in (tmp_path / "out" / "block.md").read_text(encoding="utf-8")
+
+
 def test_commits_without_the_reviewed_one_give_unavailable(mod, github, tmp_path):
     """After a force-push the list is of other commits, which may not close the same issues."""
     github[f"repos/{REPO}/issues"] = [_issue(1)]

@@ -2569,6 +2569,9 @@ class TestBacklogIssuesInCI:
         # A file of that name from the PR is removed first.
         assert fetch.index("rm -rf .github/codex/backlog_issues.md") < fetch.index("python3 /tmp/")
         assert "cat /tmp/backlog_block.md" in build
+        # Issues linked in the sidebar count as closed; a failed lookup removes the text file.
+        assert "closingIssuesReferences" in fetch
+        assert "|| rm -f /tmp/backlog_closing_text.txt" in fetch
 
     def test_prompt_rules(self, repo_root):
         prompt = (repo_root / ".github" / "codex" / "prompts" / "pr_review.md").read_text()

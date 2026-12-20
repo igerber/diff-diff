@@ -139,7 +139,7 @@ def pr_commit_messages(repo: str, pr: int, head: str) -> str:
 def closing_numbers(text: str, repo: str) -> Set[int]:
     """Issues of ``repo`` that GitHub closes when ``text`` is merged (``Fixes #12``).
 
-    An issue linked by hand in the PR's sidebar is not seen.
+    The callers add the issues linked in the PR's sidebar to the text in the same form.
     """
     name = re.escape(repo)
     pattern = re.compile(
@@ -215,6 +215,8 @@ def _write(path: str, text: str) -> None:
 
 
 def cmd_snapshot(args: argparse.Namespace) -> int:
+    # A list from an earlier run must not survive an interrupted one.
+    _write(args.block, render_unavailable("the fetch did not finish"))
     try:
         issues = fetch_issues(args.repo)
         texts = []

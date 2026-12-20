@@ -226,15 +226,17 @@ branch_name=$(git branch --show-current)
 
 Fetch the open backlog issues, which the reviewer accepts as tracking next to `TODO.md` rows. The
 script never fails the review: without a list it writes `UNAVAILABLE`, and the prompt says what that
-means. Closing keywords (`Fixes #12`) are read from the branch's commits and from the open PR, if any:
-an issue that this change closes does not track what the change leaves open. If either cannot be
-read, the missing text file makes the list `UNAVAILABLE`. Run this in the same Bash call as the block above;
-it uses its variables.
+means. An issue that this change closes does not track what the change leaves open, so the text with
+closing keywords (`Fixes #12`) goes in too: the branch's commit messages, and the title, body and
+sidebar links of the open PR, if any. If either cannot be read, the missing text file makes the list
+`UNAVAILABLE`. Run this in the same Bash call as the block above; it uses its variables.
 ```bash
 review_dir="$(git rev-parse --git-path ai-review)"
 backlog_repo=$(gh repo view "$(git remote get-url "$base_remote")" --json nameWithOwner --jq .nameWithOwner 2>/dev/null || true)
 git log --format=%B "${comparison_ref}..$(cat "$review_dir/head.txt")" > "$review_dir/closing-text.txt" \
-    && gh pr list --repo "$backlog_repo" --head "$branch_name" --state open --json title,body --jq '.[] | .title, .body' \
+    && gh pr list --repo "$backlog_repo" --head "$branch_name" --state open \
+        --json title,body,closingIssuesReferences \
+        --jq '.[] | .title, .body, (.closingIssuesReferences[] | "Fixes \(.url)")' \
     >> "$review_dir/closing-text.txt" || rm -f "$review_dir/closing-text.txt"
 python3 .claude/scripts/backlog.py snapshot --repo "$backlog_repo" \
     --full .claude/reviews/backlog-issues.md --block "$review_dir/backlog-block.md" \

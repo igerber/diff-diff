@@ -263,6 +263,11 @@ jobs:
             echo "Open issues may track items that this review cannot see."
           } > /tmp/backlog_block.md
           printf '%s\n%s\n' "$PR_TITLE" "$PR_BODY" > /tmp/backlog_closing_text.txt
+          # Issues linked in the PR's sidebar close too. Without the text file the script
+          # says UNAVAILABLE.
+          gh pr view "$PR_NUMBER" --repo "$REPO" --json closingIssuesReferences \
+            --jq '.closingIssuesReferences[] | "Fixes \(.url)"' >> /tmp/backlog_closing_text.txt \
+            || rm -f /tmp/backlog_closing_text.txt
           if git show "${BASE_SHA}":.claude/scripts/backlog.py > /tmp/backlog.py 2>/dev/null; then
             python3 /tmp/backlog.py snapshot \
               --repo "$REPO" \
