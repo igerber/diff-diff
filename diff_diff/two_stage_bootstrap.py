@@ -375,32 +375,43 @@ class TwoStageDiDBootstrapMixin:
         D = omega_1_mask.values.astype(float)  # .astype() already creates a copy
         D[nan_mask] = 0.0  # Exclude NaN y_tilde obs from bootstrap estimation
 
-        # Degenerate case: all treated obs have NaN y_tilde
-        if D.sum() == 0:
-            return None
-
-        X_2_static = D.reshape(-1, 1)
-
-        # Uncertified LSMR Stage-1 fallback -> degenerate (None/NaN)
-        # bootstrap contract rather than unverified scores.
-        try:
-            S_static, bread_static, unique_clusters, _ = self._compute_cluster_S_scores(
-                df=df,
-                unit=unit,
-                time=time,
-                covariates=covariates,
-                omega_0_mask=omega_0_mask,
-                unit_fe=unit_fe,
-                time_fe=time_fe,
-                delta_hat=delta_hat,
-                kept_cov_mask=kept_cov_mask,
-                X_2=X_2_static,
-                cluster_ids=cluster_ids,
-                survey_weights=survey_weights,
+        # With no treated obs left there is no overall ATT to bootstrap, but
+        # pre-treatment leads can still be estimable.
+        has_overall = bool(D.sum() > 0)
+        if not has_overall and not (
+            original_event_study
+            and aggregate in ("event_study", "all")
+            and any(
+                np.isfinite(e["effect"]) and not e.get("is_reference", False)
+                for e in original_event_study.values()
             )
-        except _TS_LSMRUnconverged:
+        ):
             return None
 
+        S_static = bread_static = None
+        if has_overall:
+            # Uncertified LSMR Stage-1 fallback -> degenerate (None/NaN)
+            # bootstrap contract rather than unverified scores.
+            try:
+                S_static, bread_static, _, _ = self._compute_cluster_S_scores(
+                    df=df,
+                    unit=unit,
+                    time=time,
+                    covariates=covariates,
+                    omega_0_mask=omega_0_mask,
+                    unit_fe=unit_fe,
+                    time_fe=time_fe,
+                    delta_hat=delta_hat,
+                    kept_cov_mask=kept_cov_mask,
+                    X_2=D.reshape(-1, 1),
+                    cluster_ids=cluster_ids,
+                    survey_weights=survey_weights,
+                )
+            except _TS_LSMRUnconverged:
+                return None
+
+        # The order of the rows of every S from _compute_cluster_S_scores.
+        unique_clusters = np.unique(cluster_ids)
         n_clusters = len(unique_clusters)
 
         # Degenerate-design guard (load-bearing). The bootstrap perturbs exactly
@@ -475,17 +486,21 @@ class TwoStageDiDBootstrapMixin:
         # IF_b = bread @ S_g for each cluster, then perturb
         # boot_coef = all_weights @ S_static @ bread_static.T  -> (B, k)
         # For static (k=1): boot_att = all_weights @ S_static @ bread_static.T
-        boot_att_vec = np.dot(all_weights, S_static)  # (B, 1)
-        boot_att_vec = np.dot(boot_att_vec, bread_static.T)  # (B, 1)
-        boot_overall = boot_att_vec[:, 0]
+        overall_se = overall_p = np.nan
+        overall_ci: Tuple[float, float] = (np.nan, np.nan)
+        boot_overall_shifted: Optional[np.ndarray] = None
+        if S_static is not None and bread_static is not None:
+            boot_att_vec = np.dot(all_weights, S_static)  # (B, 1)
+            boot_att_vec = np.dot(boot_att_vec, bread_static.T)  # (B, 1)
+            boot_overall = boot_att_vec[:, 0]
 
-        boot_overall_shifted = boot_overall + original_att
-        overall_se, overall_ci, overall_p = _compute_effect_bootstrap_stats(
-            original_att,
-            boot_overall_shifted,
-            alpha=self.alpha,
-            context="TwoStageDiD overall ATT",
-        )
+            boot_overall_shifted = boot_overall + original_att
+            overall_se, overall_ci, overall_p = _compute_effect_bootstrap_stats(
+                original_att,
+                boot_overall_shifted,
+                alpha=self.alpha,
+                context="TwoStageDiD overall ATT",
+            )
 
         # --- Event study bootstrap ---
         event_study_ses = None

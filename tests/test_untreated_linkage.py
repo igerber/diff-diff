@@ -12,6 +12,7 @@ import pandas as pd
 import pytest
 
 from diff_diff import ImputationDiD, SurveyDesign, TwoStageDiD
+from diff_diff.bootstrap_utils import generate_bootstrap_weights_batch
 from diff_diff.utils import _identified_fe_levels, _linked_through_untreated
 from tests.conftest import assert_nan_inference
 
@@ -802,6 +803,53 @@ def test_multiplier_bootstrap(cls):
         assert_nan_row(got.loc[missing])
         estimated = want["se"].notna()
         assert estimated.any() and got.loc[estimated, "se"].notna().all()
+
+
+@pytest.mark.parametrize("late_controls", [True, False], ids=["unlinked", "no late controls"])
+def test_leads_are_bootstrapped_without_an_overall_att(late_controls):
+    """Every treated effect is NaN, but the lead at -2 rests on periods 1 and 2
+    alone: minus half the gap between the cohort's and all 60 units' mean change."""
+    rng = np.random.default_rng(0)
+    rows = []
+    for i in range(90 if late_controls else 60):
+        g, periods = [(3, range(1, 6)), (0, (1, 2)), (0, (3, 4, 5))][i // 30]
+        a = rng.normal()
+        for t in periods:
+            rows.append((i, t, g, a + 0.3 * t + 2.0 * (g > 0 and t >= g) + rng.normal()))
+    df = pd.DataFrame(rows, columns=COLUMNS)
+    params = dict(pretrends=True, bootstrap_weights="mammen", n_bootstrap=499, seed=1)
+    res, messages = fit(TwoStageDiD, df, **params)
+    assert res.bootstrap_results is not None
+    assert not any("Bootstrap failed" in m for m in messages)
+    assert_nan_inference(
+        dict(se=res.se, t_stat=res.t_stat, p_value=res.p_value, conf_int=res.conf_int)
+    )
+    assert np.isnan(res.att)
+
+    y = df[df["unit"] < 60].pivot(index="unit", columns="time", values="y")
+    change = (y[2] - y[1]).to_numpy()
+    cohort = change[:30]
+    lead = (change.mean() - cohort.mean()) / 2
+    influence = (change - change.mean()) / 120
+    influence[:30] -= (cohort - cohort.mean()) / 60
+    weights = generate_bootstrap_weights_batch(
+        499, df["unit"].nunique(), "mammen", np.random.default_rng(1)
+    )
+    draws = lead + weights[:, :60] @ influence
+    out = table(res, "event_study")
+    row = out.loc[-2]
+    np.testing.assert_allclose(row[["att", "se"]].astype(float), [lead, draws.std(ddof=1)])
+    np.testing.assert_allclose(
+        row[["conf_int_lower", "conf_int_upper"]].astype(float),
+        np.percentile(draws, [2.5, 97.5]),
+    )
+    p_value = 2 * min((draws <= 0).mean(), (draws >= 0).mean())
+    np.testing.assert_allclose(row["p_value"], p_value)
+    assert out.loc[[0, 1, 2], INFERENCE].isna().all().all()
+    assert table(res, "group")[INFERENCE].isna().all().all()
+
+    params["rank_deficient_action"] = "silent"
+    assert fit(TwoStageDiD, df, **params)[1] == []
 
 
 # [ATT, SE] from the code before the linkage check (d06ac8e6).

@@ -43,6 +43,9 @@
   one large effect, the 95% interval was [-0.68, 2.12] (p = 0.45) and is now [-0.12, 2.68]
   (p = 0.27), as in `ImputationDiD`. Standard errors do not change. With the symmetric
   weights, intervals at a fixed seed move within simulation error.
+- **`TwoStageDiD` bootstrap inference for leads (`pretrends=True`) when no treated effect is
+  identified**. The bootstrap was skipped with no warning, and the leads had analytical
+  inference. They are now bootstrapped; the overall ATT and its inference stay NaN.
 
 ### Changed
 - **`rank_deficient_action="silent"` in `TwoStageDiD`** now also silences the second-stage
