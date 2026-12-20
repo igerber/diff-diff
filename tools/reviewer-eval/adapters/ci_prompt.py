@@ -69,8 +69,9 @@ _HARNESS_REPO_ROOT = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 )
 
-# The workflow's "Fetch backlog issues" step: where the full text goes in the
-# checkout, and the repository whose issue numbers count.
+# The workflow's "Fetch backlog issues" step: the full text of the issues, and the
+# repository whose issue numbers count. CI writes the text to /tmp; here it goes into
+# the case checkout, because cases run in parallel.
 BACKLOG_FULL_RELPATH = ".github/codex/backlog_issues.md"
 BACKLOG_REPO = "igerber/diff-diff"
 # The issue list of every case that does not name its own.
@@ -334,7 +335,7 @@ def build_backlog_block(
     """The prompt block of the workflow's "Fetch backlog issues" step, from a frozen list.
 
     ``backlog_file`` holds ``{"fetched": <time>, "issues": [{number, title, labels, body}]}``;
-    ``None`` is a failed fetch. Writes the full text into the case checkout, as CI does.
+    ``None`` is a failed fetch. Writes the full text into the case checkout.
     """
     backlog = load_backlog(_HARNESS_REPO_ROOT)
     if backlog_file is None:

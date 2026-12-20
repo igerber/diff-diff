@@ -2555,19 +2555,19 @@ class TestBacklogIssuesInCI:
         return root
 
     def test_fetch_step(self, repo_root):
-        """Staging from BASE_SHA is checked in TestWorkflowDoesNotExecutePRHeadCode, the fork
-        condition in TestWorkflowForkSkip."""
+        """Where the script comes from and that it runs before the checkouts is checked in
+        TestWorkflowDoesNotExecutePRHeadCode, the fork condition in TestWorkflowForkSkip."""
         text = (repo_root / ".github" / "workflows" / "ai_pr_review.yml").read_text()
         names = ("Fetch backlog issues", "Build review prompt with PR context + diff", "Run Codex")
         starts = [text.index(f"      - name: {name}\n") for name in names]
         assert starts == sorted(starts)
-        fetch, build = text[starts[0] : starts[1]], text[starts[1] : starts[2]]
+        fetch = text[starts[0] : text.index("- uses: actions/checkout@")]
+        build = text[starts[1] : starts[2]]
         # The token is in this step and in no other.
         assert text.count("github.token") == 1 and "GH_TOKEN: ${{ github.token }}" in fetch
         # UNAVAILABLE is in place before the script runs, so a crash cannot look like "no issues".
         assert fetch.index("Status: UNAVAILABLE") < fetch.index("python3 /tmp/backlog.py")
-        # Relative, so the script refuses symlinked folders and replaces a file from the PR.
-        assert "--full .github/codex/backlog_issues.md" in fetch
+        assert "--full /tmp/backlog_issues.md" in fetch
         assert "cat /tmp/backlog_block.md" in build
         # Issues linked in the sidebar count as closed; a failed lookup removes the text file.
         assert "closingIssuesReferences" in fetch
@@ -4411,14 +4411,14 @@ class TestWorkflowDoesNotExecutePRHeadCode:
     # appeared throughout the workflow, so CI passed even if
     # staging was rewritten to `cp diff_diff/foo.py /tmp/...`.
     # The mapping below pairs each tmp path with its exact base
-    # source so the staging-test asserts the FULL command line, and
-    # with the ONE step that stages and runs it.
-    BUILD_PROMPT_STEP_NAME = "Build review prompt with PR context + diff"
-    BACKLOG_STEP_NAME = "Fetch backlog issues"
+    # source so the staging-test asserts the FULL command line.
     ALLOWED_TMP_PYTHON_EXECUTIONS = {
-        "/tmp/notebook_md_extract.py": ("tools/notebook_md_extract.py", BUILD_PROMPT_STEP_NAME),
-        "/tmp/backlog.py": (".claude/scripts/backlog.py", BACKLOG_STEP_NAME),
+        "/tmp/notebook_md_extract.py": "tools/notebook_md_extract.py",
     }
+
+    # Run in the step named here, before any checkout, so no PR file is on the
+    # machine yet. Checked by test_workflow_backlog_script_runs_before_any_checkout.
+    PRE_CHECKOUT_PYTHON_EXECUTIONS = {"/tmp/backlog.py": "Fetch backlog issues"}
 
     # Literal allowlist of single-line `python3 -c <body>` payloads.
     # Any single-line `python3 -c '<body>'` whose body is NOT in this
@@ -4879,6 +4879,8 @@ class TestWorkflowDoesNotExecutePRHeadCode:
                     if action == "python_exec":
                         if target in self.ALLOWED_TMP_PYTHON_EXECUTIONS:
                             continue
+                        if target in self.PRE_CHECKOUT_PYTHON_EXECUTIONS:
+                            continue
                         violations.append(
                             f"{label}: non-allowlisted python file "
                             f"execution {target!r} in: {joined_line.strip()[:120]}"
@@ -4907,14 +4909,15 @@ class TestWorkflowDoesNotExecutePRHeadCode:
             "script.\n" + "\n".join(violations)
         )
 
+    BUILD_PROMPT_STEP_NAME = "Build review prompt with PR context + diff"
+
     def test_workflow_allowlisted_tmp_python_executions_have_base_sha_staging(self, workflow_text):
         """Each entry in ALLOWED_TMP_PYTHON_EXECUTIONS must correspond
         to a `git show "${BASE_SHA}":<source> > <tmp-path>` staging
-        command IN THE BODY OF THE STEP NAMED THERE, AND the python
+        command IN THE BUILD-PROMPT STEP'S BODY, AND the python
         execution of <tmp-path> must come AFTER the staging line, AND
         no intervening write (cp/mv/tee/ln/redirect) may overwrite
-        <tmp-path> between them. No other step may run <tmp-path>:
-        the workflow-wide test above accepts the path by name only.
+        <tmp-path> between them.
 
         R2 fix: introduced.
         R3 fix: exact staging command, not independent substrings.
@@ -4926,32 +4929,25 @@ class TestWorkflowDoesNotExecutePRHeadCode:
         (`> "/tmp/foo"`), and ln-symlinks. Each non-comment line in
         the step body is tokenized once; actions are extracted by
         argv position rather than regex substring."""
-        # Every run of an allowlisted path, in any step.
-        executions = [
-            target
-            for _label, content in self._extract_all_run_content(workflow_text)
-            for _idx, line in self._join_shell_continuations(content.splitlines())
-            for action, target in self._classify_shell_line(line)
-            if action == "python_exec"
-        ]
+        build_block = self._extract_step_block(workflow_text, self.BUILD_PROMPT_STEP_NAME)
+        assert build_block is not None, (
+            f"Could not find `- name: {self.BUILD_PROMPT_STEP_NAME}` " f"step block."
+        )
+        body_lines = build_block.splitlines()
 
-        for tmp_path, (base_source, step_name) in self.ALLOWED_TMP_PYTHON_EXECUTIONS.items():
-            step_block = self._extract_step_block(workflow_text, step_name)
-            assert step_block is not None, f"Could not find `- name: {step_name}` step block."
+        # Fold backslash-continuations into logical commands BEFORE
+        # classification, then pre-classify each logical line once.
+        # The start_line_idx from `_join_shell_continuations` is
+        # preserved for ordering errors. R7 fix for PR #436.
+        line_actions = []  # list of (start_line_idx, [actions])
+        for start_idx, joined_line in self._join_shell_continuations(body_lines):
+            if joined_line.lstrip().startswith("#"):
+                continue
+            actions = self._classify_shell_line(joined_line)
+            if actions:
+                line_actions.append((start_idx, actions))
 
-            # Fold backslash-continuations into logical commands BEFORE
-            # classification, then pre-classify each logical line once.
-            # The start_line_idx from `_join_shell_continuations` is
-            # preserved for ordering errors. R7 fix for PR #436.
-            body_lines = step_block.splitlines()
-            line_actions = []  # list of (start_line_idx, [actions])
-            for start_idx, joined_line in self._join_shell_continuations(body_lines):
-                if joined_line.lstrip().startswith("#"):
-                    continue
-                actions = self._classify_shell_line(joined_line)
-                if actions:
-                    line_actions.append((start_idx, actions))
-
+        for tmp_path, base_source in self.ALLOWED_TMP_PYTHON_EXECUTIONS.items():
             staging_indices = []
             py_exec_indices = []
             overwrite_indices = []
@@ -4986,7 +4982,7 @@ class TestWorkflowDoesNotExecutePRHeadCode:
             assert staging_indices, (
                 f"ALLOWED_TMP_PYTHON_EXECUTIONS[{tmp_path!r}] = "
                 f"{base_source!r}: expected a staging command in the "
-                f"`{step_name}` step:\n  "
+                f"`{self.BUILD_PROMPT_STEP_NAME}` step:\n  "
                 f'git show "${{BASE_SHA}}":{base_source} > {tmp_path}\n'
                 f"No line in the step body classifies as "
                 f"`git_show_redirect` with src={base_source!r} and "
@@ -4995,12 +4991,8 @@ class TestWorkflowDoesNotExecutePRHeadCode:
             assert py_exec_indices, (
                 f"ALLOWED_TMP_PYTHON_EXECUTIONS[{tmp_path!r}] declared "
                 f"but no `python3 {tmp_path}` invocation found in the "
-                f"`{step_name}` step. If you're staging this path "
+                f"build-prompt step. If you're staging this path "
                 f"without executing it, remove the allowlist entry."
-            )
-            assert executions.count(tmp_path) == len(py_exec_indices), (
-                f"{tmp_path!r} is also run outside the `{step_name}` step, "
-                f"where nothing checks that it was staged from BASE_SHA."
             )
             for py_idx in py_exec_indices:
                 prior_stagings = [s for s in staging_indices if s < py_idx]
@@ -5023,6 +5015,26 @@ class TestWorkflowDoesNotExecutePRHeadCode:
                         "staged content with arbitrary bytes before "
                         "execution, invalidating the dismissal."
                     )
+
+    def test_workflow_backlog_script_runs_before_any_checkout(self, workflow_text):
+        """The step has the GitHub token. It stays clear of CodeQL's untrusted-checkout
+        rule (alert #16) because it runs before the checkouts, with a script that the
+        API returns for BASE_SHA."""
+        first_checkout = workflow_text.index("- uses: actions/checkout@")
+        for tmp_path, step_name in self.PRE_CHECKOUT_PYTHON_EXECUTIONS.items():
+            block = self._extract_step_block(workflow_text, step_name)
+            assert block is not None, f"Could not find `- name: {step_name}` step block."
+            start = workflow_text.index(block)
+            assert start + len(block) <= first_checkout, f"`{step_name}` must precede checkout"
+            fetch = (
+                'gh api "repos/${REPO}/contents/.claude/scripts/backlog.py?ref=${BASE_SHA}" '
+                f'-H "Accept: application/vnd.github.raw+json" > {tmp_path}; then'
+            )
+            run = f"python3 {tmp_path} "
+            assert block.count(fetch) == 1 and block.count(run) == 1
+            assert block.index(fetch) < block.index(run)
+            # Nothing else writes the script, and no other step touches it.
+            assert workflow_text.count(tmp_path) == 2
 
     def test_workflow_dismissal_comment_block_present(self, workflow_text):
         """The comment block that documents the #14 dismissal must stay

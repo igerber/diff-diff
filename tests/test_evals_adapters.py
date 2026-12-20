@@ -80,7 +80,6 @@ def test_backlog_block_matches_workflow(tmp_path):
     from adapters import ci_prompt
 
     wf = _WORKFLOW.read_text(encoding="utf-8")
-    assert f"--full {ci_prompt.BACKLOG_FULL_RELPATH}" in wf
     build = wf[wf.index("- name: Build review prompt") :]
     order = ["<previous-ai-review-output", "cat /tmp/backlog_block.md", 'echo "Changed files:"']
     assert [build.index(text) for text in order] == sorted(build.index(text) for text in order)
