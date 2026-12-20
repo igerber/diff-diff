@@ -26,6 +26,11 @@ specifications and are not recorded. A few library functions that are plain
 aliases for one user fit (``compute_honest_did``, ``compute_pretrends_power``,
 ``compute_mdv``) and ``DesignLock.fit`` record explicitly through
 :class:`_user_fit`.
+
+:class:`~diff_diff.linalg.LinearRegression` is not a ``BaseEstimator`` but its
+``fit`` is watched too (see ``_watched_classes``). It takes the rows themselves
+as arrays, so its parameters and arguments go through ``_row_data_record``,
+which never stores a value of an array or list.
 """
 
 from __future__ import annotations
@@ -43,7 +48,7 @@ import warnings
 import weakref
 from contextvars import ContextVar, Token
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -52,7 +57,9 @@ from pandas.util import hash_array, hash_pandas_object
 from diff_diff import _base
 from diff_diff._base import BaseEstimator
 from diff_diff._deprecation import NOT_SUPPLIED
+from diff_diff.linalg import LinearRegression
 from diff_diff.results_base import BaseResults, Diagnostic
+from diff_diff.survey import ResolvedSurveyDesign, SurveyDesign
 
 __all__ = ["FitLedger"]
 
@@ -437,6 +444,30 @@ def _init_params(value: Any) -> Optional[Dict[str, Any]]:
     return params or None
 
 
+def _library_params(estimator: Any) -> Dict[str, Any]:
+    """The settings of the library class that a user subclass extends.
+
+    ``get_params()`` lists only what the estimator's own constructor takes. A
+    user subclass whose constructor takes fewer arguments still fits with the
+    library class's settings. Empty for a library estimator, whose
+    ``get_params()`` is complete.
+    """
+    if isinstance(estimator, LinearRegression):  # has no get_params()
+        names = list(_signature(LinearRegression.__init__).parameters)[1:]
+        aliases: Mapping[str, str] = {}
+    else:
+        library: Any = next(cls for cls in type(estimator).__mro__ if _is_library(cls.__module__))
+        if library is type(estimator) or library is BaseEstimator:
+            return {}
+        names = list(library._param_names())
+        aliases = estimator._PARAM_ATTR_ALIASES
+    return {
+        name: getattr(estimator, aliases.get(name, name))
+        for name in names
+        if hasattr(estimator, aliases.get(name, name))
+    }
+
+
 def _rng_record(value: Any) -> Optional[Dict[str, Any]]:
     """A digest of a numpy random generator's current state, or None."""
     try:
@@ -606,6 +637,135 @@ def _argument_record(value: Any, ledger: "FitLedger") -> Any:
     return _value_record(value)
 
 
+_ROW_VALUES = (
+    np.ndarray,
+    list,
+    tuple,
+    range,
+    pd.Series,
+    pd.Index,
+    pd.api.extensions.ExtensionArray,
+)
+
+
+_PLAIN_CELLS = frozenset({int, float, str, bool, type(None), np.float64, np.int64})
+_PLAIN_MODULES = frozenset(
+    {"builtins", "numpy", "pandas", "datetime", "decimal", "fractions", "uuid"}
+)
+
+
+def _is_plain(value: Any) -> bool:
+    """Whether ``value``, and all it contains, is of a type that Python, numpy
+    or pandas defines.
+
+    Reading any other object can run user code (``__array__``, ``__iter__``,
+    ``__float__``, ``__repr__``). The fit converts its inputs itself, so an
+    object that answers differently the second time would change the fit.
+    """
+    if type(value).__module__.partition(".")[0] not in _PLAIN_MODULES:
+        return False
+    if isinstance(value, pd.DataFrame):
+        return _is_plain(value.columns) and all(
+            _is_plain(value.iloc[:, position]) for position in range(int(value.shape[1]))
+        )
+    cells: Any = ()
+    if isinstance(value, (list, tuple, set, frozenset)):
+        cells = value
+    elif isinstance(value, dict):
+        cells = [*value.keys(), *value.values()]
+    elif isinstance(value, np.ndarray):
+        cells = value.ravel().tolist() if value.dtype.hasobject else ()
+    elif isinstance(value, (pd.Series, pd.Index, pd.api.extensions.ExtensionArray)):
+        if isinstance(value, pd.Series) and not _is_plain(value.array):
+            return False
+        if not _is_plain(value.dtype):
+            return False
+        if isinstance(value.dtype, pd.SparseDtype):
+            # ``array``: a sparse Index or Series holds the values there.
+            stored = getattr(value, "array", value).sp_values
+            return _is_plain(value.dtype.fill_value) and _is_plain(np.asarray(stored))
+        if isinstance(value.dtype, pd.CategoricalDtype):
+            return _is_plain(value.dtype.categories)
+        cells = value.tolist() if value.dtype == object else ()
+    return all(type(cell) in _PLAIN_CELLS or _is_plain(cell) for cell in cells)
+
+
+def _row_data_record(value: Any) -> Any:
+    """Record of a ``LinearRegression`` parameter or argument.
+
+    These hold one value per observation (``X``, ``y``, weights, cluster ids,
+    a resolved survey design), and ``_value_record`` would store an array or
+    list value by value (and ``_series_record`` the categories of a
+    categorical Series). Here each is recorded as a digest of its values in
+    order, since ``fit`` matches rows by position and ignores any index. Only
+    the library's own survey designs are recorded field by field. A value of
+    any other type is marked as not recordable, and so is one that holds
+    objects of other types: never stored, and never read (see ``_is_plain``).
+    That holds for a single number too (a ``float`` subclass as a setting).
+    """
+    if value is None or isinstance(value, str):
+        return value
+    try:
+        if type(value) in (SurveyDesign, ResolvedSurveyDesign):
+            fields = {
+                field.name: _row_data_record(getattr(value, field.name, None))
+                for field in dataclasses.fields(value)
+            }
+            return {"object": type(value).__name__, "fields": fields}
+        if not _is_plain(value):
+            return _Gap(type(value).__name__)
+        if isinstance(value, (bool, np.bool_)) or _scalar(value):
+            return _to_json(value)
+        if isinstance(value, pd.DataFrame):
+            header = [
+                [list(_label_key(label)), str(dtype)]
+                for label, dtype in zip(value.columns, value.dtypes)
+            ]
+            digest = hashlib.sha256(_canonical([len(value), header]).encode("utf-8"))
+            for position in range(int(value.shape[1])):
+                digest.update(_column_cell_hashes(value.iloc[:, position]).tobytes())
+            return {
+                "$frame": {
+                    "fingerprint": digest.hexdigest(),
+                    "n_rows": int(value.shape[0]),
+                    "n_cols": int(value.shape[1]),
+                    "columns": [_safe_json(label) for label in value.columns],
+                }
+            }
+        if isinstance(value, _ROW_VALUES):
+            return _array_record(np.asarray(value))
+    except Exception:  # noqa: BLE001 - e.g. a ragged list
+        pass
+    return _Gap(type(value).__name__)
+
+
+def _regression_data(arguments: Any) -> Optional[Dict[str, Any]]:
+    """Fingerprint and row count of a regression's recorded ``X`` and ``y``."""
+    if not isinstance(arguments, dict):
+        return None
+    n_rows: List[int] = []
+    for name in ("X", "y"):
+        record = arguments.get(name)
+        frame = _frame_meta(record)
+        if frame is not None:
+            n_rows.append(frame["n_rows"])
+        elif isinstance(record, dict) and record.get("array", {}).get("shape"):
+            n_rows.append(record["array"]["shape"][0])
+        else:
+            return None
+    digest = _sha256(_canonical([arguments["X"], arguments["y"]]))
+    return {"fingerprint": digest, "n_rows": n_rows[0]}
+
+
+def _entry_data(entry: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The data of an entry, for the read-outs: a regression's ``X`` and ``y``
+    as one dataset (none if either could not be recorded), otherwise its
+    DataFrame arguments."""
+    if "data" in entry:
+        return [entry["data"]] if isinstance(entry["data"], dict) else []
+    return _argument_frames(entry.get("arguments"))
+
+
 def _scalar(value: Any) -> bool:
     return isinstance(value, (int, float, np.integer, np.floating)) and not isinstance(
         value, (bool, np.bool_)
@@ -631,6 +791,9 @@ def _headline_fields(result: Any) -> Optional[Dict[str, Any]]:
 
 
 def _result_record(result: Any) -> Optional[Dict[str, Any]]:
+    if isinstance(result, LinearRegression):
+        coefficients = result.coefficients_
+        return None if coefficients is None else {"vector": True, "n": int(len(coefficients))}
     att = getattr(result, "att", None)
     if att is None:
         return _headline_fields(result)
@@ -662,7 +825,7 @@ def _result_record(result: Any) -> Optional[Dict[str, Any]]:
 
 
 def _kind(result: Any) -> str:
-    if isinstance(result, BaseResults):
+    if isinstance(result, (BaseResults, LinearRegression)):
         return "estimator"
     if isinstance(result, Diagnostic):
         return "diagnostic"
@@ -694,8 +857,10 @@ class _Pending:
         self.ledger = ledger
         self.class_name = type(estimator).__name__
         self.source = source
+        self.row_data = isinstance(estimator, LinearRegression)
         self.params: Any = None
         self.arguments: Any = None
+        self.data: Optional[Dict[str, Any]] = None
         self.recorder_errors: List[str] = []
 
     def snapshot(
@@ -712,14 +877,24 @@ class _Pending:
         bound. ``varargs`` and ``varkw`` name its ``*args`` and ``**kwargs``
         parameters.
         """
+        params: Dict[str, Any] = {}
         try:
-            params = estimator.get_params()
-            self.params = {str(k): _value_record(v) for k, v in params.items()}
+            params = _library_params(estimator)
+            own = (_init_params(estimator) or {}) if self.row_data else estimator.get_params()
+            params.update({str(k): v for k, v in own.items()})
+        except Exception as exc:  # noqa: BLE001
+            self.recorder_errors.append(_error_text(exc))
+        try:
+            record = _row_data_record if self.row_data else _value_record
+            if params or not self.recorder_errors:
+                self.params = {k: record(v) for k, v in params.items()}
         except Exception as exc:  # noqa: BLE001
             self.recorder_errors.append(_error_text(exc))
         if arguments is not None:
             try:
                 self.arguments = self._argument_records(arguments, varargs, varkw)
+                if self.row_data:
+                    self.data = _regression_data(self.arguments)
             except Exception as exc:  # noqa: BLE001
                 self.recorder_errors.append(_error_text(exc))
         try:
@@ -763,6 +938,8 @@ class _Pending:
 
     def _record_one(self, label: str, value: Any) -> Any:
         try:
+            if self.row_data:
+                return _row_data_record(value)
             return _argument_record(value, self.ledger)
         except Exception as exc:  # noqa: BLE001
             self.recorder_errors.append(f"{label}: {_error_text(exc)}")
@@ -778,6 +955,8 @@ class _Pending:
             "params": self.params,
             "arguments": self.arguments,
         }
+        if self.row_data:
+            entry["data"] = self.data
         if error is not None:
             entry["error"] = _error_text(error)
         else:
@@ -908,7 +1087,7 @@ def _record_call(
         # No signature accepts the call: Python rejects it before fit runs.
         return original(*args, **kwargs)
     estimator = call[0] if call is not None else (args[0] if args else None)
-    if not isinstance(estimator, BaseEstimator):
+    if not isinstance(estimator, (BaseEstimator, LinearRegression)):
         return original(*args, **kwargs)
     source = "fit"
     if marker is not None:
@@ -1100,6 +1279,15 @@ def _all_subclasses(root: type) -> List[type]:
     return seen
 
 
+def _watched_classes() -> List[type]:
+    """Classes whose own ``fit`` is recorded: estimators, and LinearRegression.
+
+    Subclasses of ``LinearRegression`` are not watched themselves; the
+    ``LinearRegression.fit`` they inherit or call is.
+    """
+    return _all_subclasses(BaseEstimator) + [LinearRegression]
+
+
 def _patch(cls: type) -> Optional[Tuple[Callable[..., Any], Callable[..., Any]]]:
     """Wrap ``cls``'s own plain-function ``fit``; None when there is none."""
     original = cls.__dict__.get("fit")
@@ -1248,7 +1436,7 @@ def _patch_all() -> None:
     _PATCHED = True
     _base._SUBCLASS_HOOK = _on_new_subclass
     try:
-        for cls in _all_subclasses(BaseEstimator):
+        for cls in _watched_classes():
             pair = _patch(cls)
             if pair is not None:
                 patched[cls] = pair
@@ -1446,7 +1634,7 @@ def _setup_monitoring(deferred: List[Any]) -> bool:
         _monitoring.set_events(tool, events.PY_UNWIND)
         _PATCHED = True
         _base._SUBCLASS_HOOK = _on_new_subclass
-        for cls in _all_subclasses(BaseEstimator):
+        for cls in _watched_classes():
             pair = _enroll(cls, newly)
             if pair is not None:
                 patched[cls] = pair
@@ -1680,7 +1868,7 @@ def _start(code: Any, frame: Any, pushed: List[bool]) -> None:
         receiver = frame.f_locals[code.co_varnames[0]]
     except Exception:  # noqa: BLE001
         return
-    if not isinstance(receiver, BaseEstimator):
+    if not isinstance(receiver, (BaseEstimator, LinearRegression)):
         return
     ledger = _ACTIVE.get()
     if ledger is None or ledger._closed:
@@ -1991,6 +2179,10 @@ class FitLedger:
       ``compute_pretrends_power`` and ``compute_mdv`` (one entry each); and
       ``DesignLock.fit`` (one entry for the locked estimator, linked from
       both the reconciliation and its ``results``).
+    - ``LinearRegression.fit()``. Its arrays (``X``, ``y``, weights, cluster
+      ids) are recorded as digests, never as values, and its result as the
+      number of coefficients. It returns the object it was called on, so
+      after a refit :meth:`entry_for` finds the latest entry.
     - Failed calls, with ``status="error"``. The original exception is
       re-raised unchanged.
 
@@ -2007,8 +2199,9 @@ class FitLedger:
       ``leave_one_out_test``), ``TwoWayFixedEffects.decompose``,
       ``sensitivity_plot`` and the diagnostics ``DiagnosticReport`` and
       ``BusinessReport`` run.
-    - ``LinearRegression`` and ``SieveLearner`` fits (utilities, not
-      diff-diff estimators).
+    - ``SieveLearner`` fits (a utility, not a diff-diff estimator), and a
+      ``fit`` that your own subclass of ``LinearRegression`` defines (a
+      ``LinearRegression.fit`` it calls is recorded).
     - A ``fit`` on your own subclass that is not a plain function: a
       classmethod or staticmethod, or one a decorator turns into another
       kind of object (``functools.lru_cache``, ``functools.partialmethod``,
@@ -2119,7 +2312,7 @@ class FitLedger:
         self._entered = False
         self._closed = False
         self._read_only = False
-        self._token: Optional[Token] = None
+        self._opened = False
         self._counted = False
         self._recorder_errors = 0
         self._warned = False
@@ -2153,24 +2346,24 @@ class FitLedger:
             with self._lock:
                 self._entered = False
             raise
-        self._token = _ACTIVE.set(self)
+        _ACTIVE.set(self)
+        self._opened = True
         return self
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        # Clear this context's slot if it holds this ledger, never another open
+        # one. Also on a repeated close: a ledger closed from another context
+        # stays in the slot of the one it was opened in. There is no token to
+        # reset, since a token would keep the previous ledger alive.
+        if _ACTIVE.get() is self:
+            _ACTIVE.set(None)
         with self._lock:
+            if self._closed or not self._opened:
+                # Already closed, or never open: counting this close would
+                # stop the recording of another ledger that is still open.
+                return None
             self._closed = True
-        try:
-            if self._token is not None:
-                try:
-                    _ACTIVE.reset(self._token)
-                except ValueError:
-                    # Closed from another context (its token belongs to the
-                    # context it was opened in): clear this context's slot
-                    # only if it holds this ledger, never another open one.
-                    if _ACTIVE.get() is self:
-                        _ACTIVE.set(None)
-        finally:
-            _remove(self._counted)
+        _remove(self._counted)
         # Fits whose end was hidden were counted by a sweep without a warning
         # (see _deliver): warn for them here, once teardown is done, naming
         # the line that closed the ledger. One swept after this point shows
@@ -2229,10 +2422,11 @@ class FitLedger:
 
     def _seq_for(self, obj: Any) -> Optional[int]:
         with self._lock:
-            for seq, refs in enumerate(self._links):
-                for ref in refs:
-                    if ref() is obj:
-                        return seq
+            # Latest first: LinearRegression.fit returns the object it was
+            # called on, so a refit links the same object to a new entry.
+            for seq in range(len(self._links) - 1, -1, -1):
+                if any(ref() is obj for ref in self._links[seq]):
+                    return seq
         return None
 
     # -- reading ------------------------------------------------------------
@@ -2247,7 +2441,7 @@ class FitLedger:
             return tuple(copy.deepcopy(entry) for entry in self._entries)
 
     def entry_for(self, obj: Any) -> Optional[Dict[str, Any]]:
-        """The entry whose fit returned ``obj`` (a copy), or None."""
+        """The latest entry whose fit returned ``obj`` (a copy), or None."""
         seq = self._seq_for(obj)
         if seq is None:
             return None
@@ -2355,7 +2549,9 @@ class FitLedger:
         ``data_fingerprint`` and ``n_rows`` describe one DataFrame argument:
         a DataFrame passed as ``data`` (the parameter, or a ``data=`` keyword
         that reached ``**kwargs``), otherwise the first by name. The frames
-        a ``*data`` parameter collects come after a ``data=`` keyword.
+        a ``*data`` parameter collects come after a ``data=`` keyword. For
+        ``LinearRegression`` they describe ``X`` and ``y`` together, with
+        rows in order.
 
         ``result_fields`` holds a diagnostic's recorded scalar fields as a
         dict (None for estimators).
@@ -2368,7 +2564,7 @@ class FitLedger:
             ci = ci if isinstance(ci, list) and len(ci) == 2 else [None, None]
             fingerprint = None
             n_rows = None
-            frames = _argument_frames(entry.get("arguments"))
+            frames = _entry_data(entry)
             if frames:
                 fingerprint = frames[0].get("fingerprint")
                 n_rows = frames[0].get("n_rows")
@@ -2412,13 +2608,7 @@ class FitLedger:
             counted = self._recorder_errors
         # The counter also covers failures that left no entry at all.
         n_recorder = max(counted, sum(1 for e in entries if "recorder_error" in e))
-        n_data = len(
-            {
-                str(meta.get("fingerprint"))
-                for e in entries
-                for meta in _argument_frames(e.get("arguments"))
-            }
-        )
+        n_data = len({str(meta.get("fingerprint")) for e in entries for meta in _entry_data(e)})
         status = self.verify()
         lines = [
             "FitLedger",

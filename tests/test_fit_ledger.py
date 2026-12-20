@@ -139,6 +139,13 @@ class _WithHonest(UserDiD):
         return result
 
 
+class UserRegression(dd.LinearRegression):
+    """A user subclass whose fit delegates to the library."""
+
+    def fit(self, X, y, **kwargs):
+        return super().fit(X, y, **kwargs)
+
+
 # ---------------------------------------------------------------------------
 # Off by default
 # ---------------------------------------------------------------------------
@@ -367,6 +374,41 @@ def _to_json_params(estimator):
 # ---------------------------------------------------------------------------
 # What is not recorded
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.usefixtures("mechanism")
+def test_subclass_with_a_narrower_constructor(two_period):
+    """The settings it fits with are recorded, not only its arguments."""
+
+    class Narrow(dd.DifferenceInDifferences):
+        family = "hc1"
+
+        def __init__(self, alpha=0.05):
+            super().__init__(alpha=alpha, vcov_type=self.family)
+
+    with FitLedger() as ledger:
+        Narrow().fit(two_period, **DID)
+        Narrow.family = "hc3"
+        Narrow().fit(two_period, **DID)
+    assert Narrow().get_params() == {"alpha": 0.05}
+    assert [e["params"]["vcov_type"] for e in ledger.entries] == ["hc1", "hc3"]
+    expected = set(dd.DifferenceInDifferences().get_params())
+    assert all(set(e["params"]) == expected for e in ledger.entries)
+
+
+@pytest.mark.usefixtures("mechanism")
+def test_subclass_that_forwards_its_options(two_period):
+    """Its ``get_params`` raises; the library class's settings are kept."""
+
+    class Forwards(dd.DifferenceInDifferences):
+        def __init__(self, **options):
+            super().__init__(**options)
+
+    with _quiet(), FitLedger() as ledger:
+        Forwards(vcov_type="hc2").fit(two_period, **DID)
+    (entry,) = ledger.entries
+    assert entry["params"]["vcov_type"] == "hc2"
+    assert "get_params" in entry["recorder_error"]
 
 
 class _Nosy(dd.DifferenceInDifferences):
@@ -3891,3 +3933,483 @@ class TestMonitoring:
         )
         assert done.returncode == 0, done.stderr[-2000:]
         assert done.stdout.strip().endswith("ok")
+
+
+# ---------------------------------------------------------------------------
+# LinearRegression
+# ---------------------------------------------------------------------------
+
+
+def _rows(n=40):
+    rng = np.random.default_rng(5)
+    X = rng.normal(size=(n, 2))
+    return X, 1.0 + X @ np.array([0.5, -0.25]) + rng.normal(size=n)
+
+
+class TestLinearRegression:
+    pytestmark = pytest.mark.usefixtures("mechanism")
+
+    def test_one_entry_per_user_call(self, mechanism):
+        X, y = _rows()
+        plain = dd.LinearRegression(vcov_type="hc2").fit(X, y, df_adjustment=1)
+        with FitLedger() as ledger:
+            _check_enrolled(mechanism, dd.LinearRegression)
+            fitted = dd.LinearRegression(vcov_type="hc2").fit(X, y, df_adjustment=1)
+        np.testing.assert_allclose(fitted.coefficients_, plain.coefficients_, rtol=1e-12)
+        (entry,) = ledger.entries
+        assert entry["class_name"] == "LinearRegression"
+        assert (entry["kind"], entry["status"], entry["source"]) == ("estimator", "ok", "fit")
+        assert entry["params"]["vcov_type"] == "hc2"
+        assert entry["arguments"]["df_adjustment"] == 1
+        assert entry["arguments"]["X"]["array"]["shape"] == [40, 2]
+        assert entry["result"] == {"vector": True, "n": 3}
+        assert "recorder_error" not in entry
+        assert ledger.to_dataframe()["n_coefficients"].tolist() == [3]
+        assert FitLedger.from_json(ledger.to_json()).verify() is None
+
+    def test_fits_inside_estimators_are_not_recorded(self, two_period, staggered):
+        with _quiet(), FitLedger() as ledger:
+            dd.DifferenceInDifferences().fit(two_period, **DID)
+            dd.SunAbraham().fit(staggered, **STAG)
+        assert [e["class_name"] for e in ledger.entries] == [
+            "DifferenceInDifferences",
+            "SunAbraham",
+        ]
+
+    @pytest.mark.parametrize(
+        "form",
+        [
+            np.asarray,
+            list,
+            tuple,
+            pd.Series,
+            lambda v: pd.Series(v, dtype="category"),
+            pd.Categorical,
+            pd.Index,
+            lambda v: pd.array(v, dtype="Float64"),
+        ],
+        ids=[
+            "array", "list", "tuple", "series", "categorical series", "categorical",
+            "index", "extension",
+        ],  # fmt: skip
+    )
+    def test_no_row_value_is_stored(self, form):
+        X, y = _rows()
+        marked = y.copy()
+        marked[7] = 12345.678
+        weights = np.ones(40)
+        weights[3] = 1.2345678
+        with _quiet(), FitLedger() as ledger:
+            try:
+                dd.LinearRegression(
+                    weights=form(weights), cluster_ids=form(np.arange(40.0) + 0.987654)
+                ).fit(X.tolist(), form(marked), cluster_ids=form(np.arange(40.0) + 0.456789))
+            except Exception:  # noqa: BLE001 - a form that fit refuses is recorded all the same
+                pass
+        (entry,) = ledger.entries
+        stored = json.dumps([entry["params"], entry["arguments"], entry.get("result")])
+        for number in ("12345.678", "1.2345678", "7.987654", "7.456789", repr(float(X[0, 0]))):
+            assert number not in stored
+        assert "not recordable" not in stored
+
+    def test_categorical_series_of_a_successful_fit(self):
+        X, y = _rows()
+        names = pd.Series([f"person-{i // 4}" for i in range(40)], dtype="category")
+        with FitLedger() as ledger:
+            dd.LinearRegression(cluster_ids=names).fit(X, pd.Series(y, dtype="category"))
+            dd.LinearRegression().fit(X, y, cluster_ids=names)
+        assert [e["status"] for e in ledger.entries] == ["ok", "ok"]
+        text = ledger.to_json()
+        assert "person-" not in text and not any(repr(float(v)) in text for v in y)
+        assert "recorder_error" not in ledger.entries[0]
+
+    def test_series_with_a_multiindex(self):
+        X, y = _rows()
+        index = pd.MultiIndex.from_product([range(10), range(4)])
+        with FitLedger() as ledger:
+            dd.LinearRegression().fit(X, pd.Series(y, index=index))
+            dd.LinearRegression().fit(X, y)
+        one, two = ledger.entries
+        assert "recorder_error" not in one
+        assert one["arguments"]["y"] == two["arguments"]["y"]  # fit ignores the index
+
+    def test_no_row_value_of_a_survey_design_is_stored(self):
+        X, y = _rows()
+        frame = pd.DataFrame({"w": np.linspace(1.0, 2.0, 40), "psu": np.arange(40) // 4})
+        resolved = dd.SurveyDesign(weights="w", psu="psu").resolve(frame)
+        with _quiet(), FitLedger() as ledger:
+            dd.LinearRegression(survey_design=resolved).fit(X, y)
+        (entry,) = ledger.entries
+        fields = entry["params"]["survey_design"]["fields"]
+        assert fields["weights"]["array"]["shape"] == [40]
+        assert fields["psu"]["array"]["shape"] == [40]
+        assert "recorder_error" not in entry
+
+    def test_other_array_likes_are_left_to_the_fit(self):
+        """Not stored, and not converted: ``__array__`` is the user's code."""
+
+        @dataclasses.dataclass
+        class Weights:
+            first: float
+            second: float
+            third: float
+            conversions: int = 0
+
+            def __len__(self):
+                return 3
+
+            def __array__(self, dtype=None, copy=None):
+                self.conversions += 1
+                return np.array([self.first, self.second, self.third], dtype=dtype)
+
+        X, y = np.array([[0.0], [1.0], [3.0]]), np.array([1.0, 2.0, 5.0])
+        plain, watched = (Weights(1.234567, 2.345678, 3.456789) for _ in range(2))
+        expected = dd.LinearRegression(weights=plain).fit(X, y)
+        with _quiet(), FitLedger() as ledger:
+            fitted = dd.LinearRegression(weights=watched).fit(X, y)
+        np.testing.assert_allclose(fitted.coefficients_, expected.coefficients_, rtol=1e-12)
+        assert watched.conversions == plain.conversions
+        (entry,) = ledger.entries
+        assert entry["status"] == "ok" and "recorder_error" in entry
+        assert entry["params"]["weights"] == ["<not recordable>", "Weights"]
+        assert not any(v in ledger.to_json() for v in ("1.234567", "2.345678", "3.456789"))
+
+    @pytest.mark.parametrize("base", [list, pd.Series, np.ndarray], ids=lambda b: b.__name__)
+    def test_subclasses_of_known_containers_are_left_to_the_fit(self, base):
+        """Reading one could change what the fit then sees."""
+        reads = []
+
+        class Weights(base):
+            def __array__(self, dtype=None, copy=None):
+                reads.append(1)
+                last = 1.0 if len(reads) == 1 else 10.0
+                return np.array([1.0] * 5 + [last], dtype=dtype)
+
+        ones = np.ones(6)
+        weights = ones.view(Weights) if base is np.ndarray else Weights(ones)
+        X, y = np.arange(6.0)[:, None], np.array([0.0, 1.0, 2.0, 3.0, 4.0, 12.0])
+        with _quiet(), FitLedger() as ledger:
+            fitted = dd.LinearRegression(weights=weights).fit(X, y)
+        np.testing.assert_allclose(fitted.coefficients_[1], 2.0)
+        np.testing.assert_allclose(fitted.get_se(1), 0.6914443, rtol=1e-6)
+        (entry,) = ledger.entries
+        assert entry["params"]["weights"] == ["<not recordable>", "Weights"]
+        assert "recorder_error" in entry
+
+    @pytest.mark.parametrize("outer", [list, tuple, lambda v: pd.Series(v, dtype=object)])
+    def test_objects_inside_a_container_are_left_to_the_fit(self, outer):
+        calls = []
+
+        class Cell:
+            def __float__(self):
+                calls.append("float")
+                return 1.0
+
+            def __repr__(self):
+                calls.append("repr")
+                return "1.234567"
+
+        y = outer([0.0, 1.0, 2.0, Cell()])
+        record = fit_ledger._row_data_record(y)
+        assert isinstance(record, fit_ledger._Gap)
+        nested = fit_ledger._row_data_record([[0.0, 1.0], [2.0, Cell()]])
+        assert isinstance(nested, fit_ledger._Gap)
+        frame = fit_ledger._row_data_record(pd.DataFrame({"a": [0.0, Cell()]}))
+        assert isinstance(frame, fit_ledger._Gap)
+        assert calls == []
+
+    def test_number_subclass_as_a_setting_is_left_to_the_fit(self):
+        """Converting it in the ledger would change the cutoff the fit uses."""
+
+        class Cutoff(float):
+            conversions = 0
+
+            def __float__(self):
+                self.conversions += 1
+                return 0.25 if self.conversions <= 2 else 2.0
+
+        X, y = np.arange(6.0)[:, None], np.array([0.0, 1.0, 2.0, 3.0, 4.0, 12.0])
+        coords = np.column_stack([np.arange(6.0), np.zeros(6)])
+        plain, watched = Cutoff(1.0), Cutoff(1.0)
+
+        def fit(cutoff):
+            return dd.LinearRegression(
+                vcov_type="conley",
+                conley_coords=coords,
+                conley_cutoff_km=cutoff,
+                conley_metric="euclidean",
+            ).fit(X, y)
+
+        with _quiet():
+            expected = fit(plain)
+            with FitLedger() as ledger:
+                fitted = fit(watched)
+        assert fitted.get_se(1) == expected.get_se(1)
+        assert watched.conversions == plain.conversions > 0
+        (entry,) = ledger.entries
+        assert entry["params"]["conley_cutoff_km"] == ["<not recordable>", "Cutoff"]
+        assert "recorder_error" in entry
+
+    def test_custom_objects_in_a_sparse_array_are_left_to_the_fit(self):
+        calls = []
+
+        class Fill(float):
+            def __float__(self):
+                calls.append("float")
+                return 1.0
+
+            def __array__(self, dtype=None, copy=None):
+                calls.append("array")
+                return np.array(1.0, dtype=dtype)
+
+        values = np.array([2.0, 2.0, 1.0])
+        filled = pd.arrays.SparseArray(values, fill_value=Fill(1.0))
+        stored = pd.arrays.SparseArray(np.array([0, Fill(2.0), 0], dtype=object), fill_value=0)
+        calls.clear()
+        for sparse in (filled, stored):
+            for value in (sparse, pd.Series(sparse), pd.DataFrame({"a": sparse})):
+                assert isinstance(fit_ledger._row_data_record(value), fit_ledger._Gap)
+        assert calls == []
+        ordinary = pd.arrays.SparseArray(values, fill_value=2.0)
+        for value in (ordinary, pd.Series(ordinary), pd.Index(ordinary)):
+            assert fit_ledger._row_data_record(value)["array"]["shape"] == [3]
+
+    @pytest.mark.parametrize(
+        "value", [True, 3, 0.5, np.float32(0.5), np.int64(3), np.bool_(True), np.inf, "hc1", None]
+    )
+    def test_ordinary_settings_keep_their_value(self, value):
+        assert fit_ledger._row_data_record(value) == fit_ledger._to_json(value)
+
+    @pytest.mark.parametrize("gap", ["X", "y"])
+    def test_no_dataset_when_one_side_is_not_recordable(self, gap):
+        """A DataFrame ``X`` alone does not identify the data."""
+        X, y = _rows()
+        rows = {"X": pd.DataFrame(X, columns=["a", "b"]), "y": y}
+        if gap == "y":
+            rows["y"] = memoryview(y)
+        else:
+            rows["X"] = memoryview(X.copy())
+            rows["y"] = pd.Series(y)
+        with _quiet(), FitLedger() as ledger:
+            dd.LinearRegression().fit(**rows)
+        for view in (ledger, FitLedger.from_json(ledger.to_json())):
+            assert view.to_dataframe()["data_fingerprint"].isna().all()
+            assert re.search(r"distinct datasets: +0\b", view.summary())
+            assert view.verify() is None
+
+    def test_each_parameter_is_digested_once(self, monkeypatch):
+        X, y = _rows()
+        shapes = []
+        original = fit_ledger._array_record
+        monkeypatch.setattr(
+            fit_ledger, "_array_record", lambda v: shapes.append(v.shape) or original(v)
+        )
+        with FitLedger():
+            dd.LinearRegression(weights=np.ones(40)).fit(X, y)
+        assert sorted(shapes) == [(40,), (40,), (40, 2)]
+
+    def test_fields_of_an_unknown_dataclass_are_not_stored(self):
+        @dataclasses.dataclass
+        class Rows:
+            first: float
+
+        X, y = _rows()
+        with _quiet(), FitLedger() as ledger:
+            with pytest.raises(Exception):
+                dd.LinearRegression().fit(X, Rows(1.234567))
+        (entry,) = ledger.entries
+        assert entry["arguments"]["y"] == ["<not recordable>", "Rows"]
+        assert "recorder_error" in entry
+
+    def test_values_that_are_not_rows_or_settings_are_marked(self):
+        X, y = _rows()
+        with _quiet(), FitLedger() as ledger:
+            with pytest.raises(Exception):
+                dd.LinearRegression().fit({"a": [12345.678]}, y)
+        (entry,) = ledger.entries
+        assert entry["arguments"]["X"] == ["<not recordable>", "dict"]
+        assert "recorder_error" in entry
+
+    def test_frame_rows_are_matched_by_position(self):
+        """Reordering ``X`` against ``y`` changes the fit, so it changes the entry."""
+        X, y = _rows()
+        frame = pd.DataFrame(X, columns=["a", "b"])
+        with FitLedger() as ledger:
+            first = dd.LinearRegression().fit(frame, y)
+            second = dd.LinearRegression().fit(frame.iloc[::-1], y)
+        assert not np.allclose(first.coefficients_, second.coefficients_)
+        one, two = (e["arguments"]["X"]["$frame"] for e in ledger.entries)
+        assert one["fingerprint"] != two["fingerprint"]
+        assert one["columns"] == ["a", "b"]
+        table = ledger.to_dataframe()
+        assert table["data_fingerprint"].nunique() == 2
+        assert table["n_rows"].tolist() == [40, 40]
+        assert re.search(r"distinct datasets: +2\b", ledger.summary())
+
+    def test_columns_with_other_labels_are_another_dataset(self):
+        X, y = _rows()
+        with _quiet(), FitLedger() as ledger:
+            for breaks in ([0, 1, 2], [3, 4, 5]):
+                labels = pd.IntervalIndex.from_breaks(breaks)
+                dd.LinearRegression().fit(pd.DataFrame(X, columns=labels), y)
+        assert ledger.to_dataframe()["data_fingerprint"].nunique() == 2
+
+    def test_arrays_count_as_one_dataset(self):
+        X, y = _rows()
+        with FitLedger() as ledger:
+            dd.LinearRegression().fit(X, y)
+            dd.LinearRegression(vcov_type="hc2").fit(X, y)
+        for view in (ledger, FitLedger.from_json(ledger.to_json())):
+            table = view.to_dataframe()
+            assert table["data_fingerprint"].notna().all()
+            assert table["data_fingerprint"].nunique() == 1
+            assert table["n_rows"].tolist() == [40, 40]
+            assert re.search(r"distinct datasets: +1\b", view.summary())
+            assert view.verify() is None
+
+    def test_entry_for_a_refitted_object_is_the_latest(self):
+        X, y = _rows()
+        with FitLedger() as ledger:
+            reg = dd.LinearRegression().fit(X, y)
+            assert ledger.entry_for(reg)["seq"] == 0
+            reg.fit(X[:30], y[:30])
+        entry = ledger.entry_for(reg)
+        assert entry["seq"] == 1
+        assert entry["arguments"]["y"]["array"]["shape"] == [30]
+
+    def test_failed_fit(self):
+        X, y = _rows()
+        with FitLedger() as ledger:
+            with pytest.raises(ValueError):
+                dd.LinearRegression().fit(X, y[:10])
+        (entry,) = ledger.entries
+        assert entry["status"] == "error" and "result" not in entry
+
+    def test_failed_fit_keeps_row_values_only_in_its_message(self):
+        """The message is the library's own text and may quote a unit."""
+        X, y = _rows()
+        units = [f"person-{i // 2}" for i in range(40)]
+        with FitLedger() as ledger:
+            with pytest.raises(ValueError, match="person-"):
+                dd.LinearRegression(
+                    vcov_type="conley",
+                    conley_coords=np.zeros((40, 2)),
+                    conley_cutoff_km=10.0,
+                    conley_time=np.arange(40) % 2,
+                    conley_unit=np.array(units),
+                    conley_lag_cutoff=1,
+                    cluster_ids=np.arange(40),
+                ).fit(X, y)
+        (entry,) = json.loads(ledger.to_json())["entries"]
+        assert "person-" in entry.pop("error")
+        assert "person-" not in json.dumps(entry)
+
+    def test_subclass_with_a_narrower_constructor(self):
+        """The settings it fits with are recorded, not only its arguments."""
+
+        class Narrow(dd.LinearRegression):
+            family = "hc1"
+
+            def __init__(self, alpha=0.05, **options):
+                super().__init__(alpha=alpha, vcov_type=self.family, **options)
+
+        X, y = _rows()
+        with FitLedger() as ledger:
+            Narrow().fit(X, y)
+            Narrow.family = "hc3"
+            Narrow(weights=np.full(40, 1.2345678)).fit(X, y)
+        one, two = ledger.entries
+        assert [e["params"]["vcov_type"] for e in (one, two)] == ["hc1", "hc3"]
+        assert one["params"]["weights"] is None
+        assert two["params"]["weights"]["array"]["shape"] == [40]
+        assert "recorder_error" not in one and "recorder_error" not in two
+
+    def test_user_subclass_leaves_one_entry(self):
+        X, y = _rows()
+        with FitLedger() as ledger:
+            UserRegression(alpha=0.1).fit(X, y)
+        (entry,) = ledger.entries
+        assert entry["class_name"] == "UserRegression"
+        assert entry["params"]["alpha"] == 0.1
+
+    def test_restored_after_close(self):
+        original = dd.LinearRegression.__dict__["fit"]
+        with FitLedger():
+            pass
+        assert dd.LinearRegression.__dict__["fit"] is original
+        assert not _monitored(dd.LinearRegression)
+
+
+# ---------------------------------------------------------------------------
+# Closing by hand
+# ---------------------------------------------------------------------------
+
+
+class TestExtraClose:
+    pytestmark = pytest.mark.usefixtures("mechanism")
+
+    def _other_still_records(self, two_period, extra_close):
+        """Open a ledger, run ``extra_close`` in another context, then fit."""
+        with FitLedger() as ledger:
+            contextvars.Context().run(extra_close)
+            dd.DifferenceInDifferences().fit(two_period, **DID)
+        return len(ledger) == 1
+
+    def test_closed_twice(self, two_period):
+        def extra_close():
+            other = FitLedger()
+            other.__enter__()
+            other.__exit__(None, None, None)
+            other.__exit__(None, None, None)
+
+        assert self._other_still_records(two_period, extra_close)
+
+    def test_closed_without_being_opened(self, two_period):
+        assert self._other_still_records(two_period, lambda: FitLedger().__exit__(None, None, None))
+
+    def test_loaded_ledger_closed(self, two_period):
+        with FitLedger() as source:
+            pass
+        loaded = FitLedger.from_json(source.to_json())
+        assert self._other_still_records(two_period, lambda: loaded.__exit__(None, None, None))
+
+    def test_a_close_before_opening_does_not_end_the_ledger(self, two_period):
+        ledger = FitLedger()
+        ledger.__exit__(None, None, None)
+        with ledger:
+            dd.DifferenceInDifferences().fit(two_period, **DID)
+        assert len(ledger) == 1
+
+    def test_ledgers_closed_from_another_context_are_released(self, two_period):
+        """The context they were opened in must not keep them alive."""
+        closed = []
+        other = FitLedger()
+        context = contextvars.Context()
+        context.run(other.__enter__)
+        for _ in range(5):
+            with FitLedger() as ledger:
+                contextvars.Context().run(ledger.__exit__, None, None, None)
+            closed.append(weakref.ref(ledger))
+        for _ in range(5):  # never closed in the context that opened them
+            ledger = FitLedger()
+            ledger.__enter__()
+            contextvars.Context().run(ledger.__exit__, None, None, None)
+            closed.append(weakref.ref(ledger))
+        with FitLedger() as ledger:
+            pass
+        del ledger
+        gc.collect()
+        assert [ref() for ref in closed] == [None] * 10
+        assert fit_ledger._ACTIVE.get() is None
+        context.run(lambda: dd.DifferenceInDifferences().fit(two_period, **DID))
+        context.run(other.__exit__, None, None, None)
+        assert len(other) == 1
+
+    def test_late_exit_does_not_close_the_next_ledger(self, two_period):
+        first, second = FitLedger(), FitLedger()
+        first.__enter__()
+        contextvars.Context().run(first.__exit__, None, None, None)
+        with second:
+            first.__exit__(None, None, None)
+            dd.DifferenceInDifferences().fit(two_period, **DID)
+        assert len(second) == 1

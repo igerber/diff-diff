@@ -6,6 +6,7 @@ the recorder from the evaluation venv, so they skip elsewhere;
 """
 
 import functools
+import hashlib
 import importlib.util
 import json
 import os
@@ -1083,9 +1084,12 @@ def test_prompts_differ_only_in_the_group_text():
         added = set(agent_run.prompt_for(group).splitlines()) - set(silent.splitlines())
         assert len(added) == 1
     assert "{GROUP}" not in silent and "ledger" not in silent.lower()
-    guide = (_REPO / "diff_diff" / "guides" / "llms.txt").read_text(encoding="utf-8")
     told = json.loads((_EVAL / "prompts" / "groups.json").read_text(encoding="utf-8"))["told"]
-    assert "- " + told["text"] in guide.splitlines()
+    # The Fit Ledger line of llms.txt as the 60 runs read it (478a8e68). The guide
+    # has changed since; the prompt stays as it ran.
+    assert hashlib.sha256(told["text"].encode("utf-8")).hexdigest() == (
+        "601ac2dc956eaef9b408aa256828ef761abd7efff9ecd903562b64e629fc4753"
+    )
     assert [agent_run.ledger_mode(g) for g in agent_run.GROUPS] == [1, 0, 1]
 
 

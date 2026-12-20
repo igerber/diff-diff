@@ -3538,11 +3538,13 @@ FitLedger.from_json(text).verify()   # None when the hash chain is intact
   `{"fields": {...}}` with a diagnostic's scalar fields).
 - `compute_honest_did`, `compute_pretrends_power`, `compute_mdv` and
   `DesignLock.fit` record one entry each (`source` names the function).
+- `LinearRegression.fit()` is recorded with its arrays as digests and its
+  result as the number of coefficients, not the estimates.
 - Not recorded: bootstrap/jackknife refits, `diagnose_design` and
   `simulate_power` replicates, `HonestDiD.sensitivity_analysis` /
   `power_by_M`, `PreTrendsPower.power_at` / `sensitivity_to_honest_did`,
   `EfficientDiD.hausman_pretest`, placebo helpers, `TwoWayFixedEffects.decompose`,
-  `DiagnosticReport` / `BusinessReport` checks, `LinearRegression`, fits in a
+  `DiagnosticReport` / `BusinessReport` checks, fits in a
   context that does not inherit the ledger (a `ContextVar`), a `fit` on your
   own subclass that is not a plain function (classmethod, staticmethod,
   `functools.lru_cache`, `partialmethod`; a diff-diff `fit` it calls through
