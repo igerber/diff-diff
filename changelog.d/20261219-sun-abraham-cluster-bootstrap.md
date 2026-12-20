@@ -31,3 +31,5 @@
   bootstrap inference; the column is now ignored there.
 - `SunAbraham` bootstrap draws no longer overwrite the unit column, so a weights-only
   survey fit whose weights are in that column gets the right standard error.
+- A `SunAbraham` covariate whose name matched a column the fit adds (`__rw_boot_weight`,
+  `_D_<cohort>_<event time>`) was replaced by that column; it is now kept.

@@ -816,6 +816,13 @@ def _require_both_arms(
         raise ValueError("the draw has no treated or no never-treated observation")
 
 
+def _unused_name(name: str, df: pd.DataFrame) -> str:
+    """``name`` for a temporary column, changed if needed: never overwrite the data."""
+    while name in df.columns:
+        name += "_"
+    return name
+
+
 def _warn_failed_draw(b: int, exc: Exception) -> None:
     """A failed draw is missing, not a copy of the original estimate.
 
@@ -2290,7 +2297,7 @@ class SunAbraham(BaseEstimator):
                 # The cohort's own reference is its omitted category.
                 if e == ref_g or (g, e) in omit_set:
                     continue
-                col_name = f"_D_{g}_{e}"
+                col_name = _unused_name(f"_D_{g}_{e}", df)
                 # Indicator: unit is in cohort g AND at relative time e
                 indicator = ((df[first_treat] == g) & (df["_rel_time"] == e)).astype(float)
 
@@ -3102,9 +3109,7 @@ class SunAbraham(BaseEstimator):
         n_blocks = len(blocks)
         block_rows = [np.flatnonzero(block_codes == k) for k in range(n_blocks)]
         unit_codes, unit_labels = pd.factorize(df[unit])
-        copy_id = "_unit_copy"
-        while copy_id in df.columns:
-            copy_id += "_"  # never overwrite a column of the data
+        copy_id = _unused_name("_unit_copy", df)
 
         def estimate(drawn_blocks: np.ndarray) -> _Draw:
             rows = [block_rows[k] for k in drawn_blocks]
@@ -3184,7 +3189,7 @@ class SunAbraham(BaseEstimator):
         from diff_diff.survey import ResolvedSurveyDesign
 
         # Column name for rescaled weights in the bootstrap DataFrame
-        _rw_col = "__rw_boot_weight"
+        _rw_col = _unused_name("__rw_boot_weight", df)
 
         # Collapse survey design to unit level so Rao-Wu respects panel
         # structure: each unit gets one set of weights regardless of how

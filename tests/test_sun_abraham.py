@@ -3651,6 +3651,35 @@ class TestMissingDraws:
             np.testing.assert_array_equal(fit(unit=name), base)
             np.testing.assert_array_equal(fit(t=name), base)
 
+    @pytest.mark.parametrize("path", ["pairs", "weights", "strata", "psu"])
+    def test_the_name_of_a_covariate_does_not_change_the_draws(self, path):
+        from diff_diff.survey import SurveyDesign
+
+        rng = np.random.default_rng(0)
+        d = pd.DataFrame([(u, t) for u in range(48) for t in range(1, 6)], columns=["u", "t"])
+        d = d.assign(c=d["u"] // 2, s=d["u"] // 2 % 2, w=1 + d["u"] % 3)
+        d["g"] = (d["u"] // 4).map(lambda k: [0, 3, 4][k % 3])
+        d["x"] = rng.normal(size=len(d)) + 1.5 * (d["g"] > 0) * (d["t"] >= d["g"])
+        d["y"] = 3 * d["x"] + 0.3 * rng.normal(size=len(d))
+        survey = {
+            "pairs": None,
+            "weights": SurveyDesign(weights="w"),
+            "strata": SurveyDesign(weights="w", strata="s"),
+            "psu": SurveyDesign(weights="w", strata="s", psu="c"),
+        }[path]
+
+        def fit(name):
+            est = SunAbraham(n_bootstrap=60, seed=4, cluster=None if path == "psu" else "c")
+            named = d.rename(columns={"x": name})
+            res = est.fit(named, "y", "u", "t", "g", covariates=[name], survey_design=survey)
+            return res.bootstrap_results.bootstrap_distribution, res.att, res.se, res.conf_int
+
+        base = fit("x")
+        assert np.isfinite(base[0]).all() and abs(base[1]) < 0.3
+        for name in ("__rw_boot_weight", "_unit_copy", "_D_3_0"):  # columns the fit adds
+            for value, expected in zip(fit(name), base):
+                np.testing.assert_array_equal(value, expected)
+
     @pytest.mark.parametrize("cluster", [None, "c"])
     def test_the_unit_column_may_hold_the_weights(self, cluster):
         from diff_diff.survey import SurveyDesign
