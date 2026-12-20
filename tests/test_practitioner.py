@@ -811,6 +811,7 @@ class TestHADDispatch:
                 text = " ".join(s.get(field, "") for s in step_4_steps)
                 assert "relative to the lowest dose" in text
                 assert "boundary" not in text
+            assert "relative to zero when design is 'continuous_at_zero'" in all_text
 
     def test_had_step_4_does_not_misframe_untreated_unit_routing(
         self, mock_had_results, mock_had_event_study_results

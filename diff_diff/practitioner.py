@@ -1428,7 +1428,8 @@ def _handle_had(results: Any):
             label="Confirm WAS is the target estimand (vs ATT(d) for ContinuousDiD)",
             why=(
                 "HAD targets WAS (Weighted Average Slope) relative to the "
-                "lowest dose. If you specifically want per-dose "
+                "lowest dose (relative to zero when design is "
+                "'continuous_at_zero'). If you specifically want per-dose "
                 "ATT(d) / ACRT(d) dose-response curves AND your panel "
                 "has never-treated controls (units with dose == 0 "
                 "throughout, encoded as either first_treat == 0 or "
@@ -1618,7 +1619,8 @@ def _handle_had_event_study(results: Any):
             label="Confirm WAS is the target estimand (vs ATT(d) for ContinuousDiD)",
             why=(
                 "HAD targets WAS (Weighted Average Slope) relative to the "
-                "lowest dose, at each event time. If you instead want per-dose ATT(d) / ACRT(d) "
+                "lowest dose (relative to zero when design is "
+                "'continuous_at_zero'), at each event time. If you instead want per-dose ATT(d) / ACRT(d) "
                 "dose-response curves AND your panel has never-treated "
                 "controls (units with dose == 0 throughout, encoded as "
                 "either first_treat == 0 or first_treat == inf; "
