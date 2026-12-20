@@ -6747,7 +6747,8 @@ def _erased_share(
             shares.append(float(per_group[erased].sum() / total))
     if cell_psu is not None:
         g, t = np.nonzero((inv_n > 0) & (cell_psu >= 0))
-        key = cell_psu[g, t] * inv_n.shape[1] + t
+        # Dense codes: the raw keys can far outnumber the observed cells.
+        key = pd.factorize(cell_psu[g, t] * inv_n.shape[1] + t)[0]
         lost, kept = (
             float((np.bincount(key[m], weights=level_coef[g[m], t[m]]) ** 2).sum())
             for m in (erased[g], ~erased[g])

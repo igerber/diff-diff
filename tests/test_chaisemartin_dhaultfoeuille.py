@@ -13927,6 +13927,26 @@ class TestKnownLimitWarnings:
         unit, cohort = np.repeat(unit, repeat), np.repeat(cohort, repeat)
         assert _control_df(np.arange(len(unit)), cohort, unit) == expected
 
+    def test_erased_share_memory_follows_the_cells(self):
+        """With one PSU per cell, memory must not grow with PSUs x periods."""
+        import tracemalloc
+
+        from diff_diff.chaisemartin_dhaultfoeuille import _erased_share
+
+        n_groups, n_periods = 1_000, 100
+        coef = np.random.default_rng(0).normal(size=(n_groups, n_periods))
+        erased = np.arange(n_groups) % 2 == 0
+        psu = np.arange(coef.size).reshape(coef.shape)
+        expected = (coef[erased] ** 2).sum() / (coef**2).sum()
+        tracemalloc.start()
+        try:
+            share = _erased_share(coef, erased, np.ones(coef.shape), psu)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        assert share == pytest.approx(expected)
+        assert peak < 40 * coef.nbytes
+
     def test_fit_with_many_groups_in_one_psu(self):
         """A cohort of 20,000 groups in one PSU does not stop the fit."""
         data = _ms_panel({"0001": 20_000, "0000": 44, "0111": 12})

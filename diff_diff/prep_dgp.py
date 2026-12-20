@@ -2385,8 +2385,10 @@ def generate_reversible_did_data(
     -----
     In the default ``"single_switch"`` pattern, groups switch at different
     times, so switchers have controls that have not switched yet, and the
-    dCDH estimator can use the data directly. The same holds for
-    ``"random"``.
+    dCDH estimator can use the data directly. The same usually holds for
+    ``"random"``. Not when every group switches at once (two periods in
+    ``"single_switch"``, ``p_switch=1`` in ``"random"``) or never
+    (``p_switch=0``).
 
     In ``"cycles"`` and ``"marketing"``, all groups with the same
     first-period treatment switch in the same periods. No group is left to
