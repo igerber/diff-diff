@@ -440,7 +440,7 @@ SunAbraham(
     anticipation: int = 0,  # non-negative integer; bool rejected
     alpha: float = 0.05,
     cluster: str | None | False = None,  # Defaults to unit-level clustering (dropped on explicit vcov_type='hc2' / 'classical'); False = plain HC sandwich (rejected with hc2_bm)
-    n_bootstrap: int = 0,                        # 0 = analytical cluster-robust SEs
+    n_bootstrap: int = 0,                        # 0 = analytical cluster-robust SEs; > 0 resamples units, or the clusters `cluster` names (a unit in two of them raises; an event time or overall ATT that cannot be computed without one cluster gets NaN inference; not checked when units are resampled, also with `cluster` set to the unit column, where an estimate that rests on one unit has an SE that is too small)
     seed: int | None = None,
     rank_deficient_action: str = "warn",
     vcov_type: str = "hc1",                       # {"classical","hc1","hc2","hc2_bm","conley"}; classical/hc2/hc2_bm via full-dummy saturated design; conley (Conley-1999 spatial-HAC) via within-transform — also pass conley_coords=(lat_col,lon_col), conley_cutoff_km, conley_lag_cutoff (unit auto-cluster dropped; explicit cluster= -> spatial+cluster product kernel). survey_design=/weights/n_bootstrap rejected for non-hc1 (use hc1 default for surveys)
@@ -1728,7 +1728,7 @@ Returned by `SunAbraham.fit()`.
 | `cohort_effects` | `dict` | Cohort-level effects |
 | `df_convention` | `str | None` | The configured df convention echoed onto the results ("residual" | "cluster" | "normal") |
 | `inference_df` | `float | None` | The df the overall-ATT p/CI actually used (BM contrast df / survey df / knob-resolved fallback; None under bootstrap or "normal") |
-| `cluster_name` | `str | None` | Cluster ids the analytical regression received (`"unit"` on the default, the explicit column); None on unclustered, survey and pairs-bootstrap fits |
+| `cluster_name` | `str | None` | Cluster ids the analytical regression received (`"unit"` on the default, the explicit column), or the explicit column whose clusters the bootstrap resampled; None on unclustered, survey and default bootstrap fits |
 | `n_clusters` | `int | None` | Effective count of those clusters; None when `cluster_name` is None |
 | `event_study_df` | `dict[int, float] | None` | Per-event-time df provenance (G-1 on plain clustered analytic fits under the default; the finite residual df under `df_convention="residual"`; None under bootstrap) |
 | `reference_period` | `float | None` | The reference relative period: `-1 - anticipation`, or the one fallback period every cohort shares when no cohort is observed there |

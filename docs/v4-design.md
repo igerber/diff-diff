@@ -818,7 +818,8 @@ domain vocabulary, not drift.
   The apparent `inference=` vs `n_bootstrap>0` split is NOT drift: an estimator
   whose bootstrap IS its inference method runs a different procedure -
   CallawaySantAnna an influence-function multiplier bootstrap, SunAbraham a
-  unit-pairs bootstrap (Rao-Wu rescaled under stratified/PSU survey designs),
+  pairs bootstrap over units (since the release after 4.1.0: over the clusters of a
+  named `cluster=`; Rao-Wu rescaled under stratified/PSU survey designs),
   ChaisemartinDHaultfoeuille a group-level influence-function multiplier
   bootstrap that upgrades to PSU-level Hall-Mammen wild clustering under survey
   designs with strictly-coarser PSUs - against DiD/TWFE's residual wild cluster
