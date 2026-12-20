@@ -27,7 +27,6 @@ from tests._tutorial_drift import _read_notebook, assert_quotes_in_rendered, not
 NB = "docs/tutorials/22_had_survey_design.ipynb"
 DISTRICTS = np.array([200, 150, 100, 70, 50])
 SLOPES = np.array([0.4, 0.7, 1.0, 1.3, 1.6])
-TRUTH = 0.80
 DESIGN = dict(weights="weight", strata="stratum", psu="district", fpc="districts_in_stratum")
 OVERALL = dict(outcome="screenings", dose="spend_k", time="period", unit="county")
 WEEKLY = dict(
@@ -60,10 +59,15 @@ def _quiet(func, *args, **kwargs):
         return func(*args, **kwargs)
 
 
+def _true_effect(counties, lowest):
+    excess = counties["spend_k"] - lowest
+    return (SLOPES[counties["stratum"]] * excess).sum() / excess.sum()
+
+
 @pytest.fixture(scope="module")
-def panel():
+def country_and_rng():
     raw = generate_continuous_did_data(
-        n_units=250,
+        n_units=2850,
         n_periods=8,
         cohort_periods=[5],
         never_treated_frac=0.0,
@@ -79,9 +83,10 @@ def panel():
     )
     spend = raw["dose"].where(raw["period"] >= 5, 0.0)
     district = raw["unit"] // 5
-    stratum = district // 10
-    shock = np.random.default_rng([87, 1]).normal(0, 2.0, (50, 8))
-    return pd.DataFrame(
+    stratum = np.repeat(np.arange(5), DISTRICTS)[district]
+    rng = np.random.default_rng([87, 1])
+    shock = rng.normal(0, 2.0, (570, 8))
+    country = pd.DataFrame(
         {
             "county": raw["unit"],
             "week": raw["period"],
@@ -91,12 +96,36 @@ def panel():
             + 350.0
             + SLOPES[stratum] * spend
             + shock[district, raw["period"] - 1],
-            "stratum": stratum,
             "district": district,
-            "weight": DISTRICTS[stratum] / 10,
-            "districts_in_stratum": DISTRICTS[stratum],
+            "stratum": stratum,
         }
     )
+    return country, rng
+
+
+@pytest.fixture(scope="module")
+def panel(country_and_rng):
+    country, rng = country_and_rng
+    first = np.concatenate([[0], np.cumsum(DISTRICTS)[:-1]])
+    sampled = np.concatenate(
+        [f + rng.choice(n, size=20, replace=False) for f, n in zip(first, DISTRICTS)]
+    )
+    sample = country[country["district"].isin(sampled)].reset_index(drop=True)
+    sample["weight"] = DISTRICTS[sample["stratum"]] / 20
+    sample["districts_in_stratum"] = DISTRICTS[sample["stratum"]]
+    return sample
+
+
+@pytest.fixture(scope="module")
+def lowest_spend(country_and_rng):
+    country, _ = country_and_rng
+    return country.loc[country["week"] == 5, "spend_k"].min()
+
+
+@pytest.fixture(scope="module")
+def truth(country_and_rng, lowest_spend):
+    country, _ = country_and_rng
+    return _true_effect(country[country["week"] == 5], lowest_spend)
 
 
 @pytest.fixture(scope="module")
@@ -148,56 +177,57 @@ def report(panel):
     )
 
 
-def test_notebook_builds_the_same_panel(panel):
-    # Executes the notebook's data cell, so that any change to the recipe (dose reset,
-    # weights, slopes, shocks) shows up here.
+def test_notebook_builds_the_same_country_and_sample(country_and_rng, panel, truth):
+    # Executes the notebook's data cells, so that any change to the recipe (dose reset,
+    # slopes, shocks, sampling, weights) shows up here.
     namespace = {
         "np": np,
         "pd": pd,
         "generate_continuous_did_data": generate_continuous_did_data,
     }
-    exec(
-        _code_cell("DISTRICTS = np.array("), namespace
-    )  # noqa: S102 - trusted repo-committed notebook
-    assert namespace["TRUE_POPULATION_EFFECT"] == pytest.approx(TRUTH)
-    pd.testing.assert_frame_equal(namespace["panel"], panel, check_exact=False, rtol=1e-12)
+    exec(_code_cell("DISTRICTS = np.array("), namespace)  # noqa: S102 - trusted notebook
+    exec(_code_cell("rng.choice("), namespace)  # noqa: S102 - trusted notebook
+    assert namespace["TRUE_POPULATION_EFFECT"] == pytest.approx(truth)
+    for name, frame in (("country", country_and_rng[0]), ("panel", panel)):
+        pd.testing.assert_frame_equal(namespace[name], frame, check_exact=False, rtol=1e-12)
     assert DESIGN in notebook_calls(NB, "SurveyDesign")
 
 
-def test_sample_over_represents_remote_counties(panel):
+def test_sample_over_represents_remote_counties(panel, truth):
     counties = panel.drop_duplicates("county")
-    assert len(counties) == 250
-    assert (counties.groupby("stratum")["district"].nunique() == 10).all()
+    assert len(counties) == 500
+    assert (counties.groupby("stratum")["district"].nunique() == 20).all()
     assert (counties.groupby("district").size() == 5).all()
     assert counties["weight"].sum() == 5 * DISTRICTS.sum() == 2850
     assert DISTRICTS[4] / DISTRICTS.sum() == pytest.approx(0.09, abs=5e-3)
+    assert truth == pytest.approx(0.804, abs=1e-3)
 
 
-def test_weights_change_the_answer(fits, two_period):
+def test_weights_change_the_answer(fits, two_period, truth, lowest_spend):
     unweighted, full = fits["unweighted"], fits["full"]
-    assert unweighted.att == pytest.approx(1.107, abs=1e-3)
-    np.testing.assert_allclose(unweighted.conf_int, [0.987, 1.227], atol=1e-3)
-    assert full.att == pytest.approx(0.887, abs=1e-3)
-    np.testing.assert_allclose(full.conf_int, [0.783, 0.990], atol=1e-3)
-    assert unweighted.conf_int[0] > TRUTH
-    assert full.conf_int[0] <= TRUTH <= full.conf_int[1]
+    assert unweighted.att == pytest.approx(1.004, abs=1e-3)
+    np.testing.assert_allclose(unweighted.conf_int, [0.917, 1.091], atol=1e-3)
+    assert full.att == pytest.approx(0.799, abs=1e-3)
+    np.testing.assert_allclose(full.conf_int, [0.699, 0.899], atol=1e-3)
+    assert unweighted.conf_int[0] > truth
+    assert full.conf_int[0] <= truth <= full.conf_int[1]
 
-    post = two_period[two_period["period"] == 1]
-    above = post["spend_k"] - post["spend_k"].min()
-    sample_effect = (SLOPES[post["stratum"]] * above).sum() / above.sum()
-    assert sample_effect == pytest.approx(1.03, abs=5e-3)
+    sample_effect = _true_effect(two_period[two_period["period"] == 1], lowest_spend)
+    assert sample_effect == pytest.approx(0.98, abs=5e-3)
     assert unweighted.conf_int[0] <= sample_effect <= unweighted.conf_int[1]
     assert_quotes_in_rendered(
         NB,
         [
-            "1.11, with a 95% interval of [0.99, 1.23]",
-            "the estimate is 0.89, interval [0.78, 0.99]",
-            "is 1.03, which the interval does cover",
-            "(95% CI: 0.78 to 0.99)",
+            "1.00, with a 95% interval of [0.92, 1.09]",
+            "the estimate is 0.80, interval [0.70, 0.90]",
+            "is 0.98, which the interval does cover",
+            "(95% CI: 0.70 to 0.90)",
         ],
         surface="markdown",
     )
-    assert_quotes_in_rendered(NB, ["1.107 0.061", "0.887 0.051"], surface="output")
+    assert_quotes_in_rendered(
+        NB, ["1.004 0.044", "0.799 0.050", "in the sampled counties: 0.98"], surface="output"
+    )
 
 
 def test_design_elements_change_only_the_uncertainty(fits):
@@ -206,10 +236,12 @@ def test_design_elements_change_only_the_uncertainty(fits):
         assert fits[name].design == "continuous_near_d_lower"
         assert fits[name].att == pytest.approx(fits["weights"].att, abs=1e-12)
     np.testing.assert_allclose(
-        [fits[n].se for n in names], [0.0622, 0.0618, 0.0533, 0.0513], atol=1e-4
+        [fits[n].se for n in names], [0.0531, 0.0531, 0.0541, 0.0503], atol=1e-4
     )
-    assert [fits[n].survey_metadata.df_survey for n in names] == [249, 245, 45, 45]
-    assert_quotes_in_rendered(NB, ["from 0.062 to 0.053", "from 249 to 45"], surface="markdown")
+    assert [fits[n].survey_metadata.df_survey for n in names] == [499, 495, 95, 95]
+    assert_quotes_in_rendered(
+        NB, ["from 0.053 to 0.054", "lowers it to 0.050", "from 499 to 95"], surface="markdown"
+    )
 
 
 def _run_neighbour_cell(post):
@@ -232,8 +264,9 @@ def test_closest_spenders_rarely_share_a_district(two_period):
     post = two_period[two_period["period"] == 1]
     share, chance = _run_neighbour_cell(post)
     np.testing.assert_allclose(share, _neighbour_share(post))
-    np.testing.assert_allclose(chance, 4 / 249)
-    assert share.mean() <= 4 / 249 and share.head(50).mean() <= 4 / 249
+    np.testing.assert_allclose(chance, 4 / 499)
+    assert share.mean() <= 4 / 499
+    assert share.head(50).sum() * 3 == pytest.approx(2)  # "2 of 150 comparisons"
     assert_quotes_in_rendered(
         NB,
         [
@@ -249,10 +282,10 @@ def test_neighbour_cell_on_other_designs(two_period):
     post = two_period[two_period["period"] == 1]
 
     # Unequal districts: the chance level follows each county's district size.
-    unequal = post[(post["district"] >= 10) | (post["county"] % 5 < 2)]
+    unequal = post[(post["stratum"] > 0) | (post["county"] % 5 < 2)]
     share, chance = _run_neighbour_cell(unequal)
     np.testing.assert_allclose(share, _neighbour_share(unequal))
-    size = np.where(unequal["district"] < 10, 2, 5)
+    size = np.where(unequal["stratum"] == 0, 2, 5)
     expected = pd.Series((size - 1) / (len(unequal) - 1), index=unequal.index)
     np.testing.assert_allclose(chance, expected.loc[chance.index])
 
@@ -286,11 +319,11 @@ def test_displayed_band_is_the_tested_one(weekly):
     )
 
 
-def test_weekly_effects(weekly):
+def test_weekly_effects(weekly, truth):
     assert list(weekly.index) == [-4, -3, -2, 0, 1, 2, 3]
     for low, high in (("conf_int_lower", "conf_int_upper"), ("cband_lower", "cband_upper")):
         post, placebo = weekly.loc[0:], weekly.loc[:-2]
-        assert (post[low] <= TRUTH).all() and (post[high] >= TRUTH).all()
+        assert (post[low] <= truth).all() and (post[high] >= truth).all()
         assert (placebo[low] <= 0).all() and (placebo[high] >= 0).all()
     assert (weekly["cband_lower"] <= weekly["conf_int_lower"]).all()
     assert (weekly["cband_upper"] >= weekly["conf_int_upper"]).all()
@@ -307,9 +340,9 @@ def test_pretests_under_the_survey_design(report):
     assert report.homogeneity_joint.horizon_labels == ["5", "6", "7", "8"]
     # Effects differ fourfold between strata and the linearity test does not see it.
     assert not report.homogeneity_joint.reject
-    assert report.pretrends_joint.p_value == pytest.approx(0.295, abs=0.15)
-    assert report.homogeneity_joint.p_value == pytest.approx(0.684, abs=0.15)
-    assert_quotes_in_rendered(NB, [report.verdict, "0.2950", "0.6840"], surface="output")
+    assert report.pretrends_joint.p_value == pytest.approx(0.564, abs=0.15)
+    assert report.homogeneity_joint.p_value == pytest.approx(0.615, abs=0.15)
+    assert_quotes_in_rendered(NB, [report.verdict, "0.5640", "0.6150"], surface="output")
 
 
 def test_two_period_workflow_also_skips_the_lowest_dose_test(two_period):

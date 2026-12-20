@@ -83,7 +83,10 @@ Unit Remains Untreated" (arXiv:2405.04465v6), which:
    for weighted clustering pass
    ``survey_design=SurveyDesign(weights='<weight_col>', psu='<cluster_col>')``
    (which takes the survey Binder-TSL branch, not the bare-cluster branch).
-   Joint cross-horizon analytical covariance is not computed.
+   Joint cross-horizon analytical covariance is not computed. With a few hundred
+   units on the continuous designs, the band is too narrow: a 95% band covered
+   all horizons in 80% to 86% of simulated panels with 250 units, and in 92% to
+   93% with 1,000 units.
 
    **Mass-point** ``vcov_type="classical"`` **deviation.** The mass-point
    ``survey_design=SurveyDesign(...)`` paths (static and event-study)
