@@ -207,6 +207,9 @@ each arm in a clean single-field contrast.
   sourced from the current repo rather than each case's base SHA (same rationale as
   `pr_review.md` sourcing). Non-tutorial `.ipynb` ride the normal diff path, exactly
   as CI handles them.
+- **The list of backlog issues is frozen.** CI fetches the open issues from GitHub; the harness
+  renders `corpus/backlog_issues.json` (no issues) with the same script and never contacts
+  GitHub. A case can name its own file, or `unavailable`, in `fixture.backlog_issues`.
 - One `run` invocation = one experiment (run all arms together; `--k-per` covers
   per-arm repeat counts). `compare` reads the per-run manifest
   (`runs/<subdir>-manifest.json`), so rerunning into the same `--subdir` with a

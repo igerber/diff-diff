@@ -22,13 +22,19 @@ A/B where the goal is to test the exact prompt we will ship. The SAME divergence
 applies to ``tools/notebook_md_extract.py`` for the ``<notebook-prose>`` block
 below: CI stages the extractor from BASE_SHA (same security rationale); the
 harness runs the current repo's copy.
+
+The list of backlog issues is frozen: CI fetches it from GitHub, the harness
+renders a JSON file with the same script and never contacts GitHub.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
+
+from adapters.openai_review_loader import load_backlog
 
 # Pathspec exclusions — must match the workflow's `git diff --unified=5 ...`
 # line exactly (real-data assets + notebook outputs kept out of the body; they
@@ -61,6 +67,15 @@ DEFAULT_EXTRACTOR_RELPATH = os.path.join("tools", "notebook_md_extract.py")
 # assembly (and silently degrade old cases that predate the extractor).
 _HARNESS_REPO_ROOT = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+)
+
+# The workflow's "Fetch backlog issues" step: where the full text goes in the
+# checkout, and the repository whose issue numbers count.
+BACKLOG_FULL_RELPATH = ".github/codex/backlog_issues.md"
+BACKLOG_REPO = "igerber/diff-diff"
+# The issue list of every case that does not name its own.
+DEFAULT_BACKLOG_FILE = os.path.join(
+    _HARNESS_REPO_ROOT, "tools", "reviewer-eval", "corpus", "backlog_issues.json"
 )
 
 # Workflow caps ("Build review prompt" step). Module-level so tests can
@@ -109,6 +124,7 @@ def assemble_prompt(
     is_rerun: bool = False,
     prev_review: str = "",
     notebook_prose_block: str = "",
+    backlog_block: str = "",
 ) -> str:
     """Assemble the full prompt, mirroring the workflow's heredoc block.
 
@@ -151,6 +167,8 @@ def assemble_prompt(
         ]
 
     parts += [
+        "",
+        backlog_block.rstrip("\n"),
         "",
         "Changed files:",
         name_status.rstrip("\n"),
@@ -310,6 +328,34 @@ def build_notebook_prose_block(
     )
 
 
+def build_backlog_block(
+    worktree_dir: str, base_sha: str, head_sha: str, closing_text: str, backlog_file: str | None
+) -> str:
+    """The prompt block of the workflow's "Fetch backlog issues" step, from a frozen list.
+
+    ``backlog_file`` holds ``{"fetched": <time>, "issues": [{number, title, labels, body}]}``;
+    ``None`` is a failed fetch. Writes the full text into the case checkout, as CI does.
+    """
+    backlog = load_backlog(_HARNESS_REPO_ROOT)
+    if backlog_file is None:
+        block = full = backlog.render_unavailable("gh api failed: HTTP 503")
+    else:
+        with open(backlog_file, encoding="utf-8") as fh:
+            frozen = json.load(fh)
+        messages = _git(worktree_dir, ["log", "--format=%B", f"{base_sha}..{head_sha}"])
+        closed = backlog.closing_numbers(f"{closing_text}\n{messages}", BACKLOG_REPO)
+        block, full = backlog.render(
+            frozen["issues"], closed, frozen["fetched"], BACKLOG_FULL_RELPATH
+        )
+    path = os.path.join(worktree_dir, BACKLOG_FULL_RELPATH)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    if os.path.lexists(path):  # never write to or through a file of the case, as in CI
+        os.remove(path)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(full)
+    return block
+
+
 def build_ci_prompt(
     worktree_dir: str,
     base_sha: str,
@@ -320,6 +366,7 @@ def build_ci_prompt(
     is_rerun: bool = False,
     prev_review: str = "",
     extractor_path: str | None = None,
+    backlog_file: str | None = DEFAULT_BACKLOG_FILE,
 ) -> str:
     """Build the full CI-faithful prompt for a materialized case.
 
@@ -330,7 +377,7 @@ def build_ci_prompt(
     The extractor defaults to the HARNESS repo's copy (documented divergence
     from CI's base-SHA staging) — NEVER the case worktree's, which is
     case-controlled content; ``extractor_path`` exists only for explicit
-    injection in tests.
+    injection in tests. ``backlog_file``: see ``build_backlog_block``.
     """
     name_status = git_name_status(worktree_dir, base_sha, head_sha)
     unified = git_unified_diff(worktree_dir, base_sha, head_sha)
@@ -347,6 +394,9 @@ def build_ci_prompt(
     # them — the diff body would exclude the notebook while no prose block
     # was ever built (CI's -z path handles those names).
     prose_block = build_notebook_prose_block(worktree_dir, base_sha, head_sha, extractor_path)
+    backlog_block = build_backlog_block(
+        worktree_dir, base_sha, head_sha, f"{pr_title}\n{pr_body}", backlog_file
+    )
     return assemble_prompt(
         base_prompt=base_prompt,
         name_status=name_status,
@@ -356,6 +406,7 @@ def build_ci_prompt(
         is_rerun=is_rerun,
         prev_review=prev_review,
         notebook_prose_block=prose_block,
+        backlog_block=backlog_block,
     )
 
 
@@ -363,10 +414,13 @@ __all__ = [
     "DIFF_EXCLUDES",
     "DEFAULT_PROMPT_RELPATH",
     "DEFAULT_EXTRACTOR_RELPATH",
+    "BACKLOG_FULL_RELPATH",
+    "DEFAULT_BACKLOG_FILE",
     "NB_MAX_OUTPUT_CHARS",
     "NB_MAX_TOTAL_CHARS",
     "NB_AGGREGATE_CAP",
     "git_changed_tutorial_notebooks",
+    "build_backlog_block",
     "build_notebook_prose_block",
     "sanitize_close_tag",
     "assemble_prompt",

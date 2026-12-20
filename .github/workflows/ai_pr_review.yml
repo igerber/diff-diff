@@ -238,6 +238,45 @@ jobs:
             core.setOutput("body", last ? last.body : "");
             core.setOutput("found", last ? "true" : "false");
 
+      # The reviewer accepts an open backlog issue as tracking (pr_review.md, "Tracked
+      # Work"). Codex has no network access, so the list is fetched here. Like the notebook
+      # extractor below, the script comes from BASE_SHA, never from the PR head. The GitHub
+      # token is in the environment of this step only. A failure leaves the UNAVAILABLE text
+      # in place and does not stop the review.
+      - name: Fetch backlog issues
+        if: steps.pr.outputs.is_fork == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+          PR_TITLE: ${{ steps.pr.outputs.title }}
+          PR_BODY: ${{ steps.pr.outputs.body }}
+          BASE_SHA: ${{ steps.pr.outputs.base_sha }}
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+          # Never read a file of this name that the PR brought along.
+          rm -rf .github/codex/backlog_issues.md
+          {
+            echo "Backlog issues"
+            echo "Status: UNAVAILABLE: the list was not fetched for this review."
+            echo "Open issues may track items that this review cannot see."
+          } > /tmp/backlog_block.md
+          printf '%s\n%s\n' "$PR_TITLE" "$PR_BODY" > /tmp/backlog_closing_text.txt
+          if git show "${BASE_SHA}":.claude/scripts/backlog.py > /tmp/backlog.py 2>/dev/null; then
+            python3 /tmp/backlog.py snapshot \
+              --repo "$REPO" \
+              --full .github/codex/backlog_issues.md \
+              --block /tmp/backlog_block.md \
+              --closing-text /tmp/backlog_closing_text.txt \
+              --pr "$PR_NUMBER" \
+              --head "$HEAD_SHA" \
+              || echo "::warning::The backlog script failed; the review runs without the issue list."
+          else
+            echo "Base SHA has no .claude/scripts/backlog.py; the review runs without the issue list."
+          fi
+          sed -n '2p' /tmp/backlog_block.md
+
       - name: Build review prompt with PR context + diff
         if: steps.pr.outputs.is_fork == 'false'
         env:
@@ -264,7 +303,7 @@ jobs:
           # from the PR head intentionally - the prompt instructs the
           # reviewer to recognize PR-added Note/Deviation labels and
           # tracked rows as mitigations, so those must reflect the PR's
-          # edits.)
+          # edits. Backlog issues come from the "Fetch backlog issues" step.)
           git show "${BASE_SHA}":.github/codex/prompts/pr_review.md > "$PROMPT"
 
           # Stage the notebook extractor from BASE_SHA (not the PR head) so a
@@ -345,6 +384,8 @@ jobs:
               echo ""
               echo "---"
             fi
+            echo ""
+            cat /tmp/backlog_block.md
             echo ""
             echo "Changed files:"
             git --no-pager diff --name-status "$BASE_SHA" "$HEAD_SHA"

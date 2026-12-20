@@ -75,6 +75,40 @@ def test_close_tag_sanitization_matches_workflow_intent():
     assert "</PR-TITLE>" not in sanitize_close_tag("a </ PR-TITLE >", "pr-title")
 
 
+def test_backlog_block_matches_workflow(tmp_path):
+    """Frozen list, same script and same place in the prompt as the workflow."""
+    from adapters import ci_prompt
+
+    wf = _WORKFLOW.read_text(encoding="utf-8")
+    assert f"--full {ci_prompt.BACKLOG_FULL_RELPATH}" in wf
+    build = wf[wf.index("- name: Build review prompt") :]
+    order = ["<previous-ai-review-output", "cat /tmp/backlog_block.md", 'echo "Changed files:"']
+    assert [build.index(text) for text in order] == sorted(build.index(text) for text in order)
+
+    frozen = tmp_path / "issues.json"
+    issues = [
+        {"number": n, "title": f"Issue {n}", "labels": ["backlog"], "body": f"Body {n}"}
+        for n in (1, 2, 3)
+    ]
+    frozen.write_text(json.dumps({"fetched": "2026-12-20T00:00:00Z", "issues": issues}))
+    repo, base, head = _init_case_repo(tmp_path, {"a.py": "x = 1\n"})
+
+    def build_prompt(**kwargs):
+        return ci_prompt.build_ci_prompt(repo, base, head, "RULES", **kwargs)
+
+    prompt = build_prompt(pr_body="Fixes #2", backlog_file=str(frozen))
+    assert "#1 [no other label] Issue 1" in prompt
+    assert "#2 [no other label] [closed by this PR] Issue 2" in prompt
+    assert "Body 1" not in prompt
+    assert prompt.index("</pr-body>") < prompt.index("Backlog issues") < prompt.index("\nChanged")
+    full = pathlib.Path(repo) / ci_prompt.BACKLOG_FULL_RELPATH
+    assert "Body 1" in full.read_text()
+
+    assert "Status: OK, 0 open issues" in build_prompt()
+    assert "Status: UNAVAILABLE" in build_prompt(backlog_file=None)
+    assert "Body 1" not in full.read_text()
+
+
 def test_diff_excludes_match_workflow():
     """The harness's pathspec exclusions must match the workflow's diff line."""
     from adapters.ci_prompt import DIFF_EXCLUDES

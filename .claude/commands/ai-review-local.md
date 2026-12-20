@@ -224,6 +224,23 @@ git diff --name-status "${comparison_ref}...${head_sha}" > "$review_dir/files.tx
 branch_name=$(git branch --show-current)
 ```
 
+Fetch the open backlog issues, which the reviewer accepts as tracking next to `TODO.md` rows. The
+script never fails the review: without a list it writes `UNAVAILABLE`, and the prompt says what that
+means. Closing keywords (`Fixes #12`) are read from the branch's commits and from the open PR, if any:
+an issue that this change closes does not track what the change leaves open. If either cannot be
+read, the missing text file makes the list `UNAVAILABLE`. Run this in the same Bash call as the block above;
+it uses its variables.
+```bash
+review_dir="$(git rev-parse --git-path ai-review)"
+backlog_repo=$(gh repo view "$(git remote get-url "$base_remote")" --json nameWithOwner --jq .nameWithOwner 2>/dev/null || true)
+git log --format=%B "${comparison_ref}..$(cat "$review_dir/head.txt")" > "$review_dir/closing-text.txt" \
+    && gh pr list --repo "$backlog_repo" --head "$branch_name" --state open --json title,body --jq '.[] | .title, .body' \
+    >> "$review_dir/closing-text.txt" || rm -f "$review_dir/closing-text.txt"
+python3 .claude/scripts/backlog.py snapshot --repo "$backlog_repo" \
+    --full .claude/reviews/backlog-issues.md --block "$review_dir/backlog-block.md" \
+    --closing-text "$review_dir/closing-text.txt"
+```
+
 If the diff is empty, report:
 ```
 No committed changes vs ${comparison_ref} to review.
@@ -330,6 +347,7 @@ python3 .claude/scripts/openai_review.py \
     --registry docs/methodology/REGISTRY.md \
     --diff "$review_dir/diff.patch" \
     --changed-files "$review_dir/files.txt" \
+    --backlog-block "$review_dir/backlog-block.md" \
     --output .claude/reviews/local-review-latest.md \
     --branch-info "$branch_name" \
     --repo-root "$(pwd)" \
@@ -411,7 +429,9 @@ either fixed in this change (caused, worsened, relied on, taught or pinned by it
 ruled non-blocking (input the contract does not guarantee, a small discrepancy that
 needs a constructed input, or pre-existing) and tracked. Findings under the
 "Pre-existing defects" heading keep their severity but start out in the non-blocking
-group. Each is still verified first; one that is confirmed needs its `TODO.md` row.
+group. Each is still verified first; one that is confirmed needs its `TODO.md` row or backlog issue.
+For a finding marked "tracking not checked", look the item up in `TODO.md`, `DEFERRED.md` and the open
+issues labeled `backlog`, and check that this change does not close the issue.
 
 Note: The script handles writing `review-state.json` automatically (finding tracking
 across rounds). The skill does NOT need to write JSON — just pass `--review-state`
@@ -450,10 +470,10 @@ round.** Read them from the review text (the section under its "Pre-existing def
 heading, however that heading is written). For each one, verify it first, as for any
 P0/P1 finding:
 - It does not reproduce: close it with the evidence in this round's summary. No
-  `TODO.md` row.
+  row or issue.
 - It is confirmed and the change does not cause, worsen or rely on it: confirm that its
-  `TODO.md` row exists, or add the row when there is none (Priority `High` for a wrong
-  result, or a supported fit that fails, on ordinary data).
+  `TODO.md` row or backlog issue exists, or add the row when there is none (Priority
+  `High` for a wrong result, or a supported fit that fails, on ordinary data).
 - It is confirmed and the change does cause, worsen or rely on it: it is a main finding
   whatever heading it sits under, and is fixed in this change.
 
@@ -463,7 +483,7 @@ submits: a later review may not repeat the finding.
 **Before any option that submits** (the clean-review menu included), list every P0/P1
 finding in `review-state.json`, from every round and whatever its status, and state the
 ruling for each: fixed in this change (say which change fixed it), non-blocking and
-tracked (name the `TODO.md` row), or did not reproduce (the evidence). A finding with
+tracked (name the `TODO.md` row or the issue), or did not reproduce (the evidence). A finding with
 no ruling yet gets one now. Do not offer submission while a P0/P1 finding lacks a
 ruling or a fix it requires is not in.
 
@@ -621,8 +641,8 @@ runs `--force-fresh` or when a rebase invalidates the tracked commit.
 - **Data transmission**: In non-dry-run mode:
   - **api backend**: this skill transmits the unified diff, changed-file
     metadata, full source file contents (in standard/deep mode), import-context
-    files (in deep mode), selected methodology registry text, and prior review
-    context (if present) to OpenAI via the Responses API.
+    files (in deep mode), selected methodology registry text, the titles of open
+    backlog issues, and prior review context (if present) to OpenAI via the Responses API.
   - **codex backend**: the compiled prompt (criteria + diff + previous review)
     is piped to `codex exec`'s stdin, and Codex itself reads additional repo
     files agentically (read-only sandbox) and talks to OpenAI iteratively. A

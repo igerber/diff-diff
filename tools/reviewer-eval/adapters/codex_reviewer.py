@@ -315,6 +315,16 @@ class CodexReviewer:
             return "backend-contract-unavailable"
         return hashlib.sha256(src.encode("utf-8")).hexdigest()[:16]
 
+    @staticmethod
+    def _backlog_file(case) -> Optional[str]:
+        """The case's frozen issue list. ``None`` is a failed fetch."""
+        name = case.fixture.get("backlog_issues")
+        if name is None:
+            return ci_prompt.DEFAULT_BACKLOG_FILE
+        if name == "unavailable":
+            return None
+        return worktree._resolve_patch_path(case.id, case.fixture.get("_case_dir", ""), name)
+
     def case_tag(self, case) -> str:
         """Content fingerprint of the WHOLE case, folded into the run key so ANY
         edit invalidates the cached run AND its stored snapshot.
@@ -327,8 +337,10 @@ class CodexReviewer:
         must also bust the cache, or the bundle would grade against stale truth.
 
         Cheap (no worktree materialization): hashes the full case payload minus the
-        machine-local ``_case_dir`` plus the patch bytes. Fail-loud: a declared-but-
-        missing patch raises (that drift must surface).
+        machine-local ``_case_dir`` plus the patch bytes and the frozen issue list
+        (the prompt shows only titles, so a changed issue body would not change
+        ``prompt_sha_for``). Fail-loud: a declared-but-missing file raises (that
+        drift must surface).
         """
         payload = to_jsonable(case)
         fixture = payload.get("fixture") if isinstance(payload.get("fixture"), dict) else {}
@@ -342,6 +354,10 @@ class CodexReviewer:
             # path would reject. Fail-loud on a bad/missing patch (drift must surface).
             patch_path = worktree._resolve_patch_path(case.id, case_dir, patch)
             with open(patch_path, "rb") as fh:
+                h.update(fh.read())
+        backlog_file = self._backlog_file(case)
+        if backlog_file:
+            with open(backlog_file, "rb") as fh:
                 h.update(fh.read())
         return h.hexdigest()[:16]
 
@@ -377,6 +393,7 @@ class CodexReviewer:
                 pr_body=pr.get("body", ""),
                 is_rerun=bool(prev_review),
                 prev_review=prev_review,
+                backlog_file=self._backlog_file(case),
             )
         except BaseException:  # noqa: BLE001 - clean up before re-raising
             # Prompt-build can fail AFTER materialize (e.g. an unreadable notebook

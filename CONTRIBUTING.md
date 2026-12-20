@@ -409,23 +409,29 @@ The AI reviewer's overall verdict is not the gate. Every P0 and P1 finding gets 
    not reproduce is closed with the evidence.
 2. **Tracked and loud:** a P1 does not block, whether the PR causes it or it is
    pre-existing, when the affected path warns or raises and a `TODO.md` row with
-   Priority `High` names the location and the condition. The message names the condition
-   and says the result may be wrong or is not computed; it fires on the affected inputs;
-   a test asserts it. That test runs in the default CI suite (not marked `slow`, not
-   skipped), and the ruling checks that it passed on the PR head. Never for a
-   P0, data corruption or a security issue; adding the warning or error and the row is
-   often the cheapest fix of a P1.
+   Priority `High`, or an open backlog issue with the label `priority: high`, names the
+   location and the condition. The message names the condition and says the result may be
+   wrong or is not computed; it fires on the affected inputs; a test asserts it. That test
+   runs in the default CI suite (not marked `slow`, not skipped), and the ruling checks
+   that it passed on the PR head. Never for a P0, data corruption or a security issue;
+   adding the warning or error and the tracking is often the cheapest fix of a P1.
 3. **Otherwise, caused, worsened, relied on, taught or pinned by the PR:** fixed in the
    PR. This rule comes before 4 and 5. It covers a PR that turns an error into a silent
    wrong answer, adds support for an input and gets it wrong, or documents something as
    handled that is not, whatever the input contract says about that input.
 4. **Otherwise, input the contract refuses, leaves out or does not name, or a small
    discrepancy that needs a constructed input:** does not block. Fixed if cheap,
-   otherwise a `TODO.md` row.
+   otherwise a `TODO.md` row or a backlog issue.
 5. **Otherwise, pre-existing** (reproduces on main; the PR does not touch it): does not
-   block. It gets a `TODO.md` row before the merge, Priority `High` when it is a wrong
-   result, or a supported fit that fails, on ordinary data.
+   block. It gets a `TODO.md` row or a backlog issue before the merge, with High priority
+   when it is a wrong result, or a supported fit that fails, on ordinary data.
 6. **Unclear which applies:** the maintainer decides.
+
+A backlog issue is an open issue with the label `backlog` that the maintainer wrote. It must
+exist before the push whose review relies on it, and the same PR must not close it
+(`Fixes #12`): what that PR leaves undone needs its own issue. When a review marks a finding
+"tracking not checked", it could not see the issue list, or not all of an issue. The ruling
+then looks the item up directly.
 
 A PR is ready when every P0/P1 finding has a ruling and none under 3 is open. How the
 reviewer grades a diff is in `.github/codex/prompts/pr_review.md`; which input the
