@@ -497,7 +497,7 @@ ImputationDiD(
     horizon_max: int | None = None,              # Max event-study horizon
     aux_partition: str = "cohort_horizon",        # "cohort_horizon", "cohort", or "horizon"
     pretrends: bool = False,                     # Include pre-treatment horizons in event study
-    leave_one_out: bool = False,                 # BJS 2024 App. A.9 leave-one-out finite-sample variance (larger, less-downward-biased SE)
+    leave_one_out: bool = False,                 # BJS 2024 App. A.9 leave-one-out finite-sample variance (usually a larger, less-downward-biased SE)
     df_convention: str = "cluster",              # Pretrends lead-regression per-lead t/p/CI only: "cluster" (G-1; default), "residual", "normal" (z); BJS overall/post inference + Wald F knob-independent; the default changed in 4.0 from "residual"
 )
 ```

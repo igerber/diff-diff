@@ -30,7 +30,10 @@ from scipy.sparse.linalg import factorized as sparse_factorized
 from diff_diff._treated_support import EventSupport, support_from_rows
 from diff_diff.linalg import _rank_guarded_inv, solve_ols
 from diff_diff.utils import (
+    _identified_fe_levels,
     _iterative_fe_solve,
+    _linked_through_untreated,
+    _warn_replicates_lost_cells,
     demean_by_groups,
     pre_demean_norms,
     safe_inference,
@@ -216,8 +219,11 @@ class _TwoStageAggregationMixin:
         """
         df_0 = df.loc[omega_0_mask]
         w_0 = weights[omega_0_mask.values] if weights is not None else None
+        # With no positive weight on Omega_0 there is no regression to run and no
+        # effect to impute, so report it as without covariates (rank condition).
+        no_support = w_0 is not None and not np.any(w_0 > 0)
 
-        if covariates is None or len(covariates) == 0:
+        if covariates is None or len(covariates) == 0 or no_support:
             y = df_0[outcome].values.copy()
             unit_fe, time_fe = self._iterative_fe(
                 y, df_0[unit].values, df_0[time].values, df_0.index, weights=w_0
@@ -290,11 +296,17 @@ class _TwoStageAggregationMixin:
         time_fe: Dict[Any, float],
         grand_mean: float,
         delta_hat: Optional[np.ndarray],
+        *,
+        linked: np.ndarray,
     ) -> np.ndarray:
         """
-        Compute residualized outcome y_tilde for ALL observations.
+        Compute the residualized outcome y_tilde, one entry per row of ``df``.
 
         y_tilde_i = y_i - mu_hat_i - eta_hat_t [- X_i @ delta_hat]
+
+        ``linked`` (one entry per row of ``df``, from
+        ``_linked_through_untreated``) marks the rows whose unit and period the
+        untreated rows link. The others have no identified residual: NaN.
         """
         alpha_i = df[unit].map(unit_fe).values
         beta_t = df[time].map(time_fe).values
@@ -309,18 +321,19 @@ class _TwoStageAggregationMixin:
             y_hat = y_hat + np.dot(df[covariates].values, delta_hat)
 
         y_tilde = df[outcome].values - y_hat
-        return y_tilde
+        return np.where(linked, y_tilde, np.nan)
 
     @staticmethod
     def _mask_nan_ytilde(y_tilde, warn: bool = True):
         """Mask non-finite y_tilde values and warn if any found.
 
         Returns the boolean mask of non-finite values. Modifies y_tilde in-place
-        (sets NaN values to 0.0). ``warn=False`` suppresses the UserWarning -
-        used ONLY by the replicate-refit closures, where zero-weight replicate
-        designs (JK1/BRR) make NaN FE for zeroed-out PSUs expected mechanics
-        (the main-fit warning still fires once; per-replicate repeats would
-        emit up to ~3x n_replicates copies of the same message).
+        (sets NaN values to 0.0). ``warn=False`` suppresses the UserWarning:
+        under ``rank_deficient_action="silent"``, and in the replicate-refit
+        closures, where zero-weight replicate designs (JK1/BRR) make NaN FE for
+        zeroed-out PSUs expected mechanics (the main-fit warning still fires
+        once; per-replicate repeats would emit up to ~3x n_replicates copies of
+        the same message).
         """
         nan_mask = ~np.isfinite(y_tilde)
         if nan_mask.any():
@@ -364,7 +377,8 @@ class _TwoStageAggregationMixin:
         Returns (att, se).
         """
         y_tilde = df["_y_tilde"].values.copy()
-        nan_mask = self._mask_nan_ytilde(y_tilde, warn=warn_nan)
+        silent = self.rank_deficient_action == "silent" or not warn_nan
+        nan_mask = self._mask_nan_ytilde(y_tilde, warn=not silent)
 
         D = omega_1_mask.values.astype(float)
         # Zero out treatment indicator for NaN y_tilde obs (don't count in ATT)
@@ -384,6 +398,7 @@ class _TwoStageAggregationMixin:
             return_vcov=False,
             weights=survey_weights,
             weight_type=survey_weight_type,
+            rank_deficient_action="silent" if silent else "warn",
         )
         att = float(coef[0])
 
@@ -407,6 +422,7 @@ class _TwoStageAggregationMixin:
                 resolved_survey=resolved_survey,
                 score_pad_mask=score_pad_mask,
                 cluster_ids_full=cluster_ids_full,
+                warn_rank=not silent,
             )
         except _LSMRUnconvergedError:
             V = np.full((X_2.shape[1], X_2.shape[1]), np.nan)
@@ -459,7 +475,8 @@ class _TwoStageAggregationMixin:
         regression.
         """
         y_tilde = df["_y_tilde"].values.copy()
-        nan_mask = self._mask_nan_ytilde(y_tilde, warn=warn_nan)
+        silent = self.rank_deficient_action == "silent" or not warn_nan
+        nan_mask = self._mask_nan_ytilde(y_tilde, warn=not silent)
         rel_times = df["_rel_time"].values
         n = len(df)
 
@@ -591,38 +608,44 @@ class _TwoStageAggregationMixin:
                 if h_int in horizon_to_col:
                     X_2[i, horizon_to_col[h_int]] = 1.0
 
-        # Stage 2 OLS
-        coef, residuals, _ = solve_ols(
-            X_2,
-            y_tilde,
-            return_vcov=False,
-            weights=survey_weights,
-            weight_type=survey_weight_type,
-        )
-
-        # GMM variance for full coefficient vector
-        # An uncertified LSMR Stage-1 fallback solve fails closed:
-        # NaN vcov -> NaN SE/t/p/CI (the helper already warned).
-        try:
-            V = self._compute_gmm_variance(
-                df=df,
-                unit=unit,
-                time=time,
-                covariates=covariates,
-                omega_0_mask=omega_0_mask,
-                unit_fe=unit_fe,
-                time_fe=time_fe,
-                delta_hat=delta_hat,
-                kept_cov_mask=kept_cov_mask,
-                X_2=X_2,
-                cluster_ids=df[cluster_var].values,
-                survey_weights=survey_weights,
-                resolved_survey=resolved_survey,
-                score_pad_mask=score_pad_mask,
-                cluster_ids_full=cluster_ids_full,
+        # Stage 2 OLS and GMM variance; with no imputed outcome, every row is NaN
+        if not X_2.any():
+            coef, V = np.full(k, np.nan), np.full((k, k), np.nan)
+        else:
+            # Stage 2 OLS
+            coef, residuals, _ = solve_ols(
+                X_2,
+                y_tilde,
+                return_vcov=False,
+                weights=survey_weights,
+                weight_type=survey_weight_type,
+                rank_deficient_action="silent" if silent else "warn",
             )
-        except _LSMRUnconvergedError:
-            V = np.full((X_2.shape[1], X_2.shape[1]), np.nan)
+
+            # GMM variance for full coefficient vector
+            # An uncertified LSMR Stage-1 fallback solve fails closed:
+            # NaN vcov -> NaN SE/t/p/CI (the helper already warned).
+            try:
+                V = self._compute_gmm_variance(
+                    df=df,
+                    unit=unit,
+                    time=time,
+                    covariates=covariates,
+                    omega_0_mask=omega_0_mask,
+                    unit_fe=unit_fe,
+                    time_fe=time_fe,
+                    delta_hat=delta_hat,
+                    kept_cov_mask=kept_cov_mask,
+                    X_2=X_2,
+                    cluster_ids=df[cluster_var].values,
+                    survey_weights=survey_weights,
+                    resolved_survey=resolved_survey,
+                    score_pad_mask=score_pad_mask,
+                    cluster_ids_full=cluster_ids_full,
+                    warn_rank=not silent,
+                )
+            except _LSMRUnconvergedError:
+                V = np.full((X_2.shape[1], X_2.shape[1]), np.nan)
 
         # Build results dict
         event_study_effects: Dict[int, Dict[str, Any]] = {}
@@ -721,7 +744,8 @@ class _TwoStageAggregationMixin:
     ) -> Dict[Any, Dict[str, Any]]:
         """Group (cohort) Stage 2: OLS of y_tilde on cohort dummies."""
         y_tilde = df["_y_tilde"].values.copy()
-        nan_mask = self._mask_nan_ytilde(y_tilde, warn=warn_nan)
+        silent = self.rank_deficient_action == "silent" or not warn_nan
+        nan_mask = self._mask_nan_ytilde(y_tilde, warn=not silent)
         n = len(df)
 
         # Build Stage 2 design: one column per cohort (no intercept)
@@ -737,38 +761,44 @@ class _TwoStageAggregationMixin:
                 if g in group_to_col:
                     X_2[i, group_to_col[g]] = 1.0
 
-        # Stage 2 OLS
-        coef, residuals, _ = solve_ols(
-            X_2,
-            y_tilde,
-            return_vcov=False,
-            weights=survey_weights,
-            weight_type=survey_weight_type,
-        )
-
-        # GMM variance
-        # An uncertified LSMR Stage-1 fallback solve fails closed:
-        # NaN vcov -> NaN SE/t/p/CI (the helper already warned).
-        try:
-            V = self._compute_gmm_variance(
-                df=df,
-                unit=unit,
-                time=time,
-                covariates=covariates,
-                omega_0_mask=omega_0_mask,
-                unit_fe=unit_fe,
-                time_fe=time_fe,
-                delta_hat=delta_hat,
-                kept_cov_mask=kept_cov_mask,
-                X_2=X_2,
-                cluster_ids=df[cluster_var].values,
-                survey_weights=survey_weights,
-                resolved_survey=resolved_survey,
-                score_pad_mask=score_pad_mask,
-                cluster_ids_full=cluster_ids_full,
+        # Stage 2 OLS and GMM variance; with no imputed outcome, every row is NaN
+        if not X_2.any():
+            coef, V = np.full(k, np.nan), np.full((k, k), np.nan)
+        else:
+            # Stage 2 OLS
+            coef, residuals, _ = solve_ols(
+                X_2,
+                y_tilde,
+                return_vcov=False,
+                weights=survey_weights,
+                weight_type=survey_weight_type,
+                rank_deficient_action="silent" if silent else "warn",
             )
-        except _LSMRUnconvergedError:
-            V = np.full((X_2.shape[1], X_2.shape[1]), np.nan)
+
+            # GMM variance
+            # An uncertified LSMR Stage-1 fallback solve fails closed:
+            # NaN vcov -> NaN SE/t/p/CI (the helper already warned).
+            try:
+                V = self._compute_gmm_variance(
+                    df=df,
+                    unit=unit,
+                    time=time,
+                    covariates=covariates,
+                    omega_0_mask=omega_0_mask,
+                    unit_fe=unit_fe,
+                    time_fe=time_fe,
+                    delta_hat=delta_hat,
+                    kept_cov_mask=kept_cov_mask,
+                    X_2=X_2,
+                    cluster_ids=df[cluster_var].values,
+                    survey_weights=survey_weights,
+                    resolved_survey=resolved_survey,
+                    score_pad_mask=score_pad_mask,
+                    cluster_ids_full=cluster_ids_full,
+                    warn_rank=not silent,
+                )
+            except _LSMRUnconvergedError:
+                V = np.full((X_2.shape[1], X_2.shape[1]), np.nan)
 
         group_effects: Dict[Any, Dict[str, Any]] = {}
         for g in treatment_groups:
@@ -850,6 +880,7 @@ class _TwoStageAggregationMixin:
         resolved_survey=None,
         score_pad_mask: Optional[np.ndarray] = None,
         cluster_ids_full: Optional[np.ndarray] = None,
+        warn_rank: bool = True,
     ) -> np.ndarray:
         """
         Compute GMM sandwich variance (Butts & Gardner 2022).
@@ -912,6 +943,8 @@ class _TwoStageAggregationMixin:
             strata/FPC `obs_idx` lookups against the full-domain
             `resolved_survey.strata` / `.fpc` arrays. None (default) → no
             padding, exact pre-PR behavior.
+        warn_rank : bool
+            Warn when the Stage-2 design is singular or rank-deficient.
 
         Returns
         -------
@@ -928,7 +961,7 @@ class _TwoStageAggregationMixin:
 
         # Build sparse FE design matrices X_1 (all obs) and X_10 (untreated only)
         X_1_sparse, X_10_sparse, unit_to_idx, time_to_idx = self._build_fe_design(
-            df, unit, time, cov_list, omega_0_mask
+            df, unit, time, cov_list, omega_0_mask, survey_weights
         )
 
         p = X_1_sparse.shape[1]
@@ -1020,6 +1053,7 @@ class _TwoStageAggregationMixin:
             y_tilde,
             X_2,
             survey_weights,
+            warn_singular=warn_rank,
         )
 
         # 2. Per-cluster Stage 1 scores: c_g = sum_{i in g} w_i * x_{10i} * eps_{10i}
@@ -1202,7 +1236,7 @@ class _TwoStageAggregationMixin:
         # exactly-singular matrix. X_2 is the Stage-2 indicator design (not user
         # covariates), so the diagnostic guidance points at that layer.
         bread, n_dropped, _, dropped = _rank_guarded_inv(XtWX_2, return_dropped=True)
-        if n_dropped:
+        if n_dropped and warn_rank:
             warnings.warn(
                 "Rank-deficient second-stage design matrix X_2'WX_2 in "
                 "TwoStageDiD TSL variance; rank-reducing to a finite SE on the "
@@ -1232,6 +1266,7 @@ class _TwoStageAggregationMixin:
         time: str,
         covariates: Optional[List[str]],
         omega_0_mask: pd.Series,
+        weights: Optional[np.ndarray] = None,
     ) -> Tuple[sparse.csr_matrix, sparse.csr_matrix, Dict[Any, int], Dict[Any, int]]:
         """
         Build sparse FE design matrices X_1 (all obs) and X_10 (untreated rows only).
@@ -1243,6 +1278,13 @@ class _TwoStageAggregationMixin:
         FE span, which biased the GMM-sandwich residuals when re-solved exactly. With
         the intercept this is the standard full-rank two-way FE (matches fixest / R
         ``did2s``).
+
+        Columns that the untreated rows with positive ``weights`` do not identify are
+        then left out: units and periods with no such row, and the first period of each
+        further connected component. The intercept is unit_0's level, so it goes with
+        unit_0. The normal matrix therefore has full rank in its fixed-effect part;
+        linked rows keep the same fitted value. The two index dicts number all levels
+        and do not locate a column.
 
         X_10 is identical to X_1 except that rows for treated observations are zeroed out.
 
@@ -1315,6 +1357,18 @@ class _TwoStageAggregationMixin:
         X_1 = _build_rows(mask=None)
         X_10 = _build_rows(mask=omega_0)
 
+        edge = omega_0 if weights is None else omega_0 & (weights > 0)
+        keep_units, keep_times = _identified_fe_levels(
+            pd.Index(all_units).get_indexer(unit_vals[edge]),
+            pd.Index(all_times).get_indexer(time_vals[edge]),
+            n_units,
+            n_times,
+        )
+        keep = np.concatenate([keep_units, keep_times[1:], np.ones(n_cov, dtype=bool)])
+        if not keep.all():
+            X_1 = X_1[:, np.flatnonzero(keep)]
+            X_10 = X_10[:, np.flatnonzero(keep)]
+
         return X_1, X_10, unit_to_idx, time_to_idx
 
     @staticmethod
@@ -1327,6 +1381,7 @@ class _TwoStageAggregationMixin:
         y_tilde: np.ndarray,
         X_2: np.ndarray,
         survey_weights: Optional[np.ndarray],
+        warn_singular: bool = True,
     ) -> Tuple[np.ndarray, np.ndarray]:
         """Exact Stage-1 / Stage-2 residuals for the GMM influence function.
 
@@ -1341,7 +1396,9 @@ class _TwoStageAggregationMixin:
         estimate is only ~1e-7-accurate on unbalanced untreated panels, which
         perturbs the variance ~1% relative to the analytical sandwich; obs whose FE
         are unidentified (rank-deficient / Proposition-5) fall back to the iterative
-        residual ``y_tilde`` so those edge cases are unchanged.
+        residual ``y_tilde`` so those edge cases are unchanged. Zero-weight rows get
+        zero residuals: a zero-weight unit has no FE, and its NaN residual times a zero
+        weight would otherwise erase the Stage-1 score of its whole cluster.
         """
         n = X_1_sparse.shape[0]
         fitted_exact = np.asarray(X_1_sparse @ theta_exact).ravel()
@@ -1365,16 +1422,20 @@ class _TwoStageAggregationMixin:
             delta_2 = np.linalg.solve(XtWX2, XtWy2)
         except np.linalg.LinAlgError:
             # Silent-failure audit convention: warn before the dense fallback.
-            warnings.warn(
-                "TwoStageDiD GMM sandwich: Stage-2 design (X'_2 W X_2) is "
-                "singular; falling back to dense lstsq for the exact-residual "
-                "re-solve. This may indicate collinear treatment/horizon "
-                "indicators and SE estimates may be less reliable.",
-                UserWarning,
-                stacklevel=2,
-            )
+            if warn_singular:
+                warnings.warn(
+                    "TwoStageDiD GMM sandwich: Stage-2 design (X'_2 W X_2) is "
+                    "singular; falling back to dense lstsq for the exact-residual "
+                    "re-solve. This may indicate collinear treatment/horizon "
+                    "indicators and SE estimates may be less reliable.",
+                    UserWarning,
+                    stacklevel=2,
+                )
             delta_2 = np.linalg.lstsq(XtWX2, XtWy2, rcond=None)[0]
         eps_2 = y_tilde_s2 - X_2 @ delta_2
+        if survey_weights is not None:
+            eps_10[survey_weights == 0] = 0.0
+            eps_2[survey_weights == 0] = 0.0
         return eps_10, eps_2
 
     @staticmethod
@@ -1422,12 +1483,13 @@ class _TwoStageAggregationMixin:
         Extracted verbatim from ``fit()``'s replicate block so the post-fit
         ``aggregate()`` path can replay it from the kit payload. The stacked
         layout is ``[overall, es..., grp...]`` built from whichever family
-        dicts are non-None. ``compute_replicate_refit_variance`` validates
-        replicates JOINTLY (all-finite rows), so inference is LEVEL-MATCHED:
-        post-fit ``aggregate('event_study')`` replays ``[overall, ES]`` and
-        ``aggregate('group')`` replays ``[overall, groups]``; a joint
-        ``[overall, ES, groups]`` stack is NOT the equivalence target when
-        a replicate NaNs on exactly one family's targets.
+        dicts are non-None: post-fit ``aggregate('event_study')`` replays
+        ``[overall, ES]`` and ``aggregate('group')`` replays
+        ``[overall, groups]``. A row that some replicate cannot estimate gets
+        a NaN SE and does not affect the other rows
+        (``compute_replicate_refit_variance_by_row``). The df is shared: the
+        smaller of the design df and one less than the fewest replicate
+        estimates behind any row that has an SE.
 
         Overrides ``se``/``t_stat``/``p_value``/``conf_int`` IN PLACE on the
         passed dicts and returns ``(vcov, n_valid, survey_df_final)``. The
@@ -1438,7 +1500,7 @@ class _TwoStageAggregationMixin:
         host). Cost: one full per-replicate two-stage refit pass per call
         (R refits + R frame copies), the same work the fit-time path does.
         """
-        from diff_diff.survey import compute_replicate_refit_variance
+        from diff_diff.survey import compute_replicate_refit_variance_by_row
 
         # Refit with the covariates the full-sample fit kept. One it dropped is
         # already reported; one that only a replicate loses follows
@@ -1446,11 +1508,14 @@ class _TwoStageAggregationMixin:
         if covariates and kept_cov_mask is not None:
             covariates = [c for c, kept in zip(covariates, kept_cov_mask) if kept]
 
-        # Derive keys from actual outputs (excludes filtered/Prop5 horizons)
+        # Derive keys from actual outputs (excludes filtered/Prop5 horizons and the reference)
         _es_effects_ts = event_study_effects or {}
         _grp_effects_ts = group_effects or {}
         _sorted_es_periods_ts = sorted(
-            e for e in _es_effects_ts.keys() if np.isfinite(_es_effects_ts[e]["effect"])
+            e
+            for e in _es_effects_ts.keys()
+            if np.isfinite(_es_effects_ts[e]["effect"])
+            and not _es_effects_ts[e].get("is_reference", False)
         )
         _sorted_groups_ts = sorted(
             g for g in _grp_effects_ts.keys() if np.isfinite(_grp_effects_ts[g]["effect"])
@@ -1463,7 +1528,10 @@ class _TwoStageAggregationMixin:
         _full_est_ts.extend([_es_effects_ts[e]["effect"] for e in _sorted_es_periods_ts])
         _full_est_ts.extend([_grp_effects_ts[g]["effect"] for g in _sorted_groups_ts])
 
-        def _refit_ts(w_r):
+        _unit_vals, _time_vals = df[unit].values, df[time].values
+        _finite_full = omega_1_mask.values & np.isfinite(df["_y_tilde"].values)
+
+        def _refit_ts(w_r, covariates=covariates):
             # Wave E.3 parity (PR #482 SpilloverDiD precedent): the main fit
             # path keeps `resolved_survey` at full-domain length but subsets
             # `survey_weights` for stage-1 / stage-2 OLS arithmetic via
@@ -1496,6 +1564,9 @@ class _TwoStageAggregationMixin:
                 tfe_r,
                 gm_r,
                 delta_r,
+                linked=_linked_through_untreated(
+                    _unit_vals, _time_vals, omega_0_mask.values, w_r_fit
+                ),
             )
             df_tmp = df.copy()
             df_tmp["_y_tilde"] = y_tilde_r
@@ -1574,11 +1645,24 @@ class _TwoStageAggregationMixin:
                 for g in _sorted_groups_ts:
                     results.append(grp_r[g]["effect"] if g in grp_r else np.nan)
 
-            return np.array(results)
+            fewer_obs = np.any(_finite_full & ~np.isfinite(y_tilde_r) & (w_r_fit > 0))
+            return np.array(results), bool(fewer_obs)
 
-        _vcov_rep_ts, _n_valid_rep_ts = compute_replicate_refit_variance(
-            _refit_ts, np.array(_full_est_ts), resolved_survey
+        _vcov_rep_ts, _n_valid_rep_ts, _n_lost_rows, _n_partial = (
+            compute_replicate_refit_variance_by_row(
+                _refit_ts,
+                np.array(_full_est_ts),
+                resolved_survey,
+                support_fn=lambda w_r: _refit_ts(w_r, covariates=None),
+            )
         )
+        if self.rank_deficient_action != "silent":
+            _rows = [
+                "overall ATT",
+                *(f"event time {e}" for e in _sorted_es_periods_ts),
+                *(f"cohort {g}" for g in _sorted_groups_ts),
+            ]
+            _warn_replicates_lost_cells(_n_partial, _rows, _n_lost_rows, resolved_survey)
 
         # Override df if replicates were dropped
         # Replicate-refit path is only reached with a resolved design.

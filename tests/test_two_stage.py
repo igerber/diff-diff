@@ -2,6 +2,7 @@
 Tests for Gardner (2022) Two-Stage DiD estimator.
 """
 
+import itertools
 import warnings
 
 import numpy as np
@@ -1328,6 +1329,47 @@ class TestTwoStageDiDBootstrap:
         assert br.weight_type == "mammen"
         assert br.overall_att_se > 0
         assert np.isfinite(br.overall_att_p_value)
+
+    @pytest.mark.parametrize("survey", [False, True])
+    def test_mammen_intervals_have_the_sign_of_the_influence(self, survey):
+        """Treated changes 0, 0, 0, 4 and control changes 0: the estimate is the mean
+        of the treated changes, with influence (change - 1) / 4 per treated unit.
+        Enumerating the Mammen weights on those gives the 95% interval and p-value."""
+        from diff_diff import SurveyDesign
+
+        rows = [
+            (u, t, 2 if u < 4 else 0, 4.0 * (u == 3 and t == 2), 1.0, u)
+            for u in range(8)
+            for t in (1, 2)
+        ]
+        data = pd.DataFrame(rows, columns=["unit", "time", "first_treat", "y", "w", "psu"])
+        design = SurveyDesign(weights="w", psu="psu") if survey else None
+        res = TwoStageDiD(n_bootstrap=4999, bootstrap_weights="mammen", seed=1).fit(
+            data,
+            outcome="y",
+            unit="unit",
+            time="time",
+            first_treat="first_treat",
+            survey_design=design,
+        )
+
+        root = np.sqrt(5.0)
+        values = np.array([-(root - 1) / 2, (root + 1) / 2])
+        probs = np.array([(root + 1) / (2 * root), (root - 1) / (2 * root)])
+        bits = np.array(list(itertools.product([0, 1], repeat=4)))
+        draws = 1.0 + values[bits] @ (np.array([0.0, 0.0, 0.0, 4.0]) - 1.0) / 4.0
+        prob = probs[bits].prod(axis=1)
+        order = np.argsort(draws)
+        cumulative = np.cumsum(prob[order])
+        ci = [draws[order][np.searchsorted(cumulative, q)] for q in (0.025, 0.975)]
+        p_value = 2 * min(prob[draws <= 0].sum(), prob[draws >= 0].sum())
+
+        assert res.att == pytest.approx(1.0)
+        rows = [res.aggregate(kind).to_dataframe().iloc[-1] for kind in ("event_study", "group")]
+        intervals = [res.conf_int] + [(r["conf_int_lower"], r["conf_int_upper"]) for r in rows]
+        for interval, p in zip(intervals, [res.p_value] + [r["p_value"] for r in rows]):
+            assert interval == pytest.approx(ci, abs=1e-8)
+            assert p == pytest.approx(p_value, abs=0.04)
 
     def test_bootstrap_weights_webb(self, ci_params):
         """Bootstrap with webb weights should produce valid results."""

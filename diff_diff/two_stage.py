@@ -4,7 +4,7 @@ Gardner (2022) Two-Stage Difference-in-Differences Estimator.
 Implements the two-stage DiD estimator from Gardner (2022), "Two-stage
 differences in differences". The method:
 1. Estimates unit + time fixed effects on untreated observations only
-2. Residualizes ALL outcomes using estimated FEs
+2. Residualizes outcomes using estimated FEs
 3. Regresses residualized outcomes on treatment indicators (Stage 2)
 
 Inference uses the GMM sandwich variance estimator from Butts & Gardner
@@ -54,6 +54,8 @@ from diff_diff.two_stage_results import (
 )  # noqa: F401 (re-export)
 from diff_diff.utils import (
     ClusterArg,
+    _linked_through_untreated,
+    _unlinked_cells_message,
     safe_inference,
     validate_anticipation,
     validate_cluster,
@@ -1232,13 +1234,17 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
     This estimator addresses TWFE bias under heterogeneous treatment
     effects by:
     1. Estimating unit + time FEs on untreated observations only
-    2. Residualizing ALL outcomes using estimated FEs
+    2. Residualizing outcomes using estimated FEs
     3. Regressing residualized outcomes on treatment indicators
 
     Point estimates are identical to ImputationDiD (Borusyak et al. 2024).
     The key difference is the variance estimator: TwoStageDiD uses a GMM
     sandwich variance that accounts for first-stage estimation uncertainty,
     while ImputationDiD uses the conservative variance from Theorem 3.
+
+    Effects are averaged over the treated observations whose unit and period
+    are linked through untreated observations; the others are NaN (see
+    ``rank_deficient_action``).
 
     Parameters
     ----------
@@ -1269,6 +1275,14 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
         This includes a covariate that unit and time effects fully explain among
         the untreated observations, such as a fixed unit trait. The estimate is
         then not adjusted for any change in it after treatment.
+
+        It also governs treated observations that cannot be imputed because
+        untreated observations do not link their unit to their period. Their
+        effects are NaN and aggregates average the others; "warn" names them,
+        "error" raises. This check covers the full sample. Units treated by the
+        panel's first period are dropped before it, always with a warning. A
+        replicate-weight refit that loses treated observations never raises; it
+        warns unless the setting is "silent".
     horizon_max : int, optional
         Maximum event-study horizon. If set, event study effects are only
         computed for abs(h) <= horizon_max.
@@ -1683,7 +1697,21 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
         periods_with_fe = set(time_fe.keys())
         periods_missing_fe = set(post_period_ids) - periods_with_fe
 
-        if units_missing_fe or periods_missing_fe:
+        linked = _linked_through_untreated(
+            df[unit].values, df[time].values, omega_0_mask.values, survey_weights
+        )
+        unlinked_treated = omega_1_mask.values & ~linked
+        if survey_weights is not None:
+            unlinked_treated &= survey_weights > 0
+        unlinked_part = _unlinked_cells_message(
+            df[unit].values,
+            df[time].values,
+            unlinked_treated,
+            units_missing_fe,
+            periods_missing_fe,
+        )
+
+        if units_missing_fe or periods_missing_fe or unlinked_part:
             parts = []
             if units_missing_fe:
                 sorted_missing = sorted(units_missing_fe)
@@ -1699,19 +1727,31 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
                     f"untreated units (periods: {sorted_missing[:5]}"
                     f"{'...' if len(periods_missing_fe) > 5 else ''})"
                 )
+            if unlinked_part:
+                parts.append(unlinked_part)
             msg = (
                 "Rank condition violated: "
                 + "; ".join(parts)
-                + ". Affected treatment effects will be NaN."
+                + ". Affected treatment effects will be NaN, and aggregates average "
+                "only the remaining treated observations."
             )
             if self.rank_deficient_action == "error":
                 raise ValueError(msg)
             elif self.rank_deficient_action == "warn":
                 warnings.warn(msg, UserWarning, stacklevel=2)
 
-        # ---- Residualize ALL observations ----
+        # ---- Residualize every linked observation ----
         y_tilde = self._residualize(
-            df, outcome, unit, time, covariates, unit_fe, time_fe, grand_mean, delta_hat
+            df,
+            outcome,
+            unit,
+            time,
+            covariates,
+            unit_fe,
+            time_fe,
+            grand_mean,
+            delta_hat,
+            linked=linked,
         )
         df["_y_tilde"] = y_tilde
 
@@ -1949,6 +1989,7 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
                     original_group=_grp,
                     aggregate=("all" if (_es is not None or _grp is not None) else None),
                     resolved_survey=resolved_survey,
+                    survey_weights=survey_weights,
                 )
 
             _surfaces_present = event_study_effects is not None or group_effects is not None

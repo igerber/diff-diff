@@ -3461,9 +3461,7 @@ def _imputation_survey_panel(seed=5, replicate=False, degenerate=None):
     "undefined" (all but one column all-zero -> n_valid <= 1) |
     "cohort_zero" (replicate rw0 zeroes EVERY row of one cohort -> that
     replicate NaNs the cohort's GROUP target while overall stays finite,
-    so the joint [overall, groups] stack drops a replicate the
-    [overall]-only stack keeps - the deterministic overall-row
-    migration-delta shape).
+    so that row has no SE and every other row keeps all replicates).
     """
     d = _imputation_panel(seed=seed).copy()
     rng = np.random.default_rng(seed)
@@ -3609,6 +3607,37 @@ class TestImputationRemoval:
         assert positional.se == keyword.se
 
 
+def _assert_cohort_zero_rows(fit, panel, design):
+    """Replicate rw0 removes cohort 4. Rows it empties have no SE; the others match
+    the JK1 formula on one weighted fit per replicate."""
+    d, rep_cols = panel(replicate=True, degenerate="cohort_zero")
+    plain = fit(d, survey_design=design(rep_cols))
+    reps = [fit(d.assign(w=d[c]), survey_design=design()) for c in rep_cols]
+    R = len(rep_cols)
+    emptied = 0
+    for level, label in (("simple", "label"), ("event_study", "event_time"), ("group", "label")):
+        table = plain.aggregate(level).to_dataframe().set_index(label)
+        if level == "event_study":
+            table = table[~table["is_reference"].astype(bool)]
+        atts = np.array(
+            [
+                r.aggregate(level).to_dataframe().set_index(label)["att"].reindex(table.index)
+                for r in reps
+            ],
+            dtype=float,
+        )
+        # NaN wherever one replicate has no estimate.
+        by_hand = np.sqrt((R - 1) / R * np.sum((atts - atts.mean(axis=0)) ** 2, axis=0))
+        emptied += np.isnan(by_hand).sum()
+        assert np.isfinite(by_hand).any()
+        np.testing.assert_allclose(table["se"].to_numpy(float), by_hand, rtol=1e-6)
+        estimated = np.isfinite(by_hand)
+        assert (table.loc[estimated, "df"] == plain.survey_metadata.df_survey).all()
+        assert table.loc[~estimated, ["t_stat", "p_value"]].isna().all().all()
+        assert table["att"].notna().all()
+    assert emptied > 0
+
+
 class TestImputationAggregate:
     def test_event_study_matches_oracle(self, imputation_fitted):
         es = imputation_fitted.aggregate("event_study")
@@ -3700,7 +3729,7 @@ class TestImputationAggregate:
         assert _assert_analytic_inference_contract(es, alpha=plain.alpha) > 0
         assert _assert_analytic_inference_contract(plain.aggregate("group"), alpha=plain.alpha) > 0
 
-    @pytest.mark.parametrize("degenerate", [None, "dropped", "undefined", "cohort_zero"])
+    @pytest.mark.parametrize("degenerate", [None, "dropped", "undefined"])
     def test_replicate_arms_level_matched(self, degenerate):
         # LEVEL-MATCHED oracles: aggregate(L) reproduces the pre-removal
         # fit(aggregate=L), not fit(aggregate='all') (the joint replicate
@@ -3740,34 +3769,9 @@ class TestImputationAggregate:
         assert np.all(np.isnan(np.asarray(es.df, dtype=float)))
         assert _im_oracle("replicate_undefined_event_study")["event_study_df"] is None
 
-    def test_replicate_overall_row_migration_delta(self):
-        # The documented migration consequence: the deprecated fit(aggregate=)
-        # coupled the OVERALL row to the joint replicate stack. On the
-        # cohort-zero design (one replicate NaNs one cohort's group target
-        # while overall stays finite) the joint [overall, groups] stack
-        # dropped a replicate the [overall]-only stack keeps -> the plain
-        # fit's se differs from the pre-removal fit(aggregate='group')
-        # se (oracle); post-fit aggregate('group') level-matches the
-        # oracle rows exactly.
-        d, rep_cols = _imputation_survey_panel(replicate=True, degenerate="cohort_zero")
-        sd = _imputation_survey_design(rep_cols)
-        plain = _fit_imputation(d, survey_design=sd)
-        orow = _im_oracle("replicate_cohort_zero_group")
-        assert plain.se != oracle_value(orow["overall"]["se"])
-        _assert_group_matches_oracle(
-            plain.aggregate("group"), orow, **ANALYTIC_TOL, name="imp/delta"
-        )
-        # Healthy design: no replicate-drop coupling, so the two stacks
-        # agree - but NOT bit-identically: the [overall] vs
-        # [overall, groups] layouts route the replicate-variance matmul
-        # through different BLAS kernel shapes (~1 ULP reassociation).
-        # A REAL coupling delta is O(se) itself, far above this band.
-        dh, rep_h = _imputation_survey_panel(replicate=True)
-        healthy = _fit_imputation(dh, survey_design=_imputation_survey_design(rep_h))
-        np.testing.assert_allclose(
-            healthy.se,
-            oracle_value(_im_oracle("replicate_none_group")["overall"]["se"]),
-            rtol=1e-12,
+    def test_replicate_without_a_cohort_costs_only_the_rows_it_empties(self):
+        _assert_cohort_zero_rows(
+            _fit_imputation, _imputation_survey_panel, _imputation_survey_design
         )
 
     def test_pretrends_arm_matches_oracle(self, imputation_panel):
@@ -4220,8 +4224,22 @@ def _ts_oracle(arm):
     return load_oracles()["analytic"]["TwoStageDiD"][arm]
 
 
+def _mirror_intervals(node):
+    """``node`` with every interval reflected around its estimate."""
+    if not isinstance(node, dict):
+        return node
+    out = {key: _mirror_intervals(value) for key, value in node.items()}
+    estimate = out.get("effect", out.get("att"))
+    if None not in (out.get("ci_lo"), out.get("ci_hi"), estimate):
+        center = 2 * estimate
+        out["ci_lo"], out["ci_hi"] = center - out["ci_hi"], center - out["ci_lo"]
+    return out
+
+
 def _ts_boot_oracle(arm):
-    return boot_oracles()["TwoStageDiD"][arm]
+    """The fixture predates the sign correction of the bootstrap scores, which
+    reflects every draw around the estimate and changes nothing else."""
+    return _mirror_intervals(boot_oracles()["TwoStageDiD"][arm])
 
 
 _TS_BOOT_KW = {"n_bootstrap": 19, "seed": 1}
@@ -4443,7 +4461,7 @@ class TestTwoStageAggregate:
         _assert_es_matches_oracle(es_psu, orow_psu, **ANALYTIC_TOL, name="ts/pad-psu")
         _assert_group_matches_oracle(gr_psu, orow_psu, **ANALYTIC_TOL, name="ts/pad-psu")
 
-    @pytest.mark.parametrize("degenerate", [None, "dropped", "undefined", "cohort_zero"])
+    @pytest.mark.parametrize("degenerate", [None, "dropped", "undefined"])
     def test_replicate_arms_level_matched(self, degenerate):
         d, rep_cols = _twostage_survey_panel(replicate=True, degenerate=degenerate)
         sd = _twostage_survey_design(rep_cols)
@@ -4494,23 +4512,8 @@ class TestTwoStageAggregate:
         assert (prop5_rows["n"] > 0).all()
         _assert_analytic_inference_contract(es, alpha=plain.alpha)
 
-    def test_replicate_overall_row_migration_delta(self):
-        d, rep_cols = _twostage_survey_panel(replicate=True, degenerate="cohort_zero")
-        sd = _twostage_survey_design(rep_cols)
-        plain = _fit_twostage(d, survey_design=sd)
-        orow = _ts_oracle("replicate_cohort_zero_group")
-        assert plain.se != oracle_value(orow["overall"]["se"])
-        _assert_group_matches_oracle(
-            plain.aggregate("group"), orow, **ANALYTIC_TOL, name="ts/delta"
-        )
-        dh, rep_h = _twostage_survey_panel(replicate=True)
-        healthy = _fit_twostage(dh, survey_design=_twostage_survey_design(rep_h))
-        # Same BLAS-shape caveat as the Imputation twin above.
-        np.testing.assert_allclose(
-            healthy.se,
-            oracle_value(_ts_oracle("replicate_none_group")["overall"]["se"]),
-            rtol=1e-12,
-        )
+    def test_replicate_without_a_cohort_costs_only_the_rows_it_empties(self):
+        _assert_cohort_zero_rows(_fit_twostage, _twostage_survey_panel, _twostage_survey_design)
 
     def test_pretrends_arm_matches_oracle(self, twostage_panel):
         plain = _fit_twostage(twostage_panel, est_kw={"pretrends": True})
@@ -4570,12 +4573,19 @@ class TestTwoStageAggregate:
             res.aggregate("event_study", balance_e=1)
         _assert_bootstrap_simple_relay(res)
 
-    def test_bootstrap_pretrends_relay_matches_oracle(self, twostage_panel):
+    def test_bootstrap_pretrends_relay_matches_oracle(self, twostage_panel, monkeypatch):
+        """With negated multipliers the fit reproduces the fixture as stored, p-values
+        included: the sign of the scores is all that changed."""
+        import diff_diff.two_stage_bootstrap as module
+
+        draw = module._generate_bootstrap_weights_batch
+        monkeypatch.setattr(
+            module, "_generate_bootstrap_weights_batch", lambda *args, **kw: -draw(*args, **kw)
+        )
         res = _fit_twostage(twostage_panel, est_kw={**_TS_BOOT_KW, "pretrends": True})
         es = res.aggregate("event_study")
-        _assert_es_matches_oracle(
-            es, _ts_boot_oracle("pretrends_all"), **BOOT_TOL, p_atol=_TS_P_ATOL, name="ts/boot/pre"
-        )
+        stored = boot_oracles()["TwoStageDiD"]["pretrends_all"]
+        _assert_es_matches_oracle(es, stored, **BOOT_TOL, p_atol=_TS_P_ATOL, name="ts/boot/pre")
         assert np.all(np.isnan(np.asarray(es.df, dtype=float)))
 
     def test_bootstrap_prop5_relay_matches_oracle_and_aggregator_warnings_fire(self):
@@ -6717,10 +6727,9 @@ class TestPerRowDfProvenanceCompletion:
             )
             np.testing.assert_allclose(p, es.p_value[i], rtol=1e-12)
 
-    def test_imputation_replicate_replay_df_is_level_matched(self):
-        # The replay carrier's per-row df is the REPLAYED level-matched value
-        # (== the replay surface's own df_survey), which can diverge from the
-        # fit-time [overall]-stack snapshot on the cohort_zero shape.
+    def test_imputation_replicate_replay_df(self):
+        # The per-row df is the replayed value (== the surface's own df_survey).
+        # A replicate that empties some rows still counts, so it equals the fit's.
         d, rep_cols = _imputation_survey_panel(replicate=True, degenerate="cohort_zero")
         sd = _imputation_survey_design(rep_cols)
         plain = _fit_imputation(d, survey_design=sd)
@@ -6729,7 +6738,7 @@ class TestPerRowDfProvenanceCompletion:
         finite = np.isfinite(df_col)
         assert finite.any()
         assert set(np.unique(df_col[finite])) == {float(es.df_survey)}
-        assert es.df_survey == _im_oracle("replicate_cohort_zero_event_study")["event_study_df"]
+        assert es.df_survey == plain.survey_metadata.df_survey
 
     def test_imputation_replicate_undefined_zero_sentinel(self):
         d, rep_cols = _imputation_survey_panel(replicate=True, degenerate="undefined")

@@ -362,8 +362,7 @@ class ImputationDiDResults(BaseResults, AggregationMixin):
         if level == "group":
             effects = agg._aggregate_group(**common)
             if bk["uses_replicate"]:
-                # LEVEL-MATCHED replay: [overall, groups] (see the replay
-                # docstring).
+                # Replays [overall, groups] (see the replay docstring).
                 agg._replicate_override_aggregates(
                     df=bk["df"],
                     outcome=bk["outcome"],
@@ -408,7 +407,7 @@ class ImputationDiDResults(BaseResults, AggregationMixin):
         # fit-time surface (``is_reference``-keyed reference marking,
         # n_kind="obs"). The carrier's metadata is a copy-on-use of the
         # KIT's fit-final metadata copy (never the mutable public field);
-        # on a replicate replay its df_survey is the REPLAYED level-matched
+        # on a replicate replay its df_survey is the REPLAYED
         # value, normalized by the same rule fit applies.
         meta = bk["survey_metadata"]
         if meta is not None:
@@ -419,9 +418,8 @@ class ImputationDiDResults(BaseResults, AggregationMixin):
             else:
                 meta = dataclasses.replace(meta)
         # Per-row df provenance: the df this route's ES rows actually used —
-        # the level-matched replay value on replicate replays (the fit-time
-        # snapshot came from the [overall]-only stack and can diverge), the
-        # seed df otherwise; 0-sentinel normalized.
+        # the replayed value on replicate replays, the seed df otherwise;
+        # 0-sentinel normalized.
         _es_df = replay_df if bk["uses_replicate"] else bk["survey_df_seed"]
         carrier = dataclasses.replace(
             self,
@@ -448,9 +446,7 @@ class ImputationDiDResults(BaseResults, AggregationMixin):
         exceeds the averaged support.
 
         ``df`` is the kit's ``survey_df_final`` snapshot - the exact value
-        the STORED overall ``safe_inference`` received (on a replicate fit
-        that value came from the ``[overall]``-only joint stack, which is
-        precisely why it must be snapshotted rather than re-derived).
+        the STORED overall ``safe_inference`` received.
         None → all-NaN df column; the replicate-undefined 0 sentinel NaNs
         out via post_init. Bootstrapped fits relay the stored quintet
         verbatim with a NaN df column - no df governs percentile

@@ -621,8 +621,17 @@ implementation is in `compute_replicate_if_variance()` in `diff_diff/survey.py`.
 TwoStageDiD, the first-stage regression (on untreated observations) must be
 re-estimated with each replicate's weights to properly capture its
 contribution to variance. These estimators use
-`compute_replicate_refit_variance()`, which re-runs the full estimator for
-each replicate column.
+`compute_replicate_refit_variance_by_row()`, which re-runs the full estimator
+for each replicate column.
+
+A replicate that zeroes the only untreated observations linking a unit to a
+period cannot impute those treated observations. It averages the ones it can,
+as the full-sample estimate does, and a warning counts such replicates. When a
+replicate leaves an estimate (say, one cohort's) with no observation to average,
+that estimate has no standard error, and a warning names it. The other estimates
+keep every replicate. A replicate whose weights are all zero (a domain can do this)
+is dropped instead, as for every estimator: a warning reports it, and the degrees of
+freedom fall.
 
 ---
 

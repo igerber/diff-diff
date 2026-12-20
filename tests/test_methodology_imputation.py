@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import json
 import warnings
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -239,16 +240,13 @@ class TestB2024Theorem3Variance:
             if h >= 0 and np.isfinite(eff["effect"]):
                 assert np.isfinite(eff["se"]) and eff["se"] > 0, f"h={h}"
 
-    def test_singular_omega0_routes_to_dense_fallback(self) -> None:
-        """Regression: a rank-deficient Ω₀ makes A₀'[W]A₀ exactly singular, where
-        ``scipy.sparse.linalg.factorized`` raises ``RuntimeError`` at factorization
-        time. The variance projection must still route to the dense-`lstsq`
-        fallback (not silently zero the untreated influence contributions via
-        `np.nan_to_num`), emitting a `UserWarning` so the degraded path is visible.
+    def test_period_without_untreated_rows_needs_no_fallback(self, monkeypatch) -> None:
+        """A period observed only among treated obs has no identified time FE. Its
+        column is left out of A₀, so A₀'[W]A₀ factorizes without the sparse-LSMR
+        fallback and the SE equals a dense pseudo-inverse solve.
         """
-        # A period observed ONLY among treated obs -> its time FE is unidentified
-        # in Ω₀ -> A₀ has an all-zero column -> A₀'A₀ is singular. Drop the
-        # never-treated units at t=4 so t=4 appears only for the treated cohort.
+        # Drop the never-treated units at t=4 so t=4 appears only for the treated
+        # cohort.
         rng = np.random.default_rng(_BASE_SEED_THM3 + 9)
         rows: List[Dict[str, Any]] = []
         uid = 0
@@ -273,14 +271,17 @@ class TestB2024Theorem3Variance:
                 time="time",
                 first_treat="first_treat",
             )
-        # The build-time RuntimeError on the singular factorization must trigger
-        # the sparse LSMR fallback (with a UserWarning carrying "sparse LSMR").
-        fallback_warnings = [w for w in caught if "sparse LSMR" in str(w.message)]
-        assert fallback_warnings, "expected the LSMR fallback under a singular Ω₀"
-        # Factorize-once: the build-time singular warning fires a single time for
-        # this single-target (overall-only) fit, not once per (g,t).
-        assert len(fallback_warnings) == 1
-        assert np.isfinite(res.se)
+        assert not any("sparse LSMR" in str(w.message) for w in caught)
+
+        def dense(matrix):
+            inverse = np.linalg.pinv(matrix.toarray())
+            return lambda rhs: inverse @ rhs
+
+        monkeypatch.setattr("diff_diff.imputation_aggregation.sparse_factorized", dense)
+        ref = ImputationDiD(rank_deficient_action="silent").fit(
+            panel, outcome="outcome", unit="unit", time="time", first_treat="first_treat"
+        )
+        assert res.se == pytest.approx(ref.se, rel=1e-9)
 
 
 # =============================================================================
@@ -585,6 +586,85 @@ class TestB2024Eq8AuxiliaryAggregator:
         # Regression pin (value produced by the unit-clustered Eq. 8 code path).
         assert res.se == pytest.approx(_EQ8_COHORT_SE_PIN, abs=1e-8)
 
+    @pytest.mark.parametrize("leave_one_out", [False, True])
+    @pytest.mark.parametrize("partition", ["cohort_horizon", "cohort", "horizon"])
+    def test_unequal_weights_match_exact_arithmetic(self, partition, leave_one_out) -> None:
+        """Weights spread over 12 orders of magnitude: each unit's score in each group
+        equals Equation 8 (or its A.9 leave-one-out form) in rational arithmetic."""
+        rng = np.random.default_rng(_BASE_SEED_EQ8)
+        est = ImputationDiD(aux_partition=partition, leave_one_out=leave_one_out)
+        for _ in range(20):
+            rows = [
+                (u, t, g, t - g, float(rng.normal(3, 2)))
+                for u, g in enumerate(rng.choice([2, 3], size=8))
+                for t in range(g, 5)
+            ]
+            df_1 = pd.DataFrame(
+                rows, columns=["unit", "time", "first_treat", "_rel_time", "outcome"]
+            )
+            v = (10.0 ** rng.uniform(-12, 0, size=8))[df_1["unit"]]
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")  # groups with a single unit
+                eps = est._compute_auxiliary_residuals_treated(
+                    df_1,
+                    "outcome",
+                    "unit",
+                    "time",
+                    "first_treat",
+                    None,
+                    {u: 0.0 for u in range(8)},
+                    {t: 0.0 for t in range(5)},
+                    0.0,
+                    None,
+                    v,
+                )
+            keys = {"cohort_horizon": ["first_treat", "_rel_time"], "cohort": ["first_treat"]}
+            for _, group in df_1.groupby(keys.get(partition, ["_rel_time"])):
+                a, b = {}, {}
+                for i, u, y in zip(group.index, group["unit"], group["outcome"]):
+                    a[u] = a.get(u, 0) + Fraction(v[i])
+                    b[u] = b.get(u, 0) + Fraction(v[i]) * Fraction(y)
+                for u in a:
+                    use = [j for j in a if j != u] if leave_one_out and len(a) > 1 else list(a)
+                    center = sum(a[j] * b[j] for j in use) / sum(a[j] ** 2 for j in use)
+                    own = group.index[group["unit"] == u]
+                    scale = float(a[u]) * 10
+                    np.testing.assert_allclose(
+                        np.sum(v[own] * eps[own]) / scale,
+                        float(b[u] - a[u] * center) / scale,
+                        atol=1e-9,
+                    )
+
+    @pytest.mark.parametrize("moved", [0.0, 1e9])
+    def test_group_left_small_by_an_unlinked_unit(self, moved) -> None:
+        """Five unit-PSUs. Unit 2 has nearly all the weight of cohort 2, and no untreated
+        row links it to period 2, so it is excluded. Units 0 and 1 (weights 1 and 3,
+        effects 0 and 2e8) are centered at (1 * 0 + 9 * 2e8) / 10 = 1.8e8."""
+        from diff_diff import SurveyDesign
+
+        rows = []
+        for u, g, w, periods, y in (
+            (0, 2, 1.0, (1, 2), 0.0),
+            (1, 2, 3.0, (1, 2), 2e8),
+            (2, 2, 2e8, (0, 2), moved),
+            (3, 3, 2e8, (1, 2, 3), 0.0),
+            (4, 0, 2e8, (1, 2, 3), 0.0),
+        ):
+            rows += [(u, t, g, y if t == 2 else 0.0, w) for t in periods]
+        data = pd.DataFrame(rows, columns=["unit", "time", "first_treat", "outcome", "w"])
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # unlinked unit, normalized weights
+            res = ImputationDiD().fit(
+                data,
+                outcome="outcome",
+                unit="unit",
+                time="time",
+                first_treat="first_treat",
+                survey_design=SurveyDesign(weights="w"),
+            )
+        assert res.att == pytest.approx(3.0)
+        assert res.se == pytest.approx(1.01735, abs=1e-5)
+
 
 # Pin value for test_public_se_regression_pin_cohort_partition, produced by the
 # unit-clustered Eq. 8 implementation (see the test docstring). Deterministic
@@ -597,114 +677,129 @@ _EQ8_COHORT_SE_PIN = 0.042000264835
 # =============================================================================
 
 
-def _synthetic_group(a: np.ndarray, T: np.ndarray):
-    """Build (per_unit, per_group) for a single group with per-unit weight sums
-    ``a_i`` and unit effects ``T_i``, matching the layout that
-    ``_compute_auxiliary_residuals_treated`` passes to ``_leave_one_out_factor``:
-    ``per_unit`` MultiIndex (g, u) with column ``a``; ``per_group`` index g with
-    column ``den = sum_i a_i^2``.
-    """
+def _synthetic_group(a: np.ndarray, T: np.ndarray) -> pd.DataFrame:
+    """One group with per-unit weight sums ``a_i`` and unit effects ``T_i``, in the
+    layout that ``_leave_one_out_centers`` takes: MultiIndex (g, u), columns a and b."""
     idx = pd.MultiIndex.from_arrays([[0] * len(a), list(range(len(a)))], names=["g", "u"])
-    per_unit = pd.DataFrame({"a": a, "b": a * T}, index=idx)
-    per_group = pd.DataFrame(
-        {"num": [float((a**2 * T).sum())], "den": [float((a**2).sum())]},
-        index=pd.Index([0], name="g"),
-    )
-    return per_unit, per_group
+    return pd.DataFrame({"a": a, "b": a * T}, index=idx)
 
 
 class TestB2024AppendixA9LeaveOneOut:
     """BJS 2024 Supplementary Appendix A.9 leave-one-out conservative variance.
 
-    The efficient rescale ``eps_tilde^LO = eps_tilde / (1 - v_ig^2/sum_j v_jg^2)``
-    reproduces the direct leave-one-out aggregate ``tau_tilde_it^LO`` exactly at
-    the per-unit cluster sum ``psi_i`` (App. A.9). Source: arXiv 2108.12419v5
+    Each unit is centered at the aggregate of the other units of its group,
+    ``tau_tilde_it^LO``. The paper's rescaled residual
+    ``eps_tilde / (1 - v_ig^2/sum_j v_jg^2)`` has the same per-unit cluster sum
+    ``psi_i``. Source: arXiv 2108.12419v5
     App. A.9 (the REStud Supplementary Material is canonical); see REGISTRY.
     """
 
     _COMMON = dict(outcome="outcome", unit="unit", time="time", first_treat="first_treat")
 
-    def test_loo_factor_reproduces_direct_leave_one_out(self):
-        """PAPER-FIDELITY GATE: the rescaled per-unit cluster sum psi_i equals the
-        direct-LOO psi_i (recomputed with the paper's tau_tilde_it^LO), exactly."""
+    def test_loo_centers_match_the_paper(self):
+        """The centers are the paper's tau_tilde_it^LO, and psi_i equals the one from
+        its rescaled residual."""
         a = np.array([1.3, 0.7, 2.1, 0.9, 1.6])
         T = np.array([2.0, 3.0, 1.5, 2.5, 1.9])
-        per_unit, per_group = _synthetic_group(a, T)
-        factor, n_single = ImputationDiD._leave_one_out_factor(per_unit, per_group)
+        centers, n_single = ImputationDiD._leave_one_out_centers(_synthetic_group(a, T))
         assert n_single == 0
-
-        N = float((a**2 * T).sum())
+        direct = [np.average(np.delete(T, i), weights=np.delete(a, i) ** 2) for i in range(5)]
+        np.testing.assert_allclose(centers, direct, rtol=1e-14)
         D = float((a**2).sum())
-        tau_g = N / D
-        # one obs per unit: eps_i = T_i - tau_tilde_g, psi_i = a_i * eps_i * factor_i
-        psi_rescale = a * (T - tau_g) * factor.to_numpy()
-        # direct LOO: tau_tilde_i^LO = (N - a_i^2 T_i)/(D - a_i^2)
-        psi_direct = np.array(
-            [a[i] * (T[i] - (N - a[i] ** 2 * T[i]) / (D - a[i] ** 2)) for i in range(len(a))]
+        rescaled = a * (T - (a**2 * T).sum() / D) / (1.0 - a**2 / D)
+        np.testing.assert_allclose(a * (T - centers.to_numpy()), rescaled, rtol=0, atol=1e-12)
+
+    @pytest.mark.parametrize("K", [2, 3, 5, 10, 50])
+    def test_loo_equal_weights_inflate_by_k_over_k_minus_1(self, K):
+        T = 2.0 + 0.1 * np.arange(K)
+        centers, n_single = ImputationDiD._leave_one_out_centers(_synthetic_group(np.ones(K), T))
+        assert n_single == 0
+        np.testing.assert_allclose(T - centers, (T - T.mean()) * K / (K - 1), rtol=0, atol=1e-12)
+
+    @pytest.mark.parametrize("small", [1e-3, 1e-6, 1e-8, 1e-12])
+    def test_loo_dominant_unit_is_centered_at_the_others(self, small):
+        """With two units, each is centered at the other, whatever their weights. The sum
+        of squared weights minus the dominant one's is 0 in float64 from 1e-8 down."""
+        centers, n_single = ImputationDiD._leave_one_out_centers(
+            _synthetic_group(np.array([1.0, small]), np.array([2.0, 3.0]))
         )
-        np.testing.assert_allclose(psi_rescale, psi_direct, rtol=0, atol=1e-12)
-        # and the closed-form factor 1/(1 - a^2/D)
-        np.testing.assert_allclose(factor.to_numpy(), 1.0 / (1.0 - a**2 / D), rtol=0, atol=1e-14)
+        assert n_single == 0
+        np.testing.assert_allclose(centers, [3.0, 2.0], rtol=1e-14)
 
-    def test_loo_factor_equal_weight_is_k_over_k_minus_1(self):
-        """Equal-weight K-unit group -> per-unit factor = K/(K-1)."""
-        for K in (2, 3, 5, 10, 50):
-            a = np.ones(K)
-            T = 2.0 + 0.1 * np.arange(K)
-            per_unit, per_group = _synthetic_group(a, T)
-            factor, n_single = ImputationDiD._leave_one_out_factor(per_unit, per_group)
-            assert n_single == 0
-            np.testing.assert_allclose(
-                factor.to_numpy(), np.full(K, K / (K - 1)), rtol=0, atol=1e-12
-            )
-
-    def test_loo_factor_unit_dominated_group_keeps_large_finite_factor(self):
-        """A >=2-unit group so dominated that `D - a_i^2` cancels to 0 in float64
-        (a=[1.0, 1e-8] -> D==1.0 exactly) must keep its large FINITE factor via
-        the exact sum-of-others denominator, NOT silently fall back to non-LOO."""
-        a = np.array([1.0, 1e-8])  # D = 1 + 1e-16 rounds to 1.0; D - a_0^2 == 0.0
-        T = np.array([2.0, 3.0])
-        per_unit, per_group = _synthetic_group(a, T)
-        factor, n_single = ImputationDiD._leave_one_out_factor(per_unit, per_group)
-        assert n_single == 0  # 2 positive-weight units -> not a singleton
-        f0 = factor.to_numpy()[0]
-        assert np.isfinite(f0) and f0 > 1e10  # ~1/1e-16, NOT the fallback 1.0
-
-    def test_loo_factor_positive_near_cancellation_is_exact(self):
-        """POSITIVE near-cancellation (a=[1.0, 1e-6] -> D - a_0^2 stays > 0 but
-        loses ~4 digits) must use the exact sum-of-others denominator, not the
-        finite-but-wrong `D - a_i^2`. Exact factor = D / a_1^2."""
-        a = np.array([1.0, 1e-6])
-        T = np.array([2.0, 3.0])
-        per_unit, per_group = _synthetic_group(a, T)
-        factor, _ = ImputationDiD._leave_one_out_factor(per_unit, per_group)
-        D = float((a**2).sum())
-        exact = D / (a[1] ** 2)  # = D / sum_{j!=0} a_j^2
-        # rel=1e-9 fails against the lossy `D - a_0^2` (off ~2e-4) but passes exact.
-        assert factor.to_numpy()[0] == pytest.approx(exact, rel=1e-9)
-
-    def test_loo_factor_effective_singleton_falls_back(self):
-        """A >=2-ROW group with only one positive-weight unit (a=[1.5, 0.0]) is an
-        effective singleton (fn. 51) -> factor 1.0 and counted as single."""
-        a = np.array([1.5, 0.0])
-        T = np.array([2.0, 3.0])
-        per_unit, per_group = _synthetic_group(a, T)
-        factor, n_single = ImputationDiD._leave_one_out_factor(per_unit, per_group)
+    @pytest.mark.parametrize("a", [[1.5], [1.5, 0.0]])
+    def test_loo_group_with_one_positive_weight_unit(self, a):
+        """No leave-one-out aggregate (App. A.9 fn. 51): NaN, and the group is counted."""
+        centers, n_single = ImputationDiD._leave_one_out_centers(
+            _synthetic_group(np.array(a), np.array([2.0, 3.0][: len(a)]))
+        )
         assert n_single == 1
-        np.testing.assert_allclose(factor.to_numpy(), [1.0, 1.0], rtol=0, atol=1e-14)
+        assert centers.isna().all()
 
-    def test_loo_factor_single_unit_group_falls_back(self):
-        """Single positive-weight unit (App. A.9 fn. 51) -> factor 1.0, counted."""
-        a = np.array([1.5])
-        T = np.array([2.0])
-        per_unit, per_group = _synthetic_group(a, T)
-        factor, n_single = ImputationDiD._leave_one_out_factor(per_unit, per_group)
-        assert n_single == 1
-        np.testing.assert_allclose(factor.to_numpy(), [1.0], rtol=0, atol=1e-14)
+    @pytest.mark.parametrize("level", [1e10, 4e15])
+    @pytest.mark.parametrize("ratio", [900.0, 975.0, 1100.0])
+    def test_loo_dominant_unit_keeps_its_score_under_a_level_shift(self, ratio, level):
+        """Two treated units with effects (1, 1) and (0, 0), one with ``ratio`` times the
+        weight. Adding +level and -level to both units' effects in the two periods changes
+        no leave-one-out residual. Rescaled residuals gave horizon SEs of 0.001 and 1.544
+        for ratio 900 and level 1e10. The bootstrap uses the same scores."""
+        from diff_diff.survey import SurveyDesign
 
-    def test_loo_se_geq_nonloo_at_unit_clustering(self):
-        """Prop. A8 direction: at the default unit clustering, LOO SE >= non-LOO;
-        strict on a multi-unit panel. ATT is unchanged."""
+        def ses(level, **kwargs):
+            rows = []
+            for u, g, w, y in (
+                (0, 2, ratio, (0.0, level + 1.0, -level + 1.0)),
+                (1, 2, 1.0, (0.0, level, -level)),
+                (2, 0, 1.0, (0.0, 0.0, 0.0)),
+                (3, 0, 1.0, (0.0, 0.0, 0.0)),
+            ):
+                rows += [(u, t + 1, g, y[t], w) for t in range(3)]
+            data = pd.DataFrame(rows, columns=["unit", "time", "first_treat", "outcome", "w"])
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")  # normalized weights
+                r = ImputationDiD(leave_one_out=True, **kwargs).fit(
+                    data, survey_design=SurveyDesign(weights="w"), **self._COMMON
+                )
+                es, grp = es_dict(r), group_dict(r)
+            return [r.se, es[0]["se"], es[1]["se"], grp[2]["se"]]
+
+        # PSU scores: the weight share of unit 0, minus that of unit 1, and two zeros.
+        share = ratio / (ratio + 1.0)
+        expected = np.sqrt(4.0 / 3.0 * (share**2 + (1 - share) ** 2 - (2 * share - 1) ** 2 / 4))
+        np.testing.assert_allclose(ses(0.0), expected, rtol=1e-10)
+        np.testing.assert_allclose(ses(level), expected, rtol=1e-10)
+        boot = dict(n_bootstrap=99, seed=1)
+        # Overall and cohort only: draws around a horizon's estimate of 4e15 are rounded.
+        np.testing.assert_allclose(ses(level, **boot)[::3], ses(0.0, **boot)[::3], rtol=1e-10)
+
+    @pytest.mark.parametrize("leave_one_out, expected", [(False, 0.450), (True, 0.257)])
+    def test_loo_se_can_be_smaller(self, leave_one_out, expected):
+        """LOO doubles the treated contribution of two equal units, but the untreated
+        residuals of the same units offset it here. Scores from dense least squares."""
+        rows = []
+        for u, g, times, y in (
+            (0, 3, (1, 2, 3), (6, -6, 1)),
+            (1, 3, (1, 2, 3), (-6, 6, 3)),
+            (2, 0, (1, 2, 3), (0, 0, 0)),
+            (3, 0, (2, 3), (0, 0, 0)),
+        ):
+            rows += [(u, t, g, float(v)) for t, v in zip(times, y)]
+        data = pd.DataFrame(rows, columns=["unit", "time", "first_treat", "outcome"])
+        se = ImputationDiD(leave_one_out=leave_one_out).fit(data, **self._COMMON).se
+
+        X = pd.get_dummies(data[["unit", "time"]].astype(str)).to_numpy(float)
+        y, unit = data["outcome"].to_numpy(), data["unit"].to_numpy()
+        treated = ((data["first_treat"] > 0) & (data["time"] == 3)).to_numpy()
+        pinv = np.linalg.pinv(X[~treated])
+        resid = y - X @ (pinv @ y[~treated])
+        effects = resid[treated].copy()
+        resid[treated] -= effects[::-1] if leave_one_out else effects.mean()
+        v = np.full(len(y), 0.5)
+        v[~treated] = -0.5 * (X[treated] @ pinv).sum(axis=0)
+        assert se == pytest.approx(np.sqrt((np.bincount(unit, v * resid) ** 2).sum()), rel=1e-9)
+        assert se == pytest.approx(expected, abs=5e-4)
+
+    def test_loo_se_is_larger_on_a_balanced_panel(self):
+        """LOO SE > non-LOO SE on a multi-unit panel. ATT is unchanged."""
         rng = np.random.default_rng(_BASE_SEED_EQ8 + 11)
         panel = _make_staggered_panel(
             rng, cohorts=[3, 4], n_per_cohort=40, n_periods=6, tau_constant=1.0
@@ -779,7 +874,7 @@ class TestB2024AppendixA9LeaveOneOut:
         assert est.leave_one_out is True
 
     def test_loo_composes_with_cluster_and_bootstrap(self):
-        """LOO applies the same residual rescale under a coarser cluster= and
+        """LOO uses the same residuals under a coarser cluster= and
         under the multiplier bootstrap: finite SE (NOT asserting the >= direction
         away from unit clustering)."""
         rng = np.random.default_rng(_BASE_SEED_EQ8 + 16)
@@ -853,7 +948,7 @@ class TestB2024AppendixA9LeaveOneOut:
 
     def test_loo_aggregate_all_analytical(self):
         """LOO routes through the post-fit event-study AND group aggregators
-        (not just overall). ATT unchanged vs non-LOO, overall LOO SE >= non-LOO,
+        (not just overall). ATT unchanged vs non-LOO, overall LOO SE larger here,
         and both aggregation surfaces have consistent finite inference."""
         rng = np.random.default_rng(_BASE_SEED_EQ8 + 19)
         panel = _make_staggered_panel(
@@ -881,7 +976,7 @@ class TestB2024AppendixA9LeaveOneOut:
         self._assert_inference_consistent(group_dict(r))
 
     def test_loo_aggregate_all_analytical_survey(self):
-        """Analytical survey design (weights + PSU): the LOO rescale composes
+        """Analytical survey design (weights + PSU): the LOO refinement composes
         through the survey TSL variance with consistent inference on every
         post-fit surface."""
         from diff_diff.survey import SurveyDesign

@@ -7,7 +7,8 @@ This module implements the methodology from Gardner (2022), "Two-stage
 differences in differences". The method:
 
 1. Estimates unit + time fixed effects on untreated observations only
-2. Residualizes ALL outcomes using the estimated fixed effects
+2. Residualizes outcomes using the estimated fixed effects, for observations whose
+   unit and period are linked through untreated observations
 3. Regresses residualized outcomes on treatment indicators (Stage 2)
 
 Inference uses the GMM sandwich variance estimator from Butts & Gardner

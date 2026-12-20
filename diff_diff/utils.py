@@ -3866,6 +3866,131 @@ def demean_by_groups(
     return pd.concat([data, new_block], axis=1), n_effects
 
 
+def _untreated_graph_components(
+    unit_codes: np.ndarray, time_codes: np.ndarray, n_units: int, n_times: int
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Component labels of units and of periods in the graph whose edges are the given rows."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    n_nodes = n_units + n_times
+    graph = coo_matrix(
+        (np.ones(len(unit_codes)), (unit_codes, n_units + time_codes)), shape=(n_nodes, n_nodes)
+    )
+    labels = connected_components(graph, directed=False)[1]
+    return labels[:n_units], labels[n_units:]
+
+
+def _linked_through_untreated(
+    unit_vals: np.ndarray,
+    time_vals: np.ndarray,
+    untreated: np.ndarray,
+    weights: Optional[np.ndarray] = None,
+) -> np.ndarray:
+    """Per row: do untreated rows link the row's unit to its period?
+
+    The untreated rows identify ``alpha_i + beta_t`` only when unit ``i`` and
+    period ``t`` are in the same connected component of the graph that joins
+    each unit to the periods where it is untreated. Across components the sum
+    carries an arbitrary constant. Zero-weight rows do not link, as in
+    :func:`_iterative_fe_solve`. Being linked is necessary with or without
+    covariates.
+
+    All arguments cover the same rows; returns a boolean array of that length.
+    """
+    unit_codes, units = pd.factorize(unit_vals)
+    time_codes, times = pd.factorize(time_vals)
+    edge = np.asarray(untreated, dtype=bool)
+    if weights is not None:
+        edge = edge & (np.asarray(weights, dtype=np.float64) > 0)
+    unit_comp, time_comp = _untreated_graph_components(
+        unit_codes[edge], time_codes[edge], len(units), len(times)
+    )
+    return unit_comp[unit_codes] == time_comp[time_codes]
+
+
+def _identified_fe_levels(
+    unit_codes: np.ndarray, time_codes: np.ndarray, n_units: int, n_times: int
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Unit and period dummies that give the untreated two-way design full rank.
+
+    ``unit_codes`` / ``time_codes`` are those of the untreated rows with
+    positive weight. Returns ``(keep_units, keep_times)``: False for a level
+    with no such row, and for the first period of each connected component,
+    whose effect the component's unit effects absorb. With no rows at all,
+    every level but the first period is kept.
+    """
+    keep_units = np.ones(n_units, dtype=bool)
+    keep_times = np.ones(n_times, dtype=bool)
+    keep_times[:1] = False
+    if len(unit_codes) == 0:
+        return keep_units, keep_times
+    keep_units[:] = np.bincount(unit_codes, minlength=n_units) > 0
+    keep_times[:] = np.bincount(time_codes, minlength=n_times) > 0
+    _, time_comp = _untreated_graph_components(unit_codes, time_codes, n_units, n_times)
+    observed = np.flatnonzero(keep_times)
+    _, first = np.unique(time_comp[observed], return_index=True)
+    keep_times[observed[first]] = False
+    return keep_units, keep_times
+
+
+def _unlinked_cells_message(
+    unit_vals: np.ndarray,
+    time_vals: np.ndarray,
+    unlinked: np.ndarray,
+    missing_units: Iterable[Any],
+    missing_periods: Iterable[Any],
+) -> Optional[str]:
+    """Rank-condition message part for treated rows (``unlinked``) that the
+    missing-unit and missing-period parts do not already cover; None if none."""
+    rest = (
+        unlinked
+        & ~pd.Series(unit_vals).isin(list(missing_units)).to_numpy()
+        & ~pd.Series(time_vals).isin(list(missing_periods)).to_numpy()
+    )
+    if not rest.any():
+        return None
+    units = sorted(pd.Series(unit_vals[rest]).unique().tolist())
+    return (
+        f"{int(rest.sum())} treated observation(s) of {len(units)} unit(s) are in periods "
+        f"that untreated observations do not link to their unit (units: {units[:5]}"
+        f"{'...' if len(units) > 5 else ''})"
+    )
+
+
+def _warn_replicates_lost_cells(
+    n_lost: int, rows: List[str], n_lost_rows: np.ndarray, resolved_survey: Any
+) -> None:
+    """Warn about replicates that could not impute cells the estimates use.
+
+    ``n_lost`` replicates averaged fewer treated cells than the estimate.
+    ``n_lost_rows`` counts, for each of the labelled ``rows``, the replicates
+    that had no observation left to average; those rows have a NaN standard error.
+    """
+    emptied = [
+        f"{row} ({int(n)} of {resolved_survey.n_replicates})"
+        for row, n in zip(rows, n_lost_rows)
+        if n
+    ]
+    if emptied:
+        warnings.warn(
+            "Some replicates have no observation from which to estimate: "
+            f"{', '.join(emptied)}. The standard error is not estimable and is NaN.",
+            UserWarning,
+            stacklevel=3,
+        )
+    if n_lost:
+        warnings.warn(
+            f"{n_lost} of {resolved_survey.n_replicates} replicates could not impute some "
+            "treated observations that the estimate uses, because the untreated "
+            "observations they keep do not link them. Those replicates average the "
+            "remaining treated observations, so the standard error can be too small or "
+            "too large.",
+            UserWarning,
+            stacklevel=3,
+        )
+
+
 def _iterative_fe_solve(
     y: np.ndarray,
     unit_codes: np.ndarray,

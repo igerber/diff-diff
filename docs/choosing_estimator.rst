@@ -542,6 +542,10 @@ impute counterfactual Y(0) for treated observations, then aggregate.
    Callaway-Sant'Anna with never-treated controls, which restricts trends only from
    the period before each cohort's treatment.
 
+   On a patchy panel, estimates average the treated observations whose unit and
+   period are linked through untreated observations. Effects of the others are NaN,
+   with a warning.
+
 Two-Stage DiD
 ~~~~~~~~~~~~~
 
@@ -551,7 +555,7 @@ Use :class:`~diff_diff.TwoStageDiD` when:
 - You prefer the GMM sandwich variance that accounts for first-stage uncertainty
 - You want a single ATT or an event study from a two-stage procedure
 
-Gardner (2022) estimates FE on untreated obs (stage 1), residualizes all outcomes,
+Gardner (2022) estimates FE on untreated obs (stage 1), residualizes outcomes,
 then regresses residuals on treatment indicators (stage 2).
 
 .. code-block:: python
@@ -567,7 +571,8 @@ then regresses residuals on treatment indicators (stage 2).
 .. note::
 
    Point estimates are identical to ImputationDiD; the key difference is the
-   variance estimator (GMM sandwich vs. conservative clustered).
+   variance estimator (GMM sandwich vs. conservative clustered). The same treated
+   observations are left out on a patchy panel.
 
 Stacked DiD
 ~~~~~~~~~~~

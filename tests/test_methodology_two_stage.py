@@ -404,12 +404,11 @@ class TestGardner2022Section33GMMVariance:
         )
         assert res.n_clusters == panel["unit"].nunique()
 
-    def test_singular_omega0_warns_and_falls_back(self) -> None:
-        """A rank-deficient Stage-1 design (a period observed only among treated
-        obs -> its time FE is unidentified in Omega_0 -> X_10'X_10 singular) makes
-        the sparse factorization in the GMM variance fail; the code must emit a
-        UserWarning and route to the certified sparse-LSMR fallback, still
-        returning a finite SE."""
+    def test_period_without_untreated_rows_needs_no_fallback(self, monkeypatch) -> None:
+        """A period observed only among treated obs has no identified time FE. Its
+        column is left out of the Stage-1 design, so the normal matrix factorizes
+        without the sparse-LSMR fallback and the SE equals a dense
+        pseudo-inverse solve."""
         rng = np.random.default_rng(_BASE_SEED_VAR + 9)
         rows: List[Dict[str, Any]] = []
         uid = 0
@@ -430,10 +429,17 @@ class TestGardner2022Section33GMMVariance:
             res = TwoStageDiD(rank_deficient_action="silent").fit(
                 panel, outcome="outcome", unit="unit", time="time", first_treat="first_treat"
             )
-        assert any(
-            "falling back to sparse LSMR" in str(w.message) for w in caught
-        ), "expected the sparse-LSMR fallback warning under a singular Omega_0"
-        assert np.isfinite(res.se)
+        assert not any("sparse LSMR" in str(w.message) for w in caught)
+
+        def dense(matrix):
+            inverse = np.linalg.pinv(matrix.toarray())
+            return lambda rhs: inverse @ rhs
+
+        monkeypatch.setattr("diff_diff.two_stage_aggregation.sparse_factorized", dense)
+        ref = TwoStageDiD(rank_deficient_action="silent").fit(
+            panel, outcome="outcome", unit="unit", time="time", first_treat="first_treat"
+        )
+        assert res.se == pytest.approx(ref.se, rel=1e-9)
 
     def test_bootstrap_scores_use_exact_residuals(self) -> None:
         """The multiplier bootstrap builds its per-cluster GMM scores from the SAME
@@ -459,7 +465,16 @@ class TestGardner2022Section33GMMVariance:
             df, "outcome", "unit", "time", None, omega_0_mask
         )
         df["_y_tilde"] = est._residualize(
-            df, "outcome", "unit", "time", None, unit_fe, time_fe, gm, delta_hat
+            df,
+            "outcome",
+            "unit",
+            "time",
+            None,
+            unit_fe,
+            time_fe,
+            gm,
+            delta_hat,
+            linked=np.ones(len(df), dtype=bool),
         )
         treated = ((df["first_treat"] > 0) & (df["time"] >= df["first_treat"])).values
         X_2 = treated.astype(float).reshape(-1, 1)
@@ -501,7 +516,16 @@ class TestGardner2022Section33GMMVariance:
             df, "outcome", "unit", "time", None, omega_0_mask
         )
         df["_y_tilde"] = est._residualize(
-            df, "outcome", "unit", "time", None, unit_fe, time_fe, gm, delta_hat
+            df,
+            "outcome",
+            "unit",
+            "time",
+            None,
+            unit_fe,
+            time_fe,
+            gm,
+            delta_hat,
+            linked=np.ones(len(df), dtype=bool),
         )
         # Multi-column Stage-2 design: indicators for event-time horizons 0 and 1.
         treated = (df["first_treat"] > 0) & (df["time"] >= df["first_treat"])

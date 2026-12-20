@@ -750,6 +750,34 @@ pre-treatment outcomes exist to construct counterfactuals.
    # Drop always-treated units (keep never-treated controls)
    data = data[~data['unit_id'].isin(always_treated.index)]
 
+"Rank condition violated"
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+**Problem:** ``ImputationDiD`` or ``TwoStageDiD`` warns that some treated
+observations cannot be imputed. Their effects are NaN, and every estimate averages
+the remaining treated observations.
+
+**Causes:**
+
+1. A treated unit has no untreated period, or a treated period has no untreated unit
+2. Untreated observations do not link a unit to a period, even indirectly. For example,
+   one cohort is untreated only in period 1 and no other unit is observed in period 1,
+   so nothing ties that cohort's level to the later periods
+
+**Solutions:**
+
+.. code-block:: python
+
+   # Where is each cohort observed before treatment?
+   untreated = data[(data['first_treat'] == 0) | (data['period'] < data['first_treat'])]
+   print(untreated.pivot_table(index='first_treat', columns='period',
+                               values='unit_id', aggfunc='nunique'))
+
+   # Option 1: add periods or never-treated units that link the cohorts
+   # Option 2: accept an average over the remaining treated observations
+   # Option 3: stop instead of averaging
+   est = ImputationDiD(rank_deficient_action='error')
+
 "Horizons not identified without never-treated units"
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

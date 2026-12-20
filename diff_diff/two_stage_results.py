@@ -340,8 +340,7 @@ class TwoStageDiDResults(BaseResults, AggregationMixin):
             effects = agg._stage2_group(**common)
             replay_df_g: Optional[int] = bk["survey_df_stage2"]
             if bk["uses_replicate"]:
-                # LEVEL-MATCHED replay: [overall, groups] (see the replay
-                # docstring).
+                # Replays [overall, groups] (see the replay docstring).
                 _, _, replay_df_g = agg._replay_replicate_inference(
                     df=bk["df"],
                     outcome=bk["outcome"],
@@ -394,7 +393,7 @@ class TwoStageDiDResults(BaseResults, AggregationMixin):
         # Carrier + shared builder, reproducing fit's M-092 mode gates
         # exactly (two_stage.py): analytical -> recomputed V + index + the
         # finite-and->0 df scalar; replicate -> vcov/index None with the
-        # REPLAYED level-matched df; bootstrap unreachable (relayed
+        # REPLAYED df; bootstrap unreachable (relayed
         # above). The carrier's metadata is a copy-on-use of the KIT's
         # fit-final metadata copy (never the mutable public field).
         if bk["uses_replicate"]:
@@ -444,10 +443,7 @@ class TwoStageDiDResults(BaseResults, AggregationMixin):
         fit time - ``n`` exceeds the averaged support.
 
         ``df`` is the kit's ``survey_df_final`` snapshot - the exact value
-        the STORED overall ``safe_inference`` received (on a replicate fit
-        that value came from the ``[overall]``-only joint stack, which is
-        precisely why it must be snapshotted rather than re-derived: a
-        post-fit level-matched replay produces a different n_valid).
+        the STORED overall ``safe_inference`` received.
         None → all-NaN df column; the replicate-undefined 0 sentinel NaNs
         out via post_init. Bootstrapped fits relay the stored quintet
         verbatim with a NaN df column - no df governs percentile
@@ -525,7 +521,7 @@ class TwoStageDiDResults(BaseResults, AggregationMixin):
         ``survey_df`` parameter to every row's ``safe_inference``, so a
         scalar broadcast is provenance-exact by construction and keeps the
         moved method verbatim. Analytical fits relay the stage-2 seed;
-        replicate fits relay the REPLAYED level-matched value (the replay
+        replicate fits relay the REPLAYED value (the replay
         rewrote every row's inference under it). ``weight=None``: Stage-2
         cohort dummies carry no cross-cohort mass (the CS rationale).
         ``n_kind="obs"``: ``n_obs`` counts the cohort's treated
