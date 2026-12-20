@@ -174,8 +174,11 @@ In a fork, the PR goes to `upstream` (as in `/submit-pr`), so that is the remote
 ```bash
 if git remote get-url upstream >/dev/null 2>&1; then base_remote=upstream; else base_remote=origin; fi
 
+# Both PR lookups in this step name the repository: in a fork, a bare `gh` can pick the fork's own PR
+base_repo=$(gh repo view "$(git remote get-url "$base_remote")" --json nameWithOwner --jq .nameWithOwner 2>/dev/null || true)
+
 # The branch an open PR targets, otherwise that repository's default branch
-base_branch=$(gh pr view --json state,baseRefName --jq 'select(.state=="OPEN") | .baseRefName' 2>/dev/null || true)
+base_branch=$(GH_REPO="$base_repo" gh pr view --json state,baseRefName --jq 'select(.state=="OPEN") | .baseRefName' 2>/dev/null || true)
 [ -n "$base_branch" ] || base_branch=$(gh repo view "$(git remote get-url "$base_remote")" --json defaultBranchRef --jq '.defaultBranchRef.name' 2>/dev/null || echo "main")
 
 git fetch --quiet "$base_remote" "$base_branch" \
@@ -232,14 +235,13 @@ sidebar links of the open PR, if any. If either cannot be read, the missing text
 `UNAVAILABLE`. Run this in the same Bash call as the block above; it uses its variables.
 ```bash
 review_dir="$(git rev-parse --git-path ai-review)"
-backlog_repo=$(gh repo view "$(git remote get-url "$base_remote")" --json nameWithOwner --jq .nameWithOwner 2>/dev/null || true)
 git log --format='%B%n--' "${comparison_ref}..$(cat "$review_dir/head.txt")" > "$review_dir/closing-text.txt" \
     || rm -f "$review_dir/closing-text.txt"
-gh pr view --json state,title,body,closingIssuesReferences --jq 'select(.state=="OPEN")
+GH_REPO="$base_repo" gh pr view --json state,title,body,closingIssuesReferences --jq 'select(.state=="OPEN")
     | .title, "--", .body, "--", (.closingIssuesReferences[] | "Fixes \(.url)")' \
     > "$review_dir/pr-text.txt" 2> "$review_dir/pr-error.txt" \
     || grep -q "no pull requests found" "$review_dir/pr-error.txt" || rm -f "$review_dir/pr-text.txt"
-python3 .claude/scripts/backlog.py snapshot --repo "$backlog_repo" \
+python3 .claude/scripts/backlog.py snapshot --repo "$base_repo" \
     --full .claude/reviews/backlog-issues.md --block "$review_dir/backlog-block.md" \
     --closing-text "$review_dir/closing-text.txt" --closing-text "$review_dir/pr-text.txt"
 ```
