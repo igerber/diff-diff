@@ -41,6 +41,8 @@ MAX_PAGES = 100
 CALL_TIMEOUT_S = 60
 RETRY_WAITS_S = (2, 5)
 CLOSED_MARK = "closed by this PR"
+# Between joined texts, so that "fixes" at the end of one does not meet "#12" at the start of the next.
+TEXT_BREAK = "\n--\n"
 
 _REPO = re.compile(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
 _CLOSE_TAG = re.compile(r"</\s*backlog-issues\s*>", re.IGNORECASE)
@@ -126,7 +128,7 @@ def pr_commit_messages(repo: str, pr: int, head: str) -> str:
     for item in _pages(f"repos/{repo}/pulls/{pr}/commits"):
         messages.append(item["commit"]["message"])
         if item["sha"] == head:
-            return "\n".join(messages)
+            return TEXT_BREAK.join(messages)
     # A force-push, or more commits than GitHub lists (250).
     raise SnapshotError(f"the commits of PR {pr} do not include the reviewed commit")
 
@@ -242,7 +244,7 @@ def cmd_snapshot(args: argparse.Namespace) -> int:
                 texts.append(handle.read())
         if args.pr is not None and issues:
             texts.append(pr_commit_messages(args.repo, args.pr, args.head))
-        closed = closing_numbers("\n".join(texts), args.repo)
+        closed = closing_numbers(TEXT_BREAK.join(texts), args.repo)
         now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         block, full = render(issues, closed, now, args.full)
         write_text(args.full, full)

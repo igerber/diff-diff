@@ -233,14 +233,15 @@ sidebar links of the open PR, if any. If either cannot be read, the missing text
 ```bash
 review_dir="$(git rev-parse --git-path ai-review)"
 backlog_repo=$(gh repo view "$(git remote get-url "$base_remote")" --json nameWithOwner --jq .nameWithOwner 2>/dev/null || true)
-git log --format=%B "${comparison_ref}..$(cat "$review_dir/head.txt")" > "$review_dir/closing-text.txt" \
-    && gh pr list --repo "$backlog_repo" --head "$branch_name" --state open \
-        --json title,body,closingIssuesReferences \
-        --jq '.[] | .title, .body, (.closingIssuesReferences[] | "Fixes \(.url)")' \
-    >> "$review_dir/closing-text.txt" || rm -f "$review_dir/closing-text.txt"
+git log --format='%B%n--' "${comparison_ref}..$(cat "$review_dir/head.txt")" > "$review_dir/closing-text.txt" \
+    || rm -f "$review_dir/closing-text.txt"
+gh pr view --json state,title,body,closingIssuesReferences --jq 'select(.state=="OPEN")
+    | .title, "--", .body, "--", (.closingIssuesReferences[] | "Fixes \(.url)")' \
+    > "$review_dir/pr-text.txt" 2> "$review_dir/pr-error.txt" \
+    || grep -q "no pull requests found" "$review_dir/pr-error.txt" || rm -f "$review_dir/pr-text.txt"
 python3 .claude/scripts/backlog.py snapshot --repo "$backlog_repo" \
     --full .claude/reviews/backlog-issues.md --block "$review_dir/backlog-block.md" \
-    --closing-text "$review_dir/closing-text.txt"
+    --closing-text "$review_dir/closing-text.txt" --closing-text "$review_dir/pr-text.txt"
 ```
 
 If the diff is empty, report:

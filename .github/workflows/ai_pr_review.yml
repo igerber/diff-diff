@@ -260,7 +260,7 @@ jobs:
             echo "Status: UNAVAILABLE: the list was not fetched for this review."
             echo "Open issues may track items that this review cannot see."
           } > /tmp/backlog_block.md
-          printf '%s\n%s\n' "$PR_TITLE" "$PR_BODY" > /tmp/backlog_closing_text.txt
+          printf '%s\n--\n%s\n--\n' "$PR_TITLE" "$PR_BODY" > /tmp/backlog_closing_text.txt
           # Issues linked in the PR's sidebar close too. Without the text file the script
           # says UNAVAILABLE.
           gh pr view "$PR_NUMBER" --repo "$REPO" --json closingIssuesReferences \

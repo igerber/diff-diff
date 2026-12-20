@@ -143,6 +143,18 @@ def test_closing_text_and_commit_messages_up_to_the_head(mod, github, tmp_path):
         assert [line.lstrip("# ")[0] for line in marked] == ["1", "2"]
 
 
+def test_keyword_and_number_in_different_texts_do_not_close(mod, github, tmp_path):
+    github[f"repos/{REPO}/issues"] = [_issue(1), _issue(2)]
+    github[f"repos/{REPO}/pulls/7/commits"] = [
+        {"sha": "a", "commit": {"message": "What this fixes"}},
+        {"sha": "b", "commit": {"message": "#1 is related. It also resolves"}},
+    ]
+    text = tmp_path / "pr.txt"
+    text.write_text("#2 comes next", encoding="utf-8")
+    block, _full = _snapshot(mod, tmp_path, "--closing-text", str(text), "--pr", "7", "--head", "b")
+    assert "Status: OK, 2 open issues" in block and "closed by this PR" not in block
+
+
 # The two texts -----------------------------------------------------------------------
 
 

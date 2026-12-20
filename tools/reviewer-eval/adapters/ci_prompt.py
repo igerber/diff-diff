@@ -342,8 +342,10 @@ def build_backlog_block(
     else:
         with open(backlog_file, encoding="utf-8") as fh:
             frozen = json.load(fh)
-        messages = _git(worktree_dir, ["log", "--format=%B", f"{base_sha}..{head_sha}"])
-        closed = backlog.closing_numbers(f"{closing_text}\n{messages}", BACKLOG_REPO)
+        messages = _git(worktree_dir, ["log", "--format=%B%n--", f"{base_sha}..{head_sha}"])
+        closed = backlog.closing_numbers(
+            f"{closing_text}{backlog.TEXT_BREAK}{messages}", BACKLOG_REPO
+        )
         block, full = backlog.render(
             frozen["issues"], closed, frozen["fetched"], BACKLOG_FULL_RELPATH
         )
@@ -390,7 +392,7 @@ def build_ci_prompt(
     # was ever built (CI's -z path handles those names).
     prose_block = build_notebook_prose_block(worktree_dir, base_sha, head_sha, extractor_path)
     backlog_block = build_backlog_block(
-        worktree_dir, base_sha, head_sha, f"{pr_title}\n{pr_body}", backlog_file
+        worktree_dir, base_sha, head_sha, f"{pr_title}\n--\n{pr_body}", backlog_file
     )
     return assemble_prompt(
         base_prompt=base_prompt,
