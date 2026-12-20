@@ -513,8 +513,8 @@ def _report_failed(monkeypatch, fn_name, n_failed=3):
     original = getattr(survey_mod, fn_name)
 
     def wrapped(*args, **kwargs):
-        value, n_valid = original(*args, **kwargs)
-        return value, n_valid - n_failed
+        value, n_valid, *rest = original(*args, **kwargs)
+        return (value, n_valid - n_failed, *rest)
 
     monkeypatch.setattr(survey_mod, fn_name, wrapped)
 
@@ -532,7 +532,10 @@ class TestCapBindsBelowDesignDf:
 
     @pytest.mark.parametrize("name", REFIT_PATH)
     def test_refit_path(self, name, monkeypatch):
-        out = self._fit(name, monkeypatch, "compute_replicate_refit_variance")
+        fn_name = "compute_replicate_refit_variance"
+        if name in ("imputation_did", "two_stage_did"):
+            fn_name += "_by_row"
+        out = self._fit(name, monkeypatch, fn_name)
         _assert_inference_at_df(out, 8)
         _assert_df_carriers(out, 8)
 

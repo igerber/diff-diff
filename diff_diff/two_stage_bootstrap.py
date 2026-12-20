@@ -44,6 +44,7 @@ class TwoStageDiDBootstrapMixin:
     seed: Optional[int]
     horizon_max: Optional[int]
     pretrends: bool
+    rank_deficient_action: str
 
     if TYPE_CHECKING:
         from scipy import sparse
@@ -55,6 +56,7 @@ class TwoStageDiDBootstrapMixin:
             time: str,
             covariates: Optional[List[str]],
             omega_0_mask: pd.Series,
+            weights: Optional[np.ndarray] = None,
         ) -> Tuple["sparse.csr_matrix", "sparse.csr_matrix", Dict[Any, int], Dict[Any, int]]: ...
 
         @staticmethod
@@ -76,6 +78,7 @@ class TwoStageDiDBootstrapMixin:
             y_tilde: np.ndarray,
             X_2: np.ndarray,
             survey_weights: Optional[np.ndarray],
+            warn_singular: bool = True,
         ) -> Tuple[np.ndarray, np.ndarray]: ...
 
         @staticmethod
@@ -102,7 +105,9 @@ class TwoStageDiDBootstrapMixin:
         Returns
         -------
         S : np.ndarray, shape (G, k)
-            Per-cluster influence scores.
+            Per-cluster influence scores, signed so that ``S @ bread`` is each
+            cluster's contribution to the estimate. The sandwich does not depend
+            on the sign, but draws from skewed (Mammen) multipliers do.
         bread : np.ndarray, shape (k, k)
             (X'_2 X_2)^{-1} (rank-guarded; zero-filled rows/cols for any dropped,
             unidentified Stage-2 coordinate).
@@ -119,7 +124,7 @@ class TwoStageDiDBootstrapMixin:
             cov_list = [c for c, k_ in zip(covariates, kept_cov_mask) if k_]
 
         X_1_sparse, X_10_sparse, _, _ = self._build_fe_design(
-            df, unit, time, cov_list, omega_0_mask
+            df, unit, time, cov_list, omega_0_mask, survey_weights
         )
         p = X_1_sparse.shape[1]
 
@@ -198,6 +203,7 @@ class TwoStageDiDBootstrapMixin:
             y_tilde,
             X_2,
             survey_weights,
+            warn_singular=self.rank_deficient_action != "silent",
         )
 
         # Per-cluster aggregation — survey weights multiply eps_10 before sparse multiply
@@ -232,7 +238,7 @@ class TwoStageDiDBootstrapMixin:
         for j_col in range(k):
             np.add.at(s2_by_cluster[:, j_col], cluster_indices, weighted_X2[:, j_col])
 
-        S = self._compute_gmm_scores(c_by_cluster, gamma_hat, s2_by_cluster)
+        S = -self._compute_gmm_scores(c_by_cluster, gamma_hat, s2_by_cluster)
 
         # Bread — (X'_2 W X_2)^{-1} with survey weights
         with np.errstate(invalid="ignore", over="ignore", divide="ignore"):
@@ -248,7 +254,7 @@ class TwoStageDiDBootstrapMixin:
         # two_stage.py. Sibling of finding #17 (axis A): the prior fallback fired
         # only on an exactly-singular matrix.
         bread, n_dropped, _, dropped = _rank_guarded_inv(XtX_2, return_dropped=True)
-        if n_dropped:
+        if n_dropped and self.rank_deficient_action != "silent":
             warnings.warn(
                 "Rank-deficient second-stage design matrix X_2'WX_2 in "
                 "TwoStageDiD multiplier bootstrap bread; rank-reducing to a "
@@ -336,8 +342,14 @@ class TwoStageDiDBootstrapMixin:
         original_group: Optional[Dict[Any, Dict[str, Any]]],
         aggregate: Optional[str],
         resolved_survey: Optional[Any] = None,
+        survey_weights: Optional[np.ndarray] = None,
     ) -> Optional[TwoStageBootstrapResults]:
-        """Run multiplier bootstrap on GMM influence function."""
+        """Run multiplier bootstrap on GMM influence function.
+
+        ``survey_weights`` has one entry per row of ``df``. ``resolved_survey``
+        covers the full sample, always-treated units included, and supplies the
+        PSU multipliers.
+        """
         from diff_diff.two_stage import _LSMRUnconvergedError as _TS_LSMRUnconverged
 
         if self.n_bootstrap < 50:
@@ -354,11 +366,6 @@ class TwoStageDiDBootstrapMixin:
         n = len(df)
         cluster_ids = df[cluster_var].values
 
-        # Extract survey weights for S-score computation and Stage-2 WLS
-        survey_weights: Optional[np.ndarray] = None
-        if resolved_survey is not None:
-            survey_weights = resolved_survey.weights
-
         # Handle NaN y_tilde (from unidentified FEs) — matches _stage2_static logic
         nan_mask = ~np.isfinite(y_tilde)
         if nan_mask.any():
@@ -368,32 +375,43 @@ class TwoStageDiDBootstrapMixin:
         D = omega_1_mask.values.astype(float)  # .astype() already creates a copy
         D[nan_mask] = 0.0  # Exclude NaN y_tilde obs from bootstrap estimation
 
-        # Degenerate case: all treated obs have NaN y_tilde
-        if D.sum() == 0:
-            return None
-
-        X_2_static = D.reshape(-1, 1)
-
-        # Uncertified LSMR Stage-1 fallback -> degenerate (None/NaN)
-        # bootstrap contract rather than unverified scores.
-        try:
-            S_static, bread_static, unique_clusters, _ = self._compute_cluster_S_scores(
-                df=df,
-                unit=unit,
-                time=time,
-                covariates=covariates,
-                omega_0_mask=omega_0_mask,
-                unit_fe=unit_fe,
-                time_fe=time_fe,
-                delta_hat=delta_hat,
-                kept_cov_mask=kept_cov_mask,
-                X_2=X_2_static,
-                cluster_ids=cluster_ids,
-                survey_weights=survey_weights,
+        # With no treated obs left there is no overall ATT to bootstrap, but
+        # pre-treatment leads can still be estimable.
+        has_overall = bool(D.sum() > 0)
+        if not has_overall and not (
+            original_event_study
+            and aggregate in ("event_study", "all")
+            and any(
+                np.isfinite(e["effect"]) and not e.get("is_reference", False)
+                for e in original_event_study.values()
             )
-        except _TS_LSMRUnconverged:
+        ):
             return None
 
+        S_static = bread_static = None
+        if has_overall:
+            # Uncertified LSMR Stage-1 fallback -> degenerate (None/NaN)
+            # bootstrap contract rather than unverified scores.
+            try:
+                S_static, bread_static, _, _ = self._compute_cluster_S_scores(
+                    df=df,
+                    unit=unit,
+                    time=time,
+                    covariates=covariates,
+                    omega_0_mask=omega_0_mask,
+                    unit_fe=unit_fe,
+                    time_fe=time_fe,
+                    delta_hat=delta_hat,
+                    kept_cov_mask=kept_cov_mask,
+                    X_2=D.reshape(-1, 1),
+                    cluster_ids=cluster_ids,
+                    survey_weights=survey_weights,
+                )
+            except _TS_LSMRUnconverged:
+                return None
+
+        # The order of the rows of every S from _compute_cluster_S_scores.
+        unique_clusters = np.unique(cluster_ids)
         n_clusters = len(unique_clusters)
 
         # Degenerate-design guard (load-bearing). The bootstrap perturbs exactly
@@ -468,17 +486,21 @@ class TwoStageDiDBootstrapMixin:
         # IF_b = bread @ S_g for each cluster, then perturb
         # boot_coef = all_weights @ S_static @ bread_static.T  -> (B, k)
         # For static (k=1): boot_att = all_weights @ S_static @ bread_static.T
-        boot_att_vec = np.dot(all_weights, S_static)  # (B, 1)
-        boot_att_vec = np.dot(boot_att_vec, bread_static.T)  # (B, 1)
-        boot_overall = boot_att_vec[:, 0]
+        overall_se = overall_p = np.nan
+        overall_ci: Tuple[float, float] = (np.nan, np.nan)
+        boot_overall_shifted: Optional[np.ndarray] = None
+        if S_static is not None and bread_static is not None:
+            boot_att_vec = np.dot(all_weights, S_static)  # (B, 1)
+            boot_att_vec = np.dot(boot_att_vec, bread_static.T)  # (B, 1)
+            boot_overall = boot_att_vec[:, 0]
 
-        boot_overall_shifted = boot_overall + original_att
-        overall_se, overall_ci, overall_p = _compute_effect_bootstrap_stats(
-            original_att,
-            boot_overall_shifted,
-            alpha=self.alpha,
-            context="TwoStageDiD overall ATT",
-        )
+            boot_overall_shifted = boot_overall + original_att
+            overall_se, overall_ci, overall_p = _compute_effect_bootstrap_stats(
+                original_att,
+                boot_overall_shifted,
+                alpha=self.alpha,
+                context="TwoStageDiD overall ATT",
+            )
 
         # --- Event study bootstrap ---
         event_study_ses = None
@@ -597,7 +619,8 @@ class TwoStageDiDBootstrapMixin:
         group_cis = None
         group_p_values = None
 
-        if original_group and aggregate in ("group", "all"):
+        # Without an overall ATT no cohort has an estimate either.
+        if has_overall and original_group and aggregate in ("group", "all"):
             group_to_col = {g: j for j, g in enumerate(treatment_groups)}
             k_grp = len(treatment_groups)
             X_2_grp = np.zeros((n, k_grp))

@@ -29,7 +29,10 @@ from scipy.sparse.linalg import factorized as sparse_factorized
 
 from diff_diff.linalg import solve_ols
 from diff_diff.utils import (
+    _identified_fe_levels,
     _iterative_fe_solve,
+    _linked_through_untreated,
+    _warn_replicates_lost_cells,
     absorbed_fe_cr1_k_increment,
     absorbed_fe_rank,
     demean_by_groups,
@@ -340,8 +343,11 @@ class _ImputationAggregationMixin:
         """
         df_0 = df.loc[omega_0_mask]
         w_0 = weights[omega_0_mask.values] if weights is not None else None
+        # With no positive weight on Omega_0 there is no regression to run and no
+        # effect to impute, so report it as without covariates (rank condition).
+        no_support = w_0 is not None and not np.any(w_0 > 0)
 
-        if covariates is None or len(covariates) == 0:
+        if covariates is None or len(covariates) == 0 or no_support:
             # No covariates: estimate FE via iterative alternating projection
             # (exact OLS for both balanced and unbalanced panels)
             y = df_0[outcome].values.copy()
@@ -429,9 +435,17 @@ class _ImputationAggregationMixin:
         time_fe: Dict[Any, float],
         grand_mean: float,
         delta_hat: Optional[np.ndarray],
+        *,
+        linked: np.ndarray,
     ) -> Tuple[np.ndarray, np.ndarray]:
         """
         Step 2: Impute Y(0) for treated observations and compute tau_hat.
+
+        Parameters
+        ----------
+        linked : np.ndarray of bool, one entry per row of ``df``
+            From ``_linked_through_untreated``. Where it is False, the
+            untreated rows do not identify Y(0) and both outputs are NaN.
 
         Returns
         -------
@@ -456,6 +470,7 @@ class _ImputationAggregationMixin:
             X_1 = df_1[covariates].values
             y_hat_0 = y_hat_0 + np.dot(X_1, delta_hat)
 
+        y_hat_0 = np.where(linked[omega_1_mask.values], y_hat_0, np.nan)
         tau_hat = df_1[outcome].values - y_hat_0
 
         return tau_hat, y_hat_0
@@ -715,12 +730,13 @@ class _ImputationAggregationMixin:
         # unit dummy too -- with no intercept column -- would omit the baseline
         # level dimension and project onto a space one rank short of the true
         # two-way-FE span, biasing the imputation weights (and hence the SE).
+        # Columns the untreated rows do not identify are removed below.
         n_fe_cols = n_units + (n_times - 1)
 
         def _build_A_sparse(df_sub, unit_vals, time_vals):
             n = len(df_sub)
 
-            # Unit dummies — keep ALL (together they span the intercept).
+            # Unit dummies, none dropped (together they span the intercept).
             u_indices = np.array([unit_to_idx[u] for u in unit_vals])
             u_rows = np.arange(n)
             u_cols = u_indices
@@ -748,6 +764,22 @@ class _ImputationAggregationMixin:
 
         A_0 = _build_A_sparse(df_0, units_0, times_0)
         A_1 = _build_A_sparse(df_1, units_1, times_1)
+
+        # Keep the columns the positive-weight untreated rows identify, so the
+        # fixed-effect part of A_0'[W]A_0 has full rank. This leaves the column
+        # space of A_0 and the rows of linked treated cells unchanged; the other
+        # treated cells have a NaN effect and zero weight.
+        edge = np.ones(len(df_0), dtype=bool) if survey_weights_0 is None else survey_weights_0 > 0
+        keep_units, keep_times = _identified_fe_levels(
+            pd.Index(all_units).get_indexer(units_0[edge]),
+            pd.Index(all_times).get_indexer(times_0[edge]),
+            n_units,
+            n_times,
+        )
+        keep = np.concatenate([keep_units, keep_times[1:], np.ones(n_cov, dtype=bool)])
+        if not keep.all():
+            A_0 = A_0[:, np.flatnonzero(keep)]
+            A_1 = A_1[:, np.flatnonzero(keep)]
 
         # Form (A_0' [W] A_0). When survey weights present, use the weighted
         # normal equations A_0' W A_0.
@@ -900,15 +932,19 @@ class _ImputationAggregationMixin:
         # _compute_target_weights) poison its whole group via 0 * NaN = NaN. The
         # previous observation-level pandas sum relied on skipna to drop them.
         contrib = (v_treated != 0.0) & np.isfinite(tau_hat)
-        loo_factor: Optional[pd.Series] = None
-        n_single_loo = 0
         if contrib.any():
+            g_c, v_c = group_codes[contrib], v_treated[contrib]
+            # Equation 8 does not depend on the scale of a group's weights. Divide
+            # them by a power of 2 near their maximum: no rounding, and a group with
+            # a tiny share of the total weight keeps its squared weights.
+            v_max = pd.Series(np.abs(v_c)).groupby(g_c).transform("max").to_numpy()
+            v_c = np.ldexp(v_c, -np.frexp(v_max)[1])
             inner = pd.DataFrame(
                 {
-                    "g": group_codes[contrib],
+                    "g": g_c,
                     "u": df_1[unit].values[contrib],
-                    "v": v_treated[contrib],
-                    "vt": v_treated[contrib] * tau_hat[contrib],
+                    "v": v_c,
+                    "vt": v_c * tau_hat[contrib],
                 }
             )
             # Per (group, unit): a_{i,g} = sum v_it, b_{i,g} = sum v_it * tau_hat
@@ -919,14 +955,7 @@ class _ImputationAggregationMixin:
                 .groupby(level="g")
                 .agg(num=("ab", "sum"), den=("a2", "sum"))
             )
-            den_ok = per_group["den"].abs() >= 1e-15
-            tau_tilde_map = (per_group["num"] / per_group["den"]).where(den_ok)
-            # BJS 2024 App. A.9 leave-one-out refinement: rescale each treated
-            # residual by 1/(1 - v_ig^2 / sum_j v_jg^2) (== the direct-LOO tau_tilde
-            # exactly, at the per-unit cluster sum). Reuses a_{i,g} = per_unit['a']
-            # and sum_j v_jg^2 = per_group['den']; applied to epsilon_treated below.
-            if self.leave_one_out:
-                loo_factor, n_single_loo = self._leave_one_out_factor(per_unit, per_group)
+            tau_tilde_map = per_group["num"] / per_group["den"]
         else:
             tau_tilde_map = pd.Series(dtype=float)
 
@@ -945,17 +974,20 @@ class _ImputationAggregationMixin:
         # Auxiliary residuals
         epsilon_treated = tau_hat - tau_tilde
 
-        # Leave-one-out rescale (BJS 2024 App. A.9): map each treated obs to its
-        # (group, unit) factor and inflate the residual. Non-contributing rows
-        # (v_it == 0, psi == 0 anyway) and single-positive-weight-unit groups
-        # (LOO undefined, fn. 51) keep factor 1.0.
-        if self.leave_one_out and loo_factor is not None:
+        # Leave-one-out refinement (BJS 2024 App. A.9): center each unit at the
+        # aggregate of the other units of its group. Non-contributing rows
+        # (v_it == 0, psi == 0 anyway) and groups with a single positive-weight
+        # unit (LOO undefined, fn. 51) keep the full-group center. The aggregate is
+        # taken over the residuals, not tau_hat, so that it is not rounded at the
+        # level of tau_hat.
+        if self.leave_one_out and contrib.any():
+            inner["vt"] = v_c * epsilon_treated[contrib]
+            per_unit = inner.groupby(["g", "u"], sort=False).agg(a=("v", "sum"), b=("vt", "sum"))
+            centers, n_single_loo = self._leave_one_out_centers(per_unit)
             obs_index = pd.MultiIndex.from_arrays(
                 [group_codes, df_1[unit].values], names=["g", "u"]
             )
-            factor_per_obs = loo_factor.reindex(obs_index).to_numpy(dtype=float)
-            factor_per_obs = np.where(np.isfinite(factor_per_obs), factor_per_obs, 1.0)
-            epsilon_treated = epsilon_treated * factor_per_obs
+            epsilon_treated = epsilon_treated - centers.reindex(obs_index).fillna(0.0).to_numpy()
             if n_single_loo > 0:
                 warnings.warn(
                     f"leave_one_out=True: {n_single_loo} auxiliary group(s) have a single "
@@ -1516,6 +1548,8 @@ class _ImputationAggregationMixin:
                 weights=survey_weights_0,
             )
         try:
+            if _ols_weights is not None and not np.any(_ols_weights > 0):
+                raise np.linalg.LinAlgError("no untreated observation has positive weight")
             result = solve_ols(
                 X_dm,
                 y_dm,
@@ -1528,7 +1562,7 @@ class _ImputationAggregationMixin:
                 column_names=all_x_cols,
             )
         except (IndexError, np.linalg.LinAlgError):
-            # All lead columns dropped (rank deficient after demeaning)
+            # All lead columns dropped (rank deficient after demeaning), or no weight
             effects: Dict[int, Dict[str, Any]] = {}
             for h in pre_rel_times:
                 n_obs = int(df_0[f"_lead_{h}"].sum())
@@ -1655,61 +1689,37 @@ class _ImputationAggregationMixin:
         return effects, gamma, V_gamma
 
     @staticmethod
-    def _leave_one_out_factor(
-        per_unit: pd.DataFrame, per_group: pd.DataFrame
-    ) -> Tuple[pd.Series, int]:
-        """Per-(group, unit) leave-one-out residual-rescale factor (BJS 2024 A.9).
+    def _leave_one_out_centers(per_unit: pd.DataFrame) -> Tuple[pd.Series, int]:
+        """Per-(group, unit) leave-one-out aggregate (BJS 2024 A.9).
 
-        ``factor_{g,i} = 1 / (1 - v_ig**2 / sum_j v_jg**2)`` with
-        ``v_ig = per_unit['a']`` and ``sum_j v_jg**2 = per_group['den']``. This
-        rescale of ``epsilon_tilde_it`` reproduces the direct leave-one-out
-        aggregate ``tau_tilde_it^LO`` exactly at the per-unit cluster sum
-        ``psi_i = sum_t v_it * epsilon_tilde_it`` (App. A.9). A group with a
-        single positive-weight unit has ``v_ig**2 == sum_j v_jg**2`` so the
-        factor diverges (LOO undefined, App. A.9 fn. 51); those groups fall back
-        to ``1.0`` (non-LOO). A genuinely unit-dominated but >=2-unit group keeps
-        its large finite factor -- that is the paper's intended inflation.
+        ``tau_tilde_ig^LO = sum_{j != i} a_j b_j / sum_{j != i} a_j^2`` from the
+        columns ``a`` (sum of v_it) and ``b`` (sum of v_it * effect_it) of
+        ``per_unit``, indexed (g, u). Each sum over the other units adds the units
+        before and after ``i``, so no term is subtracted: the paper's shortcut,
+        rescaling the residual by ``1 / (1 - v_ig^2 / sum_j v_jg^2)``, gives the
+        same cluster sum but multiplies rounding error when one unit dominates.
+        A group with a single positive-weight unit has no such aggregate (App. A.9
+        fn. 51) and gets NaN.
 
         Returns
         -------
-        (factor : pd.Series indexed like ``per_unit`` (g, u), n_single_unit_groups : int)
+        (centers : pd.Series indexed like ``per_unit``, n_single_unit_groups : int)
         """
-        a = per_unit["a"].to_numpy(dtype=float)
-        sq = a**2
-        g_level = per_unit.index.get_level_values("g")
-        u_level = per_unit.index.get_level_values("u")
-        den = per_group["den"].reindex(g_level).to_numpy(dtype=float)  # D_g per (g,u)
 
-        # A group is "singleton" for LOO (App. A.9 fn. 51) when fewer than two
-        # units carry positive squared weight -- covers a true 1-unit group AND
-        # the effective-singleton case (>=2 rows, only one with a_ig != 0).
-        pos_per_group = pd.Series(sq > 0.0, index=per_unit.index).groupby(level="g").sum()
-        single_groups = pos_per_group.index[pos_per_group < 2]
-        is_single = pd.Index(g_level).isin(single_groups)
+        def _sum_of_others(x: pd.Series) -> pd.Series:
+            before = x.groupby(level="g").cumsum().groupby(level="g").shift(fill_value=0.0)
+            rev = x.iloc[::-1]
+            after = rev.groupby(level="g").cumsum().groupby(level="g").shift(fill_value=0.0)
+            return before + after.iloc[::-1]
 
-        den_ok = np.abs(den) >= 1e-15
-        # factor = D_g / (D_g - v_ig^2) = D_g / sum_{j!=i} v_jg^2. Compute the
-        # leave-one-out denominator as the sum of the OTHER units' squared
-        # weights -- NOT as D_g - v_ig^2 after forming the ratio: for a genuinely
-        # dominated (but >=2-unit) group the subtraction loses precision (and can
-        # cancel to 0/negative) in float64 -- a finite-but-wrong or silently
-        # non-LOO factor. The fast subtraction is accurate away from the
-        # near-cancellation boundary; wherever the leave-one-out mass is a tiny
-        # fraction of D (relative loss of >~1e-6), recompute it exactly as the
-        # drop-then-sum of the OTHER units' squared weights. At most one unit per
-        # group can be that dominant, so the recompute stays O(units).
-        other_mass = den - sq
-        suspect = (~is_single) & den_ok & (other_mass <= 1e-6 * den)
-        if suspect.any():
-            sq_series = pd.Series(sq, index=per_unit.index)
-            for pos in np.nonzero(suspect)[0]:
-                grp = sq_series.xs(g_level[pos], level="g")
-                other_mass[pos] = float(grp.drop(u_level[pos]).sum())
-        # Fall back to non-LOO (factor 1.0) only where LOO is genuinely undefined:
-        # a singleton group (fn. 51), a degenerate den, or no other positive mass.
-        fallback = is_single | ~den_ok | (other_mass <= 0.0)
-        factor = np.where(fallback, 1.0, den / np.where(fallback, 1.0, other_mass))
-        return pd.Series(factor, index=per_unit.index), int(len(single_groups))
+        a2 = per_unit["a"] ** 2
+        den = _sum_of_others(a2)
+        n_positive = (a2 > 0.0).groupby(level="g").transform("sum")
+        centers = (_sum_of_others(per_unit["a"] * per_unit["b"]) / den.where(den > 0.0)).where(
+            n_positive >= 2
+        )
+        n_single = int((n_positive < 2).groupby(level="g").any().sum())
+        return centers, n_single
 
     def _replicate_override_aggregates(
         self,
@@ -1735,14 +1745,13 @@ class _ImputationAggregationMixin:
         Extracted verbatim from ``fit()``'s replicate block so the post-fit
         ``aggregate()`` path can replay it from the kit payload. The stacked
         layout is ``[overall, es..., grp...]`` built from whichever family
-        dicts are non-None. ``compute_replicate_refit_variance`` validates
-        replicates JOINTLY (all-finite rows, ``survey.py``), so inference is
-        LEVEL-MATCHED: post-fit ``aggregate('event_study')`` replays
+        dicts are non-None: post-fit ``aggregate('event_study')`` replays
         ``[overall, ES]`` and ``aggregate('group')`` replays
-        ``[overall, groups]``; a joint ``[overall, ES, groups]`` stack is
-        NOT the equivalence target when a replicate NaNs on exactly one
-        family's targets (its joint stack drops that replicate for every
-        row).
+        ``[overall, groups]``. A row that some replicate cannot estimate gets
+        a NaN SE and does not affect the other rows
+        (``compute_replicate_refit_variance_by_row``). The df is shared: the
+        smaller of the design df and one less than the fewest replicate
+        estimates behind any row that has an SE.
 
         Overrides ``se``/``t_stat``/``p_value``/``conf_int`` (and, on group
         rows, the ``df_used`` provenance key) IN PLACE on the passed dicts
@@ -1753,7 +1762,7 @@ class _ImputationAggregationMixin:
         kit refs and a throwaway host). Cost: one full per-replicate refit
         pass per call (R refits), the same work the fit-time path does.
         """
-        from diff_diff.survey import compute_replicate_refit_variance
+        from diff_diff.survey import compute_replicate_refit_variance_by_row
 
         # Refit with the covariates the full-sample fit kept. One it dropped is
         # already reported; one that only a replicate loses follows
@@ -1792,8 +1801,11 @@ class _ImputationAggregationMixin:
                 df_1, first_treat, all_horizons_full, balance_e, cohort_rel_times
             )
 
+        _unit_vals, _time_vals = df[unit].values, df[time].values
+        _finite_full = np.isfinite(df.loc[omega_1_mask, "_tau_hat"].values)
+
         # Single vectorized refit: [overall, es_e0..., grp_g0...]
-        def _refit_imp(w_r):
+        def _refit_imp(w_r, covariates=covariates):
             ufe_r, tfe_r, gm_r, delta_r, _ = self._fit_untreated_model(
                 df,
                 outcome,
@@ -1814,6 +1826,7 @@ class _ImputationAggregationMixin:
                 tfe_r,
                 gm_r,
                 delta_r,
+                linked=_linked_through_untreated(_unit_vals, _time_vals, omega_0_mask.values, w_r),
             )
             fin = np.isfinite(tau_r)
             treated_w = w_r[omega_1_mask.values]
@@ -1836,16 +1849,28 @@ class _ImputationAggregationMixin:
                 tw_g = treated_w[mask_g]
                 s = np.sum(tw_g)
                 results.append(float(np.sum(tau_r[mask_g] * tw_g) / s) if s > 0 else np.nan)
-            return np.array(results)
+            return np.array(results), bool(np.any(_finite_full & ~fin & (treated_w > 0)))
 
         # Build full-sample estimate from actual effects
         _full_est = [overall_att]
         _full_est.extend([_es_effects[e]["effect"] for e in _sorted_rel_times])
         _full_est.extend([_grp_effects[g]["effect"] for g in _sorted_groups])
 
-        _vcov_rep_imp, _n_valid_rep_imp = compute_replicate_refit_variance(
-            _refit_imp, np.array(_full_est), resolved_survey
+        _vcov_rep_imp, _n_valid_rep_imp, _n_lost_rows, _n_partial = (
+            compute_replicate_refit_variance_by_row(
+                _refit_imp,
+                np.array(_full_est),
+                resolved_survey,
+                support_fn=lambda w_r: _refit_imp(w_r, covariates=None),
+            )
         )
+        if self.rank_deficient_action != "silent":
+            _rows = [
+                "overall ATT",
+                *(f"event time {e}" for e in _sorted_rel_times),
+                *(f"cohort {g}" for g in _sorted_groups),
+            ]
+            _warn_replicates_lost_cells(_n_partial, _rows, _n_lost_rows, resolved_survey)
 
         # Override df if replicates were dropped
         # Replicate-refit path is only reached with a resolved design.

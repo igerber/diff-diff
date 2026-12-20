@@ -28,7 +28,7 @@ Gates (overall + each event-study horizon):
 4. **Non-LOO three-way** - Stata golden `se_nonloo` vs the committed R golden `se`
    (library == R == Stata on the same panel; committed-vs-committed).
 5. **Warning-cleanliness** - the LOO fit emits no A.9-singleton `UserWarning`, proving
-   the LOO rescale is genuinely exercised rather than silently falling back to non-LOO.
+   the LOO refinement is genuinely exercised rather than silently falling back to non-LOO.
 
 Coarser-`aux_partition` extension (Stata `avgeffectsby(Ei)` == `aux_partition="cohort"`,
 `avgeffectsby(K)` == `"horizon"`, `K = t - Ei`), gates 6-10:
@@ -317,7 +317,7 @@ def test_event_study_nonloo_se_three_way_stata_vs_r(h, stata_golden, r_golden):
     assert st_se == pytest.approx(r_by_h[h], abs=ATOL, rel=0)
 
 
-# ----- Gate 5: the LOO rescale is genuinely exercised (no singleton fallback) -----
+# ----- Gate 5: the LOO refinement is genuinely exercised (no singleton fallback) -----
 
 
 def test_loo_fit_emits_no_singleton_warning(library_fit):

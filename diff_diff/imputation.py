@@ -48,6 +48,8 @@ from diff_diff.imputation_results import (  # noqa: F401 (re-export)
 )
 from diff_diff.utils import (
     ClusterArg,
+    _linked_through_untreated,
+    _unlinked_cells_message,
     safe_inference,
     validate_anticipation,
     validate_cluster,
@@ -70,9 +72,9 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
 
     Unbiased for staggered Difference-in-Differences under parallel trends (in
     all periods) and no anticipation, with unrestricted treatment-effect
-    heterogeneity, provided the untreated observations link every treated unit
-    and period (the fit does not detect every case in which they do not). For an
-    unweighted fit it is the efficient linear unbiased
+    heterogeneity. It averages the treated observations whose unit and period
+    are linked through untreated observations; the others are NaN (see
+    ``rank_deficient_action``). For an unweighted fit it is the efficient linear unbiased
     estimator under spherical errors (equal variance, uncorrelated across units
     and periods; Theorem 1); with ``survey_design=`` weights the untreated model
     is fitted by weighted least squares and that result does not apply as stated.
@@ -122,6 +124,13 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
         This includes a covariate that unit and time effects fully explain among
         the untreated observations, such as a fixed unit trait. The estimate is
         then not adjusted for any change in it after treatment.
+
+        It also governs treated observations that cannot be imputed because
+        untreated observations do not link their unit to their period. Their
+        effects are NaN and aggregates average the others; "warn" names them,
+        "error" raises. This check covers the full sample. A replicate-weight
+        refit that loses treated observations never raises; it warns unless the
+        setting is "silent".
     horizon_max : int, optional
         Maximum event-study horizon. If set, event study effects are only
         computed for abs(h) <= horizon_max.
@@ -147,21 +156,19 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
         conservative variance. The non-LOO auxiliary aggregate ``tau_tilde_g``
         is built from the fitted ``tau_hat_it`` and thus partially overfits to
         the noise ``epsilon_it``, biasing the variance downward. LOO recomputes
-        each unit's group aggregate excluding that unit -- implemented
-        efficiently by rescaling each treated auxiliary residual by
-        ``1 / (1 - v_ig**2 / sum_j v_jg**2)`` (App. A.9), which is exactly
-        equivalent to the direct leave-one-out at the per-unit cluster sum.
-        Yields a larger, less-downward-biased SE (Prop. A8: unbiased for an
-        upper bound). Default False preserves R ``didimputation`` parity; the
+        each unit's group aggregate excluding that unit. The SE is usually
+        larger, but not always: a unit's untreated residuals can offset the
+        change. Default False preserves R ``didimputation`` parity; the
         refinement is an option in the authors' Stata ``did_imputation``. LOO
         is undefined for a group with a single positive-weight unit (App. A.9
         footnote 51): such groups fall back to the non-LOO residual with a
-        UserWarning. The Prop. A8 direction (LOO >= non-LOO) is guaranteed at
-        the default unit clustering; coarser ``cluster=`` / analytical
-        ``survey_design=`` / ``n_bootstrap`` compositions apply the same rescale
-        but are a library extension beyond the paper's derivation.
+        UserWarning. Prop. A8 (the expected variance estimate is at least the
+        true variance) needs ``delta_hat``, time effects included, to leave out
+        the unit too, which neither this option nor the Stata one does. Coarser
+        ``cluster=``, analytical ``survey_design=`` and ``n_bootstrap`` use the
+        same residuals, beyond the paper's derivation.
         Replicate-weight survey designs raise ``NotImplementedError`` (their
-        variance bypasses the influence-function path where the rescale lives).
+        variance bypasses the influence-function path that LOO changes).
     df_convention : {"residual", "cluster", "normal"}, default "cluster"
         Degrees-of-freedom convention for the PRETRENDS lead regression's
         per-lead t/p/CI — the one ImputationDiD surface running the shared
@@ -432,7 +439,7 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
                 "survey design (with explicit strata/psu/fpc)."
             )
         # Reject replicate-weight + leave_one_out=: the BJS 2024 App. A.9
-        # refinement rescales the conservative influence-function auxiliary
+        # refinement changes the conservative influence-function auxiliary
         # residuals, but replicate-weight variance is computed by per-replicate
         # point-estimate refits (not the IF path), so leave_one_out would
         # silently have no effect. Fail-closed (no-silent-failures).
@@ -440,7 +447,7 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
             raise NotImplementedError(
                 "ImputationDiD(leave_one_out=True) is not supported with "
                 "replicate-weight survey designs. The leave-one-out refinement "
-                "(Borusyak, Jaravel & Spiess 2024, Supp. App. A.9) rescales the "
+                "(Borusyak, Jaravel & Spiess 2024, Supp. App. A.9) changes the "
                 "conservative influence-function residuals, but replicate-weight "
                 "variance is computed by per-replicate refits and does not use "
                 "that path — leave_one_out would silently have no effect. Use a "
@@ -499,7 +506,7 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
                 f"{n_always_treated} unit(s) are treated in all observed periods "
                 f"(first_treat <= {min_time}). These units have no untreated "
                 "observations and cannot contribute to the counterfactual model. "
-                "Their treatment effects will be imputed but may be unreliable.",
+                "Their treatment effects are NaN, and aggregates leave them out.",
                 UserWarning,
                 stacklevel=2,
             )
@@ -606,7 +613,22 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
         periods_with_fe = set(time_fe.keys())
         periods_missing_fe = set(post_period_ids) - periods_with_fe
 
-        if units_missing_fe or periods_missing_fe:
+        # Check: untreated rows must also link each treated unit to its periods
+        linked = _linked_through_untreated(
+            df[unit].values, df[time].values, omega_0_mask.values, survey_weights
+        )
+        unlinked_treated = omega_1_mask.values & ~linked
+        if survey_weights is not None:
+            unlinked_treated &= survey_weights > 0
+        unlinked_part = _unlinked_cells_message(
+            df[unit].values,
+            df[time].values,
+            unlinked_treated,
+            units_missing_fe,
+            periods_missing_fe,
+        )
+
+        if units_missing_fe or periods_missing_fe or unlinked_part:
             parts = []
             if units_missing_fe:
                 sorted_missing = sorted(units_missing_fe)
@@ -622,10 +644,13 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
                     f"untreated units (periods: {sorted_missing[:5]}"
                     f"{'...' if len(periods_missing_fe) > 5 else ''})"
                 )
+            if unlinked_part:
+                parts.append(unlinked_part)
             msg = (
                 "Rank condition violated: "
                 + "; ".join(parts)
-                + ". Affected treatment effects will be NaN."
+                + ". Affected treatment effects will be NaN, and aggregates average "
+                "only the remaining treated observations."
             )
             if self.rank_deficient_action == "error":
                 raise ValueError(msg)
@@ -645,6 +670,7 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
             time_fe,
             grand_mean,
             delta_hat,
+            linked=linked,
         )
 
         # Store tau_hat in dataframe

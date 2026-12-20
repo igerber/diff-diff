@@ -2626,6 +2626,39 @@ def reduced_replicate_df(base_df: Optional[float], n_valid: int) -> Optional[int
     return reduced if reduced < int(base_df) else None
 
 
+def _replicate_refit_estimates(
+    refit_fn: Callable[[np.ndarray], np.ndarray], k: int, resolved: "ResolvedSurveyDesign"
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Run the refit for every replicate.
+
+    Returns the ``(R, k)`` estimates and a boolean array that marks the
+    replicates with no refit: zero total weight, an error, or a vector of the
+    wrong length. Their rows are all-NaN.
+    """
+    rep_weights = resolved.replicate_weights
+    # Replicate-variance entry points are only reached on replicate designs.
+    assert rep_weights is not None
+    R = resolved.n_replicates
+
+    est_reps = np.full((R, k), np.nan)
+    no_refit = np.ones(R, dtype=bool)
+    for r in range(R):
+        w_r = rep_weights[:, r].copy()
+        if not resolved.combined_weights:
+            w_r = w_r * resolved.weights
+        if np.sum(w_r) == 0:
+            continue
+        try:
+            est_r = refit_fn(w_r)
+            est_r = np.asarray(est_r, dtype=np.float64).ravel()
+            if len(est_r) == k:
+                est_reps[r] = est_r
+                no_refit[r] = False
+        except (np.linalg.LinAlgError, ValueError, RuntimeError):
+            pass  # NaN row for failed replicate
+    return est_reps, no_refit
+
+
 def compute_replicate_refit_variance(
     refit_fn: Callable[[np.ndarray], np.ndarray],
     full_sample_estimate: np.ndarray,
@@ -2661,27 +2694,17 @@ def compute_replicate_refit_variance(
     """
     full_sample_estimate = np.asarray(full_sample_estimate, dtype=np.float64).ravel()
     k = len(full_sample_estimate)
-    rep_weights = resolved.replicate_weights
-    # Replicate-variance entry points are only reached on replicate designs.
-    assert rep_weights is not None
-    method = resolved.replicate_method
-    R = resolved.n_replicates
+    est_reps, _ = _replicate_refit_estimates(refit_fn, k, resolved)
+    return _variance_from_replicate_estimates(est_reps, full_sample_estimate, resolved)
 
-    # Collect replicate estimate vectors
-    est_reps = np.full((R, k), np.nan)
-    for r in range(R):
-        w_r = rep_weights[:, r].copy()
-        if not resolved.combined_weights:
-            w_r = w_r * resolved.weights
-        if np.sum(w_r) == 0:
-            continue
-        try:
-            est_r = refit_fn(w_r)
-            est_r = np.asarray(est_r, dtype=np.float64).ravel()
-            if len(est_r) == k:
-                est_reps[r] = est_r
-        except (np.linalg.LinAlgError, ValueError, RuntimeError):
-            pass  # NaN row for failed replicate
+
+def _variance_from_replicate_estimates(
+    est_reps: np.ndarray, full_sample_estimate: np.ndarray, resolved: "ResolvedSurveyDesign"
+) -> Tuple[np.ndarray, int]:
+    """``(vcov, n_valid)`` from ``(R, k)`` replicate estimates; a replicate with
+    any non-finite entry is discarded, with a warning."""
+    method = resolved.replicate_method
+    R, k = est_reps.shape
 
     # Remove replicates with NaN estimates
     valid = np.all(np.isfinite(est_reps), axis=1)
@@ -2731,6 +2754,98 @@ def compute_replicate_refit_variance(
     # replicate_scale and per-replicate scales folded into w_r before squaring.
     factors = _replicate_term_factors(resolved, valid, R)
     return _weighted_sum_of_squares(diffs, factors), n_valid
+
+
+def compute_replicate_refit_variance_by_row(
+    refit_fn: Callable[[np.ndarray], Tuple[np.ndarray, bool]],
+    full_sample_estimate: np.ndarray,
+    resolved: "ResolvedSurveyDesign",
+    support_fn: Callable[[np.ndarray], Tuple[np.ndarray, bool]],
+) -> Tuple[np.ndarray, int, np.ndarray, int]:
+    """:func:`compute_replicate_refit_variance` for a table of separate estimates.
+
+    There, a replicate with one non-finite entry is discarded for every entry.
+    Here, an entry that some replicate has no observations for gets NaN
+    variance, and the other entries keep that replicate: the replicates that
+    remain for the lost entry miss the variation it rests on, so their spread
+    does not estimate its variance. A replicate with scale 0 contributes nothing
+    to the variance, so an entry it cannot estimate is not lost. An entry that
+    fewer than 2 replicates estimate gets NaN variance, with a warning. The
+    fewest estimates behind any entry that keeps its variance is ``n_valid``.
+
+    ``refit_fn`` returns the ``(k,)`` estimates, non-finite where the replicate
+    has no observations, and whether they average fewer observations than the
+    full-sample estimates. A replicate whose refit raises is discarded for every
+    entry, as there. ``support_fn`` then shows which entries it has observations
+    for: a refit that cannot raise for the same reason, of which only the
+    finiteness of the estimates is used. If it raises too, the replicate counts
+    as having observations for none.
+
+    Returns
+    -------
+    tuple of (np.ndarray, int, np.ndarray, int)
+        ``(vcov, n_valid, n_lost, n_partial)``: ``n_lost`` counts, per entry, the
+        replicates that have no observations for it (0 for an entry that the full
+        sample does not estimate either). ``n_partial`` counts the replicates
+        that estimate some entry from fewer observations. Both leave out
+        replicates with scale 0.
+    """
+    full = np.asarray(full_sample_estimate, dtype=np.float64).ravel()
+    k = len(full)
+    R = resolved.n_replicates
+
+    def _row(est: np.ndarray, fewer_obs: bool, raised: bool) -> np.ndarray:
+        return np.concatenate([est, [fewer_obs, raised]])
+
+    def _estimates_and_flags(w_r: np.ndarray) -> np.ndarray:
+        failures = (np.linalg.LinAlgError, ValueError, RuntimeError)
+        try:
+            return _row(*refit_fn(w_r), False)
+        except failures:
+            pass
+        try:
+            return _row(*support_fn(w_r), True)
+        except failures:
+            return _row(np.full(k, np.nan), True, True)
+
+    reps, no_refit = _replicate_refit_estimates(_estimates_and_flags, k + 2, resolved)
+    est_reps, fewer_obs = reps[:, :k], reps[:, k] == 1.0
+    discarded = reps[:, k + 1] != 0.0  # raised, or NaN: no refit at all
+    factors = _replicate_term_factors(resolved, np.ones(R, dtype=bool), R)
+    counts = ~no_refit & np.all(np.array(factors) > 0, axis=0)
+    missing = ~np.isfinite(est_reps)
+
+    n_partial = int(np.sum(counts & ~discarded & fewer_obs & ~missing.all(axis=1)))
+    n_lost = np.where(np.isfinite(full), np.sum(missing[counts], axis=0), 0)
+    kept = np.isfinite(full) & (n_lost == 0)
+    n_est = np.sum(~missing[~discarded], axis=0)
+    if np.sum(~discarded) >= 2:  # with fewer, _variance_from_replicate_estimates warns
+        too_few = kept & (n_est < 2)
+        if too_few.any():
+            warnings.warn(
+                f"{int(np.sum(too_few))} estimate(s) have fewer than 2 valid replicates, so "
+                f"their variance is not estimable. Returning NaN.",
+                UserWarning,
+                stacklevel=2,
+            )
+            kept &= ~too_few
+    vcov = np.full((k, k), np.nan)
+    if not kept.any():
+        if discarded.any() and np.isfinite(full).any():
+            warnings.warn(
+                f"{int(np.sum(discarded))} of {R} replicate refits failed, and no estimate has "
+                f"a variance. Returning NaN.",
+                UserWarning,
+                stacklevel=2,
+            )
+        return vcov, int(np.sum(~discarded)), n_lost, n_partial
+    # What is still missing here has scale 0: any finite value gives the same variance.
+    est_reps = np.where(missing, full, est_reps)
+    est_reps[discarded] = np.nan
+    vcov[np.ix_(kept, kept)], n_valid = _variance_from_replicate_estimates(
+        est_reps[:, kept], full[kept], resolved
+    )
+    return vcov, min(n_valid, int(n_est[kept].min())), n_lost, n_partial
 
 
 def aggregate_to_psu(
