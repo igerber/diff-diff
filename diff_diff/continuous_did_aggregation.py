@@ -16,10 +16,14 @@ The mixin's two methods:
 - ``_aggregate_event_study`` - the per-relative-period reweighting of
   per-(g, t) binarized ``att_glob`` values (cohort survey mass or
   ``n_treated`` weights).
-- ``_compute_event_study_inference`` - the analytical ES-SE block: per-bin
-  per-unit influence functions from the pruned per-cell payload, with
-  plain / TSL-survey / replicate-weight variance and ``safe_inference`` at
-  the fit's ``alpha`` and survey df.
+- ``_compute_event_study_inference`` - the analytical ES-SE block: plain /
+  TSL-survey / replicate-weight variance of the per-bin influence functions,
+  and ``safe_inference`` at the fit's ``alpha`` and survey df.
+
+The influence functions themselves are module functions, shared with the
+estimator's overall / dose targets and with its multiplier bootstrap:
+``_att_glob_influence`` (one cell), ``_cohort_share_influence`` (the sampling
+variability of the cohort shares) and ``_event_study_influence`` (one bin).
 
 The post-fit route calls both on a throwaway
 ``_ContinuousKitAggregator`` host (``continuous_did_results.py``) whose
@@ -72,6 +76,123 @@ def _pad_to_design(psi: np.ndarray, design: "ResolvedSurveyDesign") -> np.ndarra
     out = np.zeros(n_design, dtype=np.float64)
     out[: psi.shape[0]] = psi
     return out
+
+
+def _att_glob_influence(info: Dict[str, Any]) -> Tuple[np.ndarray, np.ndarray]:
+    """Unit positions and influence of one cell's binarized ATT.
+
+    In the 1/n convention (SE ``sqrt(sum(IF^2))``), carrying the survey weights
+    once. Reads only keys the pruned post-fit payload keeps.
+    """
+    cov_if = info.get("cov_if")
+    if cov_if is not None:
+        return cov_if["cell_indices"], cov_if["if_att_glob"]
+    score = info["delta_y_treated"] - info["att_glob"] - info["mu_0"]
+    n_t, n_c = info["n_treated"], info["n_control"]
+    if "w_treated" in info:
+        # ``ee_control`` already carries the control weights.
+        score = info["w_treated_arr"] * score
+        n_t, n_c = info["w_treated"], info["w_control"]
+    return (
+        np.concatenate([info["treated_indices"], info["control_indices"]]),
+        np.concatenate([score / n_t, -info["ee_control"] / n_c]),
+    )
+
+
+def _share_members(
+    cohort: Any,
+    info: Dict[str, Any],
+    unit_cohorts: np.ndarray,
+    unit_survey_weights: Optional[np.ndarray],
+) -> np.ndarray:
+    """Units whose weight makes up the cohort's mass in the point estimate.
+
+    The survey mass sums the weights of the whole cohort; without weights the
+    mass is the cell's treated count, which leaves out units with a missing dose.
+    """
+    if unit_survey_weights is None and info:
+        return np.asarray(info["treated_indices"])
+    return np.flatnonzero(unit_cohorts == cohort)
+
+
+def _cohort_share_influence(
+    theta_by_cohort: Dict[Any, np.ndarray],
+    members_by_cohort: Dict[Any, np.ndarray],
+    n_units: int,
+    unit_survey_weights: Optional[np.ndarray],
+) -> np.ndarray:
+    """Influence of the estimated cohort shares on cohort-size-weighted averages.
+
+    ``theta_by_cohort`` maps each contributing cohort to its value of every
+    target, shape ``(k,)``; the aggregate is ``sum_g pi_g theta_g`` with
+    ``pi_g`` the cohort's share of the (survey-weighted) contributing treated
+    units, ``members_by_cohort`` (see ``_share_members``). A treated unit of cohort ``g`` contributes
+    ``w_i (theta_g - theta) / sum(w)``, every other unit 0: the closed form of
+    CallawaySantAnna's weight influence function. Returns ``(n_units, k)``.
+
+    Deviations are taken from one cohort rather than from the aggregate, so
+    cohorts with equal effects give exactly 0.
+    """
+    unit_w = np.ones(n_units) if unit_survey_weights is None else unit_survey_weights
+    cohorts = list(theta_by_cohort)
+    theta = np.array([np.atleast_1d(theta_by_cohort[g]) for g in cohorts], dtype=float)
+    out = np.zeros((n_units, theta.shape[1]))
+    if len(cohorts) < 2:
+        return out
+    members = [members_by_cohort[g] for g in cohorts]
+    mass = np.array([float(np.sum(unit_w[idx])) for idx in members])
+    deviation = theta - theta[0]
+    deviation = deviation - (mass / mass.sum()) @ deviation
+    for idx, dev in zip(members, deviation):
+        out[idx] = np.outer(unit_w[idx], dev) / mass.sum()
+    return out
+
+
+def _event_study_influence(
+    e_val: int,
+    gt_summary: Dict[Tuple, Dict],
+    gt_payload: Dict[Tuple, Dict],
+    unit_cohorts: np.ndarray,
+    unit_survey_weights: Optional[np.ndarray],
+) -> Optional[Tuple[np.ndarray, bool]]:
+    """Per-unit influence of one event-study bin, and whether to withhold its SE.
+
+    The cells of relative period ``e_val`` are averaged by cohort mass, as in
+    ``_aggregate_event_study``; the estimated shares add
+    ``_cohort_share_influence``. None when the bin has no cell with mass.
+    """
+    masses: Dict[Tuple, float] = {}
+    for gt, summary in gt_summary.items():
+        if gt[1] - gt[0] != e_val:
+            continue
+        if unit_survey_weights is not None:
+            mass = float(np.sum(unit_survey_weights[unit_cohorts == gt[0]]))
+        else:
+            mass = float(summary["n_treated"])
+        if mass > 0:
+            masses[gt] = mass
+    if not masses:
+        return None
+    total = sum(masses.values())
+
+    theta = {gt[0]: np.array([gt_summary[gt]["att_glob"]]) for gt in masses}
+    members = {
+        gt[0]: _share_members(gt[0], gt_payload.get(gt, {}), unit_cohorts, unit_survey_weights)
+        for gt in masses
+    }
+    psi = _cohort_share_influence(theta, members, len(unit_cohorts), unit_survey_weights)[:, 0]
+    withheld = False
+    for gt, mass in masses.items():
+        info = gt_payload.get(gt)
+        if not info:
+            continue
+        # A cell whose control-side variance is not identified leaves the bin
+        # without a valid SE (REGISTRY ContinuousDiD Deviation #11). ``.get``
+        # keeps payloads pickled before the flag existed on their old behaviour.
+        withheld = withheld or bool(info.get("control_variance_unidentified", False))
+        idx, if_cell = _att_glob_influence(info)
+        psi[idx] += mass / total * if_cell
+    return psi, withheld
 
 
 class _ContinuousDiDAggregationMixin:
@@ -144,8 +265,7 @@ class _ContinuousDiDAggregationMixin:
     ) -> None:
         """Fill analytical se/t/p/CI on the binarized event-study rows.
 
-        The verbatim body of fit's former inline "Event study analytical
-        SEs" block: mutates ``event_study_effects`` rows in place. Since
+        Mutates ``event_study_effects`` rows in place. Since
         4.0 the post-fit kit recompute is the only caller (the analytical
         fit-time arm was deleted - analytic fits materialize no ES surface);
         it passes the kit's ``gt_summary`` / pruned ``gt_es_payload``
@@ -161,8 +281,6 @@ class _ContinuousDiDAggregationMixin:
         the key existed pass None and keep the collapse at
         ``unit_first_panel_row``, which matches the design they stored.
         """
-        unit_sw = unit_survey_weights
-
         # Build unit-level ResolvedSurveyDesign once (reused per bin)
         unit_resolved_es = None
         if resolved_survey is not None:
@@ -174,74 +292,12 @@ class _ContinuousDiDAggregationMixin:
                 )
 
         for e_val, info_e in event_study_effects.items():
-            # Collect (g,t) cells for this event-time bin
-            e_gts = [gt for gt in gt_summary if gt[1] - gt[0] == e_val]
-            if not e_gts:
+            influence = _event_study_influence(
+                e_val, gt_summary, gt_es_payload, unit_cohorts, unit_survey_weights
+            )
+            if influence is None:
                 continue
-            # Weights within this bin: survey-weighted mass or n_treated
-            if unit_sw is not None:
-                ns = np.array(
-                    [float(np.sum(unit_sw[unit_cohorts == gt[0]])) for gt in e_gts],
-                    dtype=float,
-                )
-            else:
-                ns = np.array(
-                    [gt_summary[gt]["n_treated"] for gt in e_gts],
-                    dtype=float,
-                )
-            total_n = ns.sum()
-            if total_n == 0:
-                continue
-            ws = ns / total_n
-
-            # Build per-unit IF for this event-time bin
-            if_es = np.zeros(n_units)
-            bin_withheld = False
-            for idx_cell, gt in enumerate(e_gts):
-                b_info = gt_es_payload.get(gt, {})
-                if not b_info:
-                    continue
-                w = ws[idx_cell]
-                # A cell whose control-side variance is not identified leaves
-                # the bin without a valid SE (REGISTRY ContinuousDiD Deviation
-                # #11). ``.get`` keeps payloads pickled before the flag existed
-                # on their old behaviour.
-                if w > 0 and b_info.get("control_variance_unidentified", False):
-                    bin_withheld = True
-                # Covariate path: the binarized event-study effect is
-                # att_glob, whose per-unit cell IF is precomputed.
-                cov_if = b_info.get("cov_if")
-                if cov_if is not None:
-                    np.add.at(
-                        if_es,
-                        cov_if["cell_indices"],
-                        w * cov_if["if_att_glob"],
-                    )
-                    continue
-                treated_idx = b_info["treated_indices"]
-                control_idx = b_info["control_indices"]
-                n_t = b_info["n_treated"]
-                n_c = b_info["n_control"]
-                # Use survey-weighted masses when available
-                if "w_treated" in b_info:
-                    n_t = b_info["w_treated"]
-                    n_c = b_info["w_control"]
-                n_total_gt = n_t + n_c
-                p_1 = n_t / n_total_gt
-                p_0 = n_c / n_total_gt
-                att_glob_gt = b_info["att_glob"]
-                mu_0 = b_info["mu_0"]
-                delta_y_treated = b_info["delta_y_treated"]
-                ee_control = b_info["ee_control"]
-                sw_treated = b_info.get("w_treated_arr")
-
-                for k, uid in enumerate(treated_idx):
-                    score_k = delta_y_treated[k] - att_glob_gt - mu_0
-                    if sw_treated is not None:
-                        score_k = sw_treated[k] * score_k
-                    if_es[uid] += w * score_k / p_1 / n_total_gt
-                for k, uid in enumerate(control_idx):
-                    if_es[uid] -= w * ee_control[k] / p_0 / n_total_gt
+            if_es, bin_withheld = influence
 
             # Compute SE: design-based variance of the once-weighted IF
             # (TSL or replicate), or sqrt(sum(IF^2)) without a survey design

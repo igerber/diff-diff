@@ -1,4 +1,4 @@
-"""Re-baseline the survey multiplier-bootstrap arms of ``tests/fixtures/v4_aggregate_oracles.json``.
+"""Re-baseline multiplier-bootstrap arms of ``tests/fixtures/v4_aggregate_oracles.json``.
 
 Why this exists. The survey multiplier bootstrap now centers (and Bessel-rescales)
 its PSU multipliers within strata, so its bootstrap variance equals the Taylor
@@ -26,6 +26,10 @@ What it does. A structure-preserving numeric splice of the arms in ``ARMS``:
   there refuses the write, because the centering cannot move them;
 * the bootstrap section is per weight backend, so this is run ONCE PER BACKEND.
 
+The two ContinuousDiD arms (no survey design, no group surface, plus the overall
+ACRT the contract test also pins) were registered later, for the re-baseline that
+put the cohort-share and dose-mix terms into that estimator's bootstrap.
+
 ``EfficientDiD.clustered_all`` and ``EfficientDiD.survey_weights_all`` are
 registered as controls: neither fit takes the PSU multiplier path, so both must
 reproduce the fixture before and after the change.
@@ -36,7 +40,8 @@ Usage::
     DIFF_DIFF_BACKEND=rust   python tests/_recapture_v4_survey_boot_oracles.py --check
 
     DIFF_DIFF_BACKEND=python python tests/_recapture_v4_survey_boot_oracles.py --write \\
-        --arms <estimator.arm,...> --reason "..." --pre-fix-check "..."
+        --arms <estimator.arm,...> --record-key bootstrap.<name> \\
+        --reason "..." --pre-fix-check "..."
 
 ``--check`` compares every leaf of every registered arm with the fixture at the
 contract tests' tolerances, prints the largest movement per arm, and exits
@@ -44,7 +49,8 @@ non-zero on a mismatch. Run it on the tree BEFORE the change: reproducing the
 fixture there proves this routine captures the same quantities the contract
 tests assert. ``--write`` splices only the arms named in ``--arms`` and refuses
 if any other registered arm moved; it records the re-baseline under
-``provenance.rebaselines["bootstrap.survey_centering"]``.
+``provenance.rebaselines[<--record-key>]`` (``bootstrap.survey_centering`` and
+``bootstrap.continuous_share_variance`` so far), once per backend.
 """
 
 from __future__ import annotations
@@ -72,8 +78,8 @@ from _capture_v4_aggregate_oracles import dump_fixture  # noqa: E402
 from diff_diff.bootstrap_chunking import effective_weight_backend  # noqa: E402
 
 FIXTURE = os.path.join(HERE, "fixtures", "v4_aggregate_oracles.json")
-REBASE_KEY = "bootstrap.survey_centering"
 INFERENCE_KEYS = ("se", "t_stat", "p_value", "ci_lo", "ci_hi", "cband_lo", "cband_hi")
+SE_KEYS = ("se", "overall_acrt_se")
 COUNT_KEYS = ("n_obs", "n_groups", "n_units")
 
 
@@ -95,6 +101,12 @@ def _surfaces(res: Any) -> Fresh:
         _quiet(lambda: res.aggregate("group")),
         res,
     )
+
+
+def _cont_boot() -> Fresh:
+    """ContinuousDiD bootstrap fit: an event study, no group surface."""
+    res = _quiet(lambda: T._fit_cont(T._cont_panel(), est_kw=dict(T._CO_BOOT_KW)))
+    return _quiet(lambda: res.aggregate("event_study")), None, res
 
 
 def _cs_weighted(seed: int):
@@ -182,6 +194,11 @@ ARMS: Dict[Tuple[str, str], Tuple[Callable[[], Fresh], int]] = {
     ("ImputationDiD", "survey_tsl_plain_overall"): (
         _overall_only(_im_survey_tsl),
         T._IM_BOOT_KW["n_bootstrap"],
+    ),
+    ("ContinuousDiD", "default_eventstudy"): (_cont_boot, T._CO_BOOT_KW["n_bootstrap"]),
+    ("ContinuousDiD", "default_plain"): (
+        _overall_only(_cont_boot),
+        T._CO_BOOT_KW["n_bootstrap"],
     ),
 }
 
@@ -332,11 +349,22 @@ def _overall_leaves(path: str, stored: Dict[str, Any], res: Any) -> List[Leaf]:
 
 def leaves(arm: str, stored: Dict[str, Any], fresh: Fresh) -> List[Leaf]:
     es, grp, res = fresh
-    if es is None and grp is None:  # a bare overall record
+    if es is None and grp is None and "overall" not in stored:  # a bare overall record
         return _overall_leaves(arm, stored, res)
-    out = _es_leaves(arm, stored, es) + _group_leaves(arm, stored, grp)
+    for name, surface in (("es", es), ("group", grp)):
+        if (stored.get(name) is None) != (surface is None):
+            raise SystemExit(f"{arm}: stored and fresh disagree on having a {name} surface")
+    out: List[Leaf] = []
+    if es is not None:
+        out += _es_leaves(arm, stored, es)
+    if grp is not None:
+        out += _group_leaves(arm, stored, grp)
     if isinstance(stored.get("overall"), dict):
         out += _overall_leaves(f"{arm}.overall", stored["overall"], res)
+    if "overall_acrt" in stored:  # ContinuousDiD's second headline estimand
+        for key, kind in (("overall_acrt", "effect"), ("overall_acrt_se", "se")):
+            value = _num(getattr(res, key))
+            out.append((f"{arm}.{key}", stored, key, value, kind == "se", kind))
     return out
 
 
@@ -372,7 +400,7 @@ def compare(name: str, lv: List[Leaf], n_boot: int) -> Tuple[List[str], List[str
         rtol, atol = _tolerance(kind, n_boot)
         if abs(new - old) > atol + rtol * abs(old):
             bucket.append(f"{path}: stored {old!r}, fresh {new!r}")
-        if key == "se" and old:
+        if key in SE_KEYS and old:
             se_move = max(se_move, abs(new - old) / abs(old))
     return moved, frozen, 100.0 * se_move
 
@@ -423,7 +451,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument(
         "--pre-fix-check", default="", help="result of --check on the parent tree (--write)"
     )
+    parser.add_argument(
+        "--record-key",
+        default="",
+        help="provenance.rebaselines key --write sets (bootstrap.*; required with --write)",
+    )
     args = parser.parse_args(argv)
+    if args.write and not args.record_key.startswith("bootstrap."):
+        parser.error("--write needs --record-key bootstrap.<name>")
 
     with open(FIXTURE) as fh:
         raw = fh.read()
@@ -484,7 +519,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     import diff_diff
 
-    rebase = fixture["provenance"].setdefault("rebaselines", {}).setdefault(REBASE_KEY, {})
+    rebase = fixture["provenance"].setdefault("rebaselines", {}).setdefault(args.record_key, {})
     rebase.update(
         {
             "script": "tests/_recapture_v4_survey_boot_oracles.py",
@@ -518,7 +553,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         d = copy.deepcopy(doc)
         for est, arm in requested:
             d["boot"][backend][est].pop(arm)
-        d["provenance"].get("rebaselines", {}).pop(REBASE_KEY, None)
+        d["provenance"].get("rebaselines", {}).pop(args.record_key, None)
         return d
 
     if _strip(fixture) != _strip(before):

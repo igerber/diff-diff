@@ -132,8 +132,25 @@ count and survey df change: the run used `--arms survey_zero_dose_drop_eventstud
 again matched every leaf exactly, and only the inference leaves and
 `event_study_df` (102 to 106) moved. The other three arms still match.
 
-A future change to ContinuousDiD's analytical survey inference repeats the same
-steps.
+**ContinuousDiD cohort-share re-baseline
+(`provenance.rebaselines["ContinuousDiD.share_variance"]` and
+`provenance.rebaselines["bootstrap.continuous_share_variance"]`).** ContinuousDiD's
+aggregate standard errors now include the sampling variability of the cohort
+shares and, for overall ACRT, of the treated dose mix. Every arm with two or more
+treated cohorts and a finite standard error moved: ten of the 14 analytic arms
+(`tests/_recapture_v4_cdid_oracles.py`, which now covers all 14) and both bootstrap
+arms in both backend sections (`tests/_recapture_v4_survey_boot_oracles.py`).
+Inference leaves only:
+
+- on the pre-fix source `--check` reproduced every arm of both routines on both
+  backends;
+- with the two new terms set to zero, the corrected source reproduces the old
+  values too (largest relative difference 5.7e-14), so the moves come from the new
+  terms alone;
+- the single-cohort arms, the arm with no post-treatment cells and the arm with an
+  undefined replicate variance did not move.
+
+A future change to ContinuousDiD's inference repeats the same steps.
 
 **Survey multiplier-bootstrap re-baseline
 (`provenance.rebaselines["bootstrap.survey_centering"]`).** The survey

@@ -1,49 +1,54 @@
-"""Re-baseline four ContinuousDiD analytic arms of ``tests/fixtures/v4_aggregate_oracles.json``.
+"""Re-baseline ContinuousDiD analytic arms of ``tests/fixtures/v4_aggregate_oracles.json``.
 
-Why this exists. The analytic survey arms ``survey_tsl_eventstudy``,
-``survey_zero_dose_drop_eventstudy``, ``replicate_healthy_eventstudy`` and
-``replicate_dropped_eventstudy`` were captured while ContinuousDiD's analytical
-survey standard errors applied the survey weights twice (the per-unit influence
-functions already carry them, and the Taylor-linearization and replicate routes
-weighted them again). Correcting the ESTIMATOR moves their inference leaves; the
-aggregation layer the fixture exists to pin is unchanged, so the point estimates
-must not move at all.
+Why this exists. A correction to ContinuousDiD's analytical inference moves the
+inference leaves of the arms it reaches. The aggregation layer the fixture exists
+to pin is unchanged by such a correction, so the point estimates must not move at
+all. Each re-baseline so far has its own ``provenance.rebaselines`` record:
 
-What it does. A structure-preserving splice of those four arms only, reusing the
+* ``ContinuousDiD`` - survey standard errors no longer apply the weights twice;
+* ``ContinuousDiD.zero_dose_domain`` - zero-dose treated units stay in the survey
+  design (this one also changed that arm's survey df);
+* ``ContinuousDiD.share_variance`` - the cohort-share term entered every aggregate.
+
+What it does. A structure-preserving splice of the selected arms, reusing the
 EfficientDiD re-baseline machinery (``tests/_recapture_v4_edid_oracles.py``):
 
 * each arm is refitted with the SAME panels, designs and fit helper the contract
-  test's dispatch uses (``tests/test_aggregate_contract.py``), and its fresh surface
-  is ``{"es": ..., "overall": ...}`` (ContinuousDiD has no group surface);
+  test's dispatch uses (``_cont_arm_inputs`` in ``tests/test_aggregate_contract.py``),
+  and its fresh surface is ``{"es": ..., "overall": ...}`` (ContinuousDiD has no
+  group surface);
 * ``--check`` compares every ``es`` and ``overall`` numeric leaf with the fixture at
-  the contract tolerances; run on the pre-fix source it must reproduce the four
-  arms, which is the proof that this routine captures what the original oracle did;
+  the contract tolerances; run on the pre-fix source it must reproduce the arms,
+  which is the proof that this routine captures what the stored oracle did;
 * ``--write`` refuses unless every fresh point estimate (``effect`` / ``att``)
   matches the stored one at the contract tolerance, and it then KEEPS the stored
   point estimates verbatim, so only ``se / t_stat / p_value / ci_lo / ci_hi`` change;
   it also refuses any infinite leaf, any change to the label sets, ``ref_labels``
   or ``event_study_df``, and any change outside the arms it was run on.
 
-Flags for a later, narrower re-baseline:
+Flags:
 
-* ``--arms NAME[,NAME]`` runs on a subset of the four arms (default: all four);
+* ``--arms NAME[,NAME]`` runs on a subset of the arms (default: all of them);
   the "nothing else changed" guard still covers the arms left out.
 * ``--allow-df`` (``--write`` with ``--arms survey_zero_dose_drop_eventstudy``
   only) lets that arm's ``event_study_df`` change: it is set to the fresh per-row
   df, which must be finite, positive and the same on every non-reference row.
-  Used when ContinuousDiD started keeping zero-dose treated units in the survey
-  design (domain estimation), which changes that arm's survey df.
-* ``--record-key`` (default ``ContinuousDiD``; must be ``ContinuousDiD`` or start
+* ``--record-key`` (required with ``--write``; must be ``ContinuousDiD`` or start
   with ``ContinuousDiD.``) names the ``provenance.rebaselines`` record the write
-  sets; every other record must be left exactly as stored.
+  sets. An existing record is replaced whole, so a new re-baseline takes a new
+  key; every other record must be left exactly as stored.
 
 The analytic section is backend-independent, so one ``--write`` suffices; run
 ``--check`` under both backends afterwards::
 
     DIFF_DIFF_BACKEND=python python tests/_recapture_v4_cdid_oracles.py --check
     DIFF_DIFF_BACKEND=python python tests/_recapture_v4_cdid_oracles.py --write \\
-        --reason "..." --pre-fix-check "..." --rebased-onto <sha>
+        --record-key ContinuousDiD.<name> --reason "..." --pre-fix-check "..." \\
+        --rebased-onto <sha>
     DIFF_DIFF_BACKEND=rust   python tests/_recapture_v4_cdid_oracles.py --check
+
+The bootstrap arms are stored per weight backend and are re-baselined by
+``tests/_recapture_v4_survey_boot_oracles.py``.
 """
 
 from __future__ import annotations
@@ -77,12 +82,9 @@ from _recapture_v4_edid_oracles import (  # noqa: E402
 from legacy_surface import es_dict_from_container  # noqa: E402
 
 FIXTURE = os.path.join(HERE, "fixtures", "v4_aggregate_oracles.json")
-ARMS = (
-    "survey_tsl_eventstudy",
-    "survey_zero_dose_drop_eventstudy",
-    "replicate_healthy_eventstudy",
-    "replicate_dropped_eventstudy",
-)
+#: Fixture arm -> the contract test's arm name (``_cont_arm_inputs``).
+_DISPATCH = {v: k for k, v in T.TestContinuousAggregate._ORACLE_ARMS.items()}
+ARMS = ("default_eventstudy", "empty_post_eventstudy", *_DISPATCH)
 POINT_KEYS = ("effect", "att")
 
 
@@ -109,25 +111,17 @@ def _surface(res: Any, arm: str, meta: Meta) -> Dict[str, Any]:
 
 
 def fresh_arms(arms: Tuple[str, ...] = ARMS) -> Tuple[Dict[str, Dict[str, Any]], Meta]:
-    """Refit the selected arms exactly as ``test_event_study_across_designs`` does."""
+    """Refit the selected arms exactly as the contract tests do."""
     out: Dict[str, Dict[str, Any]] = {}
     meta: Meta = {}
-    arm = "survey_tsl_eventstudy"
-    if arm in arms:
-        data, _ = T._cont_survey_panel()
-        out[arm] = _surface(T._fit_cont(data, survey_design=T._cont_survey_design()), arm, meta)
-    arm = "survey_zero_dose_drop_eventstudy"
-    if arm in arms:
-        data, _ = T._cont_survey_panel(zero_dose_treated=True)
-        out[arm] = _surface(T._fit_cont(data, survey_design=T._cont_survey_design()), arm, meta)
-    for tag, degenerate in (("healthy", None), ("dropped", "dropped")):
-        arm = f"replicate_{tag}_eventstudy"
-        if arm not in arms:
-            continue
-        data, rep = T._cont_survey_panel(replicate=True, degenerate=degenerate)
-        out[arm] = _surface(
-            T._fit_cont(data, survey_design=T._cont_survey_design(rep_cols=rep)), arm, meta
-        )
+    for arm in arms:
+        if arm == "default_eventstudy":
+            data, est_kw, fit_kw = T._cont_panel(), {}, {}
+        elif arm == "empty_post_eventstudy":
+            data, est_kw, fit_kw = T._cont_empty_post_panel(), {}, {}
+        else:
+            data, est_kw, fit_kw = T._cont_arm_inputs(_DISPATCH[arm])
+        out[arm] = _surface(T._fit_cont(data, est_kw=est_kw, **fit_kw), arm, meta)
     return out, meta
 
 
@@ -207,7 +201,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", action="store_true", help="compare, write nothing")
-    mode.add_argument("--write", action="store_true", help="rewrite the four arms' inference")
+    mode.add_argument("--write", action="store_true", help="rewrite the arms' inference leaves")
     parser.add_argument(
         "--reason", default="", help="recorded in provenance (required with --write)"
     )
@@ -219,9 +213,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument(
         "--rebased-onto", default="", help="origin/main SHA the fix sits on (required with --write)"
     )
-    parser.add_argument(
-        "--arms", default=",".join(ARMS), help="comma-separated subset of the four arms"
-    )
+    parser.add_argument("--arms", default=",".join(ARMS), help="comma-separated subset of the arms")
     parser.add_argument(
         "--allow-df",
         action="store_true",
@@ -229,7 +221,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     parser.add_argument(
         "--record-key",
-        default="ContinuousDiD",
+        default="",
         help="provenance.rebaselines key --write sets (ContinuousDiD or ContinuousDiD.*)",
     )
     args = parser.parse_args(argv)
@@ -243,12 +235,13 @@ def main(argv: Optional[List[str]] = None) -> int:
             parser.error("--allow-df needs --write and --arms survey_zero_dose_drop_eventstudy")
         allow_df_arms = frozenset(arms)
     record_key = args.record_key
-    if record_key != "ContinuousDiD" and not record_key.startswith("ContinuousDiD."):
+    if record_key and record_key != "ContinuousDiD" and not record_key.startswith("ContinuousDiD."):
         parser.error("--record-key must be ContinuousDiD or start with 'ContinuousDiD.'")
     if args.write:
         missing = [
             flag
             for flag, value in (
+                ("--record-key", record_key),
                 ("--reason", args.reason),
                 ("--pre-fix-check", args.pre_fix_check),
                 ("--rebased-onto", args.rebased_onto),

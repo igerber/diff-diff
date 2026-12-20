@@ -62,7 +62,9 @@ FUNCTION_TIER_IF = np.array(
 ESTIMATOR_TIER_OVERALL_ATT = 4.459287706210213
 ESTIMATOR_TIER_OVERALL_ATT_SE = 0.21458964510376213
 ESTIMATOR_TIER_OVERALL_ACRT = 1.9764778160087522
-ESTIMATOR_TIER_OVERALL_ACRT_SE = 0.131747670707081
+# Recaptured via ``estimator_tier_fit()`` when overall ACRT's SE started including
+# the sampling variability of the treated dose mix (0.131747670707081 before).
+ESTIMATOR_TIER_OVERALL_ACRT_SE = 0.13094949960467742
 
 
 def _dr_inf_func(dY, D, X, gamma, ps):
