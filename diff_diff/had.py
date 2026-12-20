@@ -2251,8 +2251,6 @@ def _sup_t_multiplier_bootstrap(
         n_valid)`` when fewer than half the draws are finite — warns the
         caller.
     """
-    from diff_diff.bootstrap_utils import apply_stratum_centering
-
     influence_matrix = np.asarray(influence_matrix, dtype=np.float64)
     att_per_horizon = np.asarray(att_per_horizon, dtype=np.float64)
     se_per_horizon = np.asarray(se_per_horizon, dtype=np.float64)
@@ -2296,17 +2294,11 @@ def _sup_t_multiplier_bootstrap(
             with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
                 perturbations[_cs : _cs + _w_block.shape[0]] = _w_block @ Psi_cl
     elif use_survey_bootstrap:
-        # Review R2 P1: lonely_psu="adjust" pools singleton strata into a
-        # pseudo-stratum with NONZERO multipliers in the bootstrap helper,
-        # but the analytical compute_survey_if_variance target for
-        # singletons is centered at the global mean of PSU scores. Since
-        # this PR's stratum-demean loop only matches the within-stratum
-        # Binder-TSL target (and skips singletons assuming zero
-        # contribution), pooled singleton multipliers would diverge from
-        # the analytical variance without an additional pseudo-stratum
-        # centering step. Reject with a clear pointer until the matching
-        # transform is derived; "remove" / "certainty" (singleton
-        # multipliers forced to zero) are fine.
+        # lonely_psu="adjust" with singleton strata is refused. The shared
+        # multiplier generator now implements the Taylor grand-mean rule for
+        # singletons, but this sup-t path has not been validated against it;
+        # lifting the refusal is tracked in TODO.md. "remove" / "certainty"
+        # (singleton multipliers zero) are supported.
         _lonely = getattr(resolved_survey, "lonely_psu", "remove")
         if _lonely == "adjust":
             strata_arr = resolved_survey.strata
@@ -2326,12 +2318,10 @@ def _sup_t_multiplier_bootstrap(
                 raise NotImplementedError(
                     "HeterogeneousAdoptionDiD event-study sup-t bootstrap "
                     "does not yet support SurveyDesign(lonely_psu='adjust') "
-                    "with singleton strata: the bootstrap helper pools "
-                    "singletons with nonzero multipliers while the "
-                    "analytical Binder-TSL target centers singleton PSU "
-                    "scores at the global mean, and the matching "
-                    "pseudo-stratum centering transform has not been "
-                    "implemented. Use lonely_psu='remove' (drops singleton "
+                    "with singleton strata: this simultaneous band has not "
+                    "yet been validated against the singleton-variance rule "
+                    "(singleton PSU scores centered at the grand mean). Use "
+                    "lonely_psu='remove' (drops singleton "
                     "contributions; matches the 'remove' analytical target) "
                     "or pass cband=False to skip the simultaneous band."
                 )
@@ -2345,15 +2335,12 @@ def _sup_t_multiplier_bootstrap(
         psu_ids, _psu_blocks = iter_survey_multiplier_weight_blocks(
             n_bootstrap, resolved_survey, bootstrap_weights, rng, block_size=_block_size
         )
-        # Aggregate Psi to PSU level, stratum-demean, and apply the
-        # small-sample correction so Var_xi(xi @ Psi_psu_scaled) matches
-        # the analytical Binder-TSL variance exactly (review R1 P1).
-        # Target:
+        # Aggregate Psi to PSU level. The generator's multipliers are
+        # already FPC-scaled, centered within each stratum and rescaled by
+        # sqrt(n_h / (n_h - 1)), so Var_xi(xi @ Psi_psu) matches the
+        # analytical Binder-TSL variance
         #   V = sum_h (1 - f_h) (n_h / (n_h - 1)) sum_j (psi_hj - psi_h_bar)²
-        # ``generate_survey_multiplier_weights_batch`` already bakes the
-        # (1 - f_h) FPC factor into the multipliers, so we only need to
-        # pre-process Psi at the PSU level (aggregate → stratum-demean →
-        # sqrt(n_h / (n_h - 1)) rescale).
+        # exactly, without centering Psi itself.
         n_psu = len(psu_ids)
         psu_id_to_col = {int(p): c for c, p in enumerate(psu_ids)}
         Psi_psu = np.zeros((n_psu, n_horizons), dtype=np.float64)
@@ -2365,14 +2352,6 @@ def _sup_t_multiplier_bootstrap(
         else:
             # Each unit is its own PSU (psu_ids = np.arange(n_units)).
             Psi_psu = influence_matrix.copy()
-
-        # Stratum centering + Bessel rescale on the PSU-aggregated
-        # influence tensor. Shared with the HAD Stute survey-bootstrap
-        # family (had_pretests.stute_test / stute_joint_pretest) which
-        # applies the same algebra to PSU multipliers instead — see
-        # ``apply_stratum_centering`` docstring and REGISTRY
-        # § "Note (Stute stratified survey-bootstrap calibration)".
-        apply_stratum_centering(Psi_psu, resolved_survey, psu_ids, psu_axis=0)
 
         # PSU-level perturbations: (B, H) = (B, n_psu) @ (n_psu, H), accumulated
         # one draw-block at a time (output is the small (B, H), so only the weight

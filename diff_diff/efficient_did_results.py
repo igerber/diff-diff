@@ -16,7 +16,12 @@ from diff_diff._deprecation import (
     LEGACY_OVERALL_QUINTET,
     migrate_renamed_state_keys,
 )
-from diff_diff.aggregation import AggregationMixin, AggregationResult, build_total_relay_row
+from diff_diff.aggregation import (
+    AggregationMixin,
+    AggregationResult,
+    build_total_relay_row,
+    check_replay_multiplier_scheme,
+)
 from diff_diff.bootstrap_chunking import effective_weight_backend
 from diff_diff.bootstrap_utils import (
     apply_bootstrap_event_study_overrides,
@@ -391,6 +396,7 @@ class EfficientDiDResults(BaseResults, AggregationMixin):
                     "extension). aggregate('simple') and, where supported, "
                     "aggregate('total') relay the stored inference."
                 )
+            check_replay_multiplier_scheme(spec, kit.bookkeeping.get("resolved_survey_unit"), level)
         bk = dict(kit.bookkeeping)
         if self.bootstrap_results is not None:
             spec = kit.bootstrap

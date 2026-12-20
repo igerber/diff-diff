@@ -234,9 +234,11 @@ bootstrapped fits included: the RECOMPUTE levels ('event_study'/'group')
 REPLAY the fit-time multiplier bootstrap from the kit-retained RNG state
 (percentile se/CI/cband matching a fit-time aggregation to floating-point
 reassociation; the container carries the bootstrap-draw covariance as vcov).
-Only pre-replay legacy pickles and artifacts moved across the Rust/NumPy
-weight backend fail closed with a refit message - never a silent substitution
-of analytical inference for percentile statistics.
+Only pre-replay legacy pickles, artifacts moved across the Rust/NumPy
+weight backend, and survey-design fits saved before the survey multiplier
+bootstrap centered its multipliers within strata fail closed with a refit
+message - never a silent substitution of analytical inference for percentile
+statistics.
 
 ```python
 # Aggregate once post-fit, feed any consumer (analytical or bootstrapped fit).
@@ -1667,8 +1669,10 @@ cohort-mass weighting diverges from the complete-case count).
 `"calendar"` (CS has no calendar aggregator). On a bootstrapped fit the
 recompute levels (`"event_study"`/`"group"`) replay the fit-time multiplier
 bootstrap (percentile inference; re-emits the fit-time bootstrap warnings;
-fails closed only for pre-replay legacy pickles and cross-weight-backend
-artifacts) - `"simple"` and, where supported, `"total"` relay
+fails closed only for pre-replay legacy pickles, cross-weight-backend
+artifacts, and survey-design fits saved before the survey multiplier
+bootstrap centered its multipliers within strata) - `"simple"` and, where
+supported, `"total"` relay
 the stored bootstrap inference with a NaN df column (the per-level rule).
 
 ### ChainedDiDResults

@@ -5093,10 +5093,9 @@ class TestEventStudySurveyCband:
                 est.fit(panel, "outcome", "dose", "period", "unit", survey_design=sd)
 
     def test_lonely_psu_adjust_with_singletons_rejected_on_cband(self):
-        """Review R2 P1: sup-t bootstrap rejects lonely_psu='adjust'
-        when there are singleton strata, because the bootstrap helper
-        pools singletons with nonzero multipliers but the analytical
-        target centers them at the global mean — mismatch."""
+        """The sup-t bootstrap rejects lonely_psu='adjust' when there are
+        singleton strata: the band has not been validated against the
+        generator's singleton grand-mean rule (lifting it is tracked)."""
         from diff_diff.had import _sup_t_multiplier_bootstrap
         from diff_diff.survey import ResolvedSurveyDesign
 

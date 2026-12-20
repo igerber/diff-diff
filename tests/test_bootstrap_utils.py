@@ -384,11 +384,10 @@ def _reference_stratum_centering(
 
 class TestApplyStratumCentering:
     """Unit tests for ``apply_stratum_centering`` — the shared
-    within-stratum demean + sqrt(n_h/(n_h-1)) Bessel rescale used by
-    both the HAD sup-t event-study bootstrap (``had._sup_t_multiplier_bootstrap``,
-    psu_axis=0 on the PSU influence tensor) AND the HAD Stute
-    survey-bootstrap family (``stute_test`` / ``stute_joint_pretest``,
-    psu_axis=1 on the multiplier matrix).
+    within-stratum demean + sqrt(n_h/(n_h-1)) Bessel rescale that
+    ``generate_survey_multiplier_weights_batch`` applies to its draws
+    (psu_axis=1 on the multiplier matrix); psu_axis=0 covers the
+    equivalent tensor layout.
 
     Eight cases:
     1. Single-implicit-stratum with n_psu=1 (degenerate, unchanged).

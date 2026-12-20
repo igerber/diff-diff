@@ -158,11 +158,15 @@ designs uses a documented synthesis of clustered-wild-bootstrap
 ingredients (Cameron-Gelbach-Miller 2008 cluster-level multipliers;
 Davidson-Flachaire 2008 wild-bootstrap centering; Wu 1986 / Liu 1988
 Bessel small-sample correction; Djogbenou-MacKinnon-Nielsen 2019
-cluster-wild consistency for nonlinear functionals): within-stratum
+cluster wild bootstrap theory for studentized regression contrasts,
+which motivates but does not cover the CvM statistic; the only size and
+power check is a single-horizon `stute_test` Monte Carlo on one stratified
+design, and the joint tests are not yet validated): within-stratum
 demean + `sqrt(n_h/(n_h-1))` rescale on the PSU multipliers BEFORE
-the per-obs broadcast in the wild-residual loop. The shared helper
-`bootstrap_utils.apply_stratum_centering` backs both the new Stute
-path and the existing HAD sup-t event-study cband bootstrap. The QUG
+the per-obs broadcast in the wild-residual loop. The survey multiplier
+generator itself now applies this correction
+(`bootstrap_utils.apply_stratum_centering`) for every consumer, the
+Stute path and the HAD sup-t event-study cband bootstrap included. The QUG
 step remains permanently deferred under survey designs (Phase 4.5
 C0); the workflow surfaces this in `report.qug=None` plus the
 `_QUG_DEFERRED_SUFFIX` substring on `report.verdict`. Tutorial 22
@@ -170,9 +174,10 @@ C0); the workflow surfaces this in `report.qug=None` plus the
 end-to-end on a BRFSS-shape state-rollout panel.
 
 Remaining HAD survey-path deferrals (separate follow-up PRs):
-`lonely_psu='adjust'` + singleton strata (pseudo-stratum centering
-transform not yet derived for the Stute functional — same gap as the
-HAD sup-t deviation at REGISTRY:2382); replicate-weight designs
+`lonely_psu='adjust'` + singleton strata (the shared generator now
+centers singleton PSU totals at the grand mean, the Taylor rule; the
+Stute functional and the HAD sup-t band still have to be validated
+against it, tracked in TODO.md); replicate-weight designs
 (BRR / Fay / JK1 / JKn / SDR — separate Rao-Wu / JKn bootstrap
 composition).
 

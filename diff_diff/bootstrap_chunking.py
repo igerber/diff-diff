@@ -161,8 +161,9 @@ def iter_survey_multiplier_weight_blocks(
 
     For UNSTRATIFIED designs (``strata is None``, ``n_psu >= 2``) the
     ``(n_bootstrap, n_psu)`` matrix is generated one draw-block at a time via
-    :func:`iter_weight_blocks` plus the unstratified FPC scalar -- bit-identical
-    to the unstratified branch of
+    :func:`iter_weight_blocks`, and each block goes through the same row-wise
+    FPC + centering transform as the full generator -- bit-identical to the
+    unstratified branch of
     :func:`diff_diff.bootstrap_utils.generate_survey_multiplier_weights_batch`,
     but the full matrix is never materialized. This is the path taken by
     ``cluster="unit"`` (each unit its own PSU, ``n_psu == n_units``), the case
@@ -172,7 +173,11 @@ def iter_survey_multiplier_weight_blocks(
     generation + sliced blocks: per-stratum / lonely-PSU generation is not tiled
     here, but stratified designs have few PSUs so the full matrix is small.
     """
-    from diff_diff.bootstrap_utils import generate_survey_multiplier_weights_batch
+    from diff_diff.bootstrap_utils import (
+        _center_survey_multipliers,
+        _unstratified_fpc_fraction,
+        generate_survey_multiplier_weights_batch,
+    )
 
     if block_size < 1:
         raise ValueError(f"block_size must be >= 1, got {block_size}")
@@ -200,35 +205,18 @@ def iter_survey_multiplier_weight_blocks(
 
         return psu_ids, _sliced()
 
-    # Unstratified, n_psu >= 2: tile the generation over draws. Mirror the
-    # unstratified FPC scaling from generate_survey_multiplier_weights_batch.
-    fpc = getattr(resolved_survey, "fpc", None)
-    fpc_scale = 1.0
-    fpc_zero = False
-    if fpc is not None:
-        # psu=None already sets n_psu = len(weights), so n_units_for_fpc == n_psu
-        # on both branches of the original generator.
-        n_units_for_fpc = n_psu
-        if fpc[0] < n_units_for_fpc:
-            raise ValueError(
-                f"FPC ({fpc[0]}) is less than the number of PSUs "
-                f"({n_units_for_fpc}). FPC must be >= number of PSUs."
-            )
-        f = n_units_for_fpc / fpc[0]
-        if f < 1.0:
-            fpc_scale = float(np.sqrt(1.0 - f))
-        else:
-            fpc_zero = True
+    # Unstratified, n_psu >= 2: tile the generation over draws. Validate the
+    # FPC eagerly (before any draw), then apply the generator's row-wise
+    # FPC + centering transform to each block.
+    _unstratified_fpc_fraction(resolved_survey, n_psu)
 
     def _generated() -> Iterator[Tuple[int, np.ndarray]]:
         for chunk_start, block in iter_weight_blocks(
             n_bootstrap, n_psu, weight_type, rng, block_size=block_size
         ):
-            if fpc_zero:
-                block = np.zeros_like(block)
-            elif fpc_scale != 1.0:
-                block = block * fpc_scale
-            yield chunk_start, block
+            yield chunk_start, _center_survey_multipliers(
+                block, resolved_survey, psu_ids, overwrite_raw=True
+            )
 
     return psu_ids, _generated()
 

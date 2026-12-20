@@ -132,7 +132,8 @@ selector on `aggregate('simple')`:
 
 ```python
 # 4.0: post-fit aggregation on the staggered design (bootstrapped fits replay the
-# fit-time multiplier bootstrap, so sup-t bands and percentile inference match)
+# fit-time multiplier bootstrap, so sup-t bands and percentile inference match;
+# the saved fits that cannot replay are listed under "Post-fit aggregation")
 es = results.aggregate("event_study", balance_e=None)   # EventStudyResults
 cohorts = results.aggregate("group")                     # AggregationResult
 eq414 = results.aggregate("simple", weights="event_time")  # the Eq. 4.14 overall, one row
@@ -275,14 +276,21 @@ gains `"event_study"`.
 
 ```{warning}
 **Bootstrapped fits: every adopter has a post-fit route - two mechanisms.**
-On `CallawaySantAnna`, `DMLDiD` (which inherits the CS replay channel), and `EfficientDiD`, the post-fit recompute levels REPLAY the
+On `CallawaySantAnna`, `DMLDiD` (which inherits the CS replay channel), `EfficientDiD` and staggered `TripleDifference` (including `aggregate('simple', weights='event_time')`), the post-fit recompute levels REPLAY the
 fit-time multiplier bootstrap from the fit-retained RNG state (percentile inference
 matching a fit-time aggregation to floating-point reassociation); only pre-replay legacy
-pickles and artifacts moved across the Rust/NumPy weight backend fail closed with a refit
-message. On `ImputationDiD`, `TwoStageDiD` and `ContinuousDiD` a fit with `n_bootstrap > 0`
+pickles, artifacts moved across the Rust/NumPy weight backend, and fits that drew survey
+multipliers (strata, PSUs - including those `CallawaySantAnna` and `DMLDiD` build from
+`cluster=`, bare or added to a weights-only design, and the unit PSUs `CallawaySantAnna`
+builds under `allow_unbalanced_panel=True` on an unbalanced panel - or an FPC) saved before the survey multiplier bootstrap centered its
+multipliers within strata fail closed with a refit message; fits that drew plain multipliers (non-survey fits other
+than that unbalanced-panel route, weights-only fits without `cluster=`, and `EfficientDiD`
+fits with a bare `cluster=`) replay as before. On `ImputationDiD`, `TwoStageDiD` and `ContinuousDiD` a fit with `n_bootstrap > 0`
 ALWAYS computes the event-study (and, on Imputation/TwoStage, group) percentile surface at fit
-and `aggregate('event_study')` / `aggregate('group')` RELAYS it - the same numbers the
-3.x `fit(aggregate="all")` route produced, with a NaN `df` column and no `vcov`. Two limits
+and `aggregate('event_study')` / `aggregate('group')` RELAYS it - the inference stored at
+fit time, with a NaN `df` column and no `vcov` (survey-design fits differ from 3.x because
+the survey multiplier bootstrap now centers its multipliers within strata; see the
+changelog). Two limits
 there: `balance_e=` is unavailable on those bootstrapped fits (`NotImplementedError` - the
 stored surface was computed unrestricted; re-fit with `n_bootstrap=0` for a balanced window),
 and a bootstrapped pickle written by 3.9-3.13 stores no surface (or, if it was fitted with

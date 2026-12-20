@@ -426,8 +426,17 @@ class TwoStageDiDBootstrapMixin:
         )
 
         if _use_survey_bootstrap:
+            # center_unstratified=False: on designs with neither strata nor
+            # FPC the analytical GMM sandwich uses the uncentered did2s meat
+            # S'S (no G/(G-1)), so the bootstrap keeps raw draws there to
+            # target the same variance. Stratified / FPC designs are
+            # centered, matching the stratified meat.
             psu_weights, psu_ids = _generate_survey_multiplier_weights_batch(
-                self.n_bootstrap, resolved_survey, self.bootstrap_weights, rng
+                self.n_bootstrap,
+                resolved_survey,
+                self.bootstrap_weights,
+                rng,
+                center_unstratified=False,
             )
             # Defense-in-depth + ImputationDiD-precedent parity
             # (imputation_bootstrap.py:387): NaN-out when the survey generator

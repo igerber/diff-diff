@@ -745,8 +745,20 @@ Two bootstrap strategies interact with survey designs:
 - **Multiplier bootstrap at PSU level** (CallawaySantAnna, DMLDiD (bad-control lane: `cluster=` only; `survey_design` raises),
   ImputationDiD, TwoStageDiD, ContinuousDiD, EfficientDiD,
   TripleDifference staggered mode):
-  Generates multiplier weights at the PSU level within strata, with FPC
-  scaling. Each bootstrap draw reweights the IF values.
+  Generates multiplier weights at the PSU level within strata, then
+  centers them within each stratum and rescales them by
+  `sqrt(1 - f_h) * sqrt(n_h / (n_h - 1))` (an unstratified design is one
+  stratum). Because every consumer applies the multipliers linearly
+  (`theta* = theta + w' z` for PSU score totals `z`), the bootstrap variance
+  is exactly the Taylor variance `sum_{h: n_h >= 2} (1 - f_h) n_h/(n_h - 1)
+  sum_j (z_hj - zbar_h)^2`, plus the singleton term below under
+  `lonely_psu="adjust"`. Under `lonely_psu="adjust"` each singleton PSU gets its
+  own multiplier (no FPC) and `S / N` is subtracted from every column (`S`
+  the draw's sum of singleton multipliers, `N` the PSU count), which gives
+  each singleton `(z_s - G)^2` with `G` the grand mean of all PSU totals, as
+  in the Taylor rule. One exception: TwoStageDiD on designs with neither
+  strata nor FPC keeps raw draws, because its analytical meat there is the
+  uncentered did2s `S'S`.
 
 - **Rao-Wu rescaled bootstrap** (SunAbraham, TROP): Draws PSUs
   with replacement within strata and rescales observation weights. Each draw

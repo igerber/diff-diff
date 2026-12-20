@@ -18,6 +18,7 @@ from diff_diff.aggregation import (
     AggregationKit,
     BootstrapReplaySpec,
     JackknifeReplicates,
+    replay_multiplier_scheme,
 )
 from diff_diff.linalg import (
     _HC_LEVERAGE_THRESHOLD,
@@ -5858,6 +5859,7 @@ def _build_aggregation_kit(
             n_units=n_gen_units,
             weight_type=bootstrap_results.weight_type,
             backend=bootstrap_results._replay_backend,
+            multiplier_scheme=replay_multiplier_scheme(precomputed.get("resolved_survey_unit")),
         )
 
     return AggregationKit(

@@ -17,6 +17,7 @@ import pytest
 
 from diff_diff.continuous_did import ContinuousDiD
 from diff_diff.prep_dgp import generate_continuous_did_data
+from tests.conftest import assert_nan_inference
 
 # =============================================================================
 # Phase 1: Hand-calculable equation verification
@@ -2306,9 +2307,9 @@ class TestZeroDoseSurveyDomain:
     def test_bootstrap_census_lonely_psu_scope(self, ci_params):
         # A census with one four-PSU stratum and two singleton strata, one of
         # them holding only the zero-dose unit. "certainty" zeroes every
-        # multiplier (NaN inference); "adjust" pools the singletons without
-        # FPC scaling (documented survey-bootstrap convention), so inference
-        # stays finite.
+        # multiplier (NaN inference); "adjust" centers each singleton PSU total
+        # at the grand mean of all PSU totals, without FPC (the Taylor rule the
+        # survey bootstrap matches), so inference stays finite.
         units = [dict(role="drop", dy=1.0, w=1.0, strata=2, psu=0, fpc=1.0)]
         for psu, (role, dy) in enumerate(
             [("treat", 4.0), ("treat", 6.0), ("ctrl", 0.0), ("ctrl", 2.0)], start=1
@@ -2324,23 +2325,34 @@ class TestZeroDoseSurveyDomain:
                 warnings.simplefilter("ignore", RuntimeWarning)
                 return _zd_fit(data, sd, n_bootstrap=n_boot, seed=5)
 
-        assert np.isnan(fit("certainty").se)
+        certain = fit("certainty")
+        for prefix in ("", "overall_acrt_"):
+            assert_nan_inference(
+                {k: getattr(certain, prefix + k) for k in ("se", "t_stat", "p_value", "conf_int")}
+            )
         adjusted = fit("adjust")
         assert np.isfinite(adjusted.se) and adjusted.se > 0
 
-        # "adjust" gives NaN when the draws are constant: a lone singleton
-        # stratum (documented zero-variance fallback), or pooled singleton
-        # strata that hold only zero-influence (dropped) units.
-        lone = [u for u in units if u["strata"] != 1]
+        # A LONE singleton stratum also contributes variance under "adjust":
+        # its PSU total is centered at the grand mean, which is not its own
+        # value here (the census stratum's totals enter the grand mean). Every
+        # overall inference field is finite; the dose-response curves carry
+        # bootstrap se / p / CI (their t_stat is undefined by design). The
+        # zero-dose unit joins the census stratum (now five PSUs, FPC 5).
+        lone = [dict(u, strata=0, fpc=5.0) if u["strata"] != 1 else u for u in units]
         data, _ = _zd_panel(lone)
         res = fit("adjust")
-        assert np.isnan(res.se)
-        assert all(np.isnan(f["se"]) for f in _es_rows(res.aggregate("event_study")))
-        zero_only = lone + [dict(role="drop", dy=2.0, w=1.0, strata=3, psu=6, fpc=1.0)]
-        data, _ = _zd_panel(zero_only)
-        res = fit("adjust")
-        assert np.isnan(res.se)
-        assert all(np.isnan(f["se"]) for f in _es_rows(res.aggregate("event_study")))
+        for prefix in ("", "overall_acrt_"):
+            se = getattr(res, prefix + "se")
+            assert np.isfinite(se) and se > 0, prefix
+            assert np.isfinite(getattr(res, prefix + "t_stat")), prefix
+            assert 0.0 <= getattr(res, prefix + "p_value") <= 1.0, prefix
+            assert np.all(np.isfinite(getattr(res, prefix + "conf_int"))), prefix
+        for curve in (res.dose_response_att, res.dose_response_acrt):
+            assert np.all(np.isfinite(curve.se)) and np.all(curve.se > 0)
+            assert np.all((curve.p_value >= 0.0) & (curve.p_value <= 1.0))
+            assert np.all(np.isfinite(curve.conf_int_lower))
+            assert np.all(np.isfinite(curve.conf_int_upper))
 
         # Varying draws do not by themselves give finite inference: with the
         # sole control in an adjusted singleton stratum, the cell

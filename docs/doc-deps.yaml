@@ -1785,6 +1785,9 @@ sources:
       - path: docs/survey-roadmap.md
         type: roadmap
         note: "Phase 6 bootstrap+survey interaction"
+      - path: docs/methodology/survey-theory.md
+        section: "Bootstrap and survey interaction (PSU multiplier recipe)"
+        type: methodology
 
   diff_diff/bootstrap_chunking.py:
     drift_risk: low

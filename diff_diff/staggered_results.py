@@ -22,6 +22,7 @@ from diff_diff.aggregation import (
     AggregationMixin,
     AggregationResult,
     build_total_relay_row,
+    check_replay_multiplier_scheme,
     resolve_inference_df,
 )
 from diff_diff.bootstrap_chunking import effective_weight_backend
@@ -454,6 +455,7 @@ class CallawaySantAnnaResults(BaseResults, AggregationMixin):
                     "DIFF_DIFF_BACKEND environment variable / the Rust "
                     "extension install)."
                 )
+            check_replay_multiplier_scheme(spec, kit.bookkeeping.get("resolved_survey_unit"), level)
             host = _KitBootstrapAggregator(
                 kit.alpha,
                 kit.anticipation,
