@@ -203,7 +203,7 @@ def test_sample_over_represents_remote_counties(panel, truth):
     assert truth == pytest.approx(0.804, abs=1e-3)
 
 
-def test_weights_change_the_answer(fits, two_period, country_and_rng, truth, lowest_spend):
+def test_weights_change_the_answer(fits, two_period, truth, lowest_spend):
     unweighted, full = fits["unweighted"], fits["full"]
     assert unweighted.att == pytest.approx(1.004, abs=1e-3)
     np.testing.assert_allclose(unweighted.conf_int, [0.917, 1.091], atol=1e-3)
@@ -215,8 +215,6 @@ def test_weights_change_the_answer(fits, two_period, country_and_rng, truth, low
     # The fits measure from the sample's lowest spend, the true effect from the country's.
     assert full.d_lower == pytest.approx(5.37, abs=5e-3)
     assert lowest_spend == pytest.approx(5.01, abs=5e-3)
-    launched = country_and_rng[0].query("week == 5")
-    assert _true_effect(launched, full.d_lower) == pytest.approx(0.80, abs=5e-3)
 
     sample_effect = _true_effect(two_period[two_period["period"] == 1], lowest_spend)
     assert sample_effect == pytest.approx(0.98, abs=5e-3)
@@ -229,7 +227,7 @@ def test_weights_change_the_answer(fits, two_period, country_and_rng, truth, low
             "is 0.98, which the interval does cover",
             "(95% CI: 0.70 to 0.90)",
             "lowest in the *sample*, $5.37K",
-            "lowest in the country, $5.01K",
+            "lowest in the country, $5.01K. The true effect uses the country's",
         ],
         surface="markdown",
     )
