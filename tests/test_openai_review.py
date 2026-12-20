@@ -10,8 +10,10 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
+import textwrap
 
 import pytest
 
@@ -2634,6 +2636,20 @@ class TestRustTestWorkflowPathFilter:
             )
 
 
+def _workflow_job(text, job):
+    """The lines of one top-level job, up to the next one (no PyYAML in the test deps)."""
+    body = text.split("\njobs:\n", 1)[1]
+    match = re.search(rf"^  {re.escape(job)}:\n(?:(?:    .*|\s*)\n)*", body + "\n", re.MULTILINE)
+    assert match, f"job {job!r} not found"
+    return match.group(0)
+
+
+def _block_scalar(text, key):
+    """The dedented text of the one `key: |` block in ``text``."""
+    (match,) = re.finditer(rf"^( *){re.escape(key)}: \|\n((?:\1 +.*\n|\s*\n)+)", text, re.MULTILINE)
+    return textwrap.dedent(match.group(2))
+
+
 class TestCiWorkflowLabelEventGuard:
     """The expensive CI matrices — rust-test.yml, notebooks.yml,
     docs-tests.yml — are gated on the `ready-for-ci` label and list
@@ -2654,13 +2670,27 @@ class TestCiWorkflowLabelEventGuard:
     # dropping the refinement from ANY single job — or renaming/removing one —
     # fails the test, even in multi-job files.
     EXPECTED_JOBS = {
-        "rust-test.yml": ("rust-tests", "python-tests", "python-fallback"),
+        # rust-test.yml's other jobs are skipped with `select` (SELECTED_JOBS below).
+        "rust-test.yml": ("select",),
         "notebooks.yml": ("execute-notebooks", "interop-notebooks"),
         "mmm-interop.yml": ("mmm-pymc-interop", "mmm-meridian-interop"),
         "docs-tests.yml": ("doc-snippets", "sphinx-build", "docs-deps-py39-smoke"),
         # release-build-check.yml is a single reusable-workflow caller job gated on
         # ready-for-ci (it build-tests the PyPI release path on PRs); lock its guard too.
         "release-build-check.yml": ("release-build",),
+    }
+
+    # Jobs that carry no label guard of their own: each `needs: select`, so it is skipped
+    # when the guard skips `select`, and runs in the lanes its exact `if:` names. A status
+    # function such as always() in one of these would run the job without the label.
+    SELECTED_JOBS = {
+        "rust-test.yml": {
+            "rust-tests": (
+                "needs.select.outputs.lane == 'pr' || needs.select.outputs.lane == 'full'"
+            ),
+            "python-tests": "needs.select.outputs.lane != 'none'",
+            "python-fallback": "needs.select.outputs.lane != 'none'",
+        },
     }
 
     # The exact guard every gated job must carry (folded to one line). Asserting
@@ -2820,11 +2850,12 @@ class TestCiWorkflowLabelEventGuard:
                 f"lock test must fail loudly rather than skip."
             )
             text = wf.read_text()
-            # Every top-level job must be in EXPECTED_JOBS, so a NEW job added to
-            # a guarded workflow fails here instead of slipping in without a guard.
-            assert self._job_names(text) == set(expected_jobs), (
+            # Every top-level job must be in EXPECTED_JOBS or SELECTED_JOBS, so a NEW job
+            # added to a guarded workflow fails here instead of slipping in without a guard.
+            known_jobs = set(expected_jobs) | set(self.SELECTED_JOBS.get(wf_name, {}))
+            assert self._job_names(text) == known_jobs, (
                 f"{wf_name}: top-level jobs {sorted(self._job_names(text))} != "
-                f"EXPECTED_JOBS {sorted(expected_jobs)}. Add the new job to "
+                f"the known jobs {sorted(known_jobs)}. Add the new job to "
                 f"EXPECTED_JOBS and give it the ready-for-ci guard."
             )
             guards = self._job_if_guards(text)
@@ -2840,6 +2871,22 @@ class TestCiWorkflowLabelEventGuard:
                     f"tokens.\n  expected: {self.EXPECTED_GUARD}\n  "
                     f"parsed:   {guards[job]}\nSee PR #269."
                 )
+
+    def test_selected_jobs_depend_on_the_guarded_job(self, workflows_dir):
+        for wf_name, jobs in self.SELECTED_JOBS.items():
+            text = (workflows_dir / wf_name).read_text()
+            guards = self._job_if_guards(text)
+            for job, expected_if in jobs.items():
+                assert "\n    needs: select\n" in _workflow_job(text, job), (wf_name, job)
+                assert self._norm(guards[job]) == self._norm(expected_if), (wf_name, job)
+
+    def test_py39_job_runs_the_harness_suites(self, workflows_dir):
+        """Its condition must name the version as the job list writes it (a string)."""
+        step_if = self._named_step_if(
+            (workflows_dir / "rust-test.yml").read_text(),
+            "Run eval-harness suites in the checkout (py3.9 floor)",
+        )
+        assert step_if == "matrix.python-version == '3.9'"
 
     def test_ci_gate_locks_presence_based_contract(self, workflows_dir):
         """ci-gate.yml is the cheap one-step REQUIRED check: it must keep
@@ -2932,6 +2979,171 @@ class TestReviewWorkflowConcurrency:
             "contains": lambda items, item: item in items,
             "fromJSON": json.loads,
         }
+        group = eval(expr, {"__builtins__": {}, **functions})
+        assert group == (7 if in_pr_group else "run")
+
+
+class TestRustTestLanes:
+    """Which Python test jobs each event runs, from the real script in rust-test.yml."""
+
+    MAIN = {("ubuntu-24.04", "3.15")}
+    PR = (
+        {("ubuntu-24.04", v) for v in ("3.9", "3.10", "3.11", "3.13", "3.14", "3.15")}
+        | {("macos-latest", v) for v in ("3.11", "3.14", "3.15")}
+        | {("windows-latest", v) for v in ("3.11", "3.13", "3.14", "3.15")}
+        | {("ubuntu-24.04-arm", v) for v in ("3.11", "3.13", "3.14", "3.15")}
+    )
+    FULL = PR | {("ubuntu-24.04", "3.12"), ("macos-latest", "3.13")}
+
+    @pytest.fixture
+    def workflow(self):
+        assert _SCRIPT_PATH is not None
+        path = _SCRIPT_PATH.parent.parent.parent / ".github" / "workflows" / "rust-test.yml"
+        return path.read_text(encoding="utf-8")
+
+    @pytest.fixture
+    def pick(self, workflow, tmp_path):
+        """Run the script as GitHub does, with a stand-in `gh` that records its arguments."""
+        if os.name == "nt" or shutil.which("bash") is None or shutil.which("jq") is None:
+            pytest.skip("needs bash and jq")
+        step = _workflow_job(workflow, "select").split("- name: Pick the jobs for this event\n")[1]
+        script = _block_scalar(step, "run")
+        assert "${{" not in script
+        gh = tmp_path / "gh"
+        gh.write_text(
+            '#!/bin/sh\nprintf "%s\\n" "$@" > "$GH_ARGS"\n'
+            'printf "%s\\n" "$GH_PRINTS"\nexit "$GH_EXIT"\n'
+        )
+        gh.chmod(0o755)
+
+        def run(event, last="", gh_exit=0, attempt=1):
+            output, args = tmp_path / "output", tmp_path / "args"
+            for path in (output, args):
+                path.write_text("")
+            done = subprocess.run(
+                ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+                env={
+                    "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+                    "EVENT": event,
+                    "ATTEMPT": str(attempt),
+                    "REPO": "owner/repo",
+                    "SHA": "abc123",
+                    "JOBS": _block_scalar(step, "JOBS"),
+                    "GITHUB_OUTPUT": str(output),
+                    "GH_ARGS": str(args),
+                    "GH_PRINTS": last,
+                    "GH_EXIT": str(gh_exit),
+                },
+                capture_output=True,
+                text=True,
+            )
+            assert done.returncode == 0, done.stderr
+            result = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            jobs = [(row["os"], row["python-version"]) for row in json.loads(result["python"])]
+            assert len(jobs) == len(set(jobs)), "a job is listed twice"
+            return result["lane"], set(jobs), args.read_text().splitlines(), done.stdout
+
+        return run
+
+    @pytest.mark.parametrize(
+        "event, lane, jobs",
+        [
+            ("push", "main", MAIN),
+            ("pull_request", "pr", PR),
+            ("workflow_dispatch", "full", FULL),
+        ],
+    )
+    def test_jobs_per_event(self, pick, event, lane, jobs):
+        got_lane, got_jobs, gh_args, _ = pick(event)
+        assert (got_lane, got_jobs) == (lane, jobs)
+        assert gh_args == [], "only the nightly looks up an earlier run"
+
+    @pytest.mark.parametrize(
+        "last, gh_exit, lane",
+        [
+            ("success", 0, "none"),
+            ("failure", 0, "full"),
+            ("cancelled", 0, "full"),
+            ("", 0, "full"),
+            ("", 1, "full"),
+            ("success", 1, "full"),
+        ],
+    )
+    def test_nightly_is_skipped_only_after_a_pass_on_the_commit(self, pick, last, gh_exit, lane):
+        got_lane, jobs, gh_args, stdout = pick("schedule", last, gh_exit)
+        assert (got_lane, jobs) == (lane, self.FULL)
+        assert ("::warning::" in stdout) == bool(gh_exit)
+        # A lookup that missed a filter could take a light main run for a passed nightly.
+        assert gh_args == (
+            "run list --repo owner/repo --workflow rust-test.yml --event schedule "
+            "--commit abc123 --status completed --limit 1 "
+            "--json conclusion --jq .[0].conclusion"
+        ).split(" ")
+
+    def test_nightly_rerun_by_hand_runs_the_tests(self, pick):
+        assert pick("schedule", "success", attempt=2)[:2] == ("full", self.FULL)
+
+    def test_wiring(self, workflow):
+        triggers = workflow.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
+        assert re.search(r"^  schedule:\n    - cron: '", triggers, re.MULTILINE)
+        assert re.search(r"^  workflow_dispatch:$", triggers, re.MULTILINE)
+        select = _workflow_job(workflow, "select")
+        for line in (
+            "actions: read",
+            "lane: ${{ steps.pick.outputs.lane }}",
+            "python: ${{ steps.pick.outputs.python }}",
+            "id: pick",
+            "shell: bash",
+            "GH_TOKEN: ${{ github.token }}",
+            "EVENT: ${{ github.event_name }}",
+            "ATTEMPT: ${{ github.run_attempt }}",
+            "REPO: ${{ github.repository }}",
+            "SHA: ${{ github.sha }}",
+        ):
+            assert re.search(rf"^ +{re.escape(line)}(?:  #.*)?$", select, re.MULTILINE), line
+        matrix = _workflow_job(workflow, "python-tests").split("      matrix:\n", 1)[1]
+        assert matrix.startswith(
+            "        include: ${{ fromJSON(needs.select.outputs.python) }}\n\n"
+        )
+
+    @pytest.mark.parametrize(
+        "event, action, label, pr_labels, attempt, in_pr_group",
+        [
+            ("pull_request", "synchronize", None, ["ready-for-ci"], 1, True),
+            ("pull_request", "opened", None, ["ready-for-ci"], 1, True),
+            ("pull_request", "labeled", "ready-for-ci", ["ready-for-ci"], 1, True),
+            # These skip the tests, so they must not cancel a run that has them.
+            ("pull_request", "synchronize", None, ["bug"], 1, False),
+            ("pull_request", "labeled", "bug", ["bug", "ready-for-ci"], 1, False),
+            ("pull_request", "unlabeled", "bug", ["ready-for-ci"], 1, False),
+            ("pull_request", "unlabeled", "ready-for-ci", [], 1, False),
+            # Re-run by hand: possibly of a commit the PR has moved on from.
+            ("pull_request", "synchronize", None, ["ready-for-ci"], 2, False),
+            ("pull_request", "labeled", "ready-for-ci", ["ready-for-ci"], 2, False),
+            ("push", None, None, None, 1, False),
+            ("schedule", None, None, None, 1, False),
+            ("workflow_dispatch", None, None, None, 1, False),
+        ],
+    )
+    def test_only_a_run_that_tests_the_pr_replaces_its_run(
+        self, workflow, event, action, label, pr_labels, attempt, in_pr_group
+    ):
+        block = workflow.split("\nconcurrency:\n", 1)[1].split("\nenv:\n")[0]
+        assert "cancel-in-progress: true" in block
+        expr = re.search(r"rust-test-\$\{\{(.*?)\}\}", block, re.DOTALL).group(1)
+        values = {
+            "github.event.pull_request.number": 7 if event == "pull_request" else None,
+            "github.event.pull_request.labels.*.name": pr_labels,
+            "github.event.action": action,
+            "github.event.label.name": label,
+            "github.event_name": event,
+            "github.run_attempt": attempt,
+            "github.run_id": "run",
+        }
+        for name, value in values.items():
+            expr = expr.replace(name, repr(value))
+        expr = " ".join(expr.replace("&&", " and ").replace("||", " or ").split())
+        functions = {"contains": lambda items, item: item in items}
         group = eval(expr, {"__builtins__": {}, **functions})
         assert group == (7 if in_pr_group else "run")
 

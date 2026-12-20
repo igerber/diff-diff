@@ -93,22 +93,120 @@ on:
       - '.claude/commands/submit-pr.md'
       - 'CLAUDE.md'
 
+  # Nightly full run. GitHub starts this repository's scheduled runs hours late (median 5),
+  # so 23:17 UTC usually lands in the quiet hours. A failed nightly is reported only by
+  # GitHub's own email, which goes to whoever last edited the cron line.
+  schedule:
+    - cron: '17 23 * * *'
+  # Full run by hand, before a release (see .claude/commands/bump-version.md).
+  workflow_dispatch:
+
 permissions:
   contents: read
+
+# One run per PR at a time: a push to a PR with ready-for-ci, or adding that label, replaces
+# the PR's running tests. Every other run gets a group of its own and cancels nothing. For
+# PRs the condition is the one on `select`: a run that skips the tests must not cancel a run
+# that has them. A run re-run by hand is left out because it may test an outdated commit.
+concurrency:
+  group: >-
+    rust-test-${{
+    github.event_name == 'pull_request' && github.run_attempt == 1
+    && contains(github.event.pull_request.labels.*.name, 'ready-for-ci')
+    && (github.event.action != 'labeled' && github.event.action != 'unlabeled'
+    || github.event.label.name == 'ready-for-ci')
+    && github.event.pull_request.number
+    || github.run_id }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # Run Rust unit tests on all platforms
-  rust-tests:
-    name: Rust Unit Tests (${{ matrix.os }})
+  # Decides what this run tests. Every other job needs it, so when the label condition
+  # skips it, they are skipped too.
+  select:
+    name: Select jobs
     # Skip unrelated label churn: a non-ready-for-ci label add/remove won't run this job.
     if: >-
       github.event_name != 'pull_request'
       || (contains(github.event.pull_request.labels.*.name, 'ready-for-ci')
       && (github.event.action != 'labeled' && github.event.action != 'unlabeled'
       || github.event.label.name == 'ready-for-ci'))
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read  # look up the last nightly
+    outputs:
+      lane: ${{ steps.pick.outputs.lane }}
+      python: ${{ steps.pick.outputs.python }}
+    steps:
+      - name: Pick the jobs for this event
+        id: pick
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          ATTEMPT: ${{ github.run_attempt }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          # The only list of Python test jobs: runner, Python version, and the smallest run
+          # that includes the job. Each run includes the ones before it:
+          #   main = merge to main, pr = labeled PR, full = nightly and by hand.
+          # macOS is kept short because GitHub runs at most 5 macOS jobs at once.
+          # 3.9 guards the library floor at runtime: mypy >= 2.2 cannot check against it.
+          JOBS: |
+            ubuntu-24.04      3.15  main
+            ubuntu-24.04      3.9   pr
+            ubuntu-24.04      3.10  pr
+            ubuntu-24.04      3.11  pr
+            ubuntu-24.04      3.12  full
+            ubuntu-24.04      3.13  pr
+            ubuntu-24.04      3.14  pr
+            macos-latest      3.11  pr
+            macos-latest      3.13  full
+            macos-latest      3.14  pr
+            macos-latest      3.15  pr
+            windows-latest    3.11  pr
+            windows-latest    3.13  pr
+            windows-latest    3.14  pr
+            windows-latest    3.15  pr
+            ubuntu-24.04-arm  3.11  pr
+            ubuntu-24.04-arm  3.13  pr
+            ubuntu-24.04-arm  3.14  pr
+            ubuntu-24.04-arm  3.15  pr
+        run: |
+          case "$EVENT" in
+            push)         lane='main'; include='main' ;;
+            pull_request) lane='pr';   include='main|pr' ;;
+            *)            lane='full'; include='main|pr|full' ;;
+          esac
+
+          # Skip the nightly when the last one already passed on this commit. When the
+          # lookup fails or finds nothing, or someone re-runs the nightly, the tests run.
+          if [ "$EVENT" = schedule ] && [ "$ATTEMPT" = 1 ]; then
+            if ! last=$(gh run list --repo "$REPO" --workflow rust-test.yml --event schedule \
+                --commit "$SHA" --status completed --limit 1 \
+                --json conclusion --jq '.[0].conclusion'); then
+              echo "::warning::Could not look up the last nightly run; running the tests."
+              last=
+            fi
+            if [ "$last" = success ]; then
+              echo "The last nightly passed on $SHA; nothing to test."
+              lane='none'
+            fi
+          fi
+
+          # Versions stay strings: as a number, 3.10 would become 3.1.
+          python=$(grep -E " ($include)\$" <<<"$JOBS" \
+            | jq -Rnc '[inputs | [splits(" +")] | {os: .[0], "python-version": .[1]}]')
+          echo "lane=$lane" | tee -a "$GITHUB_OUTPUT"
+          echo "python=$python" | tee -a "$GITHUB_OUTPUT"
+
+  # Run Rust unit tests on all platforms (not on main)
+  rust-tests:
+    name: Rust Unit Tests (${{ matrix.os }})
+    needs: select
+    if: needs.select.outputs.lane == 'pr' || needs.select.outputs.lane == 'full'
     runs-on: ${{ matrix.os }}
     env:
       PYO3_USE_ABI3_FORWARD_COMPATIBILITY: 1
@@ -144,24 +242,13 @@ jobs:
   # Build and test with Python on multiple platforms
   python-tests:
     name: Python Tests (${{ matrix.os }}, py${{ matrix.python-version }})
-    # Skip unrelated label churn: a non-ready-for-ci label add/remove won't run this job.
-    if: >-
-      github.event_name != 'pull_request'
-      || (contains(github.event.pull_request.labels.*.name, 'ready-for-ci')
-      && (github.event.action != 'labeled' && github.event.action != 'unlabeled'
-      || github.event.label.name == 'ready-for-ci'))
+    needs: select
+    if: needs.select.outputs.lane != 'none'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-latest, windows-latest, ubuntu-24.04-arm]
-        python-version: ['3.11', '3.13', '3.14', '3.15']
-        include:
-          # Python 3.9 floor guard (single Linux leg): mypy >= 2.2 can no
-          # longer type-check with python_version = "3.9", so this runtime
-          # leg is the floor's only continuous CI coverage.
-          - os: ubuntu-24.04
-            python-version: '3.9'
+        include: ${{ fromJSON(needs.select.outputs.python) }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -269,15 +356,13 @@ jobs:
           pytest tests/ --ignore=tests/test_doc_snippets.py -q -n auto --dist worksteal -m ''
         shell: pwsh
 
-  # Test pure Python fallback (without Rust extension)
+  # Test pure Python fallback (without Rust extension). Also on main: it runs in the
+  # checkout, so it is the only job there that runs the comparisons with R and Stata
+  # reference values (benchmarks/data) and the repo-tooling suites.
   python-fallback:
     name: Pure Python Fallback
-    # Skip unrelated label churn: a non-ready-for-ci label add/remove won't run this job.
-    if: >-
-      github.event_name != 'pull_request'
-      || (contains(github.event.pull_request.labels.*.name, 'ready-for-ci')
-      && (github.event.action != 'labeled' && github.event.action != 'unlabeled'
-      || github.event.label.name == 'ready-for-ci'))
+    needs: select
+    if: needs.select.outputs.lane != 'none'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

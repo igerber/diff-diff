@@ -207,8 +207,33 @@ page) is wrapped on its own, with no notice; a `fit` that is not a plain functio
 API page (`docs/api/fit_ledger.rst`) lists both.
 
 Tests run the recording tests under both mechanisms (the `mechanism` fixture
-in `tests/test_fit_ledger.py`); CI has no 3.12 leg, so 3.13-3.15 exercise the
-monitoring path there.
+in `tests/test_fit_ledger.py`). In CI the monitoring path runs on 3.13-3.15 in PRs and
+also on 3.12 in the nightly run.
+
+## What the test workflow runs, and when
+
+`rust-test.yml` picks its jobs per event. The list is one table in its `select` job:
+
+| Run | Jobs |
+|---|---|
+| Merge to main | Linux x64 on Python 3.15, and the pure Python fallback |
+| PR labeled `ready-for-ci` | Linux x64, Linux ARM, Windows and macOS on several Python versions, the fallback, and the Rust unit tests |
+| Nightly, and by hand (`gh workflow run rust-test.yml --ref <branch>`) | The PR jobs plus Linux x64 on 3.12 and macOS on 3.13 |
+
+- The main run is light because GitHub runs at most 5 macOS jobs at once, and full runs on
+  main made PRs wait for them. A problem that only shows on another platform or Python
+  version, caused by two PRs merging together, surfaces in the nightly.
+- The fallback stays on main because it runs in the checkout. The other Python jobs copy
+  only `tests/` out of it, so the comparisons with R and Stata reference values
+  (`benchmarks/data`) and the repo-tooling suites skip there.
+- The nightly is skipped when the last one passed on the same commit. After a failed
+  nightly, or when someone re-runs it, it runs even if main has not changed.
+- A failed nightly is reported only by GitHub's email to whoever last edited the cron line.
+  Nothing reports a night on which GitHub never starts the run.
+- GitHub starts this repository's scheduled runs late: a median of 5 hours and up to 15.7
+  over the 100 runs before 2026-12-20. The cron time allows for that.
+- A push to a labeled PR cancels its running tests. Removing `ready-for-ci` does not. A run
+  re-run by hand cancels nothing, and a later push does not cancel it.
 
 ## GitHub-hosted runners pinned to `ubuntu-24.04`
 
@@ -247,7 +272,8 @@ date every `macos-14` job is rejected before it starts (`The configuration
   release build unannounced. When GitHub announces the macOS 15 retirement, move the pin
   and re-run the full-matrix rehearsal, checking that the wheels keep the
   `macosx_11_0_arm64` platform tag.
-- `rust-test.yml`'s test matrix intentionally stays on `macos-latest`.
+- `rust-test.yml`'s test matrix intentionally stays on `macos-latest`. PRs run 3.11, 3.14
+  and 3.15 there; 3.13 runs nightly.
 
 ## MMM tutorial environments (notebooks 29 / 30)
 
