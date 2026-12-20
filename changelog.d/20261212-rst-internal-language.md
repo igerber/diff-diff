@@ -27,12 +27,6 @@
   unit's rows to the front changed the default CR1 SE from 0.882 to 0.588.
   The basis now includes an intercept, as in `TwoStageDiD`, on every variance
   path (HC1, CR1, Conley, survey). Point estimates are unchanged.
-- **dCDH no longer claims R parity for its multi-switch filter**: the
-  `drop_larger_lower` docstring and the drop warning said the default matches
-  R `DIDmultiplegtDYN`. It does not: Python drops every group whose treatment
-  changes more than once, while R's default keeps binary `0 -> 1 -> 0` groups.
-  The texts and the published guides now describe the difference;
-  `drop_larger_lower=False` turns the filter off. Behaviour is unchanged.
 
 ### Documentation
 - **Published pages describe current behaviour only**: removed internal

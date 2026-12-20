@@ -281,10 +281,15 @@ no-dynamic-effects / no-carryover assumption). The remaining staggered estimator
 :class:`~diff_diff.EfficientDiD`, :class:`~diff_diff.WooldridgeDiD`) assume
 treatment is absorbing - once treated, stays treated.
 
-Ships ``DID_M`` (= ``DID_1``) from de Chaisemartin & D'Haultfœuille
-(2020), the full multi-horizon event study ``DID_l`` for ``l = 1..L_max``
+Plain ``fit()`` reports ``DID_M``, which averages over every switch in the
+panel and assumes past treatment has no lasting effect. Switches in a period
+without controls count as zero (with a warning), which pulls ``DID_M`` toward
+zero, away from the average over the other switches. Pass ``L_max=1`` or more to avoid both: ``DID_l`` follows each group from
+its first switch.
+
+Ships ``DID_M`` from de Chaisemartin & D'Haultfœuille (2020), the full multi-horizon event study ``DID_l`` for ``l = 1..L_max``
 from the dynamic companion paper (NBER WP 29873), residualization-style
-covariate adjustment (``controls``), group-specific linear trends
+covariate adjustment (``covariates``), group-specific linear trends
 (``trends_linear``), state-set-specific trends (``trends_nonparam``),
 heterogeneity testing, non-binary treatment, HonestDiD sensitivity
 integration on placebos, and survey support via Taylor-series linearization.
@@ -313,11 +318,11 @@ integration on placebos, and survey support via Taylor-series linearization.
 
 .. note::
 
-   By default, the estimator drops groups whose treatment switches more
-   than once before estimation (``drop_larger_lower=True``). Each drop
-   emits an explicit warning. R ``DIDmultiplegtDYN`` keeps binary on-off
-   groups by default; ``drop_larger_lower=False`` keeps them here too, with a
-   warning about the analytical standard error.
+   Groups may switch any number of times. With non-binary treatment, a
+   group's periods are dropped (with a warning) from the point where its
+   treatment has been both above and below its first-period value, as R
+   ``DIDmultiplegtDYN`` does by default. Binary on-off groups lose nothing.
+   ``drop_larger_lower=False`` turns this off.
 
 .. note::
 

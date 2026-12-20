@@ -33,6 +33,65 @@ from tests.conftest import assert_nan_inference
 # =============================================================================
 
 
+def _ms_panel(paths, noise=1.0, seed=0, rows_per_cell=1):
+    """Panel from ``{"0110": n_groups}``; outcome = period + 2 * dose + noise.
+
+    ``x`` varies over time within groups and is unrelated to treatment.
+    """
+    rng = np.random.default_rng(seed)
+    rows = []
+    group = 0
+    for path, n_groups in paths.items():
+        for _ in range(n_groups):
+            for t, c in enumerate(path):
+                for _ in range(rows_per_cell):
+                    rows.append(
+                        {
+                            "group": group,
+                            "period": t,
+                            "treatment": int(c),
+                            "outcome": t + 2.0 * int(c) + noise * rng.normal(),
+                            "x": rng.normal(),
+                        }
+                    )
+            group += 1
+    return pd.DataFrame(rows)
+
+
+def _ms_fit(data, L_max=None, est_kwargs=None, **fit_kwargs):
+    """Fit and return (results, warning messages)."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        r = ChaisemartinDHaultfoeuille(**{"twfe_diagnostic": False, **(est_kwargs or {})}).fit(
+            data,
+            outcome="outcome",
+            unit="group",
+            time="period",
+            treatment="treatment",
+            L_max=L_max,
+            **fit_kwargs,
+        )
+    return r, [str(w.message) for w in caught]
+
+
+def _assert_same_fit(a, b):
+    """Every horizon, placebo and headline number agrees."""
+    for name in ("att", "se", "p_value", "n_obs", "n_switcher_cells"):
+        np.testing.assert_allclose(getattr(a, name), getattr(b, name), rtol=1e-10, err_msg=name)
+    np.testing.assert_allclose(a.conf_int, b.conf_int, rtol=1e-10)
+    assert a.units == b.units
+    assert a.time_periods == b.time_periods
+    for name in ("event_study_effects", "placebo_event_study"):
+        left, right = getattr(a, name) or {}, getattr(b, name) or {}
+        assert left.keys() == right.keys()
+        for h in left:
+            for field in ("effect", "se", "p_value", "n_obs"):
+                np.testing.assert_allclose(
+                    left[h][field], right[h][field], rtol=1e-10, err_msg=f"{name} {h} {field}"
+                )
+            np.testing.assert_allclose(left[h]["conf_int"], right[h]["conf_int"], rtol=1e-10)
+
+
 class TestChaisemartinDHaultfoeuilleBasicAPI:
     """Smoke tests for the basic happy path."""
 
@@ -470,9 +529,9 @@ class TestForwardCompatGates:
 
 
 class TestDropLargerLower:
-    """Multi-switch group filtering matches R DIDmultiplegtDYN behavior."""
+    """Binary treatment never triggers the crossing filter."""
 
-    def test_default_drops_a5_violators_with_warning(self):
+    def test_default_keeps_binary_on_off_group(self):
         # Mix of single-switch groups and one explicit multi-switch group
         data = generate_reversible_did_data(
             n_groups=40,
@@ -504,13 +563,12 @@ class TestDropLargerLower:
                 time="period",
                 treatment="treatment",
             )
-        # The multi-switch group should be dropped
-        assert results.n_groups_dropped_crossers >= 1
-        assert 9999 not in results.units
-        # A drop_larger_lower warning should fire
-        assert any("drop_larger_lower" in str(wi.message) for wi in w)
+        assert results.n_groups_dropped_crossers == 0
+        assert 9999 in results.units
+        assert results.n_obs == len(data)
+        assert not any("drop_larger_lower" in str(wi.message) for wi in w)
 
-    def test_drop_larger_lower_false_emits_inconsistency_warning(self):
+    def test_drop_larger_lower_false_is_silent_without_crossing(self):
         data = generate_reversible_did_data(
             n_groups=40,
             n_periods=4,
@@ -527,8 +585,7 @@ class TestDropLargerLower:
                 time="period",
                 treatment="treatment",
             )
-        # Inconsistency warning should fire
-        assert any("drop_larger_lower=False" in str(wi.message) for wi in w)
+        assert not any("drop_larger_lower" in str(wi.message) for wi in w)
 
     def test_drop_larger_lower_true_no_op_on_single_switch_data(self):
         data = generate_reversible_did_data(
@@ -1516,19 +1573,11 @@ class TestTwowayFeweightsHelper:
         ]
         assert len(div_warnings) == 1, "exactly one divergence warning expected"
         assert "1 interior-gap group(s)" in str(div_warnings[0].message)
-        assert "0 multi-switch group(s)" in str(div_warnings[0].message)
 
-    def test_twfe_pre_filter_contract_with_multi_switch_drop(self):
-        """
-        Per the TWFE diagnostic sample contract: when fit() drops a
-        group via Step 6's drop_larger_lower (multi-switch) filter,
-        results.twfe_* continues to describe the FULL pre-filter cell
-        sample, and a divergence warning fires.
-
-        See REGISTRY.md ChaisemartinDHaultfoeuille `Note (TWFE
-        diagnostic sample contract)`.
-        """
-        # Build a panel where one group is a clear multi-switch crosser
+    def test_twfe_diagnostic_keeps_on_off_groups(self):
+        """An on-off group stays in the sample, so the fitted diagnostic,
+        ``twowayfeweights()`` and ``att`` all describe the same panel and no
+        sample-contract notice fires."""
         data = generate_reversible_did_data(
             n_groups=20,
             n_periods=4,
@@ -1558,7 +1607,6 @@ class TestTwowayFeweightsHelper:
             treatment="treatment",
         )
 
-        # Fitted estimator (drop_larger_lower=True default drops the crosser)
         est = ChaisemartinDHaultfoeuille()
         with warnings.catch_warnings(record=True) as w:
             warnings.simplefilter("always")
@@ -1570,22 +1618,21 @@ class TestTwowayFeweightsHelper:
                 treatment="treatment",
             )
 
-        # The fitted twfe_* matches the standalone (both pre-filter,
-        # both include the crosser)
         assert results.twfe_beta_fe == pytest.approx(standalone.beta_fe)
         assert results.twfe_fraction_negative == pytest.approx(standalone.fraction_negative)
 
-        # The estimation sample dropped the crosser
-        assert 9999 not in results.units
-        assert results.n_groups_dropped_crossers >= 1
+        assert 9999 in results.units
+        assert results.n_groups_dropped_crossers == 0
+        assert not any("sample-contract notice" in str(wi.message) for wi in w)
 
-        # The divergence warning fired with the expected counts
-        div_warnings = [
-            wi for wi in w if "TWFE diagnostic sample-contract notice" in str(wi.message)
-        ]
-        assert len(div_warnings) == 1, "exactly one divergence warning expected"
-        assert "0 interior-gap group(s)" in str(div_warnings[0].message)
-        assert "1 multi-switch group(s)" in str(div_warnings[0].message)
+    def test_twfe_no_notice_when_the_crossing_filter_drops_periods(self):
+        """Crossing needs non-binary treatment, where the diagnostic is
+        skipped, so there is nothing to compare samples with."""
+        data = _ms_panel({"1122000": 6, "1122222": 6, "1111111": 8})
+        results, messages = _ms_fit(data, L_max=2, est_kwargs={"twfe_diagnostic": True})
+        assert results.n_groups_dropped_crossers == 6
+        assert results.twfe_beta_fe is None
+        assert not any("sample-contract notice" in m for m in messages)
 
     def test_twfe_no_divergence_warning_on_clean_panel(self):
         """
@@ -3735,19 +3782,36 @@ class TestDesign2:
         )
         assert r.design2_effects is None
 
-    def test_design2_rejects_drop_larger_lower(self):
-        """design2=True with default drop_larger_lower=True raises ValueError."""
+    def test_design2_default_filter_equals_false(self):
+        """Binary treatment never crosses its baseline, so the filter
+        setting does not matter."""
         df = self._make_join_then_leave_panel()
-        with pytest.raises(ValueError, match="drop_larger_lower=False"):
-            ChaisemartinDHaultfoeuille(seed=1).fit(
-                df,
-                "outcome",
-                "group",
-                "period",
-                "treatment",
-                L_max=1,
-                design2=True,
+        default, explicit = (
+            ChaisemartinDHaultfoeuille(seed=1, **kw).fit(
+                df, "outcome", "group", "period", "treatment", L_max=1, design2=True
             )
+            for kw in ({}, {"drop_larger_lower": False})
+        )
+        assert default.design2_effects == explicit.design2_effects
+        assert default.design2_effects["n_design2_groups"] == 10
+
+    @pytest.mark.parametrize("drop_larger_lower", [True, False])
+    def test_design2_reads_the_whole_path(self, drop_larger_lower):
+        """``1 -> 2 -> 0`` has two changes although the filter removes the
+        second; ``1 -> 2 -> 1 -> 0`` has three although two remain after it."""
+        data = _ms_panel({"1122000": 4, "1221000": 4, "1111111": 6}, noise=0.5)
+        r, _ = _ms_fit(
+            data,
+            L_max=1,
+            est_kwargs={"drop_larger_lower": drop_larger_lower},
+            design2=True,
+        )
+        y = data.pivot(index="group", columns="period", values="outcome").to_numpy()
+        effects = r.design2_effects
+        assert effects["n_design2_groups"] == 4
+        # 1122000: up at period 2, down at period 4 (raw mean changes).
+        assert effects["switch_in"]["mean_effect"] == pytest.approx((y[:4, 2] - y[:4, 1]).mean())
+        assert effects["switch_out"]["mean_effect"] == pytest.approx((y[:4, 4] - y[:4, 3]).mean())
 
 
 class TestNonBinaryTreatment:
@@ -3824,55 +3888,23 @@ class TestNonBinaryTreatment:
         # All 20 switcher groups should be kept (0 dropped as multi-switch)
         assert r.n_groups_dropped_crossers == 0
 
-    def test_true_multi_switch_detected_nonbinary(self):
-        """A group going 0->2->1 should be flagged as multi-switch."""
-        rows = []
-        # Multi-switch group
-        for t in range(6):
-            d = 0 if t < 2 else (2 if t < 4 else 1)  # 0->2->1
-            rows.append({"group": 0, "period": t, "treatment": d, "outcome": 10 + t})
-        # Normal groups (binary for simplicity)
-        for g in range(1, 20):
-            for t in range(6):
-                d = 0 if t < 3 else 1
-                rows.append({"group": g, "period": t, "treatment": d, "outcome": 10 + t})
-        # Controls
-        for g in range(20, 40):
-            for t in range(6):
-                rows.append({"group": g, "period": t, "treatment": 0, "outcome": 10 + t})
-        df = pd.DataFrame(rows)
-        est = ChaisemartinDHaultfoeuille(twfe_diagnostic=False)
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            # Binary groups work at L_max=None; the multi-switch group
-            # (0->2->1) should be detected and dropped.
-            r = est.fit(df, outcome="outcome", unit="group", time="period", treatment="treatment")
-        assert r.n_groups_dropped_crossers >= 1
-
-    def test_monotone_multi_step_dropped(self):
-        """A monotone multi-step path 0->1->2 has 2 change periods and
-        should be dropped (the second change confounds DID_{g,l})."""
-        rows = []
-        # Monotone multi-step group: 0->1->2
-        for t in range(6):
-            d = 0 if t < 2 else (1 if t < 4 else 2)
-            rows.append({"group": 0, "period": t, "treatment": d, "outcome": 10 + t})
-        # Normal single-switch groups (binary)
-        for g in range(1, 20):
-            for t in range(6):
-                d = 0 if t < 3 else 1
-                rows.append({"group": g, "period": t, "treatment": d, "outcome": 10 + t})
-        # Controls
-        for g in range(20, 40):
-            for t in range(6):
-                rows.append({"group": g, "period": t, "treatment": 0, "outcome": 10 + t})
-        df = pd.DataFrame(rows)
-        est = ChaisemartinDHaultfoeuille(twfe_diagnostic=False)
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            r = est.fit(df, outcome="outcome", unit="group", time="period", treatment="treatment")
-        # Group 0 (0->1->2, 2 change periods) should be dropped
-        assert r.n_groups_dropped_crossers >= 1
+    @pytest.mark.parametrize("path", ["002211", "001122"])
+    def test_multi_step_group_is_kept(self, path):
+        """Neither ``0 -> 2 -> 1`` nor ``0 -> 1 -> 2`` goes below its
+        baseline, so the group stays in, with its own effect (30) visible at
+        horizon 1. ``DID_M`` is not defined for its doses."""
+        data = _ms_panel({path: 1, "000111": 19, "000000": 20}, noise=0.0)
+        data.loc[(data["group"] == 0) & (data["period"] >= 2), "outcome"] += 30.0
+        with pytest.raises(ValueError, match="L_max"):
+            _ms_fit(data)
+        r, messages = _ms_fit(data, L_max=1)
+        assert r.n_groups_dropped_crossers == 0
+        assert r.n_obs == len(data)
+        assert not any("drop_larger_lower" in m for m in messages)
+        first_dose = int(path[2])
+        row = r.event_study_effects[1]
+        assert row["n_obs"] == 20
+        assert row["effect"] == pytest.approx((30.0 + 2.0 * first_dose + 19 * 2.0) / 20)
 
     def test_mixed_binary_nonbinary_panel_lmax1(self):
         """Mixed panel with both 0->1 and 0->2 switches at L_max=1.
@@ -4708,18 +4740,21 @@ class TestByPathGates:
         assert "by_path" in params
         assert params["by_path"] == 5
 
-    def test_requires_drop_larger_lower_false(self):
-        data = generate_reversible_did_data(n_groups=40, n_periods=5, seed=1)
-        est = ChaisemartinDHaultfoeuille(by_path=3)
-        with pytest.raises(ValueError, match="drop_larger_lower=False"):
-            est.fit(
-                data,
-                outcome="outcome",
-                unit="group",
-                time="period",
-                treatment="treatment",
-                L_max=2,
-            )
+    def test_default_filter_equals_false_on_binary_data(self):
+        data = _by_path_three_path_data()
+        default, explicit = (
+            _ms_fit(data, L_max=3, est_kwargs={"by_path": 3, **kw})[0]
+            for kw in ({}, {"drop_larger_lower": False})
+        )
+        assert len(default.path_effects) == 3
+        assert default.path_effects == explicit.path_effects
+
+    def test_path_with_a_removed_period_is_left_out(self):
+        data = _ms_panel({"1122000": 6, "1122222": 8, "1111111": 8})
+        r, _ = _ms_fit(data, L_max=3, est_kwargs={"by_path": 1})
+        assert list(r.path_effects) == [(1, 2, 2, 2)]
+        kept, _ = _ms_fit(data, L_max=3, est_kwargs={"by_path": 2, "drop_larger_lower": False})
+        assert set(kept.path_effects) == {(1, 2, 2, 2), (1, 2, 2, 0)}
 
     def test_requires_lmax(self):
         data = _by_path_three_path_data()
@@ -7916,7 +7951,7 @@ class TestByPathTrendsLinear:
             )
         assert res.path_cumulated_event_study is None
 
-    def test_path_cumulated_se_is_conservative_upper_bound(self):
+    def test_path_cumulated_se_is_sum_of_component_ses(self):
         """Cumulated SE per (path, l) equals sum of per-horizon DID^{fd} SEs."""
         data = _by_path_data_with_trends_linear()
         with warnings.catch_warnings():
@@ -9564,24 +9599,37 @@ class TestPathsOfInterest:
                     treatment="treatment",
                 )
 
-    def test_paths_of_interest_requires_drop_larger_lower_false(self):
-        df = _by_path_three_path_data()
-        est = ChaisemartinDHaultfoeuille(
-            paths_of_interest=[(0, 1, 1, 1)],
-            twfe_diagnostic=False,
-            seed=42,
+    def test_paths_of_interest_default_filter_equals_false_on_binary_data(self):
+        data = _by_path_three_path_data()
+        default, explicit = (
+            _ms_fit(data, L_max=3, est_kwargs={"paths_of_interest": [(0, 1, 1, 1)], **kw})[0]
+            for kw in ({}, {"drop_larger_lower": False})
         )
-        with pytest.raises(ValueError, match="drop_larger_lower=False"):
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", UserWarning)
-                est.fit(
-                    df,
-                    outcome="outcome",
-                    unit="group",
-                    time="period",
-                    treatment="treatment",
-                    L_max=3,
-                )
+        assert list(default.path_effects) == [(0, 1, 1, 1)]
+        assert default.path_effects == explicit.path_effects
+
+    def test_requested_path_removed_by_the_filter_says_so(self):
+        data = _ms_panel({"1122000": 6, "1122222": 8, "1111111": 8})
+        r, messages = _ms_fit(
+            data, L_max=3, est_kwargs={"paths_of_interest": [(1, 2, 2, 0), (1, 2, 2, 2)]}
+        )
+        assert list(r.path_effects) == [(1, 2, 2, 2)]
+        hint = "even if the data contain it, it is available only with drop_larger_lower=False"
+        assert sum(hint in m for m in messages) == 1
+
+    def test_missing_path_has_no_filter_hint_when_the_filter_is_off(self):
+        data = _ms_panel({"112222": 8, "111111": 8})
+        for drop, hints in ((True, 1), (False, 0)):
+            _, messages = _ms_fit(
+                data,
+                L_max=2,
+                est_kwargs={
+                    "paths_of_interest": [(1, 2, 0), (1, 2, 2)],
+                    "drop_larger_lower": drop,
+                },
+            )
+            assert sum("has zero observed groups" in m for m in messages) == 1
+            assert sum("drop_larger_lower=False" in m for m in messages) == hints
 
     # ---- behavior ----
 
@@ -13280,6 +13328,14 @@ class TestErasedShareHelpers:
         inv_n_small = _inverse_cell_size(np.array([[3.0, 3.0], [1.0, 1.0]]))
         assert _erased_share(coef, erased, inv_n_small) == pytest.approx(0.75)
         assert np.isnan(_erased_share(np.zeros((2, 2)), erased, inv_n))
+        # Three erased groups in one design unit, two kept ones in their own:
+        # 3 / (3 + 2) for independent groups, 9 / (9 + 2) for a shared shock.
+        coef = np.array([[-1.0, 1.0]] * 3 + [[1.0, -1.0]] * 2)
+        erased = np.array([True] * 3 + [False] * 2)
+        units = np.repeat([[0], [0], [0], [1], [2]], 2, axis=1)
+        ones = np.ones((5, 2))
+        assert _erased_share(coef, erased, ones) == pytest.approx(3 / 5)
+        assert _erased_share(coef, erased, ones, units) == pytest.approx(9 / 11)
         np.testing.assert_array_equal(_inverse_cell_size(np.array([[0.0, 2.0]])), [[0.0, 0.5]])
 
     def test_consecutive_adoption_shares(self):
@@ -13321,3 +13377,688 @@ class TestErasedShareHelpers:
         assert spec.horizon_shares[1] == pytest.approx(0.4239, abs=1e-4)
         assert spec.horizon_shares[2] == pytest.approx(0.75)
         assert spec.delta_share == pytest.approx(0.6336, abs=1e-4)
+
+
+def _crossed(path):
+    """Reference implementation of the filter: True where a cell is removed."""
+    doses = [int(c) for c in path]
+    seen = [doses[: t + 1] for t in range(len(doses))]
+    return [any(d > doses[0] for d in x) and any(d < doses[0] for d in x) for x in seen]
+
+
+class TestCrossingCellsFilter:
+    """``drop_larger_lower`` removes the periods after a group's treatment has
+    been both above and below its first-period value, as in R."""
+
+    CROSSING = {"1122000": 6, "1122222": 6, "1110333": 6, "1112311": 6, "1111111": 10}
+
+    @pytest.mark.parametrize(
+        "path, n_kept",
+        [
+            ("010", 3),
+            ("012", 3),
+            ("021", 3),
+            ("1203", 2),
+            ("1021", 2),
+            ("1210", 3),
+            ("1122210", 6),
+        ],
+    )
+    def test_kept_cells(self, path, n_kept):
+        from diff_diff.chaisemartin_dhaultfoeuille import _drop_crossing_cells
+
+        cell = _ms_panel({path: 1, "1" * len(path): 1}, noise=0.0)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            kept, n_groups = _drop_crossing_cells(cell, "group", "treatment")
+        assert kept.loc[kept["group"] == 0, "period"].tolist() == list(range(n_kept))
+        assert (kept["group"] == 1).sum() == len(path)
+        assert n_groups == int(n_kept < len(path))
+
+    def test_warning_names_groups_and_periods(self):
+        r, messages = _ms_fit(_ms_panel(self.CROSSING), L_max=3)
+        hits = [m for m in messages if "drop_larger_lower=True dropped" in m]
+        assert len(hits) == 1
+        # 1122000 and 1110333 lose three periods each (the latter from its 3).
+        assert "dropped 36 group-period(s) from 12 group(s)" in hits[0]
+        assert "[0, 1, 2, 3, 4]" in hits[0]
+        assert r.n_groups_dropped_crossers == 12
+        assert len(r.units) == 34
+        assert "Filtered by drop_larger_lower:" in r.summary()
+
+    def test_false_warns_only_with_crossing_groups(self):
+        crossing, messages = _ms_fit(
+            _ms_panel(self.CROSSING), L_max=3, est_kwargs={"drop_larger_lower": False}
+        )
+        assert sum("drop_larger_lower=False keeps 12 group(s)" in m for m in messages) == 1
+        assert crossing.n_groups_dropped_crossers == 0
+        _, messages = _ms_fit(
+            _ms_panel({"0012210": 6, "0000000": 6}),
+            L_max=3,
+            est_kwargs={"drop_larger_lower": False},
+        )
+        assert not any("drop_larger_lower" in m for m in messages)
+
+    def test_crossing_group_is_a_control_before_its_first_switch(self):
+        """At horizon 1 the early switchers are compared with the crossing
+        group, which has not switched yet, and the never-switchers."""
+        data = _ms_panel({"1222222": 1, "1112000": 1, "1111111": 1}, noise=0.0)
+        data.loc[(data["group"] == 1) & (data["period"] == 1), "outcome"] += 1.0
+        r, _ = _ms_fit(data, L_max=1)
+        # Early group 2.0 - 0.5, crossing group 2.0 + 0 (period 3, own clock).
+        assert r.event_study_effects[1]["effect"] == pytest.approx((1.5 + 2.0) / 2)
+
+    @pytest.mark.parametrize("weighted", [False, True])
+    def test_fractional_doses_are_read_exactly(self, weighted):
+        """The mean of many copies of 0.01 is not 0.01. Returning to an
+        earlier dose must not look like another change, let alone a crossing."""
+        paths = {"0122111": 4, "0111111": 4, "0000000": 6}
+        one = _ms_panel(paths, noise=0.0)
+        one["outcome"] += np.random.default_rng(3).normal(size=len(one))
+        one["treatment"] = 0.01 + 0.01 * one["treatment"]
+        many = one.loc[one.index.repeat(1 + np.arange(len(one)) % 11)].reset_index(drop=True)
+        kwargs = {}
+        if weighted:
+            from diff_diff import SurveyDesign
+
+            one["pw"] = 1.0
+            many["pw"] = 1.0
+            kwargs = {"survey_design": SurveyDesign(weights="pw")}
+        a, messages = _ms_fit(many, L_max=3, **kwargs)
+        b, _ = _ms_fit(one, L_max=3, **kwargs)
+        assert not any("drop_larger_lower" in m for m in messages)
+        for h in (1, 2, 3):
+            left, right = a.event_study_effects[h], b.event_study_effects[h]
+            assert left["n_obs"] == right["n_obs"] == 8
+            assert left["effect"] == pytest.approx(right["effect"], rel=1e-9)
+        assert a.n_cohorts == b.n_cohorts
+
+    def test_uneven_rows_do_not_create_a_switch(self):
+        """Ten rows in the first period and one afterwards used to give every
+        never-switcher a spurious change, leaving no controls."""
+        data = _ms_panel({"0011": 5, "0000": 5}, noise=0.0)
+        data["treatment"] = 0.01 + 0.01 * data["treatment"]
+        repeat = np.where(data["period"] == 0, 10, 1)
+        data = data.loc[data.index.repeat(repeat)].reset_index(drop=True)
+        r, _ = _ms_fit(data, L_max=1)
+        assert r.event_study_effects[1]["n_obs"] == 5
+        assert r.event_study_effects[1]["effect"] == pytest.approx(2.0)
+
+    def test_horizon_that_loses_all_switchers(self):
+        data = _ms_panel({"1122000": 8, "1111111": 8})
+        r, _ = _ms_fit(data, L_max=3)
+        assert r.event_study_effects[2]["n_obs"] == 8
+        assert r.event_study_effects[3]["n_obs"] == 0
+        assert np.isnan(r.event_study_effects[3]["effect"])
+        assert_nan_inference(r.event_study_effects[3])
+
+    def test_period_removed_for_every_group_leaves_the_panel(self):
+        data = _ms_panel({"1120": 6, "1220": 6})
+        # Every group crosses in the last period.
+        with pytest.raises(ValueError, match="Maximum L_max for this panel is 2"):
+            _ms_fit(data, L_max=3)
+        r, _ = _ms_fit(data, L_max=2)
+        assert r.time_periods == [0, 1, 2]
+        assert r.event_study_effects[1]["n_obs"] == 6
+
+    def test_panel_that_is_binary_after_the_filter(self):
+        data = _ms_panel({"1102": 6, "1100": 6, "1111": 8})
+        a, _ = _ms_fit(data)
+        b, _ = _ms_fit(data[~((data["group"] < 6) & (data["period"] == 3))])
+        _assert_same_fit(a, b)
+        assert a.n_groups_dropped_crossers == 6
+
+    @pytest.mark.parametrize(
+        "est_kwargs, fit_kwargs",
+        [
+            ({}, {}),
+            ({"n_bootstrap": 50, "seed": 1}, {}),
+            ({}, {"covariates": ["x"]}),
+            ({}, {"trends_linear": True}),
+            ({}, {"trends_nonparam": "region"}),
+            ({}, {"heterogeneity": "z"}),
+        ],
+        ids=["plain", "bootstrap", "covariates", "trends_linear", "trends_nonparam", "het"],
+    )
+    def test_default_fit_equals_fit_without_the_removed_rows(self, est_kwargs, fit_kwargs):
+        data = _ms_panel(self.CROSSING)
+        data["region"] = data["group"] % 2
+        data["z"] = data["group"] % 3
+        removed = data.groupby("group")["treatment"].transform(
+            lambda d: _crossed("".join(map(str, d)))
+        )
+        assert removed.sum() == 36
+        a, _ = _ms_fit(data, L_max=3, est_kwargs=est_kwargs, **fit_kwargs)
+        b, _ = _ms_fit(data[~removed.astype(bool)], L_max=3, est_kwargs=est_kwargs, **fit_kwargs)
+        _assert_same_fit(a, b)
+        assert a.event_study_effects[1]["n_obs"] == 24
+        if "heterogeneity" in fit_kwargs:
+            for h, row in a.heterogeneity_effects.items():
+                for field in ("beta", "se"):
+                    np.testing.assert_allclose(
+                        row[field], b.heterogeneity_effects[h][field], rtol=1e-10
+                    )
+
+
+class TestFailedCovariateStrata:
+    """Groups whose baseline is too rare for the covariate first stage leave
+    the sample completely."""
+
+    @staticmethod
+    def _data(rare="110111", extra=None):
+        data = _ms_panel({rare: 1, "001111": 8, "000000": 8, **(extra or {})})
+        data["pw"] = 1.0 + 0.1 * (data["group"] % 5)
+        return data
+
+    @pytest.mark.parametrize("rare", ["110111", "110000"])
+    @pytest.mark.parametrize("extra", [{}, {"trends_linear": True}, {"design2": True}])
+    def test_equals_fit_without_the_group(self, rare, extra):
+        data = self._data(rare)
+        a, messages = _ms_fit(
+            data, L_max=2, est_kwargs={"twfe_diagnostic": True}, covariates=["x"], **extra
+        )
+        b, reference = _ms_fit(
+            data[data["group"] > 0],
+            L_max=2,
+            est_kwargs={"twfe_diagnostic": True},
+            covariates=["x"],
+            **extra,
+        )
+        _assert_same_fit(a, b)
+        assert a.units == list(range(1, 17))
+        assert a.per_period_effects.keys() == b.per_period_effects.keys()
+        for t, row in a.per_period_effects.items():
+            np.testing.assert_equal(row, b.per_period_effects[t])
+        assert a.n_groups_dropped_singleton_baseline == 0
+        if a.cost_benefit_delta is not None:
+            for field in ("delta", "has_leavers"):
+                np.testing.assert_allclose(a.cost_benefit_delta[field], b.cost_benefit_delta[field])
+        new = [m for m in messages if m not in reference]
+        assert sum("sample-contract notice" in m for m in new) == 1
+        assert all("first stage" in m.lower() or "sample-contract" in m or "x" in m for m in new)
+
+    def test_survey_weights(self):
+        from diff_diff import SurveyDesign
+
+        data = self._data()
+        kw = dict(L_max=2, covariates=["x"], survey_design=SurveyDesign(weights="pw"))
+        a, _ = _ms_fit(data, **kw)
+        b, _ = _ms_fit(data[data["group"] > 0], **kw)
+        for h in (1, 2):
+            assert a.event_study_effects[h]["effect"] == pytest.approx(
+                b.event_study_effects[h]["effect"]
+            )
+            # The excluded group's rows stay in the design with zero score.
+            assert a.event_study_effects[h]["se"] == pytest.approx(
+                b.event_study_effects[h]["se"], rel=0.01
+            )
+
+    def test_periods_only_the_failed_group_reaches(self):
+        data = self._data("110000")
+        data = data[(data["group"] == 0) | (data["period"] < 4)]
+        with pytest.raises(ValueError, match="Maximum L_max for this panel is 3"):
+            _ms_fit(data, L_max=4, covariates=["x"])
+        a, _ = _ms_fit(data, L_max=2, covariates=["x"])
+        b, _ = _ms_fit(data[data["group"] > 0], L_max=2, covariates=["x"])
+        _assert_same_fit(a, b)
+        assert a.time_periods == [0, 1, 2, 3]
+
+    def test_every_stratum_failing_raises(self):
+        data = _ms_panel({"110111": 1, "001111": 1})
+        with pytest.raises(ValueError, match="first stage cannot be estimated for any"):
+            _ms_fit(data, L_max=1, covariates=["x"])
+
+
+class TestObservedPlaceboSwitchers:
+    """``DID^{pl}_l`` uses only switchers observed at ``F_g - 1 + l``."""
+
+    @staticmethod
+    def _data(last_period_kept):
+        data = _ms_panel({"0001111": 12, "0000000": 12}, seed=4)
+        leaver = data["group"] < last_period_kept[0]
+        return data[~(leaver & (data["period"] > last_period_kept[1]))]
+
+    def test_early_leavers_do_not_enter(self):
+        data = self._data((5, 3))
+        r, _ = _ms_fit(data, L_max=2)
+        boot, _ = _ms_fit(data, L_max=2, est_kwargs={"n_bootstrap": 99, "seed": 1})
+        y = data.pivot(index="group", columns="period", values="outcome").to_numpy()
+        change = y[:, 0] - y[:, 2]
+        assert r.placebo_event_study[-1]["n_obs"] == 12
+        for fit in (r, boot):
+            row = fit.placebo_event_study[-2]
+            assert row["n_obs"] == 7
+            assert row["effect"] == pytest.approx(change[5:12].mean() - change[12:].mean())
+            assert row["se"] > 0
+        ratio = boot.placebo_event_study[-2]["se"] / r.placebo_event_study[-2]["se"]
+        assert 0.6 < ratio < 1.4
+
+    def test_lag_without_any_observed_switcher(self):
+        r, _ = _ms_fit(self._data((12, 3)), L_max=2)
+        assert r.placebo_event_study[-2]["n_obs"] == 0
+        assert np.isnan(r.placebo_event_study[-2]["effect"])
+        assert_nan_inference(r.placebo_event_study[-2])
+
+
+class TestZeroedPeriodsWarning:
+    DATA = {"0001000": 10, "0011000": 10, "0000000": 20}
+
+    def test_did_m_is_pulled_to_zero_and_says_so(self):
+        data = _ms_panel(self.DATA, noise=0.0)
+        r, messages = _ms_fit(data)
+        assert r.att == pytest.approx(1.0)
+        hits = [m for m in messages if "Assumption 11" in m and "DID_+/DID_- values" in m]
+        assert len(hits) == 1
+        assert "pull DID_M toward zero" in hits[0]
+        assert "L_max >= 1" in hits[0]
+
+    def test_l_max_is_not_affected(self):
+        data = _ms_panel(self.DATA, noise=0.0)
+        r, messages = _ms_fit(data, L_max=1)
+        assert r.att == pytest.approx(2.0)
+        hits = [m for m in messages if "Assumption 11" in m and "DID_+/DID_- values" in m]
+        assert len(hits) == 1
+        assert "att and event_study_effects do not use these zeros" in hits[0]
+        assert "per_period_effects" in hits[0] and "bootstrap_results" in hits[0]
+
+
+def test_normalized_effect_divides_by_the_dose_received():
+    """``0 -> 1 -> 0 -> 0`` accumulates one treated period at every horizon."""
+    r, _ = _ms_fit(_ms_panel({"0010000": 8, "0000000": 8}), L_max=3)
+    for h in (1, 2, 3):
+        assert r.normalized_effects[h]["denominator"] == pytest.approx(1.0)
+        assert r.normalized_effects[h]["effect"] == pytest.approx(
+            r.event_study_effects[h]["effect"]
+        )
+
+
+@pytest.mark.parametrize("switching, dose", [("0010000", 1.0), ("0011111", 2.0)])
+def test_normalized_effects_follow_the_bootstrap(switching, dose):
+    data = _ms_panel({switching: 8, "0000000": 8, "1111111": 8}, noise=1.0)
+    for n_bootstrap in (0, 99):
+        r, _ = _ms_fit(data, L_max=2, est_kwargs={"n_bootstrap": n_bootstrap, "seed": 1})
+        row, normalized = r.event_study_effects[2], r.normalized_effects[2]
+        assert normalized["denominator"] == dose
+        for key in ("effect", "se", "conf_int"):
+            np.testing.assert_allclose(np.multiply(normalized[key], dose), row[key], rtol=1e-12)
+        for key in ("t_stat", "p_value"):
+            assert normalized[key] == pytest.approx(row[key], rel=1e-12)
+    r, _ = _ms_fit(data, L_max=2, est_kwargs={"n_bootstrap": 1, "seed": 1})
+    assert np.isfinite(r.normalized_effects[2]["effect"])
+    assert_nan_inference(r.normalized_effects[2])
+
+
+def test_normalized_effects_that_overflow_have_no_inference():
+    data = _ms_panel({"0011111": 8, "0000000": 8})
+    data["treatment"] *= 1e-310
+    r, _ = _ms_fit(data, L_max=1, est_kwargs={"n_bootstrap": 50, "seed": 1})
+    assert_nan_inference(r.normalized_effects[1])
+
+
+@pytest.mark.parametrize("n_bootstrap", [0, 50])
+def test_normalized_se_that_underflows_has_no_inference(n_bootstrap):
+    data = _ms_panel({"0011": 8, "0000": 8})
+    data["outcome"] = data["treatment"] * np.where(data["group"] % 2, 1e-18, 3e-18)
+    data["treatment"] *= 1e307
+    r, _ = _ms_fit(data, L_max=1, est_kwargs={"n_bootstrap": n_bootstrap, "seed": 1})
+    assert r.event_study_effects[1]["se"] > 0
+    row = r.normalized_effects[1]
+    assert np.isnan([row["t_stat"], row["p_value"], *row["conf_int"]]).all()
+
+
+class TestKnownLimitWarnings:
+    """Each known limitation tracked in TODO.md warns when a fit meets it,
+    and stays silent on a similar fit that does not."""
+
+    @staticmethod
+    def _hits(data, text, est=None, **kwargs):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            est = ChaisemartinDHaultfoeuille(twfe_diagnostic=False, **(est or {}))
+            results = est.fit(
+                data,
+                outcome="outcome",
+                unit="group",
+                time="period",
+                treatment="treatment",
+                **kwargs,
+            )
+        return results, [str(w.message) for w in caught if text in str(w.message)]
+
+    @pytest.mark.parametrize("L_max, label", [(None, "DID_M"), (1, "horizon 1")])
+    @pytest.mark.parametrize("n_controls, warns", [(1, True), (2, True), (3, True), (4, False)])
+    def test_few_comparison_groups(self, L_max, label, n_controls, warns):
+        data = _ms_panel({"00111": 20, "00000": n_controls})
+        _, hits = self._hits(data, "Few comparison groups", L_max=L_max)
+        assert len(hits) == warns
+        if warns:
+            assert f"{label} (20 of 20" in hits[0]
+
+    @pytest.mark.parametrize("n_controls, by_path, warns", [(1, None, 1), (2, None, 0), (2, 4, 1)])
+    def test_few_comparison_groups_for_a_minority(self, n_controls, by_path, warns):
+        """Below 20% of the switchers, only a lone comparison group or a path
+        that may consist of those switchers is named."""
+        data = _ms_panel({"00111": 6, "00000": n_controls, "11222": 60, "11111": 60})
+        _, hits = self._hits(data, "Few comparison groups", est={"by_path": by_path}, L_max=1)
+        assert len(hits) == warns
+        if warns:
+            assert "horizon 1 (6 of 66 switchers)" in hits[0]
+
+    @pytest.mark.parametrize("n_bootstrap", [0, 30])
+    def test_few_comparison_groups_for_a_placebo(self, n_bootstrap):
+        """The switchers with two controls are 10 of 110 at horizon 1, but the
+        only ones with a placebo."""
+        data = _ms_panel({"011111": 100, "000000": 100, "110111": 10, "111111": 2})
+        est = {"n_bootstrap": n_bootstrap, "seed": 1}
+        results, hits = self._hits(data, "Few comparison groups", est=est, L_max=1)
+        assert results.placebo_event_study[-1]["n_obs"] == 10
+        assert len(hits) == 1
+        assert "in placebo lag 1 (10 of 10 switchers):" in hits[0]
+
+    @pytest.mark.parametrize("n_bootstrap", [0, 30])
+    @pytest.mark.parametrize("swap, name", [(False, "DID_-"), (True, "DID_+")])
+    def test_few_comparison_groups_for_joiners_or_leavers(self, swap, name, n_bootstrap):
+        paths = {"100000": 10, "111111": 2, "001111": 100, "000000": 100}
+        if swap:
+            paths = {p.translate(str.maketrans("01", "10")): n for p, n in paths.items()}
+        est = {"n_bootstrap": n_bootstrap, "seed": 1}
+        _, hits = self._hits(_ms_panel(paths), "Few comparison groups", est=est)
+        assert len(hits) == 1
+        assert f"in {name} (10 of 10 switches):" in hits[0]
+
+    @pytest.mark.parametrize("combined", [True, False])
+    @pytest.mark.parametrize(
+        "split, warns",
+        [
+            ((50,), True),
+            ((17, 17, 16), True),
+            ((13, 13, 12, 12), False),
+            ((47, 1, 1, 1), True),
+            ((25,) + (1,) * 25, True),
+        ],
+    )
+    @pytest.mark.parametrize("L_max", [None, 1])
+    def test_few_sets_of_replicate_factors(self, L_max, split, warns, combined):
+        """Comparison groups that move together in every replicate are one
+        design unit, as they are when the PSUs themselves are given. Many
+        units count as few when one holds most of the groups."""
+        from diff_diff import SurveyDesign
+
+        data = _ms_panel({"00100": 20, "00111": 20, "00000": 50})
+        # Uneven weights, so equal factors reach the
+        # check with different rounding errors.
+        data["pw"] = 1.0 + 0.1 * (data["group"] % 7) + 0.01 * data["period"]
+        of_group = np.r_[np.arange(40), 40 + np.repeat(np.arange(len(split)), split)]
+        psu = of_group[data["group"]]
+        n = 40 + len(split)
+        reps = [f"rep{k}" for k in range(n)]
+        factors = np.where(psu[:, None] == np.arange(n), 0.0, n / (n - 1))
+        if combined:
+            factors = factors * data[["pw"]].to_numpy()
+        data = pd.concat([data.assign(psu=psu), pd.DataFrame(factors, columns=reps)], axis=1)
+        jackknife = SurveyDesign(
+            weights="pw",
+            replicate_weights=reps,
+            replicate_method="JK1",
+            combined_weights=combined,
+        )
+        messages = []
+        for design in (jackknife, SurveyDesign(weights="pw", psu="psu")):
+            _, hits = self._hits(data, "Few comparison groups", L_max=L_max, survey_design=design)
+            assert len(hits) == warns
+            messages.append(hits)
+        assert messages[0] == messages[1]
+        if warns and L_max == 1:
+            assert "horizon 1 (40 of 40" in hits[0] and "placebo lag 1 (40 of 40" in hits[0]
+        elif warns:
+            assert "DID_M (" in hits[0]
+
+    @pytest.mark.parametrize("n_stay, warns", [(1, True), (12, False)])
+    def test_nested_bootstrap_leavers_se(self, n_stay, warns, ci_params):
+        """With L_max, DID_+ and DID_- keep a bootstrap SE only on
+        bootstrap_results. 40 groups switch off against the ``01111`` groups,
+        which are not comparison groups of horizon 1."""
+        data = _ms_panel({"00100": 40, "01111": n_stay, "00000": 40})
+        n_boot = ci_params.bootstrap(49)
+        boot, messages = _ms_fit(data, L_max=1, est_kwargs={"n_bootstrap": n_boot, "seed": 1})
+        assert np.isnan(boot.leavers_se) and boot.bootstrap_results.leavers_se > 0
+        for text in ("removes most of the", "Few comparison groups"):
+            hits = [m for m in messages if text in m]
+            assert len(hits) == warns
+            if warns:
+                assert "DID_- in bootstrap_results" in hits[0]
+                assert "DID_+" not in hits[0] and "horizon 1 (" not in hits[0]
+        _, messages = _ms_fit(data, L_max=1)
+        assert not any("bootstrap_results" in m for m in messages)
+
+    @pytest.mark.parametrize("trends_linear", [True, False])
+    def test_nested_bootstrap_did_m_se(self, trends_linear, ci_params):
+        """Under trends_linear with L_max >= 2, the overall bootstrap SE is
+        DID_M's; without trends it is the delta's."""
+        data = _ms_panel({"00100": 40, "01111": 1, "00000": 40})
+        est_kwargs = {"n_bootstrap": ci_params.bootstrap(49), "seed": 1}
+        r, messages = _ms_fit(data, L_max=2, trends_linear=trends_linear, est_kwargs=est_kwargs)
+        assert (r.bootstrap_results.overall_target == "DID_M") == trends_linear
+        assert r.bootstrap_results.overall_se > 0
+        for text in ("removes most of the", "Few comparison groups"):
+            hits = [m for m in messages if text in m]
+            assert len(hits) == 1 and "DID_- in bootstrap_results" in hits[0]
+            assert ("DID_M in bootstrap_results" in hits[0]) == trends_linear
+
+    @pytest.mark.parametrize("replicates", [False, True])
+    @pytest.mark.parametrize("L_max", [None, 1])
+    @pytest.mark.parametrize("one_psu", [True, False])
+    def test_dominant_psu_that_is_a_whole_cohort(self, one_psu, L_max, replicates):
+        """47 late switchers are most of the comparison groups. In one PSU
+        their recentered scores cancel, which the fit must say."""
+        from diff_diff import SurveyDesign
+
+        data = _ms_panel({"00100": 20, "00111": 20, "00001": 47, "00000": 10})
+        late = np.full(47, 40) if one_psu else 1000 + np.arange(47)
+        psu = np.r_[np.arange(40), late, 41 + np.arange(10)][data["group"]]
+        data = data.assign(pw=1.0, psu=psu)
+        design = SurveyDesign(weights="pw", psu="psu")
+        if replicates:
+            units = np.unique(psu)
+            n = len(units)
+            reps = [f"rep{k}" for k in range(n)]
+            factors = np.where(psu[:, None] == units, 0.0, n / (n - 1))
+            data = pd.concat([data, pd.DataFrame(factors, columns=reps)], axis=1)
+            design = SurveyDesign(weights="pw", replicate_weights=reps, replicate_method="JK1")
+        _, hits = self._hits(data, "removes most of the", L_max=L_max, survey_design=design)
+        assert len(hits) == one_psu
+        if one_psu:
+            assert ("horizon 1 (about 93%)" if L_max else "DID_M (about") in hits[0]
+            assert "Placebo, path and cumulated trend effects" in hits[0]
+
+    @pytest.mark.parametrize(
+        "table, expected",
+        [
+            # Groups per design unit (rows) and cohort (columns).
+            ([[17], [17], [16]], 2),
+            ([[13], [13], [12], [12]], 3),
+            ([[47], [1], [1], [1]], 1),
+            ([[30]] + [[1]] * 70, 1),
+            ([[13, 0], [13, 0], [0, 12], [0, 12]], 2),
+            ([[7, 6], [7, 6], [6, 6], [6, 6]], 3),
+            ([[20, 0], [0, 20], [0, 0]], 0),
+            ([[1, 0]] * 5 + [[0, 1]] * 4, 7),
+            ([[5, 2, 0], [1, 4, 3], [9, 0, 1], [2, 2, 2], [3, 1, 7], [1, 1, 1]], None),
+        ],
+    )
+    def test_control_degrees_of_freedom(self, table, expected):
+        """The degrees of freedom are tr(A'A)^2 / tr((A'A)^2), where A maps
+        one shock per design unit to the units' recentered scores."""
+        from diff_diff.chaisemartin_dhaultfoeuille import _control_df
+
+        table = np.asarray(table)
+        unit, cohort = np.nonzero(table)
+        repeat = table[unit, cohort]
+        unit, cohort = np.repeat(unit, repeat), np.repeat(cohort, repeat)
+        units = (unit[:, None] == np.unique(unit)).astype(float)
+        cohorts = (cohort[:, None] == np.unique(cohort)).astype(float)
+        means = cohorts @ np.linalg.pinv(cohorts)
+        scores = units.T @ (units - means @ units) / len(unit)
+        spread = scores.T @ scores
+        df = 0.0
+        if np.trace(spread) > 1e-12:
+            df = np.trace(spread) ** 2 / np.trace(spread @ spread)
+        result = _control_df(np.arange(len(unit)), cohort, unit)
+        assert result == round(df)
+        assert expected is None or result == expected
+
+    @pytest.mark.parametrize(
+        "large, rest, expected",
+        [
+            # One cohort inside the large unit is erased; 44 units remain.
+            ([1, 0], [[0, 1]] * 44, 43),
+            # One more group of that cohort sits in another unit.
+            ([1, 0], [[1, 1]] + [[0, 1]] * 43, 27),
+        ],
+    )
+    @pytest.mark.parametrize("size", [500, 20_000, 1_000_000])
+    def test_control_degrees_of_freedom_large_unit(self, large, rest, expected, size):
+        """The size of the large unit must not swamp the other units."""
+        from diff_diff.chaisemartin_dhaultfoeuille import _control_df
+
+        table = np.array([[size * x for x in large]] + rest)
+        unit, cohort = np.nonzero(table)
+        repeat = table[unit, cohort]
+        unit, cohort = np.repeat(unit, repeat), np.repeat(cohort, repeat)
+        assert _control_df(np.arange(len(unit)), cohort, unit) == expected
+
+    def test_erased_share_memory_follows_the_cells(self):
+        """With one PSU per cell, memory must not grow with PSUs x periods."""
+        import tracemalloc
+
+        from diff_diff.chaisemartin_dhaultfoeuille import _erased_share
+
+        n_groups, n_periods = 1_000, 100
+        coef = np.random.default_rng(0).normal(size=(n_groups, n_periods))
+        erased = np.arange(n_groups) % 2 == 0
+        psu = np.arange(coef.size).reshape(coef.shape)
+        expected = (coef[erased] ** 2).sum() / (coef**2).sum()
+        tracemalloc.start()
+        try:
+            share = _erased_share(coef, erased, np.ones(coef.shape), psu)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        assert share == pytest.approx(expected)
+        assert peak < 40 * coef.nbytes
+
+    def test_fit_with_many_groups_in_one_psu(self):
+        """A cohort of 20,000 groups in one PSU does not stop the fit."""
+        data = _ms_panel({"0001": 20_000, "0000": 44, "0111": 12})
+        data["pw"] = 1.0
+        data["psu"] = np.maximum(data["group"], 19_999)
+        results, hits = self._hits(
+            data,
+            "Few comparison groups",
+            L_max=1,
+            survey_design=SurveyDesign(weights="pw", psu="psu"),
+        )
+        assert hits == []
+        assert results.event_study_effects[1]["effect"] == pytest.approx(2.0, abs=0.5)
+
+    def test_covariates(self):
+        data = _ms_panel({"000111": 20, "000000": 20}, noise=0.5)
+        data["x"] = data["period"] + 3.0 * data["treatment"]
+        data["outcome"] += data["x"]
+        results, hits = self._hits(data, "not identified", L_max=1, covariates=["x"])
+        assert len(hits) == 1
+        assert "wrong, even in sign" in hits[0] and "requested trends" not in hits[0]
+        assert abs(results.att - 2.0) > 1.0  # the limitation itself
+
+    @pytest.mark.parametrize("option", ["trends_linear", "trends_nonparam"])
+    def test_covariates_with_trends(self, option):
+        data = _ms_panel({"000111": 12, "000000": 12})
+        data["x"] = np.random.default_rng(1).normal(size=len(data))
+        data["state"] = data["group"] % 2
+        value = True if option == "trends_linear" else "state"
+        _, hits = self._hits(
+            data, "also ignore the requested trends", L_max=1, covariates=["x"], **{option: value}
+        )
+        assert len(hits) == 1
+
+    def test_heterogeneity_covariate_constant_within_cohorts(self):
+        data = _ms_panel({"001111": 15, "000111": 15, "000000": 15})
+        by_cohort = data.assign(z=np.where(data["group"] < 15, 1.0, 2.0))
+        varying = data.assign(z=(data["group"] % 3).astype(float))
+        _, hits = self._hits(by_cohort, "hardly varies", L_max=1, heterogeneity="z")
+        assert len(hits) == 1 and "horizon 1" in hits[0]
+        _, hits = self._hits(varying, "hardly varies", L_max=1, heterogeneity="z")
+        assert hits == []
+
+    @pytest.mark.parametrize("scale, shift", [(2e-8, 0.0), (1e8, 0.0), (1.0, 2.0**17)])
+    @pytest.mark.parametrize("design", ["taylor", "replicate"])
+    @pytest.mark.parametrize("by_path", [None, 1])
+    def test_heterogeneity_survey_se_does_not_depend_on_units(self, scale, shift, design, by_path):
+        """Rescaling the covariate, or shifting it for one cohort, changes
+        neither the test nor the SE in the covariate's own units."""
+        from diff_diff import SurveyDesign
+
+        data = _ms_panel({"001111": 20, "000111": 20, "000000": 20})
+        data["pw"] = 1.0 + (data["group"] % 3) + 0.1 * data["period"]
+        if design == "taylor":
+            survey = SurveyDesign(weights="pw", psu="group")
+        else:
+            reps = [f"rep{k}" for k in range(12)]
+            for k, rep in enumerate(reps):
+                data[rep] = data["pw"] * np.where(data["group"] % 12 == k, 0.0, 12 / 11)
+            survey = SurveyDesign(weights="pw", replicate_weights=reps, replicate_method="JK1")
+        z = np.random.default_rng(2).normal(size=60)[data["group"]]
+        rows = []
+        for column in (z, scale * (z + shift * (data["group"] < 20))):
+            results, hits = self._hits(
+                data.assign(z=column),
+                "hardly varies",
+                est={"by_path": by_path},
+                L_max=1,
+                heterogeneity="z",
+                survey_design=survey,
+            )
+            assert hits == []
+            rows.append(results.heterogeneity_effects[1])
+            if by_path is not None:
+                rows.append(results.path_heterogeneity_effects[(0, 1)][1])
+        half = len(rows) // 2
+        for a, b in zip(rows[:half], rows[half:]):
+            assert a["se"] > 0.01
+            for key, factor in (("beta", scale), ("se", scale), ("t_stat", 1), ("p_value", 1)):
+                assert b[key] * factor == pytest.approx(a[key], rel=1e-6)
+
+    def test_heterogeneity_without_comparison_groups(self):
+        data = _ms_panel({"0001111": 8, "0000011": 8, "0000000": 8})
+        data["z"] = data["group"] % 2
+        left = data[(data["group"] < 16) | (data["period"] < 4)]
+        _, hits = self._hits(data, "without an observed", L_max=1, heterogeneity="z")
+        assert hits == []
+        results, hits = self._hits(left, "without an observed", L_max=1, heterogeneity="z")
+        assert len(hits) == 1 and "does not depend on the covariate" in hits[0]
+        assert results.heterogeneity_effects[1]["n_obs"] == 16
+        assert results.event_study_effects[1]["n_obs"] == 8
+
+    def test_path_without_controls(self):
+        data = _ms_panel({"1110000": 12, "0011111": 8, "0000000": 16})
+        results, hits = self._hits(data, "without controls at", est={"by_path": 1}, L_max=2)
+        assert len(hits) == 1 and "(1, 0, 0)" in hits[0]
+        assert np.isnan(results.path_effects[(1, 0, 0)]["horizons"][1]["effect"])
+        data = _ms_panel({"0011111": 8, "0000000": 16})
+        _, hits = self._hits(data, "without controls at", est={"by_path": 1}, L_max=2)
+        assert hits == []
+
+    @pytest.mark.parametrize("late, warns", [("0000001", True), ("0001111", False)])
+    def test_cumulated_trend_effects(self, late, warns):
+        data = _ms_panel({"0001111": 10, late: 10, "0000000": 20})
+        _, hits = self._hits(data, "linear_trends_effects at", L_max=3, trends_linear=True)
+        assert len(hits) == warns
+        if warns:
+            assert "horizon(s) [2, 3]" in hits[0]
+
+    @pytest.mark.parametrize("value, warns", [(np.True_, True), (True, False), (None, False)])
+    def test_trends_linear_flag(self, value, warns):
+        data = _ms_panel({"000111": 12, "000000": 12})
+        results, hits = self._hits(data, "is ignored", L_max=1, trends_linear=value)
+        assert len(hits) == warns
+        assert bool(results.trends_linear) == (value is True)

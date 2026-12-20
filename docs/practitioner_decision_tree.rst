@@ -197,23 +197,23 @@ assumption — also handle non-absorbing treatment, under stronger assumptions.)
    switch on (``0 -> 1``) with markets untreated in both periods, and markets
    that switch off (``1 -> 0``) with markets treated in both periods; `DID_1`
    compares with markets that share the switcher's first-period treatment
-   and have not yet switched. Their estimates can therefore differ. The paper authors maintain the R
+   and have not yet switched. `DID_M` also counts every switch, not only each
+   market's first, and assumes that a past promotion has no lasting effect. Switches
+   in a period without control markets count as zero (with a warning), which
+   pulls `DID_M` toward zero, away from the average over the other switches. Use ``L_max=1`` or more when
+   either is a concern. The paper authors maintain the R
    reference package `DIDmultiplegtDYN`, whose horizon-one estimate is
    `DID_1`. Its point estimates match Python's `DID_1` when both use the same
    markets, controls and cell weights, as on a balanced panel with one row
-   per market-period, no weights, and at most one treatment change per
-   market.
+   per market-period and no weights.
 
-.. warning::
+.. note::
 
-   By default, the estimator drops markets whose treatment switches more than
-   once before estimation (``drop_larger_lower=True``). Each drop emits a warning. To keep multi-switch markets, construct the
-   estimator with ``drop_larger_lower=False``: per-path event studies
-   (``by_path=k`` or ``paths_of_interest=``) and the descriptive Design-2
-   analysis (``design2=True``) require it. Keeping them emits a warning about
-   the analytical standard error for multi-switch groups. R `DIDmultiplegtDYN`
-   keeps on-off markets by default; ``drop_larger_lower=False`` turns off
-   Python's multi-switch filter so that they are kept here too.
+   Markets may switch on and off any number of times. If the treatment is a
+   dose rather than on/off, a market's periods are dropped (with a warning)
+   from the point where its dose has been both above and below its
+   first-period value, as R `DIDmultiplegtDYN` does by default.
+   ``drop_larger_lower=False`` turns this off.
 
 .. note::
 

@@ -5,10 +5,11 @@
 # This script fits the R `DIDmultiplegtDYN` package's `did_multiplegt_dyn`
 # function (the official R implementation of the dCDH dynamic-effects
 # companion paper, NBER WP 29873) on a set of canonical reversible-treatment
-# scenarios. At horizon l=1, did_multiplegt_dyn computes DID_1, which is
-# numerically identical to DID_M of the AER 2020 paper. Phase 1 of the
-# Python diff-diff dCDH implementation tests for parity against these
-# golden values.
+# scenarios. At horizon l=1, did_multiplegt_dyn computes DID_1. The
+# single-horizon scenarios below compare it with Python's default DID_M,
+# which has the same value when every group switches at most once, in the
+# same direction, and every switch has controls (see the Methodology
+# Registry for how the two differ otherwise).
 #
 # Usage:
 #   Rscript benchmarks/R/generate_dcdh_dynr_test_values.R
@@ -1181,8 +1182,8 @@ cat("  Scenario 19: multi_path_reversible_by_path_non_binary\n")
 # Never-treated controls are required for R's predict_het to compute
 # horizons l>=2 under reversal paths (otherwise R returns
 # "max effects = 2" or empty cohort dummies). `dont_drop_larger_lower
-# = TRUE` matches the Python by_path requirement that
-# `drop_larger_lower=False`.
+# = TRUE` has no effect here: treatment is binary, so no group is ever
+# both above and below its first-period treatment.
 cat("  Scenarios 20/21: multi_path_reversible_predict_het + by_path version\n")
 {
   set.seed(120L)
@@ -1234,12 +1235,7 @@ cat("  Scenarios 20/21: multi_path_reversible_predict_het + by_path version\n")
   )
 
   # Scenario 20: global predict_het anchor (no by_path).
-  # `dont_drop_larger_lower = TRUE` preserves multi-switch cohorts so the
-  # heterogeneity regression has cohort variation at every horizon.
-  # Without this, R drops off-switch paths at l>=2, leaving a single
-  # cohort and triggering the `prod_het_l_XX ~ het_x + ` empty-cohort
-  # error. dCDH `by_path` requires `drop_larger_lower=False` on the Python
-  # side anyway, so this flag is consistent with the per-path scope.
+  # `dont_drop_larger_lower = TRUE` has no effect on this binary panel.
   res20 <- did_multiplegt_dyn(
     df = d20, outcome = "outcome", group = "group", time = "period",
     treatment = "treatment", effects = 3,
@@ -1267,8 +1263,6 @@ cat("  Scenarios 20/21: multi_path_reversible_predict_het + by_path version\n")
   )
 
   # Scenario 21: by_path + predict_het (per-path version on same DGP).
-  # `dont_drop_larger_lower = TRUE` matches scenario 20 + Python
-  # by_path's `drop_larger_lower=False` requirement.
   res21 <- did_multiplegt_dyn(
     df = d20, outcome = "outcome", group = "group", time = "period",
     treatment = "treatment", effects = 3, by_path = 3,
@@ -1375,6 +1369,86 @@ cat("  Scenarios 20/21: multi_path_reversible_predict_het + by_path version\n")
                   dont_drop_larger_lower = TRUE),
     results = extract_dcdh_by_path_predict_het(res22, n_effects = 3)
   )
+}
+
+# ---------------------------------------------------------------------------
+# Repeated switches under R's default filter (no dont_drop_larger_lower).
+# R removes a group's periods from the point where its treatment has been
+# both above and below its first-period value. Binary panels lose nothing;
+# in the crossing panels `1122000` and `1112000` lose their zeros and
+# `1110333` its threes.
+# ---------------------------------------------------------------------------
+multi_switch_panel <- function(paths, counts, seed) {
+  set.seed(seed)
+  doses <- rep(strsplit(paths, ""), counts)
+  n_periods <- length(doses[[1]])
+  do.call(rbind, lapply(seq_along(doses), function(g) {
+    d <- as.integer(doses[[g]])
+    period <- seq_len(n_periods) - 1L
+    y <- rnorm(1) + 0.1 * period + runif(1, 1, 3) * d + rnorm(n_periods, sd = 0.5)
+    data.frame(group = g - 1L, period = period, treatment = d, outcome = y)
+  }))
+}
+
+# Estimate, SE and the number of switchers (R's `Switchers` column) per row.
+extract_rows <- function(tab) {
+  rows <- lapply(seq_len(nrow(tab)), function(i) list(
+    estimate = as.numeric(tab[i, "Estimate"]),
+    se = as.numeric(tab[i, "SE"]),
+    n_switchers = as.numeric(tab[i, "Switchers"])
+  ))
+  setNames(rows, as.character(seq_along(rows)))
+}
+
+extract_multi_switch <- function(res) {
+  list(
+    effects = extract_rows(res$results$Effects),
+    placebos = extract_rows(res$results$Placebos),
+    av_tot_eff = list(
+      estimate = as.numeric(res$results$ATE[1, "Estimate"]),
+      se = as.numeric(res$results$ATE[1, "SE"])
+    )
+  )
+}
+
+multi_switch_specs <- list(
+  multi_switch_binary_one_baseline = list(
+    paths = c("0001000", "0001111", "0010110", "0000000"),
+    counts = c(8, 8, 8, 12), seed = 1L, effects = 3),
+  multi_switch_binary_two_baselines = list(
+    paths = c("0011000", "0010011", "0000000", "1100111", "1110100", "1111111"),
+    counts = c(8, 8, 10, 8, 8, 10), seed = 2L, effects = 3),
+  multi_switch_non_binary_crossing = list(
+    paths = c("1122000", "1122222", "1110333", "1112311", "1111111"),
+    counts = c(8, 8, 8, 8, 12), seed = 3L, effects = 3),
+  multi_switch_placebo_after_crossing = list(
+    paths = c("1112000", "1112222", "1111111"),
+    counts = c(8, 8, 12), seed = 5L, effects = 2)
+)
+for (name in names(multi_switch_specs)) {
+  cat(sprintf("  Scenario: %s\n", name))
+  spec <- multi_switch_specs[[name]]
+  panel <- multi_switch_panel(spec$paths, spec$counts, spec$seed)
+  fit_r <- function(...) did_multiplegt_dyn(
+    df = panel, outcome = "outcome", group = "group", time = "period",
+    treatment = "treatment", effects = spec$effects, ci_level = 95,
+    graph_off = TRUE, ...
+  )
+  scenarios[[name]] <- list(
+    data = export_data(panel),
+    params = list(paths = spec$paths, counts = spec$counts, seed = spec$seed,
+                  effects = spec$effects, placebo = 2, ci_level = 95),
+    results = extract_multi_switch(fit_r(placebo = 2))
+  )
+  if (name == "multi_switch_non_binary_crossing") {
+    # The same panel with the filter off, where R and Python sign a
+    # crossing group differently, and by path under the default filter.
+    # Only two complete 3-horizon paths are left for by_path.
+    scenarios[[name]]$results_keep <- extract_multi_switch(
+      fit_r(placebo = 2, dont_drop_larger_lower = TRUE))
+    scenarios[[name]]$results_by_path <- extract_dcdh_by_path(
+      fit_r(by_path = 2), n_effects = 3)
+  }
 }
 
 # ---------------------------------------------------------------------------

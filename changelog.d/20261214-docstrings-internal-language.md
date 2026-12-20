@@ -11,9 +11,7 @@
   panels); `att`, `se`, `coef_var`, `is_significant` and
   `significance_stars` now describe the overall estimand for each `L_max`
   (`DID_M`, `DID_1`, or the cost-benefit `delta`, NaN with
-  `trends_linear=True` and `L_max >= 2`); and the multi-switch filter is no
-  longer described as matching R `DIDmultiplegtDYN`, whose default keeps
-  binary `0 -> 1 -> 0` groups. The results and bootstrap-results docstrings,
+  `trends_linear=True` and `L_max >= 2`). The results and bootstrap-results docstrings,
   and the Methodology Registry's dCDH bootstrap-inference and delta-SE
   Notes, now state the inference for each `L_max`: with bootstrap, the
   `L_max >= 2` `delta` uses analytical inference (a survey-df t reference

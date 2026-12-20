@@ -9,8 +9,7 @@ assumptions; see their ``non_absorbing`` parameters.)
 
 This module implements the methodology from de Chaisemartin & D'Haultfœuille
 (2020/2022). The estimator ships the contemporaneous-switch path ``DID_M``
-(= ``DID_1`` at horizon ``l = 1``); the full multi-horizon event study
-``DID_l`` for ``l = 1..L_max`` via the ``L_max`` parameter, with normalized
+(the default); the full multi-horizon event study ``DID_l`` for ``l = 1..L_max`` via the ``L_max`` parameter, with normalized
 estimator ``DID^n_l``, cost-benefit aggregate ``delta``, dynamic placebos
 ``DID^{pl}_l``, and sup-t simultaneous confidence bands; residualization-style
 covariate adjustment (``covariates``); group-specific linear trends
@@ -46,17 +45,18 @@ horizon ``predict_het + survey_design`` continues to work unchanged.
 The estimator:
 
 1. Aggregates individual-level panel data to ``(group, time)`` cells
-2. Drops multi-switch groups by default (``drop_larger_lower=True``; see the note below on how
-   this differs from R ``DIDmultiplegtDYN``)
+2. Drops a group's periods from the point where its treatment has been both
+   above and below its first-period value (``drop_larger_lower=True``; see
+   the note below). On-off groups with binary treatment lose nothing
 3. Excludes singleton-baseline groups from the variance computation only (footnote 15 of the dynamic paper)
 4. Computes per-period joiner (``DID_{+,t}``) and leaver (``DID_{-,t}``)
    contributions via Theorem 3 of the AER 2020 paper
 5. Aggregates them into ``DID_M``, the joiners-only ``DID_+``, and the
    leavers-only ``DID_-``
 6. Computes the single-lag placebo ``DID_M^pl``
-7. When ``L_max >= 2``: computes per-group ``DID_{g,l}`` building blocks,
+7. When ``L_max`` is set: computes per-group ``DID_{g,l}`` building blocks,
    multi-horizon ``DID_l``, dynamic placebos ``DID^{pl}_l``, normalized
-   ``DID^n_l``, and cost-benefit aggregate ``delta``
+   ``DID^n_l``, and (for ``L_max >= 2``) the cost-benefit aggregate ``delta``
 8. Optionally computes the TWFE decomposition diagnostic from Theorem 1
    (per-cell weights, fraction negative, ``sigma_fe``)
 9. Inference uses the cohort-recentered analytical plug-in variance from
@@ -66,11 +66,18 @@ The estimator:
    alone in its comparison cohort (such as a lone never-treated control)
    contributes no variance, nor does a cohort whose groups all share one
    survey PSU (its recentered scores sum to zero inside that PSU), so the
-   fit warns when such groups carry most of a reported effect's variance.
-   That share treats groups' cell means as independent and equally
-   variable, so the warning can stay silent when a comparison group is
-   much noisier than the others or when groups in one PSU share outcome
-   shocks
+   fit warns when such groups carry most of the variance of a horizon, of the
+   cost-benefit ``delta`` or of ``DID_M`` (and its joiner and leaver parts).
+   That share treats groups as equally variable, so the warning can stay
+   silent when a comparison group is much noisier than the others. A second
+   warning ("Few comparison groups") names the effects whose switchers have
+   only one to three comparison groups, or comparison groups that lie all or
+   mostly in one to three survey PSUs: 95% intervals then cover far less
+   often (about 15%, 55% and 73% of the time with one, two and three
+   controls for 100 switchers). When one PSU holds a whole cohort with most of
+   the comparison groups of a placebo lag or a path, but not of a horizon,
+   neither warning fires and that placebo's or path's standard error can be
+   far too small
 
 **When to use ChaisemartinDHaultfoeuille:**
 
@@ -82,29 +89,53 @@ The estimator:
   on the data you pass in (pre-filter) for direct comparison against
   ``DID_M``. The fitted TWFE diagnostic uses the FULL pre-filter cell
   sample (matching :func:`twowayfeweights`); when ``fit()`` drops groups
-  via the ragged-panel or ``drop_larger_lower`` filters, a ``UserWarning``
-  is emitted to make the divergence from the post-filter ``DID_M`` sample
-  explicit. The ``Note (TWFE diagnostic sample contract)`` in the
+  (interior period gaps, or a covariate adjustment that cannot be estimated
+  for their first-period treatment), a ``UserWarning`` is emitted to make
+  the divergence from the post-filter ``DID_M`` sample explicit. The ``Note (TWFE diagnostic sample contract)`` in the
   *ChaisemartinDHaultfoeuille* section of the :doc:`Methodology Registry </methodology/REGISTRY>` gives the
   rationale.
 - You want a Python implementation whose dynamic horizon-one point estimate
   (``L_max >= 1``, ``event_study_effects[1]``) matches R ``DIDmultiplegtDYN``
   in fits without covariates or trends, on balanced, unweighted,
-  cell-aggregated input where each group's treatment changes at most once (the default ``DID_M`` uses period-based stable controls, so
-  its estimate can differ from ``DID_1``; the :doc:`Methodology Registry </methodology/REGISTRY>` documents the
+  cell-aggregated input, with any number of treatment changes per group (the
+  default ``DID_M`` is a different estimand, see the first note below; the :doc:`Methodology Registry </methodology/REGISTRY>` documents the
   deviations on individual-level inputs with uneven cell sizes)
 
 .. note::
 
-   The default multi-switch filter differs from R ``DIDmultiplegtDYN``.
-   ``drop_larger_lower=True`` drops every group whose treatment changes more
-   than once, so a binary ``0 -> 1 -> 0`` group is removed. R's default drops
-   only the periods after a group's treatment has been both above and below
-   its first-period value, which never happens with binary treatment, so R
-   keeps such groups. ``drop_larger_lower=False`` turns off the multi-switch
-   filter so that such groups are kept; it emits a warning about the
-   analytical standard error for multi-switch groups. Python's other sample
-   rules still apply (see the panel requirements below).
+   **Choosing between ``DID_M`` and** ``L_max``. Plain ``fit()`` reports
+   ``DID_M``. It averages over every switch in the panel, not only each
+   group's first, and compares each with groups whose treatment stays the
+   same between the two periods. That assumes past treatment has no lasting
+   effect. Switches in a period without such controls count as zero, with a
+   warning. That pulls ``DID_M`` toward zero, away from the average over the
+   switches that have controls. This is common when groups switch off together:
+   in a panel where every effect is 2, ``DID_M`` can be 1.
+
+   Pass ``L_max=1`` or more when past treatment may still matter or when that
+   warning appears. ``DID_l`` follows each group from its first switch and
+   compares it with groups that have the same first-period treatment and have
+   not switched yet. Switchers without such a control are left out.
+
+.. note::
+
+   ``drop_larger_lower=True`` (the default, as in R ``DIDmultiplegtDYN``)
+   drops a group's periods from the point where its treatment has been both
+   above and below its first-period value. Its earlier periods stay in the
+   sample. This never happens with binary treatment, so on-off groups such as
+   ``0 -> 1 -> 0`` are kept. With non-binary treatment, ``1 -> 2 -> 0`` loses
+   its last period. A warning reports what was dropped, and
+   ``results.n_groups_dropped_crossers`` counts the groups.
+   ``drop_larger_lower=False`` keeps those periods; estimates for such groups
+   can then differ from R's.
+
+.. versionchanged:: 4.2
+
+   The default used to drop every group whose treatment changes more than
+   once. Those groups now stay in the sample, so estimates change on panels
+   that have them. ``n_groups_dropped_crossers`` now counts the groups that
+   lost at least one period. ``by_path``, ``paths_of_interest`` and
+   ``design2`` no longer require ``drop_larger_lower=False``.
 
 The remaining staggered estimators in diff-diff (:class:`~diff_diff.CallawaySantAnna`,
 :class:`~diff_diff.SunAbraham`, :class:`~diff_diff.ImputationDiD`,

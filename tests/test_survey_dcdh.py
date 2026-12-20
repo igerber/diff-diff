@@ -43,6 +43,39 @@ def data_with_survey(base_data):
     return df
 
 
+def _crossing_panel(paths, seed=0):
+    """Panel from ``{"1122000": n_groups}`` with two rows per cell, row-level
+    weights, and a time-varying covariate ``x``."""
+    rng = np.random.default_rng(seed)
+    rows = []
+    group = 0
+    for path, n_groups in paths.items():
+        for _ in range(n_groups):
+            for t, c in enumerate(path):
+                for _ in range(2):
+                    rows.append(
+                        {
+                            "group": group,
+                            "period": t,
+                            "treatment": int(c),
+                            "outcome": t + 2.0 * int(c) + rng.normal(),
+                            "x": rng.normal(),
+                            "pw": rng.uniform(0.5, 2.0),
+                            "z": group % 3,
+                        }
+                    )
+            group += 1
+    return pd.DataFrame(rows)
+
+
+def _removed_rows(data):
+    """Rows in periods that ``drop_larger_lower=True`` removes."""
+    first = data.groupby("group")["treatment"].transform("first")
+    above = (data["treatment"] > first).groupby(data["group"]).cummax()
+    below = (data["treatment"] < first).groupby(data["group"]).cummax()
+    return above & below
+
+
 # ── Test: Backward compatibility ────────────────────────────────────
 
 
@@ -592,12 +625,9 @@ class TestSurveyDeltaInference:
         assert fit_msgs(L_max=1, survey_design=varying) == []
         assert fit_msgs(L_max=2, survey_design=varying, trends_linear=True) == []
 
-    def test_varying_psu_delta_warning_ignores_filtered_groups(self, base_data):
+    def test_varying_psu_delta_warning_sees_on_off_group(self, base_data):
         """The only group whose rows sit in different PSUs switches twice
-        (0 -> 1 -> 0) and is dropped by the default multi-switch filter, so
-        it never enters the variance and the split warning stays silent;
-        kept with drop_larger_lower=False, it splits a score and the
-        warning fires."""
+        (0 -> 1 -> 0). It stays in the sample, so it splits a score."""
         periods = sorted(base_data["period"].unique())
         extra = pd.DataFrame(
             {
@@ -609,18 +639,34 @@ class TestSurveyDeltaInference:
         )
         df_ = pd.concat([base_data, extra], ignore_index=True).assign(pw=1.0)
         df_["psu_v"] = np.where(df_["group"] == 10_000, 10_000 + df_["period"] % 2, df_["group"])
-        kw = dict(outcome="outcome", unit="group", time="period", treatment="treatment")
+        assert self._split_warnings(df_) == 1
 
-        def split_msgs(**fit_kw):
-            with warnings.catch_warnings(record=True) as caught:
-                warnings.simplefilter("always")
-                ChaisemartinDHaultfoeuille(placebo=False, **fit_kw).fit(
-                    df_, L_max=2, survey_design=SurveyDesign(weights="pw", psu="psu_v"), **kw
-                )
-            return [w for w in caught if "shared baseline period" in str(w.message)]
+    def test_varying_psu_delta_warning_sees_removed_periods(self):
+        """PSU labels that differ only in periods removed by
+        ``drop_larger_lower`` still matter: the cell allocator puts
+        recentered score on those rows, so relabelling them changes the
+        delta SE."""
+        df_ = _crossing_panel({"112000": 6, "112222": 6, "111111": 10})
+        df_["psu_v"] = df_["group"]
+        assert self._split_warnings(df_) == 0
+        split = (df_["group"] < 6) & (df_["period"] >= 3)
+        df_.loc[split, "psu_v"] += 1_000
+        assert self._split_warnings(df_) == 1
 
-        assert split_msgs() == []
-        assert len(split_msgs(drop_larger_lower=False)) == 1
+    @staticmethod
+    def _split_warnings(data):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            ChaisemartinDHaultfoeuille(placebo=False).fit(
+                data,
+                outcome="outcome",
+                unit="group",
+                time="period",
+                treatment="treatment",
+                L_max=2,
+                survey_design=SurveyDesign(weights="pw", psu="psu_v"),
+            )
+        return sum("shared baseline period" in str(w.message) for w in caught)
 
     def test_varying_psu_delta_warning_ignores_cells_outside_delta_score(self):
         """Ten adopters, ten never-treated and two always-treated groups:
@@ -3430,3 +3476,343 @@ class TestBootstrapCellPeriod:
         assert dict_passed[1] != dict_passed[3], (
             "Groups in PSU=200 and PSU=300 must receive distinct " "dense codes."
         )
+
+
+class TestCrossingCellsSurvey:
+    """Survey fits on panels where ``drop_larger_lower`` removes periods. The
+    rows of those periods stay in the survey design."""
+
+    PATHS = {"1122000": 8, "1122222": 8, "1110333": 8, "1112311": 8, "1111111": 12}
+
+    @staticmethod
+    def _fit(data, design, est_kwargs=None, **fit_kwargs):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return ChaisemartinDHaultfoeuille(twfe_diagnostic=False, **(est_kwargs or {})).fit(
+                data,
+                outcome="outcome",
+                unit="group",
+                time="period",
+                treatment="treatment",
+                L_max=3,
+                survey_design=design,
+                **fit_kwargs,
+            )
+
+    @pytest.mark.parametrize(
+        "est_kwargs, fit_kwargs",
+        [
+            ({}, {}),
+            ({"n_bootstrap": 50, "seed": 1}, {}),
+            ({}, {"covariates": ["x"]}),
+            ({"placebo": False}, {"heterogeneity": "z"}),
+        ],
+        ids=["analytical", "bootstrap", "covariates", "heterogeneity"],
+    )
+    def test_constant_psu_equals_fit_without_the_removed_rows(self, est_kwargs, fit_kwargs):
+        data = _crossing_panel(self.PATHS)
+        data["psu"] = data["group"] // 2
+        design = SurveyDesign(weights="pw", psu="psu")
+        a = self._fit(data, design, est_kwargs, **fit_kwargs)
+        b = self._fit(data[~_removed_rows(data)], design, est_kwargs, **fit_kwargs)
+        np.testing.assert_allclose([a.att, a.se], [b.att, b.se], rtol=1e-10)
+        for name in ("event_study_effects", "placebo_event_study"):
+            left, right = getattr(a, name) or {}, getattr(b, name) or {}
+            assert left.keys() == right.keys()
+            for h in left:
+                for field in ("effect", "se", "p_value"):
+                    np.testing.assert_allclose(left[h][field], right[h][field], rtol=1e-10)
+        if "heterogeneity" in fit_kwargs:
+            assert len(a.heterogeneity_effects) == 3
+            for h, row in a.heterogeneity_effects.items():
+                for field in ("beta", "se"):
+                    np.testing.assert_allclose(
+                        row[field], b.heterogeneity_effects[h][field], rtol=1e-10
+                    )
+
+    @staticmethod
+    def _replicate_design(data, n_replicates=20):
+        rng = np.random.default_rng(5)
+        names = [f"r{k}" for k in range(n_replicates)]
+        factors = rng.choice([0.5, 1.5], size=(data["group"].nunique(), n_replicates))
+        columns = data["pw"].to_numpy()[:, None] * factors[data["group"].to_numpy()]
+        data = data.join(pd.DataFrame(columns, columns=names, index=data.index))
+        return data, SurveyDesign(
+            weights="pw", replicate_weights=names, replicate_method="Fay", fay_rho=0.5
+        )
+
+    @pytest.mark.parametrize("variant", ["varying_psu", "varying_psu_bootstrap", "replicate"])
+    def test_cell_allocator_keeps_removed_rows(self, variant):
+        data = _crossing_panel(self.PATHS)
+        est_kwargs = {"n_bootstrap": 50, "seed": 1} if variant.endswith("bootstrap") else {}
+        if variant == "replicate":
+            data, design = self._replicate_design(data)
+        else:
+            data["psu"] = data["group"] * 10 + data["period"] % 2
+            design = SurveyDesign(weights="pw", psu="psu")
+        trimmed = data[~_removed_rows(data)]
+        a = self._fit(data, design, est_kwargs)
+        b = self._fit(trimmed, SurveyDesign(weights="pw", psu="group"))
+        for h in (1, 2, 3):
+            assert a.event_study_effects[h]["effect"] == pytest.approx(
+                b.event_study_effects[h]["effect"]
+            )
+            assert a.event_study_effects[h]["n_obs"] == b.event_study_effects[h]["n_obs"]
+            assert a.event_study_effects[h]["se"] > 0
+        # Without the rows there is nowhere to put the recentered score.
+        with pytest.raises(ValueError, match="no positive-weight observations"):
+            self._fit(trimmed, design, est_kwargs)
+
+    def test_replicate_heterogeneity_ignores_removed_rows(self):
+        """The removed rows have zero score, so neither the coefficient nor
+        its SE depends on their replicate weights."""
+        data, design = self._replicate_design(_crossing_panel(self.PATHS))
+        removed = _removed_rows(data).to_numpy()
+        a = self._fit(data, design, {"placebo": False}, heterogeneity="z")
+        b = self._fit(
+            data[~removed], SurveyDesign(weights="pw"), {"placebo": False}, heterogeneity="z"
+        )
+        flipped = data.copy()
+        replicates = [c for c in data if c.startswith("r") and c[1:].isdigit()]
+        flipped.loc[removed, replicates] = (
+            2 * data.loc[removed, ["pw"]].to_numpy() - data.loc[removed, replicates]
+        )
+        c = self._fit(flipped, design, {"placebo": False}, heterogeneity="z")
+        for h in (1, 2, 3):
+            row = a.heterogeneity_effects[h]
+            assert row["beta"] == pytest.approx(b.heterogeneity_effects[h]["beta"])
+            assert row["se"] > 0
+            assert row["se"] == pytest.approx(c.heterogeneity_effects[h]["se"], rel=1e-10)
+
+
+def test_cohort_design_constancy_skips_periods_outside_the_panel():
+    """A period removed for every group has index -1 in the period grid. Its
+    rows must not count for the neighbouring cohort's last period: here
+    cohort 0 has one PSU there, and only cohort 1's removed rows differ."""
+    from diff_diff.chaisemartin_dhaultfoeuille import _cohort_design_constancy
+
+    data = pd.DataFrame(
+        [(g, t, 1.0) for g in range(4) for t in range(4)], columns=["group", "period", "pw"]
+    )
+    data["psu"] = data["group"] * 10 + data["period"] % 2
+    data.loc[data["group"].isin([0, 1]) & (data["period"] == 2), "psu"] = 500
+    resolved = SurveyDesign(weights="pw", psu="psu").resolve(data)
+    kind, constant = _cohort_design_constancy(
+        resolved,
+        data["group"].to_numpy(),
+        data["period"].to_numpy(),
+        data["pw"].to_numpy(),
+        all_groups=[0, 1, 2, 3],
+        all_periods=[0, 1, 2],
+        cohort_ids=np.array([0, 0, 1, 1]),
+    )
+    assert kind == "cell"
+    np.testing.assert_array_equal(constant, [[False, False, True], [False, False, False]])
+
+
+@pytest.mark.parametrize("variant", ["heterogeneity", "by_path_heterogeneity", "varying_psu"])
+def test_time_zone_aware_periods(variant):
+    """UTC periods give the same survey fit as integer ones."""
+    data = _crossing_panel({"0001111": 8, "0011111": 8, "0000000": 12})
+    design, est_kwargs, fit_kwargs = SurveyDesign(weights="pw"), {"placebo": False}, {}
+    if variant == "varying_psu":
+        data["psu"] = data["group"] * 10 + data["period"] % 2
+        design = SurveyDesign(weights="pw", psu="psu")
+    else:
+        fit_kwargs["heterogeneity"] = "z"
+        if variant.startswith("by_path"):
+            est_kwargs["by_path"] = 1
+    aware = data.copy()
+    aware["period"] = pd.date_range("2024-01-01", periods=7, tz="UTC")[data["period"]]
+    fits = []
+    for frame in (data, aware):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            fits.append(
+                ChaisemartinDHaultfoeuille(twfe_diagnostic=False, **est_kwargs).fit(
+                    frame,
+                    outcome="outcome",
+                    unit="group",
+                    time="period",
+                    treatment="treatment",
+                    L_max=2,
+                    survey_design=design,
+                    **fit_kwargs,
+                )
+            )
+    a, b = fits
+    for h in (1, 2):
+        assert a.event_study_effects[h]["se"] == b.event_study_effects[h]["se"] > 0
+        if variant != "varying_psu":
+            assert a.heterogeneity_effects[h]["beta"] == b.heterogeneity_effects[h]["beta"]
+            assert a.heterogeneity_effects[h]["se"] == b.heterogeneity_effects[h]["se"] > 0
+        if variant.startswith("by_path"):
+            left = a.path_heterogeneity_effects[(0, 1, 1)][h]
+            assert left["se"] == b.path_heterogeneity_effects[(0, 1, 1)][h]["se"] > 0
+
+
+@pytest.mark.parametrize("L_max", [None, 2])
+@pytest.mark.parametrize("psu", ["coarser", "varying"])
+@pytest.mark.parametrize("tz", [None, "UTC"])
+def test_bootstrap_psus_with_date_periods(tz, psu, L_max):
+    """The survey bootstrap draws the same PSU multipliers for dates as for
+    integer periods. Before numpy 2.2, a naive ``datetime64`` value and the
+    equal ``Timestamp`` hash differently, so a dict lookup found no period."""
+    data = _crossing_panel({"0001111": 8, "0011111": 8, "0000000": 12})
+    varying = data["group"] * 10 + data["period"] % 2
+    data["psu"] = varying if psu == "varying" else data["group"] // 2
+    dates = data.copy()
+    dates["period"] = pd.date_range("2024-01-01", periods=7, tz=tz)[data["period"]]
+    fits = []
+    for frame in (data, dates, data.assign(psu=data["group"])):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            fits.append(
+                ChaisemartinDHaultfoeuille(twfe_diagnostic=False, n_bootstrap=50, seed=1).fit(
+                    frame,
+                    outcome="outcome",
+                    unit="group",
+                    time="period",
+                    treatment="treatment",
+                    L_max=L_max,
+                    survey_design=SurveyDesign(weights="pw", psu="psu"),
+                )
+            )
+    assert fits[0].se == fits[1].se > 0
+    assert fits[0].se != fits[2].se  # the PSUs matter on this panel
+
+
+@pytest.mark.parametrize("by_path", [None, 1])
+def test_heterogeneity_with_wide_group_labels(by_path):
+    """``uint64`` labels on both sides of ``2**63`` have no common signed or
+    floating-point type that keeps them apart."""
+    data = _crossing_panel({"0001111": 8, "0011111": 8, "0000000": 12})
+    labels = np.arange(28, dtype=np.uint64)
+    labels[14:] += np.uint64(2**63)
+    wide = data.assign(group=labels[data["group"]])
+    assert wide["group"].dtype == np.uint64 and wide["group"].nunique() == 28
+    fits = []
+    for frame in (data, wide):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            fits.append(
+                ChaisemartinDHaultfoeuille(
+                    twfe_diagnostic=False, placebo=False, by_path=by_path
+                ).fit(
+                    frame,
+                    outcome="outcome",
+                    unit="group",
+                    time="period",
+                    treatment="treatment",
+                    L_max=2,
+                    survey_design=SurveyDesign(weights="pw"),
+                    heterogeneity="z",
+                )
+            )
+    effects = [r.heterogeneity_effects for r in fits]
+    if by_path is not None:
+        effects += [r.path_heterogeneity_effects[(0, 1, 1)] for r in fits]
+    for a, b in zip(effects[::2], effects[1::2]):
+        for h in (1, 2):
+            assert a[h]["beta"] == b[h]["beta"]
+            assert a[h]["se"] == b[h]["se"] > 0
+
+
+@pytest.mark.parametrize("L_max", [None, 1, 2])
+@pytest.mark.parametrize("n_bootstrap", [0, 30])
+@pytest.mark.parametrize("split", [True, False])
+def test_group_rows_in_different_psus_warn(L_max, n_bootstrap, split):
+    """Every survey SE is at stake, not only the cost-benefit delta's."""
+    data = _crossing_panel({"0011111": 8, "0000000": 12})
+    data["psu"] = data["group"] * 10 + (data["period"] % 2 if split else 0)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        ChaisemartinDHaultfoeuille(twfe_diagnostic=False, n_bootstrap=n_bootstrap, seed=1).fit(
+            data,
+            outcome="outcome",
+            unit="group",
+            time="period",
+            treatment="treatment",
+            L_max=L_max,
+            survey_design=SurveyDesign(weights="pw", psu="psu"),
+        )
+    hits = [str(w.message) for w in caught if "standard errors of all effects" in str(w.message)]
+    assert len(hits) == split
+    if split:
+        assert ("shared baseline period" in hits[0]) == (L_max == 2)
+
+
+@pytest.mark.parametrize("L_max", [None, 2])
+@pytest.mark.parametrize("psu", ["by_group", "by_cell"])
+@pytest.mark.parametrize("start", [0, 1])
+def test_bootstrap_with_wide_group_labels(L_max, psu, start):
+    data = _crossing_panel({"0010000": 10, "0011011": 10, "0000000": 12})
+    data["psu"] = data["group"] * 10 + (data["period"] % 2 if psu == "by_cell" else 0)
+    labels = np.arange(32, dtype=np.uint64)
+    # As floats, labels from 2**63 on share one key; from 2**63 + 1 on they
+    # have none.
+    labels[20:] = np.uint64(2**63) + np.arange(start, start + 12, dtype=np.uint64)
+    fits = []
+    for frame in (data, data.assign(group=labels[data["group"]])):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            fits.append(
+                ChaisemartinDHaultfoeuille(twfe_diagnostic=False, n_bootstrap=30, seed=1).fit(
+                    frame,
+                    outcome="outcome",
+                    unit="group",
+                    time="period",
+                    treatment="treatment",
+                    L_max=L_max,
+                    survey_design=SurveyDesign(weights="pw", psu="psu"),
+                )
+            )
+    assert (fits[0].att, fits[0].se) == (fits[1].att, fits[1].se)
+    assert fits[0].se > 0
+
+
+@pytest.mark.parametrize("L_max", [None, 1])
+@pytest.mark.parametrize("n_psu, warns", [(1, True), (3, True), (4, False)])
+def test_few_comparison_psus_warn(L_max, n_psu, warns):
+    """Many comparison groups in few PSUs are few comparison units."""
+    data = _crossing_panel({"0010000": 30, "0011111": 10, "0000000": 48})
+    data["psu"] = data["group"].where(data["group"] < 40, 1000 + data["group"] % n_psu)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        ChaisemartinDHaultfoeuille(twfe_diagnostic=False).fit(
+            data,
+            outcome="outcome",
+            unit="group",
+            time="period",
+            treatment="treatment",
+            L_max=L_max,
+            survey_design=SurveyDesign(weights="pw", psu="psu"),
+        )
+    assert any("Few comparison groups" in str(w.message) for w in caught) == warns
+
+
+def test_replicate_factors_that_vary_only_in_a_removed_period():
+    """Every group crosses its baseline in the last period, so it is removed;
+    its rows leave no empty cells in the replicate design check."""
+    data = _crossing_panel({"1120": 12, "1220": 12})
+    rng = np.random.default_rng(0)
+    last = data["period"] == 3
+    columns = []
+    for r in range(12):
+        columns.append(f"rep{r}")
+        by_group = rng.uniform(0.5, 1.5, size=24)[data["group"]]
+        data[columns[-1]] = data["pw"] * np.where(last, rng.uniform(0.5, 1.5, len(data)), by_group)
+    design = SurveyDesign(weights="pw", replicate_weights=columns, replicate_method="BRR")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        warnings.simplefilter("error", RuntimeWarning)
+        r = ChaisemartinDHaultfoeuille(twfe_diagnostic=False).fit(
+            data,
+            outcome="outcome",
+            unit="group",
+            time="period",
+            treatment="treatment",
+            L_max=1,
+            survey_design=design,
+        )
+    assert r.se > 0

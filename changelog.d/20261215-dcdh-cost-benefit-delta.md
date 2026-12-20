@@ -46,10 +46,10 @@
   still caught. Under a survey design a cohort whose score for an effect
   lands in one PSU (or one set of weight-averaged replicate factors)
   counts as erased too, since its recentered scores sum to zero inside
-  that unit; only the periods that carry the effect's score are compared. The share treats groups'
-  cell means as independent and equally variable, so a much noisier
-  comparison group, or shocks shared by the groups of one PSU, can keep it
-  below one half while the variance is still lost.
+  that unit; only the periods that carry the effect's score are compared. The share also
+  considers shocks shared by all groups of one PSU. It treats groups as
+  equally variable, so a much noisier comparison group can keep it below one
+  half while the variance is still lost.
   Standard errors are unchanged.
 - The `DID_M` zero-variance warning no longer blames singleton cohorts when
   the cohorts have several groups whose contributions are identical, and
@@ -105,8 +105,7 @@
   and outcome cells differ in PSU (or in weight-averaged replicate factor)
   for a group that enters it, or that shares a variance cohort with one that does. A split
   confined to the shared baseline period now warns; a split between periods
-  no contrast spans, or in a group dropped by the multi-switch filter or
-  alone in its cohort, does not.
+  no contrast spans, or in a group alone in its cohort, does not.
 - Survey fits whose cell allocator applies (PSU varying within groups, or
   replicate weights) now check for zero variance on the per-cell scores
   rather than the group totals, so a surface whose group totals are all

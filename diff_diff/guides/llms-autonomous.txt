@@ -629,8 +629,11 @@ When `treatment_type == "binary_non_absorbing"`:
 - `ChaisemartinDHaultfoeuille` is the most general / default choice and
   treats this natively. Switcher / non-switcher comparisons are its
   primitive object; it allows dynamic (carryover) effects and reports
-  joiner/leaver (`DID_+` / `DID_-`) views. Prefer it when effects may
-  persist after treatment turns off.
+  joiner/leaver (`DID_+` / `DID_-`) views. Prefer it, with `L_max >= 1`,
+  when effects may persist after treatment turns off. Plain `fit()`
+  (`L_max=None`) reports `DID_M`, which assumes past treatment has no
+  lasting effect and counts periods whose switchers have no control as
+  zero.
 - `LPDiD(non_absorbing="first_entry")` or `"effect_stabilization"`
   (entry-effect estimands) and `TROP(non_absorbing=True, method="local")`
   (valid under a no-dynamic-effects / no-carryover assumption) also handle
