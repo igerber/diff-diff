@@ -54,11 +54,37 @@ with the function's name in ``source``. :meth:`~diff_diff.DesignLock.fit`
 records one entry for the locked estimator, which ``entry_for`` finds from
 both the reconciliation and its ``results``.
 
+``LinearRegression.fit()`` is recorded too. It takes the rows themselves, not
+column names, so every NumPy array, list, tuple, Series, pandas Index or pandas
+extension array among its parameters and arguments
+(``X``, ``y``, weights, cluster ids, a resolved survey design) is recorded as a
+digest with its shape, never as values; a DataFrame also keeps its column names.
+An object of any other type (your own subclass of one of these, or of a number,
+included), or one that holds such objects, is marked as not recordable (see
+below) and is not read.
+These digests depend on row order, because ``fit`` matches rows by position, and
+leave out any pandas index, which ``fit`` ignores. ``data`` holds one fingerprint
+of ``X`` and ``y`` together and the number of rows; ``to_dataframe`` and
+``summary`` use it, and show no dataset when ``X`` or ``y`` is not recordable.
+Two specifications with different columns in ``X`` therefore count as two
+datasets. Its ``result`` is the number of coefficients. ``fit`` returns the
+object it was called on, so after a refit ``entry_for`` finds the latest entry.
+
+The ledger reads settings and arguments before ``fit`` does. An object that gives
+a different value each time it is read (a ``__float__`` that counts its calls,
+for example) is therefore not supported while a ledger is open, for any
+estimator: the fit can then see a different value.
+
 Each entry holds:
 
 - ``class_name``, ``source``, ``kind`` (``estimator``, ``diagnostic`` or
   ``other``), ``status`` (``ok`` or ``error``, with the error message);
-- ``params``: the estimator's ``get_params()``. An object passed as a
+- ``params``: the estimator's ``get_params()`` (for ``LinearRegression``, its
+  constructor arguments). For your own subclass, the settings of the diff-diff
+  class it extends are included even when its constructor does not take them.
+  If ``get_params()`` fails (a constructor with ``**kwargs``, for example), only
+  those settings are recorded, and it counts as a recorder error.
+  An object passed as a
   parameter (a learner, for example) is recorded by its own parameters when
   it exposes them, through ``get_params()`` or constructor arguments stored
   under the same names, and a numpy random generator as a digest of its state;
@@ -77,7 +103,8 @@ Each entry holds:
   decorator reports (``functools.wraps``) where it agrees with the decorator's
   own parameters, and by those parameters otherwise. A DataFrame is recorded as a
   fingerprint plus its shape and column names, never its values; a Series
-  (a weight vector, a selector) as a digest of its values and index in order. A results
+  (a weight vector, a selector) as a digest of its values and index in order
+  (for ``LinearRegression``, of its values only). A results
   object fitted earlier in the same ledger is recorded as a reference to that
   entry; one from elsewhere as its class and a digest of its full state (its
   fields and attributes, tables and arrays included). A value it cannot record,
@@ -116,7 +143,9 @@ What is not recorded
   ``placebo_group_test``, ``permutation_test``, ``leave_one_out_test``),
   ``TwoWayFixedEffects.decompose``, ``sensitivity_plot``, and the checks that
   ``DiagnosticReport`` and ``BusinessReport`` run.
-- ``LinearRegression`` and ``SieveLearner``, and work done outside diff-diff.
+- ``SieveLearner``, and work done outside diff-diff.
+- A ``fit`` that your own subclass of ``LinearRegression`` defines. A
+  ``LinearRegression.fit`` it inherits or calls is recorded.
 - Fits started in a context copied while another fit was running (for
   example a ``copy_context()`` taken inside your own estimator subclass's
   ``fit``), while that fit is still running: the context inherits its "fit in
@@ -162,7 +191,7 @@ secret key: someone who rewrites the whole export can make it verify again. The
 ledger is a record for honest review, not a defence against a determined
 editor, and it only sees fits that go through diff-diff.
 
-The data fingerprint does not depend on row order, or on the order of columns
+Except for ``LinearRegression`` (above), the data fingerprint does not depend on row order, or on the order of columns
 with different names, and identifies the same rows within a session (columns
 that share a name are compared by their positions among themselves, and a
 categorical column's categories and their order are part of it); it is not
@@ -205,8 +234,8 @@ other tools, every ``fit`` that is a plain function is wrapped and the notice
 below is shown.
 
 **Python 3.9-3.11.** While a ledger is open anywhere in the process, each
-estimator's ``fit`` that is a plain function is wrapped, in every thread,
-whether or not that thread records.
+estimator's ``fit`` that is a plain function, and ``LinearRegression.fit``, is
+wrapped, in every thread, whether or not that thread records.
 
 **Wrapped fit methods.** A wrapped ``fit`` is called through extra frames in
 ``diff_diff/fit_ledger.py``, directly above it: two while the call is being
