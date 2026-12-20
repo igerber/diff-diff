@@ -11,6 +11,7 @@ import os
 import pathlib
 import re
 import subprocess
+import sys
 
 import pytest
 
@@ -2528,6 +2529,12 @@ class TestRustTestWorkflowPathFilter:
         # must still run the test job.
         ".claude/skills/plan-review/**",
         ".claude/commands/ai-review-local.md",
+        # The CI review loop (test_pr_review_watch.py, test_command_contract.py).
+        ".claude/scripts/pr_review_watch.py",
+        ".claude/commands/address-ci-review.md",
+        ".claude/commands/pre-merge-check.md",
+        ".claude/commands/push-pr-update.md",
+        ".claude/commands/submit-pr.md",
         "CLAUDE.md",
     )
 
@@ -2881,6 +2888,52 @@ class TestCiWorkflowLabelEventGuard:
                 f"adding `ready-for-ci` actually triggers the matrix; parsed "
                 f"types = {sorted(types)}."
             )
+
+
+class TestReviewWorkflowConcurrency:
+    """A comment that starts no review must not cancel the running one (it did on PR #967)."""
+
+    @pytest.mark.parametrize(
+        "event, comment, author, in_pr_group",
+        [
+            ("pull_request", "", "", True),
+            ("issue_comment", "/ai-review please", "OWNER", True),
+            ("issue_comment", "/ai-review", "MEMBER", True),
+            ("pull_request_review_comment", "/ai-review", "COLLABORATOR", True),
+            ("issue_comment", "/ai-review", "NONE", False),
+            ("pull_request_review_comment", "/ai-review", "CONTRIBUTOR", False),
+            ("issue_comment", "thanks!", "OWNER", False),
+            ("pull_request_review_comment", "## CodeQL / Clear-text logging", "NONE", False),
+        ],
+    )
+    def test_group(self, event, comment, author, in_pr_group):
+        assert _SCRIPT_PATH is not None
+        path = _SCRIPT_PATH.parent.parent.parent / ".github" / "workflows" / "ai_pr_review.yml"
+        if not path.exists():
+            pytest.skip("workflow file not found")
+        block = path.read_text(encoding="utf-8").split("\nconcurrency:\n", 1)[1].split("\njobs:")[0]
+        assert "cancel-in-progress: true" in block
+        # Evaluate the workflow expression with the event's values in place of its names.
+        expr = re.search(r"ai-pr-review-\$\{\{(.*?)\}\}", block, re.DOTALL).group(1)
+        on_issue = event == "issue_comment"
+        values = {
+            "github.event.pull_request.number": None if on_issue else 7,
+            "github.event.issue.number": 7 if on_issue else None,
+            "github.event.comment.body": comment,
+            "github.event.comment.author_association": author,
+            "github.event_name": event,
+            "github.run_id": "run",
+        }
+        for name, value in values.items():
+            expr = expr.replace(name, repr(value))
+        expr = " ".join(expr.replace("&&", " and ").replace("||", " or ").split())
+        functions = {
+            "startsWith": lambda text, prefix: text.startswith(prefix),
+            "contains": lambda items, item: item in items,
+            "fromJSON": json.loads,
+        }
+        group = eval(expr, {"__builtins__": {}, **functions})
+        assert group == (7 if in_pr_group else "run")
 
 
 class TestWorkflowCommentPosting:
@@ -5621,3 +5674,189 @@ class TestLintWorkflowPinSync:
             f"dev extra has {py}. Update both together (see CONTRIBUTING.md "
             f"'Linting and Formatting')."
         )
+
+
+class TestApiUploadSecretScan:
+    """The api backend scans the exact prompt it sends, and stops until that one is confirmed."""
+
+    # Assembled at runtime so this file does not trip the scans itself.
+    SECRET = "AKIA" + "ABCDEFGH" + "12345678"
+
+    def test_patterns_match_the_canonical_copy(self, review_mod):
+        assert _SCRIPT_PATH is not None
+        path = _SCRIPT_PATH.parent.parent / "commands" / "pre-merge-check.md"
+        section = path.read_text(encoding="utf-8").split("#### 2.6", 1)[1]
+        content = re.search(r'^-G "(.+)"$', section, re.MULTILINE).group(1)
+        names = re.search(r'^grep -iE "(.+)"$', section, re.MULTILINE).group(1)
+        assert review_mod._SECRET_CONTENT.pattern == content.replace("[[:space:]]", r"\s")
+        assert review_mod._SECRET_FILENAME.pattern == names
+
+    def test_hits_name_the_file_and_never_the_value(self, review_mod):
+        prompt = "\n".join(
+            [
+                "criteria",
+                "diff --git a/clean.py b/clean.py",
+                "+x = 1",
+                "diff --git a/context.py b/context.py",
+                f" unchanged = '{self.SECRET}'",
+                "diff --git a/server.PEM b/server.PEM",
+                '<file path="diff_diff/full.py">',
+                "pass" + "word = 1",
+            ]
+        )
+        hits = review_mod.files_to_confirm(prompt, [])
+        assert hits == ["context.py", "diff_diff/full.py", "server.PEM"]
+
+    @pytest.mark.parametrize("status", ["M\t.env", "R100\told.txt\tconf/.env"])
+    def test_file_names_do_not_depend_on_the_patch_headers(self, review_mod, status):
+        prompt = "diff --git .env .env\n+MODE=1"  # as with diff.noprefix
+        hits = review_mod.files_to_confirm(prompt, status.split("\t"))
+        assert status.split("\t")[-1] in hits
+
+    @pytest.mark.parametrize(
+        "header",
+        ["diff --git .env .env", "diff --git i/.env w/.env", 'diff --git "x/a b.pem" "y/a b.pem"'],
+    )
+    def test_patch_headers_with_other_prefixes(self, review_mod, header):
+        """Without help from the list of names, which could be out of date."""
+        assert len(review_mod.files_to_confirm(f"{header}\n+MODE=1", [])) == 1
+
+    def test_old_name_of_a_renamed_file_is_checked(self, review_mod):
+        prompt = "diff --git a/.env b/settings\nrename from .env\nrename to settings"
+        assert review_mod.files_to_confirm(prompt, []) == [".env"]
+
+    @pytest.mark.parametrize("label", ["", "pass" + "word="])
+    def test_credential_in_a_file_name_is_not_printed(self, review_mod, label):
+        prompt = f"diff --git a/{label}{self.SECRET}.pem b/{label}{self.SECRET}.pem"
+        assert review_mod.files_to_confirm(prompt, []) == [
+            "(a file whose name looks like a credential)"
+        ]
+
+    def test_hit_outside_any_file_is_reported(self, review_mod):
+        (hit,) = review_mod.files_to_confirm(f"previous review: {self.SECRET}", [])
+        assert "outside" in hit
+
+    @pytest.fixture
+    def run_main(self, review_mod, monkeypatch, tmp_path):
+        repo = tmp_path / "repo"
+        (repo / "diff_diff").mkdir(parents=True)
+        self.source = repo / "diff_diff" / "mod.py"
+        files = {
+            "criteria.md": "criteria",
+            "registry.md": "# Registry",
+            "diff.patch": "diff --git a/diff_diff/mod.py b/diff_diff/mod.py\n+x = 1\n",
+            "files.txt": "M\tdiff_diff/mod.py\n",
+        }
+        for name, text in files.items():
+            (tmp_path / name).write_text(text)
+        sent = []
+
+        def fake_call(prompt, *args, **kwargs):
+            sent.append(prompt)
+            return "No findings.", {}
+
+        monkeypatch.setenv("OPENAI_API_KEY", "x")
+        monkeypatch.setattr(review_mod, "call_openai", fake_call)
+
+        def run(*extra):
+            argv = ["openai_review.py", "--backend", "api", "--context", "standard"]
+            argv += ["--review-criteria", str(tmp_path / "criteria.md")]
+            argv += ["--registry", str(tmp_path / "registry.md")]
+            argv += ["--diff", str(tmp_path / "diff.patch")]
+            argv += ["--changed-files", str(tmp_path / "files.txt")]
+            argv += ["--output", str(tmp_path / "out" / "review.md")]
+            argv += ["--repo-root", str(repo), *extra]
+            monkeypatch.setattr(sys, "argv", argv)
+            review_mod.main()
+
+        return run, sent
+
+    def test_clean_prompt_is_sent(self, run_main):
+        run, sent = run_main
+        self.source.write_text("x = 1\n")
+        run()
+        assert len(sent) == 1
+
+    def test_nothing_is_sent_until_this_exact_prompt_is_confirmed(
+        self, run_main, review_mod, capsys
+    ):
+        run, sent = run_main
+        self.source.write_text(f"key = '{self.SECRET}'\n")
+
+        def refused(*extra):
+            with pytest.raises(SystemExit) as exc:
+                run(*extra)
+            assert exc.value.code == review_mod.SECRETS_FOUND_EXIT
+            err = capsys.readouterr().err
+            assert "diff_diff/mod.py" in err and self.SECRET not in err
+            return re.search(r"--secrets-confirmed (\w+)", err).group(1)
+
+        prompt_id = refused()
+        self.source.write_text(f"key = '{self.SECRET}'\nother = 2\n")
+        changed_id = refused("--secrets-confirmed", prompt_id)
+        assert sent == []
+        run("--secrets-confirmed", changed_id)
+        assert len(sent) == 1
+
+    def test_name_of_an_included_file_is_checked_unquoted(self, run_main, review_mod, capsys):
+        run, sent = run_main
+        self.source.write_text("x = 1\n")
+        (self.source.parent / 'a".pem').write_text("harmless")
+        with pytest.raises(SystemExit) as exc:
+            run("--include-files", 'a".pem')
+        assert exc.value.code == review_mod.SECRETS_FOUND_EXIT
+        assert 'diff_diff/a".pem' in capsys.readouterr().err
+        assert sent == []
+
+    def test_delta_patch_needs_its_list_of_files(self, run_main, tmp_path, capsys):
+        run, sent = run_main
+        self.source.write_text("x = 1\n")
+        delta = tmp_path / "delta.patch"
+        delta.write_text("diff --git .env .env\n+MODE=1\n")
+        with pytest.raises(SystemExit):
+            run("--delta-diff", str(delta))
+        assert "--delta-changed-files" in capsys.readouterr().err
+        names = tmp_path / "delta.txt"
+        names.write_text("M\t.env\n")
+        with pytest.raises(SystemExit):
+            run("--delta-diff", str(delta), "--delta-changed-files", str(names))
+        assert ".env" in capsys.readouterr().err
+        assert sent == []
+
+    def test_dry_run_does_not_show_a_secret(self, run_main, review_mod, capsys):
+        run, sent = run_main
+        self.source.write_text(f"key = '{self.SECRET}'\n")
+        with pytest.raises(SystemExit) as exc:
+            run("--dry-run")
+        shown = capsys.readouterr()
+        assert exc.value.code == review_mod.SECRETS_FOUND_EXIT
+        assert self.SECRET not in shown.out + shown.err
+        assert "diff_diff/mod.py" in shown.err and "Estimated input tokens" in shown.err
+
+        prompt_id = shown.err.split("--secrets-confirmed ")[1].split()[0]
+        with pytest.raises(SystemExit) as exc:
+            run("--dry-run", "--secrets-confirmed", prompt_id)
+        assert exc.value.code == 0 and self.SECRET in capsys.readouterr().out
+        assert sent == []
+
+    @pytest.mark.parametrize("context", ["standard", "deep"])
+    def test_symlink_out_of_the_repository_is_not_uploaded(
+        self, run_main, tmp_path, capsys, context
+    ):
+        run, sent = run_main
+        outside = tmp_path / "outside.txt"
+        outside.write_text("CONTENT FROM OUTSIDE")
+        self.source.symlink_to(outside)
+        run("--context", context)
+        assert "outside the repository" in capsys.readouterr().err
+        assert len(sent) == 1 and "CONTENT FROM OUTSIDE" not in sent[0]
+
+    def test_symlink_to_a_sensitive_name_in_the_repository_is_found(self, run_main, capsys):
+        run, sent = run_main
+        target = self.source.parent / "server.pem"
+        target.write_text("harmless")
+        self.source.symlink_to(target)
+        with pytest.raises(SystemExit):
+            run()
+        assert "server.pem" in capsys.readouterr().err
+        assert sent == []

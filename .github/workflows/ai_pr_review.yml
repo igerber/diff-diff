@@ -13,8 +13,18 @@ permissions:
   pull-requests: write
   issues: write
 
+# One review per PR at a time: a push or a permitted `/ai-review` comment replaces a running
+# review. Every other comment also starts this workflow, and its job is then skipped. It needs
+# a group of its own, or it would cancel the running review without replacing it. Keep the
+# condition in step with the job's `if` below.
 concurrency:
-  group: ai-pr-review-${{ github.event.pull_request.number || github.event.issue.number || github.run_id }}
+  group: >-
+    ai-pr-review-${{
+    (github.event_name == 'pull_request' ||
+    (startsWith(github.event.comment.body, '/ai-review') &&
+    contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)))
+    && (github.event.pull_request.number || github.event.issue.number)
+    || github.run_id }}
   cancel-in-progress: true
 
 jobs:
@@ -573,11 +583,15 @@ jobs:
             // For reruns, use a unique marker so nothing ever gets overwritten
             const rerunMarker = `<!-- ai-pr-review:codex:rerun:${process.env.GITHUB_RUN_ID} -->`;
 
-            const header = isRerun
-              ? `🔁 **AI review rerun** (requested by @${context.actor})\n\n**Head SHA:** \`${process.env.HEAD_SHA}\`\n\n---\n`
+            // Every comment names the commit it reviewed. The hidden line below the marker is
+            // for .claude/scripts/pr_review_watch.py, the header for people.
+            const headMarker = `<!-- ai-pr-review:head:${process.env.HEAD_SHA} -->`;
+            const rerunLine = isRerun
+              ? `🔁 **AI review rerun** (requested by @${context.actor})\n\n`
               : "";
+            const header = `${rerunLine}**Head SHA:** \`${process.env.HEAD_SHA}\`\n\n---\n`;
 
-            const body = `${isRerun ? rerunMarker : marker}\n\n${header}${msg}`.trim();
+            const body = `${isRerun ? rerunMarker : marker}\n${headMarker}\n\n${header}${msg}`.trim();
 
             if (isRerun) {
               await github.rest.issues.createComment({ owner, repo, issue_number, body });

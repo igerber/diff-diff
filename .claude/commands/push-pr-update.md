@@ -20,8 +20,7 @@ gh pr view --json isCrossRepository --jq '.isCrossRepository'
 ```
 
 `true` means a fork PR — say the reviewer is security-gated and point at
-`/ai-review-local`, rather than telling the user to poll for something that will
-never arrive.
+`/ai-review-local`, rather than waiting for something that will never arrive.
 
 **Do not infer this by comparing `gh pr view --json headRepositoryOwner` against
 `gh repo view --json owner`.** In a fork checkout `gh repo view` resolves to the
@@ -323,7 +322,21 @@ Note: Section 3b FINDINGS are informational warnings only — no AskUserQuestion
    git log -1 --oneline
    ```
 
-### 5. Report Results
+### 5. Wait for the Review (same-repo PRs)
+
+Start the watcher with Bash `run_in_background: true`. It uses no model time while it waits, and its
+exit wakes this session:
+
+```bash
+PR="$(gh pr view --json number --jq .number)"
+SHA="$(git rev-parse HEAD)"
+python3 .claude/scripts/pr_review_watch.py watch --pr "$PR" --sha "$SHA"
+```
+
+Report (Section 6) and end the turn; do not poll. When the watcher finishes, follow
+`/address-ci-review`.
+
+### 6. Report Results
 
 ```
 Changes pushed to PR #<number>
@@ -337,7 +350,7 @@ PR URL: <url>
 CI tests require the `ready-for-ci` label, which the user adds (never Claude).
 ```
 
-- **Same-repo**: `AI code review started automatically on push — poll the PR for the bot's Overall Assessment rather than posting anything to request it.`
+- **Same-repo**: `AI code review started automatically on push. I am waiting for it in the background and will handle it with /address-ci-review.`
 - **Fork**: `The CI AI reviewer is security-gated and will NOT run on fork PRs. Use /ai-review-local instead.`
 
 ## Error Handling
@@ -389,5 +402,6 @@ If the remote has new commits, try:
 - This command is for updating existing PRs. Use `/submit-pr` to create new PRs.
 - Always stages ALL changes (`git add -A`). Stage manually first for partial commits.
 - Pushing auto-starts the CI codex review. Never post `/ai-review` to trigger it.
+- `/address-ci-review` does not push through this command; it uses `pr_review_watch.py push`.
 - Uses the `gh` CLI throughout. The GitHub MCP server is NOT used in this repo.
 - Uses the same secret scanning as `/submit-pr` to prevent accidental credential commits.
