@@ -619,7 +619,8 @@ class TwoStageDiDBootstrapMixin:
         group_cis = None
         group_p_values = None
 
-        if original_group and aggregate in ("group", "all"):
+        # Without an overall ATT no cohort has an estimate either.
+        if has_overall and original_group and aggregate in ("group", "all"):
             group_to_col = {g: j for j, g in enumerate(treatment_groups)}
             k_grp = len(treatment_groups)
             X_2_grp = np.zeros((n, k_grp))

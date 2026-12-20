@@ -1422,9 +1422,10 @@ class _TwoStageAggregationMixin:
         # all NaN) is left out: it would make the matrix singular, and lstsq then
         # also drops a column whose weights are tiny next to the others'.
         used = np.diag(XtWX2) > 0
-        X_2, XtWX2, XtWy2 = X_2[:, used], XtWX2[np.ix_(used, used)], XtWy2[used]
+        XtWX2, XtWy2 = XtWX2[np.ix_(used, used)], XtWy2[used]
+        delta_2 = np.zeros(X_2.shape[1])
         try:
-            delta_2 = np.linalg.solve(XtWX2, XtWy2)
+            delta_2[used] = np.linalg.solve(XtWX2, XtWy2)
         except np.linalg.LinAlgError:
             # Silent-failure audit convention: warn before the dense fallback.
             if warn_singular:
@@ -1436,7 +1437,7 @@ class _TwoStageAggregationMixin:
                     UserWarning,
                     stacklevel=2,
                 )
-            delta_2 = np.linalg.lstsq(XtWX2, XtWy2, rcond=None)[0]
+            delta_2[used] = np.linalg.lstsq(XtWX2, XtWy2, rcond=None)[0]
         eps_2 = y_tilde_s2 - X_2 @ delta_2
         if survey_weights is not None:
             eps_10[survey_weights == 0] = 0.0

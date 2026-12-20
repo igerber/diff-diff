@@ -822,6 +822,8 @@ def test_an_unlinked_cohort_does_not_change_a_light_one(n_bootstrap):
     res, _ = fit(TwoStageDiD, df, None, design, n_bootstrap=n_bootstrap, seed=1)
     # Untreated outcomes are all 0, so cohort 3's weight cancels out of its row.
     ref, _ = fit(TwoStageDiD, df.assign(w=1.0), None, design, n_bootstrap=n_bootstrap, seed=1)
+    for r in (res, ref):
+        assert (r.bootstrap_results is not None) == (n_bootstrap > 0)
     for kind, light, unlinked in (("group", 3, 5), ("event_study", 0, 2)):
         row = table(res, kind).loc[light, INFERENCE].astype(float)
         np.testing.assert_allclose(row["att"], 10.0)
