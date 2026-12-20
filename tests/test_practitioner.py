@@ -805,6 +805,12 @@ class TestHADDispatch:
             assert "ContinuousDiD" in all_text
             assert "WAS" in all_text
             assert "ATT(d)" in all_text
+            # WAS averages slopes over the whole dose distribution. It is measured
+            # from the lowest dose, not "at the dose boundary".
+            for field in ("why", "code"):
+                text = " ".join(s.get(field, "") for s in step_4_steps)
+                assert "relative to the lowest dose" in text
+                assert "boundary" not in text
 
     def test_had_step_4_does_not_misframe_untreated_unit_routing(
         self, mock_had_results, mock_had_event_study_results

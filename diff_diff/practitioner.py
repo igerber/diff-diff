@@ -1617,8 +1617,8 @@ def _handle_had_event_study(results: Any):
             baker_step=4,
             label="Confirm WAS is the target estimand (vs ATT(d) for ContinuousDiD)",
             why=(
-                "HAD targets per-event-time WAS at the dose support "
-                "boundary. If you instead want per-dose ATT(d) / ACRT(d) "
+                "HAD targets WAS (Weighted Average Slope) relative to the "
+                "lowest dose, at each event time. If you instead want per-dose ATT(d) / ACRT(d) "
                 "dose-response curves AND your panel has never-treated "
                 "controls (units with dose == 0 throughout, encoded as "
                 "either first_treat == 0 or first_treat == inf; "
@@ -1648,7 +1648,7 @@ def _handle_had_event_study(results: Any):
                 "ContinuousDiD fit, do NOT reuse the HAD-shaped panel."
             ),
             code=(
-                "# HAD reports per-event-time WAS at the dose boundary.\n"
+                "# HAD reports WAS relative to the lowest dose, per event time.\n"
                 "# For per-dose ATT(d)/ACRT(d) curves, use ContinuousDiD -\n"
                 "# fit() always computes them (post-fit aggregate('event_study')\n"
                 "# gives the binarized event-study of att_glob instead, which\n"
