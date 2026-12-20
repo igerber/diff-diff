@@ -777,16 +777,14 @@ class TestBaconAlwaysTreatedRemap:
                 rows.append((uid, t, y, 2))
             uid += 1
         df = pd.DataFrame(rows, columns=["unit", "time", "y", "first_treat"])
+        kw = dict(outcome="y", unit="unit", time="time", first_treat="first_treat", weights="exact")
+        # On a calendar with periods below 0, a 0 could also be an adoption date.
+        with pytest.raises(ValueError, match="never treated or treated at period 0.*IC-15"):
+            _bacon_fit(df, **kw)
+        df["first_treat"] = df["first_treat"].astype(float).replace(0.0, np.inf)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", category=UserWarning)
-            results = _bacon_fit(
-                df,
-                outcome="y",
-                unit="unit",
-                time="time",
-                first_treat="first_treat",
-                weights="exact",
-            )
+            results = _bacon_fit(df, **kw)
         # -1 cohort should appear as a timing group, NOT remapped to U
         assert -1 in results.timing_groups
         assert 2 in results.timing_groups

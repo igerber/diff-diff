@@ -346,6 +346,7 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
             owner=type(self).__name__,
             outcome=outcome,
             labels=(time, first_treat),
+            negative_cohorts=True,
         )
 
         required_cols = [outcome, unit, time, first_treat]
@@ -505,7 +506,7 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
             )
 
         # Create treatment indicator D_it
-        # D_it = 1 if t >= first_treat and first_treat > 0
+        # D_it = 1 if t >= first_treat, for units that are not never-treated
         # With anticipation: D_it = 1 if t >= first_treat - anticipation
         effective_treat = df[first_treat] - self.anticipation
         df["_treated"] = (~df["_never_treated"]) & (df[time] >= effective_treat)
@@ -533,7 +534,9 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
 
         # Identify groups and time periods
         time_periods = sorted(df[time].unique())
-        treatment_groups = sorted([g for g in df[first_treat].unique() if g > 0 and g != np.inf])
+        treatment_groups = sorted(
+            [g for g in df[first_treat].unique() if g != 0 and np.isfinite(g)]
+        )
 
         if len(treatment_groups) == 0:
             raise ValueError("No treated units found. Check 'first_treat' column.")

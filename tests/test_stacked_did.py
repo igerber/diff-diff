@@ -3042,20 +3042,24 @@ class TestStackedDiDCompleteWindows:
         assert "period(s) [3, 5, 7, 9] are not observed for any unit" in str(exc.value)
         assert "re-index time to consecutive integers" in str(exc.value)
 
-    def test_datetime_coded_time_reports_the_span(self):
-        # A datetime column coerces to epoch integers a day apart by ~1e11
-        # or more, so every window misses. The message must describe the
-        # span, not enumerate the missing integers.
+    def test_sparse_calendar_reports_the_span(self):
+        # Dates written as epoch seconds: every window misses, and the message
+        # must describe the span, not enumerate the missing integers.
         d = _cw_panel(n=30)
-        dates = pd.Series(pd.date_range("2020-01-01", periods=10, freq="D"))
-        epoch = pd.to_numeric(dates)
-        d["time"] = d["time"].map(dict(zip(range(1, 11), dates)))
-        d["first_treat"] = d["first_treat"].map(
-            {0: 0, 4: int(epoch.iloc[3]), 6: int(epoch.iloc[5])}
+        origin = 1_577_836_800
+        d["time"] = origin + 86_400 * d["time"]
+        d["first_treat"] = d["first_treat"].where(
+            d["first_treat"] == 0, origin + 86_400 * d["first_treat"]
         )
         with pytest.raises(ValueError, match="No sub-experiment has both") as exc:
             _cw_fit(d)
         assert "holds only 10 distinct periods" in str(exc.value)
+
+    def test_datetime_time_is_refused(self):
+        d = _cw_panel(n=30)
+        d["time"] = pd.Timestamp("2020-01-01") + pd.to_timedelta(d["time"], unit="D")
+        with pytest.raises(TypeError, match="label column 'time'.*IC-12"):
+            _cw_fit(d)
 
     def test_input_validation(self):
         d = _cw_panel(n=30)
@@ -3064,15 +3068,15 @@ class TestStackedDiDCompleteWindows:
             _cw_fit(dup)
         nan_time = d.astype({"time": float})
         nan_time.loc[3, "time"] = np.nan
-        with pytest.raises(ValueError, match="missing or non-finite"):
+        with pytest.raises(ValueError, match="'time' has 1 missing or infinite value.*IC-19"):
             _cw_fit(nan_time)
         frac = d.astype({"time": float})
         frac.loc[3, "time"] = 4.5
-        with pytest.raises(ValueError, match="must be integer-valued"):
+        with pytest.raises(ValueError, match="'time' holds 4.5;.*whole numbers.*IC-19"):
             _cw_fit(frac)
         frac_ft = d.astype({"first_treat": float})
         frac_ft.loc[frac_ft["first_treat"] == 6, "first_treat"] = 5.5
-        with pytest.raises(ValueError, match="integer adoption periods"):
+        with pytest.raises(ValueError, match="'first_treat' holds 5.5;.*whole numbers.*IC-19"):
             _cw_fit(frac_ft)
         with pytest.raises(TypeError):
             _cw_fit(d, kappa_pre=1.5)

@@ -61,6 +61,61 @@ Data Issues
                                time='period', unit='unit_id')
    print(issues)
 
+"time and cohort labels must be ..."
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+**Problem:** A staggered estimator refuses the time column or the first-treatment column.
+
+**Causes:**
+
+Event times and ``anticipation`` are differences between period labels, so both columns
+must hold whole numbers on one numeric scale, and never-treated units need a marker that
+cannot be read as a treatment date. The message names the column, a value and the rule.
+
+**Solutions:**
+
+.. code-block:: python
+
+   import numpy as np
+   import pandas as pd
+
+   never_treated_ids = [0, 1, 2]   # from your own records
+
+   # Units you know were never treated: mark them 0. A missing date alone does not
+   # say so; drop units whose treatment date is unknown
+   known = data['unit_id'].isin(never_treated_ids) | data['first_treat'].notna()
+   data = data[known].copy()
+   never_treated = data['unit_id'].isin(never_treated_ids)
+   data['first_treat'] = data['first_treat'].mask(never_treated, 0)
+
+   # Numbers stored as text, or in a narrow integer type that a shift can overflow
+   data['period'] = pd.to_numeric(data['period']).astype(float)
+
+   # Periods below 0: mark never-treated units np.inf instead, because a 0 can be a
+   # treatment date there. If units are treated at period 0 or earlier, also add a
+   # constant to both columns, so that every period and treatment date is positive
+   data['first_treat'] = data['first_treat'].astype(float).mask(never_treated, np.inf)
+   shift = 1 - min(data['period'].min(), data['first_treat'].min())
+   data['period'] = data['period'] + shift
+   data['first_treat'] = data['first_treat'] + shift   # np.inf stays np.inf
+
+   # Dates or Period labels: number the periods the same way in both columns. In
+   # this example a missing date is known to mean never treated
+   dated = pd.DataFrame({
+       'date': pd.to_datetime(['2020-10-01', '2021-01-01', '2020-10-01', '2021-01-01']),
+       'treated_on': pd.to_datetime(['2021-01-01', '2021-01-01', None, None]),
+   })
+
+   def quarter_number(dates):
+       return 4 * dates.dt.year + dates.dt.quarter
+
+   dated['period'] = quarter_number(dated['date'])
+   dated['first_treat'] = quarter_number(dated['treated_on']).fillna(0)
+
+A warning that the periods "are not evenly spaced" means that event times count label units,
+not periods: with labels such as ``20241`` for a quarter, the step from ``20244`` to ``20251``
+is 7. Number the periods consecutively if you want horizons in periods.
+
 Estimation Errors
 -----------------
 

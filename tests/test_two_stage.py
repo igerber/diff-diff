@@ -2660,7 +2660,7 @@ class TestEventStudyVcovPersistence:
                         "unit": u,
                         "time": t,
                         "outcome": y,
-                        "first_treat": g if g else np.nan,
+                        "first_treat": g,
                     }
                 )
         return pd.DataFrame(rows)

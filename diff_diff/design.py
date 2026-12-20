@@ -100,6 +100,9 @@ _STAGGERED_ESTIMATORS = (
 )
 _SUPPORTED_ESTIMATORS = _COMMON_TIMING_ESTIMATORS + _STAGGERED_ESTIMATORS
 
+# Input contract IC-11: labels are below this in magnitude.
+_LABEL_LIMIT = 2**53
+
 _FIRST_TREAT_COLUMN = "_placebo_first_treat"
 _TREATED_COLUMN = "_placebo_treated"
 _POST_COLUMN = "_placebo_post"
@@ -2065,6 +2068,8 @@ def _untreated_rows(
         )
     if data[time].isna().any() or data[unit].isna().any():
         raise ValueError(f"'{unit}' and '{time}' must not contain missing values.")
+    if np.isinf(data[time].to_numpy(dtype=float)).any():
+        raise ValueError(f"'{time}' must not contain infinite values (input contract IC-19).")
     data = _with_exact_keys(data, unit, time)
 
     n_dropped = 0
@@ -2077,7 +2082,7 @@ def _untreated_rows(
         # na_value: a nullable column (Int64 / Float64) holding pd.NA reaches
         # the IC-15 check as NaN, which it refuses.
         values = data[first_treat].to_numpy(dtype=float, na_value=np.nan)
-        problem = _first_treat_code_problem(data, unit, first_treat)
+        problem = _first_treat_code_problem(data, unit, time, first_treat)
         if problem is not None:
             raise ValueError(problem)
         adopted = np.isfinite(values) & (values > 0)
@@ -2407,6 +2412,30 @@ def _uses_unseeded_bootstrap(estimator: Any) -> bool:
 # ---------------------------------------------------------------------------
 
 
+def _labels_from_zero(
+    panel: pd.DataFrame, time: str, labels: Sequence[Any]
+) -> Tuple[pd.DataFrame, np.ndarray]:
+    """``panel`` and calendar ``labels`` shifted so that the first period is ``0``.
+
+    Placebo frames mark never-treated units ``0``, which the estimators refuse on a
+    calendar with periods below ``0`` (input contract IC-15). Estimates depend on
+    differences between labels only. Other calendars are returned unchanged.
+    """
+    values = np.asarray(labels)
+    if not panel[time].min() < 0:
+        return panel, values
+    # At full width first: the shift can leave the range of a narrow dtype.
+    wide = "int64" if pd.api.types.is_integer_dtype(panel[time].dtype) else "float64"
+    calendar = panel[time].astype(wide)
+    first = calendar.min()
+    if int(calendar.max()) - int(first) >= 2**53:
+        raise ValueError(
+            f"The periods in '{time}' span 2**53 or more. Number the periods 1, 2, 3, ... "
+            "(input contract IC-11)."
+        )
+    return panel.assign(**{time: calendar - first}), values.astype(wide) - first
+
+
 def _make_placebo_generator(
     panel: pd.DataFrame,
     outcome: str,
@@ -2422,14 +2451,14 @@ def _make_placebo_generator(
     uses only ``treatment_effect`` and ``seed``; the remaining keywords
     ``simulate_power`` passes describe a synthetic design and are ignored.
     """
+    panel, cohorts = _labels_from_zero(panel, time, cohort_periods)
     n_periods = panel[time].nunique()
     n_units = len(panel) // n_periods
     period_values = _period_values(panel[time])[:n_periods]
     time_tiled = np.tile(period_values, n_units)
     offsets = np.arange(n_periods)
     outcome_position = panel.columns.get_loc(outcome)
-    cohorts = np.asarray(cohort_periods)
-    common = len(cohort_periods) == 1
+    common = len(cohorts) == 1
     first_treat_dtype = np.result_type(cohorts.dtype, np.int64)
 
     def data_generator(
@@ -2980,15 +3009,9 @@ def _placebo_date_positions(
             f"date(s); at least {need} are needed for a size check (a panel of "
             f"{need + window - 1} periods)."
         )
-    positions = np.arange(position, position - available, -1)
-    values = np.asarray(periods[positions], dtype=float)
-    if not np.all(np.isfinite(values)) or np.any(values <= 0):
-        raise ValueError(
-            "A placebo date is not a finite positive period; 0 marks never-treated "
-            "units. Shift the period values, or pass only the part of the panel "
-            "whose placebo dates are positive."
-        )
-    return positions
+    # A placebo date has earlier periods, so it is positive in the frames, whose
+    # calendars start at 0 or above (_labels_from_zero).
+    return np.arange(position, position - available, -1)
 
 
 def _make_date_frames(
@@ -3068,6 +3091,7 @@ def _make_units_generator(
 def _date_machinery(
     panel: pd.DataFrame,
     outcome: str,
+    time: str,
     declared_positions: np.ndarray,
     periods: np.ndarray,
     positions: np.ndarray,
@@ -3080,6 +3104,7 @@ def _date_machinery(
     """
     n_post = len(periods) - int(positions[0])
     n_units = len(panel) // len(periods)
+    panel, periods = _labels_from_zero(panel, time, periods)
     frame = _make_date_frames(panel, outcome, declared_positions, periods, n_pre, n_post)
     units_generator = _make_units_generator(frame, positions, n_units, len(declared_positions))
     return frame, units_generator, n_pre + n_post
@@ -3089,6 +3114,7 @@ def _dates_inputs(
     panel: pd.DataFrame,
     outcome: str,
     unit: str,
+    time: str,
     treated_units: Sequence[Any],
     periods: np.ndarray,
     cohort: Any,
@@ -3105,7 +3131,7 @@ def _dates_inputs(
     )
     positions = _placebo_date_positions(periods, cohort, n_pre, alpha)
     frame, units_generator, window = _date_machinery(
-        panel, outcome, declared_positions, periods, positions, n_pre
+        panel, outcome, time, declared_positions, periods, positions, n_pre
     )
     return positions, frame, units_generator, window
 
@@ -3455,6 +3481,7 @@ def _diagnose_dates(
     effects: List[float],
     panel: pd.DataFrame,
     outcome: str,
+    time: str,
     treated_units: List[Any],
     declared_positions: np.ndarray,
     periods: np.ndarray,
@@ -3476,7 +3503,7 @@ def _diagnose_dates(
     """
     n_units = len(panel) // len(periods)
     frame, units_generator, window = _date_machinery(
-        panel, outcome, declared_positions, periods, positions, n_pre
+        panel, outcome, time, declared_positions, periods, positions, n_pre
     )
     for label, est in resolved.items():
         with _WarningCapture() as capture:
@@ -4036,6 +4063,7 @@ def diagnose_design(
             effects,
             panel,
             outcome,
+            time,
             declared_units,
             declared_positions,
             periods,
@@ -4281,6 +4309,7 @@ def _lock(
                     panel,
                     outcome,
                     unit,
+                    time,
                     diagnosis.treated_units,
                     periods,
                     diagnosis.cohort_periods[0],
@@ -5012,7 +5041,7 @@ class DesignLock(Diagnostic):
                         f"column: pass first_treat=, not treatment= or post=."
                     )
                 columns = {"first_treat": first_treat}
-                problem = _first_treat_code_problem(data, self.unit, first_treat)
+                problem = _first_treat_code_problem(data, self.unit, self.time, first_treat)
                 if problem is not None:
                     raise ValueError(problem)
             keywords = _fit_kwargs(
@@ -5073,7 +5102,7 @@ class DesignLock(Diagnostic):
         data = _with_exact_keys(data, self.unit, time)
         if first_treat is not None:
             periods = np.sort(pd.unique(data[time]))
-            problem, values, _ids = _realized_first_treat(data, self.unit, first_treat)
+            problem, values, _ids = _realized_first_treat(data, self.unit, self.time, first_treat)
             if problem is not None:
                 raise ValueError(f"Cannot read '{first_treat}': {problem}.")
             cohorts = sorted(set(values))
@@ -5530,7 +5559,7 @@ def _realized_design(
     )
     declared = "treated_units" in requested
     if first_treat is not None:
-        problem, values, ids = _realized_first_treat(data, unit, first_treat)
+        problem, values, ids = _realized_first_treat(data, unit, time, first_treat)
         if problem is not None:
             for item in requested:
                 problems[item] = problem
@@ -5603,11 +5632,11 @@ def _cohort_code_problem(
     """Why per-unit cohort codes break IC-15's never-treated coding, or None.
 
     Never-treated units are coded ``0`` or ``+inf``. A missing (``NaN``,
-    ``pd.NA``), ``-inf`` or negative code is refused: estimators read it
-    differently (``CallawaySantAnna`` drops the unit, ``ImputationDiD`` keeps
-    it as never treated), so a lock could match a fit that left out
-    controls. Interim design-stage guard, to be replaced when IC-15 lands in
-    the shared input boundary (docs/input-contract.md).
+    ``pd.NA``), ``-inf`` or negative code is refused, and so is one at or
+    above ``2**53`` in magnitude (IC-11), which the design stage would round.
+    ``diagnose_design`` and ``DesignLock.reconcile`` read the column without
+    fitting a cohort estimator on it, so the estimators' own entry check
+    does not cover them.
     """
     from diff_diff.twfe_weights import _validate_cohort_labels
 
@@ -5623,10 +5652,34 @@ def _cohort_code_problem(
             f"'{name}' has negative cohort label(s) for unit(s) {who!r}; code "
             f"never-treated units 0 or inf (input contract IC-15)"
         )
+    if np.any(np.isfinite(values) & (values >= _LABEL_LIMIT)):
+        return f"'{name}' has cohort label(s) at or above 2**53 (input contract IC-11)"
     return None
 
 
-def _first_treat_code_problem(data: pd.DataFrame, unit: str, first_treat: str) -> Optional[str]:
+def _zero_code_problem(
+    data: pd.DataFrame, time: str, values: np.ndarray, first_treat: str
+) -> Optional[str]:
+    """IC-15: on a calendar with labels below 0, a ``0`` code is ambiguous."""
+    if _column_problem(data, time) is not None or not np.any(values == 0):
+        return None
+    column = data[time]
+    if not (pd.api.types.is_numeric_dtype(column) or column.dtype == object):
+        return None
+    labels = pd.to_numeric(column, errors="coerce").to_numpy(dtype=float, na_value=np.nan)
+    if not np.any(labels < 0):
+        return None
+    return (
+        f"'{first_treat}' holds 0 while '{time}' has labels below 0, so 0 could mean "
+        "never treated or treated at period 0. Code never-treated units inf; if units "
+        "are treated at period 0, also add a constant to the time column and to the "
+        "treatment dates so that every date is positive (input contract IC-15)"
+    )
+
+
+def _first_treat_code_problem(
+    data: pd.DataFrame, unit: str, time: str, first_treat: str
+) -> Optional[str]:
     """The IC-15 problem of a numeric ``first_treat`` column, or None.
 
     Every row is checked (a unit coded 0 on its first row and missing on a
@@ -5638,9 +5691,9 @@ def _first_treat_code_problem(data: pd.DataFrame, unit: str, first_treat: str) -
     if not pd.api.types.is_numeric_dtype(data[first_treat]):
         return None
     values = data[first_treat].to_numpy(dtype=float, na_value=np.nan)
-    bad = np.isnan(values) | (values < 0)
+    bad = np.isnan(values) | (values < 0) | (np.isfinite(values) & (values >= _LABEL_LIMIT))
     if not bad.any():
-        return None
+        return _zero_code_problem(data, time, values, first_treat)
     if _column_problem(data, unit) is None:
         rows = data.loc[bad]
         first_rows = ~rows[unit].duplicated().to_numpy()
@@ -5651,7 +5704,7 @@ def _first_treat_code_problem(data: pd.DataFrame, unit: str, first_treat: str) -
 
 
 def _realized_first_treat(
-    data: pd.DataFrame, unit: str, first_treat: str
+    data: pd.DataFrame, unit: str, time: str, first_treat: str
 ) -> Tuple[Optional[str], List[float], List[Any]]:
     """Each treated unit's adoption period and identifier, or why they cannot be read."""
     problem = _column_problem(data, first_treat)
@@ -5664,7 +5717,9 @@ def _realized_first_treat(
     values = data[first_treat].to_numpy(dtype=float, na_value=np.nan)
     first_rows = ~data[unit].duplicated().to_numpy()
     per_unit = values[first_rows]
-    problem = _cohort_code_problem(per_unit, data[unit].to_numpy()[first_rows], first_treat)
+    problem = _cohort_code_problem(
+        per_unit, data[unit].to_numpy()[first_rows], first_treat
+    ) or _zero_code_problem(data, time, per_unit, first_treat)
     if problem is not None:
         return problem, [], []
     is_adopted = np.isfinite(per_unit) & (per_unit > 0)

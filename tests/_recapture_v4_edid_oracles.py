@@ -115,7 +115,10 @@ def fresh_analytic() -> Dict[str, Dict[str, Any]]:
     plain = T._fit_efficient(T._efficient_panel())
     out["default_all"] = _all(plain)
     out["default_balance_e1"] = _es_only(plain, 1)
-    out["fractional_balance_e1"] = _es_only(T._fit_efficient(T._efficient_fractional_panel()), 1)
+    with T._fit_as_before_the_label_checks():
+        out["fractional_balance_e1"] = _es_only(
+            T._fit_efficient(T._efficient_fractional_panel()), 1
+        )
     out["clustered_all"] = _all(
         T._fit_efficient(T._efficient_clustered_panel(), est_kw={"cluster": "cl"})
     )
@@ -149,9 +152,10 @@ def fresh_boot() -> Dict[str, Dict[str, Any]]:
     out["stratified_psu_survey_all"] = _all(T._efficient_boot_fit(d_ps, survey_design=sd_ps))
     d_fpc, sd_fpc = frames(fpc=200.0)
     out["fpc_survey_all"] = _all(T._efficient_boot_fit(d_fpc, survey_design=sd_fpc))
-    out["fractional_balance_e1_es"] = _es_only(
-        T._efficient_boot_fit(T._efficient_fractional_panel()), 1
-    )
+    with T._fit_as_before_the_label_checks():
+        out["fractional_balance_e1_es"] = _es_only(
+            T._efficient_boot_fit(T._efficient_fractional_panel()), 1
+        )
     d_cov = ep.copy()
     rng_cov = np.random.default_rng(3)
     xmap = {u: rng_cov.normal() for u in d_cov["unit"].unique()}

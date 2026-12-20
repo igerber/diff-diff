@@ -203,16 +203,6 @@ def cross_fit(cross):
     return TripleDifference().fit(cross, **C)
 
 
-@pytest.fixture(scope="module")
-def half_step_fit():
-    # A half-step calendar: periods 0.5..4.0 and cohorts 2.0 / 2.5, so the
-    # event-study horizons e = t - g are fractional (-1.0, -0.5, 0.0, 0.5, ...).
-    df = generate_staggered_ddd_data(n_units=192, n_periods=8, cohort_periods=[4, 5], seed=42)
-    df["period"] = df["period"] / 2.0
-    df["first_treat"] = df["first_treat"] / 2.0
-    return _fit_stag(df)
-
-
 def _row(es, e):
     idx = [i for i, t in enumerate(es.event_time) if float(t) == e]
     assert len(idx) == 1, (e, es.event_time)
@@ -678,21 +668,18 @@ class TestReportSurface:
         assert d["headline_metric"]["name"] == "att"
         assert d["target_parameter"]["headline_attribute"] == "att"
 
-    def test_diagnostic_report_keeps_fractional_pre_horizons(self, half_step_fit):
-        # CI review on PR #878 (P0): the DR adapter used to key the derived
-        # surface by ``int(k)``, so on a half-step calendar ``-0.5`` collapsed
-        # into the treatment horizon ``0`` and the pre-period vanished from
-        # the PT family without a warning. Every negative horizon on the
-        # surface must reach the PT test, labelled at its real value and
+    def test_diagnostic_report_covers_every_pre_horizon(self):
+        # Every estimated negative horizon on the surface reaches the PT test,
         # aligned with the covariance index (joint Wald, not Bonferroni).
         from diff_diff.diagnostic_report import DiagnosticReport
 
-        es = half_step_fit.aggregate("event_study")
-        horizons = [float(t) for t in es.event_time]
-        assert any(not float(t).is_integer() for t in horizons)
-        pre = [t for t, ref in zip(horizons, es.is_reference) if t < 0 and not ref]
-        assert -0.5 in pre and len(pre) >= 2
-        pt = DiagnosticReport(half_step_fit).to_dict()["parallel_trends"]
+        fit = _fit_stag(
+            generate_staggered_ddd_data(n_units=192, n_periods=8, cohort_periods=[4, 5], seed=42)
+        )
+        es = fit.aggregate("event_study")
+        pre = [float(t) for t, ref in zip(es.event_time, es.is_reference) if t < 0 and not ref]
+        assert len(pre) >= 2
+        pt = DiagnosticReport(fit).to_dict()["parallel_trends"]
         assert pt["status"] == "ran" and pt["method"] == "joint_wald_event_study"
         assert pt["n_pre_periods"] == len(pre)
         assert [row["period"] for row in pt["per_period"]] == sorted(pre)

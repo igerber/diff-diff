@@ -659,8 +659,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         if n_inf_first_treat > 0:
             warnings.warn(
                 f"{n_inf_first_treat} row(s) have inf in '{first_treat}'; "
-                f"treating the corresponding units as never-treated. Pass an "
-                f"explicit never-treated marker (0) if this is not intended.",
+                f"treating the corresponding units as never-treated.",
                 UserWarning,
                 stacklevel=2,
             )

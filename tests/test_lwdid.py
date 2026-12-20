@@ -2077,24 +2077,32 @@ class TestCohortNormalization:
                 first_treat="cohort",
             )
 
-    def test_between_period_numeric_cohort_rejected_with_clear_message(self):
+    @pytest.mark.parametrize(
+        "cohort, message",
+        [(3.5, "'cohort' holds 3.5;.*whole numbers"), (4.0, "not observed time periods")],
+    )
+    def test_between_period_numeric_cohort_rejected_with_clear_message(self, cohort, message):
+        # Between observed periods: fractional (IC-19), or a period nobody is observed in.
         cohorts = self._cohorts()
-        cohorts[0] = 3.5  # between observed periods 3 and 4
         panel = _make_design_panel(cohorts)
-        # D_it = 1[t >= 3.5] -> treated at t=4,5
-        panel.loc[panel["unit"] == 0, "treat"] = (
-            panel.loc[panel["unit"] == 0, "time"] >= 3.5
-        ).astype(int)
+        if cohort == 4.0:
+            panel = panel[panel["time"] != 4]
+        panel["cohort"] = panel["cohort"].astype(float)
+        first = panel["unit"] == 0
+        panel.loc[first, "cohort"] = cohort
+        panel.loc[first, "treat"] = (panel.loc[first, "time"] >= cohort).astype(int)
         est = LWDiD(rolling="demean", estimation_method="reg")
-        with pytest.raises(ValueError, match="not observed time periods"):
-            est.fit(
-                panel,
-                outcome="y",
-                unit="unit",
-                time="time",
-                treatment="treat",
-                first_treat="cohort",
-            )
+        with pytest.raises(ValueError, match=message):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                est.fit(
+                    panel,
+                    outcome="y",
+                    unit="unit",
+                    time="time",
+                    treatment="treat",
+                    first_treat="cohort",
+                )
 
     def test_unobserved_onset_row_accepted(self):
         # Campaign finding: requiring the onset row itself to be observed
@@ -3557,7 +3565,7 @@ class TestReviewRound9Guards:
                 d = int(g > 0 and t >= g)
                 rows.append(dict(unit=u, time=t, treat=d, g=g, y=float(t) + d))
         df = pd.DataFrame(rows)
-        with pytest.raises(ValueError, match="not an integer"):
+        with pytest.raises(ValueError, match="whole numbers.*IC-19"):
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 LWDiD(rolling="demean").fit(df, first_treat="g", **self.KW)
@@ -3992,10 +4000,10 @@ class TestReviewRound14Guards:
                 rows.append(dict(unit=u, time=float(t), treat=d, y=1.0 + d))
         df = pd.DataFrame(rows)
         df.loc[df.index[2], "time"] = bad
-        with pytest.raises(ValueError, match="Time column .* non-finite"):
+        with pytest.raises(ValueError, match="time column 'time' has 1 missing or infinite"):
             LWDiD(rolling="demean").fit(df, **self.KW)
         df["g"] = np.where(df["unit"] < 4, 4.0, 0.0)
-        with pytest.raises(ValueError, match="Time column .* non-finite"):
+        with pytest.raises(ValueError, match="time column 'time' has 1 missing or infinite"):
             LWDiD(rolling="demean").fit(df, first_treat="g", **self.KW)
 
 

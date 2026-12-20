@@ -125,7 +125,7 @@ class TestLPDiDAPI:
                 "treat": [0, 1, 0, 0],
             }
         )
-        with pytest.raises(ValueError, match="numeric `time`"):
+        with pytest.raises(TypeError, match="label column 'time'.*IC-13"):
             LPDiD().fit(df, outcome="y", unit="unit", time="time", treatment="treat")
 
     def test_rejects_irregular_time_grid(self):
@@ -1361,7 +1361,7 @@ class TestLPDiDInteriorGaps:
                 "treat": [0, 1, 0, 0],
             }
         )
-        with pytest.raises(ValueError, match="integer-valued"):
+        with pytest.raises(ValueError, match="whole numbers.*IC-19"):
             LPDiD().fit(df, outcome="y", unit="unit", time="time", treatment="treat")
 
 

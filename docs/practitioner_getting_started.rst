@@ -317,7 +317,7 @@ estimators, including staggered estimators like
 
    # 3. Add the campaign launch year per state, then fit a modern staggered
    #    estimator with the pre-configured second-stage SurveyDesign:
-   # panel["first_treat"] = panel["state"].map(campaign_launch_year)  # NaN = control
+   # panel["first_treat"] = panel["state"].map(campaign_launch_year).fillna(0)  # 0 = control
    # results = SunAbraham().fit(
    #     panel, outcome="brand_awareness_mean",
    #     unit="state", time="year", first_treat="first_treat",

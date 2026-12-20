@@ -717,17 +717,13 @@ class TestEstimationSample:
 class TestDeletionLabels:
     """Deletion labels come from the caller's frame, not the fit's recoded copy."""
 
-    @pytest.mark.parametrize("never_treated", [np.inf, "0"])
-    def test_cluster_column_that_the_fit_recodes(self, never_treated):
+    def test_cluster_column_that_the_fit_recodes(self):
         # Clustering on the first-treatment column itself: the fit recodes
-        # ``inf`` to 0 and coerces strings in its working copy, so a label
-        # read from there would match no row of the caller's frame and the
-        # comparison cluster would never be deleted.
+        # ``inf`` to 0 in its working copy, so a label read from there would
+        # match no row of the caller's frame and the comparison cluster would
+        # never be deleted.
         data = make_panel(TWO_COHORTS, seed=37)
-        if isinstance(never_treated, str):
-            data["g"] = data["g"].astype(str)
-        else:
-            data["g"] = data["g"].astype(float).replace(0.0, never_treated)
+        data["g"] = data["g"].astype(float).replace(0.0, np.inf)
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             jk = CallawaySantAnna(cluster="g", vcov_type="jackknife").fit(data, **FIT_KW)

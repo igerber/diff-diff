@@ -3140,7 +3140,7 @@ class TestStackedTwoStageJointWaldUpgrade:
                         "unit": u,
                         "time": t,
                         "outcome": y,
-                        "first_treat": g if g else np.nan,
+                        "first_treat": g,
                     }
                 )
         with warnings.catch_warnings():
@@ -3351,7 +3351,6 @@ class TestStackedTwoStageJointWaldUpgrade:
         from diff_diff.two_stage import TwoStageDiD
 
         data = self._low_cluster_panel()
-        data["first_treat"] = data["first_treat"].replace(0, np.nan)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             res = TwoStageDiD(pretrends=True).fit(

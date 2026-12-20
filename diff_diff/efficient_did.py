@@ -1644,9 +1644,12 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
         # covariance branch below, the raw value the two constructors.
         cluster = validate_cluster(cluster)
         cluster_col = None if cluster is False else cluster
-        # IC-10 label conversion once, here: the cohort weights below read
-        # ``data`` directly, not the frames the two fits convert.
-        data = _input_boundary.check_inputs(data, owner=cls.__name__, labels=(time, first_treat))
+        # Label conversion once, here: the cohort weights below read ``data``
+        # directly, not the frames the two fits convert. The fits warn about
+        # uneven periods (IC-14).
+        data = _input_boundary.check_inputs(
+            data, owner=cls.__name__, labels=(time, first_treat), label_exempt=("IC-14",)
+        )
 
         # Fit under both assumptions (analytical SEs only, no bootstrap)
         common_kwargs = dict(
@@ -1780,12 +1783,8 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
         ) -> Dict[int, Tuple[float, np.ndarray]]:
             """Aggregate (g,t) effects to post-treatment ES(e) with WIF-corrected EIF."""
             by_e: Dict[int, List[Tuple[Tuple, float, float, np.ndarray]]] = {}
-            _has_fractional = False
             for (g, t), d in gt_effects.items():
-                raw_e = t - g
-                e = int(raw_e)
-                if raw_e != e:
-                    _has_fractional = True
+                e = int(t - g)
                 if e < -ant:
                     continue
                 if not np.isfinite(d["effect"]):
@@ -1799,15 +1798,6 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                 if e not in by_e:
                     by_e[e] = []
                 by_e[e].append(((g, t), d["effect"], pg, eif_vec))
-
-            if _has_fractional:
-                warnings.warn(
-                    "Fractional relative times detected: Hausman pre-test "
-                    "horizons are bucketed by int(t - g) (truncation toward "
-                    "zero). See the EfficientDiD REGISTRY truncation Note.",
-                    UserWarning,
-                    stacklevel=3,
-                )
 
             result: Dict[int, Tuple[float, np.ndarray]] = {}
             for e, items in by_e.items():

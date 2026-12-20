@@ -31,7 +31,6 @@ Notes (global p-hat, D-stratified folds, pooled fold weighting, trimming,
 skip-reason vocabulary) and the DoubleML parity anchors.
 """
 
-import decimal
 import secrets
 import warnings
 from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Tuple, Union, cast
@@ -146,54 +145,6 @@ def _validate_learner_spec(
     clone = _probe_learner_cloneability(spec, kind=kind, param_name=param_name)
     if require_sample_weight:
         _validate_sample_weight_support(clone, param_name=param_name)
-
-
-def _raw_label_is_infinite(value: Any) -> bool:
-    """True iff the RAW label element is itself infinite (either sign).
-
-    Distinguishes a genuine ``inf`` sentinel (recodable / rejectable as
-    non-finite) from a FINITE oversized value — ``Decimal("1e400")`` or the
-    string ``"1e400"`` — that ``pd.to_numeric``'s float64 conversion
-    overflowed to ``inf``. Exact semantics: Python cross-type comparison for
-    numerics (Decimal == inf is exact), exact ``int``/``Decimal`` parsing
-    for strings; non-numeric non-string elements cannot be infinite.
-    """
-    import numbers
-
-    if isinstance(value, numbers.Number) and not isinstance(value, complex):
-        try:
-            return bool(value == float("inf")) or bool(value == float("-inf"))
-        except (TypeError, decimal.InvalidOperation):  # pragma: no cover - defensive
-            return False
-    if isinstance(value, str):
-        try:
-            int(value)
-            return False
-        except ValueError:
-            try:
-                return bool(decimal.Decimal(value).is_infinite())
-            except decimal.InvalidOperation:
-                return False
-    return False
-
-
-def _raise_if_conversion_created_inf(col_label: str, raw: np.ndarray, inf_mask: np.ndarray) -> None:
-    """Reject float-conversion overflow of FINITE oversized raw labels.
-
-    ``inf_mask`` flags the positions whose float64 conversion is infinite;
-    any such position whose RAW element is finite carries a label far above
-    the 2**62 magnitude bound and must fail loudly (the +inf recode and the
-    non-finite rejection would otherwise misclassify it).
-    """
-    for pos in np.flatnonzero(inf_mask):
-        value = raw[int(pos)]
-        if not _raw_label_is_infinite(value):
-            raise ValueError(
-                f"column {col_label!r} carries label {value!r} whose numeric "
-                "conversion overflows float64 to infinity; such labels are far "
-                "above the 2**62 magnitude bound for cohort arithmetic — "
-                "rescale them (e.g. to period indices)"
-            )
 
 
 _PRIMITIVE_CONFIG_TYPES = (bool, int, float, str, type(None))
@@ -645,72 +596,38 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
                 "use 0 (or +inf) for never-treated units"
             )
 
-        # Numeric coercion of the label columns (targeted error on failure).
-        raw_time = df[time].to_numpy(dtype=object)
-        raw_ft = df[first_treat].to_numpy(dtype=object)
-        try:
-            time_numeric = pd.to_numeric(df[time])
-            ft_numeric = pd.to_numeric(df[first_treat])
-        except (ValueError, TypeError) as exc:
-            raise ValueError(f"time/first_treat columns must be numeric-castable: {exc}") from exc
-        for col_label, series in ((time, time_numeric), (first_treat, ft_numeric)):
-            if pd.api.types.is_complex_dtype(series):
-                raise ValueError(f"column {col_label!r} is complex-valued; labels must be real")
-
-        # ±inf time is rejected (it would corrupt base-period arithmetic).
-        # Conversion-CREATED infinity (a finite raw label like
-        # Decimal("1e400") or "1e400" that pd.to_numeric overflowed to inf)
-        # gets its own targeted magnitude error — "non-finite values" would
-        # misdescribe a finite input.
-        time_vals = time_numeric.to_numpy()
-        time_float = time_vals.astype(np.float64)
-        time_inf = ~np.isfinite(time_float)
-        if time_inf.any():
-            _raise_if_conversion_created_inf(time, raw_time, time_inf)
-            raise ValueError(f"time column {time!r} contains non-finite values")
-
-        # first_treat: +inf -> 0 recode (CS parity), negative -> hard error.
-        # The recode applies ONLY to genuinely infinite RAW values: a finite
-        # oversized label whose conversion overflowed to +inf must NOT be
-        # silently reclassified as never-treated (the raw-verification guard
-        # masks recoded positions, so the recode is the one door around the
-        # exact-label certificate — gate it on the raw values).
-        ft_vals = ft_numeric.to_numpy()
-        ft_float = ft_vals.astype(np.float64)
-        ft_any_inf = np.isinf(ft_float)
-        if ft_any_inf.any():
-            _raise_if_conversion_created_inf(first_treat, raw_ft, ft_any_inf)
-        inf_mask = np.isposinf(ft_float)
+        # The entry check leaves whole-number labels below 2**53 in magnitude, and
+        # +inf only as a never-treated marker, so int64 holds both columns exactly.
+        ft_vals = df[first_treat].to_numpy()
+        inf_mask = np.isposinf(ft_vals)
         if inf_mask.any():
             n_inf_units = df.loc[inf_mask, unit].nunique()
             warnings.warn(
-                f"{n_inf_units} unit(s) have first_treat=inf; recoding to 0 "
-                f"(never-treated). Use first_treat=0 to suppress this warning.",
+                f"{n_inf_units} unit(s) have first_treat=inf; recoding to 0 (never-treated).",
                 UserWarning,
                 stacklevel=3,
             )
-            ft_vals = ft_vals.copy()
-            ft_vals[inf_mask] = 0
-            ft_float[inf_mask] = 0.0
-        if np.isneginf(ft_float).any():
-            raise ValueError(
-                f"first_treat column {first_treat!r} contains -inf; "
-                "never-treated units are coded 0 (or +inf)"
-            )
-        if np.any(ft_float < 0):
+            ft_vals = np.where(inf_mask, 0, ft_vals)
+        if np.any(ft_vals < 0):
             raise ValueError(
                 f"first_treat column {first_treat!r} contains negative values; "
                 "cohorts are first-treatment periods (never-treated = 0)"
             )
-
-        # Label guards (ALL run after the recode — +inf would otherwise trip
-        # the magnitude bound before the recode could fire).
-        time_norm, ft_norm = self._normalize_label_columns(
-            time_vals, ft_vals, raw_time, raw_ft, inf_mask, time, first_treat
+        df = df.assign(
+            **{
+                time: df[time].to_numpy().astype(np.int64),
+                first_treat: ft_vals.astype(np.int64),
+            }
         )
-        # assign() replaces the columns wholesale — a setitem into an int64
-        # column with float labels would raise pandas' LossySetitemError.
-        df = df.assign(**{time: time_norm, first_treat: ft_norm})
+        # The entry check does not see ``anticipation``.
+        for col_label in (time, first_treat) if len(df) else ():
+            max_abs = int(df[col_label].abs().max())
+            if max_abs + self.anticipation > _LABEL_MAGNITUDE_BOUND:
+                raise ValueError(
+                    f"max |{col_label}| + anticipation exceeds 2**62 "
+                    f"({max_abs} + {self.anticipation}); the not-yet-treated "
+                    "threshold arithmetic would overflow"
+                )
 
         # Outcome and covariates: numeric-castable with a targeted error
         # naming the column, complex rejected, then CONVERTED to float64
@@ -904,215 +821,6 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
                     "not_yet_treated control group requires at least 2 treatment "
                     "cohorts when there are no never-treated units."
                 )
-
-    def _normalize_label_columns(
-        self,
-        time_vals: np.ndarray,
-        ft_vals: np.ndarray,
-        raw_time: np.ndarray,
-        raw_ft: np.ndarray,
-        ft_inf_mask: np.ndarray,
-        time: str,
-        first_treat: str,
-    ) -> Tuple[np.ndarray, np.ndarray]:
-        """Three label guards + joint canonical-dtype normalization.
-
-        (1) elementwise exact raw-vs-normalized comparison (Python
-        cross-type equality; strings parsed exactly; nunique fallback for
-        exotic non-str non-numeric elements), (2) the 2**62 magnitude bound
-        with anticipation headroom, (3) int64-first / float64-fallback
-        normalization with round-trip certificates. Guards (2)-(3) certify
-        the post-``pd.to_numeric`` cast; guard (1) covers the coercion step
-        itself — the losslessness certificate is the conjunction.
-        """
-        # (2) magnitude bound (pre-cast; also closes the uint64 double-wrap
-        # and the int64 cohort-arithmetic overflow). Compared EXACTLY in the
-        # source dtype — a float64 cast of an int just above 2**62 rounds
-        # back DOWN to the bound and would slip through a float comparison.
-        for col_label, vals in ((time, time_vals), (first_treat, ft_vals)):
-            arr = np.asarray(vals)
-            if arr.size == 0:
-                continue
-            if np.issubdtype(arr.dtype, np.integer):
-                max_abs: Any = max(abs(int(arr.max())), abs(int(arr.min())))
-            else:
-                max_abs = float(np.max(np.abs(arr.astype(np.float64))))
-            if max_abs > _LABEL_MAGNITUDE_BOUND:
-                raise ValueError(
-                    f"column {col_label!r} carries labels above 2**62 in "
-                    f"magnitude (max |value| = {max_abs:.6g}); such labels are "
-                    "not exactly representable for cohort arithmetic — rescale "
-                    "them (e.g. to period indices)"
-                )
-            if max_abs + self.anticipation > _LABEL_MAGNITUDE_BOUND:
-                raise ValueError(
-                    f"max |{col_label}| + anticipation exceeds 2**62 "
-                    f"({max_abs:.6g} + {self.anticipation}); the not-yet-treated "
-                    "threshold arithmetic would overflow — rescale the labels"
-                )
-
-        # (3) joint canonical dtype: int64 when BOTH columns round-trip
-        # losslessly (family-consistent integer rendering), else float64
-        # when both round-trip, else targeted error.
-        def _lossless(cast: np.ndarray, orig: np.ndarray) -> bool:
-            return bool(np.array_equal(cast.astype(orig.dtype), orig))
-
-        candidates: List[np.ndarray] = []
-        int_ok = True
-        for vals in (time_vals, ft_vals):
-            arr = np.asarray(vals)
-            cast_i = arr.astype(np.int64)
-            if not _lossless(cast_i, arr):
-                int_ok = False
-                break
-            candidates.append(cast_i)
-        if not int_ok:
-            candidates = []
-            for col_label, vals in ((time, time_vals), (first_treat, ft_vals)):
-                arr = np.asarray(vals)
-                cast_f = arr.astype(np.float64)
-                if not _lossless(cast_f, arr):
-                    raise ValueError(
-                        f"column {col_label!r} labels are not exactly "
-                        "representable as int64 or float64; rescale them "
-                        "(e.g. to period indices)"
-                    )
-                candidates.append(cast_f)
-        time_norm, ft_norm = candidates
-
-        # (1) elementwise exact raw comparison (catches precision
-        # pd.to_numeric ITSELF destroyed: merges AND pure shifts). Runs
-        # BEFORE the float-lane arithmetic certificates: a coerced object
-        # column with genuinely lost precision should surface the
-        # precision diagnosis, not a downstream-arithmetic one.
-        for col_label, raw, norm, recoded in (
-            (time, raw_time, time_norm, None),
-            (first_treat, raw_ft, ft_norm, ft_inf_mask),
-        ):
-            self._verify_raw_labels(col_label, raw, norm, recoded)
-
-        # Float-lane anticipation-arithmetic exactness certificate: the
-        # magnitude bound alone does not make float64 label +/- anticipation
-        # EXACT — e.g. labels that are multiples of 512 near 2**62 pass every
-        # round-trip, yet `max(t, base) + anticipation` can round ONTO a
-        # later cohort and silently flip its not-yet-treated eligibility
-        # (and `g - anticipation` base-period arithmetic rounds the same
-        # way). Verify, per unique label, that v +/- anticipation is exact
-        # in float64 (Fraction comparison is exact); reject otherwise.
-        if not int_ok:
-            from fractions import Fraction
-
-        if not int_ok and self.anticipation > 0:
-            a = int(self.anticipation)
-            for col_label, norm in ((time, time_norm), (first_treat, ft_norm)):
-                for v in np.unique(norm):
-                    fv = float(v)
-                    exact = Fraction(fv)
-                    if Fraction(fv + a) != exact + a or Fraction(fv - a) != exact - a:
-                        raise ValueError(
-                            f"column {col_label!r}: label {fv!r} does not support "
-                            f"exact anticipation arithmetic in float64 "
-                            f"(+/- {a} rounds), so cohort-threshold and "
-                            "base-period comparisons would silently shift — "
-                            "rescale the labels (e.g. to period indices)"
-                        )
-
-        # Float-lane event-time subtraction certificate (ungated on
-        # anticipation): every event time e = t - g (base - g included; the
-        # base period is itself an observed period) must be EXACT in
-        # float64. Mixed-magnitude label sets — e.g. periods 0.5/1.0/1.5
-        # with a cohort at 2**62 - 2048 — pass every per-label certificate,
-        # yet t - g rounds all of them to the SAME event-time key, silently
-        # merging distinct horizons in the analytical and bootstrap
-        # aggregations. Exact subtraction is also injective, so distinct
-        # exact differences keep distinct keys.
-        if not int_ok:
-            period_fracs = [(float(v), Fraction(float(v))) for v in np.unique(time_norm)]
-            for gval in np.unique(ft_norm):
-                if not gval > 0:
-                    continue
-                fg = float(gval)
-                exact_g = Fraction(fg)
-                for ft_v, exact_t in period_fracs:
-                    if Fraction(ft_v - fg) != exact_t - exact_g:
-                        raise ValueError(
-                            f"event-time arithmetic is not exact in float64 for "
-                            f"period {ft_v!r} and cohort {fg!r} (t - g rounds), "
-                            "so distinct event-study horizons would silently "
-                            "merge — rescale the labels (e.g. to period indices)"
-                        )
-
-        return time_norm, ft_norm
-
-    @staticmethod
-    def _verify_raw_labels(
-        col_label: str,
-        raw: np.ndarray,
-        normalized: np.ndarray,
-        recoded_mask: Optional[np.ndarray],
-    ) -> None:
-        import numbers
-
-        expected: List[Any] = []
-        parseable = True
-        for value in raw:
-            if isinstance(value, numbers.Number) and not isinstance(value, complex):
-                # Covers int/float/bool, numpy scalars, AND registered
-                # exotic numerics (decimal.Decimal, fractions.Fraction) —
-                # Python cross-type equality against the normalized
-                # int/float is exact, so a Decimal label that
-                # pd.to_numeric shifted fails the check like any other.
-                expected.append(value)
-            elif isinstance(value, str):
-                try:
-                    expected.append(int(value))
-                except ValueError:
-                    try:
-                        # decimal.Decimal parses the string EXACTLY — a
-                        # float() parse would carry the same precision loss
-                        # as pd.to_numeric and let a shifted numeric string
-                        # (e.g. "9007199254740992.5" -> ...992.0) slip
-                        # through the equality check.
-                        expected.append(decimal.Decimal(value))
-                    except decimal.InvalidOperation:
-                        parseable = False
-                        break
-            else:
-                # Non-str non-Number element types (e.g. pandas Timestamps,
-                # whose to_numeric ns conversion is exact by construction):
-                # cardinality fallback below.
-                parseable = False
-                break
-        if not parseable:
-            # Exotic non-str non-numeric element types: fall back to the
-            # per-column cardinality comparison.
-            n_raw = len(pd.unique(raw))
-            n_norm = len(np.unique(normalized))
-            if n_raw != n_norm:
-                raise ValueError(
-                    f"column {col_label!r}: numeric coercion merged distinct "
-                    f"labels ({n_raw} unique raw values -> {n_norm} after "
-                    "coercion); labels are not exactly representable — "
-                    "rescale them (e.g. to period indices)"
-                )
-            return
-        expected_arr = np.asarray(expected, dtype=object)
-        if recoded_mask is not None and recoded_mask.any():
-            expected_arr = expected_arr.copy()
-            expected_arr[recoded_mask] = 0
-        # Compare via Python scalars (.item()): numpy-scalar == Decimal is
-        # not guaranteed exact cross-type, Python int/float == Decimal is.
-        mismatch = np.array(
-            [nv.item() != ev for nv, ev in zip(normalized, expected_arr)], dtype=bool
-        )
-        if np.any(mismatch):
-            idx = int(np.flatnonzero(mismatch)[0])
-            raise ValueError(
-                f"column {col_label!r}: numeric coercion changed label "
-                f"{raw[idx]!r} to {normalized[idx]!r} (precision loss); labels "
-                "are not exactly representable — rescale them (e.g. to period "
-                "indices)"
-            )
 
     # ------------------------------------------------------------------
     # Precompute (host-written, like every non-CS payload producer)

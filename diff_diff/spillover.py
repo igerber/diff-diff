@@ -2464,6 +2464,7 @@ class SpilloverDiD(BaseEstimator):
             outcome=outcome,
             unit_time=(unit, time),
             labels=(time,) if first_treat is None else (time, first_treat),
+            negative_cohorts=True,
         )
 
         # Step 0: defensive copy so the caller's DataFrame is never mutated.

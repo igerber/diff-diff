@@ -2427,21 +2427,21 @@ class TestSunAbrahamCohortReference:
         # the pooled e = -2 row holds cohort 3 only: cohort 5's cell is its reference
         assert set(res.cohort_weights[-2]) == {3}
 
-    def test_fractional_pre_period_is_a_pre_period(self):
-        # Cohort treated at 3, observed at 2.5 but not at 2: e = -0.5 is before
-        # treatment, so the cohort is kept and normalized there.
+    def test_late_pre_period_off_the_common_grid_is_a_pre_period(self):
+        # Cohort treated at 12 on a step-4 calendar, observed at 10 but not at 8:
+        # e = -2 is before treatment, so the cohort is kept and normalized there.
         d = _ident_panel(n_units=60, cohorts=(0, 3))
-        half = d[d["time"] == 2].assign(time=2.5)
-        half = half.assign(y=half["y"] + 0.3 * 0.5)
-        data = pd.concat([d[~((d["g"] == 3) & (d["time"] == 2))], half[half["g"] == 3]])
-        # never-treated units need the half period too, or its cells are unidentified
-        data = pd.concat([data, half[half["g"] == 0]]).sort_values(["unit", "time"])
-        res, texts = _fit_id(data)
-        assert any("cohort 3: -0.5" in t for t in texts)
-        assert res.reference_event_times == (-0.5,)
-        assert res.reference_period == -0.5 and res.reference_observed
+        d[["time", "g"]] = d[["time", "g"]] * 4
+        extra = d[d["time"] == 8].assign(time=10)
+        extra = extra.assign(y=extra["y"] + 0.3 * 0.5)
+        # never-treated units need the extra period too, or its cells are unidentified
+        data = pd.concat([d[~((d["g"] == 12) & (d["time"] == 8))], extra])
+        res, texts = _fit_id(data.sort_values(["unit", "time"]))
+        assert any("cohort 12: -2" in t for t in texts)
+        assert res.reference_event_times == (-2,)
+        assert res.reference_period == -2 and res.reference_observed
         for (g, e), v in res.cohort_effects.items():
-            assert abs(v["effect"] - _tau(e)) < 1e-9
+            assert abs(v["effect"] - _tau(e / 4)) < 1e-9
 
     def test_every_cohort_without_a_pre_period_raises(self):
         d = _ident_panel()
@@ -2990,10 +2990,9 @@ class TestSunAbrahamBootstrapRowPositions:
             assert res.se == base.se
 
     def test_bootstrap_with_a_filtered_out_unit(self):
-        # A unit with a negative first_treat is neither treated nor a control;
-        # under the default control group its rows are filtered out, leaving a
-        # frame whose index is no longer 0..n-1.
+        # A unit treated from the first period has no pre-period, so its rows are
+        # filtered out, leaving a frame whose index is no longer 0..n-1.
         data = _ident_panel(noise=0.5)
-        data.loc[data["unit"] == 4, "g"] = -1
+        data.loc[data["unit"] == 4, "g"] = 1
         res, _ = _fit_id(data, est={"n_bootstrap": 40, "seed": 3})
         assert np.isfinite(res.se) and res.se > 0

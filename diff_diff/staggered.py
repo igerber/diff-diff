@@ -1143,8 +1143,7 @@ class CallawaySantAnna(
         if _inf_mask_diag.any():
             n_inf_units = df.loc[_inf_mask_diag, unit].nunique()
             warnings.warn(
-                f"{n_inf_units} unit(s) have first_treat=inf; recoding to 0 "
-                f"(never-treated). Use first_treat=0 to suppress this warning.",
+                f"{n_inf_units} unit(s) have first_treat=inf; recoding to 0 (never-treated).",
                 UserWarning,
                 stacklevel=2,
             )
@@ -2898,8 +2897,7 @@ class CallawaySantAnna(
         if _inf_mask.any():
             n_inf_units = df.loc[_inf_mask, unit].nunique()
             warnings.warn(
-                f"{n_inf_units} unit(s) have first_treat=inf; recoding to 0 "
-                f"(never-treated). Use first_treat=0 to suppress this warning.",
+                f"{n_inf_units} unit(s) have first_treat=inf; recoding to 0 (never-treated).",
                 UserWarning,
                 stacklevel=2,
             )

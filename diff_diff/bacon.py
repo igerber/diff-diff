@@ -552,6 +552,8 @@ class BaconDecomposition(BaseEstimator):
             outcome=outcome,
             unit_time=(unit, time),
             labels=(time, first_treat),
+            label_exempt=("IC-14",),  # no event times, no anticipation
+            negative_cohorts=True,
         )
 
         required_cols = [outcome, unit, time, first_treat]
@@ -609,8 +611,8 @@ class BaconDecomposition(BaseEstimator):
         # the remap so the never-treated contract is preserved. NOTE: the
         # `0` sentinel restriction applies to `first_treat` only, not to
         # `time`; a real treatment cohort with `first_treat == 0` is not
-        # supported today and would be folded into `U` (re-label such
-        # cohorts to a non-sentinel value before fitting).
+        # supported (the entry check refuses a `0` code when `time` has labels
+        # below `0`, so never-treated units are `np.inf` on such a panel).
         # Remapping writes to an internal column; the user's `first_treat`
         # column is preserved unchanged (df = data.copy() above).
         df["__bacon_first_treat_internal__"] = df[first_treat]
@@ -630,7 +632,7 @@ class BaconDecomposition(BaseEstimator):
                 f"(2021) footnote 11. The original first_treat column is "
                 f"preserved; remapping happens in an internal column. To "
                 f"silence this warning, recode the affected rows' "
-                f"first_treat values to 0 or np.inf in your input data "
+                f"first_treat values to np.inf in your input data "
                 f"before fitting.",
                 UserWarning,
                 stacklevel=2,

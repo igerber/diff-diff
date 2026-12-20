@@ -2341,16 +2341,13 @@ class TestAllowUnbalancedPanel:
         )
         assert res.used_rc_on_unbalanced_panel is False
 
-    def test_coercible_first_treat_not_rejected(self, unbalanced_golden):
-        """A unit with coercible-equal first_treat labels ('3' vs '3.0') is NOT
-        rejected as a changing cohort (validation coerces before comparing)."""
+    def test_string_first_treat_rejected(self, unbalanced_golden):
+        """A cohort column that mixes '3' and 3.0 is refused by dtype (IC-13)."""
         df = _unbal_df(unbalanced_golden).copy()
         df["first_treat"] = df["first_treat"].astype(object)
-        # Represent cohort-3 rows as a mix of "3" and 3.0 for the same units.
-        mask3 = df["first_treat"].isin([3, 3.0, "3", "3.0"])
+        mask3 = df["first_treat"] == 3
         df.loc[mask3, "first_treat"] = ["3" if i % 2 else 3.0 for i in range(int(mask3.sum()))]
-        with pytest.warns(UserWarning):
-            res = CallawaySantAnna(
+        with pytest.raises(TypeError, match="object .holding mixed values.*IC-13"):
+            CallawaySantAnna(
                 estimation_method="reg", control_group="never_treated", allow_unbalanced_panel=True
             ).fit(df, outcome="outcome", unit="unit", time="period", first_treat="first_treat")
-        assert res.used_rc_on_unbalanced_panel is True  # fit succeeds, not rejected
