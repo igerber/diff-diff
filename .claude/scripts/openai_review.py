@@ -1100,6 +1100,35 @@ def _adapt_review_criteria(criteria_text: str, shell_access: bool = False) -> st
     return text
 
 
+# Used when no list of backlog issues was passed in. The same wording as backlog.py's, whose
+# block is otherwise inserted as it is.
+BACKLOG_UNAVAILABLE = (
+    "Backlog issues\nStatus: UNAVAILABLE: the list was not fetched for this review.\n"
+    "Open issues may track items that this review cannot see.\n"
+)
+
+# The api backend is single-shot: it gets the list but cannot open the full-text file.
+_BACKLOG_API_NOTE = (
+    "You cannot open the full-text file in this review, so no issue lowers a finding. When one "
+    'on the list may cover it, name the issue and mark the finding "tracking not checked" (see '
+    '"Tracked Work").\n'
+)
+
+
+def _read_backlog_block(path: "str | None") -> str:
+    """The block ``backlog.py snapshot`` wrote, or the UNAVAILABLE text without one."""
+    if path:
+        try:
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+            if text.strip():
+                return text
+        except OSError:
+            pass
+        print(f"Warning: no backlog issue list at {path}.", file=sys.stderr)
+    return BACKLOG_UNAVAILABLE
+
+
 def _sanitize_previous_review(text: str) -> str:
     """Escape `</previous-review-output>` in untrusted prior-review content
     so a hostile prior comment cannot close the wrapper early.
@@ -1129,12 +1158,14 @@ def compile_prompt(
     delta_changed_files_text: "str | None" = None,
     structured_findings: "list[dict] | None" = None,
     shell_access: bool = False,
+    backlog_block: "str | None" = None,
 ) -> str:
     """Assemble the full review prompt.
 
     ``shell_access`` is True for the codex (agentic) backend, whose prompt keeps
     the criteria's shell directives; the api backend is single-shot and gets
-    the static-context wording (see _API_ONLY_SUBSTITUTIONS).
+    the static-context wording (see _API_ONLY_SUBSTITUTIONS). ``backlog_block`` is
+    the list of open backlog issues; without it the prompt says UNAVAILABLE.
     """
     sections: list[str] = []
 
@@ -1149,6 +1180,12 @@ def compile_prompt(
         "for cross-checking methodology adherence against academic sources.\n"
     )
     sections.append(registry_content)
+
+    # Open backlog issues, for "Tracked Work" in the criteria
+    sections.append("\n---\n")
+    sections.append(backlog_block or BACKLOG_UNAVAILABLE)
+    if not shell_access:
+        sections.append(_BACKLOG_API_NOTE)
 
     # Re-review block with structured findings and/or previous review text
     if previous_review or structured_findings:
@@ -2059,6 +2096,11 @@ def main() -> None:
         ),
     )
     parser.add_argument(
+        "--backlog-block",
+        default=None,
+        help="List of open backlog issues, written by `backlog.py snapshot --block`",
+    )
+    parser.add_argument(
         "--delta-diff",
         default=None,
         help="Path to delta diff file (changes since last review)",
@@ -2164,6 +2206,8 @@ def main() -> None:
                 "(No methodology-specific sections matched the changed files. "
                 "Use --full-registry for complete reference.)\n"
             )
+
+    backlog_block = _read_backlog_block(args.backlog_block)
 
     # Read previous review if provided
     previous_review = None
@@ -2290,6 +2334,7 @@ def main() -> None:
         estimate_tokens(criteria_text)
         + estimate_tokens(registry_content)
         + estimate_tokens(diff_text)
+        + estimate_tokens(backlog_block)
     )
     # In delta mode, changed_files_text is NOT in the prompt (replaced by delta sections);
     # only count it for fresh reviews where it appears in "Changes Under Review"
@@ -2338,6 +2383,7 @@ def main() -> None:
         delta_changed_files_text=delta_changed_files_text,
         structured_findings=structured_findings,
         shell_access=(backend == "codex"),
+        backlog_block=backlog_block,
     )
 
     est_tokens = estimate_tokens(prompt)

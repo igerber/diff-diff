@@ -410,3 +410,7 @@ def test_local_review_compares_with_the_remote_the_pr_goes_to():
     assert 'gh repo view "$(git remote get-url "$base_remote")"' in bash
     assert "gh pr view --json state,baseRefName" in bash
     assert 'comparison_ref="$base_remote/$base_branch"' in bash
+    # In a fork checkout, a bare `gh pr view` can return a PR of the fork itself.
+    lookups = [line for line in bash.splitlines() if "gh pr view" in line]
+    assert len(lookups) == 2
+    assert all('GH_REPO="$base_repo" gh pr view' in line for line in lookups)

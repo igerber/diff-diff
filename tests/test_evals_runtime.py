@@ -335,6 +335,30 @@ def test_case_tag_changes_with_case_content():
     assert r.case_tag(base) == r.case_tag(with_dir)
 
 
+def test_case_tag_covers_the_frozen_issue_list(tmp_path):
+    """The prompt shows titles only, so a changed body must bust the cache through the tag."""
+    from adapters import ci_prompt
+    from adapters.codex_reviewer import CodexReviewer
+    from eval_core.models import STRATUM_HISTORICAL, Case
+
+    r = CodexReviewer(repo_root=str(_REPO), runs_root=str(tmp_path / "runs"), prompt_text="X")
+
+    def case(**fixture):
+        fixture = {"kind": "git_range", "base_sha": "a", "_case_dir": str(tmp_path), **fixture}
+        return Case(id="c", stratum=STRATUM_HISTORICAL, fixture=fixture)
+
+    assert r._backlog_file(case()) == ci_prompt.DEFAULT_BACKLOG_FILE
+    assert r._backlog_file(case(backlog_issues="unavailable")) is None
+    own = case(backlog_issues="issues.json")
+    (tmp_path / "issues.json").write_text('{"issues": []}')
+    before = r.case_tag(own)
+    (tmp_path / "issues.json").write_text('{"issues": [1]}')
+    assert r.case_tag(own) != before
+    (tmp_path / "issues.json").unlink()
+    with pytest.raises(FileNotFoundError):
+        r.case_tag(own)
+
+
 def test_case_tag_reads_patch_bytes_and_fails_loud(tmp_path):
     from adapters.codex_reviewer import CodexReviewer
     from eval_core.models import STRATUM_SYNTHETIC, Case

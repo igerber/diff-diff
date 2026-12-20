@@ -186,6 +186,49 @@ jobs:
             core.setOutput("state", pr.data.state);
             core.setOutput("is_fork", isFork ? "true" : "false");
 
+      # The reviewer accepts an open backlog issue as tracking (pr_review.md, "Tracked
+      # Work"). Codex has no network access, so the list is fetched here. This step runs
+      # before any checkout: the script comes from BASE_SHA through the API, and no file of
+      # the PR is on the machine while this step holds the GitHub token. Its output stays in
+      # /tmp, which Codex can read. A failure leaves the UNAVAILABLE text in place and does
+      # not stop the review.
+      - name: Fetch backlog issues
+        if: steps.pr.outputs.is_fork == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+          PR_TITLE: ${{ steps.pr.outputs.title }}
+          PR_BODY: ${{ steps.pr.outputs.body }}
+          BASE_SHA: ${{ steps.pr.outputs.base_sha }}
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+          {
+            echo "Backlog issues"
+            echo "Status: UNAVAILABLE: the list was not fetched for this review."
+            echo "Open issues may track items that this review cannot see."
+          } > /tmp/backlog_block.md
+          printf '%s\n--\n%s\n--\n' "$PR_TITLE" "$PR_BODY" > /tmp/backlog_closing_text.txt
+          # Issues linked in the PR's sidebar close too. Without the text file the script
+          # says UNAVAILABLE.
+          gh pr view "$PR_NUMBER" --repo "$REPO" --json closingIssuesReferences \
+            --jq '.closingIssuesReferences[] | "Fixes \(.url)"' >> /tmp/backlog_closing_text.txt \
+            || rm -f /tmp/backlog_closing_text.txt
+          if gh api "repos/${REPO}/contents/.claude/scripts/backlog.py?ref=${BASE_SHA}" -H "Accept: application/vnd.github.raw+json" > /tmp/backlog.py; then
+            python3 /tmp/backlog.py snapshot \
+              --repo "$REPO" \
+              --full /tmp/backlog_issues.md \
+              --block /tmp/backlog_block.md \
+              --closing-text /tmp/backlog_closing_text.txt \
+              --pr "$PR_NUMBER" \
+              --head "$HEAD_SHA" \
+              || echo "::warning::The backlog script failed; the review runs without the issue list."
+          else
+            echo "::notice::backlog.py could not be read at the base commit; the review runs without the issue list."
+          fi
+          sed -n '2p' /tmp/backlog_block.md
+
       # Closed/merged PR (e.g. `/ai-review` rerun on a merged PR):
       # use the base-repo mirror of the PR head, which GitHub keeps
       # durably even after the fork is deleted or branches removed.
@@ -264,7 +307,7 @@ jobs:
           # from the PR head intentionally - the prompt instructs the
           # reviewer to recognize PR-added Note/Deviation labels and
           # tracked rows as mitigations, so those must reflect the PR's
-          # edits.)
+          # edits. Backlog issues come from the "Fetch backlog issues" step.)
           git show "${BASE_SHA}":.github/codex/prompts/pr_review.md > "$PROMPT"
 
           # Stage the notebook extractor from BASE_SHA (not the PR head) so a
@@ -345,6 +388,8 @@ jobs:
               echo ""
               echo "---"
             fi
+            echo ""
+            cat /tmp/backlog_block.md
             echo ""
             echo "Changed files:"
             git --no-pager diff --name-status "$BASE_SHA" "$HEAD_SHA"

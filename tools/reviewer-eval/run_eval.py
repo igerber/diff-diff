@@ -556,6 +556,7 @@ REGISTERED_SURFACES = (
     "tools/reviewer-eval",
     "tools/eval_core",
     ".claude/scripts/openai_review.py",
+    ".claude/scripts/backlog.py",
     ".github/codex/prompts/pr_review.md",
     "tools/notebook_md_extract.py",
 )

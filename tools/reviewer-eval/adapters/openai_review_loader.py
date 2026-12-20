@@ -64,4 +64,15 @@ def load_openai_review(repo_root: Optional[str] = None) -> ModuleType:
     return mod
 
 
-__all__ = ["load_openai_review", "find_repo_root", "script_path"]
+def load_backlog(repo_root: Optional[str] = None) -> ModuleType:
+    """Return ``.claude/scripts/backlog.py``, which renders the list of backlog issues in CI."""
+    path = os.path.join(repo_root or find_repo_root(), ".claude", "scripts", "backlog.py")
+    spec = importlib.util.spec_from_file_location("backlog", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot create import spec for {path}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)  # __main__-guarded, no side effects
+    return mod
+
+
+__all__ = ["load_backlog", "load_openai_review", "find_repo_root", "script_path"]

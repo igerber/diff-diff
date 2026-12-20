@@ -174,8 +174,11 @@ In a fork, the PR goes to `upstream` (as in `/submit-pr`), so that is the remote
 ```bash
 if git remote get-url upstream >/dev/null 2>&1; then base_remote=upstream; else base_remote=origin; fi
 
+# Both PR lookups in this step name the repository: in a fork, a bare `gh` can pick the fork's own PR
+base_repo=$(gh repo view "$(git remote get-url "$base_remote")" --json nameWithOwner --jq .nameWithOwner 2>/dev/null || true)
+
 # The branch an open PR targets, otherwise that repository's default branch
-base_branch=$(gh pr view --json state,baseRefName --jq 'select(.state=="OPEN") | .baseRefName' 2>/dev/null || true)
+base_branch=$(GH_REPO="$base_repo" gh pr view --json state,baseRefName --jq 'select(.state=="OPEN") | .baseRefName' 2>/dev/null || true)
 [ -n "$base_branch" ] || base_branch=$(gh repo view "$(git remote get-url "$base_remote")" --json defaultBranchRef --jq '.defaultBranchRef.name' 2>/dev/null || echo "main")
 
 git fetch --quiet "$base_remote" "$base_branch" \
@@ -222,6 +225,25 @@ head_sha="$(cat "$review_dir/head.txt")"
 git diff --unified=5 "${comparison_ref}...${head_sha}" > "$review_dir/diff.patch"
 git diff --name-status "${comparison_ref}...${head_sha}" > "$review_dir/files.txt"
 branch_name=$(git branch --show-current)
+```
+
+Fetch the open backlog issues, which the reviewer accepts as tracking next to `TODO.md` rows. The
+script never fails the review: without a list it writes `UNAVAILABLE`, and the prompt says what that
+means. An issue that this change closes does not track what the change leaves open, so the text with
+closing keywords (`Fixes #12`) goes in too: the branch's commit messages, and the title, body and
+sidebar links of the open PR, if any. If either cannot be read, the missing text file makes the list
+`UNAVAILABLE`. Run this in the same Bash call as the block above; it uses its variables.
+```bash
+review_dir="$(git rev-parse --git-path ai-review)"
+git log --format='%B%n--' "${comparison_ref}..$(cat "$review_dir/head.txt")" > "$review_dir/closing-text.txt" \
+    || rm -f "$review_dir/closing-text.txt"
+GH_REPO="$base_repo" gh pr view --json state,title,body,closingIssuesReferences --jq 'select(.state=="OPEN")
+    | .title, "--", .body, "--", (.closingIssuesReferences[] | "Fixes \(.url)")' \
+    > "$review_dir/pr-text.txt" 2> "$review_dir/pr-error.txt" \
+    || grep -q "no pull requests found" "$review_dir/pr-error.txt" || rm -f "$review_dir/pr-text.txt"
+python3 .claude/scripts/backlog.py snapshot --repo "$base_repo" \
+    --full .claude/reviews/backlog-issues.md --block "$review_dir/backlog-block.md" \
+    --closing-text "$review_dir/closing-text.txt" --closing-text "$review_dir/pr-text.txt"
 ```
 
 If the diff is empty, report:
@@ -330,6 +352,7 @@ python3 .claude/scripts/openai_review.py \
     --registry docs/methodology/REGISTRY.md \
     --diff "$review_dir/diff.patch" \
     --changed-files "$review_dir/files.txt" \
+    --backlog-block "$review_dir/backlog-block.md" \
     --output .claude/reviews/local-review-latest.md \
     --branch-info "$branch_name" \
     --repo-root "$(pwd)" \
@@ -411,7 +434,9 @@ either fixed in this change (caused, worsened, relied on, taught or pinned by it
 ruled non-blocking (input the contract does not guarantee, a small discrepancy that
 needs a constructed input, or pre-existing) and tracked. Findings under the
 "Pre-existing defects" heading keep their severity but start out in the non-blocking
-group. Each is still verified first; one that is confirmed needs its `TODO.md` row.
+group. Each is still verified first; one that is confirmed needs its `TODO.md` row or backlog issue.
+For a finding marked "tracking not checked", look the item up in `TODO.md`, `DEFERRED.md` and the open
+issues labeled `backlog`, and check that this change does not close the issue.
 
 Note: The script handles writing `review-state.json` automatically (finding tracking
 across rounds). The skill does NOT need to write JSON — just pass `--review-state`
@@ -450,10 +475,10 @@ round.** Read them from the review text (the section under its "Pre-existing def
 heading, however that heading is written). For each one, verify it first, as for any
 P0/P1 finding:
 - It does not reproduce: close it with the evidence in this round's summary. No
-  `TODO.md` row.
+  row or issue.
 - It is confirmed and the change does not cause, worsen or rely on it: confirm that its
-  `TODO.md` row exists, or add the row when there is none (Priority `High` for a wrong
-  result, or a supported fit that fails, on ordinary data).
+  `TODO.md` row or backlog issue exists, or add the row when there is none (Priority
+  `High` for a wrong result, or a supported fit that fails, on ordinary data).
 - It is confirmed and the change does cause, worsen or rely on it: it is a main finding
   whatever heading it sits under, and is fixed in this change.
 
@@ -463,7 +488,7 @@ submits: a later review may not repeat the finding.
 **Before any option that submits** (the clean-review menu included), list every P0/P1
 finding in `review-state.json`, from every round and whatever its status, and state the
 ruling for each: fixed in this change (say which change fixed it), non-blocking and
-tracked (name the `TODO.md` row), or did not reproduce (the evidence). A finding with
+tracked (name the `TODO.md` row or the issue), or did not reproduce (the evidence). A finding with
 no ruling yet gets one now. Do not offer submission while a P0/P1 finding lacks a
 ruling or a fix it requires is not in.
 
@@ -621,8 +646,8 @@ runs `--force-fresh` or when a rebase invalidates the tracked commit.
 - **Data transmission**: In non-dry-run mode:
   - **api backend**: this skill transmits the unified diff, changed-file
     metadata, full source file contents (in standard/deep mode), import-context
-    files (in deep mode), selected methodology registry text, and prior review
-    context (if present) to OpenAI via the Responses API.
+    files (in deep mode), selected methodology registry text, the titles of open
+    backlog issues, and prior review context (if present) to OpenAI via the Responses API.
   - **codex backend**: the compiled prompt (criteria + diff + previous review)
     is piped to `codex exec`'s stdin, and Codex itself reads additional repo
     files agentically (read-only sandbox) and talks to OpenAI iteratively. A

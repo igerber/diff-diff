@@ -49,6 +49,10 @@
           "properties": {
             "previous_review": {"type": "string"}
           }
+        },
+        "backlog_issues": {
+          "description": "Frozen list of open backlog issues: a file in the case directory, shaped like corpus/backlog_issues.json, or 'unavailable' for a failed fetch. Default: corpus/backlog_issues.json.",
+          "type": "string"
         }
       },
       "allOf": [
