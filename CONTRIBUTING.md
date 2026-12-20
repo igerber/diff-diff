@@ -241,9 +241,11 @@ repair a notebook, delete its entries; never add one.
 8. **Warnings.** No unqualified `warnings.filterwarnings("ignore")` or
    `simplefilter("ignore")`. A warning that appears in committed output is
    either removed by fixing the call or explained in the next markdown cell.
-   Two narrow exceptions: a scoped `warnings.catch_warnings()` with `category=`
-   and `message=` for documented platform noise, and a category-qualified
-   filter with a comment for a third-party framework's deprecation noise.
+   Three narrow exceptions: a scoped `warnings.catch_warnings()` with `category=`
+   and `message=` for documented platform noise, a category-qualified
+   filter with a comment for a third-party framework's deprecation noise, and a
+   filter with `category=` and `message=` that hides repeats of a library
+   reminder the notebook has already explained.
 9. **Closing.** "Summary" (three to five bullets), "When to use it and when not
    to", "Next steps" linking other tutorials, and references. Business-track
    notebooks also keep their stakeholder-summary section.

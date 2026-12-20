@@ -171,7 +171,7 @@ step remains permanently deferred under survey designs (Phase 4.5
 C0); the workflow surfaces this in `report.qug=None` plus the
 `_QUG_DEFERRED_SUFFIX` substring on `report.verdict`. Tutorial 22
 (`docs/tutorials/22_had_survey_design.ipynb`) walks the workflow
-end-to-end on a BRFSS-shape state-rollout panel.
+end-to-end on a simulated stratified sample of counties.
 
 Remaining HAD survey-path deferrals (separate follow-up PRs):
 `lonely_psu='adjust'` + singleton strata (the shared generator now

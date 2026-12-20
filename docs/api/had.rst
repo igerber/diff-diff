@@ -18,10 +18,15 @@ Unit Remains Untreated" (arXiv:2405.04465v6), which:
    is testable via pre-trends). The shipped result classes expose
    ``target_parameter == "WAS"`` versus ``"WAS_d_lower"`` so callers can
    key on the resolved estimand.
-2. **Estimates the target via local-linear regression at the dose support
-   boundary**, with three concrete fit paths: ``continuous_at_zero`` for
-   Design 1', and ``continuous_near_d_lower`` or ``mass_point`` for
-   Design 1 (auto-detected from the dose distribution).
+2. **Estimates the mean outcome change at the lowest dose, then the average
+   slope above it.** The continuous paths (``continuous_at_zero`` for
+   Design 1', ``continuous_near_d_lower`` for Design 1) get that baseline as
+   the intercept of a local-linear regression at the boundary of the dose
+   support. The ``mass_point`` path (Design 1) uses the units at the lowest
+   dose. The estimate is the mean outcome change minus the baseline, divided by
+   the mean of ``dose - d_lower`` over all units (survey-weighted when a design
+   is given). ``d_lower`` is the lowest dose for Design 1 and 0 for Design 1'.
+   The path is auto-detected from the dose distribution.
 3. **Provides bias-corrected confidence intervals** ported from the
    ``nprobust`` machinery for the continuous-dose paths, and a
    structural-residual 2SLS sandwich for the mass-point path.
@@ -46,7 +51,7 @@ Unit Remains Untreated" (arXiv:2405.04465v6), which:
    - **Unweighted** - continuous paths use the CCT-2014 robust SE
      from the in-house ``lprobust`` port; the mass-point path uses a
      structural-residual 2SLS sandwich. No cross-horizon covariance.
-   - **``survey_design=SurveyDesign(weights="col", ...)``** (the sole
+   - ``survey_design=SurveyDesign(weights="col", ...)`` (the sole
      weighting entry; accepts strata / PSU / FPC) - both paths compose
      Binder (1983) Taylor-series linearization with ``df_survey`` threaded
      into ``safe_inference``. Yields ``variance_formula="survey_binder_tsl"``
@@ -78,12 +83,15 @@ Unit Remains Untreated" (arXiv:2405.04465v6), which:
    for weighted clustering pass
    ``survey_design=SurveyDesign(weights='<weight_col>', psu='<cluster_col>')``
    (which takes the survey Binder-TSL branch, not the bare-cluster branch).
-   Joint cross-horizon analytical covariance is not computed.
+   Joint cross-horizon analytical covariance is not computed. With a few hundred
+   units on the continuous designs, the band is too narrow: a 95% band covered
+   all horizons in 80% to 86% of simulated panels with 250 units, and in 92% to
+   93% with 1,000 units.
 
-   **Mass-point ``vcov_type="classical"`` deviation.** The mass-point
+   **Mass-point** ``vcov_type="classical"`` **deviation.** The mass-point
    ``survey_design=SurveyDesign(...)`` paths (static and event-study)
    reject ``vcov_type="classical"`` with
-   ``NotImplementedError`` **when ``cluster=`` is not set** (a ``cluster=``
+   ``NotImplementedError`` **when** ``cluster=`` **is not set** (a ``cluster=``
    fit computes the CR1 sandwich regardless of ``vcov_type``, so no
    classical/HC1 mismatch arises). The per-unit 2SLS influence function returned
    by the mass-point fit is HC1-scaled so that
@@ -94,7 +102,7 @@ Unit Remains Untreated" (arXiv:2405.04465v6), which:
    explicitly (the constructor default ``vcov_type="classical"``
    triggers the guard).
 
-   **``cluster=`` + ``survey_design=`` deviation.** On both designs,
+   ``cluster=`` **+** ``survey_design=`` **deviation.** On both designs,
    ``cluster=`` + ``survey_design=SurveyDesign(...)`` (static and
    event-study) is rejected outright regardless of ``vcov_type``: the
    survey path composes Binder-TSL variance, which would silently
@@ -107,11 +115,44 @@ Unit Remains Untreated" (arXiv:2405.04465v6), which:
    per-unit influence function and normalizes by the CR1 analytical SE
    (variance families reconciled via the ``√(G/(G-1))`` CR1 scalar).
 
+.. note::
+
+   **When the standard error can be wrong (continuous designs).** The
+   continuous paths measure noise by comparing each unit with the units whose
+   doses are closest (nearest-neighbour residuals, the default of the R package
+   ``nprobust``). Two situations break this.
+
+   *A steep dose effect and few units: intervals too wide.* Units with slightly
+   different doses then differ mainly because of the effect, and that difference
+   is counted as noise. The typical sign is a post-treatment standard error many
+   times the placebo ones, although noisier post-treatment outcomes look the
+   same. As a rough sensitivity check, subtract ``result.att * dose`` from the
+   post-treatment outcome and refit. A large fall in the standard error suggests
+   that the slope was inflating it. It is not proof, because the refit also
+   selects new bandwidths, and a small fall does not rule the problem out. Do not
+   report the refit's standard error as a corrected one.
+
+   *Similar doses within clusters: intervals too narrow.* If units in the same
+   region or PSU have similar doses, their closest neighbours are each other.
+   Whatever the cluster shares cancels out, and the standard error can be far too
+   small. **Neither** ``cluster=`` **nor** ``survey_design=`` **corrects this**,
+   and either can make it worse. As a screen, count how often a unit's three
+   closest units by dose belong to its own cluster, for all units and for those
+   with the lowest doses, and compare that with chance (`Tutorial 22
+   <../tutorials/22_had_survey_design.ipynb>`__ has the code). If it is clearly
+   higher, do not rely on the intervals. A share near chance does not prove that
+   they are sound, and neither does a dose spread within clusters that matches the
+   overall spread. Coverage was close to nominal in simulation when doses were
+   drawn independently of the clusters, so ask first how the doses were set.
+
+   The *HeterogeneousAdoptionDiD* section of the
+   :doc:`Methodology Registry </methodology/REGISTRY>` gives the simulations. The
+   mass-point path does not use these residuals.
+
 .. tip::
 
-   For an end-to-end walkthrough of the survey-aware HAD workflow on a
-   BRFSS-shape stratified household-survey panel - including the
-   ``SurveyDesign(strata=...)`` path through the Stute pretest family - see
+   For an end-to-end walkthrough with sampling weights, strata, PSUs and a finite
+   population correction, including the pre-test workflow, see
    `Tutorial 22: Survey-Weighted HAD
    <../tutorials/22_had_survey_design.ipynb>`_.
 

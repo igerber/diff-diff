@@ -1135,7 +1135,7 @@ def _handle_continuous(results: Any):
                 "at some positive dose level - a universal rollout where "
                 "treatment varies in intensity, not status - use "
                 "HeterogeneousAdoptionDiD instead. HAD identifies a Weighted "
-                "Average Slope (WAS) at the dose support boundary by leveraging "
+                "Average Slope (WAS) relative to the lowest dose by leveraging "
                 "dose variation across units. HAD's contract is panel-shape "
                 "dependent - and fit() selects the mode from it: the overall (single-period WAS) estimator is two-period "
                 "only and hard-rejects multi-period panels at fit time; "
@@ -1427,8 +1427,9 @@ def _handle_had(results: Any):
             baker_step=4,
             label="Confirm WAS is the target estimand (vs ATT(d) for ContinuousDiD)",
             why=(
-                "HAD targets WAS (Weighted Average Slope) at the dose "
-                "support boundary. If you specifically want per-dose "
+                "HAD targets WAS (Weighted Average Slope) relative to the "
+                "lowest dose (relative to zero when design is "
+                "'continuous_at_zero'). If you specifically want per-dose "
                 "ATT(d) / ACRT(d) dose-response curves AND your panel "
                 "has never-treated controls (units with dose == 0 "
                 "throughout, encoded as either first_treat == 0 or "
@@ -1454,7 +1455,7 @@ def _handle_had(results: Any):
                 "directly."
             ),
             code=(
-                "# HAD reports WAS at the dose support boundary.\n"
+                "# HAD reports WAS relative to the lowest dose.\n"
                 "# If you instead want per-dose ATT(d)/ACRT(d) dose-response\n"
                 "# curves AND the panel has never-treated controls:\n"
                 "from diff_diff import ContinuousDiD\n"
@@ -1617,8 +1618,9 @@ def _handle_had_event_study(results: Any):
             baker_step=4,
             label="Confirm WAS is the target estimand (vs ATT(d) for ContinuousDiD)",
             why=(
-                "HAD targets per-event-time WAS at the dose support "
-                "boundary. If you instead want per-dose ATT(d) / ACRT(d) "
+                "HAD targets WAS (Weighted Average Slope) relative to the "
+                "lowest dose (relative to zero when design is "
+                "'continuous_at_zero'), at each event time. If you instead want per-dose ATT(d) / ACRT(d) "
                 "dose-response curves AND your panel has never-treated "
                 "controls (units with dose == 0 throughout, encoded as "
                 "either first_treat == 0 or first_treat == inf; "
@@ -1648,7 +1650,7 @@ def _handle_had_event_study(results: Any):
                 "ContinuousDiD fit, do NOT reuse the HAD-shaped panel."
             ),
             code=(
-                "# HAD reports per-event-time WAS at the dose boundary.\n"
+                "# HAD reports WAS relative to the lowest dose, per event time.\n"
                 "# For per-dose ATT(d)/ACRT(d) curves, use ContinuousDiD -\n"
                 "# fit() always computes them (post-fit aggregate('event_study')\n"
                 "# gives the binarized event-study of att_glob instead, which\n"

@@ -902,7 +902,7 @@ es = results.aggregate('event_study')
 
 ### HeterogeneousAdoptionDiD
 
-HeterogeneousAdoption DiD estimator (de Chaisemartin, Ciccia, D'Haultfœuille & Knau 2026). Targets a Weighted Average Slope (WAS) at the dose support boundary on **Heterogeneous Adoption Designs** — designs where treatment varies in dose intensity across units. Comparison comes from dose variation across units. The estimator does NOT require dropping never-treated units: a small share of never-treated units is fully compatible (paper edge case — Garrett et al. 2020 retained 12 untreated counties out of 2,954), and on staggered event-study panels never-treated units are explicitly retained as the untreated-group comparison (paper Appendix B.2). Uses a bias-corrected local-linear estimator at the dose support boundary on continuous-dose designs (Design 1' / Design 1) and a 2SLS Wald-IV estimator on the mass-point design.
+HeterogeneousAdoption DiD estimator (de Chaisemartin, Ciccia, D'Haultfœuille & Knau 2026). Targets a Weighted Average Slope (WAS) relative to the lowest dose on **Heterogeneous Adoption Designs** — designs where treatment varies in dose intensity across units. Comparison comes from dose variation across units. The estimator does NOT require dropping never-treated units: a small share of never-treated units is fully compatible (paper edge case — Garrett et al. 2020 retained 12 untreated counties out of 2,954), and on staggered event-study panels never-treated units are explicitly retained as the untreated-group comparison (paper Appendix B.2). On continuous-dose designs (Design 1' / Design 1) a bias-corrected local-linear regression estimates the mean outcome change at the lowest dose, and WAS is the mean outcome change minus that intercept, divided by the mean of `dose - d_lower` over all units (survey-weighted under a survey design; `d_lower` is 0 on `continuous_at_zero` and the lowest dose otherwise); the mass-point design uses a 2SLS Wald-IV estimator. Limitation on the continuous-dose designs: when units in the same cluster have similar doses, the SE can be far too small, and neither `cluster=` nor `survey_design=SurveyDesign(psu=...)` corrects it - rely on the intervals only when doses were set independently of the clusters. As a screen, check how often a unit's three nearest doses (especially among the lowest doses) come from its own cluster, against chance; a low share is not proof, and neither is a within-cluster dose spread close to the overall one.
 
 ```python
 HeterogeneousAdoptionDiD(
@@ -3325,7 +3325,7 @@ DIFF_DIFF_BACKEND=rust pytest     # Force Rust (fail if unavailable)
 | Very few treated units, exact small-sample inference (valid down to one treated unit) | `LWDiD` |
 | Interactive fixed effects / factor confounding | `TROP` |
 | Continuous treatment intensity, per-dose ATT(d) / ACRT(d) (needs zero-dose controls, or `control_group="lowest_dose"` for Remark 3.1 when P(D=0)=0) | `ContinuousDiD` |
-| Continuous treatment intensity, WAS at dose support boundary (compatible with universal rollout or small never-treated share) | `HeterogeneousAdoptionDiD` |
+| Continuous treatment intensity, WAS relative to the lowest dose (compatible with universal rollout or small never-treated share) | `HeterogeneousAdoptionDiD` |
 | Two-criterion treatment, simultaneous (2x2x2 DDD) | `TripleDifference` |
 | Two-criterion treatment, staggered timing + eligibility | `TripleDifference` with `first_treat=` |
 | Nonlinear outcome (binary/count) with staggered timing | `WooldridgeDiD` |

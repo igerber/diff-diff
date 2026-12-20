@@ -688,10 +688,17 @@ sources:
         type: user_guide
       - path: docs/tutorials/21_had_pretest_workflow.ipynb
         type: tutorial
-        note: "Drift-locks `HAD(design=\"auto\")` resolution to `continuous_at_zero` on T21's panel via `tests/test_t21_had_pretest_workflow_drift.py::test_had_design_auto_lands_on_continuous_at_zero`; changes to `_detect_design()` heuristic should re-validate T21"
+        note: "Drift-locks `HAD(design=\"auto\")` resolution to `continuous_at_zero` on T21's panel via `tests/test_t21_had_pretest_workflow_drift.py::test_estimate_and_design`; changes to `_detect_design()` heuristic should re-validate T21"
       - path: docs/tutorials/22_had_survey_design.ipynb
         type: tutorial
-        note: "Survey-aware HAD walkthrough; drift-locked at `tests/test_t22_had_survey_design_drift.py`. Drift-locks `HAD(design=\"auto\")` resolution to `continuous_near_d_lower` on T22's panel and the `survey_design=` path's SE/CI behavior."
+        note: "Survey-aware HAD walkthrough; drift-locked at `tests/test_t22_had_survey_design_drift.py`. Drift-locks `HAD(design=\"auto\")` resolution to `continuous_near_d_lower` on T22's panel the weights-change-the-answer comparison, and the SE and df of each design element. States the clustered-dose SE limitation - remove that passage when the SE is fixed."
+      - path: diff_diff/guides/llms-autonomous.txt
+        type: user_guide
+        note: "States the clustered-dose SE limitation - remove when the SE is fixed"
+      - path: docs/choosing_estimator.rst
+        section: "Standard error methods (HeterogeneousAdoptionDiD row)"
+        type: user_guide
+        note: "States the clustered-dose SE limitation - remove when the SE is fixed"
       - path: docs/migration-4.0.md
         type: user_guide
 
@@ -715,7 +722,7 @@ sources:
         note: "Composite pre-test workflow walkthrough; drift-locked at tests/test_t21_had_pretest_workflow_drift.py"
       - path: docs/tutorials/22_had_survey_design.ipynb
         type: tutorial
-        note: "Survey-aware pretest workflow walkthrough (overall + event-study under SurveyDesign(strata=...)); drift-locks `_QUG_DEFERRED_SUFFIX`, the event-study summary QUG-skip note, and joint pretrends/homogeneity horizon labels under stratified-clustered Stute bootstrap (PR #432). Drift-locked at tests/test_t22_had_survey_design_drift.py"
+        note: "Survey-aware pretest workflow walkthrough (event-study battery under SurveyDesign(strata=...)); drift-locks `_QUG_DEFERRED_SUFFIX`, the event-study summary QUG-skip note, and joint pretrends/homogeneity horizon labels under the stratified Stute bootstrap. Drift-locked at tests/test_t22_had_survey_design_drift.py"
       - path: docs/migration-4.0.md
         type: user_guide
       - path: docs/index.rst
