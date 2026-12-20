@@ -206,18 +206,33 @@ def render_unavailable(reason: str) -> str:
 # --------------------------------------------------------------------------- #
 
 
-def _write(path: str, text: str) -> None:
+def write_text(path: str, text: str, root: str = "") -> None:
+    """Write a new file at ``path``, below ``root``.
+
+    A relative ``path`` lies in a checkout, whose content the reviewed change decides. So none of
+    its folders may be a symlink, and whatever is at ``path`` is removed, not written through.
+    """
     folder = os.path.dirname(path)
-    if folder:
-        os.makedirs(folder, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as handle:
+    if not os.path.isabs(path):
+        parent = folder
+        while parent:
+            if os.path.islink(os.path.join(root, parent)):
+                raise SnapshotError(f"{parent} is a symlink")
+            parent = os.path.dirname(parent)
+    target = os.path.join(root, path)
+    os.makedirs(os.path.join(root, folder) or ".", exist_ok=True)
+    if os.path.lexists(target):
+        os.remove(target)
+    with open(target, "x", encoding="utf-8") as handle:
         handle.write(text)
 
 
 def cmd_snapshot(args: argparse.Namespace) -> int:
     # A list from an earlier run must not survive an interrupted one.
-    _write(args.block, render_unavailable("the fetch did not finish"))
+    unfinished = render_unavailable("the fetch did not finish")
+    write_text(args.block, unfinished)
     try:
+        write_text(args.full, unfinished)
         issues = fetch_issues(args.repo)
         texts = []
         for path in args.closing_text:
@@ -228,11 +243,11 @@ def cmd_snapshot(args: argparse.Namespace) -> int:
         closed = closing_numbers("\n".join(texts), args.repo)
         now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         block, full = render(issues, closed, now, args.full)
+        write_text(args.full, full)
     except Exception as exc:  # noqa: BLE001 - the review runs without the list, and says so
         reason = str(exc) if isinstance(exc, SnapshotError) else f"{type(exc).__name__}: {exc}"
-        block = full = render_unavailable(reason)
-    _write(args.full, full)
-    _write(args.block, block)
+        block = render_unavailable(reason)
+    write_text(args.block, block)
     print(block.splitlines()[1])
     return 0
 

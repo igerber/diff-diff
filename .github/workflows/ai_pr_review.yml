@@ -255,8 +255,6 @@ jobs:
           HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
         run: |
           set -euo pipefail
-          # Never read a file of this name that the PR brought along.
-          rm -rf .github/codex/backlog_issues.md
           {
             echo "Backlog issues"
             echo "Status: UNAVAILABLE: the list was not fetched for this review."

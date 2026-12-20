@@ -263,6 +263,36 @@ def test_unreadable_commits_give_unavailable(mod, github, tmp_path):
     assert "UNAVAILABLE" in block
 
 
+def test_symlinks_in_the_checkout_are_not_followed(mod, github, tmp_path, monkeypatch):
+    """A change under review can put a symlink where the full text goes."""
+    outside, checkout = tmp_path / "outside", tmp_path / "checkout"
+    (checkout / ".github").mkdir(parents=True)
+    outside.mkdir()
+    kept = outside / "issues.md"
+    kept.write_text("keep")
+    block = tmp_path / "block.md"
+    argv = ["snapshot", "--repo", REPO, "--block", str(block), "--full", ".github/codex/issues.md"]
+    monkeypatch.chdir(checkout)
+
+    # A symlinked folder: nothing is written through it and the list is unavailable.
+    folder = checkout / ".github" / "codex"
+    folder.symlink_to(outside, target_is_directory=True)
+    assert mod.main(argv) == 0
+    assert "UNAVAILABLE: .github/codex is a symlink" in block.read_text()
+    assert kept.read_text() == "keep" and len(list(outside.iterdir())) == 1
+    with pytest.raises(mod.SnapshotError):
+        mod.write_text(".github/codex/issues.md", "new", root=str(checkout))
+
+    # A symlink at the file itself is replaced by a file.
+    folder.unlink()
+    folder.mkdir()
+    (folder / "issues.md").symlink_to(kept)
+    assert mod.main(argv) == 0
+    assert "Status: OK" in block.read_text()
+    assert not (folder / "issues.md").is_symlink()
+    assert kept.read_text() == "keep"
+
+
 @pytest.mark.parametrize("repo", ["", "diff-diff", "a/b/c", "a/b?x=1"])
 def test_bad_repository_name_calls_nothing(mod, github, tmp_path, repo):
     block, _full = _snapshot(mod, tmp_path, repo=repo)

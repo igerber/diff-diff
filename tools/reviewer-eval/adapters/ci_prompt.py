@@ -347,12 +347,7 @@ def build_backlog_block(
         block, full = backlog.render(
             frozen["issues"], closed, frozen["fetched"], BACKLOG_FULL_RELPATH
         )
-    path = os.path.join(worktree_dir, BACKLOG_FULL_RELPATH)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    if os.path.lexists(path):  # never write to or through a file of the case, as in CI
-        os.remove(path)
-    with open(path, "w", encoding="utf-8") as fh:
-        fh.write(full)
+    backlog.write_text(BACKLOG_FULL_RELPATH, full, root=worktree_dir)
     return block
 
 

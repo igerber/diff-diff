@@ -2566,8 +2566,8 @@ class TestBacklogIssuesInCI:
         assert text.count("github.token") == 1 and "GH_TOKEN: ${{ github.token }}" in fetch
         # UNAVAILABLE is in place before the script runs, so a crash cannot look like "no issues".
         assert fetch.index("Status: UNAVAILABLE") < fetch.index("python3 /tmp/backlog.py")
-        # A file of that name from the PR is removed first.
-        assert fetch.index("rm -rf .github/codex/backlog_issues.md") < fetch.index("python3 /tmp/")
+        # Relative, so the script refuses symlinked folders and replaces a file from the PR.
+        assert "--full .github/codex/backlog_issues.md" in fetch
         assert "cat /tmp/backlog_block.md" in build
         # Issues linked in the sidebar count as closed; a failed lookup removes the text file.
         assert "closingIssuesReferences" in fetch
