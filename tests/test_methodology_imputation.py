@@ -274,7 +274,7 @@ class TestB2024Theorem3Variance:
         assert not any("sparse LSMR" in str(w.message) for w in caught)
 
         def dense(matrix):
-            inverse = np.linalg.pinv(matrix.toarray())
+            inverse = np.linalg.pinv(matrix.toarray(), rcond=1e-12)
             return lambda rhs: inverse @ rhs
 
         monkeypatch.setattr("diff_diff.imputation_aggregation.sparse_factorized", dense)
@@ -789,7 +789,7 @@ class TestB2024AppendixA9LeaveOneOut:
         X = pd.get_dummies(data[["unit", "time"]].astype(str)).to_numpy(float)
         y, unit = data["outcome"].to_numpy(), data["unit"].to_numpy()
         treated = ((data["first_treat"] > 0) & (data["time"] == 3)).to_numpy()
-        pinv = np.linalg.pinv(X[~treated])
+        pinv = np.linalg.pinv(X[~treated], rcond=1e-12)
         resid = y - X @ (pinv @ y[~treated])
         effects = resid[treated].copy()
         resid[treated] -= effects[::-1] if leave_one_out else effects.mean()

@@ -432,7 +432,7 @@ class TestGardner2022Section33GMMVariance:
         assert not any("sparse LSMR" in str(w.message) for w in caught)
 
         def dense(matrix):
-            inverse = np.linalg.pinv(matrix.toarray())
+            inverse = np.linalg.pinv(matrix.toarray(), rcond=1e-12)
             return lambda rhs: inverse @ rhs
 
         monkeypatch.setattr("diff_diff.two_stage_aggregation.sparse_factorized", dense)

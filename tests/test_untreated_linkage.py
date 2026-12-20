@@ -149,7 +149,7 @@ class TestUnlinkedCells:
         # of ImputationDiD is unaffected but counts them in its SE's n and G.
         if cls is TwoStageDiD:
             np.testing.assert_allclose(
-                got.loc[-2, ["att", "se"]] * 2, want.loc[-2, ["att", "se"]], rtol=1e-8
+                got.loc[[-2], ["att", "se"]] * 2, want.loc[[-2], ["att", "se"]], rtol=1e-8
             )
         else:
             np.testing.assert_allclose(got.loc[-2, "att"], want.loc[-2, "att"], rtol=1e-8)
@@ -164,7 +164,7 @@ class TestUnlinkedCells:
         assert (treated & linked).sum() == 60 and treated.sum() == 150
         dummies = pd.get_dummies(df[["unit", "time"]].astype(str), dtype=float)
         design = np.column_stack([dummies.to_numpy(), df["x"]])
-        theta = np.linalg.pinv(design[~treated]) @ df["y"][~treated]
+        theta = np.linalg.pinv(design[~treated], rcond=1e-12) @ df["y"][~treated]
         effect = (df["y"] - design @ theta)[treated & linked]
         np.testing.assert_allclose(res.att, effect.mean(), rtol=1e-8)
 
