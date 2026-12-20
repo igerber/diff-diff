@@ -49,7 +49,8 @@
 
 ### Changed
 - **`rank_deficient_action="silent"` in `TwoStageDiD`** now also silences the second-stage
-  warnings about observations, horizons or cohorts that are not identified.
+  warnings about observations that cannot be imputed and about event times or cohorts
+  left with none. The Proposition 5 warning (no never-treated units) still shows.
 - **Fewer "falling back to sparse LSMR" warnings** in `ImputationDiD` and `TwoStageDiD`: a
   unit or period effect that the untreated observations do not identify no longer triggers
   the fallback. Standard errors on those panels agree with the previous ones to about 1e-10.

@@ -805,6 +805,33 @@ def test_multiplier_bootstrap(cls):
         assert estimated.any() and got.loc[estimated, "se"].notna().all()
 
 
+@pytest.mark.parametrize("n_bootstrap", [0, 199])
+def test_an_unlinked_cohort_does_not_change_a_light_one(n_bootstrap):
+    """Cohort 3 has effects 9 and 11 and almost no weight. Cohort 5 is unlinked, so
+    its column, and that of event time 2, are empty in the second stage."""
+    units = [(3, (2, 3), 1e-17, 9.0), (3, (2, 3), 1e-17, 11.0)]
+    units += [(4, (2, 3, 5), 1.0, 1.0), (4, (2, 3, 5), 1.0, 2.0), (5, (1, 7), 1.0, 5.0)]
+    units += [(0, range(2, 8), 1.0, 0.0)] * 3
+    rows = [
+        (i, t, g, effect * (g > 0 and t >= g), w)
+        for i, (g, periods, w, effect) in enumerate(units)
+        for t in periods
+    ]
+    df = pd.DataFrame(rows, columns=[*COLUMNS, "w"])
+    design = SurveyDesign(weights="w")
+    res, _ = fit(TwoStageDiD, df, None, design, n_bootstrap=n_bootstrap, seed=1)
+    # Untreated outcomes are all 0, so cohort 3's weight cancels out of its row.
+    ref, _ = fit(TwoStageDiD, df.assign(w=1.0), None, design, n_bootstrap=n_bootstrap, seed=1)
+    for kind, light, unlinked in (("group", 3, 5), ("event_study", 0, 2)):
+        row = table(res, kind).loc[light, INFERENCE].astype(float)
+        np.testing.assert_allclose(row["att"], 10.0)
+        if not n_bootstrap:
+            np.testing.assert_allclose(row["se"], np.sqrt(0.5))
+        want = table(ref, kind).loc[light, INFERENCE].astype(float)
+        np.testing.assert_allclose(row, want, rtol=1e-8)
+        assert_nan_row(table(res, kind).loc[unlinked])
+
+
 @pytest.mark.parametrize("late_controls", [True, False], ids=["unlinked", "no late controls"])
 def test_leads_are_bootstrapped_without_an_overall_att(late_controls):
     """Every treated effect is NaN, but the lead at -2 rests on periods 1 and 2

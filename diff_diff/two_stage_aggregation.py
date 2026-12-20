@@ -1418,6 +1418,11 @@ class _TwoStageAggregationMixin:
         else:
             XtWX2 = X_2.T @ X_2
             XtWy2 = X_2.T @ y_tilde_s2
+        # A column with no observations (an event time or cohort whose effects are
+        # all NaN) is left out: it would make the matrix singular, and lstsq then
+        # also drops a column whose weights are tiny next to the others'.
+        used = np.diag(XtWX2) > 0
+        X_2, XtWX2, XtWy2 = X_2[:, used], XtWX2[np.ix_(used, used)], XtWy2[used]
         try:
             delta_2 = np.linalg.solve(XtWX2, XtWy2)
         except np.linalg.LinAlgError:
