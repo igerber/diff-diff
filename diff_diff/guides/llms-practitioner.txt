@@ -189,8 +189,8 @@ see REGISTRY HeterogeneousAdoptionDiD edge cases):
 |        or first_treat == inf (ContinuousDiD normalizes inf -> 0).
 |        No never-treated units present -> ContinuousDiD's
 |        identification fails.
-|-- Target estimand is Weighted Average Slope (WAS) at the dose
-|        support boundary (you want a single scalar slope from dose
+|-- Target estimand is Weighted Average Slope (WAS) relative to the
+|        lowest dose (you want a single scalar slope from dose
 |        variation across units): HeterogeneousAdoptionDiD (HAD).
 |        HAD works under universal rollout (every unit treated at
 |        some positive dose) AND under panels that include a small
@@ -207,7 +207,7 @@ see REGISTRY HeterogeneousAdoptionDiD edge cases):
 |        ChaisemartinDHaultfoeuille if full multi-cohort staggered
 |        support under continuous treatment is required. For the
 |        survey-weighted HAD workflow on a stratified-PSU design
-|        (BRFSS / CPS / NHANES shape), see Tutorial 22:
+|        (weights, strata, PSUs, FPC), see Tutorial 22:
 |        docs/tutorials/22_had_survey_design.ipynb.
 |
 Is the outcome a binary ABSORBING event (spell ended: job found, churned,

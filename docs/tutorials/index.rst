@@ -56,8 +56,8 @@ Practitioner walkthroughs built around marketing and policy scenarios.
       :link: 22_had_survey_design
       :link-type: doc
 
-      Heterogeneous-adoption DiD on a BRFSS-shape survey rollout with design
-      weights.
+      Estimate a population effect from a stratified sample when the effect
+      differs across strata.
 
    .. grid-item-card:: Spillover DiD (TVA)
       :link: 23_spillover_tva
