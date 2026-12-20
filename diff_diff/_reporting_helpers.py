@@ -765,7 +765,9 @@ def describe_target_parameter(results: Any) -> Dict[str, Any]:
                 "(``D: 0 -> 1``), leavers (``D: 1 -> 0``), and stable-"
                 "control cells that share the same treatment state across "
                 "adjacent periods; ``DID_M`` averages these per-period "
-                "contrasts."
+                "contrasts. It covers every switch, not only each group's "
+                "first, and assumes past treatment has no lasting effect. "
+                "A period whose switchers have no control counts as zero."
             )
         elif l_max == 1:
             # DID_1 — single-horizon per-group estimand.
@@ -777,14 +779,16 @@ def describe_target_parameter(results: Any) -> Dict[str, Any]:
             definition_core = (
                 "The per-group dynamic ATT at event horizon ``l = 1`` "
                 "post-switch (Equation 3 of the dCDH dynamic companion "
-                "paper). The estimator contrasts joiners and stable "
-                "controls conditioning on baseline treatment ``D_{g,1}``; "
-                "the aggregate averages across cohorts with treated-share "
-                "weights. This is the per-group ``DID_{g,1}`` building "
-                "block averaged, NOT the per-period ``DID_M`` (the two can "
-                "differ by O(1%) on mixed-direction panels - see the "
-                "Methodology Registry note comparing ``DID_1`` and ``DID_M``, "
-                "ChaisemartinDHaultfoeuille section)."
+                "paper). It averages ``DID_{g,1}`` over first switches in "
+                "both directions, with the sign of downward switches "
+                "reversed. Each switching group is compared with groups that "
+                "have the same first-period treatment ``D_{g,1}`` and have "
+                "not switched yet; switchers without such a group are left "
+                "out. This is not the per-period ``DID_M``, which averages "
+                "every switch and uses other controls: the two can cover "
+                "different switches and differ widely, even when each group "
+                "switches once (see the Methodology Registry note comparing "
+                "``DID_1`` and ``DID_M``, ChaisemartinDHaultfoeuille section)."
             )
         else:
             # L_max >= 2: cost-benefit delta aggregate.

@@ -2297,11 +2297,10 @@ def generate_reversible_did_data(
     reversible-treatment data; intended for the
     :class:`~diff_diff.ChaisemartinDHaultfoeuille` (dCDH) estimator.
 
-    Seven patterns are supported. Four of them are guaranteed to keep every
-    group as a "single-switch" group (each group switches treatment status
-    at most once), so the dCDH ``drop_larger_lower=True`` filter is a no-op.
-    The other three deliberately produce multi-switch groups for stress-
-    testing the drop logic.
+    Seven patterns are supported. In four of them every group is a
+    "single-switch" group (it switches treatment status at most once). The
+    other three produce multi-switch groups. Treatment is binary in all of
+    them, so the dCDH ``drop_larger_lower`` filter never removes anything.
 
     Parameters
     ----------
@@ -2325,18 +2324,18 @@ def generate_reversible_did_data(
         - ``"random"`` (often multi-switch): each ``(g, t >= 1)`` flips
           treatment from the previous period with probability ``p_switch``.
           Initial state drawn from ``Bernoulli(initial_treat_frac)``. With
-          ``n_periods >= 4`` and ``p_switch > 0``, many groups will switch
-          more than once and will be dropped under
-          ``drop_larger_lower=True``. Useful for stress-testing the drop
-          filter.
+          ``n_periods >= 4`` and ``p_switch > 0``, many groups switch
+          more than once; the dCDH estimator uses them all.
         - ``"cycles"`` (always multi-switch): deterministic on/off cycles of
           length ``cycle_length``. Half the groups start in the "0" phase
           and half in the "1" phase, so the panel always contains both
           joiner and leaver transitions. Every group is multi-switch when
-          ``n_periods > 2 * cycle_length``.
+          ``n_periods > 2 * cycle_length``. See Notes: the dCDH estimator
+          has no controls on this pattern.
         - ``"marketing"`` (always multi-switch): seasonal "2 on, 1 off"
           pattern starting in the on phase, identical across groups. Mimics
-          a marketing campaign with periodic breaks.
+          a marketing campaign with periodic breaks. See Notes: the dCDH
+          estimator has no controls on this pattern.
     p_switch : float, default=0.2
         Per-period flip probability. Only used when ``pattern="random"``.
     initial_treat_frac : float, default=0.3
@@ -2384,30 +2383,19 @@ def generate_reversible_did_data(
 
     Notes
     -----
-    The default pattern is ``"single_switch"`` so the generator's happy path
-    produces data that the dCDH estimator can use directly without dropping
-    groups. The ``"random"``, ``"cycles"``, and ``"marketing"`` patterns are
-    primarily for stress-testing the ``drop_larger_lower=True`` filter and
-    will produce data where many or all groups are filtered out before
-    estimation.
+    In the default ``"single_switch"`` pattern, groups switch at different
+    times, so switchers have controls that have not switched yet, and the
+    dCDH estimator can use the data directly. The same holds for
+    ``"random"``.
 
-    The default ``pattern="single_switch"`` is **A5-safe by construction**:
-    every group has at most one transition, so no group can be a "crosser"
-    that switches in and back out. The dCDH estimator's
-    ``drop_larger_lower=True`` filter (matching R ``DIDmultiplegtDYN``) is
-    a no-op on this pattern. Other patterns (``random``, ``cycles``,
-    ``marketing``) ARE allowed to violate A5 and are useful primarily for
-    stress-testing the multi-switch drop filter — passing them through the
-    estimator with ``drop_larger_lower=True`` should drop a non-zero count
-    of crosser groups, which is the intended check. The cohort-recentered
-    variance formula in Web Appendix Section 3.7.3 of the dynamic
-    companion paper is derived under A5, which is why the drop filter is
-    on by default.
+    In ``"cycles"`` and ``"marketing"``, all groups with the same
+    first-period treatment switch in the same periods. No group is left to
+    compare a switcher with, so the dCDH estimator has no usable estimate
+    on these patterns. Add groups that never switch to use them.
 
     Examples
     --------
-    Default single-switch panel (mix of joiners and leavers, all groups
-    survive ``drop_larger_lower=True``):
+    Default single-switch panel (mix of joiners and leavers):
 
     >>> data = generate_reversible_did_data(n_groups=20, n_periods=6, seed=42)
     >>> sorted(data.columns.tolist())

@@ -9,9 +9,9 @@ estimator is the most general library estimator for non-absorbing
 treatment under stronger assumptions; see their ``non_absorbing`` parameters).
 The default fit (``L_max=None``) computes the contemporaneous-switch
 ``DID_M`` of the AER 2020 paper; ``L_max >= 1`` computes the dynamic
-``DID_l`` estimands of the companion paper. ``DID_M`` uses period-based
-stable controls, so it can differ from the dynamic ``DID_1`` on
-mixed-direction panels.
+``DID_l`` estimands of the companion paper. ``DID_M`` averages over every
+switch and assumes past treatment has no lasting effect, so it can differ
+from the dynamic ``DID_1``.
 
 References
 ----------
@@ -236,9 +236,17 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
     ``L_max`` is set, the dynamic ``DID_l`` estimands) plus the joiners-
     only / leavers-only views, the single-lag placebo ``DID_M^pl``, and
     optionally the TWFE decomposition diagnostic (per-cell weights,
-    fraction negative, ``sigma_fe``). ``DID_M`` uses period-based stable
-    controls, so it can differ from the dynamic ``DID_1`` on
-    mixed-direction panels.
+    fraction negative, ``sigma_fe``).
+
+    ``DID_M`` averages over every switch in the panel and compares each
+    with groups whose treatment stays the same between the two periods, so
+    it assumes past treatment has no lasting effect. Switches in a period
+    without such controls count as zero (with a warning), which pulls
+    ``DID_M`` toward zero, away from the average over the other switches.
+    ``L_max >= 1`` avoids both: ``DID_l`` follows each group from its first
+    switch and compares it with groups that have the same first-period
+    treatment and have not switched yet, and leaves out switchers that have
+    no such control.
 
     Notes
     -----
@@ -246,8 +254,10 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
     or a survey design, Theorem 1 of the dynamic companion paper
     (Assumptions 3, 4 and 8-10, with the number of switchers at the horizon
     growing) gives an analytical confidence interval whose coverage is
-    asymptotically at least nominal, and asymptotically exact with iid
-    groups. Intervals from the covariate, trend and survey extensions rest
+    asymptotically at least nominal. It is exact only if, given the
+    treatment paths, all groups of a variance cohort also have the same
+    expected score, which groups on different paths need not have.
+    Intervals from the covariate, trend and survey extensions rest
     on other assumptions or another variance and are not covered by that
     statement. The ``DID_M`` interval applies the dynamic paper's plug-in
     variance at the first horizon, a library extension: the 2020 paper's
@@ -257,11 +267,12 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
     the methodology registry. None of this covers the ``L_max >= 2``
     headline ``delta`` described below.
 
-    With ``drop_larger_lower=True`` (the default), groups whose
-    treatment changes more than once are dropped before estimation, so a
-    binary ``0 -> 1 -> 0`` group is removed. This differs from R
-    ``DIDmultiplegtDYN``, whose default keeps such groups. The number of
-    dropped groups is exposed via ``n_groups_dropped_crossers``.
+    With ``drop_larger_lower=True`` (the default, as in R
+    ``DIDmultiplegtDYN``), a group's periods are dropped from the point
+    where its treatment has been both above and below its first-period
+    value. Its earlier periods stay in the sample, and binary on-off groups
+    are never affected. ``n_groups_dropped_crossers`` counts the groups
+    that lost periods.
 
     **Inference by mode.** With ``n_bootstrap=0`` (the default), the
     ``p_value`` / ``conf_int`` fields (and the joiners/leavers analogues)
@@ -383,8 +394,9 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
         sample** passed by the user (the same input the standalone
         :func:`twowayfeweights` function uses) — NOT the post-filter
         estimation sample described by ``att`` and
-        ``units``. When ``fit()`` drops groups via the ragged-panel
-        or ``drop_larger_lower`` filters, ``results.twfe_*`` and
+        ``units``. When ``fit()`` drops groups (interior period gaps, or
+        a covariate adjustment that cannot be estimated for their
+        first-period treatment), ``results.twfe_*`` and
         ``results.att`` describe different samples and a
         ``UserWarning`` is emitted; see REGISTRY.md
         ``ChaisemartinDHaultfoeuille`` ``Note (TWFE diagnostic
@@ -430,10 +442,11 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
     n_cohorts : int
         Distinct cohorts ``(D_{g,1}, F_g, S_g)`` after filtering.
     n_groups_dropped_crossers : int
-        Number of groups dropped because their treatment changes more
-        than once (R ``DIDmultiplegtDYN``'s default keeps binary
-        ``0 -> 1 -> 0`` groups instead). ``0`` when
-        ``drop_larger_lower=False`` or no crossers exist.
+        Number of groups that lost at least one period to
+        ``drop_larger_lower``: their treatment had been both above and
+        below its first-period value. The groups stay in the sample with
+        their earlier periods. ``0`` when ``drop_larger_lower=False``, and
+        always for binary treatment.
     n_groups_dropped_singleton_baseline : int
         Number of groups whose baseline ``D_{g,1}`` is unique in the
         post-drop panel (footnote 15 of the dynamic paper). They are
@@ -565,9 +578,10 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
         "conf_int", "n_obs"}``. Populated when (``by_path`` is a
         positive int OR ``paths_of_interest`` is set) AND
         ``trends_linear=True`` AND ``L_max >= 1``; ``None`` otherwise. Mirrors the global ``linear_trends_effects``
-        cumulation: SE on the cumulated layer is the conservative
-        upper bound (sum of per-horizon component SEs from
-        ``path_effects[path]["horizons"][l]["se"]``, NaN-consistent).
+        cumulation: SE on the cumulated layer is the sum of the
+        per-horizon component SEs from
+        ``path_effects[path]["horizons"][l]["se"]`` (NaN-consistent; can be
+        too small when later horizons cover fewer switchers).
         Built AFTER bootstrap propagation so the cumulated SE / t / p
         / CI are derived from the FINAL post-bootstrap per-horizon
         SEs when ``n_bootstrap > 0``. Surfaced as ``cumulated_effect``
@@ -734,8 +748,7 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
     # or `trends_linear=False`); `{}` is impossible (the field follows
     # `path_effects` so a populated `path_effects` plus `trends_linear`
     # always populates this). SE on the cumulated layer is the
-    # conservative upper bound (sum of per-horizon component SEs,
-    # NaN-consistent), matching the global `linear_trends_effects`
+    # sum of the per-horizon component SEs (NaN-consistent), matching the global `linear_trends_effects`
     # convention.
     path_cumulated_event_study: Optional[Dict[Tuple[int, ...], Dict[int, Dict[str, Any]]]] = field(
         default=None, repr=False
@@ -1049,7 +1062,8 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
             lines.extend(
                 [
                     "Group filter / metadata counts:",
-                    f"{'  Multi-switch (dropped):':<42} " f"{self.n_groups_dropped_crossers:>10}",
+                    f"{'  Filtered by drop_larger_lower:':<42} "
+                    f"{self.n_groups_dropped_crossers:>10}",
                     f"{'  Singleton baseline (variance only):':<42} "
                     f"{self.n_groups_dropped_singleton_baseline:>10}",
                     f"{'  Never-switching (reported, not dropped):':<42} "
@@ -2030,8 +2044,9 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
         elif level == "design2":
             if self.design2_effects is None:
                 raise ValueError(
-                    "Design-2 effects not available. Pass "
-                    "design2=True with drop_larger_lower=False to fit()."
+                    "Design-2 effects not available. Pass design2=True to "
+                    "fit(); None is also the result when no group has "
+                    "exactly two treatment changes, up then down."
                 )
             return pd.DataFrame([self.design2_effects])
 
@@ -2043,8 +2058,8 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
                 raise ValueError(
                     "Path effects not available. Pass by_path=k "
                     "(positive int) or paths_of_interest=[(...), ...] "
-                    "to ChaisemartinDHaultfoeuille(drop_larger_lower=False, "
-                    "by_path=k) (or paths_of_interest=...) and L_max >= 1 "
+                    "to ChaisemartinDHaultfoeuille(by_path=k) "
+                    "(or paths_of_interest=...) and L_max >= 1 "
                     "to fit()."
                 )
             if not self.path_effects:
