@@ -2243,12 +2243,12 @@ where weights ŵ_{g,e} = n_{g,e} / Σ_g n_{g,e} (sample share of cohort g at eve
   to implicit per-observation PSUs: the TSL SE and `df_survey` move - this IS the
   off-switch on the survey lane), and is REJECTED with `vcov_type="hc2_bm"` (the
   Bell-McCaffrey DOF helper is cluster-only; the one-way port is a `TODO.md` row). The
-  pairs bootstrap ACCEPTS it as a no-op: it resamples units on every lane regardless
-  of `cluster` (the explicit-`hc2` precedent). Metadata (4.0): `SunAbrahamResults`
+  pairs bootstrap ACCEPTS it as a no-op: without a named cluster it resamples units
+  (the explicit-`hc2` precedent). Metadata (4.0): `SunAbrahamResults`
   gains `n_clusters` (appended field) and `cluster_name` names the cluster ids the
   analytical regression received (`"unit"` on the default, the explicit column, the
-  Conley product-kernel column); both None on unclustered, survey and pairs-bootstrap
-  fits. `summary()` renders the variance-family label on every analytical non-survey
+  Conley product-kernel column); both None on unclustered, survey and default bootstrap
+  fits (a bootstrap that resamples named clusters reports them). `summary()` renders the variance-family label on every analytical non-survey
   fit (previously Conley only).
   - `"classical"`: homoskedastic OLS standard errors. Auto-cluster is
     dropped (one-way only). Routes through the full-dummy saturated
@@ -2322,7 +2322,7 @@ where weights ŵ_{g,e} = n_{g,e} / Σ_g n_{g,e} (sample share of cohort g at eve
 - **Note (to_dataframe schema, 4.0, [M-093] item 8b):** `to_dataframe(level='event_study')` (the default level) returns `build_event_study_surface(self).to_dataframe()` - the unified `EVENT_STUDY_SCHEMA` frame: the omitted reference period (`reference_period`: `e = -1 - anticipation`, or the one fallback period every cohort shares when no cohort is observed there - see the per-cohort reference Note) appears as a synthesized `is_reference` row with `att = 0` and NaN inference/`n`; estimated rows carry `n` = the contributing-cohort count (`n_kind='groups'`). The 3.x bespoke `relative_period`/`effect` frame is gone. `'cohort'` is unchanged.
 - **Note (per-cohort reference period):** the saturated regression omits `e = -1 - anticipation` for every cohort that can be normalized there: the cohort is OBSERVED at that relative period and a never-treated unit is observed at that calendar period. A cohort for which that fails (a gap at `g - 1 - anticipation`, a grid on which that period never occurs, or no never-treated observation at that calendar period) is normalized instead at its latest observed pre-treatment relative period (`e < -anticipation`, i.e. `t < g - anticipation`) whose calendar period has a never-treated observation - or, when none has one, at its first candidate (`e = -1 - anticipation` if observed, else the latest observed pre-treatment period) - and `fit()` warns naming the cohort and its reference. A reference at a period with no comparison rows would not tie the cohort to the controls and would leave its whole cell block unidentified. `e = -1 - anticipation` itself is never an estimated relative period: a cohort normalized elsewhere that has rows there contributes them as further untreated rows. "Observed" means a row with positive weight (every row on an unweighted fit). Before this rule the single omitted category left such a cohort's dummies summing to its cohort indicator, which the unit fixed effects absorb, so QR dropped an arbitrary column of that cohort - possibly a post-treatment one - and the cohort's effects were measured against it. `SunAbrahamResults.reference_event_times` records the distinct bases: one entry on an ordinary panel; more than one when cohorts end up with different references, in which case the pooled event-study rows mix normalization bases and `compute_pretrends_power` refuses the fit (the hypothesized violation is defined relative to ONE reference), which `DiagnosticReport` reports as an error status on its `pretrends_power` section. `reference_period` is `e = -1 - anticipation`, except when every cohort shares one fallback reference (a biennial grid: no cohort is observed at `e = -1`, all are normalized at `-2`), where it is that shared period so the event-study anchor row sits at the true base. The rule follows WooldridgeDiD's latest-SUPPORTED-pre-period reference, with support defined here as a never-treated observation at that calendar period; anything the chosen references leave unidentified is handled by the identification guard below.
 - **Note (cohorts with no pre-treatment observation - library identification limit):** a cohort with no observation before `g - anticipation` (treated at the first panel period, first observed after treatment, or observed only inside the anticipation window) has no untreated period to be measured against, so none of its effects are identified. `fit()` warns naming the cohort and EXCLUDES its observations; every reported quantity (point estimates, SEs, `groups`, unit and observation counts, bootstrap draws) is that of a fit on the data without it. Without covariates the exclusion does not move the other cohorts' estimates; with covariates it can, because the excluded rows no longer inform the covariate coefficients. If no treated cohort is left, `fit()` raises `ValueError`. Under `survey_design=` the exclusion would be naive subsetting rather than domain estimation, so `fit()` raises `NotImplementedError` instead (tracked in `TODO.md`).
-- **Note (identification guard):** a cohort-by-period coefficient is reported, pooled and resampled only if the observed rows identify it. Identification is decided exactly from the observation pattern, before the solve, with no numerical tolerance: (1) every row that carries no cell dummy - a never-treated row, or a treated row at its cohort's reference - ties its unit to its calendar period; (2) the units that share a cell are tied to one another; (3) a cell `(g, e)` is identified iff its units end up in the same connected set as its calendar period `g + e`. This is the null space of `[cell dummies, unit dummies, period dummies]` read off a graph: a null vector assigns a constant to each connected set and gives each cell the difference between its period's and its units' constants. The two usual causes of an unidentified cell are a calendar period with no never-treated observation and a cohort whose units are observed at disjoint sets of periods. A minimal set of unidentified cells (a spanning forest of the graph they form) gets no design column, so the cell block is full rank given the fixed effects whatever the solver and the demeaning tolerance; every unidentified cell is then reported as NaN (effect, SE and covariance), with ONE warning naming the cells. `rank_deficient_action="error"` raises instead; `"silent"` suppresses the warning. That setting governs the full-sample fit only: a bootstrap draw or a replicate never raises for this reason (the pairs bootstrap's exception fallback would substitute the original estimate and shrink the SE), it returns NaN for what it cannot identify. When every candidate cell is unidentified there is no design left to solve and each cell is still reported as NaN. Consequences: a pooled event-study row that contains an unidentified cell is NaN, and so is the overall ATT when a post-treatment row is; `event_study_vcov` is NaN on those rows and columns and keeps its covariance block for the others; a bootstrap draw is analysed the same way and is dropped (and counted) for the rows it cannot identify; under replicate weights the variance is computed over the entries the full sample identifies. A cell with zero total weight is not observed: it gets no column and no pooling weight, instead of a NaN coefficient pooled at weight zero. Collinearity that involves covariates is outside this analysis and stays with the solver's rank detection. This differs from WooldridgeDiD, which refuses a cohort whose units split into disconnected support groups.
+- **Note (identification guard):** a cohort-by-period coefficient is reported, pooled and resampled only if the observed rows identify it. Identification is decided exactly from the observation pattern, before the solve, with no numerical tolerance: (1) every row that carries no cell dummy - a never-treated row, or a treated row at its cohort's reference - ties its unit to its calendar period; (2) the units that share a cell are tied to one another; (3) a cell `(g, e)` is identified iff its units end up in the same connected set as its calendar period `g + e`. This is the null space of `[cell dummies, unit dummies, period dummies]` read off a graph: a null vector assigns a constant to each connected set and gives each cell the difference between its period's and its units' constants. The two usual causes of an unidentified cell are a calendar period with no never-treated observation and a cohort whose units are observed at disjoint sets of periods. A minimal set of unidentified cells (a spanning forest of the graph they form) gets no design column, so the cell block is full rank given the fixed effects whatever the solver and the demeaning tolerance; every unidentified cell is then reported as NaN (effect, SE and covariance), with ONE warning naming the cells. `rank_deficient_action="error"` raises instead; `"silent"` suppresses the warning. That setting governs the full-sample fit only: a bootstrap draw or a replicate never raises for this reason (that would drop the whole draw), it returns NaN for what it cannot identify. When every candidate cell is unidentified there is no design left to solve and each cell is still reported as NaN. Consequences: a pooled event-study row that contains an unidentified cell is NaN, and so is the overall ATT when a post-treatment row is; `event_study_vcov` is NaN on those rows and columns and keeps its covariance block for the others; a bootstrap draw is analysed the same way and is dropped (and counted) for the rows it cannot identify; under replicate weights the variance is computed over the entries the full sample identifies. A cell with zero total weight is not observed: it gets no column and no pooling weight, instead of a NaN coefficient pooled at weight zero. Collinearity that involves covariates is outside this analysis and stays with the solver's rank detection. This differs from WooldridgeDiD, which refuses a cohort whose units split into disconnected support groups.
 - **Deviation from R:** `fixest::sunab` (0.14.2) handles neither case. On a panel in which one cohort has a gap at `e = -1` it removes one of that cohort's interaction columns by collinearity (`time::3:cohort::5` on the regression-test panel: a post-treatment cell) and reports an overall ATT of 1.847 where the fallback-reference fit gives 3.021 (true value 3.05). On a panel containing a cohort with no pre-treatment observation it builds no interaction for that cohort and keeps all but one of its observations in the estimation sample, so the cohort acts as part of the comparison group (ATT 2.140). With the cohort's rows removed by hand `sunab` returns 2.74379 (SE 0.15997), which the exclusion reproduces to 1e-14; the fallback-reference fit matches `feols` with explicit cohort-by-period dummies (the same cells omitted) to 1e-12 in the coefficients and their clustered SEs.
 - **HC1 finite-sample correction (K_reference convergence, 3.9):** SA's
   clustered CR1 factor counts the absorbed unit + time FE via the
@@ -2353,6 +2353,59 @@ where weights ŵ_{g,e} = n_{g,e} / Σ_g n_{g,e} (sample share of cohort g at eve
   machinery computes the design-aware SE on the within-transform path.
 - Delta method for aggregated coefficients
 - Optional: Pairs bootstrap for robustness
+- **Note (bootstrap resampling unit):** `SunAbraham(cluster="c", n_bootstrap=...)` draws
+  whole clusters of `c`, with replacement and in label order: as many as the sample has,
+  with all their rows, every copy of a unit being a unit of its own. This covers plain
+  and weights-only survey fits. Without a named cluster, with `cluster=False` or with the
+  unit column it draws units. Stratified or FPC designs without a PSU take the named
+  cluster as the PSU of the Rao-Wu bootstrap; a design with its own `psu=` resamples
+  that instead.
+  Where the named clusters are resampled, a unit with rows in more than one of them
+  raises `ValueError`, and an estimate (an event time or the overall ATT) that cannot be
+  computed without one of the clusters has NaN inference, with a warning: the draws do not
+  show how that side of the comparison varies between clusters. It is found from the
+  draws: where every draw with an estimate for some cohort at that event time holds the
+  same cluster, the cluster is left out once, and the pooled estimate must survive. A
+  cohort that leaves with the cluster does not count: the pooled estimate then rests on
+  the other cohorts. Examples: one treated
+  and 20 comparison clusters (SE 0.26 against a true spread of 1.26); a single cluster
+  that adopted early enough to reach an event time (SE 0.33 against 1.57); a single
+  comparison cluster observed in the reference period. In the second example the overall
+  ATT keeps its inference: it can be computed without that cluster (SE 0.55 against 0.50;
+  1 early, 9 late and 20 never-treated clusters, 60 panels). Clusters are the PSUs that
+  the survey design resolves, so labels that repeat across strata are separate. A PSU that the
+  design keeps in every draw (a fully enumerated stratum, or a single-PSU stratum under
+  `lonely_psu="remove"` or `"certainty"`) withholds nothing, as with an explicit `psu=`.
+  Other fits with an explicit `psu=` and the bootstrap over units are not checked, also
+  when `cluster` names the unit column (`TODO.md`). With `cluster` set to the cohort column, `0` and `inf` are one cluster:
+  both mean never treated.
+  Simulated with no effect, 5 units per cluster, shocks shared by cluster and period, and
+  99 draws, the bootstrap SE equals the analytical clustered SE on average (0.235 and
+  0.236 with 40 + 80 clusters; drawing units gave 0.136). With few clusters the bootstrap
+  finds effects that are not there more often than the analytical fit: 9% against 6%
+  with 10 + 20 clusters and 11% against 8% with 4 + 12, at a nominal 5% (216 panels each).
+- **Note (draws without an estimate):** a draw whose refit fails, or that has no treated
+  or no never-treated observation with a positive weight, is missing, and so is an event
+  time absent from a draw (the overall ATT of that draw is kept: it weights event times by
+  their treated observations). Missing draws are dropped with a warning, and inference is
+  NaN when fewer than half remain. This holds for the pairs and the Rao-Wu bootstrap. They
+  are never replaced by the original estimate, which would shrink the SE. A cell that the
+  rows of a draw cannot separate from a covariate is missing as well, unless the full
+  sample leaves that covariate out too: a fit without the covariate would estimate a
+  different effect. Draws in which a covariate is collinear with other covariates or the
+  fixed effects only are kept, whatever `rank_deficient_action` is: that setting governs
+  the full sample. A covariate tied to the treatment by less than
+  about one part in a million can still pass as rounding. A draw treats a covariate as
+  absorbed by the fixed effects when less than 1e-13 of it is left. The limit is lower
+  than in the full sample (1e-10), so that draws rarely lose a covariate that the full
+  sample keeps. It can still happen, without a warning, when the covariate hardly varies
+  in the draw for its level: the draw then estimates the effect without it. Subtracting a
+  constant from such a covariate avoids this.
+- **Note (precision of the fixed-effect removal):** a fit with covariates repeats the
+  iterative within transformation on columns scaled to size 1, to 1e-12 (fits without
+  covariates stop at 1e-8, in the units of each column). Otherwise, on unbalanced panels,
+  the error left by the iteration can hide that a covariate is collinear with the
+  treatment, or move the effect when it nearly is, depending on the covariate's units.
 
 *Edge cases:*
 - Single cohort: reduces to standard event study
@@ -2412,7 +2465,7 @@ where weights ŵ_{g,e} = n_{g,e} / Σ_g n_{g,e} (sample share of cohort g at eve
 - [x] R comparison: ATT matches within machine precision (<1e-11)
 - [x] R comparison: SE matches within 0.3% (well within 1% threshold)
 - [x] R comparison: Event study effects match perfectly (correlation 1.0)
-- [x] Survey design support (Phase 3): weighted within-transform, survey weights in LinearRegression with TSL vcov; bootstrap+survey supported (Phase 6) via Rao-Wu rescaled bootstrap. Replicate weights supported via estimator-level refit (see Replicate Weight Variance section); replicate+bootstrap rejected.
+- [x] Survey design support (Phase 3): weighted within-transform, survey weights in LinearRegression with TSL vcov; bootstrap+survey supported (Phase 6) via Rao-Wu rescaled bootstrap (strata, PSU or FPC) or the pairs bootstrap (weights only). With an FPC the Rao-Wu standard errors are currently too large, more so the higher the sampling fraction (`TODO.md`). Replicate weights supported via estimator-level refit (see Replicate Weight Variance section); replicate+bootstrap rejected.
 
 - **Note:** `anticipation` is validated at construction (non-negative integer; `bool` rejected) via the shared `utils.validate_anticipation`, and re-checked on the fit path (direct-mutation defense) — see the family-wide adoption note (ledger row [M-144]) in the TripleDifference staggered-mode section.
 ---
@@ -8773,7 +8826,11 @@ multipliers in a refit-in-loop wild residual bootstrap (see the HAD Stute calibr
   Without FPC: `m_h = n_h - 1`. With FPC: `m_h = max(1, round((1 - f_h) * (n_h - 1)))`.
   Rescaled weight: `w*_i = w_i * (n_h / m_h) * r_hi` where `r_hi` = count of PSU *i* drawn.
 - **Note:** FPC enters through the resample size `m_h`, not as a post-hoc scaling factor.
+  The weights lack the adjustment that belongs to this choice, so the standard error is
+  currently too large, more so the higher `f_h` (`TODO.md`).
   When `f_h >= 1` (census stratum), observations keep original weights (zero variance).
+  The exception is a single-PSU stratum pooled under `lonely_psu="adjust"`: FPC is
+  skipped there (see the `lonely_psu` Note below).
 - **Note:** SyntheticDiD joins this list via a **hybrid** pairs-bootstrap +
   Rao-Wu rescaling (PR #352). Unlike SunAbraham / TROP, which use standalone
   Rao-Wu (resample PSUs within strata and rescale weights), SDID first

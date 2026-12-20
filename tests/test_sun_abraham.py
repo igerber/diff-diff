@@ -12,6 +12,7 @@ from scipy import stats
 
 from diff_diff.results_base import EVENT_STUDY_SCHEMA
 from diff_diff.sun_abraham import SunAbraham, SunAbrahamResults
+from tests.conftest import assert_nan_inference
 
 
 def generate_staggered_data(
@@ -2666,9 +2667,9 @@ class TestSunAbrahamIdentificationGuard:
     def test_resampling_never_substitutes_the_original_estimate(self):
         # `rank_deficient_action` governs the FULL-SAMPLE fit. A draw that
         # cannot identify a cell must come back NaN and be dropped under every
-        # setting; raising inside the draw would hand it to the bootstrap's
-        # exception fallback, which substitutes the original estimate and
-        # shrinks the SE (0.0751 instead of 0.0959 on this panel).
+        # setting. A draw that raises would be dropped whole; before 2026-12 it
+        # was replaced by the original estimate, which shrank the SE (0.0751
+        # instead of 0.0959 on this panel).
         d = _ident_panel(noise=0.5)
         keeper = d.loc[d["g"] == 5, "unit"].min()
         data = d[~((d["g"] == 5) & (d["time"] < 5) & (d["unit"] != keeper))]
@@ -2680,7 +2681,7 @@ class TestSunAbrahamIdentificationGuard:
                     data, **_ID_KW
                 )
             texts = [str(w.message) for w in caught]
-            assert not any("Using original estimate" in t for t in texts), action
+            assert not any("Bootstrap iteration" in t for t in texts), action
             assert any("non-finite bootstrap samples" in t for t in texts), action
             ses[action] = (res.se, tuple(v["se"] for v in res.event_study_effects.values()))
         assert ses["warn"] == ses["silent"] == ses["error"]
@@ -2997,3 +2998,891 @@ class TestSunAbrahamBootstrapRowPositions:
         data.loc[data["unit"] == 4, "g"] = -1
         res, _ = _fit_id(data, est={"n_bootstrap": 40, "seed": 3})
         assert np.isfinite(res.se) and res.se > 0
+
+
+_CL_KW = dict(outcome="y", unit="unit", time="t", first_treat="g")
+
+
+def _cluster_panel(clusters, per_cluster=5, seed=0, shock=1.0):
+    """``clusters`` maps cohort to its number of clusters; errors shared in a cluster."""
+    rng = np.random.default_rng(seed)
+    cohort = np.repeat(list(clusters), list(clusters.values()))
+    g = np.repeat(cohort, per_cluster)
+    cluster = np.repeat(np.arange(cohort.size), per_cluster)
+    y = rng.normal(size=(g.size, 1)) + rng.normal(size=(g.size, 8))
+    y = y + shock * rng.normal(size=(cohort.size, 8))[cluster]
+    return pd.DataFrame(
+        {
+            "unit": np.repeat(np.arange(g.size), 8),
+            "cluster": np.repeat(cluster, 8),
+            "t": np.tile(np.arange(1, 9), g.size),
+            "g": np.repeat(g, 8),
+            "w": np.repeat(1.0 + np.arange(g.size) % 3 * 0.5, 8),
+            "y": y.ravel(),
+        }
+    )
+
+
+def _cluster_fit(data, survey_design=None, covariates=None, **est):
+    """The fit and the text of its warnings."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        res = SunAbraham(**est).fit(
+            data, **_CL_KW, covariates=covariates, survey_design=survey_design
+        )
+    return res, [str(w.message) for w in caught]
+
+
+def _inference(res):
+    rows = [res.event_study_effects[e] for e in sorted(res.event_study_effects)]
+    cells = [(r["effect"], r["se"], r["p_value"], *r["conf_int"]) for r in rows]
+    return np.array([(res.att, res.se, res.p_value, *res.conf_int), *cells], dtype=float)
+
+
+def _all_nan(res):
+    rows = [vars(res), *res.event_study_effects.values()]
+    for row in rows:
+        assert_nan_inference({k: row[k] for k in ("se", "t_stat", "p_value", "conf_int")})
+    assert np.isfinite(res.att)
+
+
+class TestClusterBootstrap:
+    """The pairs bootstrap resamples the clusters that ``cluster`` names."""
+
+    @pytest.mark.parametrize("design", ["plain", "weights", "psu"])
+    def test_se_matches_the_analytical_clustered_se(self, design, ci_params):
+        from diff_diff.survey import SurveyDesign
+
+        data = _cluster_panel({5: 20, 0: 40}, seed=3)
+        survey = {
+            "plain": None,
+            "weights": SurveyDesign(weights="w"),
+            "psu": SurveyDesign(weights="w", psu="cluster"),
+        }[design]
+        cluster = None if design == "psu" else "cluster"
+        n_boot = ci_params.bootstrap(199, min_n=199)
+        exact, _ = _cluster_fit(data, survey, cluster=cluster)
+        boot, _ = _cluster_fit(data, survey, cluster=cluster, n_bootstrap=n_boot, seed=1)
+        assert boot.att == pytest.approx(exact.att, rel=1e-10)
+        assert boot.se == pytest.approx(exact.se, rel=0.25)  # drawing units: 40% less
+
+    def test_a_draw_holds_whole_clusters(self, monkeypatch):
+        # Clusters of 2, 3, 4 and 5 units; the draw takes 0, 0, 3, 2 in label order.
+        sizes = {"b": 2, "a": 3, "d": 4, "c": 5}
+        data = pd.concat(
+            [
+                pd.DataFrame(
+                    {
+                        "unit": f"{name}{i}",
+                        "cluster": name,
+                        "t": np.arange(1, 9),
+                        "g": 5 if name in "ab" else 0,
+                        "w": 1.0 + i + 10 * k,
+                    }
+                )
+                for k, (name, size) in enumerate(sizes.items())
+                for i in range(size)
+            ],
+            ignore_index=True,
+        )
+        data["y"] = np.random.default_rng(0).normal(size=len(data))
+        frames = []
+        original = SunAbraham._fit_saturated_regression
+
+        def spy(self, df, *args, **kwargs):
+            frames.append((df.assign(unit=df[args[1]]), kwargs["survey_weights"]))
+            return original(self, df, *args, **kwargs)
+
+        class FixedDraw:
+            def choice(self, n, size, replace):
+                assert n == 4 and size == 4 and replace
+                return np.array([0, 0, 3, 2])
+
+        from diff_diff.survey import SurveyDesign
+
+        monkeypatch.setattr(SunAbraham, "_fit_saturated_regression", spy)
+        monkeypatch.setattr(np.random, "default_rng", lambda seed=None: FixedDraw())
+        _cluster_fit(data, SurveyDesign(weights="w"), cluster="cluster", n_bootstrap=2)
+        (full, _), (draw, weights) = frames[:2]  # then the other draw and the check
+        expected = [full[full["cluster"] == name] for name in ("a", "a", "d", "c")]
+        for column in ("cluster", "t", "g", "y"):
+            assert draw[column].tolist() == pd.concat(expected)[column].tolist()
+        np.testing.assert_array_equal(weights, draw["w"])
+        # 3 + 3 + 4 + 5 separate units, each with its own eight periods
+        assert draw["unit"].nunique() == 15
+        assert (draw.groupby("unit")["t"].nunique() == 8).all()
+        assert (draw.groupby("unit")["y"].size() == 8).all()
+
+    def test_unit_draws_are_unchanged(self):
+        data = _cluster_panel({4: 4, 6: 4, 0: 8}, per_cluster=3, seed=2)
+        runs = [
+            _cluster_fit(data, cluster=c, n_bootstrap=60, seed=3)[0] for c in (None, False, "unit")
+        ]
+        np.testing.assert_array_equal(_inference(runs[0]), _inference(runs[1]))
+        np.testing.assert_array_equal(_inference(runs[0]), _inference(runs[2]))
+        # From the code before clusters were resampled.
+        assert runs[0].se == pytest.approx(0.31534382372697384, rel=1e-10)
+
+    def test_labels_and_row_order_do_not_matter(self):
+        data = _cluster_panel({4: 6, 6: 6, 0: 12}, per_cluster=3, seed=4)
+        est = dict(n_bootstrap=60, seed=5)
+        base = _inference(_cluster_fit(data, cluster="cluster", **est)[0])
+        assert (base[:, 1] > 0.01).all()
+        shuffled = data.sample(frac=1, random_state=0)
+        text = data.assign(cluster=data["cluster"].map("c{:03d}".format))
+        blank = data.rename(columns={"cluster": ""})
+        for frame, name in ((shuffled, "cluster"), (text, "cluster"), (blank, "")):
+            other = _inference(_cluster_fit(frame, cluster=name, **est)[0])
+            np.testing.assert_allclose(other, base, rtol=1e-8, atol=1e-12)
+
+    @pytest.mark.parametrize("column", ["g", "w"])
+    def test_the_cluster_column_may_have_another_role(self, column):
+        from diff_diff.survey import SurveyDesign
+
+        cohorts = {4: 3, 5: 3, 6: 3, 0: 6}
+        data = _cluster_panel(cohorts, seed=6)
+        if column == "w":
+            data["w"] = 1.0 + data["cluster"] / 100
+        survey = SurveyDesign(weights="w")
+        est = dict(n_bootstrap=60, seed=7)
+        same, _ = _cluster_fit(data, survey, cluster=column, **est)
+        copied, _ = _cluster_fit(data.assign(k=data[column]), survey, cluster="k", **est)
+        if column == "g":  # one never-treated cluster
+            _all_nan(same)
+            _all_nan(copied)
+        else:
+            assert same.se > 0.01
+            np.testing.assert_array_equal(_inference(same), _inference(copied))
+
+    def test_refits_do_not_depend_on_the_cluster_column(self):
+        from diff_diff.survey import SurveyDesign
+
+        data = _cluster_panel({5: 4, 0: 8}, per_cluster=3, seed=8).assign(one=1)
+        est = dict(n_bootstrap=50, seed=9)
+        base, _ = _cluster_fit(data, cluster="cluster", **est)
+        bm, texts = _cluster_fit(data, cluster="cluster", vcov_type="hc2_bm", **est)
+        assert not any("Bootstrap iteration" in t for t in texts)
+        assert bm.se == pytest.approx(base.se, rel=1e-8)
+        # A design with its own PSU ignores the named cluster.
+        survey = SurveyDesign(weights="w", psu="cluster")
+        alone, _ = _cluster_fit(data, survey, **est)
+        named, texts = _cluster_fit(data, survey, cluster="one", **est)
+        assert not any("Bootstrap iteration" in t for t in texts)
+        np.testing.assert_array_equal(_inference(named), _inference(alone))
+
+    @pytest.mark.parametrize("strata", [False, True])
+    @pytest.mark.parametrize("clusters", [{5: 1, 0: 8}, {5: 8, 0: 1}])
+    def test_one_cluster_on_a_side_withholds_inference(self, clusters, strata):
+        from diff_diff.survey import SurveyDesign
+
+        data = _cluster_panel(clusters, seed=10).assign(s=1)
+        survey = SurveyDesign(weights="w", strata="s") if strata else None
+        res, texts = _cluster_fit(data, survey, cluster="cluster", n_bootstrap=50, seed=1)
+        _all_nan(res)
+        (text,) = [t for t in texts if t.startswith("Without one of the 'cluster' clusters")]
+        assert "and the overall ATT cannot be estimated" in text
+        two = {k: max(v, 2) for k, v in clusters.items()}
+        res, texts = _cluster_fit(
+            _cluster_panel(two, seed=10).assign(s=1),
+            survey,
+            cluster="cluster",
+            n_bootstrap=50,
+            seed=1,
+        )
+        assert res.se > 0 and not any("Without one of the" in t for t in texts)
+
+    @pytest.mark.parametrize("design", ["plain", "weights", "strata"])
+    def test_an_event_time_on_one_cluster_has_no_inference(self, design):
+        from diff_diff.survey import SurveyDesign
+
+        survey = {
+            "plain": None,
+            "weights": SurveyDesign(weights="w"),
+            "strata": SurveyDesign(weights="w", strata="s"),
+        }[design]
+        est = dict(cluster="cluster", n_bootstrap=60, seed=2)
+        # Only the cohort that adopts in period 4 reaches event time 4.
+        for early, withheld in ((1, {4}), (2, set())):
+            data = _cluster_panel({4: early, 5: 8, 0: 16}, per_cluster=2, seed=16).assign(s=1)
+            res, texts = _cluster_fit(data, survey, **est)
+            rows = res.event_study_effects
+            assert {e for e, row in rows.items() if np.isnan(row["se"])} == withheld
+            for e in withheld:
+                assert np.isfinite(rows[e]["effect"])
+                assert_nan_inference(
+                    {k: rows[e][k] for k in ("se", "t_stat", "p_value", "conf_int")}
+                )
+            told = [t for t in texts if "Without one of the 'cluster' clusters" in t]
+            assert len(told) == len(withheld)
+            assert all("event time(s) 4 cannot be estimated" in t for t in told)
+            assert res.se > 0 and np.isfinite(res.p_value)
+
+    @pytest.mark.parametrize("cohort", [0, 5])
+    @pytest.mark.parametrize("strata", [False, True])
+    def test_one_cluster_in_the_reference_period_withholds_inference(self, cohort, strata):
+        from diff_diff.survey import SurveyDesign
+
+        survey = SurveyDesign(weights="w", strata="s") if strata else None
+        data = _cluster_panel({5: 8, 0: 16}, per_cluster=2, seed=18).assign(s=1)
+        ids = data.loc[data["g"] == cohort, "cluster"].unique()
+        for n_kept in (1, 3):
+            gone = (data["t"] == 4) & data["cluster"].isin(ids[n_kept:])
+            res, texts = _cluster_fit(
+                data[~gone], survey, cluster="cluster", n_bootstrap=99, seed=2
+            )
+            told = [t for t in texts if "Without one of the 'cluster' clusters" in t]
+            if n_kept == 1:
+                _all_nan(res)
+                assert len(told) == 1
+            else:
+                assert not told and np.isfinite(_inference(res)).all()
+
+    @pytest.mark.parametrize("design", ["plain", "weights", "strata"])
+    def test_the_check_looks_at_each_cohort_behind_an_estimate(self, design):
+        from diff_diff.survey import SurveyDesign
+
+        survey = {
+            "plain": None,
+            "weights": SurveyDesign(weights="w"),
+            "strata": SurveyDesign(weights="w", strata="s"),
+        }[design]
+        # In period 8 only the cohort of period 5 and one comparison cluster are left,
+        # so event time 3 needs that cluster. A draw without it still has an estimate
+        # when it leaves out the two clusters of that cohort as well.
+        data = _cluster_panel({4: 4, 5: 2, 0: 12}, per_cluster=2, seed=19).assign(s=1)
+        last = data["t"] == 8
+        data = data[~(last & ((data["g"] == 4) | ((data["g"] == 0) & (data["cluster"] > 6))))]
+        for seed in range(3):
+            res, texts = _cluster_fit(data, survey, cluster="cluster", n_bootstrap=99, seed=seed)
+            assert any("event time(s) 3 and the overall ATT cannot" in t for t in texts)
+            lost = np.isnan(res.bootstrap_results.bootstrap_distribution)
+            rows = res.event_study_effects
+            assert {e for e, row in rows.items() if np.isnan(row["se"])} == {3}
+            assert np.isnan(res.se) and 0 < lost.sum() < 50
+        # A cohort of one cluster matters only where no other cohort remains.
+        data = _cluster_panel({4: 8, 5: 1, 0: 16}, per_cluster=2, seed=19).assign(s=1)
+        res, _ = _cluster_fit(data, survey, cluster="cluster", n_bootstrap=99, seed=1)
+        rows = res.event_study_effects
+        assert {e for e, row in rows.items() if np.isnan(row["se"])} == {-4}
+        assert res.se > 0
+
+    def test_a_fully_enumerated_psu_withholds_nothing(self):
+        from diff_diff.survey import SurveyDesign
+
+        # The only early cluster is a stratum of its own, with or without a census.
+        data = _cluster_panel({4: 1, 5: 8, 0: 16}, per_cluster=2, seed=16)
+        data["s"] = (data["cluster"] > 0).astype(int)
+        data["N"] = np.where(data["cluster"] == 0, 1, 500)
+        est = dict(n_bootstrap=60, seed=2)
+        design = dict(weights="w", strata="s", fpc="N")
+        named, texts = _cluster_fit(data, SurveyDesign(**design), cluster="cluster", **est)
+        own, _ = _cluster_fit(data, SurveyDesign(**design, psu="cluster"), **est)
+        assert not any("Without one of the" in t for t in texts)
+        assert np.isfinite(_inference(named)).all()
+        np.testing.assert_array_equal(_inference(named), _inference(own))
+
+    @pytest.mark.parametrize("design", ["plain", "weights", "strata"])
+    def test_a_cluster_in_every_draw_by_chance_is_still_checked(self, design):
+        from diff_diff.survey import SurveyDesign
+
+        survey = {
+            "plain": None,
+            "weights": SurveyDesign(weights="w"),
+            "strata": SurveyDesign(weights="w", strata="s"),
+        }[design]
+        # With three draws the only early cluster is often in all of them.
+        data = _cluster_panel({4: 1, 5: 8, 0: 16}, per_cluster=2, seed=16).assign(s=1)
+        in_all = 0
+        for seed in range(12):
+            res, texts = _cluster_fit(data, survey, cluster="cluster", n_bootstrap=3, seed=seed)
+            assert np.isnan(res.event_study_effects[4]["se"])
+            in_all += not any("samples in event study e=4" in t for t in texts) and any(
+                "event time(s) 4" in t for t in texts
+            )
+        assert in_all
+
+    def test_few_draws_do_not_withhold_by_chance(self):
+        # Two early clusters: of the draws with event time 4, some cluster is in all.
+        data = _cluster_panel({4: 2, 5: 8, 0: 16}, per_cluster=2, seed=16)
+        chance = 0
+        for seed in range(20):
+            res, texts = _cluster_fit(data, cluster="cluster", n_bootstrap=5, seed=seed)
+            assert not any("Without one of the" in t for t in texts)
+            chance += any("non-finite bootstrap samples" in t for t in texts)
+            assert np.isfinite(res.event_study_effects[4]["effect"])
+        assert chance  # draws without event time 4 did occur
+
+    def test_labels_that_repeat_across_strata_are_separate_clusters(self):
+        from diff_diff.survey import SurveyDesign
+
+        data = _cluster_panel({5: 6, 0: 18}, per_cluster=3, seed=17)
+        data["s"] = data["cluster"] % 6  # each stratum: one treated, three comparison
+        data["local"] = data["cluster"] // 6
+        survey = SurveyDesign(weights="w", strata="s", nest=True)
+        est = dict(n_bootstrap=60, seed=3)
+        own, _ = _cluster_fit(data, survey, cluster="cluster", **est)
+        local, texts = _cluster_fit(data, survey, cluster="local", **est)
+        assert own.se > 0 and not any("Without one of the" in t for t in texts)
+        np.testing.assert_array_equal(_inference(local), _inference(own))
+
+    def test_naming_the_unit_column_does_not_check_single_units(self):
+        data = _cluster_panel({5: 1, 0: 20}, per_cluster=1, seed=10)
+        named, texts = _cluster_fit(data, cluster="unit", n_bootstrap=99, seed=1)
+        default, _ = _cluster_fit(data, n_bootstrap=99, seed=1)
+        assert named.se > 0 and not any("Without one of the" in t for t in texts)
+        np.testing.assert_array_equal(_inference(named), _inference(default))
+
+    def test_a_unit_in_two_clusters_is_refused(self):
+        from diff_diff.survey import SurveyDesign
+
+        data = _cluster_panel({5: 4, 0: 8}, seed=11).assign(s=1)
+        data["psu"] = data["cluster"]
+        data.loc[(data["unit"] == 0) & (data["t"] > 4), "cluster"] = 3
+        est = dict(cluster="cluster", n_bootstrap=50, seed=1)
+        for survey in (None, SurveyDesign(weights="w"), SurveyDesign(weights="w", strata="s")):
+            with pytest.raises(ValueError, match=r"1 unit\(s\) have rows in more than one"):
+                _cluster_fit(data, survey, **est)
+        assert _cluster_fit(data, cluster="cluster")[0].se > 0
+        own = SurveyDesign(weights="w", psu="psu")
+        assert _cluster_fit(data, own, **est)[0].se > 0
+
+    def test_metadata_names_the_resampled_clusters(self):
+        from diff_diff.survey import SurveyDesign
+
+        data = _cluster_panel({5: 4, 0: 8}, seed=12)
+        est = dict(n_bootstrap=50, seed=1)
+        for cluster, expected in (("cluster", 12), ("unit", 60)):
+            res, _ = _cluster_fit(data, cluster=cluster, **est)
+            assert (res.cluster_name, res.n_clusters) == (cluster, expected)
+            assert res.to_dict()["n_clusters"] == expected
+        for kwargs in ({}, {"cluster": False}, {"cluster": "cluster", "weights": True}):
+            survey = SurveyDesign(weights="w") if kwargs.pop("weights", False) else None
+            res, _ = _cluster_fit(data, survey, **kwargs, **est)
+            assert res.cluster_name is None and res.n_clusters is None
+
+
+class TestMissingDraws:
+    """A draw that cannot be estimated is dropped, never replaced by the estimate."""
+
+    @staticmethod
+    def _confounded_panel(per_cluster, adopt):
+        """Only cluster 6 (never treated) separates ``x`` from being treated."""
+        data = _cluster_panel({adopt: 6, 0: 12}, per_cluster=per_cluster, seed=17, shock=0.1)
+        x = ((data["g"] == adopt) | (data["cluster"] == 6)) & (data["t"] >= adopt)
+        return data.assign(x=0.5 * x, y=data["y"] + 40.0 * x, s=1)
+
+    @pytest.mark.parametrize("vcov_type", ["hc1", "hc2_bm"])
+    def test_a_draw_that_confounds_a_covariate_is_missing(self, vcov_type):
+        # Without that unit the effect and x are one: leaving x out gives 40, not 0.
+        data = self._confounded_panel(per_cluster=1, adopt=8)
+        est = dict(n_bootstrap=80, seed=1, vcov_type=vcov_type)
+        res, _ = _cluster_fit(data, covariates=["x"], **est)
+        draws = res.bootstrap_results.bootstrap_distribution
+        rng = np.random.default_rng(1)
+        held = [6 in rng.choice(18, size=18, replace=True) for _ in range(80)]
+        assert 0 < sum(held) < 80
+        np.testing.assert_array_equal(np.isfinite(draws), held)
+        assert np.nanmax(np.abs(draws)) < 10
+        # The pre-period effects do not depend on x
+        assert np.isfinite(res.event_study_effects[-3]["se"])
+
+    @pytest.mark.parametrize("strata", [False, True])
+    def test_a_cluster_that_identifies_a_covariate_withholds_inference(self, strata):
+        from diff_diff.survey import SurveyDesign
+
+        survey = SurveyDesign(weights="w", strata="s") if strata else None
+        data = self._confounded_panel(per_cluster=2, adopt=5)
+        est = dict(cluster="cluster", n_bootstrap=60, seed=1)
+        res, texts = _cluster_fit(data, survey, covariates=["x"], **est)
+        exact, _ = _cluster_fit(data, survey, covariates=["x"], cluster="cluster")
+        assert res.att == pytest.approx(exact.att, rel=1e-10) and abs(res.att) < 10
+        assert_nan_inference({k: getattr(res, k) for k in ("se", "t_stat", "p_value", "conf_int")})
+        withheld = {e for e, row in res.event_study_effects.items() if np.isnan(row["se"])}
+        assert withheld == {0, 1, 2, 3}
+        (text,) = [t for t in texts if t.startswith("Without one of the 'cluster' clusters")]
+        assert "event time(s) 0, 1, 2, 3 and the overall ATT cannot be estimated" in text
+
+    @pytest.mark.parametrize("path", ["pairs", "weights", "strata"])
+    @pytest.mark.parametrize(
+        "tie, separate, level, level_other, near, balanced",
+        [
+            (2.0**-22, 2.0**-12, 0.0, 0.0, None, True),
+            (2.0**-32, 2.0**-8, 0.0, 0.0, None, True),
+            (2.0**-17, 2.0**-6, 0.0, 2.0**30, None, True),
+            (2.0**-18, 2.0**-9, 2.0**27, 0.0, None, True),
+            (2.0**-19, 2.0**-16, 0.0, 0.0, 2.0**-19, True),
+            (2.0**-21, 2.0**-18, 0.0, 0.0, 2.0**-21, True),
+            (2.0**-18, 2.0**-8, 0.0, 0.0, 2.0**-14, False),
+        ],
+    )
+    def test_a_faint_tie_to_the_treatment_is_not_rounding(
+        self, path, tie, separate, level, level_other, near, balanced
+    ):
+        from diff_diff.survey import SurveyDesign
+
+        # x2 is x1 / 2 plus `tie` for the treated; only cluster 59 separates the three
+        d = pd.DataFrame(
+            [(c, j, t) for c in range(60) for j in (0, 1) for t in (0, 1, 2)],
+            columns=["c", "j", "t"],
+        )
+        # Period 0 is there for some clusters only, or for none
+        d = d[(d["t"] > 0) | ((not balanced) & (d["c"] % 3 != 1))].reset_index(drop=True)
+        treated, post = d["c"] < 20, d["t"] == 2
+        sign = post * (2.0 * d["j"] - 1)
+        faint = post * (tie * treated + separate * (d["c"] == 59))
+        d = d.assign(unit=2 * d["c"] + d["j"], g=2 * treated, w=1.0, s=1, x1=sign)
+        d["x2"] = 0.5 * sign + faint + level
+        d["x3"] = sign * (d["c"] % 3 - 1) + level_other
+        if near is not None:  # x3 is the treatment but for a faint part of its own
+            d["x3"] = post * treated + near * d["x3"]
+        d["y"] = 4 / tie * faint + 0.01 * post * np.sin(d["c"])
+        survey = {
+            "pairs": None,
+            "weights": SurveyDesign(weights="w"),
+            "strata": SurveyDesign(weights="w", strata="s"),
+        }[path]
+        est = dict(cluster="c", n_bootstrap=60, seed=1)
+        res, texts = _cluster_fit(d, survey, ["x1", "x2", "x3"], **est)
+        draws = res.bootstrap_results.bootstrap_distribution
+        # Without cluster 59 the fit leaves a covariate out and would give 4
+        assert 0 < np.isnan(draws).sum() < 60 and np.nanmax(np.abs(draws)) < 0.1
+        if path != "strata":
+            rng = np.random.default_rng(1)
+            held = [59 in rng.choice(60, size=60, replace=True) for _ in range(60)]
+            np.testing.assert_array_equal(np.isfinite(draws), held)
+        assert abs(res.att) < 0.1 and np.isnan(res.event_study_effects[0]["se"])
+        assert_nan_inference({k: getattr(res, k) for k in ("se", "t_stat", "p_value", "conf_int")})
+        assert any(t.startswith("Without one of the 'c' clusters") for t in texts)
+
+    @staticmethod
+    def _ragged_panel(unit_of_x, level, separate):
+        """Per cluster 2 units seen in both periods and 16 more in each period only.
+
+        Removing the fixed effects converges slowly here. Only the clusters in
+        ``separate`` tell ``x`` from the treatment minus the period effect.
+        """
+        rows = [
+            (c, f"{c}-{kind}-{j}", t, kind)
+            for c in range(60)
+            for kind, n, periods in (("both", 2, (1, 2)), ("one", 16, (1,)), ("two", 16, (2,)))
+            for j in range(n)
+            for t in periods
+        ]
+        d = pd.DataFrame(rows, columns=["c", "unit", "t", "kind"])
+        treated, post = (d["c"] < 20) & (d["kind"] == "both"), 1.0 * (d["t"] == 2)
+        own = post * (d["c"].isin(separate) & (d["kind"] == "both"))
+        x = treated * post - post + 0.5 * own
+        d["y"] = 4 * (x + post) + 0.01 * post * np.sin(d["c"])
+        d["x"] = unit_of_x * x + level * (1 + d["c"] % 7)
+        return d.assign(g=2 * treated, w=1.0, s=1)
+
+    @pytest.mark.parametrize("n_bootstrap", [0, 20])
+    @pytest.mark.parametrize("weighted", [False, True])
+    def test_the_units_of_a_covariate_do_not_change_the_fit(self, n_bootstrap, weighted):
+        from diff_diff.survey import SurveyDesign
+
+        survey = SurveyDesign(weights="w") if weighted else None
+        fits = []
+        for unit_of_x, level in ((1.0, 0.0), (1e-6, 0.0), (1e-5, 1.0), (1e6, 0.0)):
+            d = self._ragged_panel(unit_of_x, level, separate=range(55, 60))
+            d["w"] = 1.0 + d["c"] % 3 if weighted else 1.0
+            est = dict(cluster="c", n_bootstrap=n_bootstrap, seed=1)
+            res, _ = _cluster_fit(d, survey, ["x"], **est)
+            fits.append([res.att, res.se, *res.conf_int])
+        # The units seen once carry nothing: compare with the changes of the others
+        change = d[(d["kind"] == "both") & (d["t"] == 2)]
+        treated = 1.0 * (change["g"] > 0)
+        x = treated + 0.5 * (change["c"] >= 55)
+        X = np.column_stack([np.ones(len(change)), treated, x])
+        root = np.sqrt(change["w"].to_numpy())
+        exact = np.linalg.lstsq(X * root[:, None], change["y"] * root, rcond=None)[0][1]
+        assert fits[0][0] == pytest.approx(exact, abs=1e-8)
+        assert fits[0][1] > 0
+        for other in fits[1:]:
+            np.testing.assert_allclose(other, fits[0], atol=1e-7, rtol=0)
+
+    @pytest.mark.parametrize("path", ["pairs", "weights", "strata"])
+    def test_a_large_level_of_a_covariate_does_not_hide_a_tie(self, path):
+        from diff_diff.survey import SurveyDesign
+
+        d = pd.DataFrame(
+            [(c, f"{c}-{j}", t) for c in range(60) for j in (0, 1) for t in (1, 2)],
+            columns=["c", "unit", "t"],
+        )
+        post, own = 1.0 * (d["t"] == 2), 1.0 * ((d["c"] == 59) & (d["t"] == 2))
+        # Without cluster 59, x is a constant plus a share of the treatment
+        moves = (d["c"] < 20) * post / 256 + own
+        d["y"] = 1024 * moves + 0.01 * post * np.sin(d["c"])
+        d = d.assign(g=2 * (d["c"] < 20), w=1.0, s=1)
+        survey = {
+            "pairs": None,
+            "weights": SurveyDesign(weights="w"),
+            "strata": SurveyDesign(weights="w", strata="s"),
+        }[path]
+        draws = []
+        for level in (0.0, 1e8):
+            d["x"] = level + moves
+            res, texts = _cluster_fit(d, survey, ["x"], cluster="c", n_bootstrap=40, seed=1)
+            draws.append(res.bootstrap_results.bootstrap_distribution)
+            assert abs(res.att) < 0.1
+            assert_nan_inference(
+                {k: getattr(res, k) for k in ("se", "t_stat", "p_value", "conf_int")}
+            )
+            assert any(t.startswith("Without one of the 'c' clusters") for t in texts)
+        assert 0 < np.isnan(draws[0]).sum() < 40
+        np.testing.assert_allclose(draws[1], draws[0], atol=1e-5)
+
+    @pytest.mark.parametrize("path", ["pairs", "weights", "strata"])
+    def test_a_draw_keeps_a_covariate_with_a_large_level(self, path):
+        from diff_diff.survey import SurveyDesign
+
+        d = pd.DataFrame(
+            [(c, 2 * c + j, t, j) for c in range(60) for j in (0, 1) for t in (1, 2)],
+            columns=["c", "unit", "t", "j"],
+        )
+        post = 1.0 * (d["t"] == 2)
+        # x separates from the treatment in every cluster; cluster 59 moves most
+        z = ((d["c"] < 20) + 2.0 * d["j"] - 1) / 32 + (d["c"] == 59)
+        d["y"] = post * (128 * z + 0.01 * np.sin(d["c"]))
+        d = d.assign(g=2 * (d["c"] < 20), w=1.0, s=1)
+        survey = {
+            "pairs": None,
+            "weights": SurveyDesign(weights="w"),
+            "strata": SurveyDesign(weights="w", strata="s"),
+        }[path]
+        fits = []
+        for level in (0.0, 4e8):
+            d["x"] = level + post * z
+            res, texts = _cluster_fit(d, survey, ["x"], cluster="c", n_bootstrap=60, seed=1)
+            assert not any("collinear" in t or "dropping" in t for t in texts)
+            fits.append(res)
+        draws = [f.bootstrap_results.bootstrap_distribution for f in fits]
+        assert np.abs(draws[0]).max() < 0.1
+        np.testing.assert_allclose(draws[1], draws[0], atol=1e-5)
+        assert fits[1].se == pytest.approx(fits[0].se, abs=1e-5)
+        if path != "strata":
+            # The first draw, from the two-period changes of its units
+            change = d[d["t"] == 2]
+            picked = np.random.default_rng(1).choice(60, size=60, replace=True)
+            root = np.sqrt(np.bincount(picked, minlength=60)[change["c"]])
+            X = np.column_stack([np.ones(len(change)), change["g"] > 0, z[change.index]])
+            exact = np.linalg.lstsq(X * root[:, None], change["y"] * root, rcond=None)[0][1]
+            assert draws[1][0] == pytest.approx(exact, abs=1e-5)
+
+    @pytest.mark.parametrize("path", ["pairs", "weights", "strata"])
+    @pytest.mark.parametrize("missing", [0.0, 0.2])
+    def test_a_covariate_inside_the_fixed_effects_loses_no_draw(self, path, missing):
+        from diff_diff.survey import SurveyDesign
+
+        rng = np.random.default_rng(42)
+        d = pd.DataFrame(
+            [(c, 2 * c + j, t) for c in range(60) for j in (0, 1) for t in (1, 2, 3)],
+            columns=["c", "unit", "t"],
+        )
+        d["y"] = rng.normal(size=len(d))
+        d = d[rng.random(len(d)) >= missing].assign(g=2 * (d["c"] < 20), w=1.0, s=1)
+        # One level per arm plus period effects: without cluster 59 the fixed effects
+        # leave only rounding, which has the shape of the treatment
+        d["x"] = np.where(d["c"] < 20, -3614, 370) + d["t"].map({1: -1633, 2: 517, 3: 3925})
+        own = (d["c"] == 59) & (d["t"] == 3)
+        assert own.any()
+        d["x"] += own
+        survey = {
+            "pairs": None,
+            "weights": SurveyDesign(weights="w"),
+            "strata": SurveyDesign(weights="w", strata="s"),
+        }[path]
+        res, _ = _cluster_fit(d, survey, ["x"], cluster="c", n_bootstrap=40, seed=1)
+        draws = res.bootstrap_results.bootstrap_distribution
+        assert np.isfinite(draws).all() and np.isfinite(res.se)
+        # A draw without cluster 59 is the same fit without the covariate
+        plain, _ = _cluster_fit(d, survey, None, cluster="c", n_bootstrap=40, seed=1)
+        same = np.isclose(draws, plain.bootstrap_results.bootstrap_distribution, atol=1e-8)
+        assert 0 < same.sum() < 40
+
+    def test_frequency_weights_in_a_survey_bootstrap_withhold_inference(self):
+        """Rescaled frequency weights are refused in every draw (TODO.md)."""
+        from diff_diff.survey import SurveyDesign
+
+        d = pd.DataFrame(
+            [(u // 2, u, t) for u in range(80) for t in (1, 2)], columns=["c", "unit", "t"]
+        )
+        d["y"] = np.random.default_rng(0).normal(size=len(d))
+        d = d.assign(g=2 * (d["c"] % 3 == 0), w=1, s=1 * (d["c"] >= 15))
+        for own_psu in (False, True):
+            survey = SurveyDesign(
+                weights="w", strata="s", weight_type="fweight", psu="c" if own_psu else None
+            )
+            cluster = None if own_psu else "c"
+            res, texts = _cluster_fit(d, survey, cluster=cluster, n_bootstrap=20, seed=1)
+            assert np.isfinite(res.att)
+            assert_nan_inference(
+                {k: getattr(res, k) for k in ("se", "t_stat", "p_value", "conf_int")}
+            )
+            refused = "Frequency weights (fweight) must be non-negative integers"
+            assert sum(refused in t for t in texts) == 20
+            assert any("in overall ATT. Returning NaN for SE/CI/p-value" in t for t in texts)
+
+    def test_many_cells_and_a_covariate_give_no_performance_warning(self):
+        rng = np.random.default_rng(0)
+        d = pd.DataFrame([(u, t) for u in range(60) for t in range(1, 21)], columns=["unit", "t"])
+        d["g"] = np.array([0, 4, 6, 8, 10, 12, 14, 16])[d["unit"] % 8]
+        d["x"], d["y"] = rng.normal(size=len(d)), rng.normal(size=len(d))
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", pd.errors.PerformanceWarning)
+            res = SunAbraham().fit(d, "y", "unit", "t", "g", covariates=["x"])
+        assert len(res.cohort_effects) > 100 and np.isfinite(res.att)
+
+    @pytest.mark.parametrize("n_bootstrap", [0, 30])
+    def test_column_names_do_not_change_the_fit(self, n_bootstrap):
+        rng = np.random.default_rng(1)
+        d = pd.DataFrame([(u, t) for u in range(26) for t in (1, 2)], columns=["unit", "t"])
+        d = d.assign(g=2 * (d["unit"] < 10), x=rng.normal(size=52), y=rng.normal(size=52))
+
+        def fit(unit="unit", t="t"):
+            est = SunAbraham(n_bootstrap=n_bootstrap, seed=1)
+            named = d.rename(columns={"unit": unit, "t": t})
+            res = est.fit(named, "y", unit=unit, time=t, first_treat="g", covariates=["x"])
+            return [res.att, res.se, *res.conf_int]
+
+        base = fit()
+        assert np.isfinite(base).all()
+        for name in ("y_dm", "x_dm"):  # names the fit could use for its own columns
+            np.testing.assert_array_equal(fit(unit=name), base)
+            np.testing.assert_array_equal(fit(t=name), base)
+
+    @pytest.mark.parametrize("path", ["pairs", "weights", "strata", "psu"])
+    def test_the_name_of_a_covariate_does_not_change_the_draws(self, path):
+        from diff_diff.survey import SurveyDesign
+
+        rng = np.random.default_rng(0)
+        d = pd.DataFrame([(u, t) for u in range(48) for t in range(1, 6)], columns=["u", "t"])
+        d = d.assign(c=d["u"] // 2, s=d["u"] // 2 % 2, w=1 + d["u"] % 3)
+        d["g"] = (d["u"] // 4).map(lambda k: [0, 3, 4][k % 3])
+        d["x"] = rng.normal(size=len(d)) + 1.5 * (d["g"] > 0) * (d["t"] >= d["g"])
+        d["y"] = 3 * d["x"] + 0.3 * rng.normal(size=len(d))
+        survey = {
+            "pairs": None,
+            "weights": SurveyDesign(weights="w"),
+            "strata": SurveyDesign(weights="w", strata="s"),
+            "psu": SurveyDesign(weights="w", strata="s", psu="c"),
+        }[path]
+
+        def fit(name):
+            est = SunAbraham(n_bootstrap=60, seed=4, cluster=None if path == "psu" else "c")
+            named = d.rename(columns={"x": name})
+            res = est.fit(named, "y", "u", "t", "g", covariates=[name], survey_design=survey)
+            return res.bootstrap_results.bootstrap_distribution, res.att, res.se, res.conf_int
+
+        base = fit("x")
+        assert np.isfinite(base[0]).all() and abs(base[1]) < 0.3
+        for name in ("__rw_boot_weight", "_unit_copy", "_D_3_0"):  # columns the fit adds
+            for value, expected in zip(fit(name), base):
+                np.testing.assert_array_equal(value, expected)
+
+    @pytest.mark.parametrize("cluster", [None, "c"])
+    def test_the_unit_column_may_hold_the_weights(self, cluster):
+        from diff_diff.survey import SurveyDesign
+
+        rng = np.random.default_rng(3)
+        d = pd.DataFrame([(u, t) for u in range(1, 61) for t in range(1, 6)], columns=["u", "t"])
+        d = d.assign(c=d["u"] % 20, w=d["u"])
+        d["g"] = d["c"].map(lambda c: [0, 3, 4][c % 3])
+        d["y"] = (d["g"] > 0) * (d["t"] >= d["g"]) * d["u"] / 20 + rng.normal(size=len(d))
+
+        def fit(weights):
+            est = SunAbraham(n_bootstrap=60, seed=4, cluster=cluster)
+            survey = SurveyDesign(weights=weights)
+            return est.fit(d, "y", unit="u", time="t", first_treat="g", survey_design=survey)
+
+        res, base = fit("u"), fit("w")
+        assert np.isfinite(base.se) and base.se > 0
+        assert res.att == base.att and res.se == base.se and res.conf_int == base.conf_int
+        for e, row in base.event_study_effects.items():
+            np.testing.assert_array_equal(res.event_study_effects[e]["se"], row["se"])
+
+    @pytest.mark.parametrize("path", ["pairs", "weights", "strata"])
+    @pytest.mark.parametrize("unit_of_x, level", [(1.0, 0.0), (2.0**-16, 0.0), (1e-5, 1.0)])
+    def test_inexact_fixed_effects_do_not_hide_a_tie(self, path, unit_of_x, level):
+        from diff_diff.survey import SurveyDesign
+
+        d = self._ragged_panel(unit_of_x, level, separate=(59,))
+        survey = {
+            "pairs": None,
+            "weights": SurveyDesign(weights="w"),
+            "strata": SurveyDesign(weights="w", strata="s"),
+        }[path]
+        res, texts = _cluster_fit(d, survey, ["x"], cluster="c", n_bootstrap=60, seed=1)
+        draws = res.bootstrap_results.bootstrap_distribution
+        assert 0 < np.isnan(draws).sum() < 60 and np.nanmax(np.abs(draws)) < 0.1
+        if path != "strata":
+            rng = np.random.default_rng(1)
+            held = [59 in rng.choice(60, size=60, replace=True) for _ in range(60)]
+            np.testing.assert_array_equal(np.isfinite(draws), held)
+        assert abs(res.att) < 0.1 and np.isnan(res.event_study_effects[0]["se"])
+        assert_nan_inference({k: getattr(res, k) for k in ("se", "t_stat", "p_value", "conf_int")})
+        assert any(t.startswith("Without one of the 'c' clusters") for t in texts)
+
+    @pytest.mark.parametrize("vcov_type", ["hc1", "classical", "hc2", "hc2_bm"])
+    def test_copies_of_a_covariate_close_to_the_treatment_are_not_a_tie(self, vcov_type):
+        rng = np.random.default_rng(0)
+        d = pd.DataFrame([(u, t) for u in range(80) for t in (1, 2)], columns=["unit", "t"])
+        treated, post = d["unit"] < 30, d["t"] == 2
+        d = d.assign(g=2 * treated, y=post * rng.normal(size=len(d)))
+        d["x"] = post * (treated + 2.0**-18 * rng.normal(size=80)[d["unit"]])
+        copies = [f"x{k}" for k in range(4)]
+        for k, name in enumerate(copies):
+            d[name] = d["x"] + post * (d["unit"] == 79 - k)  # a copy of x without that unit
+        est = dict(vcov_type=vcov_type, n_bootstrap=60, seed=1)
+        res, _ = _cluster_fit(d, covariates=["x", *copies], **est)
+        draws = res.bootstrap_results.bootstrap_distribution
+        change = d[post].reset_index(drop=True)
+        rng = np.random.default_rng(1)
+        for b in range(60):
+            sample = change.iloc[rng.choice(80, size=80, replace=True)]
+            X = np.column_stack(
+                [np.ones(80), sample["unit"] < 30, sample["x"]]
+                + [1.0 * (sample["unit"] == 79 - k) for k in range(4)]
+            )
+            exact = np.linalg.lstsq(X, sample["y"], rcond=1e-12)[0][1]
+            assert draws[b] == pytest.approx(exact, rel=1e-4)
+        assert res.se > 0
+
+    def test_rounding_from_large_fixed_effects_is_not_a_tie(self):
+        data = _cluster_panel({5: 6, 0: 12}, per_cluster=2, seed=18)
+        rng = np.random.default_rng(3)
+        own = np.where(data["cluster"] == 6, rng.normal(size=len(data)), 0.0)
+        data["x1"] = rng.normal(size=len(data))
+        fits = []
+        for size in (0.0, 1e7):
+            # Without cluster 6, x2 is x1 / 3 plus unit and period effects
+            data["x2"] = data["x1"] / 3 + own + size * (np.sin(data["unit"]) + data["t"])
+            est = dict(cluster="cluster", n_bootstrap=60, seed=1)
+            fits.append(_cluster_fit(data, covariates=["x1", "x2"], **est)[0])
+            assert np.isfinite(fits[-1].bootstrap_results.bootstrap_distribution).all()
+        np.testing.assert_allclose(_inference(fits[1]), _inference(fits[0]), rtol=1e-6)
+        # Nor is the rounding from storing the combination in single precision
+        data["x2"] = (data["x1"] / 3).astype("float32").astype(float) + own
+        rounded, _ = _cluster_fit(data, covariates=["x1", "x2"], **est)
+        np.testing.assert_allclose(_inference(rounded), _inference(fits[0]), rtol=1e-4)
+
+    def test_rows_without_weight_do_not_count(self):
+        from diff_diff.survey import SurveyDesign
+
+        def fit(x_treated, x_last_control, x_no_weight):
+            # Each cluster: a treated unit, a control and a control without weight
+            cells = pd.MultiIndex.from_product(
+                [range(16), ["treated", "control", "no weight"], [1, 2]], names=["c", "kind", "t"]
+            )
+            d = cells.to_frame(index=False)
+            treated = d["kind"] == "treated"
+            d["unit"] = np.repeat(np.arange(48), 2)
+            change = np.select(
+                [treated, d["kind"] == "no weight", d["c"] == 15],
+                [x_treated, x_no_weight, x_last_control],
+                0.0,
+            )
+            d["x"] = change * (d["t"] == 2)
+            d = d.assign(g=2 * treated, w=1.0 * (d["kind"] != "no weight"))
+            d["y"] = 40 * d["x"] + np.random.default_rng(1).normal(size=len(d))
+            design = SurveyDesign(weights="w")
+            res, _ = _cluster_fit(d, design, ["x"], cluster="c", n_bootstrap=60, seed=1)
+            return res, res.bootstrap_results.bootstrap_distribution
+
+        # Without cluster 15 the rows with weight confound x and the treatment
+        res, draws = fit(x_treated=0.5, x_last_control=1.0, x_no_weight=0.75)
+        assert np.isnan(res.se) and np.isnan(draws).any() and np.nanmax(np.abs(draws)) < 10
+        # Without cluster 15 x is zero on the rows with weight: nothing to confound
+        res, draws = fit(x_treated=0.0, x_last_control=1.0, x_no_weight=2.0)
+        assert res.se > 0 and np.isfinite(draws).all()
+
+    @pytest.mark.parametrize("strata", [False, True])
+    def test_a_draw_without_a_covariate_is_kept_when_the_effect_is_identified(self, strata):
+        data = _cluster_panel({5: 6, 0: 12}, per_cluster=2, seed=18)
+        noise = np.random.default_rng(3).normal(size=len(data))
+        data["x"] = np.where(data["cluster"] == 6, noise, 0.0)  # all zero without cluster 6
+        from diff_diff.survey import SurveyDesign
+
+        survey = SurveyDesign(weights="w", strata="s") if strata else None
+        est = dict(cluster="cluster", n_bootstrap=60, seed=1)
+        for action in ("warn", "silent", "error"):
+            res, _ = _cluster_fit(
+                data.assign(s=1), survey, ["x"], rank_deficient_action=action, **est
+            )
+            assert res.se > 0
+            assert np.isfinite(res.bootstrap_results.bootstrap_distribution).all()
+
+    def test_a_covariate_that_the_fit_leaves_out_changes_nothing(self):
+        data = _cluster_panel({4: 6, 6: 6, 0: 12}, per_cluster=2, seed=19)
+        data["x"] = np.random.default_rng(4).normal(size=len(data))
+        data = data.assign(twice=2 * data["x"], post=((data["g"] == 4) & (data["t"] >= 4)) * 1e-3)
+        est = dict(cluster="cluster", n_bootstrap=40, seed=1)
+        base, _ = _cluster_fit(data, covariates=["x"], **est)
+        # `twice` is collinear with x, `post` with the treatment: the fit drops both
+        for extra in ("twice", "post"):
+            res, _ = _cluster_fit(data, covariates=["x", extra], **est)
+            np.testing.assert_allclose(_inference(res), _inference(base), rtol=1e-7)
+
+    @staticmethod
+    def _fit(data, path, fail=(), **est):
+        """Fit with the refits of the draws in ``fail`` raising."""
+        from diff_diff.survey import SurveyDesign
+
+        survey = SurveyDesign(weights="w", psu="cluster") if path == "rao_wu" else None
+        original = SunAbraham._fit_saturated_regression
+        calls = iter(range(-1, 10**6))  # -1: the full-sample fit
+
+        def flaky(self, *args, **kwargs):
+            if next(calls) in fail:
+                raise ValueError("forced")
+            return original(self, *args, **kwargs)
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(SunAbraham, "_fit_saturated_regression", flaky)
+            return _cluster_fit(data, survey, n_bootstrap=50, seed=1, **est)
+
+    @pytest.mark.parametrize("path", ["pairs", "rao_wu"])
+    def test_failed_draws_are_dropped(self, path):
+        data = _cluster_panel({5: 8, 0: 16}, per_cluster=2, seed=13)
+        full, _ = self._fit(data, path)
+        res, texts = self._fit(data, path, fail={3, 4, 10})
+        assert sum("Storing NaN" in t for t in texts) == 3
+        draws = res.bootstrap_results.bootstrap_distribution
+        assert np.flatnonzero(np.isnan(draws)).tolist() == [3, 4, 10]
+        kept = np.delete(full.bootstrap_results.bootstrap_distribution, [3, 4, 10])
+        np.testing.assert_array_equal(draws[np.isfinite(draws)], kept)
+        assert res.se == pytest.approx(np.std(kept, ddof=1), rel=1e-12)
+        assert res.conf_int == pytest.approx(tuple(np.percentile(kept, [2.5, 97.5])), rel=1e-12)
+        assert 0 < res.p_value <= 1 and res.t_stat == pytest.approx(res.att / res.se)
+
+        res, texts = self._fit(data, path, fail=set(range(26)))
+        assert any("Too few valid bootstrap samples (24/50)" in t for t in texts)
+        _all_nan(res)
+
+    def test_an_absent_event_time_is_missing_for_that_row_only(self):
+        # One unit alone reaches event time 3 (no other row has t=8 and g=5).
+        data = _cluster_panel({5: 8, 0: 16}, per_cluster=1, seed=14)
+        data = data[~((data["g"] == 5) & (data["t"] == 8) & (data["unit"] > 0))]
+        for path in ("pairs", "rao_wu"):
+            res, texts = self._fit(data, path)
+            assert np.isfinite(res.bootstrap_results.bootstrap_distribution).all()
+            dropped = [t for t in texts if "non-finite bootstrap samples" in t]
+            assert dropped and all("event study e=3" in t for t in dropped), dropped
+
+    @pytest.mark.parametrize("zero_weight", [False, True])
+    def test_a_draw_without_never_treated_observations_is_missing(self, zero_weight):
+        from diff_diff.survey import SurveyDesign
+
+        data = _cluster_panel({4: 8, 6: 8, 0: 2}, per_cluster=1, seed=15)
+        # Nobody untreated in the last period, so the treated alone identify cells.
+        data = data[~((data["g"] == 0) & (data["t"] == 8))]
+        survey = None
+        if zero_weight:  # never-treated units that are present but do not count
+            extra = data[data["g"] == 0].assign(w=0.0)
+            extra["unit"] += 1000
+            data = pd.concat([data, extra], ignore_index=True)
+            survey = SurveyDesign(weights="w")
+        res, texts = _cluster_fit(data, survey, n_bootstrap=100, seed=1)
+        lost = sum("no treated or no never-treated" in t for t in texts)
+        assert lost > 0
+        assert np.isnan(res.bootstrap_results.bootstrap_distribution).sum() >= lost

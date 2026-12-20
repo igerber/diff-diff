@@ -433,7 +433,8 @@ Two changes alter results without changing any call:
   analytical cluster - and `cluster=False` with `vcov_type="hc2_bm"` on `SunAbraham` /
   `WooldridgeDiD` (their Bell-McCaffrey DOF lane is cluster-only; `TwoWayFixedEffects`
   does run the one-way CR2-BM lane). `SunAbraham`'s pairs bootstrap accepts it as a no-op
-  (it resamples units regardless of `cluster`).
+  (in 4.0 it resamples units regardless of `cluster`; since the release after 4.1.0 a
+  named `cluster=` column has its clusters resampled).
 - **`cluster` accepts `str | None | False` only** ([M-155]). The shared validator
   replaces 13 per-class lookups that accepted any hashable column label: an integer- or
   tuple-labelled cluster column must be renamed to a string, and `cluster=True` raises
