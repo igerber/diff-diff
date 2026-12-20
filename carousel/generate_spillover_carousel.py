@@ -11,7 +11,7 @@ Notable deviations from HAD:
 
 - Magazine sidebar renders on every slide (HAD defines the helper but never
   calls it). The tick advances slide-by-slide from top -> bottom.
-- Footer reads ``diff-diff v3.4.1`` (lifted to ``VERSION_LABEL`` constant).
+- Footer version is derived from ``pyproject.toml`` (``VERSION_LABEL``).
 - Gradient background interpolates all three RGB channels for cream -> white.
 - HAD's connector-graphic helper is dropped (replaced by the sidebar).
 
@@ -23,6 +23,7 @@ Produces ``carousel/diff-diff-spillover-carousel.pdf``.
 """
 
 import os
+import re
 import tempfile
 from pathlib import Path
 
@@ -43,8 +44,12 @@ plt.rcParams["mathtext.fontset"] = "cm"
 WIDTH = 270  # mm
 HEIGHT = 337.5  # mm
 
-# Version label — single source of truth for the footer wordmark
-VERSION_LABEL = "v3.4.1"
+# Version label derived from pyproject.toml (regex, not tomllib: py>=3.9).
+_PYPROJECT = Path(__file__).parent.parent / "pyproject.toml"
+_m = re.search(r'^version\s*=\s*"([^"]+)"', _PYPROJECT.read_text(encoding="utf-8"), re.MULTILINE)
+if _m is None:
+    raise RuntimeError(f"could not parse project version from {_PYPROJECT}")
+VERSION_LABEL = "v" + _m.group(1)
 
 # -------------------------------------------------------------------------
 # Earth-tone palette
@@ -275,7 +280,7 @@ class SpilloverCarouselPDF(FPDF):
         x = np.linspace(-1.05, 1.05, n)
         y = np.linspace(-1.05, 1.05, n)
         X, Y = np.meshgrid(x, y)
-        r = np.sqrt(X ** 2 + Y ** 2)
+        r = np.sqrt(X**2 + Y**2)
         d_bar = 0.6
         # cos^2 profile: exposure = 1 at r=0, smoothly hits 0 at r=d_bar
         intensity = np.where(
@@ -308,7 +313,7 @@ class SpilloverCarouselPDF(FPDF):
         while len(far_pts) < n_far:
             px = rng.uniform(-1.0, 1.0)
             py = rng.uniform(-1.0, 1.0)
-            if np.sqrt(px ** 2 + py ** 2) > d_bar + 0.06:
+            if np.sqrt(px**2 + py**2) > d_bar + 0.06:
                 far_pts.append((px, py))
         far_pts = np.array(far_pts)
         ax.scatter(
@@ -818,7 +823,7 @@ class SpilloverCarouselPDF(FPDF):
         )
 
         self.centered_text(
-            118, "Recovers both direct effects on treated", size=14, bold=False, color=GRAY
+            118, "Recovers the total effect on treated units", size=14, bold=False, color=GRAY
         )
         self.centered_text(
             132, "and per-ring spillover on near-controls.", size=14, bold=False, color=GRAY
@@ -834,7 +839,7 @@ class SpilloverCarouselPDF(FPDF):
         items = [
             (
                 "Two effects, one regression.",
-                "Direct tau_total on treated AND per-ring delta_j on near-controls.",
+                "Total effect tau_total on treated AND per-ring delta_j on near-controls.",
             ),
             (
                 "Far-away controls anchor identification.",
@@ -922,7 +927,7 @@ class SpilloverCarouselPDF(FPDF):
         gloss_y = eq_y + eq_h + 12
         self.centered_text(
             gloss_y,
-            "Standard DiD recovers tau_total only when spillover is zero.",
+            "Standard DiD recovers tau_total only when average control spillover is zero.",
             size=14,
             bold=False,
             color=NAVY,

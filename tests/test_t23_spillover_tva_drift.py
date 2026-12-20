@@ -17,8 +17,8 @@ the methodology shift before merge.
 T23 is the first SpilloverDiD tutorial. It demonstrates the
 ``SpilloverDiD`` estimator on a TVA-style synthetic panel reproducing
 the Butts (2021) §4 Table 1 Panel A ~40% understatement direction
-(a naive TWFE event study significantly understates the direct effect
-when near-controls absorb spillover). The DGP-builder constants below
+(a naive TWFE event study significantly understates the total effect
+on treated units when near-controls absorb spillover). The DGP-builder constants below
 MUST stay in sync with the corresponding constants in the notebook §2
 code cell; the ``test_dgp_true_parameters_match_quoted`` test catches
 silent drift on those values. The ``naive_fit`` fixture mirrors the

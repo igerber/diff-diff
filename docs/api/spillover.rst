@@ -6,8 +6,10 @@ Ring-indicator spillover-aware Difference-in-Differences estimator.
 This module implements the methodology from Butts, K. (2023, originally 2021),
 "Difference-in-Differences with Spatial Spillovers" (arXiv:2105.03737v3).
 The estimator augments two-stage Gardner (2022) DiD with ring-indicator
-covariates that identify, alongside the direct effect on treated units
-(``tau_total``), per-ring spillover effects on near-control units
+covariates that identify, alongside the total effect on treated units
+(``tau_total``: the effect of a unit's own treatment plus the spillovers it
+receives from nearby treated units, relative to no treatment and no exposure;
+Butts Section 2), per-ring spillover effects on near-control units
 (``delta_j``).
 
 The standard DiD estimator is biased for ``tau_total`` by
@@ -213,7 +215,10 @@ Event-study mode
 ----------------
 
 ``event_study=True`` runs the per-event-time × ring decomposition (Butts
-Section 5 / Table 2). It returns per-event-time direct effects ``tau_k`` and
+Section 5 / Table 2). It returns per-event-time coefficients ``tau_k`` for
+treated units (the post-treatment horizons ``k >= 0``, on the
+anticipation-adjusted clock described below, are total effects on treated
+units; leads are pre-period coefficients) and
 per-(ring, event-time) spillover effects ``delta_jk`` as an ``att_dynamic``
 DataFrame plus a MultiIndex ``spillover_effects``. The
 ``event_study_effects: Dict[int, Dict]`` alias mirrors ``TwoStageDiD``'s
@@ -222,24 +227,32 @@ attribute, else the row's ``is_reference`` key; the reference row carries
 ``is_reference: True`` and no ``n_obs``, and the event-study frames carry a
 boolean ``is_reference`` column with NaN ``n_obs`` on that row).
 ``to_dataframe(level='event_study')`` returns the unified
-``EVENT_STUDY_SCHEMA`` table of the direct effects (``level='simple'``, the
+``EVENT_STUDY_SCHEMA`` table of the treated-unit coefficients (``level='simple'``, the
 default, is the one-row headline frame; an aggregate-mode fit raises).
 
 ``DiagnosticReport`` supports ``SpilloverDiDResults``: parallel trends (an
-event-study test on the direct-effect dynamics), design effect and
+event-study test on the treated-unit pre-period coefficients), design effect and
 heterogeneity apply. Goodman-Bacon is excluded, because spillover
-identifies off far-away controls, not TWFE 2x2 comparisons. Because direct
+identifies off far-away controls, not TWFE 2x2 comparisons. Because treated-unit
 event time is already measured from ``g - anticipation`` (below), every
 estimable lead ``k < 0`` enters the parallel-trends test and only ``k >= 0``
 enters heterogeneity, whatever the ``anticipation`` value; the event-study
 plot shades the same pre-periods.
 
-Direct event time is measured from the anticipation-adjusted onset
+Current limitation: a future adopter that already receives spillover from an
+earlier cohort enters both a lead and a ring coefficient in the same row,
+whenever that row falls in an estimated (non-reference) lead bin. When
+spillovers differ within a ring (say, larger on exposed future adopters than on
+exposed never-treated units), the lead absorbs part of the difference, the ring
+coefficient no longer equals the ring's average spillover, and the
+parallel-trends test can reject even under common untreated trends.
+
+Treated-unit event time is measured from the anticipation-adjusted onset
 ``g - anticipation`` (``g`` the first treatment period), and the reference
 period is ``-1`` on that clock: calendar period ``g - 1 - anticipation``, the
 last period before the anticipation window (the reference row is listed even
 when no observation falls in that bin). ``TwoStageDiD`` measures event time
-from ``g``, so for raw (unbinned) direct event times
+from ``g``, so for raw (unbinned) treated-unit event times
 ``K_SpilloverDiD = K_TwoStageDiD + anticipation``. For example, with adoption
 at period 4 and ``anticipation = 1``, period 2 is ``-1`` in SpilloverDiD and
 ``-2`` in ``TwoStageDiD``, and both omit it when no binning applies. Binning
@@ -256,19 +269,19 @@ to 2 on a panel starting at 0, in the example above). Under
 ``event_study=True``, ``horizon_max`` must be ``None`` or ``>= 1``;
 ``horizon_max=0`` is rejected, because the single bin ``k = 0`` leaves no
 event-time pair to anchor the reference period (for a single aggregate
-effect, use ``event_study=False``).
+total effect, use ``event_study=False``).
 
 The scalar ``att`` is a share-weighted average of the post-treatment
-``tau_k``, with its SE from linear-combination inference on the
+``tau_k`` (the total effects on treated units), with its SE from linear-combination inference on the
 post-treatment block of the variance matrix. The weights are
 ``a_k = s_k / sum_j s_j``, summing over the post-treatment horizons
 included in the fit, where ``s_k`` is the number of stage-2 estimation-sample
-observations in the horizon-``k`` direct-effect column. Horizons are the
-**binned** direct event times, so with ``horizon_max`` an endpoint bin pools
+observations in the horizon-``k`` treated-unit column. Horizons are the
+**binned** treated-unit event times, so with ``horizon_max`` an endpoint bin pools
 every event time beyond it. Per-event-time SEs include the GMM first-stage
 correction described above. When ``survey_design=`` is supplied, ``s_k`` is
 a **survey-weight total** rather than a raw observation count
-(``s_k = sum_i w_i * 1{observation i is in the horizon-k direct column}``,
+(``s_k = sum_i w_i * 1{observation i is in the horizon-k treated-unit column}``,
 over the same sample), and the same
 normalized vector ``a`` enters both the ``att`` point estimate
 (``att = a' tau``) and ``Var(att) = a' V_subset a``. Without this, the linear
@@ -276,6 +289,12 @@ combination would mix unweighted aggregation shares with weighted WLS
 horizon coefficients and target the wrong estimand. The *SpilloverDiD*
 section of the :doc:`Methodology Registry </methodology/REGISTRY>` gives
 the full survey-aggregation contract.
+
+Current limitation: if sample filtering (a dropped baseline-treated cohort, or
+a survey subpopulation that excludes a cohort) leaves a post-treatment horizon
+with no rows after the design is built, the fit currently returns
+``att = NaN`` with a warning by default (``rank_deficient_action="error"``
+raises instead), even when every horizon that has rows is estimated.
 
 Survey designs
 --------------

@@ -184,15 +184,16 @@ _APPLICABILITY: Dict[str, FrozenSet[str]] = {
         # Butts (2021) ring-indicator spillover DiD is a two-stage-GMM
         # estimator, so it inherits TwoStage's diagnostic set MINUS
         # ``bacon``. ``bacon`` is excluded because SpilloverDiD identifies
-        # the direct effect off FAR-AWAY units (Butts Assumption 5), not
+        # the total effect on treated units off FAR-AWAY units (Butts Assumption 5), not
         # off the TWFE 2x2 comparisons a Goodman-Bacon decomposition
         # enumerates: a Bacon decomposition on the raw binary treatment
         # ignores the ring/distance structure and would pool spillover-
         # contaminated in-ring units into the control group — the exact
         # SUTVA violation the estimator exists to handle (same rationale
         # that excludes bacon for SyntheticControl / TROP / Continuous).
-        # ``parallel_trends`` routes to ``event_study`` on the per-event-
-        # time DIRECT-effect dynamics (populated when ``event_study=True``);
+        # ``parallel_trends`` routes to ``event_study`` on the pre-period
+        # coefficients of the treated-unit event-study series (populated
+        # when ``event_study=True``);
         # ``design_effect`` is instance-gated on ``survey_metadata`` (Wave
         # E.1); ``heterogeneity`` reads ``event_study_effects``.
         {
@@ -1068,7 +1069,7 @@ class DiagnosticReport:
                             "No pre-period event-study coefficients are exposed "
                             "on this fit. Re-fit with "
                             "SpilloverDiD(..., event_study=True) to populate the "
-                            "per-event-time direct-effect output."
+                            "per-event-time event-study output."
                         )
                     # StackedDiD (3.9, row M-024): the event-study surface
                     # is ALWAYS computed at fit (no aggregation keyword

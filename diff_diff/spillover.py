@@ -2,8 +2,10 @@
 SpilloverDiD — Butts (2021) ring-indicator spillover-aware DiD.
 
 Augments a two-stage Gardner (2022) DiD with ring-indicator covariates that
-identify the spillover effect on near-control units alongside the direct
-effect on treated units. Handles both panel non-staggered and Section 5
+identify the spillover effect on near-control units alongside the total
+effect on treated units (own treatment plus the spillovers they receive from
+nearby treated units, relative to no treatment and no exposure; Butts
+Section 2). Handles both panel non-staggered and Section 5
 staggered timing in a single estimator.
 
 References
@@ -521,7 +523,7 @@ def _compute_event_time_per_row(
     """Compute two event-time clocks per row for Wave C event-study mode.
 
     Butts (2021) Section 5 / Table 2 uses one symbol ``K_it`` but operationally
-    there are TWO event-time clocks — one for the direct-effect series and one
+    there are TWO event-time clocks — one for the treated-unit series and one
     for the spillover-exposure series. This helper returns both.
 
     - ``K_direct[r] = row_time[r] - effective_onsets[row_unit[r]]`` for rows of
@@ -685,7 +687,7 @@ def _build_event_study_design(
 
     The design has two series of dummies:
 
-    - **Direct effect**: ``D^k_{it} := 1{K_direct_{it} = k AND row is ever-treated}``
+    - **Treated-unit event time**: ``D^k_{it} := 1{K_direct_{it} = k AND row is ever-treated}``
       for each ``k ∈ event_time_grid \\ {ref_period}``. NaN entries in
       ``K_direct_binned`` (never-treated rows) cause the indicator to evaluate
       False, naturally yielding zero contribution.
@@ -727,7 +729,7 @@ def _build_event_study_design(
     rectangular_grid : list of (series, ring_label_or_None, k)
         FULL grid of (series, ring, k) entries including those dropped because
         the column was all zeros. Used for rectangular MultiIndex emission.
-        Order matches the design layout (direct first, then per-ring spillover).
+        Order matches the design layout (treated-unit series first, then per-ring spillover).
     n_obs_per_col : ndarray of shape (n_kept_cols,), int64
         Count of rows with a non-zero contribution to each kept column.
     """
@@ -754,13 +756,13 @@ def _build_event_study_design(
         return f"{k:+d}"
 
     # Build candidate columns in canonical order:
-    #   1) all direct-effect dummies, ascending k
+    #   1) all treated-unit event-time dummies, ascending k
     #   2) per-ring spillover dummies (ascending ring, ascending k within)
     candidate_cols: List[Tuple[str, Optional[str], int, np.ndarray]] = []
     rectangular_grid: List[Tuple[str, Optional[str], int]] = []
 
     for k in k_grid:
-        # Direct-effect dummy: D_i (implicit via NaN-on-never-treated) * 1{K_direct = k}.
+        # Treated-unit event-time dummy: D_i (implicit via NaN-on-never-treated) * 1{K_direct = k}.
         col = (K_direct_f == float(k)).astype(np.float64)
         candidate_cols.append(("direct", None, k, col))
         rectangular_grid.append(("direct", None, k))
@@ -849,10 +851,11 @@ def _extract_event_study_results(
 
     Builds three output surfaces from a single stage-2 fit:
 
-    - ``att_dynamic`` : per-event-time direct-effect DataFrame indexed by ``k``.
+    - ``att_dynamic`` : per-event-time treated-unit DataFrame indexed by ``k``
+      (post-treatment rows ``k >= 0`` are total effects on treated units).
       Includes the reference period row (``coef=0.0, se=0.0``, marked by the
       boolean ``is_reference`` column with ``n_obs=NaN``; 4.0, row M-093).
-      Rectangular emission across the full direct-effect event-time grid.
+      Rectangular emission across the full treated-unit event-time grid.
     - ``spillover_effects`` : MultiIndex ``(ring_label, event_time)`` DataFrame
       with the same columns. Rectangular over the full spillover grid.
     - ``event_study_effects`` : TwoStageDiD-compatible alias matching
@@ -888,7 +891,7 @@ def _extract_event_study_results(
     direct_k_set = sorted({k for (s, _, k) in rectangular_grid if s == "direct"})
     spillover_k_set = sorted({k for (s, _, k) in rectangular_grid if s == "spillover"})
 
-    # Build att_dynamic: rectangular over direct event-time grid + reference row.
+    # Build att_dynamic: rectangular over the treated-unit event-time grid + reference row.
     all_direct_ks = sorted(set(direct_k_set) | {ref_period})
     direct_rows: List[Dict[str, Any]] = []
     for k in all_direct_ks:
@@ -936,7 +939,7 @@ def _extract_event_study_results(
     # `ref_period` from the fitted column set, but the rectangular schema
     # for spillover must still emit (ring, ref_period) with `coef=0.0,
     # se=0.0, is_reference=True, n_obs=NaN` for symmetry with the
-    # direct-effect series (which emits its reference row at k=ref_period). Without this, consumers
+    # treated-unit series (which emits its reference row at k=ref_period). Without this, consumers
     # iterating `[-H, ..., +H]` would hit a missing (ring, ref_period)
     # slice — the registry promises rectangular emission over the full
     # event-time grid.
@@ -945,7 +948,7 @@ def _extract_event_study_results(
     for ring_lab in ring_labels:
         for k in all_spillover_ks:
             if k == ref_period:
-                # Reference-period spillover row: 0-anchored (mirrors direct);
+                # Reference-period spillover row: 0-anchored (mirrors the treated-unit series);
                 # marked by ``is_reference`` with NaN ``n_obs`` (M-093, 8a).
                 spillover_rows.append(
                     {
@@ -1020,8 +1023,8 @@ def _extract_event_study_results(
                 "conf_int": (float("nan"), float("nan")),
             }
 
-    # Scalar att via share-weighted average over post-treatment direct
-    # coefficients (k >= 0). SE via linear-combination on the vcov submatrix
+    # Scalar att via share-weighted average over post-treatment treated-unit
+    # coefficients (k >= 0), the total effects on treated units. SE via linear-combination on the vcov submatrix
     # of those kept columns.
     #
     # Wave E.1: when `weight_sum_per_col` is provided (survey-design path),
@@ -1031,7 +1034,7 @@ def _extract_event_study_results(
     # raw n_obs_per_col would mix unweighted shares with weighted horizons
     # and target the wrong estimand on weighted event-study fits.
     #
-    # Fail-closed contract (PR #456 R1 fix): if ANY post-treatment direct
+    # Fail-closed contract (PR #456 R1 fix): if ANY post-treatment treated-unit
     # coefficient is NaN (solve_ols dropped the column as rank-deficient),
     # the aggregate is structurally unidentified. Set att = NaN with a
     # warning rather than silently zeroing the dropped column's contribution
@@ -1050,7 +1053,7 @@ def _extract_event_study_results(
         if has_nan_post:
             warnings.warn(
                 "SpilloverDiD event-study: scalar `att` is NaN because at "
-                "least one post-treatment direct-effect coefficient was "
+                "least one post-treatment total-effect coefficient was "
                 "dropped as rank-deficient (or otherwise non-finite). The "
                 "aggregate is unidentified under this design; inspect "
                 "`att_dynamic` for the per-event-time coefficients and "
@@ -1754,8 +1757,10 @@ class SpilloverDiD(BaseEstimator):
     """Ring-indicator spillover-aware DiD (Butts 2021).
 
     Standalone estimator implementing two-stage Gardner (2022) methodology
-    with ring-indicator covariates that identify the direct effect on
-    treated units (``tau_total``) alongside per-ring spillover effects on
+    with ring-indicator covariates that identify the total effect on
+    treated units (``tau_total``: the effect of a unit's own treatment plus
+    the spillovers it receives from nearby treated units, relative to no
+    treatment and no exposure; Butts Section 2) alongside per-ring spillover effects on
     near-control units (``delta_j``). Supports both panel non-staggered
     timing and Section 5 staggered timing in a single ``fit()`` entry
     point — non-staggered is the special case where all treated units
@@ -2383,7 +2388,7 @@ class SpilloverDiD(BaseEstimator):
                     "horizon_max=0 is not supported when event_study=True: "
                     "the single bin k=0 leaves no event-time pair to anchor "
                     "the reference period against. For a single aggregate "
-                    "direct effect, use event_study=False (the static "
+                    "total effect, use event_study=False (the static "
                     "specification); for the event-study decomposition, use "
                     "horizon_max>=1 or horizon_max=None (auto-detect)."
                 )
