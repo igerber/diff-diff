@@ -122,9 +122,29 @@ Files that need updating:
    Next steps:
    1. Review changes: git diff
    2. Commit: git commit -am "Bump version to NEW_VERSION"
-   3. Tag: git tag vNEW_VERSION
-   4. Push: git push && git push --tags
+   3. Merge the bump to main through a PR. COMMIT is that PR's merge commit on main,
+      even if main has moved on since.
+   4. Start both full runs on exactly that commit (SHORTSHA is its short hash):
+        git fetch origin
+        git push origin COMMIT:refs/heads/release-check-SHORTSHA
+        gh workflow run release-build-check.yml --ref release-check-SHORTSHA
+        gh workflow run rust-test.yml --ref release-check-SHORTSHA
+   5. Wait until both pass. The newest run of each workflow must show COMMIT as headSha:
+        gh run list --branch release-check-SHORTSHA --event workflow_dispatch \
+          --json workflowName,headSha,status,conclusion
+   6. Tag and publish:
+        git tag vNEW_VERSION COMMIT && git push origin vNEW_VERSION
+        publish the GitHub release from that tag (this uploads to PyPI)
+        git push origin --delete release-check-SHORTSHA
    ```
+
+   Publishing runs no tests, and merges to main run only two Linux jobs, so step 5 is the
+   only full check of the release. The tag comes last because `v*` tags are protected: once
+   pushed, they cannot be deleted or moved.
+
+   If a run fails, or the release slips to another day, merge the fix or the corrected
+   dates to main. `COMMIT` is then that merge, and the steps repeat from step 4. See the
+   Notes for the release note of such a fix.
 
 ## Notes
 
@@ -132,7 +152,10 @@ Files that need updating:
 - If CHANGELOG already has the target version section (and `changelog.d/` is empty),
   the compiler exits 4 and the bump proceeds as a re-run — the existing section is
   never overwritten
-- Release notes come from curated `changelog.d/` fragments; commit messages are never read
+- Release notes come from curated `changelog.d/` fragments; commit messages are never read.
+  One exception: once the version section is compiled, a fix merged before the tag writes its
+  note straight into that section. `changelog.d/` must hold no fragments at the tagged commit,
+  so move in the notes of any other PR that merged in between
 - `CITATION.cff` `date-released` and the `CHANGELOG.md` section header share a single
   `RELEASE_DATE` resolved in step 3: an already-compiled header's date wins via the
   compiler's exit-4 path (so a re-run after a partial bump doesn't silently drift
