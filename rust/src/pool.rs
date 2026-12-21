@@ -11,9 +11,12 @@
 
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::PyResult;
-use rayon::{ThreadPool, ThreadPoolBuildError, ThreadPoolBuilder};
+use rayon::{ThreadBuilder, ThreadPool, ThreadPoolBuildError, ThreadPoolBuilder};
+use std::io;
 use std::ptr;
 use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 
 /// Process id of the first call into the backend (0 until then).
 static HOME_PID: AtomicU32 = AtomicU32::new(0);
@@ -73,15 +76,49 @@ pub(crate) fn install<R: Send>(work: impl FnOnce() -> R + Send) -> R {
         .install(work)
 }
 
+/// Starts one worker thread of a pool being built.
+type Spawn = fn(ThreadBuilder) -> io::Result<JoinHandle<()>>;
+
+fn spawn_thread(thread: ThreadBuilder) -> io::Result<JoinHandle<()>> {
+    std::thread::Builder::new().spawn(move || thread.run())
+}
+
+/// A pool with `threads` threads (rayon's choice when `None`). If a thread
+/// fails to start, rayon tells the ones already started to stop; they are
+/// joined here, so a smaller retry finds their slots free again.
+fn start(threads: Option<usize>, spawn: Spawn) -> Result<ThreadPool, ThreadPoolBuildError> {
+    let started = Arc::new(Mutex::new(Vec::new()));
+    let handles = Arc::clone(&started);
+    let mut builder = ThreadPoolBuilder::new().spawn_handler(move |thread| {
+        let handle = spawn(thread)?;
+        handles
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(handle);
+        Ok(())
+    });
+    if let Some(threads) = threads {
+        builder = builder.num_threads(threads);
+    }
+    let built = builder.build();
+    if built.is_err() {
+        let stopped = std::mem::take(&mut *started.lock().unwrap_or_else(|e| e.into_inner()));
+        for handle in stopped {
+            let _ = handle.join();
+        }
+    }
+    built
+}
+
 /// A pool with as many threads as rayon would choose, or fewer if the system
-/// will not start that many.
-fn build() -> Result<ThreadPool, ThreadPoolBuildError> {
-    let mut built = ThreadPoolBuilder::new().build();
+/// will not start that many, down to one.
+fn build(spawn: Spawn) -> Result<ThreadPool, ThreadPoolBuildError> {
+    let mut built = start(None, spawn);
     // At least 2, so that the halving always ends with a one-thread attempt.
     let mut threads = std::thread::available_parallelism().map_or(2, |n| n.get().max(2));
     while built.is_err() && threads > 1 {
         threads /= 2;
-        built = ThreadPoolBuilder::new().num_threads(threads).build();
+        built = start(Some(threads), spawn);
     }
     built
 }
@@ -97,7 +134,7 @@ fn child_pool(pid: u32) -> Result<&'static ThreadPool, ThreadPoolBuildError> {
         }
         let fresh = Box::into_raw(Box::new(ChildPool {
             pid,
-            pool: build()?,
+            pool: build(spawn_thread)?,
         }));
         match CHILD_POOL.compare_exchange(current, fresh, Ordering::AcqRel, Ordering::Acquire) {
             // A pool this replaces belongs to a process this one was forked
@@ -120,6 +157,35 @@ mod tests {
     fn install_runs_parallel_work() {
         prepare_parallel().unwrap();
         let total: u64 = install(|| (0..1000u64).into_par_iter().sum());
+        assert_eq!(total, 499_500);
+    }
+
+    /// At most one worker may run at a time, so a pool of more than one
+    /// thread fails, and the one-thread retry works only once the worker
+    /// started by the failed attempt has been joined.
+    static LIVE: AtomicU32 = AtomicU32::new(0);
+
+    fn spawn_one_at_a_time(thread: ThreadBuilder) -> io::Result<JoinHandle<()>> {
+        if LIVE.fetch_add(1, Ordering::SeqCst) >= 1 {
+            LIVE.fetch_sub(1, Ordering::SeqCst);
+            return Err(io::Error::new(io::ErrorKind::WouldBlock, "thread limit"));
+        }
+        std::thread::Builder::new().spawn(move || {
+            // Hold the slot a little after being told to stop, as a real
+            // thread that is still exiting does.
+            thread.run();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            LIVE.fetch_sub(1, Ordering::SeqCst);
+        })
+    }
+
+    #[test]
+    fn a_failed_start_frees_its_threads_before_a_smaller_retry() {
+        assert!(start(Some(2), spawn_one_at_a_time).is_err());
+        assert_eq!(LIVE.load(Ordering::SeqCst), 0);
+        let pool = build(spawn_one_at_a_time).expect("the one-thread retry starts");
+        assert_eq!(pool.current_num_threads(), 1);
+        let total: u64 = pool.install(|| (0..1000u64).into_par_iter().sum());
         assert_eq!(total, 499_500);
     }
 }

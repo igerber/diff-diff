@@ -45,7 +45,7 @@ pub fn batched_ridge_chol_solve_ones<'py>(
     a_stack: PyReadonlyArray3<'py, f64>,
     ridge: PyReadonlyArray1<'py, f64>,
 ) -> PyResult<Bound<'py, PyArray2<f64>>> {
-    crate::pool::prepare_parallel()?;
+    crate::pool::prepare();
     let a = a_stack.as_array();
     let r = ridge.as_array();
     let m = a.shape()[0];
@@ -71,6 +71,7 @@ pub fn batched_ridge_chol_solve_ones<'py>(
     if m == 0 || h == 0 {
         return Ok(out.to_pyarray(py));
     }
+    crate::pool::prepare_parallel()?;
 
     // Bound per-task scheduling overhead: tiny matrices (H=2) get large
     // chunks, big matrices (H=60, ~10us each) split freely.
