@@ -120,7 +120,7 @@ compute_pretrends_power
 ~~~~~~~~~~~~~~~~~~~~~~~
 
 Quick computation of pre-trends power. Inside an open
-:class:`~diff_diff.FitLedger`, this function and ``compute_mdv`` each record
+:class:`~diff_diff.FitLedger`, or in a project that records, this function and ``compute_mdv`` each record
 one entry, the same as ``PreTrendsPower(...).fit(results)`` (a call started
 from a debugger may not be recorded; see the FitLedger page); ``power_at`` and
 ``sensitivity_to_honest_did`` record nothing.

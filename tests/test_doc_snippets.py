@@ -18,6 +18,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from diff_diff.fit_ledger import FitLedger, _stop_project
+
 # ---------------------------------------------------------------------------
 # RST files to validate (the ones that had review findings + key user-facing)
 # ---------------------------------------------------------------------------
@@ -458,7 +460,12 @@ def test_doc_snippet(test_id: str, code: str, skip_reason: Optional[str], tmp_pa
     monkeypatch.chdir(tmp_path)
     ns = _build_namespace()
     env_snapshot = os.environ.copy()
+    if "project_o" in code or "from_project" in code:
+        # The suite turns project recording off; these snippets need it.
+        os.environ.pop("DIFF_DIFF_LEDGER", None)
     try:
+        if "from_project" in code:
+            FitLedger.project_on()
         exec(compile(code, f"<{test_id}>", "exec"), ns)
     except NameError as exc:
         if test_id not in _CONTEXT_DEPENDENT_SNIPPETS:
@@ -494,6 +501,7 @@ def test_doc_snippet(test_id: str, code: str, skip_reason: Optional[str], tmp_pa
         # raises, so this must be a finally, not a trailing statement).
         os.environ.clear()
         os.environ.update(env_snapshot)
+        _stop_project()
 
 
 # ---------------------------------------------------------------------------

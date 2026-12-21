@@ -49,8 +49,9 @@ Per-class accommodation hooks (declarative; default no-op):
     inter-derived and must be re-resolved together).
 
 Subclass hook slot: ``_SUBCLASS_HOOK`` is None until a ``diff_diff.FitLedger``
-is first opened, when ``fit_ledger.py`` sets it so that a subclass defined
-inside the block has its ``fit`` recorded too (enrolled with ``sys.monitoring``
+is first opened or the process starts recording to a project, when
+``fit_ledger.py`` sets it so that a subclass defined after that has its ``fit``
+recorded too (enrolled with ``sys.monitoring``
 on Python 3.12 and later, otherwise wrapped). It stays set after the last
 ledger closes, and then only unwraps a recording wrapper copied into a newly
 created class. The slot is a plain module attribute: this module still
@@ -64,7 +65,7 @@ __all__ = ["BaseEstimator"]
 
 TSelf = TypeVar("TSelf", bound="BaseEstimator")
 
-# Set by diff_diff.fit_ledger when a FitLedger is first opened (see the module
+# Set by diff_diff.fit_ledger when fits are first recorded (see the module
 # docstring); called with each newly defined BaseEstimator subclass.
 _SUBCLASS_HOOK: Optional[Callable[[type], None]] = None
 

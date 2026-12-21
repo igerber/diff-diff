@@ -12,8 +12,8 @@
   deleted, reordered or truncated entry. `to_json()` / `from_json()`,
   `to_dataframe()`, `entry_for(results)` and `summary()` read it back.
   - Off unless a ledger is entered: no class is changed until then, and the
-    originals are restored when the last ledger closes. Nothing is written to
-    disk and nothing leaves the process.
+    originals are restored when the last ledger closes. A `with` ledger writes
+    nothing to disk, and nothing leaves the machine.
   - On Python 3.12 and later the ledger watches `fit` through `sys.monitoring`
     (PEP 669): library classes are not modified, and warnings are attributed
     as without a ledger except where a class falls back to wrapping. A user

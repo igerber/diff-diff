@@ -680,3 +680,11 @@ def __dir__():
     `__all__`, not by `dir()`).
     """
     return [_OrderedName(n) for n in globals()]
+
+
+# Records this process's fits if the user turned that on for the project it
+# runs in (FitLedger.project_on); a few file lookups otherwise.
+from diff_diff.fit_ledger import _record_on_import  # noqa: E402
+
+_record_on_import()
+del _record_on_import
