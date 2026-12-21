@@ -569,8 +569,9 @@ print(f"SA ATT:  {sa_result.att:.4f} (SE: {sa_result.se:.4f})")
 print(f"BJS ATT: {bjs_result.att:.4f} (SE: {bjs_result.se:.4f})")
 ```
 
-To compare the dynamic effects, `event_study()` takes the same columns for every
-staggered estimator and returns the same table:
+To compare the dynamic effects, `event_study()` takes the same columns for eight
+staggered estimators (CallawaySantAnna, SunAbraham, ImputationDiD, TwoStageDiD,
+EfficientDiD, WooldridgeDiD, StackedDiD, LPDiD) and returns the same table:
 ```python
 from diff_diff import LPDiD, event_study
 

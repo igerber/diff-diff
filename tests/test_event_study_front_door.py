@@ -561,18 +561,37 @@ class TestRefusals:
         "convert",
         [
             lambda s: s.astype(str),
-            lambda s: s.astype(object),
+            lambda s: s.astype(object).where(s != 3, "3"),
             lambda s: s.astype("category"),
             lambda s: s > 3,
             lambda s: s + 2j,
-            lambda s: s.astype(np.longdouble),
             lambda s: pd.to_datetime((2000 + s).astype(str), format="%Y"),
         ],
-        ids=["str", "object", "category", "bool", "complex", "longdouble", "date"],
+        ids=["str", "object-with-a-string", "category", "bool", "complex", "date"],
     )
     def test_non_numeric_labels(self, panel, column, convert):
         data = panel.assign(**{column: convert(panel[column])})
         self.refuse(data, TypeError, f"Column '{column}' must hold numeric period labels")
+
+    @pytest.mark.parametrize("column", ["period", "first_treat"])
+    @pytest.mark.parametrize("dtype", [object, np.longdouble, np.float32])
+    def test_numbers_in_other_storage_are_read_as_numbers(self, panel, column, dtype):
+        """As the estimators read them (input contract IC-13 and IC-19)."""
+        data = panel.assign(**{column: panel[column].astype(dtype)})
+        before = data.copy()
+        for name in BY_NAME:
+            actual = table(dd.event_study(data, **COLUMNS, estimator=name))
+            expected = table(dd.event_study(panel, **COLUMNS, estimator=name))
+            pd.testing.assert_frame_equal(
+                actual[NUMERIC], expected[NUMERIC], check_dtype=False, check_index_type=False
+            )
+        pd.testing.assert_frame_equal(data, before)
+
+    def test_inexact_long_double_labels(self, panel):
+        data = panel.assign(period=panel["period"].astype(np.longdouble))
+        data.loc[data.index[0], "period"] = np.longdouble(2**53) + np.longdouble(1) / 2
+        with pytest.raises(ValueError):
+            dd.event_study(data, **COLUMNS, estimator="CS")
 
     @pytest.mark.parametrize("dtype", ["int64", "uint64", "Int64"])
     def test_labels_beyond_float_precision(self, panel, dtype):

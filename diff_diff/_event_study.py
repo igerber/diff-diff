@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 
 from diff_diff._base import BaseEstimator
+from diff_diff._input_boundary import _read_label
 from diff_diff.design import _column_problem, _first_treat_code_problem
 from diff_diff.efficient_did import EfficientDiD
 from diff_diff.imputation import ImputationDiD
@@ -183,6 +184,7 @@ def event_study(
             )
         _check_columns(data, unit, time, first_treat)
         data = _with_plain_labels(data, (unit, time, first_treat))
+        data = _with_numeric_labels(data, (time, first_treat))
         _check_labels(data, unit, time, first_treat)
         _check_covariates(entry, fitted, covariates)
         frame, cohort = data, first_treat
@@ -316,6 +318,33 @@ def _with_plain_labels(data: pd.DataFrame, names: Tuple[str, ...]) -> pd.DataFra
     return frame
 
 
+def _with_numeric_labels(data: pd.DataFrame, names: Tuple[str, ...]) -> pd.DataFrame:
+    """``data`` with ``object`` and non-``float64`` float label columns read as numbers.
+
+    The estimators read an ``object`` column of plain integers and floats as a
+    numeric column (input contract IC-13), and a float column of another width
+    as ``float64`` when that loses nothing (IC-19); this reads them the same way.
+    A column that does not hold numbers is left for :func:`_check_labels` to refuse.
+    """
+    frame = data
+    for name in names:
+        column = data[name]
+        dtype = column.dtype
+        if not isinstance(dtype, np.dtype) or not (
+            dtype.kind == "O" or (dtype.kind == "f" and dtype != np.float64)
+        ):
+            continue
+        try:
+            read = _read_label(column, owner="event_study", name=name, exempt=frozenset())
+        except TypeError:
+            continue
+        if read is not None and read is not column:
+            if frame is data:
+                frame = data.copy(deep=False)
+            frame[name] = read
+    return frame
+
+
 def _check_labels(data: pd.DataFrame, unit: str, time: str, first_treat: str) -> None:
     """Refuse unit, period and cohort labels the estimators read differently.
 
@@ -329,7 +358,6 @@ def _check_labels(data: pd.DataFrame, unit: str, time: str, first_treat: str) ->
             not types.is_numeric_dtype(dtype)
             or types.is_bool_dtype(dtype)
             or types.is_complex_dtype(dtype)
-            or dtype.type is np.longdouble  # can hold labels that float64 rounds
         ):
             raise TypeError(
                 f"Column {name!r} must hold numeric period labels, got dtype {dtype}. "
