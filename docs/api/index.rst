@@ -281,6 +281,17 @@ Power analysis for pre-trends tests (Roth 2022):
    diff_diff.compute_pretrends_power
    diff_diff.compute_mdv
 
+Event-Study Comparison
+----------------------
+
+One call signature for the staggered event-study estimators:
+
+.. autosummary::
+   :toctree: _autosummary
+   :nosignatures:
+
+   diff_diff.event_study
+
 Reporting
 ---------
 
@@ -452,6 +463,7 @@ Results & Visualization
    :maxdepth: 2
 
    results
+   event_study
    visualization
 
 Data & Utilities

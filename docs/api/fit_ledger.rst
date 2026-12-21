@@ -52,7 +52,9 @@ diff-diff estimator or diagnostic class (``HonestDiD``, ``PreTrendsPower`` and
 ``compute_pretrends_power`` and ``compute_mdv`` record one entry each, tagged
 with the function's name in ``source``. :meth:`~diff_diff.DesignLock.fit`
 records one entry for the locked estimator, which ``entry_for`` finds from
-both the reconciliation and its ``results``.
+both the reconciliation and its ``results``. :func:`~diff_diff.event_study`
+records one entry for the estimator it fits, which ``entry_for`` finds from the
+returned table.
 
 ``LinearRegression.fit()`` is recorded too. It takes the rows themselves, not
 column names, so every NumPy array, list, tuple, Series, pandas Index or pandas
@@ -91,7 +93,8 @@ Each entry holds:
   otherwise (for example a learner whose constructor takes ``**kwargs``) as
   ``["<not recordable>", class name]``, which marks that part of the record
   incomplete and counts as a recorder error (see below);
-- ``arguments``: every ``fit()`` parameter, with defaults filled in. A
+- ``arguments``: every ``fit()`` parameter, with defaults filled in (for
+  ``event_study``, the arguments passed to it, with ``estimator`` as its name). A
   parameter whose default means "not passed" (for example
   ``TwoWayFixedEffects``' ``time`` when ``post`` is given) is left out. The
   elements of ``*args`` are recorded as a list. ``**kwargs`` entries are
@@ -113,7 +116,8 @@ Each entry holds:
   error, so two calls that differ only there never look complete and equal;
 - ``result``: for scalar results, ``att``, ``se``, ``t_stat``, ``p_value`` and
   ``conf_int``; for event-study style results, only the number of
-  coefficients; for diagnostics, their scalar fields under ``fields`` (for
+  coefficients; for ``event_study``, the record of the estimator's own results,
+  not of the returned table; for diagnostics, their scalar fields under ``fields`` (for
   example the bounds and robust interval of ``HonestDiD``, ``power`` and
   ``mdv`` of ``PreTrendsPower``, ``twfe_estimate`` of
   ``BaconDecomposition``).

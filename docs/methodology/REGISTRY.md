@@ -27,6 +27,7 @@ This document provides the academic foundations and key implementation requireme
    - [LPDiD](#lpdid)
    - [LWDiD](#lwdid)
    - [DMLDiD](#dmldid)
+   - [Event-Study Comparison](#event-study-comparison)
 3. [Advanced Estimators](#advanced-estimators)
    - [SyntheticDiD](#syntheticdid)
    - [SyntheticControl](#syntheticcontrol)
@@ -4009,6 +4010,57 @@ Not the SC / S17 "parallel trends for X" estimand.
 
 ---
 
+
+## Event-Study Comparison
+
+`event_study(data, outcome, unit, time, first_treat, estimator, *, covariates=None,
+survey_design=None)` fits one of `CallawaySantAnna`, `SunAbraham`, `ImputationDiD`,
+`TwoStageDiD`, `EfficientDiD`, `WooldridgeDiD`, `StackedDiD` or `LPDiD` and returns its
+event study as `EventStudyResults`. It contains no estimation or inference code: every
+number comes from the class, whose section above states its methodology. The estimators
+keep their own comparison group, window, reference period and pre-period definition, so
+the tables share a layout and not an estimand (`docs/api/event_study.rst`).
+
+- **Note:** Reported pre-periods. An estimator chosen by name is fitted with class
+  defaults except `base_period="universal"` (`CallawaySantAnna`) and `pretrends=True`
+  (`ImputationDiD`, `TwoStageDiD`), so that pre-period rows are reported and, for
+  `CallawaySantAnna`, measured from each cohort's last untreated period. The rows from event time 0 on do not
+  depend on these settings (`tests/test_event_study_front_door.py::TestAlignment`) when
+  both fits run, except for the shared df described in the next Note; the universal base raises when a cohort is not observed in its base period,
+  where the varying base can still report later rows. An instance is fitted exactly as configured.
+- **Note:** Replicate weights. By name with a replicate-weight survey design,
+  `ImputationDiD` keeps `pretrends=False` and a `UserWarning` says so, because it does not
+  support replicate variance for pre-period rows. `TwoStageDiD` reports them: each row has
+  its own replicate variance, so the estimates and standard errors of the other rows do
+  not change. The df is shared by all rows. A pre-period row that has a standard error but
+  cannot be estimated in a replicate whose scale is 0 can lower it, which widens the
+  confidence intervals of every row.
+- **Note:** Cohort and period labels. Missing unit, period or cohort labels, non-numeric or
+  fractional periods and cohorts, infinite periods, labels above `2**53` in magnitude or
+  span, negative cohorts, a `0` code on a
+  calendar with periods below 0, and cohorts that vary within a unit are refused before
+  any fit. Called directly, the classes accept some of these and read them differently.
+- **Note:** Never-treated codes. `+inf` is passed on as `0`, in a new column, because
+  `WooldridgeDiD(control_group="never_treated")` recognizes only `0`. The caller's column
+  is not changed, so it can also serve as `cluster=`. `StackedDiD` gets the caller's
+  column as it is: it reads `inf` itself, and its `stacked_data` contains that column.
+- **Note:** `LPDiD` takes a 0/1 treatment, derived as
+  `first_treat > 0 and time >= first_treat`. Treatment in this column never ends, so
+  `non_absorbing=` is refused: Eqs. 12 and 13 need the observed treatment path. The fit
+  uses `only_event=True`, which leaves the event-time rows unchanged and skips the pooled
+  estimates (a window too short to pool would fail the fit); a fit in which no event time
+  can be estimated raises. The column also loses the adoption date of a unit
+  not observed at adoption. `pmd="max"` is refused when a treated unit has earlier and
+  later rows but none in its adoption period (its entry would be dated late; under other
+  `pmd` values those entries have no baseline and leave the sample).
+  `control_group="never_treated"` is refused when a unit adopts after its last observed
+  period (it would become a never-treated control, which `CallawaySantAnna` and
+  `SunAbraham` do not do).
+- **Note:** Covariates are refused for `WooldridgeDiD`, whose `exovar` / `xtvar` / `xgvar`
+  roles the function cannot choose among, and for `StackedDiD` without
+  `balance="entropy"`.
+
+---
 
 # Advanced Estimators
 

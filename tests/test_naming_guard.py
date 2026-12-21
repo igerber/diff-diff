@@ -550,6 +550,7 @@ _RULE1_TIME_SURFACES = (
     "diagnose_design[time]",
     "did_had_pretest_workflow[time]",
     "equivalence_test_trends[time]",
+    "event_study[time]",
     "joint_homogeneity_test[time]",
     "joint_pretrends_test[time]",
     "placebo_group_test[time]",
@@ -592,6 +593,10 @@ SURFACE_ALLOWLIST = {
     "DesignLock.reconcile[estimator]": (
         "the estimator INSTANCE used for the analysis, as in the power API; "
         "unrelated to CiC's results method tag (M-143)"
+    ),
+    "event_study[estimator]": (
+        "the estimator to fit, as a name or an INSTANCE; unrelated to CiC's "
+        "results method tag (M-143)"
     ),
     **{f"{cls}.groups": _CS_COHORT for cls in _CS_GROUPS_CLASSES},
     "GroupTimeEffect.group": _CS_COHORT,
@@ -1309,6 +1314,13 @@ CONSUMER_ALLOWLIST = {
     ("estimator", "diff_diff/utils.py"): (
         "validate_covariate_names' estimator= LABEL parameter (default "
         '"estimator"), unrelated to the renamed field'
+    ),
+    ("estimator", "diff_diff/_event_study.py"): (
+        "event_study()'s own `estimator` argument, unrelated to CiC's results method tag (M-143)"
+    ),
+    ("estimator", "diff_diff/guides/llms-practitioner.txt"): (
+        "the `estimator=` argument of event_study() in the Step 8 comparison, unrelated to "
+        "CiC's results method tag (M-143)"
     ),
     ("estimator", "diff_diff/guides/llms-full.txt"): (
         "remaining hit is the backticked report-schema key; the one sentence "

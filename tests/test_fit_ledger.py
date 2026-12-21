@@ -621,6 +621,276 @@ class TestAliasHelpers:
 
 
 # ---------------------------------------------------------------------------
+# event_study
+# ---------------------------------------------------------------------------
+
+_EVENT_STUDY_COLUMNS = dict(
+    outcome="outcome", unit="unit", time="period", first_treat="first_treat"
+)
+_EVENT_STUDY_ESTIMATORS = (
+    "CallawaySantAnna",
+    "SunAbraham",
+    "ImputationDiD",
+    "TwoStageDiD",
+    "EfficientDiD",
+    "WooldridgeDiD",
+    "StackedDiD",
+    "LPDiD",
+)
+
+
+class TestEventStudy:
+    pytestmark = pytest.mark.usefixtures("mechanism")
+
+    @pytest.fixture
+    def staggered(self):
+        return dd.generate_staggered_data(n_units=80, n_periods=10, seed=1)
+
+    @pytest.mark.parametrize("code", [0.0, np.inf])
+    def test_one_linked_entry_per_call_with_the_callers_data(self, staggered, code):
+        """The frame fitted can hold an added column; the entry must not show it."""
+        frame = staggered.assign(
+            first_treat=staggered["first_treat"].astype(float).replace(0.0, code)
+        )
+        with _quiet(), FitLedger() as ledger:
+            surfaces = [
+                dd.event_study(frame, **_EVENT_STUDY_COLUMNS, estimator=name)
+                for name in _EVENT_STUDY_ESTIMATORS
+            ]
+            dd.SunAbraham().fit(frame, **_EVENT_STUDY_COLUMNS)
+        entries = ledger.entries
+        assert [e["class_name"] for e in entries[:-1]] == list(_EVENT_STUDY_ESTIMATORS)
+        for position, (name, surface) in enumerate(zip(_EVENT_STUDY_ESTIMATORS, surfaces)):
+            entry = entries[position]
+            assert (entry["source"], entry["status"]) == ("event_study", "ok")
+            assert "recorder_error" not in entry
+            assert ledger.entry_for(surface)["seq"] == position
+            if name != "LPDiD":  # its headline is a pooled estimate, not computed here
+                assert np.isfinite(entry["result"]["att"])
+            assert set(entry["arguments"]) == {
+                "data",
+                "outcome",
+                "unit",
+                "time",
+                "first_treat",
+                "estimator",
+                "covariates",
+                "survey_design",
+            }
+            assert entry["arguments"]["estimator"] == name
+            assert entry["arguments"]["first_treat"] == "first_treat"
+        assert ledger.to_dataframe()["data_fingerprint"].nunique() == 1
+        assert FitLedger.from_json(ledger.to_json()).verify() is None
+
+    def test_a_failed_argument_record_is_reported(self, staggered, monkeypatch):
+        """The other arguments are kept, and the gap is a recorder error."""
+
+        def broken(*args, **kwargs):
+            raise RuntimeError("no fingerprint")
+
+        monkeypatch.setattr(fit_ledger, "_fingerprint", broken)
+        with _quiet(), FitLedger() as ledger:
+            surface = dd.event_study(staggered, **_EVENT_STUDY_COLUMNS, estimator="SunAbraham")
+        (entry,) = ledger.entries
+        assert entry["status"] == "ok" and len(surface.to_dataframe()) > 0
+        assert entry["arguments"]["estimator"] == "SunAbraham"
+        assert entry["arguments"]["unit"] == "unit"
+        assert "arguments.data" in entry["recorder_error"]
+
+    def test_a_refused_call_records_the_library_settings_of_a_subclass(self, staggered):
+        class Narrow(dd.SunAbraham):
+            def __init__(self):
+                super().__init__(alpha=0.1)
+
+        with FitLedger() as ledger:
+            dd.event_study(staggered, **_EVENT_STUDY_COLUMNS, estimator=Narrow())
+            with pytest.raises(ValueError, match="nope"):
+                dd.event_study(
+                    staggered, **{**_EVENT_STUDY_COLUMNS, "unit": "nope"}, estimator=Narrow()
+                )
+        fitted, refused = ledger.entries
+        assert (fitted["status"], refused["status"]) == ("ok", "error")
+        assert refused["params"] == fitted["params"]
+        assert refused["params"]["alpha"] == 0.1
+
+    def test_a_fit_in_a_warning_handler_is_its_own_entry(self, staggered, monkeypatch):
+        units = staggered["unit"].unique()
+        half = np.random.default_rng(0).integers(0, 2, (len(units), 12))
+        position = np.searchsorted(units, staggered["unit"])
+        names = [f"rep{i}" for i in range(12)]
+        data = staggered.assign(w=1.0, **{n: 2.0 * half[position, i] for i, n in enumerate(names)})
+        design = dd.SurveyDesign(weights="w", replicate_weights=names, replicate_method="BRR")
+        other = []
+
+        def handler(message, *args, **kwargs):
+            if "without pre-period rows" in str(message):
+                other.append(dd.SunAbraham().fit(staggered, **_EVENT_STUDY_COLUMNS))
+
+        with warnings.catch_warnings(), FitLedger() as ledger:
+            warnings.simplefilter("always")
+            monkeypatch.setattr(warnings, "showwarning", handler)
+            surface = dd.event_study(
+                data, **_EVENT_STUDY_COLUMNS, estimator="ImputationDiD", survey_design=design
+            )
+            monkeypatch.undo()
+        assert [(e["class_name"], e["source"]) for e in ledger.entries] == [
+            ("SunAbraham", "fit"),
+            ("ImputationDiD", "event_study"),
+        ]
+        assert ledger.entry_for(other[0])["class_name"] == "SunAbraham"
+        assert ledger.entry_for(surface)["class_name"] == "ImputationDiD"
+
+    @pytest.mark.parametrize("same", [True, False], ids=["same_instance", "another_instance"])
+    @pytest.mark.parametrize("by_keyword", [False, True], ids=["bound", "self_keyword"])
+    def test_a_fit_while_parameters_are_read(self, staggered, monkeypatch, same, by_keyword):
+        class Noisy(dd.SunAbraham):
+            def get_params(self, deep=True):
+                warnings.warn("reading parameters", UserWarning, stacklevel=2)
+                return super().get_params(deep)
+
+        estimator, other = Noisy(), []
+        shifted = staggered.assign(
+            outcome=staggered["outcome"] + 10 * staggered["treated"], only_in_handler=1
+        )
+
+        def handler(message, *args, **kwargs):
+            if "reading parameters" in str(message) and not other:
+                other.append(None)
+                inner = estimator if same else dd.SunAbraham()
+                if by_keyword:
+                    other[0] = type(inner).fit(self=inner, data=shifted, **_EVENT_STUDY_COLUMNS)
+                else:
+                    other[0] = inner.fit(shifted, **_EVENT_STUDY_COLUMNS)
+
+        with warnings.catch_warnings(), FitLedger() as ledger:
+            warnings.simplefilter("always")
+            monkeypatch.setattr(warnings, "showwarning", handler)
+            surface = dd.event_study(staggered, **_EVENT_STUDY_COLUMNS, estimator=estimator)
+            monkeypatch.undo()
+        assert [e["source"] for e in ledger.entries] == ["fit", "event_study"]
+        inner, outer = ledger.entry_for(other[0]), ledger.entry_for(surface)
+        assert (inner["source"], outer["source"]) == ("fit", "event_study")
+        assert inner["result"]["att"] == pytest.approx(outer["result"]["att"] + 10)
+        assert "only_in_handler" in json.dumps(inner["arguments"]["data"])
+        assert "only_in_handler" not in json.dumps(outer["arguments"]["data"])
+
+    def test_unreadable_parameters_do_not_stop_the_fit(self, staggered):
+        class Opaque(dd.SunAbraham):
+            def get_params(self, deep=True):
+                raise TypeError("no parameters")
+
+        with _quiet(), FitLedger() as ledger:
+            surface = dd.event_study(staggered, **_EVENT_STUDY_COLUMNS, estimator=Opaque())
+            with pytest.raises(ValueError, match="not in data"):
+                dd.event_study(
+                    staggered,
+                    **dict(_EVENT_STUDY_COLUMNS, time="nope"),
+                    estimator=Opaque(),
+                )
+        fitted, refused = ledger.entries
+        assert len(surface.to_dataframe()) > 0
+        assert [(e["class_name"], e["status"]) for e in (fitted, refused)] == [
+            ("Opaque", "ok"),
+            ("Opaque", "error"),
+        ]
+        assert "no parameters" in fitted["recorder_error"]
+        # Read from the constructor arguments instead, as for any other object.
+        assert "control_group" in json.dumps(refused["params"])
+
+    def test_an_lpdid_table_without_estimates_is_an_error_entry(self, staggered):
+        never = staggered[staggered["first_treat"] == 0]
+        with _quiet(), FitLedger() as ledger:
+            with pytest.raises(ValueError, match="could not estimate any event time"):
+                dd.event_study(never, **_EVENT_STUDY_COLUMNS, estimator="LPDiD")
+        (entry,) = ledger.entries
+        assert (entry["class_name"], entry["status"]) == ("LPDiD", "error")
+
+    def test_data_is_fingerprinted_once(self, staggered, monkeypatch):
+        seen = []
+        original = fit_ledger._argument_record
+
+        def counting(value, ledger):
+            seen.append(isinstance(value, pd.DataFrame))
+            return original(value, ledger)
+
+        monkeypatch.setattr(fit_ledger, "_argument_record", counting)
+        with _quiet(), FitLedger() as ledger:
+            dd.event_study(staggered, **_EVENT_STUDY_COLUMNS, estimator="LPDiD")
+        assert len(ledger) == 1
+        assert sum(seen) == 1
+
+    def test_parameters_are_those_fitted(self, staggered):
+        with _quiet(), FitLedger() as ledger:
+            for estimator in ("CallawaySantAnna", dd.CallawaySantAnna(alpha=0.1)):
+                dd.event_study(staggered, **_EVENT_STUDY_COLUMNS, estimator=estimator)
+        by_name, by_instance = (entry["params"] for entry in ledger.entries)
+        assert (by_name["base_period"], by_name["alpha"]) == ("universal", 0.05)
+        assert (by_instance["base_period"], by_instance["alpha"]) == ("varying", 0.1)
+
+    def test_failures_record_one_error_entry_each(self, staggered):
+        never = staggered[staggered["first_treat"] > 0]
+        with _quiet(), FitLedger() as ledger:
+            with pytest.raises(ValueError, match="Unknown estimator"):
+                dd.event_study(staggered, **_EVENT_STUDY_COLUMNS, estimator="nope")
+            with pytest.raises(TypeError, match="got the class"):
+                dd.event_study(staggered, **_EVENT_STUDY_COLUMNS, estimator=dd.SunAbraham)
+            with pytest.raises(ValueError, match="balance='entropy'"):
+                dd.event_study(
+                    staggered,
+                    **_EVENT_STUDY_COLUMNS,
+                    estimator=dd.StackedDiD(alpha=0.1),
+                    covariates=["treated"],
+                )
+            with pytest.raises(ValueError, match="No never-treated units"):
+                dd.event_study(never, **_EVENT_STUDY_COLUMNS, estimator="CS")
+        entries = ledger.entries
+        assert [(e["class_name"], e["source"], e["status"]) for e in entries] == [
+            ("unknown", "event_study", "error"),
+            ("unknown", "event_study", "error"),
+            ("StackedDiD", "event_study", "error"),
+            ("CallawaySantAnna", "event_study", "error"),
+        ]
+        assert [e["arguments"]["estimator"] for e in entries] == [
+            "nope",
+            "SunAbraham",
+            "StackedDiD",
+            "CS",
+        ]
+        assert entries[2]["params"]["alpha"] == 0.1
+        assert [e["arguments"]["data"]["$frame"]["n_rows"] for e in entries] == [
+            len(staggered),
+            len(staggered),
+            len(staggered),
+            len(never),
+        ]
+
+    def test_failure_after_the_fit_records_one_error_entry(self, staggered, monkeypatch):
+        from diff_diff import _event_study
+
+        def broken(results):
+            raise RuntimeError("no table")
+
+        monkeypatch.setattr(_event_study, "build_event_study_surface", broken)
+        with _quiet(), FitLedger() as ledger:
+            with pytest.raises(RuntimeError, match="no table"):
+                dd.event_study(staggered, **_EVENT_STUDY_COLUMNS, estimator="SunAbraham")
+        (entry,) = ledger.entries
+        assert (entry["class_name"], entry["status"]) == ("SunAbraham", "error")
+        assert "no table" in entry["error"]
+
+    def test_an_argument_that_cannot_be_recorded_is_reported_once(self, staggered):
+        with _quiet(), FitLedger() as ledger:
+            dd.event_study(
+                staggered,
+                **_EVENT_STUDY_COLUMNS,
+                estimator="SunAbraham",
+                covariates=(name for name in ["treated"]),
+            )
+        (entry,) = ledger.entries
+        assert entry["recorder_error"].count("arguments.covariates") == 1
+
+
+# ---------------------------------------------------------------------------
 # DesignLock.fit
 # ---------------------------------------------------------------------------
 

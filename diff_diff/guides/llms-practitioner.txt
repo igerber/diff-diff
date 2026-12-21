@@ -569,6 +569,22 @@ print(f"SA ATT:  {sa_result.att:.4f} (SE: {sa_result.se:.4f})")
 print(f"BJS ATT: {bjs_result.att:.4f} (SE: {bjs_result.se:.4f})")
 ```
 
+To compare the dynamic effects, `event_study()` takes the same columns for every
+staggered estimator and returns the same table:
+```python
+from diff_diff import LPDiD, event_study
+
+choices = {'CS': 'CallawaySantAnna', 'BJS': 'ImputationDiD',
+           'LP-DiD': LPDiD(pre_window=4, post_window=4)}
+for label, estimator in choices.items():
+    es = event_study(data, outcome='y', unit='id', time='t', first_treat='g',
+                     estimator=estimator)
+    print(label)
+    print(es.to_dataframe()[['event_time', 'att', 'se', 'is_reference']])
+```
+The estimators differ in comparison group, reference period and what a pre-period
+row measures. Report all the ones you ran; do not pick one by its results.
+
 ### Report with and without covariates — REQUIRED
 
 You MUST report estimates both with and without covariates. This is not

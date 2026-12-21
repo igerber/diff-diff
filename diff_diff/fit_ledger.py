@@ -24,8 +24,8 @@ jackknife refits, ``diagnose_design`` placebo draws, ``simulate_power``
 replicates, sensitivity grids, placebo helpers, report diagnostics) are not
 specifications and are not recorded. A few library functions that are plain
 aliases for one user fit (``compute_honest_did``, ``compute_pretrends_power``,
-``compute_mdv``) and ``DesignLock.fit`` record explicitly through
-:class:`_user_fit`.
+``compute_mdv``), ``event_study`` and ``DesignLock.fit`` record explicitly
+through :class:`_user_fit`.
 
 :class:`~diff_diff.linalg.LinearRegression` is not a ``BaseEstimator`` but its
 ``fit`` is watched too (see ``_watched_classes``). It takes the rows themselves
@@ -853,8 +853,17 @@ def _is_library(module_name: Any) -> bool:
 class _Pending:
     """What is known about a recorded call before and after it runs."""
 
-    def __init__(self, ledger: "FitLedger", estimator: Any, source: str) -> None:
+    def __init__(
+        self,
+        ledger: "FitLedger",
+        estimator: Any,
+        source: str,
+        marker: "Optional[_user_fit]" = None,
+    ) -> None:
         self.ledger = ledger
+        # A helper that records its own arguments: those replace the call's.
+        self.own = marker is not None and marker.own_arguments
+        self.own_records = marker._own_records if marker is not None else None
         self.class_name = type(estimator).__name__
         self.source = source
         self.row_data = isinstance(estimator, LinearRegression)
@@ -890,7 +899,9 @@ class _Pending:
                 self.params = {k: record(v) for k, v in params.items()}
         except Exception as exc:  # noqa: BLE001
             self.recorder_errors.append(_error_text(exc))
-        if arguments is not None:
+        if self.own:
+            self.arguments = self.own_records
+        elif arguments is not None:
             try:
                 self.arguments = self._argument_records(arguments, varargs, varkw)
                 if self.row_data:
@@ -1102,7 +1113,7 @@ def _record_call(
     started = False
     try:
         try:
-            pending = _Pending(ledger, estimator, source)
+            pending = _Pending(ledger, estimator, source, marker)
             if call is None:
                 pending.recorder_errors.append(_error_text(bind_error))
                 pending.snapshot(estimator, None)
@@ -1198,7 +1209,7 @@ def _make_wrapper(original: Callable[..., Any]) -> Callable[..., Any]:
                 mark.live = False
                 _BUSY.reset(token)
         marker = _MARKER.get()
-        if marker is not None and marker.consumed:
+        if marker is not None and not marker.claims(args[0] if args else None):
             marker = None
         if marker is None:
             try:
@@ -1882,7 +1893,7 @@ def _start(code: Any, frame: Any, pushed: List[bool]) -> None:
         pushed[0] = True
         return
     marker = _MARKER.get()
-    if marker is not None and marker.consumed:
+    if marker is not None and not marker.claims(receiver):
         marker = None
     if marker is None:
         try:
@@ -1907,7 +1918,7 @@ def _start(code: Any, frame: Any, pushed: List[bool]) -> None:
     pushed[0] = True
     pending: Optional[_Pending] = None
     try:
-        pending = _Pending(ledger, receiver, source)
+        pending = _Pending(ledger, receiver, source, marker)
         try:
             call = _frame_arguments(code, frame)
         except Exception as exc:  # noqa: BLE001
@@ -2024,6 +2035,12 @@ class _user_fit:
     block's exception otherwise (an error entry built from ``class_name`` and
     ``params`` when the block raised before any fit). :meth:`link` adds
     objects that :meth:`FitLedger.entry_for` should resolve to that entry.
+    ``own_arguments=True`` (with ``buffer=True``) makes the entry hold
+    ``arguments``, recorded when the block opens, instead of those of the
+    ``fit()`` call: for a helper that fits a modified copy of the caller's data.
+    Such a helper stores the object it fits in ``estimator`` right before
+    calling ``fit()``, and the block claims no other fit. One that user code
+    starts earlier (in a warning handler, say) is recorded as its own.
     """
 
     def __init__(
@@ -2034,12 +2051,16 @@ class _user_fit:
         class_name: Optional[str] = None,
         params: Any = None,
         arguments: Optional[Dict[str, Any]] = None,
+        own_arguments: bool = False,
     ) -> None:
         self.source = source
         self.arguments = arguments
+        self.own_arguments = own_arguments
+        self._own_records: Any = None
         self.buffer = buffer
         self.class_name = class_name
         self.params = params
+        self.estimator: Any = None
         self.consumed = False
         self.held: Optional[Tuple[Dict[str, Any], List[Any]]] = None
         self.armed = False
@@ -2058,8 +2079,18 @@ class _user_fit:
 
     def __enter__(self) -> "_user_fit":
         if self.armed:
+            if self.own_arguments and self._ledger is not None:
+                self._own_records = self._argument_records(self._ledger)
             self._token = _MARKER.set(self)
         return self
+
+    def claims(self, receiver: Any) -> bool:
+        """Whether a fit on ``receiver`` is the one this block records."""
+        if self.consumed:
+            return False
+        if not self.own_arguments:
+            return True
+        return self.estimator is not None and self.estimator is receiver
 
     def link(self, obj: Any) -> None:
         if self.armed:
@@ -2069,12 +2100,14 @@ class _user_fit:
         """The helper's own arguments, for an entry made before any fit ran."""
         if self.arguments is None:
             return None
-        try:
-            return {
-                str(name): _argument_record(value, ledger) for name, value in self.arguments.items()
-            }
-        except Exception:  # noqa: BLE001
-            return {"<unbound>": True}
+        records: Dict[str, Any] = {}
+        for name, value in self.arguments.items():
+            try:
+                records[str(name)] = _argument_record(value, ledger)
+            except Exception:  # noqa: BLE001
+                # Reported as a recorder error (see _unrecorded).
+                records[str(name)] = _Gap(type(value).__name__)
+        return records
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
         if not self.armed or self._ledger is None:
@@ -2101,7 +2134,9 @@ class _user_fit:
                     "status": "error",
                     "kind": "other",
                     "params": _value_record(self.params),
-                    "arguments": self._argument_records(ledger),
+                    "arguments": (
+                        self._own_records if self.own_arguments else self._argument_records(ledger)
+                    ),
                     "error": _error_text(exc),
                 }
                 gaps = _unrecorded(entry["params"], "params", [])
@@ -2176,7 +2211,9 @@ class FitLedger:
     - ``fit()`` on any diff-diff estimator or diagnostic class called from
       your code, including ``HonestDiD.fit``, ``PreTrendsPower.fit`` and
       ``BaconDecomposition.fit``; ``compute_honest_did``,
-      ``compute_pretrends_power`` and ``compute_mdv`` (one entry each); and
+      ``compute_pretrends_power`` and ``compute_mdv`` (one entry each);
+      ``event_study`` (one entry for the estimator it fits, linked from the
+      returned table, with the arguments you passed to ``event_study``); and
       ``DesignLock.fit`` (one entry for the locked estimator, linked from
       both the reconciliation and its ``results``).
     - ``LinearRegression.fit()``. Its arrays (``X``, ``y``, weights, cluster
