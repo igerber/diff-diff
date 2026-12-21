@@ -29,6 +29,7 @@ pub fn project_simplex<'py>(
     py: Python<'py>,
     v: PyReadonlyArray1<'py, f64>,
 ) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    crate::pool::prepare();
     let v_arr = v.as_array();
     let result = project_simplex_internal(&v_arr);
     Ok(result.to_pyarray(py))
@@ -763,6 +764,7 @@ pub fn compute_noise_level<'py>(
     _py: Python<'py>,
     y_pre_control: PyReadonlyArray2<'py, f64>,
 ) -> PyResult<f64> {
+    crate::pool::prepare();
     let y = y_pre_control.as_array();
     Ok(compute_noise_level_internal(&y))
 }
@@ -825,6 +827,7 @@ pub fn sc_weight_fw<'py>(
     min_decrease: f64,
     max_iter: usize,
 ) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    crate::pool::prepare();
     let y_arr = y.as_array();
     let init = init_weights.map(|w| {
         let v = w.as_array();
@@ -864,6 +867,7 @@ pub fn sc_weight_fw_with_convergence<'py>(
     min_decrease: f64,
     max_iter: usize,
 ) -> PyResult<(Bound<'py, PyArray1<f64>>, bool)> {
+    crate::pool::prepare();
     let y_arr = y.as_array();
     let init = init_weights.map(|w| {
         let v = w.as_array();
@@ -907,6 +911,7 @@ pub fn sc_weight_fw_weighted<'py>(
     max_iter: usize,
     reg_weights: Option<PyReadonlyArray1<'py, f64>>,
 ) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    crate::pool::prepare();
     let y_arr = y.as_array();
     let init = init_weights.map(|w| w.as_array().to_owned());
     let rw = reg_weights.map(|w| w.as_array().to_owned());
@@ -954,6 +959,7 @@ pub fn sc_weight_fw_weighted_with_convergence<'py>(
     max_iter: usize,
     reg_weights: Option<PyReadonlyArray1<'py, f64>>,
 ) -> PyResult<(Bound<'py, PyArray1<f64>>, bool)> {
+    crate::pool::prepare();
     let y_arr = y.as_array();
     let init = init_weights.map(|w| w.as_array().to_owned());
     let rw = reg_weights.map(|w| w.as_array().to_owned());
@@ -1003,6 +1009,7 @@ pub fn compute_time_weights<'py>(
     max_iter_pre_sparsify: usize,
     max_iter: usize,
 ) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    crate::pool::prepare();
     let y_pre = y_pre_control.as_array();
     let y_post = y_post_control.as_array();
 
@@ -1110,6 +1117,7 @@ pub fn compute_sdid_unit_weights<'py>(
     max_iter_pre_sparsify: usize,
     max_iter: usize,
 ) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    crate::pool::prepare();
     let y_pre = y_pre_control.as_array();
     let y_tr_mean = y_pre_treated_mean.as_array();
 

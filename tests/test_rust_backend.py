@@ -9,6 +9,9 @@ These tests verify that:
 Tests are skipped if the Rust backend is not available.
 """
 
+import os
+import subprocess
+import sys
 import warnings
 
 import numpy as np
@@ -4675,3 +4678,81 @@ class TestLWDiDBackendParity:
         with self._rust_disabled():
             res_py = fit()
         self._assert_headline_parity(res_rust, res_py)
+
+
+_FORK_SCRIPT = """
+import os, sys, time
+import numpy as np
+import diff_diff as dd
+from diff_diff import _rust_backend as rb
+
+data = dd.generate_did_data(n_units=20, n_periods=4, seed=1)
+rng = np.random.default_rng(0)
+y = rng.normal(size=(6, 40))
+d = np.zeros((6, 40))
+a = np.stack([np.eye(8) * 2.0 + 0.1 for _ in range(400)])
+x = rng.normal(size=(300, 3))
+codes = (np.arange(300) % 7).reshape(-1, 1).astype(np.int64)
+
+
+def work():
+    # faer (solve_ols) and each kind of rayon loop: bootstrap weights,
+    # TROP distances, batched solves, demeaning.
+    att = dd.DifferenceInDifferences().fit(
+        data, outcome="outcome", treatment="treated", post="post"
+    ).att
+    weights = rb.generate_bootstrap_weights_batch(2000, 50, "rademacher", 3)
+    dist = rb.compute_unit_distance_matrix(y, d)
+    solved = rb.batched_ridge_chol_solve_ones(a, np.full(400, 0.5))
+    demeaned, _ = rb.demean_map(x, codes, [7], None, 1e-10, 100)
+    return att, weights.sum(), dist.sum(), solved.sum(), demeaned.sum()
+
+
+def wait(child, tenths):
+    for _ in range(tenths):
+        done, status = os.waitpid(child, os.WNOHANG)
+        if done:
+            return status
+        time.sleep(0.1)
+    os.kill(child, 9)
+    os.waitpid(child, 0)
+    return "hung"
+
+
+expected = work()
+child = os.fork()
+if child == 0:
+    same = work() == expected
+    grandchild = os.fork()
+    if grandchild == 0:
+        os._exit(0 if work() == expected else 3)
+    status = wait(grandchild, 300)
+    os._exit(0 if same and status == 0 else 4)
+print("child", wait(child, 600))
+"""
+
+
+@pytest.mark.skipif(not HAS_RUST_BACKEND, reason="Rust backend not available")
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+class TestRustAfterFork:
+    """A forked child (and its own child) of a process that already ran
+    parallel Rust work finishes its own and gets the same numbers (#989)."""
+
+    def test_forked_children_finish_with_the_same_results(self):
+        env = dict(os.environ, DIFF_DIFF_BACKEND="rust")
+        process = subprocess.Popen(
+            [sys.executable, "-W", "ignore", "-c", _FORK_SCRIPT],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=env,
+            start_new_session=True,
+        )
+        try:
+            out, err = process.communicate(timeout=240)
+        finally:
+            if process.poll() is None:
+                os.killpg(process.pid, 9)  # the script and every process it forked
+                process.communicate()
+        assert process.returncode == 0, err[-3000:]
+        assert out.split() == ["child", "0"], out + err[-3000:]

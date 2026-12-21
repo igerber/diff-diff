@@ -20,6 +20,7 @@ mod batched_solve;
 mod bootstrap;
 mod demean;
 mod linalg;
+mod pool;
 mod trop;
 mod weights;
 

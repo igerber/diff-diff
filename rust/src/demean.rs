@@ -101,6 +101,7 @@ pub fn demean_map<'py>(
     tol: f64,
     max_iter: usize,
 ) -> PyResult<(Bound<'py, PyArray2<f64>>, Bound<'py, PyArray1<i64>>)> {
+    crate::pool::prepare();
     let x_arr = x.as_array();
     let codes_arr = codes.as_array();
     let n = x_arr.nrows();
@@ -195,17 +196,19 @@ pub fn demean_map<'py>(
     // Release the GIL for the compute: rayon across columns, each with its
     // own convergence loop and scratch buffers.
     let iters: Vec<i64> = py.detach(|| {
-        cols.par_iter_mut()
-            .with_min_len(1)
-            .map(|col| {
-                let mut prev = vec![0.0f64; n];
-                let mut sums: Vec<Vec<f64>> =
-                    n_groups_ref.iter().map(|&n_g| vec![0.0f64; n_g]).collect();
-                demean_column(
-                    col, &mut prev, &mut sums, codes_ref, denoms_ref, w_slice, tol, max_iter,
-                )
-            })
-            .collect()
+        crate::pool::install(|| {
+            cols.par_iter_mut()
+                .with_min_len(1)
+                .map(|col| {
+                    let mut prev = vec![0.0f64; n];
+                    let mut sums: Vec<Vec<f64>> =
+                        n_groups_ref.iter().map(|&n_g| vec![0.0f64; n_g]).collect();
+                    demean_column(
+                        col, &mut prev, &mut sums, codes_ref, denoms_ref, w_slice, tol, max_iter,
+                    )
+                })
+                .collect()
+        })
     });
 
     // Flatten column-major into one buffer (progressively dropping source
