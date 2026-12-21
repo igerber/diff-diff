@@ -86,8 +86,13 @@ left. List the others in the report.
 
 Rule 3 of CONTRIBUTING.md "AI review: what blocks a merge" comes first: a defect this PR causes,
 worsens, relies on or documents as handled is never "clearly pre-existing". A confirmed finding that
-is not fixed needs a `TODO.md` row. Check whether one exists and add it only if not; adding a row is
-a change to commit and push.
+is not fixed needs a backlog issue or an existing `TODO.md` row. Look with
+`python3 .claude/scripts/backlog.py list --repo igerber/diff-diff --find "<words>"`. Only when it
+exits 0 and shows nothing that still tracks the work after this PR merges (an issue this PR closes
+does not), file the issue (exit 1 means the issues could not be read: report the
+finding as "tracking not checked" and file nothing) as CONTRIBUTING.md "Backlog issues" says, and list it in the report. Filing
+needs no commit or push. For a finding marked "tracking not checked", use the same list and check
+that this PR does not close the issue.
 
 **Ask the user.** Any of:
 - a methodology choice, or a change to public API or defaults

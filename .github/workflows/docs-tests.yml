@@ -39,6 +39,7 @@ on:
       - 'tests/test_tracking_files.py'
       - 'TODO.md'
       - 'DEFERRED.md'
+      - '.claude/scripts/backlog.py'
       - '.github/workflows/lwdid-data-canary.yml'
       # tests/conftest.py is auto-loaded by pytest for the snippet
       # test run and mutates sys.path + MPLBACKEND (conftest.py:14, 18);
@@ -88,6 +89,7 @@ on:
       - 'tests/test_tracking_files.py'
       - 'TODO.md'
       - 'DEFERRED.md'
+      - '.claude/scripts/backlog.py'
       - '.github/workflows/lwdid-data-canary.yml'
       - 'tests/conftest.py'
       - 'pyproject.toml'

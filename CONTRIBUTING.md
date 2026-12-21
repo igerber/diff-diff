@@ -423,18 +423,49 @@ The AI reviewer's overall verdict is not the gate. Every P0 and P1 finding gets 
    handled that is not, whatever the input contract says about that input.
 4. **Otherwise, input the contract refuses, leaves out or does not name, or a small
    discrepancy that needs a constructed input:** does not block. Fixed if cheap,
-   otherwise a `TODO.md` row or a backlog issue.
+   otherwise a backlog issue (or an existing `TODO.md` row).
 5. **Otherwise, pre-existing** (reproduces on main; the PR does not touch it): does not
-   block. It gets a `TODO.md` row or a backlog issue before the merge, with High priority
+   block. It gets a backlog issue (or has an existing `TODO.md` row) before the merge, with High priority
    when it is a wrong result, or a supported fit that fails, on ordinary data.
 6. **Unclear which applies:** the maintainer decides.
 
 A backlog issue is an open issue with the label `backlog` that the maintainer wrote. File it
 before the push: the review reads the list once, when it starts. The same PR must not close it
-(`Fixes #12`): what that PR leaves undone needs its own issue. When a review marks a finding
-"tracking not checked", it could not see the issue list, or not all of an issue. The ruling
-then looks the item up directly.
+(`Fixes #12`): what that PR leaves undone needs its own issue. A row that a PR adds to `TODO.md`
+does not count: CI fails it. When a review marks a finding "tracking not checked", it could not
+see the issue list, or not all of an issue. The ruling then looks the item up with
+`backlog.py list` (below) and checks the PR's closing keywords.
 
 A PR is ready when every P0/P1 finding has a ruling and none under 3 is open. How the
 reviewer grades a diff is in `.github/codex/prompts/pr_review.md`; which input the
 library answers for is in `docs/input-contract.md`.
+
+## Backlog issues
+
+New backlog items are GitHub issues. `TODO.md` and the blocked-work tables of `DEFERRED.md`
+only lose rows: a fixed item's row is deleted, and a row that needs rewording moves to an
+issue. The `Backlog rows` job of Lint Gate fails a PR that adds, copies or rewords a row: below
+the headers of `TODO.md` and `DEFERRED.md`, lines may only leave, except new rows of the
+Decision record, and a header may gain no line with a pipe.
+Decisions still go to `DEFERRED.md` (Decision record) or `REGISTRY.md`, and lifecycle items to
+`docs/v4-deprecations.yaml`.
+
+Filing one:
+
+1. Look for a duplicate among the rows and the open issues:
+   `python3 .claude/scripts/backlog.py list --repo igerber/diff-diff --find "<words>"`. If it
+   exits 1, the issues could not be read: file nothing until it succeeds.
+2. `gh issue create --repo igerber/diff-diff`, always with the repository, with the body of
+   `.github/ISSUE_TEMPLATE/backlog_item.md`. Users read these issues: a plain title naming the
+   estimator or function and what goes wrong, then who is affected and any workaround, then the
+   reproduction. Nothing private.
+3. Labels: `backlog`, one `priority: …`, one `effort: …`, one `area: …`; `blocked` when it waits
+   on something outside the repository; `bug` when a result is wrong.
+
+Only issues the maintainer wrote count as tracking. A user's report stays theirs; when a review
+must rely on it, the maintainer files a backlog issue that links to it. Contributors describe
+the item in their PR and the maintainer files it.
+
+A PR that fully resolves an issue says `Fixes #N` in its body; one that resolves part of it says
+`Part of #N`. `python3 .claude/scripts/backlog.py list --repo igerber/diff-diff` prints the rows
+and the open issues together, to choose what is next (`--priority high` for the urgent ones).

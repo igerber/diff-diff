@@ -122,31 +122,34 @@ input the contract does not guarantee). A P0, or a silent P1, that the PR itself
 introduces cannot be deferred; a P1 that is tracked and loud does not block, whether the
 PR introduces it or not (rule 2 of that section states the conditions):
 
-- **Shippable** (clear path, no external blocker) → a row in `TODO.md` under
-  **Actionable Backlog**, in the matching sub-section (`Methodology / correctness`,
-  `Performance`, or `Testing / docs`).
-- **Blocked** → a row in `DEFERRED.md` under the matching blocker section
-  (`Paper-gated / needs methodology derivation`, `Needs external reference
-  (R / Stata / Julia)`, `Parked — pending user demand / out of scope`, or
-  `Version-gated (v4)`).
+- **Shippable** (clear path, no external blocker) → a GitHub issue labeled `backlog`,
+  one `priority: …`, one `effort: …` and one `area: …` (`bug` too when a result is wrong).
+  How to file it: CONTRIBUTING.md "Backlog issues".
+- **Blocked** → the same, with the label `blocked`; the issue names the blocker.
+- **No new rows** in `TODO.md` or in the blocker tables of `DEFERRED.md`: the `Backlog rows`
+  job of Lint Gate fails a PR that adds or rewords one. Existing rows stay until resolved:
+  a fixed item's row is deleted, a row that needs rewording moves to an issue. An item lives
+  in one place, never in a row and an issue at once.
+- **Filing**: a session may file a backlog issue on its own for a finding it confirmed by
+  running it, after a duplicate check (`python3 .claude/scripts/backlog.py list --repo
+  igerber/diff-diff --find "<words>"`), and lists every issue it filed in its report.
 - **Decisions** (won't-fix / waived): if the decision pins **user-visible behavior or
   methodology**, record it as a REGISTRY.md Note using the labels above; if it is
   **internal engineering** (refactor waiver, perf trade-off, test-infrastructure call),
   add it to `DEFERRED.md` → **Decision record — won't-fix / waived**.
 - **Version-gated lifecycle items** (deprecated-kwarg removals, v4 default flips):
   `docs/v4-deprecations.yaml` (CI-enforced) is the lifecycle authority — never restate
-  ledger status/targets in a row. A row carrying real implementation work (e.g. a soak
-  or recapture protocol) may exist in TODO.md/DEFERRED.md but must cross-link its
-  `M-xxx` id.
+  ledger status/targets in a row or issue. An issue or row carrying real implementation
+  work (e.g. a soak or recapture protocol) must cross-link its `M-xxx` id.
 - **Monitoring / current-state notes** (module sizes, tooling posture, platform quirks)
   go in `docs/dev-status.md`, not a backlog row.
 - **Priority**: `High` is a wrong result, or a supported fit that fails, on ordinary data and is fixed before other
-  backlog work; its Issue cell states the reproduction ("reproduced on main at
-  `<sha>`", or the PR that introduces it). Otherwise `Medium` or `Low`.
+  backlog work; the issue states the reproduction ("reproduced on main at `<sha>`", or
+  the PR that introduces it). Otherwise `Medium` or `Low`.
 
-The AI reviewer's deviation-grep resolves on a row's `Location` + reason text in EITHER
-`TODO.md` or `DEFERRED.md`. The two files use different table shapes — Actionable rows
-carry an `Effort` column, DEFERRED rows a `PR` column:
+The AI reviewer counts an open backlog issue the maintainer wrote, or an existing row in
+`TODO.md` or `DEFERRED.md`, as tracking. The shapes of the existing rows: Actionable rows carry an
+`Effort` column, DEFERRED rows a `PR` column.
 
 TODO.md → Actionable Backlog:
 
@@ -167,7 +170,8 @@ DEFERRED.md (Decision record — won't-fix / waived):
 | The recorded decision | `file.py` | #NNN |
 
 These three shapes (and the no-deferred-pointers / no-ledger-restatement
-rules above) are CI-enforced by `tests/test_tracking_files.py`.
+rules above) are CI-enforced by `tests/test_tracking_files.py`. Only the Decision record
+still takes new rows.
 
 ## README discipline
 
@@ -216,7 +220,7 @@ When adding new functionality, the source of truth is:
 |------|----------|
 | `docs/methodology/REGISTRY.md` | Academic foundations, equations, edge cases — **consult before methodology changes** |
 | `docs/v4-design.md` + `docs/v4-deprecations.yaml` | 4.0 program design spec + CI-enforced deprecation ledger — **consult before any 4.0-program PR**; deviations must edit both in the same diff |
-| `docs/input-contract.md` | Input contract: which data and objects estimators guarantee, refuse, or leave out of contract (numbered `IC-xx` clauses; open work is tracked as `TODO.md` rows that cite the clause) — **consult before adding input validation or guards**; engineering boundary, not methodology |
+| `docs/input-contract.md` | Input contract: which data and objects estimators guarantee, refuse, or leave out of contract (numbered `IC-xx` clauses; open work is tracked as `TODO.md` rows or backlog issues that cite the clause) — **consult before adding input validation or guards**; engineering boundary, not methodology |
 | `docs/doc-deps.yaml` | Source-to-documentation dependency map — **consult when any source file changes** |
 | `CONTRIBUTING.md` | Documentation requirements, test writing guidelines, implementation guidelines |
 | `.claude/memory.md` | Debugging patterns, tolerances, API conventions (git-tracked) |

@@ -435,8 +435,8 @@ ruled non-blocking (input the contract does not guarantee, a small discrepancy t
 needs a constructed input, or pre-existing) and tracked. Findings under the
 "Pre-existing defects" heading keep their severity but start out in the non-blocking
 group. Each is still verified first; one that is confirmed needs its `TODO.md` row or backlog issue.
-For a finding marked "tracking not checked", look the item up in `TODO.md`, `DEFERRED.md` and the open
-issues labeled `backlog`, and check that this change does not close the issue.
+For a finding marked "tracking not checked", look the item up with `python3 .claude/scripts/backlog.py
+list --repo igerber/diff-diff --find "<words>"`, and check that this change does not close the issue.
 
 Note: The script handles writing `review-state.json` automatically (finding tracking
 across rounds). The skill does NOT need to write JSON — just pass `--review-state`
@@ -477,8 +477,9 @@ P0/P1 finding:
 - It does not reproduce: close it with the evidence in this round's summary. No
   row or issue.
 - It is confirmed and the change does not cause, worsen or rely on it: confirm that its
-  `TODO.md` row or backlog issue exists, or add the row when there is none (Priority
-  `High` for a wrong result, or a supported fit that fails, on ordinary data).
+  `TODO.md` row or backlog issue exists, or file the issue when there is none
+  (CONTRIBUTING.md "Backlog issues"; `priority: high` for a wrong result, or a supported fit
+  that fails, on ordinary data), and list it in the summary. New `TODO.md` rows fail CI.
 - It is confirmed and the change does cause, worsen or rely on it: it is a main finding
   whatever heading it sits under, and is fixed in this change.
 

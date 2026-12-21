@@ -1,4 +1,5 @@
-"""Tests for .claude/scripts/backlog.py, which gives the AI reviewer the open backlog issues.
+"""Tests for .claude/scripts/backlog.py: the open backlog issues for the AI reviewer, the check
+that ``TODO.md`` and ``DEFERRED.md`` gain no rows, and the list of both.
 
 ``gh`` is replaced by canned answers. Skipped when the script is absent (installed distribution, or
 CI's copy of ``tests/`` alone).
@@ -51,8 +52,11 @@ def github(mod, monkeypatch):
     """Canned GitHub lists by API path. An exception in place of a list is raised."""
     lists = {f"repos/{REPO}/issues": []}
     calls = []
+    real_run = subprocess.run
 
     def run(argv, **kwargs):
+        if argv[0] == "git":
+            return real_run(argv, **kwargs)
         assert argv[:2] == ["gh", "api"] and kwargs["timeout"] > 0
         path, _, query = argv[2].partition("?")
         query = urllib.parse.parse_qs(query)
@@ -310,3 +314,332 @@ def test_bad_repository_name_calls_nothing(mod, github, tmp_path, repo):
     block, _full = _snapshot(mod, tmp_path, repo=repo)
     assert "UNAVAILABLE" in block
     assert github["calls"] == []
+
+
+# No new rows -------------------------------------------------------------------------
+
+TODO_TEXT = """# TODO
+
+The header.
+
+## Actionable Backlog
+
+| Issue | Location | Origin | Effort | Priority |
+|-------|----------|--------|--------|----------|
+| First item | `a.py` | #1 | Quick | High |
+| Second item, with an escaped \\| pipe | `b.py` | #2 | Mid | Low |
+| Third item | `c.py` | #3 | Heavy | Medium |
+"""
+DEFERRED_TEXT = """# Deferred
+
+## Parked
+
+| Issue | Location | PR | Priority |
+|-------|----------|----|----------|
+| Parked item | `d.py` | #4 | Low |
+
+No open rows beyond this one.
+
+## Decision record — won't-fix / waived
+
+| Decision | Location | Verified |
+|----------|----------|----------|
+| A decision | `e.py` | #5 |
+"""
+
+
+def _git(cwd, *args):
+    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)
+
+
+@pytest.fixture
+def checkout(tmp_path, monkeypatch):
+    """A repository whose ``main`` holds both files, with ``topic`` checked out."""
+    root = tmp_path / "repo"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    _git(root, "config", "user.email", "test@example.com")
+    _git(root, "config", "user.name", "Test")
+    (root / "TODO.md").write_text(TODO_TEXT, encoding="utf-8")
+    (root / "DEFERRED.md").write_text(DEFERRED_TEXT, encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "base")
+    _git(root, "checkout", "-q", "-b", "topic")
+    monkeypatch.chdir(root)
+    return root
+
+
+def _edit(root, name, old, new, commit=True):
+    path = root / name
+    text = path.read_text(encoding="utf-8")
+    assert old in text
+    path.write_text(text.replace(old, new, 1), encoding="utf-8")
+    if commit:
+        _git(root, "commit", "-q", "-am", f"edit {name}")
+
+
+FIRST = "| First item | `a.py` | #1 | Quick | High |\n"
+SECOND = "| Second item, with an escaped \\| pipe | `b.py` | #2 | Mid | Low |\n"
+PARKED = "| Parked item | `d.py` | #4 | Low |\n"
+
+
+@pytest.mark.parametrize(
+    "name, old, new",
+    [
+        ("TODO.md", FIRST, FIRST + "| New item | `f.py` | #6 | Quick | Low |\n"),
+        ("TODO.md", FIRST, FIRST + FIRST),
+        ("TODO.md", FIRST, FIRST.replace("First item", "First item, reworded")),
+        ("TODO.md", SECOND, SECOND.replace("escaped", "an escaped")),
+        ("DEFERRED.md", PARKED, PARKED + "| New parked item | `g.py` | #6 | Low |\n"),
+    ],
+    ids=["added", "copied", "reworded", "reworded-escaped-pipe", "added-blocked"],
+)
+def test_a_new_row_fails(mod, checkout, capsys, name, old, new):
+    _edit(checkout, name, old, new)
+    assert mod.main(["check", "--base", "main"]) == 1
+    out = capsys.readouterr().out
+    assert f"::error file={name}" in out and "file a backlog issue instead" in out
+
+
+def test_uncommitted_rows_count_too(mod, checkout):
+    _edit(checkout, "TODO.md", FIRST, FIRST + FIRST, commit=False)
+    assert mod.main(["check", "--base", "main"]) == 1
+
+
+@pytest.mark.parametrize(
+    "name, old, new",
+    [
+        ("TODO.md", FIRST, ""),
+        ("TODO.md", FIRST + SECOND, SECOND + FIRST),
+        ("TODO.md", FIRST, FIRST.replace(" | ", "|")),
+        (
+            "DEFERRED.md",
+            "| A decision | `e.py` | #5 |\n",
+            "| A decision | `e.py` | #5 |\n" "| Another decision | `h.py` | #6 |\n",
+        ),
+    ],
+    ids=["deleted", "moved", "spacing", "decision-record"],
+)
+def test_allowed_edits_pass(mod, checkout, capsys, name, old, new):
+    _edit(checkout, name, old, new)
+    assert mod.main(["check", "--base", "main"]) == 0
+    assert "No new rows" in capsys.readouterr().out
+
+
+def test_rows_added_on_main_meanwhile_are_not_the_branch_s(mod, checkout):
+    _git(checkout, "checkout", "-q", "main")
+    _edit(checkout, "TODO.md", FIRST, FIRST + "| Added on main | `m.py` | #7 | Quick | Low |\n")
+    _git(checkout, "checkout", "-q", "topic")
+    _edit(checkout, "TODO.md", "| Third item | `c.py` | #3 | Heavy | Medium |\n", "")
+    assert mod.main(["check", "--base", "main"]) == 0
+    # CI checks the merge commit against its first parent, the base branch as it is now.
+    _git(checkout, "checkout", "-q", "main")
+    _git(checkout, "merge", "-q", "--no-ff", "-m", "merge", "topic")
+    assert mod.main(["check", "--base", "HEAD^1"]) == 0
+
+
+DECISION = "| A decision | `e.py` | #5 |\n"
+BLOCKER_TABLE = (
+    "| Issue | Location | PR | Priority |\n|---|---|---|---|\n| Work | `x.py` | #9 | Low |\n"
+)
+
+
+@pytest.mark.parametrize(
+    "name, old, new",
+    [
+        ("TODO.md", FIRST, FIRST + "A new item without pipes\n"),
+        ("TODO.md", "## Actionable Backlog\n", "## Actionable Backlog\n\n```\nnote\n```\n"),
+        ("DEFERRED.md", "## Parked\n", "## Parked\n\n## Decision record — won't-fix / waived\n"),
+        (
+            "DEFERRED.md",
+            "## Parked\n",
+            "## Parked\n\n| Decision | Location | Verified |\n|---|---|---|\n| Work | `x.py` | #9 |\n",
+        ),
+        ("TODO.md", "The header.\n", "The header.\n\n| Work | `x.py` | #9 | Quick | Low |\n"),
+        ("TODO.md", "The header.\n", "The header.\n\nWork | `x.py`\n---|---\n"),
+        ("TODO.md", "The header.\n", "The header.\n\n> | a | b |\n> |---|---|\n> | x | y |\n"),
+        ("TODO.md", "The header.\n", "The header.\n\n<table><tr><td>Work</td></tr></table>\n"),
+        ("TODO.md", "The header.\n", "The header.\n\n> <table><tr><td>Work</td></tr></table>\n"),
+        ("TODO.md", "The header.\n", "The header.\n\n- <table><tr><td>Work</td></tr></table>\n"),
+        ("DEFERRED.md", PARKED + "\nNo open rows", PARKED + "No open rows"),
+        (
+            "TODO.md",
+            "The header.\n",
+            "The header.\n\n| Issue | Location | Origin | Effort | Priority |\n"
+            "|---|---|---|---|---|\nNew work | `x.py` | #9 | Quick | Low\n",
+        ),
+        ("DEFERRED.md", DECISION, DECISION + "\n## Parked again\n\n" + BLOCKER_TABLE),
+        ("DEFERRED.md", DECISION, DECISION + "\n  ## Parked again\n\n" + BLOCKER_TABLE),
+        ("DEFERRED.md", DECISION, DECISION + "\nParked again\n------------\n\n" + BLOCKER_TABLE),
+        ("DEFERRED.md", DECISION, DECISION + "\n# Parked again\n\n" + BLOCKER_TABLE),
+        ("DEFERRED.md", DECISION, DECISION + "\n" + BLOCKER_TABLE),
+        ("DEFERRED.md", DECISION, DECISION + "| Work | `x.py` | #9 | Low |\n"),
+        ("DEFERRED.md", DECISION, DECISION + "> Follow-up | `x.py` | #6\n"),
+        ("DEFERRED.md", DECISION, DECISION + "- Follow-up | `x.py` | #6\n"),
+        ("DEFERRED.md", DECISION, DECISION + "<!-- Follow-up | x.py | #6 -->\n"),
+        ("DEFERRED.md", DECISION, DECISION + "Follow-up | `x.py` | #6\n"),
+        ("DEFERRED.md", DECISION, DECISION + " | Follow-up | `x.py` | #6 |\n"),
+    ],
+    ids=[
+        "line-without-pipes",
+        "code-fence",
+        "decision-heading-copy",
+        "decision-shaped-table-under-parked",
+        "table-row-in-header",
+        "no-leading-pipe-table-in-header",
+        "blockquoted-table-in-header",
+        "html-table-in-header",
+        "html-table-in-a-quote-in-header",
+        "html-table-in-a-list-in-header",
+        "prose-turned-into-a-row",
+        "table-moved-into-header-with-a-new-row",
+        "section-after-decision-record",
+        "indented-heading",
+        "underlined-heading",
+        "level-one-heading",
+        "blocker-table-in-decision-record",
+        "blocker-row-in-decision-record",
+        "quoted-line-after-decision-rows",
+        "list-item-after-decision-rows",
+        "html-comment-after-decision-rows",
+        "decision-row-without-outer-pipes",
+        "decision-row-indented",
+    ],
+)
+def test_any_new_line_below_the_header_fails(mod, checkout, name, old, new):
+    """Lines, not table rows: no Markdown can hide a new row."""
+    _edit(checkout, name, old, new)
+    assert mod.main(["check", "--base", "main"]) == 1
+
+
+def test_a_row_outside_its_table_fails(mod, checkout, capsys):
+    heading = "## Decision record — won't-fix / waived\n"
+    _edit(checkout, "DEFERRED.md", heading, heading + "\n| Orphan | `x.py` | #9 |\n")
+    assert mod.main(["check", "--base", "main"]) == 1
+    assert "Malformed table in DEFERRED.md" in capsys.readouterr().out
+
+
+def test_header_prose_and_decisions_may_be_added(mod, checkout):
+    _edit(checkout, "TODO.md", "The header.\n", "The header, reworded.\n\nMore prose.\n")
+    _edit(checkout, "DEFERRED.md", DECISION, DECISION + "| Another decision | `h.py` | #6 |\n")
+    assert mod.main(["check", "--base", "main"]) == 0
+
+
+def test_a_heading_moved_below_a_table_does_not_make_the_table_header(mod, checkout):
+    """The table above the moved heading stays locked: a pipe-free line after its last row is a
+    new row on GitHub."""
+    path = checkout / "TODO.md"
+    third = "| Third item | `c.py` | #3 | Heavy | Medium |\n"
+    text = path.read_text(encoding="utf-8").replace("## Actionable Backlog\n", "", 1)
+    path.write_text(text.replace(third, third + "\n## Actionable Backlog\n", 1), encoding="utf-8")
+    _git(checkout, "commit", "-q", "-am", "move the heading below the table")
+    assert mod.main(["check", "--base", "main"]) == 0
+    _edit(checkout, "TODO.md", third, third + "Follow up on baseline selection\n")
+    assert mod.main(["check", "--base", "main"]) == 1
+
+
+def _on_main(checkout, extra):
+    """Append ``extra`` to DEFERRED.md on main, then rebuild topic from it."""
+    _git(checkout, "checkout", "-q", "main")
+    path = checkout / "DEFERRED.md"
+    path.write_text(path.read_text(encoding="utf-8") + extra, encoding="utf-8")
+    _git(checkout, "commit", "-q", "-am", "on main")
+    _git(checkout, "checkout", "-q", "-B", "topic")
+    return path
+
+
+def test_prose_turned_into_the_first_row_of_an_empty_table_fails(mod, checkout):
+    _on_main(
+        checkout,
+        "\n## Empty\n\n| Issue | Location | PR | Priority |\n|-------|----------|----|----------|\n"
+        "\nNo open rows.\n",
+    )
+    assert mod.main(["check", "--base", "main"]) == 0
+    _edit(checkout, "DEFERRED.md", "|----------|\n\nNo open rows.", "|----------|\nNo open rows.")
+    assert mod.main(["check", "--base", "main"]) == 1
+
+
+def test_an_underlined_heading_moved_above_the_decision_table_takes_its_rows(mod, checkout):
+    """Existing lines only: a sentence and a ``---`` line moved together make a heading."""
+    path = _on_main(checkout, "\nA closing sentence.\n\n---\n")
+    heading = "## Decision record — won't-fix / waived\n"
+    text = path.read_text(encoding="utf-8").replace("\nA closing sentence.\n\n---\n", "")
+    path.write_text(text.replace(heading, heading + "\nA closing sentence.\n---\n"))
+    _git(checkout, "commit", "-q", "-am", "move them")
+    assert mod.main(["check", "--base", "main"]) == 0
+    _edit(checkout, "DEFERRED.md", DECISION, DECISION + "| New work | `x.py` | #9 |\n")
+    assert mod.main(["check", "--base", "main"]) == 1
+
+
+@pytest.mark.parametrize("indent", ["", " "])
+def test_the_decision_table_moved_to_another_section_takes_no_rows(mod, checkout, indent):
+    """Existing lines may move: the "## Parked" heading and the decision table end up below the
+    Decision record heading, in another section. That table takes no new rows."""
+    table = "| Decision | Location | Verified |\n|----------|----------|----------|\n" + DECISION
+    path = checkout / "DEFERRED.md"
+    text = path.read_text(encoding="utf-8").replace("## Parked\n", "", 1).replace(table, "", 1)
+    path.write_text(text + f"\n{indent}## Parked\n\n" + table, encoding="utf-8")
+    _git(checkout, "commit", "-q", "-am", "move a heading and the table")
+    assert mod.main(["check", "--base", "main"]) == 0
+    _edit(checkout, "DEFERRED.md", DECISION, DECISION + "| New work | `x.py` | #9 |\n")
+    assert mod.main(["check", "--base", "main"]) == 1
+
+
+def test_a_decision_shaped_row_in_another_table_below_the_record_fails(mod, checkout):
+    """A blocker table moved below the Decision record does not take new rows."""
+    _edit(checkout, "DEFERRED.md", PARKED, "")
+    _edit(
+        checkout,
+        "DEFERRED.md",
+        DECISION,
+        DECISION + "\n## Parked\n\n| Issue | Location | PR | Priority |\n"
+        "|-------|----------|----|----------|\n" + PARKED + "| New work | `x.py` | #9 |\n",
+    )
+    assert mod.main(["check", "--base", "main"]) == 1
+
+
+# The list of rows and issues ---------------------------------------------------------
+
+
+def test_list_prints_rows_and_issues_together(mod, checkout, github, capsys):
+    github[f"repos/{REPO}/issues"] = [
+        _issue(10, title="Issue about b.py", labels=("backlog", "priority: low")),
+        _issue(11, title="Other", body="mentions item b.py", labels=("backlog", "priority: high")),
+    ]
+    assert mod.main(["list", "--repo", REPO]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[0].startswith("TODO.md:9 [High] First item")
+    assert out[-2:] == ["#10 [priority: low] Issue about b.py", "#11 [priority: high] Other"]
+    assert any(line.startswith("DEFERRED.md:7 [Low] Parked item") for line in out)
+    assert not any("A decision" in line for line in out)
+
+    assert mod.main(["list", "--repo", REPO, "--find", "B.PY item"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert [line.split()[0] for line in out] == ["TODO.md:10", "#11"]
+
+    assert mod.main(["list", "--repo", REPO, "--priority", "high"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert [line.split()[0] for line in out] == ["TODO.md:9", "#11"]
+
+
+def test_list_says_when_the_issues_are_unavailable(mod, checkout, github, capsys):
+    github[f"repos/{REPO}/issues"] = mod.SnapshotError("gh api failed: HTTP 502")
+    assert mod.main(["list", "--repo", REPO]) == 1
+    captured = capsys.readouterr()
+    assert "TODO.md:9" in captured.out and "UNAVAILABLE" in captured.err
+
+
+# CI wiring ---------------------------------------------------------------------------
+
+
+def test_lint_workflow_runs_the_check_on_pull_requests():
+    path = _SCRIPT.parents[2] / ".github" / "workflows" / "lint.yml"
+    if not path.exists():
+        pytest.skip("lint.yml not present")
+    text = path.read_text(encoding="utf-8")
+    job = text[text.index("  backlog-rows:") : text.index("  lint-gate:")]
+    assert "name: Backlog rows" in job and "fetch-depth: 2" in job
+    assert "run: python3 .claude/scripts/backlog.py check --base HEAD^1" in job
+    # On the steps: a skipped job would fail the gate.
+    assert job.count("if: github.event_name == 'pull_request'") == 2
+    assert "needs: [format-lint, typecheck, backlog-rows]" in text

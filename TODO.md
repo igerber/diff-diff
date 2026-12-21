@@ -1,5 +1,11 @@
 # Development TODO
 
+**No new rows.** New backlog items are [GitHub issues labeled
+`backlog`](https://github.com/igerber/diff-diff/issues?q=is%3Aissue+is%3Aopen+label%3Abacklog)
+(CONTRIBUTING.md, "Backlog issues"). The rows below stay until they are resolved: a fixed
+item's row is deleted, and a row that needs rewording moves to an issue. CI fails a PR that
+adds a row.
+
 The actionable backlog: work with a clear implementation path and no external blocker.
 **Pull from here, top row first** — rows are priority-ordered (higher priority first)
 within each section. Effort (`Quick` ≤1 day · `Mid` 3-10 CI rounds · `Heavy`
