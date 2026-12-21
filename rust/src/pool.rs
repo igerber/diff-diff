@@ -120,6 +120,16 @@ fn build(spawn: Spawn) -> Result<ThreadPool, ThreadPoolBuildError> {
         threads /= 2;
         built = start(Some(threads), spawn);
     }
+    // A thread joined above can hold its slot under the system's thread limit
+    // a moment longer (on Linux it is released after the join returns), so
+    // the one-thread attempt is retried for about 100 ms before giving up.
+    for _ in 0..10 {
+        if built.is_ok() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        built = start(Some(1), spawn);
+    }
     built
 }
 
