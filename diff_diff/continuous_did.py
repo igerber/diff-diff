@@ -1704,8 +1704,15 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
 
         n_t = len(delta_y_treated)
         n_c = len(delta_y_control)
-        Xt = np.column_stack([np.ones(n_t), X_treated_raw])
-        Xc = np.column_stack([np.ones(n_c), X_control_raw])
+        # Center covariates at the control mean so constant shifts do not
+        # distort Gram conditioning in _rank_guarded_inv or inflate the logit
+        # intercept. Any shift is absorbed by the intercept, leaving point
+        # estimates and influence functions algebraically invariant.
+        xbar_c = X_control_raw.mean(axis=0)
+        X_treated_c = X_treated_raw - xbar_c
+        X_control_c = X_control_raw - xbar_c
+        Xt = np.column_stack([np.ones(n_t), X_treated_c])
+        Xc = np.column_stack([np.ones(n_c), X_control_c])
 
         # Outcome regression on controls (OLS) — shared by reg and dr.
         gamma, _, _ = solve_ols(
@@ -1740,10 +1747,11 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         dr_inf = None
         if self.estimation_method == "dr":
             D = np.concatenate([np.ones(n_t), np.zeros(n_c)])
-            X_raw_all = np.vstack([X_treated_raw, X_control_raw])
+            X_all_c = np.vstack([X_treated_c, X_control_c])
+            X_logit = X_all_c - X_all_c.mean(axis=0)
             try:
                 _, ps = solve_logit(
-                    X_raw_all,
+                    X_logit,
                     D,
                     rank_deficient_action=self.rank_deficient_action,
                     epv_threshold=self.epv_threshold,
