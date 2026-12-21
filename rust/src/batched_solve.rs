@@ -45,6 +45,7 @@ pub fn batched_ridge_chol_solve_ones<'py>(
     a_stack: PyReadonlyArray3<'py, f64>,
     ridge: PyReadonlyArray1<'py, f64>,
 ) -> PyResult<Bound<'py, PyArray2<f64>>> {
+    crate::pool::prepare();
     let a = a_stack.as_array();
     let r = ridge.as_array();
     let m = a.shape()[0];
@@ -70,22 +71,25 @@ pub fn batched_ridge_chol_solve_ones<'py>(
     if m == 0 || h == 0 {
         return Ok(out.to_pyarray(py));
     }
+    crate::pool::prepare_parallel()?;
 
     // Bound per-task scheduling overhead: tiny matrices (H=2) get large
     // chunks, big matrices (H=60, ~10us each) split freely.
     let min_len = (4096 / (h * h)).max(1);
 
-    out.axis_iter_mut(Axis(0))
-        .into_par_iter()
-        .enumerate()
-        .zip(a.axis_iter(Axis(0)).into_par_iter())
-        .with_min_len(min_len)
-        .for_each_init(
-            || (vec![0.0_f64; h * h], vec![0.0_f64; h]),
-            |(buf, x), ((i, mut out_row), a_i)| {
-                solve_one(a_i, r[i], buf, x, &mut out_row);
-            },
-        );
+    crate::pool::install(|| {
+        out.axis_iter_mut(Axis(0))
+            .into_par_iter()
+            .enumerate()
+            .zip(a.axis_iter(Axis(0)).into_par_iter())
+            .with_min_len(min_len)
+            .for_each_init(
+                || (vec![0.0_f64; h * h], vec![0.0_f64; h]),
+                |(buf, x), ((i, mut out_row), a_i)| {
+                    solve_one(a_i, r[i], buf, x, &mut out_row);
+                },
+            )
+    });
 
     Ok(out.to_pyarray(py))
 }

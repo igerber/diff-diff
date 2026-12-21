@@ -20,12 +20,14 @@ mod batched_solve;
 mod bootstrap;
 mod demean;
 mod linalg;
+mod pool;
 mod trop;
 mod weights;
 
 /// A Python module implemented in Rust for diff-diff acceleration.
 #[pymodule]
 fn _rust_backend(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    pool::register_fork_hook()?;
     // Bootstrap weight generation
     m.add_function(wrap_pyfunction!(
         bootstrap::generate_bootstrap_weights_batch,

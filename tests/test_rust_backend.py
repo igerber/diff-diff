@@ -9,6 +9,9 @@ These tests verify that:
 Tests are skipped if the Rust backend is not available.
 """
 
+import os
+import subprocess
+import sys
 import warnings
 
 import numpy as np
@@ -4675,3 +4678,180 @@ class TestLWDiDBackendParity:
         with self._rust_disabled():
             res_py = fit()
         self._assert_headline_parity(res_rust, res_py)
+
+
+_FORK_HEAD = """
+import os, sys, time
+import numpy as np
+import diff_diff as dd
+from diff_diff import _rust_backend as rb
+
+
+def wait(child, tenths):
+    for _ in range(tenths):
+        done, status = os.waitpid(child, os.WNOHANG)
+        if done:
+            return os.waitstatus_to_exitcode(status)
+        time.sleep(0.1)
+    os.kill(child, 9)
+    os.waitpid(child, 0)
+    return "hung"
+"""
+
+_FORK_SCRIPT = _FORK_HEAD + """
+data = dd.generate_did_data(n_units=20, n_periods=4, seed=1)
+rng = np.random.default_rng(0)
+y = rng.normal(size=(6, 40))
+d = np.zeros((6, 40))
+a = np.stack([np.eye(8) * 2.0 + 0.1 for _ in range(400)])
+x = rng.normal(size=(300, 3))
+codes = (np.arange(300) % 7).reshape(-1, 1).astype(np.int64)
+ty = rng.normal(size=(8, 6))
+td = np.zeros((8, 6))
+td[6:, 0] = 1.0
+grid = np.array([0.0, 1.0])
+time_dist = np.abs(np.arange(8)[:, None] - np.arange(8)[None, :]).astype(np.int64)
+# 238 control cells, so the local scoring loop (at least 64 cells per task)
+# splits across threads.
+wy = rng.normal(size=(12, 20))
+wd = np.zeros((12, 20))
+wd[10:, 0] = 1.0
+wide_time_dist = np.abs(np.arange(12)[:, None] - np.arange(12)[None, :]).astype(np.int64)
+from diff_diff.bootstrap_utils import stratified_bootstrap_indices
+
+ctrl_idx, trt_idx = stratified_bootstrap_indices(np.random.default_rng(42), 5, 1, 20)
+
+
+def work():
+    # faer (solve_ols) and every entry point with a rayon loop: bootstrap
+    # weights, TROP distances, both TROP grid searches (nested loops) and both
+    # TROP bootstraps, batched solves, demeaning.
+    fit = dd.DifferenceInDifferences().fit(
+        data, outcome="outcome", treatment="treated", post="post"
+    )
+    return {
+        "fit": np.array([fit.att, fit.se]),
+        "weights": rb.generate_bootstrap_weights_batch(2000, 50, "rademacher", 3),
+        "distances": rb.compute_unit_distance_matrix(y, d),
+        "grid search": np.array(
+            rb.loocv_grid_search(
+                ty, td, (td == 0).astype(np.uint8), time_dist, grid, grid, grid, 100, 1e-6
+            )[:5],
+            dtype=float,
+        ),
+        "wide grid search": np.array(
+            rb.loocv_grid_search(
+                wy, wd, (wd == 0).astype(np.uint8), wide_time_dist,
+                grid[:1], grid[:1], grid[:1], 100, 1e-6,
+            )[:5],
+            dtype=float,
+        ),
+        "global grid search": np.array(
+            rb.loocv_grid_search_global(
+                ty, td, (td == 0).astype(np.uint8), grid, grid, grid, 100, 1e-6
+            )[:5],
+            dtype=float,
+        ),
+        "bootstrap": np.append(
+            *rb.bootstrap_trop_variance(
+                ty, td, (td == 0).astype(np.uint8), time_dist,
+                1.0, 1.0, 0.1, 20, 100, 1e-6, ctrl_idx, trt_idx,
+            )
+        ),
+        "global bootstrap": np.append(
+            *rb.bootstrap_trop_variance_global(
+                ty, td, 0.5, 0.5, 0.1, 20, 50, 1e-6, ctrl_idx, trt_idx
+            )
+        ),
+        "solved": rb.batched_ridge_chol_solve_ones(a, np.full(400, 0.5)),
+        "demeaned": rb.demean_map(x, codes, [7], None, 1e-10, 100)[0],
+    }
+
+
+def same(found, expected):
+    # Bootstrap draws exactly; faer runs single-threaded in a forked child,
+    # so floating-point results may differ in the last bits.
+    return np.array_equal(found["weights"], expected["weights"]) and all(
+        np.allclose(found[key], expected[key], rtol=1e-10, atol=1e-12, equal_nan=True)
+        for key in expected
+    )
+
+
+expected = work()
+child = os.fork()
+if child == 0:
+    matched = same(work(), expected)
+    grandchild = os.fork()
+    if grandchild == 0:
+        os._exit(0 if same(work(), expected) else 3)
+    status = wait(grandchild, 300)
+    os._exit(0 if matched and status == 0 else 4)
+print("child", wait(child, 600))
+"""
+
+# A forked child that may not start any thread (RLIMIT_NPROC of 1) still runs
+# kernels without a rayon loop, and gets a RuntimeError it can catch from one
+# with a loop, not a panic that ends a pool worker unseen.
+_THREAD_LIMIT_SCRIPT = _FORK_HEAD + """
+import resource
+
+rb.generate_bootstrap_weights_batch(2000, 50, "rademacher", 3)
+noise = rb.compute_noise_level(np.array([[1.0, 4.0], [2.0, 7.0]]))
+child = os.fork()
+if child == 0:
+    hard = resource.getrlimit(resource.RLIMIT_NPROC)[1]
+    resource.setrlimit(resource.RLIMIT_NPROC, (1, hard))
+    # A kernel without a rayon loop needs no thread.
+    if rb.compute_noise_level(np.array([[1.0, 4.0], [2.0, 7.0]])) != noise:
+        os._exit(7)
+    try:
+        rb.generate_bootstrap_weights_batch(2000, 50, "rademacher", 3)
+        code = 5
+    except RuntimeError as error:
+        code = 0 if "spawn start method" in str(error) else 6
+    os._exit(code)
+print("child", wait(child, 600))
+"""
+
+
+def _run_isolated(script):
+    """Run a script in its own process group, killed whole on any exit."""
+    process = subprocess.Popen(
+        [sys.executable, "-W", "ignore", "-c", script],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=dict(os.environ, DIFF_DIFF_BACKEND="rust"),
+        start_new_session=True,
+    )
+    try:
+        out, err = process.communicate(timeout=240)
+    except BaseException:
+        try:
+            # The group outlives its leader while a forked process remains.
+            os.killpg(process.pid, 9)
+        except ProcessLookupError:
+            pass
+        process.communicate(timeout=30)
+        raise
+    assert process.returncode == 0, err[-3000:]
+    return out.split(), err
+
+
+@pytest.mark.skipif(not HAS_RUST_BACKEND, reason="Rust backend not available")
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+class TestRustAfterFork:
+    """A forked child (and its own child) of a process that already ran
+    parallel Rust work finishes its own and gets the same numbers (#989)."""
+
+    def test_forked_children_finish_with_the_same_results(self):
+        out, err = _run_isolated(_FORK_SCRIPT)
+        assert out == ["child", "0"], " ".join(out) + err[-3000:]
+
+    def test_a_child_that_cannot_start_threads_gets_a_runtime_error(self):
+        out, err = _run_isolated(_THREAD_LIMIT_SCRIPT)
+        if sys.platform.startswith("linux") and os.geteuid() != 0:
+            # RLIMIT_NPROC limits threads on Linux, except for root.
+            assert out == ["child", "0"], " ".join(out) + err[-3000:]
+        else:
+            assert out in (["child", "0"], ["child", "5"]), " ".join(out) + err[-3000:]

@@ -36,6 +36,7 @@ pub fn generate_bootstrap_weights_batch<'py>(
     weight_type: &str,
     seed: u64,
 ) -> PyResult<Bound<'py, PyArray2<f64>>> {
+    crate::pool::prepare_parallel()?;
     let weights = match weight_type.to_lowercase().as_str() {
         "rademacher" => generate_rademacher_batch(n_bootstrap, n_units, seed),
         "mammen" => generate_mammen_batch(n_bootstrap, n_units, seed),
@@ -59,17 +60,19 @@ fn generate_rademacher_batch(n_bootstrap: usize, n_units: usize, seed: u64) -> A
     let mut weights = Array2::<f64>::zeros((n_bootstrap, n_units));
 
     // Fill rows in parallel using rayon with chunk size tuning
-    weights
-        .axis_iter_mut(Axis(0))
-        .into_par_iter()
-        .with_min_len(MIN_CHUNK_SIZE)
-        .enumerate()
-        .for_each(|(i, mut row)| {
-            let mut rng = Xoshiro256PlusPlus::seed_from_u64(seed.wrapping_add(i as u64));
-            for elem in row.iter_mut() {
-                *elem = if rng.random::<bool>() { 1.0 } else { -1.0 };
-            }
-        });
+    crate::pool::install(|| {
+        weights
+            .axis_iter_mut(Axis(0))
+            .into_par_iter()
+            .with_min_len(MIN_CHUNK_SIZE)
+            .enumerate()
+            .for_each(|(i, mut row)| {
+                let mut rng = Xoshiro256PlusPlus::seed_from_u64(seed.wrapping_add(i as u64));
+                for elem in row.iter_mut() {
+                    *elem = if rng.random::<bool>() { 1.0 } else { -1.0 };
+                }
+            })
+    });
 
     weights
 }
@@ -94,21 +97,23 @@ fn generate_mammen_batch(n_bootstrap: usize, n_units: usize, seed: u64) -> Array
     let mut weights = Array2::<f64>::zeros((n_bootstrap, n_units));
 
     // Fill rows in parallel with chunk size tuning
-    weights
-        .axis_iter_mut(Axis(0))
-        .into_par_iter()
-        .with_min_len(MIN_CHUNK_SIZE)
-        .enumerate()
-        .for_each(|(i, mut row)| {
-            let mut rng = Xoshiro256PlusPlus::seed_from_u64(seed.wrapping_add(i as u64));
-            for elem in row.iter_mut() {
-                *elem = if rng.random::<f64>() < prob_neg {
-                    val_neg
-                } else {
-                    val_pos
-                };
-            }
-        });
+    crate::pool::install(|| {
+        weights
+            .axis_iter_mut(Axis(0))
+            .into_par_iter()
+            .with_min_len(MIN_CHUNK_SIZE)
+            .enumerate()
+            .for_each(|(i, mut row)| {
+                let mut rng = Xoshiro256PlusPlus::seed_from_u64(seed.wrapping_add(i as u64));
+                for elem in row.iter_mut() {
+                    *elem = if rng.random::<f64>() < prob_neg {
+                        val_neg
+                    } else {
+                        val_pos
+                    };
+                }
+            })
+    });
 
     weights
 }
@@ -133,19 +138,21 @@ fn generate_webb_batch(n_bootstrap: usize, n_units: usize, seed: u64) -> Array2<
 
     // Fill rows in parallel with chunk size tuning
     // Use uniform selection (1/6 probability each) matching R's did package
-    weights
-        .axis_iter_mut(Axis(0))
-        .into_par_iter()
-        .with_min_len(MIN_CHUNK_SIZE)
-        .enumerate()
-        .for_each(|(i, mut row)| {
-            let mut rng = Xoshiro256PlusPlus::seed_from_u64(seed.wrapping_add(i as u64));
-            for elem in row.iter_mut() {
-                // Uniform selection: generate integer 0-5, index into weights_table
-                let bucket = rng.random_range(0..6);
-                *elem = weights_table[bucket];
-            }
-        });
+    crate::pool::install(|| {
+        weights
+            .axis_iter_mut(Axis(0))
+            .into_par_iter()
+            .with_min_len(MIN_CHUNK_SIZE)
+            .enumerate()
+            .for_each(|(i, mut row)| {
+                let mut rng = Xoshiro256PlusPlus::seed_from_u64(seed.wrapping_add(i as u64));
+                for elem in row.iter_mut() {
+                    // Uniform selection: generate integer 0-5, index into weights_table
+                    let bucket = rng.random_range(0..6);
+                    *elem = weights_table[bucket];
+                }
+            })
+    });
 
     weights
 }

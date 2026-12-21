@@ -41,6 +41,7 @@ pub fn compute_unit_distance_matrix<'py>(
     y: PyReadonlyArray2<'py, f64>,
     d: PyReadonlyArray2<'py, f64>,
 ) -> PyResult<Bound<'py, PyArray2<f64>>> {
+    crate::pool::prepare_parallel()?;
     let y_arr = y.as_array();
     let d_arr = d.as_array();
 
@@ -85,25 +86,27 @@ fn compute_unit_distance_matrix_internal(y: &ArrayView2<f64>, d: &ArrayView2<f64
 
     // Compute upper triangle in parallel, then mirror
     // We parallelize over rows (unit j) and compute all pairs (j, i) for i > j
-    let row_results: Vec<Vec<(usize, f64)>> = (0..n_units)
-        .into_par_iter()
-        .with_min_len(MIN_CHUNK_SIZE)
-        .map(|j| {
-            let mut pairs = Vec::with_capacity(n_units - j - 1);
+    let row_results: Vec<Vec<(usize, f64)>> = crate::pool::install(|| {
+        (0..n_units)
+            .into_par_iter()
+            .with_min_len(MIN_CHUNK_SIZE)
+            .map(|j| {
+                let mut pairs = Vec::with_capacity(n_units - j - 1);
 
-            for i in (j + 1)..n_units {
-                let dist = compute_pair_distance(
-                    &y_t.row(j),
-                    &y_t.row(i),
-                    &valid_t.row(j),
-                    &valid_t.row(i),
-                );
-                pairs.push((i, dist));
-            }
+                for i in (j + 1)..n_units {
+                    let dist = compute_pair_distance(
+                        &y_t.row(j),
+                        &y_t.row(i),
+                        &valid_t.row(j),
+                        &valid_t.row(i),
+                    );
+                    pairs.push((i, dist));
+                }
 
-            pairs
-        })
-        .collect();
+                pairs
+            })
+            .collect()
+    });
 
     // Fill matrix from parallel results
     for (j, pairs) in row_results.into_iter().enumerate() {
@@ -184,58 +187,59 @@ fn univariate_loocv_search(
     let mut best_value = grid.first().copied().unwrap_or(0.0);
 
     // Parallelize over grid values
-    let results: Vec<(f64, f64)> = grid
-        .par_iter()
-        .map(|&value| {
-            // Convert λ_nn=∞ → 1e10 (factor model disabled, L≈0).
-            // λ_time and λ_unit use 0.0 for uniform weights per Eq. 3 (no inf conversion).
-            let (lambda_time, lambda_unit, lambda_nn) = match param_type {
-                0 => {
-                    // Searching λ_time: use grid value directly (no inf expected)
-                    (
-                        value,
-                        fixed_unit,
-                        if fixed_nn.is_infinite() {
-                            1e10
-                        } else {
-                            fixed_nn
-                        },
-                    )
-                }
-                1 => {
-                    // Searching λ_unit: use grid value directly (no inf expected)
-                    (
-                        fixed_time,
-                        value,
-                        if fixed_nn.is_infinite() {
-                            1e10
-                        } else {
-                            fixed_nn
-                        },
-                    )
-                }
-                _ => {
-                    // Searching λ_nn: convert inf → 1e10 (factor model disabled)
-                    let value_converted = if value.is_infinite() { 1e10 } else { value };
-                    (fixed_time, fixed_unit, value_converted)
-                }
-            };
+    let results: Vec<(f64, f64)> = crate::pool::install(|| {
+        grid.par_iter()
+            .map(|&value| {
+                // Convert λ_nn=∞ → 1e10 (factor model disabled, L≈0).
+                // λ_time and λ_unit use 0.0 for uniform weights per Eq. 3 (no inf conversion).
+                let (lambda_time, lambda_unit, lambda_nn) = match param_type {
+                    0 => {
+                        // Searching λ_time: use grid value directly (no inf expected)
+                        (
+                            value,
+                            fixed_unit,
+                            if fixed_nn.is_infinite() {
+                                1e10
+                            } else {
+                                fixed_nn
+                            },
+                        )
+                    }
+                    1 => {
+                        // Searching λ_unit: use grid value directly (no inf expected)
+                        (
+                            fixed_time,
+                            value,
+                            if fixed_nn.is_infinite() {
+                                1e10
+                            } else {
+                                fixed_nn
+                            },
+                        )
+                    }
+                    _ => {
+                        // Searching λ_nn: convert inf → 1e10 (factor model disabled)
+                        let value_converted = if value.is_infinite() { 1e10 } else { value };
+                        (fixed_time, fixed_unit, value_converted)
+                    }
+                };
 
-            let (score, _, _) = loocv_score_for_params(
-                y,
-                d,
-                control_mask,
-                time_dist,
-                control_obs,
-                lambda_time,
-                lambda_unit,
-                lambda_nn,
-                max_iter,
-                tol,
-            );
-            (value, score)
-        })
-        .collect();
+                let (score, _, _) = loocv_score_for_params(
+                    y,
+                    d,
+                    control_mask,
+                    time_dist,
+                    control_obs,
+                    lambda_time,
+                    lambda_unit,
+                    lambda_nn,
+                    max_iter,
+                    tol,
+                );
+                (value, score)
+            })
+            .collect()
+    });
 
     for (value, score) in results {
         if score < best_score {
@@ -373,6 +377,7 @@ pub fn loocv_grid_search<'py>(
     max_iter: usize,
     tol: f64,
 ) -> PyResult<(f64, f64, f64, f64, usize, usize, Option<(usize, usize)>)> {
+    crate::pool::prepare_parallel()?;
     let y_arr = y.as_array();
     let d_arr = d.as_array();
     let control_mask_arr = control_mask.as_array();
@@ -546,47 +551,49 @@ fn loocv_score_for_params(
     // Parallelize over control observations — each per-observation computation
     // is independent (compute weight matrix, fit model, extract τ²).
     // with_min_len(64) prevents scheduling overhead from dominating on small panels.
-    let (tau_sq_sum, n_valid, first_failed) = control_obs
-        .par_iter()
-        .with_min_len(64)
-        .fold(
-            || (0.0f64, 0usize, None::<(usize, usize)>),
-            |(sum, valid, first_fail), &(t, i)| {
-                let weight_matrix = compute_weight_matrix(
-                    y,
-                    d,
-                    n_periods,
-                    n_units,
-                    i,
-                    t,
-                    lambda_time,
-                    lambda_unit,
-                    time_dist,
-                );
+    let (tau_sq_sum, n_valid, first_failed) = crate::pool::install(|| {
+        control_obs
+            .par_iter()
+            .with_min_len(64)
+            .fold(
+                || (0.0f64, 0usize, None::<(usize, usize)>),
+                |(sum, valid, first_fail), &(t, i)| {
+                    let weight_matrix = compute_weight_matrix(
+                        y,
+                        d,
+                        n_periods,
+                        n_units,
+                        i,
+                        t,
+                        lambda_time,
+                        lambda_unit,
+                        time_dist,
+                    );
 
-                match estimate_model(
-                    y,
-                    control_mask,
-                    &weight_matrix.view(),
-                    lambda_nn,
-                    n_periods,
-                    n_units,
-                    max_iter,
-                    tol,
-                    Some((t, i)),
-                ) {
-                    Some((alpha, beta, l)) => {
-                        let tau = y[[t, i]] - alpha[i] - beta[t] - l[[t, i]];
-                        (sum + tau * tau, valid + 1, first_fail)
+                    match estimate_model(
+                        y,
+                        control_mask,
+                        &weight_matrix.view(),
+                        lambda_nn,
+                        n_periods,
+                        n_units,
+                        max_iter,
+                        tol,
+                        Some((t, i)),
+                    ) {
+                        Some((alpha, beta, l)) => {
+                            let tau = y[[t, i]] - alpha[i] - beta[t] - l[[t, i]];
+                            (sum + tau * tau, valid + 1, first_fail)
+                        }
+                        None => (sum, valid, first_fail.or(Some((t, i)))),
                     }
-                    None => (sum, valid, first_fail.or(Some((t, i)))),
-                }
-            },
-        )
-        .reduce(
-            || (0.0, 0, None),
-            |(s1, v1, f1), (s2, v2, f2)| (s1 + s2, v1 + v2, f1.or(f2)),
-        );
+                },
+            )
+            .reduce(
+                || (0.0, 0, None),
+                |(s1, v1, f1), (s2, v2, f2)| (s1 + s2, v1 + v2, f1.or(f2)),
+            )
+    });
 
     // Per Equation 5: if ANY fit fails, this λ combination is invalid
     if first_failed.is_some() {
@@ -1048,6 +1055,7 @@ pub fn bootstrap_trop_variance<'py>(
     treated_indices: PyReadonlyArray2<'py, i64>,
     survey_weights: Option<PyReadonlyArray1<'py, f64>>,
 ) -> PyResult<(Bound<'py, PyArray1<f64>>, f64)> {
+    crate::pool::prepare_parallel()?;
     let y_arr = y.as_array().to_owned();
     let d_arr = d.as_array().to_owned();
     let control_mask_arr = control_mask.as_array().to_owned();
@@ -1123,114 +1131,116 @@ pub fn bootstrap_trop_variance<'py>(
     // by numpy.random.default_rng(seed) on the Python side via
     // diff_diff.bootstrap_utils.stratified_bootstrap_indices, so SE is identical
     // across backends under the same seed (silent-failures finding #23).
-    let bootstrap_estimates: Vec<f64> = (0..n_bootstrap)
-        .into_par_iter()
-        .filter_map(|b| {
-            // Stratified sampling: consume pre-generated indices for replicate b
-            let mut sampled_units: Vec<usize> = Vec::with_capacity(n_units);
-            for j in 0..n_control_units {
-                let idx = ctrl_idx_arr[[b, j]] as usize;
-                sampled_units.push(original_control_units[idx]);
-            }
-            for j in 0..n_treated_units {
-                let idx = trt_idx_arr[[b, j]] as usize;
-                sampled_units.push(original_treated_units[idx]);
-            }
-
-            // Create bootstrap matrices by selecting columns
-            let mut y_boot = Array2::<f64>::zeros((n_periods, n_units));
-            let mut d_boot = Array2::<f64>::zeros((n_periods, n_units));
-            let mut control_mask_boot = Array2::<u8>::zeros((n_periods, n_units));
-
-            for (new_idx, &old_idx) in sampled_units.iter().enumerate() {
-                for t in 0..n_periods {
-                    y_boot[[t, new_idx]] = y_arr[[t, old_idx]];
-                    d_boot[[t, new_idx]] = d_arr[[t, old_idx]];
-                    control_mask_boot[[t, new_idx]] = control_mask_arr[[t, old_idx]];
+    let bootstrap_estimates: Vec<f64> = crate::pool::install(|| {
+        (0..n_bootstrap)
+            .into_par_iter()
+            .filter_map(|b| {
+                // Stratified sampling: consume pre-generated indices for replicate b
+                let mut sampled_units: Vec<usize> = Vec::with_capacity(n_units);
+                for j in 0..n_control_units {
+                    let idx = ctrl_idx_arr[[b, j]] as usize;
+                    sampled_units.push(original_control_units[idx]);
                 }
-            }
+                for j in 0..n_treated_units {
+                    let idx = trt_idx_arr[[b, j]] as usize;
+                    sampled_units.push(original_treated_units[idx]);
+                }
 
-            // Get treated observations in bootstrap sample
-            let mut boot_treated: Vec<(usize, usize)> = Vec::new();
-            for t in 0..n_periods {
-                for i in 0..n_units {
-                    if d_boot[[t, i]] == 1.0 {
-                        boot_treated.push((t, i));
+                // Create bootstrap matrices by selecting columns
+                let mut y_boot = Array2::<f64>::zeros((n_periods, n_units));
+                let mut d_boot = Array2::<f64>::zeros((n_periods, n_units));
+                let mut control_mask_boot = Array2::<u8>::zeros((n_periods, n_units));
+
+                for (new_idx, &old_idx) in sampled_units.iter().enumerate() {
+                    for t in 0..n_periods {
+                        y_boot[[t, new_idx]] = y_arr[[t, old_idx]];
+                        d_boot[[t, new_idx]] = d_arr[[t, old_idx]];
+                        control_mask_boot[[t, new_idx]] = control_mask_arr[[t, old_idx]];
                     }
                 }
-            }
 
-            if boot_treated.is_empty() {
-                return None;
-            }
-
-            // Get control units in bootstrap sample (units never treated)
-            let mut boot_control_units: Vec<usize> = Vec::new();
-            for i in 0..n_units {
-                let is_control = (0..n_periods).all(|t| d_boot[[t, i]] == 0.0);
-                if is_control {
-                    boot_control_units.push(i);
-                }
-            }
-
-            if boot_control_units.is_empty() {
-                return None;
-            }
-
-            // Compute ATT for bootstrap sample
-            // When survey weights are provided, ATT is a weighted mean of
-            // per-observation treatment effects using unit-level weights.
-            let mut tau_sum = 0.0;
-            let mut weight_sum = 0.0;
-            let mut tau_count = 0usize;
-
-            for (t, i) in boot_treated {
-                // Skip non-finite outcomes (match main fit NaN contract)
-                if !y_boot[[t, i]].is_finite() {
-                    continue;
+                // Get treated observations in bootstrap sample
+                let mut boot_treated: Vec<(usize, usize)> = Vec::new();
+                for t in 0..n_periods {
+                    for i in 0..n_units {
+                        if d_boot[[t, i]] == 1.0 {
+                            boot_treated.push((t, i));
+                        }
+                    }
                 }
 
-                let weight_matrix = compute_weight_matrix(
-                    &y_boot.view(),
-                    &d_boot.view(),
-                    n_periods,
-                    n_units,
-                    i,
-                    t,
-                    lambda_time,
-                    lambda_unit,
-                    &time_dist_arr.view(),
-                );
-
-                if let Some((alpha, beta, l)) = estimate_model(
-                    &y_boot.view(),
-                    &control_mask_boot.view(),
-                    &weight_matrix.view(),
-                    lambda_nn,
-                    n_periods,
-                    n_units,
-                    max_iter,
-                    tol,
-                    None,
-                ) {
-                    let tau = y_boot[[t, i]] - alpha[i] - beta[t] - l[[t, i]];
-                    let w = match &sw_arr {
-                        Some(sw) => sw[sampled_units[i]],
-                        None => 1.0,
-                    };
-                    tau_sum += w * tau;
-                    weight_sum += w;
-                    tau_count += 1;
+                if boot_treated.is_empty() {
+                    return None;
                 }
-            }
 
-            if tau_count == 0 {
-                None
-            } else {
-                Some(tau_sum / weight_sum)
-            }
-        })
-        .collect();
+                // Get control units in bootstrap sample (units never treated)
+                let mut boot_control_units: Vec<usize> = Vec::new();
+                for i in 0..n_units {
+                    let is_control = (0..n_periods).all(|t| d_boot[[t, i]] == 0.0);
+                    if is_control {
+                        boot_control_units.push(i);
+                    }
+                }
+
+                if boot_control_units.is_empty() {
+                    return None;
+                }
+
+                // Compute ATT for bootstrap sample
+                // When survey weights are provided, ATT is a weighted mean of
+                // per-observation treatment effects using unit-level weights.
+                let mut tau_sum = 0.0;
+                let mut weight_sum = 0.0;
+                let mut tau_count = 0usize;
+
+                for (t, i) in boot_treated {
+                    // Skip non-finite outcomes (match main fit NaN contract)
+                    if !y_boot[[t, i]].is_finite() {
+                        continue;
+                    }
+
+                    let weight_matrix = compute_weight_matrix(
+                        &y_boot.view(),
+                        &d_boot.view(),
+                        n_periods,
+                        n_units,
+                        i,
+                        t,
+                        lambda_time,
+                        lambda_unit,
+                        &time_dist_arr.view(),
+                    );
+
+                    if let Some((alpha, beta, l)) = estimate_model(
+                        &y_boot.view(),
+                        &control_mask_boot.view(),
+                        &weight_matrix.view(),
+                        lambda_nn,
+                        n_periods,
+                        n_units,
+                        max_iter,
+                        tol,
+                        None,
+                    ) {
+                        let tau = y_boot[[t, i]] - alpha[i] - beta[t] - l[[t, i]];
+                        let w = match &sw_arr {
+                            Some(sw) => sw[sampled_units[i]],
+                            None => 1.0,
+                        };
+                        tau_sum += w * tau;
+                        weight_sum += w;
+                        tau_count += 1;
+                    }
+                }
+
+                if tau_count == 0 {
+                    None
+                } else {
+                    Some(tau_sum / weight_sum)
+                }
+            })
+            .collect()
+    });
 
     // Compute standard error
     // Return NaN when < 2 samples to properly propagate undefined inference
@@ -1692,42 +1702,47 @@ fn loocv_score_joint(
     // Parallelize over control observations — each per-observation computation
     // is independent (clone delta, zero one entry, fit model, extract τ²).
     // with_min_len(64) prevents scheduling overhead from dominating on small panels.
-    let (tau_sq_sum, n_valid, first_failed) = control_obs
-        .par_iter()
-        .with_min_len(64)
-        .fold(
-            || (0.0f64, 0usize, None::<(usize, usize)>),
-            |(sum, valid, first_fail), &(t_ex, i_ex)| {
-                let mut delta_ex = delta.clone();
-                delta_ex[[t_ex, i_ex]] = 0.0;
+    let (tau_sq_sum, n_valid, first_failed) = crate::pool::install(|| {
+        control_obs
+            .par_iter()
+            .with_min_len(64)
+            .fold(
+                || (0.0f64, 0usize, None::<(usize, usize)>),
+                |(sum, valid, first_fail), &(t_ex, i_ex)| {
+                    let mut delta_ex = delta.clone();
+                    delta_ex[[t_ex, i_ex]] = 0.0;
 
-                let result = if lambda_nn >= 1e10 {
-                    solve_joint_no_lowrank(y, &delta_ex.view()).map(|(mu, alpha, beta)| {
-                        let l = Array2::<f64>::zeros((n_periods, n_units));
-                        (mu, alpha, beta, l)
-                    })
-                } else {
-                    solve_joint_with_lowrank(y, &delta_ex.view(), lambda_nn, max_iter, tol)
-                };
+                    let result = if lambda_nn >= 1e10 {
+                        solve_joint_no_lowrank(y, &delta_ex.view()).map(|(mu, alpha, beta)| {
+                            let l = Array2::<f64>::zeros((n_periods, n_units));
+                            (mu, alpha, beta, l)
+                        })
+                    } else {
+                        solve_joint_with_lowrank(y, &delta_ex.view(), lambda_nn, max_iter, tol)
+                    };
 
-                match result {
-                    Some((mu, alpha, beta, l)) => {
-                        if y[[t_ex, i_ex]].is_finite() {
-                            let tau_loocv =
-                                y[[t_ex, i_ex]] - mu - alpha[i_ex] - beta[t_ex] - l[[t_ex, i_ex]];
-                            (sum + tau_loocv * tau_loocv, valid + 1, first_fail)
-                        } else {
-                            (sum, valid, first_fail)
+                    match result {
+                        Some((mu, alpha, beta, l)) => {
+                            if y[[t_ex, i_ex]].is_finite() {
+                                let tau_loocv = y[[t_ex, i_ex]]
+                                    - mu
+                                    - alpha[i_ex]
+                                    - beta[t_ex]
+                                    - l[[t_ex, i_ex]];
+                                (sum + tau_loocv * tau_loocv, valid + 1, first_fail)
+                            } else {
+                                (sum, valid, first_fail)
+                            }
                         }
+                        None => (sum, valid, first_fail.or(Some((t_ex, i_ex)))),
                     }
-                    None => (sum, valid, first_fail.or(Some((t_ex, i_ex)))),
-                }
-            },
-        )
-        .reduce(
-            || (0.0, 0, None),
-            |(s1, v1, f1), (s2, v2, f2)| (s1 + s2, v1 + v2, f1.or(f2)),
-        );
+                },
+            )
+            .reduce(
+                || (0.0, 0, None),
+                |(s1, v1, f1), (s2, v2, f2)| (s1 + s2, v1 + v2, f1.or(f2)),
+            )
+    });
 
     // Per Equation 5: if ANY fit fails, this λ combination is invalid
     if first_failed.is_some() {
@@ -1772,6 +1787,7 @@ pub fn loocv_grid_search_global<'py>(
     max_iter: usize,
     tol: f64,
 ) -> PyResult<(f64, f64, f64, f64, usize, usize, Option<(usize, usize)>)> {
+    crate::pool::prepare_parallel()?;
     let y_arr = y.as_array();
     let d_arr = d.as_array();
     let control_mask_arr = control_mask.as_array();
@@ -1826,27 +1842,30 @@ pub fn loocv_grid_search_global<'py>(
     }
 
     // Parallel grid search - try all combinations
-    let results: Vec<(f64, f64, f64, f64, usize, Option<(usize, usize)>)> = grid_combinations
-        .into_par_iter()
-        .map(|(lt, lu, ln)| {
-            // Convert λ_nn=∞ → 1e10 (factor model disabled)
-            let ln_eff = if ln.is_infinite() { 1e10 } else { ln };
+    let results: Vec<(f64, f64, f64, f64, usize, Option<(usize, usize)>)> =
+        crate::pool::install(|| {
+            grid_combinations
+                .into_par_iter()
+                .map(|(lt, lu, ln)| {
+                    // Convert λ_nn=∞ → 1e10 (factor model disabled)
+                    let ln_eff = if ln.is_infinite() { 1e10 } else { ln };
 
-            let (score, n_valid, first_failed) = loocv_score_joint(
-                &y_arr,
-                &d_arr,
-                &control_obs,
-                lt,
-                lu,
-                ln_eff,
-                treated_periods,
-                max_iter,
-                tol,
-            );
+                    let (score, n_valid, first_failed) = loocv_score_joint(
+                        &y_arr,
+                        &d_arr,
+                        &control_obs,
+                        lt,
+                        lu,
+                        ln_eff,
+                        treated_periods,
+                        max_iter,
+                        tol,
+                    );
 
-            (lt, lu, ln, score, n_valid, first_failed)
-        })
-        .collect();
+                    (lt, lu, ln, score, n_valid, first_failed)
+                })
+                .collect()
+        });
 
     // Find best result
     let mut best_result = (
@@ -1928,6 +1947,7 @@ pub fn bootstrap_trop_variance_global<'py>(
     treated_indices: PyReadonlyArray2<'py, i64>,
     survey_weights: Option<PyReadonlyArray1<'py, f64>>,
 ) -> PyResult<(Bound<'py, PyArray1<f64>>, f64)> {
+    crate::pool::prepare_parallel()?;
     let y_arr = y.as_array().to_owned();
     let d_arr = d.as_array().to_owned();
     let ctrl_idx_arr = control_indices.as_array().to_owned();
@@ -2019,77 +2039,81 @@ pub fn bootstrap_trop_variance_global<'py>(
     // by numpy.random.default_rng(seed) on the Python side via
     // diff_diff.bootstrap_utils.stratified_bootstrap_indices, so SE is identical
     // across backends under the same seed (silent-failures finding #23).
-    let bootstrap_estimates: Vec<f64> = (0..n_bootstrap)
-        .into_par_iter()
-        .filter_map(|b| {
-            // Stratified sampling: consume pre-generated indices for replicate b
-            let mut sampled_units: Vec<usize> = Vec::with_capacity(n_units);
-            for j in 0..n_control_units {
-                let idx = ctrl_idx_arr[[b, j]] as usize;
-                sampled_units.push(original_control_units[idx]);
-            }
-            for j in 0..n_treated_units {
-                let idx = trt_idx_arr[[b, j]] as usize;
-                sampled_units.push(original_treated_units[idx]);
-            }
-
-            // Create bootstrap matrices by selecting columns
-            let mut y_boot = Array2::<f64>::zeros((n_periods, n_units));
-            let mut d_boot = Array2::<f64>::zeros((n_periods, n_units));
-
-            for (new_idx, &old_idx) in sampled_units.iter().enumerate() {
-                for t in 0..n_periods {
-                    y_boot[[t, new_idx]] = y_arr[[t, old_idx]];
-                    d_boot[[t, new_idx]] = d_arr[[t, old_idx]];
+    let bootstrap_estimates: Vec<f64> = crate::pool::install(|| {
+        (0..n_bootstrap)
+            .into_par_iter()
+            .filter_map(|b| {
+                // Stratified sampling: consume pre-generated indices for replicate b
+                let mut sampled_units: Vec<usize> = Vec::with_capacity(n_units);
+                for j in 0..n_control_units {
+                    let idx = ctrl_idx_arr[[b, j]] as usize;
+                    sampled_units.push(original_control_units[idx]);
                 }
-            }
+                for j in 0..n_treated_units {
+                    let idx = trt_idx_arr[[b, j]] as usize;
+                    sampled_units.push(original_treated_units[idx]);
+                }
 
-            // Compute weights and fit global model
-            let delta = compute_joint_weights(
-                &y_boot.view(),
-                &d_boot.view(),
-                lambda_time,
-                lambda_unit,
-                treated_periods,
-            );
+                // Create bootstrap matrices by selecting columns
+                let mut y_boot = Array2::<f64>::zeros((n_periods, n_units));
+                let mut d_boot = Array2::<f64>::zeros((n_periods, n_units));
 
-            let result = if ln_eff >= 1e10 {
-                solve_joint_no_lowrank(&y_boot.view(), &delta.view()).map(|(mu, alpha, beta)| {
-                    let l = Array2::<f64>::zeros((n_periods, n_units));
-                    (mu, alpha, beta, l)
-                })
-            } else {
-                solve_joint_with_lowrank(&y_boot.view(), &delta.view(), ln_eff, max_iter, tol)
-            };
-
-            // Post-hoc tau extraction: ATT = mean(Y - mu - alpha - beta - L) over treated
-            // When survey weights are provided, ATT is a weighted mean using unit-level weights.
-            result.and_then(|(mu, alpha, beta, l)| {
-                let mut tau_sum = 0.0;
-                let mut weight_sum = 0.0;
-                let mut tau_count = 0;
-                for t in 0..n_periods {
-                    for i in 0..n_units {
-                        if d_boot[[t, i]] == 1.0 && y_boot[[t, i]].is_finite() {
-                            let tau = y_boot[[t, i]] - mu - alpha[i] - beta[t] - l[[t, i]];
-                            let w = match &sw_arr {
-                                Some(sw) => sw[sampled_units[i]],
-                                None => 1.0,
-                            };
-                            tau_sum += w * tau;
-                            weight_sum += w;
-                            tau_count += 1;
-                        }
+                for (new_idx, &old_idx) in sampled_units.iter().enumerate() {
+                    for t in 0..n_periods {
+                        y_boot[[t, new_idx]] = y_arr[[t, old_idx]];
+                        d_boot[[t, new_idx]] = d_arr[[t, old_idx]];
                     }
                 }
-                if tau_count > 0 {
-                    Some(tau_sum / weight_sum)
+
+                // Compute weights and fit global model
+                let delta = compute_joint_weights(
+                    &y_boot.view(),
+                    &d_boot.view(),
+                    lambda_time,
+                    lambda_unit,
+                    treated_periods,
+                );
+
+                let result = if ln_eff >= 1e10 {
+                    solve_joint_no_lowrank(&y_boot.view(), &delta.view()).map(
+                        |(mu, alpha, beta)| {
+                            let l = Array2::<f64>::zeros((n_periods, n_units));
+                            (mu, alpha, beta, l)
+                        },
+                    )
                 } else {
-                    None
-                }
+                    solve_joint_with_lowrank(&y_boot.view(), &delta.view(), ln_eff, max_iter, tol)
+                };
+
+                // Post-hoc tau extraction: ATT = mean(Y - mu - alpha - beta - L) over treated
+                // When survey weights are provided, ATT is a weighted mean using unit-level weights.
+                result.and_then(|(mu, alpha, beta, l)| {
+                    let mut tau_sum = 0.0;
+                    let mut weight_sum = 0.0;
+                    let mut tau_count = 0;
+                    for t in 0..n_periods {
+                        for i in 0..n_units {
+                            if d_boot[[t, i]] == 1.0 && y_boot[[t, i]].is_finite() {
+                                let tau = y_boot[[t, i]] - mu - alpha[i] - beta[t] - l[[t, i]];
+                                let w = match &sw_arr {
+                                    Some(sw) => sw[sampled_units[i]],
+                                    None => 1.0,
+                                };
+                                tau_sum += w * tau;
+                                weight_sum += w;
+                                tau_count += 1;
+                            }
+                        }
+                    }
+                    if tau_count > 0 {
+                        Some(tau_sum / weight_sum)
+                    } else {
+                        None
+                    }
+                })
             })
-        })
-        .collect();
+            .collect()
+    });
 
     // Compute standard error
     // Return NaN when < 2 samples to properly propagate undefined inference
