@@ -34,14 +34,22 @@ fn forked(pid: u32) -> bool {
     }
 }
 
-/// Call first in every entry point, with the GIL held. In a forked child,
-/// faer runs sequentially from then on, so it never reaches rayon's global
-/// pool, and the child's own pool is started here: if not even one thread can
-/// start, the call fails with a `RuntimeError` instead of panicking later.
-pub(crate) fn prepare() -> PyResult<()> {
+/// Call first in every entry point. In a forked child, faer runs
+/// sequentially from then on, so it never reaches rayon's global pool.
+pub(crate) fn prepare() {
+    if forked(std::process::id()) {
+        faer::set_global_parallelism(faer::Par::Seq);
+    }
+}
+
+/// Call instead of `prepare()` first in every entry point that runs a rayon
+/// loop, with the GIL held. In a forked child it also starts the child's own
+/// pool: if not even one thread can start, the call fails with a
+/// `RuntimeError` instead of panicking later.
+pub(crate) fn prepare_parallel() -> PyResult<()> {
+    prepare();
     let pid = std::process::id();
     if forked(pid) {
-        faer::set_global_parallelism(faer::Par::Seq);
         child_pool(pid).map_err(|error| {
             PyRuntimeError::new_err(format!(
                 "diff-diff could not start threads in this forked process ({error}); \
@@ -59,7 +67,7 @@ pub(crate) fn install<R: Send>(work: impl FnOnce() -> R + Send) -> R {
     if !forked(pid) {
         return work();
     }
-    // `prepare()` has already started this process's pool.
+    // `prepare_parallel()` has already started this process's pool.
     child_pool(pid)
         .expect("diff-diff could not start threads in a forked process")
         .install(work)
@@ -69,7 +77,8 @@ pub(crate) fn install<R: Send>(work: impl FnOnce() -> R + Send) -> R {
 /// will not start that many.
 fn build() -> Result<ThreadPool, ThreadPoolBuildError> {
     let mut built = ThreadPoolBuilder::new().build();
-    let mut threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    // At least 2, so that the halving always ends with a one-thread attempt.
+    let mut threads = std::thread::available_parallelism().map_or(2, |n| n.get().max(2));
     while built.is_err() && threads > 1 {
         threads /= 2;
         built = ThreadPoolBuilder::new().num_threads(threads).build();
@@ -109,7 +118,7 @@ mod tests {
 
     #[test]
     fn install_runs_parallel_work() {
-        prepare().unwrap();
+        prepare_parallel().unwrap();
         let total: u64 = install(|| (0..1000u64).into_par_iter().sum());
         assert_eq!(total, 499_500);
     }

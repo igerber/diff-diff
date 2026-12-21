@@ -41,7 +41,7 @@ pub fn compute_unit_distance_matrix<'py>(
     y: PyReadonlyArray2<'py, f64>,
     d: PyReadonlyArray2<'py, f64>,
 ) -> PyResult<Bound<'py, PyArray2<f64>>> {
-    crate::pool::prepare()?;
+    crate::pool::prepare_parallel()?;
     let y_arr = y.as_array();
     let d_arr = d.as_array();
 
@@ -377,7 +377,7 @@ pub fn loocv_grid_search<'py>(
     max_iter: usize,
     tol: f64,
 ) -> PyResult<(f64, f64, f64, f64, usize, usize, Option<(usize, usize)>)> {
-    crate::pool::prepare()?;
+    crate::pool::prepare_parallel()?;
     let y_arr = y.as_array();
     let d_arr = d.as_array();
     let control_mask_arr = control_mask.as_array();
@@ -1055,7 +1055,7 @@ pub fn bootstrap_trop_variance<'py>(
     treated_indices: PyReadonlyArray2<'py, i64>,
     survey_weights: Option<PyReadonlyArray1<'py, f64>>,
 ) -> PyResult<(Bound<'py, PyArray1<f64>>, f64)> {
-    crate::pool::prepare()?;
+    crate::pool::prepare_parallel()?;
     let y_arr = y.as_array().to_owned();
     let d_arr = d.as_array().to_owned();
     let control_mask_arr = control_mask.as_array().to_owned();
@@ -1787,7 +1787,7 @@ pub fn loocv_grid_search_global<'py>(
     max_iter: usize,
     tol: f64,
 ) -> PyResult<(f64, f64, f64, f64, usize, usize, Option<(usize, usize)>)> {
-    crate::pool::prepare()?;
+    crate::pool::prepare_parallel()?;
     let y_arr = y.as_array();
     let d_arr = d.as_array();
     let control_mask_arr = control_mask.as_array();
@@ -1947,7 +1947,7 @@ pub fn bootstrap_trop_variance_global<'py>(
     treated_indices: PyReadonlyArray2<'py, i64>,
     survey_weights: Option<PyReadonlyArray1<'py, f64>>,
 ) -> PyResult<(Bound<'py, PyArray1<f64>>, f64)> {
-    crate::pool::prepare()?;
+    crate::pool::prepare_parallel()?;
     let y_arr = y.as_array().to_owned();
     let d_arr = d.as_array().to_owned();
     let ctrl_idx_arr = control_indices.as_array().to_owned();

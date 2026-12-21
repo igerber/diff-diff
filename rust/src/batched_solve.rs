@@ -45,7 +45,7 @@ pub fn batched_ridge_chol_solve_ones<'py>(
     a_stack: PyReadonlyArray3<'py, f64>,
     ridge: PyReadonlyArray1<'py, f64>,
 ) -> PyResult<Bound<'py, PyArray2<f64>>> {
-    crate::pool::prepare()?;
+    crate::pool::prepare_parallel()?;
     let a = a_stack.as_array();
     let r = ridge.as_array();
     let m = a.shape()[0];

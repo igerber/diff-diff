@@ -4711,11 +4711,15 @@ td = np.zeros((8, 6))
 td[6:, 0] = 1.0
 grid = np.array([0.0, 1.0])
 time_dist = np.abs(np.arange(8)[:, None] - np.arange(8)[None, :]).astype(np.int64)
+from diff_diff.bootstrap_utils import stratified_bootstrap_indices
+
+ctrl_idx, trt_idx = stratified_bootstrap_indices(np.random.default_rng(42), 5, 1, 20)
 
 
 def work():
-    # faer (solve_ols) and each kind of rayon loop: bootstrap weights, TROP
-    # distances, the nested TROP grid search, batched solves, demeaning.
+    # faer (solve_ols) and every entry point with a rayon loop: bootstrap
+    # weights, TROP distances, both TROP grid searches (nested loops) and both
+    # TROP bootstraps, batched solves, demeaning.
     fit = dd.DifferenceInDifferences().fit(
         data, outcome="outcome", treatment="treated", post="post"
     )
@@ -4728,6 +4732,23 @@ def work():
                 ty, td, (td == 0).astype(np.uint8), time_dist, grid, grid, grid, 100, 1e-6
             )[:5],
             dtype=float,
+        ),
+        "global grid search": np.array(
+            rb.loocv_grid_search_global(
+                ty, td, (td == 0).astype(np.uint8), grid, grid, grid, 100, 1e-6
+            )[:5],
+            dtype=float,
+        ),
+        "bootstrap": np.append(
+            *rb.bootstrap_trop_variance(
+                ty, td, (td == 0).astype(np.uint8), time_dist,
+                1.0, 1.0, 0.1, 20, 100, 1e-6, ctrl_idx, trt_idx,
+            )
+        ),
+        "global bootstrap": np.append(
+            *rb.bootstrap_trop_variance_global(
+                ty, td, 0.5, 0.5, 0.1, 20, 50, 1e-6, ctrl_idx, trt_idx
+            )
         ),
         "solved": rb.batched_ridge_chol_solve_ones(a, np.full(400, 0.5)),
         "demeaned": rb.demean_map(x, codes, [7], None, 1e-10, 100)[0],
@@ -4755,16 +4776,21 @@ if child == 0:
 print("child", wait(child, 600))
 """
 
-# A forked child that may not start any thread (RLIMIT_NPROC of 1) gets a
-# RuntimeError it can catch, not a panic that ends a pool worker unseen.
+# A forked child that may not start any thread (RLIMIT_NPROC of 1) still runs
+# kernels without a rayon loop, and gets a RuntimeError it can catch from one
+# with a loop, not a panic that ends a pool worker unseen.
 _THREAD_LIMIT_SCRIPT = _FORK_HEAD + """
 import resource
 
 rb.generate_bootstrap_weights_batch(2000, 50, "rademacher", 3)
+noise = rb.compute_noise_level(np.array([[1.0, 4.0], [2.0, 7.0]]))
 child = os.fork()
 if child == 0:
     hard = resource.getrlimit(resource.RLIMIT_NPROC)[1]
     resource.setrlimit(resource.RLIMIT_NPROC, (1, hard))
+    # A kernel without a rayon loop needs no thread.
+    if rb.compute_noise_level(np.array([[1.0, 4.0], [2.0, 7.0]])) != noise:
+        os._exit(7)
     try:
         rb.generate_bootstrap_weights_batch(2000, 50, "rademacher", 3)
         code = 5

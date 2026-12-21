@@ -36,7 +36,7 @@ pub fn generate_bootstrap_weights_batch<'py>(
     weight_type: &str,
     seed: u64,
 ) -> PyResult<Bound<'py, PyArray2<f64>>> {
-    crate::pool::prepare()?;
+    crate::pool::prepare_parallel()?;
     let weights = match weight_type.to_lowercase().as_str() {
         "rademacher" => generate_rademacher_batch(n_bootstrap, n_units, seed),
         "mammen" => generate_mammen_batch(n_bootstrap, n_units, seed),
