@@ -479,6 +479,9 @@ BLOCKER_TABLE = (
         ("DEFERRED.md", DECISION, DECISION + "<!-- Follow-up | x.py | #6 -->\n"),
         ("DEFERRED.md", DECISION, DECISION + "Follow-up | `x.py` | #6\n"),
         ("DEFERRED.md", DECISION, DECISION + " | Follow-up | `x.py` | #6 |\n"),
+        ("TODO.md", "The header.\n", "The header, reworded.\n"),
+        ("TODO.md", "The header.\n", "The header.\n\nMore prose.\n"),
+        ("TODO.md", "## Actionable Backlog\n", " ## Actionable Backlog\n\nMore prose.\n"),
     ],
     ids=[
         "line-without-pipes",
@@ -504,9 +507,12 @@ BLOCKER_TABLE = (
         "html-comment-after-decision-rows",
         "decision-row-without-outer-pipes",
         "decision-row-indented",
+        "intro-reworded",
+        "intro-prose-added",
+        "prose-under-an-indented-heading",
     ],
 )
-def test_any_new_line_below_the_header_fails(mod, checkout, name, old, new):
+def test_any_new_line_fails(mod, checkout, name, old, new):
     """Lines, not table rows: no Markdown can hide a new row."""
     _edit(checkout, name, old, new)
     assert mod.main(["check", "--base", "main"]) == 1
@@ -519,8 +525,7 @@ def test_a_row_outside_its_table_fails(mod, checkout, capsys):
     assert "Malformed table in DEFERRED.md" in capsys.readouterr().out
 
 
-def test_header_prose_and_decisions_may_be_added(mod, checkout):
-    _edit(checkout, "TODO.md", "The header.\n", "The header, reworded.\n\nMore prose.\n")
+def test_a_decision_may_be_added(mod, checkout):
     _edit(checkout, "DEFERRED.md", DECISION, DECISION + "| Another decision | `h.py` | #6 |\n")
     assert mod.main(["check", "--base", "main"]) == 0
 
@@ -639,7 +644,10 @@ def test_lint_workflow_runs_the_check_on_pull_requests():
     text = path.read_text(encoding="utf-8")
     job = text[text.index("  backlog-rows:") : text.index("  lint-gate:")]
     assert "name: Backlog rows" in job and "fetch-depth: 2" in job
-    assert "run: python3 .claude/scripts/backlog.py check --base HEAD^1" in job
+    assert "          python3 .claude/scripts/backlog.py check --base HEAD^1" in job
+    # Skipped only while the base has no check: the command it looks for must exist.
+    assert "git show HEAD^1:.claude/scripts/backlog.py" in job and "def cmd_check" in job
+    assert "def cmd_check(" in _SCRIPT.read_text(encoding="utf-8")
     # On the steps: a skipped job would fail the gate.
     assert job.count("if: github.event_name == 'pull_request'") == 2
     assert "needs: [format-lint, typecheck, backlog-rows]" in text

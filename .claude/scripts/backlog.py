@@ -2,8 +2,8 @@
 """Read the backlog: open GitHub issues labeled ``backlog``, and the rows left in ``TODO.md`` and
 ``DEFERRED.md``. New items become issues; the files only shrink.
 
-``check`` fails when a change adds a line to ``TODO.md`` or ``DEFERRED.md`` below the header, or
-a line with a pipe in the header. The only exception is a new row of the Decision record. CI runs it on every pull request (``lint.yml``). ``list`` prints rows and issues
+``check`` fails when a change adds a line to ``TODO.md`` or ``DEFERRED.md``. The only exception
+is a new row of the Decision record. CI runs it on every pull request (``lint.yml``). ``list`` prints rows and issues
 together, to look for a duplicate or choose what is next.
 
 ``snapshot`` writes the list of open backlog issues to files, so that the AI reviewer can tell
@@ -387,7 +387,6 @@ def git(*args: str) -> str:
 # or thematic break.
 _BLOCK_START = re.compile(r"#{1,6}(\s|$)|>|[-*+](\s|$)|\d{1,9}[.)](\s|$)|<|```|~~~|([-*_]\s*){3,}$")
 _UNDERLINE = re.compile(r"\s{0,3}(=+|-+)\s*$")
-_HTML_TABLE = re.compile(r"<\s*/?\s*(table|thead|tbody|tr|td|th)\b", re.IGNORECASE)
 
 
 def rendered_rows(text: str) -> Set[int]:
@@ -448,29 +447,12 @@ def decision_rows(text: str) -> Set[int]:
 
 
 def _may_add(name: str, text: str, number: int, line: str) -> bool:
-    """Whether a PR may add this line.
-
-    In the header, above the first ``## `` heading, table row and HTML line, any line without a
-    pipe: a table there, also
-    one nested in a quote or a list, would hold one. Below it, only a row written exactly
-    ``| cell | cell | cell |`` in the Decision record table of DEFERRED.md. Every other line counts, so no layout can hide a row; an unusual
-    edit gives a false alarm rather than a miss.
-    """
+    """Whether a PR may add this line: only a row written exactly ``| cell | cell | cell |`` in
+    the Decision record table of DEFERRED.md. Every other new line fails, the files' intros
+    included, so no layout can hide new content; an unusual edit gives a false alarm rather than
+    a miss."""
     line = line.split(": ", 1)[1]
-    lines = text.split("\n")
-    # The header ends at the first section heading, table row or HTML line, whichever comes first,
-    # so that moving a heading down cannot turn a table into header.
-    start = next(
-        (
-            i + 1
-            for i, row in enumerate(lines)
-            if row.startswith("## ") or row.lstrip().startswith(("|", "<"))
-        ),
-        1,
-    )
-    if number < start:
-        return "|" not in line and not _HTML_TABLE.search(line)
-    raw = lines[number - 1].rstrip()
+    raw = text.split("\n")[number - 1].rstrip()
     # Exactly `| cell | cell | cell |` from the first column: nothing else can pass for a row.
     if name != "DEFERRED.md" or not (raw.startswith("| ") and raw.endswith(" |")):
         return False

@@ -76,9 +76,15 @@ jobs:
         if: github.event_name == 'pull_request'
         with:
           fetch-depth: 2
+      # The PR that adds the check also rewrites the files' intros: skip it there, and only there.
       - name: No new rows in TODO.md or DEFERRED.md
         if: github.event_name == 'pull_request'
-        run: python3 .claude/scripts/backlog.py check --base HEAD^1
+        run: |
+          if ! git show HEAD^1:.claude/scripts/backlog.py 2>/dev/null | grep -q 'def cmd_check'; then
+            echo "The base branch has no row check yet: skipped on the PR that adds it."
+            exit 0
+          fi
+          python3 .claude/scripts/backlog.py check --base HEAD^1
 
   # Single stable required-check name so branch protection is configured once.
   # New jobs extend `needs` without any protection change. `if: always()` is

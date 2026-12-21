@@ -445,9 +445,10 @@ library answers for is in `docs/input-contract.md`.
 
 New backlog items are GitHub issues. `TODO.md` and the blocked-work tables of `DEFERRED.md`
 only lose rows: a fixed item's row is deleted, and a row that needs rewording moves to an
-issue. The `Backlog rows` job of Lint Gate fails a PR that adds, copies or rewords a row: below
-the headers of `TODO.md` and `DEFERRED.md`, lines may only leave, except new rows of the
-Decision record, and a header may gain no line with a pipe.
+issue. The `Backlog rows` job of Lint Gate fails a PR that adds, copies or rewords a row: in
+`TODO.md` and `DEFERRED.md`, lines may only leave, except new rows of the Decision record. The
+intro text of the two files is locked too; a PR that has to change it needs the maintainer to
+override the check.
 Decisions still go to `DEFERRED.md` (Decision record) or `REGISTRY.md`, and lifecycle items to
 `docs/v4-deprecations.yaml`.
 
