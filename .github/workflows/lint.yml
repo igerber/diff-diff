@@ -80,7 +80,9 @@ jobs:
       - name: No new rows in TODO.md or DEFERRED.md
         if: github.event_name == 'pull_request'
         run: |
-          if ! git show HEAD^1:.claude/scripts/backlog.py 2>/dev/null | grep -q 'def cmd_check'; then
+          base="$(git show HEAD^1:.claude/scripts/backlog.py)" || {
+            echo "::error::Cannot read the base branch's backlog.py"; exit 1; }
+          if ! grep -q 'def cmd_check' <<< "$base"; then
             echo "The base branch has no row check yet: skipped on the PR that adds it."
             exit 0
           fi

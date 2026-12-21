@@ -4,7 +4,7 @@
 `backlog`](https://github.com/igerber/diff-diff/issues?q=is%3Aissue+is%3Aopen+label%3Abacklog)
 (CONTRIBUTING.md, "Backlog issues"). The rows below stay until they are resolved: a fixed
 item's row is deleted, and a row that needs rewording moves to an issue. CI fails a PR that
-adds any line to this file.
+adds a line with text to this file.
 
 The actionable backlog: work with a clear implementation path and no external blocker.
 **Pull from here, top row first** — rows are priority-ordered (higher priority first)

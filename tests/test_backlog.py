@@ -646,7 +646,7 @@ def test_lint_workflow_runs_the_check_on_pull_requests():
     assert "name: Backlog rows" in job and "fetch-depth: 2" in job
     assert "          python3 .claude/scripts/backlog.py check --base HEAD^1" in job
     # Skipped only while the base has no check: the command it looks for must exist.
-    assert "git show HEAD^1:.claude/scripts/backlog.py" in job and "def cmd_check" in job
+    assert "git show HEAD^1:.claude/scripts/backlog.py)\" || {" in job and "def cmd_check" in job
     assert "def cmd_check(" in _SCRIPT.read_text(encoding="utf-8")
     # On the steps: a skipped job would fail the gate.
     assert job.count("if: github.event_name == 'pull_request'") == 2
