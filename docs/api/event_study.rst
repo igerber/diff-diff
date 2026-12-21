@@ -225,7 +225,8 @@ estimators read them differently or would use different samples:
 It cannot show treatment that ends, so an instance with ``non_absorbing=`` is
 refused; call ``LPDiD`` with your own treatment column. Such a column also dates
 adoption at the first period a unit is observed treated, so two configurations are refused on panels where that would be wrong:
-``pmd="max"`` when a treated unit has no row in its adoption period, and
+``pmd="max"`` when a treated unit has rows before and after its adoption period
+but none in it, and
 ``control_group="never_treated"`` when a unit adopts after its last observed
 period.
 
