@@ -6,6 +6,11 @@ in ``tests/test_dr_scores.py``::
 
     DIFF_DIFF_BACKEND=python python tests/_capture_dml_b0_dr_oracles.py
 
+``main()`` ran only on that unmodified tree; the method it calls has since moved.
+``ESTIMATOR_TIER_OVERALL_ACRT_SE`` was later recaptured from ``estimator_tier_fit()``
+alone, when overall ACRT's standard error gained its dose-mix term; the other three
+estimator-tier literals are the original capture.
+
 The DGP helpers below are imported by the consuming test so the capture and
 the assertion always run the same inputs. Two tiers are captured:
 

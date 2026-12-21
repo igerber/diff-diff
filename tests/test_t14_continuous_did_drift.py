@@ -114,10 +114,10 @@ def test_bootstrap_agrees_with_analytical(results, data):
     boot = ContinuousDiD(n_bootstrap=999, seed=42).fit(data, **FIT)
     assert boot.se == pytest.approx(results.se, rel=0.06)
     assert boot.overall_acrt_se == pytest.approx(results.overall_acrt_se, rel=0.06)
-    assert_quotes_in_rendered(NB, ["0.157 and 0.164", "0.097\nand 0.096"], surface="markdown")
+    assert_quotes_in_rendered(NB, ["0.157 and 0.164", "0.098\nand 0.097"], surface="markdown")
     assert_quotes_in_rendered(
         NB,
-        ["Bootstrap           4.547   0.164", "Bootstrap           2.149   0.096"],
+        ["Bootstrap           4.547   0.164", "Bootstrap           2.149   0.097"],
         surface="output",
     )
 

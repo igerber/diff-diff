@@ -225,9 +225,12 @@ Delta Y_i = beta_0 + sum_{j=1}^{J} 1{D_i = d_j} * beta_j + epsilon_i
   (REGISTRY § ContinuousDiD Note #6).
 - **Basis swap.** Estimation reuses the entire B-spline machinery by swapping the design /
   evaluation / derivative trio for an indicator / identity / finite-difference trio; the analytical
-  SE reduces analytically to the per-level 2×2 DiD SE on unweighted fits (except where a cell's
-  control-side variance is not identified, §6). With survey weights the analytical SE is the
-  design-based variance of the once-weighted per-unit influence function, under Taylor
+  SE of `ATT(d_j)` is the per-level 2×2 DiD SE on unweighted fits without covariates and with a
+  single post-treatment cell (except where the cell's control-side variance is not identified, §6);
+  under `dr` a cell has one augmentation, estimated over all its treated units, so its SEs are not
+  those of a separate DR 2×2 DiD at each level;
+  with several cells the curve averages them and several cohorts add the cohort-share term (§6). With survey weights the analytical SE is the
+  square root of the design-based variance of the once-weighted per-unit influence function, under Taylor
   linearization or replicate weights (REGISTRY § ContinuousDiD Note #6). Multi-cohort fits with heterogeneous dose
   support across cohorts raise `NotImplementedError` (support-aware aggregation is deferred).
 
@@ -281,6 +284,17 @@ Simple difference in means between any-treated and untreated.
 ACRT^{glob} = (1/n_{D>0}) * sum_{i: D_i > 0} ACRT(D_i)
 ```
 Average the estimated ACRT curve over treated units' doses.
+
+With several `(g,t)` cells the library does this inside each cell, with the cell's own curve and its
+own cohort's doses, and then averages the cells:
+```
+ACRT^{glob}      = sum_{g,t} pi_g / T_g * ACRT^{glob}(g,t)
+ACRT^{glob}(g,t) = sum_{i in g} w_i * ACRT(g,t,D_i) / sum_{i in g} w_i
+```
+where `w_i` is the survey weight (1 without one), `pi_g` the cohort's share of the contributing
+treated units' total weight and `T_g` its number of contributing post-treatment cells. That is not the average of the
+reported, already aggregated `ACRT(d)` curve over the pooled doses: the two differ when both the
+slopes and the dose mix vary across cohorts (REGISTRY § ContinuousDiD Note #12).
 
 ### 5.5 Multi-period estimation
 
@@ -337,6 +351,22 @@ ATT(d) +/- z_{0.975} * sigma_K(d) / sqrt(n)
 
 ACRT^{glob} plug-in estimator is sqrt(n)-consistent and asymptotically normal.
 Standard errors via influence functions or multiplier bootstrap.
+
+### Estimated aggregation weights (library rule)
+
+The cohort shares that weight the `(g,t)` cells and, for ACRT^{glob}, the treated dose mix are
+sample quantities, so every aggregate's influence function carries their sampling variability
+(`w_i` is the survey weight, 1 without one):
+
+- **Cohort shares** (overall ATT and ACRT, `ATT(d)`, `ACRT(d)`, event-study bins): a treated unit of
+  contributing cohort `g` adds `w_i (theta_g - theta) / sum(w)`, where `theta_g` is the cohort's own
+  value and `theta` the aggregate. Zero with one cohort or equal cohort effects.
+- **Dose mix** (ACRT^{glob} only, in every cell): a treated unit adds
+  `w_i (ACRT(g,t,D_i) - ACRT^{glob}(g,t)) / sum_g(w)`, with `ACRT(g,t,.)` the cell's own curve: the
+  sampling error of averaging it over the cohort's doses that were drawn (§5.4).
+
+The analytical standard errors and the multiplier bootstrap use the same influence function. See
+REGISTRY § ContinuousDiD Note #12 for the differences from R.
 
 ### Cells whose control-side variance is not identified (library rule)
 
@@ -502,8 +532,8 @@ can be meaningfully aggregated.
    under conditional parallel trends (`covariates=`, `estimation_method=`). Each `(g,t)` cell replaces
    the unconditional control mean with a covariate-adjusted counterfactual (`reg`:
    `ΔY_i − X_i'γ̂`; `dr`: additionally minus the DRDID augmentation `η̄_cont`); the B-spline dose
-   layer is unchanged. Scalar `att` + SE match `DRDID::reg_did_panel` / `drdid_panel` (except
-   where a control is fitted exactly, so the control-side variance is not identified - §6). `ipw`
+   layer is unchanged. On the single-cell validation panels, scalar `att` + SE match
+   `DRDID::reg_did_panel` / `drdid_panel` (they need not where a control is fitted exactly, so the control-side variance is not identified - §6). `ipw`
    is not offered on the dose curve (its covariate adjustment is a scalar level shift → `ACRT(d)`
    unchanged), and `covariates=` + `survey_design=` is deferred. See REGISTRY § ContinuousDiD
    Note #5.

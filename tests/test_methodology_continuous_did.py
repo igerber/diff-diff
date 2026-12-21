@@ -2452,3 +2452,565 @@ class TestZeroDoseSurveyDomain:
         np.testing.assert_array_equal(
             np.asarray(es.df, dtype=float), np.asarray(es_ref.df, dtype=float)
         )
+
+
+# =============================================================================
+# Sampling variability of the cohort shares and of the treated dose mix
+# =============================================================================
+
+
+def _check_r_did():
+    """R with ``did`` and ``jsonlite`` (``contdid`` itself is not needed here)."""
+    try:
+        result = subprocess.run(
+            ["Rscript", "-e", "library(did); library(jsonlite); cat('OK')"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        return result.stdout.strip() == "OK"
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return False
+
+
+_SHARE_KW = dict(outcome="y", unit="unit", time="time", first_treat="first_treat", dose="dose")
+
+
+def _quiet(fn, *args, **kwargs):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return fn(*args, **kwargs)
+
+
+def _share_fit(df, fit_kw=None, **est_kw):
+    return _quiet(ContinuousDiD(**est_kw).fit, df, **_SHARE_KW, **(fit_kw or {}))
+
+
+def _share_panel(cohort, dose, effect, noise=None, periods=(1, 2, 3), **columns):
+    """Balanced panel from per-unit cohorts, doses and effects; ``noise`` is (n, T)."""
+    cohort, dose, effect = (np.asarray(a, dtype=float) for a in (cohort, dose, effect))
+    n = len(cohort)
+    unit, col = (a.ravel() for a in np.meshgrid(range(n), range(len(periods)), indexing="ij"))
+    time = np.asarray(periods)[col]
+    treated = cohort[unit] > 0
+    y = effect[unit] * (treated & (time >= cohort[unit]))
+    if noise is not None:
+        y = y + noise.ravel()
+    data = dict(
+        unit=unit,
+        time=time,
+        first_treat=cohort[unit].astype(int),
+        dose=np.where(treated, dose[unit], 0.0),
+        y=y,
+    )
+    data.update({name: np.asarray(values)[unit] for name, values in columns.items()})
+    return pd.DataFrame(data)
+
+
+def _noiseless_shares():
+    """30 units with effect 1 (cohort 2) and 10 with effect 3 (cohort 3): ATT 1.5."""
+    cohort = np.repeat([2, 3, 0], [30, 10, 20])
+    dose = np.tile([1.0, 2.0], 30)
+    df = _share_panel(cohort, dose, np.where(cohort == 2, 1.0, 3.0))
+    return df, np.sqrt(30 * 0.5**2 + 10 * 1.5**2) / 40
+
+
+def _noiseless_doses():
+    """Doses 1 and 2 (20 units each) with effects 1 and 5: ACRT 1 and 4, mean 2.5."""
+    cohort = np.repeat([2, 0], [40, 20])
+    dose = np.tile([1.0, 2.0], 30)
+    df = _share_panel(cohort, dose, np.where(dose == 1.0, 1.0, 5.0))
+    return df, np.sqrt(40 * 1.5**2) / 40
+
+
+def _unit_bootstrap_sd(df, stat, n_draws, seed=0, **est_kw):
+    """SD of ``stat`` over refits on units drawn with replacement."""
+    rng = np.random.default_rng(seed)
+    blocks = [block for _, block in df.groupby("unit")]
+    draws = []
+    for _ in range(n_draws):
+        pick = rng.integers(0, len(blocks), len(blocks))
+        sample = pd.concat([blocks[i].assign(unit=j) for j, i in enumerate(pick)])
+        draws.append(stat(_share_fit(sample, **est_kw)))
+    return np.std(draws, ddof=1)
+
+
+def _hand_discrete_se(df, levels, cohorts):
+    """Closed-form per-unit scores of a never-treated-control discrete fit.
+
+    Written from the estimator's definition, one 2x2 per cohort, period and dose
+    level, with every post cell of a cohort weighted equally and the cohorts
+    weighted by size. Returns the SEs of (ATT, ATT(d), ACRT(d), overall ACRT).
+    """
+    y = df.pivot(index="unit", columns="time", values="y")
+    units = df.groupby("unit").first()
+    g, d = units["first_treat"].to_numpy(), units["dose"].to_numpy()
+    levels = np.asarray(levels, dtype=float)
+    n, k = len(g), len(levels)
+    L = np.diag(1.0 / np.diff(np.r_[0.0, levels]))
+    L = L - np.diag(1.0 / np.diff(levels), -1)
+    level_of = np.searchsorted(levels, d)
+    ctrl = g == 0
+    n_treated = np.isin(g, cohorts).sum()
+    # columns: ATT, ATT(d_1..k), ACRT(d_1..k), overall ACRT
+    psi, theta = np.zeros((n, 2 + 2 * k)), {}
+    for c in cohorts:
+        post = [t for t in y.columns if t >= c]
+        tr = g == c
+        share = tr.sum() / n_treated
+        theta[c] = np.zeros(2 + 2 * k)
+        for t in post:
+            dy = (y[t] - y[c - 1]).to_numpy()
+            mu0 = dy[ctrl].mean()
+            s_att, s_beta, beta = np.zeros(n), np.zeros((n, k)), np.zeros(k)
+            s_att[tr] = (dy[tr] - dy[tr].mean()) / tr.sum()
+            s_att[ctrl] = -(dy[ctrl] - mu0) / ctrl.sum()
+            for j in range(k):
+                at = tr & (level_of == j)
+                beta[j] = dy[at].mean() - mu0
+                s_beta[at, j] = (dy[at] - dy[at].mean()) / at.sum()
+                s_beta[ctrl, j] = s_att[ctrl]
+            acrt = L @ beta
+            mix = np.bincount(level_of[tr], minlength=k) / tr.sum()
+            s_acrt = s_beta @ L.T
+            s_glob = s_acrt @ mix
+            s_glob[tr] += (acrt[level_of[tr]] - mix @ acrt) / tr.sum()
+            w = share / len(post)
+            psi += w * np.column_stack([s_att, s_beta, s_acrt, s_glob])
+            cell = np.r_[dy[tr].mean() - mu0, beta, acrt, mix @ acrt]
+            theta[c] += cell / len(post)
+    total = sum((g == c).sum() / n_treated * theta[c] for c in cohorts)
+    for c in cohorts:
+        psi[g == c] += (theta[c] - total) / n_treated
+    se = np.sqrt((psi**2).sum(axis=0))
+    return se[0], se[1 : 1 + k], se[1 + k : 1 + 2 * k], se[-1]
+
+
+def _headline_ses(res):
+    return np.r_[res.se, res.overall_acrt_se, res.dose_response_att.se, res.dose_response_acrt.se]
+
+
+def _planning_panels():
+    """Two-cohort panels with effects ``d**2`` (cohort 2) and ``1 + 3d`` (cohort 3).
+
+    One with a continuous dose and one with doses 1 and 2, sharing cohorts, a
+    covariate and weights.
+    """
+    rng = np.random.default_rng(3)
+    n = 200
+    cohort = rng.choice([0, 2, 3], n, p=[0.4, 0.4, 0.2])
+    continuous, discrete = rng.uniform(0.5, 2, n), rng.choice([1.0, 2.0], n)
+    x, w = rng.normal(size=n), rng.choice([0.5, 1.0, 3.0], n)
+    out = []
+    for dose in (continuous, discrete):
+        effect = np.where(cohort == 2, dose**2, 1 + 3 * dose)
+        noise = 0.5 * np.outer(x, [1, 2, 3]) + 0.3 * rng.normal(size=(n, 3))
+        out.append(_share_panel(cohort, dose, effect, noise, x=x, w=w))
+    return out
+
+
+class TestShareAndDoseMixVariance:
+    """The aggregation weights are estimated, so their variance belongs in the SE.
+
+    Every (g, t) aggregate carries the cohort-share term, and overall ACRT also
+    the treated dose-mix term, on the analytical and the bootstrap route
+    (REGISTRY ContinuousDiD Note #12).
+    """
+
+    # ---- noiseless panels: all of the variance comes from the two terms ----
+
+    def test_noiseless_cohort_shares(self):
+        df, se = _noiseless_shares()
+        for est_kw in (dict(treatment_type="discrete"), dict(degree=1, num_knots=0)):
+            res = _share_fit(df, **est_kw)
+            assert res.att == pytest.approx(1.5, abs=1e-12)
+            assert res.se == pytest.approx(se, rel=1e-10)
+            np.testing.assert_allclose(res.dose_response_att.se, se, rtol=1e-10)
+            es = res.aggregate("event_study")
+            at_zero = list(es.event_time).index(0)
+            assert es.att[at_zero] == pytest.approx(1.5, abs=1e-12)
+            assert es.se[at_zero] == pytest.approx(se, rel=1e-10)
+
+    def test_noiseless_dose_mix(self):
+        df, se = _noiseless_doses()
+        res = _share_fit(df, treatment_type="discrete")
+        assert res.overall_acrt == pytest.approx(2.5, abs=1e-12)
+        assert res.overall_acrt_se == pytest.approx(se, rel=1e-10)
+
+    def test_noiseless_multiplier_bootstrap(self, ci_params):
+        n_boot = ci_params.bootstrap(999, min_n=199)
+        tol = 0.40 if n_boot < 100 else 0.15
+        df, se = _noiseless_shares()
+        res = _share_fit(df, treatment_type="discrete", n_bootstrap=n_boot, seed=1)
+        assert res.se == pytest.approx(se, rel=tol)
+        np.testing.assert_allclose(res.dose_response_att.se, se, rtol=tol)
+        assert res.event_study_effects[0]["se"] == pytest.approx(se, rel=tol)
+        df, se = _noiseless_doses()
+        res = _share_fit(df, treatment_type="discrete", n_bootstrap=n_boot, seed=1)
+        assert res.overall_acrt_se == pytest.approx(se, rel=tol)
+
+    def test_noiseless_bootstrap_over_units(self):
+        df, se = _noiseless_shares()
+        # Not the discrete fit: a resample can lose a dose level in cohort 3.
+        sd = _unit_bootstrap_sd(df, lambda r: r.att, 500, degree=1, num_knots=0)
+        assert sd == pytest.approx(se, rel=0.15)
+        df, se = _noiseless_doses()
+        sd = _unit_bootstrap_sd(df, lambda r: r.overall_acrt, 500, treatment_type="discrete")
+        assert sd == pytest.approx(se, rel=0.15)
+
+    # ---- hand calculation ----
+
+    @pytest.mark.parametrize("cohorts", [(2,), (2, 3)])
+    def test_hand_calc(self, cohorts):
+        rng = np.random.default_rng(11)
+        n = 90
+        cohort = rng.choice([0, *cohorts], n)
+        dose = rng.choice([1.0, 2.0, 4.0], n)
+        effect = np.where(cohort == 2, dose**2, 1 + 3 * dose)
+        df = _share_panel(cohort, dose, effect, rng.normal(size=(n, 3)))
+        res = _share_fit(df, treatment_type="discrete")
+        att, att_d, acrt_d, acrt = _hand_discrete_se(df, [1.0, 2.0, 4.0], cohorts)
+        assert res.se == pytest.approx(att, rel=1e-10)
+        np.testing.assert_allclose(res.dose_response_att.se, att_d, rtol=1e-10)
+        np.testing.assert_allclose(res.dose_response_acrt.se, acrt_d, rtol=1e-10)
+        assert res.overall_acrt_se == pytest.approx(acrt, rel=1e-10)
+
+    def test_overall_acrt_averages_each_cohorts_own_doses(self):
+        """Not the aggregated curve over the pooled doses, which would give 2.25."""
+        cohort = np.repeat([2, 3, 0], [50, 50, 20])
+        dose = np.r_[np.repeat([1.0, 2.0], [40, 10]), np.repeat([1.0, 2.0], [10, 40]), np.ones(20)]
+        # Slopes (1, 4) in cohort 2 and (3, 1) in cohort 3.
+        effect = np.where(cohort == 2, np.where(dose == 1, 1.0, 5.0), np.where(dose == 1, 3.0, 4.0))
+        df = _share_panel(cohort, dose, effect)
+        res = _share_fit(df, treatment_type="discrete")
+        np.testing.assert_allclose(res.dose_response_acrt.effects, [2.0, 2.5], atol=1e-12)
+        assert res.overall_acrt == pytest.approx(0.5 * 1.6 + 0.5 * 1.4, abs=1e-12)
+        expected = _hand_discrete_se(df, [1.0, 2.0], (2, 3))[-1]
+        assert res.overall_acrt_se == pytest.approx(expected, rel=1e-10)
+        # Dose-mix variances 1.44 and 0.64 over 100 treated units, share deviation 0.1.
+        assert expected == pytest.approx(np.sqrt(50 * 1.44 + 50 * 0.64 + 100 * 0.01) / 100)
+
+        # Weights that keep the cohort masses equal (50 each) and reverse the dose mix.
+        from diff_diff import SurveyDesign
+
+        w = np.ones(len(cohort))
+        for g, by_dose in ((2, (0.5, 3.0)), (3, (3.0, 0.5))):
+            w[cohort == g] = np.where(dose[cohort == g] == 1, *by_dose)
+        df = _share_panel(cohort, dose, effect, w=w)
+        fit_kw = dict(survey_design=SurveyDesign(weights="w"))
+        res = _share_fit(df, fit_kw, treatment_type="discrete")
+        # Cohort means of the slopes: 0.4 * 1 + 0.6 * 4 and 0.6 * 3 + 0.4 * 1.
+        assert res.overall_acrt == pytest.approx(0.5 * 2.8 + 0.5 * 2.2, abs=1e-12)
+        slope = np.where(cohort == 2, np.where(dose == 1, 1.0, 4.0), np.where(dose == 1, 3.0, 1.0))
+        own = np.where(cohort == 2, 2.8, 2.2)
+        psi = np.where(cohort > 0, w * ((slope - own) + (own - 2.5)) / 100, 0.0)
+        n = len(psi)
+        assert res.overall_acrt_se == pytest.approx(np.sqrt(n / (n - 1) * (psi**2).sum()))
+
+    def test_equal_cohort_effects_add_nothing(self):
+        """Equal effects leave no share term, not even at rounding level."""
+        cohort = np.repeat([2, 3, 4, 0], [2, 15, 18, 20])
+        dose = 1.0 + np.arange(len(cohort)) % 2
+        df = _share_panel(cohort, dose, np.ones(len(cohort)), periods=(1, 2, 3, 4, 5))
+        res = _share_fit(df, treatment_type="discrete")
+        post = [gt for gt in res.group_time_effects if gt[1] >= gt[0]]
+        assert {g for g, _ in post} == {2, 3, 4}
+        assert res.se == 0.0
+        assert_nan_inference(
+            dict(se=res.se, t_stat=res.t_stat, p_value=res.p_value, conf_int=res.conf_int)
+        )
+
+    def test_equal_effects_over_unequal_post_periods_add_nothing(self):
+        """The plain mean of three 0.1 cells is 0.10000000000000002, of two 0.1."""
+        cohort = np.repeat([2, 3, 0], 4)
+        df = _share_panel(cohort, np.tile([1, 1, 2, 2], 3), np.full(12, 0.1), periods=(1, 2, 3, 4))
+        res = _share_fit(df, treatment_type="discrete")
+        assert res.se == 0.0
+        assert_nan_inference(
+            dict(se=res.se, t_stat=res.t_stat, p_value=res.p_value, conf_int=res.conf_int)
+        )
+
+    def test_units_with_a_missing_dose_do_not_enter_the_shares(self):
+        """They are left out of the point estimate's cohort sizes."""
+        cohort = np.repeat([2, 3, 0], [20, 10, 20])
+        dose = np.tile([1.0, 2.0], 25)
+        dose[10:20] = np.nan
+        df = _share_panel(cohort, dose, np.where(cohort == 2, 1.0, 3.0))
+        for data in (df, df[~df["unit"].between(10, 19)]):
+            res = _share_fit(data, treatment_type="discrete")
+            es = res.aggregate("event_study").to_dataframe().set_index("event_time")
+            assert res.att == pytest.approx(2.0)
+            # Ten units a cohort, each one effect unit away from the mean.
+            assert res.se == pytest.approx(np.sqrt(20) / 20, rel=1e-10)
+            assert es.loc[0, "se"] == pytest.approx(np.sqrt(20) / 20, rel=1e-10)
+
+    @staticmethod
+    def _lone_level_fit(n_bootstrap=0, fit_kw=None, early=(39, 1), late=(20, 20), **columns):
+        """Doses 1 and 2 held by ``early`` units of cohort 2 and ``late`` of cohort 3."""
+        cohort = np.repeat([2, 3, 0], [sum(early), sum(late), 60])
+        dose = np.concatenate([np.repeat([1.0, 2.0], early), np.repeat([1.0, 2.0], late)])
+        dose = np.concatenate([dose, np.zeros(60)])
+        noise = np.random.default_rng(4).normal(size=(len(cohort), 3))
+        columns = {k: v(cohort, dose) for k, v in columns.items()}
+        df = _share_panel(cohort, dose, dose, noise, **columns)
+        est = ContinuousDiD(treatment_type="discrete", n_bootstrap=n_bootstrap, seed=1)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = est.fit(df, **_SHARE_KW, **(fit_kw or {}))
+        return res, [
+            str(w.message) for w in caught if "fits a treated unit exactly" in str(w.message)
+        ]
+
+    @pytest.mark.parametrize("n_bootstrap", [0, 50])
+    @pytest.mark.parametrize("weighted", [False, True])
+    def test_single_unit_dose_level_warns(self, n_bootstrap, weighted):
+        """Dose 2 is common in the panel, but one (positive-weight) unit of cohort 2 has it."""
+        kw = {}
+        if weighted:
+            from diff_diff import SurveyDesign
+
+            def w(cohort, dose):
+                w = np.ones(len(cohort))
+                w[np.flatnonzero((cohort == 2) & (dose == 2))[1:]] = 0.0
+                return w
+
+            kw = dict(early=(30, 10), w=w, fit_kw=dict(survey_design=SurveyDesign(weights="w")))
+        res, messages = self._lone_level_fit(n_bootstrap, **kw)
+        assert len(messages) == 1
+        assert "(cohort 2: dose [2.0])" in messages[0] and "cohort 3" not in messages[0]
+        assert "usually understated" in messages[0] and "overall ATT" not in messages[0]
+        # The estimates and their standard errors are kept.
+        assert np.all(np.isfinite(res.dose_response_att.effects))
+        assert np.all(res.dose_response_att.se > 0)
+
+    def test_single_unit_warning_scope(self):
+        assert self._lone_level_fit(early=(38, 2))[1] == []
+        cohort = np.repeat([2, 3, 0], [1, 10, 20])
+        noise = np.random.default_rng(4).normal(size=(31, 3))
+        df = _share_panel(cohort, np.ones(31), np.ones(31), noise)
+        with pytest.warns(UserWarning, match=r"overall ATT \(cohort\(s\) \[2\]\).*event-study"):
+            ContinuousDiD(treatment_type="discrete").fit(df, **_SHARE_KW)
+
+    def test_single_unit_warning_with_withheld_inference(self):
+        """One treated unit and one control: the control side withholds the inference."""
+        noise = np.random.default_rng(4).normal(size=(2, 2))
+        df = _share_panel(np.array([2, 0]), np.ones(2), np.ones(2), noise, periods=(1, 2))
+        with pytest.warns(UserWarning, match="standard errors that is still reported"):
+            res = ContinuousDiD(treatment_type="discrete").fit(df, **_SHARE_KW)
+        assert np.isnan(res.se) and np.isnan(res.dose_response_att.se).all()
+
+    def test_single_unit_warning_names_only_returned_targets(self):
+        """Cohort 4 has no baseline for a post cell (no period 3), only a placebo cell."""
+        for n_early in (10, 1):
+            cohort = np.repeat([2, 4, 0], [n_early, 1, 20])
+            n = len(cohort)
+            noise = np.random.default_rng(4).normal(size=(n, 3))
+            df = _share_panel(cohort, np.ones(n), np.ones(n), noise, periods=(1, 2, 4))
+            with pytest.warns(UserWarning, match="a single treated unit in total") as caught:
+                ContinuousDiD(treatment_type="discrete").fit(df, **_SHARE_KW)
+            message = next(str(w.message) for w in caught if "in total" in str(w.message))
+            if n_early == 1:
+                assert "overall ATT (cohort(s) [2])" in message
+                assert "bins they enter (cohort(s) [2, 4])" in message
+            else:
+                assert "bins they enter (cohort(s) [4])" in message
+                assert "overall ATT" not in message and "ACRT" not in message
+
+    @pytest.mark.parametrize("n_bootstrap", [0, 50])
+    def test_spline_identified_by_one_unit_warns(self, n_bootstrap):
+        """Four distinct doses and a cubic: the lone unit at dose 4 is fitted exactly."""
+        cohort = np.repeat([2, 0], [41, 60])
+        for lone, dose in ((True, 4.0), (False, 3.0)):
+            doses = np.concatenate([np.tile([1.0, 2.0, 3.0], 14)[:40], [dose], np.zeros(60)])
+            if not lone:
+                doses[:2] = 4.0
+            df = _share_panel(cohort, doses, doses, np.random.default_rng(4).normal(size=(101, 3)))
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                res = ContinuousDiD(n_bootstrap=n_bootstrap, seed=1).fit(df, **_SHARE_KW)
+            exact = [str(w.message) for w in caught if "fits a treated unit" in str(w.message)]
+            assert len(exact) == int(lone)
+            assert not lone or "(cohort 2: dose [4.0])" in exact[0]
+            assert np.all(res.dose_response_att.se > 0)
+
+    @pytest.mark.parametrize("n_bootstrap", [0, 50])
+    @pytest.mark.parametrize("weighted", [False, True])
+    def test_exact_fit_is_found_in_an_ill_conditioned_spline(self, n_bootstrap, weighted):
+        """Doses 1.5 and 1.50005: an inverse-Gram leverage comes out below 1 - 1e-8."""
+        from diff_diff import SurveyDesign
+
+        cohort = np.repeat([2, 0], [86, 60])
+        dose = np.concatenate([np.repeat([1.0, 1.5, 1.50005, 3.0], [30, 1, 25, 30]), np.zeros(60)])
+        noise = np.random.default_rng(4).normal(size=(146, 2))
+        df = _share_panel(cohort, dose, dose, noise, periods=(1, 2), w=np.full(146, 2.0))
+        kw = dict(survey_design=SurveyDesign(weights="w")) if weighted else {}
+        est = ContinuousDiD(dvals=np.array([1.5]), n_bootstrap=n_bootstrap, seed=1)
+        with pytest.warns(UserWarning, match=r"exactly \(cohort 2: dose \[1\.5\]\).*understated"):
+            est.fit(df, **_SHARE_KW, **kw)
+
+    # ---- CallawaySantAnna: the binarized event study is the same estimator ----
+
+    @pytest.mark.parametrize(
+        "case",
+        ["never", "not_yet", "reg", "strata_psu", "jk1", "anticipation"],
+    )
+    def test_event_study_matches_callaway_santanna(self, case):
+        from diff_diff import CallawaySantAnna, SurveyDesign
+
+        df, _ = _planning_panels()
+        df["stratum"], df["psu"] = df["unit"] % 4, df["unit"] // 2
+        # PSUs must nest in strata.
+        df["stratum"] = df["psu"] % 4
+        est_kw, fit_kw = {}, {}
+        if case == "not_yet":
+            est_kw = dict(control_group="not_yet_treated")
+        elif case == "reg":
+            fit_kw = dict(covariates=["x"])
+        elif case == "strata_psu":
+            fit_kw = dict(survey_design=SurveyDesign(weights="w", strata="stratum", psu="psu"))
+        elif case == "jk1":
+            w = df.groupby("unit")["w"].first().to_numpy()
+            rep = _jk1_columns(w, np.arange(len(w)) % 20)
+            names = [f"rw{r}" for r in range(rep.shape[1])]
+            df = pd.concat(
+                [df, pd.DataFrame(rep[df["unit"]], columns=names, index=df.index)], axis=1
+            )
+            fit_kw = dict(
+                survey_design=SurveyDesign(
+                    weights="w", replicate_weights=names, replicate_method="JK1"
+                )
+            )
+        elif case == "anticipation":
+            est_kw = dict(anticipation=1)
+            df = df.assign(
+                time=df["time"] + 1, first_treat=df["first_treat"] + (df["first_treat"] > 0)
+            )
+            first = df[df["time"] == 2].assign(time=1)
+            first["y"] = np.random.default_rng(0).normal(size=len(first))
+            df = pd.concat([df, first], ignore_index=True)
+        reg = dict(estimation_method="reg")
+        ours = _share_fit(df, fit_kw, degree=2, num_knots=0, **reg, **est_kw)
+        cs_kw = {k: v for k, v in _SHARE_KW.items() if k != "dose"}
+        theirs = _quiet(CallawaySantAnna(**reg, **est_kw).fit, df, **cs_kw, **fit_kw)
+        a = ours.aggregate("event_study").to_dataframe().set_index("event_time")
+        b = theirs.aggregate("event_study").to_dataframe().set_index("event_time")
+        shared = a.index.intersection(b.index)
+        assert {-1, 0, 1} <= set(shared)
+        np.testing.assert_allclose(a.loc[shared, "att"], b.loc[shared, "att"], rtol=1e-8)
+        np.testing.assert_allclose(a.loc[shared, "se"], b.loc[shared, "se"], rtol=1e-8)
+
+    def test_matches_r_did_aggte(self, tmp_path):
+        """did::aggte is the reference: ptetools scales its share term by P(treated)."""
+        if not _check_r_did():
+            pytest.skip("R with did and jsonlite not available")
+        df, _ = _planning_panels()
+        path = tmp_path / "panel.csv"
+        df.to_csv(path, index=False)
+        code = f"""
+        suppressMessages(library(did))
+        d <- read.csv("{path}")
+        a <- att_gt("y", "time", "unit", "first_treat", data = d, bstrap = FALSE,
+                    cband = FALSE, est_method = "reg", control_group = "nevertreated")
+        g <- aggte(a, type = "group", bstrap = FALSE, cband = FALSE)
+        e <- aggte(a, type = "dynamic", bstrap = FALSE, cband = FALSE)
+        cat(jsonlite::toJSON(list(att = g$overall.att, se = g$overall.se, egt = e$egt,
+            es_att = e$att.egt, es_se = e$se.egt), auto_unbox = TRUE, digits = NA))
+        """
+        out = subprocess.run(["Rscript", "-e", code], capture_output=True, text=True, timeout=120)
+        assert out.returncode == 0, out.stderr
+        r = json.loads(out.stdout)
+        res = _share_fit(df, degree=2, num_knots=0)
+        assert res.att == pytest.approx(r["att"], rel=1e-6)
+        assert res.se == pytest.approx(r["se"], rel=1e-6)
+        es = res.aggregate("event_study").to_dataframe().set_index("event_time").loc[r["egt"]]
+        np.testing.assert_allclose(es["att"], r["es_att"], rtol=1e-6)
+        np.testing.assert_allclose(es["se"], r["es_se"], rtol=1e-6)
+
+    # ---- refit jackknife: the paths without a closed form above ----
+
+    @pytest.mark.parametrize("case", ["reg", "dr", "discrete", "weighted"])
+    def test_delete_one_unit_jackknife(self, case):
+        from diff_diff import SurveyDesign
+
+        continuous, discrete = _planning_panels()
+        df = discrete if case == "discrete" else continuous
+        # Interior grid points and no interior knots: every refit has one target.
+        est_kw = dict(degree=2, num_knots=0, dvals=np.array([0.8, 1.7]))
+        fit_kw = {}
+        if case in ("reg", "dr"):
+            est_kw["estimation_method"] = case
+            fit_kw = dict(covariates=["x"])
+        elif case == "discrete":
+            est_kw = dict(treatment_type="discrete")
+            counts = df[df["first_treat"] > 0].groupby(["first_treat", "dose"])["unit"].nunique()
+            assert counts.min() >= 2
+        else:
+            fit_kw = dict(survey_design=SurveyDesign(weights="w"))
+
+        def estimates(data):
+            r = _share_fit(data, fit_kw, **est_kw)
+            return np.r_[r.att, r.overall_acrt, r.dose_response_att.effects]
+
+        n = df["unit"].nunique()
+        refits = np.array([estimates(df[df["unit"] != u]) for u in range(n)])
+        jack = np.sqrt((n - 1) / n * ((refits - refits.mean(axis=0)) ** 2).sum(axis=0))
+        ratio = _headline_ses(_share_fit(df, fit_kw, **est_kw))[: len(jack)] / jack
+        assert np.all((ratio > 0.92) & (ratio < 1.05)), (case, ratio)
+
+    # ---- the two routes agree ----
+
+    @pytest.mark.parametrize("design", ["plain", "stratified"])
+    def test_bootstrap_matches_analytical(self, design, ci_params):
+        from diff_diff import SurveyDesign
+
+        df, _ = _planning_panels()
+        df["psu"] = df["unit"] // 2
+        df["stratum"] = df["psu"] % 4
+        fit_kw = {}
+        if design == "stratified":
+            fit_kw = dict(survey_design=SurveyDesign(weights="w", strata="stratum", psu="psu"))
+        est_kw = dict(degree=2, num_knots=0, dvals=np.array([0.8, 1.7]))
+        n_boot = ci_params.bootstrap(999, min_n=199)
+        tol = 0.40 if n_boot < 100 else 0.15
+        analytical = _share_fit(df, fit_kw, **est_kw)
+        boot = _share_fit(df, fit_kw, n_bootstrap=n_boot, seed=2, **est_kw)
+        np.testing.assert_allclose(_headline_ses(boot), _headline_ses(analytical), rtol=tol)
+        np.testing.assert_allclose(
+            boot.aggregate("event_study").se, analytical.aggregate("event_study").se, rtol=tol
+        )
+
+    # ---- saved results ----
+
+    def test_older_kit_recomputes_with_the_share_term(self):
+        """Kits pickled before the optional keys existed need no new field."""
+        df, _ = _planning_panels()
+        res = _share_fit(df, degree=2, num_knots=0)
+        fresh = res.aggregate("event_study")
+        bookkeeping = res._aggregation_kit.bookkeeping
+        bookkeeping.pop("design_unit_rows")
+        for payload in bookkeeping["gt_es_payload"].values():
+            payload.pop("control_variance_unidentified")
+        np.testing.assert_array_equal(res.aggregate("event_study").se, fresh.se)
+
+    # ---- coverage ----
+
+    @pytest.mark.slow
+    def test_coverage_with_sampled_cohorts(self):
+        """Cohorts are redrawn in every panel, so their shares vary as in sampling."""
+        dvals = np.array([0.8, 1.25, 1.7])
+        truth = np.r_[2.75, 8 / 3, (2 * dvals**2 + 1 + 3 * dvals) / 3]
+        est, se = [], []
+        for seed in range(500):
+            rng = np.random.default_rng(seed)
+            cohort = rng.choice([0, 2, 3], 240, p=[0.4, 0.4, 0.2])
+            dose = rng.uniform(0.5, 2, 240)
+            effect = np.where(cohort == 2, dose**2, 1 + 3 * dose)
+            df = _share_panel(cohort, dose, effect, 0.3 * rng.normal(size=(240, 3)))
+            r = _share_fit(df, degree=2, num_knots=0, dvals=dvals)
+            est.append(np.r_[r.att, r.overall_acrt, r.dose_response_att.effects])
+            se.append(_headline_ses(r)[: len(truth)])
+        est, se = np.array(est), np.array(se)
+        coverage = np.mean(np.abs(est - truth) < 1.96 * se, axis=0)
+        assert np.all((coverage > 0.92) & (coverage < 0.98)), coverage
+        calibration = se.mean(axis=0) / est.std(axis=0, ddof=1)
+        assert np.all((calibration > 0.9) & (calibration < 1.1)), calibration

@@ -25,9 +25,13 @@ from diff_diff.bootstrap_utils import (
     generate_bootstrap_weights_batch,
 )
 from diff_diff.continuous_did_aggregation import (
+    _att_glob_influence,
+    _cohort_share_influence,
     _ContinuousDiDAggregationMixin,
     _domain_unit_design,
+    _event_study_influence,
     _pad_to_design,
+    _share_members,
 )
 from diff_diff.continuous_did_bspline import (
     SATURATED_TOL,
@@ -66,7 +70,7 @@ __all__ = ["ContinuousDiD", "ContinuousDiDResults", "DoseResponseCurve"]
 
 #: Pruned per-cell payload keys the post-fit event-study recompute reads.
 #: Exactly the ``_bootstrap_info`` subset
-#: ``_compute_event_study_inference`` consumes - the K-dimensional spline
+#: ``_event_study_influence`` consumes - the K-dimensional spline
 #: machinery (bread, ee_treated, Psi_eval, dPsi_*, beta_pred) is
 #: deliberately NOT retained and dies with fit(). ``w_treated``/
 #: ``w_control``/``w_treated_arr`` are copied only when present because
@@ -351,13 +355,16 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         DiD) — and ``ACRT(d_j)`` is the paper's backward finite difference on the
         grid ``{0, d_1, ..., d_J}`` (``ACRT(d_1) = ATT(d_1)/d_1``, so a binary
         dose ``D in {0, 1}`` gives ``ACRT = ATT``). It composes with
-        ``covariates`` and ``survey_design``. Without survey weights the
-        analytical standard error reduces to the per-level 2×2 DiD standard
-        error (except in a cell whose control-side variance is not identified,
-        where the exposed inference is NaN - see ``fit`` Warns). With survey
-        weights the analytical SE is the design-based variance of the
-        survey-weighted per-unit influence function (Taylor linearization or
-        replicate weights).
+        ``covariates`` and ``survey_design``. Without survey weights or
+        covariates, and with a single post-treatment ``(g, t)`` cell, the
+        analytical standard error of ``ATT(d_j)`` is the per-level 2×2 DiD
+        standard error (except where the
+        cell's control-side variance is not identified and the exposed
+        inference is NaN - see ``fit`` Warns). Several cells average, and
+        several cohorts add the sampling variability of the cohort shares. With survey
+        weights the analytical SE is the square root of the design-based variance
+        of the survey-weighted per-unit influence function (Taylor linearization
+        or replicate weights).
         Multi-cohort fits must share the same dose support across cohorts (else
         ``NotImplementedError``); an off-support ``dvals`` value raises
         ``ValueError``.
@@ -532,6 +539,15 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             spline design, or at the lowest level of a discrete dose). Controls
             in a certainty or full-census stratum are exempt. See REGISTRY
             ContinuousDiD Deviation #11.
+        UserWarning
+            When the dose-response regression fits a treated unit exactly: the
+            only positive-weight unit of its cohort at a discrete dose level, or
+            the only one that identifies part of the spline (for example one
+            unit above the highest interior knot). The standard errors of
+            ATT(d) and ACRT(d) at or near its dose, and of the overall ACRT,
+            miss that unit's own sampling variance. Those still reported (the
+            control-side rule above can withhold them) are usually understated.
+            See REGISTRY ContinuousDiD Note #14.
         """
         # Fit-time re-check: __init__ and set_params validate eagerly, so
         # this only catches DIRECT attribute mutation (est.anticipation = ...)
@@ -1183,6 +1199,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             agg_acrt_d = np.full(n_grid, np.nan)
         else:
             # Compute cell weights: group-proportional (matching R's contdid convention).
+            # The shares are estimated; _aggregate_influence carries their variance.
             # Each group g gets weight proportional to its number of treated units.
             # When survey weights present, use sum(w_g) / sum(w) instead of n_g / N.
             # Within each group, weight is divided equally among post-treatment cells.
@@ -1412,6 +1429,54 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                     "with covariates or when the spline design is rank-deficient; "
                     "for a discrete treatment, the lowest dose level and the "
                     "overall ACRT).",
+                    UserWarning,
+                    stacklevel=2,
+                )
+
+            # Treated units the dose-response regression fits exactly (a cohort's
+            # units, doses and weights are the same in all its cells).
+            exact_doses: Dict[Any, List[float]] = {}
+            lone_overall, lone_event_study = set(), set()
+            for g_c, t_c in sorted(gt_results):
+                cell_info = gt_bootstrap_info.get((g_c, t_c), {})
+                lone = cell_info.get("single_treated_unit", False)
+                if (g_c, t_c) in post_gt and cell_info.get("exact_fit_doses"):
+                    exact_doses[_native(g_c)] = cell_info["exact_fit_doses"]
+                    if lone:
+                        lone_overall.add(_native(g_c))
+                e_c = t_c - g_c
+                if (
+                    lone
+                    and es_returnable
+                    and not (self.anticipation > 0 and e_c < -self.anticipation)
+                ):
+                    lone_event_study.add(_native(g_c))
+            parts = []
+            if exact_doses:
+                where = "; ".join(f"cohort {g_c}: dose {d}" for g_c, d in exact_doses.items())
+                parts.append(
+                    f"the dose-response regression fits a treated unit exactly ({where}) - "
+                    "the only unit at its discrete dose level, or the only one that "
+                    "identifies part of the spline. The standard errors of ATT(d) and "
+                    "ACRT(d) at or near these doses, and of the overall ACRT, do not "
+                    "include that unit's own sampling variance"
+                )
+            if lone_overall or lone_event_study:
+                targets = []
+                if lone_overall:
+                    targets.append(f"the overall ATT (cohort(s) {sorted(lone_overall)})")
+                if lone_event_study:
+                    targets.append(
+                        f"the event-study bins they enter (cohort(s) {sorted(lone_event_study)})"
+                    )
+                parts.append(
+                    "cohorts with a single treated unit in total also leave its own "
+                    f"sampling variance out of the standard errors of {' and '.join(targets)}"
+                )
+            if parts:
+                warnings.warn(
+                    f"{type(self).__name__}: {'. In addition, '.join(parts)}. Any of "
+                    "these standard errors that is still reported is usually understated.",
                     UserWarning,
                     stacklevel=2,
                 )
@@ -2199,6 +2264,17 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         else:
             PtP = Psi.T @ Psi
             bread, n_dropped, _ = _rank_guarded_inv(PtP / n_treated)
+        # A treated unit at leverage 1 (the only unit at a discrete dose level, or
+        # the only one that identifies part of the spline) has a zero residual, so
+        # its own variance is missing from ee_treated; fit() warns. Measured by QR
+        # on the weighted columns solve_ols kept, as for the controls.
+        Psi_k = Psi[:, ~np.isnan(beta_hat)]
+        if w_treated is not None:
+            Psi_k = Psi_k * np.sqrt(w_treated)[:, np.newaxis]
+        col_norm = np.linalg.norm(Psi_k, axis=0)
+        col_norm[col_norm == 0] = 1.0
+        leverage = np.sum(np.linalg.qr(Psi_k / col_norm)[0] ** 2, axis=1)
+        exact_fit_doses = sorted({float(d) for d in treated_doses[leverage >= _EXACT_FIT_LEVERAGE]})
         if n_dropped:
             warnings.warn(
                 "ContinuousDiD ACRT variance: the B-spline design Gram is "
@@ -2277,6 +2353,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         bootstrap_info = {
             "control_variance_unidentified": control_variance_unidentified,
             "exposure": exposure,
+            "exact_fit_doses": exact_fit_doses,
+            "single_treated_unit": n_eff == 1,
             "bread": bread,
             "ee_treated": ee_treated,
             "ee_control": ee_control,
@@ -2321,6 +2399,104 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
     # continuous_did_aggregation._ContinuousDiDAggregationMixin (row M-025);
     # fit-time call sites resolve via the mixin base.
 
+    @staticmethod
+    def _cell_influence(info: Dict[str, Any]) -> Dict[str, np.ndarray]:
+        """Per-unit influence functions of one (g,t) cell's targets.
+
+        Same keys as ``_covariate_cell_influence``, in the 1/n convention (SE
+        ``sqrt(sum(IF^2))``) and carrying the survey weights once.
+
+        Overall ACRT averages ``dPsi(D_i)' beta`` over the cell's treated units,
+        so it also varies with which doses were drawn: a treated unit adds
+        ``w_i (dPsi(D_i)' beta - ACRT_glob) / sum(w)``.
+        """
+        cov_if = info["cov_if"]
+        idx, if_att_glob = _att_glob_influence(info)
+        n_t, n_c = info["n_treated"], info["n_control"]
+        dose_mix = info["dPsi_treated"] @ info["beta_pred"] - info["acrt_glob"]
+        if "w_treated" in info:
+            n_t, n_c = info["w_treated"], info["w_control"]
+            dose_mix = info["w_treated_arr"] * dose_mix
+
+        if cov_if is not None:
+            if_acrt_glob = cov_if["if_acrt_glob"].copy()
+            if_att_d, if_acrt_d = cov_if["if_att_d"], cov_if["if_acrt_d"]
+        else:
+            # beta moves with the treated scores directly and with the controls
+            # through mu_0, which shifts every treated outcome. The ee_* scores
+            # already carry the survey weights.
+            bread = info["bread"]
+            if_beta = np.vstack(
+                [
+                    info["ee_treated"] @ bread.T / n_t,
+                    -np.outer(info["ee_control"], bread @ info["psi_bar"]) / n_c,
+                ]
+            )
+            if_acrt_glob = if_beta @ info["dpsi_bar"]
+            if_att_d = if_beta @ info["Psi_eval"].T
+            if_acrt_d = if_beta @ info["dPsi_eval"].T
+        # Treated units come first in ``idx``.
+        if_acrt_glob[: len(dose_mix)] += dose_mix / n_t
+        return {
+            "cell_indices": idx,
+            "if_att_glob": if_att_glob,
+            "if_acrt_glob": if_acrt_glob,
+            "if_att_d": if_att_d,
+            "if_acrt_d": if_acrt_d,
+        }
+
+    def _aggregate_influence(
+        self,
+        precomp: Dict[str, Any],
+        gt_bootstrap_info: Dict[Tuple, Dict],
+        post_gt: Dict[Tuple, Dict],
+        cell_weights: Dict[Tuple, float],
+        n_grid: int,
+    ) -> Tuple[np.ndarray, Dict[str, Any]]:
+        """Per-unit influence functions of the overall and dose-curve targets.
+
+        The one influence function behind both SE routes: the analytical SE
+        takes its variance, the multiplier bootstrap perturbs it. It is the
+        cell-weighted sum of the cells' influence functions plus the term for
+        the estimated cohort shares (REGISTRY ContinuousDiD Note #12). Columns:
+        overall ATT, overall ACRT, ATT(d), ACRT(d). Also returns the targets
+        whose inference is withheld.
+        """
+        withhold = _new_withhold(n_grid)
+        contributing = [gt for gt, w in cell_weights.items() if w > 0]
+        # A cohort's own value is the equal-weight mean over its post cells.
+        cells_of: Dict[Any, List[np.ndarray]] = {}
+        for gt in contributing:
+            r = post_gt[gt]
+            cells_of.setdefault(gt[0], []).append(
+                np.concatenate([[r["att_glob"], r["acrt_glob"]], r["att_d"], r["acrt_d"]])
+            )
+        # Averaged as deviations from one cell, so equal cells give exactly their value.
+        theta = {
+            g: cells[0] + np.mean([c - cells[0] for c in cells], axis=0)
+            for g, cells in cells_of.items()
+        }
+        if not theta:
+            return np.zeros((precomp["n_units"], 2 + 2 * n_grid)), withhold
+        unit_sw = precomp.get("unit_survey_weights")
+        members = {
+            gt[0]: _share_members(gt[0], gt_bootstrap_info[gt], precomp["unit_cohorts"], unit_sw)
+            for gt in contributing
+        }
+        psi = _cohort_share_influence(theta, members, precomp["n_units"], unit_sw)
+        for gt in contributing:
+            info = gt_bootstrap_info[gt]
+            if not info:
+                continue
+            _accumulate_withhold(withhold, info)
+            w, cell = cell_weights[gt], self._cell_influence(info)
+            idx = cell["cell_indices"]
+            psi[idx, 0] += w * cell["if_att_glob"]
+            psi[idx, 1] += w * cell["if_acrt_glob"]
+            for start, name in ((2, "if_att_d"), (2 + n_grid, "if_acrt_d")):
+                psi[idx, start : start + n_grid] += w * cell[name]
+        return psi, withhold
+
     def _compute_analytical_se(
         self,
         precomp: Dict[str, Any],
@@ -2336,97 +2512,13 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         resolved_survey: Optional["ResolvedSurveyDesign"] = None,
         pre_unit_resolved: Optional["ResolvedSurveyDesign"] = None,
     ) -> Dict[str, Any]:
-        """Compute analytical SEs using influence functions."""
-        n_units = precomp["n_units"]
+        """Analytical SEs of the aggregate influence functions."""
         n_grid = len(dvals)
-
-        # Build per-unit influence functions for aggregated parameters
-        # IF_i for overall ATT_glob (binarized)
-        if_att_glob = np.zeros(n_units)
-        if_acrt_glob = np.zeros(n_units)
-        if_att_d = np.zeros((n_units, n_grid))
-        if_acrt_d = np.zeros((n_units, n_grid))
-        withhold = _new_withhold(n_grid)
-
-        for gt, w in cell_weights.items():
-            if w == 0:
-                continue
-            info = gt_bootstrap_info[gt]
-            if not info:
-                continue
-            _accumulate_withhold(withhold, info)
-            # Covariate path: scatter the pre-computed per-unit cell IFs
-            # (unconditional / survey path is untouched below).
-            cov_if = info.get("cov_if")
-            if cov_if is not None:
-                idx = cov_if["cell_indices"]
-                np.add.at(if_att_glob, idx, w * cov_if["if_att_glob"])
-                np.add.at(if_acrt_glob, idx, w * cov_if["if_acrt_glob"])
-                np.add.at(if_att_d, idx, w * cov_if["if_att_d"])
-                np.add.at(if_acrt_d, idx, w * cov_if["if_acrt_d"])
-                continue
-            treated_idx = info["treated_indices"]
-            control_idx = info["control_indices"]
-            n_t = info["n_treated"]
-            n_c = info["n_control"]
-            # Use survey-weighted masses when available
-            if "w_treated" in info:
-                n_t = info["w_treated"]
-                n_c = info["w_control"]
-            bread = info["bread"]
-            ee_treated = info["ee_treated"]
-            ee_control = info["ee_control"]
-            psi_bar = info["psi_bar"]
-            dpsi_bar = info["dpsi_bar"]
-            Psi_eval = info["Psi_eval"]
-            dPsi_eval = info["dPsi_eval"]
-            att_glob_gt = info["att_glob"]
-            mu_0 = info["mu_0"]
-            delta_y_treated = info["delta_y_treated"]
-            # Per-unit survey weight array (None when no survey)
-            sw_treated = info.get("w_treated_arr")
-
-            n_total = n_t + n_c
-            p_1 = n_t / n_total
-            p_0 = n_c / n_total
-
-            # IF for ATT_glob (binarized DiD)
-            # When survey weights are present, each unit's score includes its
-            # survey weight w_k so the sandwich is consistent with the weighted
-            # estimand.  ee_control already contains the w_k factor (set in
-            # _compute_dose_response_gt); delta_y_treated needs it here.
-            for k, idx in enumerate(treated_idx):
-                score_k = delta_y_treated[k] - att_glob_gt - mu_0
-                if sw_treated is not None:
-                    score_k = sw_treated[k] * score_k
-                if_att_glob[idx] += w * score_k / p_1 / n_total
-            for k, idx in enumerate(control_idx):
-                if_att_glob[idx] -= w * ee_control[k] / p_0 / n_total
-
-            # IF for beta perturbation → ATT(d) and ACRT(d)
-            # beta perturbation from treated: bread @ (1/n_t) * sum w_i * ee_treated_i
-            # beta perturbation from control: -bread @ psi_bar * (1/n_c) * sum w_i * ee_control_i
-            # ATT_b(d) = Psi_eval @ beta_b  => IF_i(d) contribution
-
-            # Treated unit contributions to beta
-            for k, idx in enumerate(treated_idx):
-                beta_pert = bread @ ee_treated[k] / n_t
-                if_att_d[idx] += w * (Psi_eval @ beta_pert)
-                if_acrt_d[idx] += w * (dPsi_eval @ beta_pert)
-
-            # Control unit contributions to beta (through mu_0)
-            for k, idx in enumerate(control_idx):
-                beta_pert = -bread @ psi_bar * ee_control[k] / n_c
-                if_att_d[idx] += w * (Psi_eval @ beta_pert)
-                if_acrt_d[idx] += w * (dPsi_eval @ beta_pert)
-
-            # ACRT_glob IF: (1/n_t) sum_j dpsi(D_j)' @ beta_pert
-            for k, idx in enumerate(treated_idx):
-                beta_pert = bread @ ee_treated[k] / n_t
-                if_acrt_glob[idx] += w * float(dpsi_bar @ beta_pert)
-            for k, idx in enumerate(control_idx):
-                beta_pert = -bread @ psi_bar * ee_control[k] / n_c
-                if_acrt_glob[idx] += w * float(dpsi_bar @ beta_pert)
+        psi, withhold = self._aggregate_influence(
+            precomp, gt_bootstrap_info, post_gt, cell_weights, n_grid
+        )
+        if_att_glob, if_acrt_glob = psi[:, 0], psi[:, 1]
+        if_att_d, if_acrt_d = psi[:, 2 : 2 + n_grid], psi[:, 2 + n_grid :]
 
         # Compute SEs from influence functions
         if resolved_survey is not None:
@@ -2623,151 +2715,39 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 self.n_bootstrap, n_units, self.bootstrap_weights, rng
             )
 
-        boot_att_glob = np.zeros(self.n_bootstrap)
-        boot_acrt_glob = np.zeros(self.n_bootstrap)
-        boot_att_d = np.zeros((self.n_bootstrap, n_grid))
-        boot_acrt_d = np.zeros((self.n_bootstrap, n_grid))
+        # Perturb the same influence functions the analytical SEs use. The event
+        # study is a separate product, so the overall and dose draws are
+        # bit-identical with and without it.
+        psi, withhold = self._aggregate_influence(
+            precomp, gt_bootstrap_info, post_gt, cell_weights, n_grid
+        )
+        with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+            draws = all_weights @ psi
+        boot_att_glob = original_att + draws[:, 0]
+        boot_acrt_glob = original_acrt + draws[:, 1]
+        boot_att_d = original_att_d + draws[:, 2 : 2 + n_grid]
+        boot_acrt_d = original_acrt_d + draws[:, 2 + n_grid :]
 
-        # Event study bootstrap — compute weights per event-time bin
         es_keys = sorted(event_study_effects.keys()) if event_study_effects else []
-        boot_es = {e: np.zeros(self.n_bootstrap) for e in es_keys}
-        # Per-(g,t) weight within event-time bin — use survey-weighted cohort
-        # masses when available, matching _aggregate_event_study.
-        unit_sw = precomp.get("unit_survey_weights")
-        unit_cohorts = precomp["unit_cohorts"]
-        es_cell_weights: Dict[Tuple, float] = {}
-        if event_study_effects is not None:
-            from collections import defaultdict
-
-            es_bin_total: Dict[int, float] = defaultdict(float)
-            for gt, r in gt_results.items():
-                g_val, t_val = gt
-                e = t_val - g_val
-                if self.anticipation > 0 and e < -self.anticipation:
-                    continue
-                if unit_sw is not None:
-                    g_mask = unit_cohorts == g_val
-                    cell_mass = float(np.sum(unit_sw[g_mask]))
-                else:
-                    cell_mass = float(r["n_treated"])
-                es_bin_total[e] += cell_mass
-            for gt, r in gt_results.items():
-                g_val, t_val = gt
-                e = t_val - g_val
-                if self.anticipation > 0 and e < -self.anticipation:
-                    continue
-                if unit_sw is not None:
-                    g_mask = unit_cohorts == g_val
-                    cell_mass = float(np.sum(unit_sw[g_mask]))
-                else:
-                    cell_mass = float(r["n_treated"])
-                if es_bin_total[e] > 0:
-                    es_cell_weights[gt] = cell_mass / es_bin_total[e]
-
-        # Helper to bootstrap a single (g,t) cell
-        def _bootstrap_gt_cell(gt, info):
-            """Returns att_glob_b array (B,) for this cell."""
-            # Covariate path: the multiplier bootstrap perturbs the same per-unit
-            # cell influence functions the analytical SE uses.
-            cov_if = info.get("cov_if")
-            if cov_if is not None:
-                xi = all_weights[:, cov_if["cell_indices"]]  # (B, n_cell)
-                beta_pred_c = info["beta_pred"]
-                cell_att_d = info["Psi_eval"] @ beta_pred_c
-                cell_acrt_d = info["dPsi_eval"] @ beta_pred_c
-                att_d_b = cell_att_d[np.newaxis, :] + xi @ cov_if["if_att_d"]
-                acrt_d_b = cell_acrt_d[np.newaxis, :] + xi @ cov_if["if_acrt_d"]
-                att_glob_b = info["att_glob"] + xi @ cov_if["if_att_glob"]
-                acrt_glob_b = xi @ cov_if["if_acrt_glob"]
-                return att_d_b, acrt_d_b, att_glob_b, acrt_glob_b, info.get("acrt_glob", 0.0)
-            treated_idx = info["treated_indices"]
-            control_idx = info["control_indices"]
-            n_t = info["n_treated"]
-            n_c = info["n_control"]
-            # Use survey-weighted masses when available (matching analytical SE)
-            if "w_treated" in info:
-                n_t = info["w_treated"]
-                n_c = info["w_control"]
-            bread = info["bread"]
-            ee_treated = info["ee_treated"]
-            ee_control = info["ee_control"]
-            psi_bar = info["psi_bar"]
-            beta_pred = info["beta_pred"]
-            Psi_eval = info["Psi_eval"]
-            dPsi_eval = info["dPsi_eval"]
-            dPsi_treated = info["dPsi_treated"]
-            delta_y_treated = info["delta_y_treated"]
-            mu_0 = info["mu_0"]
-            att_glob_gt = info["att_glob"]
-            sw_treated = info.get("w_treated_arr")
-
-            w_treated = all_weights[:, treated_idx]
-            w_control = all_weights[:, control_idx]
-
-            with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
-                treated_sum = w_treated @ ee_treated / n_t
-                control_sum = (w_control @ ee_control) / n_c
-                psi_bar_outer = psi_bar[np.newaxis, :]
-
-                delta_beta = (treated_sum - control_sum[:, np.newaxis] * psi_bar_outer) @ bread.T
-                beta_b = beta_pred[np.newaxis, :] + delta_beta
-
-                att_d_b = beta_b @ Psi_eval.T
-                acrt_d_b = beta_b @ dPsi_eval.T
-
-                mu_0_pert = (w_control @ ee_control) / n_c
-                # ATT_glob perturbation: weight scores by survey weight w_k
-                # when present, matching the analytical IF path.
-                att_glob_score = delta_y_treated - att_glob_gt - mu_0
-                if sw_treated is not None:
-                    att_glob_score = sw_treated * att_glob_score
-                mean_dy_treated_pert = (w_treated @ att_glob_score) / n_t
-                att_glob_b = att_glob_gt + mean_dy_treated_pert - mu_0_pert
-
-                if sw_treated is not None:
-                    sw_norm = sw_treated / sw_treated.sum()
-                    dpsi_mean = sw_norm @ dPsi_treated
-                else:
-                    dpsi_mean = np.mean(dPsi_treated, axis=0)
-                acrt_glob_b = delta_beta @ dpsi_mean
-
-            return att_d_b, acrt_d_b, att_glob_b, acrt_glob_b, info.get("acrt_glob", 0.0)
-
-        # Iterate over post-treatment cells for dose-response/overall aggregation
-        withhold = _new_withhold(n_grid)
+        boot_es: Dict[int, np.ndarray] = {}
         es_withheld: set = set()
-        for gt, w in cell_weights.items():
-            if w == 0:
+        for e in es_keys:
+            influence = _event_study_influence(
+                e,
+                gt_results,
+                gt_bootstrap_info,
+                precomp["unit_cohorts"],
+                precomp.get("unit_survey_weights"),
+            )
+            if influence is None:  # no mass: the effect is NaN, so is its inference
+                boot_es[e] = np.full(self.n_bootstrap, np.nan)
                 continue
-            info = gt_bootstrap_info[gt]
-            if not info:
-                continue
-            _accumulate_withhold(withhold, info)
-
-            att_d_b, acrt_d_b, att_glob_b, acrt_glob_b, acrt_glob_pt = _bootstrap_gt_cell(gt, info)
-
-            boot_att_d += w * att_d_b
-            boot_acrt_d += w * acrt_d_b
-            boot_att_glob += w * att_glob_b
-            boot_acrt_glob += w * (acrt_glob_pt + acrt_glob_b)
-
-        # Event study bootstrap — iterate over ALL (g,t) cells
-        if event_study_effects is not None:
-            for gt, r in gt_results.items():
-                info = gt_bootstrap_info[gt]
-                if not info:
-                    continue
-                g_val, t_val = gt
-                e = t_val - g_val
-                if e not in boot_es:
-                    continue
-                es_w = es_cell_weights.get(gt, 0.0)
-                if es_w == 0:
-                    continue
-                if info.get("control_variance_unidentified", False):
-                    es_withheld.add(e)
-                _, _, att_glob_b, _, _ = _bootstrap_gt_cell(gt, info)
-                boot_es[e] += es_w * att_glob_b
+            psi_e, withheld = influence
+            if withheld:
+                es_withheld.add(e)
+            assert event_study_effects is not None
+            with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+                boot_es[e] = event_study_effects[e]["effect"] + all_weights @ psi_e
 
         # Compute statistics
         result: Dict[str, Any] = {}

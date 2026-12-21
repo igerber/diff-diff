@@ -39,6 +39,11 @@ first. ``survey_zero_dose_drop`` was re-baselined once more (inference leaves an
 ``event_study_df``) when the estimator started keeping zero-dose treated units in
 the survey design at zero weight (domain estimation); see
 ``provenance.rebaselines["ContinuousDiD.zero_dose_domain"]``.
+Every ContinuousDiD arm with two or more treated cohorts and a finite standard
+error, analytic and bootstrap, was re-baselined (inference leaves only) when the aggregate standard errors
+started including the sampling variability of the cohort shares, and overall ACRT
+that of the dose mix; see ``provenance.rebaselines["ContinuousDiD.share_variance"]``
+and ``provenance.rebaselines["bootstrap.continuous_share_variance"]``.
 
 Since 4.0 the fit-time keywords are gone outright: ``fit(aggregate=...)`` /
 ``fit(balance_e=...)`` raise Python's native ``TypeError`` (pinned per
@@ -5033,6 +5038,52 @@ class TestContinuousRemoval:
         assert positional.se == keyword.se
 
 
+def _cont_arm_inputs(arm):
+    """``(data, est_kw, fit_kw)`` of one ContinuousDiD oracle arm.
+
+    Shared with ``tests/_recapture_v4_cdid_oracles.py``, which refits the arms
+    exactly as the contract test does."""
+    est_kw, fit_kw = {}, {}
+    if arm == "multi_cohort":
+        data = _cont_panel(seed=43, cohort_periods=[3, 4, 5])
+    elif arm == "anticipation":
+        data = _cont_panel(seed=47)
+        est_kw = dict(anticipation=1)
+    elif arm == "covariates":
+        data = _cont_covariate_panel()
+        fit_kw = dict(covariates=["x1"])
+    elif arm == "survey_tsl":
+        data, _ = _cont_survey_panel()
+        fit_kw = dict(survey_design=_cont_survey_design())
+    elif arm == "survey_zero_dose_drop":
+        data, _ = _cont_survey_panel(zero_dose_treated=True)
+        fit_kw = dict(survey_design=_cont_survey_design())
+    elif arm == "replicate_healthy":
+        data, rep = _cont_survey_panel(replicate=True)
+        fit_kw = dict(survey_design=_cont_survey_design(rep_cols=rep))
+    elif arm == "replicate_dropped":
+        data, rep = _cont_survey_panel(replicate=True, degenerate="dropped")
+        fit_kw = dict(survey_design=_cont_survey_design(rep_cols=rep))
+    elif arm == "replicate_undefined":
+        data, rep = _cont_survey_panel(replicate=True, degenerate="undefined")
+        fit_kw = dict(survey_design=_cont_survey_design(rep_cols=rep))
+    elif arm == "discrete":
+        data = _cont_discrete_panel()
+        est_kw = dict(treatment_type="discrete")
+    elif arm == "lowest_dose":
+        data = _cont_lowest_dose_panel()
+        est_kw = dict(control_group="lowest_dose")
+    elif arm == "not_yet_treated":
+        data = _cont_panel(seed=53, cohort_periods=[3, 5])
+        est_kw = dict(control_group="not_yet_treated")
+    elif arm == "nondefault_config":
+        data = _cont_panel(seed=59)
+        est_kw = dict(alpha=0.10, base_period="universal")
+    else:
+        raise ValueError(f"unknown ContinuousDiD arm {arm!r}")
+    return data, est_kw, fit_kw
+
+
 class TestContinuousAggregate:
     # ---------------- event_study: kit-recompute oracle parity ----------------
 
@@ -5081,42 +5132,7 @@ class TestContinuousAggregate:
         """Every arm pins its numbers against its captured oracle AND the
         structural contract ((iv) NaN-consistency / safe_inference identity
         where se and df are finite) and same-data idempotency."""
-        est_kw, fit_kw = {}, {}
-        if arm == "multi_cohort":
-            data = _cont_panel(seed=43, cohort_periods=[3, 4, 5])
-        elif arm == "anticipation":
-            data = _cont_panel(seed=47)
-            est_kw = dict(anticipation=1)
-        elif arm == "covariates":
-            data = _cont_covariate_panel()
-            fit_kw = dict(covariates=["x1"])
-        elif arm == "survey_tsl":
-            data, _ = _cont_survey_panel()
-            fit_kw = dict(survey_design=_cont_survey_design())
-        elif arm == "survey_zero_dose_drop":
-            data, _ = _cont_survey_panel(zero_dose_treated=True)
-            fit_kw = dict(survey_design=_cont_survey_design())
-        elif arm == "replicate_healthy":
-            data, rep = _cont_survey_panel(replicate=True)
-            fit_kw = dict(survey_design=_cont_survey_design(rep_cols=rep))
-        elif arm == "replicate_dropped":
-            data, rep = _cont_survey_panel(replicate=True, degenerate="dropped")
-            fit_kw = dict(survey_design=_cont_survey_design(rep_cols=rep))
-        elif arm == "replicate_undefined":
-            data, rep = _cont_survey_panel(replicate=True, degenerate="undefined")
-            fit_kw = dict(survey_design=_cont_survey_design(rep_cols=rep))
-        elif arm == "discrete":
-            data = _cont_discrete_panel()
-            est_kw = dict(treatment_type="discrete")
-        elif arm == "lowest_dose":
-            data = _cont_lowest_dose_panel()
-            est_kw = dict(control_group="lowest_dose")
-        elif arm == "not_yet_treated":
-            data = _cont_panel(seed=53, cohort_periods=[3, 5])
-            est_kw = dict(control_group="not_yet_treated")
-        else:  # nondefault_config
-            data = _cont_panel(seed=59)
-            est_kw = dict(alpha=0.10, base_period="universal")
+        data, est_kw, fit_kw = _cont_arm_inputs(arm)
         plain = _fit_cont(data, est_kw=est_kw, **fit_kw)
         es = plain.aggregate("event_study")
         _assert_es_matches_oracle(
@@ -5131,15 +5147,13 @@ class TestContinuousAggregate:
             ref = np.asarray(es.is_reference, dtype=bool)
             df_rows = np.asarray(es.df, dtype=float)[~ref]
             assert df_rows.size > 0 and np.all(df_rows == want_df), (arm, df_rows)
-            # The overall quintet of these arms was re-baselined with the
-            # event-study rows (provenance.rebaselines.ContinuousDiD and, for
-            # survey_zero_dose_drop, ContinuousDiD.zero_dose_domain); pin it too.
-            _assert_overall_matches_oracle(
-                plain,
-                _co_oracle(self._ORACLE_ARMS[arm])["overall"],
-                **ANALYTIC_TOL,
-                name=f"cont/{arm}",
-            )
+        # Stored with the event-study rows; pinned here for every arm.
+        _assert_overall_matches_oracle(
+            plain,
+            _co_oracle(self._ORACLE_ARMS[arm])["overall"],
+            **ANALYTIC_TOL,
+            name=f"cont/{arm}",
+        )
         _frame_equal(es.to_dataframe(), plain.aggregate("event_study").to_dataframe())
         assert plain.event_study_effects is None
         if arm == "covariates":
