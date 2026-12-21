@@ -101,7 +101,7 @@ pub fn demean_map<'py>(
     tol: f64,
     max_iter: usize,
 ) -> PyResult<(Bound<'py, PyArray2<f64>>, Bound<'py, PyArray1<i64>>)> {
-    crate::pool::prepare();
+    crate::pool::prepare()?;
     let x_arr = x.as_array();
     let codes_arr = codes.as_array();
     let n = x_arr.nrows();

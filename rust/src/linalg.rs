@@ -53,7 +53,7 @@ pub fn solve_ols<'py>(
     Bound<'py, PyArray1<f64>>,
     Option<Bound<'py, PyArray2<f64>>>,
 )> {
-    crate::pool::prepare();
+    crate::pool::prepare()?;
     let x_arr = x.as_array();
     let y_arr = y.as_array();
 
@@ -228,7 +228,7 @@ pub fn compute_robust_vcov<'py>(
     residuals: PyReadonlyArray1<'py, f64>,
     cluster_ids: Option<PyReadonlyArray1<'py, i64>>,
 ) -> PyResult<Bound<'py, PyArray2<f64>>> {
-    crate::pool::prepare();
+    crate::pool::prepare()?;
     let x_arr = x.as_array();
     let residuals_arr = residuals.as_array();
     let cluster_arr = cluster_ids.as_ref().map(|c| c.as_array().to_owned());
@@ -263,7 +263,7 @@ pub fn compute_robust_vcov_hc2<'py>(
     x: PyReadonlyArray2<'py, f64>,
     residuals: PyReadonlyArray1<'py, f64>,
 ) -> PyResult<Bound<'py, PyArray2<f64>>> {
-    crate::pool::prepare();
+    crate::pool::prepare()?;
     let x_arr = x.as_array();
     let residuals_arr = residuals.as_array();
 
@@ -814,7 +814,7 @@ pub fn solve_ols_chol<'py>(
         Option<Bound<'py, PyArray2<f64>>>,
     )>,
 > {
-    crate::pool::prepare();
+    crate::pool::prepare()?;
     let x_arr = x.as_array();
     let y_arr = y.as_array();
     // Shape contract up front: the Python dispatcher always passes matched
