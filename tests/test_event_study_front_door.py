@@ -587,11 +587,35 @@ class TestRefusals:
             )
         pd.testing.assert_frame_equal(data, before)
 
+    @pytest.mark.skipif(
+        np.finfo(np.longdouble).nmant <= 52, reason="long double is float64 on this platform"
+    )
     def test_inexact_long_double_labels(self, panel):
+        """A value float64 would round to a whole number is refused, not rounded."""
         data = panel.assign(period=panel["period"].astype(np.longdouble))
-        data.loc[data.index[0], "period"] = np.longdouble(2**53) + np.longdouble(1) / 2
-        with pytest.raises(ValueError):
+        value = np.longdouble(2**52) + np.longdouble(0.5)
+        assert np.float64(value) == 2**52  # the cast this test guards against
+        data.loc[data.index[0], "period"] = value
+        with pytest.raises(ValueError, match="cannot represent exactly"):
             dd.event_study(data, **COLUMNS, estimator="CS")
+
+    @pytest.mark.parametrize("column", ["period", "first_treat"])
+    @pytest.mark.parametrize("encoding", ["dictionary", "run_end"])
+    def test_encoded_arrow_labels_are_read_as_numbers(self, panel, column, encoding):
+        pa = pytest.importorskip("pyarrow")
+        plain = pa.array(panel[column].to_numpy(dtype=np.int64))
+        encoded = (
+            plain.dictionary_encode()
+            if encoding == "dictionary"
+            else pa.compute.run_end_encode(plain)
+        )
+        data = panel.assign(
+            **{column: pd.Series(pd.arrays.ArrowExtensionArray(encoded), index=panel.index)}
+        )
+        for name in ("CallawaySantAnna", "LPDiD"):
+            actual = table(dd.event_study(data, **COLUMNS, estimator=name))
+            expected = table(dd.event_study(panel, **COLUMNS, estimator=name))
+            pd.testing.assert_frame_equal(actual[NUMERIC], expected[NUMERIC])
 
     @pytest.mark.parametrize("dtype", ["int64", "uint64", "Int64"])
     def test_labels_beyond_float_precision(self, panel, dtype):

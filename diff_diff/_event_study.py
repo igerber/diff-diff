@@ -319,21 +319,17 @@ def _with_plain_labels(data: pd.DataFrame, names: Tuple[str, ...]) -> pd.DataFra
 
 
 def _with_numeric_labels(data: pd.DataFrame, names: Tuple[str, ...]) -> pd.DataFrame:
-    """``data`` with ``object`` and non-``float64`` float label columns read as numbers.
+    """``data`` with the named label columns read as the estimators read them.
 
-    The estimators read an ``object`` column of plain integers and floats as a
-    numeric column (input contract IC-13), and a float column of another width
-    as ``float64`` when that loses nothing (IC-19); this reads them the same way.
-    A column that does not hold numbers is left for :func:`_check_labels` to refuse.
+    Every storage of numbers the input contract accepts for time and cohort
+    labels (IC-10, IC-13, IC-19: ``object`` columns of plain numbers, other
+    float widths, nullable, Sparse and Arrow columns, encoded or not) comes back
+    as ``int64`` or ``float64`` from the shared reader. A column that does not
+    hold numbers is left for :func:`_check_labels` to refuse.
     """
     frame = data
     for name in names:
         column = data[name]
-        dtype = column.dtype
-        if not isinstance(dtype, np.dtype) or not (
-            dtype.kind == "O" or (dtype.kind == "f" and dtype != np.float64)
-        ):
-            continue
         try:
             read = _read_label(column, owner="event_study", name=name, exempt=frozenset())
         except TypeError:
