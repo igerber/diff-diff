@@ -31,6 +31,8 @@ print(f"ATT: {results.att:.3f} (SE: {results.se:.3f})")
 - **Results objects**: Rich dataclass containers with `summary()`, `to_dict()`, `to_dataframe()`.
 - **Estimator aliases**: Short names available (e.g., `DiD`, `CS`, `SA`, `BJS`, `SDiD`, `TWFE`, `DDD`, `EDiD`, `SCM`); the diagnostic `BaconDecomposition` keeps its `Bacon` alias. The former `CDiD`/`Gardner`/`Stacked` aliases were removed in 4.0 - use `ContinuousDiD`/`TwoStageDiD`/`StackedDiD`.
 
+- **Time and treatment-date labels**: where an estimator counts in periods (`t - first_treat`, event times, `anticipation`), both columns must hold whole numbers below 2**53 in magnitude. Dates, `Period` values, strings, categoricals and fractional steps are refused: number the periods first (`data["date"].dt.year`, or `4 * year + quarter`), in both columns. Never-treated units are `0` or `np.inf`, and a missing treatment date is refused: use `.fillna(0)` only if missing means never treated, and drop units whose date is unknown. When periods go below 0, mark never-treated units `np.inf`. Event times are differences between labels, so unevenly spaced labels such as `20241` (YYYYQ) give a warning. `LWDiD` and `DurationDiD` have their own label rules (see their sections).
+
 ## Practitioner Workflow (based on Baker et al. 2025)
 
 For rigorous DiD analysis, follow the 8-step framework (call `diff_diff.get_llm_guide("practitioner")`).
@@ -1545,7 +1547,7 @@ etwfe.fit(
     outcome: str,
     unit: str,
     time: str,
-    first_treat: str,               # First treatment period (0 or NaN = never treated)
+    first_treat: str,               # First treatment period (0 or inf = never treated)
     exovar: list[str] | None = None,  # Time-invariant covariates (no interaction/demeaning)
     xtvar: list[str] | None = None,   # Time-varying covariates (demeaned within cohort*period)
     xgvar: list[str] | None = None,   # Covariates interacted with each cohort indicator

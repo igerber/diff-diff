@@ -37,6 +37,7 @@ from diff_diff.design import (
     _failed_cell,
     _is_noiseless,
     _json_value,
+    _labels_from_zero,
     _lock_digest,
     _make_placebo_generator,
     _outcome_as_float,
@@ -2525,11 +2526,6 @@ class TestTreatedUnitsRefusals:
         with pytest.raises(ValueError, match="n_pre applies only with treated_units"):
             run(make_panel(seed=56), [DifferenceInDifferences()], n_pre=3)
 
-    def test_non_positive_placebo_date(self):
-        panel = dates_panel(first_period=-10)  # periods -10..29
-        with pytest.raises(ValueError, match="not a finite positive period.*later part|part of"):
-            run_dates(panel, [DifferenceInDifferences()], cohort_periods=[28])
-
     def test_larger_alpha_needs_more_dates(self):
         from diff_diff.design import _min_dates
 
@@ -4127,7 +4123,8 @@ def _with_controls_coded(frame, code, members=range(15, 20)):
 
 
 class TestLockCohortCodes:
-    """IC-15: a missing, -inf or negative cohort is refused or deviates in the lock."""
+    """A missing, -inf or negative cohort (IC-15), or one at or above 2**53 (IC-11),
+    is refused or deviates in the lock."""
 
     CODES = [np.nan, -np.inf, -1.0, "pd.NA"]
 
@@ -4148,15 +4145,35 @@ class TestLockCohortCodes:
             data=frame,
         )
 
-    def test_callaway_santanna_drops_nan_coded_controls(self, staggered):
-        """Why the refusal exists: the estimator would leave these controls out."""
+    def test_callaway_santanna_refuses_nan_coded_controls(self, staggered):
+        """The estimator's own entry check refuses the same codes (IC-15)."""
         panel, _ = staggered
+        frame = _with_controls_coded(analysis_frame(panel), np.nan)
+        with pytest.raises(ValueError, match="CallawaySantAnna: cohort column 'g'.*IC-15"):
+            CallawaySantAnna().fit(frame, "y", "unit", "period", "g")
+
+    def test_label_above_the_bound(self, staggered):
+        # The design stage reads cohorts through float64, which merges 2**53 and 2**53 + 1.
+        panel, lock = staggered
         frame = analysis_frame(panel)
-        zero = quiet(CallawaySantAnna().fit, frame, "y", "unit", "period", "g")
-        nan = quiet(
-            CallawaySantAnna().fit, _with_controls_coded(frame, np.nan), "y", "unit", "period", "g"
-        )
-        assert zero.att != nan.att
+        frame.loc[frame["unit"] < 3, "g"] = 2**53 + 1
+        row = _check(quiet(self.reconcile, lock, frame), "n_treated")
+        assert row["status"] == "deviates" and "IC-11" in str(row["realized"])
+        with pytest.raises(ValueError, match="'g' has cohort label.*IC-11"):
+            quiet(
+                diagnose_design,
+                frame,
+                "y",
+                "unit",
+                "period",
+                {"cs": CallawaySantAnna()},
+                first_treat="g",
+                cohort_periods=[6],
+                n_treated=10,
+                n_simulations=4,
+                seed=1,
+                progress=False,
+            )
 
     @pytest.mark.parametrize("code", CODES)
     def test_random_assignment(self, staggered, code):
@@ -4581,3 +4598,118 @@ def test_declared_lock_without_data_names_the_random_units_check():
     result = quiet(run_dates, dates_panel(), estimators)
     with pytest.raises(ValueError, match="random-units check.*pass data="):
         result.lock("did")
+
+
+class TestCalendarBelowZero:
+    """Placebo frames mark controls 0, which estimators refuse when a period is below 0
+    (IC-15): the frames are shifted, and the diagnosis is that of the shifted panel."""
+
+    ESTIMATORS = {"did": DifferenceInDifferences(), "cs": CallawaySantAnna()}
+
+    @staticmethod
+    def compare(base, low, shift):
+        def rows(result):
+            out = result.to_dataframe().select_dtypes("number")
+            return out.drop(columns=[c for c in out if "period" in c])
+
+        pd.testing.assert_frame_equal(rows(low), rows(base), rtol=1e-9)
+        assert low.size_controlled == base.size_controlled
+        assert low.time_periods == [p + shift for p in base.time_periods]
+        assert low.cohort_periods == [p + shift for p in base.cohort_periods]
+
+    @staticmethod
+    def recorded(function, *args, **kwargs):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            result = function(*args, **kwargs)
+        return result, [str(w.message) for w in caught]
+
+    def test_random_assignment(self):
+        panel = make_panel(seed=90)
+        low = panel.assign(period=panel["period"] - 4)
+        kw = dict(n_treated=10, n_simulations=4)
+        base, base_notes = self.recorded(run, panel, self.ESTIMATORS, cohort_periods=[6], **kw)
+        got, notes = self.recorded(run, low, self.ESTIMATORS, cohort_periods=[2], **kw)
+        self.compare(base, got, -4)
+        assert notes == base_notes
+        assert got.lock("cs", data=low, progress=False).cohort_periods == [2]
+
+    def test_shift_of_a_narrow_calendar(self):
+        # 30 - (-110) = 140 does not fit in int8. Both placebo modes use this helper.
+        wide = make_panel(seed=90).assign(period=lambda d: -110 + 20 * (d["period"] - 1))
+        narrow = wide.astype({"period": "int8"})
+        shifted, cohorts = _labels_from_zero(narrow, "period", np.int8([10]))
+        assert sorted(shifted["period"].unique()) == list(range(0, 141, 20))
+        assert cohorts.tolist() == [120]
+        kw = dict(cohort_periods=[10], n_treated=10)
+        results = [run(p, {"did": DifferenceInDifferences()}, **kw) for p in (wide, narrow)]
+        pd.testing.assert_frame_equal(*(r.to_dataframe() for r in results))
+
+    # Placebo dates run from 5 to 39: shifted by 10, some are at or below 0.
+    @pytest.mark.parametrize("shift", [3, 10])
+    def test_declared_units(self, shift):
+        panel = dates_panel()
+        low = panel.assign(period=panel["period"] - shift)
+        base, base_notes = self.recorded(run_dates, panel, self.ESTIMATORS)
+        got, notes = self.recorded(run_dates, low, self.ESTIMATORS, cohort_periods=[39 - shift])
+        self.compare(base, got, -shift)
+        assert len(notes) == len(base_notes)
+        assert got.lock("cs", data=low, progress=False).cohort_periods == [39 - shift]
+
+    def test_zero_code_is_ambiguous(self):
+        # 0 could be an adoption at period 0, whose treated rows must not be kept.
+        panel = make_panel(seed=90, first_period=-3)
+        coded = panel.assign(g=np.where(panel["unit"] < 5, 0.0, np.inf))
+        kw = dict(cohort_periods=[2], n_treated=5, n_simulations=4)
+        with pytest.raises(ValueError, match="could mean never treated.*IC-15"):
+            run(coded, self.ESTIMATORS, first_treat="g", **kw)
+        run(coded.assign(g=np.inf), self.ESTIMATORS, first_treat="g", **kw)
+
+    @pytest.mark.parametrize("dtype", ["int64", "Int64", object])
+    def test_lock_reads_the_zero_code_on_the_whole_frame(self, dtype):
+        # Every label of the locked window is positive; the frame's are not.
+        panel = dates_panel(first_period=-29)
+        kw = dict(cohort_periods=[9])
+        lock = run_dates(panel, self.ESTIMATORS, **kw).lock("cs", data=panel, progress=False)
+        treated = panel["unit"].isin(DECLARED)
+        frame = panel.assign(g=np.where(treated, 9.0, np.inf))
+        assert quiet(lock.fit, frame, first_treat="g").status == "match"
+        frame.loc[frame["unit"] == frame.loc[~treated, "unit"].iloc[0], "g"] = 0.0
+        frame["period"] = frame["period"].astype(dtype)
+        with pytest.raises(ValueError, match="could mean never treated.*IC-15"):
+            lock.fit(frame, first_treat="g")
+        result = quiet(
+            lock.reconcile,
+            lock.to_estimator(),
+            outcome="y",
+            unit="unit",
+            time="period",
+            first_treat="g",
+            data=frame,
+        )
+        row = _check(result, "treated_units")
+        assert row["status"] == "deviates" and "IC-15" in str(row["realized"])
+
+    def test_lock_names_a_missing_calendar(self):
+        lock = run_dates(dates_panel(), self.ESTIMATORS).lock(
+            "cs", data=dates_panel(), progress=False
+        )
+        frame = dates_panel().assign(g=0.0)
+        frame["period"] = pd.array([pd.NA] * len(frame), dtype="Int64")
+        with pytest.raises(ValueError, match="period"):
+            lock.fit(frame, first_treat="g")
+
+    @pytest.mark.parametrize("declared", [np.inf, 39])
+    def test_infinite_period_is_refused(self, declared):
+        panel = dates_panel().astype({"period": float})
+        panel["period"] = panel["period"].replace(40.0, np.inf)
+        with pytest.raises(ValueError, match="must not contain infinite values"):
+            run_dates(panel, self.ESTIMATORS, cohort_periods=[declared])
+
+    @pytest.mark.parametrize("units", [dict(), dict(treated_units=None, n_treated=10, n_pre=None)])
+    def test_span_of_2_53_is_refused(self, units):
+        # The shift would wrap the last labels below the adoption period.
+        panel = dates_panel().astype({"period": "int64"})
+        panel["period"] = panel["period"].replace(1, -(2**63) + 10)
+        with pytest.raises(ValueError, match="IC-11"):
+            run_dates(panel, self.ESTIMATORS, **units)

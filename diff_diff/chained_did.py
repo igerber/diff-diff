@@ -247,6 +247,7 @@ class ChainedDiD(BaseEstimator):
             missing_outcome="unobserved",
             unit_time=(unit, time),
             labels=(time, first_treat),
+            negative_cohorts=True,
         )
         covariates = [] if covariates is None else covariates
         if not isinstance(covariates, list) or any(not isinstance(c, str) for c in covariates):
@@ -276,16 +277,6 @@ class ChainedDiD(BaseEstimator):
             ):
                 raise ValueError(f"Column {col!r} must contain finite numeric values")
             values = data[col].to_numpy(dtype=float)
-            # Interim guard until labels are mapped at entry (IC-11..IC-15): event-time
-            # horizons are label differences, which float arithmetic splits for fractional
-            # labels (0.1 - 0.0 != 0.3 - 0.2).
-            finite = np.isfinite(values)
-            if col in (time, first_treat) and (values[finite] != np.floor(values[finite])).any():
-                raise ValueError(
-                    f"Column {col!r} must hold integer-valued dates; put dates and "
-                    "treatment dates on one fixed integer grid that keeps the gaps "
-                    "(for example quarters as 4 * year + quarter, quarter counted from 0, or 0.1 as 1 in tenths)."
-                )
             # +inf is the documented never-treated marker (IC-15); no other column takes it.
             allowed = np.isposinf(values) if col == first_treat else np.zeros(len(values), bool)
             if not (np.isfinite(values) | allowed).all():
@@ -303,17 +294,10 @@ class ChainedDiD(BaseEstimator):
             raise ValueError("Cohort, covariates and cluster must be constant within each unit")
         registry = grouped[static].first()
         times = sorted(data[time].unique().tolist())
-        # Interim per-estimator guard for IC-15 until the shared input boundary maps labels:
-        # 0 and +inf both mark never-treated units, and 0 is refused when it could also be
-        # an adoption date. Only cohort membership is normalised; the caller's frame and any
-        # cluster column (which may be the same column) keep their raw values.
+        # 0 and +inf both mark never-treated units. Only cohort membership is normalised; the
+        # caller's frame and any cluster column (which may be the same column) keep their
+        # raw values.
         raw_cohorts = registry[first_treat].to_numpy()
-        if (raw_cohorts == 0).any() and times[0] < 0:
-            raise ValueError(
-                f"Column {first_treat!r} uses 0 for never-treated units while time labels go "
-                "below 0, so 0 could also be an adoption date. Mark never-treated units with "
-                "+inf instead."
-            )
         memberships = np.where(np.isposinf(raw_cohorts), 0, raw_cohorts)
         cohorts = sorted(set(memberships.tolist()))
         if 0 not in cohorts or len(cohorts) < 2:

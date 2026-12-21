@@ -10,7 +10,8 @@ Every exported estimator whose ``fit`` takes an outcome column calls
 
 Clauses covered so far: IC-01 (numeric outcomes are converted to ``float64``
 exactly), IC-02 (non-numeric outcomes are refused), IC-03 (non-finite outcomes),
-IC-09 (duplicate unit-time rows) and IC-10 (integer label widths).
+IC-09 (duplicate unit-time rows), IC-10 (integer label widths), and IC-11 to IC-15
+and IC-19 (the values time and cohort labels may take).
 """
 
 import inspect
@@ -27,6 +28,7 @@ import diff_diff
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
 from diff_diff._input_boundary import check_inputs
+from diff_diff.lwdid_sensitivity import sensitivity_no_anticipation
 from tests.conftest import assert_nan_inference
 
 # --------------------------------------------------------------------------- #
@@ -2107,6 +2109,23 @@ LABELS = {
     ("WooldridgeDiD", "default"): _TF,
 }
 
+# The label clauses a fit path leaves to its own convention, and the estimators that
+# read a negative cohort as a treatment date (IC-15). Also pinned below.
+LABEL_EXEMPT = {
+    "BaconDecomposition": ("IC-14",),
+    "DurationDiD": ("IC-11", "IC-12", "IC-13", "IC-14", "IC-19"),
+    "LPDiD": ("IC-14",),
+    "LWDiD": ("IC-12", "IC-13", "IC-15"),
+}
+NEGATIVE_COHORTS = {
+    "BaconDecomposition",
+    "ChainedDiD",
+    "ImputationDiD",
+    "SpilloverDiD",
+    "StackedDiD",
+    "TwoStageDiD",
+}
+
 # Regression estimators left out of IC-09 until their support for repeated
 # cross-sections with a group-level unit is decided (TODO.md).
 UNDECIDED_GRAIN = {"ImputationDiD", "SunAbraham", "TwoStageDiD", "WooldridgeDiD"}
@@ -2163,6 +2182,8 @@ def test_ic09_ic10_declarations(name, label, ctor, data, kw, monkeypatch):
     assert len(calls) == 1, calls
     assert calls[0].get("unit_time") == UNIT_TIME.get((name, label))
     assert tuple(calls[0].get("labels", ())) == LABELS.get((name, label), ())
+    assert calls[0].get("label_exempt", ()) == LABEL_EXEMPT.get(name, ())
+    assert calls[0].get("negative_cohorts", False) == (name in NEGATIVE_COHORTS)
 
 
 def _with_duplicate(data, kw, how):
@@ -2330,29 +2351,20 @@ class TestIC10Boundary:
 
     @pytest.mark.parametrize("dtype", ["Int8", "UInt8", "UInt64", "Int64"])
     def test_nullable_with_missing_becomes_nullable_int64(self, dtype):
-        df = pd.DataFrame({"t": pd.Series([0, None, 7], dtype=dtype), "y": [1.0, 2.0, 3.0]})
-        out = self._check(df)
-        assert out["t"].dtype == pd.Int64Dtype()
-        assert out["t"].isna().tolist() == [False, True, False]
-        assert out["t"].dropna().tolist() == [0, 7]
+        # A missing cohort reaches the estimator only where it is the estimator's own
+        # never-treated marker (LWDiD).
+        df = pd.DataFrame({"t": [1, 2, 3], "g": pd.Series([0, None, 7], dtype=dtype)})
+        out = check_inputs(df, owner="Est", labels=("t", "g"), label_exempt=("IC-15",))
+        assert out["g"].dtype == pd.Int64Dtype()
+        assert out["g"].isna().tolist() == [False, True, False]
+        assert out["g"].dropna().tolist() == [0, 7]
 
-    @pytest.mark.parametrize(
-        "column",
-        [
-            pd.Series([0.0, 3.0, 7.0]),
-            pd.Series(["a", "b", "c"]),
-            pd.Series(pd.to_datetime(["2000-01-01", "2001-01-01", "2002-01-01"])),
-            pd.Series(np.array([0, 3, 2**63], dtype=np.uint64)),
-            pd.Series([0, 3, 2**63], dtype="UInt64"),
-        ],
-        ids=["float64", "string", "datetime", "uint64-above-int64", "UInt64-above-int64"],
-    )
-    def test_other_dtypes_pass_unchanged(self, column):
-        df = pd.DataFrame({"t": column, "y": [1.0, 2.0, 3.0]})
+    def test_native_float64_passes_unchanged(self):
+        df = pd.DataFrame({"t": [0.0, 3.0, 6.0], "y": [1.0, 2.0, 3.0]})
         assert self._check(df) is df
 
     def test_native_int64_returns_data_itself(self):
-        df = pd.DataFrame({"t": [0, 3, 7], "y": [1.0, 2.0, 3.0]})
+        df = pd.DataFrame({"t": [0, 3, 6], "y": [1.0, 2.0, 3.0]})
         assert self._check(df) is df
 
     def test_only_declared_columns_convert(self):
@@ -2413,6 +2425,544 @@ def test_ic10_integer_widths_fit_like_int64(
         np.testing.assert_allclose(
             got[key], expected[key], rtol=1e-14, atol=0, equal_nan=True, err_msg=key
         )
+
+
+# --------------------------------------------------------------------------- #
+# IC-11 to IC-15 and IC-19 (the values time and cohort labels may take)
+# --------------------------------------------------------------------------- #
+
+BIG = 2**53
+UNEVEN = "are not evenly spaced"
+
+
+def _labels_frame(time, cohort=None, dtype=None):
+    frame = pd.DataFrame({"t": pd.Series(time, dtype=dtype)})
+    if cohort is not None:
+        frame["g"] = cohort
+    return frame
+
+
+def _check_labels(frame, **kw):
+    labels = tuple(c for c in ("t", "g") if c in frame)
+    return check_inputs(frame, owner="Est", labels=labels, **kw)
+
+
+class TestLabelClausesBoundary:
+    """Each rule on ``check_inputs`` itself."""
+
+    @pytest.mark.parametrize("dtype", ["int64", "float64"])
+    def test_ic11_bound_is_strict(self, dtype):
+        _check_labels(_labels_frame([BIG - 2, BIG - 1], dtype=dtype))
+        with pytest.raises(ValueError, match=r"'t' holds 9007199254740992.*IC-11"):
+            _check_labels(_labels_frame([BIG - 1, BIG], dtype=dtype))
+        with pytest.raises(ValueError, match="IC-11"):
+            _check_labels(_labels_frame([-BIG, -BIG + 1], dtype=dtype))
+
+    @pytest.mark.parametrize("dtype", ["uint64", "UInt64"])
+    def test_ic11_unsigned_above_int64(self, dtype):
+        with pytest.raises(ValueError, match=r"'t' holds 9223372036854775808.*IC-11"):
+            _check_labels(_labels_frame([0, 3, 2**63], dtype=dtype))
+
+    def test_ic11_sparse_unsigned_does_not_wrap(self):
+        column = pd.arrays.SparseArray(np.array([1, 2, 2**64 - 2], dtype=np.uint64))
+        with pytest.raises(ValueError, match="IC-11"):
+            _check_labels(_labels_frame(column))
+
+    def test_ic11_reads_nullable_integers_exactly(self):
+        # Through float64, 2**53 + 1 next to a missing value reads as 2**53.
+        cohort = pd.Series([1, BIG + 1, None], dtype="Int64")
+        with pytest.raises(ValueError, match="holds 9007199254740993"):
+            _check_labels(_labels_frame([1, 2, 3], cohort), label_exempt=("IC-15",))
+
+    def test_ic11_span(self):
+        time = [-BIG + 1, -BIG + 2, -BIG + 3]
+        _check_labels(_labels_frame(time, [np.inf, -5.0, -5.0]), negative_cohorts=True)
+        _check_labels(_labels_frame([t + 1 for t in time], [np.inf, 1.0, 1.0]))
+        for cohort in (1.0, 2.0):
+            with pytest.raises(ValueError, match=r"span 2\*\*53 or more .*IC-11"):
+                _check_labels(_labels_frame(time, [np.inf, cohort, cohort]))
+        # The periods alone, when adoption comes from a treatment indicator.
+        with pytest.raises(ValueError, match=r"labels in 't' span 2\*\*53 or more .*IC-11"):
+            _check_labels(_labels_frame([-BIG + 1, -BIG + 2, 2, 3]))
+
+    def test_never_treated_markers_are_not_labels(self):
+        # 0 and inf play no part in the magnitude, whole-number and span checks.
+        _check_labels(_labels_frame([BIG - 2, BIG - 1], [0.0, np.inf]))
+
+    @pytest.mark.parametrize(
+        "column",
+        [
+            pd.Series(pd.to_datetime(["2020-01-01", "2021-01-01"])),
+            pd.Series(pd.to_datetime(["2020-01-01", "2021-01-01"], utc=True)),
+            pd.Series(pd.period_range("2020", periods=2, freq="Y")),
+            pd.Series(pd.to_timedelta([1, 2], unit="D")),
+            pd.Series([pd.Timestamp("2020").date(), pd.Timestamp("2021").date()], dtype=object),
+        ],
+        ids=["datetime", "datetime-tz", "period", "timedelta", "object-date"],
+    )
+    def test_ic12_dates(self, column):
+        with pytest.raises(TypeError, match="Number the periods.*IC-12"):
+            _check_labels(_labels_frame(column))
+
+    @pytest.mark.parametrize(
+        "column",
+        [
+            pd.Series(["1", "2"]),
+            pd.Series(["1", "2"], dtype="string"),
+            pd.Series([1, 2]).astype("category"),
+            pd.Series([True, False]),
+            pd.Series([True, False], dtype="boolean"),
+            pd.Series([1 + 0j, 2 + 0j]),
+            pd.Series([Decimal(1), Decimal(2)], dtype=object),
+            pd.Series([1, "2"], dtype=object),
+            pd.Series([1, True], dtype=object),
+        ],
+        ids=lambda c: str(c.dtype) + "-" + type(c.iloc[-1]).__name__,
+    )
+    def test_ic13_other_dtypes(self, column):
+        with pytest.raises(TypeError, match=r"pd\.to_numeric\(data\['t'\]\).*IC-13"):
+            _check_labels(_labels_frame(column))
+
+    def test_arrow_labels(self):
+        pytest.importorskip("pyarrow")
+        out = _check_labels(_labels_frame([1.0, 2.0], dtype="double[pyarrow]"))
+        assert out["t"].dtype == np.float64
+        with pytest.raises(TypeError, match="IC-13"):
+            _check_labels(_labels_frame(["a", "b"], dtype="string[pyarrow]"))
+        dates = pd.Series(pd.to_datetime(["2020-01-01", "2021-01-01"]))
+        with pytest.raises(TypeError, match="IC-12"):
+            _check_labels(_labels_frame(dates.astype("timestamp[ns][pyarrow]")))
+
+    @pytest.mark.parametrize(
+        "values, dtype",
+        [([0, 2, 5], "int64"), ([0.0, 2.0, 5.0], "float64"), ([0, 2.0, np.inf], "float64")],
+    )
+    def test_object_columns_of_numbers_are_read(self, values, dtype):
+        frame = _labels_frame([1, 2, 3], pd.Series(values, dtype=object))
+        out = _check_labels(frame)
+        assert out["g"].dtype == dtype
+        assert out["g"].tolist() == values
+        assert frame["g"].dtype == object  # caller's frame unchanged
+
+    @pytest.mark.parametrize("missing", [None, np.nan, pd.NA])
+    def test_object_columns_with_missing_values(self, missing):
+        for values in ([1, missing, 2], [missing] * 3):
+            with pytest.raises(ValueError, match="missing.*IC-15"):
+                _check_labels(_labels_frame([1, 2, 3], pd.Series(values, dtype=object)))
+
+    @pytest.mark.parametrize("value", [2**70, -(2**70), BIG])
+    def test_object_columns_with_large_integers(self, value):
+        with pytest.raises(ValueError, match=f"holds {value};.*IC-11"):
+            _check_labels(_labels_frame([1, 2], pd.Series([1, value], dtype=object)))
+
+    def test_big_endian_above_int64(self):
+        labels = pd.Series(np.array([1, 2, 2**63], dtype=">u8"))
+        with pytest.raises(ValueError, match=f"holds {2**63};.*IC-11"):
+            _check_labels(_labels_frame([1, 2, 3], labels))
+
+    def test_object_integer_past_the_digit_limit(self):
+        with pytest.raises(ValueError, match="holds an integer of 16610 bits;.*IC-11"):
+            _check_labels(_labels_frame([1, 2], pd.Series([1, 10**5000], dtype=object)))
+
+    @pytest.mark.skipif(
+        np.finfo(np.longdouble).nmant <= 52,
+        reason="np.longdouble has no extra mantissa bits on this platform",
+    )
+    @pytest.mark.parametrize("position", ["time", "cohort"])
+    @pytest.mark.parametrize("dtype", [object, np.longdouble])
+    def test_longdouble_labels_must_be_exact(self, dtype, position):
+        late = np.nextafter(np.longdouble(3), np.longdouble(4))  # float64 rounds it to 3
+        labels = pd.Series([np.longdouble(1), np.longdouble(2), late], dtype=dtype)
+        frame = _labels_frame(*([labels] if position == "time" else [[1, 2, 3], labels]))
+        with pytest.raises(ValueError, match="cannot represent exactly.*IC-19"):
+            _check_labels(frame)
+
+    @pytest.mark.parametrize("dtype", ["float16", "float32", "swapped", "longdouble", "Float64"])
+    def test_other_floats_become_float64(self, dtype):
+        values = np.array([1.0, 2.0, 3.0])
+        if dtype == "Float64":
+            column = pd.Series(values, dtype=dtype)
+        else:
+            column = pd.Series(values.astype(_swapped("f8") if dtype == "swapped" else dtype))
+        out = _check_labels(_labels_frame(column))
+        assert out["t"].dtype == np.float64 and out["t"].dtype.isnative
+        assert out["t"].tolist() == [1.0, 2.0, 3.0]
+
+    def test_sparse_integers_become_int64(self):
+        out = _check_labels(_labels_frame(pd.arrays.SparseArray([0, 1, 2])))
+        assert out["t"].dtype == np.dtype("int64")
+
+    def test_ic14_warns_once_on_uneven_spacing(self):
+        with pytest.warns(UserWarning, match=f"'t' {UNEVEN}.*from 1 to 7.*IC-14") as caught:
+            _check_labels(_labels_frame([20241, 20242, 20243, 20244, 20251 - 1 + 1]))
+        assert len(caught) == 1
+
+    @pytest.mark.parametrize("time", [[1, 2, 3], [1, 3, 5], [1, 9], [4], [3, 1, 2, 2]])
+    def test_ic14_silent_on_even_spacing(self, time):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            _check_labels(_labels_frame(time))
+
+    @pytest.mark.parametrize("value", [np.nan, -np.inf])
+    def test_ic15_missing_cohort(self, value):
+        with pytest.raises(ValueError, match=r"'g' has 1 missing or -inf value.*IC-15"):
+            _check_labels(_labels_frame([1, 2, 3], [0.0, value, 2.0]))
+
+    def test_ic15_zero_with_periods_below_zero(self):
+        frame = _labels_frame([-3, -2, -1, 0, 1], [0, 0, 1, 1, 1])
+        for negative_cohorts in (False, True):
+            with pytest.raises(ValueError, match="never treated or treated at period 0.*IC-15"):
+                _check_labels(frame, negative_cohorts=negative_cohorts)
+        marked = frame.assign(g=[np.inf, np.inf, 1, 1, 1])
+        assert _check_labels(marked)["g"].tolist() == [np.inf, np.inf, 1, 1, 1]
+
+    def test_ic15_negative_cohort(self):
+        frame = _labels_frame([1, 2, 3], [0, -1, 2])
+        with pytest.raises(ValueError, match="'g' holds the negative label -1.*IC-15"):
+            _check_labels(frame)
+        assert _check_labels(frame, negative_cohorts=True)["g"].tolist() == [0, -1, 2]
+
+    def test_ic19_time_present_finite_and_whole(self):
+        for value in (np.nan, np.inf, -np.inf):
+            with pytest.raises(ValueError, match="'t' has 1 missing or infinite value.*IC-19"):
+                _check_labels(_labels_frame([1.0, 2.0, value]))
+        with pytest.raises(ValueError, match="'t' holds 2.5;.*whole numbers.*IC-19"):
+            _check_labels(_labels_frame([1.0, 2.0, 2.5]))
+        with pytest.raises(ValueError, match="'g' holds 1.5;.*whole numbers.*IC-19"):
+            _check_labels(_labels_frame([1, 2, 3], [0.0, 1.5, 2.0]))
+
+    def test_exemptions(self):
+        frame = _labels_frame(["a", "b"])
+        assert _check_labels(frame, label_exempt=("IC-13",)) is frame
+        with pytest.raises(ValueError, match=r"unknown label_exempt entries \['IC-99'\]"):
+            _check_labels(frame, label_exempt=("IC-99",))
+
+    def test_labels_may_be_a_one_shot_iterable(self):
+        frame = _labels_frame([1.0, 1.5])
+        with pytest.raises(ValueError, match="IC-19"):
+            check_inputs(frame, owner="Est", labels=iter(("t",)))
+
+
+def _cohort_marked_inf(data, kw):
+    g = data[kw["first_treat"]]
+    return data.assign(**{kw["first_treat"]: g.astype(float).where(g > 0, np.inf)})
+
+
+def _bad_label(kind, data, kw):
+    """``data`` with one kind of bad label, and the clause and error that name it."""
+    time, cohort = kw["time"], kw.get("first_treat")
+    out = data.copy()
+    if kind == "missing-cohort":
+        out[cohort] = out[cohort].astype(float)
+        out.loc[out.index[0], cohort] = np.nan
+        return out, "IC-15", ValueError
+    if kind == "minus-inf-cohort":
+        out[cohort] = out[cohort].astype(float)
+        out.loc[out.index[0], cohort] = -np.inf
+        return out, "IC-15", ValueError
+    if kind == "adoption-at-zero":
+        shift = int(out.loc[out[cohort] > 0, cohort].min())
+        out[cohort] = out[cohort].where(out[cohort] == 0, out[cohort] - shift)
+        out[time] = out[time] - shift
+        return out, "IC-15", ValueError
+    columns = [c for c in (time, cohort) if c is not None]
+    if kind == "dates":
+        for c in columns:
+            out[c] = pd.to_datetime(out[c].astype(int) + 2000, format="%Y")
+        return out, "IC-12", TypeError
+    if kind == "strings":
+        for c in columns:
+            out[c] = out[c].astype(int).astype(str)
+        return out, "IC-13", TypeError
+    if kind == "halves":
+        for c in columns:
+            out[c] = out[c] / 2
+        return out, "IC-19", ValueError
+    if kind == "large":
+        for c in columns:
+            out[c] = out[c].where(out[c] == 0, out[c] + BIG)
+        return out, "IC-11", ValueError
+    out[time] = out[time].astype(float)
+    out.loc[out.index[0], time] = np.nan if kind == "missing-time" else np.inf
+    return out, "IC-19", ValueError
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "missing-cohort",
+        "minus-inf-cohort",
+        "adoption-at-zero",
+        "dates",
+        "strings",
+        "halves",
+        "large",
+        "missing-time",
+        "infinite-time",
+    ],
+)
+@pytest.mark.parametrize("name, label, ctor, data, kw", LABELLED)
+def test_bad_labels_are_refused(name, label, ctor, data, kw, kind):
+    if "first_treat" not in kw and ("cohort" in kind or kind == "adoption-at-zero"):
+        pytest.skip("no cohort column")
+    if data[kw["time"]].isna().any() or (
+        "first_treat" in kw and data[kw["first_treat"]].isna().any()
+    ):
+        pytest.skip("the estimator's own missing-cohort marker")
+    bad, clause, error = _bad_label(kind, data, kw)
+    if clause in LABEL_EXEMPT.get(name, ()):
+        pytest.skip(f"{name} has its own convention for {clause}")
+    with pytest.raises(error, match=rf"^{name}: .*\(docs/input-contract\.md, {clause}\)\.$"):
+        _fit(name, ctor, bad, kw)
+
+
+@pytest.mark.parametrize("name, label, ctor, data, kw", LABELLED)
+def test_ic14_uneven_spacing_warns_once(name, label, ctor, data, kw):
+    if "IC-14" in LABEL_EXEMPT.get(name, ()):
+        pytest.skip(f"{name} does not count in label units, or refuses gaps itself")
+    last = data[kw["time"]].max()
+    uneven = data.assign(**{kw["time"]: data[kw["time"]].where(data[kw["time"]] < last, last + 3)})
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        getattr(diff_diff, name)(**ctor).fit(uneven, **kw)
+    messages = [w for w in caught if UNEVEN in str(w.message)]
+    assert len(messages) == 1
+    assert str(messages[0].message).startswith(f"{name}: ")
+    assert messages[0].filename == __file__  # attributed to the line that calls fit()
+
+
+COHORT_PATHS = [
+    p
+    for p in LABELLED
+    if p.values[0] != "LWDiD" and "first_treat" in p.values[4] and p.values[1] != "rcs"
+]
+
+
+def _named_outputs(result):
+    """Estimates, SEs, unit counts and cohorts, on the fields the result has."""
+    out = {}
+    for attr in (
+        "att",
+        "se",
+        "overall_att",
+        "overall_se",
+        "twfe_estimate",
+        "n_treated_units",
+        "n_control_units",
+        "n_never_treated",
+        "n_treated",
+        "n_control",
+    ):
+        value = getattr(result, attr, None)
+        if isinstance(value, (int, float, np.integer, np.floating)):
+            out[attr] = np.asarray([float(value)])
+    groups = getattr(result, "groups", getattr(result, "timing_groups", None))
+    if groups is not None:
+        out["groups"] = np.asarray([float(g) for g in groups])
+    for level, labels in (("group", "label"), ("event_study", "event_time")):
+        try:
+            table = result.aggregate(level).to_dataframe()
+        except (AttributeError, NotImplementedError, TypeError, ValueError):
+            continue
+        out[f"{level} labels"] = table.pop(labels).to_numpy(dtype=float)
+        out[level] = table.select_dtypes("number").to_numpy(dtype=float)
+    return out
+
+
+def _assert_same_outputs(got, expected, shift=0):
+    assert got.keys() == expected.keys()
+    for key, value in expected.items():
+        found = got[key]
+        if key in ("groups", "group labels"):
+            found = found - shift
+        np.testing.assert_allclose(found, value, rtol=1e-8, atol=1e-10, err_msg=key)
+
+
+@pytest.mark.parametrize("marker", [0, np.inf])
+@pytest.mark.parametrize("name, label, ctor, data, kw", COHORT_PATHS)
+def test_inf_marker_matches_zero(name, label, ctor, data, kw, marker):
+    """``0`` and ``inf`` both mark never-treated units (IC-15)."""
+    g = data[kw["first_treat"]].astype(float)
+    marked = data.assign(**{kw["first_treat"]: g.where(g > 0, marker)})
+    expected = _named_outputs(_fit(name, ctor, data, kw))
+    assert len(expected) > 1
+    _assert_same_outputs(_named_outputs(_fit(name, ctor, marked, kw)), expected)
+
+
+@pytest.mark.parametrize("control_group", ["not_yet_treated", "never_treated"])
+def test_wooldridge_inf_marker_matches_zero(control_group):
+    _, _, data, kw = RECIPES["WooldridgeDiD"][0]
+    ctor = dict(control_group=control_group)
+    expected = _fit("WooldridgeDiD", ctor, data, kw)
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message=".*(cohort|rank)")
+        got = diff_diff.WooldridgeDiD(**ctor).fit(_cohort_marked_inf(data, kw), **kw)
+    assert got.n_treated_units == expected.n_treated_units == 40
+    assert got.groups == expected.groups == [4, 6]
+    _assert_same_outputs(_named_outputs(got), _named_outputs(expected))
+
+
+NEGATIVE_PATHS = [p for p in COHORT_PATHS if p.values[0] in NEGATIVE_COHORTS]
+
+
+@pytest.mark.parametrize("shift", [-5, -20], ids=["mixed-signs", "all-negative"])
+@pytest.mark.parametrize("arm", ["analytical", "anticipation", "bootstrap"])
+@pytest.mark.parametrize("name, label, ctor, data, kw", NEGATIVE_PATHS)
+def test_negative_cohorts_match_shifted_labels(name, label, ctor, data, kw, arm, shift):
+    extra = {
+        "analytical": {},
+        "anticipation": dict(anticipation=1),
+        "bootstrap": dict(n_bootstrap=30, seed=1),
+    }[arm]
+    if not set(extra) <= set(inspect.signature(getattr(diff_diff, name)).parameters):
+        pytest.skip(f"{name} has no {arm} option")
+    ctor = dict(ctor, **extra)
+    if name == "StackedDiD":
+        ctor.update(kappa_pre=1, kappa_post=1)
+    marked = _cohort_marked_inf(data, kw)
+    shifted = marked.assign(**{col: marked[col] + shift for col in (kw["time"], kw["first_treat"])})
+    expected = _named_outputs(_fit(name, ctor, marked, kw))
+    got = _named_outputs(_fit(name, ctor, shifted, kw))
+    assert "groups" in expected or name == "SpilloverDiD"
+    _assert_same_outputs(got, expected, shift)
+
+
+@pytest.mark.parametrize(
+    "name, label, ctor, data, kw",
+    [p for p in COHORT_PATHS if p.values[0] not in NEGATIVE_COHORTS],
+)
+def test_negative_cohorts_refused_elsewhere(name, label, ctor, data, kw):
+    marked = _cohort_marked_inf(data, kw)
+    for col in (kw["time"], kw["first_treat"]):
+        marked[col] = marked[col] - 5
+    with pytest.raises(ValueError, match=rf"^{name}: .*negative label.*IC-15"):
+        _fit(name, ctor, marked, kw)
+
+
+class TestLabelClausePaths:
+    """Cases where a label rule meets an estimator's own code."""
+
+    @staticmethod
+    def _panel(shift=0):
+        return _staggered_panel().assign(
+            time=lambda d: d["time"] + shift,
+            first_treat=lambda d: d["first_treat"].where(
+                d["first_treat"] == 0, d["first_treat"] + shift
+            ),
+        )
+
+    def test_a_cohort_at_zero_recoded_by_a_constant_is_a_cohort(self):
+        # Periods -3..4 with adoption at 0 and 2: refused; plus 4 gives cohorts 4 and 6.
+        kw = RECIPES["CallawaySantAnna"][0][3]
+        panel = self._panel()
+        low = panel.assign(
+            time=panel["time"] - 4,
+            first_treat=(panel["first_treat"] - 4).where(panel["first_treat"] > 0, np.inf),
+        )
+        with pytest.raises(ValueError, match="never treated or treated at period 0"):
+            _fit("CallawaySantAnna", {}, low, kw)
+        recoded = low.assign(time=low["time"] + 4, first_treat=low["first_treat"] + 4)
+        got = _fit("CallawaySantAnna", {}, recoded, kw)
+        assert [float(g) for g in got.groups] == [4.0, 6.0]
+        assert got.att == _fit("CallawaySantAnna", {}, panel, kw).att
+
+    @pytest.mark.parametrize("route", ["cluster", "bootstrap", "psu"])
+    def test_wooldridge_keeps_cluster_labels_held_in_the_cohort_column(self, route):
+        panel, kw = _staggered_panel(), dict(RECIPES["WooldridgeDiD"][0][3])
+        never = panel["first_treat"] == 0
+        half = panel["unit"] % 2 == 0
+        panel["first_treat"] = panel["first_treat"].astype(float).mask(never & half, np.inf)
+        panel["copy"] = panel["first_treat"]
+        fits = []
+        for column in ("first_treat", "copy"):
+            ctor = {} if route == "psu" else dict(cluster=column)
+            if route == "bootstrap":
+                ctor.update(n_bootstrap=50, seed=1)
+            if route == "psu":
+                kw["survey_design"] = diff_diff.SurveyDesign(psu=column)
+            fits.append(_fit("WooldridgeDiD", ctor, panel, kw))
+        assert (fits[0].att, fits[0].se) == (fits[1].att, fits[1].se)
+        assert fits[0].se > 0
+
+    def test_wooldridge_cohort_trends_do_not_depend_on_the_label_origin(self):
+        kw = RECIPES["WooldridgeDiD"][0][3]
+        ctor = dict(cohort_trends=True)
+        base = _fit("WooldridgeDiD", ctor, self._panel(), kw)
+        dates = _fit("WooldridgeDiD", ctor, self._panel(20_240_000), kw)
+        np.testing.assert_allclose([dates.att, dates.se], [base.att, base.se], rtol=1e-8)
+
+    def test_wooldridge_cohort_trends_ignore_an_early_control_only_period(self):
+        # Its distance must not make the cohort's trend column look collinear.
+        kw = dict(outcome="y", unit="unit", time="time", first_treat="g")
+        unit, time = np.repeat(np.arange(20), 8), np.tile(np.arange(1, 9), 20)
+        treated = unit < 10
+        effect = 0.5 * time * treated + 2.0 * (treated & (time >= 4))
+        noise = 0.01 * np.random.default_rng(0).normal(size=len(unit))
+        panel = pd.DataFrame(
+            {"unit": unit, "time": time, "g": np.where(treated, 4.0, np.inf), "y": effect + noise}
+        )
+        early = panel[(panel["time"] == 1) & ~treated].assign(time=-50_000_000)
+        base = _fit("WooldridgeDiD", dict(cohort_trends=True), panel, kw)
+        got = _fit("WooldridgeDiD", dict(cohort_trends=True), pd.concat([panel, early]), kw)
+        assert base.att == pytest.approx(2.0, abs=0.05)
+        assert got.att == pytest.approx(base.att, rel=1e-8)
+        assert got.se == pytest.approx(base.se, rel=0.05)
+        for result in (base, got):
+            assert result.cohort_trend_coefs[4.0] == pytest.approx(0.5, abs=0.02)
+
+    def test_float32_labels_above_2_24_match_float64(self):
+        # In float32, g - 1 rounds back onto the adoption period g.
+        kw = RECIPES["EfficientDiD"][0][3]
+        panel = _staggered_panel()
+        panel["time"] = panel["time"] * 2 + 2**24
+        panel["first_treat"] = panel["first_treat"].where(
+            panel["first_treat"] == 0, panel["first_treat"] * 2 + 2**24
+        )
+        wide = panel.astype({"time": "float64", "first_treat": "float64"})
+        narrow = panel.astype({"time": "float32", "first_treat": "float32"})
+        expected = _fit("EfficientDiD", {}, wide, kw)
+        got = _fit("EfficientDiD", {}, narrow, kw)
+        assert (got.att, got.se) == (expected.att, expected.se)
+        # The periods step by 2, so no cohort has its PT-Post baseline g - 1.
+        for data in (wide, narrow):
+            with pytest.raises(ValueError, match="Could not estimate any group-time effects"):
+                _fit("EfficientDiD", dict(pt_assumption="post"), data, kw)
+
+    def test_dml_anticipation_headroom(self):
+        _, ctor, data, kw = RECIPES["DMLDiD"][0]
+        with pytest.raises(ValueError, match=r"anticipation exceeds 2\*\*62"):
+            _fit("DMLDiD", dict(ctor, anticipation=2**62), data, kw)
+
+    def test_hausman_pretest_warns_from_its_fits_only(self):
+        _, _, data, kw = RECIPES["EfficientDiD"][0]
+        uneven = data.assign(time=data["time"].where(data["time"] < 8, 11))
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            diff_diff.EfficientDiD.hausman_pretest(uneven, **kw)
+        assert sum(UNEVEN in str(w.message) for w in caught) == 2
+
+    @pytest.mark.parametrize("last, expected", [(8, 0), (11, 1)])
+    def test_lwdid_sensitivity_reports_only_the_callers_gaps(self, last, expected):
+        # The check refits without the last pre-periods, which opens a gap of its own.
+        _, _, block, kw = RECIPES["LWDiD"][0]
+        data = block.assign(time=block["time"].where(block["time"] < 8, last))
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            result = sensitivity_no_anticipation(data, **kw)
+        assert len(result.specifications) > 1
+        assert sum(UNEVEN in str(w.message) for w in caught) == expected
+
+    def test_jackknife_refits_do_not_report_a_gap(self):
+        # Period 5 is observed in cluster 0 only, so its deletion leaves a gap.
+        kw = RECIPES["CallawaySantAnna"][0][3]
+        panel = _staggered_panel()
+        panel["cl"] = panel["unit"] % 10
+        panel = panel[(panel["time"] != 5) | (panel["cl"] == 0)].reset_index(drop=True)
+        estimator = diff_diff.CallawaySantAnna(vcov_type="jackknife", cluster="cl")
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            estimator.fit(panel, **kw)
+        assert not [w for w in caught if UNEVEN in str(w.message)]
 
 
 class TestIC09Paths:
@@ -2952,7 +3502,7 @@ class TestIC03TimeAxisKept:
         ghost["outcome"] = np.nan
         ghost.iloc[0, ghost.columns.get_loc("time")] = "bad-period"
         bad = pd.concat([df, ghost], ignore_index=True)
-        with pytest.raises(ValueError, match="bad-period"):
+        with pytest.raises(TypeError, match=r"label column 'time'.*IC-13"):
             _ic03_fit(lambda: _CS(), bad)
 
 

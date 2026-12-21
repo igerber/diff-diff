@@ -603,12 +603,10 @@ class TestBenchmark:
         assert pretrend_section(shared)["verdict"] == "inconclusive"
         assert bench.surface(shared) is None
 
-        # Half-step periods: event time -0.5 is a lead, not the treatment period.
-        halves = make_panel({5: 14, 0: 30})
-        halves[["t", "g"]] = halves[["t", "g"]] / 2
-        times, _, p, _, counts = bench.surface(_fit("TripleDifference", halves))
-        rows = pretrend_section(_fit("TripleDifference", halves))["per_period"]
-        assert -0.5 in times and set(times) <= set(counts)
+        triple = _fit("TripleDifference", make_panel({5: 14, 0: 30}))
+        times, _, p, _, counts = bench.surface(triple)
+        rows = pretrend_section(triple)["per_period"]
+        assert len(times) > 1 and max(times) < 0 and set(times) <= set(counts)
         assert dict(zip(times, p)) == {row["period"]: row["p_value"] for row in rows}
 
         assert bench.checks([], [])["largest_chi2_rate_at_or_above_rule"] is None

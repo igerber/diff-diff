@@ -2143,66 +2143,21 @@ class TestSpilloverDiDEffectiveRankDoF:
 
 
 class TestSpilloverDiDStringCodedTimeOnTreatmentPath:
-    """The `treatment=` path must coerce `time` to numeric BEFORE running
-    `_convert_treatment_to_first_treat`. Round-6 codex review noted that
-    string-coded numeric periods like ['0', '2', '10'] would sort
-    lexicographically ('10' < '2') and produce the wrong onset.
-    """
-
-    def test_string_coded_time_treatment_path(self):
-        # Unit u1: treated starting at time "2" (the SECOND period when
-        # sorted numerically). Lexicographic sort would mis-order "10" < "2"
-        # and assign first_treat = "10" (the alphabetic min of treated rows).
-        rng = np.random.default_rng(42)
-        rows = []
-        # u1: time periods "0", "2", "10" — treated at "2" and "10"
-        for t_str, t_num in [("0", 0), ("2", 2), ("10", 10)]:
-            rows.append(
-                {
-                    "unit": "u1",
-                    "time": t_str,
-                    "lat": 0.0,
-                    "lon": 0.0,
-                    "D": 1 if t_num >= 2 else 0,
-                    "y": rng.normal(),
-                }
-            )
-        # u2: far-away never-treated
-        for t_str in ("0", "2", "10"):
-            rows.append(
-                {
-                    "unit": "u2",
-                    "time": t_str,
-                    "lat": 5.0,
-                    "lon": 0.0,
-                    "D": 0,
-                    "y": rng.normal(),
-                }
-            )
-        df = pd.DataFrame(rows)
+    def test_string_coded_time_is_refused(self):
+        # '10' < '2' as text, so string periods would give the wrong onset. The
+        # entry check refuses them (IC-13).
+        rows = [
+            dict(unit=unit, time=time, lat=lat, lon=0.0, D=int(unit == "u1" and time != "0"), y=y)
+            for unit, lat in (("u1", 0.0), ("u2", 5.0))
+            for y, time in enumerate(("0", "2", "10"))
+        ]
         est = SpilloverDiD(rings=[0.0, 100.0], conley_coords=("lat", "lon"))
-        # The bug previously was: lex sort would treat "10" as the smallest
-        # treated time, assigning u1 first_treat = "10" / 10.0 — outside
-        # the relevant comparison range. With the fix, first_treat = 2
-        # (numeric), so D_it = 1 at the rows with time = "2" AND "10" → 2
-        # treated rows.
-        result = est.fit(df, outcome="y", unit="unit", time="time", treatment="D")
-        # PROOF that time was coerced to numeric BEFORE onset detection:
-        # u1 has D=1 at numeric time=2 and time=10 (sorted numerically);
-        # n_treated must therefore be 2. Under the lex-sort bug, u1's onset
-        # would be "10" (since "10" < "2" lexicographically) and only the
-        # t="10" row would be flagged → n_treated = 1.
-        assert result.n_treated == 2, (
-            f"string-coded numeric time not coerced before onset detection: "
-            f"expected n_treated=2 (numeric sort, t in {{2, 10}}), got "
-            f"{result.n_treated}"
-        )
+        with pytest.raises(TypeError, match="label column 'time'.*IC-13"):
+            est.fit(pd.DataFrame(rows), outcome="y", unit="unit", time="time", treatment="D")
 
 
 class TestSpilloverDiDOutcomeColumnRequired:
-    """`outcome` should fail front-door with a ValueError, not late KeyError.
-    Round-6 codex review noted the validator skipped outcome.
-    """
+    """`outcome` should fail front-door with a ValueError, not late KeyError."""
 
     def test_missing_outcome_column_raises_value_error(self):
         df = _make_butts_2period_dgp(seed=42).drop(columns=["y"])
@@ -2595,7 +2550,7 @@ class TestSpilloverDiDIdentifierNaNRejected:
         df["time"] = df["time"].astype(float)
         df.loc[df.index[0], "time"] = np.nan
         est = SpilloverDiD(rings=[0.0, 100.0], conley_coords=("lat", "lon"))
-        with pytest.raises(ValueError, match="identifier column 'time'"):
+        with pytest.raises(ValueError, match="time column 'time' has 1 missing.*IC-19"):
             est.fit(df, outcome="y", unit="unit", time="time", treatment="D")
 
     def test_nan_first_treat_raises(self):
@@ -2619,15 +2574,14 @@ class TestSpilloverDiDMixedRawTimeEncoding:
     no warning.
     """
 
-    def test_mixed_str_and_int_time_collapse_caught_as_duplicate(self):
-        # u1 has time entries '0' (str) and 0 (int). They collapse to 0
-        # under pd.to_numeric → duplicate (u1, 0) cell. The raw keys are
-        # unique, so the shared entry check (IC-09, which compares labels as
-        # given) passes and SpilloverDiD's own post-coercion guard reports it.
+    @pytest.mark.parametrize("times", [["0", 0, 1], [0, "01", 1]])
+    def test_mixed_str_and_int_time_is_refused(self, times):
+        # '0' and 0 (or '01' and 1) would collapse under pd.to_numeric into a
+        # duplicate (unit, time) cell. The entry check refuses the column (IC-13).
         df = pd.DataFrame(
             {
                 "unit": ["u1", "u1", "u1", "u2", "u2", "u2"],
-                "time": ["0", 0, 1, 0, "0", 1],
+                "time": times * 2,
                 "lat": [0.0, 0.0, 0.0, 5.0, 5.0, 5.0],
                 "lon": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
                 "D": [0, 0, 1, 0, 0, 0],
@@ -2635,24 +2589,7 @@ class TestSpilloverDiDMixedRawTimeEncoding:
             }
         )
         est = SpilloverDiD(rings=[0.0, 100.0], conley_coords=("lat", "lon"))
-        with pytest.raises(ValueError, match="duplicate.*unit, time") as caught:
-            est.fit(df, outcome="y", unit="unit", time="time", treatment="D")
-        assert "IC-09" not in str(caught.value)
-
-    def test_leading_zero_string_time_collapse_caught(self):
-        # '01' and 1 collapse under pd.to_numeric to (1, 1) → duplicate.
-        df = pd.DataFrame(
-            {
-                "unit": ["u1", "u1", "u1", "u2", "u2", "u2"],
-                "time": [0, "01", 1, 0, "01", 1],
-                "lat": [0.0, 0.0, 0.0, 5.0, 5.0, 5.0],
-                "lon": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-                "D": [0, 0, 1, 0, 0, 0],
-                "y": [1.0, 1.0, 2.0, 0.5, 0.6, 0.6],
-            }
-        )
-        est = SpilloverDiD(rings=[0.0, 100.0], conley_coords=("lat", "lon"))
-        with pytest.raises(ValueError, match="duplicate.*unit, time"):
+        with pytest.raises(TypeError, match="holding mixed values.*IC-13"):
             est.fit(df, outcome="y", unit="unit", time="time", treatment="D")
 
 

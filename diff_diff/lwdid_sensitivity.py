@@ -34,6 +34,7 @@ from typing import List, Optional, Tuple
 import numpy as np
 import pandas as pd
 
+from diff_diff import _input_boundary
 from diff_diff.utils import ClusterArg, validate_cluster
 
 # =============================================================================
@@ -855,20 +856,24 @@ def sensitivity_no_anticipation(
         keep_periods = np.concatenate([remaining_pre, post_periods])
         subset = data[data[time].isin(keep_periods)].copy()
 
-        att, se, pval, spec_ci = _fit_single_spec(
-            subset,
-            outcome,
-            unit,
-            time,
-            treatment,
-            cohort,
-            rolling,
-            estimation_method,
-            vcov_type,
-            cluster,
-            controls,
-            control_group=control_group,
-        )
+        with warnings.catch_warnings():
+            # The gap is this check's own; the baseline fit above has already
+            # reported any in the caller's periods.
+            warnings.filterwarnings("ignore", message=f".*{_input_boundary.UNEVEN_PERIODS}")
+            att, se, pval, spec_ci = _fit_single_spec(
+                subset,
+                outcome,
+                unit,
+                time,
+                treatment,
+                cohort,
+                rolling,
+                estimation_method,
+                vcov_type,
+                cluster,
+                controls,
+                control_group=control_group,
+            )
 
         specs.append(
             SpecificationResult(

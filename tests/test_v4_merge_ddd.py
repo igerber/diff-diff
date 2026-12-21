@@ -1042,8 +1042,11 @@ class TestGateFIntrospectionAndValidation:
 
     # -- first_treat cohort encoding (silent-population guard) ----------------
 
-    @pytest.mark.parametrize("sentinel", [-1, -np.inf, -0.5])
-    def test_negative_cohorts_fail_closed(self, stag, sentinel):
+    @pytest.mark.parametrize(
+        "sentinel, message",
+        [(-1, "negative label -1"), (-np.inf, "missing or -inf"), (-0.5, "whole numbers")],
+    )
+    def test_negative_cohorts_fail_closed(self, stag, sentinel, message):
         """_precompute_structures builds the treated set from `g > 0` and the
         never-enabled set from `g == 0`, so a unit encoded with the common `-1`
         never-treated convention belonged to NEITHER: still counted in n_obs,
@@ -1059,7 +1062,7 @@ class TestGateFIntrospectionAndValidation:
         df = stag.copy()
         df["first_treat"] = df["first_treat"].astype(float)
         df.loc[df["first_treat"] == 0, "first_treat"] = sentinel
-        with pytest.raises(ValueError, match="negative cohort value"):
+        with pytest.raises(ValueError, match=f"TripleDifference: .*'first_treat'.*{message}"):
             _fit_new(df)
 
     # -- degenerate enabling cohort (honest-reporting guard) ------------------

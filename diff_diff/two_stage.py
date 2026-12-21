@@ -1450,6 +1450,7 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
             owner=type(self).__name__,
             outcome=outcome,
             labels=(time, first_treat),
+            negative_cohorts=True,
         )
 
         required_cols = [outcome, unit, time, first_treat]
@@ -1604,7 +1605,9 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
 
         # Groups and time periods
         time_periods = sorted(df[time].unique())
-        treatment_groups = sorted([g for g in df[first_treat].unique() if g > 0 and g != np.inf])
+        treatment_groups = sorted(
+            [g for g in df[first_treat].unique() if g != 0 and np.isfinite(g)]
+        )
 
         if len(treatment_groups) == 0:
             raise ValueError("No treated units found. Check 'first_treat' column.")

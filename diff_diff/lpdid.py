@@ -1402,6 +1402,7 @@ class LPDiD(BaseEstimator):
             missing_outcome="unobserved",
             unit_time=(unit, time),
             labels=(time,),
+            label_exempt=("IC-14",),  # gaps are refused below
         )
         # IC-03 exemption (REGISTRY.md, LPDiD): a missing outcome is unobserved; the
         # row still supplies treatment and timing.

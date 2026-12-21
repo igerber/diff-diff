@@ -1006,6 +1006,8 @@ class DurationDiD(BaseEstimator):
             outcome=outcome,
             unit_time=(unit, time),
             labels=(time,),
+            # The spell clock is checked below: exact, any common step.
+            label_exempt=("IC-11", "IC-12", "IC-13", "IC-14", "IC-19"),
         )
 
         arranged = _validate_and_arrange(data, outcome, unit, time, treatment, last_pre_period)

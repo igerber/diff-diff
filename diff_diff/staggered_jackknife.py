@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 import pandas as pd
 
+from diff_diff import _input_boundary
 from diff_diff.aggregation import JackknifeReplicates
 from diff_diff.staggered_aggregation import (
     CallawaySantAnnaAggregationMixin,
@@ -49,6 +50,9 @@ _VARIANCE_ONLY_WARNINGS: Tuple[str, ...] = (
     "PSU(s) found",
     "analytical SE paths",
     "so its sampling variance cannot be estimated",
+    # Deleting a cluster can empty a period, which says nothing about the
+    # caller's calendar.
+    _input_boundary.UNEVEN_PERIODS,
 )
 
 #: Deletion-unit count above which ``fit()`` warns about the refit cost.

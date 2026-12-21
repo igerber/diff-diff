@@ -949,38 +949,28 @@ class TestEdgeCases:
         ]
         assert coerce_warnings == []
 
-    def test_negative_first_treat_raises_with_row_count(self):
-        """Negative `first_treat` (including -inf) must raise ValueError with
-        the affected row count. Without this guard the affected units fall
-        out of both the treated (g > 0) and never-treated (g == 0) masks and
-        are silently excluded from the estimator."""
-        rows = []
-        for unit in range(4):
-            # Unit 0: -inf. Unit 1: -2. Others: valid (0 or positive).
-            if unit == 0:
-                ft = -np.inf
-            elif unit == 1:
-                ft = -2.0
-            else:
-                ft = 0.0
-            for t in range(1, 4):
-                rows.append(
-                    {
-                        "unit": unit,
-                        "period": t,
-                        "outcome": float(unit + t),
-                        "first_treat": ft,
-                        "dose": 0.0,
-                    }
+    @pytest.mark.parametrize(
+        "cohort, message", [(-np.inf, "has 3 missing or -inf value"), (-2.0, "negative label -2.0")]
+    )
+    def test_negative_first_treat_raises(self, cohort, message):
+        """Negative `first_treat` (including -inf) must raise ValueError. Without
+        this guard the affected units fall out of both the treated (g > 0) and
+        never-treated (g == 0) masks and are silently excluded from the estimator."""
+        data = pd.DataFrame(
+            [
+                dict(
+                    unit=unit,
+                    period=t,
+                    outcome=float(unit + t),
+                    first_treat=cohort if unit == 0 else 0.0,
+                    dose=0.0,
                 )
-        data = pd.DataFrame(rows)
-        est = ContinuousDiD()
-
-        with pytest.raises(
-            ValueError,
-            match=r"6 row\(s\) have negative 'first_treat' values",
-        ):
-            est.fit(data, "outcome", "unit", "period", "first_treat", "dose")
+                for unit in range(4)
+                for t in range(1, 4)
+            ]
+        )
+        with pytest.raises(ValueError, match=f"'first_treat' .*{message}.*IC-15"):
+            ContinuousDiD().fit(data, "outcome", "unit", "period", "first_treat", "dose")
 
     def test_nan_first_treat_raises_with_row_count(self):
         """NaN `first_treat` must raise ValueError with the row count. Without
@@ -1006,7 +996,7 @@ class TestEdgeCases:
 
         with pytest.raises(
             ValueError,
-            match=r"3 row\(s\) have NaN 'first_treat' values",
+            match=r"cohort column 'first_treat' has 3 missing or -inf value",
         ):
             est.fit(data, "outcome", "unit", "period", "first_treat", "dose")
 

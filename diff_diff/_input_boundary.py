@@ -17,16 +17,18 @@ exactly), IC-02 (non-numeric outcomes are refused), IC-03 (missing and infinite
 outcomes are refused, except missing values in an estimator that documents its
 handling of them, ``missing_outcome="unobserved"``), IC-09 (duplicate unit-time rows
 are refused on fit paths that declare one row per unit and period, ``unit_time=``)
-and IC-10 (integer time and cohort labels of any width are converted to ``int64``,
-``labels=``).
+and, on the time and cohort columns a fit declares (``labels=``), IC-10 to IC-15 and
+IC-19 (labels are whole numbers below ``2**53``, the never-treated markers are ``0``
+and ``+inf``, and unevenly spaced periods give a warning).
 
 For the estimators exempt from IC-03, :func:`observed_rows` gives the rows that stay
 in the estimation sample: units (rows) with no observed outcome leave it.
 """
 
 import numbers
+import warnings
 from fractions import Fraction
-from typing import Any, Hashable, Iterable, Optional, Tuple
+from typing import Any, Dict, FrozenSet, Hashable, Iterable, List, NamedTuple, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -39,6 +41,9 @@ _REAL_SCALARS = (bool, int, float, np.bool_, np.integer, np.floating)
 _INT_EXACT_LIMIT = 2**53
 _INT64_MAX = int(np.iinfo(np.int64).max)
 
+# Label clauses a fit path may exempt itself from (``label_exempt=``).
+_LABEL_CLAUSES = ("IC-11", "IC-12", "IC-13", "IC-14", "IC-15", "IC-19")
+
 
 def check_inputs(
     data: Any,
@@ -49,6 +54,8 @@ def check_inputs(
     out_of_sample: Any = None,
     unit_time: Optional[Tuple[Hashable, Hashable]] = None,
     labels: Iterable[Hashable] = (),
+    label_exempt: Tuple[str, ...] = (),
+    negative_cohorts: bool = False,
 ) -> Any:
     """Apply the input contract to ``data`` and return the frame the fit should use.
 
@@ -84,33 +91,41 @@ def check_inputs(
         categorical unit column loses its unused categories, so a ``groupby`` that
         keeps them (pandas < 3) adds no unit without rows.
     labels : iterable of hashable, default ()
-        The time and cohort columns the fit does label arithmetic on (IC-10). A
-        column with an integer dtype of any width (numpy, nullable or Arrow, in
-        either byte order) is converted to native ``int64``, or to nullable
-        ``Int64`` when it holds a missing value; values never change. ``uint64``
-        values above the ``int64`` range, floats, dates and strings pass unchanged.
+        The time column and, optionally, the cohort column the fit does label
+        arithmetic on, in that order (IC-10 to IC-15, IC-19). Integer columns of any
+        width become native ``int64`` (nullable ``Int64`` when they hold a missing
+        value) and every other numeric form becomes ``float64``; values never change.
+        Labels the clauses refuse raise, and unevenly spaced periods warn.
+    label_exempt : tuple of str, default ()
+        Label clauses this fit path does not follow, for an estimator whose own
+        convention ``docs/input-contract.md`` describes. Exempting IC-12 and IC-13
+        passes on dates, strings and ``object`` columns unread.
+    negative_cohorts : bool, default False
+        Accept finite cohort labels below ``0`` (IC-15). Only for an estimator whose
+        results are those of the same labels shifted to positive values.
 
     Returns
     -------
     pandas.DataFrame
         ``data`` itself when nothing needs converting, otherwise a shallow copy with
         the outcome column converted to ``float64``, the ``labels`` columns
-        converted to ``int64`` and unused categories dropped from a categorical
+        converted to ``int64`` or ``float64`` and unused categories dropped from a categorical
         unit column.
 
     Raises
     ------
     TypeError
-        The outcome column is not numeric (IC-02).
+        The outcome column (IC-02) or a label column (IC-12, IC-13) is not numeric.
     ValueError
         An outcome value cannot be represented exactly in ``float64`` (IC-01), the
         outcome holds a missing or infinite value that is not exempt (IC-03), or a
-        (unit, time) pair repeats (IC-09). Also raised for an unknown
-        ``missing_outcome``.
+        (unit, time) pair repeats (IC-09). A label is missing, infinite, fractional,
+        too large, or a cohort code the contract refuses (IC-11, IC-15, IC-19). Also
+        raised for an unknown ``missing_outcome`` or ``label_exempt`` entry.
 
     Notes
     -----
-    The order is IC-10, IC-09, then IC-01 to IC-03, so a duplicate row whose copy
+    The order is the label clauses, IC-09, then IC-01 to IC-03, so a duplicate row whose copy
     has a missing outcome is reported as a duplicate. An unhashable, absent or
     repeated column name is skipped: the estimator's own checks report it.
     """
@@ -118,9 +133,18 @@ def check_inputs(
         raise ValueError(
             f"missing_outcome must be 'refuse' or 'unobserved', got {missing_outcome!r}"
         )
+    unknown = [clause for clause in label_exempt if clause not in _LABEL_CLAUSES]
+    if unknown:
+        raise ValueError(f"unknown label_exempt entries {unknown}; use {_LABEL_CLAUSES}")
     if not isinstance(data, pd.DataFrame):
         return data
-    data = _labels_to_int64(data, labels)
+    data = _apply_label_clauses(
+        data,
+        tuple(labels),
+        owner=owner,
+        exempt=frozenset(label_exempt),
+        negative_cohorts=negative_cohorts,
+    )
     if unit_time is not None:
         data = _drop_unused_unit_categories(data, unit_time[0])
         _check_unique_keys(data, unit_time, owner=owner, out_of_sample=out_of_sample)
@@ -291,22 +315,315 @@ def _sample_mask(out_of_sample: Any, n_rows: int, *, owner: str) -> np.ndarray:
     return mask
 
 
-def _labels_to_int64(data: pd.DataFrame, labels: Iterable[Hashable]) -> pd.DataFrame:
-    """IC-10: integer label columns of any width as ``int64`` (a shallow copy), else ``data``."""
-    changes = {}
-    for name in labels:
+def _apply_label_clauses(
+    data: pd.DataFrame,
+    labels: Tuple[Hashable, ...],
+    *,
+    owner: str,
+    exempt: FrozenSet[str],
+    negative_cohorts: bool,
+) -> pd.DataFrame:
+    """IC-10 to IC-15 and IC-19 on ``labels = (time[, cohort])``.
+
+    Returns ``data``, or a shallow copy with the converted label columns.
+    """
+    changes: Dict[Hashable, pd.Series] = {}
+    seen: List[Optional[_LabelValues]] = [None, None]
+    for position, name in enumerate(labels):
         column = _single_column(data, name)
         if column is None:
             continue
-        converted = _label_to_int64(column)
-        if converted is not None:
-            changes[name] = converted
+        read = _read_label(column, owner=owner, name=name, exempt=exempt)
+        if read is None:  # exempt from IC-12 and IC-13: passed on unread
+            continue
+        if read is not column:
+            changes[name] = read
+        seen[position] = _label_values(read)
+    time, cohort = seen
+    if time is not None:
+        _check_time_labels(time, labels[0], owner=owner, exempt=exempt)
+    if cohort is not None:
+        _check_cohort_labels(
+            cohort,
+            labels[1],
+            time,
+            labels[0],
+            owner=owner,
+            exempt=exempt,
+            negative_cohorts=negative_cohorts,
+        )
+    if time is not None and "IC-11" not in exempt:
+        _check_label_span(time, cohort, labels, owner=owner)
+    if time is not None and "IC-14" not in exempt:
+        _warn_uneven_periods(time, labels[0], owner=owner)
     if not changes:
         return data
     out = data.copy(deep=False)
     for name, converted in changes.items():
         out[name] = converted
     return out
+
+
+class _LabelValues(NamedTuple):
+    """What a label column holds: sorted distinct finite values, and the rest counted."""
+
+    finite: List[Any]  # Python ints and floats, so comparisons are exact
+    n_missing: int
+    n_neg_inf: int
+    n_pos_inf: int
+
+
+def _label_values(column: pd.Series) -> _LabelValues:
+    """The distinct labels of a column :func:`_read_label` returned."""
+    null = np.asarray(column.isna(), dtype=bool)
+    n_missing = int(np.count_nonzero(null))
+    # Missing entries go first: numpy reads a nullable integer column that holds
+    # one through float64, which rounds 2**53 + 1.
+    present = (column[~null] if n_missing else column).to_numpy()
+    if present.dtype == object:  # nullable values on older pandas
+        present = present.astype(_inner_dtype(column.dtype))
+    if not present.dtype.isnative:  # uint64 above the int64 range, which pandas cannot sort
+        present = present.astype(present.dtype.newbyteorder("="))
+    if present.dtype.kind != "f":
+        return _LabelValues(np.sort(pd.unique(present)).tolist(), n_missing, 0, 0)
+    n_neg, n_pos = int(np.sum(np.isneginf(present))), int(np.sum(np.isposinf(present)))
+    if n_neg or n_pos:
+        present = present[np.isfinite(present)]
+    return _LabelValues(np.sort(pd.unique(present)).tolist(), n_missing, n_neg, n_pos)
+
+
+def _read_label(
+    column: pd.Series, *, owner: str, name: Hashable, exempt: FrozenSet[str]
+) -> Optional[pd.Series]:
+    """A label column as native ``int64``, nullable ``Int64`` or native ``float64``.
+
+    Returns ``column`` itself when it already is one. A ``uint64`` column above the
+    ``int64`` range is returned as it is, for IC-11 to refuse. A column that does not
+    hold numbers raises ``TypeError`` (IC-12 for dates, IC-13 for the rest), or gives
+    ``None`` when the fit path is exempt from the clause; that includes every
+    ``object`` column of a path exempt from IC-13, and every non-native float
+    column of a path exempt from IC-19.
+    """
+    dtype = column.dtype
+    if isinstance(dtype, np.dtype) and dtype.kind == "O":
+        if "IC-13" in exempt:
+            return None
+        return _object_label(column, owner=owner, name=name)
+    if _is_encoded_arrow(dtype):
+        try:
+            column = _decode_encoded_arrow(column, owner=owner, name=name)
+        except TypeError:
+            _not_numeric_label(dtype, "", owner=owner, name=name, exempt=exempt)
+            return None
+    inner = _inner_dtype(column.dtype)
+    kind = getattr(inner, "kind", "")
+    if kind not in ("i", "u", "f") or _is_arrow_extension(dtype):
+        _not_numeric_label(dtype, kind, owner=owner, name=name, exempt=exempt)
+        return None
+    sparse = isinstance(dtype, pd.SparseDtype)
+    if kind != "f" and not sparse:
+        converted = _label_to_int64(column)
+        return column if converted is None else converted
+    if isinstance(dtype, np.dtype) and dtype.type is np.float64 and dtype.isnative:
+        return column
+    if "IC-19" in exempt:  # the estimator reads its own clock, at its own precision
+        return None
+    try:
+        values = _outcome_to_float64(column, owner=owner, name=name)
+    except (TypeError, ValueError):
+        raise ValueError(_inexact_label_message(owner, name, dtype)) from None
+    if kind != "f" and np.all(np.abs(values) < _INT_EXACT_LIMIT):  # Sparse integers
+        values = values.astype(np.int64)
+    return pd.Series(values, index=column.index, name=column.name)
+
+
+def _object_label(column: pd.Series, *, owner: str, name: Hashable) -> pd.Series:
+    """An ``object`` label column of plain integers and floats as ``int64`` or ``float64``."""
+    null = np.asarray(column.isna(), dtype=bool)
+    items = column.to_numpy(dtype=object)[~null]
+    held = pd.api.types.infer_dtype(items, skipna=False)
+    if held not in ("integer", "floating", "mixed-integer-float", "empty"):
+        kind = "M" if held in _OBJECT_DATES else ""
+        held = "mixed" if held == "mixed-integer" else held
+        _not_numeric_label(
+            f"object (holding {held} values)", kind, owner=owner, name=name, exempt=frozenset()
+        )
+    integers = [int(item) for item in items if isinstance(item, (int, np.integer))]
+    large = next((item for item in integers if abs(item) >= _INT_EXACT_LIMIT), None)
+    if large is not None:
+        raise ValueError(_large_label_message(owner, name, large))
+    if len(integers) == len(column):
+        return pd.Series(np.array(integers, dtype=np.int64), index=column.index, name=column.name)
+    held_values = items.astype(np.float64)
+    if np.any(held_values != items):  # an extended-precision item was rounded
+        raise ValueError(_inexact_label_message(owner, name, f"object (holding {held} values)"))
+    values = np.full(len(column), np.nan, dtype=np.float64)
+    values[~null] = held_values
+    return pd.Series(values, index=column.index, name=column.name)
+
+
+# What pd.api.types.infer_dtype calls an object column of dates.
+_OBJECT_DATES = ("datetime64", "datetime", "date", "timedelta64", "timedelta", "time", "period")
+
+
+def _not_numeric_label(
+    dtype: Any, kind: str, *, owner: str, name: Hashable, exempt: FrozenSet[str]
+) -> None:
+    """Refuse a label column that does not hold numbers, unless it is exempt."""
+    dates = not isinstance(dtype, str) and (
+        isinstance(dtype, pd.PeriodDtype) or pd.api.types.is_datetime64_any_dtype(dtype)
+    )
+    clause = "IC-12" if dates or kind in ("m", "M") else "IC-13"
+    if clause in exempt:
+        return
+    if dates:
+        hint = (
+            f"Number the periods first, for example data['{name}'].dt.year for yearly data or "
+            f"4 * data['{name}'].dt.year + data['{name}'].dt.quarter for quarterly data, and "
+            "recode the time column and the treatment dates the same way."
+        )
+    elif clause == "IC-12":
+        hint = f"{_RENUMBER}."
+    else:
+        hint = f"Convert it first, for example pd.to_numeric(data['{name}'])."
+    raise TypeError(
+        f"{owner}: label column '{name}' has dtype {dtype}; time and cohort labels must be "
+        f"integers or whole-number floats. {hint} (docs/input-contract.md, {clause})."
+    )
+
+
+def _check_time_labels(
+    time: _LabelValues, name: Hashable, *, owner: str, exempt: FrozenSet[str]
+) -> None:
+    if "IC-19" not in exempt:
+        n_bad = time.n_missing + time.n_neg_inf + time.n_pos_inf
+        if n_bad:
+            raise ValueError(
+                f"{owner}: time column '{name}' has {n_bad} missing or infinite value(s). "
+                "Every row needs a period; drop or fix those rows before fitting "
+                "(docs/input-contract.md, IC-19)."
+            )
+        _check_whole(time, name, owner=owner)
+    if "IC-11" not in exempt:
+        _check_magnitude(time, name, owner=owner)
+
+
+def _check_cohort_labels(
+    cohort: _LabelValues,
+    name: Hashable,
+    time: Optional[_LabelValues],
+    time_name: Hashable,
+    *,
+    owner: str,
+    exempt: FrozenSet[str],
+    negative_cohorts: bool,
+) -> None:
+    if "IC-15" not in exempt:
+        n_bad = cohort.n_missing + cohort.n_neg_inf
+        if n_bad:
+            raise ValueError(
+                f"{owner}: cohort column '{name}' has {n_bad} missing or -inf value(s). "
+                "Mark never-treated units 0 or inf, and drop units whose treatment "
+                "date is unknown (docs/input-contract.md, IC-15)."
+            )
+    if "IC-19" not in exempt:
+        _check_whole(cohort, name, owner=owner)
+    if "IC-11" not in exempt:
+        _check_magnitude(cohort, name, owner=owner)
+    if "IC-15" in exempt:
+        return
+    if cohort.finite and cohort.finite[0] < 0 and not negative_cohorts:
+        raise ValueError(
+            f"{owner}: cohort column '{name}' holds the negative label "
+            f"{cohort.finite[0]!r}. If it marks never-treated units, use 0 or inf instead; "
+            "if it is a treatment date, add a constant to the time column and to the "
+            "treatment dates so that every date is positive "
+            "(docs/input-contract.md, IC-15)."
+        )
+    if time is not None and time.finite and time.finite[0] < 0 and 0 in cohort.finite:
+        raise ValueError(
+            f"{owner}: cohort column '{name}' holds 0 while the time column '{time_name}' "
+            f"has labels below 0 (from {time.finite[0]!r}), so 0 could mean never treated "
+            "or treated at period 0. Mark never-treated units inf; if units are treated at "
+            "period 0, also add a constant to the time column and to the treatment dates "
+            "so that every date is positive (docs/input-contract.md, IC-15)."
+        )
+
+
+def _check_whole(values: _LabelValues, name: Hashable, *, owner: str) -> None:
+    fractional = next((v for v in values.finite if v != int(v)), None)
+    if fractional is not None:
+        raise ValueError(
+            f"{owner}: label column '{name}' holds {fractional!r}; time and cohort labels "
+            f"must be whole numbers. {_RENUMBER} (docs/input-contract.md, IC-19)."
+        )
+
+
+def _check_magnitude(values: _LabelValues, name: Hashable, *, owner: str) -> None:
+    if values.finite:
+        largest = max(values.finite[0], values.finite[-1], key=abs)
+        if abs(largest) >= _INT_EXACT_LIMIT:
+            raise ValueError(_large_label_message(owner, name, largest))
+
+
+def _large_label_message(owner: str, name: Hashable, value: Any) -> str:
+    if isinstance(value, int) and _bits(value) > 100:  # repr can exceed Python's digit limit
+        shown = f"an integer of {_bits(value)} bits"
+    else:
+        shown = repr(value)
+    return (
+        f"{owner}: label column '{name}' holds {shown}; time and cohort labels must be "
+        f"below 2**53 in magnitude. {_RENUMBER} (docs/input-contract.md, IC-11)."
+    )
+
+
+def _inexact_label_message(owner: str, name: Hashable, dtype: Any) -> str:
+    return (
+        f"{owner}: label column '{name}' (dtype {dtype}) holds a value that float64 "
+        "cannot represent exactly. Time and cohort labels must be whole numbers "
+        f"below 2**53 in magnitude. {_RENUMBER} (docs/input-contract.md, IC-11, IC-19)."
+    )
+
+
+def _check_label_span(
+    time: _LabelValues, cohort: Optional[_LabelValues], labels: Tuple[Hashable, ...], *, owner: str
+) -> None:
+    """IC-11: differences between labels (event times) must stay exact too."""
+    values = [int(v) for v in time.finite]
+    if cohort is not None:
+        values += [int(v) for v in cohort.finite if v != 0]
+    if values and max(values) - min(values) >= _INT_EXACT_LIMIT:
+        names = " and ".join(f"'{name}'" for name in labels)
+        raise ValueError(
+            f"{owner}: the labels in {names} span 2**53 or more "
+            f"(from {min(values)} to {max(values)}). {_RENUMBER} "
+            "(docs/input-contract.md, IC-11)."
+        )
+
+
+def _warn_uneven_periods(time: _LabelValues, name: Hashable, *, owner: str) -> None:
+    steps = {later - earlier for earlier, later in zip(time.finite, time.finite[1:])}
+    if len(steps) < 2:
+        return
+    warnings.warn(
+        f"{owner}: the periods in '{name}' are {UNEVEN_PERIODS} (gaps between consecutive "
+        f"periods range from {min(steps)!r} to {max(steps)!r}). Event times and "
+        "anticipation are differences between labels, not counts of periods; if the labels "
+        "encode dates (such as 20241), number the periods 1, 2, 3, ... instead "
+        "(docs/input-contract.md, IC-14).",
+        UserWarning,
+        stacklevel=5,
+    )
+
+
+#: Text that identifies the IC-14 warning, for code that refits on a subset of the
+#: caller's periods and must not repeat or invent it.
+UNEVEN_PERIODS = "not evenly spaced"
+
+_RENUMBER = (
+    "Number the periods with consecutive integers, for example 4 * year + quarter for "
+    "quarterly data, and recode the treatment dates the same way"
+)
 
 
 def _label_to_int64(column: pd.Series) -> Optional[pd.Series]:

@@ -229,8 +229,7 @@ class _StaggeredTripleDiffEngineMixin:
             if _inf_mask.any():
                 n_inf_rows = int(_inf_mask.sum())
                 warnings.warn(
-                    f"{n_inf_rows} row(s) have first_treat=inf; recoding to 0 "
-                    f"(never-treated). Use first_treat=0 to suppress this warning.",
+                    f"{n_inf_rows} row(s) have first_treat=inf; recoding to 0 (never-treated).",
                     UserWarning,
                     stacklevel=2 + _frame_offset,
                 )

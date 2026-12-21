@@ -256,7 +256,7 @@ class TestInputValidation:
     def test_inf_time_rejected(self, data):
         df = data.copy().astype({"time": float})
         df.loc[0, "time"] = np.inf
-        with pytest.raises(ValueError, match="non-finite"):
+        with pytest.raises(ValueError, match="'time' has 1 missing or infinite value"):
             DMLDiD().fit(df, **FIT_KW, **COV)
 
     def test_duplicate_unit_time_rows(self, data):
@@ -423,73 +423,33 @@ class TestLabelNormalization:
         cf = d["cross_fit_diagnostics"]
         assert all("." not in k.split(",")[0] for k in cf)  # "g=2001,t=..." no .0
 
-    def test_fractional_labels_take_float_lane(self, data):
+    def test_float_labels_render_int64(self, data, fitted):
         df = data.copy().astype({"time": float, "first_treat": float})
-        df["time"] = df["time"] + 0.5
-        df.loc[df["first_treat"] > 0, "first_treat"] = df["first_treat"] + 0.5
         res = DMLDiD(seed=0).fit(df, **FIT_KW, **COV)
-        assert np.isfinite(res.att)
+        assert (res.att, res.se) == (fitted.att, fitted.se)
+        assert list(res.groups) == list(fitted.groups)
+        assert all(type(g).__name__ == "int64" for g in res.groups)
 
-    def test_string_numeric_labels_fit(self, data):
-        df = data.copy()
-        df["time"] = df["time"].astype(str)
-        res = DMLDiD(seed=0).fit(df, **FIT_KW, **COV)
-        assert np.isfinite(res.att)
+    def test_labels_plus_anticipation_headroom(self, data):
+        # The labels alone pass the entry check, which does not see ``anticipation``.
+        with pytest.raises(ValueError, match=r"anticipation exceeds 2\*\*62"):
+            DMLDiD(anticipation=2**62).fit(data, **FIT_KW, **COV)
 
-    def test_magnitude_bound_uint64_above_2_63(self, data):
-        df = data.copy()
-        # uint64 above 2^63: the int64 round-trip double-wraps and compares
-        # equal — only the magnitude bound can catch it.
-        mapping = {2000: 2**63 + 16, 2001: 2**63 + 32, 2002: 2**63 + 48, 2003: 2**63 + 64}
-        df["time"] = df["time"].map(mapping).astype(np.uint64)
-        df["first_treat"] = (
-            df["first_treat"].map({0: 0, 2001: 2**63 + 32, 2002: 2**63 + 48}).astype(np.uint64)
-        )
-        with pytest.raises(ValueError, match="2\\*\\*62"):
-            DMLDiD().fit(df, **FIT_KW, **COV)
-
-    def test_magnitude_bound_int64_above_2_62(self, data):
-        df = data.copy()
-        df["time"] = df["time"].astype(np.int64) - 2000 + 2**62 + 16
-        ft = df["first_treat"].astype(np.int64)
-        df["first_treat"] = np.where(ft > 0, ft - 2000 + 2**62 + 16, 0)
-        with pytest.raises(ValueError, match="2\\*\\*62"):
-            DMLDiD().fit(df, **FIT_KW, **COV)
-
-    def test_composite_bound_labels_plus_anticipation(self, data):
-        # Labels individually admissible; max|label| + anticipation crosses.
-        df = data.copy()
-        shift = 2**62 - 2010  # puts max label just below the bound
-        df["time"] = df["time"].astype(np.int64) + shift
-        ft = df["first_treat"].astype(np.int64)
-        df["first_treat"] = np.where(ft > 0, ft + shift, 0)
-        with pytest.raises(ValueError, match="anticipation"):
-            DMLDiD(anticipation=10**6).fit(df, **FIT_KW, **COV)
-
-    def test_object_column_merge_and_shift_rejected(self):
+    def test_object_column_of_large_integers_rejected(self):
+        # pd.to_numeric would merge 2**60 and 2**60 + 1 next to a float.
         base = make_staggered_dml_data(n_units=40, periods=(1, 2, 3, 4), cohorts=(0, 2, 3))
-        for raw_labels in (
-            [2**60, 2**60 + 1, 0.5, 5],  # pd.to_numeric MERGES the two ints
-            [2**60 + 1, 2**60 + 257, 0.5, 5],  # SHIFTS both, nunique kept
-        ):
-            df = base.copy()
-            time_map = dict(zip([1, 2, 3, 4], raw_labels))
-            ft_map = {0: 0, 2: raw_labels[1], 3: raw_labels[2]}
-            # dtype=object is load-bearing: a plain .map would infer float64
-            # and collapse the >2^53 ints in the FIXTURE, before DMLDiD ever
-            # sees distinct labels.
-            df["time"] = pd.Series([time_map[v] for v in df["time"]], index=df.index, dtype=object)
-            df["first_treat"] = pd.Series(
-                [ft_map[v] for v in df["first_treat"]], index=df.index, dtype=object
-            )
-            with pytest.raises(ValueError, match="not exactly representable|precision"):
-                DMLDiD().fit(df, **FIT_KW, **COV)
+        labels = [2**60, 2**60 + 1, 0.5, 5]
+        df = base.copy()
+        time_map = dict(zip([1, 2, 3, 4], labels))
+        df["time"] = pd.Series([time_map[v] for v in df["time"]], index=df.index, dtype=object)
+        with pytest.raises(ValueError, match=f"'time' holds {2**60};.*IC-11"):
+            DMLDiD().fit(df, **FIT_KW, **COV)
 
     def test_nan_first_treat_rejected_for_nan_not_elementwise(self):
         base = make_staggered_dml_data(n_units=30)
         df = base.copy().astype({"first_treat": float})
         df.loc[df.index[:4], "first_treat"] = np.nan
-        with pytest.raises(ValueError, match="missing values"):
+        with pytest.raises(ValueError, match="'first_treat' has 4 missing.*IC-15"):
             DMLDiD().fit(df, **FIT_KW, **COV)
 
 
@@ -1316,185 +1276,6 @@ class TestReportingWeightingLabel:
         assert "entropy" in s  # OS-drawn fold entropy surfaced for audit
 
 
-class TestDecimalLabelPrecision:
-    def test_decimal_labels_shift_rejected(self):
-        # decimal.Decimal is a registered numbers.Number: the elementwise
-        # exact check covers it, so >2^53 Decimal labels that pd.to_numeric
-        # SHIFTS without merging (cardinality preserved — the fallback lane
-        # cannot see it) raise the targeted precision error.
-        from decimal import Decimal
-
-        base = make_staggered_dml_data(n_units=40, periods=(1, 2, 3, 4), cohorts=(0, 2, 3))
-        df = base.copy()
-        big = 2**53
-        tmap = {1: Decimal(big + 1), 2: Decimal(big + 3), 3: Decimal(big + 5), 4: Decimal(big + 7)}
-        df["time"] = pd.Series([tmap[v] for v in df["time"]], index=df.index, dtype=object)
-        df["first_treat"] = pd.Series(
-            [Decimal(0) if v == 0 else tmap[v] for v in df["first_treat"]],
-            index=df.index,
-            dtype=object,
-        )
-        with pytest.raises(ValueError, match="precision|not exactly representable"):
-            DMLDiD().fit(df, **FIT_KW, **COV)
-
-
-class TestNumericStringPrecision:
-    def test_shifted_decimal_string_cohorts_rejected(self):
-        # "9007199254740992.5" parses lossily under float() (the same loss
-        # as pd.to_numeric), which would silently MERGE it with the
-        # "9007199254740992" cohort; the exact Decimal parse rejects it.
-        base = make_staggered_dml_data(n_units=60, periods=(1, 2), cohorts=(0, 2), seed=1)
-        df = base.copy()
-        big = "9007199254740992"
-        tmap = {1: "9007199254740991", 2: big}
-        df["time"] = pd.Series([tmap[v] for v in df["time"]], index=df.index, dtype=object)
-        units = df.groupby("unit")["first_treat"].first()
-        treated = [u for u, c in units.items() if c > 0]
-        half = set(treated[: len(treated) // 2])
-
-        def label(u):
-            if units[u] == 0:
-                return "0"
-            return big if u in half else big + ".5"
-
-        df["first_treat"] = pd.Series([label(u) for u in df["unit"]], index=df.index, dtype=object)
-        with pytest.raises(ValueError, match="precision|not exactly representable"):
-            DMLDiD().fit(df, **FIT_KW, **COV)
-
-
-class TestConversionCreatedInfinity:
-    """Finite oversized raw labels whose float64 conversion overflows to inf
-    must be REJECTED, never recoded as the +inf never-treated sentinel (the
-    raw-verification guard masks recoded positions, so the recode is the one
-    door around the exact-label certificate)."""
-
-    def _with_oversized_cohort(self, label):
-        base = make_staggered_dml_data(n_units=40, periods=(1, 2, 3), cohorts=(0, 2), seed=3)
-        df = base.copy()
-        units = df.groupby("unit")["first_treat"].first()
-        victims = [u for u, c in units.items() if c == 0][:3]
-        df["first_treat"] = df["first_treat"].astype(object)
-        df.loc[df["unit"].isin(victims), "first_treat"] = label
-        return df
-
-    def test_oversized_decimal_first_treat_rejected(self):
-        from decimal import Decimal
-
-        df = self._with_oversized_cohort(Decimal("1e400"))
-        with pytest.raises(ValueError, match="overflows float64|2\\*\\*62"):
-            DMLDiD().fit(df, **FIT_KW, **COV)
-
-    def test_oversized_numeric_string_first_treat_rejected(self):
-        # Newer pandas parses "1e400" to inf (rejected by the
-        # conversion-created-infinity guard); the py3.9-floor pandas'
-        # to_numeric raises its own "Unable to parse" instead, wrapped in
-        # the targeted numeric-castable error. Both lanes reject loudly.
-        df = self._with_oversized_cohort("1e400")
-        with pytest.raises(ValueError, match="overflows float64|2\\*\\*62|numeric-castable"):
-            DMLDiD().fit(df, **FIT_KW, **COV)
-
-    def test_oversized_decimal_time_rejected(self):
-        from decimal import Decimal
-
-        base = make_staggered_dml_data(n_units=40, periods=(1, 2, 3), cohorts=(0, 2), seed=3)
-        df = base.copy()
-        df["time"] = df["time"].astype(object)
-        df.loc[df["time"] == 3, "time"] = Decimal("1e400")
-        with pytest.raises(ValueError, match="overflows float64|2\\*\\*62"):
-            DMLDiD().fit(df, **FIT_KW, **COV)
-
-    def test_genuine_decimal_infinity_still_recodes(self):
-        # A raw label that IS +inf (Decimal("Infinity") here, np.inf covered
-        # in TestInputValidation) keeps the CS-parity recode-with-warning.
-        from decimal import Decimal
-
-        df = self._with_oversized_cohort(Decimal("Infinity"))
-        with pytest.warns(UserWarning, match="first_treat=inf"):
-            res = DMLDiD(seed=0).fit(df, **FIT_KW, **COV)
-        assert np.isfinite(res.att)
-
-    def test_negative_oversized_decimal_first_treat_rejected(self):
-        from decimal import Decimal
-
-        df = self._with_oversized_cohort(Decimal("-1e400"))
-        with pytest.raises(ValueError, match="overflows float64|2\\*\\*62"):
-            DMLDiD().fit(df, **FIT_KW, **COV)
-
-
-class TestFloatLaneAnticipationExactness:
-    """Float-lane labels must support EXACT +/- anticipation arithmetic:
-    labels that are multiples of 512 near 2**62 pass the magnitude and
-    round-trip certificates, yet max(t, base) + anticipation can round ONTO
-    a later cohort and silently flip its not-yet-treated eligibility."""
-
-    def _mixed_label_frame(self):
-        # Reviewer's construction: t = 2**62 - 2048, later cohort at
-        # 2**62 - 1536, anticipation 257 -> exact threshold is 255 below the
-        # cohort but float64 rounds it onto the cohort exactly. A fractional
-        # early period forces the float64 lane.
-        rng = np.random.default_rng(5)
-        t_lo, t_mid, t_hi = 0.5, float(2**62 - 2048), float(2**62 - 1536)
-        rows = []
-        for u in range(45):
-            if u < 12:
-                ft = t_mid  # cohort treated at t_mid
-            elif u < 24:
-                ft = t_hi  # later cohort: the eligibility-flip victim
-            else:
-                ft = 0.0
-            for tt in (t_lo, t_mid, t_hi):
-                rows.append((u, tt, ft, rng.normal(), rng.normal()))
-        return pd.DataFrame(rows, columns=["unit", "time", "first_treat", "y", "x1"])
-
-    def test_inexact_anticipation_rejected(self):
-        df = self._mixed_label_frame()
-        with pytest.raises(ValueError, match="exact anticipation arithmetic"):
-            DMLDiD(anticipation=257, control_group="not_yet_treated", seed=0).fit(
-                df,
-                outcome="y",
-                unit="unit",
-                time="time",
-                first_treat="first_treat",
-                covariates=["x1"],
-            )
-
-    def test_exact_float_lane_still_fits(self, data):
-        # Half-integer labels with small anticipation are exact in float64
-        # and must keep fitting on the float lane.
-        df = data.copy()
-        df["time"] = df["time"].astype(float) + 0.5
-        df["first_treat"] = df["first_treat"].astype(float)
-        df.loc[df["first_treat"] > 0, "first_treat"] += 0.5
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            res = DMLDiD(anticipation=1, seed=0).fit(df, **FIT_KW, **COV)
-        assert np.isfinite(res.att)
-        # Distinct horizons stay distinct on the exact float lane: the
-        # half-integer t - g differences are exact, so the event-study
-        # carries one row per horizon (no silent merge).
-        es = res.aggregate("event_study")
-        es_times = list(es.to_dataframe()["event_time"])
-        assert len(es_times) == len(set(es_times))
-        assert len(es_times) > 1
-
-    def test_anticipation_zero_mixed_magnitudes_rejected(self):
-        # Even at anticipation=0 the mixed-magnitude frame is rejected by the
-        # event-time subtraction certificate: with g = 2**62 - 2048, the
-        # periods 0.5 / 2**62-2048 / 2**62-1536 produce t - g values that
-        # ROUND (0.5 - g collapses onto -g), silently merging distinct
-        # event-study horizons in the analytical and bootstrap aggregations.
-        df = self._mixed_label_frame()
-        with pytest.raises(ValueError, match="event-time arithmetic"):
-            DMLDiD(seed=0, n_folds=2).fit(
-                df,
-                outcome="y",
-                unit="unit",
-                time="time",
-                first_treat="first_treat",
-                covariates=["x1"],
-            )
-
-
 class TestNativeLearnerTrustBoundary:
     """The trusted-repr / verbatim-error path admits EXACT native learner
     types only: a user-defined subclass carries arbitrary code and must take
@@ -1943,15 +1724,11 @@ class TestRCSInputValidation:
         with pytest.raises(ValueError, match="CallawaySantAnna"):
             DMLDiD(panel=False).fit(rcs_data, **FIT_KW, covariates=None)
 
-    def test_label_pipeline_witness_string_labels(self, rcs_data):
-        # The label pipeline is mode-independent — one witness on RCS.
+    def test_string_labels_rejected(self, rcs_data):
         df = rcs_data.copy()
         df["time"] = df["time"].astype(str)
-        df["first_treat"] = df["first_treat"].astype(str)
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            res = DMLDiD(panel=False, seed=0).fit(df, **FIT_KW, **COV)
-        assert np.isfinite(res.att)
+        with pytest.raises(TypeError, match="label column 'time'.*IC-13"):
+            DMLDiD(panel=False, seed=0).fit(df, **FIT_KW, **COV)
 
 
 class TestRCSEstimation:
@@ -2183,10 +1960,9 @@ class TestRCSAggWeights:
         np.testing.assert_allclose(rcs_fitted.att, num / den, rtol=1e-12)
 
     def test_large_int64_cohort_labels_aggregate_and_replay(self):
-        # >2**53 int64 cohort labels: the float-key hazard that motivated
-        # leaving agg_cohort_masses unset stays off the shipped path —
-        # aggregation and bootstrap replay run end-to-end.
-        big = 2**60
+        # Cohort labels just below the 2**53 bound (IC-11): aggregation and
+        # bootstrap replay run end-to-end.
+        big = 2**53 - 4
         df = make_rcs_dml_data(n_rows=1200, seed=19)
         tmap = {1: big + 1, 2: big + 2, 3: big + 3}
         df["time"] = df["time"].map(tmap)

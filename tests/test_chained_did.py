@@ -560,7 +560,7 @@ def test_zero_never_treated_marker_is_refused_with_negative_time_labels():
     # Times -3..0: a 0 in first_treat could be an adoption date, so it is refused.
     shifted = rotating_panel().assign(t=lambda d: d.t - 3, g=lambda d: d.g.astype(float) - 3)
     shifted.loc[shifted.g == -3, "g"] = 0.0
-    with pytest.raises(ValueError, match=r"\+inf"):
+    with pytest.raises(ValueError, match="never treated or treated at period 0.*IC-15"):
         fit(shifted)
 
 
@@ -745,5 +745,5 @@ def test_non_numeric_outcome_is_a_type_error():
 @pytest.mark.parametrize("column", ["t", "g"])
 def test_fractional_dates_are_refused(column):
     data = rotating_panel().assign(t=lambda d: d.t / 10, g=lambda d: d.g / 10)
-    with pytest.raises(ValueError, match=f"'{column}' must hold integer-valued dates"):
+    with pytest.raises(ValueError, match=f"'{column}' holds .* must be whole numbers"):
         fit(data if column == "t" else data.assign(t=rotating_panel().t))

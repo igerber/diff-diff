@@ -16,14 +16,14 @@ estimator computes, including numerical conventions, is in
 feature (covariates, weights, survey designs, clustering) is supported is decided by the
 API reference and `docs/methodology/REGISTRY.md`, not here.
 
-**Status.** "Holds" means main meets the clause. IC-01 to IC-03, IC-09 and IC-10 are
-enforced by one shared entry check, `diff_diff/_input_boundary.py`, which the `fit` of every exported
-estimator that takes an outcome column calls before it reads the data;
+**Status.** "Holds" means main meets the clause. IC-01 to IC-03, IC-09 to IC-15 and IC-19
+are enforced by one shared entry check, `diff_diff/_input_boundary.py`, which the `fit`
+of every exported estimator that takes an outcome column calls before it reads the data;
 `tests/test_input_contract.py` runs each clause over all of those estimators, and a new
 estimator is enrolled automatically. IC-07 and IC-08 held for the 9 estimators probed
-when they were written. "Planned" means this is the target and main does not meet it
-everywhere yet; the open work is a `TODO.md` row that cites the clause. Planned clauses
-are added to the same shared check, not to guards in each estimator.
+when they were written. A clause whose work is open says "Planned" and has a `TODO.md`
+row that cites it; new clauses are added to the same shared check, not to guards in each
+estimator.
 
 Clause IDs are permanent: a retired clause keeps its ID, and IDs are never reused. A
 clause changes only by editing this page in the PR that changes the behavior.
@@ -39,18 +39,19 @@ clause changes only by editing this page in the PR that changes the behavior.
 | IC-07 | Unit identifiers are labels only: for a unit column of a single type (integers of any width, floats or strings), results do not depend on their values, dtype or ordering; on the panel paths that take one row per unit and period, a categorical unit column's unused categories are dropped on entry. A column that mixes types, such as integers and strings in one `object` column, is not covered. This holds when identifiers are compared in the unit column's own dtype; an argument that names units in a different dtype is not covered. Seeded resampling draws from the same distribution after relabelling, not the same draws. | Holds |
 | IC-08 | Row order is irrelevant (same note on seeded resampling). | Holds |
 | IC-09 | Duplicate unit-time rows are refused where the fit's method needs one row per unit and calendar period: a (unit, time) pair on more than one row raises `ValueError`, whether the rows are exact copies or differ. Every row with both keys present is checked, except the units `SyntheticControl` leaves out (neither the treated unit nor a donor); a missing outcome does not exempt a duplicate, and rows an estimator drops later (an earlier cohort in `HeterogeneousAdoptionDiD`, a zero-dose treated unit in `ContinuousDiD`) are checked too. Labels are compared as given: string labels that only collide after an estimator converts them are IC-13's concern. Not covered: fits that take a 0/1 post indicator (`ChangesInChanges`, `DifferenceInDifferences`, static `TwoWayFixedEffects`, the 2x2x2 `TripleDifference`), row-level regressions where several rows per unit and period are legitimate (event-study `TwoWayFixedEffects`), estimators that aggregate several rows per cell (`ChaisemartinDHaultfoeuille`), repeated cross-section modes (`panel=False`), and, until their support for repeated cross-sections with a group-level unit is decided (`TODO.md`), `ImputationDiD`, `SunAbraham`, `TwoStageDiD` and `WooldridgeDiD`. | Holds |
-| IC-10 | Integer labels of any width, and `float64` columns holding integers, are accepted. On fit paths that do arithmetic on time or cohort labels, an integer column of any width (signed or unsigned, numpy, nullable or Arrow, in either byte order) is converted to `int64` at entry, or to nullable `Int64` when it holds a missing value; values never change, and results are those of the same data with `int64` labels. `float64` labels are passed on as they are. A `uint64` value above the `int64` range is passed on unconverted (IC-11), as are dates (IC-12) and strings (IC-13); whether a missing cohort is accepted is IC-15's question. | Holds |
-| IC-11 | Time labels and treated-cohort labels above `2**53` in magnitude, or spanning more than `2**53` together, are refused. The never-treated markers of IC-15 are set aside before this check. The magnitude bound holds until labels are mapped at entry (the `TODO.md` row for IC-11 to IC-15); a span above `2**53` stays refused. | Planned |
-| IC-12 | `datetime64` and `Period` time columns are refused until they are mapped to a period index at a declared frequency (same `TODO.md` row); from then on they are supported. | Planned |
-| IC-13 | String time labels are refused. | Planned |
-| IC-14 | Labels are points on a time axis: event-time horizons and `anticipation` are differences between labels. Unevenly spaced periods give a warning. What an estimator does with a missing period is methodology (REGISTRY.md). | Planned |
-| IC-15 | Never-treated units are marked `0` or `+inf` in the cohort column; a missing cohort value is refused. `0` always means never-treated. A cohort of `0` is refused when the time axis has labels below `0`. Finite cohort labels below `0` are refused until time and cohort labels are mapped at entry (the `TODO.md` row for IC-11 to IC-15); from then on they are supported. The design stage (`diagnose_design`, `DesignLock`) already refuses missing, `-inf` and negative codes in a numeric cohort column. | Planned |
+| IC-10 | Integer labels of any width, and floating-point columns holding integers, are accepted. On fit paths that do arithmetic on time or cohort labels, an integer column of any width (signed or unsigned, numpy, nullable, Arrow or Sparse, in either byte order) is converted to `int64` at entry, or to nullable `Int64` when it holds a missing value, and a floating-point column that is not native `float64` (`float16`, `float32`, big-endian, `longdouble`, nullable, Arrow or Sparse) to `float64`. Values never change, and results are those of the same data with `int64` or `float64` labels. Native `float64` labels are passed on as they are. Which values a label may take is in IC-11 to IC-15 and IC-19. | Holds |
+| IC-11 | Time labels and treated-cohort labels at or above `2**53` in magnitude, or spanning `2**53` or more together, are refused. The never-treated markers of IC-15 are set aside before this check. | Holds |
+| IC-12 | Dates are refused as labels: `datetime64`, `Period` and `timedelta` columns, also as Arrow columns or Python objects. Number the periods first (the year, or `4 * year + quarter`). The exception is the date selectors described below the table. | Holds |
+| IC-13 | Every other non-numeric label column is refused: strings (digit strings are not converted), categoricals, booleans, complex numbers and `Decimal`. An `object` column whose non-missing values are all plain integers or floats is read as a numeric column. | Holds |
+| IC-14 | Labels are points on a time axis: event-time horizons and `anticipation` are differences between labels. Unevenly spaced periods give a warning. `BaconDecomposition`, which has neither, does not warn, and `LPDiD` refuses periods that are not one apart. What an estimator does with a missing period is methodology (REGISTRY.md). | Holds |
+| IC-15 | Never-treated units are marked `0` or `+inf` in the cohort column, with the same results (mixing the two in a column that also names the clusters or sampling units is not covered); a missing or `-inf` cohort value is refused. `0` always means never-treated. A cohort of `0` is refused when the time axis has labels below `0`, where it could also be an adoption date: mark never-treated units `+inf` there. Finite cohort labels below `0` are accepted by `BaconDecomposition`, `ChainedDiD`, `ImputationDiD`, `SpilloverDiD`, `StackedDiD` and `TwoStageDiD`, and refused by the other estimators and by the design stage (`diagnose_design`, `DesignLock`); adding a constant to the time labels and the treatment dates removes them. `HeterogeneousAdoptionDiD`, which does no arithmetic on its cohort column, takes only `0` as the never-treated marker. | Holds |
 | IC-16 | Objects built by hand, mutated after `fit`, produced by subclasses that override internals, or unpickled from another version are out of contract, except the pickle migrations `docs/migration-4.0.md` documents. | n/a |
 | IC-17 | Estimator classes, or subclasses of them, that use a custom metaclass are out of contract with `FitLedger`. In a process that defines one, opening the first ledger and closing the last one, in any thread and for any estimator, carry no guarantee: they scan every estimator class and read, or for a wrapped class assign, its `fit`, and a metaclass `__setattr__` that waits on another thread (for example on a lock that thread holds while it opens a ledger) can deadlock both. The same holds for an audit hook (`sys.addaudithook`) that opens a ledger, waits on another thread that does, or refuses `sys.monitoring.register_callback`, `sys._getframe` or `sys._current_frames`: the ledger can raise those events while holding its locks. | n/a |
 | IC-18 | An object whose value changes from one read or conversion to the next (for example a `__float__`, `__array__`, `__iter__` or `__repr__` that counts its calls, anywhere inside a setting, an argument or the data) is out of contract with `FitLedger`. The ledger reads settings and arguments before `fit` does, so such a fit can see a different value than it would without a ledger. For `LinearRegression`, the ledger does not read objects of types that Python, NumPy and pandas do not define, which avoids the common cases; that is a precaution, not a guarantee. | n/a |
+| IC-19 | Time labels are present and finite on every row, and time labels and treated-cohort labels are whole numbers. Half periods and other fractional steps are refused: differences between fractional labels do not give exact horizons in floating point. Renumber them (`0.5` steps as `1, 2, 3, ...`). | Holds |
 
-IC-10 to IC-14 apply to fit paths that do arithmetic on time or cohort labels (`t - g`,
-event-time horizons, an `anticipation` window). A path that only sorts labels and matches
+IC-10 to IC-15 and IC-19 apply to fit paths that do arithmetic on time or cohort labels
+(`t - g`, event-time horizons, an `anticipation` window). A path that only sorts labels and matches
 them against periods the caller names, such as the event-study mode of
 `TwoWayFixedEffects`, keeps its existing support for integer, date and string labels.
 A temporal time column on such a path is guaranteed when it is a native `datetime64`
@@ -68,8 +69,14 @@ installed pandas; numpy selectors in other units (a unit multiplier such as `2h`
 unit finer than a nanosecond); and dependency combinations pandas itself does not
 handle (see `docs/dev-status.md`).
 
-`LWDiD` documents its own cohort and time-label convention in REGISTRY.md; IC-12 and
-IC-15 do not apply to it.
+`LWDiD` documents its own cohort and time-label convention in REGISTRY.md (dates, ordered
+categoricals, and a missing cohort as a never-treated marker); IC-12, IC-13 and IC-15 do
+not apply to it. Its label columns of a numeric dtype follow IC-11, IC-14 and IC-19; it checks
+`object` columns itself.
+
+`DurationDiD` reads its time column as the clock of a spell and checks it itself
+(REGISTRY.md): an equally spaced numeric grid of any step, fractional steps and integers
+above `2**53` included. IC-11 to IC-14 and IC-19 do not apply to it.
 
 `ChainedDiD` reads a missing outcome as an unobserved unit-date: its method is built
 for panels in which units are observed at different subsets of dates (REGISTRY.md,

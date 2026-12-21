@@ -13,6 +13,7 @@ Friosavila (2021). jwdid: Stata module. SSC s459114.
 
 from __future__ import annotations
 
+import uuid
 import warnings
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -324,26 +325,6 @@ def _resolve_survey_for_wooldridge(survey_design, sample, cluster_ids, cluster_n
     return resolved, survey_weights, survey_weight_type, survey_metadata, df_inf
 
 
-def _warn_and_fill_nan_cohort(df: pd.DataFrame, cohort: str, stacklevel: int) -> pd.DataFrame:
-    """Fill NaN cohort with 0 (never-treated) and warn with the row count.
-
-    Used by both `_filter_sample` (pre-fit) and `WooldridgeDiD.fit()` so the
-    silent recategorization is surfaced on whichever entry path the caller
-    hits first. See REGISTRY.md §WooldridgeDiD (axis-E silent coercion).
-    """
-    n_nan_cohort = int(df[cohort].isna().sum())
-    if n_nan_cohort > 0:
-        warnings.warn(
-            f"{n_nan_cohort} row(s) have NaN cohort values; filling with 0 "
-            f"and treating the corresponding units as never-treated. Pass "
-            f"an explicit never-treated marker (0) if this is not intended.",
-            UserWarning,
-            stacklevel=stacklevel,
-        )
-    df[cohort] = df[cohort].fillna(0)
-    return df
-
-
 def _suggest_nonlinear_method(outcome_values) -> Optional[str]:
     """Outcome-fit hint for ``WooldridgeDiD(method="ols")``.
 
@@ -399,7 +380,6 @@ def _filter_sample(
     (see _build_interaction_matrix).
     """
     df = data.copy()
-    df = _warn_and_fill_nan_cohort(df, cohort, stacklevel=3)
 
     treated_mask = df[cohort] > 0
 
@@ -1152,7 +1132,7 @@ class WooldridgeDiD(BaseEstimator):
         outcome : outcome column name
         unit : unit identifier column
         time : time period column
-        first_treat : first treatment period column (0 or NaN = never treated)
+        first_treat : first treatment period column (0 or inf = never treated)
         exovar : time-invariant covariates added without interaction/demeaning
         xtvar : time-varying covariates (demeaned within cohort×period cells
                 when ``demean_covariates=True``)
@@ -1163,9 +1143,6 @@ class WooldridgeDiD(BaseEstimator):
             Linearization (TSL).  Replicate-weight designs raise
             ``NotImplementedError``.
         """
-        # Body-local name; the public parameter is first_treat.
-        cohort = first_treat
-
         # Fit-time re-check: __init__ and set_params validate eagerly, so
         # this only catches DIRECT attribute mutation (est.anticipation = ...)
         # — an out-of-domain value silently changes the ESTIMAND. The
@@ -1188,7 +1165,11 @@ class WooldridgeDiD(BaseEstimator):
         )
 
         df = data.copy()
-        df = _warn_and_fill_nan_cohort(df, cohort, stacklevel=2)
+        # +inf marks never-treated units too (IC-15); everything below reads 0. In a
+        # column of its own, since the caller's may also name the clusters or PSUs;
+        # the random name can neither replace a caller's column nor stand in for one.
+        cohort = f"_cohort_{uuid.uuid4().hex}"
+        df[cohort] = df[first_treat].replace(np.inf, 0)
 
         # 0a. Validate cohort is time-invariant within unit
         cohort_per_unit = df.groupby(unit)[cohort].nunique()
@@ -1196,7 +1177,7 @@ class WooldridgeDiD(BaseEstimator):
         if len(bad_units) > 0:
             example = bad_units.index[0]
             raise ValueError(
-                f"Cohort column '{cohort}' is not time-invariant within unit. "
+                f"Cohort column '{first_treat}' is not time-invariant within unit. "
                 f"Unit {example!r} has {int(bad_units.iloc[0])} distinct cohort "
                 f"values. The cohort column must be constant within each unit."
             )
@@ -2225,6 +2206,10 @@ class WooldridgeDiD(BaseEstimator):
                 # Paper W2025 Eq. 8.1: ``dg_i · t`` for each treated cohort.
                 # Never-treated cohort uses no trend (acts as control trend).
                 cohort_vals = sample[cohort].values
+                # Measured from the cohort's own first period: the unit effects
+                # absorb the constant, and a distant origin (raw labels of about
+                # 2e7, such as dates written 20240101, or an early period only
+                # controls have) would make the columns numerically collinear.
                 time_vals = sample[time].values.astype(float)
                 # All-eventually-treated normalization: when there is no
                 # never-treated baseline cohort (g=0 not in sample), the
@@ -2249,7 +2234,8 @@ class WooldridgeDiD(BaseEstimator):
                 trend_groups = groups if has_never_treated else groups[:-1]
                 trend_cols: List[np.ndarray] = []
                 for g in trend_groups:
-                    trend_col = (cohort_vals == g).astype(float) * time_vals
+                    own = cohort_vals == g
+                    trend_col = np.where(own, time_vals - time_vals[own].min(), 0.0)
                     trend_cols.append(trend_col.reshape(-1, 1))
                     cohort_trend_col_names.append(f"trend_g{g}")
                 if trend_cols:

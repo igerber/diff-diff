@@ -48,6 +48,7 @@ materialize their event-study (+ group) surfaces at fit - FAIL-SOFT - so
 injection).
 """
 
+import contextlib
 import copy
 import dataclasses
 import inspect
@@ -60,7 +61,7 @@ import pandas as pd
 import pytest
 from legacy_surface import boot_oracles, load_oracles, oracle_value
 
-from diff_diff import CallawaySantAnna, TripleDifference
+from diff_diff import CallawaySantAnna, TripleDifference, _input_boundary
 from diff_diff.aggregation import AGGREGATION_SCHEMA, AggregationResult
 from diff_diff.results_base import EventStudyResults, build_event_study_surface
 from diff_diff.utils import safe_inference
@@ -3226,8 +3227,25 @@ class TestEfficientBootstrapReplayDesigns:
         assert not np.allclose(np.asarray(es.se)[non_ref], np.asarray(rade.se)[non_ref])
 
 
+@contextlib.contextmanager
+def _fit_as_before_the_label_checks():
+    """Let ``fit()`` take fractional labels, as releases before input contract IC-19 did."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(_input_boundary, "check_inputs", lambda data, **kwargs: data)
+        yield
+
+
+def test_efficient_did_refuses_fractional_labels():
+    with pytest.raises(ValueError, match="EfficientDiD: .*whole numbers.*IC-19"):
+        _fit_efficient(_efficient_fractional_panel())
+
+
+@pytest.mark.usefixtures("_earlier_release")
 class TestEfficientFractionalPeriods:
     """Decision-10 pins: int(t - g) truncation-bucketing on fractional panels.
+
+    ``fit()`` refuses these panels now (IC-19), but ``aggregate()`` still recomputes
+    on a result saved by an earlier release, so the fits here skip the entry check.
 
     The container's key set is int-bucketed by the ANALYTICAL aggregator and
     the bootstrap prep keys the same buckets, so the discriminating surfaces
@@ -3235,6 +3253,11 @@ class TestEfficientFractionalPeriods:
     pre-fix NO raw key intersected the analytical buckets and the rows kept
     analytical inference.
     """
+
+    @pytest.fixture
+    def _earlier_release(self):
+        with _fit_as_before_the_label_checks():
+            yield
 
     def test_replay_keys_are_analytical_buckets_and_warns(self):
         d = _efficient_fractional_panel()
@@ -3397,17 +3420,6 @@ class TestEfficientFractionalPeriods:
         non_ref = df[~df["is_reference"]]
         assert np.all(np.isfinite(non_ref["se"].to_numpy(dtype=float)))
         _assert_bootstrap_p_values_in_unit_interval(es)
-
-    def test_hausman_pretest_fractional_warns(self):
-        d = _efficient_fractional_panel()
-        from diff_diff import EfficientDiD
-
-        est = EfficientDiD()
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            est.fit(d, **EFFICIENT_KW)
-        with pytest.warns(UserWarning, match="Hausman pre-test horizons are bucketed"):
-            est.hausman_pretest(d, **EFFICIENT_KW)
 
 
 class TestEfficientInternalCallers:

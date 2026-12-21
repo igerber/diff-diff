@@ -1074,8 +1074,8 @@ class TestPlotEventStudyRawDCDHUndefinedInference:
 
 class TestPlotEventStudyFittedUndefinedRow:
     """End to end on a fitted model: SunAbraham with ``vcov_type="hc2_bm"``.
-    Calendar period 3.5 is observed only for the one-unit cohort adopting at
-    3.5 and for the never-treated units, so only that unit identifies event
+    Calendar period 7 is observed only for the one-unit cohort adopting at
+    7 and for the never-treated units, so only that unit identifies event
     time 0: the fit stores a finite SE and NaN inference there."""
 
     @staticmethod
@@ -1083,11 +1083,11 @@ class TestPlotEventStudyFittedUndefinedRow:
         from diff_diff import SunAbraham
 
         rows, unit = [], 0
-        for g, n, has_half_period in ((2.5, 10, False), (3.5, 1, True), (np.inf, 12, True)):
+        for g, n, has_odd_period in ((5, 10, False), (7, 1, True), (np.inf, 12, True)):
             for _ in range(n):
-                for t in [0, 1, 2, 3, 4, 5, 6, 7] + ([3.5] if has_half_period else []):
+                for t in [0, 2, 4, 6, 8, 10, 12, 14] + ([7] if has_odd_period else []):
                     effect = 2.0 if (np.isfinite(g) and t >= g) else 0.0
-                    y = 0.3 * t + (unit % 4) + effect + 0.2 * ((unit * 5 + int(t * 2) * 3) % 7)
+                    y = 0.15 * t + (unit % 4) + effect + 0.2 * ((unit * 5 + t * 3) % 7)
                     rows.append((unit, t, g, y))
                 unit += 1
         data = pd.DataFrame(rows, columns=["unit", "period", "first_treat", "outcome"])
@@ -1110,7 +1110,7 @@ class TestPlotEventStudyFittedUndefinedRow:
         ax = plot_event_study(results, show=False, **kwargs)
         drawn = _plotted_intervals(ax)
         assert float(horizons.index(0.0)) not in drawn
-        for h in (-1.5, 0.5):
+        for h in (-3.0, 1.0):
             assert np.isfinite(surface[h]["conf_int"][0])
             assert float(horizons.index(h)) in drawn
         plt.close()
