@@ -133,19 +133,25 @@ fn start(threads: Option<usize>, spawn: Spawn) -> Result<ThreadPool, ThreadPoolB
     built
 }
 
-/// The thread count rayon chooses for a new pool: `RAYON_NUM_THREADS`, else
-/// the older `RAYON_RS_NUM_CPUS`, when positive, else the available
-/// parallelism.
+/// The thread count rayon chooses for a new pool, by its own rules
+/// (rayon-core's `get_num_threads`): `RAYON_NUM_THREADS` when it is a number
+/// (0 meaning the available parallelism), else a positive `RAYON_RS_NUM_CPUS`,
+/// else the available parallelism.
 fn rayon_threads() -> usize {
-    ["RAYON_NUM_THREADS", "RAYON_RS_NUM_CPUS"]
-        .iter()
-        .find_map(|name| {
-            std::env::var(name)
-                .ok()
-                .and_then(|value| value.parse::<usize>().ok())
-                .filter(|&threads| threads > 0)
-        })
-        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
+    threads_from(|name| std::env::var(name).ok())
+}
+
+fn threads_from(var: impl Fn(&str) -> Option<String>) -> usize {
+    let available = || std::thread::available_parallelism().map_or(1, |n| n.get());
+    let number = |name: &str| var(name).and_then(|value| value.parse::<usize>().ok());
+    match number("RAYON_NUM_THREADS") {
+        Some(0) => available(),
+        Some(threads) => threads,
+        None => match number("RAYON_RS_NUM_CPUS") {
+            Some(threads) if threads > 0 => threads,
+            _ => available(),
+        },
+    }
 }
 
 /// A pool of `threads` threads, or fewer if the system will not start that
@@ -230,6 +236,23 @@ mod tests {
             1 | 2 => Err(io::Error::new(io::ErrorKind::WouldBlock, "thread limit")),
             _ => spawn_thread(thread),
         }
+    }
+
+    #[test]
+    fn the_thread_count_follows_rayon() {
+        let available = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let count = |primary: Option<&str>, older: Option<&str>| {
+            threads_from(|name| match name {
+                "RAYON_NUM_THREADS" => primary.map(String::from),
+                _ => older.map(String::from),
+            })
+        };
+        assert_eq!(count(Some("3"), Some("2")), 3);
+        assert_eq!(count(Some("0"), Some("2")), available);
+        assert_eq!(count(Some("x"), Some("2")), 2);
+        assert_eq!(count(None, Some("2")), 2);
+        assert_eq!(count(None, Some("0")), available);
+        assert_eq!(count(None, None), available);
     }
 
     #[test]
