@@ -1,8 +1,8 @@
 # Development Status & Monitoring
 
-Current-state notes, monitoring, and platform quirks — not a backlog. Shippable work
-lives in [TODO.md](../TODO.md); blocked / parked work and decisions on the record in
-[DEFERRED.md](../DEFERRED.md). This file is repo-internal (excluded from the RTD build).
+Current-state notes, monitoring, and platform quirks — not a backlog. New backlog items
+are GitHub issues labeled `backlog`; the remaining rows are in [TODO.md](../TODO.md), and
+blocked / parked work and decisions on the record in [DEFERRED.md](../DEFERRED.md). This file is repo-internal (excluded from the RTD build).
 
 ## Large Module Files
 

@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Read the backlog that lives in GitHub issues.
+"""Read the backlog: open GitHub issues labeled ``backlog``, and the rows left in ``TODO.md`` and
+``DEFERRED.md``. New items become issues; the files only shrink.
+
+``check`` fails when a change adds a line to ``TODO.md`` or ``DEFERRED.md``. The only exception
+is a new row of the Decision record. CI runs it on every pull request (``lint.yml``). ``list`` prints rows and issues
+together, to look for a duplicate or choose what is next.
 
 ``snapshot`` writes the list of open backlog issues to files, so that the AI reviewer can tell
 whether an item is tracked. CI runs it before the review (``ai_pr_review.yml``, from the PR's base
@@ -19,7 +24,7 @@ When anything goes wrong the block says ``UNAVAILABLE`` with the reason and the 
 review still runs, and its prompt says how to treat a missing list. A partial list is never written
 as if it were complete.
 
-Standard library only. All ``gh`` calls are argv lists with a time limit.
+Standard library only. All ``gh`` and ``git`` calls are argv lists with a time limit.
 """
 
 from __future__ import annotations
@@ -48,6 +53,16 @@ _REPO = re.compile(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
 _CLOSE_TAG = re.compile(r"</\s*backlog-issues\s*>", re.IGNORECASE)
 
 Issue = Dict[str, Any]
+
+TRACKING_FILES = ("TODO.md", "DEFERRED.md")
+# Rows of this table may still be added: decisions stay in DEFERRED.md.
+DECISION_HEADER = "| Decision | Location | Verified |"
+# Below this exact line, DEFERRED.md still takes new lines.
+DECISION_HEADING = "## Decision record — won't-fix / waived"
+NO_NEW_ROWS = (
+    'file a backlog issue instead (CONTRIBUTING.md, "Backlog issues") and remove the row; '
+    "a row that needs rewording moves to an issue as well"
+)
 
 
 class SnapshotError(Exception):
@@ -256,6 +271,268 @@ def cmd_snapshot(args: argparse.Namespace) -> int:
     return 0
 
 
+# --------------------------------------------------------------------------- #
+# Tracking files
+# --------------------------------------------------------------------------- #
+
+
+class TableError(ValueError):
+    """A pipe-shaped block that GitHub would not show as a table."""
+
+
+def split_cells(row: str) -> List[str]:
+    r"""Split on pipes preceded by an even run of backslashes.
+
+    ``\|`` is a literal pipe, ``\\|`` a literal backslash and then a separator.
+    """
+    found: List[str] = []
+    current: List[str] = []
+    run = 0
+    for char in row:
+        if char == "\\":
+            run += 1
+            current.append(char)
+            continue
+        if char == "|" and run % 2 == 0:
+            found.append("".join(current))
+            current = []
+        else:
+            current.append(char)
+        run = 0
+    found.append("".join(current))
+    return found
+
+
+def cells(row: str) -> List[str]:
+    """The cell texts of a table row."""
+    parts = split_cells(row.strip())
+    if parts and parts[0] == "":
+        parts = parts[1:]
+    if parts and parts[-1] == "":
+        parts = parts[:-1]
+    return [part.strip() for part in parts]
+
+
+def normalize(row: str) -> str:
+    """One space around each cell, so that spacing alone never makes a row different."""
+    return "| " + " | ".join(cells(row)) + " |"
+
+
+_DIVIDER_CELL = re.compile(r"^:?-+:?$")
+
+
+def is_divider(row: str) -> bool:
+    """A table's second line: every cell is ``:?-+:?``."""
+    if not row or "-" not in row:
+        return False
+    found = cells(row)
+    return bool(found) and all(_DIVIDER_CELL.match(cell) for cell in found)
+
+
+Table = Tuple[int, str, List[Tuple[int, str]]]
+
+
+def tables(text: str) -> Iterable[Table]:
+    """``(header line, header, [(line, row)])`` for every table, rows normalized.
+
+    A table is a run of lines starting with ``|``, or of lines holding a pipe whose second line is
+    a divider (GitHub shows both). A pipe-shaped block that would not show as a table raises
+    ``TableError``, so that no row escapes the checks.
+    """
+    lines = text.split("\n")
+    block: List[Tuple[int, str]] = []
+    for number, line in enumerate(lines + [""], 1):
+        stripped = line.strip()
+        follows_divider = number < len(lines) and is_divider(lines[number])
+        if stripped.startswith("|") or ("|" in stripped and (block or follows_divider)):
+            block.append((number, stripped))
+            continue
+        if block:
+            yield from _table(block)
+            block = []
+
+
+def _table(block: List[Tuple[int, str]]) -> Iterable[Table]:
+    header_line, header = block[0]
+    if not header.startswith("|") and not (len(block) >= 2 and is_divider(block[1][1])):
+        return
+    if len(block) < 2 or not is_divider(block[1][1]):
+        raise TableError(
+            f"line {header_line}: pipe-shaped block has no divider on its second line - not a "
+            f"rendering table, rows would escape the guard: {header[:80]!r}"
+        )
+    if len(cells(block[1][1])) != len(cells(header)):
+        raise TableError(
+            f"line {header_line + 1}: table divider has {len(cells(block[1][1]))} cells but the "
+            f"header has {len(cells(header))} - GFM will not render this as a table: "
+            f"{header[:80]!r}"
+        )
+    rows = [(number, normalize(line)) for number, line in block[1:] if not is_divider(line)]
+    yield header_line, normalize(header), rows
+
+
+def backlog_rows(text: str) -> List[Tuple[int, str]]:
+    """The rows that stand for open work: every table but the decision record."""
+    return [row for _, header, rows in tables(text) if header != DECISION_HEADER for row in rows]
+
+
+def git(*args: str) -> str:
+    done = subprocess.run(["git", *args], capture_output=True, text=True, timeout=CALL_TIMEOUT_S)
+    if done.returncode != 0:
+        raise SnapshotError(f"git {args[0]} failed: {done.stderr.strip()}")
+    return done.stdout
+
+
+# A line that starts another block and so ends a table: a heading, quote, list item, fence, HTML
+# or thematic break.
+_BLOCK_START = re.compile(r"#{1,6}(\s|$)|>|[-*+](\s|$)|\d{1,9}[.)](\s|$)|<|```|~~~|([-*_]\s*){3,}$")
+_UNDERLINE = re.compile(r"\s{0,3}(=+|-+)\s*$")
+
+
+def rendered_rows(text: str) -> Set[int]:
+    """Line numbers that GitHub shows as table rows: the rows of each table, and the lines right
+    below it up to an empty line or the start of another block, even without a pipe."""
+    lines = text.split("\n")
+    try:
+        found = list(tables(text))
+    except TableError:
+        return set()
+    rows: Set[int] = set()
+    for header_line, _, table_rows in found:
+        rows.update(number for number, _ in table_rows)
+        # From the last row, or from the divider of a table with none.
+        number = (table_rows[-1][0] if table_rows else header_line + 1) + 1
+        while number <= len(lines):
+            line = lines[number - 1].strip()
+            if not line or _BLOCK_START.match(line):
+                break
+            rows.add(number)
+            number += 1
+    return rows
+
+
+def _lines(text: str) -> List[Tuple[int, str]]:
+    """``(line number, key)`` for the non-blank lines. The key holds the text, table rows
+    normalized, and whether GitHub shows the line as a table row: prose that becomes a row (a blank
+    line before it deleted) is a new line."""
+    rows = rendered_rows(text)
+    found = []
+    for number, line in enumerate(text.split("\n"), 1):
+        if not line.strip():
+            continue
+        body = normalize(line) if line.lstrip().startswith("|") else line.strip()
+        found.append((number, ("row: " if number in rows else "text: ") + body))
+    return found
+
+
+def decision_rows(text: str) -> Set[int]:
+    """Line numbers of the data rows of the Decision record: the first table below the last
+    Decision record heading, if it has the decision header."""
+    lines = text.split("\n")
+    headings = [i + 1 for i, row in enumerate(lines) if row.rstrip() == DECISION_HEADING]
+    if not headings:
+        return set()
+    try:
+        below = [table for table in tables(text) if table[0] > headings[-1]]
+    except TableError:
+        return set()
+    if not below or below[0][1] != DECISION_HEADER:
+        return set()
+    # The table must sit in the Decision record section: no heading before it, indented or not,
+    # and no underline that makes the line above it a heading.
+    between = lines[headings[-1] : below[0][0] - 1]
+    if any(row.lstrip().startswith("#") or _UNDERLINE.match(row) for row in between):
+        return set()
+    return {number for number, _ in below[0][2]}
+
+
+def _may_add(name: str, text: str, number: int, line: str) -> bool:
+    """Whether a PR may add this line: only a row written exactly ``| cell | cell | cell |`` in
+    the Decision record table of DEFERRED.md. Every other new line fails, the files' intros
+    included, so no layout can hide new content; an unusual edit gives a false alarm rather than
+    a miss."""
+    line = line.split(": ", 1)[1]
+    raw = text.split("\n")[number - 1].rstrip()
+    # Exactly `| cell | cell | cell |` from the first column: nothing else can pass for a row.
+    if name != "DEFERRED.md" or not (raw.startswith("| ") and raw.endswith(" |")):
+        return False
+    return number in decision_rows(text) and len(cells(line)) == 3
+
+
+def added_lines(name: str, old: str, new: str) -> List[Tuple[int, str]]:
+    """Lines of ``new`` that ``old`` does not have and a PR may not add. Counted: a copy of a line
+    is a new line."""
+    left: Dict[str, int] = {}
+    for _, line in _lines(old):
+        left[line] = left.get(line, 0) + 1
+    added = []
+    for number, line in _lines(new):
+        if left.get(line, 0) > 0:
+            left[line] -= 1
+        elif not _may_add(name, new, number, line):
+            added.append((number, line))
+    return added
+
+
+def cmd_check(args: argparse.Namespace) -> int:
+    root = git("rev-parse", "--show-toplevel").strip()
+    base = git("merge-base", args.base, "HEAD").strip()
+    failed = False
+    for name in TRACKING_FILES:
+        with open(os.path.join(root, name), encoding="utf-8") as handle:
+            new = handle.read()
+        try:
+            list(tables(new))
+        except TableError as exc:
+            failed = True
+            print(f"::error file={name}::Malformed table in {name}: {exc}")
+        for number, line in added_lines(name, git("show", f"{base}:{name}"), new):
+            failed = True
+            print(f"::error file={name},line={number}::New line in {name}: {NO_NEW_ROWS}.")
+            print(f"  {name}:{number}: {line[:160]}")
+    if not failed:
+        print(f"No new rows in {' or '.join(TRACKING_FILES)} since {base[:12]}.")
+    return 1 if failed else 0
+
+
+def _row_priority(row: str) -> str:
+    found = cells(row)
+    return found[-1] if found else ""
+
+
+def _matches(text: str, words: List[str]) -> bool:
+    lowered = text.lower()
+    return all(word.lower() in lowered for word in words)
+
+
+def cmd_list(args: argparse.Namespace) -> int:
+    root = git("rev-parse", "--show-toplevel").strip()
+    words = args.find.split() if args.find else []
+    priority = (args.priority or "").lower()
+    for name in TRACKING_FILES:
+        with open(os.path.join(root, name), encoding="utf-8") as handle:
+            text = handle.read()
+        for number, row in backlog_rows(text):
+            if words and not _matches(row, words):
+                continue
+            if priority and _row_priority(row).lower() != priority:
+                continue
+            print(f"{name}:{number} [{_row_priority(row)}] {cells(row)[0][:150]}")
+    try:
+        issues = fetch_issues(args.repo)
+    except SnapshotError as exc:
+        print(f"Backlog issues of {args.repo} UNAVAILABLE: {exc}", file=sys.stderr)
+        return 1
+    for issue in issues:
+        if words and not _matches(issue["title"] + "\n" + issue["body"], words):
+            continue
+        if priority and f"priority: {priority}" not in issue["labels"]:
+            continue
+        labels = "; ".join(label for label in issue["labels"] if label != LABEL)
+        print(f"#{issue['number']} [{labels}] {issue['title']}")
+    return 0
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Read the backlog in GitHub issues.")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -273,8 +550,18 @@ def main(argv: Optional[List[str]] = None) -> int:
     snapshot.add_argument("--pr", type=int, help="also read this PR's commit messages")
     snapshot.add_argument("--head", metavar="SHA", help="the reviewed commit of --pr")
     snapshot.set_defaults(run=cmd_snapshot)
+    check = commands.add_parser("check", help="fail when a change adds a row")
+    check.add_argument(
+        "--base", required=True, metavar="REF", help="compare with the merge base of REF and HEAD"
+    )
+    check.set_defaults(run=cmd_check)
+    listing = commands.add_parser("list", help="print rows and open backlog issues together")
+    listing.add_argument("--repo", required=True, metavar="OWNER/NAME")
+    listing.add_argument("--find", metavar="WORDS", help="only items holding all these words")
+    listing.add_argument("--priority", choices=["high", "medium", "low"])
+    listing.set_defaults(run=cmd_list)
     args = parser.parse_args(argv)
-    if (args.pr is None) != (args.head is None):
+    if args.command == "snapshot" and (args.pr is None) != (args.head is None):
         parser.error("--pr and --head go together")
     return args.run(args)
 

@@ -273,6 +273,9 @@ Note: Section 3b FINDINGS are informational warnings only — no AskUserQuestion
      - Run `git diff --cached --stat` to see what's being committed
      - Analyze the changes and generate a descriptive commit message
      - Use imperative mood ("Add", "Fix", "Update", "Refactor")
+   - **Either way**: if this push finishes a backlog issue and the PR body has no `Fixes #N`
+     for it (`Part of #N` does not close it), end the message with a line `Fixes #N`, and
+     report it in Section 6.
    - **Commit via `git commit --file`, never a heredoc.** `--message` here is raw user
      input, and a `git commit -m "$(cat <<'EOF' … EOF)"` heredoc breaks if the message
      contains a line that is exactly `EOF`: the heredoc closes early and the following
@@ -352,6 +355,11 @@ CI tests require the `ready-for-ci` label, which the user adds (never Claude).
 
 - **Same-repo**: `AI code review started automatically on push. I am waiting for it in the background and will handle it with /address-ci-review.`
 - **Fork**: `The CI AI reviewer is security-gated and will NOT run on fork PRs. Use /ai-review-local instead.`
+
+If the pushed commits finish a backlog issue that the PR body names only as `Part of #N`, or not
+at all, add: `The PR body needs "Fixes #N" for issue #N.` This command does not edit the body, and
+a squash merge can drop the commit messages that would close it. GitHub acts on the keyword only in
+a PR into the default branch; for another base, the PR that brings the fix there needs it.
 
 ## Error Handling
 

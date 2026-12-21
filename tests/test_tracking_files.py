@@ -15,6 +15,7 @@ Origin: tracking-split local review R2 (TODO row). The split's contract:
   column, and the DEFERRED Decision record has its own three-column shape.
 """
 
+import importlib.util
 import re
 from pathlib import Path
 
@@ -23,12 +24,13 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TODO = REPO_ROOT / "TODO.md"
 DEFERRED = REPO_ROOT / "DEFERRED.md"
+BACKLOG_SCRIPT = REPO_ROOT / ".claude" / "scripts" / "backlog.py"
 
 # Isolated-install CI runs from a wheel with no tracking files; these guards
 # only make sense against a full checkout (the test_docs_ia.py pattern).
 pytestmark = pytest.mark.skipif(
-    not TODO.exists() or not DEFERRED.exists(),
-    reason="tracking files not present (isolated-install CI)",
+    not TODO.exists() or not DEFERRED.exists() or not BACKLOG_SCRIPT.exists(),
+    reason="tracking files or backlog.py not present (isolated-install CI)",
 )
 
 TODO_HEADER = "| Issue | Location | Origin | Effort | Priority |"
@@ -81,117 +83,27 @@ def _restates_lifecycle(line: str) -> bool:
     return bool(_LEDGER_TOKENS.search(line) or _LIFECYCLE_VERSION.search(line))
 
 
-def _split_unescaped_pipes(s: str):
-    r"""Split on pipes preceded by an EVEN run of backslashes.
-
-    Markdown escaping is parity-based: ``\|`` is a literal pipe, ``\\|``
-    is a literal backslash followed by a cell separator, ``\\\|`` a
-    literal backslash + literal pipe. A fixed-width ``(?<!\\)`` lookbehind
-    gets the even cases wrong.
-    """
-    cells: list = []
-    cur: list = []
-    run = 0
-    for ch in s:
-        if ch == "\\":
-            run += 1
-            cur.append(ch)
-            continue
-        if ch == "|" and run % 2 == 0:
-            cells.append("".join(cur))
-            cur = []
-        else:
-            cur.append(ch)
-        run = 0
-    cells.append("".join(cur))
-    return cells
+def _load_backlog():
+    spec = importlib.util.spec_from_file_location("backlog", BACKLOG_SCRIPT)
+    module = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
+    spec.loader.exec_module(module)  # type: ignore[union-attr]
+    return module
 
 
-def _cells(row: str):
-    r"""Cell texts of a pipe row, honoring escaped ``\|`` inside cells."""
-    parts = _split_unescaped_pipes(row.strip())
-    if parts and parts[0] == "":  # leading pipe
-        parts = parts[1:]
-    if parts and parts[-1] == "":  # trailing unescaped pipe
-        parts = parts[:-1]
-    return [c.strip() for c in parts]
-
-
-def _normalize(row: str) -> str:
-    """Canonical pipe-row form: single spaces around cell text.
-
-    Markdown accepts ``|Issue|Location|`` as readily as ``| Issue | Location |``;
-    normalizing keeps the guard from being bypassed by spacing.
-    """
-    return "| " + " | ".join(_cells(row)) + " |"
-
-
-_DIVIDER_CELL = re.compile(r"^:?-+:?$")
-
-
-def _is_divider(row: str) -> bool:
-    """GFM delimiter-row grammar: every cell is ``:?-+:?`` (an empty or
-    colon-only cell makes the whole table not render)."""
-    if not row or "-" not in row:
-        return False
-    cells = _cells(row)
-    return bool(cells) and all(_DIVIDER_CELL.match(c) for c in cells)
+# The table parser lives in .claude/scripts/backlog.py, whose `check` command compares rows
+# against the merge base with it. These names keep the guards below readable.
+_backlog = _load_backlog() if BACKLOG_SCRIPT.exists() else None
+_cells = _backlog.cells if _backlog else None
+_is_divider = _backlog.is_divider if _backlog else None
 
 
 def _tables(path: Path):
-    """Yield (header_lineno, normalized_header, [(lineno, normalized_row)])
-    for every contiguous table block.
-
-    A block is any run of ``|``-prefixed lines, OR a run of pipe-containing
-    lines whose second line is a divider (GFM also accepts tables WITHOUT
-    leading pipes - ``Issue | Location`` over ``---|---`` - and those must
-    not bypass the guard; the divider requirement keeps prose that merely
-    contains a pipe from being misread as a table).
-    """
-    block: list = []
-    for i, line in enumerate(path.read_text().split("\n") + [""], 1):
-        stripped = line.strip()
-        if stripped.startswith("|") or ("|" in stripped and (block or _looks_tabular(path, i))):
-            block.append((i, stripped))
-            continue
-        if block:
-            yield from _flush_block(block)
-            block = []
-    if block:
-        yield from _flush_block(block)
-
-
-def _looks_tabular(path: Path, lineno: int) -> bool:
-    """True when the line AFTER ``lineno`` is a divider row (the GFM
-    no-leading-pipe table shape's signature)."""
-    lines = path.read_text().split("\n")
-    return lineno < len(lines) and _is_divider(lines[lineno])
-
-
-def _flush_block(block):
-    header_i, header = block[0]
-    # A no-leading-pipe block only counts as a table when its second line
-    # is a divider; a leading-pipe block always does (current convention).
-    if not header.startswith("|") and not (len(block) >= 2 and _is_divider(block[1][1])):
-        return
-    # A recognized table must be WELL-FORMED: GFM only renders a table when
-    # line 2 is a divider whose cell count equals the header's. A pipe-shaped
-    # block failing that renders as prose, so its rows would silently escape
-    # every row check below - fail loudly instead of skipping.
-    if len(block) < 2 or not _is_divider(block[1][1]):
-        raise AssertionError(
-            f"line {header_i}: pipe-shaped block has no divider on its second "
-            f"line - not a rendering table, rows would escape the guard: "
-            f"{header[:80]!r}"
-        )
-    if len(_cells(block[1][1])) != len(_cells(header)):
-        raise AssertionError(
-            f"line {header_i + 1}: table divider has {len(_cells(block[1][1]))} "
-            f"cells but the header has {len(_cells(header))} - GFM will not "
-            f"render this as a table: {header[:80]!r}"
-        )
-    rows = [(j, _normalize(ln)) for j, ln in block[1:] if not _is_divider(ln)]
-    yield header_i, _normalize(header), rows
+    """Yield (header_lineno, normalized_header, [(lineno, normalized_row)]) for every table of
+    ``path``. A malformed table fails the test."""
+    try:
+        yield from _backlog.tables(path.read_text())
+    except _backlog.TableError as exc:
+        raise AssertionError(str(exc)) from None
 
 
 def _table_rows(path: Path):
@@ -455,6 +367,7 @@ class TestWorkflowPins:
         "tests/test_tracking_files.py",
         "TODO.md",
         "DEFERRED.md",
+        ".claude/scripts/backlog.py",
         ".github/workflows/lwdid-data-canary.yml",
     ]
 

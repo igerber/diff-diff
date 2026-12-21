@@ -64,6 +64,30 @@ jobs:
       - name: Mypy
         run: mypy diff_diff
 
+  # New backlog items become GitHub issues; TODO.md and the blocked-work tables of DEFERRED.md
+  # only lose rows (CONTRIBUTING.md, "Backlog issues"). On a pull request the checkout is the
+  # merge commit, so HEAD^1 is the base branch as it is now. The condition sits on the steps: a
+  # skipped job would fail the gate below.
+  backlog-rows:
+    name: Backlog rows
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 2
+      # The PR that adds the check also rewrites the files' intros: skip it there, and only there.
+      - name: No new rows in TODO.md or DEFERRED.md
+        if: github.event_name == 'pull_request'
+        run: |
+          base="$(git show HEAD^1:.claude/scripts/backlog.py)" || {
+            echo "::error::Cannot read the base branch's backlog.py"; exit 1; }
+          if ! grep -q 'def cmd_check' <<< "$base"; then
+            echo "The base branch has no row check yet: skipped on the PR that adds it."
+            exit 0
+          fi
+          python3 .claude/scripts/backlog.py check --base HEAD^1
+
   # Single stable required-check name so branch protection is configured once.
   # New jobs extend `needs` without any protection change. `if: always()` is
   # load-bearing: without it a failed upstream job would leave this job
@@ -71,7 +95,7 @@ jobs:
   lint-gate:
     name: Lint Gate
     runs-on: ubuntu-24.04
-    needs: [format-lint, typecheck]
+    needs: [format-lint, typecheck, backlog-rows]
     if: always()
     steps:
       - name: All lint jobs must succeed

@@ -5,7 +5,12 @@ do not pull from here without first clearing the named blocker.** Rows are retai
 provenance and AI-review deviation-documentation: a row here (or in
 [TODO.md](TODO.md)'s Actionable Backlog) marks a limitation as tracked for the PR reviewer.
 
-- Shippable work lives in [TODO.md](TODO.md); the public feature roadmap in
+- **No new rows in the blocker sections.** New blocked work is a [GitHub issue labeled
+  `backlog` and
+  `blocked`](https://github.com/igerber/diff-diff/issues?q=is%3Aissue+is%3Aopen+label%3Ablocked);
+  existing rows stay until resolved (CONTRIBUTING.md, "Backlog issues"). The Decision record
+  still takes new rows.
+- Shippable work lives in backlog issues and [TODO.md](TODO.md); the public feature roadmap in
   [ROADMAP.md](ROADMAP.md); monitoring and current-state notes in
   [docs/dev-status.md](docs/dev-status.md).
 - Version-gated lifecycle items (deprecated-kwarg removals and default flips) are
@@ -83,7 +88,6 @@ For survey-specific limitations (`NotImplementedError` paths), see the
 | Issue | Location | PR | Priority |
 |-------|----------|----|----------|
 | `diagnose_design` on unbalanced panels and with a non-numeric calendar column: both are refused. Unit resampling and the placebo post window assume every unit is observed in every period, and the staggered estimators need numeric periods. Parked pending a user request; the source papers use balanced state-by-year panels. | `design.py::_check_panel` | design diagnosis PR-B | Low |
-| Hard "changelog fragment required" CI gate (diff-aware job + exemption convention), and extending the fragment pattern to the other shared-file collision surfaces (TODO.md / DEFERRED.md / docs/v4-deprecations.yaml rows — rare, trivially resolvable one-line conflicts today). The shipped system enforces only the pointer-only `## [Unreleased]` invariant plus prose/reviewer nudges. | `changelog.d/` | #806 | Low |
 | RDDensityTest public bandwidth-selector helper (an `rdbwdensity`-equivalent exposed function) and a Tutorial-28 executed density-test demo cell (Act 4d; needs notebook re-execution + drift-suite updates): the selector ships internal-only and the tutorial carries a prose pointer for now. | `diff_diff/rddensity.py`, `docs/tutorials/28_rdd_scholarship_illusion.ipynb` | rddensity PR-B | Low |
 | LW 2025 Sec 4.3 all-eventually-treated mode for LWDiD (drop `D_infinity`, effects relative to the last cohort as reference, last cohort's own effect not estimable). Current behavior (by decision, see the REGISTRY LWDiD Sec 4.3 note): such designs raise ValueError under both control strategies rather than silently truncating | `diff_diff/lwdid_staggered.py` | #588 | Low |
 | LWDiD sampling weights / `survey_design=`: `fit()` accepts no weight argument on any path (passing `survey_design=` raises `TypeError`) — the LW papers derive the rolling transformation and the collapsed exact/HC/CR1 inference for unweighted panels, and no weighted counterpart of the transformation or exact-inference layer has been derived. Documented scope exclusion (REGISTRY LWDiD Edge-cases Note, `docs/api/lwdid.rst` Scope limitations note, survey-support matrix row, survey-roadmap Current Limitations row) | `diff_diff/lwdid.py` | LWDiD release audit | Low |

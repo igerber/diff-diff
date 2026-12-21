@@ -21,9 +21,9 @@ are enforced by one shared entry check, `diff_diff/_input_boundary.py`, which th
 of every exported estimator that takes an outcome column calls before it reads the data;
 `tests/test_input_contract.py` runs each clause over all of those estimators, and a new
 estimator is enrolled automatically. IC-07 and IC-08 held for the 9 estimators probed
-when they were written. A clause whose work is open says "Planned" and has a `TODO.md`
-row that cites it; new clauses are added to the same shared check, not to guards in each
-estimator.
+when they were written. A clause whose work is open says "Planned" and has a backlog
+issue that cites it (or an existing `TODO.md` row); new clauses are added to the same shared
+check, not to guards in each estimator.
 
 Clause IDs are permanent: a retired clause keeps its ID, and IDs are never reused. A
 clause changes only by editing this page in the PR that changes the behavior.
