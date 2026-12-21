@@ -4711,6 +4711,12 @@ td = np.zeros((8, 6))
 td[6:, 0] = 1.0
 grid = np.array([0.0, 1.0])
 time_dist = np.abs(np.arange(8)[:, None] - np.arange(8)[None, :]).astype(np.int64)
+# 238 control cells, so the local scoring loop (at least 64 cells per task)
+# splits across threads.
+wy = rng.normal(size=(12, 20))
+wd = np.zeros((12, 20))
+wd[10:, 0] = 1.0
+wide_time_dist = np.abs(np.arange(12)[:, None] - np.arange(12)[None, :]).astype(np.int64)
 from diff_diff.bootstrap_utils import stratified_bootstrap_indices
 
 ctrl_idx, trt_idx = stratified_bootstrap_indices(np.random.default_rng(42), 5, 1, 20)
@@ -4730,6 +4736,13 @@ def work():
         "grid search": np.array(
             rb.loocv_grid_search(
                 ty, td, (td == 0).astype(np.uint8), time_dist, grid, grid, grid, 100, 1e-6
+            )[:5],
+            dtype=float,
+        ),
+        "wide grid search": np.array(
+            rb.loocv_grid_search(
+                wy, wd, (wd == 0).astype(np.uint8), wide_time_dist,
+                grid[:1], grid[:1], grid[:1], 100, 1e-6,
             )[:5],
             dtype=float,
         ),

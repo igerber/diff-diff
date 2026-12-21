@@ -4,43 +4,68 @@
 //! does not survive `fork()`: a forked child inherits the pool's state but not
 //! its threads, so its first parallel call waits forever (issue #989; on x86_64
 //! faer's matrix multiply reaches the pool even for small designs). The process
-//! that first calls into the backend keeps rayon's global pool and faer's
-//! default parallelism, unchanged. A forked child is recognised by its process
-//! id: there faer runs sequentially, and this crate's parallel loops run in a
-//! pool the child builds for itself.
+//! that imports the backend keeps rayon's global pool and faer's default
+//! parallelism, unchanged. A fork hook registered at import marks every forked
+//! child (and drops its reference to any pool inherited from a parent): there
+//! faer runs sequentially, and this crate's parallel loops run in a pool the
+//! child builds for itself.
 
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::PyResult;
 use rayon::{ThreadBuilder, ThreadPool, ThreadPoolBuildError, ThreadPoolBuilder};
 use std::io;
 use std::ptr;
-use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
-/// Process id of the first call into the backend (0 until then).
-static HOME_PID: AtomicU32 = AtomicU32::new(0);
+/// Set in every process forked from one that imported the backend.
+static FORKED: AtomicBool = AtomicBool::new(false);
 
-struct ChildPool {
-    pid: u32,
-    pool: ThreadPool,
+/// The pool this forked process built for itself (null until then).
+static CHILD_POOL: AtomicPtr<ThreadPool> = AtomicPtr::new(ptr::null_mut());
+
+/// Runs in the child of every `fork()`, before `fork()` returns there. Only
+/// atomic stores, which are safe at that point. A pool built by a parent has
+/// no threads here; it is forgotten, never dropped.
+extern "C" fn mark_forked_child() {
+    FORKED.store(true, Ordering::SeqCst);
+    CHILD_POOL.store(ptr::null_mut(), Ordering::SeqCst);
 }
 
-/// The pool of the current forked process, or of the process it was forked
-/// from, whose threads do not exist here.
-static CHILD_POOL: AtomicPtr<ChildPool> = AtomicPtr::new(ptr::null_mut());
+#[cfg(unix)]
+extern "C" {
+    fn pthread_atfork(
+        prepare: Option<extern "C" fn()>,
+        parent: Option<extern "C" fn()>,
+        child: Option<extern "C" fn()>,
+    ) -> std::os::raw::c_int;
+}
 
-fn forked(pid: u32) -> bool {
-    match HOME_PID.compare_exchange(0, pid, Ordering::AcqRel, Ordering::Acquire) {
-        Ok(_) => false,
-        Err(home) => home != pid,
+/// Called once when the module is imported, before any fork it must notice.
+/// Without `fork()` (Windows) there is nothing to register.
+pub(crate) fn register_fork_hook() -> PyResult<()> {
+    #[cfg(unix)]
+    {
+        // SAFETY: registers a handler that only performs atomic stores.
+        let failed = unsafe { pthread_atfork(None, None, Some(mark_forked_child)) };
+        if failed != 0 {
+            return Err(PyRuntimeError::new_err(
+                "diff-diff could not register its fork handler",
+            ));
+        }
     }
+    Ok(())
+}
+
+fn forked() -> bool {
+    FORKED.load(Ordering::Acquire)
 }
 
 /// Call first in every entry point. In a forked child, faer runs
 /// sequentially from then on, so it never reaches rayon's global pool.
 pub(crate) fn prepare() {
-    if forked(std::process::id()) {
+    if forked() {
         faer::set_global_parallelism(faer::Par::Seq);
     }
 }
@@ -51,9 +76,8 @@ pub(crate) fn prepare() {
 /// `RuntimeError` instead of panicking later.
 pub(crate) fn prepare_parallel() -> PyResult<()> {
     prepare();
-    let pid = std::process::id();
-    if forked(pid) {
-        child_pool(pid).map_err(|error| {
+    if forked() {
+        child_pool().map_err(|error| {
             PyRuntimeError::new_err(format!(
                 "diff-diff could not start threads in this forked process ({error}); \
                  use the spawn start method, or set DIFF_DIFF_BACKEND=python"
@@ -63,15 +87,14 @@ pub(crate) fn prepare_parallel() -> PyResult<()> {
     Ok(())
 }
 
-/// Run work that uses rayon: on rayon's global pool in the process that first
-/// called into the backend, and on its own pool in a forked child.
+/// Run work that uses rayon: on rayon's global pool in the process that
+/// imported the backend, and on its own pool in a forked child.
 pub(crate) fn install<R: Send>(work: impl FnOnce() -> R + Send) -> R {
-    let pid = std::process::id();
-    if !forked(pid) {
+    if !forked() {
         return work();
     }
     // `prepare_parallel()` has already started this process's pool.
-    child_pool(pid)
+    child_pool()
         .expect("diff-diff could not start threads in a forked process")
         .install(work)
 }
@@ -110,12 +133,22 @@ fn start(threads: Option<usize>, spawn: Spawn) -> Result<ThreadPool, ThreadPoolB
     built
 }
 
+/// The thread count rayon chooses for a new pool: `RAYON_NUM_THREADS` when it
+/// is a positive number, else the available parallelism.
+fn rayon_threads() -> usize {
+    std::env::var("RAYON_NUM_THREADS")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|&threads| threads > 0)
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
+}
+
 /// A pool with as many threads as rayon would choose, or fewer if the system
 /// will not start that many, down to one.
 fn build(spawn: Spawn) -> Result<ThreadPool, ThreadPoolBuildError> {
     let mut built = start(None, spawn);
-    // At least 2, so that the halving always ends with a one-thread attempt.
-    let mut threads = std::thread::available_parallelism().map_or(2, |n| n.get().max(2));
+    // Halve the count rayon chose, so a retry never exceeds it.
+    let mut threads = rayon_threads();
     while built.is_err() && threads > 1 {
         threads /= 2;
         built = start(Some(threads), spawn);
@@ -133,27 +166,21 @@ fn build(spawn: Spawn) -> Result<ThreadPool, ThreadPoolBuildError> {
     built
 }
 
-fn child_pool(pid: u32) -> Result<&'static ThreadPool, ThreadPoolBuildError> {
-    loop {
-        let current = CHILD_POOL.load(Ordering::Acquire);
-        // SAFETY: a pool stored here is never freed (see below).
-        if let Some(owned) = unsafe { current.as_ref() } {
-            if owned.pid == pid {
-                return Ok(&owned.pool);
-            }
-        }
-        let fresh = Box::into_raw(Box::new(ChildPool {
-            pid,
-            pool: build(spawn_thread)?,
-        }));
-        match CHILD_POOL.compare_exchange(current, fresh, Ordering::AcqRel, Ordering::Acquire) {
-            // A pool this replaces belongs to a process this one was forked
-            // from. Its threads do not exist here, so it is never dropped.
-            // SAFETY: `fresh` was just stored and is never freed.
-            Ok(_) => return Ok(unsafe { &(*fresh).pool }),
+fn child_pool() -> Result<&'static ThreadPool, ThreadPoolBuildError> {
+    let current = CHILD_POOL.load(Ordering::Acquire);
+    // SAFETY: a pool stored here is never freed.
+    if let Some(pool) = unsafe { current.as_ref() } {
+        return Ok(pool);
+    }
+    let fresh = Box::into_raw(Box::new(build(spawn_thread)?));
+    match CHILD_POOL.compare_exchange(ptr::null_mut(), fresh, Ordering::AcqRel, Ordering::Acquire) {
+        // SAFETY: `fresh` was just stored and is never freed.
+        Ok(_) => Ok(unsafe { &*fresh }),
+        Err(stored) => {
             // Another thread of this process stored a pool first: use that.
-            // SAFETY: `fresh` was never shared.
-            Err(_) => drop(unsafe { Box::from_raw(fresh) }),
+            // SAFETY: `fresh` was never shared; `stored` is never freed.
+            drop(unsafe { Box::from_raw(fresh) });
+            Ok(unsafe { &*stored })
         }
     }
 }
@@ -162,6 +189,7 @@ fn child_pool(pid: u32) -> Result<&'static ThreadPool, ThreadPoolBuildError> {
 mod tests {
     use super::*;
     use rayon::prelude::*;
+    use std::sync::atomic::AtomicU32;
 
     #[test]
     fn install_runs_parallel_work() {
