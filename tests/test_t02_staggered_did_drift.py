@@ -20,7 +20,12 @@ The tutorial's narrative rests on these claims:
    never-treated controls, no covariates and a balanced panel their point
    estimates are identical; not-yet-treated CS and the imputation estimator
    differ.
-5. **Anticipation changes the estimand**: ``anticipation=1`` lowers the overall
+5. **Three event studies are close after adoption.** ``event_study()`` with
+   Callaway-Sant'Anna, imputation and local projections: every estimate is
+   within 0.3 of the truth, and at event times 3 and 4 the first and the last
+   are equal, because only one cohort is left and both use the never-treated
+   units.
+6. **Anticipation changes the estimand**: ``anticipation=1`` lowers the overall
    ATT because the zero-effect period before adoption enters the average.
 
 Analytical numbers are pinned tightly. Multiplier-bootstrap numbers depend on
@@ -40,8 +45,10 @@ import pytest
 from diff_diff import (
     CallawaySantAnna,
     ImputationDiD,
+    LPDiD,
     SunAbraham,
     TwoWayFixedEffects,
+    event_study,
     generate_did_data,
     generate_staggered_data,
 )
@@ -250,6 +257,35 @@ class TestComparisons:
             surface="output",
         )
 
+    def test_event_studies_are_close_after_adoption(self, df):
+        tables = {
+            label: event_study(df, **FIT, estimator=estimator).to_dataframe()
+            for label, estimator in {
+                "cs": "CallawaySantAnna",
+                "bjs": "ImputationDiD",
+                "lp": LPDiD(pre_window=3, post_window=4),
+            }.items()
+        }
+        paths = pd.DataFrame({k: t.set_index("event_time")["att"] for k, t in tables.items()})
+        post = paths.loc[0:]
+        np.testing.assert_allclose(post["cs"], [1.8625, 2.8985, 4.0353, 4.7591, 5.8218], atol=5e-4)
+        np.testing.assert_allclose(post["bjs"], [2.0224, 3.0233, 4.2052, 4.8653, 5.9279], atol=5e-4)
+        np.testing.assert_allclose(post["lp"], [1.8803, 2.8789, 4.0368, 4.7591, 5.8218], atol=5e-4)
+        truth = np.array([TREATMENT_EFFECT * (1 + EFFECT_GROWTH * e) for e in range(5)])
+        assert (post.sub(truth, axis=0).abs() < 0.3).all().all()
+        np.testing.assert_allclose(post["cs"].loc[3:], post["lp"].loc[3:], rtol=1e-9)
+        assert not np.isclose(post["cs"].loc[:2], post["lp"].loc[:2], rtol=1e-4).any()
+        # the default window of LPDiD stops at the adoption period, as the text says
+        assert event_study(df, **FIT, estimator="LPDiD").to_dataframe()["event_time"].max() == 0
+        assert_quotes_in_rendered(
+            NB,
+            [
+                "0                       1.8625      2.0224             1.8803          2.0",
+                "4                       5.8218      5.9279             5.8218          6.0",
+            ],
+            surface="output",
+        )
+
     def test_covariates_move_within_sampling_noise(self, df, cs):
         data = df.copy()
         rng = np.random.default_rng(2024)
@@ -307,6 +343,7 @@ class TestNotebookSurface:
             "suggest the never-treated version when there is a sizeable\n  never-treated group",
             "do not treat pre-treatment estimates as a pass/fail test",
             "Their agreement here is arithmetic, so it is not a robustness check.",
+            "do not rank estimators by how flat those rows look",
         ):
             assert needle in md, needle
 

@@ -1592,6 +1592,69 @@ etwfe_pois = WooldridgeDiD(method='poisson')
 results = etwfe_pois.fit(data, outcome='y_count', unit='id', time='t', first_treat='first_treat')
 ```
 
+### event_study() - one call for the staggered estimators
+
+Fits ONE staggered-adoption estimator and returns its event study as
+`EventStudyResults`. Same columns and same table for every estimator, so call it
+once per estimator to compare them. Estimates and SEs are those of the class.
+
+```python
+event_study(
+    data, outcome, unit, time, first_treat,
+    estimator,                 # required: a name or a configured instance
+    *, covariates=None, survey_design=None,
+) -> EventStudyResults
+```
+
+Names: `CallawaySantAnna` (`CS`), `SunAbraham` (`SA`), `ImputationDiD` (`BJS`),
+`TwoStageDiD`, `EfficientDiD` (`EDiD`), `WooldridgeDiD` (`ETWFE`), `StackedDiD`,
+`LPDiD`. Case-sensitive; a class object is refused.
+
+```python
+from diff_diff import LPDiD, StackedDiD, event_study
+
+estimators = {
+    "CS": "CallawaySantAnna",
+    "BJS": "ImputationDiD",
+    "Stacked": StackedDiD(kappa_pre=3, kappa_post=2),
+    "LP-DiD": LPDiD(pre_window=4, post_window=4),
+}
+tables = {
+    label: event_study(df, outcome="y", unit="id", time="t", first_treat="g",
+                       estimator=estimator).to_dataframe()
+    for label, estimator in estimators.items()
+}
+```
+
+- By NAME: class defaults, except `base_period="universal"` (CallawaySantAnna) and
+  `pretrends=True` (ImputationDiD, TwoStageDiD) so pre-period rows are reported. This keeps
+  the estimates and standard errors from event time 0 on, but the universal base raises
+  when a cohort is not observed in its base period. With a replicate-weight
+  `survey_design`, ImputationDiD is fitted without pre-period rows and warns; TwoStageDiD
+  reports them, which can change the df, p-values and confidence intervals of all rows
+  when some replicate scales are 0.
+- Event times are differences between `time` labels: number periods consecutively, since
+  quarters coded 202304, 202401 are 97 apart.
+- As an INSTANCE: fitted exactly as configured. Use one for `alpha`, `anticipation`,
+  `cluster`, `control_group`, `n_bootstrap` and windows. `est.results_` then holds the
+  class's own results (LPDiD: without the pooled estimates).
+- Default windows differ: LPDiD covers -2 to 0, StackedDiD -1 to 1, WooldridgeDiD has
+  no pre-period rows unless `control_group="never_treated"`.
+- NOT the same estimand: comparison group, reference period and the meaning of a
+  pre-period row differ (EfficientDiD measures from the first period in the data;
+  TwoStageDiD's are first-stage residuals). Do not rank estimators by how flat the
+  pre-period rows look. Report every estimator you ran.
+- `time` and `first_treat` must be whole numbers; never-treated units are `0` or
+  `np.inf`. Missing, fractional, date or string labels, a negative cohort, a `0` code
+  when some periods are below 0, and a `first_treat` that varies within a unit raise
+  before any fit. `LPDiD(non_absorbing=...)` is refused.
+- `covariates`: refused for WooldridgeDiD (call the class with `exovar=` / `xtvar=` /
+  `xgvar=`) and for StackedDiD unless `balance="entropy"`.
+- `compute_honest_did` / `compute_pretrends_power` / `compute_mdv` accept
+  CallawaySantAnna and StackedDiD results only. Pass the name `"CallawaySantAnna"`, which
+  measures each cohort from a fixed base period, or a StackedDiD instance with `kappa_pre >= 2`.
+  Each function checks the table it is given and its error says what is missing.
+
 ## Results Objects
 
 **Canonical quintet note.** Every staggered result class in this
@@ -3544,8 +3607,9 @@ FitLedger.from_json(text).verify()   # None when the hash chain is intact
   fitted earlier in the ledger as `{"from_entry": seq}`), and `result`
   (scalar quintet, `{"vector": true, "n": ...}` for event-study results, or
   `{"fields": {...}}` with a diagnostic's scalar fields).
-- `compute_honest_did`, `compute_pretrends_power`, `compute_mdv` and
-  `DesignLock.fit` record one entry each (`source` names the function).
+- `compute_honest_did`, `compute_pretrends_power`, `compute_mdv`,
+  `event_study` and `DesignLock.fit` record one entry each (`source` names the
+  function). For `event_study`, `arguments` are the ones passed to it.
 - `LinearRegression.fit()` is recorded with its arrays as digests and its
   result as the number of coefficients, not the estimates.
 - Not recorded: bootstrap/jackknife refits, `diagnose_design` and

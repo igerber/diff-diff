@@ -1420,6 +1420,34 @@ sources:
         type: api_reference
         note: "compute_pretrends_power / compute_mdv record one ledger entry each"
 
+  diff_diff/_event_study.py:
+    drift_risk: medium
+    docs:
+      - path: docs/api/event_study.rst
+        type: api_reference
+        note: "By-name settings, the table of what still differs between estimators, refusals"
+      - path: docs/methodology/REGISTRY.md
+        section: "Event-Study Comparison"
+        type: methodology
+      - path: docs/input-contract.md
+        type: design_spec
+        note: "IC-15: event_study() refuses the codes the clause refuses"
+      - path: docs/api/fit_ledger.rst
+        type: api_reference
+        note: "event_study records one entry, with its own arguments"
+      - path: docs/tutorials/02_staggered_did.ipynb
+        type: tutorial
+        note: "Comparison of three estimators"
+      - path: diff_diff/guides/llms.txt
+        section: "Estimators"
+        type: user_guide
+      - path: diff_diff/guides/llms-full.txt
+        section: "event_study()"
+        type: user_guide
+      - path: diff_diff/guides/llms-practitioner.txt
+        section: "Step 8"
+        type: user_guide
+
   diff_diff/fit_ledger.py:
     drift_risk: medium
     docs:

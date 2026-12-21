@@ -28,6 +28,7 @@ from diff_diff._backend import (
     _rust_project_simplex,
     _rust_solve_ols,
 )
+from diff_diff._event_study import event_study
 from diff_diff._guides_api import get_llm_guide
 from diff_diff._learners import SieveLearner
 from diff_diff.agent_workflow import agent_workflow
@@ -430,6 +431,8 @@ __all__ = [
     "DurationDiD",
     "DurationDiDResults",
     "DurationDiDPretestResults",
+    # One call signature for the staggered event-study estimators
+    "event_study",
     # Visualization
     "plot_bacon",
     "plot_twfe_weights",
