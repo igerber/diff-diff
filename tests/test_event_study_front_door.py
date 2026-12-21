@@ -577,7 +577,7 @@ class TestRefusals:
     @pytest.mark.parametrize("dtype", ["int64", "uint64", "Int64"])
     def test_labels_beyond_float_precision(self, panel, dtype):
         """As floats the first two cohorts below would be the same period."""
-        shift = 2**53 - int(panel["period"].max())
+        shift = 2**53 - 1 - int(panel["period"].max())
         top = panel.assign(
             period=(panel["period"] + shift).astype(dtype),
             first_treat=panel["first_treat"].where(
@@ -589,9 +589,9 @@ class TestRefusals:
             expected = table(dd.event_study(panel, **COLUMNS, estimator=name))
             np.testing.assert_allclose(actual["att"], expected["att"], rtol=1e-8, atol=1e-10)
         above = top.assign(period=top["period"] + 1, first_treat=top["first_treat"])
-        self.refuse(above, ValueError, r"labels from \d+ to 9007199254740993\.")
+        self.refuse(above, ValueError, r"labels from \d+ to 9007199254740992\.")
         late = top["first_treat"].astype(dtype).mask(top["unit"] == 0, 2**53 + 1)
-        self.refuse(top.assign(first_treat=late), ValueError, "cannot be compared exactly")
+        self.refuse(top.assign(first_treat=late), ValueError, r"at or above 2\*\*53")
 
     @pytest.mark.parametrize("name", BY_NAME)
     def test_a_cohort_at_the_largest_label(self, panel, name):
@@ -599,9 +599,9 @@ class TestRefusals:
         last = int(panel["first_treat"].max())
         small = panel[panel["period"] <= last]
         small = small.assign(first_treat=small["first_treat"].astype(float).replace(0, np.inf))
-        shift = 2**53 - last
+        shift = 2**53 - 1 - last
         top = small.assign(period=small["period"] + shift, first_treat=small["first_treat"] + shift)
-        assert top.loc[np.isfinite(top["first_treat"]), "first_treat"].max() == 2**53
+        assert top.loc[np.isfinite(top["first_treat"]), "first_treat"].max() == 2**53 - 1
         actual = dd.event_study(top, **COLUMNS, estimator=name)
         expected = dd.event_study(small, **COLUMNS, estimator=name)
         pd.testing.assert_frame_equal(
@@ -612,10 +612,10 @@ class TestRefusals:
 
     @pytest.mark.parametrize("dtype", ["float64", "int64"])
     def test_no_lpdid_horizon_beyond_the_data(self, panel, dtype):
-        """As floats, the period after ``2**53`` would be ``2**53`` again."""
+        """A horizon after the last period has no data, so its row is NaN."""
         last = int(panel["first_treat"].max())
         data = panel[(panel["period"] <= last) & panel["first_treat"].isin([0, last])]
-        shift = 2**53 - last
+        shift = 2**53 - 1 - last
         cohorts = data["first_treat"]
         data = data.assign(
             period=(data["period"] + shift).astype(dtype),
@@ -652,11 +652,27 @@ class TestRefusals:
 
     def test_zero_code_on_a_calendar_below_zero(self, panel):
         data = panel.assign(period=panel["period"] - 2)
-        self.refuse(data, ValueError, "a 0 could also mean adoption in period 0")
+        self.refuse(data, ValueError, "0 could mean never treated or treated at period 0")
         coded = data.assign(first_treat=data["first_treat"].astype(float).replace(0.0, np.inf))
+        shifted = coded.assign(first_treat=coded["first_treat"] - 2)
         for name in BY_NAME:
-            rows = table(dd.event_study(coded, **COLUMNS, estimator=name))
+            rows = table(dd.event_study(shifted, **COLUMNS, estimator=name))
             assert rows.loc[~rows["is_reference"], "att"].notna().any()
+            # The same estimates as the panel before its labels were shifted.
+            unshifted = table(dd.event_study(panel, **COLUMNS, estimator=name))
+            np.testing.assert_allclose(rows["att"], unshifted["att"], rtol=1e-9, atol=1e-12)
+
+    def test_uneven_period_labels_warn(self, panel):
+        """Quarters coded YYYYQ: event times are label differences (IC-14)."""
+        quarter = {p: 202300 + p if p <= 4 else 202400 + p - 4 for p in range(1, 9)}
+        data = panel[panel["period"].between(1, 8)]
+        data = data.assign(
+            period=data["period"].map(quarter),
+            first_treat=data["first_treat"].map(lambda g: quarter.get(g, 0)),
+        )
+        for name in ("CallawaySantAnna", "SunAbraham"):
+            with pytest.warns(UserWarning, match="not evenly spaced"):
+                dd.event_study(data, **COLUMNS, estimator=name)
 
     def test_cohort_varies_within_unit(self, panel):
         data = panel.copy()

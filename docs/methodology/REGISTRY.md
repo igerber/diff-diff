@@ -4036,12 +4036,14 @@ the tables share a layout and not an estimand (`docs/api/event_study.rst`).
   cannot be estimated in a replicate whose scale is 0 can lower it, which widens the
   confidence intervals of every row.
 - **Note:** Cohort and period labels. Missing unit, period or cohort labels, non-numeric or
-  fractional periods and cohorts, infinite periods, labels above `2**53` in magnitude or
+  fractional periods and cohorts, infinite periods, labels at or above `2**53` in magnitude or
   span, negative cohorts, a `0` code on a
   calendar with periods below 0, and cohorts that vary within a unit are refused before
   any fit. Called directly, the classes accept some of these and read them differently.
-- **Note:** Never-treated codes. `+inf` is passed on as `0`, in a new column, because
-  `WooldridgeDiD(control_group="never_treated")` recognizes only `0`. The caller's column
+- **Note:** Never-treated codes. Every class reads `0` and `+inf` alike (input contract
+  IC-15), but a cohort column holding `+inf` is float, and some classes then report float
+  event times. `+inf` is therefore passed on as `0`, in a new column, unless some periods
+  are below 0, where a `0` code is refused and `+inf` is passed on as it is. The caller's column
   is not changed, so it can also serve as `cluster=`. `StackedDiD` gets the caller's
   column as it is: it reads `inf` itself, and its `stacked_data` contains that column.
 - **Note:** `LPDiD` takes a 0/1 treatment, derived as

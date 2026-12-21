@@ -187,7 +187,7 @@ def event_study(
         _check_covariates(entry, fitted, covariates)
         frame, cohort = data, first_treat
         if entry.cls is not StackedDiD:  # reads inf itself and returns the column (stacked_data)
-            frame, cohort = _with_zero_never_treated(data, first_treat)
+            frame, cohort = _with_zero_never_treated(data, time, first_treat)
         columns: Dict[str, Any] = {"outcome": outcome, "unit": unit, "time": time}
         if entry.cls is LPDiD:
             _check_lpdid_timing(fitted, data, unit, time, first_treat)
@@ -339,7 +339,7 @@ def _check_labels(data: pd.DataFrame, unit: str, time: str, first_treat: str) ->
     periods, cohorts = _numbers(data[time]), _numbers(data[first_treat])
     if not np.isfinite(periods).all():
         raise ValueError(f"Column {time!r} has infinite values.")
-    problem = _first_treat_code_problem(data, unit, first_treat)
+    problem = _first_treat_code_problem(data, unit, time, first_treat)
     if problem is not None:
         raise ValueError(problem)
     _check_label_range(data[time], data[first_treat][np.isfinite(cohorts) & (cohorts != 0)])
@@ -351,12 +351,6 @@ def _check_labels(data: pd.DataFrame, unit: str, time: str, first_treat: str) ->
                 f"{fractional.size} fractional value(s), such as {float(fractional[0])!r}. "
                 f"Number the periods 1, 2, 3, ... first."
             )
-    if (cohorts == 0).any() and (periods < 0).any():
-        raise ValueError(
-            f"Column {first_treat!r} has the code 0 (never treated) but {time!r} has periods "
-            f"below 0, so a 0 could also mean adoption in period 0. Shift the periods and "
-            f"cohorts to start at 1, or code never-treated units np.inf."
-        )
     codes, units = pd.factorize(data[unit])
     varying = pd.Series(cohorts).groupby(codes).nunique() > 1
     if varying.any():
@@ -382,10 +376,10 @@ def _check_label_range(periods: pd.Series, cohorts: pd.Series) -> None:
     if not ends:
         return
     low, high = min(ends), max(ends)
-    if max(-low, high, high - low) > 2**53:
+    if max(-low, high, high - low) >= 2**53:
         raise ValueError(
             f"Columns {periods.name!r} and {cohorts.name!r} have labels from {low} to {high}. "
-            f"Labels above 2**53 in size, or that far apart, cannot be compared exactly. "
+            f"Labels at or above 2**53 in size, or that far apart, cannot be compared exactly. "
             f"Number the periods 1, 2, 3, ... first."
         )
 
@@ -403,16 +397,20 @@ def _add_column(data: pd.DataFrame, role: str, values: np.ndarray) -> Tuple[pd.D
     return frame, name
 
 
-def _with_zero_never_treated(data: pd.DataFrame, first_treat: str) -> Tuple[pd.DataFrame, str]:
+def _with_zero_never_treated(
+    data: pd.DataFrame, time: str, first_treat: str
+) -> Tuple[pd.DataFrame, str]:
     """The frame and cohort column to fit, with ``inf`` codes as ``0``.
 
-    ``WooldridgeDiD(control_group="never_treated")`` recognizes only ``0``. The
+    Every class reads ``0`` and ``inf`` alike, but a cohort column holding
+    ``inf`` is float, and some classes then report float event times. The
     recoded cohorts go into a new column because the caller's may have another
-    role, such as ``cluster=``.
+    role, such as ``cluster=``. With periods below 0 a ``0`` code is refused
+    (input contract IC-15), so ``inf`` is passed on as it is.
     """
     cohorts = _numbers(data[first_treat])
     never = np.isinf(cohorts)
-    if not never.any():
+    if not never.any() or (_numbers(data[time]) < 0).any():
         return data, first_treat
     # Integer cohorts give integer event times, as a column of 0 codes does.
     recoded = np.where(never, 0.0, cohorts).astype(np.int64)

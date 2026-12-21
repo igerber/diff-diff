@@ -217,7 +217,7 @@ estimators read them differently or would use different samples:
 - a missing unit, period or cohort;
 - dates, strings, categories or fractional labels in ``time`` or
   ``first_treat``;
-- labels above ``2**53`` in size, or that far apart;
+- labels at or above ``2**53`` in size, or that far apart;
 - a negative cohort, and a ``0`` code when some periods are below 0;
 - a ``first_treat`` that varies within a unit, such as a 0/1 treatment column.
 
