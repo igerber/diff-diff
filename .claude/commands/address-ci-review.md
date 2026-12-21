@@ -63,7 +63,8 @@ without a review.)
 
 ### 2. Not eligible
 
-When the output says `eligible: no`, do steps 3 and 4, report the rulings, and change nothing. If
+When the output says `eligible: no`, do steps 3 and 4, report the rulings, and change nothing: file
+no issue either, and report each finding that would need one. If
 the reason is the cap and something would need changing, ask the user how to proceed and resume as in
 step 6. If nothing would need changing, go to step 9.
 
@@ -92,7 +93,7 @@ exits 0 and shows nothing that still tracks the work after this PR merges (an is
 does not), file the issue (exit 1 means the issues could not be read: report the
 finding as "tracking not checked" and file nothing) as CONTRIBUTING.md "Backlog issues" says, and list it in the report. Filing
 needs no commit or push. For a finding marked "tracking not checked", use the same list and check
-that this PR does not close the issue.
+that this PR does not close the issue (a closing keyword, or a link in its Development sidebar).
 
 **Ask the user.** Any of:
 - a methodology choice, or a change to public API or defaults

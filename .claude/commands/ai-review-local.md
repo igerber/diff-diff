@@ -436,7 +436,8 @@ needs a constructed input, or pre-existing) and tracked. Findings under the
 "Pre-existing defects" heading keep their severity but start out in the non-blocking
 group. Each is still verified first; one that is confirmed needs its `TODO.md` row or backlog issue.
 For a finding marked "tracking not checked", look the item up with `python3 .claude/scripts/backlog.py
-list --repo igerber/diff-diff --find "<words>"`, and check that this change does not close the issue.
+list --repo igerber/diff-diff --find "<words>"`, and check that this change does not close the issue
+(a closing keyword, or a link in the open PR's Development sidebar).
 
 Note: The script handles writing `review-state.json` automatically (finding tracking
 across rounds). The skill does NOT need to write JSON — just pass `--review-state`

@@ -434,7 +434,8 @@ before the push: the review reads the list once, when it starts. The same PR mus
 (`Fixes #12`): what that PR leaves undone needs its own issue. A row that a PR adds to `TODO.md`
 does not count: CI fails it. When a review marks a finding "tracking not checked", it could not
 see the issue list, or not all of an issue. The ruling then looks the item up with
-`backlog.py list` (below) and checks the PR's closing keywords.
+`backlog.py list` (below) and checks that the PR does not close the issue: no closing keyword, and
+no link in the PR's Development sidebar.
 
 A PR is ready when every P0/P1 finding has a ruling and none under 3 is open. How the
 reviewer grades a diff is in `.github/codex/prompts/pr_review.md`; which input the
