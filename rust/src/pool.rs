@@ -133,22 +133,25 @@ fn start(threads: Option<usize>, spawn: Spawn) -> Result<ThreadPool, ThreadPoolB
     built
 }
 
-/// The thread count rayon chooses for a new pool: `RAYON_NUM_THREADS` when it
-/// is a positive number, else the available parallelism.
+/// The thread count rayon chooses for a new pool: `RAYON_NUM_THREADS`, else
+/// the older `RAYON_RS_NUM_CPUS`, when positive, else the available
+/// parallelism.
 fn rayon_threads() -> usize {
-    std::env::var("RAYON_NUM_THREADS")
-        .ok()
-        .and_then(|value| value.parse::<usize>().ok())
-        .filter(|&threads| threads > 0)
+    ["RAYON_NUM_THREADS", "RAYON_RS_NUM_CPUS"]
+        .iter()
+        .find_map(|name| {
+            std::env::var(name)
+                .ok()
+                .and_then(|value| value.parse::<usize>().ok())
+                .filter(|&threads| threads > 0)
+        })
         .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
 }
 
-/// A pool with as many threads as rayon would choose, or fewer if the system
-/// will not start that many, down to one.
-fn build(spawn: Spawn) -> Result<ThreadPool, ThreadPoolBuildError> {
-    let mut built = start(None, spawn);
-    // Halve the count rayon chose, so a retry never exceeds it.
-    let mut threads = rayon_threads();
+/// A pool of `threads` threads, or fewer if the system will not start that
+/// many: half as many at each retry, down to one.
+fn build(mut threads: usize, spawn: Spawn) -> Result<ThreadPool, ThreadPoolBuildError> {
+    let mut built = start(Some(threads), spawn);
     while built.is_err() && threads > 1 {
         threads /= 2;
         built = start(Some(threads), spawn);
@@ -172,7 +175,7 @@ fn child_pool() -> Result<&'static ThreadPool, ThreadPoolBuildError> {
     if let Some(pool) = unsafe { current.as_ref() } {
         return Ok(pool);
     }
-    let fresh = Box::into_raw(Box::new(build(spawn_thread)?));
+    let fresh = Box::into_raw(Box::new(build(rayon_threads(), spawn_thread)?));
     match CHILD_POOL.compare_exchange(ptr::null_mut(), fresh, Ordering::AcqRel, Ordering::Acquire) {
         // SAFETY: `fresh` was just stored and is never freed.
         Ok(_) => Ok(unsafe { &*fresh }),
@@ -217,11 +220,32 @@ mod tests {
         })
     }
 
+    /// The second spawn fails (the two-thread start), and so does the third
+    /// (the first one-thread start, as when a joined thread's slot is still
+    /// held); the fourth succeeds.
+    static SPAWNS: AtomicU32 = AtomicU32::new(0);
+
+    fn fail_second_and_third(thread: ThreadBuilder) -> io::Result<JoinHandle<()>> {
+        match SPAWNS.fetch_add(1, Ordering::SeqCst) {
+            1 | 2 => Err(io::Error::new(io::ErrorKind::WouldBlock, "thread limit")),
+            _ => spawn_thread(thread),
+        }
+    }
+
+    #[test]
+    fn a_failed_one_thread_start_is_retried() {
+        let pool = build(2, fail_second_and_third).expect("a later one-thread start works");
+        assert_eq!(SPAWNS.load(Ordering::SeqCst), 4);
+        assert_eq!(pool.current_num_threads(), 1);
+        let total: u64 = pool.install(|| (0..1000u64).into_par_iter().sum());
+        assert_eq!(total, 499_500);
+    }
+
     #[test]
     fn a_failed_start_frees_its_threads_before_a_smaller_retry() {
         assert!(start(Some(2), spawn_one_at_a_time).is_err());
         assert_eq!(LIVE.load(Ordering::SeqCst), 0);
-        let pool = build(spawn_one_at_a_time).expect("the one-thread retry starts");
+        let pool = build(2, spawn_one_at_a_time).expect("the one-thread retry starts");
         assert_eq!(pool.current_num_threads(), 1);
         let total: u64 = pool.install(|| (0..1000u64).into_par_iter().sum());
         assert_eq!(total, 499_500);
