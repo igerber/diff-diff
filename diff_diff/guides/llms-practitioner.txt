@@ -605,9 +605,11 @@ from diff_diff import FitLedger
 
 ledger = FitLedger.from_project()
 fits = ledger.to_dataframe()           # one row per entry: class_name, status, att, ..., label
-mine = fits[fits["label"] == "my-analysis"]   # or by script, or recorded_at >= the start
-for i in mine.index:                   # what each specification was
-    entry = ledger.entries[i]
+labels = ["explorer", "checker", "writer"]     # every agent of this analysis
+mine = fits[fits["label"].isin(labels)]       # or by script, or recorded_at >= the start
+entries = ledger.entries                      # a copy: read it once
+for i in mine.index:                          # what each specification was
+    entry = entries[i]
     print(entry["class_name"], entry["params"], entry["arguments"])
 ```
 From a terminal, `python -m diff_diff ledger show` lists the fits (time, script,

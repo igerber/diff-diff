@@ -246,6 +246,28 @@ class TestOnOffStatus:
         ledger("ledger", "on", cwd=sub)  # keeps what it has
         assert ignored()
 
+    @needs_git
+    def test_setting_committed_before_going_private(self, folder):
+        subprocess.run(["git", "init", "-q"], cwd=str(folder), check=True)
+        ledger("ledger", "on", "--shared", cwd=folder)
+        identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        subprocess.run(["git", "add", ".diff-diff"], cwd=str(folder), check=True)
+        subprocess.run(
+            ["git", *identity, "commit", "-q", "-m", "share"], cwd=str(folder), check=True
+        )
+        done = ledger("ledger", "on", "--no-shared", cwd=folder)
+        expected = "still tracks the setting, committed before; to keep it private, run: "
+        expected += "git rm --cached .diff-diff/config.json .diff-diff/.gitignore"
+        assert f"Git {expected}." in done.stdout
+        assert f"Git:           {expected}" in ledger("ledger", "status", cwd=folder).stdout
+        subprocess.run(
+            ["git", "rm", "-q", "--cached", ".diff-diff/config.json", ".diff-diff/.gitignore"],
+            cwd=str(folder),
+            check=True,
+        )
+        status = ledger("ledger", "status", cwd=folder)
+        assert "Git:           ignores the .diff-diff folder" in status.stdout
+
     def test_sharing_follows_the_last_block(self, folder):
         ledger("ledger", "on", "--shared", cwd=folder)
         ignore = folder / ".diff-diff" / ".gitignore"
@@ -356,6 +378,37 @@ class TestShow:
         assert reader.wait(timeout=300) == (1 if edited else 0)
         assert "Traceback" not in err
         assert ("The records do not verify" in err) is edited
+
+
+class TestTerminalText:
+    @pytest.mark.skipif(os.name == "nt", reason="folder names with control characters")
+    def test_folder_with_control_characters(self, folder):
+        odd = folder / "proj\x1b[2Kx\ny"
+        odd.mkdir()
+        outputs = [ledger("ledger", "on", str(odd), cwd=folder)]
+        outputs.append(ledger("ledger", "status", cwd=odd))
+        outputs.append(run_script(odd))
+        outputs.append(ledger("ledger", "off", str(odd), cwd=folder))
+        outputs.append(ledger("ledger", "show", str(odd), cwd=folder))
+        for done in outputs:
+            for text in (done.stdout, done.stderr):
+                assert "\x1b" not in text
+                assert not any(line.startswith("y") for line in text.splitlines())
+        assert f"Recording is on for {folder}/proj [2Kx y" in outputs[0].stdout
+        assert "recording fits in" in outputs[2].stderr and " [2Kx y" in outputs[2].stderr
+        # A bare command from elsewhere finds another folder: the hint says PATH.
+        assert "ledger off PATH, with the project folder as PATH" in outputs[0].stdout
+
+    def test_text_the_stream_cannot_encode(self, folder):
+        named = folder / "analyse-\u5206\u6790"
+        named.mkdir()
+        ledger("ledger", "on", str(named), cwd=folder, PYTHONIOENCODING="cp1252")
+        run_script(named, **{LABEL: "\u5206\u6790"})
+        status = ledger("ledger", "status", cwd=named, PYTHONIOENCODING="cp1252")
+        assert "analyse-\\u5206\\u6790" in status.stdout
+        done = ledger("ledger", "show", cwd=named, PYTHONIOENCODING="cp1252")
+        assert "labels:            \\u5206\\u6790" in done.stdout
+        assert "LinearRegression" in done.stdout
 
 
 class TestShowStructure:

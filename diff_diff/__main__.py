@@ -11,8 +11,9 @@ wrong arguments.
 import argparse
 import math
 import os
-import re
 import shlex
+import shutil
+import subprocess
 import sys
 from typing import Any, List, Optional
 
@@ -20,9 +21,10 @@ from diff_diff import _ledger_files
 from diff_diff.fit_ledger import FitLedger
 
 PROG = "python -m diff_diff"
-# Control characters (C0, DEL, C1) and the bidirectional overrides, which can move
-# or hide text on a terminal. Record files are text anyone could have edited.
-_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]")
+# Control characters, line separators and bidirectional overrides print as
+# spaces: record files are text anyone could have edited, and folder names
+# can hold them too.
+_CONTROL = _ledger_files._CONTROL
 _FOUND = {
     "path": "the folder given",
     "variable": f"named by {_ledger_files.VARIABLE}",
@@ -95,11 +97,13 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _out(text: str = "") -> None:
-    sys.stdout.write(text + "\n")
+    # Paths and record texts are made safe where they are put in; this keeps
+    # any control character that is left off the terminal, line breaks aside.
+    sys.stdout.write("\n".join(_safe(line) for line in text.split("\n")) + "\n")
 
 
 def _err(text: str) -> None:
-    sys.stderr.write(text + "\n")
+    sys.stderr.write(_safe(text) + "\n")  # each message is one line
 
 
 def _safe(text: str) -> str:
@@ -109,12 +113,13 @@ def _safe(text: str) -> str:
 
 def _command(action: str, path: Optional[str]) -> str:
     """The command for ``action``, with the folder when ``path`` is given: quoted
-    for the shell on POSIX. On Windows, where no quoting suits every shell, the
-    hint names no folder; the message around it names the folder."""
+    for the shell on POSIX. On Windows, where no quoting suits every shell, and
+    for a folder whose name has control characters (shown as spaces), the hint
+    names no folder; the message around it names the folder."""
     command = f"{PROG} ledger {action}"
     if path is None:
         return command
-    if os.name != "nt":
+    if os.name != "nt" and not _CONTROL.search(path):
         return f"{command} {shlex.quote(path)}"
     return f"{command} PATH, with the project folder as PATH"
 
@@ -170,8 +175,35 @@ def _shared(project: _ledger_files.Project) -> Optional[bool]:
     return tuple(last) == tuple(_ledger_files.SHARED_RULES)
 
 
+_SETTING_FILES = (".diff-diff/config.json", ".diff-diff/.gitignore")
+
+
+def _tracked(project: _ledger_files.Project) -> List[str]:
+    """The setting files that git already tracks (committed before); empty
+    outside git or when git cannot say."""
+    git = shutil.which("git")
+    if git is None:
+        return []
+    try:
+        done = subprocess.run(
+            [git, "ls-files", "--", *_SETTING_FILES],
+            cwd=project.root,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return done.stdout.split() if done.returncode == 0 else []
+
+
 def _git_line(project: _ledger_files.Project) -> str:
     shared = _shared(project)
+    if shared is False and _tracked(project):
+        return (
+            "still tracks the setting, committed before; to keep it private, run: "
+            "git rm --cached " + " ".join(_SETTING_FILES)
+        )
     if shared is None:
         return "follows your own rules in .diff-diff/.gitignore"
     if shared:
@@ -223,7 +255,7 @@ def _record_files(project: _ledger_files.Project) -> int:
 
 def _on(path: Optional[str], shared: Optional[bool]) -> int:
     project = _ledger_files.turn_on(path, shared)
-    _out(f"Recording is on for {project.root}")
+    _out(f"Recording is on for {_safe(project.root)}")
     _out(
         "Python processes that work in this project and import diff-diff now record their "
         "fits in .diff-diff/records. A process that is already running and recorded before "
@@ -241,7 +273,7 @@ def _on(path: Optional[str], shared: Optional[bool]) -> int:
 def _off(path: Optional[str]) -> int:
     project = _require(path)
     _ledger_files.turn_off(project.root)
-    _out(f"Recording is off for {project.root}")
+    _out(f"Recording is off for {_safe(project.root)}")
     _out(
         "Processes that are running stop recording before their next fit. The records are "
         f"kept: {_next_command('show', project)}"
@@ -265,7 +297,7 @@ def _status(path: Optional[str]) -> int:
             _err(note)
         raise _Failure(f"No project ledger found {where}. Turn it on with: {_command('on', path)}")
     setting = _ledger_files.read_setting(project)
-    _out(f"Project:       {project.root} ({_FOUND.get(project.how, project.how)})")
+    _out(f"Project:       {_safe(project.root)} ({_FOUND.get(project.how, project.how)})")
     _out(f"Recording:     {'on' if setting.recording else 'off'}")
     _out(f"Git:           {_git_line(project)}")
     _out(f"Record files:  {_record_files(project)}")
@@ -384,6 +416,15 @@ def main(argv: Optional[List[str]] = None) -> int:
 
 
 def _run() -> int:
+    # A character the stream cannot encode (a label on a cp1252 stream) prints
+    # as an escape rather than ending the command.
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            try:
+                reconfigure(errors="backslashreplace")
+            except (OSError, ValueError):
+                pass
     try:
         code = main()
         sys.stdout.flush()

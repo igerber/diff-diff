@@ -7,6 +7,13 @@
   The command itself records nothing and leaves `DIFF_DIFF_LEDGER` alone; it says on
   stderr when that variable in the shell sends new processes elsewhere. Exit code 1
   when there is no project ledger or `show` finds that the records do not verify.
+  `on` and `status` say when git still tracks a setting committed before it was
+  made private, with the `git rm --cached` command.
+
+### Fixed
+- **Project ledger notices on stderr** (`diff-diff: recording fits in ...`) print
+  control characters in a folder name as spaces, so a folder name can no longer
+  move or hide text on the terminal.
 
 ### Documentation
 - **Tutorial 36, Project Ledger**: one analysis split over three scripts with the
