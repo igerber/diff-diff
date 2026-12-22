@@ -1409,7 +1409,7 @@ fn solve_joint_no_lowrank(
     // Flatten y + weights with NaN masking — matches trop_global.py:354-360.
     let mut y_flat = Array1::<f64>::zeros(n_obs);
     let mut w_flat = Array1::<f64>::zeros(n_obs);
-    let mut w_max: f64 = 0.0;
+    let mut sum_w = 0.0;
     for t in 0..n_periods {
         for i in 0..n_units {
             let idx = t * n_units + i;
@@ -1419,17 +1419,14 @@ fn solve_joint_no_lowrank(
             let w = if valid { w_ti.max(0.0) } else { 0.0 };
             y_flat[idx] = if valid { y_ti } else { 0.0 };
             w_flat[idx] = w;
-            w_max = w_max.max(w);
+            sum_w += w;
         }
     }
 
-    // All-zero weights short-circuit; positive weights are scaled to a
-    // maximum of 1, which leaves the WLS solution unchanged, so tiny but
-    // positive kernel weights still fit. Matches _solve_global_no_lowrank.
-    if !(w_max > 0.0) {
+    // All-zero weights short-circuit — matches trop_global.py:366.
+    if sum_w < 1e-10 {
         return None;
     }
-    w_flat.mapv_inplace(|w| w / w_max);
 
     // Build design matrix X = [intercept | unit_dummies[1..] | time_dummies[1..]]
     // — matches trop_global.py:374-385. Explicit nested loops so the

@@ -437,16 +437,12 @@ class TROPGlobalMixin:
         weights = np.where(valid_mask, weights, 0.0)
         y = np.where(valid_mask, y, 0.0)
 
-        weights = np.maximum(weights, 0.0)
+        sqrt_weights = np.sqrt(np.maximum(weights, 0))
 
-        # Only an all-zero weight vector is refused (matches Rust). The weights
-        # are then scaled to a maximum of 1, which leaves the weighted
-        # least-squares solution unchanged, so kernel weights that are all
-        # positive but tiny (outcomes on a large scale) still fit.
-        w_max = np.max(weights) if weights.size else 0.0
-        if not w_max > 0:
+        # Check for all-zero weights (matches Rust's sum_w < 1e-10 check)
+        sum_w = np.sum(weights)
+        if sum_w < 1e-10:
             raise ValueError("All weights are zero - cannot estimate")
-        sqrt_weights = np.sqrt(weights / w_max)
 
         # Build design matrix: [intercept, unit_dummies, time_dummies]
         # Drop first unit (unit 0) and first time (time 0) for identification

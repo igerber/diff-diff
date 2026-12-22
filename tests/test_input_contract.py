@@ -1884,6 +1884,31 @@ def test_trop_no_observed_treated_pre_period_gives_nan_not_an_error(method):
     )
 
 
+def test_trop_global_tiny_positive_weights_still_refused_loudly():
+    # Complete panel, every control edge has a positive (underflowing) kernel
+    # weight: this is not an empty support graph, so the empty-support branch
+    # must not turn it into NaN effects with a survey-weight diagnosis. The
+    # solver's absolute weight floor still refuses it loudly, as on main
+    # (tracked in TODO.md; the fix should make this an ATT of 3).
+    rows = []
+    for u, (offset, treated) in enumerate([(0, 1), (100, 1), (0, 0), (100, 0)]):
+        for t in range(3):
+            d = int(treated and t == 2)
+            rows.append(dict(unit=u, time=t, outcome=float(offset + t + 3 * d), treated=d))
+    est = diff_diff.TROP(
+        method="global",
+        lambda_time_grid=[0.0],
+        lambda_unit_grid=[1.0],
+        lambda_nn_grid=[np.inf],
+        n_bootstrap=10,
+        seed=0,
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with pytest.raises(ValueError, match="All weights are zero"):
+            est.fit(pd.DataFrame(rows), **TROP_KW)
+
+
 def test_trop_global_support_check_matches_the_per_cell_rule():
     from diff_diff.trop_global import _estimable_treated_cells
     from diff_diff.trop_local import _treated_cell_is_estimable
