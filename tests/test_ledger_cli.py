@@ -247,30 +247,57 @@ class TestOnOffStatus:
         assert ignored()
 
     @needs_git
-    def test_setting_committed_before_going_private(self, folder, tmp_path):
-        subprocess.run(["git", "init", "-q"], cwd=str(folder), check=True)
-        ledger("ledger", "on", "--shared", cwd=folder)
+    @pytest.mark.skipif(os.name == "nt", reason="the POSIX command names the folder")
+    def test_setting_committed_before_going_private(self, tmp_path):
         identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
-        subprocess.run(["git", "add", ".diff-diff/config.json"], cwd=str(folder), check=True)
-        subprocess.run(
-            ["git", *identity, "commit", "-q", "-m", "share"], cwd=str(folder), check=True
+
+        def committed(root, *paths):
+            subprocess.run(["git", "init", "-q"], cwd=str(root), check=True)
+            ledger("ledger", "on", "--shared", str(root), cwd=tmp_path)
+            subprocess.run(["git", "add", *paths], cwd=str(root), check=True)
+            subprocess.run(["git", *identity, "commit", "-q", "-m", "s"], cwd=str(root), check=True)
+
+        def index(root):
+            done = subprocess.run(
+                ["git", "ls-files", ".diff-diff"], cwd=str(root), capture_output=True, text=True
+            )
+            return done.stdout.split()
+
+        # The project, with a space in its name, tracks config.json only; the
+        # folder the commands run from is another checkout that tracks both files.
+        target = tmp_path / "my project"
+        caller = tmp_path / "caller"
+        target.mkdir()
+        caller.mkdir()
+        committed(target, ".diff-diff/config.json")
+        committed(caller, ".diff-diff")
+        done = ledger("ledger", "on", "--no-shared", str(target), cwd=caller)
+        status = ledger("ledger", "status", str(target), cwd=caller)
+        expected = f"git -C {shlex.quote(str(target))} rm --cached -- .diff-diff/config.json"
+        assert "Git still tracks .diff-diff/config.json, committed before." in done.stdout
+        assert f"To keep the setting private, run: {expected}\n" in done.stdout
+        assert "Git:           still tracks .diff-diff/config.json, committed before\n" in (
+            status.stdout
         )
-        # From another folder, naming the project: the git line is about the
-        # project, and names only the file git tracks.
-        elsewhere = tmp_path / "elsewhere"
-        elsewhere.mkdir()
-        done = ledger("ledger", "on", "--no-shared", str(folder), cwd=elsewhere)
-        expected = (
-            "still tracks .diff-diff/config.json, committed before; to keep the setting "
-            "private, run git rm --cached .diff-diff/config.json in the project folder"
-        )
-        assert f"Git {expected}." in done.stdout
-        status = ledger("ledger", "status", str(folder), cwd=elsewhere)
-        assert f"Git:           {expected}" in status.stdout
-        command = expected.split("run ", 1)[1].split(" in the project folder")[0]
-        subprocess.run(shlex.split(command), cwd=str(folder), check=True, capture_output=True)
-        status = ledger("ledger", "status", str(folder), cwd=elsewhere)
+        assert f"               To keep the setting private, run: {expected}\n" in status.stdout
+        # Run as printed, from the other checkout: only the project's index changes.
+        before = index(caller)
+        subprocess.run(shlex.split(expected), cwd=str(caller), check=True, capture_output=True)
+        assert index(target) == [] and index(caller) == before == [
+            ".diff-diff/.gitignore",
+            ".diff-diff/config.json",
+        ]
+        status = ledger("ledger", "status", str(target), cwd=caller)
         assert "Git:           ignores the .diff-diff folder" in status.stdout
+
+    def test_untrack_command_on_windows(self, monkeypatch):
+        import diff_diff.__main__ as cli
+
+        monkeypatch.setattr(cli.os, "name", "nt")
+        project = _ledger_files.Project(r"C:\work\a&b", "path")
+        assert cli._untrack(project, [".diff-diff/config.json"]) == (
+            "run in the project folder: git rm --cached -- .diff-diff/config.json"
+        )
 
     def test_sharing_follows_the_last_block(self, folder):
         ledger("ledger", "on", "--shared", cwd=folder)

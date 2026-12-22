@@ -203,14 +203,24 @@ def _tracked(project: _ledger_files.Project) -> List[str]:
     return done.stdout.split() if done.returncode == 0 else []
 
 
+def _untrack(project: _ledger_files.Project, tracked: List[str]) -> str:
+    """What stops git tracking the setting files of ``project``: a command bound
+    to its folder (POSIX), else the command and where to run it."""
+    files = " ".join(tracked)  # fixed names under .diff-diff, relative to the folder
+    if os.name != "nt" and not _CONTROL.search(project.root):
+        return f"run: git -C {shlex.quote(project.root)} rm --cached -- {files}"
+    return f"run in the project folder: git rm --cached -- {files}"
+
+
 def _git_line(project: _ledger_files.Project) -> str:
+    """How git treats the project's .diff-diff folder; a second line, with the
+    command to run, when git still tracks the setting."""
     shared = _shared(project)
     tracked = _tracked(project) if shared is False else []
     if tracked:
-        # The paths are relative to the project folder, where the command runs.
         return (
-            f"still tracks {', '.join(tracked)}, committed before; to keep the setting "
-            f"private, run git rm --cached {' '.join(tracked)} in the project folder"
+            f"still tracks {', '.join(tracked)}, committed before\n"
+            f"To keep the setting private, {_untrack(project, tracked)}"
         )
     if shared is None:
         return "follows your own rules in .diff-diff/.gitignore"
@@ -270,7 +280,10 @@ def _on(path: Optional[str], shared: Optional[bool]) -> int:
         "resumes at its next fit; one that started while recording was off records after a "
         "restart."
     )
-    _out(f"Git {_git_line(project)}.")
+    git, *command = _git_line(project).split("\n")
+    _out(f"Git {git}.")
+    for line in command:
+        _out(line)
     _out(f"Turn it off with: {_next_command('off', project)}")
     note = _shell_note(project)
     if note is not None:
@@ -307,7 +320,10 @@ def _status(path: Optional[str]) -> int:
     setting = _ledger_files.read_setting(project)
     _out(f"Project:       {_safe(project.root)} ({_FOUND.get(project.how, project.how)})")
     _out(f"Recording:     {'on' if setting.recording else 'off'}")
-    _out(f"Git:           {_git_line(project)}")
+    git, *command = _git_line(project).split("\n")
+    _out(f"Git:           {git}")
+    for line in command:
+        _out(f"               {line}")
     _out(f"Record files:  {_record_files(project)}")
     note = _shell_note(project)
     if note is not None:
