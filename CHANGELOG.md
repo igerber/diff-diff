@@ -629,8 +629,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     started with),
     `DIFF_DIFF_LEDGER=<project folder>` records to a project from another folder,
     and `DIFF_DIFF_LEDGER_LABEL` names the agent or session.
-  - The files hold settings and the `DIFF_DIFF_LEDGER_LABEL` label as given,
-    and data columns and arrays as digests. What the library collects on its
+  - The files hold settings as given, the `DIFF_DIFF_LEDGER_LABEL` label with
+    surrounding whitespace removed and cut to its first 200 characters, and
+    data columns and arrays as digests. What the library collects on its
     own holds no data rows, command lines, absolute paths or error messages; a
     setting or label you give can contain any of these.
 
