@@ -4109,3 +4109,32 @@ def test_did_conley_cluster_with_a_unit_column_named_empty_string():
     got = diff_diff.DifferenceInDifferences(**ctor).fit(stored, **kw)
     assert got.att == pytest.approx(expected.att, rel=1e-12)
     assert got.se == pytest.approx(expected.se, rel=1e-12)
+
+
+@pytest.mark.parametrize("dtype", ["float64", "float16"])
+def test_stacked_did_counts_a_signed_zero_unit_id_as_one_cluster(dtype):
+    """``-0.0`` and ``0.0`` are one unit ID, also when clusters are built from strings."""
+    data = diff_diff.generate_staggered_data(n_units=40, n_periods=6, seed=2)
+    data = data.assign(unit=data["unit"].astype(dtype))
+    zero = data.index[data["unit"] == 0]
+    assert len(zero) > 1
+    mixed = data.copy()
+    mixed.loc[zero[::2], "unit"] = -0.0
+    assert np.signbit(mixed["unit"].to_numpy()).any()
+    kw = dict(outcome="outcome", unit="unit", time="period", first_treat="first_treat")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        expected = diff_diff.StackedDiD(cluster="unit_subexp").fit(data, **kw)
+        got = diff_diff.StackedDiD(cluster="unit_subexp").fit(mixed, **kw)
+    assert got.att == pytest.approx(expected.att, rel=1e-12)
+    assert got.se == pytest.approx(expected.se, rel=1e-12)
+
+
+def test_readable_keys_turns_negative_zero_into_zero():
+    frame = pd.DataFrame({"u": np.array([0.0, -0.0, 1.0, np.nan])})
+    out = _input_boundary.readable_keys(frame, ["u"])
+    assert not np.signbit(out["u"].to_numpy()[:3]).any()
+    assert out["u"].tolist()[:3] == [0.0, 0.0, 1.0] and np.isnan(out["u"].iloc[3])
+    assert np.signbit(frame["u"].to_numpy()[1])  # the input is left alone
+    plain = pd.DataFrame({"u": np.array([0.0, 1.0])})
+    assert _input_boundary.readable_keys(plain, ["u"]) is plain
