@@ -445,7 +445,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   over every observed pair of dates are chained into group-time ATTs with
   identity-weighted GMM, under parallel trends from the period before
   treatment. Missing outcomes (`NaN`, or `pd.NA`/`None` in nullable and
-  `object` columns) mark unobserved unit-dates and are kept; `first_treat`
+  `object` columns) mark unobserved unit-dates and are kept. The effects are
+  identified only if outcomes are Missing Trends At Random (the paper's
+  Assumption 9: within a cohort, whether a unit is observed at both dates of
+  a pair is independent of its outcome change and covariates); no attrition
+  correction is fitted, and the treatment IPW does not correct selective
+  attrition. `first_treat`
   takes `0` or `np.inf` for never-treated units; dates must be
   integer-valued (gaps allowed). Pairs need at least 20
   observed units per arm and control effective sample size 20; failed pair
@@ -558,8 +563,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - An entry holds no data rows. Arrays and category names anywhere in a setting or
     argument are stored as digests, `data` given as a list or dict is marked as
     not recordable, and a list, tuple, set or dict with more than 200 values is
-    stored as its length and a digest. A custom `l_vec` in `HonestDiD` is
-    recorded as "Custom l_vec", without its numbers.
+    stored as its length and a digest. Shorter lists and other settings are
+    stored as given: an `l_vec` passed to `HonestDiD` as a list keeps its
+    numbers in the settings, while the recorded result labels a custom
+    `l_vec` "Custom l_vec", without its numbers.
 - **Design lock for declared treated units** (experimental):
   `DesignDiagnosisResults.lock()` now accepts a diagnosis made with
   `treated_units=` and `n_pre=`.
@@ -621,8 +628,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     started with),
     `DIFF_DIFF_LEDGER=<project folder>` records to a project from another folder,
     and `DIFF_DIFF_LEDGER_LABEL` names the agent or session.
-  - The files hold settings as given and data columns and arrays as digests. They
-    hold no data rows, command lines, absolute paths or error messages.
+  - The files hold settings and the `DIFF_DIFF_LEDGER_LABEL` label as given,
+    and data columns and arrays as digests. What the library collects on its
+    own holds no data rows, command lines, absolute paths or error messages; a
+    setting or label you give can contain any of these.
 
 ### Changed
 - **AI review surfaces move to gpt-6.2-sol on codex-cli 0.172.0**: the CI PR
@@ -740,11 +749,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   converted once, exactly; a value `float64` cannot hold, or a non-finite
   value, is refused. Declared treated units may also be given from a
   `float16` unit column.
-- **`diagnose_design` refuses an injected effect that the outcome cannot
-  hold.** On an outcome whose level is so large that `float64` addition rounds
-  the effect away (counts at a level of `2**36`, effect `1e-5`), power was scored
-  against an effect that was never applied. The diagnosis now raises and asks
-  for the outcome to be recentred.
+- **`diagnose_design` refuses an effect in `effect_sizes=` that the outcome
+  cannot hold.** On an outcome whose level is so large that `float64` addition
+  rounds the effect away (counts at a level of `2**36`, effect `1e-5`), power
+  was scored against an effect that was never applied. The diagnosis now
+  raises `ValueError` and asks for the outcome to be recentred. (An effect the
+  MDE search reaches on its own withholds the MDE with a warning instead; see
+  below.)
 - **`diagnose_design` reads a sparse outcome column exactly.** Its stored
   values and its fill value are checked as given; densifying first would cast
   the fill value to the storage type (a fill of 2049 stored as `float16`
@@ -1769,34 +1780,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `trends_linear=True` and `L_max >= 2`). The results and bootstrap-results docstrings,
   and the Methodology Registry's dCDH bootstrap-inference and delta-SE
   Notes, now state the inference for each `L_max`: with bootstrap, the
-  `L_max >= 2` `delta` uses analytical inference (a survey-df t reference
-  on survey fits) while `event_study_effects[1]` keeps its bootstrap
-  inference, and the top-level joiners/leavers fields are NaN for
-  `L_max >= 1`.
-- **dCDH cost-benefit `delta` caveats documented**: the docstrings and
-  Methodology Registry now state that the `L_max >= 2` `delta` SE omits the
-  covariance between horizons, so its interval can be too narrow (the
-  coverage statement cites Theorem 1 of the dynamic paper and its
+  `L_max >= 2` `delta` gets percentile bootstrap inference from the
+  weighted sum of the shared per-horizon draws, `event_study_effects[1]`
+  keeps its own bootstrap inference, and the top-level joiners/leavers
+  fields are NaN for `L_max >= 1`.
+- **dCDH cost-benefit `delta` documented**: the docstrings and Methodology
+  Registry state that `delta` is Equation 17's ratio truncated at `L_max`,
+  an effect per unit of treatment stated under Assumption 7 (pooled switch
+  directions follow R's `Av_tot_eff` convention, a labeled Registry Note).
+  The coverage statement cites Theorem 1 of the dynamic paper and its
   conditions for each `DID_l` of a fit without covariates, trends or a
-  survey design, and calls the `DID_M` interval a library extension, as
-  distinct from the 2020 appendix's own variance and Theorem S6), and
-  that `delta` is a ratio
-  truncated at `L_max` which, outside sustained binary adoption (dose
-  increments other than 1, or returns to baseline), is a dose-share
-  weighted average on the outcome scale rather than the paper's per-dose
-  ratio (a labeled Registry Note). Both are tracked for a code fix.
-- **dCDH `summary()` inference note**: under a `delta` headline the note
-  states the covariance caveat (and, with bootstrap, that the p-value and
-  CI are analytical rather than "normal-theory", since survey fits use a
-  t reference); under a `DID_M` or `DID_1` headline it points to the
-  Methodology Registry for its variance method and the scope of the
-  coverage results instead of asserting coverage (naming the survey-design variance on survey fits); without a
-  finite headline SE and CI endpoints (for example
-  `trends_linear=True` with `L_max >= 2`, or a `delta` whose horizon SEs
-  are partly NaN) it prints neither the coverage note nor the `delta` note.
+  survey design, and calls the `DID_M` and `delta` intervals library
+  extensions, as distinct from the 2020 appendix's own variance and
+  Theorem S6.
+- **dCDH `summary()` inference note**: under a `DID_M`, `DID_1` or
+  analytical `delta` headline the note points to the Methodology Registry
+  for its variance method and the scope of the coverage results instead of
+  asserting coverage (naming the survey-design variance on survey fits);
+  with bootstrap it names the percentile bootstrap inference. Results saved
+  by an earlier release with a `delta` headline keep a note that their SE
+  omits the covariance between horizons. Without a finite headline SE and
+  CI endpoints (for example `trends_linear=True` with `L_max >= 2`) no
+  coverage note is printed.
 - **dCDH `DiagnosticReport` target description**: the `delta` definition
-  now describes the weights as each horizon's share of the summed current
-  dose increments and says when `delta` matches Lemma 4, instead of
+  now describes Equation 17's ratio, the summed switcher effects divided by
+  the summed treatment increments with the Lemma 4 weights, instead of
   "cumulative dose".
 - `ChaisemartinDHaultfoeuille` with `covariates`: the Methodology Registry
   no longer says that holding the first-stage coefficients fixed is
