@@ -2070,6 +2070,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   plus macOS on 3.13 and Linux x64 on 3.12, and is skipped when the last one passed on the same
   commit. A new push to a labeled PR cancels its older test run. The `/bump-version` steps now
   run the full tests and the release build on the release commit before it is tagged.
+- **CI: maturin pinned to 1.16.0, and every Linux release wheel is loaded before upload.**
+  maturin 1.17.0 wrote Linux x86_64 test builds whose Rust extension crashed on import
+  (#997); no published wheel was affected. The release build now loads the extension from
+  each Linux wheel, with the system OpenBLAS removed, and fails if one does not load. The
+  PyMC-Marketing interop job pins `arviz-stats` below 1.4, whose 1.4.0 release removed a
+  function `pymc-marketing` 1.6.0 imports (#996).
 
 ## [4.1.0] - 2026-11-26
 
