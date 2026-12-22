@@ -1011,8 +1011,8 @@ def _compute_stratified_serial_bartlett_meat(
     **Centering asymmetry vs no-survey reference** — `conley.py:1008-1020`
     uses RAW scores for the serial term (no centering): the no-survey path
     forms the HAC cross-products under the zero-mean moment condition
-    ``E[scores] = 0``. Finite-sample period means are
-    not exactly zero, so centering would change the realized cross-products. The survey-weighted
+    ``E[scores] = 0``. In a finite sample the period
+    means can be nonzero, so centering can change the realized cross-products. The survey-weighted
     Binder TSL form estimates the within-stratum mean and centers explicitly
     (textbook stratified-cluster sandwich; the per-period stratum mean enters
     via Binder's finite-population variance derivation). Each positive-lag
