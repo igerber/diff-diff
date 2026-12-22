@@ -1211,6 +1211,7 @@ class SunAbraham(BaseEstimator):
             owner=type(self).__name__,
             outcome=outcome,
             labels=(time, first_treat),
+            key_columns=(unit, time),
         )
 
         required_cols = [outcome, unit, time, first_treat]

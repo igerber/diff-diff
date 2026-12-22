@@ -3857,3 +3857,206 @@ class TestIC03UniversalEmptyBase:
         res = _ic03_fit(make, self._gapped(empty_base=False), **kw)
         assert np.isfinite(res.att)
         assert res.group_time_effects[(3, 1)].get("is_reference") is True
+
+
+# --------------------------------------------------------------------------- #
+# IC-07 / IC-10: storage of the unit and time columns
+# --------------------------------------------------------------------------- #
+
+
+def _swapped_ids(column):
+    values = column.to_numpy()
+    return pd.Series(values.astype(_swapped(values.dtype)), index=column.index)
+
+
+KEY_STORAGE = {
+    "float16": lambda column: column.astype("float16"),
+    "swapped": _swapped_ids,
+}
+_DML_RCS = [v for v in _variants() if v[:2] == ("DMLDiD", "rcs")][0]
+KEY_PATHS = ALL_PATHS + [
+    pytest.param(
+        "DMLDiD",
+        "rcs-cluster",
+        dict(_DML_RCS[2], cluster="unit"),
+        _DML_RCS[3],
+        _DML_RCS[4],
+        id="DMLDiD-rcs-cluster",
+    )
+]
+UNIT_PATHS = [e for e in KEY_PATHS if "unit" in e.values[4]]
+TIME_PATHS = [e for e in KEY_PATHS if "time" in e.values[4]]
+
+
+@pytest.fixture(scope="module")
+def plain_key_results():
+    cache = {}
+
+    def get(name, label, ctor, data, kw, key):
+        if key not in cache:
+            cache[key] = _extract(_fit(name, ctor, data, kw))
+        return cache[key]
+
+    return get
+
+
+def _assert_same_extract(got, expected, where):
+    assert expected, f"{where}: the extractor found no numeric output"
+    assert got.keys() == expected.keys()
+    for key in expected:
+        np.testing.assert_allclose(
+            got[key], expected[key], rtol=1e-14, atol=0, equal_nan=True, err_msg=key
+        )
+
+
+@pytest.mark.parametrize("storage", sorted(KEY_STORAGE))
+@pytest.mark.parametrize("name, label, ctor, data, kw", UNIT_PATHS)
+def test_unit_column_storage_does_not_change_results(
+    name, label, ctor, data, kw, storage, plain_key_results
+):
+    """A ``float16`` or other-byte-order unit column gives the plain fit (IC-07).
+
+    pandas cannot group or index ``float16`` or the other byte order; the
+    boundary reads these columns into plain storage.
+    """
+    unit = kw["unit"]
+    ids = data[unit]
+    assert ids.dtype.kind in "iu" and ids.min() >= 0 and ids.max() < 2048  # exact in float16
+    expected = plain_key_results(name, label, ctor, data, kw, (name, label, "plain"))
+    stored = data.assign(**{unit: KEY_STORAGE[storage](ids)})
+    _assert_same_extract(_extract(_fit(name, ctor, stored, kw)), expected, f"{name}-{label}")
+
+
+@pytest.mark.parametrize("dtype", ["int64", "float64"])
+@pytest.mark.parametrize("name, label, ctor, data, kw", TIME_PATHS)
+def test_time_column_in_other_byte_order_gives_the_native_fit(
+    name, label, ctor, data, kw, dtype, plain_key_results
+):
+    """Time labels in the other byte order give the native fit (IC-10)."""
+    time = kw["time"]
+    if not pd.api.types.is_numeric_dtype(data[time]) or pd.api.types.is_bool_dtype(data[time]):
+        pytest.skip("not a numeric time column")
+    native = data.assign(**{time: data[time].astype(dtype)})
+    expected = plain_key_results(name, label, ctor, native, kw, (name, label, dtype))
+    swapped = native.assign(**{time: _swapped_ids(native[time])})
+    _assert_same_extract(_extract(_fit(name, ctor, swapped, kw)), expected, f"{name}-{label}")
+
+
+class TestReadableKeys:
+    def test_nothing_to_convert_returns_the_frame(self):
+        df = pd.DataFrame({"u": [1, 2], "t": [1.0, 2.0]})
+        assert _input_boundary.readable_keys(df, ["u", "t", "absent", ["unhashable"]]) is df
+
+    def test_conversions_keep_values_and_leave_the_input_alone(self):
+        df = pd.DataFrame(
+            {
+                "sparse": pd.arrays.SparseArray([0, 3, 0], fill_value=0),
+                "half": np.array([1.5, 2.0, 2048.0], dtype=np.float16),
+                "swapped": np.array([3, 1, 2], dtype=_swapped(np.int64)),
+                "other": np.array([1, 2, 3], dtype=_swapped(np.int64)),
+            }
+        )
+        out = _input_boundary.readable_keys(df, ["sparse", "half", "swapped", "half"])
+        assert isinstance(out["sparse"].dtype, pd.SparseDtype)  # passed on as it is
+        assert out["half"].dtype == np.float64
+        assert out["half"].tolist() == [1.5, 2.0, 2048.0]
+        assert out["swapped"].dtype.isnative and out["swapped"].tolist() == [3, 1, 2]
+        assert not out["other"].dtype.isnative  # not named: unchanged
+        assert isinstance(df["sparse"].dtype, pd.SparseDtype)
+        assert df["half"].dtype == np.float16 and not df["swapped"].dtype.isnative
+
+
+@pytest.mark.parametrize("storage", ["float16", "swapped"])
+def test_synthetic_control_donor_pool_reads_the_unit_storage(storage):
+    """The donor mask (IC-03) groups by unit, so it sees the same units at any storage."""
+    sc = TestSyntheticControlUnselectedUnits()
+    df = sc._panel()
+    df.loc[(df["unit"] == 7) & (df["period"] == 2), "y"] = np.nan  # outside the pool
+    pool = [1, 2, 3, 4, 5, 6]
+    stored = df.assign(unit=KEY_STORAGE[storage](df["unit"]))
+    assert sc._att(stored, donor_pool=pool) == sc._att(df, donor_pool=pool)
+
+
+def test_static_twfe_post_column_in_other_byte_order_gives_the_native_fit():
+    name, label, ctor, data, kw = [
+        e.values for e in ENTRIES if e.id == "TwoWayFixedEffects-static"
+    ][0]
+    expected = _extract(_fit(name, ctor, data, kw))
+    swapped = data.assign(**{kw["post"]: _swapped_ids(data[kw["post"]])})
+    _assert_same_extract(_extract(_fit(name, ctor, swapped, kw)), expected, "static TWFE")
+
+
+@pytest.mark.parametrize("how", ["fixed_effects", "absorb"])
+@pytest.mark.parametrize("storage", ["float16", "swapped"])
+def test_did_unit_fixed_effect_storage_gives_the_native_fit(how, storage):
+    data = diff_diff.generate_did_data(n_units=20, n_periods=4, seed=3)
+    kw = dict(outcome="outcome", treatment="treated", post="post", **{how: ["unit"]})
+    expected = diff_diff.DifferenceInDifferences().fit(data, **kw)
+    stored = data.assign(unit=KEY_STORAGE[storage](data["unit"]))
+    got = diff_diff.DifferenceInDifferences().fit(stored, **kw)
+    assert got.att == pytest.approx(expected.att, rel=1e-12)
+    assert got.se == pytest.approx(expected.se, rel=1e-12)
+
+
+def test_did_post_column_in_other_byte_order_gives_the_native_fit():
+    data = diff_diff.generate_did_data(n_units=20, n_periods=4, seed=3)
+    kw = dict(outcome="outcome", treatment="treated", post="post")
+    expected = diff_diff.DifferenceInDifferences().fit(data, **kw)
+    stored = data.assign(post=_swapped_ids(data["post"]))
+    got = diff_diff.DifferenceInDifferences().fit(stored, **kw)
+    assert got.att == pytest.approx(expected.att, rel=1e-12)
+    assert got.se == pytest.approx(expected.se, rel=1e-12)
+
+
+@pytest.mark.parametrize("storage", ["float16", "swapped"])
+def test_efficient_did_hausman_reads_the_unit_storage(storage):
+    data = diff_diff.generate_staggered_data(n_units=60, n_periods=6, seed=1)
+    kw = dict(outcome="outcome", unit="unit", time="period", first_treat="first_treat")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        expected = diff_diff.EfficientDiD.hausman_pretest(data, **kw)
+        stored = data.assign(unit=KEY_STORAGE[storage](data["unit"]))
+        got = diff_diff.EfficientDiD.hausman_pretest(stored, **kw)
+    assert got.statistic == pytest.approx(expected.statistic, rel=1e-12, nan_ok=True)
+    assert got.p_value == pytest.approx(expected.p_value, rel=1e-12, nan_ok=True)
+
+
+@pytest.mark.parametrize("unit_name", ["unit", ""])
+@pytest.mark.parametrize("method", ["cic", "qdid"])
+@pytest.mark.parametrize("storage", ["float16", "swapped"])
+def test_changes_in_changes_reads_the_unit_and_time_storage(storage, method, unit_name):
+    data = diff_diff.generate_did_data(n_units=40, n_periods=4, seed=4)
+    data = data[data["period"].isin([1, 3])].rename(columns={"unit": unit_name})
+    kw = dict(outcome="outcome", treatment="treated", time="post", unit=unit_name)
+    ctor = dict(panel=True, method=method, n_bootstrap=49, seed=7)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        expected = diff_diff.ChangesInChanges(**ctor).fit(data, **kw)
+        stored = data.assign(
+            **{unit_name: KEY_STORAGE[storage](data[unit_name])},
+            post=_swapped_ids(data["post"]),
+        )
+        got = diff_diff.ChangesInChanges(**ctor).fit(stored, **kw)
+    assert got.att == pytest.approx(expected.att, rel=1e-12)
+    assert got.se == pytest.approx(expected.se, rel=1e-12, nan_ok=True)
+
+
+def test_did_panel_conley_post_column_in_other_byte_order_gives_the_native_fit():
+    rng = np.random.default_rng(0)
+    data = diff_diff.generate_did_data(n_units=30, n_periods=4, seed=5)
+    coords = pd.DataFrame(
+        {"unit": range(30), "lat": rng.uniform(40, 45, 30), "lon": rng.uniform(-80, -75, 30)}
+    )
+    data = data.merge(coords, on="unit")
+    kw = dict(outcome="outcome", treatment="treated", post="post", unit="unit")
+    ctor = dict(
+        vcov_type="conley",
+        conley_coords=("lat", "lon"),
+        conley_cutoff_km=2000.0,
+        conley_lag_cutoff=1,
+    )
+    expected = diff_diff.DifferenceInDifferences(**ctor).fit(data, **kw)
+    stored = data.assign(post=_swapped_ids(data["post"]))
+    got = diff_diff.DifferenceInDifferences(**ctor).fit(stored, **kw)
+    assert got.att == pytest.approx(expected.att, rel=1e-12)
+    assert got.se == pytest.approx(expected.se, rel=1e-12)
