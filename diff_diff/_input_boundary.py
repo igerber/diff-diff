@@ -21,8 +21,8 @@ and, on the time and cohort columns a fit declares (``labels=``), IC-10 to IC-15
 IC-19 (labels are whole numbers below ``2**53``, the never-treated markers are ``0``
 and ``+inf``, and unevenly spaced periods give a warning). The unit and time columns a
 fit groups by (``unit_time=`` or ``key_columns=``) are read into storage pandas can
-group (IC-07, IC-10): ``float16`` becomes ``float64``, a non-native byte order
-becomes native and a float ``-0.0`` becomes ``0.0``, with the values unchanged.
+group (IC-07, IC-10): ``float16`` becomes ``float64`` and a non-native byte order
+becomes native, with the values unchanged.
 
 For the estimators exempt from IC-03, :func:`observed_rows` gives the rows that stay
 in the estimation sample: units (rows) with no observed outcome leave it.
@@ -290,9 +290,7 @@ def readable_keys(data: pd.DataFrame, names: Iterable[Hashable]) -> pd.DataFrame
 
     pandas cannot group or index ``float16`` or a non-native byte order (IC-07,
     IC-10), so ``float16`` becomes ``float64`` and any other numpy dtype in the
-    non-native byte order becomes native. A float ``-0.0`` becomes ``0.0``: it
-    is the same value, but code that turns keys into strings would tell the two
-    apart. Values never change. Other storage,
+    non-native byte order becomes native. Values never change. Other storage,
     Sparse included, is passed on as it is. Returns ``data`` itself when nothing
     needs converting, otherwise a shallow copy. An unhashable, absent or repeated
     name is skipped.
@@ -307,13 +305,10 @@ def readable_keys(data: pd.DataFrame, names: Iterable[Hashable]) -> pd.DataFrame
             continue
         plain = np.dtype(np.float64) if dtype.type is np.float16 else dtype
         plain = plain.newbyteorder("=")
-        values = column.to_numpy()
-        negative_zero = dtype.kind == "f" and bool(np.any((values == 0) & np.signbit(values)))
-        if plain != dtype or negative_zero:
-            converted = values.astype(plain)
-            if dtype.kind == "f":
-                converted = converted + 0.0  # -0.0 + 0.0 is 0.0; other values unchanged
-            changes[name] = pd.Series(converted, index=column.index, name=column.name)
+        if plain != dtype:
+            changes[name] = pd.Series(
+                column.to_numpy().astype(plain), index=column.index, name=column.name
+            )
     if not changes:
         return data
     out = data.copy(deep=False)
