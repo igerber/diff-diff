@@ -319,6 +319,8 @@ class TestOnOffStatus:
             private_block + begin + b"\n!/config.json\n",
             edited,  # diff-diff's block edited by hand
             private_block.replace(b"\n*\n", b"\n *\n"),  # a leading space is part of a rule
+            private_block.replace(b"\n*\n", b"\n*\t\n"),  # so is a trailing tab
+            private_block.replace(b"\n*\n", "\n*\u00a0\n".encode()),  # and a no-break space
         ):
             ignore.write_bytes(text)
             status = ledger("ledger", "status", cwd=folder)

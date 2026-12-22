@@ -152,8 +152,8 @@ def _shared(project: _ledger_files.Project) -> Optional[bool]:
     follows those."""
     try:
         with open(project.ignore, encoding="utf-8", errors="surrogateescape", newline="") as handle:
-            # Leading spaces belong to a git rule; trailing ones git ignores.
-            lines = [line.rstrip() for line in handle.read().split("\n")]
+            # Git ignores trailing spaces (only spaces) in a rule; the rest is part of it.
+            lines = [line.rstrip(" ") for line in handle.read().split("\n")]
     except OSError:
         return None
     block: Optional[List[str]] = None
