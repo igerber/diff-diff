@@ -1704,10 +1704,13 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
 
         n_t = len(delta_y_treated)
         n_c = len(delta_y_control)
-        # Center covariates at the control mean so constant shifts do not
-        # distort Gram conditioning in _rank_guarded_inv or inflate the logit
-        # intercept. Any shift is absorbed by the intercept, leaving point
-        # estimates and influence functions algebraically invariant.
+        # Center covariates at the control mean (as CallawaySantAnna does for
+        # the reg projection). The intercept absorbs the shift, so estimates
+        # and influence functions are unchanged, but a covariate whose mean is
+        # large relative to its spread no longer makes the control Gram
+        # matrix (inverted by _rank_guarded_inv) or the propensity design
+        # near-collinear with the intercept. Everything below, the dr
+        # propensity model included, uses these centered covariates.
         xbar_c = X_control_raw.mean(axis=0)
         X_treated_c = X_treated_raw - xbar_c
         X_control_c = X_control_raw - xbar_c
@@ -1748,10 +1751,9 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         if self.estimation_method == "dr":
             D = np.concatenate([np.ones(n_t), np.zeros(n_c)])
             X_all_c = np.vstack([X_treated_c, X_control_c])
-            X_logit = X_all_c - X_all_c.mean(axis=0)
             try:
                 _, ps = solve_logit(
-                    X_logit,
+                    X_all_c,
                     D,
                     rank_deficient_action=self.rank_deficient_action,
                     epv_threshold=self.epv_threshold,
