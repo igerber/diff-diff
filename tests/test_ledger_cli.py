@@ -15,7 +15,7 @@ import textwrap
 import pytest
 
 import diff_diff as dd
-from diff_diff import _ledger_files
+from diff_diff import FitLedger, _ledger_files
 
 VARIABLE = _ledger_files.VARIABLE
 LABEL = _ledger_files.LABEL_VARIABLE
@@ -247,25 +247,29 @@ class TestOnOffStatus:
         assert ignored()
 
     @needs_git
-    def test_setting_committed_before_going_private(self, folder):
+    def test_setting_committed_before_going_private(self, folder, tmp_path):
         subprocess.run(["git", "init", "-q"], cwd=str(folder), check=True)
         ledger("ledger", "on", "--shared", cwd=folder)
         identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
-        subprocess.run(["git", "add", ".diff-diff"], cwd=str(folder), check=True)
+        subprocess.run(["git", "add", ".diff-diff/config.json"], cwd=str(folder), check=True)
         subprocess.run(
             ["git", *identity, "commit", "-q", "-m", "share"], cwd=str(folder), check=True
         )
-        done = ledger("ledger", "on", "--no-shared", cwd=folder)
-        expected = "still tracks the setting, committed before; to keep it private, run: "
-        expected += "git rm --cached .diff-diff/config.json .diff-diff/.gitignore"
-        assert f"Git {expected}." in done.stdout
-        assert f"Git:           {expected}" in ledger("ledger", "status", cwd=folder).stdout
-        subprocess.run(
-            ["git", "rm", "-q", "--cached", ".diff-diff/config.json", ".diff-diff/.gitignore"],
-            cwd=str(folder),
-            check=True,
+        # From another folder, naming the project: the git line is about the
+        # project, and names only the file git tracks.
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        done = ledger("ledger", "on", "--no-shared", str(folder), cwd=elsewhere)
+        expected = (
+            "still tracks .diff-diff/config.json, committed before; to keep the setting "
+            "private, run git rm --cached .diff-diff/config.json in the project folder"
         )
-        status = ledger("ledger", "status", cwd=folder)
+        assert f"Git {expected}." in done.stdout
+        status = ledger("ledger", "status", str(folder), cwd=elsewhere)
+        assert f"Git:           {expected}" in status.stdout
+        command = expected.split("run ", 1)[1].split(" in the project folder")[0]
+        subprocess.run(shlex.split(command), cwd=str(folder), check=True, capture_output=True)
+        status = ledger("ledger", "status", str(folder), cwd=elsewhere)
         assert "Git:           ignores the .diff-diff folder" in status.stdout
 
     def test_sharing_follows_the_last_block(self, folder):
@@ -282,8 +286,13 @@ class TestOnOffStatus:
         # A rule of the user's after diff-diff's block, also inside a block that
         # is not finished: git follows it.
         begin = _ledger_files.IGNORE_BEGIN.encode()
-        for tail in (b"!/config.json\n", begin + b"\n!/config.json\n"):
-            ignore.write_bytes(private_block + tail)
+        edited = private_block.replace(b"\n*\n", b"\n# *\n")
+        for text in (
+            private_block + b"!/config.json\n",
+            private_block + begin + b"\n!/config.json\n",
+            edited,  # diff-diff's block edited by hand
+        ):
+            ignore.write_bytes(text)
             status = ledger("ledger", "status", cwd=folder)
             assert "Git:           follows your own rules in .diff-diff/.gitignore" in status.stdout
         ignore.write_bytes(b"# caf\xe9\n" + shared_block)
@@ -452,6 +461,25 @@ class TestShowStructure:
         rows = ledger("ledger", "show", cwd=folder).stdout.split("recorded (UTC)", 1)[1]
         (bacon,) = [row for row in rows.splitlines() if "BaconDecomposition" in row]
         assert bacon.split()[-4:] == ["ok", "-", "-", "-"]
+
+
+class TestShowWork:
+    def test_records_are_verified_once(self, folder, monkeypatch, capsys):
+        import diff_diff.__main__ as cli
+
+        ledger("ledger", "on", cwd=folder)
+        run_script(folder)
+        calls = []
+        verify = FitLedger.verify
+
+        def counted(self):
+            calls.append(1)
+            return verify(self)
+
+        monkeypatch.setattr(FitLedger, "verify", counted)
+        assert cli.main(["ledger", "show", str(folder)]) == 0
+        assert "chain:             intact" in capsys.readouterr().out
+        assert len(calls) == 1
 
 
 class TestCommandText:

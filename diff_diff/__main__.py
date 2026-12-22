@@ -148,7 +148,8 @@ def _require(path: Optional[str]) -> _ledger_files.Project:
 def _shared(project: _ledger_files.Project) -> Optional[bool]:
     """Whether the project's ignore file lets git track the setting: diff-diff's
     last complete block decides, as it comes last. None when there is no such
-    block, or rules of the user's come after it: then git follows those."""
+    block, it was edited, or rules of the user's come after it: then git
+    follows those."""
     try:
         with open(project.ignore, encoding="utf-8", errors="surrogateescape", newline="") as handle:
             lines = [line.strip() for line in handle.read().split("\n")]
@@ -172,7 +173,11 @@ def _shared(project: _ledger_files.Project) -> Optional[bool]:
         after.extend(rule for rule in block if rule and not rule.startswith("#"))
     if after or last is None:
         return None
-    return tuple(last) == tuple(_ledger_files.SHARED_RULES)
+    if tuple(last) == tuple(_ledger_files.SHARED_RULES):
+        return True
+    if tuple(last) == tuple(_ledger_files.PRIVATE_RULES):
+        return False
+    return None  # a block edited by hand
 
 
 _SETTING_FILES = (".diff-diff/config.json", ".diff-diff/.gitignore")
@@ -199,10 +204,12 @@ def _tracked(project: _ledger_files.Project) -> List[str]:
 
 def _git_line(project: _ledger_files.Project) -> str:
     shared = _shared(project)
-    if shared is False and _tracked(project):
+    tracked = _tracked(project) if shared is False else []
+    if tracked:
+        # The paths are relative to the project folder, where the command runs.
         return (
-            "still tracks the setting, committed before; to keep it private, run: "
-            "git rm --cached " + " ".join(_SETTING_FILES)
+            f"still tracks {', '.join(tracked)}, committed before; to keep the setting "
+            f"private, run git rm --cached {' '.join(tracked)} in the project folder"
         )
     if shared is None:
         return "follows your own rules in .diff-diff/.gitignore"
@@ -368,7 +375,7 @@ def _show(path: Optional[str]) -> int:
     if problem is not None:
         _err(f"The records do not verify: {_safe(problem)}")
     try:
-        summary: Optional[str] = ledger._summary_text(_safe)
+        summary: Optional[str] = ledger._summary_text(_safe, problem)
     except Exception as exc:  # noqa: BLE001 - an edited file must not end in a traceback
         _err(f"The summary cannot be shown ({type(exc).__name__}).")
         summary = None

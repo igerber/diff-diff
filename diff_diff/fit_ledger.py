@@ -3258,10 +3258,13 @@ class FitLedger:
         """A short text summary of the ledger."""
         return self._summary_text(str)
 
-    def _summary_text(self, show: Callable[[str], str]) -> str:
+    def _summary_text(
+        self, show: Callable[[str], str], status: Union[None, str, object] = NOT_SUPPLIED
+    ) -> str:
         """The summary, with ``show`` applied to each text read from the record
         files (scripts, labels, missing files, the verification result); the
-        command line passes one that removes control characters."""
+        command line passes one that removes control characters, and the
+        result of ``verify()`` it already has as ``status``."""
         entries = self.entries
         n_estimator = sum(1 for e in entries if e.get("kind") == "estimator")
         n_diagnostic = sum(1 for e in entries if e.get("kind") == "diagnostic")
@@ -3271,7 +3274,8 @@ class FitLedger:
         # The counter also covers failures that left no entry at all.
         n_recorder = max(counted, sum(1 for e in entries if "recorder_error" in e))
         n_data = len({str(meta.get("fingerprint")) for e in entries for meta in _entry_data(e)})
-        status = self.verify()
+        if status is NOT_SUPPLIED:
+            status = self.verify()
         where: List[str] = []
         if self._runs is not None:
             distinct = _ledger_files.distinct_runs(self._runs)[0]
@@ -3297,7 +3301,7 @@ class FitLedger:
             *where,
             f"  distinct datasets: {n_data}",
             f"  recorder errors:   {n_recorder}",
-            f"  chain:             {'intact' if status is None else show(status)}",
+            f"  chain:             {'intact' if status is None else show(str(status))}",
         ]
         if not self._closed and self._entered:
             lines.append("  (still open)")

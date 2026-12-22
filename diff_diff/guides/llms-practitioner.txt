@@ -35,7 +35,8 @@ If the user turned the project ledger on, each process prints one line on
 stderr, `diff-diff: recording fits in <folder> ...`, and the fits it makes
 through diff-diff are recorded in local files (the FitLedger API page lists what
 is not recorded). Turning it on or off is the user's decision, not yours. Set
-`DIFF_DIFF_LEDGER_LABEL` to a different name for each agent you start. When it is
+`DIFF_DIFF_LEDGER_LABEL` to a different name for each agent you start, beginning
+with the name of the analysis (`wage-study-explorer`). When it is
 off, open `with FitLedger() as ledger:` around the whole analysis. Step 8 uses the
 record.
 
@@ -605,8 +606,8 @@ from diff_diff import FitLedger
 
 ledger = FitLedger.from_project()
 fits = ledger.to_dataframe()           # one row per entry: class_name, status, att, ..., label
-labels = ["explorer", "checker", "writer"]     # every agent of this analysis
-mine = fits[fits["label"].isin(labels)]       # or by script, or recorded_at >= the start
+mine = fits[fits["label"].fillna("").str.startswith("wage-study-")]  # every agent of it
+# or by script, or recorded_at >= the start of this analysis
 entries = ledger.entries                      # a copy: read it once
 for i in mine.index:                          # what each specification was
     entry = entries[i]
