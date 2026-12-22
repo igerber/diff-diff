@@ -3256,6 +3256,12 @@ class FitLedger:
 
     def summary(self) -> str:
         """A short text summary of the ledger."""
+        return self._summary_text(str)
+
+    def _summary_text(self, show: Callable[[str], str]) -> str:
+        """The summary, with ``show`` applied to each text read from the record
+        files (scripts, labels, missing files, the verification result); the
+        command line passes one that removes control characters."""
         entries = self.entries
         n_estimator = sum(1 for e in entries if e.get("kind") == "estimator")
         n_diagnostic = sum(1 for e in entries if e.get("kind") == "diagnostic")
@@ -3273,15 +3279,15 @@ class FitLedger:
             n_recorder = seen.recorder_errors
             where = [
                 f"  processes:         {seen.processes} ({seen.not_closed} not closed)",
-                f"  scripts:           {', '.join(seen.scripts) or '-'}",
-                f"  labels:            {', '.join(seen.labels) or '-'}",
+                f"  scripts:           {', '.join(show(str(s)) for s in seen.scripts) or '-'}",
+                f"  labels:            {', '.join(show(str(s)) for s in seen.labels) or '-'}",
                 "  not recorded:      "
                 + ("at least " if seen.over_unknown else "")
                 + f"{seen.over_limit} over the limit, {seen.lost} not written",
             ]
             if seen.not_started:
                 where.append(f"  empty files:       {seen.not_started}")
-            where.extend(f"  missing:           {text}" for text in self._missing())
+            where.extend(f"  missing:           {show(text)}" for text in self._missing())
         lines = [
             "FitLedger" if self._runs is None else "FitLedger (project)",
             f"  fits recorded:     {len(entries)}",
@@ -3291,7 +3297,7 @@ class FitLedger:
             *where,
             f"  distinct datasets: {n_data}",
             f"  recorder errors:   {n_recorder}",
-            f"  chain:             {'intact' if status is None else status}",
+            f"  chain:             {'intact' if status is None else show(status)}",
         ]
         if not self._closed and self._entered:
             lines.append("  (still open)")

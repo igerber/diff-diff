@@ -31,6 +31,14 @@ assumptions, running sensitivity analysis, and checking robustness.
 After estimation, call `practitioner_next_steps(results)` for context-aware
 guidance on remaining steps.
 
+If the user turned the project ledger on, each process prints one line on
+stderr, `diff-diff: recording fits in <folder> ...`, and the fits it makes
+through diff-diff are recorded in local files (the FitLedger API page lists what
+is not recorded). Turning it on or off is the user's decision, not yours. Set
+`DIFF_DIFF_LEDGER_LABEL` to a different name for each agent you start. When it is
+off, open `with FitLedger() as ledger:` around the whole analysis. Step 8 uses the
+record.
+
 ---
 
 ## Step 1: Define Target Parameters
@@ -585,6 +593,25 @@ for label, estimator in choices.items():
 ```
 The estimators differ in comparison group, reference period and what a pre-period
 row measures. Report all the ones you ran; do not pick one by its results.
+
+### Report every specification the ledger lists
+
+The report lists every specification this analysis fitted, not only the one it
+presents. A `with FitLedger() as ledger:` block holds only this analysis: use all
+its entries. A project ledger also holds earlier work, so select this analysis's
+fits by `label`, `script` or `recorded_at`:
+```python
+from diff_diff import FitLedger
+
+ledger = FitLedger.from_project()
+fits = ledger.to_dataframe()           # one row per entry: class_name, status, att, ..., label
+mine = fits[fits["label"] == "my-analysis"]   # or by script, or recorded_at >= the start
+for i in mine.index:                   # what each specification was
+    entry = ledger.entries[i]
+    print(entry["class_name"], entry["params"], entry["arguments"])
+```
+From a terminal, `python -m diff_diff ledger show` lists the fits (time, script,
+label, class, estimate), without their settings.
 
 ### Report with and without covariates — REQUIRED
 

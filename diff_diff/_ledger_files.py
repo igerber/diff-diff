@@ -370,9 +370,17 @@ def _inside(path: str, folder: str) -> bool:
     return bool(folder) and (path == folder or path.startswith(folder + os.sep))
 
 
+# The package's own command line (diff_diff/__main__.py).
+_OWN_MAIN = os.path.realpath(os.path.join(os.path.dirname(__file__), "__main__.py"))
+
+
 def _script_folder() -> Optional[str]:
     path = _main_file()
     if path is None:
+        return None
+    if os.path.realpath(path) == _OWN_MAIN:
+        # ``python -m diff_diff`` looks from the working directory only, also
+        # where the package sits inside a project (an editable install).
         return None
     folder = os.path.realpath(os.path.dirname(path))
     # A tool installed with Python (pytest, a notebook kernel) is not a script

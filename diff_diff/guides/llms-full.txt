@@ -3611,6 +3611,10 @@ ledger.verify()                     # None, or the first problem (edited, missin
 FitLedger.project_off()             # stops recording, keeps the records
 ```
 
+From a terminal: `python -m diff_diff ledger on` / `off` / `status` / `show`
+(the project folder as an optional last argument). `show` prints the summary and
+one line per fit, and exits 1 when the records do not verify.
+
 `DIFF_DIFF_LEDGER=off` turns it off for one process and the processes it starts
 afterwards, `DIFF_DIFF_LEDGER=<project folder>` records to that project from
 elsewhere, and `DIFF_DIFF_LEDGER_LABEL` names the agent (set one per agent). A
