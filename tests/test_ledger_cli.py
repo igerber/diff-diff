@@ -295,9 +295,16 @@ class TestOnOffStatus:
 
         monkeypatch.setattr(cli.os, "name", "nt")
         project = _ledger_files.Project(r"C:\work\a&b", "path")
-        assert cli._untrack(project, [".diff-diff/config.json"]) == (
-            "run in the project folder: git rm --cached -- .diff-diff/config.json"
+        expected = (
+            "run: git -C PATH rm --cached -- .diff-diff/config.json, "
+            "with the project folder as PATH"
         )
+        assert cli._untrack(project, [".diff-diff/config.json"]) == expected
+        monkeypatch.setattr(cli.os, "name", "posix")
+        for odd in ("/work/a\tb", "/work/a\nb"):
+            assert cli._untrack(_ledger_files.Project(odd, "path"), [".diff-diff/config.json"]) == (
+                expected
+            )
 
     def test_sharing_follows_the_last_block(self, folder):
         ledger("ledger", "on", "--shared", cwd=folder)
@@ -441,7 +448,11 @@ class TestTerminalText:
     def test_text_the_stream_cannot_encode(self, folder):
         named = folder / "analyse-\u5206\u6790"
         named.mkdir()
-        ledger("ledger", "on", str(named), cwd=folder, PYTHONIOENCODING="cp1252")
+        done = ledger("ledger", "on", str(named), cwd=folder, PYTHONIOENCODING="cp1252")
+        # The folder prints as escapes, so the hint cannot name it: it says PATH.
+        assert "ledger off PATH, with the project folder as PATH" in done.stdout
+        done = ledger("ledger", "on", str(named), cwd=folder)  # UTF-8: named exactly
+        assert f"ledger off {shlex.quote(str(named))}" in done.stdout
         run_script(named, **{LABEL: "\u5206\u6790"})
         status = ledger("ledger", "status", cwd=named, PYTHONIOENCODING="cp1252")
         assert "analyse-\\u5206\\u6790" in status.stdout

@@ -111,17 +111,34 @@ def _safe(text: str) -> str:
     return _CONTROL.sub(" ", text)
 
 
+def _exact(path: str) -> bool:
+    """Whether a command can name ``path`` so that the shell gets it back exactly:
+    POSIX quoting (no quoting suits every Windows shell), no control characters
+    (printed as spaces), and every character in the encoding of the output
+    (others print as escapes)."""
+    if os.name == "nt" or _CONTROL.search(path):
+        return False
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            path.encode(getattr(stream, "encoding", None) or "utf-8")
+        except (UnicodeEncodeError, LookupError):
+            return False
+    return True
+
+
+# How a hint ends when it cannot name the folder; the message around it does.
+_AS_PATH = ", with the project folder as PATH"
+
+
 def _command(action: str, path: Optional[str]) -> str:
-    """The command for ``action``, with the folder when ``path`` is given: quoted
-    for the shell on POSIX. On Windows, where no quoting suits every shell, and
-    for a folder whose name has control characters (shown as spaces), the hint
-    names no folder; the message around it names the folder."""
+    """The command for ``action``, with the folder when ``path`` is given and can
+    be named exactly (``_exact``); else it says PATH."""
     command = f"{PROG} ledger {action}"
     if path is None:
         return command
-    if os.name != "nt" and not _CONTROL.search(path):
+    if _exact(path):
         return f"{command} {shlex.quote(path)}"
-    return f"{command} PATH, with the project folder as PATH"
+    return f"{command} PATH{_AS_PATH}"
 
 
 def _next_command(action: str, project: _ledger_files.Project) -> str:
@@ -204,12 +221,13 @@ def _tracked(project: _ledger_files.Project) -> List[str]:
 
 
 def _untrack(project: _ledger_files.Project, tracked: List[str]) -> str:
-    """What stops git tracking the setting files of ``project``: a command bound
-    to its folder (POSIX), else the command and where to run it."""
+    """The command that stops git tracking the setting files of ``project``,
+    bound to its folder with ``git -C`` wherever it runs: the folder itself when
+    it can be named exactly (``_exact``), else PATH."""
     files = " ".join(tracked)  # fixed names under .diff-diff, relative to the folder
-    if os.name != "nt" and not _CONTROL.search(project.root):
+    if _exact(project.root):
         return f"run: git -C {shlex.quote(project.root)} rm --cached -- {files}"
-    return f"run in the project folder: git rm --cached -- {files}"
+    return f"run: git -C PATH rm --cached -- {files}{_AS_PATH}"
 
 
 def _git_line(project: _ledger_files.Project) -> str:
