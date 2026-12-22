@@ -1,5 +1,6 @@
 """Tests for Triply Robust Panel (TROP) estimator."""
 
+import contextlib
 import sys
 import warnings
 from unittest.mock import patch
@@ -4258,3 +4259,116 @@ class TestSummaryAlphaContract:
 
     def test_summary_accepts_fit_alpha(self, alpha_fitted):
         assert alpha_fitted.summary(alpha=alpha_fitted.alpha) == alpha_fitted.summary()
+
+
+# ---------------------------------------------------------------------------
+# Global method: tiny positive kernel weights
+# ---------------------------------------------------------------------------
+
+
+def _tiny_weight_panel():
+    # Complete panel, every control edge has a positive kernel weight, but the
+    # weights underflow any absolute floor (they sum to about 1.9e-21).
+    rows = []
+    for u, (offset, treated) in enumerate([(0, 1), (100, 1), (0, 0), (100, 0)]):
+        for t in range(3):
+            d = int(treated and t == 2)
+            rows.append(dict(unit=u, time=t, outcome=float(offset + t + 3 * d), treated=d))
+    return pd.DataFrame(rows)
+
+
+@pytest.mark.parametrize("backend", ["python", "rust"])
+def test_trop_global_tiny_positive_weights_fit(backend):
+    """Positive kernel weights fit however small they are (no absolute floor).
+
+    Each group's control moves by +1 per period, as its treated unit does
+    before treatment, so the weighted fixed-effects fit identifies an ATT of 3.
+    """
+    import diff_diff.trop_global as trop_global_mod
+
+    if backend == "rust" and trop_global_mod._rust_loocv_grid_search_global is None:
+        pytest.skip("Rust backend not available")
+    est = TROP(
+        method="global",
+        lambda_time_grid=[0.0],
+        lambda_unit_grid=[1.0],
+        lambda_nn_grid=[np.inf],
+        n_bootstrap=10,
+        seed=0,
+    )
+    patches = []
+    if backend == "python":
+        patches = [
+            patch.object(trop_global_mod, "_rust_loocv_grid_search_global", None),
+            patch.object(trop_global_mod, "_rust_bootstrap_trop_variance_global", None),
+        ]
+    with contextlib.ExitStack() as stack:
+        for p in patches:
+            stack.enter_context(p)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")  # no LOOCV or bootstrap failure warning
+            res = est.fit(
+                _tiny_weight_panel(),
+                outcome="outcome",
+                treatment="treated",
+                unit="unit",
+                time="time",
+            )
+    # The panel is noiseless, so only the point estimate is pinned: the bootstrap
+    # spread is rounding residue (REGISTRY.md, "Numerical conventions").
+    assert res.att == pytest.approx(3.0, abs=1e-9)
+
+
+def test_trop_global_wls_is_invariant_to_the_weight_scale():
+    est = TROP(method="global")
+    rng = np.random.default_rng(0)
+    Y = rng.normal(size=(5, 6))
+    delta = rng.uniform(0.1, 1.0, size=(5, 6))
+    delta[4, :2] = 0.0
+    ref = est._solve_global_no_lowrank(Y, delta)
+    for scale in (1e-30, 1e-300, 1e30):
+        got = est._solve_global_no_lowrank(Y, delta * scale)
+        np.testing.assert_allclose(got[0], ref[0], rtol=1e-12)
+        np.testing.assert_allclose(got[1], ref[1], rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(got[2], ref[2], rtol=1e-12, atol=1e-12)
+    with pytest.raises(ValueError, match="All weights are zero"):
+        est._solve_global_no_lowrank(Y, np.zeros_like(delta))
+
+
+# ---------------------------------------------------------------------------
+# Rao-Wu survey bootstrap: a PSU column that is the unit column
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("method", ["local", "global"])
+def test_rao_wu_psu_may_be_the_unit_column(method):
+    """``SurveyDesign(psu=unit)`` gives the fit of a separate PSU column with the same labels."""
+    from diff_diff import SurveyDesign
+
+    rng = np.random.default_rng(3)
+    rows = []
+    for u in range(8):
+        for t in range(5):
+            d = int(u < 3 and t >= 3)
+            y = 1.0 + 0.2 * u + 0.3 * t + 2.0 * d + 0.3 * rng.normal()
+            rows.append(dict(unit=u, time=t, outcome=y, treated=d, wt=1.0 + 0.1 * u))
+    df = pd.DataFrame(rows)
+    df["psu"] = df["unit"]
+    kw = dict(
+        method=method,
+        lambda_time_grid=[0.5],
+        lambda_unit_grid=[0.5],
+        lambda_nn_grid=[np.inf],
+        n_bootstrap=20,
+        seed=0,
+    )
+    fit_kw = dict(outcome="outcome", treatment="treated", unit="unit", time="time")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        same = _trop_fit(df, survey_design=SurveyDesign(weights="wt", psu="unit"), **fit_kw, **kw)
+        separate = _trop_fit(
+            df, survey_design=SurveyDesign(weights="wt", psu="psu"), **fit_kw, **kw
+        )
+    assert np.isfinite(same.se) and same.se > 0
+    assert same.att == separate.att
+    assert same.se == separate.se

@@ -437,12 +437,16 @@ class TROPGlobalMixin:
         weights = np.where(valid_mask, weights, 0.0)
         y = np.where(valid_mask, y, 0.0)
 
-        sqrt_weights = np.sqrt(np.maximum(weights, 0))
+        weights = np.maximum(weights, 0.0)
 
-        # Check for all-zero weights (matches Rust's sum_w < 1e-10 check)
-        sum_w = np.sum(weights)
-        if sum_w < 1e-10:
+        # Only an all-zero weight vector is refused (matches Rust). The weights
+        # are then scaled to a maximum of 1, which leaves the weighted
+        # least-squares solution unchanged, so kernel weights that are all
+        # positive but tiny (outcomes on a large scale) still fit.
+        w_max = np.max(weights) if weights.size else 0.0
+        if not w_max > 0:
             raise ValueError("All weights are zero - cannot estimate")
+        sqrt_weights = np.sqrt(weights / w_max)
 
         # Build design matrix: [intercept, unit_dummies, time_dummies]
         # Drop first unit (unit 0) and first time (time 0) for identification
@@ -1235,7 +1239,9 @@ class TROPGlobalMixin:
         treatment_group = np.array([int(unit_ever_treated[u]) for u in all_units], dtype=np.int64)
 
         # Extract unit-level survey design fields
-        first_rows = data.groupby(unit).first().loc[all_units]
+        # reset_index() brings the unit column back, since a survey field
+        # (such as the PSU) may name the unit column itself.
+        first_rows = data.groupby(unit).first().loc[all_units].reset_index()
 
         # Weights (unit-level)
         if survey_design.weights is not None:
