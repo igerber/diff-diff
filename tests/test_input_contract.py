@@ -4047,7 +4047,9 @@ def test_did_panel_conley_post_column_in_other_byte_order_gives_the_native_fit()
     coords = pd.DataFrame(
         {"unit": range(30), "lat": rng.uniform(40, 45, 30), "lon": rng.uniform(-80, -75, 30)}
     )
+    # Two periods: the static Conley path reads `post` as the calendar (#1014).
     data = data.merge(coords, on="unit")
+    data = data[data["period"].isin([1, 2])]
     kw = dict(outcome="outcome", treatment="treated", post="post", unit="unit")
     ctor = dict(
         vcov_type="conley",
@@ -4092,6 +4094,7 @@ def test_did_conley_cluster_with_a_unit_column_named_empty_string():
         {"unit": range(30), "lat": rng.uniform(40, 45, 30), "lon": rng.uniform(-80, -75, 30)}
     )
     data = data.merge(coords, on="unit").rename(columns={"unit": ""})
+    data = data[data["period"].isin([1, 2])]  # static Conley reads `post` as the calendar
     data["region"] = data[""] % 5
     kw = dict(outcome="outcome", treatment="treated", post="post", unit="")
     ctor = dict(
