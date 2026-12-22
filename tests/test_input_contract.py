@@ -4060,3 +4060,49 @@ def test_did_panel_conley_post_column_in_other_byte_order_gives_the_native_fit()
     got = diff_diff.DifferenceInDifferences(**ctor).fit(stored, **kw)
     assert got.att == pytest.approx(expected.att, rel=1e-12)
     assert got.se == pytest.approx(expected.se, rel=1e-12)
+
+
+# Every argument that names a unit, period or cell key, across the roster.
+_KEY_ARGS = ("unit", "group", "time", "post", "partition", "first_treat", "cohort")
+_KEY_ARG_CASES = [
+    pytest.param(e.values, arg, id=f"{e.id}-{arg}")
+    for e in ENTRIES
+    for arg, column in e.values[4].items()
+    if arg in _KEY_ARGS
+    and isinstance(column, str)
+    and column in e.values[3].columns
+    and e.values[3][column].dtype.kind in "iuf"
+]
+
+
+@pytest.mark.parametrize("entry, arg", _KEY_ARG_CASES)
+def test_every_key_argument_in_other_byte_order_gives_the_native_fit(entry, arg):
+    """A key column in the non-native byte order gives the native fit (IC-07)."""
+    name, _, ctor, data, kw = entry
+    column = kw[arg]
+    expected = _extract(_fit(name, ctor, data, kw))
+    stored = data.assign(**{column: _swapped_ids(data[column])})
+    _assert_same_extract(_extract(_fit(name, ctor, stored, kw)), expected, arg)
+
+
+def test_did_conley_cluster_with_a_unit_column_named_empty_string():
+    rng = np.random.default_rng(0)
+    data = diff_diff.generate_did_data(n_units=30, n_periods=4, seed=5)
+    coords = pd.DataFrame(
+        {"unit": range(30), "lat": rng.uniform(40, 45, 30), "lon": rng.uniform(-80, -75, 30)}
+    )
+    data = data.merge(coords, on="unit").rename(columns={"unit": ""})
+    data["region"] = data[""] % 5
+    kw = dict(outcome="outcome", treatment="treated", post="post", unit="")
+    ctor = dict(
+        vcov_type="conley",
+        conley_coords=("lat", "lon"),
+        conley_cutoff_km=2000.0,
+        conley_lag_cutoff=1,
+        cluster="region",
+    )
+    expected = diff_diff.DifferenceInDifferences(**ctor).fit(data, **kw)
+    stored = data.assign(**{"": _swapped_ids(data[""])})
+    got = diff_diff.DifferenceInDifferences(**ctor).fit(stored, **kw)
+    assert got.att == pytest.approx(expected.att, rel=1e-12)
+    assert got.se == pytest.approx(expected.se, rel=1e-12)

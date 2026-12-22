@@ -474,7 +474,12 @@ class DifferenceInDifferences(BaseEstimator):
         # Input contract (docs/input-contract.md): one shared entry check.
         # The post column and the fixed-effect/absorb/unit keys are grouped by,
         # so they are read into groupable storage (IC-07).
-        keys = [time, *(fixed_effects or []), *(absorb or []), *([unit] if unit else [])]
+        keys = [
+            time,
+            *(fixed_effects or []),
+            *(absorb or []),
+            *([unit] if unit is not None else []),
+        ]
         data = _input_boundary.check_inputs(
             data, owner=type(self).__name__, outcome=outcome, key_columns=keys
         )

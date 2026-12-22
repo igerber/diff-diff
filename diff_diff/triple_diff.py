@@ -477,6 +477,8 @@ class TripleDifference(
             outcome=outcome,
             unit_time=(unit, time) if staggered else None,
             labels=(time, first_treat) if staggered else (),
+            # The 2x2x2 cells are grouped by these columns (IC-07).
+            key_columns=() if staggered else (group, partition, post),
         )
 
         if staggered:
