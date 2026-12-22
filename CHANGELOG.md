@@ -621,8 +621,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to a file in `.diff-diff/records`, across scripts, sessions, agents and git
   worktrees. `FitLedger.from_project()` reads all of them as one ledger and
   `FitLedger.project_off()` stops recording and keeps the records. Nothing leaves
-  the machine, git ignores the folder unless `shared=True` is given, and each
-  process that records says so in one line on stderr.
+  the machine, git ignores the folder (`shared=True` lets git track the
+  project's setting and ignore file, while `.diff-diff/records` stays ignored
+  either way), and each process that records says so in one line on stderr.
   - `DIFF_DIFF_LEDGER=off` turns it off for a process and the processes it
     starts afterwards (a `multiprocessing` forkserver keeps the environment it
     started with),
@@ -751,8 +752,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `float16` unit column.
 - **`diagnose_design` refuses an effect in `effect_sizes=` that the outcome
   cannot hold.** On an outcome whose level is so large that `float64` addition
-  rounds the effect away (counts at a level of `2**36`, effect `1e-5`), power
-  was scored against an effect that was never applied. The diagnosis now
+  rounds the effect to a different amount (counts at a level of `2**36`: an
+  effect of `1e-5` adds `1.53e-5`), power was scored against an effect other
+  than the one applied. The diagnosis now
   raises `ValueError` and asks for the outcome to be recentred. (An effect the
   MDE search reaches on its own withholds the MDE with a warning instead; see
   below.)
