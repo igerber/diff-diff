@@ -152,18 +152,19 @@ def _shared(project: _ledger_files.Project) -> Optional[bool]:
     follows those."""
     try:
         with open(project.ignore, encoding="utf-8", errors="surrogateescape", newline="") as handle:
-            lines = [line.strip() for line in handle.read().split("\n")]
+            # Leading spaces belong to a git rule; trailing ones git ignores.
+            lines = [line.rstrip() for line in handle.read().split("\n")]
     except OSError:
         return None
     block: Optional[List[str]] = None
     last: Optional[List[str]] = None
     after: List[str] = []  # the user's rules after diff-diff's last block
     for line in lines:
-        if line == _ledger_files.IGNORE_BEGIN:
+        if line.strip() == _ledger_files.IGNORE_BEGIN:
             if block is not None:  # a block without its end: the user's lines
                 after.extend(rule for rule in block if rule and not rule.startswith("#"))
             block = []
-        elif block is not None and line == _ledger_files.IGNORE_END:
+        elif block is not None and line.strip() == _ledger_files.IGNORE_END:
             last, block, after = block, None, []
         elif block is not None:
             block.append(line)
