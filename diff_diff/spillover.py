@@ -2320,7 +2320,7 @@ class SpilloverDiD(BaseEstimator):
         ``psi_i = gamma_hat' * X_{10,i} * eps_{10,i} - X_{2,i} * eps_{2,i}``
         with ``meat = Psi' K Psi`` where ``K`` is path-dependent (identity
         for HC1, block-indicator for cluster, spatial kernel for Conley).
-        Documented synthesis of Butts (2021) §3.1 + Gardner (2022) §4 +
+        Documented synthesis of Butts (2021) §3.1 + Gardner (2022) §3.3 +
         Conley (1999); no reference software combines all three.
         ``vcov_type="classical"`` raises ``NotImplementedError`` because
         this synthesis has not been derived for the homoskedastic
@@ -2443,7 +2443,7 @@ class SpilloverDiD(BaseEstimator):
             # has not been derived for the IF outer-product form in this
             # PR — under classical assumptions the meat structure changes
             # (`sigma_hat^2 * (X_10' X_10)` rather than `Psi' Psi`) and
-            # the Wave D synthesis (Butts §3.1 + Gardner §4 + Conley 1999)
+            # the Wave D synthesis (Butts §3.1 + Gardner §3.3 + Conley 1999)
             # does not carry through directly. Reject upfront with a clear
             # remediation message rather than silently HC1-ifying the
             # request (per `feedback_no_silent_failures`).
@@ -3276,7 +3276,7 @@ class SpilloverDiD(BaseEstimator):
         # Step 15: stage-2 OLS (or WLS under Wave E.1 survey path) —
         # coef + residuals only. Wave D computes the vcov below via the
         # Gardner GMM first-stage uncertainty correction (documented
-        # synthesis of Butts §3.1 + Gardner §4 + Conley 1999); Wave E.1
+        # synthesis of Butts §3.1 + Gardner §3.3 + Conley 1999); Wave E.1
         # additionally composes Gerber (2026) Prop 1 Binder TSL when
         # survey_design is supplied.
         # `solve_ols` returns vcov=None when return_vcov=False.

@@ -108,8 +108,9 @@ def _compute_gmm_corrected_meat(
 
     **Methodology synthesis (Wave D + Wave E.1):**
 
-    *Wave D* (no reference software combines all three): Butts (2021) §3.1
-    gives the IF construction for spillover-aware DiD; Gardner (2022) §4
+    *Wave D* (no reference software combines all three): Butts (2021) gives
+    the ring-augmented spillover regression (eq. 6; staggered two-stage
+    version in §5); Gardner (2022) §3.3
     gives the two-stage GMM sandwich; Conley (1999) gives the spatial kernel.
 
     *Wave E.1* (additional composition for ``survey_design=``): Gerber
@@ -644,7 +645,7 @@ def _compute_stratified_conley_meat(
     Composes Conley (1999) spatial-HAC with Gerber (2026, arXiv:2605.04124)
     Proposition 1 Binder TSL (the Wave E.1 foundation) and the Wave D
     Gardner GMM first-stage uncertainty correction (Butts 2021 ss3.1 +
-    Gardner 2022 ss4) applied to SpilloverDiD's ring-indicator stage-2
+    Gardner 2022 ss3.3) applied to SpilloverDiD's ring-indicator stage-2
     design. Wave E.2 follow-up extends to ``conley_lag_cutoff > 0`` by
     summing the within-PSU serial Bartlett HAC term (Newey-West 1987)
     onto the spatial sandwich: ``meat = meat_spatial + meat_serial`` with
@@ -970,7 +971,7 @@ def _compute_stratified_serial_bartlett_meat(
     Composes Newey-West (1987) serial Bartlett HAC with Conley (1999)'s panel
     block-decomposition convention, Binder (1983) FPC, and Gerber (2026,
     arXiv:2605.04124) Proposition 1 Binder TSL on Wave D Gardner GMM IFs
-    (Butts 2021 ss3.1 + Gardner 2022 ss4). Sibling helper to the Wave E.2
+    (Butts 2021 ss3.1 + Gardner 2022 ss3.3). Sibling helper to the Wave E.2
     spatial orchestrator :func:`_compute_stratified_conley_meat`; the two
     terms sum with disjoint index sets to form the panel-block meat
     ``meat = meat_spatial + meat_serial`` exactly matching the no-survey
@@ -984,8 +985,10 @@ def _compute_stratified_serial_bartlett_meat(
 
     where ``S_psu_t[g] = sum_{i in PSU g, time t} Psi[i]`` is the per-period
     PSU total, ``S_centered_t[g] = S_psu_t[g] - S_bar_h(g)_t`` is the
-    per-period within-stratum centered score (Binder TSL form — matches the
-    spatial helper's centering exactly), and ``|t-s|`` is computed on PANEL-
+    per-period within-stratum centered score (Binder TSL form; in a
+    stratum-period with at least two present PSUs it matches the spatial
+    helper's centering, and a stratum-period with one present PSU in a
+    multi-PSU stratum contributes zero), and ``|t-s|`` is computed on PANEL-
     WIDE dense time codes ``np.unique(time_arr, return_inverse=True)``
     (matches :func:`diff_diff.conley._compute_conley_meat` panel-block
     convention at conley.py:934-939; mirrors R ``conleyreg::time_dist``).
@@ -1005,22 +1008,24 @@ def _compute_stratified_serial_bartlett_meat(
     PSU present in every period, ``n_h_panel = n_h_t`` for all t so the two
     converge; the difference surfaces under unbalanced panels.
 
-    **Centering asymmetry vs no-survey reference** — `conley.py:949-965`
-    uses RAW scores for the serial term (no centering) because the no-survey
-    path assumes ``E[scores] = 0`` under correct specification (X*eps
-    centered around zero), so centering is a no-op. The survey-weighted
+    **Centering asymmetry vs no-survey reference** — `conley.py:1008-1020`
+    uses RAW scores for the serial term (no centering): the no-survey path
+    forms the HAC cross-products under the zero-mean moment condition
+    ``E[scores] = 0``. In a finite sample the period
+    means can be nonzero, so centering can change the realized cross-products. The survey-weighted
     Binder TSL form estimates the within-stratum mean and centers explicitly
     (textbook stratified-cluster sandwich; the per-period stratum mean enters
-    via Binder's finite-population variance derivation). Using raw scores in
-    the survey case would inflate variance by twice the squared per-period
-    stratum mean and would NOT reduce to the cross-sectional Wave E.2 form
-    at lag=0.
+    via Binder's finite-population variance derivation). Each positive-lag
+    serial product uses PSU totals centered on their stratum's mean for that
+    period (singleton strata: see below); raw scores can give a different
+    serial term, and the difference can take either sign. At lag=0 there is
+    no serial term.
 
     **Singleton-adjust panel-wide mean asymmetry** — for ``lonely_psu="adjust"``
     on a singleton stratum, the serial helper centers against the panel-wide
     mean of per-period PSU totals (averaged over all (g, t) with
-    ``present[g, t]``), NOT the per-period within-stratum mean used by the
-    spatial helper. The scope difference reflects the serial term's panel-
+    ``present[g, t]``), NOT the spatial helper's ``"adjust"`` target, which
+    is the mean of all PSUs present in that period. The scope difference reflects the serial term's panel-
     level nature: a singleton stratum at the panel level has no within-
     stratum cross-PSU variation to demean against, so the only meaningful
     centering target is the panel-wide PSU mean. The ``continue``-skip-FPC
@@ -1047,7 +1052,8 @@ def _compute_stratified_serial_bartlett_meat(
         (T=1 or L=0 returns zeros via short-circuit).
     lonely_psu : str
         ``"remove"`` / ``"certainty"`` / ``"adjust"`` — singleton-stratum
-        handling, matches the Wave E.2 spatial helper exactly.
+        handling, with the same three options as the Wave E.2 spatial helper
+        (the centering targets differ; see the singleton note above).
 
     Returns
     -------
