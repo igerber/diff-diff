@@ -276,8 +276,10 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libopenblas-dev
 
       - name: Build and install with maturin
+        # maturin pinned: 1.17.0 wrote Linux x86_64 extensions that crash on
+        # import (#997). Keep in step with build-wheels.yml.
         run: |
-          pip install maturin
+          pip install "maturin==1.16.0"
           if [ "${{ runner.os }}" == "macOS" ]; then
             maturin build --release -o dist --features extension-module,accelerate
           elif [ "${{ runner.os }}" == "Linux" ]; then
