@@ -1033,6 +1033,19 @@ def _watching() -> bool:
     return _RECORDER is not None or _open_ledger() is not None
 
 
+def _recording_now() -> bool:
+    """Whether a fit that starts now is recorded, or counted past the limit
+    (takes no slot). True when that cannot be told, so the fit goes the way
+    that records."""
+    try:
+        if _open_ledger() is not None:
+            return True
+        recorder = _current_recorder()
+        return recorder is not None and recorder.recording()
+    except Exception:  # noqa: BLE001
+        return True
+
+
 def _targets() -> Optional[_Targets]:
     """The targets of a user fit that is about to start; None when there are
     none (the project's recording is off, or past its limit). Call once per
@@ -1466,6 +1479,12 @@ def _make_wrapper(original: Callable[..., Any]) -> Callable[..., Any]:
                 finally:
                     mark.live = False
                     _BUSY.reset(token)
+        if not _recording_now():
+            # Nothing records this fit: it is called from here, one frame
+            # above it, as the docs say.
+            if marker is not None:
+                marker.consumed = True
+            return original(*args, **kwargs)
         return _record_call(marker, original, args, kwargs)
 
     _WRAPPERS[fit] = weakref.ref(original)
@@ -2782,7 +2801,8 @@ class FitLedger:
 
     Python 3.9-3.11, and wrapped classes: while a ledger is open anywhere in
     the process (any thread), a wrapped ``fit`` is called through extra
-    frames of this module (two while the call is recorded, one otherwise). A
+    frames of this module (two while the call is recorded or counted past
+    the entry limit, one otherwise). A
     warning's ``stacklevel`` counts frames up from where it is raised, so a
     count that crosses them lands that many frames short: one that ends on
     them is attributed to this module, not to your code (warning filters

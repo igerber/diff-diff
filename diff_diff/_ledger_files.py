@@ -440,11 +440,18 @@ def _new_project(path: Any) -> Project:
 
 
 def _replace(path: str, text: str) -> None:
-    """Write through a temporary file, so no reader sees half a file."""
+    """Write through a temporary file, so no reader sees half a file. A file
+    that is replaced keeps its permissions."""
+    try:
+        mode: Optional[int] = stat.S_IMODE(os.stat(path).st_mode)
+    except FileNotFoundError:
+        mode = None
     temporary = f"{path}.{secrets.token_hex(4)}"
     descriptor = os.open(temporary, _CREATE, 0o666)
     try:
         with os.fdopen(descriptor, "wb") as handle:
+            if mode is not None and hasattr(os, "fchmod"):
+                os.fchmod(handle.fileno(), mode)
             handle.write(text.encode("utf-8", "surrogateescape"))
         os.replace(temporary, path)
     except BaseException:
@@ -724,7 +731,17 @@ class Recorder:
             return None
         try:
             status = os.stat(self.project.config)
-        except OSError:
+        except (FileNotFoundError, NotADirectoryError):
+            return None  # turned off by removing the folder
+        except OSError as exc:
+            # Any other failure is said, once while it lasts; the fit runs.
+            text = (
+                f"fits are not recorded: {self.project.config} cannot be checked"
+                f" ({type(exc).__name__})"
+            )
+            if text != self._said:
+                say(text)
+                self._said = text
             return None
         key = (status.st_ino, status.st_mtime_ns, status.st_size)
         if self._cached[0] != key:
@@ -743,6 +760,10 @@ class Recorder:
             self._cached = (key, setting)
         setting = self._cached[1]
         return setting if setting is not None and setting.recording else None
+
+    def recording(self) -> bool:
+        """Whether the project records now (its limit aside)."""
+        return self._setting() is not None
 
     def accepting(self) -> bool:
         """Whether a fit would be recorded now (takes no slot)."""

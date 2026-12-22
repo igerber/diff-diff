@@ -381,7 +381,7 @@ wrapped, in every thread, whether or not that thread records.
 
 **Wrapped fit methods.** A wrapped ``fit`` is called through extra frames in
 ``diff_diff/fit_ledger.py``, directly above it: two while the call is being
-recorded, one otherwise. A warning's ``stacklevel`` counts frames up from
+recorded or counted past the entry limit, one otherwise. A warning's ``stacklevel`` counts frames up from
 where it is raised, so a count that crosses them lands that many frames short
 of where it lands without a ledger:
 

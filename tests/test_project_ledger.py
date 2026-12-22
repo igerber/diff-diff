@@ -1208,6 +1208,29 @@ class TestOnAndOff:
         assert len(FitLedger.from_project(project)) == 1
         assert capsys.readouterr().err.count("cannot be read") == 1
 
+    def test_a_setting_that_cannot_be_checked_is_said(
+        self, project, two_period, monkeypatch, capsys
+    ):
+        """A failure other than a removed folder does not pass in silence: it is
+        said once while it lasts, and the fits run."""
+        config, real = str(project / ".diff-diff" / "config.json"), os.stat
+        failing = [True]
+
+        def checked(path, *args, **kwargs):
+            if failing[0] and os.fspath(path) == config:
+                raise PermissionError("denied")
+            return real(path, *args, **kwargs)
+
+        fit(two_period)
+        monkeypatch.setattr(_ledger_files.os, "stat", checked)
+        assert fit(two_period).att == fit(two_period).att
+        failing[0] = False
+        fit(two_period)
+        fit_ledger._stop_project()
+        err = capsys.readouterr().err
+        assert err.count("cannot be checked (PermissionError)") == 1
+        assert len(FitLedger.from_project(project)) == 2
+
     def test_a_removed_folder_is_not_created_again(self, project, two_period):
         fit(two_period)
         shutil.rmtree(project / ".diff-diff")
@@ -1232,6 +1255,21 @@ class TestOnAndOff:
         with pytest.raises(TypeError, match="shared"):
             FitLedger.project_on(shared="yes")
         assert list(folder.iterdir()) == []
+
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX file modes")
+    def test_rewritten_settings_keep_their_mode(self, folder):
+        previous = os.umask(0o022)
+        try:
+            FitLedger.project_on()
+            settings = [folder / ".diff-diff" / name for name in ("config.json", ".gitignore")]
+            for path in settings:
+                path.chmod(0o600)
+            FitLedger.project_off()
+            FitLedger.project_on(shared=True)
+        finally:
+            os.umask(previous)
+        assert [path.stat().st_mode & 0o777 for path in settings] == [0o600, 0o600]
+        assert "records" in settings[1].read_text()  # rewritten as shared
 
     def test_other_settings_are_kept(self, project):
         set_config(project, max_entries_per_process=7, note="ours")
@@ -1588,6 +1626,36 @@ class TestContainment:
 def mechanism(request, monkeypatch):
     monkeypatch.setattr(fit_ledger, "_PREFER_MONITORING", request.param == "monitoring")
     return request.param
+
+
+class _WarnsUp3(dd.DifferenceInDifferences):
+    def fit(self, *args, **kwargs):
+        warnings.warn("frame probe", UserWarning, stacklevel=3)
+        return super().fit(*args, **kwargs)
+
+
+class TestFramesOfAnUnrecordedFit:
+    """Where ``fit`` is wrapped, a fit that nothing records runs one frame below
+    the wrapper, as the docs say: ``stacklevel=3`` names this file, not
+    ``fit_ledger.py``. While it is recorded, or counted past the limit, there
+    are two."""
+
+    def probe(self, two_period):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            _WarnsUp3().fit(two_period, **DID)
+        return [w.filename for w in caught if "frame probe" in str(w.message)]
+
+    @pytest.mark.parametrize("stop", ["project_off", "variable"])
+    def test_one_frame(self, stop, folder, two_period, monkeypatch):
+        monkeypatch.setattr(fit_ledger, "_PREFER_MONITORING", False)
+        FitLedger.project_on()
+        assert self.probe(two_period) == [fit_ledger.__file__]  # recorded
+        if stop == "project_off":
+            FitLedger.project_off()
+        else:
+            monkeypatch.setenv(VARIABLE, "off")
+        assert self.probe(two_period) == [__file__]
 
 
 class TestBothTargets:
