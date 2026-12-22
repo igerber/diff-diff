@@ -1017,8 +1017,9 @@ def _compute_stratified_serial_bartlett_meat(
     (textbook stratified-cluster sandwich; the per-period stratum mean enters
     via Binder's finite-population variance derivation). Each positive-lag
     serial product uses PSU totals centered on their stratum's mean for that
-    period (singleton strata: see below); raw scores would give a different serial term, and the
-    difference can take either sign. At lag=0 there is no serial term.
+    period (singleton strata: see below); raw scores can give a different
+    serial term, and the difference can take either sign. At lag=0 there is
+    no serial term.
 
     **Singleton-adjust panel-wide mean asymmetry** — for ``lonely_psu="adjust"``
     on a singleton stratum, the serial helper centers against the panel-wide
