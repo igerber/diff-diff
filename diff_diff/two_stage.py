@@ -108,8 +108,9 @@ def _compute_gmm_corrected_meat(
 
     **Methodology synthesis (Wave D + Wave E.1):**
 
-    *Wave D* (no reference software combines all three): Butts (2021) §3.1
-    gives the IF construction for spillover-aware DiD; Gardner (2022) §3.3
+    *Wave D* (no reference software combines all three): Butts (2021) gives
+    the ring-augmented spillover regression (eq. 6; staggered two-stage
+    version in §5); Gardner (2022) §3.3
     gives the two-stage GMM sandwich; Conley (1999) gives the spatial kernel.
 
     *Wave E.1* (additional composition for ``survey_design=``): Gerber
@@ -1007,10 +1008,11 @@ def _compute_stratified_serial_bartlett_meat(
     PSU present in every period, ``n_h_panel = n_h_t`` for all t so the two
     converge; the difference surfaces under unbalanced panels.
 
-    **Centering asymmetry vs no-survey reference** — `conley.py:949-965`
-    uses RAW scores for the serial term (no centering) because the no-survey
-    path assumes ``E[scores] = 0`` under correct specification (X*eps
-    centered around zero), so centering is a no-op. The survey-weighted
+    **Centering asymmetry vs no-survey reference** — `conley.py:1008-1020`
+    uses RAW scores for the serial term (no centering): the no-survey path
+    forms the HAC cross-products under the zero-mean moment condition
+    ``E[scores] = 0``. Finite-sample period means are
+    not exactly zero, so centering would change the realized cross-products. The survey-weighted
     Binder TSL form estimates the within-stratum mean and centers explicitly
     (textbook stratified-cluster sandwich; the per-period stratum mean enters
     via Binder's finite-population variance derivation). Each positive-lag
@@ -1021,8 +1023,8 @@ def _compute_stratified_serial_bartlett_meat(
     **Singleton-adjust panel-wide mean asymmetry** — for ``lonely_psu="adjust"``
     on a singleton stratum, the serial helper centers against the panel-wide
     mean of per-period PSU totals (averaged over all (g, t) with
-    ``present[g, t]``), NOT the per-period within-stratum mean used by the
-    spatial helper. The scope difference reflects the serial term's panel-
+    ``present[g, t]``), NOT the spatial helper's ``"adjust"`` target, which
+    is the mean of all PSUs present in that period. The scope difference reflects the serial term's panel-
     level nature: a singleton stratum at the panel level has no within-
     stratum cross-PSU variation to demean against, so the only meaningful
     centering target is the panel-wide PSU mean. The ``continue``-skip-FPC
@@ -1049,7 +1051,8 @@ def _compute_stratified_serial_bartlett_meat(
         (T=1 or L=0 returns zeros via short-circuit).
     lonely_psu : str
         ``"remove"`` / ``"certainty"`` / ``"adjust"`` — singleton-stratum
-        handling, matches the Wave E.2 spatial helper exactly.
+        handling, with the same three options as the Wave E.2 spatial helper
+        (the centering targets differ; see the singleton note above).
 
     Returns
     -------
