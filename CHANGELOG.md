@@ -555,6 +555,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `arguments` records every `fit()` parameter with its default filled in
     (for a `fit` decorated with `functools.wraps`, the arguments that were
     passed).
+  - An entry holds no data rows. Arrays and category names anywhere in a setting or
+    argument are stored as digests, `data` given as a list or dict is marked as
+    not recordable, and a list, tuple, set or dict with more than 200 values is
+    stored as its length and a digest. A custom `l_vec` in `HonestDiD` is
+    recorded as "Custom l_vec", without its numbers.
 - **Design lock for declared treated units** (experimental):
   `DesignDiagnosisResults.lock()` now accepts a diagnosis made with
   `treated_units=` and `n_pre=`.
@@ -702,11 +707,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reference row is marked `(ref)`.
 - `generate_survey_multiplier_weights_batch` returns centered, design-calibrated
   multipliers and takes a keyword-only `center_unstratified` (default `True`).
-- **`FitLedger` stores less of the data in an entry.** Arrays and category names
-  anywhere in a setting or argument are stored as digests, `data` given as a list
-  or dict is marked as not recordable, and a list, tuple, set or dict with more
-  than 200 values is stored as its length and a digest. A custom `l_vec` in
-  `HonestDiD` is recorded as "Custom l_vec" in the result, without its numbers.
 
 ### Fixed
 - **`PreTrendsPower` NIS determinism and `power_adequate`**: the NIS box
