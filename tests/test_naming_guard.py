@@ -118,6 +118,7 @@ _NEXT_RELEASE = {
     (3, 13): "4.0",
     (4, 0): "4.1",
     (4, 1): "4.2",
+    (4, 2): "4.3",
 }
 
 # Section-8 vocabulary predicate (Duty A). Every param/field rename token in
@@ -343,9 +344,22 @@ def _unwrap_callable(obj):
 # ---------------------------------------------------------------------------
 
 
+def _own_annotations(cls):
+    """The annotations a class declares itself, the same on every Python.
+
+    From 3.14 annotations are lazy and ``vars(cls)`` no longer holds
+    ``__annotations__``, so read them through ``annotationlib`` there.
+    """
+    try:
+        import annotationlib
+    except ImportError:  # Python < 3.14
+        return vars(cls).get("__annotations__", {})
+    return annotationlib.get_annotations(cls, format=annotationlib.Format.FORWARDREF)
+
+
 def _declaring_class(cls, field_name):
     for base in cls.__mro__:
-        if field_name in vars(base).get("__annotations__", {}):
+        if field_name in _own_annotations(base):
             return base
     return cls
 
@@ -495,7 +509,6 @@ _CS_GROUPS_CLASSES = (
     "CallawaySantAnnaResults",
     "ChainedDiDResults",
     "ContinuousDiDResults",
-    "DMLDiDResults",
     "EfficientDiDResults",
     "ImputationDiDResults",
     "StackedDiDResults",
