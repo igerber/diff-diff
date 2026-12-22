@@ -3448,6 +3448,60 @@ class TestTreatedVarianceUnidentified:
         assert bool(msgs) is together
         assert bool(np.isnan(res.se)) is together
 
+    def test_replicate_check_independent_of_unit_order(self):
+        """Ratios 4/3 x (1 - 0.75e-9, 1, 1 + 0.75e-9) in one replicate: the
+        middle one is within tolerance of both ends, the ends are not of each
+        other. Swapping the labels of the middle and the lowest unit must not
+        change the verdict (input contract IC-07)."""
+        from diff_diff import SurveyDesign
+
+        def panel(order):
+            rows = []
+            spec = [(0, c, cl) for c, cl in zip((-2.0, -1.0, 1.0, 2.0), (0, 2, 3, 3))]
+            spec += [(2, float(k), 1) for k in range(3)]
+            for u, (g, chg, cl) in enumerate(spec):
+                for t in (1, 2):
+                    rows.append((u, t, g, 1.0 if g else 0.0, chg if t == 2 else 0.0, cl))
+            df = pd.DataFrame(
+                rows, columns=["unit", "period", "first_treat", "dose", "outcome", "cl"]
+            )
+            df["w"] = 1.0
+            jitter = dict(zip((4, 5, 6), order))
+            for j in range(4):
+                base = np.where(df["cl"] == j, 0.0, 4 / 3)
+                if j == 0:
+                    base = base * (1 + df["unit"].map(jitter).fillna(0.0) * 0.75e-9)
+                df[f"r{j}"] = base
+            sd = SurveyDesign(
+                weights="w",
+                replicate_weights=[f"r{j}" for j in range(4)],
+                replicate_method="JK1",
+                combined_weights=False,
+            )
+            return df, sd
+
+        out = []
+        for order in ((-1.0, 0.0, 1.0), (0.0, -1.0, 1.0)):
+            df, sd = panel(order)
+            res, msgs = _tv_fit(df, sd, treatment_type="discrete")
+            out.append((bool(msgs), res.se))
+        assert out[0][0] == out[1][0]
+        np.testing.assert_array_equal(np.isnan(out[0][1]), np.isnan(out[1][1]))
+
+    def test_cohort_and_level_warning_consistent(self):
+        # Cohort 3 wholly in one PSU (cohort rule); cohort 4 spread except its
+        # dose-2 units (level rule). The level clause must not claim that the
+        # overall ATT keeps its SE, which the cohort rule withholds.
+        data = _tv_panel(cohorts=((3, "one"), (4, "spread")), n_per=30, dose="discrete")
+        mask = (data["first_treat"] == 4) & (data["dose"] == 2.0)
+        data.loc[mask, "psu"] = 4242
+        res, msgs = _tv_fit(data, _psu_design(), treatment_type="discrete")
+        assert len(msgs) == 1
+        assert "every positive-weight treated unit lies in one PSU" in msgs[0]
+        assert "cohort 4: dose [2.0]" in msgs[0]
+        assert "keep their standard errors" not in msgs[0]
+        assert np.isnan(res.se)
+
     def test_discrete_level_replicate(self):
         from diff_diff import SurveyDesign
 

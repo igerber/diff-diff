@@ -201,7 +201,10 @@ def _shares_one_sampling_unit(design: Dict[str, Any], idx: np.ndarray) -> bool:
         r = rep[np.ix_(idx, cols[start : start + _REP_CHECK_BLOCK])]
         if design["rep_combined"]:
             r = r / w_idx
-        if not np.allclose(r, r[0], rtol=1e-9, atol=1e-12):
+        # Symmetric per-column spread, so the answer does not depend on
+        # which unit comes first (input contract IC-07).
+        spread = np.max(r, axis=0) - np.min(r, axis=0)
+        if np.any(spread > 1e-12 + 1e-9 * np.max(np.abs(r), axis=0)):
             return False
     return True
 
@@ -1525,8 +1528,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                     "every positive-weight treated unit at a discrete dose level "
                     f"lies in one PSU or replicate cluster ({where}); inference is NaN "
                     "for ATT(d) and ACRT(d) at the doses that depend on that level, "
-                    "and for the overall ACRT when it does (the overall ATT and the "
-                    "event-study bins keep their standard errors)"
+                    "and for the overall ACRT when it does (a dose level alone does "
+                    "not withhold the overall ATT or the event-study bins)"
                 )
             if t_parts:
                 warnings.warn(
