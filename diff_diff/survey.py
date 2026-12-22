@@ -1953,7 +1953,7 @@ def _compute_stratified_conley_meat_from_psu_scores(
     Composes Conley (1999) spatial-HAC with Gerber (2026, arXiv:2605.04124)
     Proposition 1 Binder TSL (the Wave E.1 foundation) and the Wave D
     Gardner GMM first-stage uncertainty correction (Butts 2021 ss3.1 +
-    Gardner 2022 ss4). Used by SpilloverDiD's Wave E.2 GMM sandwich when
+    Gardner 2022 ss3.3). Used by SpilloverDiD's Wave E.2 GMM sandwich when
     ``vcov_type="conley"`` is combined with ``survey_design=``.
 
     Per-stratum loop: demean PSU scores within the stratum, apply the
