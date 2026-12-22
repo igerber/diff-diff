@@ -461,7 +461,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   calendar where every pair is supported and its propensity trimming does not
   bind (ChainedDiD does not trim), and R `cdid` 1.4.0.0 on 8 of 9 reference
   fixtures (the incomplete continuous-covariate fixture uses a different
-  propensity criterion). Identity weighting ignores pair precision, so sparse designs can
+  propensity criterion). Standard errors differ where `CallawaySantAnna`
+  withholds inference because a cell's comparison variance sits in one unit
+  or cluster: `ChainedDiD` has no such check and reports a finite standard
+  error there, with no warning (for example, all never-treated units in one
+  cluster). Identity weighting ignores pair precision, so sparse designs can
   give wide or under-covering intervals; optimal weighting, bootstrap and
   simultaneous bands, not-yet-treated controls and survey designs are not
   offered.
@@ -983,12 +987,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`LPDiD` and `TROP` no longer handle missing outcomes silently.** `LPDiD`
   skipped the affected differences and `TROP` masked missing control cells
   without a warning; both now warn, naming the column and the count.
-- **`TROP(method="global")` no longer reports an effect it cannot identify.**
-  When missing outcomes left a treated cell with no identified control support
+- **`TROP(method="global")` withholds effects that no observed control
+  supports.** When missing outcomes left a treated cell with no
+  positively-weighted observed control connecting it to its unit and period
   (for example, a period with no observed control outcome), the global method
   reported an effect for it anyway (7.28 for one unit where the complete panel gave
   2.19, on an 8-unit example). It now gives that cell no effect and warns,
-  as the local method already did. If the estimable cells carry zero survey
+  as the local method already did. A control whose kernel weight is positive
+  but too small for the solver to keep still counts as support, so a cell
+  whose only support is such a control can get a wrong effect with no
+  warning. If the estimable cells carry zero survey
   weight, the ATT and all its inference are NaN, with a warning, instead of an
   error.
 - **`TROP` bootstrap standard errors no longer include unidentified effects
