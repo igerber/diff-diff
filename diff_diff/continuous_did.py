@@ -1705,12 +1705,13 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         n_t = len(delta_y_treated)
         n_c = len(delta_y_control)
         # Center covariates at the control mean (as CallawaySantAnna does for
-        # the reg projection). The intercept absorbs the shift, so estimates
-        # and influence functions are unchanged, but a covariate whose mean is
-        # large relative to its spread no longer makes the control Gram
-        # matrix (inverted by _rank_guarded_inv) or the propensity design
-        # near-collinear with the intercept. Everything below, the dr
-        # propensity model included, uses these centered covariates.
+        # the reg projection). With a full-rank control design the intercept
+        # absorbs the shift, so estimates and influence functions are
+        # unchanged (rank-deficient control designs: issue #1004), but a
+        # covariate whose mean is large relative to its spread no longer
+        # makes the control Gram matrix (inverted by _rank_guarded_inv) or
+        # the propensity design near-collinear with the intercept. Everything
+        # below, the dr propensity model included, uses these covariates.
         xbar_c = X_control_raw.mean(axis=0)
         X_treated_c = X_treated_raw - xbar_c
         X_control_c = X_control_raw - xbar_c
