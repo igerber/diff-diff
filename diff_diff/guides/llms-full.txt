@@ -3584,8 +3584,8 @@ stability policy.
 
 ## FitLedger
 
-Opt-in, in-memory record of the fits made inside a `with` block. Off unless
-entered; nothing is written to disk or sent anywhere.
+Opt-in record of the fits made inside a `with` block (in memory) or in a whole
+project (in files the user turned on). Off by default; nothing is sent anywhere.
 
 ```python
 from diff_diff import FitLedger
@@ -3600,11 +3600,30 @@ text = ledger.to_json()        # a string
 FitLedger.from_json(text).verify()   # None when the hash chain is intact
 ```
 
+Project ledger: when the user has turned it on, every process in the project that
+imports diff-diff records its fits; each prints one line on stderr saying so.
+
+```python
+FitLedger.project_on()              # once, in the project folder; the user's decision
+ledger = FitLedger.from_project()   # every fit from every process; read-only
+ledger.to_dataframe()               # also: process, run, script, label, session
+ledger.verify()                     # None, or the first problem (edited, missing, ...)
+FitLedger.project_off()             # stops recording, keeps the records
+```
+
+`DIFF_DIFF_LEDGER=off` turns it off for one process and the processes it starts
+afterwards, `DIFF_DIFF_LEDGER=<project folder>` records to that project from
+elsewhere, and `DIFF_DIFF_LEDGER_LABEL` names the agent (set one per agent). A
+`multiprocessing` forkserver keeps the environment it started with: after a later
+switch or opt-out, start workers with `multiprocessing.get_context("spawn")`. Files are in
+`.diff-diff/records`, ignored by git. They hold settings as given and data as
+digests, never rows, command lines, absolute paths or error messages.
+
 - Records one entry per `fit()` your code calls on a diff-diff estimator or
   diagnostic class: `class_name`, `source`, `kind`, `status` (`error` with the
   message for a failed call; the exception is re-raised), `params`,
   `arguments` (DataFrames as fingerprint + shape + column names; results
-  fitted earlier in the ledger as `{"from_entry": seq}`), and `result`
+  fitted earlier in the ledger as `{"$from_entry": seq}`), and `result`
   (scalar quintet, `{"vector": true, "n": ...}` for event-study results, or
   `{"fields": {...}}` with a diagnostic's scalar fields).
 - `compute_honest_did`, `compute_pretrends_power`, `compute_mdv`,

@@ -14,6 +14,9 @@
       ~FitLedger.__init__
       ~FitLedger.entry_for
       ~FitLedger.from_json
+      ~FitLedger.from_project
+      ~FitLedger.project_off
+      ~FitLedger.project_on
       ~FitLedger.summary
       ~FitLedger.to_dataframe
       ~FitLedger.to_dict

@@ -1,14 +1,18 @@
-"""Opt-in, in-memory record of the ``fit()`` calls made inside a block.
+"""Opt-in record of ``fit()`` calls, in a block or in a whole project.
 
 :class:`FitLedger` keeps one entry per estimator or diagnostic ``fit()`` that
-user code calls while the block is open: the class, its parameters, a
+user code calls while it is open: the class, its parameters, a
 fingerprint of the data, the other arguments, and the headline result. The
 entries are hash-chained, so editing, deleting, reordering or truncating them
 after export is detected by :meth:`FitLedger.verify`.
 
-Nothing is recorded unless a ledger is entered. Nothing is written to disk or
-sent anywhere: :meth:`FitLedger.to_json` returns a string and the caller
-decides where it goes.
+Nothing is recorded unless a ledger is entered or the user turned recording on
+for the project, and nothing is sent anywhere. A ``with`` ledger stays in
+memory: :meth:`FitLedger.to_json` returns a string and the caller decides where
+it goes. A project ledger is one recorder per process that appends to a file in
+the project (``_ledger_files.py`` has the lookup, the writer and the reader).
+It takes its own count of the instrumentation below and keeps it until the
+process ends. A fit that reaches both ledgers is read once (``_targets``).
 
 Mechanism. While at least one ledger is open anywhere in the process, every
 :class:`~diff_diff._base.BaseEstimator` subclass's ``fit`` that is a plain
@@ -42,21 +46,25 @@ import hashlib
 import inspect
 import json
 import math
+import os
 import sys
 import threading
 import warnings
 import weakref
 from contextvars import ContextVar, Token
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, Union
 
 import numpy as np
 import pandas as pd
 from pandas.util import hash_array, hash_pandas_object
 
-from diff_diff import _base
+from diff_diff import _base, _ledger_files
 from diff_diff._base import BaseEstimator
 from diff_diff._deprecation import NOT_SUPPLIED
+from diff_diff._ledger_files import canonical as _canonical
+from diff_diff._ledger_files import entry_digest as _entry_digest
+from diff_diff._ledger_files import sha256 as _sha256
 from diff_diff.linalg import LinearRegression
 from diff_diff.results_base import BaseResults, Diagnostic
 from diff_diff.survey import ResolvedSurveyDesign, SurveyDesign
@@ -103,15 +111,22 @@ class _BusyMark:
     walk stops at the first live mark. ``thread`` is the thread of a
     monitored fit (None for a wrapper's mark, which its ``finally`` always
     clears): ``_live_mark`` sweeps that thread before trusting the mark.
+    ``owner`` is the thread that made the mark, for ``_after_fork``.
     """
 
-    __slots__ = ("live", "parent", "thread")
+    __slots__ = ("live", "parent", "thread", "owner", "__weakref__")
 
     def __init__(self, parent: Optional["_BusyMark"] = None, thread: Optional[int] = None) -> None:
         self.live = True
         self.parent = parent
         self.thread = thread
+        self.owner = threading.get_ident()
+        _MARKS.add(self)
 
+
+# Every mark still referenced, so a forked child can clear those of threads
+# that do not exist in it.
+_MARKS: "weakref.WeakSet[_BusyMark]" = weakref.WeakSet()
 
 # Active ledger of the current context; the mark of the recorded or
 # library-made fit in progress in this context; the pending explicit-record
@@ -182,6 +197,7 @@ class _Unrecordable(Exception):
 def _to_json(value: Any) -> Any:
     """``value`` as JSON data; non-finite floats become ``{"$float": ...}``.
 
+    An array becomes a digest with its shape and dtype, never its values.
     Strings are never rewritten, so a column named ``"nan"`` stays a string.
     Dict keys that start with ``"$"`` are escaped with one more ``"$"`` so a
     user dict can never be mistaken for a tag. Dates and timestamps become
@@ -205,7 +221,9 @@ def _to_json(value: Any) -> Any:
     if isinstance(value, (np.datetime64, np.timedelta64)):
         return {"$value": [type(value).__name__, str(value)]}
     if isinstance(value, np.ndarray):
-        return [_to_json(item) for item in value.tolist()]
+        if value.dtype.hasobject:
+            _to_json(value.tolist())  # raises for an object that has no JSON form
+        return _array_record(value)
     if isinstance(value, (list, tuple)):
         return [_to_json(item) for item in value]
     if isinstance(value, dict):
@@ -238,16 +256,6 @@ def _safe_json(value: Any) -> Any:
         return _to_json(value)
     except (_Unrecordable, RecursionError, TypeError, ValueError):
         return _Gap(type(value).__name__)
-
-
-def _canonical(value: Any) -> str:
-    return json.dumps(
-        value, sort_keys=True, separators=(",", ":"), allow_nan=False, ensure_ascii=True
-    )
-
-
-def _sha256(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 # ---------------------------------------------------------------------------
@@ -379,7 +387,9 @@ def _series_record(series: pd.Series) -> Dict[str, Any]:
         "n": int(series.shape[0]),
     }
     if isinstance(series.dtype, pd.CategoricalDtype):
-        meta["categories"] = [_safe_json(category) for category in series.dtype.categories]
+        # Category names can be unit names: only their digest is kept.
+        names = [_label_key(category) for category in series.dtype.categories]
+        meta["categories"] = {"n": len(names), "sha256": _sha256(_canonical(names))}
         meta["ordered"] = bool(series.dtype.ordered)
     digest = hashlib.sha256(_canonical(meta).encode("utf-8"))
     digest.update(values.tobytes())
@@ -410,7 +420,7 @@ def _is_results(value: Any) -> bool:
 
 
 def _array_record(value: np.ndarray) -> Dict[str, Any]:
-    if value.dtype == object:
+    if value.dtype.hasobject:
         digest = hashlib.sha256(_object_cell_hashes(value.ravel().tolist()).tobytes()).hexdigest()
     else:
         digest = hashlib.sha256(np.ascontiguousarray(value).tobytes()).hexdigest()
@@ -418,6 +428,51 @@ def _array_record(value: np.ndarray) -> Dict[str, Any]:
 
 
 _MAX_DEPTH = 4
+# A container with more values than this is recorded as a fingerprint.
+_MAX_VALUES = 200
+
+
+def _is_long(value: Any) -> bool:
+    """Whether a list, tuple, set or dict holds more than ``_MAX_VALUES``
+    values, those of nested containers included."""
+    n_values = n_containers = 0
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, (list, tuple, set, frozenset, dict)):
+            n_containers += 1
+            stack.extend(item.values() if isinstance(item, dict) else item)
+        else:
+            n_values += 1
+        if n_values > _MAX_VALUES or n_containers > _MAX_VALUES:
+            return True
+    return False
+
+
+def _long_record(value: Any, depth: int) -> Any:
+    """Type, length and digest of a container too long to be a setting."""
+    items: Any = value
+    if isinstance(value, dict):
+        items = [[key, item] for key, item in value.items()]
+    records = [_item_record(item, depth + 1) for item in items]
+    if _unrecorded(records, "", []):
+        return _Gap(type(value).__name__)
+    if isinstance(value, (set, frozenset, dict)):
+        records.sort(key=_canonical)  # their order is not part of the setting
+    return {
+        "long": {
+            "type": type(value).__name__,
+            "length": len(value),
+            "sha256": _sha256(_canonical(records)),
+        }
+    }
+
+
+def _item_record(value: Any, depth: int) -> Any:
+    try:
+        return _to_json(value)
+    except (_Unrecordable, RecursionError, TypeError, ValueError):
+        return _value_record(value, depth)
 
 
 def _init_params(value: Any) -> Optional[Dict[str, Any]]:
@@ -494,7 +549,11 @@ def _value_record(value: Any, depth: int = 0) -> Any:
     convention, e.g. ``RidgeLearner(alpha=...)``) as those parameters; a
     numpy random generator as a digest of its state; else
     ``["<not recordable>", type name]``, which marks the record incomplete.
+    A container with more than ``_MAX_VALUES`` values, and any array, is
+    recorded as a fingerprint.
     """
+    if isinstance(value, (list, tuple, set, frozenset, dict)) and _is_long(value):
+        return _long_record(value, depth) if depth < _MAX_DEPTH else _Gap(type(value).__name__)
     try:
         return _to_json(value)
     except (_Unrecordable, RecursionError, TypeError, ValueError):
@@ -617,24 +676,63 @@ def _content_record(value: Any, depth: int, seen: set) -> Any:
     }
 
 
-def _argument_record(value: Any, ledger: "FitLedger") -> Any:
+class _Reference:
+    """An earlier results object passed to a fit, as each target names it."""
+
+    __slots__ = ("in_ledger", "in_project")
+
+    def __init__(self, in_ledger: Any, in_project: Any) -> None:
+        self.in_ledger = in_ledger
+        self.in_project = in_project
+
+
+def _results_record(value: Any) -> Dict[str, Any]:
+    record: Dict[str, Any] = {"results": type(value).__name__}
+    try:
+        record["content_digest"] = _sha256(_canonical(_content_record(value, 0, set())))
+    except Exception:  # noqa: BLE001 - provenance is best effort
+        pass
+    return record
+
+
+def _argument_record(value: Any, targets: "Optional[_Targets]" = None) -> Any:
     if isinstance(value, pd.DataFrame):
         return _frame_record(value)
     if isinstance(value, pd.Series):
         return _series_record(value)
     if _is_results(value):
-        seq = ledger._seq_for(value)
-        if seq is not None:
-            return {"from_entry": seq}
-        record: Dict[str, Any] = {"results": type(value).__name__}
-        try:
-            record["content_digest"] = _sha256(_canonical(_content_record(value, 0, set())))
-        except Exception:  # noqa: BLE001 - provenance is best effort
-            pass
-        return record
+        ledger = targets.ledger if targets is not None else None
+        recorder = targets.recorder if targets is not None else None
+        seq = ledger._seq_for(value) if ledger is not None else None
+        in_ledger = {_ledger_files.REFERENCE: seq} if seq is not None else None
+        in_project = recorder.links.get(value) if recorder is not None else None
+        # The digest reads the whole object: only for a target that needs it.
+        if (
+            targets is None
+            or (ledger is not None and in_ledger is None)
+            or (recorder is not None and in_project is None)
+        ):
+            record = _results_record(value)
+            in_ledger = in_ledger or record
+            in_project = in_project or record
+        return _Reference(in_ledger, in_project)
     if isinstance(value, np.ndarray):
         return _array_record(value)
     return _value_record(value)
+
+
+def _named_record(name: str, value: Any, targets: "Optional[_Targets]") -> Any:
+    """Record of a ``fit`` argument. ``data`` that is not a table (rows in a
+    list, an object that holds them) would otherwise be stored value by value,
+    so only its type is kept."""
+    if name.lstrip("*") == "data" and not (
+        value is None
+        or isinstance(value, (str, bool, np.bool_, pd.DataFrame, pd.Series, np.ndarray))
+        or _scalar(value)
+        or _is_results(value)
+    ):
+        return _Gap(type(value).__name__)
+    return _argument_record(value, targets)
 
 
 _ROW_VALUES = (
@@ -779,7 +877,9 @@ def _headline_fields(result: Any) -> Optional[Dict[str, Any]]:
     fields: Dict[str, Any] = {}
     for field in dataclasses.fields(result):
         value = getattr(result, field.name, None)
-        if value is None or isinstance(value, (str, bool, np.bool_)) or _scalar(value):
+        if field.name == "target_label" and str(value).startswith("Custom l_vec"):
+            fields[field.name] = "Custom l_vec"  # HonestDiD spells out the weights
+        elif value is None or isinstance(value, (str, bool, np.bool_)) or _scalar(value):
             fields[field.name] = _to_json(value)
         elif (
             isinstance(value, (tuple, list))
@@ -839,6 +939,19 @@ def _error_text(exc: BaseException) -> str:
         return type(exc).__name__
 
 
+# A recorder error or a fit's error: its full text, and the text without the
+# exception's message, which can quote data and is kept out of project files.
+_Note = Tuple[str, str]
+
+
+def _note(exc: BaseException, label: str = "") -> _Note:
+    return label + _error_text(exc), label + type(exc).__name__
+
+
+def _gap_notes(record: Any, path: str) -> List[_Note]:
+    return [(text, text) for text in _unrecorded(record, path, [])]
+
+
 def _is_library(module_name: Any) -> bool:
     return isinstance(module_name, str) and (
         module_name == "diff_diff" or module_name.startswith("diff_diff.")
@@ -850,27 +963,167 @@ def _is_library(module_name: Any) -> bool:
 # ---------------------------------------------------------------------------
 
 
+class _Targets:
+    """Where one fit is recorded: the ledger open in its context, the process's
+    project recorder, or both."""
+
+    __slots__ = ("ledger", "recorder", "pid")
+
+    def __init__(
+        self,
+        ledger: "Optional[FitLedger]" = None,
+        recorder: "Optional[_ledger_files.Recorder]" = None,
+        pid: Optional[int] = None,
+    ) -> None:
+        self.ledger = ledger
+        self.recorder = recorder
+        self.pid = os.getpid() if pid is None else pid  # where the recorder's slot was taken
+
+    def append(self, draft: "_Draft", results: List[Any]) -> None:
+        """Give each target its own copy of the entry. Never raises."""
+        if self.ledger is not None:
+            try:
+                self.ledger._append(draft.for_ledger(), results)
+            except Exception:  # noqa: BLE001
+                self.ledger._note_recorder_error()
+        if self.recorder is not None:
+            try:
+                # A fit that was running when the process forked took its slot
+                # in the parent: in the child it takes one of the child's.
+                while self.pid != os.getpid():
+                    self.pid = os.getpid()  # the notice reserve() prints can fork again
+                    if not self.recorder.reserve():
+                        return
+                written = self.recorder.append(draft.for_project())
+                if written is not None:
+                    for result in results:
+                        self.recorder.links.add(result, *written)
+            except Exception:  # noqa: BLE001
+                self.recorder.count_error()
+
+    def note_error(self) -> None:
+        """A failure in the call being recorded: count it, and warn if a ledger
+        is open (a project reports it in ``summary()``)."""
+        if self.ledger is not None:
+            self.ledger._note_recorder_error()
+        if self.recorder is not None:
+            self.recorder.count_error()
+
+    def count_error(self) -> None:
+        if self.ledger is not None:
+            self.ledger._count_recorder_error()
+        if self.recorder is not None:
+            self.recorder.count_error()
+
+
+# The process's project recorder (see _record_project), or None.
+_RECORDER: "Optional[_ledger_files.Recorder]" = None
+
+
+def _open_ledger() -> "Optional[FitLedger]":
+    ledger = _ACTIVE.get()
+    return None if ledger is None or ledger._closed else ledger
+
+
+def _watching() -> bool:
+    """Whether a fit in this context can be recorded at all. Asked as each fit
+    starts, so it also writes what the fork hook held back."""
+    if _ledger_files._HELD:
+        _ledger_files.release()
+    return _RECORDER is not None or _open_ledger() is not None
+
+
+def _recording_now() -> bool:
+    """Whether a fit that starts now is recorded, or counted past the limit
+    (takes no slot). True when that cannot be told, so the fit goes the way
+    that records."""
+    try:
+        if _open_ledger() is not None:
+            return True
+        recorder = _current_recorder()
+        return recorder is not None and recorder.recording()
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _targets() -> Optional[_Targets]:
+    """The targets of a user fit that is about to start; None when there are
+    none (the project's recording is off, or past its limit). Call once per
+    fit, with no ledger lock held: it takes a slot and can print the notice.
+    Never raises."""
+    ledger = _open_ledger()
+    current, recorder = _current_recorder(), None
+    # Before the slot: the notice that reserve() can print may fork.
+    pid = os.getpid()
+    if current is not None:
+        try:
+            recorder = current if current.reserve() else None
+        except Exception:  # noqa: BLE001 - never replace the fit's own outcome
+            current.count_error()
+    if ledger is None and recorder is None:
+        return None
+    return _Targets(ledger, recorder, pid)
+
+
+class _Draft:
+    """One entry, before each target gets its copy."""
+
+    def __init__(
+        self, body: Dict[str, Any], notes: List[_Note], error: Optional[BaseException] = None
+    ) -> None:
+        self.body = body
+        self.notes = notes
+        self.error = None if error is None else _note(error)
+
+    def fail(self, error: BaseException) -> None:
+        self.body.update(status="error", kind="other")
+        self.error = _note(error)
+
+    def _copy(self, part: int, slot: str) -> Dict[str, Any]:
+        def resolve(record: Any) -> Any:
+            if isinstance(record, _Reference):
+                return getattr(record, slot)
+            if type(record) is list:
+                return [resolve(item) for item in record]
+            return record
+
+        entry = dict(self.body)
+        # A reference is an argument, or an element of a ``*args`` list.
+        if isinstance(entry.get("arguments"), dict):
+            entry["arguments"] = {k: resolve(v) for k, v in entry["arguments"].items()}
+        if self.error is not None:
+            entry["error"] = self.error[part]
+        if self.notes:
+            entry["recorder_error"] = "; ".join(note[part] for note in self.notes)
+        return entry
+
+    def for_ledger(self) -> Dict[str, Any]:
+        return self._copy(0, "in_ledger")
+
+    def for_project(self) -> Dict[str, Any]:
+        return self._copy(1, "in_project")
+
+
 class _Pending:
     """What is known about a recorded call before and after it runs."""
 
     def __init__(
         self,
-        ledger: "FitLedger",
+        targets: _Targets,
         estimator: Any,
         source: str,
         marker: "Optional[_user_fit]" = None,
     ) -> None:
-        self.ledger = ledger
+        self.targets = targets
         # A helper that records its own arguments: those replace the call's.
-        self.own = marker is not None and marker.own_arguments
-        self.own_records = marker._own_records if marker is not None else None
+        self.own = marker if marker is not None and marker.own_arguments else None
         self.class_name = type(estimator).__name__
         self.source = source
         self.row_data = isinstance(estimator, LinearRegression)
         self.params: Any = None
         self.arguments: Any = None
         self.data: Optional[Dict[str, Any]] = None
-        self.recorder_errors: List[str] = []
+        self.recorder_errors: List[_Note] = []
 
     def snapshot(
         self,
@@ -892,27 +1145,31 @@ class _Pending:
             own = (_init_params(estimator) or {}) if self.row_data else estimator.get_params()
             params.update({str(k): v for k, v in own.items()})
         except Exception as exc:  # noqa: BLE001
-            self.recorder_errors.append(_error_text(exc))
+            self.recorder_errors.append(_note(exc))
         try:
             record = _row_data_record if self.row_data else _value_record
             if params or not self.recorder_errors:
                 self.params = {k: record(v) for k, v in params.items()}
         except Exception as exc:  # noqa: BLE001
-            self.recorder_errors.append(_error_text(exc))
-        if self.own:
-            self.arguments = self.own_records
+            self.recorder_errors.append(_note(exc))
+        if self.own is not None:
+            # Read when the helper started, unless no target would record then.
+            records = self.own._own_records
+            self.arguments = (
+                records if records is not None else self.own._argument_records(self.targets)
+            )
         elif arguments is not None:
             try:
                 self.arguments = self._argument_records(arguments, varargs, varkw)
                 if self.row_data:
                     self.data = _regression_data(self.arguments)
             except Exception as exc:  # noqa: BLE001
-                self.recorder_errors.append(_error_text(exc))
+                self.recorder_errors.append(_note(exc))
         try:
             for label, record in (("params", self.params), ("arguments", self.arguments)):
-                self.recorder_errors.extend(_unrecorded(record, label, []))
+                self.recorder_errors.extend(_gap_notes(record, label))
         except Exception as exc:  # noqa: BLE001
-            self.recorder_errors.append(_error_text(exc))
+            self.recorder_errors.append(_note(exc))
 
     def _argument_records(
         self, arguments: Dict[str, Any], varargs: Optional[str], varkw: Optional[str]
@@ -951,12 +1208,14 @@ class _Pending:
         try:
             if self.row_data:
                 return _row_data_record(value)
-            return _argument_record(value, self.ledger)
+            # What an element of ``*args`` means is unknown: it can be the data.
+            name = "data" if "[" in label else label
+            return _named_record(name, value, self.targets)
         except Exception as exc:  # noqa: BLE001
-            self.recorder_errors.append(f"{label}: {_error_text(exc)}")
+            self.recorder_errors.append(_note(exc, f"{label}: "))
             return _Gap(type(value).__name__)
 
-    def entry(self, result: Any, error: Optional[BaseException]) -> Dict[str, Any]:
+    def draft(self, result: Any, error: Optional[BaseException]) -> _Draft:
         entry: Dict[str, Any] = {
             "recorded_at": datetime.now(timezone.utc).isoformat(),
             "class_name": self.class_name,
@@ -968,19 +1227,15 @@ class _Pending:
         }
         if self.row_data:
             entry["data"] = self.data
-        if error is not None:
-            entry["error"] = _error_text(error)
-        else:
+        if error is None:
             try:
                 record = _result_record(result)
             except Exception as exc:  # noqa: BLE001
                 record = None
-                self.recorder_errors.append(_error_text(exc))
+                self.recorder_errors.append(_note(exc))
             if record is not None:
                 entry["result"] = record
-        if self.recorder_errors:
-            entry["recorder_error"] = "; ".join(self.recorder_errors)
-        return entry
+        return _Draft(entry, self.recorder_errors, error)
 
 
 # Marks a name absent from a binding (None is a value an argument can hold).
@@ -1082,7 +1337,6 @@ def _bind_call(
 
 
 def _record_call(
-    ledger: "FitLedger",
     marker: Optional["_user_fit"],
     original: Callable[..., Any],
     args: Tuple[Any, ...],
@@ -1104,6 +1358,7 @@ def _record_call(
     if marker is not None:
         marker.consumed = True
         source = marker.source
+    targets = _targets()
     pending: Optional[_Pending] = None
     # Busy from here: a fit run by user code the snapshot calls (get_params,
     # repr) is part of this one and not recorded, as under monitoring, where
@@ -1112,15 +1367,17 @@ def _record_call(
     token = _BUSY.set(mark)
     started = False
     try:
-        try:
-            pending = _Pending(ledger, estimator, source, marker)
-            if call is None:
-                pending.recorder_errors.append(_error_text(bind_error))
-                pending.snapshot(estimator, None)
-            else:
-                pending.snapshot(estimator, call[1], call[2], call[3])
-        except Exception:  # noqa: BLE001
-            ledger._note_recorder_error()
+        if targets is not None:
+            try:
+                pending = _Pending(targets, estimator, source, marker)
+                if bind_error is not None:
+                    pending.recorder_errors.append(_note(bind_error))
+                if call is None:
+                    pending.snapshot(estimator, None)
+                else:
+                    pending.snapshot(estimator, call[1], call[2], call[3])
+            except Exception:  # noqa: BLE001
+                targets.note_error()
         started = True
         result = original(*args, **kwargs)
     except BaseException as exc:
@@ -1129,33 +1386,32 @@ def _record_call(
         mark.live = False
         _BUSY.reset(token)
         if started:
-            _finish(ledger, marker, pending, None, exc)
+            _finish(marker, pending, None, exc)
         raise
     mark.live = False
     _BUSY.reset(token)
-    _finish(ledger, marker, pending, result, None)
+    _finish(marker, pending, result, None)
     return result
 
 
 def _finish(
-    ledger: "FitLedger",
     marker: Optional["_user_fit"],
     pending: Optional[_Pending],
     result: Any,
     error: Optional[BaseException],
 ) -> None:
     """Append (or hold) the entry for a finished call. Never raises."""
+    if pending is None:
+        return
     try:
-        if pending is None:
-            return
-        entry = pending.entry(result, error)
-        links = [] if error is not None else [result]
+        draft = pending.draft(result, error)
+        results = [] if error is not None else [result]
         if marker is not None and marker.buffer:
-            marker.held = (entry, links)
+            marker.held = (pending.targets, draft, results)
         else:
-            ledger._append(entry, links)
+            pending.targets.append(draft, results)
     except Exception:  # noqa: BLE001
-        ledger._note_recorder_error()
+        pending.targets.note_error()
 
 
 # Every wrapper this module made, mapped to the function it wraps. Ownership
@@ -1194,8 +1450,7 @@ def _make_wrapper(original: Callable[..., Any]) -> Callable[..., Any]:
             except Exception:  # noqa: BLE001
                 pass
             return original(*args, **kwargs)
-        ledger = _ACTIVE.get()
-        if ledger is None or ledger._closed:
+        if not _watching():
             return original(*args, **kwargs)
         outer = _live_mark(True)
         if outer is not None:
@@ -1224,7 +1479,13 @@ def _make_wrapper(original: Callable[..., Any]) -> Callable[..., Any]:
                 finally:
                     mark.live = False
                     _BUSY.reset(token)
-        return _record_call(ledger, marker, original, args, kwargs)
+        if not _recording_now():
+            # Nothing records this fit: it is called from here, one frame
+            # above it, as the docs say.
+            if marker is not None:
+                marker.consumed = True
+            return original(*args, **kwargs)
+        return _record_call(marker, original, args, kwargs)
 
     _WRAPPERS[fit] = weakref.ref(original)
     return fit
@@ -1347,8 +1608,12 @@ def _on_new_subclass(cls: type) -> None:
             _LIVE.add(pair[1])
 
 
-def _install() -> bool:
+def _install(announce: Optional[Callable[[], None]] = None) -> bool:
     """Start recording on the first open ledger; count every open.
+
+    The project recorder counts as one open that is never closed. It passes
+    ``announce``, called in place of the opening notice before anything is
+    wrapped.
 
     Returns whether this open counts toward the monitoring path's open
     ledgers (``_remove`` takes it back). On Python 3.12 and later, with a
@@ -1394,7 +1659,10 @@ def _install() -> bool:
     finally:
         _deliver(deferred)
     try:
-        _deliver_notice()
+        if announce is not None:
+            announce()
+        else:
+            _deliver_notice()
     except BaseException:
         with _INSTALL_LOCK:
             _NOTICE_OWNER = None
@@ -1538,14 +1806,13 @@ _STACKS: Dict[int, List["_Entry"]] = {}
 class _Entry:
     """A monitored fit in progress: recorded (``pending``) or library-made."""
 
-    __slots__ = ("frame", "mark", "token", "pending", "marker", "ledger")
+    __slots__ = ("frame", "mark", "token", "pending", "marker")
 
     def __init__(
         self,
         frame: Any,
         pending: Optional[_Pending],
         marker: Optional["_user_fit"],
-        ledger: "FitLedger",
         parent: Optional[_BusyMark] = None,
     ) -> None:
         self.frame = frame
@@ -1553,7 +1820,6 @@ class _Entry:
         self.token: Optional[Token] = None
         self.pending = pending
         self.marker = marker
-        self.ledger = ledger
 
 
 def _monitoring_wanted() -> bool:
@@ -1794,7 +2060,7 @@ def _deliver(released: List[Any]) -> None:
         for item in released:
             if isinstance(item, _Entry) and item.pending is not None:
                 try:
-                    item.ledger._count_recorder_error()
+                    item.pending.targets.count_error()
                 except Exception:  # noqa: BLE001
                     pass
     finally:
@@ -1881,15 +2147,14 @@ def _start(code: Any, frame: Any, pushed: List[bool]) -> None:
         return
     if not isinstance(receiver, (BaseEstimator, LinearRegression)):
         return
-    ledger = _ACTIVE.get()
-    if ledger is None or ledger._closed:
+    if not _watching():
         return
     # _on_start has just swept this thread.
     outer = _live_mark(False)
     if outer is not None:
         # Part of the fit in progress: busy until this call ends (see
         # _make_wrapper), never recorded.
-        _push(_Entry(frame, None, None, ledger, parent=outer))
+        _push(_Entry(frame, None, None, parent=outer))
         pushed[0] = True
         return
     marker = _MARKER.get()
@@ -1902,7 +2167,7 @@ def _start(code: Any, frame: Any, pushed: List[bool]) -> None:
         except Exception:  # noqa: BLE001
             caller = ""
         if _is_library(caller):
-            _push(_Entry(frame, None, None, ledger))
+            _push(_Entry(frame, None, None))
             pushed[0] = True
             return
         source = "fit"
@@ -1913,21 +2178,24 @@ def _start(code: Any, frame: Any, pushed: List[bool]) -> None:
     # (get_params, repr) starts, wrapped or in a worker with a copied
     # context, is part of this one. The pending is attached only once
     # complete; an entry without one records nothing when it ends.
-    entry = _Entry(frame, None, marker, ledger)
+    entry = _Entry(frame, None, marker)
     _push(entry)
     pushed[0] = True
+    targets = _targets()
+    if targets is None:
+        return
     pending: Optional[_Pending] = None
     try:
-        pending = _Pending(ledger, receiver, source, marker)
+        pending = _Pending(targets, receiver, source, marker)
         try:
             call = _frame_arguments(code, frame)
         except Exception as exc:  # noqa: BLE001
-            pending.recorder_errors.append(_error_text(exc))
+            pending.recorder_errors.append(_note(exc))
             pending.snapshot(receiver, None)
         else:
             pending.snapshot(receiver, call[1], call[2], call[3])
     except Exception:  # noqa: BLE001
-        ledger._note_recorder_error()
+        targets.note_error()
     entry.pending = pending
 
 
@@ -2001,7 +2269,7 @@ def _end(code: Any, result: Any, error: Optional[BaseException]) -> None:
             finally:
                 _release_slot()
             if entry.pending is not None:
-                _finish(entry.ledger, entry.marker, entry.pending, result, error)
+                _finish(entry.marker, entry.pending, result, error)
     finally:
         _deliver(deferred)
 
@@ -2062,25 +2330,30 @@ class _user_fit:
         self.params = params
         self.estimator: Any = None
         self.consumed = False
-        self.held: Optional[Tuple[Dict[str, Any], List[Any]]] = None
+        self.held: Optional[Tuple[_Targets, _Draft, List[Any]]] = None
         self.armed = False
-        self._ledger: Optional[FitLedger] = None
         self._links: List[Any] = []
         self._token: Optional[Token] = None
         try:
-            ledger = _ACTIVE.get()
-            if ledger is not None and not ledger._closed and _live_mark(True) is None:
+            if _watching() and _live_mark(True) is None:
                 caller = sys._getframe(2).f_globals.get("__name__", "")
-                if not _is_library(caller):
-                    self.armed = True
-                    self._ledger = ledger
+                self.armed = not _is_library(caller)
         except Exception:  # noqa: BLE001
             self.armed = False
 
     def __enter__(self) -> "_user_fit":
         if self.armed:
-            if self.own_arguments and self._ledger is not None:
-                self._own_records = self._argument_records(self._ledger)
+            if self.own_arguments:
+                # Each target's reference to an earlier result, as at the fit.
+                # Not read when no target would record (the data can be large).
+                ledger, recorder = _open_ledger(), _current_recorder()
+                try:
+                    if recorder is not None and not recorder.accepting():
+                        recorder = None
+                except Exception:  # noqa: BLE001 - never replace the helper's outcome
+                    recorder = None
+                if ledger is not None or recorder is not None:
+                    self._own_records = self._argument_records(_Targets(ledger, recorder))
             self._token = _MARKER.set(self)
         return self
 
@@ -2096,79 +2369,285 @@ class _user_fit:
         if self.armed:
             self._links.append(obj)
 
-    def _argument_records(self, ledger: "FitLedger") -> Any:
+    def _argument_records(self, targets: _Targets) -> Any:
         """The helper's own arguments, for an entry made before any fit ran."""
         if self.arguments is None:
             return None
         records: Dict[str, Any] = {}
         for name, value in self.arguments.items():
             try:
-                records[str(name)] = _argument_record(value, ledger)
+                records[str(name)] = _named_record(str(name), value, targets)
             except Exception:  # noqa: BLE001
-                # Reported as a recorder error (see _unrecorded).
+                # Reported as a recorder error (see _gap_notes).
                 records[str(name)] = _Gap(type(value).__name__)
         return records
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
-        if not self.armed or self._ledger is None:
+        if not self.armed:
             return None
         if self._token is not None:
             _MARKER.reset(self._token)
         if not self.buffer:
             return None
-        ledger = self._ledger
-        try:
-            entry: Optional[Dict[str, Any]] = None
-            links: List[Any] = []
-            if self.held is not None:
-                entry, links = self.held
-                if exc is not None and entry.get("status") == "ok":
-                    entry["status"] = "error"
-                    entry["kind"] = "other"
-                    entry["error"] = _error_text(exc)
-            elif isinstance(exc, Exception):
-                entry = {
-                    "recorded_at": datetime.now(timezone.utc).isoformat(),
-                    "class_name": self.class_name or "unknown",
-                    "source": self.source,
-                    "status": "error",
-                    "kind": "other",
-                    "params": _value_record(self.params),
-                    "arguments": (
-                        self._own_records if self.own_arguments else self._argument_records(ledger)
-                    ),
-                    "error": _error_text(exc),
-                }
-                gaps = _unrecorded(entry["params"], "params", [])
-                gaps += _unrecorded(entry["arguments"], "arguments", [])
-                if gaps:
-                    entry["recorder_error"] = "; ".join(gaps)
-            if entry is not None:
-                ledger._append(entry, links + (self._links if exc is None else []))
-        except Exception:  # noqa: BLE001
-            ledger._note_recorder_error()
+        if self.held is not None:
+            targets, draft, results = self.held
+            if exc is not None and draft.body["status"] == "ok":
+                draft.fail(exc)
+            targets.append(draft, results + (self._links if exc is None else []))
+        elif isinstance(exc, Exception) and not self.consumed:
+            # The helper failed before any fit. (A fit that ran and is not
+            # held was not to be recorded, or its failure is counted already.)
+            before_fit = _targets()
+            if before_fit is not None:
+                try:
+                    before_fit.append(self._failed_draft(before_fit, exc), [])
+                except Exception:  # noqa: BLE001
+                    before_fit.note_error()
         return None
+
+    def _failed_draft(self, targets: _Targets, exc: Exception) -> _Draft:
+        body = {
+            "recorded_at": datetime.now(timezone.utc).isoformat(),
+            "class_name": self.class_name or "unknown",
+            "source": self.source,
+            "status": "error",
+            "kind": "other",
+            "params": _value_record(self.params),
+            "arguments": (
+                self._own_records
+                if self.own_arguments and self._own_records is not None
+                else self._argument_records(targets)
+            ),
+        }
+        notes = _gap_notes(body["params"], "params")
+        notes += _gap_notes(body["arguments"], "arguments")
+        return _Draft(body, notes, exc)
+
+
+# ---------------------------------------------------------------------------
+# The project ledger
+# ---------------------------------------------------------------------------
+
+# Guards the choice of _RECORDER together with the variable that child
+# processes read (``_ledger_files.children_follow``), and a fit reads the
+# recorder under it. Children are pointed at a project before this process
+# records there. Calls of project_on()/project_off() in one thread while other
+# threads fit or start processes are out of contract (IC-22). Never held while
+# a fit is recorded, a notice is written, or anything else runs that could
+# fork or wait on the user's program.
+_PROJECT_LOCK = threading.Lock()
+
+
+def _current_recorder() -> "Optional[_ledger_files.Recorder]":
+    """The recorder a fit that starts now uses."""
+    with _PROJECT_LOCK:
+        return _RECORDER
+
+
+# Every recorder this process used, by project folder: on a return to a project
+# its limit and its process id go on.
+_RECORDERS: "Dict[str, _ledger_files.Recorder]" = {}
+# Whether the project recorder holds its open in _install, and what that returned.
+_PROJECT_OPEN: Optional[bool] = None
+
+
+def _record_project(project: "_ledger_files.Project", follow: Optional[bool] = None) -> None:
+    """Record this process's fits to ``project`` from now on.
+
+    ``follow`` (from ``project_on``: whether the folder was named) also points
+    child processes there, in the same step as this process (see
+    ``_ledger_files.children_follow``), so of two calls in two threads the
+    last one wins for both.
+
+    The process has one recorder at a time. It stays when recording is turned
+    off (each fit checks the setting), and is replaced when another project is
+    chosen. As for an opening ledger, ``RuntimeError`` is raised while another
+    thread delivers the notice that comes before the first wrapper.
+    """
+    global _RECORDER, _PROJECT_OPEN
+    from diff_diff import __version__
+
+    with _PROJECT_LOCK:
+        previous = _RECORDER
+        if previous is not None and previous.project.root == project.root:
+            if follow is not None:
+                _follow(project, follow)
+            return
+        recorder = _RECORDERS.get(project.root) or _ledger_files.Recorder(
+            project,
+            {
+                "diff_diff": __version__,
+                "pandas": pd.__version__,
+                "python": ".".join(map(str, sys.version_info[:3])),
+                "fingerprint": _FINGERPRINT_ALGORITHM,
+            },
+        )
+        _RECORDERS[project.root] = recorder
+        needed = _PROJECT_OPEN is None
+    # Without the lock: the notice can wait for a lock of the user's program.
+    opened = _install(lambda: recorder.announce(wrapped=True)) if needed else None
+    with _PROJECT_LOCK:
+        if _PROJECT_OPEN is None:
+            _PROJECT_OPEN, opened = opened, None
+        # Children first: once a fit here can record to the project, a child
+        # started after it records there too.
+        if follow is not None:
+            _follow(project, follow)
+        previous, _RECORDER = _RECORDER, recorder
+    if opened is not None:  # another thread was first
+        _remove(opened)
+    if _MECHANISM == "wrapper":
+        recorder.announce(wrapped=True)
+    if previous is not None and previous is not recorder:
+        previous.close()
+
+
+def _follow(project: "_ledger_files.Project", explicit: bool) -> None:
+    """``children_follow`` under ``_PROJECT_LOCK``: a line it writes waits for
+    the next line or fit, as nothing is written while the lock is held."""
+    before = _ledger_files.hold(True)
+    try:
+        _ledger_files.children_follow(project, explicit=explicit)
+    finally:
+        _ledger_files.hold(before)
+
+
+def _unfollow(project: "Optional[_ledger_files.Project]" = None) -> None:
+    """``children_unfollow`` under ``_PROJECT_LOCK`` (see there)."""
+    with _PROJECT_LOCK:
+        _ledger_files.children_unfollow(project)
+
+
+def _stop_project() -> None:
+    """End project recording in this process (for tests; there is no public way,
+    since turning the project off already stops it)."""
+    global _RECORDER, _PROJECT_OPEN
+    with _PROJECT_LOCK:
+        recorder, opened = _RECORDER, _PROJECT_OPEN
+        _RECORDER = _PROJECT_OPEN = None
+        _RECORDERS.clear()
+        _ledger_files.children_unfollow()
+    if recorder is not None:
+        recorder.close()
+    if opened is not None:
+        _remove(opened)
+
+
+# The variable as _record_on_import last saw it (its diagnostics were given then).
+_CHOSEN_WITH: Optional[str] = None
+
+
+def _record_on_import() -> None:
+    """Start recording if the user turned it on for the project this process
+    runs in. Called at the end of ``import diff_diff``; never raises."""
+    global _CHOSEN_WITH
+    _CHOSEN_WITH = os.environ.get(_ledger_files.VARIABLE)
+    try:
+        if _ledger_files.variable_is_off():
+            return
+        project = _ledger_files.find()
+        if project is not None and _ledger_files.read_setting(project).recording:
+            # The notice comes with the first recorded fit, not under the
+            # import lock (a stderr handler can wait on another thread).
+            before = _ledger_files.hold(True)
+            try:
+                _record_project(project)
+            finally:
+                _ledger_files.hold(before)
+            return
+        named = _ledger_files.variable_folder()
+        if named is not None:
+            _ledger_files.say(
+                f"fits are not recorded: {_ledger_files.VARIABLE} names {named}, "
+                "where recording is not on"
+            )
+    except Exception as exc:  # noqa: BLE001 - never break the import
+        detail = str(exc) if isinstance(exc, _ledger_files.LedgerFolderError) else _error_text(exc)
+        _ledger_files.say(f"fits are not recorded: {detail}")
+
+
+# What _new_process_choice gives when the choice failed (it is then made again,
+# by _record_on_import, which reports why).
+_NO_CHOICE = object()
+
+
+def _new_process_choice() -> Any:
+    """The project folder a process started now, here, would record to; None
+    when it would record nothing. Never raises."""
+    try:
+        if _ledger_files.variable_is_off():
+            return None
+        project = _ledger_files.find()
+        if project is not None and _ledger_files.read_setting(project).recording:
+            return project.root
+        return None
+    except Exception:  # noqa: BLE001
+        return _NO_CHOICE
+
+
+def _after_fork() -> None:
+    """Make the ledger usable in a forked child.
+
+    Only the forking thread exists there. Locks other threads held would never
+    be released, and their fits never end, so both are dropped; a fit running
+    in the forking thread goes on.
+    """
+    global _MON_LOCK, _INSTALL_LOCK, _PROJECT_LOCK, _NOTICE_OWNER, _IN_FLIGHT, _RECORDER
+    _MON_LOCK = threading.RLock()
+    _INSTALL_LOCK = threading.RLock()
+    _PROJECT_LOCK = threading.Lock()
+    current = threading.get_ident()
+    if _NOTICE_OWNER != current:
+        _NOTICE_OWNER = None
+    own = _STACKS.get(current)
+    _STACKS.clear()
+    if own:
+        _STACKS[current] = own
+    _IN_FLIGHT = len(own or ())
+    for mark in list(_MARKS):
+        if mark.owner != current:
+            mark.live = False
+    ledger = _ACTIVE.get()
+    if ledger is not None:
+        ledger._lock = threading.Lock()
+    _RECORDERS.clear()
+    # The child records where a process started now would, whatever changed
+    # since the import (the variable, project_on, project_off). It keeps the
+    # parent's recorder, and so its limit, only for the same project; else a
+    # fit that is running is in neither project.
+    # Nothing is written here (see _ledger_files.hold): the notice comes with
+    # the child's first fit.
+    _ledger_files._HELD.clear()  # the forking process's own lines: it writes them
+    _ledger_files.FORKED = True
+    _ledger_files.hold(True)
+    try:
+        inherited = _RECORDER.project.root if _RECORDER is not None else None
+        # Without a recorder, and with a variable changed since the parent's
+        # choice, the choice is made again in full, so the child also says why
+        # it records nothing, as a new process would (a worker the parent
+        # already spoke for stays quiet).
+        changed = os.environ.get(_ledger_files.VARIABLE) != _CHOSEN_WITH
+        if (inherited is None and changed) or _new_process_choice() != inherited:
+            _RECORDER = None
+            _record_on_import()
+        elif _RECORDER is not None:
+            _RECORDER.after_fork()
+            _RECORDERS[_RECORDER.project.root] = _RECORDER
+    finally:
+        _ledger_files.hold(False)
+    # Why the child records nothing: now when that cannot wait on a lock, as
+    # a child that records nothing has no fit that would write it later.
+    if _ledger_files._HELD and _ledger_files.direct():
+        _ledger_files.release()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_after_fork)
 
 
 # ---------------------------------------------------------------------------
 # The ledger
 # ---------------------------------------------------------------------------
-
-
-def _unique_keys(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
-    out: Dict[str, Any] = {}
-    for key, value in pairs:
-        if key in out:
-            raise ValueError(
-                f"Not a valid FitLedger export: key {key!r} appears twice in one object."
-            )
-        out[key] = value
-    return out
-
-
-def _entry_digest(entry: Dict[str, Any]) -> str:
-    body = {key: value for key, value in entry.items() if key != "digest"}
-    return _sha256(_canonical(body))
 
 
 def _head_digest(header: Dict[str, Any], last_digest: str) -> str:
@@ -2178,7 +2657,7 @@ def _head_digest(header: Dict[str, Any], last_digest: str) -> str:
 
 class FitLedger:
     """
-    Opt-in, in-memory record of the ``fit()`` calls made inside a block.
+    Opt-in record of ``fit()`` calls, in a block or in a whole project.
 
     Use it as a context manager. Each estimator or diagnostic ``fit()``
     that your code calls inside the block adds one entry: the class, its
@@ -2189,8 +2668,15 @@ class FitLedger:
     call succeeded. Entries are
     hash-chained.
 
-    Nothing is recorded unless a ledger is entered, nothing is written to
-    disk and nothing leaves the process: :meth:`to_json` returns a string.
+    Nothing is recorded unless you open a ledger or turn recording on for a
+    project, and nothing is sent anywhere. A ledger opened with ``with``
+    writes nothing to disk: :meth:`to_json` returns a string.
+
+    For a project, call :meth:`project_on` once. Every Python process that
+    runs in the project and imports diff-diff then records its fits to local
+    files in ``.diff-diff/records``, and :meth:`from_project` reads them all.
+    :meth:`project_off`, or ``DIFF_DIFF_LEDGER=off`` for one process, stops
+    it.
 
     Examples
     --------
@@ -2260,8 +2746,8 @@ class FitLedger:
     - A call that Python rejects before ``fit`` runs (a missing required
       argument).
     - Work done outside diff-diff (other packages, hand-written code).
-    - Fits in a thread or context that does not inherit the ledger: the
-      ledger is held in a ``ContextVar``. ``contextvars.copy_context()``,
+    - For a ``with`` ledger (a project ledger covers every thread), fits in
+      a thread or context that does not inherit the ledger: the ledger is held in a ``ContextVar``. ``contextvars.copy_context()``,
       asyncio tasks and ``asyncio.to_thread`` inherit it; plain
       ``threading.Thread`` workers do not on builds where threads start
       with an empty context. Fits that finish after the block exits are
@@ -2272,7 +2758,8 @@ class FitLedger:
       fit returns. Fits started in it once both have returned are
       recorded.
 
-    Nothing is written or sent by diff-diff's own code. To record an unusual
+    Nothing is sent, and for a ``with`` ledger nothing is written, by
+    diff-diff's own code. To record an unusual
     argument the ledger may call its ``repr()``, which runs whatever that
     object's class defines. Python's default warning display reads the
     source line the opening notice is attributed to, to print it with the
@@ -2314,7 +2801,8 @@ class FitLedger:
 
     Python 3.9-3.11, and wrapped classes: while a ledger is open anywhere in
     the process (any thread), a wrapped ``fit`` is called through extra
-    frames of this module (two while the call is recorded, one otherwise). A
+    frames of this module (two while the call is recorded or counted past
+    the entry limit, one otherwise). A
     warning's ``stacklevel`` counts frames up from where it is raised, so a
     count that crosses them lands that many frames short: one that ends on
     them is attributed to this module, not to your code (warning filters
@@ -2354,6 +2842,8 @@ class FitLedger:
         self._recorder_errors = 0
         self._warned = False
         self._stored_header: Optional[Dict[str, Any]] = None
+        # A project ledger: one record per file, and no _links.
+        self._runs: Optional[List[Any]] = None
         from diff_diff import __version__
 
         self._static_header: Dict[str, Any] = {
@@ -2363,11 +2853,106 @@ class FitLedger:
             "fingerprint_algorithm": _FINGERPRINT_ALGORITHM,
         }
 
+    # -- project ------------------------------------------------------------
+
+    @classmethod
+    def project_on(
+        cls, path: "Optional[Union[str, os.PathLike[str]]]" = None, shared: Optional[bool] = None
+    ) -> str:
+        """
+        Turn recording on for a project and return its folder.
+
+        From then on every Python process that runs in the project and imports
+        diff-diff adds its fits to ``.diff-diff/records``, and this process
+        does too. Nothing leaves the machine. Call it once; the setting is
+        saved in ``.diff-diff/config.json``.
+
+        Parameters
+        ----------
+        path : str or path-like, optional
+            The project folder. By default the project that this process runs
+            in, or, when there is none yet, the root of the git checkout (the
+            main one for a worktree), else the working directory.
+        shared : bool, optional
+            False keeps the setting out of git, so a colleague's clone is not
+            recorded. True lets git track the setting, never the records. By
+            default an existing project keeps what it has and a new one is
+            not shared.
+        """
+        # While another thread delivers the notice, recording cannot move here:
+        # say so before the setting or the child processes' variable changes.
+        with _INSTALL_LOCK:
+            delivering = _NOTICE_OWNER not in (None, threading.get_ident())
+        if delivering:
+            raise RuntimeError(_NOTICE_IN_FLIGHT)
+        undo: List[Callable[[], None]] = []
+        project = _ledger_files.turn_on(path, shared, undo)
+        if _ledger_files.variable_is_off():
+            _ledger_files.say(
+                f"recording is on for {project.root}, but not in this process "
+                f"({_ledger_files.VARIABLE} is off)"
+            )
+        else:
+            try:
+                _record_project(project, follow=path is not None)
+            except RuntimeError:
+                # Refused (another thread, or the notice's own handler, is
+                # delivering the notice): the setting goes back as it was.
+                for restore in undo:
+                    restore()
+                raise
+            if not _ledger_files._HOLDING:
+                _ledger_files.release()
+        return project.root
+
+    @classmethod
+    def project_off(cls, path: "Optional[Union[str, os.PathLike[str]]]" = None) -> None:
+        """
+        Turn recording off for a project, also in processes that are running.
+
+        The records are kept; :meth:`from_project` still reads them. Raises
+        ``FileNotFoundError`` when there is no project ledger.
+        """
+        project = _ledger_files.turn_off(path)
+        _unfollow(project)
+
+    @classmethod
+    def from_project(cls, path: "Optional[Union[str, os.PathLike[str]]]" = None) -> "FitLedger":
+        """
+        Load every fit recorded in a project, from all its processes.
+
+        The ledger is read-only and holds what was recorded up to now. Raises
+        ``FileNotFoundError`` when there is no project ledger.
+        """
+        from diff_diff import __version__
+
+        runs = _ledger_files.read_runs(_ledger_files.require(path))
+        header: Dict[str, Any] = {
+            "kind": "project",
+            "schema_version": _SCHEMA_VERSION,
+            "diff_diff_version": __version__,
+            "n_runs": len(runs),
+        }
+        header["digest"] = _ledger_files.header_digest(header, runs)
+        return cls._of_project(header, runs)
+
+    @classmethod
+    def _of_project(cls, header: Dict[str, Any], runs: List[Any]) -> "FitLedger":
+        ledger = cls()
+        ledger._runs = runs
+        ledger._entries = _ledger_files.entries_of(_ledger_files.distinct_runs(runs)[0])
+        ledger._stored_header = dict(header)
+        ledger._read_only = True
+        ledger._closed = True
+        return ledger
+
     # -- context ----------------------------------------------------------
 
     def __enter__(self) -> "FitLedger":
         if self._read_only:
-            raise RuntimeError("A ledger loaded with from_json is read-only and cannot record.")
+            raise RuntimeError(
+                "A ledger loaded with from_json or from_project is read-only and cannot record."
+            )
         inherited = _ACTIVE.get()
         if inherited is not None and not inherited._closed:
             raise RuntimeError("A FitLedger is already open in this context; ledgers do not nest.")
@@ -2497,7 +3082,9 @@ class FitLedger:
         return header
 
     def to_dict(self) -> Dict[str, Any]:
-        """Header and entries as plain JSON data."""
+        """Header and entries as plain JSON data (for a project: header and runs)."""
+        if self._runs is not None:
+            return {"header": self._header(), "runs": copy.deepcopy(self._runs)}
         with self._lock:
             return {
                 "header": self._header(),
@@ -2514,13 +3101,14 @@ class FitLedger:
         # Reject repeated keys: json.loads would keep the last value silently,
         # so an edited export could verify while showing another reader a
         # different value.
-        payload = json.loads(text, object_pairs_hook=_unique_keys)
-        if not isinstance(payload, dict) or "header" not in payload or "entries" not in payload:
-            raise ValueError("Not a FitLedger export: expected 'header' and 'entries'.")
-        header = payload["header"]
-        if not isinstance(header, dict) or not isinstance(payload["entries"], list):
+        payload = json.loads(text, object_pairs_hook=_ledger_files.unique_keys)
+        header = payload.get("header") if isinstance(payload, dict) else None
+        content = "runs" if isinstance(header, dict) and header.get("kind") else "entries"
+        if not isinstance(payload, dict) or "header" not in payload or content not in payload:
+            raise ValueError(f"Not a FitLedger export: expected 'header' and {content!r}.")
+        if not isinstance(header, dict) or not isinstance(payload[content], list):
             raise ValueError(
-                "Not a FitLedger export: 'header' must be an object and 'entries' an array."
+                f"Not a FitLedger export: 'header' must be an object and {content!r} an array."
             )
         version = str(header.get("schema_version", ""))
         if version.split(".")[0] != _SCHEMA_VERSION.split(".")[0]:
@@ -2528,6 +3116,17 @@ class FitLedger:
                 f"This ledger has schema version {version!r}; this diff-diff reads "
                 f"{_SCHEMA_VERSION!r}."
             )
+        if content == "runs":
+            if not all(
+                isinstance(run, dict)
+                and isinstance(run.get("lines"), list)
+                and type(run.get("size")) is int
+                for run in payload["runs"]
+            ):
+                raise ValueError(
+                    "Not a FitLedger export: each of 'runs' must hold 'lines' and a 'size'."
+                )
+            return cls._of_project(header, payload["runs"])
         ledger = cls()
         ledger._entries = list(payload["entries"])
         ledger._links = [[] for _ in ledger._entries]
@@ -2547,8 +3146,13 @@ class FitLedger:
         -------
         str or None
             None when every entry, the entry count and the header match;
-            otherwise a short reason naming the first problem.
+            otherwise a short reason naming the first problem. For a project
+            that includes a file that another one names and that is gone or
+            shorter. A file without an end line is not a problem: its process
+            is still running, or was killed.
         """
+        if self._runs is not None:
+            return _ledger_files.verify(self._header(), self._runs)
         with self._lock:
             entries = list(self._entries)
             header = self._header()
@@ -2592,7 +3196,14 @@ class FitLedger:
 
         ``result_fields`` holds a diagnostic's recorded scalar fields as a
         dict (None for estimators).
+
+        For a project, rows are in time order, ``seq`` counts within a
+        ``run`` (one file), and ``process``, ``script``, ``label`` and
+        ``session`` say where the fit ran; they are empty otherwise.
         """
+        starts = {
+            _ledger_files.run_id(run): _ledger_files.start_of(run) for run in self._runs or []
+        }
         rows = []
         for entry in self.entries:
             decoded = _from_json(entry)
@@ -2605,6 +3216,8 @@ class FitLedger:
             if frames:
                 fingerprint = frames[0].get("fingerprint")
                 n_rows = frames[0].get("n_rows")
+            start = starts.get(str(entry.get("run")), {})
+            session = start.get("session")
             rows.append(
                 {
                     "seq": decoded.get("seq"),
@@ -2625,6 +3238,11 @@ class FitLedger:
                     "n_rows": n_rows,
                     "error": decoded.get("error"),
                     "recorder_error": decoded.get("recorder_error"),
+                    "process": start.get("process"),
+                    "run": entry.get("run"),
+                    "script": start.get("script"),
+                    "label": start.get("label"),
+                    "session": session.get("id") if isinstance(session, dict) else None,
                 }
             )
         columns = [
@@ -2632,6 +3250,7 @@ class FitLedger:
             "t_stat", "p_value", "conf_int_lower", "conf_int_upper", "n_coefficients",
             "result_fields",
             "data_fingerprint", "n_rows", "error", "recorder_error",
+            "process", "run", "script", "label", "session",
         ]  # fmt: skip
         return pd.DataFrame(rows, columns=columns)
 
@@ -2647,12 +3266,29 @@ class FitLedger:
         n_recorder = max(counted, sum(1 for e in entries if "recorder_error" in e))
         n_data = len({str(meta.get("fingerprint")) for e in entries for meta in _entry_data(e)})
         status = self.verify()
+        where: List[str] = []
+        if self._runs is not None:
+            distinct = _ledger_files.distinct_runs(self._runs)[0]
+            seen = _ledger_files.overview(distinct)
+            n_recorder = seen.recorder_errors
+            where = [
+                f"  processes:         {seen.processes} ({seen.not_closed} not closed)",
+                f"  scripts:           {', '.join(seen.scripts) or '-'}",
+                f"  labels:            {', '.join(seen.labels) or '-'}",
+                "  not recorded:      "
+                + ("at least " if seen.over_unknown else "")
+                + f"{seen.over_limit} over the limit, {seen.lost} not written",
+            ]
+            if seen.not_started:
+                where.append(f"  empty files:       {seen.not_started}")
+            where.extend(f"  missing:           {text}" for text in self._missing())
         lines = [
-            "FitLedger",
+            "FitLedger" if self._runs is None else "FitLedger (project)",
             f"  fits recorded:     {len(entries)}",
             f"    estimators:      {n_estimator}",
             f"    diagnostics:     {n_diagnostic}",
             f"    failed:          {n_error}",
+            *where,
             f"  distinct datasets: {n_data}",
             f"  recorder errors:   {n_recorder}",
             f"  chain:             {'intact' if status is None else status}",
@@ -2660,6 +3296,12 @@ class FitLedger:
         if not self._closed and self._entered:
             lines.append("  (still open)")
         return "\n".join(lines)
+
+    def _missing(self) -> List[str]:
+        try:
+            return _ledger_files.missing_files(self._runs or [])
+        except (AttributeError, KeyError, TypeError, ValueError):
+            return []  # verify() names the malformed line
 
     def __repr__(self) -> str:
         state = "read-only" if self._read_only else ("closed" if self._closed else "open")

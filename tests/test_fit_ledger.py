@@ -264,7 +264,7 @@ class TestRecordsUserFits:
                 post_periods=post,
             )
             dd.HonestDiD().fit(es)
-        assert ledger.entries[1]["arguments"]["results"] == {"from_entry": 0}
+        assert ledger.entries[1]["arguments"]["results"] == {"$from_entry": 0}
         assert ledger.entry_for(es)["seq"] == 0
 
     def test_survey_design_fields_distinguish_specifications(self, two_period):
@@ -1044,12 +1044,13 @@ class TestRecorderFailures:
 
         ledger = FitLedger()
         frame = sys._getframe()
-        pending = fit_ledger._Pending(ledger, dd.DifferenceInDifferences(), "fit")
+        targets = fit_ledger._Targets(ledger)
+        pending = fit_ledger._Pending(targets, dd.DifferenceInDifferences(), "fit")
         # Two recorded fits and a busy one (no pending: not counted).
         released = [
-            fit_ledger._Entry(frame, pending, None, ledger),
-            fit_ledger._Entry(frame, pending, None, ledger),
-            fit_ledger._Entry(frame, None, None, ledger),
+            fit_ledger._Entry(frame, pending, None),
+            fit_ledger._Entry(frame, pending, None),
+            fit_ledger._Entry(frame, None, None),
         ]
         with warnings.catch_warnings():
             warnings.simplefilter("always")
@@ -2635,7 +2636,7 @@ class TestProvenance:
         assert base.to_dict() == shifted.to_dict()  # to_dict() cannot tell them apart
 
         def digest(result):
-            return fit_ledger._argument_record(result, FitLedger())["content_digest"]
+            return fit_ledger._results_record(result)["content_digest"]
 
         assert digest(base) != digest(shifted)
         assert digest(base) == digest(copy.deepcopy(base))

@@ -186,9 +186,10 @@ finds the installed pair broken; the pandas 1.5.3 test runs pin
 
 `FitLedger` (`diff_diff/fit_ledger.py`) records fits through `sys.monitoring`
 (PEP 669) on Python 3.12 and later, so warnings raised inside `fit` keep their
-attribution and no notice is shown. Two cases fall back to wrapping `fit` and
+attribution and no warning is shown. (A process that records to a project prints one
+line on stderr on every version.) Two cases fall back to wrapping `fit` and
 show the opening notice. There, a wrapped `fit` is called through extra frames
-in `diff_diff/fit_ledger.py` (two while the call is recorded, one otherwise),
+in `diff_diff/fit_ledger.py` (two while the call is recorded or counted past the entry limit, one otherwise),
 so a warning whose `stacklevel` count crosses them lands that many frames
 short: on `diff_diff/fit_ledger.py` when the count ends there (most often
 `stacklevel=2` in a wrapped `fit`), on a frame below the usual one when it

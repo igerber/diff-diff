@@ -8,9 +8,14 @@ specification an analysis tried, not only the one that was reported. That
 matters most when an AI agent runs the analysis, because the record of what
 was run is more reliable than the agent's account of it.
 
-It is off unless you open one. Nothing is written to disk and nothing leaves
-the process: :meth:`~diff_diff.FitLedger.to_json` returns a string, and you
-decide where it goes. (This is a statement about diff-diff's own code: to
+A ledger can also cover a whole project: turn recording on once, and every
+Python process in the project records its fits (see `Project ledger`_).
+
+Both are off unless you turn them on, and nothing is ever sent anywhere. A
+ledger opened with ``with`` writes nothing to disk:
+:meth:`~diff_diff.FitLedger.to_json` returns a string, and you decide where it
+goes. A project ledger writes files in the project folder, and only there.
+(This is a statement about diff-diff's own code: to
 record an unusual argument the ledger may call its ``repr()``, which runs
 whatever that object's class defines. And where the ledger shows its opening
 notice (Python 3.9-3.11, see below), Python's default warning display reads the
@@ -43,10 +48,136 @@ the ``warnings`` module.)
    text = ledger.to_json()              # a string; nothing is written
    assert FitLedger.from_json(text).verify() is None
 
+Project ledger
+--------------
+
+A ``with`` block covers one process. An analysis often takes several scripts,
+sessions or AI agents. For that, turn recording on once for the project:
+
+.. code-block:: python
+
+   from diff_diff import FitLedger
+
+   FitLedger.project_on()               # once, in the project folder
+
+From then on, every Python process that works in the project and imports
+diff-diff records its fits, without any change to the scripts. One call reads
+all of them:
+
+.. code-block:: python
+
+   ledger = FitLedger.from_project()    # every fit, from every process
+   print(ledger.summary())
+   table = ledger.to_dataframe()        # with process, run, script, label and session
+   ledger.verify()                      # None when the files are intact
+
+   FitLedger.project_off()              # stops recording, keeps the records
+
+Each process that records says so once, by its first recorded fit at the
+latest, in one line on stderr that names the project folder and the off switch.
+
+**On and off.** Recording is on only while ``.diff-diff/config.json`` in the
+project folder says so. Turning it off also reaches processes that are already
+running, before their next fit; turning it on again resumes them. A process
+that started while it was off records after ``project_on()`` in that process,
+or after a restart. Two environment variables adjust a single process and its
+children:
+
+- ``DIFF_DIFF_LEDGER=off`` (or ``0``, ``false``, ``no``) records nothing.
+- ``DIFF_DIFF_LEDGER=<project folder>`` records to that project from anywhere,
+  for example for a script in another folder. Give the full path. Recording must
+  already be on there; the variable never turns it on. It is read when
+  diff-diff is imported. A worker started by forking (the ``fork`` start
+  method of ``multiprocessing``) chooses its project again, as a process started
+  at that moment would, and gives its notice with its first fit. A relative path
+  in the variable still counts from the folder where diff-diff was imported.
+  Workers of the ``forkserver`` start method (the default on Linux in Python
+  3.14 and later) come from a server process that keeps the environment it
+  started with: set the variable, or call ``project_on(path)``, before the
+  first pool or process of that kind starts. If the parent switches projects
+  or turns recording off later, start its workers with
+  ``multiprocessing.get_context("spawn")``, whose workers start from the
+  parent's environment at that moment.
+- ``DIFF_DIFF_LEDGER_LABEL=<text>`` names the agent or session in the records.
+  Set a different label for each agent you start: agents of one Claude Code
+  session can share the session ID that is recorded next to it.
+
+**Which project.** Without a ``path``, the project is the one
+``DIFF_DIFF_LEDGER`` names, else the nearest one at or above the working
+directory, else at or above the folder of the running script. All
+worktrees of a git repository use the project of the main checkout. If there is
+no project yet, ``project_on()`` creates one at the root of the main checkout,
+or in the working directory outside git. A project folder owned by another user
+is ignored unless the variable or ``path`` names it.
+
+A child process chooses its project in the same way when it starts.
+``project_on(path)`` also sets ``DIFF_DIFF_LEDGER`` to the project's full path
+in the current process, so that its child processes record there wherever they
+run (``project_on()`` without a ``path`` may set it too); ``project_off()``
+restores it. To be sure that child processes record to the project, call
+``project_on(path)`` or set ``DIFF_DIFF_LEDGER`` to its full path. With
+``DIFF_DIFF_LEDGER=off``, the setting is saved, and neither the process nor its
+children record.
+
+**Private or shared.** The folder is ignored by git, so a colleague's clone does
+not record. ``project_on(shared=True)`` lets you commit the setting, so that
+recording is on in every clone; the records are never committed. Everyone who
+runs the code in such a clone is then recorded, on their own machine only: the
+line on stderr tells them, and ``DIFF_DIFF_LEDGER=off`` (in a shell profile, for
+all projects) turns it off for them.
+``shared=False`` makes it private again. If the setting was committed before,
+also run ``git rm --cached .diff-diff/config.json .diff-diff/.gitignore``.
+diff-diff keeps its rules in a marked block at the end of
+``.diff-diff/.gitignore``; lines of your own above it stay as you wrote them.
+
+**What the files hold.** One file per process in ``.diff-diff/records``, readable
+only by you (on Windows, with the folder's permissions). Each has the entries
+described below plus the process's start time, Python and diff-diff versions,
+script name (relative to the project), label and Claude Code session ID if there
+is one. Data columns, arrays and category names are saved as digests only. The
+files never hold data rows, the command line, absolute paths, your user name, or
+the message of a failed fit (its type only).
+**Settings are saved as you give them**: column names, and a setting that names a
+unit (``treated_unit="patient-1"``), are in the files.
+
+**What it cannot show.**
+
+- Anyone with your permissions can turn it off or delete the files. ``verify()``
+  names a file that is missing or was shortened only if a later file has seen
+  it; a process notes the 20 newest other files when it writes its first entry.
+- Only fits made through diff-diff in a process that finds the project are seen.
+  A process run with ``DIFF_DIFF_LEDGER=off`` leaves no trace. To include work
+  from another machine, copy its files into ``.diff-diff/records`` under their own names. If you copy
+  only some of them, or delete old ones yourself, ``verify()`` names the missing
+  ones.
+- A process that is still running or was killed is listed as "not closed". A fit
+  that was killed midway leaves no entry.
+- If an entry cannot be written (a full disk, for example), the fit goes on, one
+  line on stderr says so, and the number of lost entries is saved with the next
+  successful write. If there is none, the files do not show the loss.
+- A process records up to 10,000 fits and only counts the rest
+  (``max_entries_per_process`` in ``config.json``). The exact count is saved when
+  the process ends or moves to another project; until then the summary says
+  "at least".
+- Test suites run inside the project are recorded too. Set
+  ``DIFF_DIFF_LEDGER=off`` for them.
+
+**Threads and copied contexts.** A project ledger covers every thread. A fit that
+your code starts in another thread while a fit is running is its own entry.
+Call ``project_on()`` and ``project_off()`` from one thread, before other threads
+fit or start processes: fits and processes started while such a call runs may
+record to the project before or after it.
+
+A ``with`` block works as usual in a project that records: its fits are in both
+ledgers. An incomplete part of a record raises no warning for the project ledger;
+:meth:`~diff_diff.FitLedger.summary` counts it. In the files, a reference to an
+earlier result also names its run: ``{"$from_entry": 3, "run": "1f0c..."}``.
+
 What is recorded
 ----------------
 
-One entry per ``fit()`` call that your code makes inside the block, on any
+One entry per ``fit()`` call that your code makes inside the block (or, in a
+project that records, anywhere), on any
 diff-diff estimator or diagnostic class (``HonestDiD``, ``PreTrendsPower`` and
 ``BaconDecomposition`` included). ``compute_honest_did``,
 ``compute_pretrends_power`` and ``compute_mdv`` record one entry each, tagged
@@ -113,7 +244,12 @@ Each entry holds:
   fields and attributes, tables and arrays included). A value it cannot record,
   such as a one-shot iterator (a generator passed as ``covariates``), is
   stored as ``["<not recordable>", type name]`` and counts as a recorder
-  error, so two calls that differ only there never look complete and equal;
+  error, so two calls that differ only there never look complete and equal. The
+  same holds for ``data`` that is not a table or an array (a list or a dict, for
+  example), which may hold the rows themselves, and for such an element of
+  ``*args``. Arrays are stored as digests with their shape wherever they
+  appear, and a list, tuple, set or dict with more than 200 values as its length
+  and a digest;
 - ``result``: for scalar results, ``att``, ``se``, ``t_stat``, ``p_value`` and
   ``conf_int``; for event-study style results, only the number of
   coefficients; for ``event_study``, the record of the estimator's own results,
@@ -126,7 +262,7 @@ A fit that raises is recorded with ``status="error"``, and its exception is
 re-raised unchanged. A call that Python rejects before ``fit`` runs (a missing
 required argument, for example) is not a fit and leaves no entry. The entry keeps the exception's message, which can quote
 values from the data (a unit identifier, for example): read an export before
-sharing it. If the ledger itself fails to record part of a call, the
+sharing it. The files of a project ledger hold only the exception's type. If the ledger itself fails to record part of a call, the
 fit is unaffected: the entry carries ``recorder_error`` and one warning is
 issued. If it cannot record the call at all, there is no entry, and the
 "recorder errors" count in :meth:`~diff_diff.FitLedger.summary` (kept in the
@@ -178,8 +314,8 @@ What is not recorded
   exits) and only counts it then; its warning is issued when its ledger
   closes, and one found after that shows only in
   :meth:`~diff_diff.FitLedger.summary`.
-- Fits in a thread or context that does not inherit the ledger. The ledger
-  lives in a ``contextvars.ContextVar``: ``contextvars.copy_context()``,
+- For a ``with`` ledger, fits in a thread or context that does not inherit it.
+  The ledger lives in a ``contextvars.ContextVar``: ``contextvars.copy_context()``,
   asyncio tasks and ``asyncio.to_thread`` inherit it; plain
   ``threading.Thread`` workers do not on Python builds where threads start
   with an empty context. A fit that finishes after the block exits is not
@@ -200,7 +336,8 @@ with different names, and identifies the same rows within a session (columns
 that share a name are compared by their positions among themselves, and a
 categorical column's categories and their order are part of it); it is not
 meant to match across library versions. It is computed over the whole frame on
-every recorded fit, unused columns included: about 2 ms at 10,000 rows and
+every recorded fit (once, also when two ledgers record it), unused columns
+included: about 2 ms at 10,000 rows and
 165 ms at a million rows by six columns, so pass only the columns a
 specification uses when fitting large frames in a loop.
 ``recorded_at`` comes from the local clock and shows order, not proof of time.
@@ -220,7 +357,8 @@ Python function costs a little more (about 0.1 microseconds per function it
 leaves), in every thread. It is on until the last ledger closes and the last
 fit it recorded, or counted as part of one, returns. For a fit whose end was
 hidden from the ledger, that is when its thread exits, the next monitored fit
-starts, or a ledger opens or closes, whichever comes first.
+starts, or a ledger opens or closes, whichever comes first. In a process that
+records to a project, it stays on until the process ends.
 
 Some classes are wrapped instead, as on older Pythons (below): a ``fit`` on
 your own subclass that is decorated (it has ``__wrapped__``, as
@@ -243,7 +381,7 @@ wrapped, in every thread, whether or not that thread records.
 
 **Wrapped fit methods.** A wrapped ``fit`` is called through extra frames in
 ``diff_diff/fit_ledger.py``, directly above it: two while the call is being
-recorded, one otherwise. A warning's ``stacklevel`` counts frames up from
+recorded or counted past the entry limit, one otherwise. A warning's ``stacklevel`` counts frames up from
 where it is raised, so a count that crosses them lands that many frames short
 of where it lands without a ledger:
 
@@ -269,7 +407,11 @@ the ledger's frames:
 - The "show once per location" rule treats every call site as one location, so
   a repeated warning from two different lines of your code is shown once.
 
-Opening a ledger when no other ledger is open issues one ``UserWarning`` that
+In a process that records to a project, all of this applies from the import of
+diff-diff to the end of the process wherever ``fit`` is wrapped, and the line on
+stderr says so in place of the warning described next.
+
+Otherwise, opening a ledger when no other ledger is open issues one ``UserWarning`` that
 says so (the message starts with "FitLedger is open"; filter it by that message
 to silence it). It is issued again the next time that happens, even from the
 same line, and again after a delivery that raised.
@@ -302,5 +444,5 @@ ledger opens or closes, when a monitored fit starts or a monitored fit enclosing
 it returns, or when the fit's thread exits.
 
 .. autoclass:: diff_diff.FitLedger
-   :members: entries, entry_for, to_dataframe, to_dict, to_json, from_json, verify, summary
+   :members: entries, entry_for, to_dataframe, to_dict, to_json, from_json, verify, summary, project_on, project_off, from_project
    :no-index:

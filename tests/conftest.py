@@ -17,6 +17,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "helpers"))
 # Prevents plt.show() from blocking the test suite on a GUI window.
 os.environ.setdefault("MPLBACKEND", "Agg")
 
+# The suite is not an analysis: a project ledger that is on for the folder it
+# runs in must not record its fits. Set before anything imports diff_diff.
+os.environ["DIFF_DIFF_LEDGER"] = "off"
+
 import pytest
 
 # =============================================================================
