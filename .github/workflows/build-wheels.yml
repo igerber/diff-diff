@@ -80,6 +80,7 @@ jobs:
           for whl in dist/*.whl; do
             tag=$(basename "$whl" | cut -d- -f3)
             pybin="/opt/python/${tag}-${tag}/bin/python"
+            echo "Checking $(basename "$whl") with $pybin"
             rm -rf /tmp/wheelcheck && mkdir /tmp/wheelcheck
             "$pybin" -m zipfile -e "$whl" /tmp/wheelcheck
             "$pybin" -I -c 'import importlib.machinery as M, importlib.util as U, sys; spec = M.FileFinder(sys.argv[1] + "/diff_diff", (M.ExtensionFileLoader, M.EXTENSION_SUFFIXES)).find_spec("diff_diff._rust_backend"); assert spec is not None, "no extension this Python would import"; m = U.module_from_spec(spec); spec.loader.exec_module(m); assert hasattr(m, "rust_backend_info"); print("loaded", spec.origin)' /tmp/wheelcheck

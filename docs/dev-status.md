@@ -285,9 +285,10 @@ the system OpenBLAS in and rewrites the extension to point at the copy, and the 
 file is unreadable even to `ldd`. A 1.16.0 build of the same commit on the same runner
 imports fine.
 
-- `build-wheels.yml`'s Linux jobs now load the extension from every wheel they build, with
-  the system OpenBLAS removed first, so a wheel whose extension cannot be loaded fails the
-  release build instead of shipping.
+- `build-wheels.yml`'s Linux jobs now load the extension from every wheel they build, in the
+  build container with the system OpenBLAS removed, so a wheel whose extension cannot be
+  loaded fails the release build instead of shipping. Other libraries of the build image
+  stay installed, so this does not prove the wheel loads on a minimal system.
 - To move the pin, build with the new version on a throwaway branch and check that
   `rust-test.yml`'s ubuntu-24.04 jobs pass and that a manual
   `gh workflow run release-build-check.yml --ref <branch>` (the full matrix, macOS, Windows
