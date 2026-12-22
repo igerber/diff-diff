@@ -186,10 +186,15 @@ def _event_study_influence(
         info = gt_payload.get(gt)
         if not info:
             continue
-        # A cell whose control-side variance is not identified leaves the bin
-        # without a valid SE (REGISTRY ContinuousDiD Deviation #11). ``.get``
-        # keeps payloads pickled before the flag existed on their old behaviour.
-        withheld = withheld or bool(info.get("control_variance_unidentified", False))
+        # A cell whose control-side (REGISTRY ContinuousDiD Deviation #11) or
+        # whole-cohort treated-side (Note #15) variance is not identified leaves
+        # the bin without a valid SE. ``.get`` keeps payloads pickled before a
+        # flag existed on their old behaviour.
+        withheld = (
+            withheld
+            or bool(info.get("control_variance_unidentified", False))
+            or bool(info.get("treated_variance_unidentified", False))
+        )
         idx, if_cell = _att_glob_influence(info)
         psi[idx] += mass / total * if_cell
     return psi, withheld
