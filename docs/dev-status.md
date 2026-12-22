@@ -289,7 +289,9 @@ imports fine.
   the system OpenBLAS removed first, so a wheel whose extension cannot be loaded fails the
   release build instead of shipping.
 - To move the pin, build with the new version on a throwaway branch and check that
-  `rust-test.yml`'s ubuntu-24.04 jobs pass and the release build's load check passes.
+  `rust-test.yml`'s ubuntu-24.04 jobs pass and that a manual
+  `gh workflow run release-build-check.yml --ref <branch>` (the full matrix, macOS, Windows
+  and sdist included) passes with its load check.
 - `pyproject.toml` still allows `maturin>=1.4,<2.0` for builds from source; whether
   1.17.0 breaks those is not yet checked.
 

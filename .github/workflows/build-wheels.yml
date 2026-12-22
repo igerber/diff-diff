@@ -71,7 +71,8 @@ jobs:
       - name: Load the extension from each wheel
         # A wheel whose extension cannot be loaded must fail the build, not
         # ship (#997). Loads the extension module alone, with the interpreter
-        # the wheel was built for, so no numpy/pandas/scipy install is needed.
+        # the wheel was built for and found by the suffixes that interpreter
+        # imports, so no numpy/pandas/scipy install is needed.
         # The system OpenBLAS is removed first, so the extension can only load
         # the copy bundled in the wheel, as on a user's machine.
         run: |
@@ -81,7 +82,7 @@ jobs:
             pybin="/opt/python/${tag}-${tag}/bin/python"
             rm -rf /tmp/wheelcheck && mkdir /tmp/wheelcheck
             "$pybin" -m zipfile -e "$whl" /tmp/wheelcheck
-            "$pybin" -I -c 'import glob, importlib.util, sys; so = glob.glob(sys.argv[1] + "/diff_diff/_rust_backend*.so")[0]; spec = importlib.util.spec_from_file_location("diff_diff._rust_backend", so); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); assert hasattr(m, "rust_backend_info"); print("loaded", so)' /tmp/wheelcheck
+            "$pybin" -I -c 'import importlib.machinery as M, importlib.util as U, sys; spec = M.FileFinder(sys.argv[1] + "/diff_diff", (M.ExtensionFileLoader, M.EXTENSION_SUFFIXES)).find_spec("diff_diff._rust_backend"); assert spec is not None, "no extension this Python would import"; m = U.module_from_spec(spec); spec.loader.exec_module(m); assert hasattr(m, "rust_backend_info"); print("loaded", spec.origin)' /tmp/wheelcheck
           done
 
       - name: Upload wheels
