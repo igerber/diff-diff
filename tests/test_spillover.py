@@ -6677,7 +6677,8 @@ class TestSpilloverDiDWaveE2FollowupConleySurveyLagCutoff:
         Pins MEDIUM #2 from plan-review: codex will push hard on the asymmetry
         vs the no-survey panel-block reference; the load-bearing claim is
         that the centered form is the methodologically-correct choice under
-        Binder TSL and that raw scores would inflate the variance.
+        Binder TSL. Raw scores give a different serial term; on this fixture
+        it is larger, but in general the difference can take either sign.
         """
         from diff_diff.two_stage import _compute_stratified_serial_bartlett_meat
 

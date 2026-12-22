@@ -984,8 +984,10 @@ def _compute_stratified_serial_bartlett_meat(
 
     where ``S_psu_t[g] = sum_{i in PSU g, time t} Psi[i]`` is the per-period
     PSU total, ``S_centered_t[g] = S_psu_t[g] - S_bar_h(g)_t`` is the
-    per-period within-stratum centered score (Binder TSL form — matches the
-    spatial helper's centering exactly), and ``|t-s|`` is computed on PANEL-
+    per-period within-stratum centered score (Binder TSL form; in a
+    stratum-period with at least two present PSUs it matches the spatial
+    helper's centering, and a stratum-period with one present PSU in a
+    multi-PSU stratum contributes zero), and ``|t-s|`` is computed on PANEL-
     WIDE dense time codes ``np.unique(time_arr, return_inverse=True)``
     (matches :func:`diff_diff.conley._compute_conley_meat` panel-block
     convention at conley.py:934-939; mirrors R ``conleyreg::time_dist``).
@@ -1013,7 +1015,7 @@ def _compute_stratified_serial_bartlett_meat(
     (textbook stratified-cluster sandwich; the per-period stratum mean enters
     via Binder's finite-population variance derivation). Each positive-lag
     serial product uses PSU totals centered on their stratum's mean for that
-    period (singleton strata under ``lonely_psu="adjust"``: see below); raw scores would give a different serial term, and the
+    period (singleton strata: see below); raw scores would give a different serial term, and the
     difference can take either sign. At lag=0 there is no serial term.
 
     **Singleton-adjust panel-wide mean asymmetry** — for ``lonely_psu="adjust"``
