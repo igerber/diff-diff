@@ -276,6 +276,26 @@ date every `macos-14` job is rejected before it starts (`The configuration
 - `rust-test.yml`'s test matrix intentionally stays on `macos-latest`. PRs run 3.11, 3.14
   and 3.15 there; 3.13 runs nightly.
 
+## maturin pinned to 1.16.0
+
+`rust-test.yml` and every job in `build-wheels.yml` install `maturin==1.16.0` (since
+2026-12-22, #997). maturin 1.17.0, released that day, writes a Linux x86_64 extension
+that crashes the dynamic loader on `import diff_diff`: when it repairs the wheel it copies
+the system OpenBLAS in and rewrites the extension to point at the copy, and the rewritten
+file is unreadable even to `ldd`. A 1.16.0 build of the same commit on the same runner
+imports fine.
+
+- `build-wheels.yml`'s Linux jobs now load the extension from every wheel they build, in the
+  build container with the system OpenBLAS removed, so a wheel whose extension cannot be
+  loaded fails the release build instead of shipping. Other libraries of the build image
+  stay installed, so this does not prove the wheel loads on a minimal system.
+- To move the pin, build with the new version on a throwaway branch and check that
+  `rust-test.yml`'s ubuntu-24.04 jobs pass and that a manual
+  `gh workflow run release-build-check.yml --ref <branch>` (the full matrix, macOS, Windows
+  and sdist included) passes with its load check.
+- `pyproject.toml` still allows `maturin>=1.4,<2.0` for builds from source; whether
+  1.17.0 breaks those is not yet checked.
+
 ## MMM tutorial environments (notebooks 29 / 30)
 
 The two executed MMM calibration tutorials need frameworks that CANNOT share one

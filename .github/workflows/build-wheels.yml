@@ -45,7 +45,9 @@ jobs:
           toolchain: stable
 
       - name: Install maturin
-        run: /opt/python/cp312-cp312/bin/pip install maturin
+        # Pinned: maturin 1.17.0 wrote Linux x86_64 extensions that crash on
+        # import (#997). Move the pin only after a release passes rust-test.yml.
+        run: /opt/python/cp312-cp312/bin/pip install "maturin==1.16.0"
 
       - name: Build wheels
         run: |
@@ -65,6 +67,24 @@ jobs:
             echo "ERROR: Expected $expected wheels but found $actual"
             exit 1
           fi
+
+      - name: Load the extension from each wheel
+        # A wheel whose extension cannot be loaded must fail the build, not
+        # ship (#997). Loads the extension module alone, with the interpreter
+        # the wheel was built for and found by the suffixes that interpreter
+        # imports, so no numpy/pandas/scipy install is needed.
+        # The system OpenBLAS is removed first, so the extension can only load
+        # the copy bundled in the wheel, as on a user's machine.
+        run: |
+          dnf remove -y 'openblas*'
+          for whl in dist/*.whl; do
+            tag=$(basename "$whl" | cut -d- -f3)
+            pybin="/opt/python/${tag}-${tag}/bin/python"
+            echo "Checking $(basename "$whl") with $pybin"
+            rm -rf /tmp/wheelcheck && mkdir /tmp/wheelcheck
+            "$pybin" -m zipfile -e "$whl" /tmp/wheelcheck
+            "$pybin" -I -c 'import importlib.machinery as M, importlib.util as U, sys; spec = M.FileFinder(sys.argv[1] + "/diff_diff", (M.ExtensionFileLoader, M.EXTENSION_SUFFIXES)).find_spec("diff_diff._rust_backend"); assert spec is not None, "no extension this Python would import"; m = U.module_from_spec(spec); spec.loader.exec_module(m); assert hasattr(m, "rust_backend_info"); print("loaded", spec.origin)' /tmp/wheelcheck
+          done
 
       - name: Upload wheels
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -98,7 +118,7 @@ jobs:
           toolchain: stable
 
       - name: Install maturin
-        run: pip install maturin
+        run: pip install "maturin==1.16.0"  # pinned, see build-linux (#997)
 
       - name: Build wheel
         run: maturin build --release --out dist --features extension-module,accelerate
@@ -131,7 +151,7 @@ jobs:
           toolchain: stable
 
       - name: Install maturin
-        run: pip install maturin
+        run: pip install "maturin==1.16.0"  # pinned, see build-linux (#997)
 
       - name: Build wheel
         run: maturin build --release --out dist --features extension-module
@@ -156,7 +176,7 @@ jobs:
           python-version: '3.11'
 
       - name: Install maturin
-        run: pip install maturin
+        run: pip install "maturin==1.16.0"  # pinned, see build-linux (#997)
 
       - name: Build sdist
         run: maturin sdist --out dist
