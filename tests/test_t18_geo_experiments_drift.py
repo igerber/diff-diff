@@ -60,7 +60,8 @@ def df():
 
 @pytest.fixture(scope="module")
 def jackknife(df):
-    return SyntheticDiD(variance_method="jackknife").fit(df, **FIT)
+    # seed 42 as in the notebook's placebo fit: the pre-fit placebo reference draws with it
+    return SyntheticDiD(variance_method="jackknife", seed=42).fit(df, **FIT)
 
 
 @pytest.fixture(scope="module")
@@ -101,6 +102,7 @@ def test_pre_launch_fit(jackknife):
     assert jackknife.pre_treatment_fit < 50
     assert abs(jackknife.pre_treatment_level_gap) < 10
     assert jackknife.pre_treatment_fit == pytest.approx(33.42, abs=5e-3)
+    assert jackknife.pre_fit_placebo_pvalue == pytest.approx(8 / 21, abs=1e-9)
     assert_quotes_in_rendered(
         NB,
         [

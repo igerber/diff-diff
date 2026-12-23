@@ -13,7 +13,7 @@ import pandas as pd
 import pytest
 
 from diff_diff import CallawaySantAnna, DifferenceInDifferences, SurveyDesign, compute_honest_did
-from tests._tutorial_drift import _read_notebook, assert_quotes_in_rendered
+from tests._tutorial_drift import _read_notebook, assert_quotes_in_rendered, notebook_calls
 
 NB = "docs/tutorials/17_brand_awareness_survey.ipynb"
 FIT = dict(outcome="aware", treatment="campaign", post="post")
@@ -248,8 +248,13 @@ def test_event_study_and_honest_did(cs):
     assert honest.ci_ub == pytest.approx(23.58, abs=TOL)
     assert honest.ci_lb <= event_truth <= honest.ci_ub
     assert_quotes_in_rendered(
-        NB, ["Robust 95% CI at M = 1: [-8.36, 23.58] (truth 6.48)"], surface="output"
+        NB,
+        ["Sensitivity interval at M = 1 (nominal 95%): [-8.36, 23.58] (truth 6.48)"],
+        surface="output",
     )
+    assert_quotes_in_rendered(NB, ["coverage can fall below the nominal 95%"], surface="markdown")
+    # the notebook's own sensitivity settings, so a changed M cannot pass on stale output
+    assert {"method": "relative_magnitude", "M": 1.0} in notebook_calls(NB, "compute_honest_did")
     assert_quotes_in_rendered(NB, ["interval at M = 1 is [-8.36, 23.58]"], surface="markdown")
 
 
