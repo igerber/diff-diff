@@ -3682,11 +3682,7 @@ class TestIC03Survey:
         est = lambda: _CS(panel=panel, **kw)  # noqa: E731
         res = _ic03_fit(est, df, covariates=["x1", "x2"], survey_design=design)
         ref = _ic03_fit(est, _ic03s_absent(df), covariates=["x1", "x2"], survey_design=design)
-        # The repeated cross-section outcome regression scales its OLS estimation
-        # effect by 1 / (rows in the cell), zero-weight rows included (#1021), so
-        # its SE moves by ~1e-5 relative; estimates are exact.
-        se_rtol = 1e-4 if (method == "reg" and not panel) else None
-        _ic03s_assert_same(res, ref, se_rtol=se_rtol)
+        _ic03s_assert_same(res, ref)
 
     @pytest.mark.parametrize("panel", [True, False])
     def test_cs_bootstrap(self, panel):

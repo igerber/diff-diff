@@ -1386,9 +1386,10 @@ def test_rc_nullable_covariate_matches_float64(method):
 
 
 @pytest.mark.parametrize("kind", ["datetime", "timedelta"])
-def test_rc_datetime_covariate_with_nat_is_refused(kind):
+def test_rc_datetime_covariate_with_nat_is_not_cast(kind):
     # Only real-number covariates convert to float64: a cast would read NaT as a
-    # finite number and return a large finite ATT.
+    # finite number and return a large finite ATT. This fixture keeps the
+    # dtype error it raised before the conversion existed.
     rng = np.random.default_rng(0)
     n = 600
     d = pd.DataFrame(
@@ -1408,3 +1409,99 @@ def test_rc_datetime_covariate_with_nat_is_refused(kind):
             CallawaySantAnna(panel=False).fit(
                 d, "y", "unit", "time", "first_treat", covariates=["x"]
             )
+
+
+def _reg_did_rc_oracle(y, post, d, x):
+    """DRDID::reg_did_rc (unit weights), written out from the R source.
+
+    Returns the ATT and the SE in the library's convention,
+    sqrt(sum(psi^2)) / n, where R reports sd(psi) / sqrt(n).
+    """
+    n = len(y)
+    X = np.column_stack([np.ones(n), x])
+
+    def ols(mask):
+        beta = np.linalg.lstsq(X[mask], y[mask], rcond=None)[0]
+        return X @ beta
+
+    out_pre = ols((d == 0) & (post == 0))
+    out_post = ols((d == 0) & (post == 1))
+    w_tpre, w_tpost, w_c = d * (1 - post), d * post, d.astype(float)
+    att_tpre, att_tpost = w_tpre * y, w_tpost * y
+    att_c = w_c * (out_post - out_pre)
+    eta_tpre = att_tpre.mean() / w_tpre.mean()
+    eta_tpost = att_tpost.mean() / w_tpost.mean()
+    eta_c = att_c.mean() / w_c.mean()
+    att = (eta_tpost - eta_tpre) - eta_c
+
+    def asy_lin_rep(w_ols, out):
+        bread = np.linalg.inv((w_ols[:, None] * X).T @ X / n)
+        return (w_ols * (y - out))[:, None] * X @ bread
+
+    alr_pre = asy_lin_rep((1 - d) * (1 - post), out_pre)
+    alr_post = asy_lin_rep((1 - d) * post, out_post)
+    inf_treat = (att_tpost - w_tpost * eta_tpost) / w_tpost.mean() - (
+        att_tpre - w_tpre * eta_tpre
+    ) / w_tpre.mean()
+    m1 = (w_c[:, None] * X).mean(axis=0)
+    inf_cont = (att_c - w_c * eta_c + alr_post @ m1 - alr_pre @ m1) / w_c.mean()
+    psi = inf_treat - inf_cont
+    return att, np.sqrt(np.sum(psi**2)) / n
+
+
+def test_rc_outcome_regression_matches_drdid_reg_did_rc():
+    # The control regression's estimation effect enters on the same scale as
+    # R's: before #1021 it was divided by the cell's row count a second time.
+    rng = np.random.default_rng(7)
+    n = 800
+    d = rng.integers(0, 2, n)
+    post = rng.integers(0, 2, n)
+    x = rng.standard_normal((n, 2)) + 0.5 * d[:, None]
+    y = x @ np.array([1.0, -0.5]) + post * (0.4 + x[:, 0]) + 0.3 * d * post
+    y = y + rng.standard_normal(n)
+    df = pd.DataFrame(
+        dict(unit=np.arange(n), time=post + 1, first_treat=2 * d, y=y, x1=x[:, 0], x2=x[:, 1])
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        res = CallawaySantAnna(panel=False, estimation_method="reg").fit(
+            df, "y", "unit", "time", "first_treat", covariates=["x1", "x2"]
+        )
+    cell = res.group_time_effects[(2, 2)]
+    att, se = _reg_did_rc_oracle(y, post, d, x)
+    np.testing.assert_allclose([cell["effect"], cell["se"]], [att, se], rtol=1e-10)
+
+
+@pytest.mark.parametrize("pad", [False, True])
+def test_rc_outcome_regression_se_with_zero_weight_rows(pad):
+    # All the variance comes from the control regression: comparison post
+    # outcomes alternate -2 / 2 across PSUs, treated outcomes are fixed. The
+    # SE is the one dr and ipw report (2/3), and a missing-outcome copy of
+    # every row (zero weight, same PSUs) leaves it unchanged.
+    rows = []
+    for p in range(10):
+        for t in (1, 2):
+            for g in (0, 2):
+                for k in range(10):
+                    if g == 2:
+                        y = 0.05 if t == 2 else 0.0
+                    else:
+                        y = (2.0 if p % 2 == 0 else -2.0) if t == 2 else 0.0
+                    rows.append(dict(psu=p, time=t, first_treat=g, x=1.0 - 2 * (k % 2), y=y))
+    df = pd.DataFrame(rows)
+    if pad:
+        df = pd.concat([df, df.assign(y=np.nan)], ignore_index=True)
+    df["unit"] = np.arange(len(df))
+    df["w"] = 1.0
+    design = SurveyDesign(weights="w", psu="psu")
+    fits = {}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        for method in ("reg", "dr", "ipw"):
+            fits[method] = CallawaySantAnna(panel=False, estimation_method=method).fit(
+                df, "y", "unit", "time", "first_treat", covariates=["x"], survey_design=design
+            )
+    np.testing.assert_allclose(fits["reg"].att, 0.05, rtol=1e-10)
+    np.testing.assert_allclose(fits["reg"].se, 2 / 3, rtol=1e-8)
+    for method in ("dr", "ipw"):
+        np.testing.assert_allclose(fits["reg"].se, fits[method].se, rtol=1e-8)

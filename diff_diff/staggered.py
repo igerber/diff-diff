@@ -656,8 +656,8 @@ def _rc_covariate_matrix(frame: pd.DataFrame) -> np.ndarray:
     Nullable columns (``Float64``, ``Int64``) and ``object`` columns that hold
     only real numbers and missing values (``pd.NA``, ``None``) would otherwise
     give an ``object`` matrix that the cell code cannot read. Any other
-    matrix (datetime, timedelta, other ``object`` values) is returned as it is
-    and refused downstream as before: a cast would turn ``NaT`` into a finite
+    matrix (datetime, timedelta, other ``object`` values) is returned as it is,
+    as before this conversion existed: a cast would turn ``NaT`` into a finite
     number.
     """
     values = frame.to_numpy()
@@ -5263,10 +5263,10 @@ class CallawaySantAnna(
         psi_cont_1_gs = w_D_gs * (or_diff_gs - eta_cont)
 
         # --- Control psi: estimation effect (R: inf.cont.2) ---
-        # R: bread = solve(crossprod(X_ctrl, W * X_ctrl) / n)
-        # Here bread is (X'WX)^{-1} (without /n), so asy_lin_rep already
-        # absorbs the 1/n that R puts in its bread.  We compensate by using
-        # R's colMeans (= sum/n_all) for M1, matching the product exactly.
+        # R: bread = solve(crossprod(X_ctrl, W * X_ctrl) / n) = n (X'WX)^{-1}
+        # and M1 = colMeans(.) = sum(.) / n, so the n cancels in
+        # asy.lin.rep %*% M1. Here bread is (X'WX)^{-1} and M1 is the column
+        # sum: the same product, with no division by n_all (#1021).
         W_ct = sw_ct if sw_ct is not None else np.ones(n_ct)
         W_cs = sw_cs if sw_cs is not None else np.ones(n_cs)
         bread_t = _safe_inv(
@@ -5278,10 +5278,8 @@ class CallawaySantAnna(
             tracker=self._safe_inv_tracker,
         )
 
-        # R: M1 = colMeans(w.cont * out.x) = sum(w_D * X) / n_all
-        M1 = (
-            np.sum(w_D_gt[:, None] * X_gt_int, axis=0) + np.sum(w_D_gs[:, None] * X_gs_int, axis=0)
-        ) / n_all
+        # R: M1 = colMeans(w.cont * out.x), times n (see the bread above)
+        M1 = np.sum(w_D_gt[:, None] * X_gt_int, axis=0) + np.sum(w_D_gs[:, None] * X_gs_int, axis=0)
 
         # R: asy.lin.rep.ols  (per-obs OLS score * bread)
         asy_lin_rep_ols_t = (W_ct * resid_ct)[:, None] * X_ct_int @ bread_t
