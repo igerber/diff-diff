@@ -33,7 +33,7 @@ import pytest
 # stay about even as the suite grows. When the nightly's "Fallback balance" job reports
 # uneven halves, change _SHARD_SALT (every test is then assigned afresh), or shorten the
 # heavy tests the job lists. Marking one slow takes it out of the fallback altogether.
-_SHARD_SALT = "795"
+_SHARD_SALT = "23"
 _SHARD_ENV = "DIFF_DIFF_TEST_SHARD"
 _SHARD_KEY = pytest.StashKey[tuple]()
 
