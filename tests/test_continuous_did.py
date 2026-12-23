@@ -3511,6 +3511,23 @@ class TestTreatedVarianceUnidentified:
         cl = np.where((data["first_treat"] == 3) & (data["unit"] % 2 == 0), 2, cl)
         return data, cl
 
+    def test_replicate_check_rounding_allowance_in_ulps(self):
+        """The allowance is 64 ulps (``np.spacing``) of the largest ratio:
+        at 1.5, ratios 60 ulps apart share a cluster, 80 ulps apart do not."""
+        from diff_diff.continuous_did import _shares_one_sampling_unit
+
+        ulp = np.spacing(1.5)
+        for gap, shared in ((60, True), (80, False)):
+            rep = np.array([[1.5, 0.0], [1.5 + gap * ulp, 0.0], [0.0, 1.5]])
+            design = {
+                "psu": None,
+                "rep_weights": rep,
+                "rep_full_weights": np.ones(3),
+                "rep_combined": False,
+                "rep_active": np.array([True, True]),
+            }
+            assert _shares_one_sampling_unit(design, np.array([0, 1])) is shared
+
     def test_replicate_check_scale_free_jk1(self):
         """Compressing the JK1 contrasts by 2**-41 and compensating through
         ``replicate_scale`` leaves the variance unchanged, so it must not flag

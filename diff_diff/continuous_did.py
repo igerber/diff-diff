@@ -206,12 +206,13 @@ def _shares_one_sampling_unit(design: Dict[str, Any], idx: np.ndarray) -> bool:
         if design["rep_combined"]:
             r = r / w_idx
         # The test is for exact sharing: the only tolerance is the floating
-        # rounding of the ratio itself (64 ulps of the column's largest ratio).
+        # rounding of the ratio itself (64 ulps, ``np.spacing``, of the
+        # column's largest ratio).
         # Any larger spread is a contrast the variance can weight, whatever the
         # Fay factor or replicate scale. Symmetric in the units, so the answer
         # does not depend on their order (input contract IC-07).
         spread = np.max(r, axis=0) - np.min(r, axis=0)
-        if np.any(spread > _REP_RATIO_ULPS * np.finfo(float).eps * np.max(np.abs(r), axis=0)):
+        if np.any(spread > _REP_RATIO_ULPS * np.spacing(np.max(np.abs(r), axis=0))):
             return False
     return True
 
