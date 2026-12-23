@@ -209,8 +209,8 @@ jobs:
           # the commit under test, also for a late event or a re-run of an older run.
           # The first page of the comparison lists up to 300 files (later pages list only
           # commits). Output: the number of files, then each path, and the old path of a rename.
-          # The trigger's `paths` filter also sees only the first 300 files: a larger PR whose
-          # first 300 match none of them does not start this workflow at all.
+          # The trigger's `paths` filter sees only the first 3,000 files: a larger PR whose
+          # first 3,000 match none of them does not start this workflow at all (#1027).
           if [ "$EVENT" = pull_request ]; then
             if ! listing=$(gh api "repos/$REPO/compare/$BASE...$HEAD" \
                 --jq '(.files | length), (.files[] | .filename, (.previous_filename // empty))'); then

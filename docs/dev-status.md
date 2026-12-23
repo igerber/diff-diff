@@ -236,8 +236,8 @@ it on 3.12-3.15.
   Dependabot's included) or this workflow gets the full matrix. The files come from the
   event's own base and head commits, so the choice matches the commit under test. If the
   lookup fails, or GitHub lists its maximum of 300 changed files, the run takes the full
-  matrix and says why. The trigger's `paths` filter also sees only the first 300 files, so
-  a larger PR whose first 300 match none of its paths does not start the workflow at all.
+  matrix and says why. The trigger's `paths` filter sees only the first 3,000 files, so a
+  larger PR whose first 3,000 match none of its paths does not start the workflow (#1027).
   Any other PR can get it by hand: `gh workflow run rust-test.yml --ref <branch>`.
 - The fallback runs in two halves side by side. `tests/conftest.py` assigns each test to
   a half by a hash of its name (`DIFF_DIFF_TEST_SHARD=k/n`), so new tests spread over
