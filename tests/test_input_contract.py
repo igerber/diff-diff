@@ -14,6 +14,7 @@ IC-09 (duplicate unit-time rows), IC-10 (integer label widths), and IC-11 to IC-
 and IC-19 (the values time and cohort labels may take).
 """
 
+import collections
 import inspect
 import re
 import warnings
@@ -3817,10 +3818,12 @@ class TestIC03Survey:
     @pytest.mark.parametrize(
         "kind, absent", [("weights_only", "_ic03_weight"), ("jk1", "_ic03_rep_0")]
     )
-    @pytest.mark.parametrize("wrap", [list, iter, pd.Index, np.array])
-    def test_dmldid_absent_covariate_named_like_an_internal_one(self, kind, absent, wrap):
+    @pytest.mark.parametrize("wrap", [list, iter, pd.Index, np.array, collections.UserList])
+    @pytest.mark.parametrize("name", ["CS", "DMLDiD"])
+    def test_absent_covariate_named_like_an_internal_one(self, kind, absent, wrap, name):
+        # The covariate names are read once, whatever container holds them.
         df = _ic03s_panel()
-        est = diff_diff.DMLDiD(seed=0, n_folds=2)
+        est, _ = _ic03s_make(name, True)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             with pytest.raises((ValueError, KeyError), match=absent):
@@ -3878,6 +3881,21 @@ class TestIC03Survey:
         res = _ic03s_fit(name, df, as_time, panel=False)
         ref = _ic03s_fit(name, df, as_copy, panel=False)
         _ic03s_assert_same(res, ref, aggregates=False)
+
+    @pytest.mark.parametrize("name", ["CS", "DMLDiD"])
+    def test_replicate_columns_named_by_an_index(self, name):
+        # SurveyDesign accepts any sequence of replicate column names, e.g.
+        # ``df.filter(...).columns``; the caller's frame is left unchanged.
+        df = _ic03s_panel()
+        before = df.copy()
+        reps = sorted(c for c in df.columns if c.startswith("r") and c[1:].isdigit())
+        as_index = diff_diff.SurveyDesign(
+            weights="w", replicate_weights=pd.Index(reps), replicate_method="JK1"
+        )
+        res = _ic03s_fit(name, df, as_index)
+        ref = _ic03s_fit(name, df, _ic03s_design("jk1", df))
+        _ic03s_assert_same(res, ref, aggregates=False)
+        pd.testing.assert_frame_equal(df, before)
 
     def test_dmldid_generator_covariates(self):
         df = _ic03s_panel()

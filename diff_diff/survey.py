@@ -1124,8 +1124,8 @@ def _zero_weight_rows(
     for col in (design.weights, design.strata, design.psu, design.fpc):
         if col is not None:
             taken.add(str(col))
-    for col in design.replicate_weights or ():
-        taken.add(str(col))
+    if design.replicate_weights is not None:
+        taken.update(str(col) for col in design.replicate_weights)
 
     def _fresh(base: str) -> str:
         name, i = base, 1
@@ -1136,7 +1136,8 @@ def _zero_weight_rows(
         return name
 
     keep = np.asarray(keep, dtype=bool)
-    out = data.copy()
+    # A shallow copy: only new columns are added, the caller's frame is untouched.
+    out = data.copy(deep=False)
     if design.weights is not None:
         base_weights = data[design.weights].to_numpy(dtype=np.float64)
     else:

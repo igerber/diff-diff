@@ -2708,6 +2708,10 @@ class CallawaySantAnna(
         # delete a PSU and change the standard error. Their strata and PSUs stay
         # in the variance; cohort masses and counts follow the observed units.
         _unobserved = False
+        # Read the covariate names once, so that the fresh weight columns below
+        # avoid every requested name whatever container holds them.
+        if covariates is not None and not isinstance(covariates, str):
+            covariates = list(covariates)
         if survey_design is not None:
             _obs_keep = _input_boundary.observed_rows(
                 data,
@@ -2728,11 +2732,7 @@ class CallawaySantAnna(
                         time,
                         first_treat,
                         user_cluster,
-                        *(
-                            list(covariates)
-                            if isinstance(covariates, (list, tuple, np.ndarray, pd.Index))
-                            else ()
-                        ),
+                        *(covariates if isinstance(covariates, list) else ()),
                     ],
                     unit=unit if self.panel else None,
                 )
