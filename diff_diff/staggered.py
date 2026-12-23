@@ -5184,9 +5184,9 @@ class CallawaySantAnna(
 
         # --- Control psi: estimation effect (R: inf.cont.2) ---
         # R: bread = solve(crossprod(X_ctrl, W * X_ctrl) / n)
-        # Here bread is (X'WX)^{-1} (without /n), so asy_lin_rep already
-        # absorbs the 1/n that R puts in its bread.  We compensate by using
-        # R's colMeans (= sum/n_all) for M1, matching the product exactly.
+        # The rank-guarded inverse below uses the unnormalized Gram, so
+        # multiply the OLS score by n_all to recover R's psi scale before
+        # applying the final psi -> phi conversion.
         W_ct = sw_ct if sw_ct is not None else np.ones(n_ct)
         W_cs = sw_cs if sw_cs is not None else np.ones(n_cs)
         bread_t = _safe_inv(
@@ -5204,8 +5204,8 @@ class CallawaySantAnna(
         ) / n_all
 
         # R: asy.lin.rep.ols  (per-obs OLS score * bread)
-        asy_lin_rep_ols_t = (W_ct * resid_ct)[:, None] * X_ct_int @ bread_t
-        asy_lin_rep_ols_s = (W_cs * resid_cs)[:, None] * X_cs_int @ bread_s
+        asy_lin_rep_ols_t = n_all * ((W_ct * resid_ct)[:, None] * X_ct_int @ bread_t)
+        asy_lin_rep_ols_s = n_all * ((W_cs * resid_cs)[:, None] * X_cs_int @ bread_s)
 
         # R: inf.cont.2.post = asy.lin.rep.ols_t %*% M1
         psi_cont_2_ct = asy_lin_rep_ols_t @ M1  # (n_ct,)

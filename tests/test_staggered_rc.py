@@ -364,6 +364,73 @@ class TestEdgeCases:
 class TestIFCorrections:
     """Verify RCS DR/IPW IF corrections are non-trivial."""
 
+    @pytest.mark.parametrize("weighted", [False, True])
+    def test_reg_rc_if_matches_weight_perturbations(self, weighted):
+        """Cell SE includes the estimation effect of both control regressions."""
+        rng = np.random.default_rng(67)
+        # Unequal cell sizes and differing covariate distributions exercise
+        # both control fits, not just the treated outcome means.
+        treated = np.repeat([False, False, True, True], [31, 37, 43, 47])
+        post = np.repeat([False, True, False, True], [31, 37, 43, 47])
+        n = len(treated)
+        x = rng.normal(size=n) + 0.6 * treated + 0.3 * post
+        y = 1 + (1 + post) * x + 0.5 * post + 2 * (treated & post) + rng.normal(size=n)
+        weights = rng.uniform(0.25, 2.0, n) if weighted else np.ones(n)
+        data = pd.DataFrame(
+            dict(
+                unit=np.arange(n),
+                time=post.astype(int) + 1,
+                first_treat=np.where(treated, 2, 0),
+                y=y,
+                x=x,
+                weight=weights,
+            )
+        )
+        design = np.column_stack([np.ones(n), x])
+
+        # Independent oracle: differentiate the weighted point estimator by
+        # perturbing each row's weight multiplicatively. The derivatives are
+        # the pre-scaled influence contributions phi, including the OLS
+        # coefficients' response, without reusing the library's IF algebra.
+        def point_estimate(w):
+            coefficients = []
+            for period in (False, True):
+                mask = (~treated) & (post == period)
+                root = np.sqrt(w[mask])
+                beta = np.linalg.lstsq(design[mask] * root[:, None], y[mask] * root, rcond=None)[0]
+                coefficients.append(beta)
+            counterfactual = design @ (coefficients[1] - coefficients[0])
+            pre_treat = treated & ~post
+            post_treat = treated & post
+            return (
+                np.average(y[post_treat], weights=w[post_treat])
+                - np.average(y[pre_treat], weights=w[pre_treat])
+                - np.average(counterfactual[treated], weights=w[treated])
+            )
+
+        eps = 1e-4
+        phi = np.empty(n)
+        for i in range(n):
+            plus, minus = weights.copy(), weights.copy()
+            plus[i] *= 1 + eps
+            minus[i] *= 1 - eps
+            phi[i] = (point_estimate(plus) - point_estimate(minus)) / (2 * eps)
+        assert np.linalg.norm(phi[~treated]) > 0.01
+        assert phi.sum() == pytest.approx(0.0, abs=1e-8)
+
+        result = CallawaySantAnna(estimation_method="reg", panel=False).fit(
+            data,
+            "y",
+            "unit",
+            "time",
+            "first_treat",
+            covariates=["x"],
+            survey_design=SurveyDesign(weights="weight") if weighted else None,
+        )
+        cell = result.group_time_effects[(2, 2)]
+        assert cell["effect"] == pytest.approx(point_estimate(weights), abs=1e-10)
+        assert cell["se"] == pytest.approx(np.linalg.norm(phi), abs=1e-8)
+
     def test_dr_se_differs_from_reg_rc(self, rc_data_with_covariates):
         """DR and reg should give different SEs in RCS (DR has IF corrections)."""
         r_reg = CallawaySantAnna(estimation_method="reg", panel=False).fit(
