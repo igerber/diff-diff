@@ -458,6 +458,39 @@ class TestOnOffStatus:
         assert "\x1b" not in done.stderr
         assert "unrecognized arguments: a [2K b" in done.stderr
 
+    def test_git_lookup_searches_path_only(self, tmp_path, monkeypatch):
+        import diff_diff.__main__ as cli
+
+        # Windows: a git.exe in the working directory (the project) is not used.
+        tools = tmp_path / "tools"
+        project = tmp_path / "project"
+        for folder in (tools, project):
+            folder.mkdir()
+            program = folder / "git.EXE"
+            program.write_text("")
+            program.chmod(0o755)
+        monkeypatch.chdir(project)
+        monkeypatch.setattr(cli.os, "name", "nt")
+        monkeypatch.setenv("PATHEXT", ".EXE")
+        monkeypatch.setenv("PATH", str(tools))
+        assert cli._git_program() == os.path.join(str(tools), "git.EXE")
+        monkeypatch.setenv("PATH", str(tmp_path / "missing"))
+        assert cli._git_program() is None
+
+    @needs_git
+    def test_no_git_in_a_checkout(self, tmp_path):
+        subprocess.run(["git", "init", "-q"], cwd=str(tmp_path), check=True)
+        empty = tmp_path / "empty"
+        empty.mkdir()
+        done = ledger("ledger", "on", str(tmp_path), cwd=tmp_path, PATH=str(empty))
+        status = ledger("ledger", "status", str(tmp_path), cwd=tmp_path, PATH=str(empty))
+        assert "could not be checked" in done.stdout
+        assert "could not be checked" in status.stdout
+        outside = tmp_path / "empty" / "project"  # .git above: still a checkout
+        outside.mkdir()
+        elsewhere = ledger("ledger", "on", str(outside), cwd=tmp_path, PATH=str(empty))
+        assert "could not be checked" in elsewhere.stdout
+
     def test_untrack_command_on_windows(self, monkeypatch):
         import diff_diff.__main__ as cli
 

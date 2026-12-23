@@ -12,7 +12,6 @@ import argparse
 import math
 import os
 import shlex
-import shutil
 import subprocess
 import sys
 from typing import Any, List, NoReturn, Optional
@@ -233,19 +232,36 @@ def _git_marker(folder: str) -> bool:
         folder = parent
 
 
+def _git_program() -> Optional[str]:
+    """The git that PATH names, as an absolute path (the command runs git in
+    the project folder). Only the PATH entries are searched: on Windows,
+    ``shutil.which`` would look in the working directory first."""
+    if os.name == "nt":
+        extensions = os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(os.pathsep)
+        names = ["git" + ext for ext in extensions if ext]
+    else:
+        names = ["git"]
+    for entry in os.environ.get("PATH", os.defpath).split(os.pathsep):
+        # An empty or relative entry is relative to the working directory;
+        # joined as it is, without collapsing "..".
+        folder = os.path.join(os.getcwd(), entry)
+        for name in names:
+            candidate = os.path.join(folder, name)
+            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                return candidate
+    return None
+
+
 def _tracked(project: _ledger_files.Project) -> Optional[List[str]]:
     """The setting files that git already tracks (committed before): empty
     without git or outside a git checkout, None when git cannot say (also when
     a variable of this shell points git at another repository or index)."""
-    git = shutil.which("git")
+    git = _git_program()
     if git is None:
-        return []
+        # Without git nothing can be checked; outside a checkout nothing is tracked.
+        return None if _git_marker(project.root) else []
     if any(name in os.environ for name in _GIT_REDIRECTS):
         return None
-    if not os.path.isabs(git):
-        # A relative entry in PATH would be found again in the project folder;
-        # joined as it is, without collapsing "..".
-        git = os.path.join(os.getcwd(), git)
     try:
         done = subprocess.run(
             [git, "ls-files", "-z", "--", *_SETTING_FILES],
