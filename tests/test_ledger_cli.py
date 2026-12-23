@@ -4,6 +4,7 @@ The commands run as real processes in temporary folders, with the suite's and
 this session's ledger variables removed from their environment.
 """
 
+import errno
 import json
 import os
 import shlex
@@ -441,6 +442,18 @@ class TestShow:
         assert reader.wait(timeout=300) == (1 if edited else 0)
         assert "Traceback" not in err
         assert ("The records do not verify" in err) is edited
+
+    def test_reader_gone_on_windows(self, monkeypatch):
+        # Windows reports a write to a pipe whose reader closed as EINVAL.
+        import diff_diff.__main__ as cli
+
+        einval = OSError(errno.EINVAL, "Invalid argument")
+        assert cli._reader_gone(BrokenPipeError())
+        monkeypatch.setattr(cli.os, "name", "posix")
+        assert not cli._reader_gone(einval)
+        monkeypatch.setattr(cli.os, "name", "nt")
+        assert cli._reader_gone(einval)
+        assert not cli._reader_gone(OSError(errno.ENOSPC, "No space left on device"))
 
 
 class TestTerminalText:

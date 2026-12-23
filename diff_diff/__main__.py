@@ -9,6 +9,7 @@ wrong arguments.
 """
 
 import argparse
+import errno
 import math
 import numbers
 import os
@@ -108,6 +109,12 @@ def _out(text: str = "") -> None:
     # Paths and record texts are made safe where they are put in; this keeps
     # any control character that is left off the terminal, line breaks aside.
     sys.stdout.write("\n".join(_safe(line) for line in text.split("\n")) + "\n")
+
+
+def _reader_gone(exc: OSError) -> bool:
+    """Whether a write to stdout failed because its reader went away: a broken
+    pipe, which Windows reports as an invalid argument."""
+    return isinstance(exc, BrokenPipeError) or (os.name == "nt" and exc.errno == errno.EINVAL)
 
 
 def _err(text: str) -> None:
@@ -414,7 +421,9 @@ def _show(path: Optional[str]) -> int:
             for row in rows:
                 _out("  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip())
         sys.stdout.flush()
-    except BrokenPipeError:
+    except OSError as exc:
+        if not _reader_gone(exc):
+            raise
         raise _Closed(code) from None
     return code
 
@@ -451,15 +460,18 @@ def _run() -> int:
                 reconfigure(errors="backslashreplace")
             except (OSError, ValueError):
                 pass
+    code = 0
     try:
         code = main()
         sys.stdout.flush()
-    except (BrokenPipeError, _Closed) as exc:
+    except (OSError, _Closed) as exc:
+        if isinstance(exc, OSError) and not _reader_gone(exc):
+            raise
         # The reader of stdout went away (``ledger show | head``): end quietly,
         # with the exit code of what the command found.
         devnull = os.open(os.devnull, os.O_WRONLY)
         os.dup2(devnull, sys.stdout.fileno())
-        return exc.code if isinstance(exc, _Closed) else 0
+        return exc.code if isinstance(exc, _Closed) else code
     return code
 
 
