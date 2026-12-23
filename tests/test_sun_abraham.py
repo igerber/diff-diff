@@ -3885,3 +3885,65 @@ class TestMissingDraws:
         lost = sum("no treated or no never-treated" in t for t in texts)
         assert lost > 0
         assert np.isnan(res.bootstrap_results.bootstrap_distribution).sum() >= lost
+
+
+class TestRaoWuFinitepopulation:
+    """Rao-Wu draws with a finite population correction, and rescaled frequency weights."""
+
+    def test_fpc_bootstrap_se_matches_the_analytical_survey_se(self, ci_params):
+        """19 of 38 PSUs sampled per stratum; one treated cohort, so no shares move."""
+        from diff_diff.survey import SurveyDesign
+
+        data = _cluster_panel({5: 19, 0: 19}, seed=5).assign(N=38)
+        data["s"] = data["cluster"] % 2
+        survey = SurveyDesign(weights="w", strata="s", psu="cluster", fpc="N")
+        n_boot = ci_params.bootstrap(199, min_n=199)
+        boot, texts = _cluster_fit(data, survey, n_bootstrap=n_boot, seed=2)
+        analytic, _ = _cluster_fit(data, survey)
+        assert not any("Bootstrap iteration" in t for t in texts)
+        threshold = 0.40 if n_boot < 100 else 0.15
+        assert boot.se == pytest.approx(analytic.se, rel=threshold)
+        no_fpc, _ = _cluster_fit(
+            data,
+            SurveyDesign(weights="w", strata="s", psu="cluster"),
+            n_bootstrap=n_boot,
+            seed=2,
+        )
+        assert boot.se < no_fpc.se
+
+    @pytest.mark.parametrize("clusters", [{5: 1, 0: 8}, {5: 8, 0: 1}])
+    def test_one_cluster_on_a_side_withholds_inference_with_fpc(self, clusters):
+        """With an FPC every PSU is in every draw; the leave-one-out refits decide."""
+        from diff_diff.survey import SurveyDesign
+
+        survey = SurveyDesign(weights="w", strata="s", fpc="N")
+        data = _cluster_panel(clusters, seed=10).assign(s=1, N=40)
+        res, texts = _cluster_fit(data, survey, cluster="cluster", n_bootstrap=50, seed=1)
+        _all_nan(res)
+        assert any(t.startswith("Without one of the 'cluster' clusters") for t in texts)
+        two = {k: max(v, 2) for k, v in clusters.items()}
+        data = _cluster_panel(two, seed=10).assign(s=1, N=40)
+        res, texts = _cluster_fit(data, survey, cluster="cluster", n_bootstrap=50, seed=1)
+        assert res.se > 0 and not any("Without one of the" in t for t in texts)
+
+
+def test_replicate_weights_leave_a_cohort_column_named_like_the_temporary_column():
+    """The replicate refits write their weights to a column the data does not use."""
+    from diff_diff.survey import SurveyDesign
+
+    data = _cluster_panel({5: 5, 0: 5}, seed=6)
+    n = data["cluster"].nunique()
+    cols = []
+    for j in range(n):
+        data[f"r{j}"] = np.where(data["cluster"] == j, 0.0, n / (n - 1))
+        cols.append(f"r{j}")
+    survey = SurveyDesign(weights="w", replicate_weights=cols, replicate_method="JK1")
+    kw = dict(outcome="y", unit="unit", time="t", survey_design=survey)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        plain = SunAbraham().fit(data, first_treat="g", **kw)
+        renamed = SunAbraham().fit(
+            data.rename(columns={"g": "_rep_wt"}), first_treat="_rep_wt", **kw
+        )
+    assert np.isfinite(plain.se)
+    np.testing.assert_allclose(_inference(renamed), _inference(plain), rtol=1e-12)

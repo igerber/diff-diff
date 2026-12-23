@@ -1619,6 +1619,9 @@ class SunAbraham(BaseEstimator):
             # The refit returns [overall_att, es_e0, es_e1, ...] after
             # full re-aggregation with replicate-weighted cohort shares.
             _sa_rel_periods = list(rel_periods_to_estimate)
+            # Named once, before the refits: a column of the data (a cohort
+            # column called "_rep_wt", say) is never overwritten.
+            _wt_col = _unused_name("_rep_wt", df)
 
             def _refit_sa(w_r):
                 # Drop zero-weight obs for within-transform safety
@@ -1642,7 +1645,6 @@ class SunAbraham(BaseEstimator):
                 )
                 # Create temp weight column for IW aggregation with w_r
                 # Use full w_r (including zeros) for correct mass computation
-                _wt_col = "_rep_wt"
                 df[_wt_col] = w_r
                 es_r, _ = self._compute_iw_effects(
                     df,
@@ -3263,8 +3265,8 @@ class SunAbraham(BaseEstimator):
             for u, idx in unit_to_rows.items():
                 boot_weights[idx] = unit_boot_weights[unit_order[u]]
 
-            # Drop observations with zero weight (PSUs not drawn in this
-            # iteration) to avoid NaN/Inf in within-transformation.
+            # Drop observations with zero weight (without an FPC, PSUs not
+            # drawn in this iteration) to avoid NaN/Inf in within-transformation.
             positive_mask = boot_weights > 0
             if positive_mask.sum() < 2:
                 # Too few observations with positive weight

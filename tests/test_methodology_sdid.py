@@ -1041,9 +1041,9 @@ class TestBootstrapSE:
         """Fit-time FPC validation fires when psu=None and FPC < n_units.
 
         When ``SurveyDesign(fpc=...)`` is declared without an explicit
-        ``psu=``, SDID Rao-Wu (via ``bootstrap_utils.generate_rao_wu_weights``
-        L654-L655) treats each unit as its own PSU. The helper rejects
-        ``FPC < n_PSU`` mid-draw (``bootstrap_utils.py`` L684-L688); without
+        ``psu=``, SDID Rao-Wu (via ``bootstrap_utils.generate_rao_wu_weights``)
+        treats each unit as its own PSU. The helper rejects
+        ``FPC < n_PSU`` mid-draw; without
         a front-door guard, every bootstrap draw raises, ``_bootstrap_se``
         swallows the ``ValueError`` in its retry loop, and the user sees a
         generic bootstrap-exhaustion error. Regression against PR #355 R8
@@ -1095,6 +1095,35 @@ class TestBootstrapSE:
                     fpc="fpc_pop",
                 ),
             )
+
+    def test_bootstrap_with_a_partial_fpc_gives_finite_inference(self):
+        """Rao-Wu with half of each stratum sampled: finite SE, p-value and interval."""
+        from diff_diff.survey import SurveyDesign
+
+        df = _make_panel(n_control=12, n_treated=4, seed=42)
+        df["wt"] = 1.0
+        df["stratum"] = df["unit"] % 2
+        df["fpc_pop"] = 16.0
+        fits = {}
+        for fpc in ("fpc_pop", None):
+            with warnings.catch_warnings():
+                # The weighted Frank-Wolfe refits warn about convergence with
+                # or without an FPC on this panel.
+                warnings.filterwarnings("ignore", message="Frank-Wolfe did not converge")
+                fits[fpc] = SyntheticDiD(variance_method="bootstrap", n_bootstrap=30, seed=1).fit(
+                    df,
+                    outcome="outcome",
+                    treatment="treated",
+                    unit="unit",
+                    time="period",
+                    post_periods=[5, 6, 7],
+                    survey_design=SurveyDesign(weights="wt", strata="stratum", fpc=fpc),
+                )
+        res = fits["fpc_pop"]
+        assert np.isfinite(res.se) and res.se > 0
+        assert np.isfinite(res.p_value) and np.all(np.isfinite(res.conf_int))
+        # Same seed, same Rao-Wu counts: only the FPC rescaling differs
+        assert not np.isclose(res.se, fits[None].se)
 
     def test_bootstrap_scale_invariance_under_pweight_rescaling(self):
         """Survey-bootstrap SE / p / CI are invariant to a global pweight rescaling.

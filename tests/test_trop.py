@@ -4297,3 +4297,37 @@ def test_rao_wu_psu_may_be_the_unit_column(method):
     assert np.isfinite(same.se) and same.se > 0
     assert same.att == separate.att
     assert same.se == separate.se
+
+
+@pytest.mark.parametrize("method", ["local", "global"])
+def test_rao_wu_with_a_partial_fpc_gives_finite_inference(method):
+    """Half the population sampled: every draw keeps every PSU at a positive weight."""
+    from diff_diff import SurveyDesign
+
+    rng = np.random.default_rng(4)
+    rows = []
+    for u in range(8):
+        for t in range(5):
+            d = int(u < 3 and t >= 3)
+            y = 1.0 + 0.2 * u + 0.3 * t + 2.0 * d + 0.3 * rng.normal()
+            rows.append(dict(unit=u, time=t, outcome=y, treated=d, wt=1.0 + 0.1 * u, N=16.0))
+    df = pd.DataFrame(rows)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        res = _trop_fit(
+            df,
+            survey_design=SurveyDesign(weights="wt", psu="unit", fpc="N"),
+            outcome="outcome",
+            treatment="treated",
+            unit="unit",
+            time="time",
+            method=method,
+            lambda_time_grid=[0.5],
+            lambda_unit_grid=[0.5],
+            lambda_nn_grid=[np.inf],
+            n_bootstrap=20,
+            seed=0,
+        )
+    assert np.isfinite(res.att)
+    assert np.isfinite(res.se) and res.se > 0
+    assert np.isfinite(res.p_value) and np.all(np.isfinite(res.conf_int))

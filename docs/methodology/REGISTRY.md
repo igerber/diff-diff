@@ -2381,6 +2381,8 @@ where weights ŵ_{g,e} = n_{g,e} / Σ_g n_{g,e} (sample share of cohort g at eve
   the survey design resolves, so labels that repeat across strata are separate. A PSU that the
   design keeps in every draw (a fully enumerated stratum, or a single-PSU stratum under
   `lonely_psu="remove"` or `"certainty"`) withholds nothing, as with an explicit `psu=`.
+  With an FPC below the population, every PSU keeps a positive weight in every draw, so each
+  resampled cluster that an estimate rests on is left out once.
   Other fits with an explicit `psu=` and the bootstrap over units are not checked, also
   when `cluster` names the unit column (`TODO.md`). With `cluster` set to the cohort column, `0` and `inf` are one cluster:
   both mean never treated.
@@ -2470,7 +2472,7 @@ where weights ŵ_{g,e} = n_{g,e} / Σ_g n_{g,e} (sample share of cohort g at eve
 - [x] R comparison: ATT matches within machine precision (<1e-11)
 - [x] R comparison: SE matches within 0.3% (well within 1% threshold)
 - [x] R comparison: Event study effects match perfectly (correlation 1.0)
-- [x] Survey design support (Phase 3): weighted within-transform, survey weights in LinearRegression with TSL vcov; bootstrap+survey supported (Phase 6) via Rao-Wu rescaled bootstrap (strata, PSU or FPC) or the pairs bootstrap (weights only). With an FPC the Rao-Wu standard errors are currently too large, more so the higher the sampling fraction (`TODO.md`). Replicate weights supported via estimator-level refit (see Replicate Weight Variance section); replicate+bootstrap rejected.
+- [x] Survey design support (Phase 3): weighted within-transform, survey weights in LinearRegression with TSL vcov; bootstrap+survey supported (Phase 6) via Rao-Wu rescaled bootstrap (strata, PSU or FPC) or the pairs bootstrap (weights only). Replicate weights supported via estimator-level refit (see Replicate Weight Variance section); replicate+bootstrap rejected.
 
 - **Note:** `anticipation` is validated at construction (non-negative integer; `bool` rejected) via the shared `utils.validate_anticipation`, and re-checked on the fit path (direct-mutation defense) — see the family-wide adoption note (ledger row [M-144]) in the TripleDifference staggered-mode section.
 ---
@@ -4232,7 +4234,7 @@ Convergence criterion: stop when objective decrease < min_decrease² (default mi
 
   **Per-draw dispatch:**
   - pweight-only → `rw = w_control[boot_idx_control]` (constant per draw, no Rao-Wu).
-  - full design → `rw = generate_rao_wu_weights(resolved_survey_unit, rng)` per draw, sliced over the resampled units. Rao-Wu rescales weights by `(n_h/m_h)·r_hi` within each stratum; degenerate-retry on zero-mass control or treated draws.
+  - full design → `rw = generate_rao_wu_weights(resolved_survey_unit, rng)` per draw, sliced over the resampled units. Rao-Wu rescales weights by `1 - λ_h + λ_h·(n_h/m_h)·r_hi` within each stratum (`λ_h = sqrt(1 - f_h)` with FPC, 1 without; see "Rao-Wu Rescaled Bootstrap"); the unit pairs draw ignores FPC. Degenerate-retry on zero-mass control or treated draws (without FPC, undrawn PSUs get weight 0).
   - **single-PSU short-circuit**: unstratified single-PSU designs return NaN SE (resampling one PSU yields the same subset every draw — bootstrap distribution is unidentified).
 - **Note (survey + placebo composition):** Stratified-permutation allocator composed with the same weighted Frank-Wolfe kernel from the bootstrap survey path. Each placebo draw:
   1. For each stratum `h` containing actual treated units, draws `n_treated_h` pseudo-treated indices uniformly without replacement from `controls_in_h`. Non-treated strata contribute their controls unconditionally to the pseudo-control set.
@@ -8862,14 +8864,25 @@ multipliers in a refit-in-loop wild residual bootstrap (see the HAD Stute calibr
 - **Reference**: Rao & Wu (1988) "Resampling Inference with Complex Survey Data",
   JASA 83(401); Rao, Wu & Yue (1992) "Some Recent Work on Resampling Methods for
   Complex Surveys", Survey Methodology 18(2), Section 3.
-- **Formula**: Within each stratum *h* with *n_h* PSUs, draw `m_h` PSUs with replacement.
-  Without FPC: `m_h = n_h - 1`. With FPC: `m_h = max(1, round((1 - f_h) * (n_h - 1)))`.
-  Rescaled weight: `w*_i = w_i * (n_h / m_h) * r_hi` where `r_hi` = count of PSU *i* drawn.
-- **Note:** FPC enters through the resample size `m_h`, not as a post-hoc scaling factor.
-  The weights lack the adjustment that belongs to this choice, so the standard error is
-  currently too large, more so the higher `f_h` (`TODO.md`).
-  When `f_h >= 1` (census stratum), observations keep original weights (zero variance).
-  The exception is a single-PSU stratum pooled under `lonely_psu="adjust"`: FPC is
+- **Formula**: Within each stratum *h* with *n_h* PSUs, draw `m_h = n_h - 1` PSUs with
+  replacement. Rescaled weight: `w*_i = w_i * (1 - lambda_h + lambda_h * (n_h / m_h) * r_hi)`,
+  where `r_hi` = count of PSU *i* drawn, `lambda_h = sqrt(1 - f_h)` with FPC
+  (`f_h = n_h / N_h`) and `lambda_h = 1` without (the plain `(n_h / m_h) * r_hi`).
+- **Note:** FPC enters through `lambda_h`. For a linear estimator with weighted PSU totals
+  `z_hi` the bootstrap variance is `lambda_h^2 * (n_h / m_h) * sum_i (z_hi - zbar_h)^2`,
+  which equals the first-stage (between-PSU) variance estimator for PSUs drawn by simple
+  random sampling without replacement within strata (not, e.g., systematic sampling), `(1 - f_h) * n_h / (n_h - 1) * sum_i (z_hi - zbar_h)^2` (the
+  form of the Taylor variance in this library), when `lambda_h^2 = m_h (1 - f_h) / (n_h - 1)`, i.e. `lambda_h = sqrt(1 - f_h)` with
+  `m_h = n_h - 1`. The expected weight is `w_i`, and with `0 < f_h < 1` every PSU with a
+  positive base weight keeps a positive weight in every draw (`1 - lambda_h` is computed as
+  `f_h / (1 + sqrt(1 - f_h))`, which stays positive for tiny `f_h`), except undrawn pooled
+  singletons under `lonely_psu="adjust"`, which get no FPC. The formula is checked by this
+  derivation and by simulation against the analytical variance; the papers below were not
+  re-read for this form (issue #1030).
+  When `f_h >= 1` (census stratum), observations keep original weights (zero variance),
+  also when units are subsampled within its PSUs: like the Taylor variance, the draws carry
+  no second-stage term, and unequal-probability PSU selection enters only through the
+  weights. The exception is a single-PSU stratum pooled under `lonely_psu="adjust"`: FPC is
   skipped there (see the `lonely_psu` Note below).
 - **Note:** SyntheticDiD joins this list via a **hybrid** pairs-bootstrap +
   Rao-Wu rescaling (PR #352). Unlike SunAbraham / TROP, which use standalone
@@ -8893,9 +8906,11 @@ multipliers in a refit-in-loop wild residual bootstrap (see the HAD Stute calibr
   singletons, and a lone singleton contributes zero bootstrap variance (same as `remove`)
   with a `UserWarning` - a library-specific fallback, since the Rao-Wu analogue of the
   single-singleton grand-mean rule is not defined in the literature.
-- **Deviation from R:** For the no-FPC case (`m_h = n_h - 1`), this matches R
-  `survey::as.svrepdesign(type="subbootstrap")`. The FPC-adjusted resample size
-  `m_h = round((1-f_h)*(n_h-1))` follows Rao, Wu & Yue (1992) Section 3.
+- **Deviation from R:** Without FPC this matches R
+  `survey::as.svrepdesign(type="subbootstrap")` (`subbootweights`), which ignores `fpc`.
+  R's `type="bootstrap"` (`bootweights`) uses the population size in a different resampling
+  scheme (Canty-Davison), and `type="mrbbootstrap"` (Preston) uses finite-population
+  information too; this library's FPC form is not compared with either.
 
 **CallawaySantAnna Design-Based Aggregated SEs**:
 
@@ -8918,11 +8933,15 @@ multipliers in a refit-in-loop wild residual bootstrap (see the HAD Stute calibr
 
 - **Note (deviation from R):** When survey strata and treatment groups both exist, TROP
   creates pseudo-strata as `(survey_stratum x treatment_group)` for Rao-Wu resampling.
-  This preserves both survey variance structure and treatment ratio. Survey df computed
-  from pseudo-strata structure.
+  This keeps the treatment ratio and the survey strata. Survey df computed from
+  pseudo-strata structure. Each pseudo-stratum keeps its parent stratum's population
+  `N_h` as its FPC, so a fully enumerated stratum split across treatment arms still adds
+  bootstrap variance (issue #1028).
 - **Note:** When `survey_design.strata` is None but PSU/FPC trigger full-design bootstrap,
   TROP uses treatment group (treated vs control) as pseudo-strata for Rao-Wu resampling
-  to preserve treatment ratio. FPC is applied within these pseudo-strata. This matches
+  to preserve treatment ratio. FPC is applied within these pseudo-strata, each with the
+  whole-sample population as `N`, so an unstratified census still adds bootstrap variance
+  (issue #1028). This matches
   TROP's existing treatment-stratified resampling pattern.
 - **Note (deviation from block bootstrap):** In Rao-Wu survey bootstrap, per-observation
   treatment effects tau_{it} are deterministic given (Y, D, lambda) because survey weights
