@@ -87,14 +87,18 @@ latest, in one line on stderr that names the project folder and the off switch.
 
 Each command takes the project folder as an optional last argument; without it,
 the project is found as for ``project_on()`` (see "Which project" below), except
-that the command does not look above its own file. ``on`` and ``off`` change only
-the setting: unlike ``project_on()``, the command does not record itself and
-does not set ``DIFF_DIFF_LEDGER``. ``on`` and ``status`` add a line on stderr when
+that the command does not look above its own file. ``on`` saves the setting in
+``.diff-diff/config.json``, and writes the ignore rules in ``.diff-diff/.gitignore``
+for a new ledger, with ``--shared`` or ``--no-shared``, or when that file is
+missing; ``off`` changes only ``config.json``. Unlike ``project_on()``, the
+command does not record itself and does not set ``DIFF_DIFF_LEDGER``. ``on`` and ``status`` add a line on stderr when
 ``DIFF_DIFF_LEDGER`` in the shell sends processes started from it elsewhere, or
 turns recording off for them. Results go to stdout, problems to stderr. The exit
 code is 0 when the command did its work; 1 when there is no project ledger, its
 folder cannot be used, or ``show`` finds that the records do not verify (the
-problem is printed on stderr); 2 for wrong arguments.
+problem is printed on stderr); 2 for wrong arguments. When the reader of stdout
+goes away (``ledger show | head``), the command still does its work and keeps
+its exit code.
 
 **On and off.** Recording is on only while ``.diff-diff/config.json`` in the
 project folder says so. Turning it off also reaches processes that are already

@@ -37,14 +37,6 @@ class _Failure(Exception):
     """A problem to report on stderr, with exit code 1."""
 
 
-class _Closed(Exception):
-    """The reader of stdout went away; ``code`` is the exit code to keep."""
-
-    def __init__(self, code: int) -> None:
-        super().__init__(code)
-        self.code = code
-
-
 class _Parser(argparse.ArgumentParser):
     """An argument parser whose error messages, which repeat the arguments (a
     folder name among them), print control characters as spaces."""
@@ -52,6 +44,12 @@ class _Parser(argparse.ArgumentParser):
     def error(self, message: str) -> NoReturn:
         self.print_usage(sys.stderr)
         self.exit(2, f"{self.prog}: error: {_safe(message)}\n")
+
+    def _print_message(self, message: str, file: Any = None) -> None:
+        if message and (file is None or file is sys.stdout):
+            _write(message)  # ``--help``: stdout, whose reader may be gone
+        else:
+            super()._print_message(message, file)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -105,10 +103,28 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+# Set when the reader of stdout went away (``ledger show | head``): the command
+# still finishes, with its stderr messages and its exit code, and writes no more
+# to stdout.
+_stdout_gone = False
+
+
+def _write(text: str) -> None:
+    global _stdout_gone
+    if _stdout_gone:
+        return
+    try:
+        sys.stdout.write(text)
+    except OSError as exc:
+        if not _reader_gone(exc):
+            raise
+        _stdout_gone = True
+
+
 def _out(text: str = "") -> None:
     # Paths and record texts are made safe where they are put in; this keeps
     # any control character that is left off the terminal, line breaks aside.
-    sys.stdout.write("\n".join(_safe(line) for line in text.split("\n")) + "\n")
+    _write("\n".join(_safe(line) for line in text.split("\n")) + "\n")
 
 
 def _reader_gone(exc: OSError) -> bool:
@@ -396,8 +412,8 @@ def _show(path: Optional[str]) -> int:
     ledger = FitLedger.from_project(_require(path).root)
     problem = ledger.verify()
     code = 0 if problem is None else 1
-    # Problems go to stderr first, so that they are seen, and the exit code is
-    # kept, also when the reader of stdout goes away (``ledger show | head``).
+    # Problems go to stderr first, so that they are seen also when the reader of
+    # stdout goes away (``ledger show | head``).
     if problem is not None:
         _err(f"The records do not verify: {_safe(problem)}")
     try:
@@ -412,24 +428,20 @@ def _show(path: Optional[str]) -> int:
         _err(f"The fits cannot be listed ({type(exc).__name__}).")
         rows = []
         code = 1
-    try:
-        if summary is not None:
-            _out(summary)
-        if len(rows) > 1:
-            widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
-            _out()
-            for row in rows:
-                _out("  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip())
-        sys.stdout.flush()
-    except OSError as exc:
-        if not _reader_gone(exc):
-            raise
-        raise _Closed(code) from None
+    if summary is not None:
+        _out(summary)
+    if len(rows) > 1:
+        widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
+        _out()
+        for row in rows:
+            _out("  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip())
     return code
 
 
 def main(argv: Optional[List[str]] = None) -> int:
     """Run the command line; returns the exit code."""
+    global _stdout_gone
+    _stdout_gone = False  # each run starts with the stdout it is given
     arguments = _parser().parse_args(argv)
     try:
         if arguments.action == "on":
@@ -460,24 +472,29 @@ def _run() -> int:
                 reconfigure(errors="backslashreplace")
             except (OSError, ValueError):
                 pass
-    # Only a failed write to stdout counts as its reader going away (``ledger
-    # show | head``): the command then ends quietly, with the exit code of what
-    # it found. Other errors, a failed write to stderr among them, end it as usual.
     try:
         code = main()
-    except _Closed as exc:
-        code = exc.code
-    else:
-        try:
-            sys.stdout.flush()
-        except OSError as exc:
-            if not _reader_gone(exc):
-                raise
-        else:
-            return code
-    devnull = os.open(os.devnull, os.O_WRONLY)
-    os.dup2(devnull, sys.stdout.fileno())
+    except SystemExit:  # ``--help``, or wrong arguments
+        _finish_stdout()
+        raise
+    _finish_stdout()
     return code
+
+
+def _finish_stdout() -> None:
+    """Flush stdout; if its reader went away, send what is left to the null
+    device, so that the command ends with its own exit code and no traceback.
+    Only stdout counts: a failed write to stderr ends the command as an error."""
+    global _stdout_gone
+    try:
+        sys.stdout.flush()
+    except OSError as exc:
+        if not _reader_gone(exc):
+            raise
+        _stdout_gone = True
+    if _stdout_gone:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
 
 
 if __name__ == "__main__":
