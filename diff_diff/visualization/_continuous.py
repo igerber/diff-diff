@@ -194,6 +194,11 @@ def plot_dose_response(
     # markers, so a numeric grid is drawn in dose order (stable, so tied grid
     # copies keep their order); a non-numeric dose axis keeps its own order.
     dose_arr = np.asarray(dose_grid)
+    if dose_arr.dtype == object and all(
+        isinstance(v, numbers.Real) and not isinstance(v, (bool, np.bool_)) for v in dose_arr
+    ):
+        dose_arr = dose_arr.astype(float)  # numeric doses held in an object column
+        dose_grid = dose_arr
     if dose_arr.dtype.kind in "iuf" and dose_arr.size > 1:
         order = np.argsort(dose_arr, kind="stable")
         if not np.array_equal(order, np.arange(dose_arr.size)):

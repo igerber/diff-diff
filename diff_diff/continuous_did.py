@@ -290,7 +290,8 @@ def _single_dose_message(single: Dict[Any, float]) -> str:
         "ContinuousDiD: ACRT(d) and overall ACRT are not identified: "
         f"{parts} received a single dose, so the slope of its dose-response "
         "curve is not identified (CGBS Assumption 2-MP); they are NaN, with NaN "
-        "inference. ATT(d) at doses inside every cohort's range is kept."
+        "inference. ATT(d) at doses inside every cohort's range is kept unless "
+        "another cohort's doses do not identify the spline there."
     )
 
 
@@ -2890,7 +2891,10 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 "rank-reducing to a finite SE on the identified subspace "
                 "unless the cell's control-side or treated-side variance is also "
                 "unidentified. "
-                "Analytical SEs reflect the reduced rank (NaN if rank 0).",
+                "Analytical SEs reflect the reduced rank (NaN if rank 0). When "
+                "the point fit keeps a direction this drops (a near-singular "
+                "design), the SE can understate the uncertainty of the reported "
+                "estimate (REGISTRY ContinuousDiD edge case 'Rank deficiency').",
                 UserWarning,
                 stacklevel=2,
             )

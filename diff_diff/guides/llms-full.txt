@@ -881,7 +881,8 @@ when those ranges do not overlap, the pooled grid is kept and its doses outside 
 cohort that actually contributes are NaN), and an explicit `dvals` value outside a contributing cohort's range gets NaN
 `ATT(d)`/`ACRT(d)` and NaN inference with one UserWarning (that cohort's curve would be extrapolated);
 overall ATT and the event study are unaffected. A contributing cohort with a single dose has no
-identified slope: `ACRT(d)` and overall ACRT are NaN with a UserWarning, `ATT(d)` is kept. More
+identified slope: `ACRT(d)` and overall ACRT are NaN with a UserWarning, `ATT(d)` is kept where
+every cohort's doses identify it. More
 generally, a target that a contributing cohort's few distinct doses do not identify under the spline
 (an ATT(d) between its doses, an ACRT(d), overall ACRT) is NaN with a UserWarning.
 A treated unit that the dose-response regression fits exactly (the only unit of its cohort at a discrete

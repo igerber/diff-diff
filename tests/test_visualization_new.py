@@ -526,9 +526,10 @@ class TestPlotDoseResponse:
         assert groups.get("Effect") == "effect"
         assert groups.get("CI") == segs[0].legendgroup
 
+    @pytest.mark.parametrize("as_object", [False, True])
     @pytest.mark.parametrize("order", [[0, 1, 2], [0, 2, 1]])
     @pytest.mark.parametrize("backend", ["matplotlib", "plotly"])
-    def test_interval_next_to_a_missing_one_gets_a_bar(self, backend, order):
+    def test_interval_next_to_a_missing_one_gets_a_bar(self, backend, order, as_object):
         """All effects finite, inference missing at dose 2 only: the intervals
         at doses 1 and 3 are shown as bars, though the effect line is whole."""
         if backend == "plotly":
@@ -543,6 +544,8 @@ class TestPlotDoseResponse:
                 "conf_int_upper": [0.9, np.nan, 1.1],
             }
         ).iloc[order]
+        if as_object:
+            df["dose"] = df["dose"].astype(object)
         out = plot_dose_response(data=df, backend=backend, show=False)
         if backend == "plotly":
             marks, segs = self._plotly_marks_and_segments(out)

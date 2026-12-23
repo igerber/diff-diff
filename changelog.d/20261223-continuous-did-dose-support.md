@@ -12,7 +12,8 @@
   warning. A contributing cohort with a single dose (all units at one dose, after survey
   weights) has no identified slope: its fit set ACRT to 0, which biased the aggregate slope
   (one cohort at dose 1.5 beside one spanning it: `ACRT(1.5)` 0.97 against 2); `ACRT(d)` and
-  overall ACRT are now NaN with a warning, and `ATT(d)` is kept. This includes single-cohort
+  overall ACRT are now NaN with a warning, and `ATT(d)` is kept where the spline identification
+  rule below allows. This includes single-cohort
   single-dose fits, which reported ACRT = 0. More generally, a cohort with too few distinct doses
   for the spline (two doses under the default cubic) left some targets to the solver's choice of
   dropped basis columns (two doses at 1.2 and 2.5 beside a cohort spanning [2.5, 4.2]:
