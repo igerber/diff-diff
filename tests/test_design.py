@@ -4,6 +4,7 @@ import copy
 import dataclasses
 import itertools
 import json
+import math
 import re
 import types
 import warnings
@@ -33,16 +34,22 @@ from diff_diff.design import (
     _CELL_FIELDS,
     _DECLARED_LOCK_FIELDS,
     _data_fingerprint,
+    _dates_check_cause,
     _encode_cell,
     _failed_cell,
+    _fmt_range,
     _is_noiseless,
     _json_value,
     _labels_from_zero,
     _lock_digest,
     _make_placebo_generator,
+    _numeric_calendar,
     _outcome_as_float,
+    _range_line,
+    _rate_range,
     _size_bound,
     _size_controlled,
+    _units_check_cause,
 )
 from diff_diff.power import SimulationPowerResults
 
@@ -367,7 +374,7 @@ class TestRefusals:
     def test_non_numeric_time(self):
         panel = make_panel(seed=19)
         panel["period"] = panel["period"].astype(str)
-        with pytest.raises(ValueError, match="must be numeric"):
+        with pytest.raises(TypeError, match="diagnose_design: label column 'period'"):
             run(panel, [DifferenceInDifferences()], cohort_periods=["6"])
 
     def test_reserved_column(self):
@@ -665,8 +672,10 @@ class TestFailurePolicy:
 
 class TestSizeCheck:
     def test_bound(self):
-        alpha, n = 0.05, 400
+        # Below 292 scored runs the Monte Carlo term is the larger.
+        alpha, n = 0.05, 200
         bound = alpha + 1.96 * np.sqrt(alpha * (1 - alpha) / n)
+        assert _size_bound(alpha, n) == pytest.approx(bound)
         assert _size_controlled(bound - 1e-9, n, 0, alpha) is True
         assert _size_controlled(bound, n, 0, alpha) is True
         assert _size_controlled(bound + 1e-9, n, 0, alpha) is False
@@ -676,6 +685,40 @@ class TestSizeCheck:
         # 0.09 passes with 100 scored replicates but not with 10,000.
         assert _size_controlled(0.09, 100, 0, 0.05) is True
         assert _size_controlled(0.09, 10_000, 0, 0.05) is False
+
+    def test_floor_of_one_and_a_half_alpha(self):
+        alpha = 0.05
+        old = alpha + 1.96 * np.sqrt(alpha * (1 - alpha) / 291)
+        assert old > 0.075
+        assert _size_bound(alpha, 291) == pytest.approx(old)
+        assert _size_bound(alpha, 292) == pytest.approx(0.075)
+        assert _size_bound(alpha, 1_000) == pytest.approx(0.075)
+        assert _size_bound(alpha, np.inf) == pytest.approx(0.075)
+        assert _size_bound(0.10, 10_000) == pytest.approx(0.15)
+
+    def test_rate_at_the_floor_passes_despite_rounding(self):
+        # 1.5 * 0.15 computes as 0.22499999999999998, below 90 / 400.
+        assert 1.5 * 0.15 < 90 / 400
+        assert _size_controlled(90 / 400, 400, 0, 0.15) is True
+        assert _size_controlled(91 / 400, 400, 0, 0.15) is False
+        assert _size_controlled(0.225, 400, 0, 0.15, n_effective=400.0) is True
+
+    def test_rounding_allowance_never_crosses_the_ceiling(self):
+        # Just below alpha = 1/3 the computed bound is 0.4999999999999999; a
+        # rate of one half still fails, so a pass always rules it out.
+        alpha = math.nextafter(1 / 3, 0.0)
+        assert _size_bound(alpha, 50.0) < 0.5
+        assert _size_controlled(200 / 400, 400, 0, alpha, n_effective=50.0) is False
+
+    def test_rate_near_alpha_passes_with_many_runs(self):
+        # 7.4% over 1,000 runs failed under alpha plus 1.96 standard errors
+        # (6.35%) and passes under the floor.
+        assert _size_controlled(0.074, 1_000, 0, 0.05) is True
+        assert _size_controlled(0.076, 1_000, 0, 0.05) is False
+
+    def test_floor_binds_through_the_effective_count(self):
+        assert _size_controlled(0.074, 400, 0, 0.05, n_effective=400.0) is True
+        assert _size_controlled(0.076, 400, 0, 0.05, n_effective=400.0) is False
 
     def test_lost_share_boundary(self):
         assert _size_controlled(0.05, 90, 10, 0.05) is True  # exactly 10% lost
@@ -2484,7 +2527,8 @@ class TestTreatedUnitsRefusals:
             ({"n_simulations": 50}, ValueError, "n_simulations must be at least 81"),
             ({"cohort_periods": [30, 39]}, NotImplementedError, "several adoption periods"),
             ({"resample_units": True}, ValueError, "resample_units=True cannot"),
-            ({"alpha": 0.5}, ValueError, "alpha must be below 0.5"),
+            ({"alpha": 0.5}, ValueError, "alpha must be below 1/3"),
+            ({"alpha": 1 / 3}, ValueError, "alpha must be below 1/3"),
         ],
     )
     def test_refusals(self, kwargs, error, match):
@@ -2511,7 +2555,8 @@ class TestTreatedUnitsRefusals:
         "alpha, match",
         [
             (1e-8, "n_simulations must be at least 426844441"),
-            (0.499999999, "Too few periods"),
+            (0.333, "Too few periods"),
+            (0.499999999, "alpha must be below 1/3"),
         ],
     )
     def test_extreme_alpha_is_refused_at_once(self, alpha, match):
@@ -3526,6 +3571,23 @@ class TestTreatedUnitsLock:
         text = [str(w.message) for w in caught if "different verdicts" in str(w.message)]
         assert len(text) == 1 and "placebo-date check" not in text[0]
 
+    def test_rerun_of_an_earlier_alpha_now_refused(self, declared_pair):
+        """A diagnosis of an earlier version at alpha in [1/3, 0.5) cannot be
+        rerun: its placebo-date check could not pass at any history length, so
+        the lock says why instead of asking for more periods."""
+        panel, result = declared_pair
+        result = copy.deepcopy(result)
+        result.alpha = 0.35
+        # A rerun already made for another label: the refusal comes before the
+        # warning about a second comparison, and records nothing.
+        result._rerun_labels = ["cs"]
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            with pytest.raises(ValueError, match=r"alpha=0\.35.*below 1/3") as caught:
+                result.lock("did", data=panel, progress=False)
+        assert "Too few periods" not in str(caught.value)
+        assert result._rerun_labels == ["cs"]
+
     def test_comparison_passes_rerun_fails(self, declared_pair, monkeypatch):
         panel, result = declared_pair
 
@@ -4013,7 +4075,9 @@ class TestDeclaredLockLabelsAndOutcomes:
         frame = declared_frame(panel)
         frame["period"] = frame["period"].astype(float)
         frame.loc[frame["period"] == 41, "period"] = np.nan
-        with pytest.raises(ValueError, match=r"missing values in column\(s\) \['period'\]"):
+        with pytest.raises(
+            ValueError, match=r"DesignLock.fit: time column 'period' has \d+ missing"
+        ):
             declared_cs_lock.fit(frame, first_treat="g")
 
 
@@ -4159,7 +4223,7 @@ class TestLockCohortCodes:
         frame.loc[frame["unit"] < 3, "g"] = 2**53 + 1
         row = _check(quiet(self.reconcile, lock, frame), "n_treated")
         assert row["status"] == "deviates" and "IC-11" in str(row["realized"])
-        with pytest.raises(ValueError, match="'g' has cohort label.*IC-11"):
+        with pytest.raises(ValueError, match="label column 'g' holds.*IC-11"):
             quiet(
                 diagnose_design,
                 frame,
@@ -4206,14 +4270,14 @@ class TestLockCohortCodes:
         frame = analysis_frame(panel)
         frame["g"] = frame["g"].astype(float)
         frame.loc[(frame["unit"] == 15) & (frame["period"] > 3), "g"] = np.nan
-        with pytest.raises(ValueError, match=r"IC-15") as raised:
+        with pytest.raises(ValueError, match=r"DesignLock.fit: cohort column 'g' has 8 missing"):
             lock.fit(frame, first_treat="g")
-        assert "[15]" in str(raised.value)
 
-    def test_message_names_units_once(self, staggered):
+    def test_message_counts_the_rows(self, staggered):
         panel, lock = staggered
         frame = _with_controls_coded(analysis_frame(panel), np.nan, members=[15])
-        with pytest.raises(ValueError, match=r"unit\(s\) \[15\]"):
+        n_rows = int((frame["unit"] == 15).sum())
+        with pytest.raises(ValueError, match=rf"cohort column 'g' has {n_rows} missing.*IC-15"):
             lock.fit(frame, first_treat="g")
 
     def test_two_group_lock_keeps_its_column_message(self, two_group):
@@ -4703,7 +4767,7 @@ class TestCalendarBelowZero:
     def test_infinite_period_is_refused(self, declared):
         panel = dates_panel().astype({"period": float})
         panel["period"] = panel["period"].replace(40.0, np.inf)
-        with pytest.raises(ValueError, match="must not contain infinite values"):
+        with pytest.raises(ValueError, match="missing or infinite value.*IC-19"):
             run_dates(panel, self.ESTIMATORS, cohort_periods=[declared])
 
     @pytest.mark.parametrize("units", [dict(), dict(treated_units=None, n_treated=10, n_pre=None)])
@@ -4713,3 +4777,699 @@ class TestCalendarBelowZero:
         panel["period"] = panel["period"].replace(1, -(2**63) + 10)
         with pytest.raises(ValueError, match="IC-11"):
             run_dates(panel, self.ESTIMATORS, **units)
+
+
+# ---------------------------------------------------------------------------
+# The 95% range of a no-effect rate, and the limits a diagnosis stores
+# ---------------------------------------------------------------------------
+
+
+def _wilson(rate, n):
+    z = 1.96
+    centre = (rate + z**2 / (2 * n)) / (1 + z**2 / n)
+    half = z * np.sqrt(rate * (1 - rate) / n + z**2 / (4 * n**2)) / (1 + z**2 / n)
+    return max(0.0, centre - half), min(1.0, centre + half)
+
+
+class TestSizeRange:
+    def test_rate_range_is_the_wilson_interval(self):
+        for rate, n in ((0.062, 500), (0.0, 90), (1.0, 90), (0.11, 200)):
+            assert _rate_range(rate, n) == pytest.approx(_wilson(rate, n))
+        assert _rate_range(0.0, 0) is None
+        assert _rate_range(float("nan"), 100) is None
+        assert _fmt_range(1.0, 90) == "95.9-100.0%"
+        assert len(_fmt_range(0.986, 1000)) <= 11
+
+    def test_range_lines_fit_the_width(self):
+        label = "A" * 30
+        for rate, n, bound in ((1.0, 90, 0.0951), (0.1234, 1000, 0.075), (0.0, 81, 0.0975)):
+            line = _range_line(label, rate, n, bound)
+            assert len(line) <= 78
+            assert line.startswith("  " + "A" * 25 + " ")
+        assert _range_line("x", float("nan"), 0, float("nan")).rstrip().endswith("-")
+        assert "limit -" in _range_line("x", 0.05, 100, float("nan"))
+
+    def test_random_assignment_summary(self):
+        result = run(make_panel(seed=53), [DifferenceInDifferences()])
+        label = "DifferenceInDifferences"
+        null = result.power_results[label][0]
+        scored = int(null.n_simulations)
+        bound = _size_bound(0.05, scored)
+        assert result._size_bounds == {label: {"no_effect": pytest.approx(bound)}}
+        text = result.summary()
+        assert "No-effect rate with its 95% range (independent draws):" in text
+        assert f"(95% range {_fmt_range(float(null.rejection_rate), scored)})" in text
+        assert f"limit {bound:.1%}" in text
+        assert "at most 7.5% (1.5 x alpha)" in text
+        start = text.index("No-effect rate with its 95% range")
+        new_lines = text[start:].splitlines()[: 1 + len(result.power_results)]
+        footer = text[text.index("'Size OK': the no-effect") :].splitlines()[:3]
+        assert all(len(line) <= 78 for line in new_lines + footer)
+        assert "earlier diff-diff version" not in text
+
+    def test_footer_follows_alpha(self):
+        result = run(make_panel(seed=53), [DifferenceInDifferences(alpha=0.10)], alpha=0.10)
+        assert "at most 15.0% (1.5 x alpha)" in result.summary()
+
+    def test_declared_summary_ranges_only_the_random_units(self):
+        result = run_dates(dates_panel(), [DifferenceInDifferences()])
+        label = "DifferenceInDifferences"
+        cell = result._units_cells[label]
+        text = result.summary()
+        assert text.count("95% range") == 2  # the heading and one estimator
+        assert "Random-units rate with its 95% range (independent draws):" in text
+        assert (
+            f"(95% range {_fmt_range(float(cell.rejection_rate), N_DRAWS)}), "
+            f"limit {_size_bound(0.05, N_DRAWS):.1%}" in text
+        )
+        assert "both checks behind it (listed above) must" in " ".join(text.split())
+        assert result._size_bounds[label] == {
+            "dates": pytest.approx(_size_bound(0.05, N_DATES / 6)),
+            "units": pytest.approx(_size_bound(0.05, N_DRAWS)),
+        }
+
+    @pytest.mark.parametrize("declared", [False, True])
+    def test_pickle_from_before_the_limits_were_stored(self, declared):
+        import pickle
+
+        if declared:
+            result = run_dates(dates_panel(), [DifferenceInDifferences()])
+        else:
+            result = run(make_panel(seed=54), [DifferenceInDifferences()])
+        state = dict(result.__dict__)
+        del state["_size_bounds"]
+        old = DesignDiagnosisResults.__new__(DesignDiagnosisResults)
+        old.__setstate__(state)
+        old = pickle.loads(pickle.dumps(old))
+        assert old._size_bounds == {}
+        assert old.size_controlled == result.size_controlled
+        text = old.summary()
+        assert "Size verdicts were made by an earlier diff-diff version" in text
+        assert "limit -" in text
+        # Today's rule would contradict a verdict made under the earlier one.
+        assert "'Size OK': the no-effect rate is at most" not in text
+        if declared:
+            label = "DifferenceInDifferences"
+            record = old.to_dict()["size_checks"][label]
+            assert record["random_units"]["bound"] is None
+            assert record["placebo_dates"]["bound"] is None
+            assert record["random_units"]["passed"] == result._size_checks[label]["units"]
+            lock = quiet(old.lock, progress=False)
+            assert lock.size_checks["random_units"]["bound"] is None
+
+    def test_random_assignment_lock_prints_rate_and_range(self, staggered):
+        _, lock = staggered
+        row = lock.to_dataframe().to_dict("records")[0]
+        text = lock.summary()
+        expected = _fmt_range(float(row["rejection_rate"]), int(row["n_simulations"]))
+        assert f"(95% range {expected})" in text
+        line = [ln for ln in text.splitlines() if ln.startswith("No-effect rate:")][0]
+        assert "limit" not in line and len(line) <= 78
+
+    def test_declared_lock_ranges_only_the_random_units(self, declared_cs_lock):
+        text = declared_cs_lock.summary()
+        assert "No-effect rate:" not in text
+        check = declared_cs_lock.size_checks["random_units"]
+        expected = _fmt_range(check["rejection_rate"], check["n_scored"])
+        assert f"{'Random-units 95% range:':<32} {expected}" in text
+
+    def test_stored_lock_keeps_its_bound(self, declared_cs_lock):
+        """A lock made under the earlier rule prints the bound it stored."""
+        payload = declared_cs_lock.to_dict()
+        payload["size_checks"]["random_units"]["bound"] = 0.0951
+        payload["sha256"] = _lock_digest({k: v for k, v in payload.items() if k != "sha256"})
+        stored = DesignLock.from_dict(payload)
+        text = stored.summary()
+        assert "bound 9.5%," in text
+        assert stored.size_controlled == declared_cs_lock.size_controlled
+
+
+class TestFailureCause:
+    """Why a check of declared treated units failed, as ``summary()`` words it."""
+
+    def test_placebo_dates_at_the_ceiling(self):
+        # alpha 0.15 with 3.83 effective dates: the bound (50.75%) passes 50%.
+        text, over_rejects = _dates_check_cause(0.348, 23, 1, 3.83, 0.15)
+        assert "too few effective placebo dates" in text and over_rejects is False
+        text, over_rejects = _dates_check_cause(0.348, 23, 1, 30.0, 0.15)
+        assert "reject too often" in text and over_rejects is True
+
+    def test_random_units_too_few_draws(self):
+        text, over_rejects = _units_check_cause(5, 0.2, 30, 0, 0.05)
+        assert "too few random-units draws" in text and over_rejects is False
+        text, over_rejects = _units_check_cause(5, 0.2, 500, 0, 0.05)
+        assert "rejects too often" in text and over_rejects is True
+
+    def test_limit_not_stored(self):
+        """An earlier version's diagnosis stored no limit: the rate and the
+        tolerated losses cannot tell over-rejection from a limit at its
+        ceiling, so no cause is named."""
+        for (text, over_rejects), rate in (
+            (_dates_check_cause(0.348, 23, 1, 3.83, 0.15, bound=np.nan), "34.8%"),
+            (_units_check_cause(5, 0.2, 500, 0, 0.05, bound=np.nan), "20.0%"),
+        ):
+            assert "did not store the limit" in text and f"its rate was {rate}" in text
+            assert "too often" not in text and "too few" not in text
+            assert over_rejects is False
+        # Lost fits are still named: that cause does not depend on the limit.
+        text, _ = _dates_check_cause(0.3, 20, 4, 3.83, 0.15, bound=np.nan)
+        assert "were lost" in text
+
+
+# ---------------------------------------------------------------------------
+# Time and cohort labels through the shared input check
+# ---------------------------------------------------------------------------
+
+
+TIMING = ("n_treated", "n_cohorts", "n_post_by_cohort")
+
+
+class _PrintsAs:
+    """A column label that is not a string but prints as one."""
+
+    def __init__(self, text):
+        self.text = text
+
+    def __str__(self):
+        return self.text
+
+    def __hash__(self):
+        return hash(("prints-as", self.text))
+
+    def __eq__(self, other):
+        return isinstance(other, _PrintsAs) and other.text == self.text
+
+
+class TestSharedLabelCheck:
+    def reconcile(self, lock, frame):
+        return quiet(
+            lock.reconcile,
+            lock.to_estimator(),
+            outcome="y",
+            unit="unit",
+            time="period",
+            first_treat="g",
+            data=frame,
+        )
+
+    def test_object_cohort_is_read_as_numbers(self, staggered):
+        panel, lock = staggered
+        frame = analysis_frame(panel)
+        frame["g"] = frame["g"].astype(object)
+        assert self.reconcile(lock, frame).status == "match"
+        assert quiet(lock.fit, frame, first_treat="g").status == "match"
+        kwargs = dict(first_treat="g", cohort_periods=[6], n_treated=10, n_simulations=4, seed=1)
+        as_object = quiet(run, frame, {"cs": CallawaySantAnna()}, **kwargs)
+        as_int = quiet(run, analysis_frame(panel), {"cs": CallawaySantAnna()}, **kwargs)
+        assert as_object.data_sha256 == as_int.data_sha256
+        assert as_object.time_periods == as_int.time_periods
+
+    @staticmethod
+    def broken(frame, kind):
+        frame = frame.copy()
+        if kind == "fractional cohort":
+            frame["g"] = frame["g"].astype(float)
+            treated = frame["g"] > 0
+            frame.loc[treated, "g"] = frame.loc[treated, "g"] + 0.5
+            return frame, "label column 'g' holds"
+        frame["period"] = frame["period"].astype(float)
+        frame.loc[frame["period"] == frame["period"].max(), "period"] = np.inf
+        return frame, "time column 'period' has"
+
+    @pytest.mark.parametrize("kind", ["fractional cohort", "infinite period"])
+    def test_random_assignment_lock(self, staggered, kind):
+        panel, lock = staggered
+        frame, message = self.broken(analysis_frame(panel), kind)
+        result = self.reconcile(lock, frame)
+        for item in TIMING:
+            row = _check(result, item)
+            assert row["status"] == "deviates"
+            assert f"DesignLock.reconcile: {message}" in str(row["realized"])
+        with pytest.raises(ValueError, match=f"DesignLock.fit: {message}"):
+            quiet(lock.fit, frame, first_treat="g")
+
+    @pytest.mark.parametrize("kind", ["fractional cohort", "infinite period"])
+    def test_declared_lock(self, declared_cs, declared_cs_lock, kind):
+        panel, _ = declared_cs
+        frame, message = self.broken(window(declared_frame(panel)), kind)
+        result = self.reconcile(declared_cs_lock, frame)
+        for item in TIMING + ("treated_units", "n_pre"):
+            row = _check(result, item)
+            assert row["status"] == "deviates"
+            assert f"DesignLock.reconcile: {message}" in str(row["realized"])
+        with pytest.raises(ValueError, match=f"DesignLock.fit: {message}"):
+            quiet(declared_cs_lock.fit, frame, first_treat="g")
+
+    @pytest.mark.parametrize(
+        "column, values, error, match",
+        [
+            ("period", lambda f: f["period"] + 0.5, ValueError, "label column 'period' holds"),
+            ("g", lambda f: np.where(f["g"] > 0, 9.5, 0.0), ValueError, "label column 'g'"),
+            ("g", lambda f: f["g"] > 0, TypeError, "label column 'g' has dtype bool"),
+        ],
+    )
+    def test_diagnosis_refuses(self, staggered, column, values, error, match):
+        panel, _ = staggered
+        frame = analysis_frame(panel)
+        frame[column] = values(frame)
+        cohort = [6.5] if column == "period" else [6]
+        with pytest.raises(error, match=f"diagnose_design: {match}"):
+            quiet(
+                run,
+                frame,
+                {"cs": CallawaySantAnna()},
+                first_treat="g",
+                cohort_periods=cohort,
+                n_treated=10,
+                n_simulations=4,
+            )
+
+    def test_run_end_encoded_calendar(self, staggered):
+        panel, _ = staggered
+        encoded = panel.assign(period=_run_end_encoded(panel["period"]))
+        diagnosis = run(
+            encoded, {"cs": CallawaySantAnna()}, cohort_periods=[6], n_treated=10, n_simulations=4
+        )
+        plain = run(
+            panel, {"cs": CallawaySantAnna()}, cohort_periods=[6], n_treated=10, n_simulations=4
+        )
+        assert diagnosis.data_sha256 == plain.data_sha256
+        lock = diagnosis.lock(progress=False)
+        frame = analysis_frame(panel)
+        frame = frame.assign(period=_run_end_encoded(frame["period"]))
+        assert self.reconcile(lock, frame).status == "match"
+        assert quiet(lock.fit, frame, first_treat="g").status == "match"
+
+    @staticmethod
+    def recoded(frame, calendar):
+        if calendar == "float16":
+            return frame.assign(period=frame["period"].astype(np.float16))
+        return frame.assign(period=_run_end_encoded(frame["period"]))
+
+    @pytest.mark.parametrize("calendar", ["float16", "run-end encoded"])
+    def test_treatment_post_locks_read_a_numeric_calendar(
+        self, two_group, declared_did_lock, calendar
+    ):
+        """The treatment/post path applies no label clauses, but the lock reads a
+        numeric calendar as the diagnosis did: fit and reconcile give what the
+        integer calendar gives, in both assignment modes."""
+        frame, lock = two_group
+        panel, declared_lock = declared_did_lock
+        for each_lock, each_frame in ((lock, frame), (declared_lock, declared_frame(panel))):
+            columns = dict(treatment="treated", post="post")
+            plain = quiet(each_lock.fit, each_frame, **columns)
+            coded = quiet(each_lock.fit, self.recoded(each_frame, calendar), **columns)
+            assert statuses(coded) == statuses(plain)
+            assert coded.results.att == pytest.approx(plain.results.att, rel=1e-12)
+            by_hand = {}
+            for name, data in (
+                ("plain", each_frame),
+                ("coded", self.recoded(each_frame, calendar)),
+            ):
+                by_hand[name] = quiet(
+                    each_lock.reconcile,
+                    each_lock.to_estimator(),
+                    outcome="y",
+                    unit="unit",
+                    time="period",
+                    data=data,
+                    **columns,
+                )
+            assert statuses(by_hand["coded"]) == statuses(by_hand["plain"])
+
+    @pytest.mark.parametrize("calendar", ["float16", "run-end encoded"])
+    def test_reconcile_without_a_cohort_column(
+        self, staggered, declared_cs, declared_cs_lock, calendar
+    ):
+        panel, lock = staggered
+        frames = (
+            (lock, analysis_frame(panel)),
+            (declared_cs_lock, window(declared_frame(declared_cs[0]))),
+        )
+        for each_lock, frame in frames:
+            columns = dict(outcome="y", unit="unit", time="period")
+            estimator = each_lock.to_estimator()
+            plain = quiet(each_lock.reconcile, estimator, data=frame, **columns)
+            coded = quiet(
+                each_lock.reconcile, estimator, data=self.recoded(frame, calendar), **columns
+            )
+            assert statuses(coded) == statuses(plain)
+            assert statuses(coded)["data_sha256"] == "match"
+
+    def test_refused_cohort_on_an_encoded_calendar(self, staggered, declared_cs, declared_cs_lock):
+        """With labels the estimator refuses, the timing items deviate with the
+        reason and the other checks still read the encoded calendar."""
+        panel, lock = staggered
+        frames = (
+            (lock, analysis_frame(panel), TIMING),
+            (
+                declared_cs_lock,
+                window(declared_frame(declared_cs[0])),
+                TIMING + ("treated_units", "n_pre"),
+            ),
+        )
+        for each_lock, frame, timing in frames:
+            frame, message = self.broken(frame, "fractional cohort")
+            result = self.reconcile(each_lock, self.recoded(frame, "run-end encoded"))
+            for item in timing:
+                row = _check(result, item)
+                assert row["status"] == "deviates"
+                assert f"DesignLock.reconcile: {message}" in str(row["realized"])
+            assert _check(result, "data_sha256")["status"] == "match"
+
+    @pytest.mark.parametrize("calendar", ["float16", "run-end encoded"])
+    def test_lock_calendar_read_for_the_fingerprint(
+        self, staggered, declared_cs, declared_cs_lock, calendar
+    ):
+        """The fingerprint reads the lock's own calendar column, which need not
+        be the analysis calendar: it is read as the diagnosis read it too."""
+        panel, lock = staggered
+        frames = (
+            (lock, analysis_frame(panel)),
+            (declared_cs_lock, window(declared_frame(declared_cs[0]))),
+        )
+        for each_lock, frame in frames:
+            frame = self.recoded(frame.assign(analysis_period=frame["period"]), calendar)
+            result = quiet(
+                each_lock.reconcile,
+                each_lock.to_estimator(),
+                outcome="y",
+                unit="unit",
+                time="analysis_period",
+                first_treat="g",
+                data=frame,
+            )
+            assert _check(result, "time")["status"] == "deviates"
+            assert _check(result, "data_sha256")["status"] == "match"
+
+    def test_encoded_calendar_with_a_missing_period(self, staggered, declared_cs, declared_cs_lock):
+        """A calendar the check refuses keeps its values but is decoded, so the
+        timing items report the refusal instead of the frame raising."""
+        pa = pytest.importorskip("pyarrow")
+        import pyarrow.compute as pc
+
+        if not hasattr(pc, "run_end_encode"):
+            pytest.skip("pyarrow < 12 has no run-end encoding")
+        panel, lock = staggered
+        frames = (
+            (lock, analysis_frame(panel)),
+            (declared_cs_lock, window(declared_frame(declared_cs[0]))),
+        )
+        for each_lock, frame in frames:
+            periods = frame["period"].to_numpy(dtype=float, copy=True)
+            periods[3] = np.nan
+            array = pc.run_end_encode(pa.array(periods, type=pa.int64(), from_pandas=True))
+            frame = frame.assign(
+                period=pd.Series(
+                    pd.arrays.ArrowExtensionArray(pa.chunked_array([array])), index=frame.index
+                )
+            )
+            result = self.reconcile(each_lock, frame)
+            for item in TIMING:
+                row = _check(result, item)
+                assert row["status"] == "deviates"
+                assert "DesignLock.reconcile: time column 'period' has 1 missing" in str(
+                    row["realized"]
+                )
+
+    def test_calendar_looked_up_by_string(self, staggered):
+        """The fingerprint finds the lock's columns by their string name, so the
+        calendar is read under the same lookup (a column labelled 1 for "1")."""
+        panel, _ = staggered
+        frame = panel.rename(columns={"period": 1})
+        frame[1] = _run_end_encoded(frame[1])
+        read = _numeric_calendar(frame, ("1",), "DesignLock.reconcile")
+        assert read[1].dtype == np.int64
+        assert (read[1].to_numpy() == panel["period"].to_numpy()).all()
+
+    @pytest.mark.parametrize("calendar", ["float16", "run-end encoded"])
+    @pytest.mark.parametrize("numpy_label", [False, True])
+    def test_named_calendar_beside_a_label_of_the_same_string(
+        self, two_group, declared_did_lock, calendar, numpy_label
+    ):
+        """With time "period" and another column whose label prints the same,
+        the column pandas selects for "period" is the calendar that is read
+        (also when that column's label is a NumPy string)."""
+        frame, lock = two_group
+        panel, declared_lock = declared_did_lock
+        for each_lock, each_frame in ((lock, frame), (declared_lock, declared_frame(panel))):
+            columns = dict(treatment="treated", post="post")
+            plain = quiet(each_lock.fit, each_frame, **columns)
+            coded = self.recoded(each_frame, calendar)
+            if numpy_label:
+                coded.columns = pd.Index(
+                    [np.str_(c) if c == "period" else c for c in coded.columns], dtype=object
+                )
+            coded[_PrintsAs("period")] = 0.0
+            assert sum(str(label) == "period" for label in coded.columns) == 2
+            result = quiet(each_lock.fit, coded, **columns)
+            timing = [item for item in statuses(plain) if item in TIMING]
+            assert {k: statuses(result)[k] for k in timing} == {
+                k: statuses(plain)[k] for k in timing
+            }
+            assert result.results.att == pytest.approx(plain.results.att, rel=1e-12)
+
+    @pytest.mark.parametrize("swap", [False, True])
+    @pytest.mark.parametrize("calendar", ["int", "run-end encoded"])
+    def test_lookups_that_pick_different_columns(
+        self, staggered, declared_cs, declared_cs_lock, calendar, swap
+    ):
+        """pandas takes "period" to a str-enum label whose value is "period",
+        the fingerprint to the column whose string name is "period". The fit
+        and the check would read different columns, so the frame is refused by
+        fit and deviates in reconcile, whether or not the two agree."""
+        import enum
+
+        class Column(str, enum.Enum):
+            ALIAS = "period"
+
+        panel, lock = staggered
+        frames = (
+            (lock, analysis_frame(panel), (7, 8)),
+            (declared_cs_lock, window(declared_frame(declared_cs[0])), (41, 42)),
+        )
+        for each_lock, frame, (first, second) in frames:
+            coded = frame if calendar == "int" else self.recoded(frame, calendar)
+            fitted = frame["period"]
+            if swap:
+                fitted = fitted.replace({first: second, second: first})
+            aliased = pd.DataFrame(
+                {
+                    **{c: coded[c] for c in coded.columns if c != "period"},
+                    _PrintsAs("period"): coded["period"],
+                    Column.ALIAS: fitted.to_numpy(),
+                }
+            )
+            assert aliased.columns.get_loc("period") == len(aliased.columns) - 1
+            result = self.reconcile(each_lock, aliased)
+            for item in ("data_sha256",) + TIMING:
+                row = _check(result, item)
+                assert row["status"] == "deviates"
+                assert "the column name 'period' selects" in str(row["realized"])
+            with pytest.raises(ValueError, match="DesignLock.fit: the column name 'period'"):
+                quiet(each_lock.fit, aliased, first_treat="g")
+
+    def test_covariate_aliased_by_an_enum_label(self):
+        """The guard covers every column the lock fingerprints, covariates
+        included, not only the column roles."""
+        import enum
+
+        class Column(str, enum.Enum):
+            ALIAS = "x"
+
+        panel = make_panel(seed=93)
+        panel["x"] = np.random.default_rng(3).normal(size=len(panel))
+        lock = quiet(
+            run,
+            panel,
+            {"cs": CallawaySantAnna()},
+            n_treated=10,
+            n_simulations=4,
+            estimator_kwargs={"covariates": ["x"]},
+        ).lock(progress=False)
+        frame = analysis_frame(panel)
+        frame["x"] = np.random.default_rng(4).normal(size=len(frame))
+        frame.loc[: len(panel) - 1, "x"] = panel["x"].to_numpy()
+        aliased = pd.DataFrame(
+            {
+                **{c: frame[c] for c in frame.columns if c != "x"},
+                _PrintsAs("x"): frame["x"],
+                Column.ALIAS: frame["x"].to_numpy()[::-1],
+            }
+        )
+        result = self.reconcile(lock, aliased)
+        row = _check(result, "data_sha256")
+        assert row["status"] == "deviates"
+        assert "the column name 'x' selects" in str(row["realized"])
+        with pytest.raises(ValueError, match="DesignLock.fit: the column name 'x'"):
+            quiet(lock.fit, aliased, first_treat="g")
+
+    def test_diagnosis_and_lock_refuse_an_aliased_covariate(self):
+        """diagnose_design and lock(data=...) refuse a name that the
+        fingerprint (by string) and the candidates (through pandas) would
+        resolve to different columns."""
+        import enum
+
+        class Column(str, enum.Enum):
+            ALIAS = "x"
+
+        panel = make_panel(seed=93)
+        panel["x"] = np.random.default_rng(3).normal(size=len(panel))
+        aliased = pd.DataFrame(
+            {
+                **{c: panel[c] for c in panel.columns if c != "x"},
+                _PrintsAs("x"): panel["x"],
+                Column.ALIAS: panel["x"].to_numpy()[::-1],
+            }
+        )
+        with pytest.raises(ValueError, match="diagnose_design: the column name 'x'"):
+            quiet(
+                run,
+                aliased,
+                {"cs": CallawaySantAnna()},
+                n_treated=10,
+                n_simulations=4,
+                estimator_kwargs={"covariates": ["x"]},
+            )
+        diagnosis = quiet(
+            run,
+            panel,
+            {"cs": CallawaySantAnna(), "cs2": CallawaySantAnna(vcov_type="jackknife")},
+            n_treated=10,
+            n_simulations=4,
+            estimator_kwargs={"covariates": ["x"]},
+        )
+        with pytest.raises(ValueError, match="DesignDiagnosisResults.lock: the column name"):
+            quiet(diagnosis.lock, "cs", data=aliased, progress=False)
+
+    def test_enum_label_recorded_by_its_printed_name(self):
+        """A str enum label that prints other than its value: pandas reads it as
+        "x" and the fingerprint would record "Column.X", so it is refused at
+        diagnosis (and wherever a checked name meets it)."""
+        import enum
+
+        class Column(str, enum.Enum):
+            X = "x"
+
+        panel = make_panel(seed=93)
+        values = np.random.default_rng(3).normal(size=len(panel))
+        panel = panel.assign(_x=values)
+        panel.columns = pd.Index(
+            [Column.X if c == "_x" else c for c in panel.columns], dtype=object
+        )
+        assert any(type(c) is Column for c in panel.columns)
+        with pytest.raises(ValueError, match="prints as 'Column.X'"):
+            quiet(
+                run,
+                panel,
+                {"cs": CallawaySantAnna()},
+                n_treated=10,
+                n_simulations=4,
+                estimator_kwargs={"covariates": ["x"]},
+            )
+
+    def test_reconciled_outcome_aliased_by_an_enum_label(self, staggered):
+        """An aliased outcome name passed to reconcile (one the lock did not
+        record) also makes the data items deviate, besides the outcome row."""
+        import enum
+
+        class Column(str, enum.Enum):
+            ALIAS = "z"
+
+        panel, lock = staggered
+        frame = analysis_frame(panel)
+        aliased = frame.assign(**{"z_plain": frame["y"]})
+        aliased = aliased.rename(columns={"z_plain": _PrintsAs("z")})
+        aliased[Column.ALIAS] = frame["y"].to_numpy()[::-1]
+        result = lock.reconcile(
+            lock.to_estimator(),
+            outcome="z",
+            unit="unit",
+            time="period",
+            first_treat="g",
+            data=aliased,
+        )
+        assert _check(result, "outcome")["status"] == "deviates"
+        row = _check(result, "data_sha256")
+        assert row["status"] == "deviates"
+        assert "the column name 'z' selects" in str(row["realized"])
+        # The enum member itself as the outcome: pandas reads the column "z",
+        # the string lookup the column printed "Column.ALIAS".
+        plain = frame.assign(z=frame["y"])
+        plain[_PrintsAs(str(Column.ALIAS))] = frame["y"].to_numpy()[::-1]
+        result = lock.reconcile(
+            lock.to_estimator(),
+            outcome=Column.ALIAS,
+            unit="unit",
+            time="period",
+            first_treat="g",
+            data=plain,
+        )
+        row = _check(result, "data_sha256")
+        assert row["status"] == "deviates"
+        assert "selects" in str(row["realized"])
+
+        # Two members of one class that print alike: each is checked as given.
+        class Printed(str, enum.Enum):
+            OUTCOME = "y"
+            COHORT = "g"
+
+            def __str__(self):
+                return "y"
+
+        result = lock.reconcile(
+            lock.to_estimator(),
+            outcome=Printed.OUTCOME,
+            unit="unit",
+            time="period",
+            first_treat=Printed.COHORT,
+            data=frame,
+        )
+        row = _check(result, "data_sha256")
+        assert row["status"] == "deviates"
+        assert "selects" in str(row["realized"])
+
+    def test_unrelated_missing_column_label(self, staggered):
+        """A column labelled ``pd.NA`` (a label no contract clause covers) makes
+        pandas' column lookups ambiguous; reconcile reports what it could not
+        read instead of raising."""
+        panel, lock = staggered
+        frame = analysis_frame(panel)
+        frame = frame.assign(extra=0.0)
+        frame.columns = pd.Index([*frame.columns[:-1], pd.NA], dtype=object)
+        assert frame.columns[-1] is pd.NA
+        result = self.reconcile(lock, frame)
+        row = _check(result, "n_treated")
+        assert row["status"] == "deviates" and "could not be read" in str(row["realized"])
+
+    def test_float32_calendar_counts_the_estimators_periods(self, staggered):
+        """A float32 calendar is widened to float64 before periods are counted."""
+        panel, lock = staggered
+        frame = analysis_frame(panel)
+        frame["period"] = frame["period"].astype(np.float32)
+        assert self.reconcile(lock, frame).status == "match"
+
+    def test_gapped_calendar_warns_as_before(self):
+        panel = make_panel(n_units=20, n_periods=8, seed=41)
+        panel = panel[panel["period"] != 3]
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            run(panel, [CallawaySantAnna()], cohort_periods=[6])
+        assert not any(
+            "IC-14" in str(w.message) and "diagnose_design" in str(w.message) for w in caught
+        )
+
+    def test_duplicate_label_column_is_refused(self, staggered):
+        panel, _ = staggered
+        frame = analysis_frame(panel)
+        doubled = pd.concat([frame, frame[["g"]]], axis=1)
+        with pytest.raises(ValueError, match="'g' appears 2 times"):
+            quiet(
+                run,
+                doubled,
+                {"cs": CallawaySantAnna()},
+                first_treat="g",
+                cohort_periods=[6],
+                n_treated=10,
+                n_simulations=4,
+            )

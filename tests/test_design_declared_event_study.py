@@ -872,6 +872,15 @@ class TestDeclaredSensitivity:
         assert _size_bound(0.05, 48 / 6) < rate < _size_bound(0.05, 44 / 6)
         assert row["size_controlled"]
 
+    @pytest.mark.parametrize("alpha", [1 / 3, 0.5, 0.9])
+    def test_power_by_m_refuses_alpha_of_a_third_or_more(self, surface, alpha):
+        """From alpha = 1/3 the placebo-date bound (at least 1.5 x alpha)
+        reaches its ceiling of 0.5, so every row would fail the size check."""
+        with pytest.raises(ValueError, match="alpha must be below 1/3"):
+            HonestDiD(method="relative_magnitude", alpha=alpha).power_by_M(
+                surface, M_grid=[0.5], power=0.8, progress=False
+            )
+
     def test_power_by_m_on_a_bare_surface(self, surface):
         table = HonestDiD(method="relative_magnitude").power_by_M(
             surface, M_grid=[0.5], power=0.8, progress=False

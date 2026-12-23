@@ -3560,15 +3560,15 @@ class HonestDiD(BaseEstimator):
 
             ``mde`` and ``power`` are NaN on a row that fails the size rule of
             ``diagnose_design`` (``size_controlled`` is False): more than 10%
-            of the replicates were lost, or
-            ``placebo_rejection_rate`` exceeds ``alpha`` by more than 1.96
-            Monte Carlo standard errors. An interval that excludes zero too
-            often when nothing happened has no meaningful power. One warning
-            lists the rows concerned. For a diagnosis with declared treated
-            units the draws are the placebo dates, the Monte Carlo error uses
-            the effective number of dates (scored dates over the window
-            length, at least 1), and the bound is capped at 0.5 (a row whose
-            bound reaches the cap fails the rule).
+            of the replicates were lost, or ``placebo_rejection_rate``
+            exceeds ``1.5 * alpha``, or ``alpha`` plus 1.96 Monte Carlo
+            standard errors where that is higher. An interval that excludes
+            zero too often when nothing happened has no meaningful power. One
+            warning lists the rows concerned. For a diagnosis with declared
+            treated units the draws are the placebo dates, the Monte Carlo
+            error uses the effective number of dates (scored dates over the
+            window length, at least 1), and the bound is capped at 0.5 (a row
+            whose bound reaches the cap fails the rule).
 
         Raises
         ------
@@ -3581,7 +3581,8 @@ class HonestDiD(BaseEstimator):
             this analysis could not be computed on any draw, or, with
             declared treated units, if the candidate failed the random-units
             or placebo-date check of the diagnosis (the message names the
-            check and its cause).
+            check and its cause), or if ``alpha`` is 1/3 or more (the
+            placebo-date size check would then fail every row).
 
         Notes
         -----
@@ -3606,6 +3607,7 @@ class HonestDiD(BaseEstimator):
             _DATA_DEPENDENT_ERRORS,
             _PLACEBO_ESTIMAND,
             _PLACEBO_WINDOW,
+            _declared_alpha_problem,
             _placebo_draw_record,
             _reemit,
             _resolve_event_study,
@@ -3625,6 +3627,14 @@ class HonestDiD(BaseEstimator):
         if withheld_message is not None:
             raise ValueError(withheld_message)
         window = getattr(surface, _PLACEBO_WINDOW, None)
+        if window is not None:
+            alpha_problem = _declared_alpha_problem(self.alpha)
+            if alpha_problem is not None:
+                raise ValueError(
+                    f"alpha must be below 1/3 to plan on the placebo dates of "
+                    f"declared treated units, got HonestDiD(alpha={self.alpha:g}): "
+                    f"{alpha_problem}."
+                )
         if self.method == "combined":
             raise ValueError(
                 "power_by_M does not plan method='combined': the library's "

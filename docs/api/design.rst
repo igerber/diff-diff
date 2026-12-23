@@ -24,11 +24,17 @@ that every period from the earliest real adoption onward is dropped.
 
 Estimators are reported in the order you pass them and are never ranked. An
 estimator fails the size check when its no-effect rejection rate is above
-``alpha + 1.96 * sqrt(alpha * (1 - alpha) / R)`` - the nominal level plus a Monte
-Carlo allowance for the ``R`` replicates scored - or when it loses more than 10%
-of its replicates. Its power is then not meaningful and no minimum detectable
-effect is reported for it. (When the treated units are declared, ``R`` is
-replaced by a smaller effective count: see *Declared treated units* below.)
+``max(1.5 * alpha, alpha + 1.96 * sqrt(alpha * (1 - alpha) / R))`` - half as much
+again as the nominal level, or the nominal level plus a Monte Carlo allowance
+for the ``R`` replicates scored where that is larger (below about 290 replicates
+at ``alpha = 0.05``) - or when it loses more than 10% of its replicates. Its
+power is then not meaningful and no minimum detectable effect is reported for
+it. The summary prints a 95% range with each no-effect rate over independent
+draws (the no-effect runs, and the random-units check of declared treated
+units); the placebo dates of declared units are enumerated, not drawn, and get
+none. (When the treated units are declared, ``R`` is replaced by a smaller
+effective count: see *Declared treated units* below. There ``alpha`` must be
+below 1/3.)
 
 Candidates are estimator instances, so two configurations of one estimator can
 be compared. With few units, ``CallawaySantAnna(vcov_type="jackknife")`` (the
