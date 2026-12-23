@@ -239,27 +239,22 @@ def _waits(item: Dict[str, Any]) -> bool:
 
 
 def workflow_runs(run: Runner, pr: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """For each workflow: every run of the PR's head that is not finished, and the newest result.
+    """All runs of the PR's head, by workflow, oldest first.
 
-    Only runs of the contributor's branch: a mirror PR can share the commit. Any label change starts
-    another run, which later skips all its jobs, so a newer run must not hide the one that tests. A
-    skipped run is shown only when there is no other.
+    None is left out: a label change starts another run that skips its jobs or is cancelled, so the
+    newest run of a workflow need not be the one that tested.
+    Only runs of the contributor's branch: a mirror PR can share the commit.
     """
     path = f"repos/{{owner}}/{{repo}}/actions/runs?head_sha={pr['head']['sha']}&per_page=100"
-    by_name: Dict[str, List[Dict[str, Any]]] = {}
-    for item in sorted(_json(run, ["gh", "api", path])["workflow_runs"], key=lambda i: i["id"]):
-        repository = (item.get("head_repository") or {}).get("full_name") or ""
-        if item["head_branch"] != pr["head"]["ref"] or repository != fork_name(pr):
-            continue
-        if item["event"] == "pull_request" and item["created_at"] >= pr["created_at"]:
-            by_name.setdefault(item["name"], []).append(item)
-    shown = []
-    for name in sorted(by_name):
-        items = by_name[name]
-        pending = [item for item in items if item["status"] != "completed" or _waits(item)]
-        results = [i for i in items if i not in pending and i["conclusion"] != "skipped"]
-        shown += (results[-1:] + pending) or items[-1:]
-    return shown
+    found = [
+        item
+        for item in _json(run, ["gh", "api", path])["workflow_runs"]
+        if item["head_branch"] == pr["head"]["ref"]
+        and ((item.get("head_repository") or {}).get("full_name") or "") == fork_name(pr)
+        and item["event"] == "pull_request"
+        and item["created_at"] >= pr["created_at"]
+    ]
+    return sorted(found, key=lambda item: (item["name"], item["id"]))
 
 
 def twin_prs(run: Runner, pr: Dict[str, Any]) -> List[int]:

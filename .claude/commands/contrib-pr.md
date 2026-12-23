@@ -91,7 +91,7 @@ git worktree add -b "contrib-$PR" -- "$WT" "$SHA" &&
   git -C "$WT" merge --no-edit origin/main
 ```
 
-**The worktree exists already** (a later session): do not run the block. Check that `gh pr view` in it
+**The worktree exists already** (a later session): run only the two `git config` lines. Check that `gh pr view` in it
 prints this PR and keep the commits that are there. Finish what was interrupted: an open merge, the merge
 of `origin/main`, the environment. Then go to step 7 if the PR's head is not in it yet,
 otherwise to step 6.
@@ -139,7 +139,8 @@ In the worktree:
    If it says that the contributor does not allow maintainers to push, the fixes go into the "changes
    requested" reply. If it says "by hand", report the names and let the maintainer push.
 5. Wait for the checks by running triage every 4 minutes or so. It lists runs that wait for approval as
-   they appear: report them. When Lint is green, report "ready for your label", with the rulings. After
+   they appear: report them. It lists every run of the commit, oldest first: a newer one that skipped or was
+   cancelled does not replace an older result. When Lint is green, report "ready for your label", with the rulings. After
    the label, wait in the same way until the required checks are green, and report. The maintainer
    merges.
 

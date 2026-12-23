@@ -481,7 +481,6 @@ def _run(name, run_id, conclusion=None, status="completed", **over):
 def test_runs_of_the_contributors_branch_only(world):
     world.runs = [
         _run("Lint", 1, "action_required"),
-        _run("CI Gate", 2, "failure"),
         _run("CI Gate", 3, "success"),
         _run("Tests", 4, status="in_progress"),
         # A mirror PR with the same commit, and an older PR of the same branch.
@@ -496,30 +495,22 @@ def test_runs_of_the_contributors_branch_only(world):
     ]
 
 
-@pytest.mark.parametrize("status, conclusion", [("completed", "failure"), ("in_progress", None)])
-def test_a_skipped_run_does_not_hide_the_one_that_tests(world, status, conclusion):
+def test_no_run_is_left_out(world):
+    """A newer run that skipped, was cancelled or waits must not hide the one that tested."""
     world.runs = [
-        _run("Tests", 1, "skipped"),
-        _run("Tests", 2, conclusion, status),
-        _run("Tests", 3, "skipped"),
-        _run("Docs", 4, "skipped"),
+        _run("Tests", 5, status="queued"),
+        _run("Tests", 4, "action_required"),
+        _run("Tests", 3, "cancelled"),
+        _run("Tests", 2, "skipped"),
+        _run("Tests", 1, "failure"),
     ]
-    assert world.triage().splitlines()[-2:] == [
-        "check: Docs: skipped",
-        f"check: Tests: {conclusion or status}",
+    assert world.triage().splitlines()[-5:] == [
+        "check: Tests: failure",
+        "check: Tests: skipped",
+        "check: Tests: cancelled",
+        "WAITS FOR APPROVAL: Tests https://example.test/4",
+        "check: Tests: queued",
     ]
-
-
-@pytest.mark.parametrize("status, conclusion", [("completed", "failure"), ("in_progress", None)])
-@pytest.mark.parametrize("newer", [("queued", None), ("completed", "action_required")])
-def test_an_unfinished_run_does_not_hide_the_one_that_tests(world, status, conclusion, newer):
-    world.runs = [_run("Tests", 3, newer[1], newer[0]), _run("Tests", 2, conclusion, status)]
-    first, second = world.triage().splitlines()[-2:]
-    assert first == f"check: Tests: {conclusion or status}"
-    if newer[1]:
-        assert second == "WAITS FOR APPROVAL: Tests https://example.test/3"
-    else:
-        assert second == "check: Tests: queued"
 
 
 def test_runs_of_a_pr_with_the_same_branch_and_commit_are_not_taken_for_ours(world):
