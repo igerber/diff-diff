@@ -341,12 +341,17 @@ class TestOnOffStatus:
         (tmp_path / "real" / "bin").mkdir()
         (tmp_path / "link").symlink_to(tmp_path / "real" / "sub")
         git = tmp_path / "real" / "bin" / "git"
-        git.write_text(f'#!/bin/sh\nexec {shlex.quote(shutil.which("git"))} "$@"\n')
+        marker = tmp_path / "ran"
+        git.write_text(
+            f"#!/bin/sh\ntouch {shlex.quote(str(marker))}\n"
+            f'exec {shlex.quote(shutil.which("git"))} "$@"\n'
+        )
         git.chmod(0o755)
         project = tmp_path / "project"
         project.mkdir()
         path = "link/../bin" + os.pathsep + "/usr/bin" + os.pathsep + "/bin"
         status = ledger("ledger", "on", str(project), cwd=tmp_path, PATH=path)
+        assert marker.exists()  # the git that link/../bin names ran
         assert "Git ignores the .diff-diff folder." in status.stdout
 
     @needs_git
@@ -358,6 +363,12 @@ class TestOnOffStatus:
         assert unknown in done.stdout
         # A .git file that points nowhere is a broken checkout, not "outside git".
         (project / ".git").write_text("gitdir: /nonexistent/worktree\n")
+        status = ledger("ledger", "status", str(project), cwd=tmp_path)
+        assert unknown in status.stdout
+        # So is a .git folder without HEAD.
+        (project / ".git").unlink()
+        subprocess.run(["git", "init", "-q"], cwd=str(project), check=True)
+        (project / ".git" / "HEAD").unlink()
         status = ledger("ledger", "status", str(project), cwd=tmp_path)
         assert unknown in status.stdout
 
@@ -388,6 +399,28 @@ class TestOnOffStatus:
         status = ledger("ledger", "status", str(tmp_path), cwd=tmp_path)
         assert "$(touch x)" not in status.stdout
         assert "Git:           ignores the .diff-diff folder" in status.stdout
+        # A name below the other path that is not UTF-8, and config.json itself.
+        subprocess.run(
+            ["git", "update-index", "--force-remove", ".diff-diff/config.json/$(touch x)"],
+            cwd=str(tmp_path),
+            check=True,
+        )
+        for name in (b".diff-diff/.gitignore/caf\xe9", b".diff-diff/config.json"):
+            subprocess.run(
+                [
+                    b"git",
+                    b"update-index",
+                    b"--add",
+                    b"--cacheinfo",
+                    b"100644," + blob.encode() + b"," + name,
+                ],
+                cwd=str(tmp_path),
+                check=True,
+            )
+        status = ledger("ledger", "status", str(tmp_path), cwd=tmp_path)
+        assert "Git:           still tracks .diff-diff/config.json, committed before\n" in (
+            status.stdout
+        )
 
     @pytest.mark.skipif(os.name == "nt", reason="a POSIX shell script as git")
     def test_git_that_cannot_say(self, tmp_path):

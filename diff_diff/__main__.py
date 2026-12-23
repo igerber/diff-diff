@@ -222,6 +222,17 @@ _SETTING_FILES = (".diff-diff/config.json", ".diff-diff/.gitignore")
 _GIT_REDIRECTS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR")
 
 
+def _git_marker(folder: str) -> bool:
+    """Whether ``folder`` or a folder above it holds a .git entry."""
+    while True:
+        if os.path.lexists(os.path.join(folder, ".git")):
+            return True
+        parent = os.path.dirname(folder)
+        if parent == folder:
+            return False
+        folder = parent
+
+
 def _tracked(project: _ledger_files.Project) -> Optional[List[str]]:
     """The setting files that git already tracks (committed before): empty
     without git or outside a git checkout, None when git cannot say (also when
@@ -240,20 +251,20 @@ def _tracked(project: _ledger_files.Project) -> Optional[List[str]]:
             [git, "ls-files", "-z", "--", *_SETTING_FILES],
             cwd=project.root,
             capture_output=True,
-            text=True,
             timeout=30,
             env={**os.environ, "LC_ALL": "C"},  # git's messages in English
         )
     except (OSError, subprocess.SubprocessError):
         return None
     if done.returncode == 0:
-        # Only the two files themselves: a pathspec also matches names below it.
-        names = set(done.stdout.split("\0"))
-        return [name for name in _SETTING_FILES if name in names]
-    # Outside any checkout; a broken one (a .git file pointing nowhere) says
-    # "not a git repository: ..." instead.
-    outside = "not a git repository (or any of the parent directories)"
-    return [] if outside in done.stderr else None
+        # Only the two files themselves: a pathspec also matches names below
+        # it. Bytes, since git gives names as they are, in any encoding.
+        names = set(done.stdout.split(b"\0"))
+        return [name for name in _SETTING_FILES if name.encode() in names]
+    # Outside any checkout, unless a .git marker above says the checkout is
+    # there but broken.
+    outside = b"not a git repository (or any of the parent directories)"
+    return [] if outside in done.stderr and not _git_marker(project.root) else None
 
 
 def _untrack(project: _ledger_files.Project, tracked: List[str]) -> str:
