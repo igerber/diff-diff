@@ -92,7 +92,8 @@ git worktree add -b "contrib-$PR" -- "$WT" "$SHA" &&
 ```
 
 **The worktree exists already** (a later session): do not run the block. Check that `gh pr view` in it
-prints this PR, keep the commits that are there, and go to step 7 if the PR's head is not in it yet,
+prints this PR and keep the commits that are there. Finish what was interrupted: an open merge, the merge
+of `origin/main`, the environment. Then go to step 7 if the PR's head is not in it yet,
 otherwise to step 6.
 
 Go on only when the block ends without an error. After a merge conflict, resolve it and commit the merge
@@ -172,7 +173,8 @@ first detailed reply.
 7. CI's AI review does not run on fork PRs, so use a mirror: with a yes, push the same `contrib-<PR>`
    branch to this repository and open a PR titled
    `[Mirror] <title> - CI-review mirror of PR #<PR>`. Its body repeats `Fixes #N` for every issue that
-   the contributor's PR closes, so that the review does not count those as open. (The mirror is never
+   the contributor's PR closes, so that the review does not count those as open. Compare it with triage before each push to the
+   mirror, and correct it if it changed. (The mirror is never
    merged, so it closes nothing itself.) `main` must be merged in, or the review reports its
    newer commits as removed. Verify and rule on the findings, fix in the same worktree, review locally,
    and ask before each push.

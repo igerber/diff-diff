@@ -234,29 +234,32 @@ def suggest_tier(files: List[Change], diff: str) -> str:
     return "light (no sign of a new estimator, parameter or export; check the diff)"
 
 
+def _waits(item: Dict[str, Any]) -> bool:
+    return "action_required" in (item["status"], item["conclusion"]) or item["status"] == "waiting"
+
+
 def workflow_runs(run: Runner, pr: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """The newest run of each workflow for the PR's head; a skipped one only when no other exists.
+    """For each workflow: every run of the PR's head that is not finished, and the newest result.
 
-    Any label change starts a run that skips all its jobs, next to the one that tests.
-
-    Only runs of the contributor's branch: a mirror PR can share the commit.
+    Only runs of the contributor's branch: a mirror PR can share the commit. Any label change starts
+    another run, which later skips all its jobs, so a newer run must not hide the one that tests. A
+    skipped run is shown only when there is no other.
     """
     path = f"repos/{{owner}}/{{repo}}/actions/runs?head_sha={pr['head']['sha']}&per_page=100"
-    newest: Dict[str, Dict[str, Any]] = {}
-    for item in _json(run, ["gh", "api", path])["workflow_runs"]:
+    by_name: Dict[str, List[Dict[str, Any]]] = {}
+    for item in sorted(_json(run, ["gh", "api", path])["workflow_runs"], key=lambda i: i["id"]):
         repository = (item.get("head_repository") or {}).get("full_name") or ""
         if item["head_branch"] != pr["head"]["ref"] or repository != fork_name(pr):
             continue
-        if item["event"] != "pull_request" or item["created_at"] < pr["created_at"]:
-            continue
-        best = newest.get(item["name"])
-        if best is None or _weight(best) < _weight(item):
-            newest[item["name"]] = item
-    return [newest[name] for name in sorted(newest)]
-
-
-def _weight(item: Dict[str, Any]) -> Tuple[bool, int]:
-    return item["conclusion"] != "skipped", item["id"]
+        if item["event"] == "pull_request" and item["created_at"] >= pr["created_at"]:
+            by_name.setdefault(item["name"], []).append(item)
+    shown = []
+    for name in sorted(by_name):
+        items = by_name[name]
+        pending = [item for item in items if item["status"] != "completed" or _waits(item)]
+        results = [i for i in items if i not in pending and i["conclusion"] != "skipped"]
+        shown += (results[-1:] + pending) or items[-1:]
+    return shown
 
 
 def twin_prs(run: Runner, pr: Dict[str, Any]) -> List[int]:
@@ -381,7 +384,7 @@ def triage(run: Runner, number: int) -> str:
         return "\n".join(lines)
     runs = workflow_runs(run, pr)
     for item in runs:
-        if "action_required" in (item["status"], item["conclusion"]) or item["status"] == "waiting":
+        if _waits(item):
             lines.append(f"WAITS FOR APPROVAL: {item['name']} {item['html_url']}")
         else:
             lines.append(f"check: {item['name']}: {item['conclusion'] or item['status']}")

@@ -481,7 +481,7 @@ def _run(name, run_id, conclusion=None, status="completed", **over):
 def test_runs_of_the_contributors_branch_only(world):
     world.runs = [
         _run("Lint", 1, "action_required"),
-        _run("CI Gate", 2, "action_required"),
+        _run("CI Gate", 2, "failure"),
         _run("CI Gate", 3, "success"),
         _run("Tests", 4, status="in_progress"),
         # A mirror PR with the same commit, and an older PR of the same branch.
@@ -508,6 +508,18 @@ def test_a_skipped_run_does_not_hide_the_one_that_tests(world, status, conclusio
         "check: Docs: skipped",
         f"check: Tests: {conclusion or status}",
     ]
+
+
+@pytest.mark.parametrize("status, conclusion", [("completed", "failure"), ("in_progress", None)])
+@pytest.mark.parametrize("newer", [("queued", None), ("completed", "action_required")])
+def test_an_unfinished_run_does_not_hide_the_one_that_tests(world, status, conclusion, newer):
+    world.runs = [_run("Tests", 3, newer[1], newer[0]), _run("Tests", 2, conclusion, status)]
+    first, second = world.triage().splitlines()[-2:]
+    assert first == f"check: Tests: {conclusion or status}"
+    if newer[1]:
+        assert second == "WAITS FOR APPROVAL: Tests https://example.test/3"
+    else:
+        assert second == "check: Tests: queued"
 
 
 def test_runs_of_a_pr_with_the_same_branch_and_commit_are_not_taken_for_ours(world):
