@@ -862,8 +862,8 @@ Under a survey design the treated side has the same rule: when two or more posit
 units of a cell all lie in one PSU or replicate cluster, every estimate the cell enters gets NaN
 inference; when that holds for the units at one discrete dose level, only ATT(d)/ACRT(d) that depend
 on that level (and overall ACRT when it does) do, with one UserWarning. A single treated unit, units in
-certainty or census strata, and the universal-base reference cell are exempt (REGISTRY Note #15). When one PSU holds most but
-not all of a cohort's treated weight, the SEs stay finite but are understated (issue #1015).
+certainty or census strata, and the universal-base reference cell are exempt. When one PSU holds most but
+not all of a cohort's treated weight, the SEs stay finite but are understated.
 
 `treatment_type="discrete"` fits a **saturated regression** for a multi-valued dose: one indicator per
 distinct dose level, so `ATT(d_j) = mean_{D=d_j}(ΔY) − control` (a per-level 2×2 DiD) and `ACRT(d_j)`
