@@ -526,7 +526,7 @@ class TestPlotDoseResponse:
         assert groups.get("Effect") == "effect"
         assert groups.get("CI") == segs[0].legendgroup
 
-    @pytest.mark.parametrize("as_object", [False, True])
+    @pytest.mark.parametrize("as_object", [False, True, "decimal"])
     @pytest.mark.parametrize("order", [[0, 1, 2], [0, 2, 1]])
     @pytest.mark.parametrize("backend", ["matplotlib", "plotly"])
     def test_interval_next_to_a_missing_one_gets_a_bar(self, backend, order, as_object):
@@ -544,7 +544,11 @@ class TestPlotDoseResponse:
                 "conf_int_upper": [0.9, np.nan, 1.1],
             }
         ).iloc[order]
-        if as_object:
+        if as_object == "decimal":
+            from decimal import Decimal
+
+            df["dose"] = [Decimal(str(v)) for v in df["dose"]]
+        elif as_object:
             df["dose"] = df["dose"].astype(object)
         out = plot_dose_response(data=df, backend=backend, show=False)
         if backend == "plotly":

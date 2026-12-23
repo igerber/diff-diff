@@ -1,5 +1,6 @@
 """Continuous DiD visualization functions (dose-response curves)."""
 
+import decimal
 import numbers
 import warnings
 from typing import TYPE_CHECKING, Any, Optional, Tuple
@@ -195,7 +196,8 @@ def plot_dose_response(
     # copies keep their order); a non-numeric dose axis keeps its own order.
     dose_arr = np.asarray(dose_grid)
     if dose_arr.dtype == object and all(
-        isinstance(v, numbers.Real) and not isinstance(v, (bool, np.bool_)) for v in dose_arr
+        isinstance(v, (numbers.Real, decimal.Decimal)) and not isinstance(v, (bool, np.bool_))
+        for v in dose_arr
     ):
         dose_arr = dose_arr.astype(float)  # numeric doses held in an object column
         dose_grid = dose_arr

@@ -4513,3 +4513,28 @@ class TestSplineIdentification:
             )
             assert len(msgs) == 1 and "standard error uses the slope" in msgs[0]
         assert fits[0][0].overall_acrt == pytest.approx(fits[1][0].overall_acrt, rel=1e-12)
+
+
+@pytest.mark.parametrize("n_boot", [0, 49])
+def test_near_singular_spline_warns_the_se_can_understate(n_boot):
+    """Cohort 2's 12 doses over [5, 5.2] make its cubic design near-singular:
+    the variance inverse drops a direction the point fit keeps, and the
+    warning says the SE can understate the uncertainty (issue #1044)."""
+    rng = np.random.default_rng(0)
+    rows, uid = [], 0
+    spec = [
+        (2, list(np.linspace(5.0, 5.2, 12))),
+        (3, [1.2, 3.2, 4.9, 5.1] + list(np.linspace(6.0, 9.2, 156))),
+        (0, [0.0] * 40),
+    ]
+    for g, doses in spec:
+        for d in doses:
+            a = rng.normal()
+            for t in (1, 2, 3):
+                rows.append((uid, t, g, d, a + (2 * d if g and t >= g else 0.0) + rng.normal()))
+            uid += 1
+    df = pd.DataFrame(rows, columns=["unit", "period", "first_treat", "dose", "outcome"])
+    with pytest.warns(UserWarning, match="can understate the uncertainty"):
+        ContinuousDiD(n_bootstrap=n_boot, seed=1).fit(
+            df, "outcome", "unit", "period", "first_treat", "dose"
+        )
