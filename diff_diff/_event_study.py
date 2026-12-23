@@ -297,30 +297,34 @@ def _check_columns(data: Any, unit: str, time: str, first_treat: str) -> None:
 
 
 def _check_sparse_fill(data: pd.DataFrame, unit: str) -> None:
-    """Refuse a Sparse unit column whose fill value its own type cannot hold (IC-07).
+    """Refuse a Sparse unit column that dense storage would merge units in (IC-07).
 
     ``_with_plain_labels`` converts a Sparse unit column to dense storage, which
     writes the fill value in the column's type: a fill such as ``1.0001`` in a
     ``float16`` column becomes ``1.0`` there and merges with a unit stored as
-    ``1.0``. A missing fill value is left to ``_check_columns``' refusal.
+    ``1.0``. The distinct IDs before the conversion (the stored values and, when
+    some position is filled, the fill value, compared as Python objects, which
+    compare integers and floats exactly) must stay distinct after it. A missing
+    fill value is left to ``_check_columns``' refusal.
     """
-    dtype = data[unit].dtype
-    if not isinstance(dtype, pd.SparseDtype):
+    column = data[unit]
+    dtype = column.dtype
+    if not isinstance(dtype, pd.SparseDtype) or pd.isna(dtype.fill_value):
         return
-    fill = dtype.fill_value
-    if pd.isna(fill):
-        return
-    try:
-        held = np.array([fill]).astype(dtype.subtype)[0].item()
-    except (TypeError, ValueError, OverflowError):
-        held = None
-    if held is None or held != fill:
+
+    def plain(value: Any) -> Any:
+        return value.item() if isinstance(value, np.generic) else value
+
+    ids = {plain(v) for v in column.array.sp_values}
+    if column.array.sp_index.npoints < len(column):
+        ids.add(plain(dtype.fill_value))
+    if column.sparse.to_dense().nunique(dropna=False) < len(ids):
         raise TypeError(
             f"event_study() cannot use column {unit!r} to identify units: it is a "
-            f"pandas Sparse column ({dtype}) whose fill value {fill!r} its own type "
-            "cannot hold, so converting it would change that unit's ID and could "
-            "merge it with another unit. Rebuild the column in ordinary storage from "
-            "your original unit IDs before fitting."
+            f"pandas Sparse column ({dtype}) whose fill value {dtype.fill_value!r} "
+            "becomes another unit's ID when the column is converted to ordinary "
+            "storage, which would merge the two units. Rebuild the column in ordinary "
+            "storage from your original unit IDs before fitting."
         )
 
 

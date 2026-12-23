@@ -886,15 +886,49 @@ class TestDiagnostics:
                 diagnostic(surface)
 
 
-def test_a_sparse_unit_fill_its_type_cannot_hold_is_refused(panel):
-    """Converting ``Sparse[float16, 1.0001]`` would write the fill as ``1.0`` and
-    merge that unit with the one stored as ``1.0`` (IC-07)."""
+def _sparse_ids(panel, filled_unit, stored, fill, dtype):
+    """Unit IDs as a Sparse column: ``filled_unit``'s rows are fill positions and
+    every other unit is stored, the first never-treated one as ``stored``."""
+    filled = (panel["unit"] == filled_unit).to_numpy()
+    values = panel["unit"].to_numpy().astype(object)
+    values[(panel["unit"] == stored[0]).to_numpy()] = stored[1]
+    kept = np.flatnonzero(~filled).astype(np.int32)
+    return pd.arrays.SparseArray(
+        np.array(list(values[kept]), dtype=dtype),
+        sparse_index=pd._libs.sparse.IntIndex(len(panel), kept),
+        dtype=pd.SparseDtype(dtype, fill),
+    )
+
+
+@pytest.mark.parametrize(
+    "dtype, stored_id, fill",
+    [
+        (np.float16, 1.0, 1.0001),  # the fill is written as 1.0 in float16
+        (np.float64, float(2**53), np.int64(2**53 + 1)),  # written as 2**53 in float64
+    ],
+    ids=["float16", "float64-int-fill"],
+)
+def test_a_sparse_unit_fill_that_merges_units_is_refused(panel, dtype, stored_id, fill):
+    """Converting the column would give two units one ID (IC-07)."""
     never = panel.loc[panel["first_treat"] == 0, "unit"].unique()[:2]
-    ids = panel["unit"].to_numpy().astype(np.float64)
-    ids[panel["unit"] == never[0]] = 1.0001  # the fill value
-    ids[panel["unit"] == never[1]] = 1.0
-    other = ~panel["unit"].isin(never)
-    ids[other] = panel.loc[other, "unit"].to_numpy() + 10.0
-    sparse = pd.arrays.SparseArray(ids.astype(np.float16), dtype=pd.SparseDtype(np.float16, 1.0001))
-    with pytest.raises(TypeError, match=r"fill value 1\.0001 its own type cannot hold"):
+    panel = panel.assign(unit=panel["unit"] + 10)  # keep 1.0 and 2**53 free
+    never = never + 10
+    sparse = _sparse_ids(panel, never[0], (never[1], stored_id), fill, dtype)
+    rows = panel["unit"].to_numpy()
+
+    def plain(i):  # a Python scalar: Python compares integers and floats exactly
+        value = sparse[int(np.flatnonzero(rows == i)[0])]
+        return value.item() if isinstance(value, np.generic) else value
+
+    assert plain(never[0]) != plain(never[1])  # distinct before the conversion
+    with pytest.raises(TypeError, match=r"would merge the two units"):
         dd.event_study(panel.assign(unit=sparse), **COLUMNS, estimator="CallawaySantAnna")
+
+
+@pytest.mark.parametrize("name", BY_NAME)
+def test_sparse_string_unit_ids_give_the_dense_fit(panel, name):
+    ids = np.array([f"site-{u:03d}" for u in panel["unit"]], dtype=object)
+    sparse = pd.arrays.SparseArray(ids, dtype=pd.SparseDtype(object, ids[0]))
+    assert sparse.sp_index.npoints < len(sparse)
+    surface = dd.event_study(panel.assign(unit=sparse), **COLUMNS, estimator=name)
+    assert_same(surface, dd.event_study(panel.assign(unit=ids), **COLUMNS, estimator=name))
