@@ -3563,12 +3563,15 @@ class TestTreatedUnitsLock:
         panel, result = declared_pair
         result = copy.deepcopy(result)
         result.alpha = 0.35
+        # A rerun already made for another label: the refusal comes before the
+        # warning about a second comparison, and records nothing.
+        result._rerun_labels = ["cs"]
         with warnings.catch_warnings():
             warnings.simplefilter("error")
             with pytest.raises(ValueError, match=r"alpha=0\.35.*below 1/3") as caught:
                 result.lock("did", data=panel, progress=False)
         assert "Too few periods" not in str(caught.value)
-        assert "did" not in result._rerun_labels
+        assert result._rerun_labels == ["cs"]
 
     def test_comparison_passes_rerun_fails(self, declared_pair, monkeypatch):
         panel, result = declared_pair
