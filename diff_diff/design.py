@@ -2207,8 +2207,8 @@ def _untreated_rows(
     columns pass the input contract's label clauses (IC-10 to IC-13, IC-15,
     IC-19; ``_input_boundary.check_inputs``) and are read as converted from
     then on: an ``object`` column of whole numbers becomes ``int64``. IC-14
-    (unevenly spaced periods) is left to each candidate's own fit, which
-    warns about it.
+    (unevenly spaced periods) is left to each candidate's own fit: one that
+    does arithmetic on the calendar labels warns about it.
     """
     if not isinstance(data, pd.DataFrame):
         raise TypeError("data must be a pandas DataFrame.")
