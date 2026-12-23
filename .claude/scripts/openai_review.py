@@ -1985,13 +1985,12 @@ def _reached_without_links(supplied: str, repo_root: str) -> bool:
     base = os.path.abspath(repo_root)
     rel = supplied
     if os.path.isabs(supplied):
-        absolute = os.path.abspath(supplied) if os.altsep is None else supplied
-        if not (
-            absolute.startswith(base + os.sep)
-            or (os.altsep and absolute.startswith(base + os.altsep))
-        ):
+        # Compare the path as given: normalizing it first would drop a ``..`` and
+        # the link before it. normcase only folds case and slashes (Windows) and
+        # keeps the length, so the slice below stays aligned.
+        if not os.path.normcase(supplied).startswith(os.path.normcase(base + os.sep)):
             return False
-        rel = absolute[len(base) + 1 :]
+        rel = supplied[len(base) + 1 :]
     parts = re.split(r"[\\/]", rel) if os.altsep else rel.split(os.sep)
     current = base
     for part in parts:

@@ -2108,6 +2108,15 @@ class TestApiContext:
         assert "CONTRACT-BODY" not in shown.out
         assert "symbolic link" in shown.err
 
+    def test_absolute_path_through_a_link_and_dotdot_is_withheld(self, run_dry):
+        run, repo = run_dry
+        (repo / "other" / "docs").mkdir(parents=True)
+        (repo / "docs" / "link").symlink_to(repo / "other", target_is_directory=True)
+        given = str(repo / "docs" / "link") + "/../docs/input-contract.md"
+        shown = run("api", "M\tx.py\n", "--input-contract", given)
+        assert "CONTRACT-BODY" not in shown.out
+        assert "symbolic link" in shown.err
+
     @pytest.mark.parametrize("body", ["", "  \n\t\n"])
     def test_empty_contract_is_withheld(self, run_dry, body):
         run, repo = run_dry
