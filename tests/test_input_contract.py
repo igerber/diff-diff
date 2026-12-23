@@ -3972,6 +3972,76 @@ def test_duration_did_sparse_clock_gives_the_dense_fit(method, clock):
     assert list(got.att_by_period) == list(expected.att_by_period)
 
 
+_SPARSE_UNIT = r"to identify units because it is stored as a pandas Sparse"
+
+
+def _sparse(column):
+    return pd.arrays.SparseArray(column.to_numpy(), fill_value=column.iloc[0])
+
+
+def test_sparse_unit_that_is_also_the_cohort_column_is_refused():
+    """The unit check runs before the label clauses convert a Sparse cohort column."""
+    data = diff_diff.generate_staggered_data(n_units=40, n_periods=6, seed=2)
+    data = data[data["first_treat"].isin([0, 4])]
+    # The same Sparse column named as both the unit and the cohort.
+    data = data.assign(both=_sparse(data["unit"]))
+    with pytest.raises(TypeError, match=_SPARSE_UNIT):
+        diff_diff.WooldridgeDiD().fit(
+            data, outcome="outcome", unit="both", time="period", first_treat="both"
+        )
+
+
+def test_did_conley_refuses_a_sparse_unit_column():
+    rng = np.random.default_rng(0)
+    data = diff_diff.generate_did_data(n_units=30, n_periods=4, seed=5)
+    coords = pd.DataFrame(
+        {"unit": range(30), "lat": rng.uniform(40, 45, 30), "lon": rng.uniform(-80, -75, 30)}
+    )
+    data = data.merge(coords, on="unit")
+    data = data[data["period"].isin([1, 2])]
+    ctor = dict(
+        vcov_type="conley",
+        conley_coords=("lat", "lon"),
+        conley_cutoff_km=2000.0,
+        conley_lag_cutoff=1,
+    )
+    with pytest.raises(TypeError, match=_SPARSE_UNIT):
+        diff_diff.DifferenceInDifferences(**ctor).fit(
+            data.assign(unit=_sparse(data["unit"])),
+            outcome="outcome",
+            treatment="treated",
+            post="post",
+            unit="unit",
+        )
+
+
+@pytest.mark.parametrize("method", ["cic", "qdid"])
+def test_panel_changes_in_changes_refuses_a_sparse_unit_column(method):
+    data = diff_diff.generate_did_data(n_units=40, n_periods=4, seed=4)
+    data = data[data["period"].isin([1, 3])]
+    est = diff_diff.ChangesInChanges(panel=True, method=method, n_bootstrap=49, seed=7)
+    with pytest.raises(TypeError, match=_SPARSE_UNIT):
+        est.fit(
+            data.assign(unit=_sparse(data["unit"])),
+            outcome="outcome",
+            treatment="treated",
+            time="post",
+            unit="unit",
+        )
+
+
+def test_efficient_did_hausman_refuses_a_sparse_unit_column():
+    data = diff_diff.generate_staggered_data(n_units=60, n_periods=6, seed=1)
+    with pytest.raises(TypeError, match=_SPARSE_UNIT):
+        diff_diff.EfficientDiD.hausman_pretest(
+            data.assign(unit=_sparse(data["unit"])),
+            outcome="outcome",
+            unit="unit",
+            time="period",
+            first_treat="first_treat",
+        )
+
+
 def test_did_without_conley_ignores_a_sparse_unit_column():
     """DifferenceInDifferences uses ``unit`` only for the Conley sandwich, so a
     Sparse unit column is not refused (and not read) on its other paths."""

@@ -152,6 +152,11 @@ def check_inputs(
         raise ValueError(f"unknown label_exempt entries {unknown}; use {_LABEL_CLAUSES}")
     if not isinstance(data, pd.DataFrame):
         return data
+    if unit is None and unit_time is not None:
+        unit = unit_time[0]
+    # Before the label clauses, which convert a Sparse label column: a column that
+    # is both the unit and a label (a cohort per unit) is checked as given.
+    _refuse_sparse_unit(data, unit, owner=owner)
     data = _apply_label_clauses(
         data,
         tuple(labels),
@@ -159,8 +164,6 @@ def check_inputs(
         exempt=frozenset(label_exempt),
         negative_cohorts=negative_cohorts,
     )
-    if unit is None and unit_time is not None:
-        unit = unit_time[0]
     keys = tuple(key_columns) + (tuple(unit_time) if unit_time is not None else ())
     if keys or unit is not None:
         data = readable_keys(data, keys, owner=owner, unit=unit)
@@ -317,16 +320,7 @@ def readable_keys(
     TypeError
         The ``unit`` column is stored as a pandas Sparse column.
     """
-    units = _single_column(data, unit) if unit is not None else None
-    if units is not None and isinstance(units.dtype, pd.SparseDtype):
-        raise TypeError(
-            f"{owner} cannot use column {unit!r} to identify units because it is "
-            f"stored as a pandas Sparse column ({units.dtype}). In a Sparse column, a "
-            "unit that is missing from a lookup can come back as the column's fill "
-            "value instead of as missing, so one unit could be given another unit's "
-            "data. Convert the column to ordinary storage first, for example "
-            f"data[{unit!r}] = data[{unit!r}].sparse.to_dense()."
-        )
+    _refuse_sparse_unit(data, unit, owner=owner)
     changes: Dict[Hashable, pd.Series] = {}
     for name in names:
         column = _single_column(data, name)
@@ -347,6 +341,22 @@ def readable_keys(
     for name, converted in changes.items():
         out[name] = converted
     return out
+
+
+def _refuse_sparse_unit(data: pd.DataFrame, unit: Optional[Hashable], *, owner: str) -> None:
+    """Raise ``TypeError`` when the ``unit`` column is stored as a Sparse column (IC-07)."""
+    units = _single_column(data, unit) if unit is not None else None
+    if units is None or not isinstance(units.dtype, pd.SparseDtype):
+        return
+    raise TypeError(
+        f"{owner} cannot use column {unit!r} to identify units because it is stored "
+        f"as a pandas Sparse column ({units.dtype}). In a Sparse column, a unit that "
+        "is missing from a lookup can come back as the column's fill value instead of "
+        "as missing, so one unit could be given another unit's data. Rebuild the "
+        "column in ordinary storage from your original unit IDs before fitting. "
+        "Converting the Sparse column itself can change IDs: in a float16 column, "
+        "for example, the fill value can round onto another unit's ID."
+    )
 
 
 def _drop_unused_unit_categories(data: pd.DataFrame, unit: Hashable) -> pd.DataFrame:
