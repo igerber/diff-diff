@@ -1097,7 +1097,7 @@ class TestBootstrapSE:
             )
 
     def test_bootstrap_with_a_partial_fpc_gives_finite_inference(self):
-        """Rao-Wu with half of each stratum sampled: finite SE, p-value and interval."""
+        """Smoke check: Rao-Wu with half of each stratum sampled gives finite inference."""
         from diff_diff.survey import SurveyDesign
 
         df = _make_panel(n_control=12, n_treated=4, seed=42)
@@ -1122,7 +1122,8 @@ class TestBootstrapSE:
         res = fits["fpc_pop"]
         assert np.isfinite(res.se) and res.se > 0
         assert np.isfinite(res.p_value) and np.all(np.isfinite(res.conf_int))
-        # Same seed, same Rao-Wu counts: only the FPC rescaling differs
+        # The FPC changes the draws (retries can shift the shared random stream,
+        # so this does not isolate the rescaling; TestRaoWuFPC checks that)
         assert not np.isclose(res.se, fits[None].se)
 
     def test_bootstrap_scale_invariance_under_pweight_rescaling(self):

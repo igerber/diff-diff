@@ -2028,7 +2028,11 @@ class SunAbraham(BaseEstimator):
                 survey_weight_col=survey_weight_col,
                 use_rao_wu=_use_rao_wu,
                 named_cluster=user_cluster if draws_named_clusters else None,
-                psu_label=getattr(survey_design, "psu", None) or unit,
+                psu_label=(
+                    survey_design.psu
+                    if survey_design is not None and survey_design.psu is not None
+                    else unit
+                ),
                 cells=[
                     (g, e)
                     for e, shares in cohort_weights.items()
@@ -3080,6 +3084,38 @@ class SunAbraham(BaseEstimator):
             )
 
         rng = np.random.default_rng(self.seed)
+
+        if (
+            use_rao_wu
+            and resolved_survey is not None
+            and resolved_survey.weight_type == "fweight"
+            and resolved_survey.fpc is not None
+        ):
+            # The draws would count the stored units, not the population the
+            # frequency weights expand to, so a census can look partially sampled.
+            warnings.warn(
+                "The survey bootstrap does not support frequency weights "
+                "(weight_type='fweight') together with fpc: its draws would count the "
+                "stored units rather than the units the frequency weights stand for. "
+                "Bootstrap standard errors, p-values and confidence intervals are NaN; "
+                "the estimates are unaffected.",
+                UserWarning,
+                stacklevel=3,
+            )
+            rel_periods = sorted(original_event_study)
+            nan_ci = (np.nan, np.nan)
+            return SABootstrapResults(
+                n_bootstrap=self.n_bootstrap,
+                weight_type="rao_wu",
+                alpha=self.alpha,
+                overall_att_se=np.nan,
+                overall_att_ci=nan_ci,
+                overall_att_p_value=np.nan,
+                event_study_ses={e: np.nan for e in rel_periods},
+                event_study_cis={e: nan_ci for e in rel_periods},
+                event_study_p_values={e: np.nan for e in rel_periods},
+                bootstrap_distribution=np.full(self.n_bootstrap, np.nan),
+            )
 
         if use_rao_wu:
             return self._run_rao_wu_bootstrap(

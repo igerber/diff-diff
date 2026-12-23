@@ -2477,7 +2477,9 @@ where weights ŵ_{g,e} = n_{g,e} / Σ_g n_{g,e} (sample share of cohort g at eve
 - [x] R comparison: ATT matches within machine precision (<1e-11)
 - [x] R comparison: SE matches within 0.3% (well within 1% threshold)
 - [x] R comparison: Event study effects match perfectly (correlation 1.0)
-- [x] Survey design support (Phase 3): weighted within-transform, survey weights in LinearRegression with TSL vcov; bootstrap+survey supported (Phase 6) via Rao-Wu rescaled bootstrap (strata, PSU or FPC) or the pairs bootstrap (weights only). Replicate weights supported via estimator-level refit (see Replicate Weight Variance section); replicate+bootstrap rejected.
+- [x] Survey design support (Phase 3): weighted within-transform, survey weights in LinearRegression with TSL vcov; bootstrap+survey supported (Phase 6) via Rao-Wu rescaled bootstrap (strata, PSU or FPC) or the pairs bootstrap (weights only).
+- **Note:** With `weight_type="fweight"` and an `fpc`, the bootstrap is not run: Rao-Wu counts the stored units, not the units the frequency weights stand for, so a census in the expanded population can look partially sampled. The fit warns and its bootstrap SE, p-value and CI are NaN (the estimates are unaffected).
+- [x] Replicate weights supported via estimator-level refit (see Replicate Weight Variance section); replicate+bootstrap rejected.
 
 - **Note:** `anticipation` is validated at construction (non-negative integer; `bool` rejected) via the shared `utils.validate_anticipation`, and re-checked on the fit path (direct-mutation defense) — see the family-wide adoption note (ledger row [M-144]) in the TripleDifference staggered-mode section.
 ---

@@ -4041,3 +4041,28 @@ class TestFPCSinglePSUSupport:
         res, texts = _cluster_fit(pd.concat([data, second]), survey, **est)
         assert np.isfinite(res.se) and res.se > 0
         assert not any(t.startswith("Without one of the") for t in texts)
+
+
+@pytest.mark.parametrize("own_psu", [False, True])
+def test_frequency_weights_with_an_fpc_withhold_bootstrap_inference(own_psu):
+    """Stored units understate a frequency-expanded population (a census here)."""
+    from diff_diff.survey import SurveyDesign
+
+    rows = []
+    changes = {0: 2.0, 1: 4.0, 2: 0.0, 3: 2.0}
+    for u in range(15):
+        g = 2 if u in (0, 1) else 0
+        w = 16 if u < 4 else 0
+        rows += [
+            dict(unit=u, t=1, g=g, y=0.0, w=w),
+            dict(unit=u, t=2, g=g, y=changes.get(u, 0.5 * u), w=w),
+        ]
+    data = pd.DataFrame(rows).assign(N=64.0, psu=lambda d: d["unit"])
+    survey = SurveyDesign(
+        weights="w", weight_type="fweight", fpc="N", psu="psu" if own_psu else None
+    )
+    res, texts = _cluster_fit(data, survey, n_bootstrap=60, seed=1)
+    assert res.att == pytest.approx(2.0)
+    _all_nan(res)
+    assert sum("does not support frequency weights" in t for t in texts) == 1
+    assert not any("failed" in t for t in texts)
