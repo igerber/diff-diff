@@ -653,12 +653,13 @@ def _nan_gt_entry(
 def _rc_covariate_matrix(frame: pd.DataFrame) -> np.ndarray:
     """Covariates of the repeated-cross-section route as ``float64``, NaN if missing.
 
-    Nullable columns (``Float64``, ``Int64``) and ``object`` columns that hold
-    only real numbers and missing values (``pd.NA``, ``None``) would otherwise
-    give an ``object`` matrix that the cell code cannot read. Any other
-    matrix (datetime, timedelta, other ``object`` values) is returned as it is,
-    as before this conversion existed: a cast would turn ``NaT`` into a finite
-    number.
+    A bool, integer or float matrix is cast. An ``object`` matrix (nullable
+    ``Float64`` / ``Int64`` columns, or ``object`` columns) is converted only
+    when every non-missing value is a real number and not a boxed
+    ``np.timedelta64``; missing values (``pd.NA``, ``None``, ``NaN``) become NaN.
+    Anything else (datetime or timedelta columns, other ``object`` values) is
+    returned as it is, as before this conversion existed: a cast would turn
+    ``NaT`` into a finite number.
     """
     values = frame.to_numpy()
     if values.dtype.kind in "biuf":
@@ -666,7 +667,9 @@ def _rc_covariate_matrix(frame: pd.DataFrame) -> np.ndarray:
     if values.dtype != object:
         return values
     missing = np.asarray(pd.isna(values), dtype=bool)
-    if not all(isinstance(v, numbers.Real) for v in values[~missing]):
+    if not all(
+        isinstance(v, numbers.Real) and not isinstance(v, np.timedelta64) for v in values[~missing]
+    ):
         return values
     return np.where(missing, np.nan, values).astype(np.float64)
 

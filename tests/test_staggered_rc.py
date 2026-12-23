@@ -1385,7 +1385,7 @@ def test_rc_nullable_covariate_matches_float64(method):
     np.testing.assert_allclose([res.att, res.se], [ref.att, ref.se], rtol=1e-12)
 
 
-@pytest.mark.parametrize("kind", ["datetime", "timedelta"])
+@pytest.mark.parametrize("kind", ["datetime", "timedelta", "object_timedelta"])
 def test_rc_datetime_covariate_with_nat_is_not_cast(kind):
     # Only real-number covariates convert to float64: a cast would read NaT as a
     # finite number and return a large finite ATT. This fixture keeps the
@@ -1403,6 +1403,8 @@ def test_rc_datetime_covariate_with_nat_is_not_cast(kind):
     days = pd.to_timedelta(rng.integers(0, 365, n), unit="D")
     d["x"] = pd.Timestamp("2020-01-01") + days if kind == "datetime" else days
     d.loc[(d["first_treat"] == 3) & (d["time"] == 3), "x"] = pd.NaT
+    if kind == "object_timedelta":
+        d["x"] = pd.Series(list(d["x"].to_numpy()), dtype=object)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         with pytest.raises(TypeError):
@@ -1415,7 +1417,8 @@ def _reg_did_rc_oracle(y, post, d, x):
     """DRDID::reg_did_rc (unit weights), written out from the R source.
 
     Returns the ATT and the SE in the library's convention,
-    sqrt(sum(psi^2)) / n, where R reports sd(psi) / sqrt(n).
+    sqrt(sum(psi^2)) / n, which equals sd(psi) * sqrt(n - 1) / n since the
+    scores sum to zero.
     """
     n = len(y)
     X = np.column_stack([np.ones(n), x])
