@@ -2383,8 +2383,14 @@ where weights ŵ_{g,e} = n_{g,e} / Σ_g n_{g,e} (sample share of cohort g at eve
   `lonely_psu="remove"` or `"certainty"`) withholds nothing, as with an explicit `psu=`.
   With an FPC below the population, every PSU keeps a positive weight in every draw, so each
   resampled cluster that an estimate rests on is left out once.
-  Other fits with an explicit `psu=` and the bootstrap over units are not checked, also
-  when `cluster` names the unit column (`TODO.md`). With `cluster` set to the cohort column, `0` and `inf` are one cluster:
+  A Rao-Wu fit with an FPC and no named cluster runs the same check over the PSUs the design
+  resolves (an explicit `psu=`, the units, or `cluster` set to the unit column), since its
+  draws keep a PSU that alone supplies one side of an estimate in every draw. Without
+  covariates only a PSU that alone supplies the treated or the comparison side of some
+  (cohort, event time) gets the leave-out refit; with covariates every resampled PSU does,
+  as losing one can also cost rank.
+  Other fits with an explicit `psu=` and the bootstrap over units (no FPC) are not checked,
+  also when `cluster` names the unit column (`TODO.md`). With `cluster` set to the cohort column, `0` and `inf` are one cluster:
   both mean never treated.
   Simulated with no effect, 5 units per cluster, shocks shared by cluster and period, and
   99 draws, the bootstrap SE equals the analytical clustered SE on average (0.235 and

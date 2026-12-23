@@ -3947,3 +3947,41 @@ def test_replicate_weights_leave_a_cohort_column_named_like_the_temporary_column
         )
     assert np.isfinite(plain.se)
     np.testing.assert_allclose(_inference(renamed), _inference(plain), rtol=1e-12)
+
+
+class TestFPCSinglePSUSupport:
+    """With an FPC every PSU is in every draw; an estimate resting on one PSU is withheld."""
+
+    @staticmethod
+    def _panel(n_treated):
+        # Two periods, one unit per PSU: treated changes alternate +3 / -3
+        changes = [3.0 if i % 2 == 0 else -3.0 for i in range(n_treated)]
+        changes += list(np.linspace(-0.35, 0.35, 8))
+        rows = []
+        for u, c in enumerate(changes):
+            g = 2 if u < n_treated else 0
+            x = (0.1 * u, 0.3 * u + 0.2 * (u % 3))
+            rows += [dict(unit=u, t=1, g=g, y=0.0, x=x[0]), dict(unit=u, t=2, g=g, y=c, x=x[1])]
+        return pd.DataFrame(rows).assign(w=1.0, N=float(len(changes) + 1), psu=lambda d: d["unit"])
+
+    @pytest.mark.parametrize("route", ["explicit_psu", "implicit_unit", "cluster_unit"])
+    @pytest.mark.parametrize("covariate", [False, True])
+    def test_one_treated_psu_withholds_and_two_keep_inference(self, route, covariate):
+        from diff_diff.survey import SurveyDesign
+
+        def fit(n_treated):
+            data = self._panel(n_treated)
+            survey = SurveyDesign(
+                weights="w", fpc="N", psu="psu" if route == "explicit_psu" else None
+            )
+            est = dict(n_bootstrap=60, seed=1)
+            if route == "cluster_unit":
+                est["cluster"] = "unit"
+            return _cluster_fit(data, survey, covariates=["x"] if covariate else None, **est)
+
+        res, texts = fit(1)
+        _all_nan(res)
+        assert any(t.startswith("Without one of the") for t in texts)
+        res, texts = fit(2)
+        assert np.isfinite(res.se) and res.se > 0
+        assert not any(t.startswith("Without one of the") for t in texts)
