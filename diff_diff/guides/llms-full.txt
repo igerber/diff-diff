@@ -3612,8 +3612,11 @@ text = ledger.to_json()        # a string
 FitLedger.from_json(text).verify()   # None when the hash chain is intact
 ```
 
-Project ledger: when the user has turned it on, every process in the project that
-imports diff-diff records its fits; each prints one line on stderr saying so.
+Project ledger: when the user has turned it on, the processes in the project that
+import diff-diff record their fits; each that records prints one line on stderr
+saying so, by its first fit at the latest. A process started with
+`DIFF_DIFF_LEDGER=off`, or one that imported diff-diff while recording was off
+(until it restarts or turns recording on itself), does not record.
 
 ```python
 FitLedger.project_on()              # once, in the project folder; the user's decision

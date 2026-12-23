@@ -31,16 +31,20 @@ assumptions, running sensitivity analysis, and checking robustness.
 After estimation, call `practitioner_next_steps(results)` for context-aware
 guidance on remaining steps.
 
-If the user turned the project ledger on, each process prints one line on
-stderr, `diff-diff: recording fits in <folder> ...`, and the fits it makes
-through diff-diff are recorded in local files (the FitLedger API page lists what
-is not recorded). Turning it on or off is the user's decision, not yours. Set
-`DIFF_DIFF_LEDGER_LABEL` for every process of the analysis, your own included: a
-name unique to this analysis, a slash, and the agent (`wage-2026-12-22/explorer`).
-Each record file takes the label when it opens: set it before the process
-starts, keep it fixed through the analysis, and start a new process for each
-analysis. When it is off, open `with FitLedger() as ledger:` around the whole analysis. Step 8 uses the
-record.
+If the user turned the project ledger on, a process that records prints one
+line on stderr, `diff-diff: recording fits in <folder> ...`, by its first fit at
+the latest, and the fits it makes through diff-diff are recorded in local files
+(the FitLedger API page lists what is not recorded). A project that is on does
+not mean your process records: one started with `DIFF_DIFF_LEDGER=off`, or one
+that imported diff-diff while recording was off (until it restarts or turns
+recording on itself), does not. Turning it on
+or off is the user's decision, not yours. Set `DIFF_DIFF_LEDGER_LABEL` for every
+process of the analysis, your own included: a name unique to this analysis, a
+slash, and the agent (`wage-2026-12-22/explorer`). Each record file takes the
+label when it opens: set it before the process starts, keep it fixed through
+the analysis, and start a new process for each analysis. Unless you know your
+process records, open `with FitLedger() as ledger:` around the whole analysis;
+in a process that records, its fits are in both. Step 8 uses the record.
 
 ---
 
@@ -602,7 +606,9 @@ row measures. Report all the ones you ran; do not pick one by its results.
 The report lists every specification this analysis fitted, not only the one it
 presents. A `with FitLedger() as ledger:` block holds only this analysis: use all
 its entries. A project ledger also holds earlier work, so select this analysis's
-fits by `label`, `script` or `recorded_at`:
+fits by `label`, `script` or `recorded_at`. A process of the analysis that did
+not record to the project has its fits only in its own `with` block: report
+those too, and each fit once.
 ```python
 from diff_diff import FitLedger
 

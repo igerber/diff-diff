@@ -417,10 +417,27 @@ class TestShow:
         done = ledger("ledger", "show", cwd=folder, code=1)
         assert "The records do not verify" in done.stderr
 
-    @pytest.mark.parametrize("edited", [False, True])
-    def test_closed_stdout(self, folder, edited):
+    @pytest.mark.parametrize("unbuffered", [False, True])
+    @pytest.mark.parametrize(
+        "args, code, recording",
+        [
+            (("on",), 0, True),
+            (("off",), 0, False),
+            (("status",), 0, True),
+            (("show",), 0, True),
+            (("show", "edited"), 1, True),
+            (("show", "--help"), 0, True),
+        ],
+    )
+    def test_closed_stdout(self, folder, args, code, recording, unbuffered):
+        # Whether the pipe error comes at a write (``-u``) or at the last flush,
+        # the command finishes and keeps the exit code of what it did: ``on`` and
+        # ``off`` report the setting they saved.
         ledger("ledger", "on", cwd=folder)
         run_script(folder)
+        if args == ("on",):
+            ledger("ledger", "off", cwd=folder)  # so that ``on`` has a setting to save
+        edited = "edited" in args
         if edited:
             (path,) = records(folder)
 
@@ -428,7 +445,9 @@ class TestShow:
                 lines[1]["result"]["att"] = 99.0
 
             rewrite(path, edit)
-        command = [sys.executable, "-m", "diff_diff", "ledger", "show"]
+            args = ("show",)
+        flags = ["-u"] if unbuffered else []
+        command = [sys.executable, *flags, "-m", "diff_diff", "ledger", *args]
         reader = subprocess.Popen(
             command,
             cwd=str(folder),
@@ -439,9 +458,37 @@ class TestShow:
         assert reader.stdout is not None and reader.stderr is not None
         reader.stdout.close()  # before the command writes: its first write finds no reader
         err = reader.stderr.read().decode()
-        assert reader.wait(timeout=300) == (1 if edited else 0)
-        assert "Traceback" not in err
+        assert reader.wait(timeout=300) == code, err
+        assert "Traceback" not in err and "Exception ignored" not in err
         assert ("The records do not verify" in err) is edited
+        project = _ledger_files.find(str(folder))
+        assert project is not None
+        assert _ledger_files.read_setting(project).recording is recording
+
+    @pytest.mark.skipif(os.name == "nt", reason="closes descriptor 1 in the child")
+    @pytest.mark.parametrize("args, code", [(("--help",), 0), (("bogus",), 2)])
+    def test_without_stdout(self, folder, args, code):
+        # Started with stdout closed (``1>&-``), Python has no sys.stdout: the
+        # parser's exit codes stay.
+        done = subprocess.run(
+            [sys.executable, "-m", "diff_diff", "ledger", *args],
+            cwd=str(folder),
+            env=environment(),
+            stderr=subprocess.PIPE,
+            preexec_fn=lambda: os.close(1),
+            timeout=300,
+        )
+        err = done.stderr.decode()
+        assert done.returncode == code, err
+        assert "Traceback" not in err
+
+    def test_each_run_starts_with_its_own_stdout(self, monkeypatch, capsys):
+        import diff_diff.__main__ as cli
+
+        monkeypatch.setattr(cli, "_stdout_gone", True)  # as a run with a closed stdout leaves it
+        with pytest.raises(SystemExit):
+            cli.main(["ledger", "status", "--help"])
+        assert "usage:" in capsys.readouterr().out
 
     def test_reader_gone_on_windows(self, monkeypatch):
         # Windows reports a write to a pipe whose reader closed as EINVAL.
