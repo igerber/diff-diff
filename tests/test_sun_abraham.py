@@ -3985,3 +3985,59 @@ class TestFPCSinglePSUSupport:
         res, texts = fit(2)
         assert np.isfinite(res.se) and res.se > 0
         assert not any(t.startswith("Without one of the") for t in texts)
+
+    @staticmethod
+    def _fit(data, route, **est):
+        from diff_diff.survey import SurveyDesign
+
+        survey = SurveyDesign(weights="w", fpc="N", psu="psu" if route == "explicit_psu" else None)
+        if route == "cluster_unit":
+            est["cluster"] = "unit"
+        return _cluster_fit(data, survey, n_bootstrap=60, seed=1, **est)
+
+    @pytest.mark.parametrize("route", ["explicit_psu", "implicit_unit", "cluster_unit"])
+    def test_one_comparison_psu_linking_the_periods_withholds(self, route):
+        """Unbalanced: only one comparison PSU spans the reference and event periods."""
+        spans = [(2, 3), (2, 3), (2, 3)] + [(3, 4)] * 3 + [(1, 2)] * 3
+        cohort = [3, 3, 0, 0, 0, 0, 0, 0, 0]
+        rows = []
+        for u, (ts, g) in enumerate(zip(spans, cohort)):
+            for t in ts:
+                rows.append(dict(unit=u, t=t, g=g, y=0.1 * u + 0.2 * t + 3.0 * (g and t >= g)))
+        data = pd.DataFrame(rows).assign(w=1.0, N=10.0, psu=lambda d: d["unit"])
+        res, texts = self._fit(data, route)
+        assert np.isfinite(res.att)
+        _all_nan(res)
+        assert any(t.startswith("Without one of the") for t in texts)
+
+    @pytest.mark.parametrize("route", ["explicit_psu", "implicit_unit"])
+    def test_zero_weight_comparison_psus_do_not_count(self, route):
+        data = self._panel(2)
+        controls = data["g"] == 0
+        # Keep one comparison unit; the others get weight zero
+        first = data.loc[controls, "unit"].min()
+        data.loc[controls & (data["unit"] != first), "w"] = 0.0
+        res, texts = self._fit(data, route)
+        _all_nan(res)
+        assert any(t.startswith("Without one of the") for t in texts)
+
+    def test_not_yet_treated_with_one_never_treated_psu_withholds(self):
+        """Later cohorts get their own interactions, so they do not stand in for controls."""
+        from diff_diff.survey import SurveyDesign
+
+        spec = [(2, 3.0), (2, -3.0), (0, 0.1), (4, 0.0), (4, 0.2)]
+        rows = []
+        for u, (g, eff) in enumerate(spec):
+            for t in range(1, 5):
+                y = 0.1 * u + 0.2 * t + (eff if g and t >= g else 0.0) + 0.01 * t * u
+                rows.append(dict(unit=u, t=t, g=g, y=y))
+        data = pd.DataFrame(rows).assign(w=1.0, N=8.0)
+        survey = SurveyDesign(weights="w", fpc="N")
+        est = dict(control_group="not_yet_treated", n_bootstrap=60, seed=1)
+        res, texts = _cluster_fit(data, survey, **est)
+        _all_nan(res)
+        assert any(t.startswith("Without one of the") for t in texts)
+        second = data[data["unit"] == 2].assign(unit=9, y=lambda d: d["y"] + 0.05)
+        res, texts = _cluster_fit(pd.concat([data, second]), survey, **est)
+        assert np.isfinite(res.se) and res.se > 0
+        assert not any(t.startswith("Without one of the") for t in texts)

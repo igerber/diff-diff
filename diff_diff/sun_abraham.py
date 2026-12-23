@@ -2946,42 +2946,6 @@ class SunAbraham(BaseEstimator):
             ),
         )
 
-    def _sole_support_psus(
-        self,
-        df: pd.DataFrame,
-        unit: str,
-        time: str,
-        first_treat: str,
-        cells: Sequence[Tuple[Any, int]],
-        psu_codes: np.ndarray,
-        unit_order: Dict[Any, int],
-    ) -> Set[int]:
-        """PSUs that alone supply the treated or the comparison side of a cell.
-
-        A unit counts toward a side of cell (g, e) when it has a row at period
-        ``g + e`` and at least one other row; comparison units are the never
-        treated (and, with ``control_group="not_yet_treated"``, units first
-        treated after ``g + e``). Counting fewer units than the regression uses
-        only adds candidates, which the leave-one-out refit then settles.
-        """
-        rows = df[[unit, time, first_treat, "_never_treated"]]
-        n_rows = rows.groupby(unit)[time].transform("size").to_numpy()
-        psu_of_row = psu_codes[np.array([unit_order[u] for u in rows[unit].to_numpy()])]
-        t_arr = rows[time].to_numpy()
-        g_arr = rows[first_treat].to_numpy(dtype=float)
-        never = rows["_never_treated"].to_numpy(dtype=bool)
-        sole: Set[int] = set()
-        for g, e in cells:
-            at_t = (t_arr == g + e) & (n_rows > 1)
-            comparison = never.copy()
-            if self.control_group == "not_yet_treated":
-                comparison |= g_arr > g + e
-            for side in (at_t & (g_arr == g), at_t & comparison):
-                psus = np.unique(psu_of_row[side])
-                if psus.size == 1:
-                    sole.add(int(psus[0]))
-        return sole
-
     def _summarize_draws(
         self,
         estimates: List[_Draw],
@@ -2993,7 +2957,6 @@ class SunAbraham(BaseEstimator):
         original_overall_att: float,
         weight_type: str,
         named_cluster: Optional[str],
-        candidates: Optional[Set[int]] = None,
     ) -> SABootstrapResults:
         """Bootstrap inference from the draws.
 
@@ -3001,8 +2964,7 @@ class SunAbraham(BaseEstimator):
         leave out (not a fully enumerated PSU), and ``cells`` are the (cohort, event
         time) pairs behind the estimates. With ``named_cluster``, an estimate that cannot
         be computed without one of the clusters gets NaN inference: the draws do not
-        show how that side of the comparison varies between clusters. ``candidates``,
-        when given, limits the leave-one-out refits to those blocks.
+        show how that side of the comparison varies between clusters.
         """
         without: Dict[int, _Draw] = {}
         always_with: Dict[Tuple[Any, int], Set[int]] = {}
@@ -3017,8 +2979,6 @@ class SunAbraham(BaseEstimator):
                         in_all = drawn.all(axis=0, where=has_cell[:, None]) & resampled
                         always_with[cell] = set(np.flatnonzero(in_all).tolist())
                     needed |= always_with[cell]
-            if candidates is not None:
-                needed &= candidates
             # With few draws that happens by chance as well, so refit without it
             for k in sorted(needed):
                 if k not in without:
@@ -3310,18 +3270,11 @@ class SunAbraham(BaseEstimator):
         n_blocks = int(psu_codes.max()) + 1
 
         # With an FPC and no named cluster, check the resolved PSUs themselves
+        # (Every partially sampled PSU is then in every draw, so each one an
+        # estimate needs is refit once without it, as for named clusters.)
         check_label = named_cluster
-        candidates: Optional[Set[int]] = None
         if named_cluster is None and fpc_unit is not None and cells:
             check_label = psu_label or unit
-            if not covariates:
-                # Without covariates, losing a PSU can only remove an estimate by
-                # removing all of one side of it, so only a PSU that alone
-                # supplies a side needs the refit. (Covariates can lose rank
-                # without that, so then every resampled PSU is refit.)
-                candidates = self._sole_support_psus(
-                    df, unit, time, first_treat, cells, psu_codes, unit_order
-                )
 
         def estimate(unit_boot_weights: np.ndarray) -> _Draw:
             # Expand unit-level weights to observation level
@@ -3378,7 +3331,6 @@ class SunAbraham(BaseEstimator):
             original_overall_att,
             "rao_wu",
             check_label,
-            candidates=candidates,
         )
 
     # get_params/set_params come from BaseEstimator.

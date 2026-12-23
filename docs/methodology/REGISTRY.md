@@ -2385,10 +2385,9 @@ where weights ŵ_{g,e} = n_{g,e} / Σ_g n_{g,e} (sample share of cohort g at eve
   resampled cluster that an estimate rests on is left out once.
   A Rao-Wu fit with an FPC and no named cluster runs the same check over the PSUs the design
   resolves (an explicit `psu=`, the units, or `cluster` set to the unit column), since its
-  draws keep a PSU that alone supplies one side of an estimate in every draw. Without
-  covariates only a PSU that alone supplies the treated or the comparison side of some
-  (cohort, event time) gets the leave-out refit; with covariates every resampled PSU does,
-  as losing one can also cost rank.
+  draws keep a PSU that alone supplies one side of an estimate in every draw. Every
+  resampled PSU an estimate needs then gets one leave-out refit, so such fits cost up to one
+  extra regression per PSU.
   Other fits with an explicit `psu=` and the bootstrap over units (no FPC) are not checked,
   also when `cluster` names the unit column (`TODO.md`). With `cluster` set to the cohort column, `0` and `inf` are one cluster:
   both mean never treated.
