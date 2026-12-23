@@ -271,6 +271,12 @@ jobs:
         # Keep in sync with pyproject.toml [project.dependencies] and [project.optional-dependencies.dev]
         run: pip install pytest pytest-xdist numpy pandas scipy scikit-learn
 
+      - name: Install pyarrow (one job)
+        # The Arrow dtype tests of the input contract (TestArrowDtypes in
+        # tests/test_input_contract.py) skip without pyarrow; one job runs them.
+        if: matrix.os == 'ubuntu-24.04' && matrix.python-version == '3.13'
+        run: pip install pyarrow
+
       - name: Install OpenBLAS (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libopenblas-dev
