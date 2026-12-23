@@ -308,8 +308,10 @@ Restrictions
   example, no comparison unit is observed there), its reference cell is left
   out with a warning; a fit with no estimable cell at all still raises.
   ``n_obs`` counts rows
-  with an observed outcome. Survey-design fits keep those units for now and
-  say so in their warning.
+  with an observed outcome. With a survey design, units (rows) with no
+  observed outcome stay in the design with zero weight, outside the
+  estimation domain: estimates, cohort masses and counts follow the observed
+  units, while their strata and PSUs stay in the variance.
 - **Degenerate cells skip loudly** — a cell that cannot be cross-fitted
   (fewer members than folds, a singleton treated/control stratum, or a
   fold-time learner ``ValueError``) is recorded as a NaN cell with a

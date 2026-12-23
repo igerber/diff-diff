@@ -1353,3 +1353,33 @@ class TestSamplingUnitLeverage:
         w = np.r_[np.ones(100), np.zeros(50)]
         assert self._lev(x[:, None], weights=w, psu=c) == pytest.approx(1.0)
         assert self._lev(x[:, None], weights=np.ones(150), psu=c) < 1 - 1e-6
+
+
+@pytest.mark.parametrize("method", ["reg", "ipw", "dr"])
+def test_rc_nullable_covariate_matches_float64(method):
+    # A nullable Float64 covariate used to give an object matrix and a
+    # TypeError on the repeated-cross-section route.
+    rng = np.random.default_rng(0)
+    n = 600
+    d = pd.DataFrame(
+        dict(
+            unit=np.arange(n),
+            time=rng.integers(1, 4, n),
+            first_treat=rng.choice([0, 2, 3], n),
+            x1=rng.standard_normal(n),
+            x2=rng.standard_normal(n),
+        )
+    )
+    d["y"] = d["x1"] + 0.3 * (d["time"] >= d["first_treat"]) * (d["first_treat"] > 0)
+    d["y"] += rng.standard_normal(n)
+    kw = dict(outcome="y", unit="unit", time="time", first_treat="first_treat")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        ref = CallawaySantAnna(panel=False, estimation_method=method).fit(
+            d, covariates=["x1", "x2"], **kw
+        )
+        res = CallawaySantAnna(panel=False, estimation_method=method).fit(
+            d.assign(x1=d["x1"].astype("Float64")), covariates=["x1", "x2"], **kw
+        )
+    assert np.isfinite(ref.att)
+    np.testing.assert_allclose([res.att, res.se], [ref.att, ref.se], rtol=1e-12)

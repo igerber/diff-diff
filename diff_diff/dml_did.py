@@ -666,12 +666,26 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
                 )
             periods = sorted(df[time].unique())
             keep = None
+            # IC-03: without a survey design, rows with no observed outcome leave;
+            # with one they stay with zero weight (fit()), and the availability
+            # check reads only the observed rows. That mask stays local: it is
+            # not returned as ``keep``, so no row leaves the survey frame.
+            control_df = df
+            unobserved = False
             if not has_survey_design:
                 keep = _input_boundary.observed_rows(df, owner=type(self).__name__, outcome=outcome)
                 if keep is not None:
                     df = df[keep]
+                    control_df = df
+            else:
+                observed = _input_boundary.observed_rows(
+                    df, owner=type(self).__name__, outcome=outcome
+                )
+                if observed is not None:
+                    control_df = df[observed]
+                    unobserved = True
             self._check_control_group_availability(
-                df, unit, first_treat, dropped_units=keep is not None
+                control_df, unit, first_treat, dropped_units=keep is not None or unobserved
             )
             # Emit only AFTER the declared-RCS structure has fully
             # validated — a failing call raises without the misleading
@@ -712,14 +726,26 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
 
         periods = sorted(df[time].unique())
         keep = None
+        control_df = df
+        unobserved = False
         if not has_survey_design:
             keep = _input_boundary.observed_rows(
                 df, owner=type(self).__name__, outcome=outcome, unit=unit
             )
             if keep is not None:
                 df = _input_boundary.take_rows(df, keep, unit)
+                control_df = df
+        else:
+            # Survey design: units with no observed outcome stay with zero
+            # weight; the availability check reads the observed units only.
+            observed = _input_boundary.observed_rows(
+                df, owner=type(self).__name__, outcome=outcome, unit=unit
+            )
+            if observed is not None:
+                control_df = _input_boundary.take_rows(df, observed, unit)
+                unobserved = True
         self._check_control_group_availability(
-            df, unit, first_treat, dropped_units=keep is not None
+            control_df, unit, first_treat, dropped_units=keep is not None or unobserved
         )
 
         return df, covariates, w_names, keep, periods
@@ -1091,8 +1117,13 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
         treated_valid = treated_mask & valid
         control_valid = control_mask & valid
         if dropped_units_out is not None:
+            # A zero-weight unit (outside the survey domain: IC-03 unobserved
+            # units, or a subpopulation exclusion) is not a unit the cell would
+            # otherwise have joined, so it is not counted as excluded.
+            _sw = precomputed.get("survey_weights")
+            _in_domain = np.asarray(_sw) > 0 if _sw is not None else True
             dropped_units_out.update(
-                np.flatnonzero((treated_mask | control_mask) & ~valid).tolist()
+                np.flatnonzero((treated_mask | control_mask) & ~valid & _in_domain).tolist()
             )
         n_treated = int(np.sum(treated_valid))
         n_control = int(np.sum(control_valid))
@@ -2124,8 +2155,13 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
         control_t = control_mask & at_t & valid
         control_b = control_mask & at_base & valid
         if dropped_units_out is not None:
+            # Zero-weight rows are outside the survey domain, not excluded rows.
+            _sw = precomputed.get("survey_weights")
+            _in_domain = np.asarray(_sw) > 0 if _sw is not None else True
             dropped_units_out.update(
-                np.flatnonzero((treated_mask | control_mask) & (at_t | at_base) & ~valid).tolist()
+                np.flatnonzero(
+                    (treated_mask | control_mask) & (at_t | at_base) & ~valid & _in_domain
+                ).tolist()
             )
         n_treated = int(np.sum(treated_t | treated_b))
         n_control = int(np.sum(control_t | control_b))
@@ -2581,11 +2617,11 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
                 if survey_design is not None:
                     _route = (
                         "each (group, time) cell leaves out the units (rows, with "
-                        "panel=False) whose outcome it needs and is missing. With a "
-                        "survey design, units (rows, with panel=False) with no observed "
-                        "outcome still count in the cohort masses and the unit counts, "
-                        "so the aggregated estimates and standard errors may be wrong "
-                        "(a known limitation)"
+                        "panel=False) whose outcome it needs and is missing, and with a "
+                        "survey design units (rows) with no observed outcome stay in the "
+                        "design with zero weight, outside the estimation domain: cohort "
+                        "masses and counts follow the observed units, while their strata "
+                        "and PSUs stay in the variance"
                     )
                 elif self.panel:
                     _route = (
@@ -2601,6 +2637,39 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
                     "See docs/input-contract.md, IC-03.",
                     UserWarning,
                     stacklevel=2,
+                )
+
+        # IC-03 under a survey design: units (rows, with panel=False) with no
+        # observed outcome stay in the design with zero weight, outside the
+        # estimation domain, so their strata and PSUs stay in the variance
+        # (dropping them could delete a PSU). Covariates are materialized first,
+        # so that every requested name is reserved and a one-shot iterable is
+        # not consumed here.
+        if survey_design is not None:
+            if covariates is not None and not isinstance(covariates, (str, bytes)):
+                covariates = list(covariates)
+            _obs_keep = _input_boundary.observed_rows(
+                data,
+                owner=type(self).__name__,
+                outcome=outcome,
+                unit=unit if self.panel else None,
+            )
+            if _obs_keep is not None:
+                from diff_diff.survey import _zero_weight_rows
+
+                survey_design, data = _zero_weight_rows(
+                    survey_design,
+                    data,
+                    _obs_keep,
+                    reserved=[
+                        outcome,
+                        unit,
+                        time,
+                        first_treat,
+                        user_cluster,
+                        *(covariates if isinstance(covariates, list) else ()),
+                    ],
+                    unit=unit if self.panel else None,
                 )
 
         df, covariates, w_names, _keep, _periods = self._validate_and_prepare(
@@ -3102,8 +3171,14 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
                             )
                             group_time_effects[gt_key]["t_stat"] = t_val
 
-        n_treated_units = int(np.sum(unit_cohorts > 0))
-        n_control_units = int(np.sum(unit_cohorts == 0))
+        # Counts follow the units (rows) with an observed outcome (IC-03): with a
+        # survey design the others stay in the design with zero weight.
+        if self.panel:
+            _observed_unit = np.isfinite(precomputed["outcome_matrix"]).any(axis=1)
+        else:
+            _observed_unit = np.isfinite(np.asarray(precomputed["obs_outcome"], dtype=np.float64))
+        n_treated_units = int(np.sum((unit_cohorts > 0) & _observed_unit))
+        n_control_units = int(np.sum((unit_cohorts == 0) & _observed_unit))
 
         # Survey/cluster results provenance (CS conventions): cluster_name
         # follows PSU precedence (declared design PSU column > cluster=);
