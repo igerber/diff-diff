@@ -1,3 +1,6 @@
+## Linked issue
+- Fixes # (or Part of #, or N/A):
+
 ## Methodology references (required if estimator / math changes)
 - Method name(s):
 - Paper / source link(s):

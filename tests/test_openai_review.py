@@ -2826,6 +2826,10 @@ class TestRustTestWorkflowPathFilter:
         ".claude/scripts/pr_review_watch.py",
         # The list of backlog issues (test_backlog.py).
         ".claude/scripts/backlog.py",
+        # Contributor PRs and claims (test_contrib_pr.py, test_claim_workflow.py).
+        ".claude/scripts/contrib_pr.py",
+        ".claude/commands/contrib-pr.md",
+        ".github/workflows/claim-issue.yml",
         ".claude/commands/address-ci-review.md",
         ".claude/commands/pre-merge-check.md",
         ".claude/commands/push-pr-update.md",
@@ -2941,6 +2945,29 @@ def _block_scalar(text, key):
     """The dedented text of the one `key: |` block in ``text``."""
     (match,) = re.finditer(rf"^( *){re.escape(key)}: \|\n((?:\1 +.*\n|\s*\n)+)", text, re.MULTILINE)
     return textwrap.dedent(match.group(2))
+
+
+def test_ai_review_job_does_not_import_from_the_pr_checkout():
+    """The job runs inline Python inside the PR's tree with a token that can write to PRs."""
+    path = _SCRIPT_PATH.parent.parent.parent / ".github" / "workflows" / "ai_pr_review.yml"
+    if not path.exists():
+        pytest.skip("ai_pr_review.yml not found")
+    head = (
+        path.read_text(encoding="utf-8").split("\n  review:\n", 1)[1].split("\n    steps:\n", 1)[0]
+    )
+    assert re.search(r"^    env:\n(?:      .*\n)*      PYTHONSAFEPATH: '1'$", head, re.MULTILINE)
+
+
+def test_ai_review_job_keeps_its_token_out_of_the_checkout():
+    """The reviewer can read the checkout, and its answer is posted publicly."""
+    path = _SCRIPT_PATH.parent.parent.parent / ".github" / "workflows" / "ai_pr_review.yml"
+    if not path.exists():
+        pytest.skip("ai_pr_review.yml not found")
+    steps = re.split(r"^      - ", path.read_text(encoding="utf-8"), flags=re.MULTILINE)
+    checkouts = [step for step in steps if step.startswith("uses: actions/checkout@")]
+    assert len(checkouts) == 2
+    for step in checkouts:
+        assert re.search(r"^          persist-credentials: false$", step, re.MULTILINE)
 
 
 class TestCiWorkflowLabelEventGuard:

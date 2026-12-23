@@ -1,0 +1,163 @@
+name: Claim an issue
+
+# A contributor comments `/claim` on a backlog issue and is assigned to it; `/unclaim` gives it back.
+# The rules are in CONTRIBUTING.md, "Contributing a fix".
+#
+# Anyone can start this workflow, so it can do very little: it never checks out code, uses no secret,
+# and its token can only edit issues and read pull requests. The comment is compared with two fixed
+# words and is not used for anything else. Keep event data out of the script text: no expression in
+# double braces there, only `context.payload`.
+# Tests: tests/test_claim_workflow.py runs the script against a fake GitHub.
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  issues: write
+  pull-requests: read
+
+jobs:
+  claim:
+    if: >-
+      github.event.issue.pull_request == null &&
+      github.event.comment.user.type != 'Bot' &&
+      (startsWith(github.event.comment.body, '/claim') ||
+      startsWith(github.event.comment.body, '/unclaim'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    # All claims take turns: two people on one issue, and one person on two issues. `queue: max`
+    # keeps every waiting claim; by default a newer one would replace it, and nobody would answer it.
+    concurrency:
+      group: claim-issue
+      cancel-in-progress: false
+      queue: max
+    steps:
+      - name: Assign or release
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const issue_number = context.payload.issue.number;
+            const login = context.payload.comment.user.login;
+            const command = context.payload.comment.body.split('\n')[0].trimEnd();
+            if (command !== '/claim' && command !== '/unclaim') {
+              core.info('Not a command.');
+              return;
+            }
+
+            const guide = `https://github.com/${owner}/${repo}/blob/main/CONTRIBUTING.md#contributing-a-fix`;
+            const same = (a, b) => (a || '').toLowerCase() === (b || '').toLowerCase();
+            const reply = (text) =>
+              github.rest.issues.createComment({ owner, repo, issue_number, body: `@${login} ${text}` });
+
+            if (command === '/unclaim') {
+              const { data } = await github.rest.issues.get({ owner, repo, issue_number });
+              if (!data.assignees.some((person) => same(person.login, login))) {
+                await reply('this issue is not assigned to you, so there is nothing to release.');
+                return;
+              }
+              await github.rest.issues.removeAssignees({ owner, repo, issue_number, assignees: [login] });
+              await reply('done, you are no longer assigned. Thanks for letting us know.');
+              return;
+            }
+
+            // The open PRs that mean "someone is on it": the same rule as `prs_on_it` in
+            // .claude/scripts/backlog.py. tests/_on_it_cases.py holds the cases for both.
+            const partOf = new RegExp(`\\bpart of (${owner}/${repo})?#${issue_number}\\b`, 'i');
+            const prsOnIt = (issue) => {
+              const closing = issue.closing.nodes.filter((pr) => pr.state === 'OPEN');
+              const mentioning = issue.mentions.nodes
+                .map((event) => event.source || {})
+                .filter((pr) => pr.state === 'OPEN' &&
+                  same(pr.repository.nameWithOwner, `${owner}/${repo}`) &&
+                  (!same(pr.author?.login, owner) || partOf.test(pr.body || '')));
+              return [...closing, ...mentioning].filter((pr) => !same(pr.author?.login, login));
+            };
+
+            // Why the claim is refused, or '' when it is fine. Throws when a list is incomplete.
+            const refusal = async () => {
+              const held = await github.paginate(github.rest.issues.listForRepo, {
+                owner, repo, state: 'open', labels: 'backlog', assignee: login, per_page: 100,
+              });
+              // The issue itself is read last, right before the assignment.
+              const { repository } = await github.graphql(`
+                query($owner: String!, $repo: String!, $number: Int!) {
+                  repository(owner: $owner, name: $repo) {
+                    issue(number: $number) {
+                      state author { login }
+                      labels(first: 100) { nodes { name } pageInfo { hasNextPage } }
+                      assignees(first: 100) { nodes { login } pageInfo { hasNextPage } }
+                      closing: closedByPullRequestsReferences(first: 100, includeClosedPrs: false) {
+                        nodes { number state author { login } repository { nameWithOwner } }
+                        pageInfo { hasNextPage }
+                      }
+                      mentions: timelineItems(first: 100, itemTypes: [CROSS_REFERENCED_EVENT]) {
+                        nodes { ... on CrossReferencedEvent { source { ... on PullRequest {
+                          number state body author { login } repository { nameWithOwner }
+                        } } } }
+                        pageInfo { hasNextPage }
+                      }
+                    }
+                  }
+                }`, { owner, repo, number: issue_number });
+              const issue = repository.issue;
+              const labels = issue.labels.nodes.map((label) => label.name);
+              const holders = issue.assignees.nodes.map((person) => person.login);
+
+              if (issue.state !== 'OPEN') return 'this issue is closed.';
+              if (holders.some((holder) => same(holder, login))) return 'this issue is already yours.';
+              if (holders.length) return 'someone is already working on this issue.';
+              if (!labels.includes('backlog') || !same(issue.author?.login, owner)) {
+                return 'only issues that a maintainer has put on the backlog can be claimed. ' +
+                  'A maintainer will look at this one first.';
+              }
+              if (labels.includes('blocked')) {
+                return 'this issue waits for something outside the repository, so nobody can work on it yet.';
+              }
+              if (labels.includes('priority: high')) {
+                return 'maintainers fix high-priority issues themselves, before other work, so this ' +
+                  'one cannot be claimed.';
+              }
+              const prs = [...new Set(prsOnIt(issue).map((pr) => `#${pr.number}`))];
+              if (prs.length) return `there is already an open pull request for this issue: ${prs.join(', ')}.`;
+              const others = held.filter((item) => !item.pull_request && item.number !== issue_number);
+              if (others.length) {
+                return `you already hold #${others[0].number}. Please finish it, or release it with ` +
+                  '`/unclaim` there, before you claim another issue.';
+              }
+              if ([issue.labels, issue.assignees, issue.closing, issue.mentions]
+                .some((list) => list.pageInfo.hasNextPage)) {
+                throw new Error('a list of this issue is too long to check');
+              }
+              return '';
+            };
+
+            let reason;
+            try {
+              reason = await refusal();
+            } catch (error) {
+              core.warning(`Could not check the claim: ${error.message}`);
+              await reply('sorry, I could not check whether this issue is free. Please try again in a few minutes.');
+              return;
+            }
+            if (reason) {
+              await reply(`thanks for the offer, but ${reason} [How claiming works](${guide}).`);
+              return;
+            }
+
+            // GitHub ignores an assignee it cannot add, without an error.
+            const { data } = await github.rest.issues.addAssignees({
+              owner, repo, issue_number, assignees: [login],
+            });
+            if (!data.assignees.some((person) => same(person.login, login))) {
+              await reply('sorry, GitHub did not let me assign you. A maintainer will have a look.');
+              return;
+            }
+            await reply(
+              'thanks, this issue is yours. ' +
+              `Please read [Contributing a fix](${guide}) before you start, and write \`Fixes #${issue_number}\` ` +
+              'in your pull request. A maintainer usually replies to a new pull request within a week.\n\n' +
+              'Without a pull request after two weeks, a maintainer may release the claim. If you need ' +
+              'longer, just say so here. To give the issue back, comment `/unclaim`.'
+            );

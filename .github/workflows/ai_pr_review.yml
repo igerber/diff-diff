@@ -30,6 +30,10 @@ concurrency:
 jobs:
   review:
     runs-on: ubuntu-24.04
+    env:
+      # The checkout is the PR's tree. Without this, a file such as `re.py` in it would be imported,
+      # and so run, by the inline `python3 -c` steps below. Needs Python 3.11 (the image has 3.12).
+      PYTHONSAFEPATH: '1'
 
     # Run if:
     # - PR opened (same-repo only — fork PRs are skipped here at the workflow
@@ -238,6 +242,8 @@ jobs:
         if: steps.pr.outputs.state != 'open' && steps.pr.outputs.is_fork == 'false'
         with:
           ref: refs/pull/${{ steps.pr.outputs.number }}/head
+          # The reviewer reads this folder: keep the job's token out of it.
+          persist-credentials: false
 
       # Open PR: check out by head_sha from the head repo (= base repo
       # for owner PRs, = the fork for fork PRs). This avoids the
@@ -250,6 +256,7 @@ jobs:
         with:
           repository: ${{ steps.pr.outputs.head_repo_full_name }}
           ref: ${{ steps.pr.outputs.head_sha }}
+          persist-credentials: false
 
       - name: Pre-fetch base SHA
         if: steps.pr.outputs.is_fork == 'false'
