@@ -386,6 +386,24 @@ cell's control side enters, it reports NaN inference and warns once. Those targe
 Controls in a certainty or full-census stratum are exempt, since their design variance is zero.
 The full rule is REGISTRY § ContinuousDiD Deviation #11.
 
+### Cells whose treated-side variance is not identified (library rule)
+
+Under a survey design the treated side has the same problem. The treated scores of a cell are
+centered within its treated units (the dose regression's score sums to zero over them), so when
+two or more positive-weight treated units all lie in one PSU (on a replicate-weight design, carry
+the same replicate-weight ratios), that PSU's score total is zero and a shock it shares never
+reaches the variance. The library keeps the point estimates, reports NaN inference for every
+target the cell enters (the overall ATT, ATT(d), ACRT(d), ACRT^{glob} and the event-study bins),
+and warns once. On a discrete treatment the same holds for the units at one dose level; there only
+the targets that depend on that level's coefficient lose their inference: ATT(d_j), ACRT(d_j),
+ACRT(d_{j+1}) and, unless its weight on that level cancels, ACRT^{glob}. The overall ATT and the
+event study keep their standard errors, since their treated score is centered over the whole cell.
+The rule covers only full concentration: when one PSU holds most, but not all, of a cohort's or a
+level's treated weight, the standard errors that remain are finite but understated (issue #1015).
+Treated units in a certainty or full-census stratum are exempt, and a single treated unit keeps its
+SE, with a warning that it misses that unit's own variance (REGISTRY Note #14). The full rule is REGISTRY § ContinuousDiD Note #15; the spline analog,
+where the units that carry the curve at some doses all come from one PSU, is tracked in issue #1011.
+
 ### Treated units with zero dose under a survey design (library rule)
 
 The fit drops treated units whose dose is zero, and the point estimates use the remaining units.

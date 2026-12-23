@@ -858,6 +858,12 @@ control the covariate regression fits exactly, or every survey control in one PS
 cluster) keeps its point
 estimates but gives NaN SE/t/p/CI on the estimates its control side enters (overall ATT, ATT(d),
 event-study bins; ACRT with covariates or at the lowest discrete level), with one UserWarning.
+Under a survey design the treated side has the same rule: when two or more positive-weight treated
+units of a cell all lie in one PSU or replicate cluster, every estimate the cell enters gets NaN
+inference; when that holds for the units at one discrete dose level, only ATT(d)/ACRT(d) that depend
+on that level (and overall ACRT when it does) do, with one UserWarning. A single treated unit, units in
+certainty or census strata, and the universal-base reference cell are exempt. When one PSU holds most but
+not all of a cohort's treated weight, the SEs stay finite but are understated.
 
 `treatment_type="discrete"` fits a **saturated regression** for a multi-valued dose: one indicator per
 distinct dose level, so `ATT(d_j) = mean_{D=d_j}(ΔY) − control` (a per-level 2×2 DiD) and `ACRT(d_j)`
@@ -871,8 +877,8 @@ linearization or replicate weights). Multi-cohort fits need a shared dose
 support across cohorts (else `NotImplementedError`); an off-support `dvals` value raises `ValueError`.
 A treated unit that the dose-response regression fits exactly (the only unit of its cohort at a discrete
 dose level, or the only one that identifies part of the spline) warns: the SEs of `ATT(d)` and `ACRT(d)`
-at or near its dose and of overall ACRT miss its own sampling variance, and those still reported (the control-side
-rule above can withhold them) are usually understated.
+at or near its dose and of overall ACRT miss its own sampling variance, and those still reported (the
+rules above can withhold them) are usually understated.
 
 **Alias:** none (`CDiD` was removed in 4.0 - use `ContinuousDiD`)
 
