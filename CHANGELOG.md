@@ -17,12 +17,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sqrt(alpha * (1 - alpha) / R))`, where `R` is the number of scored replicates
   (for the placebo dates of declared treated units, the effective number of
   dates). The run's other conditions are unchanged: at least one scored
-  replicate, at most 10% of replicates lost, and for placebo dates a ceiling on
-  the limit. The second term alone shrank toward `alpha`
+  replicate, at most 10% of replicates lost, and for the checks of declared
+  treated units a ceiling on the limit (0.5 for placebo dates, `2 * alpha` for
+  random units). The second term alone shrank toward `alpha`
   as `R` grew, so a candidate whose true size was a little above `alpha` failed
   more often the more replicates were run (at 500 replicates a true size of
   6.4% failed 32% of the time; it now fails 16% of the time, and 2% at 2,000).
-  The floor binds from 292 scored replicates at `alpha = 0.05` (7.5%); below
+  The floor binds from 292 independent scored replicates at `alpha = 0.05` (7.5%); below
   that the limit is unchanged. The same limit applies to both checks of
   declared treated units and to the planned rows of `HonestDiD.power_by_M`.
   The summaries print each no-effect rate over independent draws with its 95%
