@@ -1653,6 +1653,7 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             labels=(time, first_treat),
             label_exempt=("IC-14",),
             key_columns=(unit, time),
+            unit=unit,
         )
 
         # Fit under both assumptions (analytical SEs only, no bootstrap)

@@ -481,7 +481,12 @@ class DifferenceInDifferences(BaseEstimator):
             *([unit] if unit is not None else []),
         ]
         data = _input_boundary.check_inputs(
-            data, owner=type(self).__name__, outcome=outcome, key_columns=keys
+            data,
+            owner=type(self).__name__,
+            outcome=outcome,
+            key_columns=keys,
+            # The unit column identifies units only for the panel Conley sandwich.
+            unit=unit if self.vcov_type == "conley" else None,
         )
 
         # Validate inputs
