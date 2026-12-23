@@ -594,7 +594,7 @@ runs `--force-fresh` or when a rebase invalidates the tracked commit.
 # Force the fast api backend (single-shot; metered at the `PRICING` rates in openai_review.py — `--backend api --dry-run` prints the estimate for your diff)
 /ai-review-local --backend api
 
-# Api backend, minimal context (diff only)
+# Api backend, minimal context (diff plus the review context; no source files)
 /ai-review-local --backend api --context minimal
 
 # Api backend, deep context (changed files + imported files)

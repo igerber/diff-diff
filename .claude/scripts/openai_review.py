@@ -1975,6 +1975,20 @@ def call_openai(
 CONTRACT_UNAVAILABLE = "(Unavailable: the input contract could not be read for this review.)\n"
 
 
+def _reached_without_links(path: str, repo_root: str, root: str, resolved: str) -> bool:
+    """Whether `path` reaches `resolved` with no link below the repository root.
+
+    The path with only the root resolved differs from `resolved` exactly when a
+    part of it below the root is a link. A path that cannot be put relative to
+    the root (another drive on Windows) does not count as reached without links.
+    """
+    try:
+        below = os.path.relpath(os.path.abspath(path), os.path.abspath(repo_root))
+    except ValueError:
+        return False
+    return os.path.normpath(os.path.join(root, below)) == resolved
+
+
 def _read_input_contract(supplied: str, repo_root: str) -> str:
     """The input contract for the api prompt, or the UNAVAILABLE text.
 
@@ -1988,17 +2002,12 @@ def _read_input_contract(supplied: str, repo_root: str) -> str:
     path = supplied if os.path.isabs(supplied) else os.path.join(repo_root, supplied)
     resolved = os.path.realpath(path)
     root = os.path.realpath(repo_root)
-    # The same path with only the repository root resolved: it differs from
-    # `resolved` exactly when a part of the path below the root is a link.
-    logical = os.path.normpath(
-        os.path.join(root, os.path.relpath(os.path.abspath(path), os.path.abspath(repo_root)))
-    )
     problem = ""
     if not resolved.startswith(root + os.sep):
         problem = "it resolves outside the repository"
     elif _SECRET_FILENAME.search(supplied) or _SECRET_FILENAME.search(resolved):
         problem = "its name looks sensitive"
-    elif resolved != logical:
+    elif not _reached_without_links(path, repo_root, root, resolved):
         problem = "it is reached through a symbolic link"
     else:
         try:

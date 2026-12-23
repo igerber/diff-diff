@@ -2098,6 +2098,21 @@ class TestApiContext:
         assert "DIR-BODY" not in shown.out
         assert "symbolic link" in shown.err
 
+    def test_contract_path_that_cannot_be_made_relative_is_withheld(
+        self, run_dry, review_mod, monkeypatch
+    ):
+        # On Windows, a path on another drive makes os.path.relpath raise ValueError.
+        run, _ = run_dry
+
+        def no_relpath(*args, **kwargs):
+            raise ValueError("path is on mount 'D:', start on mount 'C:'")
+
+        monkeypatch.setattr(review_mod.os.path, "relpath", no_relpath)
+        shown = run("api")
+        assert "CONTRACT-BODY" not in shown.out
+        assert "Unavailable: the input contract could not be read" in shown.out
+        assert "input contract not read" in shown.err
+
     def test_missing_contract_is_reported(self, run_dry):
         run, repo = run_dry
         (repo / "docs" / "input-contract.md").unlink()
