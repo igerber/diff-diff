@@ -2756,6 +2756,18 @@ def test_ai_review_job_does_not_import_from_the_pr_checkout():
     assert re.search(r"^    env:\n(?:      .*\n)*      PYTHONSAFEPATH: '1'$", head, re.MULTILINE)
 
 
+def test_ai_review_job_keeps_its_token_out_of_the_checkout():
+    """The reviewer can read the checkout, and its answer is posted publicly."""
+    path = _SCRIPT_PATH.parent.parent.parent / ".github" / "workflows" / "ai_pr_review.yml"
+    if not path.exists():
+        pytest.skip("ai_pr_review.yml not found")
+    steps = re.split(r"^      - ", path.read_text(encoding="utf-8"), flags=re.MULTILINE)
+    checkouts = [step for step in steps if step.startswith("uses: actions/checkout@")]
+    assert len(checkouts) == 2
+    for step in checkouts:
+        assert re.search(r"^          persist-credentials: false$", step, re.MULTILINE)
+
+
 class TestCiWorkflowLabelEventGuard:
     """The expensive CI matrices — rust-test.yml, notebooks.yml,
     docs-tests.yml — are gated on the `ready-for-ci` label and list
