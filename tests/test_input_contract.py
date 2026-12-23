@@ -4338,9 +4338,13 @@ def plain_key_results():
 def _assert_same_extract(got, expected, where):
     assert expected, f"{where}: the extractor found no numeric output"
     assert got.keys() == expected.keys()
+    # SyntheticControl chooses its predictor weights with an iterative optimizer:
+    # a last-bit change of the outcome moves its effect by about 1e-8 of its size,
+    # and so can the same arrays at another memory alignment (seen on x86 Linux).
+    rtol, atol = (1e-6, 1e-5) if where.startswith("SyntheticControl") else (1e-14, 0)
     for key in expected:
         np.testing.assert_allclose(
-            got[key], expected[key], rtol=1e-14, atol=0, equal_nan=True, err_msg=key
+            got[key], expected[key], rtol=rtol, atol=atol, equal_nan=True, err_msg=key
         )
 
 
@@ -4360,6 +4364,147 @@ def test_unit_column_storage_does_not_change_results(
     expected = plain_key_results(name, label, ctor, data, kw, (name, label, "plain"))
     stored = data.assign(**{unit: KEY_STORAGE[storage](ids)})
     _assert_same_extract(_extract(_fit(name, ctor, stored, kw)), expected, f"{name}-{label}")
+
+
+@pytest.mark.parametrize("name, label, ctor, data, kw", UNIT_PATHS)
+def test_sparse_unit_column_is_refused(name, label, ctor, data, kw):
+    """A Sparse unit column is refused with a plain error (IC-07).
+
+    A lookup on a Sparse column can return the fill value for a unit missing from
+    the lookup, which silently gave LPDiD's never-treated unit 0 a treatment date.
+    """
+    unit = kw["unit"]
+    ids = pd.arrays.SparseArray(data[unit].to_numpy(), fill_value=data[unit].iloc[0])
+    with pytest.raises(
+        TypeError, match=r"to identify units because it is stored as a pandas Sparse"
+    ):
+        _fit(name, ctor, data.assign(**{unit: ids}), kw)
+
+
+@pytest.mark.parametrize("method", ["cd", "ph"])
+@pytest.mark.parametrize("clock", ["half-steps", "above-2**53"])
+def test_duration_did_sparse_clock_gives_the_dense_fit(method, clock):
+    """DurationDiD reads its own spell clock (IC-19 exempt): a Sparse clock, with
+    fractional steps or adjacent integers above ``2**53``, gives the dense fit,
+    bootstrap included."""
+    from diff_diff import DurationDiD
+
+    df = _duration_panel(n=60)
+    if clock == "half-steps":
+        df["time"] = df["time"] * 0.5
+        last_pre = 1.5
+    else:
+        df["time"] = df["time"].astype(np.int64) + 2**53
+        last_pre = 2**53 + 3
+    kw = dict(outcome="exited", unit="unit", time="time", treatment="treated")
+    kw["last_pre_period"] = last_pre
+
+    def fit(frame):
+        return DurationDiD(method=method, n_bootstrap=49, seed=7).fit(frame, **kw)
+
+    sparse = pd.arrays.SparseArray(df["time"].to_numpy(), fill_value=df["time"].iloc[0])
+    got, expected = fit(df.assign(time=sparse)), fit(df)
+    _assert_same_extract(_extract(got), _extract(expected), f"{method}-{clock}")
+    # Labels compared exactly, not through float64 (adjacent integers above 2**53).
+    for name in ("periods", "pre_periods", "post_periods"):
+        assert [repr(p) for p in getattr(got, name)] == [repr(p) for p in getattr(expected, name)]
+    assert list(got.att_by_period) == list(expected.att_by_period)
+
+
+_SPARSE_UNIT = r"to identify units because it is stored as a pandas Sparse"
+
+
+def _sparse(column):
+    return pd.arrays.SparseArray(column.to_numpy(), fill_value=column.iloc[0])
+
+
+def test_sparse_unit_that_is_also_the_cohort_column_is_refused():
+    """The unit check runs before the label clauses convert a Sparse cohort column."""
+    data = diff_diff.generate_staggered_data(n_units=40, n_periods=6, seed=2)
+    data = data[data["first_treat"].isin([0, 4])]
+    # The same Sparse column named as both the unit and the cohort.
+    data = data.assign(both=_sparse(data["unit"]))
+    with pytest.raises(TypeError, match=_SPARSE_UNIT):
+        diff_diff.WooldridgeDiD().fit(
+            data, outcome="outcome", unit="both", time="period", first_treat="both"
+        )
+
+
+def test_did_conley_refuses_a_sparse_unit_column():
+    rng = np.random.default_rng(0)
+    data = diff_diff.generate_did_data(n_units=30, n_periods=4, seed=5)
+    coords = pd.DataFrame(
+        {"unit": range(30), "lat": rng.uniform(40, 45, 30), "lon": rng.uniform(-80, -75, 30)}
+    )
+    data = data.merge(coords, on="unit")
+    data = data[data["period"].isin([1, 2])]
+    ctor = dict(
+        vcov_type="conley",
+        conley_coords=("lat", "lon"),
+        conley_cutoff_km=2000.0,
+        conley_lag_cutoff=1,
+    )
+    with pytest.raises(TypeError, match=_SPARSE_UNIT):
+        diff_diff.DifferenceInDifferences(**ctor).fit(
+            data.assign(unit=_sparse(data["unit"])),
+            outcome="outcome",
+            treatment="treated",
+            post="post",
+            unit="unit",
+        )
+
+
+@pytest.mark.parametrize("method", ["cic", "qdid"])
+def test_panel_changes_in_changes_refuses_a_sparse_unit_column(method):
+    data = diff_diff.generate_did_data(n_units=40, n_periods=4, seed=4)
+    data = data[data["period"].isin([1, 3])]
+    est = diff_diff.ChangesInChanges(panel=True, method=method, n_bootstrap=49, seed=7)
+    with pytest.raises(TypeError, match=_SPARSE_UNIT):
+        est.fit(
+            data.assign(unit=_sparse(data["unit"])),
+            outcome="outcome",
+            treatment="treated",
+            time="post",
+            unit="unit",
+        )
+
+
+def test_efficient_did_hausman_refuses_a_sparse_unit_column():
+    data = diff_diff.generate_staggered_data(n_units=60, n_periods=6, seed=1)
+    with pytest.raises(TypeError, match=_SPARSE_UNIT):
+        diff_diff.EfficientDiD.hausman_pretest(
+            data.assign(unit=_sparse(data["unit"])),
+            outcome="outcome",
+            unit="unit",
+            time="period",
+            first_treat="first_treat",
+        )
+
+
+def test_did_without_conley_ignores_a_sparse_unit_column():
+    """DifferenceInDifferences uses ``unit`` only for the Conley sandwich, so a
+    Sparse unit column is not refused (and not read) on its other paths."""
+    from diff_diff import DifferenceInDifferences
+
+    df = diff_diff.generate_did_data(n_units=40, n_periods=4, seed=3)
+    kw = dict(outcome="outcome", treatment="treated", post="post", unit="unit")
+    expected = DifferenceInDifferences().fit(df, **kw)
+    sparse = pd.arrays.SparseArray(df["unit"].to_numpy(), fill_value=0)
+    got = DifferenceInDifferences().fit(df.assign(unit=sparse), **kw)
+    assert got.att == expected.att and got.se == expected.se
+
+
+@pytest.mark.parametrize("name, label, ctor, data, kw", TIME_PATHS)
+def test_sparse_time_column_gives_the_dense_fit(name, label, ctor, data, kw, plain_key_results):
+    """Only the unit column is refused when Sparse: a Sparse time column gives the
+    dense fit, whether or not the fit converts it as a label (IC-07, IC-10)."""
+    time = kw["time"]
+    if not pd.api.types.is_integer_dtype(data[time]):
+        pytest.skip("not an integer time column")
+    expected = plain_key_results(name, label, ctor, data, kw, (name, label, "plain"))
+    sparse = pd.arrays.SparseArray(data[time].to_numpy(), fill_value=data[time].iloc[0])
+    got = _extract(_fit(name, ctor, data.assign(**{time: sparse}), kw))
+    _assert_same_extract(got, expected, f"{name}-{label}")
 
 
 @pytest.mark.parametrize("dtype", ["int64", "float64"])
@@ -4399,6 +4544,16 @@ class TestReadableKeys:
         assert not out["other"].dtype.isnative  # not named: unchanged
         assert isinstance(df["sparse"].dtype, pd.SparseDtype)
         assert df["half"].dtype == np.float16 and not df["swapped"].dtype.isnative
+
+    def test_a_sparse_key_is_refused_with_the_owner_and_column(self):
+        df = pd.DataFrame({"u": pd.arrays.SparseArray([0, 3, 0], fill_value=0), "t": [1, 2, 3]})
+        with pytest.raises(
+            TypeError, match=r"^Owner cannot use column 'u' .*\(Sparse\[int64, 0\]\)"
+        ):
+            _input_boundary.readable_keys(df, ["t", "u"], owner="Owner", unit="u")
+        # Not the unit column: passed on as it is.
+        out = _input_boundary.readable_keys(df, ["t", "u"], owner="Owner", unit="t")
+        assert isinstance(out["u"].dtype, pd.SparseDtype)
 
 
 @pytest.mark.parametrize("storage", ["float16", "swapped"])
@@ -4519,7 +4674,7 @@ def test_every_key_argument_in_other_byte_order_gives_the_native_fit(entry, arg)
     column = kw[arg]
     expected = _extract(_fit(name, ctor, data, kw))
     stored = data.assign(**{column: _swapped_ids(data[column])})
-    _assert_same_extract(_extract(_fit(name, ctor, stored, kw)), expected, arg)
+    _assert_same_extract(_extract(_fit(name, ctor, stored, kw)), expected, f"{name}-{arg}")
 
 
 def test_did_conley_cluster_with_a_unit_column_named_empty_string():

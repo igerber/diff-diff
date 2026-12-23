@@ -355,6 +355,7 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
             labels=(time, first_treat),
             negative_cohorts=True,
             key_columns=(unit, time),
+            unit=unit,
         )
 
         required_cols = [outcome, unit, time, first_treat]

@@ -875,6 +875,7 @@ def _fit_distributional(
         outcome=outcome,
         missing_outcome="unobserved",
         key_columns=(time, *([unit] if est.panel and unit is not None else [])),
+        unit=unit if est.panel else None,
     )
 
     # ---- covariate validation ------------------------------------------------

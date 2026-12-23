@@ -1458,6 +1458,7 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
             labels=(time, first_treat),
             negative_cohorts=True,
             key_columns=(unit, time),
+            unit=unit,
         )
 
         required_cols = [outcome, unit, time, first_treat]
