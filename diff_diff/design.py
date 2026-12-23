@@ -1766,7 +1766,7 @@ def _size_controlled(
     bound = _size_bound(alpha, n_scored if n_effective is None else n_effective)
     if max_bound is None and n_effective is not None:
         max_bound = _MAX_DATES_BOUND
-    if max_bound is not None and bound >= max_bound:
+    if max_bound is not None and (bound >= max_bound or rejection_rate >= max_bound):
         return False
     # "At most": a rate equal to the limit passes even where rounding leaves
     # the computed limit a hair below it (1.5 * 0.15 is 0.22499999999999998).

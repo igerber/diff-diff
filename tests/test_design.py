@@ -4,6 +4,7 @@ import copy
 import dataclasses
 import itertools
 import json
+import math
 import re
 import types
 import warnings
@@ -701,6 +702,13 @@ class TestSizeCheck:
         assert _size_controlled(90 / 400, 400, 0, 0.15) is True
         assert _size_controlled(91 / 400, 400, 0, 0.15) is False
         assert _size_controlled(0.225, 400, 0, 0.15, n_effective=400.0) is True
+
+    def test_rounding_allowance_never_crosses_the_ceiling(self):
+        # Just below alpha = 1/3 the computed bound is 0.4999999999999999; a
+        # rate of one half still fails, so a pass always rules it out.
+        alpha = math.nextafter(1 / 3, 0.0)
+        assert _size_bound(alpha, 50.0) < 0.5
+        assert _size_controlled(200 / 400, 400, 0, alpha, n_effective=50.0) is False
 
     def test_rate_near_alpha_passes_with_many_runs(self):
         # 7.4% over 1,000 runs failed under alpha plus 1.96 standard errors
