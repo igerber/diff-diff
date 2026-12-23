@@ -60,7 +60,8 @@ Notes:
 - `--backend {auto,codex,api}`: Reviewer backend (default: `auto`). See above.
 - `--context {minimal,standard,deep}`: Context depth (default: `standard`).
   *Api backend only.*
-  - `minimal`: Diff only (original behavior)
+  - `minimal`: Diff plus the review context every api run sends (criteria, selected
+    REGISTRY sections, input contract); no changed-source or import-context files
   - `standard`: Diff + full contents of changed `diff_diff/` source files
   - `deep`: Standard + import-graph expansion (files imported by changed files)
 - `--include-files <file1,file2,...>`: Extra files to include as read-only context

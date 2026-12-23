@@ -1978,19 +1978,28 @@ CONTRACT_UNAVAILABLE = "(Unavailable: the input contract could not be read for t
 def _read_input_contract(supplied: str, repo_root: str) -> str:
     """The input contract for the api prompt, or the UNAVAILABLE text.
 
-    The same rules as --include-files: the file, after symlinks, must lie
-    inside the repository, and neither the name given nor the file it
-    resolves to may look like a secret (_SECRET_FILENAME). Otherwise, or when
-    it cannot be read as UTF-8 text, a warning goes to stderr and nothing of it is sent.
+    The file must lie inside the repository, neither the name given nor the
+    file it resolves to may look like a secret (_SECRET_FILENAME), and the path
+    may not go through a symbolic link: the file is read without asking, so a
+    link committed in its place must not bring in another file of the checkout.
+    Otherwise, or when it cannot be read as UTF-8 text, a warning goes to stderr
+    and nothing of it is sent.
     """
     path = supplied if os.path.isabs(supplied) else os.path.join(repo_root, supplied)
     resolved = os.path.realpath(path)
     root = os.path.realpath(repo_root)
+    # The same path with only the repository root resolved: it differs from
+    # `resolved` exactly when a part of the path below the root is a link.
+    logical = os.path.normpath(
+        os.path.join(root, os.path.relpath(os.path.abspath(path), os.path.abspath(repo_root)))
+    )
     problem = ""
     if not resolved.startswith(root + os.sep):
         problem = "it resolves outside the repository"
     elif _SECRET_FILENAME.search(supplied) or _SECRET_FILENAME.search(resolved):
         problem = "its name looks sensitive"
+    elif resolved != logical:
+        problem = "it is reached through a symbolic link"
     else:
         try:
             with open(resolved, encoding="utf-8") as f:

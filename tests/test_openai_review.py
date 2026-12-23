@@ -2067,6 +2067,37 @@ class TestApiContext:
         assert "Unavailable: the input contract could not be read" in shown.out
         assert "sensitive" in shown.err
 
+    def test_contract_reached_through_a_link_is_withheld(self, run_dry, review_mod, monkeypatch):
+        run, repo = run_dry
+        # A harmless, untracked file inside the checkout, with no sensitive name.
+        (repo / "notes.md").write_text("LOCAL-BODY")
+        contract = repo / "docs" / "input-contract.md"
+        contract.unlink()
+        contract.symlink_to(repo / "notes.md")
+        shown = run("api")
+        assert "LOCAL-BODY" not in shown.out
+        assert "Unavailable: the input contract could not be read" in shown.out
+        assert "symbolic link" in shown.err
+        sent = []
+        monkeypatch.setattr(
+            review_mod, "call_openai", lambda prompt, *a, **k: (sent.append(prompt), ("ok", {}))[1]
+        )
+        monkeypatch.setenv("OPENAI_API_KEY", "x")
+        monkeypatch.setattr(sys, "argv", [a for a in sys.argv if a != "--dry-run"])
+        review_mod.main()
+        assert len(sent) == 1 and "LOCAL-BODY" not in sent[0]
+
+    def test_contract_through_a_linked_directory_is_withheld(self, run_dry):
+        run, repo = run_dry
+        (repo / "real").mkdir()
+        (repo / "real" / "input-contract.md").write_text("DIR-BODY")
+        (repo / "docs" / "input-contract.md").unlink()
+        (repo / "docs").rmdir()  # the fixture puts only the contract there
+        (repo / "docs").symlink_to(repo / "real", target_is_directory=True)
+        shown = run("api")
+        assert "DIR-BODY" not in shown.out
+        assert "symbolic link" in shown.err
+
     def test_missing_contract_is_reported(self, run_dry):
         run, repo = run_dry
         (repo / "docs" / "input-contract.md").unlink()
