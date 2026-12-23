@@ -9,6 +9,7 @@
   dose the same applies to the units at one dose level, and only the `ATT(d)` and `ACRT(d)` that
   depend on that level (and the overall ACRT when it does) lose their inference. Treated units in
   certainty or full-census strata are exempt. The replicate-weight test for "one cluster", shared
-  with the control-side rule, now depends neither on unit order nor on the variance scale. See REGISTRY ContinuousDiD Note #15. The spline
+  with the control-side rule, now tests for exact sharing (ratios equal up to floating rounding), so it depends neither on
+  unit order nor on the variance scale. See REGISTRY ContinuousDiD Note #15. The spline
   analog, where one PSU supplies all the doses in a region of the curve, is tracked in #1011.
   Fixes #981.

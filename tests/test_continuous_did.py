@@ -3512,13 +3512,13 @@ class TestTreatedVarianceUnidentified:
         return data, cl
 
     def test_replicate_check_scale_free_jk1(self):
-        """Compressing the JK1 contrasts by 2**-32 and compensating through
+        """Compressing the JK1 contrasts by 2**-41 and compensating through
         ``replicate_scale`` leaves the variance unchanged, so it must not flag
         the split cohort as one cluster."""
         from diff_diff import SurveyDesign
 
         ses = []
-        for eps, scale in ((1.0, None), (2.0**-32, 2.0**64)):
+        for eps, scale in ((1.0, None), (2.0**-41, 2.0**82)):
             data, cl = self._split_cohort_clusters()
             reps = []
             for j in range(4):
@@ -3535,17 +3535,38 @@ class TestTreatedVarianceUnidentified:
             assert msgs == []
             ses.append(res.se)
         assert np.isfinite(ses[0]) and ses[0] > 0
-        np.testing.assert_allclose(ses[1], ses[0], rtol=1e-6)
+        # At 2**-41 the replicate deviations keep ~12 significant bits, so the
+        # compensated SE matches only to about 1e-3.
+        np.testing.assert_allclose(ses[1], ses[0], rtol=1e-2)
+
+    def test_replicate_check_ignores_other_units_contrasts(self):
+        """Treated contrasts of 2**-31 next to control contrasts of order 1:
+        the treated units differ across clusters, so the split cohort is not
+        one cluster, whatever the controls do."""
+        from diff_diff import SurveyDesign
+
+        data, cl = self._split_cohort_clusters()
+        treated = (data["first_treat"] > 0).to_numpy()
+        reps = []
+        for j in range(4):
+            ratio = np.where(cl == j, 0.0, 4 / 3)
+            eps = np.where(treated, 2.0**-31, 1.0)
+            data[f"r{j}"] = data["w"] * (1 + (ratio - 1) * eps)
+            reps.append(f"r{j}")
+        sd = SurveyDesign(weights="w", replicate_weights=reps, replicate_method="JK1")
+        res, msgs = _tv_fit(data, sd)
+        assert msgs == []
+        assert np.isfinite(res.se) and res.se > 0
 
     def test_replicate_check_scale_free_fay(self):
         """Fay weights ``1 +/- (1 - rho)`` on a balanced pattern: the variance
         factor 1 / (1 - rho)^2 compensates the contrast, so rho = 0.5 and
-        rho = 1 - 2**-32 give the same SE and neither flags the split cohort."""
+        rho = 1 - 2**-41 give the same SE and neither flags the split cohort."""
         from diff_diff import SurveyDesign
 
         hadamard = np.array([[1, 1, 1, 1], [1, -1, 1, -1], [1, 1, -1, -1], [1, -1, -1, 1]])
         ses = []
-        for rho in (0.5, 1 - 2.0**-32):
+        for rho in (0.5, 1 - 2.0**-41):
             data, cl = self._split_cohort_clusters()
             reps = []
             for j in range(4):
@@ -3558,7 +3579,9 @@ class TestTreatedVarianceUnidentified:
             assert msgs == []
             ses.append(res.se)
         assert np.isfinite(ses[0]) and ses[0] > 0
-        np.testing.assert_allclose(ses[1], ses[0], rtol=1e-6)
+        # At 2**-41 the replicate deviations keep ~12 significant bits, so the
+        # compensated SE matches only to about 1e-3.
+        np.testing.assert_allclose(ses[1], ses[0], rtol=1e-2)
 
     def test_discrete_level_replicate(self):
         from diff_diff import SurveyDesign

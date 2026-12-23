@@ -141,29 +141,13 @@ def _control_design_info(
             labels, counts = np.unique(np.asarray(rep_strata), return_counts=True)
             n_h = dict(zip(labels.tolist(), counts.tolist()))
             active &= np.array([n_h[h] > 1 for h in np.asarray(rep_strata).tolist()])
-        # Each column's ratio spread over all positive-weight units: the scale
-        # against which a group's own spread counts as no contrast (scale-free,
-        # so Fay factors and replicate scales do not move the test).
-        w_full = unit_resolved.weights
-        pos = w_full > 0
-        col_range = np.zeros(rep.shape[1])
-        col_mag = np.zeros(rep.shape[1])
-        if pos.any():
-            for start in range(0, rep.shape[1], _REP_CHECK_BLOCK):
-                r = rep[pos, start : start + _REP_CHECK_BLOCK]
-                if unit_resolved.combined_weights:
-                    r = r / w_full[pos][:, np.newaxis]
-                col_range[start : start + r.shape[1]] = np.max(r, axis=0) - np.min(r, axis=0)
-                col_mag[start : start + r.shape[1]] = np.max(np.abs(r), axis=0)
         return {
             "psu": None,
             "known_zero": np.zeros(n, dtype=bool),
             "rep_weights": rep,
-            "rep_full_weights": w_full,
+            "rep_full_weights": unit_resolved.weights,
             "rep_combined": bool(unit_resolved.combined_weights),
             "rep_active": active,
-            "rep_col_range": col_range,
-            "rep_col_mag": col_mag,
         }
     strata = unit_resolved.strata
     psu = unit_resolved.psu
@@ -188,6 +172,10 @@ def _control_design_info(
             if fpc is not None and n_psu_h >= float(fpc[mask_h][0]):
                 known_zero[mask_h] = True
     return {"psu": psu, "known_zero": known_zero}
+
+
+# Rounding allowance, in ulps, when replicate ratios are compared for equality.
+_REP_RATIO_ULPS = 64
 
 
 def _shares_one_sampling_unit(design: Dict[str, Any], idx: np.ndarray) -> bool:
@@ -217,16 +205,13 @@ def _shares_one_sampling_unit(design: Dict[str, Any], idx: np.ndarray) -> bool:
         r = rep[np.ix_(idx, cols[start : start + _REP_CHECK_BLOCK])]
         if design["rep_combined"]:
             r = r / w_idx
-        # The units differ on a column when their ratio spread exceeds 1e-9 of
-        # the column's spread over all positive-weight units (symmetric, so
-        # the answer does not depend on unit order - input contract IC-07; and
-        # relative, so it does not depend on the variance scale). A column
-        # whose spread is rounding-level next to its ratios carries no contrast.
-        block = cols[start : start + _REP_CHECK_BLOCK]
-        col_range = design["rep_col_range"][block]
-        carries = col_range > 1e-12 * design["rep_col_mag"][block]
+        # The test is for exact sharing: the only tolerance is the floating
+        # rounding of the ratio itself (64 ulps of the column's largest ratio).
+        # Any larger spread is a contrast the variance can weight, whatever the
+        # Fay factor or replicate scale. Symmetric in the units, so the answer
+        # does not depend on their order (input contract IC-07).
         spread = np.max(r, axis=0) - np.min(r, axis=0)
-        if np.any(carries & (spread > 1e-9 * col_range)):
+        if np.any(spread > _REP_RATIO_ULPS * np.finfo(float).eps * np.max(np.abs(r), axis=0)):
             return False
     return True
 
