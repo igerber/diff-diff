@@ -5,6 +5,7 @@ This module provides shared fixtures including lazy R availability checking
 to avoid import-time subprocess latency.
 """
 
+import hashlib
 import math
 import os
 import subprocess
@@ -22,6 +23,59 @@ os.environ.setdefault("MPLBACKEND", "Agg")
 os.environ["DIFF_DIFF_LEDGER"] = "off"
 
 import pytest
+
+# =============================================================================
+# Running Part of the Suite (DIFF_DIFF_TEST_SHARD)
+# =============================================================================
+# CI runs the pure Python fallback in two halves side by side
+# (.github/workflows/rust-test.yml): DIFF_DIFF_TEST_SHARD=k/n keeps the tests whose
+# name hashes to part k of n. A new test lands in either part at random, so the parts
+# stay about even as the suite grows. When the nightly's "Fallback balance" job reports
+# uneven halves, change _SHARD_SALT (every test is then assigned afresh), or shorten the
+# heavy tests the job lists. Marking one slow takes it out of the fallback altogether.
+_SHARD_SALT = "795"
+_SHARD_ENV = "DIFF_DIFF_TEST_SHARD"
+_SHARD_KEY = pytest.StashKey[tuple]()
+
+
+def _parse_shard(value):
+    """``"k/n"`` as ``(k, n)`` with ``1 <= k <= n``, else a usage error naming the value."""
+    k, sep, n = value.partition("/")
+    try:
+        part, parts = int(k), int(n)
+    except ValueError:
+        part = parts = 0
+    if sep != "/" or not 1 <= part <= parts:
+        raise pytest.UsageError(
+            f"{_SHARD_ENV}={value!r}: expected k/n with 1 <= k <= n, such as 1/2"
+        )
+    return part, parts
+
+
+def _shard_of(nodeid, parts):
+    """The part (0-based) a test belongs to: the same on every run and every worker."""
+    digest = hashlib.md5(f"{_SHARD_SALT}:{nodeid}".encode(), usedforsecurity=False)
+    return int(digest.hexdigest(), 16) % parts
+
+
+def pytest_configure(config):
+    value = os.environ.get(_SHARD_ENV, "")
+    if value:
+        config.stash[_SHARD_KEY] = _parse_shard(value)
+
+
+def pytest_collection_modifyitems(config, items):
+    shard = config.stash.get(_SHARD_KEY, None)
+    if shard is None:
+        return
+    part, parts = shard
+    keep, drop = [], []
+    for item in items:
+        (keep if _shard_of(item.nodeid, parts) == part - 1 else drop).append(item)
+    if drop:
+        config.hook.pytest_deselected(items=drop)
+        items[:] = keep
+
 
 # =============================================================================
 # R Availability Fixtures (Lazy Loading)

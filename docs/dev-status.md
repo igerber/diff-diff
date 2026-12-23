@@ -208,18 +208,44 @@ page) is wrapped on its own, with no notice; a `fit` that is not a plain functio
 API page (`docs/api/fit_ledger.rst`) lists both.
 
 Tests run the recording tests under both mechanisms (the `mechanism` fixture
-in `tests/test_fit_ledger.py`). In CI the monitoring path runs on 3.13-3.15 in PRs and
-also on 3.12 in the nightly run.
+in `tests/test_fit_ledger.py`). In CI an ordinary PR runs the monitoring path on 3.15
+only (Linux x64, Linux ARM, Windows and macOS); a PR on the full matrix and the nightly run
+it on 3.12-3.15.
 
 ## What the test workflow runs, and when
 
 `rust-test.yml` picks its jobs per event. The list is one table in its `select` job:
 
-| Run | Jobs |
-|---|---|
-| Merge to main | Linux x64 on Python 3.15, and the pure Python fallback |
-| PR labeled `ready-for-ci` | Linux x64, Linux ARM, Windows and macOS on several Python versions, the fallback, and the Rust unit tests |
-| Nightly, and by hand (`gh workflow run rust-test.yml --ref <branch>`) | The PR jobs plus Linux x64 on 3.12 and macOS on 3.13 |
+| Run | Python test jobs | Slow-marked tests | Fallback | Rust unit tests |
+|---|---|---|---|---|
+| Merge to main | Linux x64 3.15 | in that job | 2 halves | none |
+| PR labeled `ready-for-ci` | Linux x64 3.9 + 3.15, Linux ARM, Windows and macOS 3.11 + 3.15 | 2 extra jobs, Linux x64 3.15 and macOS 3.15 | 2 halves | 4 |
+| PR that changes `rust/`, `pyproject.toml` or `rust-test.yml` | all 19 | in every job | 2 halves | 4 |
+| Nightly | all 19 | in every job | 2 halves, balance check | 4 |
+| By hand (`gh workflow run rust-test.yml --ref <branch>`) | all 19 | in every job | 2 halves, balance check (reports only) | 4 |
+| By hand with `-f lane=pr` | as a labeled PR | as a labeled PR | 2 halves | 4 |
+
+- A labeled PR runs the oldest and newest Python on each OS. Over the 90 days before
+  2026-12-22 that set would have missed 3 of 40 failed runs, all of them runner setup
+  problems; when an OS broke, every Python version on it broke together. The versions in
+  between run in the nightly.
+- On a PR the regular jobs skip the slow-marked tests (1.3% of the tests, about half of the
+  test time) and two extra jobs run only those. `tests/test_rust_backend.py` is the
+  exception: its own step runs the whole file, slow tests included, in every regular job.
+- A PR that changes the Rust code, the build settings (any `pyproject.toml` change,
+  Dependabot's included) or this workflow gets the full matrix. The files come from the
+  event's own base and head commits, so the choice matches the commit under test. If the
+  lookup fails, or GitHub lists its maximum of 300 changed files, the run takes the full
+  matrix and says why.
+  Any other PR can get it by hand: `gh workflow run rust-test.yml --ref <branch>`.
+- The fallback runs in two halves side by side. `tests/conftest.py` assigns each test to
+  a half by a hash of its name (`DIFF_DIFF_TEST_SHARD=k/n`), so new tests spread over
+  both. The nightly's "Fallback balance" job fails when one half takes more than 60% of
+  the time, and lists the heaviest tests; a run by hand only reports the share. The fix
+  is a new `_SHARD_SALT` in `tests/conftest.py`, or shortening the heavy tests it lists.
+  Marking a test slow takes it out of the fallback, which is the only job with the
+  checkout's reference data (`benchmarks/data`), so do that only when another job still
+  runs it.
 
 - The main run is light because GitHub runs at most 5 macOS jobs at once, and full runs on
   main made PRs wait for them. A problem that only shows on another platform or Python
@@ -273,8 +299,8 @@ date every `macos-14` job is rejected before it starts (`The configuration
   release build unannounced. When GitHub announces the macOS 15 retirement, move the pin
   and re-run the full-matrix rehearsal, checking that the wheels keep the
   `macosx_11_0_arm64` platform tag.
-- `rust-test.yml`'s test matrix intentionally stays on `macos-latest`. PRs run 3.11, 3.14
-  and 3.15 there; 3.13 runs nightly.
+- `rust-test.yml`'s test matrix intentionally stays on `macos-latest`. PRs run 3.11 and
+  3.15 there, plus the slow-marked tests on 3.15; 3.13 and 3.14 run nightly.
 
 ## maturin pinned to 1.16.0
 

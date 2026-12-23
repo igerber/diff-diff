@@ -31,7 +31,8 @@ Structure (mirrors T25's split):
   every CI leg including the pure-Python fallback.
 - The **Monte Carlo** sweeps (coverage collapse, the MDE crossover, the
   flat-vs-growing estimand targeting) are ``@pytest.mark.slow`` so they stay off
-  the ~1h pure-Python budget and run in the Rust legs (``-m ''``). They assert
+  the ~1h pure-Python budget and run in the CI jobs that run slow-marked tests
+  (every nightly job; on PRs, Linux 3.15 and macOS 3.15). They assert
   robust *orderings* with wide margins, not exact pins.
 """
 

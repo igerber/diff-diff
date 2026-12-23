@@ -138,8 +138,9 @@ Files that need updating:
         git push origin --delete release-check-SHORTSHA
    ```
 
-   Publishing runs no tests, and merges to main run only two Linux jobs, so step 5 is the
-   only full check of the release. The tag comes last because `v*` tags are protected: once
+   Publishing runs no tests, and merges to main run only three Linux jobs, so step 5 is the
+   only full check of the release. Its "Fallback balance" job may report uneven fallback
+   halves without failing; that does not block the release. The tag comes last because `v*` tags are protected: once
    pushed, they cannot be deleted or moved.
 
    If a run fails, or the release slips to another day, merge the fix or the corrected
