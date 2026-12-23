@@ -2010,6 +2010,41 @@ class TestCovariateAPI:
         assert float(base.att) == float(alt.att)
         assert float(base.se) == float(alt.se)
 
+    @pytest.mark.parametrize("method", ["reg", "dr"])
+    @pytest.mark.parametrize("n_units,shift", [(120, 1e5), (120, 1e6), (14, 1e5)])
+    def test_covariate_shift_invariance(self, method, n_units, shift):
+        """Large constant covariate offsets leave reg and dr point estimates and
+        SEs unchanged across overall, curve, and event-study targets."""
+        data = _cov_data(seed=7, n_units=n_units)
+        shifted = data.copy()
+        shifted["x1"] = shifted["x1"] + shift
+        est_kw = dict(estimation_method=method, degree=1)
+
+        with warnings.catch_warnings(record=True) as base_w:
+            warnings.simplefilter("always")
+            base = ContinuousDiD(**est_kw).fit(
+                data, "outcome", "unit", "period", "first_treat", "dose", covariates=["x1"]
+            )
+            base_es = base.aggregate("event_study").to_dataframe()
+
+        with warnings.catch_warnings(record=True) as shifted_w:
+            warnings.simplefilter("always")
+            res = ContinuousDiD(**est_kw).fit(
+                shifted, "outcome", "unit", "period", "first_treat", "dose", covariates=["x1"]
+            )
+            res_es = res.aggregate("event_study").to_dataframe()
+
+        assert [str(w.message) for w in shifted_w] == [str(w.message) for w in base_w]
+        assert float(res.att) == pytest.approx(float(base.att), abs=1e-10)
+        assert float(res.se) == pytest.approx(float(base.se), abs=1e-10)
+        assert float(res.overall_acrt) == pytest.approx(float(base.overall_acrt), abs=1e-10)
+        assert float(res.overall_acrt_se) == pytest.approx(float(base.overall_acrt_se), abs=1e-10)
+        np.testing.assert_allclose(res.dose_response_att.se, base.dose_response_att.se, atol=1e-10)
+        np.testing.assert_allclose(
+            res.dose_response_acrt.se, base.dose_response_acrt.se, atol=1e-10
+        )
+        np.testing.assert_allclose(res_es["se"].to_numpy(), base_es["se"].to_numpy(), atol=1e-10)
+
 
 # =============================================================================
 # Discrete treatment: saturated regression API (treatment_type="discrete")

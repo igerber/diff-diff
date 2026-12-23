@@ -1704,8 +1704,19 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
 
         n_t = len(delta_y_treated)
         n_c = len(delta_y_control)
-        Xt = np.column_stack([np.ones(n_t), X_treated_raw])
-        Xc = np.column_stack([np.ones(n_c), X_control_raw])
+        # Center covariates at the control mean (as CallawaySantAnna does for
+        # the reg projection). With a full-rank control design the intercept
+        # absorbs the shift, so estimates and influence functions are
+        # unchanged (rank-deficient control designs: issue #1004), but a
+        # covariate whose mean is large relative to its spread no longer
+        # makes the control Gram matrix (inverted by _rank_guarded_inv) or
+        # the propensity design near-collinear with the intercept. Everything
+        # below, the dr propensity model included, uses these covariates.
+        xbar_c = X_control_raw.mean(axis=0)
+        X_treated_c = X_treated_raw - xbar_c
+        X_control_c = X_control_raw - xbar_c
+        Xt = np.column_stack([np.ones(n_t), X_treated_c])
+        Xc = np.column_stack([np.ones(n_c), X_control_c])
 
         # Outcome regression on controls (OLS) — shared by reg and dr.
         gamma, _, _ = solve_ols(
@@ -1740,10 +1751,10 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         dr_inf = None
         if self.estimation_method == "dr":
             D = np.concatenate([np.ones(n_t), np.zeros(n_c)])
-            X_raw_all = np.vstack([X_treated_raw, X_control_raw])
+            X_all_c = np.vstack([X_treated_c, X_control_c])
             try:
                 _, ps = solve_logit(
-                    X_raw_all,
+                    X_all_c,
                     D,
                     rank_deficient_action=self.rank_deficient_action,
                     epv_threshold=self.epv_threshold,
