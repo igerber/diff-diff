@@ -38,7 +38,7 @@ from balance import Sample  # noqa: E402
 from balance.interop import diff_diff as bd  # noqa: E402
 
 from diff_diff import CallawaySantAnna, SurveyDesign, aggregate_survey  # noqa: E402
-from tests._tutorial_drift import assert_quotes_in_rendered  # noqa: E402
+from tests._tutorial_drift import _read_notebook, assert_quotes_in_rendered  # noqa: E402
 
 NB = "docs/tutorials/26_composition_drift_calibration.ipynb"
 
@@ -512,11 +512,9 @@ def test_early_drift_exercise_stays_quiet_before_adoption():
 def test_quick_reference_reproduces_the_state_year_fit(pipeline):
     """The quick-reference snippet in the closing markdown runs and gives the
     notebook's state-year-raked ATT."""
-    import json
     import re
-    from pathlib import Path
 
-    nb = json.loads((Path(__file__).resolve().parents[1] / NB).read_text())
+    nb = _read_notebook(NB)  # skips cleanly when the notebook is not checked out
     md = "\n".join("".join(c["source"]) for c in nb["cells"] if c["cell_type"] == "markdown")
     blocks = re.findall(r"```python\n(.*?)```", md, flags=re.S)
     assert len(blocks) == 1
