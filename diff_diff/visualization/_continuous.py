@@ -368,24 +368,40 @@ def _render_dose_response_plotly(
     if show_zero_line:
         fig.add_hline(y=0, line_dash="dash", line_color="gray", line_width=1, opacity=0.5)
 
-    # Confidence band. A NaN vertex splits a fill="toself" polygon into
-    # independently-closed sub-polygons, so filter non-finite CI rows out
-    # before building the trace (the _event_study.py precedent - CI VALUES
-    # only, never the dose, which may be non-numeric) and skip the trace
-    # entirely when nothing survives (else an empty stray legend entry).
+    # Confidence band: one closed polygon per run of consecutive rows with a
+    # finite interval, so a missing interval is never shaded over. A None
+    # vertex splits a fill="toself" trace into independently closed
+    # sub-polygons, which keeps one legend entry (CI VALUES are tested, never
+    # the dose, which may be non-numeric). No trace when nothing survives
+    # (else an empty stray legend entry).
     if ci_lower is not None and ci_upper is not None:
         lo = np.asarray(ci_lower, dtype=float)
         hi = np.asarray(ci_upper, dtype=float)
         keep = np.isfinite(lo) & np.isfinite(hi)
         if keep.any():
             band_color = ci_color or color
-            dose_list = [d for d, k in zip(dose_grid, keep) if k]
-            hi_list = list(hi[keep])
-            lo_list = list(lo[keep])
+            doses = list(dose_grid)
+            band_x: list = []
+            band_y: list = []
+            i = 0
+            while i < len(keep):
+                if not keep[i]:
+                    i += 1
+                    continue
+                j = i
+                while j + 1 < len(keep) and keep[j + 1]:
+                    j += 1
+                run = range(i, j + 1)
+                if band_x:
+                    band_x.append(None)
+                    band_y.append(None)
+                band_x += [doses[k] for k in run] + [doses[k] for k in reversed(run)]
+                band_y += [float(hi[k]) for k in run] + [float(lo[k]) for k in reversed(run)]
+                i = j + 1
             fig.add_trace(
                 go.Scatter(
-                    x=dose_list + dose_list[::-1],
-                    y=hi_list + lo_list[::-1],
+                    x=band_x,
+                    y=band_y,
                     fill="toself",
                     fillcolor=_color_to_rgba(band_color, 0.15),
                     line=dict(color="rgba(0,0,0,0)"),

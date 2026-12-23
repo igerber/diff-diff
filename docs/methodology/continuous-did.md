@@ -254,8 +254,9 @@ For each (g,t) 2x2 cell:
    ```
 
 **R package defaults**: degree=3 (cubic), num_knots=0 (global polynomial),
-dose grid = quantiles P10 to P99 in 1% steps (90 points). With several cohorts the library keeps
-only the grid points inside every cohort's dose range (§6, "Doses outside a cohort's dose range").
+dose grid = quantiles P10 to P99 in 1% steps (90 points). With several cohorts whose dose ranges
+overlap, the library keeps only the grid points inside the common range; when they do not overlap
+it keeps the pooled grid and withholds per point (§6, "Doses outside a cohort's dose range").
 
 ### 5.3 Continuous treatment: nonparametric CCK
 

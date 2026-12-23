@@ -581,11 +581,13 @@ class TestPlotDoseResponsePlotly:
         with pytest.warns(UserWarning, match="2 row"):
             fig = plot_dose_response(data=df, backend="plotly", show=False)
         (band,) = self._band_traces(fig)
-        xs = [float(x) for x in band.x]
-        ys = np.asarray(band.y, dtype=float)
+        # None separates the closed polygon of each run of finite intervals.
+        xs = [float(x) for x in band.x if x is not None]
+        ys = np.asarray([y for y in band.y if y is not None], dtype=float)
         assert np.isfinite(ys).all()
         assert 2.0 not in xs and 3.0 not in xs
         assert 1.0 in xs and 4.0 in xs
+        assert list(band.x).count(None) == 1  # 1.0 and 4.0 are not joined
 
     def test_explicit_ci_nan_and_inf_rows_filtered(self):
         import pandas as pd
@@ -602,8 +604,9 @@ class TestPlotDoseResponsePlotly:
         )
         fig = plot_dose_response(data=df, backend="plotly", show=False)
         (band,) = self._band_traces(fig)
-        xs = [float(x) for x in band.x]
-        assert np.isfinite(np.asarray(band.y, dtype=float)).all()  # isfinite, not isnan
+        xs = [float(x) for x in band.x if x is not None]
+        ys = [y for y in band.y if y is not None]
+        assert np.isfinite(np.asarray(ys, dtype=float)).all()  # isfinite, not isnan
         assert 2.0 not in xs and 4.0 not in xs
 
     def test_string_dose_still_renders(self):

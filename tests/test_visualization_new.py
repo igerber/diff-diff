@@ -524,6 +524,25 @@ class TestPlotDoseResponse:
         assert marks[0].legendgroup == "effect" and segs[0].legendgroup == "ci"
         groups = {tr.name: tr.legendgroup for tr in fig.data if tr.showlegend is not False}
         assert groups.get("Effect") == "effect"
+        assert groups.get("CI") == segs[0].legendgroup
+
+    def test_plotly_band_does_not_bridge_a_missing_interval(self):
+        pytest.importorskip("plotly")
+        from diff_diff import plot_dose_response
+
+        df = pd.DataFrame(
+            {
+                "dose": [1.0, 1.5, 2.0, 3.0, 3.5],
+                "effect": [0.7, 0.8, np.nan, 0.9, 1.0],
+                "conf_int_lower": [0.5, 0.6, np.nan, 0.7, 0.8],
+                "conf_int_upper": [0.9, 1.0, np.nan, 1.1, 1.2],
+            }
+        )
+        fig = plot_dose_response(data=df, backend="plotly", show=False)
+        band = [tr for tr in fig.data if tr.fill == "toself"]
+        assert len(band) == 1
+        xs = list(band[0].x)
+        assert xs == [1.0, 1.5, 1.5, 1.0, None, 3.0, 3.5, 3.5, 3.0]
 
     @pytest.mark.parametrize("backend", ["matplotlib", "plotly"])
     def test_missing_interval_gets_a_marker_but_no_bar(self, backend):
