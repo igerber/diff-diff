@@ -4111,20 +4111,24 @@ def test_did_conley_cluster_with_a_unit_column_named_empty_string():
     assert got.se == pytest.approx(expected.se, rel=1e-12)
 
 
-@pytest.mark.parametrize("dtype", ["float64", "float16", "Float64", "object"])
-def test_stacked_did_counts_a_signed_zero_unit_id_as_one_cluster(dtype):
-    """``-0.0`` and ``0.0`` are one unit ID, also when clusters are built from strings."""
+@pytest.mark.parametrize("vcov_type", ["hc1", "hc2_bm"])
+@pytest.mark.parametrize("dtype", ["float64", "float16", "Float64", "Float32", "object"])
+def test_stacked_did_counts_a_signed_zero_unit_id_as_one_cluster(dtype, vcov_type):
+    """``-0.0`` and ``0.0`` are one unit ID: ``unit_subexp`` clusters are built by value."""
     data = diff_diff.generate_staggered_data(n_units=40, n_periods=6, seed=2)
-    data = data.assign(unit=data["unit"].astype(dtype))
+    floats = data["unit"].astype(float)
+    data = data.assign(unit=floats.astype(object) if dtype == "object" else floats.astype(dtype))
     zero = data.index[data["unit"] == 0]
     assert len(zero) > 1
     mixed = data.copy()
     mixed.loc[zero[::2], "unit"] = -0.0
     assert np.signbit(mixed["unit"].to_numpy(dtype=float)).any()
     kw = dict(outcome="outcome", unit="unit", time="period", first_treat="first_treat")
+    est = dict(cluster="unit_subexp", vcov_type=vcov_type)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        expected = diff_diff.StackedDiD(cluster="unit_subexp").fit(data, **kw)
-        got = diff_diff.StackedDiD(cluster="unit_subexp").fit(mixed, **kw)
+        expected = diff_diff.StackedDiD(**est).fit(data, **kw)
+        got = diff_diff.StackedDiD(**est).fit(mixed, **kw)
+    assert got.n_clusters == expected.n_clusters
     assert got.att == pytest.approx(expected.att, rel=1e-12)
     assert got.se == pytest.approx(expected.se, rel=1e-12)
