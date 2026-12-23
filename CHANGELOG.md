@@ -14,18 +14,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Behavioral Changes
 - **`diagnose_design` size check: a limit of `1.5 * alpha`**: the rejection-rate
   limit of a no-effect run is now `max(1.5 * alpha, alpha + 1.96 *
-  sqrt(alpha * (1 - alpha) / R))`, where `R` is the number of scored replicates
-  (for the placebo dates of declared treated units, the effective number of
-  dates). The run's other conditions are unchanged: at least one scored
-  replicate, at most 10% of replicates lost, and for the checks of declared
-  treated units a ceiling on the limit (0.5 for placebo dates, `2 * alpha` for
-  random units). The second term alone shrank toward `alpha`
+  sqrt(alpha * (1 - alpha) / R))`, computed for each check from its own count
+  `R` of independent replicates (overlapping placebo dates count as fewer).
+  The other conditions for a pass are unchanged. The second term alone shrank
+  toward `alpha`
   as `R` grew, so a candidate whose true size was a little above `alpha` failed
   more often the more replicates were run (at 500 replicates a true size of
   6.4% failed 32% of the time; it now fails 16% of the time, and 2% at 2,000).
   The floor binds from 292 independent scored replicates at `alpha = 0.05` (7.5%); below
-  that the limit is unchanged. The same limit applies to both checks of
-  declared treated units and to the planned rows of `HonestDiD.power_by_M`.
+  that the limit is unchanged. The same formula applies to both checks of
+  declared treated units and to each planned row of `HonestDiD.power_by_M`.
   The summaries print each no-effect rate over independent draws with its 95%
   range, and a diagnosis stores the limits its verdicts used (one pickled by an
   earlier version shows its verdicts without limits). A lock records its
