@@ -294,6 +294,64 @@ def _single_dose_message(single: Dict[Any, float]) -> str:
     )
 
 
+# Relative cutoffs for a spline target the treated doses do not identify: the
+# solver's (gelsd) rank cutoff on the column-normalised design, and the share of
+# a target row left outside the design's row space.
+_SPLINE_RANK_COND = 1e-7
+_ROW_SPACE_TOL = 1e-6
+
+
+def _outside_row_space(design: np.ndarray, rows: np.ndarray) -> np.ndarray:
+    """Rows ``c`` whose value ``c' beta`` the design does not identify.
+
+    ``c' beta`` is the same for every least-squares solution only when ``c``
+    lies in the row space of ``design``; otherwise it depends on which
+    columns the rank rule drops. Measured on the column-normalised design
+    (rank at the solver's cutoff), so the answer does not depend on the
+    basis scaling or on the column the solver drops. REGISTRY ContinuousDiD
+    Deviation #16.
+    """
+    col_norm = np.linalg.norm(design, axis=0)
+    col_norm[col_norm == 0] = 1.0
+    _, sv, vt = np.linalg.svd(design / col_norm, full_matrices=False)
+    keep = sv > _SPLINE_RANK_COND * sv[0] if sv.size and sv[0] > 0 else np.zeros(0, bool)
+    v = vt[keep].T
+    u = rows / col_norm
+    resid = u - (u @ v) @ v.T
+    size = np.linalg.norm(u, axis=1)
+    return np.linalg.norm(resid, axis=1) > _ROW_SPACE_TOL * np.where(size > 0, size, np.inf)
+
+
+def _spline_unidentified_message(
+    cohorts: Dict[Any, int],
+    att_d: np.ndarray,
+    acrt_d: np.ndarray,
+    acrt_glob: bool,
+    dvals: np.ndarray,
+    degree: int,
+    num_knots: int,
+) -> str:
+    """Warning text for targets a contributing cohort's doses do not identify."""
+    who = ", ".join(f"cohort {g} ({n} distinct doses)" for g, n in sorted(cohorts.items()))
+    parts = []
+    for name, m in (("ATT(d)", att_d), ("ACRT(d)", acrt_d)):
+        if m.any():
+            sel = dvals[m]
+            parts.append(
+                f"{name} at {int(m.sum())} grid dose(s) in "
+                f"[{_fmt_dose(sel.min())}, {_fmt_dose(sel.max())}]"
+            )
+    if acrt_glob:
+        parts.append("overall ACRT")
+    return (
+        f"ContinuousDiD: the doses of {who} do not identify the dose-response spline "
+        f"(degree {degree}, {num_knots} interior knot(s)) at every target: its fitted "
+        "curve there depends on which basis columns the solver drops. "
+        f"{'; '.join(parts)} are NaN, with NaN inference. A lower degree or fewer "
+        "knots identifies them (REGISTRY ContinuousDiD Deviation #16)."
+    )
+
+
 def _fmt_dose(x: float) -> str:
     """A dose for a message: 4 significant digits unless that changes its value."""
     short = f"{x:.4g}"
@@ -746,6 +804,14 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             On the spline path, when a contributing cohort has a single
             distinct dose: its slope is not identified, so ACRT(d) and
             overall ACRT are NaN with NaN inference (Deviation #16).
+        UserWarning
+            On the spline path, when a contributing cohort's positive-weight
+            treated doses are too few distinct values for the spline (degree
+            and knots) to identify a target - an ATT(d) between its doses, an
+            ACRT(d), or the overall ACRT - so the fitted value there depends on
+            which basis columns the solver drops. Those targets are NaN with
+            NaN inference, as are the cohort's own entries in
+            ``group_time_effects`` (Deviation #16).
         """
         # Fit-time re-check: __init__ and set_params validate eagerly, so
         # this only catches DIRECT attribute mutation (est.anticipation = ...)
@@ -1460,15 +1526,51 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                     )
                 if single:
                     warnings.warn(_single_dose_message(single), UserWarning, stacklevel=2)
-                if out_mask.any() or single:
+                # Targets a contributing cell's treated doses do not identify
+                # (fewer distinct doses than the spline needs): their value
+                # depends on the solver's column choice (same Deviation).
+                unid_att = np.zeros(n_grid, dtype=bool)
+                unid_acrt = np.zeros(n_grid, dtype=bool)
+                unid_glob = False
+                unid_cohorts: Dict[Any, int] = {}
+                for gt, w in cell_weights.items():
+                    u = post_gt[gt].get("_unidentified")
+                    if w <= 0 or u is None:
+                        continue
+                    unid_att |= u["att_d"]
+                    unid_acrt |= u["acrt_d"]
+                    unid_glob = unid_glob or u["acrt_glob"]
+                    flagged = u["att_d"].any() or u["acrt_d"].any() or u["acrt_glob"]
+                    if flagged and gt[0] not in single:
+                        unid_cohorts[gt[0]] = u["n_doses"]
+                # Report only what the range and single-dose rules do not
+                # already withhold.
+                new_att = unid_att & ~out_mask
+                new_acrt = unid_acrt & ~out_mask & (not single)
+                new_glob = unid_glob and not single
+                if unid_cohorts and (new_att.any() or new_acrt.any() or new_glob):
+                    warnings.warn(
+                        _spline_unidentified_message(
+                            unid_cohorts,
+                            new_att,
+                            new_acrt,
+                            new_glob,
+                            dvals,
+                            degree,
+                            int(self.num_knots),
+                        ),
+                        UserWarning,
+                        stacklevel=2,
+                    )
+                if out_mask.any() or single or unid_att.any() or unid_acrt.any() or unid_glob:
                     dose_unsupported = {
-                        "att_d": out_mask,
-                        "acrt_d": out_mask | bool(single),
-                        "acrt_glob": bool(single),
+                        "att_d": out_mask | unid_att,
+                        "acrt_d": out_mask | bool(single) | unid_acrt,
+                        "acrt_glob": bool(single) or unid_glob,
                     }
                     agg_att_d = np.where(dose_unsupported["att_d"], np.nan, agg_att_d)
                     agg_acrt_d = np.where(dose_unsupported["acrt_d"], np.nan, agg_acrt_d)
-                    if single:
+                    if dose_unsupported["acrt_glob"]:
                         overall_acrt = np.nan
 
             # 5. Bootstrap / Analytical SE
@@ -1798,6 +1900,14 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         clean_gt = {}
         for gt, r in gt_results.items():
             clean_gt[gt] = {k: v for k, v in r.items() if not k.startswith("_")}
+            u = r.get("_unidentified")
+            if u is not None:
+                # A cell's own curve where its doses do not identify the
+                # spline (Deviation #16): NaN, not the solver's column choice.
+                clean_gt[gt]["att_d"] = np.where(u["att_d"], np.nan, r["att_d"])
+                clean_gt[gt]["acrt_d"] = np.where(u["acrt_d"], np.nan, r["acrt_d"])
+                if u["acrt_glob"]:
+                    clean_gt[gt]["acrt_glob"] = np.nan
 
         # Unit-count metadata. Under lowest_dose the d_L group is the control /
         # reference (not treated), so report the modelled-treated count (dose>d_L)
@@ -2873,6 +2983,25 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             bootstrap_info["w_treated_arr"] = w_treated
             bootstrap_info["w_control_arr"] = w_control
 
+        # Spline targets the cell's positive-weight treated doses do not
+        # identify (Deviation #16). The saturated discrete basis identifies
+        # every level the cell holds (empty levels raise above).
+        unidentified = None
+        if self.treatment_type != "discrete":
+            pos = w_treated > 0 if w_treated is not None else np.ones(n_treated, dtype=bool)
+            sw = np.sqrt(w_treated[pos]) if w_treated is not None else np.ones(int(pos.sum()))
+            n_grid = Psi_eval.shape[0]
+            flags = _outside_row_space(
+                Psi[pos] * sw[:, np.newaxis],
+                np.vstack([Psi_eval, dPsi_eval, dpsi_bar[np.newaxis, :]]),
+            )
+            unidentified = {
+                "att_d": flags[:n_grid],
+                "acrt_d": flags[n_grid : 2 * n_grid],
+                "acrt_glob": bool(flags[-1]),
+                "n_doses": int(np.unique(treated_doses[pos]).size),
+            }
+
         return {
             "att_d": att_d,
             "acrt_d": acrt_d,
@@ -2882,6 +3011,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             "n_treated": n_treated,
             "n_control": n_control,
             "_bootstrap_info": bootstrap_info,
+            "_unidentified": unidentified,
         }
 
     # _aggregate_event_study moved verbatim to

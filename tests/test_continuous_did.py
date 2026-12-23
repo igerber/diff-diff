@@ -4343,3 +4343,133 @@ class TestDoseSupport:
         res, msgs = _ds_fit(df, treatment_type="discrete")
         assert msgs == []
         assert np.all(np.isfinite(res.dose_response_att.effects))
+
+
+def _two_dose_panel(n_wide=200, survey_zero=False, seed=0):
+    """Cohort 2: four units each at doses 1.2 and 2.5 (two distinct doses);
+    cohort 3: n_wide doses spread over [2.5, 4.2]. Their ranges touch at 2.5."""
+    rng = np.random.default_rng(seed)
+    rows, uid = [], 0
+    spec = [(2, [1.2] * 4 + [2.5] * 4), (3, list(np.linspace(2.5, 4.2, n_wide)))]
+    for g, doses in spec:
+        for d in doses:
+            a = rng.normal()
+            for t in (1, 2, 3):
+                rows.append((uid, t, g, d, a + (2 * d if t >= g else 0.0) + rng.normal()))
+            uid += 1
+    for _ in range(60):
+        a = rng.normal()
+        for t in (1, 2, 3):
+            rows.append((uid, t, 0, 0.0, a + rng.normal()))
+        uid += 1
+    df = pd.DataFrame(rows, columns=["unit", "period", "first_treat", "dose", "outcome"])
+    df["w"] = 1.0
+    return df
+
+
+class TestSplineIdentification:
+    """Spline targets a contributing cohort's doses do not identify are
+    withheld (REGISTRY ContinuousDiD Deviation #16)."""
+
+    @staticmethod
+    def _fit(data, **kw):
+        survey_design = kw.pop("survey_design", None)
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            res = ContinuousDiD(**kw).fit(
+                data,
+                "outcome",
+                "unit",
+                "period",
+                "first_treat",
+                "dose",
+                survey_design=survey_design,
+            )
+        return res, [
+            str(x.message) for x in w if "do not identify the dose-response" in str(x.message)
+        ]
+
+    @pytest.mark.parametrize("n_boot", [0, 49])
+    def test_touching_ranges_cubic_withholds_the_slope(self, n_boot):
+        """Default cubic: cohort 2's two doses leave the slope at 2.5 to the
+        solver's column choice; ATT(2.5) is identified and kept."""
+        res, msgs = self._fit(_two_dose_panel(), n_bootstrap=n_boot, seed=3)
+        grid = np.asarray(res.dose_response_att.dose_grid)
+        assert np.all(grid == 2.5)
+        assert len(msgs) == 1
+        assert "cohort 2 (2 distinct doses)" in msgs[0] and "degree 3" in msgs[0]
+        assert "ACRT(d)" in msgs[0] and "overall ACRT" in msgs[0]
+        for j in range(len(grid)):
+            _curve_nan(res.dose_response_acrt, j)
+        assert np.isnan(res.overall_acrt)
+        assert_nan_inference(
+            {
+                "se": res.overall_acrt_se,
+                "t_stat": res.overall_acrt_t_stat,
+                "p_value": res.overall_acrt_p_value,
+                "conf_int": res.overall_acrt_conf_int,
+            }
+        )
+        assert np.all(np.isfinite(res.dose_response_att.effects))
+        assert np.all(np.isfinite(res.dose_response_att.se))
+        assert np.isfinite(res.att) and np.isfinite(res.se)
+        # The cohort's own cells: NaN where its doses do not identify the curve.
+        for (g, t), cell in res.group_time_effects.items():
+            if g == 2 and t >= 2:
+                assert np.isnan(cell["acrt_d"]).all() and np.isnan(cell["acrt_glob"])
+                assert np.isfinite(cell["att_d"]).all()
+            if g == 3 and t >= 3:
+                assert np.isfinite(cell["acrt_glob"])
+
+    def test_level_between_two_doses_is_withheld(self):
+        """Cubic with doses {1, 3} only: ATT(2) is not identified, ATT(1) and
+        ATT(3) are; a cohort spread over [1, 3] identifies everything."""
+        data = _two_dose_panel()
+        data.loc[data["dose"] == 1.2, "dose"] = 1.0
+        data.loc[data["dose"] == 2.5, "dose"] = 3.0
+        wide = data["first_treat"] == 3
+        units = data.loc[wide, "unit"].unique()
+        doses = dict(zip(units, np.linspace(1.0, 3.0, len(units))))
+        data.loc[wide, "dose"] = data.loc[wide, "unit"].map(doses)
+        res, msgs = self._fit(data, dvals=np.array([1.0, 2.0, 3.0]))
+        assert len(msgs) == 1 and "ATT(d) at 1 grid dose(s) in [2, 2]" in msgs[0]
+        _curve_nan(res.dose_response_att, 1)
+        assert np.isfinite(res.dose_response_att.effects[[0, 2]]).all()
+        assert np.isfinite(res.dose_response_att.se[[0, 2]]).all()
+
+    def test_enough_doses_change_nothing(self, monkeypatch):
+        """Four distinct doses identify the cubic: no warning, and the fit
+        equals the fit with the rule switched off."""
+        import diff_diff.continuous_did as cdid
+
+        data = _two_dose_panel()
+        c2 = data["first_treat"] == 2
+        units = data.loc[c2, "unit"].unique()
+        doses = dict(zip(units, [1.2, 1.2, 1.6, 1.6, 2.0, 2.0, 2.5, 2.5]))
+        data.loc[c2, "dose"] = data.loc[c2, "unit"].map(doses)
+        res, msgs = self._fit(data)
+        assert msgs == []
+        monkeypatch.setattr(
+            cdid, "_outside_row_space", lambda design, rows: np.zeros(len(rows), dtype=bool)
+        )
+        off, _ = self._fit(data)
+        np.testing.assert_array_equal(res.dose_response_acrt.se, off.dose_response_acrt.se)
+        assert res.overall_acrt == off.overall_acrt
+
+    def test_by_survey_weights(self):
+        """Zero weights that leave cohort 2 two distinct positive-weight doses
+        trigger the rule; with all weights positive it does not."""
+        from diff_diff import SurveyDesign
+
+        data = _two_dose_panel()
+        c2 = data["first_treat"] == 2
+        units = data.loc[c2, "unit"].unique()
+        doses = dict(zip(units, [1.2, 1.2, 1.2, 1.6, 2.0, 2.5, 2.5, 2.5]))
+        data.loc[c2, "dose"] = data.loc[c2, "unit"].map(doses)
+        sd = SurveyDesign(weights="w")
+        res0, msgs0 = self._fit(data, survey_design=sd)
+        assert msgs0 == [] and np.isfinite(res0.overall_acrt)
+        data.loc[data["dose"].isin([1.6, 2.0]) & c2, "w"] = 0.0
+        res, msgs = self._fit(data, survey_design=sd)
+        assert len(msgs) == 1 and "cohort 2 (2 distinct doses)" in msgs[0]
+        assert np.isnan(res.overall_acrt) and np.isnan(res.overall_acrt_se)

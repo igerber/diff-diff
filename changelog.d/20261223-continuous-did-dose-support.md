@@ -13,7 +13,12 @@
   weights) has no identified slope: its fit set ACRT to 0, which biased the aggregate slope
   (one cohort at dose 1.5 beside one spanning it: `ACRT(1.5)` 0.97 against 2); `ACRT(d)` and
   overall ACRT are now NaN with a warning, and `ATT(d)` is kept. This includes single-cohort
-  single-dose fits, which reported ACRT = 0. The overall ATT and the event study are unchanged
+  single-dose fits, which reported ACRT = 0. More generally, a cohort with too few distinct doses
+  for the spline (two doses under the default cubic) left some targets to the solver's choice of
+  dropped basis columns (two doses at 1.2 and 2.5 beside a cohort spanning [2.5, 4.2]:
+  `ACRT(2.5)` 3.74 with a finite SE against 2); a target its doses do not identify - an `ATT(d)`
+  between them, an `ACRT(d)`, the overall ACRT - is now NaN with a warning, in the aggregate and in
+  that cohort's `group_time_effects`. The overall ATT and the event study are unchanged
   (on replicate-weight designs a withheld dose no longer lowers the survey degrees of freedom
   they use). See REGISTRY ContinuousDiD Deviation #16. Under `control_group="lowest_dose"`, a `dvals` value at a dose the
   fit models (within rounding of `d_L + 1e-9`) is no longer refused. Fixes #982.

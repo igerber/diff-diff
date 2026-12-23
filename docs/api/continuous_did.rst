@@ -48,7 +48,9 @@ This module implements the methodology from Callaway, Goodman-Bacon & Sant'Anna 
   range of a cohort that actually contributes is NaN, with a warning.
   An explicit ``dvals`` value outside the range of a cohort that contributes a post-treatment
   estimate is NaN, with a warning. If a contributing cohort has a single dose, its slope is not
-  identified: ACRT(d) and overall ACRT are NaN, with a warning.
+  identified: ACRT(d) and overall ACRT are NaN, with a warning. More generally, a target that a
+  contributing cohort's few distinct doses do not identify under the spline (two doses under the
+  default cubic) is NaN, with a warning.
   With ``treatment_type="discrete"`` the cohorts must share their dose levels, and an off-level
   ``dvals`` value raises ``ValueError``
 

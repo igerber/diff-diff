@@ -426,7 +426,11 @@ density on the whole support; the fixed-share target is that appendix's `ATE^{do
 A cohort's range uses its units with a positive dose (above `d_L` under `lowest_dose`) and, under
 a survey design, positive weight. A contributing cohort with a single dose has no slope to
 identify (2-MP(a) fails for it at every other dose): ACRT(d) and overall ACRT are then NaN with
-NaN inference and a warning, while ATT(d) is kept. The overall ATT and the event study are not
+NaN inference and a warning, while ATT(d) is kept. More generally, when a contributing cohort has
+more units than basis functions but too few distinct doses for the spline (two doses under the
+default cubic), a target its doses do not identify - an ATT(d) between them, an ACRT(d) or the
+overall ACRT - would depend on which basis columns the solver drops; it is NaN with NaN inference
+and a warning, in the aggregate and in that cohort's `group_time_effects`. The overall ATT and the event study are not
 affected, except that on a replicate-weight design a withheld dose column no longer reduces the
 fit's survey degrees of freedom, which the overall targets and the event study use. The full rule is REGISTRY § ContinuousDiD Deviation #16.
 
