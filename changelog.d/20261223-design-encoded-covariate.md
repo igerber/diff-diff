@@ -9,12 +9,12 @@
   run-end-encoded column that pyarrow can decode before taking rows, without
   converting a value: a column of floats becomes the NumPy column of the same
   type (a missing value becoming NaN), and a column of integers or booleans
-  with no missing value the NumPy column of the same type, so an encoded
-  covariate reaches the estimator as the dense column would, and a fit that
-  works on the dense column works on the encoded one (a fit that fails on the
-  dense column, such as `CallawaySantAnna` with a `bool` covariate next to a
-  `float64` one, #1043, fails the same way); any other column keeps its plain
-  Arrow type.
+  with no missing value the NumPy column of the same type; any other column
+  (text, or integers or booleans with a missing value) keeps its plain Arrow
+  type. A fit on the encoded frame is then the fit on the frame with each
+  column stored as decoded: one that fails there, such as `CallawaySantAnna`
+  with a `bool` covariate next to a `float64` one or with an Arrow-backed
+  covariate among several (#1043), fails the same way.
   `reconcile` decodes the columns it reads (the locked outcome, the analysis's
   unit, calendar, cohort, treatment and post columns, the lock's calendar, and
   the fingerprinted columns). A column pyarrow cannot decode (a nested

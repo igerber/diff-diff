@@ -4447,8 +4447,8 @@ class TestRunEndEncodedCovariate:
         rng = np.random.default_rng(3)
         for name in covariates:
             panel[name] = rng.normal(size=len(panel))
-        # A declared unit's row after the adoption period 39 is not untreated.
-        panel.loc[(panel["unit"] == DECLARED[0]) & (panel["period"] == 40), "x"] = np.nan
+        # An untreated row before the locked fit's window (periods 39 to 44).
+        panel.loc[(panel["unit"] == DECLARED[0]) & (panel["period"] == 38), "x"] = np.nan
 
         def encode(frame):
             return frame.assign(
@@ -4456,12 +4456,16 @@ class TestRunEndEncodedCovariate:
             )
 
         kwargs = {"estimator_kwargs": {"covariates": covariates}}
-        dense_diagnosis = quiet(run_dates, panel, [CallawaySantAnna()], **kwargs)
-        encoded_diagnosis = quiet(run_dates, encode(panel), [CallawaySantAnna()], **kwargs)
+        # Two candidates, so that the lock reruns the chosen one.
+        candidates = {"dr": CallawaySantAnna(), "reg": CallawaySantAnna(estimation_method="reg")}
+        dense_diagnosis = quiet(run_dates, panel, candidates, **kwargs)
+        encoded_diagnosis = quiet(run_dates, encode(panel), candidates, **kwargs)
         assert encoded_diagnosis.data_sha256 == dense_diagnosis.data_sha256
         # Same rates, verdicts and ranges in every table.
         assert encoded_diagnosis.summary() == dense_diagnosis.summary()
-        lock = quiet(dense_diagnosis.lock, data=encode(panel), progress=False)
+        dense_lock = quiet(dense_diagnosis.lock, "dr", data=panel, progress=False)
+        lock = quiet(dense_diagnosis.lock, "dr", data=encode(panel), progress=False)
+        assert lock.summary() == dense_lock.summary()  # the same rerun
         frame = declared_frame(panel).merge(panel[["unit", "period"] + covariates], how="left")
         # The covariates vary across units in every later period, the
         # baseline included.
@@ -4469,7 +4473,11 @@ class TestRunEndEncodedCovariate:
         for name in covariates:
             frame.loc[later, name] = rng.normal(size=int(later.sum()))
         assert frame["x"].isna().sum() == 1  # the lock's own missing row
-        dense = quiet(lock.fit, frame, first_treat="g")
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            dense = lock.fit(frame, first_treat="g")
+        # No fit reads the missing row.
+        assert not [w for w in caught if "Missing values in covariates" in str(w.message)]
         unadjusted = quiet(
             CallawaySantAnna().fit,
             window(frame),
