@@ -455,6 +455,37 @@ class TestShow:
         assert cli._reader_gone(einval)
         assert not cli._reader_gone(OSError(errno.ENOSPC, "No space left on device"))
 
+    def test_failed_stderr_write_is_not_a_closed_stdout(self, folder, monkeypatch):
+        # A message that cannot be written to stderr ends the command with an
+        # error; stdout, which still works, is not redirected.
+        import diff_diff.__main__ as cli
+
+        class Gone:
+            def write(self, text):
+                raise OSError(errno.EINVAL, "Invalid argument")
+
+            def flush(self):
+                pass
+
+        redirected = []
+
+        class WindowsOs:  # the module's os, as on Windows, recording dup2
+            name = "nt"
+
+            def __getattr__(self, attribute):
+                return getattr(os, attribute)
+
+            def dup2(self, *args):
+                redirected.append(args)
+
+        missing = str(folder / "missing")
+        monkeypatch.setattr(cli.sys, "argv", ["diff_diff", "ledger", "status", missing])
+        monkeypatch.setattr(cli.sys, "stderr", Gone())
+        monkeypatch.setattr(cli, "os", WindowsOs())
+        with pytest.raises(OSError):
+            cli._run()
+        assert redirected == []
+
 
 class TestTerminalText:
     @pytest.mark.skipif(os.name == "nt", reason="folder names with control characters")
