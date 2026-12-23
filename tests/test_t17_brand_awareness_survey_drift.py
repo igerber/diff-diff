@@ -99,6 +99,10 @@ def test_design_assigns_half_the_markets_in_every_region(survey, staggered):
 
 
 def test_three_fits(survey):
+    # the notebook declares the same designs the test refits with
+    designs = notebook_calls(NB, "SurveyDesign")
+    assert {"weights": "weight", "strata": "region", "psu": "market"} in designs
+    assert {"weights": "weight"} in designs
     naive = DifferenceInDifferences().fit(survey, **FIT)
     weights_only = DifferenceInDifferences().fit(survey, **FIT, survey_design=WEIGHTS_ONLY)
     full = DifferenceInDifferences().fit(survey, **FIT, survey_design=DESIGN)

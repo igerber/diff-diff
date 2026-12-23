@@ -13,6 +13,9 @@ are checked on the committed notebook in an unmarked test.
 
 from __future__ import annotations
 
+import contextlib
+import io
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -47,15 +50,15 @@ FIT = dict(
 
 @pytest.fixture(scope="module")
 def df():
-    raw = generate_factor_data(**DGP)
-    return pd.DataFrame(
-        {
-            "market_id": raw["unit"].apply(lambda u: f"market_{u:03d}"),
-            "week": raw["period"] + 1,
-            "treated": raw["treat"],
-            "conversions": (raw["outcome"] + 1500).round().astype(int),
-        }
-    )
+    # Run the notebook's own data cell, so a change to how it builds the panel
+    # (not only to the generator arguments) changes what the tests fit.
+    nb = _read_notebook(NB)
+    cells = ["".join(c["source"]) for c in nb["cells"] if c["cell_type"] == "code"]
+    (cell,) = [c for c in cells if "generate_factor_data(" in c]
+    ns: dict = {"np": np, "pd": pd, "generate_factor_data": generate_factor_data}
+    with contextlib.redirect_stdout(io.StringIO()):
+        exec(cell, ns)
+    return ns["df"]
 
 
 @pytest.fixture(scope="module")
