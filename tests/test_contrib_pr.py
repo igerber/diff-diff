@@ -43,7 +43,7 @@ class World:
         self.base, self.fork = root / "base.git", root / "fork.git"
         self.theirs, self.ours = root / "theirs", root / "ours"
         self.over, self.runs, self.issues, self.closes = {}, [], {}, []
-        self.earlier = []
+        self.earlier, self.twins = [], []
         self.moved = False
         self.argvs = []
         self.sh("init", "-q", "--bare", "-b", "main", str(self.base), cwd=root)
@@ -128,6 +128,9 @@ class World:
             return ok({"full_name": BASE, "default_branch": "main", "html_url": url})
         if path == "repos/{owner}/{repo}/pulls/7":
             return ok(self.pull())
+        if "/pulls?" in path:
+            assert path.endswith("&head=helper%3Afix%2Fthing")
+            return ok([{"number": 7, "head": self.pull()["head"]}, *self.twins])
         if "/actions/runs?" in path:
             assert f"head_sha={self.pull()['head']['sha']}" in path
             return ok({"workflow_runs": self.runs})
@@ -474,6 +477,21 @@ def test_runs_of_the_contributors_branch_only(world):
     ]
 
 
+def test_runs_of_a_pr_with_the_same_branch_and_commit_are_not_taken_for_ours(world):
+    world.runs = [_run("Lint", 1, "success")]
+    world.twins = [{"number": 6, "head": {"sha": "b" * 40}}]
+    assert "check: Lint: success" in world.triage()
+    world.twins = [{"number": 8, "head": {"sha": world.first}}]
+    text = world.triage()
+    assert "check: UNKNOWN" in text and "#8" in text and "Lint" not in text
+
+
+def test_a_cut_off_list_is_not_reported_as_no_other_pr(world):
+    world.closes = [21]
+    world.issues = {21: _issue(mentions=[linked_pr(7)], more=True)}
+    assert "other open PRs: could not be checked" in world.triage()
+
+
 # outgoing -----------------------------------------------------------------------------
 
 
@@ -625,6 +643,15 @@ def test_a_possible_secret_is_shown_for_the_maintainer(world):
     world.sh("checkout", "-q", "-b", "contrib-7", world.first, cwd=world.ours)
     world.fix({"config.py": "api" + "_key = 'x'\n"})
     assert "POSSIBLE SECRET, the maintainer must look: config.py" in world.outgoing()
+
+
+def test_a_subject_that_may_hold_a_secret_is_not_printed(world):
+    world.read()
+    world.sh("checkout", "-q", "-b", "contrib-7", world.first, cwd=world.ours)
+    head = world.fix(message="use api" + "_key = 'marker-value'")
+    text = world.outgoing()
+    assert "marker-value" not in text and head[:7] in text
+    assert "POSSIBLE SECRET, the maintainer must look: (a commit message)" in text
 
 
 @pytest.mark.parametrize(

@@ -84,15 +84,18 @@ In this order. Not `/worktree-new`: it builds before the merge and opens another
 ```bash
 PR=123; SHA=0000000000000000000000000000000000000000
 WT="$(dirname "$(git worktree list --porcelain | sed -n '1s/^worktree //p')")/diff-diff-contrib-$PR"
-git worktree add -b "contrib-$PR" -- "$WT" "$SHA"
-git config "branch.contrib-$PR.remote" origin
-git config "branch.contrib-$PR.merge" "refs/pull/$PR/head"
-git -C "$WT" merge --no-edit origin/main
-(cd "$WT" && gh pr view --json number --jq .number)
+git worktree add -b "contrib-$PR" -- "$WT" "$SHA" &&
+  git config "branch.contrib-$PR.remote" origin &&
+  git config "branch.contrib-$PR.merge" "refs/pull/$PR/head" &&
+  (cd "$WT" && gh pr view --json number --jq .number) &&
+  git -C "$WT" merge --no-edit origin/main
 ```
 
+Go on only when this ends without an error. After a merge conflict, resolve it and commit the merge
+first; after any other error, stop and report.
+
 `SHA` is the commit you marked as read. The two settings let `gh pr view` find the PR, which local review
-needs to see which issues it closes: the last line must print the PR's number. The merge settles
+needs to see which issues it closes: the block must print the PR's number. The merge settles
 conflicts and brings `main`'s current review tooling. Only after it, set up the environment as in
 `/worktree-new` steps 5 and 6, with `WORKTREE_PATH` set to that path. Do not do its step 7.
 

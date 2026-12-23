@@ -226,13 +226,13 @@ def _login(item: Issue) -> str:
     return ((item.get("author") or {}).get("login") or "").lower()
 
 
-def prs_on_it(issue: Issue, repo: str) -> Optional[List[int]]:
+def prs_on_it(issue: Issue, repo: str, ignore: int = 0) -> Optional[List[int]]:
     """The open PRs that mean "someone is on it"; ``None`` when that could not be checked.
 
     These are the PRs that GitHub lists as closing the issue, and the PRs of this repository that
     mention it. A contributor may write only "Refs #12". The owner's PRs mention many issues they do
     not work on, so there only "Part of #12" (CONTRIBUTING.md, "Backlog issues") counts. The claim workflow applies the same rule;
-    ``tests/_on_it_cases.py`` holds the cases for both.
+    ``tests/_on_it_cases.py`` holds the cases for both. ``ignore`` is a PR that does not count.
     """
     owner = check_repo(repo).lower()
     part_of = re.compile(rf"\bpart of ({re.escape(repo)})?#{issue['number']}\b", re.IGNORECASE)
@@ -245,6 +245,7 @@ def prs_on_it(issue: Issue, repo: str) -> Optional[List[int]]:
             and (_login(pr) != owner or part_of.search(pr.get("body") or ""))
         ):
             found.add(pr["number"])
+    found.discard(ignore)
     cut_off = any(issue[part]["pageInfo"]["hasNextPage"] for part in ("closing", "mentions"))
     return None if cut_off and not found else sorted(found)
 

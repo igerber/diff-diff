@@ -58,7 +58,7 @@ jobs:
                 return;
               }
               await github.rest.issues.removeAssignees({ owner, repo, issue_number, assignees: [login] });
-              await reply('done, the issue is free again. Thanks for letting us know.');
+              await reply('done, you are no longer assigned. Thanks for letting us know.');
               return;
             }
 

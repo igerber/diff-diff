@@ -218,7 +218,7 @@ def test_unclaim_releases_only_the_commenter(comment):
     issue = _issue(assignees=connection({"login": ME}, {"login": "other"}))
     unassign, reply = comment("/unclaim", issue)
     assert unassign[0] == "unassign" and unassign[1]["assignees"] == [ME]
-    assert "free again" in reply[1]["body"]
+    assert "you are no longer assigned" in reply[1]["body"]
 
 
 def test_unclaim_of_someone_elses_issue(comment):

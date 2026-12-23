@@ -28,6 +28,7 @@ import re
 import shlex
 import sys
 import unicodedata
+import urllib.parse
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -249,6 +250,21 @@ def workflow_runs(run: Runner, pr: Dict[str, Any]) -> List[Dict[str, Any]]:
     return [newest[name] for name in sorted(newest)]
 
 
+def twin_prs(run: Runner, pr: Dict[str, Any]) -> List[int]:
+    """Other PRs from the same branch and commit, to another base for example.
+
+    GitHub names no PR on the runs of a fork, so their runs cannot be told apart.
+    """
+    head = urllib.parse.quote(f"{fork_name(pr).split('/')[0]}:{pr['head']['ref']}", safe="")
+    path = f"repos/{{owner}}/{{repo}}/pulls?state=all&per_page=100&head={head}"
+    found = _json(run, ["gh", "api", path])
+    return sorted(
+        item["number"]
+        for item in found
+        if item["number"] != pr["number"] and item["head"]["sha"] == pr["head"]["sha"]
+    )
+
+
 def issue_lines(run: Runner, pr: Dict[str, Any], repo: str) -> List[str]:
     """The issues the PR closes or mentions, and who else is on them."""
     number = pr["number"]
@@ -273,10 +289,10 @@ def issue_lines(run: Runner, pr: Dict[str, Any], repo: str) -> List[str]:
         if issue is None:
             continue
         holders = [f"@{person['login']}" for person in issue["assignees"]["nodes"]]
-        prs = backlog.prs_on_it(issue, repo)
+        prs = backlog.prs_on_it(issue, repo, ignore=number)
         others = "could not be checked"
         if prs is not None:
-            others = ", ".join(f"#{other}" for other in prs if other != number) or "none"
+            others = ", ".join(f"#{other}" for other in prs) or "none"
         lines.append(
             f"{verb} #{item} ({_plain(issue['title'])}); assigned to {', '.join(holders) or 'nobody'}; "
             f"other open PRs: {others}"
@@ -343,6 +359,13 @@ def triage(run: Runner, number: int) -> str:
         *(f"STOP: {reason}" for reason in stop),
         *(f"read closely: {reason}" for reason in closely),
     ]
+    twins = twin_prs(run, pr) if fork_name(pr) else []
+    if twins:
+        same = ", ".join(f"#{other}" for other in twins)
+        lines.append(
+            f"check: UNKNOWN, look at the PR's page: {same} has the same branch and commit"
+        )
+        return "\n".join(lines)
     runs = workflow_runs(run, pr)
     for item in runs:
         if "action_required" in (item["status"], item["conclusion"]) or item["status"] == "waiting":
@@ -430,10 +453,12 @@ def outgoing(run: Runner, number: int) -> str:
 
     published = f"refs/remotes/origin/{repo['default_branch']}"
     ours = [head, "--not", read[-1], published]
-    log = _out(run, ["git", "log", "--format=%h %an: %s", *ours, "--"])
+    hits = scan_for_secrets(run, head, [read[-1], published])
+    # A subject that may hold a credential must not get into the output.
+    form = "%h (subject not shown)" if "(a commit message)" in hits else "%h %an: %s"
+    log = _out(run, ["git", "log", f"--format={form}", *ours, "--"])
     lines = [f"commits to push to {name}, branch {branch}:"]
     lines += [f"  {_plain(line)}" for line in log.splitlines()]
-    hits = scan_for_secrets(run, head, [read[-1], published])
     lines += [f"POSSIBLE SECRET, the maintainer must look: {_plain(hit)}" for hit in hits]
     ref = f"refs/heads/{branch}"
     # HEAD contains the leased commit, so the lease rewrites nothing. It makes git refuse when the

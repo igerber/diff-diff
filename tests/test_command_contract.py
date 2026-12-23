@@ -394,6 +394,15 @@ def test_contrib_pr_reads_before_it_checks_out():
     assert places == sorted(places)
 
 
+def test_contrib_pr_setup_stops_at_the_first_failure():
+    """Otherwise a merge conflict is hidden by the exit code of the command after it."""
+    text = _read("contrib-pr.md")
+    block = text[text.index("git worktree add") :].split("```")[0].strip()
+    lines = block.splitlines()
+    assert all(line.endswith("&&") for line in lines[:-1])
+    assert lines[-1].strip() == 'git -C "$WT" merge --no-edit origin/main'
+
+
 def test_address_ci_review_states_the_scripts_cap():
     script = (_COMMANDS.parent / "scripts" / "pr_review_watch.py") if _COMMANDS.is_dir() else None
     text = _read("address-ci-review.md")
