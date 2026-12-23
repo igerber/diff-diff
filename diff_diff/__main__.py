@@ -216,20 +216,20 @@ def _shared(project: _ledger_files.Project) -> Optional[bool]:
 
 def _git_line(project: _ledger_files.Project) -> str:
     """What the project's ignore file tells git, and a second line: ignore rules
-    apply only to files git does not track yet."""
+    apply only to files not yet in git's index."""
     shared = _shared(project)
     if shared is None:
         line = "follows your own rules in .diff-diff/.gitignore"
     elif shared:
         line = (
-            "may track .diff-diff/config.json and .diff-diff/.gitignore; the records "
-            "stay out of new commits"
+            "may track .diff-diff/config.json and .diff-diff/.gitignore; it ignores new "
+            "record files"
         )
     else:
         line = "ignores new files in the .diff-diff folder"
     return (
-        f"{line}\nFiles committed before stay tracked; in the project folder, "
-        "git ls-files .diff-diff lists them."
+        f"{line}\nFiles already in git's index (committed or staged) stay there; in "
+        "the project folder, git ls-files .diff-diff lists them."
     )
 
 

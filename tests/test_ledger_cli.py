@@ -141,8 +141,8 @@ class TestOnOffStatus:
         done = ledger("ledger", "on", cwd=folder)
         assert done.stdout.splitlines()[0] == f"Recording is on for {folder}"
         committed = (
-            "Files committed before stay tracked; in the project folder, "
-            "git ls-files .diff-diff lists them."
+            "Files already in git's index (committed or staged) stay there; in the "
+            "project folder, git ls-files .diff-diff lists them."
         )
         assert f"Git ignores new files in the .diff-diff folder. {committed}\n" in done.stdout
         assert "python -m diff_diff ledger off" in done.stdout
@@ -468,6 +468,34 @@ class TestShowStructure:
         chain = [line for line in summary if line.startswith("  chain:")]
         assert len(chain) == 1 and "contents changed" in chain[0]
         assert "  labels:            0   chain:" in summary
+
+    def test_coefficient_count_is_a_whole_number(self):
+        import numpy as np
+        import pandas as pd
+
+        import diff_diff.__main__ as cli
+
+        class Stub:
+            entries = [
+                {"result": {"n_coefficients": 10001}},
+                {"result": {"att": 2.0, "se": 0.5, "p_value": 0.01}},
+            ]
+
+            def to_dataframe(self):
+                return pd.DataFrame(
+                    {
+                        "recorded_at": ["2026-12-22T10:00:00"] * 2,
+                        "status": ["ok", "ok"],
+                        "n_coefficients": [np.int64(10001), np.nan],
+                        "att": [np.nan, 2.0],
+                        "se": [np.nan, 0.5],
+                        "p_value": [np.nan, 0.01],
+                    }
+                )
+
+        rows = cli._fit_lines(Stub())
+        assert rows[1][-3:] == ["10001 coef.", "-", "-"]
+        assert rows[2][-3:] == ["2", "0.5", "0.01"]
 
     def test_diagnostic_rows_show_absent_fields(self, folder):
         ledger("ledger", "on", cwd=folder)
