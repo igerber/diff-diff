@@ -124,12 +124,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   panel with weights, strata and PSUs and every outcome of one treated unit
   missing, the ATT moves from 121.62 to 122.39 (`CallawaySantAnna`) and from
   -2.34 to -5.50 (`DMLDiD`), and `CallawaySantAnna(panel=False)` from 171.99
-  to 122.39. Each now equals the fit with that unit's rows absent. An invalid
+  to 122.39. Each ATT now equals the ATT of the fit with that unit's rows
+  absent; the standard errors can differ slightly, since the variance keeps
+  the unit's strata and PSUs. An invalid
   design value on such a unit is still refused.
 - **`CallawaySantAnna(panel=False, estimation_method="reg")` with covariates
   understated the standard error** (#1021): the comparison regressions'
-  estimation effect was divided by the cell's row count twice. The SE now
-  matches `DRDID::reg_did_rc`'s influence function. The gap was largest where
+  estimation effect was divided by the cell's row count twice. With that
+  division removed, the SE matches `DRDID::reg_did_rc`'s influence function on
+  well-conditioned comparison regressions; with two nearly collinear
+  covariates it can still differ (#1006). The gap was largest where
   the comparison regressions carry the variance: on a 10-PSU example where they
   carry all of it, the SE moves from 0.0017 to 0.67 (the value `dr` and `ipw`
   report). The same fix applies to `allow_unbalanced_panel=True` on an
