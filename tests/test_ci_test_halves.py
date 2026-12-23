@@ -102,6 +102,12 @@ def _junit(path, elapsed, tests=(), wrap=True):
 
 
 class TestBalanceCheck:
+    @pytest.fixture(autouse=True)
+    def _no_live_summary(self, monkeypatch):
+        # In CI these tests run inside the fallback job: fixture reports must not land in
+        # its step summary, where they would read as real timings.
+        monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+
     def _run(self, balance, tmp_path, first, second, *extra):
         return balance.main(
             [_junit(tmp_path / "a.xml", first), _junit(tmp_path / "b.xml", second), *extra]
