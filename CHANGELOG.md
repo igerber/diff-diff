@@ -12,9 +12,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [4.2.1] - 2026-12-23
 
 ### Behavioral Changes
-- **`diagnose_design` size check: a limit of `1.5 * alpha`**: a no-effect run now
-  passes when its rejection rate is at most `max(1.5 * alpha, alpha + 1.96 *
-  sqrt(alpha * (1 - alpha) / R))`. The second term alone shrank toward `alpha`
+- **`diagnose_design` size check: a limit of `1.5 * alpha`**: the rejection-rate
+  limit of a no-effect run is now `max(1.5 * alpha, alpha + 1.96 *
+  sqrt(alpha * (1 - alpha) / R))`, where `R` is the number of scored replicates
+  (for the placebo dates of declared treated units, the effective number of
+  dates). The run's other conditions are unchanged: at least one scored
+  replicate, at most 10% of replicates lost, and for placebo dates a ceiling on
+  the limit. The second term alone shrank toward `alpha`
   as `R` grew, so a candidate whose true size was a little above `alpha` failed
   more often the more replicates were run (at 500 replicates a true size of
   6.4% failed 32% of the time; it now fails 16% of the time, and 2% at 2,000).
