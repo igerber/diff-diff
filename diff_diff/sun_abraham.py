@@ -3310,7 +3310,7 @@ class SunAbraham(BaseEstimator):
         # estimate needs is refit once without it, as for named clusters.)
         check_label = named_cluster
         if named_cluster is None and fpc_unit is not None and cells:
-            check_label = psu_label or unit
+            check_label = unit if psu_label is None else psu_label
 
         def estimate(unit_boot_weights: np.ndarray) -> _Draw:
             # Expand unit-level weights to observation level

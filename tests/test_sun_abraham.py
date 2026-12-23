@@ -4036,10 +4036,13 @@ class TestFPCSinglePSUSupport:
         est = dict(n_bootstrap=60, seed=1)
         res, texts = _cluster_fit(data, survey, **est)
         _all_nan(res)
+        assert np.isfinite(res.event_study_effects[1]["effect"])
         assert any(t.startswith("Without one of the") for t in texts)
         second = data[data["unit"] == 2].assign(unit=9, y=lambda d: d["y"] + 0.05)
         res, texts = _cluster_fit(pd.concat([data, second]), survey, **est)
         assert np.isfinite(res.se) and res.se > 0
+        row = res.event_study_effects[1]
+        assert np.isfinite(row["effect"]) and np.isfinite(row["se"]) and row["se"] > 0
         assert not any(t.startswith("Without one of the") for t in texts)
 
 
