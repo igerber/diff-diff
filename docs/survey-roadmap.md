@@ -261,7 +261,7 @@ nothing is unaffected.
 Subsumed by the practitioner decision tree
 (`docs/practitioner_decision_tree.rst`) and the practitioner
 getting-started guide (`docs/practitioner_getting_started.rst`).
-The Brand Awareness Survey DiD tutorial
+The Brand Awareness Surveys tutorial
 (`docs/tutorials/17_brand_awareness_survey.ipynb`) demonstrates the
 full workflow end-to-end; DEFF diagnostics provide the empirical signal
 for whether survey design matters on a given dataset.

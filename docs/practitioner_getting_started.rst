@@ -326,7 +326,7 @@ estimators, including staggered estimators like
    # results.print_summary()
 
 For a complete walkthrough with brand funnel metrics and survey design corrections,
-see `Tutorial 17: Brand Awareness Survey
+see `Brand Awareness Surveys
 <tutorials/17_brand_awareness_survey.ipynb>`_.
 
 
@@ -334,9 +334,9 @@ Next Steps
 ----------
 
 - :doc:`practitioner_decision_tree` - Not sure which method fits? Match your scenario
-- `Tutorial 17: Brand Awareness Survey <tutorials/17_brand_awareness_survey.ipynb>`_ -
+- `Brand Awareness Surveys <tutorials/17_brand_awareness_survey.ipynb>`_ -
   Full survey analysis with complex sampling design
-- `Tutorial 18: Geo-Experiment Analysis with SyntheticDiD <tutorials/18_geo_experiments.ipynb>`_ -
+- `Geo-Experiments <tutorials/18_geo_experiments.ipynb>`_ -
   Geo-experiment walkthrough on a simulated DMA panel: SDiD fit, diagnostics, and stakeholder summary
 - :doc:`choosing_estimator` - The complete academic estimator guide
 - :doc:`api/index` - Full API reference

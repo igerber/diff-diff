@@ -328,7 +328,7 @@ Not the academic flowchart -- a business decision tree.
 `ROADMAP.md` is a forward-looking plan organizing work as Shipping Next / Under Consideration / AI-Agent Track / Long-term (present-state capability lives in the README estimator catalog, RTD, and CHANGELOG, not the roadmap). This strategy document is an internal planning artifact that sits alongside it:
 
 **Subsumed into current capability:**
-- **Survey guidance for practitioners** -- now covered by the practitioner getting-started guide, practitioner decision tree, and the Brand Awareness Survey DiD tutorial (all shipped).
+- **Survey guidance for practitioners** -- now covered by the practitioner getting-started guide, practitioner decision tree, and the Brand Awareness Surveys tutorial (all shipped).
 - **`aggregate_survey()` helper** -- shipped; microdata-to-panel workflow is in place for Persona A (BRFSS / ACS -> geographic panel). Practitioner tutorials reference it.
 - **de Chaisemartin-D'Haultfoeuille (reversible treatments)** -- shipped end-to-end. Marketing interventions that switch on and off (seasonal campaigns, promotions) are now supported.
 
@@ -352,7 +352,7 @@ This section mirrors the `ROADMAP.md` forward-looking structure (Shipping Next /
 Positioning and practitioner-foundation items that landed in the wave through v3.1.1:
 
 - Business "Getting Started" guide, terminology bridge, practitioner decision tree, and README "For Data Scientists" section.
-- Brand Awareness Survey DiD tutorial -- the lead survey-design use case.
+- Brand Awareness Surveys tutorial -- the lead survey-design use case.
 - Geo-Experiment tutorial (SyntheticDiD walkthrough for few-market marketing analytics).
 - `aggregate_survey()` helper (microdata-to-panel bridge).
 - Survey-aware power analysis (`SurveyPowerConfig`).

@@ -12,7 +12,8 @@ Chains: naive fit (for SE-inflation comparison) -> TSL -> replicate -> multi-
 outcome refit loop -> check_parallel_trends -> placebo -> HonestDiD grid.
 
 Three scales:
-  - small  (200 units x 12 periods): Tutorial 17 analog
+  - small  (200 units x 12 periods): workflow shape modelled on the
+    brand-awareness tutorial
   - medium (500 units x 12 periods): realistic CPG quarterly brand-tracking wave
   - large  (1000 units x 12 periods): multi-region brand tracking at scale
 """
@@ -58,9 +59,9 @@ def build_data(n_units, n_periods, n_strata, psu_per_stratum, seed=42):
 def make_phases(data, results, rw_cols):
     # One analytical TSL SurveyDesign is reused across every analytical
     # survey phase (TSL, multi-outcome, placebo, HonestDiD event-study).
-    # Keeping strata/PSU/FPC/nest constant is what the scenario spec and
-    # Tutorial 17 declare, and what the finite-population variance
-    # expressions require. The replicate-weight path (phase 3) is a
+    # Keeping strata/PSU/FPC/nest constant is what the scenario spec
+    # declares, and what the finite-population variance expressions
+    # require. The replicate-weight path (phase 3) is a
     # different variance surface (JK1) that does not take FPC.
     sd_tsl = SurveyDesign(
         weights="weight", strata="stratum", psu="psu",
@@ -69,8 +70,8 @@ def make_phases(data, results, rw_cols):
 
     def naive_fit():
         # Truly naive comparison point: no survey design, no clustering -
-        # matches Tutorial 17's first pass where an analyst has not yet
-        # accounted for the sampling structure. The SE-inflation story
+        # matches the brand-awareness tutorial's naive first fit, where an
+        # analyst has not yet accounted for the sampling structure. The SE-inflation story
         # only shows up if this step is as untreated-for-design as
         # practitioners actually start.
         did = DifferenceInDifferences()
