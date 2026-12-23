@@ -60,10 +60,11 @@ _AGENT_FILE = re.compile(
     r"(^|/)(\.claude|\.codex|\.github)(/|$)|(^|/)(\.mcp\.json|CLAUDE(\.local)?\.md|AGENTS(\.override)?\.md)$",
     re.IGNORECASE,
 )
-# Files that run, or change what runs, on install, build or test.
+# Files that run, or change what runs, on install, build or test. A Python file at the top can also
+# take the place of a module of the same name for anything that runs there.
 _READ_CLOSELY = re.compile(
     r"(^|/)(pyproject\.toml|setup\.(py|cfg)|Cargo\.(toml|lock)|build\.rs|conftest\.py|pytest\.ini"
-    r"|tox\.ini|Makefile|\.gitattributes|\.gitmodules)$|(^|/)\.cargo/|\.pth$",
+    r"|tox\.ini|Makefile|\.gitattributes|\.gitmodules)$|(^|/)\.cargo/|\.pth$|^[^/]+\.py$",
     re.IGNORECASE,
 )
 

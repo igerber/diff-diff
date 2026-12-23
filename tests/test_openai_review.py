@@ -2745,6 +2745,17 @@ def _block_scalar(text, key):
     return textwrap.dedent(match.group(2))
 
 
+def test_ai_review_job_does_not_import_from_the_pr_checkout():
+    """The job runs inline Python inside the PR's tree with a token that can write to PRs."""
+    path = _SCRIPT_PATH.parent.parent.parent / ".github" / "workflows" / "ai_pr_review.yml"
+    if not path.exists():
+        pytest.skip("ai_pr_review.yml not found")
+    head = (
+        path.read_text(encoding="utf-8").split("\n  review:\n", 1)[1].split("\n    steps:\n", 1)[0]
+    )
+    assert re.search(r"^    env:\n(?:      .*\n)*      PYTHONSAFEPATH: '1'$", head, re.MULTILINE)
+
+
 class TestCiWorkflowLabelEventGuard:
     """The expensive CI matrices — rust-test.yml, notebooks.yml,
     docs-tests.yml — are gated on the `ready-for-ci` label and list

@@ -49,12 +49,12 @@ class World:
         self.sh("init", "-q", "--bare", "-b", "main", str(self.base), cwd=root)
         self.sh("clone", "-q", str(self.base), str(self.ours), cwd=root)
         self.sh("checkout", "-q", "-b", "main", cwd=self.ours)
-        self.commit(self.ours, {"a.py": "one\n", ".gitignore": ".claude/reviews/\n"}, "start")
+        self.commit(self.ours, {"src/a.py": "one\n", ".gitignore": ".claude/reviews/\n"}, "start")
         self.sh("push", "-q", "origin", "main", cwd=self.ours)
         self.sh("clone", "-q", "--bare", str(self.base), str(self.fork), cwd=root)
         self.sh("clone", "-q", str(self.fork), str(self.theirs), cwd=root)
         self.sh("checkout", "-q", "-b", BRANCH, cwd=self.theirs)
-        self.first = self.contribute({"a.py": "two\n"}, "their fix")
+        self.first = self.contribute({"src/a.py": "two\n"}, "their fix")
 
     def sh(self, *args, cwd):
         ident = [
@@ -172,7 +172,7 @@ class World:
         return self.fix()
 
     def fix(self, files=None, message="our fix"):
-        head = self.commit(self.ours, files or {"b.py": "ours\n"}, message)
+        head = self.commit(self.ours, files or {"src/b.py": "ours\n"}, message)
         self.review(head)
         return head
 
@@ -214,14 +214,14 @@ def _line(text, start):
 
 def test_the_saved_diff_is_complete_and_of_the_printed_commit(world):
     # main moves on: its change must not show in the PR's diff.
-    world.commit(world.ours, {"main.py": "newer\n"}, "main moves")
+    world.commit(world.ours, {"src/main.py": "newer\n"}, "main moves")
     world.sh("push", "-q", "origin", "main", cwd=world.ours)
     sha = world.contribute({"sub/c.py": "three\n"})
     text = world.triage()
     assert _line(text, "head: ") == f"head: {sha}"
     path = _line(text, "full diff: ").split()[2]
     diff = pathlib.Path(path).read_text(encoding="utf-8")
-    assert "+two" in diff and "+three" in diff and "main.py" not in diff
+    assert "+two" in diff and "+three" in diff and "src/main.py" not in diff
     assert "(2 files)" in text and "(1 commits behind)" in text
     assert _line(text, "read before: ") == "read before: no"
 
@@ -229,7 +229,7 @@ def test_the_saved_diff_is_complete_and_of_the_printed_commit(world):
 def test_a_stale_origin_main_is_refreshed(world, tmp_path):
     other = tmp_path / "other"
     world.sh("clone", "-q", str(world.base), str(other), cwd=tmp_path)
-    newest = world.commit(other, {"main.py": "newer\n"}, "main moves")
+    newest = world.commit(other, {"src/main.py": "newer\n"}, "main moves")
     world.sh("push", "-q", "origin", "main", cwd=other)
     world.triage()
     assert world.sh("rev-parse", "refs/remotes/origin/main", cwd=world.ours) == newest
@@ -244,7 +244,7 @@ def test_a_head_that_moves_during_the_fetch_is_an_error(world):
 def test_new_commits_since_the_last_reading(world):
     world.read()
     assert _line(world.triage(), "read before: ") == "read before: yes, this commit"
-    world.contribute({"c.py": "later\n"})
+    world.contribute({"src/c.py": "later\n"})
     line = _line(world.triage(), "read before: ")
     assert f"up to {world.first}" in line
     diff = pathlib.Path(line.split("new since then: ")[1]).read_text(encoding="utf-8")
@@ -253,7 +253,7 @@ def test_new_commits_since_the_last_reading(world):
 
 def test_rewritten_history_asks_for_a_full_reading(world):
     world.read()
-    world.rewrite({"a.py": "other\n"})
+    world.rewrite({"src/a.py": "other\n"})
     assert "HISTORY REWRITTEN" in world.triage()
 
 
@@ -273,7 +273,7 @@ def test_a_file_the_diff_does_not_show_needs_its_own_look(world):
 
 
 def test_bytes_that_are_not_utf8_need_their_own_look(world):
-    sha = world.contribute({"c.py": b"x = '\xff\xfe'\n"})
+    sha = world.contribute({"src/c.py": b"x = '\xff\xfe'\n"})
     assert "read closely: not shown in the diff: bytes" in world.triage()
     with pytest.raises(world.mod.Refused, match="not UTF-8"):
         world.mod.mark_read(world.run, 7, sha)
@@ -293,7 +293,7 @@ def test_git_attributes_cannot_hide_a_file_from_the_reading(world):
     # Also when git is told to treat a text file as binary, here in the maintainer's checkout.
     (world.ours / ".gitattributes").write_text("*.py -diff\n")
     world.triage()
-    with pytest.raises(world.mod.Refused, match="a.py"):
+    with pytest.raises(world.mod.Refused, match="src/a.py"):
         world.mod.mark_read(world.run, 7, world.first)
 
 
@@ -341,7 +341,8 @@ def test_similar_names_do_not_stop(world, path):
 
 
 @pytest.mark.parametrize(
-    "path", ["pyproject.toml", "rust/build.rs", "rust/Cargo.lock", "tests/conftest.py", "x.pth"]
+    "path",
+    ["pyproject.toml", "rust/build.rs", "rust/Cargo.lock", "tests/conftest.py", "x.pth", "json.py"],
 )
 def test_files_that_run_are_to_be_read_closely(world, path):
     world.contribute({path: "text\n"})
@@ -351,7 +352,7 @@ def test_files_that_run_are_to_be_read_closely(world, path):
 
 def test_what_the_diff_does_not_show_is_flagged(world):
     (world.theirs / "link").symlink_to("/etc/passwd")
-    world.contribute({"data.bin": b"\0\1\2", "c.py": "x = 1  # \u202e hidden\n"})
+    world.contribute({"data.bin": b"\0\1\2", "src/c.py": "x = 1  # \u202e hidden\n"})
     text = world.triage()
     for reason in ("not shown in the diff: binary file data.bin", "a symbolic link: link"):
         assert f"read closely: {reason}" in text
@@ -520,7 +521,7 @@ def test_the_command_ignores_settings_that_push_more(world):
 
 
 def test_merged_main_is_not_listed_as_ours(world):
-    world.commit(world.ours, {"main.py": "newer\n"}, "main moves")
+    world.commit(world.ours, {"src/main.py": "newer\n"}, "main moves")
     world.sh("push", "-q", "origin", "main", cwd=world.ours)
     world.read()
     world.worktree()
@@ -532,12 +533,12 @@ def test_merged_main_is_not_listed_as_ours(world):
 
 @pytest.mark.parametrize("change", ["moved", "rewound", "deleted"])
 def test_the_command_fails_when_the_branch_changed_meanwhile(world, change):
-    world.contribute({"c.py": "second\n"})
+    world.contribute({"src/c.py": "second\n"})
     world.read()
     world.worktree()
     text = world.outgoing()
     if change == "moved":
-        world.contribute({"d.py": "third\n"})
+        world.contribute({"src/d.py": "third\n"})
     elif change == "rewound":
         world.sh("update-ref", f"refs/heads/{BRANCH}", world.first, cwd=world.fork)
     else:
@@ -598,7 +599,7 @@ def test_refused_when_the_head_was_not_read(world):
     world.worktree()
     _refused(world, "was not read")
     world.read()
-    world.contribute({"c.py": "later\n"})
+    world.contribute({"src/c.py": "later\n"})
     _refused(world, "was not read")
 
 
@@ -624,7 +625,7 @@ def test_refused_without_the_contributors_commits(world):
 def test_commits_the_contributor_removed_do_not_come_back(world):
     world.read()
     world.worktree()
-    new = world.rewrite({"c.py": "other\n"})
+    new = world.rewrite({"src/c.py": "other\n"})
     world.read()
     world.sh("merge", "-q", "--no-edit", new, cwd=world.ours)
     world.review(world.sh("rev-parse", "HEAD", cwd=world.ours))
