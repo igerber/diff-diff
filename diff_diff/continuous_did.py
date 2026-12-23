@@ -3020,14 +3020,23 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             pos = w_treated > 0 if w_treated is not None else np.ones(n_treated, dtype=bool)
             sw = np.sqrt(w_treated[pos]) if w_treated is not None else np.ones(int(pos.sum()))
             n_grid = Psi_eval.shape[0]
-            design_t = Psi[pos] * sw[:, np.newaxis]
-            flags = _outside_row_space(
-                design_t, np.vstack([Psi_eval, dPsi_eval, dpsi_bar[np.newaxis, :]])
-            )
             # Overall ACRT's influence function has a dose-mix term in each
             # unit's slope dPsi(D_i)' beta about the mean: it needs every
-            # centered slope row identified, not only their mean.
-            mix = _outside_row_space(design_t, dPsi_treated[pos] - dpsi_bar[np.newaxis, :])
+            # centered slope row identified, not only their mean. One
+            # factorisation checks all rows.
+            all_flags = _outside_row_space(
+                Psi[pos] * sw[:, np.newaxis],
+                np.vstack(
+                    [
+                        Psi_eval,
+                        dPsi_eval,
+                        dpsi_bar[np.newaxis, :],
+                        dPsi_treated[pos] - dpsi_bar[np.newaxis, :],
+                    ]
+                ),
+            )
+            flags = all_flags[: 2 * n_grid + 1]
+            mix = all_flags[2 * n_grid + 1 :]
             unidentified = {
                 "att_d": flags[:n_grid],
                 "acrt_d": flags[n_grid : 2 * n_grid],

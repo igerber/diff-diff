@@ -526,8 +526,9 @@ class TestPlotDoseResponse:
         assert groups.get("Effect") == "effect"
         assert groups.get("CI") == segs[0].legendgroup
 
+    @pytest.mark.parametrize("order", [[0, 1, 2], [0, 2, 1]])
     @pytest.mark.parametrize("backend", ["matplotlib", "plotly"])
-    def test_interval_next_to_a_missing_one_gets_a_bar(self, backend):
+    def test_interval_next_to_a_missing_one_gets_a_bar(self, backend, order):
         """All effects finite, inference missing at dose 2 only: the intervals
         at doses 1 and 3 are shown as bars, though the effect line is whole."""
         if backend == "plotly":
@@ -541,12 +542,22 @@ class TestPlotDoseResponse:
                 "conf_int_lower": [0.5, np.nan, 0.7],
                 "conf_int_upper": [0.9, np.nan, 1.1],
             }
-        )
+        ).iloc[order]
         out = plot_dose_response(data=df, backend=backend, show=False)
         if backend == "plotly":
             marks, segs = self._plotly_marks_and_segments(out)
             assert not marks
             assert len(segs) == 1 and list(segs[0].x) == [1.0, 1.0, None, 3.0, 3.0, None]
+            # No band polygon spans the missing dose 2 (input order [1, 3, 2]).
+            (band,) = [tr for tr in out.data if tr.fill == "toself"]
+            polys, cur = [], []
+            for x in list(band.x) + [None]:
+                if x is None:
+                    polys.append(cur)
+                    cur = []
+                else:
+                    cur.append(x)
+            assert all(not (1.0 in poly and 3.0 in poly) for poly in polys)
         else:
             marks, segs = self._mpl_marks_and_segments(out)
             assert not marks

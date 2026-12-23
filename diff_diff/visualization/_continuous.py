@@ -190,6 +190,19 @@ def plot_dose_response(
         else:
             title = "ACRT Dose-Response Curve"
 
+    # Runs of finite rows decide the band's polygons and the isolated bars and
+    # markers, so a numeric grid is drawn in dose order (stable, so tied grid
+    # copies keep their order); a non-numeric dose axis keeps its own order.
+    dose_arr = np.asarray(dose_grid)
+    if dose_arr.dtype.kind in "iuf" and dose_arr.size > 1:
+        order = np.argsort(dose_arr, kind="stable")
+        if not np.array_equal(order, np.arange(dose_arr.size)):
+            dose_grid = dose_arr[order]
+            effects = np.asarray(effects, dtype=float)[order]
+            if ci_lower is not None and ci_upper is not None:
+                ci_lower = np.asarray(ci_lower, dtype=float)[order]
+                ci_upper = np.asarray(ci_upper, dtype=float)[order]
+
     if backend == "plotly":
         return _render_dose_response_plotly(
             dose_grid=dose_grid,
