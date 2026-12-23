@@ -9,9 +9,13 @@ import importlib.util
 import json
 import pathlib
 import subprocess
+import sys
 import urllib.parse
 
 import pytest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from _on_it_cases import CASES, ISSUE, connection, links, pr  # noqa: E402
 
 _SCRIPT = pathlib.Path(__file__).resolve().parent.parent / ".claude" / "scripts" / "backlog.py"
 pytestmark = pytest.mark.skipif(not _SCRIPT.exists(), reason="backlog.py not found")
@@ -632,6 +636,167 @@ def test_list_says_when_the_issues_are_unavailable(mod, checkout, github, capsys
     assert mod.main(["list", "--repo", REPO]) == 1
     captured = capsys.readouterr()
     assert "TODO.md:9" in captured.out and "UNAVAILABLE" in captured.err
+
+
+# What is available, and who holds what --------------------------------------------------
+
+NOW = "2026-12-20T12:00:00Z"
+
+
+def _node(number, title="Title", labels=("backlog",), assignees=(), lists=None, **over):
+    """One issue as the GraphQL query returns it."""
+    node = {
+        "number": number,
+        "title": title,
+        "body": "Body",
+        "author": {"login": "igerber"},
+        "labels": connection(*({"name": name} for name in labels)),
+        "assignees": connection(*({"login": login} for login in assignees)),
+        **(lists or links()),
+        "assigned": {"nodes": []},
+        "comments": {"nodes": [], "pageInfo": {"hasPreviousPage": False}},
+    }
+    node.update(over)
+    return node
+
+
+@pytest.fixture
+def activity(mod, monkeypatch):
+    """Canned pages of issues for the GraphQL query. An exception in place of a page is raised."""
+    pages = []
+
+    def gh_json(*argv):
+        assert argv[0] == "graphql"
+        after = [word for word in argv if word.startswith("after=")]
+        index = int(after[0].partition("=")[2]) if after else 0
+        if isinstance(pages[index], Exception):
+            raise pages[index]
+        more = index + 1 < len(pages)
+        info = {"hasNextPage": more, "endCursor": str(index + 1) if more else None}
+        issues = {"nodes": pages[index], "pageInfo": info}
+        return {"data": {"repository": {"issues": issues}}}
+
+    monkeypatch.setattr(mod, "gh_json", gh_json)
+    monkeypatch.setattr(mod, "_now", lambda: mod._time(NOW))
+    return pages
+
+
+@pytest.mark.parametrize("name", CASES)
+def test_someone_is_on_it(mod, name):
+    lists, numbers = CASES[name]
+    assert mod.prs_on_it(_node(ISSUE, lists=lists), REPO) == numbers
+
+
+def test_available_hides_what_is_taken_and_says_why(mod, checkout, activity, capsys):
+    activity[:] = [
+        [
+            _node(10, title="Free", labels=("backlog", "priority: low")),
+            _node(11, assignees=["helper"]),
+            _node(12, labels=("backlog", "good first issue")),
+            _node(13, labels=("backlog", "help wanted")),
+            _node(14, labels=("backlog", "blocked")),
+        ],
+        [
+            _node(15, lists=links(mentions=[pr(5)])),
+            _node(16, lists=links(more=True)),
+            _node(17, title="Free too", lists=links(mentions=[pr(6, "igerber")])),
+            _node(18, author={"login": "someone"}),
+        ],
+    ]
+    assert mod.main(["list", "--repo", REPO, "--available"]) == 0
+    captured = capsys.readouterr()
+    out = captured.out.splitlines()
+    assert out[-2:] == ["#10 [priority: low] Free", "#17 [] Free too"]
+    # The rows of TODO.md stay; those of DEFERRED.md are blocked.
+    assert any(line.startswith("TODO.md:9") for line in out)
+    assert not any(line.startswith("DEFERRED.md") or line.startswith("#1") for line in out[:-2])
+    assert captured.err.splitlines() == [
+        "not available: #11 assigned to helper",
+        "not available: #12 kept for contributors (good first issue)",
+        "not available: #13 kept for contributors (help wanted)",
+        "not available: #14 blocked",
+        "not available: #15 open PR #5",
+        "not available: #16 could not check: too many references",
+    ]
+
+
+def test_available_with_filters(mod, checkout, activity, capsys):
+    activity[:] = [
+        [
+            _node(10, title="One", labels=("backlog", "priority: high")),
+            _node(11, title="Two", labels=("backlog", "priority: low"), assignees=["helper"]),
+        ]
+    ]
+    argv = ["list", "--repo", REPO, "--available", "--priority", "high", "--find", "one"]
+    assert mod.main(argv) == 0
+    captured = capsys.readouterr()
+    assert captured.out.splitlines()[-1] == "#10 [priority: high] One" and captured.err == ""
+
+
+@pytest.mark.parametrize("command", [["list", "--available"], ["claims"]])
+def test_a_failure_on_a_later_page_prints_no_issue(mod, checkout, activity, capsys, command):
+    activity[:] = [[_node(10, assignees=["helper"])], mod.SnapshotError("gh api failed: HTTP 502")]
+    assert mod.main([command[0], "--repo", REPO, *command[1:]]) == 1
+    captured = capsys.readouterr()
+    assert "UNAVAILABLE" in captured.err and "#10" not in captured.out
+
+
+@pytest.mark.parametrize("answer", [{"errors": [{"message": "no"}]}, {"data": None}, {}, []])
+def test_graphql_answer_without_a_repository(mod, monkeypatch, answer):
+    monkeypatch.setattr(mod, "gh_json", lambda *_: answer)
+    with pytest.raises(mod.SnapshotError):
+        mod.fetch_activity(REPO)
+
+
+def _at(text, login="helper"):
+    return {"createdAt": text, "author": {"login": login}}
+
+
+def _held(assigned, comments=(), cut=False, **over):
+    event = {"createdAt": assigned, "assignee": {"login": "Helper"}}
+    return _node(
+        20,
+        title="Held",
+        assignees=["helper"],
+        assigned={"nodes": [event] if assigned else []},
+        comments={"nodes": list(comments), "pageInfo": {"hasPreviousPage": cut}},
+        **over,
+    )
+
+
+@pytest.mark.parametrize(
+    "issue, state",
+    [
+        # 14 days to the second, and one second less.
+        (_held("2026-12-06T12:00:00Z"), "STALE: no PR, last active 14 days ago"),
+        (_held("2026-12-06T12:00:01Z"), "no PR, last active 13 days ago"),
+        (
+            _held("2026-11-01T00:00:00Z", [_at("2026-12-19T00:00:00Z")]),
+            "no PR, last active 1 day ago",
+        ),
+        (
+            _held("2026-11-01T00:00:00Z", [_at("2026-12-19T00:00:00Z", "igerber")]),
+            "STALE: no PR, last active 49 days ago",
+        ),
+        (_held("2026-11-01T00:00:00Z", lists=links(closing=[pr(5)])), "open PR #5"),
+        (
+            _held("2026-11-01T00:00:00Z", lists=links(more=True)),
+            "no PR, last active 49 days ago; could not check for a PR: too many references",
+        ),
+        (_held("2026-11-01T00:00:00Z", cut=True), "activity unknown: more than 100 comments"),
+        (_held(None), "activity unknown"),
+    ],
+)
+def test_claims(mod, activity, capsys, issue, state):
+    activity[:] = [[issue, _node(21, assignees=["igerber"]), _node(22)]]
+    assert mod.main(["claims", "--repo", REPO]) == 0
+    assert capsys.readouterr().out == f"#20 @helper {state} | Held\n"
+
+
+def test_no_claims(mod, activity, capsys):
+    activity[:] = [[_node(21, assignees=["igerber"])]]
+    assert mod.main(["claims", "--repo", REPO]) == 0
+    assert "No contributor holds" in capsys.readouterr().out
 
 
 # CI wiring ---------------------------------------------------------------------------

@@ -1,9 +1,86 @@
 # Contributing to diff-diff
 
+Thanks for your interest! Bug fixes, documentation and tests are welcome from everyone. For a new
+estimator or a new parameter, please open an issue first, so that we agree on the method and the API
+before you write code.
+
+**Start here:** [Contributing a fix](#contributing-a-fix) - [Development setup](#development-setup) -
+[Linting and formatting](#linting-and-formatting) - [For bug fixes](#for-bug-fixes-or-minor-enhancements)
+
+**Reference:** [Documentation](#documentation-requirements) - [Tutorials](#tutorial-conventions) -
+[Tests](#test-writing-guidelines) - [Implementation](#implementation-guidelines) -
+[What blocks a merge](#ai-review-what-blocks-a-merge) - [Backlog issues](#backlog-issues)
+
+## Contributing a fix
+
+1. **Pick an issue.** Open work has the label
+   [`backlog`](https://github.com/igerber/diff-diff/issues?q=is%3Aissue%20state%3Aopen%20label%3Abacklog%20no%3Aassignee);
+   [`good first issue`](https://github.com/igerber/diff-diff/issues?q=is%3Aissue%20state%3Aopen%20label%3A%22good%20first%20issue%22)
+   marks the small, well-described ones. Found something new? Open a bug report first.
+2. **Claim it** with a comment that says only `/claim`. You are then assigned, and nobody else starts on
+   it. One claim at a time. Issues labeled `blocked` or `priority: high` cannot be claimed: the first
+   wait for something else, maintainers fix the second themselves, before other work. Without a pull request
+   after two weeks a maintainer may release the claim; if you need longer, say so on the issue.
+   `/unclaim` gives it back. A small fix without a claim is fine too, but look for an open pull request
+   on the same issue first.
+3. **Reproduce it** on the current `main`, then write a test that fails, then the fix. If the same
+   pattern appears elsewhere, fix every place ([why](#fixing-a-pattern-that-appears-in-more-than-one-place)).
+   Two pages tell you what is right: `docs/methodology/REGISTRY.md` (what each estimator computes) and
+   `docs/input-contract.md` (which input data the library answers for).
+4. **Add what belongs to it:** a [changelog fragment](#changelog-fragments-ci-enforced-by-teststest_changelog_fragmentspy),
+   and the documentation that `docs/doc-deps.yaml` lists for the file you changed.
+5. **Open the pull request** against `main`.
+   - Write `Fixes #123` in the description, or `Part of #123` if something is left.
+   - Say what you ran and what came out: numbers before and after for anything numerical.
+   - Leave "Allow edits by maintainers" on.
+   - AI tools are welcome. You are responsible for the result: understand the change, and quote only
+     numbers that come from code you ran.
+
+**What happens next**
+
+- A maintainer usually replies within a week. If two weeks pass, a friendly ping is welcome.
+- **Checks look stuck at first.** On a pull request from a fork, every check, linting included, waits
+  until a maintainer has looked at the change and approves the run, again after each push. The tests
+  also wait for the label `ready-for-ci`, which a maintainer adds after the review. `CI Gate` is red
+  until then. None of this needs anything from you.
+- The review covers correctness first: we reproduce the bug and check the fix on our own. AI tools help
+  with the review; a maintainer decides ([what blocks a merge](#ai-review-what-blocks-a-merge)).
+- **Maintainers may push commits to your branch** to finish small things, instead of asking you for
+  another round. Run `git pull` before you continue. Your commits stay yours, and it is your pull
+  request that gets merged.
+- New estimators and changes of method take longer. We first review the paper and the API, and then give
+  you one clear target instead of changing requests.
+
+## Development setup
+
+You need Python 3.10 or newer (the library itself supports 3.9) and a
+[Rust toolchain](https://rustup.rs), because the install compiles the Rust backend.
+
+```bash
+git clone https://github.com/<you>/diff-diff.git
+cd diff-diff
+git remote add upstream https://github.com/igerber/diff-diff.git
+python -m venv .venv && source .venv/bin/activate
+pip install -e ".[dev]"
+
+pytest tests/test_estimators.py     # the tests of the area you changed
+```
+
+Run the tests of the files you touched; the whole suite takes long, and CI runs it. Tests marked `slow`
+are left out unless you add `-m ''`. `DIFF_DIFF_BACKEND=python pytest ...` runs without the Rust backend.
+Results must agree between the two.
+
+Without Rust, install only the Python packages and run from the repository root:
+
+```bash
+pip install numpy pandas scipy scikit-learn pytest pytest-xdist
+PYTHONPATH=. DIFF_DIFF_BACKEND=python pytest tests/test_estimators.py
+```
+
 ## Linting and Formatting
 
-Run before pushing — the ungated `Lint` workflow enforces these on every PR
-push, and its `Lint Gate` job is a required status check:
+Run before pushing. The `Lint` workflow enforces these on every pull request (on one from a fork, once a
+maintainer has approved the run), and its `Lint Gate` job is a required status check:
 
 ```bash
 ruff check diff_diff tests
@@ -18,7 +95,8 @@ mypy diff_diff
   A version bump is a deliberate PR updating both surfaces together.
   Refresh with `pip install -e ".[dev]"`. The pinned tools require
   Python >= 3.10 (dev tooling only; the library itself still supports
-  Python 3.9).
+  Python 3.9). If `mypy` stops with an error inside numpy's own files, your numpy
+  is newer than CI's: see "Type Annotations" in `docs/dev-status.md`.
 - `[tool.ruff.lint] select = ["E", "F", "I", "W"]` is deliberately explicit and
   is **load-bearing**, not a restatement of ruff's defaults. Ruff 0.16.0 expanded
   its default selection from 59 rules to 413 across 38 linter families; the
@@ -33,8 +111,6 @@ mypy diff_diff
   `.git-blame-ignore-revs`; run
   `git config blame.ignoreRevsFile .git-blame-ignore-revs` once so
   `git blame` attributes lines to their real authors.
-- Branches created before the normalization commits: rebase onto main, then
-  run `ruff check --fix` + `black` on your touched files before pushing.
 
 ## Documentation Requirements
 
@@ -75,7 +151,7 @@ If you find yourself adding a usage example, a parameter table, or a multi-parag
      plus a `grid-item-card` in that group's card grid
 
 4. **`docs/references.rst`** (bibliography source of truth) - Add:
-   - Full citation under the appropriate sub-section (matches the `### Subsection` headings already in that file)
+   - Full citation under the appropriate sub-section (use the headings already in that file)
    - Use the RST format: `**Author (Year).** "Title." *Journal*, vol(num), pages. <https://doi.org/X>`
 
 5. **`README.md`** - Add ONLY:
@@ -141,15 +217,6 @@ PRs never conflict on `CHANGELOG.md`:
    `.claude/scripts/changelog_compile.py compile`, which merges the fragments
    into the new version section (oldest-first within each category) and
    deletes them.
-4. Rebasing a branch created before this system: move your old
-   `## [Unreleased]` bullet into a new fragment file.
-
-Rollback (if the system is ever removed): paste the current fragments' blocks
-back under `## [Unreleased]` (dropping the pointer comment), delete
-`changelog.d/`, `.claude/scripts/changelog_compile.py`, and
-`tests/test_changelog_fragments.py`, revert the `docs-tests.yml` /
-`rust-test.yml` filter entries and step, and restore the pre-change
-`bump-version` steps from git history.
 
 ### For Bug Fixes or Minor Enhancements
 
@@ -162,7 +229,7 @@ back under `## [Unreleased]` (dropping the pointer comment), delete
 ### Scholarly References
 
 For methods based on academic papers, always include:
-- Full citation in **`docs/references.rst`** under the appropriate `### Subsection` heading (NOT in README)
+- Full citation in **`docs/references.rst`** under the appropriate heading (NOT in README)
 - Reference in RST API docs with paper details
 - Citation in tutorial summary
 - Optional: methodology reference in `docs/methodology/REGISTRY.md` for non-trivial design choices
@@ -364,8 +431,7 @@ A new parameter is only complete when it is:
 - reflected on the result object, so `to_dict()`/`summary()` do not misreport it
 - propagated to the estimators that inherit it: `TwoWayFixedEffects` defines
   no `__init__` of its own, so it inherits a new `DifferenceInDifferences`
-  constructor parameter automatically (the `MultiPeriodDiD` 3.9 shim that
-  mirrored the signature was removed at the 4.0 cut);
+  constructor parameter automatically;
   `SyntheticDiD` defines its OWN signature (it forwards only `alpha` to
   `super().__init__`, pinning `cluster=None`), so a new parent
   parameter must be explicitly mirrored — or explicitly rejected, like its
@@ -469,5 +535,15 @@ must rely on it, the maintainer files a backlog issue that links to it. Contribu
 the item in their PR and the maintainer files it.
 
 A PR that fully resolves an issue says `Fixes #N` in its body; one that resolves part of it says
-`Part of #N`. `python3 .claude/scripts/backlog.py list --repo igerber/diff-diff` prints the rows
-and the open issues together, to choose what is next (`--priority high` for the urgent ones).
+`Part of #N`.
+
+Two lists, for two questions:
+
+- **Is it already filed?** `backlog.py list` prints all rows and open issues, as in step 1 above.
+- **What is next?** `python3 .claude/scripts/backlog.py list --repo igerber/diff-diff --available`
+  (`--priority high` for the urgent ones) leaves out what is blocked, assigned, kept for contributors
+  (`good first issue`, `help wanted`) or already has an open pull request, and says why. Automated
+  sessions choose only from this one.
+
+`backlog.py claims` prints the issues that contributors hold; a maintainer releases stale ones by
+hand.

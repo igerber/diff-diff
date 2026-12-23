@@ -2624,6 +2624,10 @@ class TestRustTestWorkflowPathFilter:
         ".claude/scripts/pr_review_watch.py",
         # The list of backlog issues (test_backlog.py).
         ".claude/scripts/backlog.py",
+        # Contributor PRs and claims (test_contrib_pr.py, test_claim_workflow.py).
+        ".claude/scripts/contrib_pr.py",
+        ".claude/commands/contrib-pr.md",
+        ".github/workflows/claim-issue.yml",
         ".claude/commands/address-ci-review.md",
         ".claude/commands/pre-merge-check.md",
         ".claude/commands/push-pr-update.md",

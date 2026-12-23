@@ -60,6 +60,7 @@ _REQUIRED_COMMANDS = [
     "submit-pr.md",
     "push-pr-update.md",
     "address-ci-review.md",
+    "contrib-pr.md",
     "worktree-new.md",
     "worktree-rm.md",
 ]
@@ -374,6 +375,23 @@ def test_address_ci_review_pushes_only_through_the_script():
 def test_address_ci_review_never_labels_or_merges():
     text = _read("address-ci-review.md")
     assert not re.search(r"gh pr (merge|edit)|--add-label|--remove-label", text)
+
+
+def test_contrib_pr_leaves_the_maintainers_actions_alone():
+    """No GitHub merge, edit, comment, review or label, no run approval, and no push of its own:
+    the push command comes from `contrib_pr.py outgoing`, which leases the commit that was read."""
+    text = _read("contrib-pr.md")
+    assert not re.search(r"gh (pr|issue) (merge|edit|comment|review|close)|-label\b", text)
+    assert not re.search(r"--force|--amend|/approve|gh api -X|gh run", text)
+    assert "git push" not in text
+    assert "outgoing --pr" in _bash_text("contrib-pr.md")
+
+
+def test_contrib_pr_reads_before_it_checks_out():
+    text = _read("contrib-pr.md")
+    order = ["triage --pr", "mark-read --pr", "git worktree add", "merge --no-edit origin/main"]
+    places = [text.index(step) for step in order]
+    assert places == sorted(places)
 
 
 def test_address_ci_review_states_the_scripts_cap():

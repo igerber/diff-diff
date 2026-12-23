@@ -87,7 +87,7 @@ IF/GMM estimators are tracked in
 ## Type Annotations
 
 `mypy diff_diff` is **enforced at zero errors** by the Lint CI workflow's Mypy job at the
-pinned `mypy==2.3.0` (ungated, every PR push; pins synced with the `dev` extra via
+pinned `mypy==2.3.0` (every PR push, without a label; on fork PRs once a maintainer approves the run; pins synced with the `dev` extra via
 `TestLintWorkflowPinSync`). `[tool.mypy] python_version` targets `"3.10"` (mypy >= 2.2
 cannot target 3.9); the Python 3.9 library floor is covered by a dedicated runtime leg in
 the gated test matrix instead. Zero is reached with documented suppressions — tightening them
