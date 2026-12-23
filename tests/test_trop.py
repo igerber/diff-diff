@@ -4258,3 +4258,42 @@ class TestSummaryAlphaContract:
 
     def test_summary_accepts_fit_alpha(self, alpha_fitted):
         assert alpha_fitted.summary(alpha=alpha_fitted.alpha) == alpha_fitted.summary()
+
+
+# ---------------------------------------------------------------------------
+# Rao-Wu survey bootstrap: a PSU column that is the unit column
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("method", ["local", "global"])
+def test_rao_wu_psu_may_be_the_unit_column(method):
+    """``SurveyDesign(psu=unit)`` gives the fit of a separate PSU column with the same labels."""
+    from diff_diff import SurveyDesign
+
+    rng = np.random.default_rng(3)
+    rows = []
+    for u in range(8):
+        for t in range(5):
+            d = int(u < 3 and t >= 3)
+            y = 1.0 + 0.2 * u + 0.3 * t + 2.0 * d + 0.3 * rng.normal()
+            rows.append(dict(unit=u, time=t, outcome=y, treated=d, wt=1.0 + 0.1 * u))
+    df = pd.DataFrame(rows)
+    df["psu"] = df["unit"]
+    kw = dict(
+        method=method,
+        lambda_time_grid=[0.5],
+        lambda_unit_grid=[0.5],
+        lambda_nn_grid=[np.inf],
+        n_bootstrap=20,
+        seed=0,
+    )
+    fit_kw = dict(outcome="outcome", treatment="treated", unit="unit", time="time")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        same = _trop_fit(df, survey_design=SurveyDesign(weights="wt", psu="unit"), **fit_kw, **kw)
+        separate = _trop_fit(
+            df, survey_design=SurveyDesign(weights="wt", psu="psu"), **fit_kw, **kw
+        )
+    assert np.isfinite(same.se) and same.se > 0
+    assert same.att == separate.att
+    assert same.se == separate.se
