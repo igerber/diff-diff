@@ -209,6 +209,8 @@ jobs:
           # the commit under test, also for a late event or a re-run of an older run.
           # The first page of the comparison lists up to 300 files (later pages list only
           # commits). Output: the number of files, then each path, and the old path of a rename.
+          # The trigger's `paths` filter also sees only the first 300 files: a larger PR whose
+          # first 300 match none of them does not start this workflow at all.
           if [ "$EVENT" = pull_request ]; then
             if ! listing=$(gh api "repos/$REPO/compare/$BASE...$HEAD" \
                 --jq '(.files | length), (.files[] | .filename, (.previous_filename // empty))'); then
@@ -468,6 +470,9 @@ jobs:
 
       - name: Keep the timings for the balance check
         if: needs.select.outputs.lane == 'full' && github.event_name != 'pull_request'
+        # Only the nightly's balance check may fail a run; a failed upload must not turn a
+        # passing run by hand, such as the release check, red.
+        continue-on-error: ${{ github.event_name != 'schedule' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: fallback-junit-${{ matrix.half }}

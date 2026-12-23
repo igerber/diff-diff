@@ -118,6 +118,13 @@ class TestBalanceCheck:
     def test_a_tighter_limit(self, balance, tmp_path):
         assert self._run(balance, tmp_path, 55, 45, "--max-share", "0.5") == 1
 
+    @pytest.mark.parametrize("limit", ["nan", "0.4", "1.5", "inf"])
+    def test_an_unusable_limit(self, balance, tmp_path, limit):
+        # NaN would compare false and pass any split.
+        with pytest.raises(SystemExit) as stop:
+            self._run(balance, tmp_path, 99, 1, "--max-share", limit)
+        assert stop.value.code == 2
+
     def test_the_report(self, balance, tmp_path, monkeypatch, capsys):
         summary = tmp_path / "summary.md"
         monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))

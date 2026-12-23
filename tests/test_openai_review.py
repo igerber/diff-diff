@@ -3337,6 +3337,7 @@ class TestRustTestLanes:
             "name: fallback-junit-${{ matrix.half }}",
             "path: fallback-${{ matrix.half }}.xml",
             "retention-days: 35",
+            "continue-on-error: ${{ github.event_name != 'schedule' }}",
         ):
             assert self._has_line(fallback, line), line
         assert '--junitxml="fallback-$HALF.xml"' in fallback

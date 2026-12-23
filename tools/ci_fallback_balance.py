@@ -101,6 +101,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("reports", nargs=2, help="the JUnit files of the two halves")
     parser.add_argument("--max-share", type=float, default=0.60)
     args = parser.parse_args(argv)
+    if not 0.5 <= args.max_share <= 1:  # also false for NaN
+        parser.error(f"--max-share must be between 0.5 and 1, not {args.max_share}")
     try:
         halves = [read_half(path) for path in args.reports]
         share = larger_share(halves)
