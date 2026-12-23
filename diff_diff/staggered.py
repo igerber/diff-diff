@@ -4040,7 +4040,7 @@ class CallawaySantAnna(
                         context_label=context_label,
                         diagnostics_out=diag,
                     )
-                    _check_propensity_diagnostics(pscore, self.pscore_trim)
+                    _check_propensity_diagnostics(pscore, self.pscore_trim, weights=sw_all)
                     # Cache the fitted coefficients (zero-fill NaN from
                     # dropped rank-deficient columns to prevent NaN
                     # propagation on cache reuse) alongside EPV diagnostics
@@ -4343,7 +4343,7 @@ class CallawaySantAnna(
                         context_label=context_label,
                         diagnostics_out=diag,
                     )
-                    _check_propensity_diagnostics(pscore, self.pscore_trim)
+                    _check_propensity_diagnostics(pscore, self.pscore_trim, weights=sw_all)
                     if pscore_cache is not None and pscore_key is not None:
                         beta_clean = np.where(np.isfinite(beta_logistic), beta_logistic, 0.0)
                         pscore_cache[pscore_key] = (beta_clean, diag)
@@ -5372,7 +5372,7 @@ class CallawaySantAnna(
                 context_label=context_label,
                 diagnostics_out=diag,
             )
-            _check_propensity_diagnostics(pscore, self.pscore_trim)
+            _check_propensity_diagnostics(pscore, self.pscore_trim, weights=sw_all)
         except (np.linalg.LinAlgError, ValueError):
             if self.pscore_fallback == "error" or self.rank_deficient_action == "error":
                 raise
@@ -5640,7 +5640,7 @@ class CallawaySantAnna(
                 context_label=context_label,
                 diagnostics_out=diag,
             )
-            _check_propensity_diagnostics(pscore, self.pscore_trim)
+            _check_propensity_diagnostics(pscore, self.pscore_trim, weights=sw_all)
         except (np.linalg.LinAlgError, ValueError):
             if self.pscore_fallback == "error" or self.rank_deficient_action == "error":
                 raise

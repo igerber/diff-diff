@@ -3779,6 +3779,40 @@ class TestIC03Survey:
         np.testing.assert_allclose([res.att, res.se], [ref.att, ref.se], rtol=1e-10, atol=1e-12)
         assert res.survey_metadata.df_survey == ref.survey_metadata.df_survey
 
+    @pytest.mark.parametrize("method", ["ipw", "dr"])
+    def test_cs_panel_false_trimming_warning_counts_in_domain_rows(self, method):
+        # In-domain covariates of 10 and 11 give scores of 0.5 and 2/3; the
+        # unobserved copies of those rows are read as 0 and score near 0. They
+        # carry no weight, so the trimming warning does not count them.
+        rows = []
+        for t in (1, 2):
+            for x, n_treated in ((10.0, 50), (11.0, 100)):
+                for g, n in ((0, 50), (2, n_treated)):
+                    y = (x / 10 + (g == 2)) * (t == 2)
+                    rows += [dict(time=t, first_treat=g, x1=x, outcome=y)] * n
+        df = pd.DataFrame(rows, dtype=float)
+        df["psu"] = np.arange(len(df)) % 10
+        fits, texts = [], []
+        for frame in (df, pd.concat([df, df.assign(outcome=np.nan)], ignore_index=True)):
+            frame = frame.assign(unit=np.arange(len(frame)), w=1.0)
+            with warnings.catch_warnings(record=True) as rec:
+                warnings.simplefilter("always")
+                fits.append(
+                    _CS(panel=False, estimation_method=method).fit(
+                        frame,
+                        outcome="outcome",
+                        unit="unit",
+                        time="time",
+                        first_treat="first_treat",
+                        covariates=["x1"],
+                        survey_design=diff_diff.SurveyDesign(weights="w", psu="psu"),
+                    )
+                )
+            texts.append([str(w.message) for w in rec])
+        ref, res = fits
+        assert not any("will be trimmed" in t for t in texts[1])
+        np.testing.assert_allclose([res.att, res.se], [ref.att, ref.se], rtol=1e-10)
+
     @pytest.mark.parametrize("name", ["CS", "DMLDiD"])
     @pytest.mark.parametrize(
         "column, value, kind, match",

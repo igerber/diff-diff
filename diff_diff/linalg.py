@@ -4169,6 +4169,7 @@ def solve_logit(
 def _check_propensity_diagnostics(
     pscore: np.ndarray,
     trim_bound: float = 0.01,
+    weights: Optional[np.ndarray] = None,
 ) -> None:
     """
     Warn if propensity scores are extreme.
@@ -4179,7 +4180,12 @@ def _check_propensity_diagnostics(
         Predicted probabilities.
     trim_bound : float, default 0.01
         Trimming threshold.
+    weights : np.ndarray, optional
+        Observation weights. Rows with zero weight (outside the estimation
+        domain) are left out of the count.
     """
+    if weights is not None:
+        pscore = pscore[np.asarray(weights) > 0]
     n_extreme = int(np.sum((pscore < trim_bound) | (pscore > 1 - trim_bound)))
     if n_extreme > 0:
         n_total = len(pscore)
