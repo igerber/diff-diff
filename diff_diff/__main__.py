@@ -460,18 +460,23 @@ def _run() -> int:
                 reconfigure(errors="backslashreplace")
             except (OSError, ValueError):
                 pass
-    code = 0
+    # Only a failed write to stdout counts as its reader going away (``ledger
+    # show | head``): the command then ends quietly, with the exit code of what
+    # it found. Other errors, a failed write to stderr among them, end it as usual.
     try:
         code = main()
-        sys.stdout.flush()
-    except (OSError, _Closed) as exc:
-        if isinstance(exc, OSError) and not _reader_gone(exc):
-            raise
-        # The reader of stdout went away (``ledger show | head``): end quietly,
-        # with the exit code of what the command found.
-        devnull = os.open(os.devnull, os.O_WRONLY)
-        os.dup2(devnull, sys.stdout.fileno())
-        return exc.code if isinstance(exc, _Closed) else code
+    except _Closed as exc:
+        code = exc.code
+    else:
+        try:
+            sys.stdout.flush()
+        except OSError as exc:
+            if not _reader_gone(exc):
+                raise
+        else:
+            return code
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    os.dup2(devnull, sys.stdout.fileno())
     return code
 
 
