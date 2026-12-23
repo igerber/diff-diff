@@ -140,7 +140,7 @@ serves a different purpose: R-parity accuracy). They complement it.
   variation, JK1 delete-one-PSU replicate weights (replicate count equals
   the PSU count). Three scales:
     - **small** - 200 units, 10 strata × 4 PSUs = 40 replicate columns
-      (Tutorial 17 analog).
+      (workflow shape modelled on the brand-awareness tutorial).
     - **medium** - 500 units, 15 strata × 6 PSUs = 90 replicate columns
       (typical CPG quarterly brand-tracking wave).
     - **large** - 1,000 units, 20 strata × 8 PSUs = 160 replicate columns

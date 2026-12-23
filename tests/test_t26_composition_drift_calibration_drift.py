@@ -3,7 +3,7 @@
 
 The tutorial narrative quotes seed-specific numbers (planted ATT -3.0pp
 with realized population ATT ~-2.98pp; design-weight CS ~-4.1pp with
-clean pre-trends; national per-wave rake ~-4.4pp as the "false fix";
+small pre-treatment coefficients; national per-wave rake ~-4.4pp as the "false fix";
 state-year rake ~-3.2pp as the recovery; 2024 composition shares). If library numerics drift, the prose can go
 stale silently while ``pytest --nbmake`` still passes - it only checks
 that cells execute. These asserts re-derive the headline numbers using
@@ -38,6 +38,9 @@ from balance import Sample  # noqa: E402
 from balance.interop import diff_diff as bd  # noqa: E402
 
 from diff_diff import CallawaySantAnna, SurveyDesign, aggregate_survey  # noqa: E402
+from tests._tutorial_drift import _read_notebook, assert_quotes_in_rendered  # noqa: E402
+
+NB = "docs/tutorials/26_composition_drift_calibration.ipynb"
 
 logging.getLogger("balance").setLevel(logging.ERROR)
 
@@ -315,7 +318,7 @@ def test_scenario_b_design_weights_overstate(pipeline):
         f"design-weight CI upper bound {hi*100:.2f}pp no longer excludes "
         "the realized truth (~-2.98pp)"
     )
-    # Pre-trends stay clean (drift starts at adoption): |pre| below 1.5pp.
+    # Pre-treatment coefficients stay small (drift starts at adoption): |pre| below 1.5pp.
     # (Post-fit container, mirroring the notebook's migrated read.)
     agg = res.aggregate("event_study")
     max_pre = max(abs(a) * 100 for t, a in zip(agg.event_time, agg.att) if t < -1)
@@ -449,3 +452,105 @@ def test_notebook_dgp_constants_match():
         'base_period="universal"',
     ):
         assert needle in src, f"notebook SS2 missing locked constant: {needle!r}"
+
+
+def test_prose_quotes():
+    """The numbers the prose quotes, against the committed outputs."""
+    assert_quotes_in_rendered(
+        NB,
+        [
+            "Scenario A, design weights: ATT = -3.09pp (SE 0.40, 95% CI [-3.90, -2.28])",
+            "Scenario B, design weights: ATT = -4.13pp (SE 0.39, 95% CI [-4.92, -3.34])",
+            "Scenario B, per-wave NATIONAL rake: ATT = -4.43pp (SE 0.48, 95% CI [-5.40, -3.47])",
+            "state-year rake      : ATT = -3.18pp (SE 0.50, 95% CI [-4.19, -2.17])",
+            "2024 hs_or_less share after state-year rake, 2020 cohort: 0.354",
+            "2018  0.310  0.304  0.310",
+            "2024  0.281  0.111  0.187",
+            "realized population ATT: -2.98pp",
+        ],
+        surface="output",
+    )
+    assert_quotes_in_rendered(
+        NB,
+        [
+            "about **-3.1pp against the -2.98pp realized truth**",
+            "never-treated states slide from 0.310 to 0.281",
+            "about **-4.1pp against a realized truth of -2.98pp**",
+            "about **-4.4pp**",
+            "about **-3.2pp (SE 0.5)**, within half a\nstandard error",
+            "between about -2.7 and -3.6pp with no build-up",
+            "0.354 against the 0.350 population margin",
+        ],
+        surface="markdown",
+    )
+
+
+def test_event_study_profiles(pipeline):
+    """Design weights build up after adoption; the state-year rake does not."""
+    design = pipeline["B_design"].aggregate("event_study").to_dataframe()
+    raked = pipeline["B_raked"].aggregate("event_study").to_dataframe()
+    post_d = design.loc[design.event_time >= 0].set_index("event_time")["att"] * 100
+    post_r = raked.loc[raked.event_time >= 0].set_index("event_time")["att"] * 100
+    assert post_d.loc[4] == pytest.approx(-5.10, abs=0.005)
+    assert post_r.min() == pytest.approx(-3.61, abs=0.005)
+    assert post_r.max() == pytest.approx(-2.72, abs=0.005)
+    assert_quotes_in_rendered(NB, ['builds" to about -5pp at event year 4'], surface="markdown")
+
+
+def test_early_drift_exercise_stays_quiet_before_adoption():
+    """The closing exercise: drift starting two years early still leaves the
+    design-weight pre-treatment coefficients small in this simulation."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        micro, _, _ = simulate_brfss_smoking(differential=True, drift_start_offset=-2)
+        es = fit_survey_cs(micro, "design_weight").aggregate("event_study").to_dataframe()
+    pre = es.loc[es.event_time < -1, "att"].abs().max() * 100
+    assert pre < 1.0, f"early-drift pre-treatment coefficient {pre:.2f}pp"
+    assert_quotes_in_rendered(NB, ["in this simulation they still stay small"], surface="markdown")
+
+
+def test_quick_reference_reproduces_the_state_year_fit(pipeline):
+    """The quick-reference snippet in the closing markdown runs and gives the
+    notebook's state-year-raked ATT."""
+    import re
+
+    nb = _read_notebook(NB)  # skips cleanly when the notebook is not checked out
+    md = "\n".join("".join(c["source"]) for c in nb["cells"] if c["cell_type"] == "markdown")
+    blocks = re.findall(r"```python\n(.*?)```", md, flags=re.S)
+    assert len(blocks) == 1
+    micro, target, truth = simulate_brfss_smoking(differential=True)
+    ns = {"micro_diff": micro, "target": target, "state_pop": truth["state_pop"], "np": np}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        exec(blocks[0], ns)
+    np.testing.assert_allclose(ns["result"].att, pipeline["B_raked"].att, rtol=1e-10)
+
+
+def test_design_weight_fits_weight_states_by_response(pipeline):
+    """The estimand note: with design weights the second stage weights each state
+    by adults x response rate, so adopting states count for a little less than their
+    population; holding the weights at the adult counts barely moves the estimate."""
+    micro = pipeline["micro"]
+    state_pop = pipeline["truth"]["state_pop"]
+    design = SurveyDesign(weights="design_weight", strata="stratum", psu="psu", fpc="fpc")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        panel, stage2 = aggregate_survey(
+            micro, by=["state", "year"], outcomes="smoker", survey_design=design
+        )
+        panel = panel.merge(micro[["state", "g"]].drop_duplicates(), on="state", how="left")
+        per_adult = panel.groupby("state")[stage2.weights].mean() / state_pop
+        g = panel.groupby("state")["g"].first()
+        assert per_adult[g == 2020].mean() < per_adult[g == 0].mean()
+        fixed = panel.assign(**{stage2.weights: state_pop[panel["state"].to_numpy()]})
+        cs = CallawaySantAnna(
+            estimation_method="reg", control_group="not_yet_treated", base_period="universal"
+        )
+        kw = dict(outcome="smoker_mean", unit="state", time="year", first_treat="g")
+        att_fixed = cs.fit(fixed, survey_design=stage2, **kw).att
+    shift = abs(att_fixed - pipeline["B_design"].att) * 100
+    bias = abs(pipeline["B_design"].att * 100 - pipeline["truth"]["realized_att_pp"])
+    assert shift < 0.1 * bias, f"weight shift {shift:.3f}pp vs bias {bias:.2f}pp"
+    assert_quotes_in_rendered(
+        NB, ["that shift is small next to the composition bias"], surface="markdown"
+    )

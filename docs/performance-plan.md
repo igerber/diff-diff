@@ -863,9 +863,9 @@ or in the silent-failures audit; logging here for awareness.
 2. **`generate_survey_did_data(panel=True)` `treated` column.** Row-level
    active-treatment indicator that is zero in pre-periods, which makes it
    quietly incompatible with `check_parallel_trends` (expects unit-level
-   treatment group membership) and pre-period placebo tests. Tutorial 17
-   does not hit this because it uses a 2x2 design where `post` discriminates
-   the comparison. Suggest adding a `treat_unit` column alongside `treated`
+   treatment group membership) and pre-period placebo tests. The
+   brand-awareness benchmark script works around it by building its own
+   unit-level `treat_unit` column from `first_treat`. Suggest adding a `treat_unit` column alongside `treated`
    for generator output clarity. Route: DGP cleanup, minor.
 3. **`SurveyDesign.replicate_method` case sensitivity.** `"jk1"` raises
    `ValueError("must be one of {'Fay', 'SDR', 'BRR', 'JKn', 'JK1'}")`;
