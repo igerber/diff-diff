@@ -462,10 +462,11 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
     dvals : array-like, optional
         Custom dose evaluation grid. If None, uses the quantile-based default
         (10th to 99th percentile of the treated doses), restricted on the
-        spline path to the doses inside every contributing cohort's own dose
-        range (when those ranges do not overlap, the pooled grid is kept, and
-        each of its doses is withheld if it lies outside the range of a cohort
-        that actually contributes). An explicit value outside some contributing cohort's range
+        spline path to the doses inside the dose range of every cohort that can
+        contribute (one with a post-treatment period and its base period in
+        the panel); when those ranges do not overlap, the pooled grid is kept.
+        A grid dose, or an explicit value, outside the range of a cohort that
+        actually contributes a fitted post-treatment cell
         returns NaN for ATT(d), ACRT(d) and their inference, with a
         ``UserWarning`` (REGISTRY ContinuousDiD Deviation #16); the
         ``ValueError`` for ``dvals <= d_L`` under ``lowest_dose`` and for
