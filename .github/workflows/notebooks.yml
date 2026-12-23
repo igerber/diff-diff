@@ -71,7 +71,7 @@ jobs:
           DIFF_DIFF_BACKEND: python
         run: |
           pytest --nbmake docs/tutorials/ \
-            --nbmake-timeout=600 \
+            --nbmake-timeout=900 \
             --ignore=docs/tutorials/06_power_analysis.ipynb \
             --ignore=docs/tutorials/10_trop.ipynb \
             --ignore=docs/tutorials/26_composition_drift_calibration.ipynb \
@@ -79,6 +79,9 @@ jobs:
             --ignore=docs/tutorials/30_mmm_calibration_meridian.ipynb \
             -v \
             --tb=short
+          # Per-cell limit 900s, not 600s: runner speed varies by up to ~1.75x,
+          # and a cell of 18_geo_experiments went past 600s on slow runners
+          # (#1051, which tracks cutting that cell's work).
           # Excluded notebooks (too slow for pure-Python CI without Rust backend):
           #   06_power_analysis — SyntheticDiD simulate_power Monte Carlo (>600s)
           #   10_trop — LOOCV grid search (>600s)
