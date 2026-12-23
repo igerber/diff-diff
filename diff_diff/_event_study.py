@@ -183,6 +183,7 @@ def event_study(
                 stacklevel=2,
             )
         _check_columns(data, unit, time, first_treat)
+        _check_sparse_fill(data, unit)
         data = _with_plain_labels(data, (unit, time, first_treat))
         data = _with_numeric_labels(data, (time, first_treat))
         _check_labels(data, unit, time, first_treat)
@@ -293,6 +294,34 @@ def _check_columns(data: Any, unit: str, time: str, first_treat: str) -> None:
         if n_missing:
             hint = " Code never-treated units 0 or np.inf." if name == first_treat else ""
             raise ValueError(f"Column {name!r} has {n_missing} missing value(s).{hint}")
+
+
+def _check_sparse_fill(data: pd.DataFrame, unit: str) -> None:
+    """Refuse a Sparse unit column whose fill value its own type cannot hold (IC-07).
+
+    ``_with_plain_labels`` converts a Sparse unit column to dense storage, which
+    writes the fill value in the column's type: a fill such as ``1.0001`` in a
+    ``float16`` column becomes ``1.0`` there and merges with a unit stored as
+    ``1.0``. A missing fill value is left to ``_check_columns``' refusal.
+    """
+    dtype = data[unit].dtype
+    if not isinstance(dtype, pd.SparseDtype):
+        return
+    fill = dtype.fill_value
+    if pd.isna(fill):
+        return
+    try:
+        held = np.array([fill]).astype(dtype.subtype)[0].item()
+    except (TypeError, ValueError, OverflowError):
+        held = None
+    if held is None or held != fill:
+        raise TypeError(
+            f"event_study() cannot use column {unit!r} to identify units: it is a "
+            f"pandas Sparse column ({dtype}) whose fill value {fill!r} its own type "
+            "cannot hold, so converting it would change that unit's ID and could "
+            "merge it with another unit. Rebuild the column in ordinary storage from "
+            "your original unit IDs before fitting."
+        )
 
 
 def _with_plain_labels(data: pd.DataFrame, names: Tuple[str, ...]) -> pd.DataFrame:

@@ -884,3 +884,17 @@ class TestDiagnostics:
         for diagnostic in (dd.compute_honest_did, dd.compute_pretrends_power, dd.compute_mdv):
             with pytest.raises(ValueError, match="No pre-"):
                 diagnostic(surface)
+
+
+def test_a_sparse_unit_fill_its_type_cannot_hold_is_refused(panel):
+    """Converting ``Sparse[float16, 1.0001]`` would write the fill as ``1.0`` and
+    merge that unit with the one stored as ``1.0`` (IC-07)."""
+    never = panel.loc[panel["first_treat"] == 0, "unit"].unique()[:2]
+    ids = panel["unit"].to_numpy().astype(np.float64)
+    ids[panel["unit"] == never[0]] = 1.0001  # the fill value
+    ids[panel["unit"] == never[1]] = 1.0
+    other = ~panel["unit"].isin(never)
+    ids[other] = panel.loc[other, "unit"].to_numpy() + 10.0
+    sparse = pd.arrays.SparseArray(ids.astype(np.float16), dtype=pd.SparseDtype(np.float16, 1.0001))
+    with pytest.raises(TypeError, match=r"fill value 1\.0001 its own type cannot hold"):
+        dd.event_study(panel.assign(unit=sparse), **COLUMNS, estimator="CallawaySantAnna")
