@@ -2975,12 +2975,13 @@ class CallawaySantAnna(
         # a survey design the others have already left; with one they stay in the
         # design with zero weight and are not counted.
         _observed_row = np.isfinite(df[outcome].to_numpy(dtype=np.float64))
+        _id_cols = df[[unit, first_treat, "_never_treated"]]
         if self.panel:
             # Panel (incl. an unbalanced panel routed as RC): count unique
             # UNITS — the units are real even when the aggregation runs the RC
             # estimator. Only a declared repeated cross-section (panel=False)
             # counts observations.
-            _counted = df[df[unit].isin(df.loc[_observed_row, unit].unique())]
+            _counted = _id_cols[_id_cols[unit].isin(df.loc[_observed_row, unit].unique())]
             unit_info = (
                 _counted.groupby(unit)
                 .agg({first_treat: "first", "_never_treated": "first"})
@@ -2990,7 +2991,7 @@ class CallawaySantAnna(
             n_control_units = (unit_info["_never_treated"]).sum()
         else:
             # RCS: count observations per cohort (no unit tracking)
-            _counted = df[_observed_row]
+            _counted = _id_cols[_observed_row]
             n_treated_units = int((_counted[first_treat] > 0).sum())
             n_control_units = int(_counted["_never_treated"].sum())
         _observed_groups = [g for g in _counted[first_treat].unique() if g > 0]
@@ -4633,20 +4634,17 @@ class CallawaySantAnna(
         # A zero-weight row (outside the domain: IC-03 unobserved rows, or a
         # SurveyDesign.subpopulation() exclusion) never enters an estimate: its
         # outcome and covariate values carry zero weight in every weighted mean,
-        # regression and propensity fit. A missing value there is read as 0 so it
-        # does not leave the cell unestimated or force the unconditional fallback.
-        # A missing value on a positive-weight row is handled per cell as before.
+        # regression and propensity fit. They are read as 0, so a missing value
+        # there does not leave the cell unestimated or force the unconditional
+        # fallback, and an extreme value does not reach the full-matrix rank
+        # check of the propensity fit. A missing value on a positive-weight row
+        # is handled per cell as before.
         if survey_weights_arr is not None:
             _zero_w = survey_weights_arr == 0
             if np.any(_zero_w):
-                obs_outcome = np.asarray(obs_outcome, dtype=np.float64)
-                _fill = _zero_w & ~np.isfinite(obs_outcome)
-                if np.any(_fill):
-                    obs_outcome = np.where(_fill, 0.0, obs_outcome)
+                obs_outcome = np.where(_zero_w, 0.0, np.asarray(obs_outcome, dtype=np.float64))
                 if obs_covariates is not None:
-                    _fill_x = _zero_w[:, None] & ~np.isfinite(obs_covariates)
-                    if np.any(_fill_x):
-                        obs_covariates = np.where(_fill_x, 0.0, obs_covariates)
+                    obs_covariates = np.where(_zero_w[:, None], 0.0, obs_covariates)
 
         # For RCS, the resolved survey is already per-observation
         resolved_survey_rc = resolved_survey

@@ -3745,6 +3745,40 @@ class TestIC03Survey:
         res_jk = _ic03s_fit(name, moved_jk, _ic03s_design("jk1", moved_jk), panel)
         np.testing.assert_allclose([res_jk.att, res_jk.se], [base_jk.att, base_jk.se], rtol=1e-10)
 
+    @pytest.mark.parametrize("method", ["ipw", "dr", "reg"])
+    def test_cs_panel_false_extreme_covariates_on_an_unobserved_row(self, method):
+        # Binary covariates; the untreated change is x1 + x2 and treatment adds 1.
+        # Covariates of 1e10 on one unobserved row used to reach the propensity
+        # fit's full-matrix rank check, drop a covariate and move the ipw ATT to
+        # 7/6. Zero-weight rows are read as 0.
+        rows = []
+        for t in (1, 2):
+            for (a, b), n_treated in {(0, 0): 100, (0, 1): 200, (1, 0): 200, (1, 1): 400}.items():
+                for g, n in ((0, 100), (2, n_treated)):
+                    y = (a + b + (g == 2)) * (t == 2)
+                    rows += [dict(time=t, first_treat=g, x1=a, x2=b, outcome=y)] * n
+        df = pd.DataFrame(rows, dtype=float)
+        df["psu"] = np.arange(len(df)) % 10
+        extra = df.iloc[[5]].assign(x1=1e10, x2=1e10, outcome=np.nan)
+        fits = []
+        for frame in (df, pd.concat([df, extra], ignore_index=True)):
+            frame = frame.assign(unit=np.arange(len(frame)), w=1.0)
+            fits.append(
+                _CS(panel=False, estimation_method=method, rank_deficient_action="error").fit(
+                    frame,
+                    outcome="outcome",
+                    unit="unit",
+                    time="time",
+                    first_treat="first_treat",
+                    covariates=["x1", "x2"],
+                    survey_design=diff_diff.SurveyDesign(weights="w", psu="psu"),
+                )
+            )
+        ref, res = fits
+        np.testing.assert_allclose(res.att, 1.0, rtol=1e-10)
+        np.testing.assert_allclose([res.att, res.se], [ref.att, ref.se], rtol=1e-10, atol=1e-12)
+        assert res.survey_metadata.df_survey == ref.survey_metadata.df_survey
+
     @pytest.mark.parametrize("name", ["CS", "DMLDiD"])
     @pytest.mark.parametrize(
         "column, value, kind, match",
