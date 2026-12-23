@@ -1061,6 +1061,99 @@ def _validate_unit_constant_survey(data, unit_col, survey_design):
                 )
 
 
+def _zero_weight_rows(
+    design: Any,
+    data: pd.DataFrame,
+    keep: np.ndarray,
+    *,
+    reserved: Sequence[Any] = (),
+    unit: Optional[str] = None,
+) -> Tuple[Any, pd.DataFrame]:
+    """Give the rows outside ``keep`` zero weight, keeping them in the design.
+
+    Input contract IC-03 under a survey design (``CallawaySantAnna``,
+    ``DMLDiD``): a unit (row, on a repeated cross-section) with no observed
+    outcome leaves the estimation domain but stays in the design, so its
+    strata and PSUs still count in the variance. Dropping the rows instead
+    could delete a PSU and change the standard error. This is what
+    :meth:`SurveyDesign.subpopulation` does, with two differences: the
+    original design is validated on the caller's frame first, so that an
+    invalid value on a masked row is still refused with today's message, and
+    the zeroed weights go to fresh columns, so no column of the caller's frame
+    is overwritten.
+
+    Parameters
+    ----------
+    design : SurveyDesign
+        The caller's design. Anything else is returned unchanged, for
+        ``_resolve_survey_for_fit`` to refuse.
+    data : pd.DataFrame
+        The caller's frame.
+    keep : np.ndarray
+        Boolean mask of the rows that stay in the domain.
+    reserved : sequence
+        Column names the fit asks for (outcome, unit, time, cohort, covariates,
+        cluster). Fresh columns avoid them even when the frame lacks them, so
+        a requested column that is absent is still refused as missing.
+    unit : str, optional
+        The unit column of a panel fit: within-unit constancy of the survey
+        columns is checked on the original design.
+
+    Returns
+    -------
+    (SurveyDesign, pd.DataFrame)
+        A design whose weights (and replicate weights) are fresh columns of the
+        returned copy of ``data``.
+    """
+    if not isinstance(design, SurveyDesign):
+        return design, data
+    # Validate the original design first: resolve() raises the documented errors
+    # (missing columns, NaN / Inf / negative weights, replicate checks, the
+    # combined_weights rule). Its warnings are dropped here; the resolve on the
+    # zeroed design emits them.
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        design.resolve(data)
+    if unit is not None:
+        _validate_unit_constant_survey(data, unit, design)
+
+    # Fresh names avoid every column of the frame, every column the fit asks for
+    # (present or not) and the design's own.
+    taken = {str(c) for c in data.columns}
+    taken.update(str(c) for c in reserved if c is not None)
+    for col in (design.weights, design.strata, design.psu, design.fpc):
+        if col is not None:
+            taken.add(str(col))
+    if design.replicate_weights is not None:
+        taken.update(str(col) for col in design.replicate_weights)
+
+    def _fresh(base: str) -> str:
+        name, i = base, 1
+        while name in taken:
+            name = f"{base}_{i}"
+            i += 1
+        taken.add(name)
+        return name
+
+    keep = np.asarray(keep, dtype=bool)
+    # A shallow copy: only new columns are added, the caller's frame is untouched.
+    out = data.copy(deep=False)
+    if design.weights is not None:
+        base_weights = data[design.weights].to_numpy(dtype=np.float64)
+    else:
+        base_weights = np.ones(len(data), dtype=np.float64)
+    masked_name = _fresh("_ic03_weight")
+    out[masked_name] = np.where(keep, base_weights, 0.0)
+    replicate_cols = None
+    if design.replicate_weights is not None:
+        replicate_cols = []
+        for i, col in enumerate(design.replicate_weights):
+            name = _fresh(f"_ic03_rep_{i}")
+            out[name] = np.where(keep, data[col].to_numpy(dtype=np.float64), 0.0)
+            replicate_cols.append(name)
+    return replace(design, weights=masked_name, replicate_weights=replicate_cols), out
+
+
 def _resolve_pweight_only(resolved_survey, estimator_name):
     """Guard: reject non-pweight and strata/PSU/FPC for pweight-only estimators.
 

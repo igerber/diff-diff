@@ -6,6 +6,7 @@ including the Callaway-Sant'Anna (2021) estimator.
 """
 
 import bisect
+import numbers
 import warnings
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple
 
@@ -647,6 +648,30 @@ def _nan_gt_entry(
     if survey_weight_sum is not None:
         entry["survey_weight_sum"] = survey_weight_sum
     return entry
+
+
+def _rc_covariate_matrix(frame: pd.DataFrame) -> np.ndarray:
+    """Covariates of the repeated-cross-section route as ``float64``, NaN if missing.
+
+    A bool, integer or float matrix is cast. An ``object`` matrix (nullable
+    ``Float64`` / ``Int64`` columns, or ``object`` columns) is converted only
+    when every non-missing value is a real number and not a boxed
+    ``np.timedelta64``; missing values (``pd.NA``, ``None``, ``NaN``) become NaN.
+    Anything else (datetime or timedelta columns, other ``object`` values) is
+    returned as it is, as before this conversion existed: a cast would turn
+    ``NaT`` into a finite number.
+    """
+    values = frame.to_numpy()
+    if values.dtype.kind in "biuf":
+        return values.astype(np.float64)
+    if values.dtype != object:
+        return values
+    missing = np.asarray(pd.isna(values), dtype=bool)
+    if not all(
+        isinstance(v, numbers.Real) and not isinstance(v, np.timedelta64) for v in values[~missing]
+    ):
+        return values
+    return np.where(missing, np.nan, values).astype(np.float64)
 
 
 class CallawaySantAnna(
@@ -2381,7 +2406,11 @@ class CallawaySantAnna(
             (under ``base_period="universal"``, a cohort none of whose units
             has an observed outcome at its base period raises
             ``ValueError``). A partly observed unit is left out of each cell
-            that needs one of its missing outcomes.
+            that needs one of its missing outcomes. With a survey design, units
+            (rows) with no observed outcome stay in the design with zero
+            weight, outside the estimation domain: cohort masses and counts
+            follow the observed units, while their strata and PSUs stay in the
+            variance.
         unit : str
             Name of unit identifier column.
         time : str
@@ -2463,20 +2492,15 @@ class CallawaySantAnna(
                 _what = "rows" if not self.panel else "units"
                 if survey_design is not None:
                     _route = (
-                        (
-                            "each (group, time) cell leaves out the units whose outcome "
-                            "it needs and is missing. With a survey design, units with "
-                            "no observed outcome still count"
-                        )
+                        "each (group, time) cell leaves out the units whose outcome it "
+                        "needs and is missing, and with a survey design units"
                         if self.panel
-                        else (
-                            "with a survey design, a (group, time) cell that holds a "
-                            "missing outcome is not estimated, and rows with no observed "
-                            "outcome still count"
-                        )
+                        else "with a survey design, rows"
                     ) + (
-                        " in the cohort masses and the unit counts, so the aggregated "
-                        "estimates and standard errors may be wrong (a known limitation)"
+                        " with no observed outcome stay in the design with zero weight, "
+                        "outside the estimation domain: cohort masses and counts follow "
+                        "the observed units, while their strata and PSUs stay in the "
+                        "variance"
                     )
                 elif self.panel and self.allow_unbalanced_panel:
                     _route = (
@@ -2687,6 +2711,40 @@ class CallawaySantAnna(
         _input_times_kept: Optional[np.ndarray] = None
         _keep = None
         _dropped_units = False
+        # With a survey design, the same units (rows) stay in the design with
+        # zero weight instead, outside the estimation domain: dropping them could
+        # delete a PSU and change the standard error. Their strata and PSUs stay
+        # in the variance; cohort masses and counts follow the observed units.
+        _unobserved = False
+        # Read the covariate names once, so that the fresh weight columns below
+        # avoid every requested name whatever container holds them.
+        if covariates is not None and not isinstance(covariates, str):
+            covariates = list(covariates)
+        if survey_design is not None:
+            _obs_keep = _input_boundary.observed_rows(
+                data,
+                owner=type(self).__name__,
+                outcome=outcome,
+                unit=unit if self.panel else None,
+            )
+            if _obs_keep is not None:
+                from diff_diff.survey import _zero_weight_rows
+
+                survey_design, data = _zero_weight_rows(
+                    survey_design,
+                    data,
+                    _obs_keep,
+                    reserved=[
+                        outcome,
+                        unit,
+                        time,
+                        first_treat,
+                        user_cluster,
+                        *(covariates if isinstance(covariates, list) else ()),
+                    ],
+                    unit=unit if self.panel else None,
+                )
+                _unobserved = True
         if survey_design is None:
             _keep = _input_boundary.observed_rows(
                 data,
@@ -2914,13 +2972,19 @@ class CallawaySantAnna(
             time_periods = sorted(df[time].unique())
         treatment_groups = sorted([g for g in df[first_treat].unique() if g > 0])
 
+        # Counts follow the units (rows) with an observed outcome (IC-03). Without
+        # a survey design the others have already left; with one they stay in the
+        # design with zero weight and are not counted.
+        _observed_row = np.isfinite(df[outcome].to_numpy(dtype=np.float64))
+        _id_cols = df[[unit, first_treat, "_never_treated"]]
         if self.panel:
             # Panel (incl. an unbalanced panel routed as RC): count unique
             # UNITS — the units are real even when the aggregation runs the RC
             # estimator. Only a declared repeated cross-section (panel=False)
             # counts observations.
+            _counted = _id_cols[_id_cols[unit].isin(df.loc[_observed_row, unit].unique())]
             unit_info = (
-                df.groupby(unit)
+                _counted.groupby(unit)
                 .agg({first_treat: "first", "_never_treated": "first"})
                 .reset_index()
             )
@@ -2928,8 +2992,10 @@ class CallawaySantAnna(
             n_control_units = (unit_info["_never_treated"]).sum()
         else:
             # RCS: count observations per cohort (no unit tracking)
-            n_treated_units = int((df[first_treat] > 0).sum())
-            n_control_units = int(df["_never_treated"].sum())
+            _counted = _id_cols[_observed_row]
+            n_treated_units = int((_counted[first_treat] > 0).sum())
+            n_control_units = int(_counted["_never_treated"].sum())
+        _observed_groups = [g for g in _counted[first_treat].unique() if g > 0]
 
         if n_control_units == 0 and self.control_group == "never_treated":
             raise ValueError(
@@ -2937,7 +3003,7 @@ class CallawaySantAnna(
                 + (
                     " (units with no observed outcome are left out; see "
                     "docs/input-contract.md, IC-03)"
-                    if _dropped_units
+                    if _dropped_units or _unobserved
                     else ""
                 )
                 + ". Use control_group='not_yet_treated' if all units are eventually treated."
@@ -2945,7 +3011,7 @@ class CallawaySantAnna(
         if n_control_units == 0 and self.control_group == "not_yet_treated":
             # With not_yet_treated, controls are units not yet treated at each
             # (g, t) pair — never-treated units are not required.
-            if len(treatment_groups) < 2:
+            if len(_observed_groups) < 2:
                 raise ValueError(
                     "not_yet_treated control group requires at least 2 treatment "
                     "cohorts when there are no never-treated units."
@@ -3975,7 +4041,7 @@ class CallawaySantAnna(
                         context_label=context_label,
                         diagnostics_out=diag,
                     )
-                    _check_propensity_diagnostics(pscore, self.pscore_trim)
+                    _check_propensity_diagnostics(pscore, self.pscore_trim, weights=sw_all)
                     # Cache the fitted coefficients (zero-fill NaN from
                     # dropped rank-deficient columns to prevent NaN
                     # propagation on cache reuse) alongside EPV diagnostics
@@ -4278,7 +4344,7 @@ class CallawaySantAnna(
                         context_label=context_label,
                         diagnostics_out=diag,
                     )
-                    _check_propensity_diagnostics(pscore, self.pscore_trim)
+                    _check_propensity_diagnostics(pscore, self.pscore_trim, weights=sw_all)
                     if pscore_cache is not None and pscore_key is not None:
                         beta_clean = np.where(np.isfinite(beta_logistic), beta_logistic, 0.0)
                         pscore_cache[pscore_key] = (beta_clean, diag)
@@ -4558,13 +4624,28 @@ class CallawaySantAnna(
         # Covariates (observation-level, not per-period)
         obs_covariates = None
         if covariates:
-            obs_covariates = df[covariates].values
+            obs_covariates = _rc_covariate_matrix(df[covariates])
 
         # Survey weights (already per-observation for RCS)
         if resolved_survey is not None:
             survey_weights_arr = resolved_survey.weights.copy()
         else:
             survey_weights_arr = None
+
+        # A zero-weight row (outside the domain: IC-03 unobserved rows, or a
+        # SurveyDesign.subpopulation() exclusion) never enters an estimate: its
+        # outcome and covariate values carry zero weight in every weighted mean,
+        # regression and propensity fit. They are read as 0, so a missing value
+        # there does not leave the cell unestimated or force the unconditional
+        # fallback, and an extreme value does not reach the full-matrix rank
+        # check of the propensity fit. A missing value on a positive-weight row
+        # is handled per cell as before.
+        if survey_weights_arr is not None:
+            _zero_w = survey_weights_arr == 0
+            if np.any(_zero_w):
+                obs_outcome = np.where(_zero_w, 0.0, np.asarray(obs_outcome, dtype=np.float64))
+                if obs_covariates is not None:
+                    obs_covariates = np.where(_zero_w[:, None], 0.0, obs_covariates)
 
         # For RCS, the resolved survey is already per-observation
         resolved_survey_rc = resolved_survey
@@ -5184,10 +5265,10 @@ class CallawaySantAnna(
         psi_cont_1_gs = w_D_gs * (or_diff_gs - eta_cont)
 
         # --- Control psi: estimation effect (R: inf.cont.2) ---
-        # R: bread = solve(crossprod(X_ctrl, W * X_ctrl) / n)
-        # Here bread is (X'WX)^{-1} (without /n), so asy_lin_rep already
-        # absorbs the 1/n that R puts in its bread.  We compensate by using
-        # R's colMeans (= sum/n_all) for M1, matching the product exactly.
+        # R: bread = solve(crossprod(X_ctrl, W * X_ctrl) / n) = n (X'WX)^{-1}
+        # and M1 = colMeans(.) = sum(.) / n, so the n cancels in
+        # asy.lin.rep %*% M1. Here bread is (X'WX)^{-1} and M1 is the column
+        # sum: the same product, with no division by n_all (#1021).
         W_ct = sw_ct if sw_ct is not None else np.ones(n_ct)
         W_cs = sw_cs if sw_cs is not None else np.ones(n_cs)
         bread_t = _safe_inv(
@@ -5199,10 +5280,8 @@ class CallawaySantAnna(
             tracker=self._safe_inv_tracker,
         )
 
-        # R: M1 = colMeans(w.cont * out.x) = sum(w_D * X) / n_all
-        M1 = (
-            np.sum(w_D_gt[:, None] * X_gt_int, axis=0) + np.sum(w_D_gs[:, None] * X_gs_int, axis=0)
-        ) / n_all
+        # R: M1 = colMeans(w.cont * out.x), times n (see the bread above)
+        M1 = np.sum(w_D_gt[:, None] * X_gt_int, axis=0) + np.sum(w_D_gs[:, None] * X_gs_int, axis=0)
 
         # R: asy.lin.rep.ols  (per-obs OLS score * bread)
         asy_lin_rep_ols_t = (W_ct * resid_ct)[:, None] * X_ct_int @ bread_t
@@ -5294,7 +5373,7 @@ class CallawaySantAnna(
                 context_label=context_label,
                 diagnostics_out=diag,
             )
-            _check_propensity_diagnostics(pscore, self.pscore_trim)
+            _check_propensity_diagnostics(pscore, self.pscore_trim, weights=sw_all)
         except (np.linalg.LinAlgError, ValueError):
             if self.pscore_fallback == "error" or self.rank_deficient_action == "error":
                 raise
@@ -5562,7 +5641,7 @@ class CallawaySantAnna(
                 context_label=context_label,
                 diagnostics_out=diag,
             )
-            _check_propensity_diagnostics(pscore, self.pscore_trim)
+            _check_propensity_diagnostics(pscore, self.pscore_trim, weights=sw_all)
         except (np.linalg.LinAlgError, ValueError):
             if self.pscore_fallback == "error" or self.rank_deficient_action == "error":
                 raise

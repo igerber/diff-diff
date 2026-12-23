@@ -514,18 +514,17 @@ class TestClusterReportingProvenance:
         assert "bare ``cluster=``" in desc["definition"]
 
     def test_rcs_dropped_warning_wording_by_provenance(self, rcs_df):
-        # Without a survey design a missing-outcome row leaves the sample at
-        # entry (IC-03), so the per-cell exclusion wording is checked on a row
-        # with a non-finite covariate; the survey fit keeps the outcome case.
+        # A row with no observed outcome leaves the sample at entry, or stays
+        # with zero weight under a survey design (IC-03), so the per-cell
+        # exclusion wording is checked on a row with a non-finite covariate.
         df = rcs_df.copy()
         victim = df.index[(df["g"] == 3) & (df["time"] == 3)][0]
         cov = df.copy()
         cov.loc[victim, "x1"] = np.inf
         with pytest.warns(UserWarning, match="fixed cohort row masses"):
             _fit(cov, panel=False, cluster="psu", ignore_warnings=False)
-        df.loc[victim, "y"] = np.nan
         with pytest.warns(UserWarning, match="survey cohort masses"):
-            _fit(df, panel=False, survey=_DESIGN, ignore_warnings=False)
+            _fit(cov, panel=False, survey=_DESIGN, ignore_warnings=False)
 
     def test_practitioner_refit_snippet_preserves_cluster(self, panel_df, rcs_cluster):
         from diff_diff import practitioner_next_steps
