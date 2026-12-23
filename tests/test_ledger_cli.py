@@ -465,6 +465,23 @@ class TestShow:
         assert project is not None
         assert _ledger_files.read_setting(project).recording is recording
 
+    @pytest.mark.skipif(os.name == "nt", reason="closes descriptor 1 in the child")
+    @pytest.mark.parametrize("args, code", [(("--help",), 0), (("bogus",), 2)])
+    def test_without_stdout(self, folder, args, code):
+        # Started with stdout closed (``1>&-``), Python has no sys.stdout: the
+        # parser's exit codes stay.
+        done = subprocess.run(
+            [sys.executable, "-m", "diff_diff", "ledger", *args],
+            cwd=str(folder),
+            env=environment(),
+            stderr=subprocess.PIPE,
+            preexec_fn=lambda: os.close(1),
+            timeout=300,
+        )
+        err = done.stderr.decode()
+        assert done.returncode == code, err
+        assert "Traceback" not in err
+
     def test_each_run_starts_with_its_own_stdout(self, monkeypatch, capsys):
         import diff_diff.__main__ as cli
 

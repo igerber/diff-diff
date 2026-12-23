@@ -111,7 +111,7 @@ _stdout_gone = False
 
 def _write(text: str) -> None:
     global _stdout_gone
-    if _stdout_gone:
+    if _stdout_gone or sys.stdout is None:  # None: started with stdout closed (``1>&-``)
         return
     try:
         sys.stdout.write(text)
@@ -486,6 +486,8 @@ def _finish_stdout() -> None:
     device, so that the command ends with its own exit code and no traceback.
     Only stdout counts: a failed write to stderr ends the command as an error."""
     global _stdout_gone
+    if sys.stdout is None:
+        return
     try:
         sys.stdout.flush()
     except OSError as exc:
