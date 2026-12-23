@@ -17,7 +17,9 @@
   `diagnose_design(treated_units=...)` refused `alpha >= 0.5` before; it now
   also refuses `[1/3, 0.5)`. `HonestDiD.power_by_M` on a placebo event study of
   declared units refused no `alpha` and withheld every row with a warning; it
-  now raises for `alpha >= 1/3`.
+  now raises for `alpha >= 1/3`. `lock(data=...)` refuses to rerun a
+  declared-units diagnosis of an earlier version made at such an `alpha`,
+  instead of asking for more periods.
 - **Design stage reads time and cohort labels through the shared input
   check**: `diagnose_design`, `lock(data=...)`, `DesignLock.fit` and
   `DesignLock.reconcile` (cohort path) now apply the input contract's label

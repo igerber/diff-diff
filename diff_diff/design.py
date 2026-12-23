@@ -4498,6 +4498,16 @@ def _lock(
             period_digests = _period_digests(untreated, unit, time, time_periods)
 
         if rerun:
+            # A diagnosis of an earlier version may hold an alpha that
+            # diagnose_design now refuses with treated_units; its rerun could
+            # not pass the placebo-date check at any history length.
+            alpha_problem = _declared_alpha_problem(diagnosis.alpha) if declared else None
+            if alpha_problem is not None:
+                raise ValueError(
+                    f"DesignDiagnosisResults.lock: this diagnosis used alpha="
+                    f"{diagnosis.alpha:g}, and a rerun with treated_units needs alpha "
+                    f"below 1/3: {alpha_problem}. Diagnose again with a smaller alpha."
+                )
             if diagnosis._rerun_labels and label not in diagnosis._rerun_labels:
                 warnings.warn(
                     f"A rerun was already made for {diagnosis._rerun_labels}. A rerun "
@@ -5194,9 +5204,10 @@ class DesignLock(Diagnostic):
             for never-treated). Required for the estimators that take one,
             refused for the others. The time and ``first_treat`` labels go
             through the input contract's label clauses before the fit
-            (IC-10 to IC-13, IC-15, IC-19): fractional, missing, infinite
-            or out-of-range labels and a negative cohort code raise, under
-            this method's name.
+            (IC-10 to IC-13, IC-15, IC-19): fractional, missing or
+            out-of-range labels, an infinite period, and a negative or
+            ``-inf`` cohort code raise, under this method's name (``+inf``
+            marks never-treated units).
         treatment : str, optional
             0/1 group column. Required, with ``post``, for
             ``DifferenceInDifferences`` and ``TwoWayFixedEffects``; refused
@@ -5435,9 +5446,9 @@ class DesignLock(Diagnostic):
             for never-treated), for the estimators that take one. The time
             and ``first_treat`` labels of ``data`` are read through the
             input contract's label clauses (IC-10 to IC-13, IC-15, IC-19):
-            fractional, missing, infinite or out-of-range labels and a
-            negative cohort code make the timing checks deviate, with the
-            reason.
+            fractional, missing or out-of-range labels, an infinite period,
+            and a negative or ``-inf`` cohort code make the timing checks
+            deviate, with the reason (``+inf`` marks never-treated units).
         treatment : str, optional
             0/1 group column, for ``DifferenceInDifferences`` and
             ``TwoWayFixedEffects``. Pass ``first_treat`` or ``treatment``,

@@ -3556,6 +3556,20 @@ class TestTreatedUnitsLock:
         text = [str(w.message) for w in caught if "different verdicts" in str(w.message)]
         assert len(text) == 1 and "placebo-date check" not in text[0]
 
+    def test_rerun_of_an_earlier_alpha_now_refused(self, declared_pair):
+        """A diagnosis of an earlier version at alpha in [1/3, 0.5) cannot be
+        rerun: its placebo-date check could not pass at any history length, so
+        the lock says why instead of asking for more periods."""
+        panel, result = declared_pair
+        result = copy.deepcopy(result)
+        result.alpha = 0.35
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            with pytest.raises(ValueError, match=r"alpha=0\.35.*below 1/3") as caught:
+                result.lock("did", data=panel, progress=False)
+        assert "Too few periods" not in str(caught.value)
+        assert "did" not in result._rerun_labels
+
     def test_comparison_passes_rerun_fails(self, declared_pair, monkeypatch):
         panel, result = declared_pair
 
