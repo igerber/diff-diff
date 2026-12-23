@@ -5310,6 +5310,32 @@ class TestSharedLabelCheck:
         with pytest.raises(ValueError, match="DesignDiagnosisResults.lock: the column name"):
             quiet(diagnosis.lock, "cs", data=aliased, progress=False)
 
+    def test_enum_label_recorded_by_its_printed_name(self):
+        """A str enum label that prints other than its value: pandas reads it as
+        "x" and the fingerprint would record "Column.X", so it is refused at
+        diagnosis (and wherever a checked name meets it)."""
+        import enum
+
+        class Column(str, enum.Enum):
+            X = "x"
+
+        panel = make_panel(seed=93)
+        values = np.random.default_rng(3).normal(size=len(panel))
+        panel = panel.assign(_x=values)
+        panel.columns = pd.Index(
+            [Column.X if c == "_x" else c for c in panel.columns], dtype=object
+        )
+        assert any(type(c) is Column for c in panel.columns)
+        with pytest.raises(ValueError, match="prints as 'Column.X'"):
+            quiet(
+                run,
+                panel,
+                {"cs": CallawaySantAnna()},
+                n_treated=10,
+                n_simulations=4,
+                estimator_kwargs={"covariates": ["x"]},
+            )
+
     def test_reconciled_outcome_aliased_by_an_enum_label(self, staggered):
         """An aliased outcome name passed to reconcile (one the lock did not
         record) also makes the data items deviate, besides the outcome row."""

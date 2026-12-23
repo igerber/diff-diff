@@ -5799,6 +5799,18 @@ def _aliased_column(data: Any, names: Sequence[Any]) -> Optional[str]:
                 f"{first!r} and, by its string name, the column labelled "
                 f"{second!r}; rename one of them"
             )
+    # A str-subclass label that prints other than its value (a str enum
+    # member): pandas selects it by its value, the fingerprint records what it
+    # prints, so a lock could record it while the fit reads another column.
+    wanted = set(str(name) for name in names if name is not None)
+    for label in data.columns:
+        if isinstance(label, str) and type(label) is not str:
+            value, printed = str.__str__(label), str(label)
+            if value != printed and (value in wanted or printed in wanted):
+                return (
+                    f"the column labelled {label!r} is selected by pandas as "
+                    f"{value!r} but prints as {printed!r}; rename it to a plain string"
+                )
     return None
 
 
