@@ -114,14 +114,16 @@ def _safe(text: str) -> str:
 def _exact(path: str) -> bool:
     """Whether a command can name ``path`` so that the shell gets it back exactly:
     POSIX quoting (no quoting suits every Windows shell), no control characters
-    (printed as spaces), and every character in the encoding of the output
-    (others print as escapes)."""
+    (printed as spaces), and a path the encoding of the output gives back as it
+    is (others print as escapes, and some encodings swap characters)."""
     if os.name == "nt" or _CONTROL.search(path):
         return False
     for stream in (sys.stdout, sys.stderr):
+        encoding = getattr(stream, "encoding", None) or "utf-8"
         try:
-            path.encode(getattr(stream, "encoding", None) or "utf-8")
-        except (UnicodeEncodeError, LookupError):
+            if path.encode(encoding).decode(encoding) != path:
+                return False
+        except (UnicodeError, LookupError):
             return False
     return True
 
@@ -169,8 +171,12 @@ def _shared(project: _ledger_files.Project) -> Optional[bool]:
     follows those."""
     try:
         with open(project.ignore, encoding="utf-8", errors="surrogateescape", newline="") as handle:
-            # Git ignores trailing spaces (only spaces) in a rule; the rest is part of it.
-            lines = [line.rstrip(" ") for line in handle.read().split("\n")]
+            # Git drops a carriage return at the end of a line, then trailing
+            # spaces (only spaces); the rest is part of the rule.
+            lines = [
+                (line[:-1] if line.endswith("\r") else line).rstrip(" ")
+                for line in handle.read().split("\n")
+            ]
     except OSError:
         return None
     block: Optional[List[str]] = None

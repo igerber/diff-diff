@@ -290,6 +290,22 @@ class TestOnOffStatus:
         status = ledger("ledger", "status", str(target), cwd=caller)
         assert "Git:           ignores the .diff-diff folder" in status.stdout
 
+    def test_lossy_encoding_does_not_name_the_folder(self, monkeypatch):
+        import io
+
+        import diff_diff.__main__ as cli
+
+        monkeypatch.setattr(cli.os, "name", "posix")
+        for name in ("stdout", "stderr"):
+            stream = io.TextIOWrapper(io.BytesIO(), encoding="shift_jis")
+            monkeypatch.setattr(cli.sys, name, stream)
+        # Shift-JIS writes U+203E as "~" without an error: a different folder.
+        assert not cli._exact("/work/a\u203eb")
+        assert cli._exact("/work/a~b")
+        assert cli._command("off", "/work/a\u203eb").endswith(
+            "PATH, with the project folder as PATH"
+        )
+
     def test_untrack_command_on_windows(self, monkeypatch):
         import diff_diff.__main__ as cli
 
@@ -315,6 +331,10 @@ class TestOnOffStatus:
         private_block = ignore.read_bytes()
         rules = b"".join(rule.encode() + b"\n" for rule in _ledger_files.SHARED_RULES)
         ignore.write_bytes(b"# caf\xe9\n" + rules + private_block)
+        status = ledger("ledger", "status", cwd=folder)
+        assert "Git:           ignores the .diff-diff folder" in status.stdout
+        # CRLF line endings: git drops the carriage returns, the block is the same.
+        ignore.write_bytes(private_block.replace(b"\n", b"\r\n"))
         status = ledger("ledger", "status", cwd=folder)
         assert "Git:           ignores the .diff-diff folder" in status.stdout
         # A rule of the user's after diff-diff's block, also inside a block that
@@ -451,8 +471,8 @@ class TestTerminalText:
         done = ledger("ledger", "on", str(named), cwd=folder, PYTHONIOENCODING="cp1252")
         # The folder prints as escapes, so the hint cannot name it: it says PATH.
         assert "ledger off PATH, with the project folder as PATH" in done.stdout
-        done = ledger("ledger", "on", str(named), cwd=folder)  # UTF-8: named exactly
-        assert f"ledger off {shlex.quote(str(named))}" in done.stdout
+        done = ledger("ledger", "on", str(named), cwd=folder, PYTHONIOENCODING="utf-8")
+        assert f"Turn it off with: {hint('off', named)}" in done.stdout  # named on POSIX
         run_script(named, **{LABEL: "\u5206\u6790"})
         status = ledger("ledger", "status", cwd=named, PYTHONIOENCODING="cp1252")
         assert "analyse-\\u5206\\u6790" in status.stdout
