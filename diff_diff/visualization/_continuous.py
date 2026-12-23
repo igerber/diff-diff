@@ -224,6 +224,25 @@ def plot_dose_response(
     )
 
 
+def _isolated_points(effects, ci_lower, ci_upper):
+    """Finite effects whose grid neighbours are both non-finite, with their CI.
+
+    A line needs two finite points, so a lone finite effect between NaNs
+    (for example the one supported dose when cohort dose ranges touch at a
+    single point, REGISTRY ContinuousDiD Deviation #16) would draw nothing.
+    Returns the row mask and, per isolated row, the lower/upper CI or NaN.
+    """
+    eff = np.asarray(effects, dtype=float)
+    fin = np.isfinite(eff)
+    left = np.concatenate([[False], fin[:-1]])
+    right = np.concatenate([fin[1:], [False]])
+    iso = fin & ~left & ~right
+    if ci_lower is None or ci_upper is None:
+        nan = np.full(eff.shape, np.nan)
+        return iso, nan, nan
+    return iso, np.asarray(ci_lower, dtype=float), np.asarray(ci_upper, dtype=float)
+
+
 def _render_dose_response_mpl(
     *,
     dose_grid,
@@ -274,6 +293,24 @@ def _render_dose_response_mpl(
 
     # Effect line
     ax.plot(dose_grid, effects, color=color, linewidth=2, label="Effect")
+
+    # A lone finite effect draws no line segment: mark it, with its CI as an
+    # error bar (the band, too, needs two points).
+    iso, lo, hi = _isolated_points(effects, ci_lower, ci_upper)
+    if iso.any():
+        x_iso = [d for d, k in zip(dose_grid, iso) if k]
+        y_iso = np.asarray(effects, dtype=float)[iso]
+        has_ci = np.isfinite(lo[iso]) & np.isfinite(hi[iso])
+        if has_ci.any():
+            ax.errorbar(
+                [x for x, k in zip(x_iso, has_ci) if k],
+                y_iso[has_ci],
+                yerr=[y_iso[has_ci] - lo[iso][has_ci], hi[iso][has_ci] - y_iso[has_ci]],
+                fmt="none",
+                ecolor=ci_color or color,
+                capsize=4,
+            )
+        ax.plot(x_iso, y_iso, linestyle="none", marker="o", color=color)
 
     ax.set_xlabel(xlabel)
     ax.set_ylabel(ylabel)
@@ -355,6 +392,33 @@ def _render_dose_response_plotly(
             name="Effect",
         )
     )
+
+    # A lone finite effect draws no line segment: mark it, with its CI as an
+    # error bar.
+    iso, lo, hi = _isolated_points(effects, ci_lower, ci_upper)
+    if iso.any():
+        y_all = np.asarray(effects, dtype=float)
+        has_ci = np.isfinite(lo) & np.isfinite(hi)
+        err_plus = [float(hi[i] - y_all[i]) if has_ci[i] else 0.0 for i in np.flatnonzero(iso)]
+        err_minus = [float(y_all[i] - lo[i]) if has_ci[i] else 0.0 for i in np.flatnonzero(iso)]
+        fig.add_trace(
+            go.Scatter(
+                x=[d for d, k in zip(dose_grid, iso) if k],
+                y=list(y_all[iso]),
+                mode="markers",
+                marker=dict(color=color, size=8),
+                error_y=dict(
+                    type="data",
+                    symmetric=False,
+                    array=err_plus,
+                    arrayminus=err_minus,
+                    visible=bool(has_ci[iso].any()),
+                    color=ci_color or color,
+                ),
+                name="Effect",
+                showlegend=False,
+            )
+        )
 
     _plotly_default_layout(fig, title=title, xlabel=xlabel, ylabel=ylabel)
 

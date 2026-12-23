@@ -5,7 +5,8 @@
   a finite SE and no warning (two cohorts with doses U(1, 2.4) and U(2.6, 4): `ATT(3.5)` 10.35
   against 11.88, 95% coverage 0). The default dose grid now keeps only the points inside every
   contributing cohort's dose range, so multi-cohort fits whose ranges differ lose the outermost
-  grid points; when the ranges do not overlap the curve is NaN. An explicit `dvals` value outside
+  grid points; when the ranges do not overlap the pooled grid is kept, and each point is NaN when
+  it lies outside the range of a cohort that contributes a fitted post-treatment cell. An explicit `dvals` value outside
   some contributing cohort's range returns NaN `ATT(d)`, `ACRT(d)` and NaN inference, with one
   warning. A contributing cohort with a single dose (all units at one dose, after survey
   weights) has no identified slope: its fit set ACRT to 0, which biased the aggregate slope

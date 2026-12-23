@@ -462,6 +462,54 @@ class TestPlotDoseResponse:
         labels_ci = label_of(plot_dose_response(data=df_ci, show=False))
         assert "CI" in labels_ci and "95% CI" not in labels_ci
 
+    @staticmethod
+    def _lone_dose_frame():
+        # Cohort dose ranges that touch at one point leave a single supported
+        # grid dose (REGISTRY ContinuousDiD Deviation #16); the rest is NaN.
+        return pd.DataFrame(
+            {
+                "dose": [1.0, 2.0, 3.0, 4.0],
+                "effect": [np.nan, 0.7, np.nan, np.nan],
+                "conf_int_lower": [np.nan, 0.5, np.nan, np.nan],
+                "conf_int_upper": [np.nan, 1.0, np.nan, np.nan],
+            }
+        )
+
+    def test_lone_finite_dose_is_marked_with_its_ci_mpl(self):
+        from matplotlib.collections import LineCollection
+
+        from diff_diff import plot_dose_response
+
+        ax = plot_dose_response(data=self._lone_dose_frame(), show=False)
+        markers = [ln for ln in ax.lines if ln.get_marker() == "o"]
+        assert len(markers) == 1
+        np.testing.assert_allclose(markers[0].get_xdata(), [2.0])
+        np.testing.assert_allclose(markers[0].get_ydata(), [0.7])
+        segs = [
+            seg for c in ax.collections if isinstance(c, LineCollection) for seg in c.get_segments()
+        ]
+        assert any(np.allclose(seg, [[2.0, 0.5], [2.0, 1.0]]) for seg in segs)
+
+    def test_connected_points_get_no_markers_mpl(self):
+        from diff_diff import plot_dose_response
+
+        df = self._lone_dose_frame()
+        df.loc[2, ["effect", "conf_int_lower", "conf_int_upper"]] = [0.8, 0.6, 1.0]
+        ax = plot_dose_response(data=df, show=False)
+        assert not [ln for ln in ax.lines if ln.get_marker() == "o"]
+
+    def test_lone_finite_dose_is_marked_with_its_ci_plotly(self):
+        pytest.importorskip("plotly")
+        from diff_diff import plot_dose_response
+
+        fig = plot_dose_response(data=self._lone_dose_frame(), backend="plotly", show=False)
+        marks = [tr for tr in fig.data if tr.mode == "markers"]
+        assert len(marks) == 1
+        assert list(marks[0].x) == [2.0] and list(marks[0].y) == pytest.approx([0.7])
+        assert marks[0].error_y.visible
+        assert list(marks[0].error_y.array) == pytest.approx([0.3])
+        assert list(marks[0].error_y.arrayminus) == pytest.approx([0.2])
+
     def test_results_numpy_scalar_alpha_labels_level(self, continuous_results):
         # np.float32 is a real numeric fit alpha (not a float subclass) -
         # the level is knowable and must be labeled.

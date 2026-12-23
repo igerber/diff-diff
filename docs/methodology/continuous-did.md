@@ -416,7 +416,8 @@ density on the whole support; the fixed-share target is that appendix's `ATE^{do
 - restricts the default grid (R's P10-P99 quantiles of the pooled doses) to the common range of
   the doses of the cohorts that can contribute (a post-treatment period and its base period in
   the panel); when the common range holds no grid point it uses the same quantiles of the
-  doses inside it, and when the ranges do not overlap it keeps the pooled grid and withholds it;
+  doses inside it, and when the ranges do not overlap it keeps the pooled grid (these pre-fit
+  ranges choose the grid; the rule below decides which of its points are withheld);
 - reports NaN ATT(d), ACRT(d) and NaN inference at any grid dose (default or explicit `dvals`)
   outside the range of a cohort with a post-treatment cell, with one warning naming the cohorts
   and their ranges.
