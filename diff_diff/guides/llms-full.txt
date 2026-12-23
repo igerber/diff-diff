@@ -877,7 +877,8 @@ linearization or replicate weights). Discrete multi-cohort fits need a shared do
 support across cohorts (else `NotImplementedError`); an off-support `dvals` value raises `ValueError`.
 On the spline path cohorts may differ in dose range: the default grid keeps only the doses inside the
 range of every cohort that can contribute (a post-treatment period and its base period in the panel;
-when those ranges do not overlap, the pooled grid is kept with every point NaN), and an explicit `dvals` value outside some cohort's range gets NaN
+when those ranges do not overlap, the pooled grid is kept and its doses outside the range of a
+cohort that actually contributes are NaN), and an explicit `dvals` value outside some cohort's range gets NaN
 `ATT(d)`/`ACRT(d)` and NaN inference with one UserWarning (that cohort's curve would be extrapolated);
 overall ATT and the event study are unaffected. A contributing cohort with a single dose has no
 identified slope: `ACRT(d)` and overall ACRT are NaN with a UserWarning, `ATT(d)` is kept.

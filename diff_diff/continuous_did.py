@@ -463,8 +463,9 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         Custom dose evaluation grid. If None, uses the quantile-based default
         (10th to 99th percentile of the treated doses), restricted on the
         spline path to the doses inside every contributing cohort's own dose
-        range (when the ranges do not overlap, the pooled grid is kept with
-        every point withheld). An explicit value outside some contributing cohort's range
+        range (when those ranges do not overlap, the pooled grid is kept, and
+        each of its doses is withheld if it lies outside the range of a cohort
+        that actually contributes). An explicit value outside some contributing cohort's range
         returns NaN for ATT(d), ACRT(d) and their inference, with a
         ``UserWarning`` (REGISTRY ContinuousDiD Deviation #16); the
         ``ValueError`` for ``dvals <= d_L`` under ``lowest_dose`` and for
