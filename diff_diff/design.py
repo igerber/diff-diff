@@ -609,14 +609,17 @@ class DesignDiagnosisResults(Diagnostic):
                 "Estimators are listed in input order and are not ranked. 'Size OK' is",
                 "a check on the no-effect runs only; power for an estimator that fails",
                 "it is not meaningful.",
-                *_size_rule_lines(self.alpha, dates, width),
             ]
         )
-        if self.size_controlled and not self._size_bounds:
+        if self._size_bounds or not self.size_controlled:
+            lines.extend(_size_rule_lines(self.alpha, dates, width))
+        else:
+            # The verdicts came from an earlier rule; stating today's would
+            # contradict them.
             lines.extend(
                 textwrap.wrap(
-                    "Size verdicts were made by an earlier diff-diff version; their "
-                    "limits are not shown.",
+                    "Size verdicts were made by an earlier diff-diff version; the rule "
+                    "and limits they used are not shown.",
                     width,
                 )
             )
@@ -4130,6 +4133,15 @@ def diagnose_design(
     effects = _resolve_effect_sizes(effect_sizes)
 
     untreated, n_dropped = _untreated_rows(data, outcome, unit, time, first_treat)
+    # The fingerprint keys every column by its string name and the candidates
+    # read theirs through pandas: a name the two resolve differently would let
+    # the lock record one column while the fits use another.
+    aliased = _aliased_column(
+        untreated,
+        (outcome, unit, time, first_treat) + tuple(str(c) for c in untreated.columns),
+    )
+    if aliased is not None:
+        raise ValueError(f"diagnose_design: {aliased}.")
     all_periods = np.unique(_period_values(untreated[time]))
     if len(all_periods) < _MIN_PRE_PERIODS + 1:
         raise ValueError(
@@ -4458,6 +4470,11 @@ def _lock(
         )
 
     if data is not None:
+        aliased = _aliased_column(
+            data, (outcome, unit, time, diagnosis.first_treat) + tuple(diagnosis.data_columns)
+        )
+        if aliased is not None:
+            raise ValueError(f"DesignDiagnosisResults.lock: {aliased}.")
         untreated, _ = _untreated_rows(
             data, outcome, unit, time, diagnosis.first_treat, owner="DesignDiagnosisResults.lock"
         )

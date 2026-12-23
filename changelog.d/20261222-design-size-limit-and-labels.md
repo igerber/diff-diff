@@ -35,7 +35,7 @@
   included. A column name (a column role, or a column name the lock recorded
   for its fingerprint, covariates included) that pandas and the lock's fingerprint resolve
   to different columns (a `str` enum label beside a label that prints as the
-  name) is refused by `DesignLock.fit` and deviates in `reconcile`; both
+  name) is refused by `diagnose_design`, `lock(data=...)` and `DesignLock.fit`, and deviates in `reconcile`; both
   reported `match` before, although the fit and the check read different
   columns.
 

@@ -29,8 +29,10 @@ again as the nominal level, or the nominal level plus a Monte Carlo allowance
 for the ``R`` replicates scored where that is larger (below about 290 replicates
 at ``alpha = 0.05``) - or when it loses more than 10% of its replicates. Its
 power is then not meaningful and no minimum detectable effect is reported for
-it. The summary prints each no-effect rate with a 95% range for the replicates
-scored. (When the treated units are declared, ``R`` is replaced by a smaller
+it. The summary prints a 95% range with each no-effect rate over independent
+draws (the no-effect runs, and the random-units check of declared treated
+units); the placebo dates of declared units are enumerated, not drawn, and get
+none. (When the treated units are declared, ``R`` is replaced by a smaller
 effective count: see *Declared treated units* below. There ``alpha`` must be
 below 1/3.)
 

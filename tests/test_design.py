@@ -4834,6 +4834,8 @@ class TestSizeRange:
         text = old.summary()
         assert "Size verdicts were made by an earlier diff-diff version" in text
         assert "limit -" in text
+        # Today's rule would contradict a verdict made under the earlier one.
+        assert "'Size OK': the no-effect rate is at most" not in text
         if declared:
             label = "DifferenceInDifferences"
             record = old.to_dict()["size_checks"][label]
@@ -5269,6 +5271,44 @@ class TestSharedLabelCheck:
         assert "the column name 'x' selects" in str(row["realized"])
         with pytest.raises(ValueError, match="DesignLock.fit: the column name 'x'"):
             quiet(lock.fit, aliased, first_treat="g")
+
+    def test_diagnosis_and_lock_refuse_an_aliased_covariate(self):
+        """diagnose_design and lock(data=...) refuse a name that the
+        fingerprint (by string) and the candidates (through pandas) would
+        resolve to different columns."""
+        import enum
+
+        class Column(str, enum.Enum):
+            ALIAS = "x"
+
+        panel = make_panel(seed=93)
+        panel["x"] = np.random.default_rng(3).normal(size=len(panel))
+        aliased = pd.DataFrame(
+            {
+                **{c: panel[c] for c in panel.columns if c != "x"},
+                _PrintsAs("x"): panel["x"],
+                Column.ALIAS: panel["x"].to_numpy()[::-1],
+            }
+        )
+        with pytest.raises(ValueError, match="diagnose_design: the column name 'x'"):
+            quiet(
+                run,
+                aliased,
+                {"cs": CallawaySantAnna()},
+                n_treated=10,
+                n_simulations=4,
+                estimator_kwargs={"covariates": ["x"]},
+            )
+        diagnosis = quiet(
+            run,
+            panel,
+            {"cs": CallawaySantAnna(), "cs2": CallawaySantAnna(vcov_type="jackknife")},
+            n_treated=10,
+            n_simulations=4,
+            estimator_kwargs={"covariates": ["x"]},
+        )
+        with pytest.raises(ValueError, match="DesignDiagnosisResults.lock: the column name"):
+            quiet(diagnosis.lock, "cs", data=aliased, progress=False)
 
     def test_reconciled_outcome_aliased_by_an_enum_label(self, staggered):
         """An aliased outcome name passed to reconcile (one the lock did not
