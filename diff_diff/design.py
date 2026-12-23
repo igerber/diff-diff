@@ -5824,8 +5824,9 @@ def _numeric_calendar(data: pd.DataFrame, times: Sequence[Any], owner: str) -> p
     categories, fractional or missing labels) keeps its values, as the
     treatment/post path accepts such calendars and the refusal is reported
     elsewhere; only its storage is made selectable: a run-end-encoded column
-    is decoded to its plain Arrow type and a ``float16`` one widened to
-    ``float64``, both without changing a value.
+    of integers, floats or booleans is decoded to its plain Arrow type and a
+    ``float16`` one widened to ``float64``, both without changing a value. A
+    run-end-encoded column of text is left as it is.
     """
     if not isinstance(data, pd.DataFrame):
         return data
