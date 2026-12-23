@@ -89,9 +89,9 @@ def _parser() -> argparse.ArgumentParser:
         action=argparse.BooleanOptionalAction,
         default=None,
         help=(
-            "let git track the setting (never the records), or with --no-shared keep it out "
-            "of git; by default an existing project keeps what it has and a new one is not "
-            "shared"
+            "let git track the setting (it ignores new record files), or with --no-shared "
+            "ignore new files in .diff-diff; files already in git's index stay there; by "
+            "default an existing project keeps what it has and a new one is not shared"
         ),
     )
     for name, text in (
@@ -229,7 +229,7 @@ def _git_line(project: _ledger_files.Project) -> str:
         line = "ignores new files in the .diff-diff folder"
     return (
         f"{line}\nFiles already in git's index (committed or staged) stay there; in "
-        "the project folder, git ls-files .diff-diff lists them."
+        'the project folder, git ls-files -- ":(icase).diff-diff" lists them.'
     )
 
 

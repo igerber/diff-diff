@@ -142,7 +142,7 @@ class TestOnOffStatus:
         assert done.stdout.splitlines()[0] == f"Recording is on for {folder}"
         committed = (
             "Files already in git's index (committed or staged) stay there; in the "
-            "project folder, git ls-files .diff-diff lists them."
+            'project folder, git ls-files -- ":(icase).diff-diff" lists them.'
         )
         assert f"Git ignores new files in the .diff-diff folder. {committed}\n" in done.stdout
         assert "python -m diff_diff ledger off" in done.stdout
@@ -287,6 +287,37 @@ class TestOnOffStatus:
         done = ledger("ledger", "status", "x", "a\x1b[2K\nb", cwd=tmp_path, code=2)
         assert "\x1b" not in done.stderr
         assert "unrecognized arguments: a [2K b" in done.stderr
+
+    @needs_git
+    def test_printed_git_command_lists_indexed_files_in_any_case(self, tmp_path):
+        subprocess.run(["git", "init", "-q"], cwd=str(tmp_path), check=True)
+        subprocess.run(["git", "config", "core.ignorecase", "true"], cwd=str(tmp_path), check=True)
+        blob = subprocess.run(
+            ["git", "hash-object", "-w", "--stdin"],
+            cwd=str(tmp_path),
+            input="x",
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        indexed = [".Diff-Diff/Config.json", ".Diff-Diff/records/example.jsonl"]
+        for name in indexed:
+            subprocess.run(
+                ["git", "update-index", "--add", "--cacheinfo", f"100644,{blob},{name}"],
+                cwd=str(tmp_path),
+                check=True,
+            )
+        for args in (["on", "--no-shared"], ["on", "--shared"], ["status"]):
+            done = ledger("ledger", *args, str(tmp_path), cwd=tmp_path)
+            printed = done.stdout.split("in the project folder, ")[1].split(" lists them.")[0]
+            listed = subprocess.run(
+                shlex.split(printed),
+                cwd=str(tmp_path),
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout.split()
+            assert listed == indexed
 
     def test_sharing_follows_the_last_block(self, folder):
         ledger("ledger", "on", "--shared", cwd=folder)
