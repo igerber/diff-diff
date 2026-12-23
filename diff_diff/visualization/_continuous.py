@@ -224,19 +224,31 @@ def plot_dose_response(
     )
 
 
-def _isolated_points(effects, ci_lower, ci_upper):
-    """Finite effects whose grid neighbours are both non-finite, with their CI.
+def _isolated_points(dose_grid, effects, ci_lower, ci_upper):
+    """Grid points a line cannot draw, with their CI bounds.
 
-    A line needs two finite points, so a lone finite effect between NaNs
-    (for example the one supported dose when cohort dose ranges touch at a
-    single point, REGISTRY ContinuousDiD Deviation #16) would draw nothing.
-    Returns the row mask and, per isolated row, the lower/upper CI or NaN.
+    A line needs two finite points at distinct doses. A run of finite effects
+    (between non-finite ones) that sits at a single dose - one supported grid
+    dose between NaNs, or several grid copies of it when cohort dose ranges
+    touch at one point (REGISTRY ContinuousDiD Deviation #16) - draws nothing,
+    so its first row is returned for a marker. Returns the row mask and the
+    lower/upper bounds per row (NaN where no interval is given).
     """
     eff = np.asarray(effects, dtype=float)
     fin = np.isfinite(eff)
-    left = np.concatenate([[False], fin[:-1]])
-    right = np.concatenate([fin[1:], [False]])
-    iso = fin & ~left & ~right
+    doses = list(dose_grid)
+    iso = np.zeros(len(eff), dtype=bool)
+    i = 0
+    while i < len(eff):
+        if not fin[i]:
+            i += 1
+            continue
+        j = i
+        while j + 1 < len(eff) and fin[j + 1]:
+            j += 1
+        if all(doses[k] == doses[i] for k in range(i, j + 1)):
+            iso[i] = True
+        i = j + 1
     if ci_lower is None or ci_upper is None:
         nan = np.full(eff.shape, np.nan)
         return iso, nan, nan
@@ -294,23 +306,23 @@ def _render_dose_response_mpl(
     # Effect line
     ax.plot(dose_grid, effects, color=color, linewidth=2, label="Effect")
 
-    # A lone finite effect draws no line segment: mark it, with its CI as an
-    # error bar (the band, too, needs two points).
-    iso, lo, hi = _isolated_points(effects, ci_lower, ci_upper)
+    # A point no line segment can draw: mark it, and draw its interval from the
+    # stored endpoints where both are finite (the band, too, needs two doses).
+    iso, lo, hi = _isolated_points(dose_grid, effects, ci_lower, ci_upper)
     if iso.any():
-        x_iso = [d for d, k in zip(dose_grid, iso) if k]
-        y_iso = np.asarray(effects, dtype=float)[iso]
-        has_ci = np.isfinite(lo[iso]) & np.isfinite(hi[iso])
-        if has_ci.any():
-            ax.errorbar(
-                [x for x, k in zip(x_iso, has_ci) if k],
-                y_iso[has_ci],
-                yerr=[y_iso[has_ci] - lo[iso][has_ci], hi[iso][has_ci] - y_iso[has_ci]],
-                fmt="none",
-                ecolor=ci_color or color,
-                capsize=4,
+        rows = np.flatnonzero(iso)
+        x_all = list(dose_grid)
+        y_all = np.asarray(effects, dtype=float)
+        with_ci = [i for i in rows if np.isfinite(lo[i]) and np.isfinite(hi[i])]
+        if with_ci:
+            ax.vlines(
+                [x_all[i] for i in with_ci],
+                lo[with_ci],
+                hi[with_ci],
+                color=ci_color or color,
+                linewidth=2,
             )
-        ax.plot(x_iso, y_iso, linestyle="none", marker="o", color=color)
+        ax.plot([x_all[i] for i in rows], y_all[rows], linestyle="none", marker="o", color=color)
 
     ax.set_xlabel(xlabel)
     ax.set_ylabel(ylabel)
@@ -393,28 +405,37 @@ def _render_dose_response_plotly(
         )
     )
 
-    # A lone finite effect draws no line segment: mark it, with its CI as an
-    # error bar.
-    iso, lo, hi = _isolated_points(effects, ci_lower, ci_upper)
+    # A point no line segment can draw: mark it, and draw its interval from the
+    # stored endpoints where both are finite.
+    iso, lo, hi = _isolated_points(dose_grid, effects, ci_lower, ci_upper)
     if iso.any():
+        rows = np.flatnonzero(iso)
+        x_all = list(dose_grid)
         y_all = np.asarray(effects, dtype=float)
-        has_ci = np.isfinite(lo) & np.isfinite(hi)
-        err_plus = [float(hi[i] - y_all[i]) if has_ci[i] else 0.0 for i in np.flatnonzero(iso)]
-        err_minus = [float(y_all[i] - lo[i]) if has_ci[i] else 0.0 for i in np.flatnonzero(iso)]
+        with_ci = [i for i in rows if np.isfinite(lo[i]) and np.isfinite(hi[i])]
+        if with_ci:
+            seg_x: list = []
+            seg_y: list = []
+            for i in with_ci:
+                seg_x += [x_all[i], x_all[i], None]
+                seg_y += [float(lo[i]), float(hi[i]), None]
+            fig.add_trace(
+                go.Scatter(
+                    x=seg_x,
+                    y=seg_y,
+                    mode="lines",
+                    line=dict(color=ci_color or color, width=2),
+                    name=ci_label,
+                    showlegend=False,
+                    hoverinfo="skip",
+                )
+            )
         fig.add_trace(
             go.Scatter(
-                x=[d for d, k in zip(dose_grid, iso) if k],
-                y=list(y_all[iso]),
+                x=[x_all[i] for i in rows],
+                y=[float(y_all[i]) for i in rows],
                 mode="markers",
                 marker=dict(color=color, size=8),
-                error_y=dict(
-                    type="data",
-                    symmetric=False,
-                    array=err_plus,
-                    arrayminus=err_minus,
-                    visible=bool(has_ci[iso].any()),
-                    color=ci_color or color,
-                ),
                 name="Effect",
                 showlegend=False,
             )

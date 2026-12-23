@@ -3,8 +3,9 @@
   path every cohort's curve was evaluated on the pooled dose grid, so at a dose outside one
   cohort's own doses the aggregate `ATT(d)` and `ACRT(d)` averaged in an extrapolated curve, with
   a finite SE and no warning (two cohorts with doses U(1, 2.4) and U(2.6, 4): `ATT(3.5)` 10.35
-  against 11.88, 95% coverage 0). The default dose grid now keeps only the points inside every
-  contributing cohort's dose range, so multi-cohort fits whose ranges differ lose the outermost
+  against 11.88, 95% coverage 0). The default dose grid now keeps only the points inside the
+  dose range of every cohort that can contribute (one with a post-treatment period and its base
+  period in the panel), so multi-cohort fits whose ranges differ lose the outermost
   grid points; when the ranges do not overlap the pooled grid is kept, and each point is NaN when
   it lies outside the range of a cohort that contributes a fitted post-treatment cell. An explicit `dvals` value outside
   some contributing cohort's range returns NaN `ATT(d)`, `ACRT(d)` and NaN inference, with one
