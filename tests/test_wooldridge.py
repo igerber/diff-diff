@@ -270,6 +270,28 @@ class TestDataPrep:
         assert X_cov.shape[0] == len(df)
         assert X_cov.shape[1] == 1  # just x1
 
+    @pytest.mark.parametrize("dtype", ["float64", "Float64", "object"])
+    def test_xtvar_groups_signed_zero_by_value(self, dtype):
+        # The sign of zero in either key must not split a cohort-period cell.
+        data = pd.DataFrame(
+            {
+                "cohort": pd.Series([0.0, -0.0, 3.0, 3.0, 3.0, 3.0], dtype=dtype),
+                "time": pd.Series([1.0, 1.0, -0.0, 0.0, 1.0, 1.0], dtype=dtype),
+                "x": [2, 6, 10, 16, 20, 30],
+            }
+        )
+        result = _prepare_covariates(
+            data,
+            exovar=None,
+            xtvar=["x"],
+            xgvar=None,
+            cohort="cohort",
+            time="time",
+            demean_covariates=True,
+            groups=[3],
+        )
+        np.testing.assert_array_equal(result[:, 0], [-2, 2, -3, 3, -5, 5])
+
     def test_prepare_covariates_xtvar_demeaned(self):
         df = _make_panel()
         X_raw = _prepare_covariates(
