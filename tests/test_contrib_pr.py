@@ -133,7 +133,7 @@ class World:
             return ok(self.pull())
         if "/pulls?" in path:
             assert path.endswith("&head=helper%3Afix%2Fthing")
-            return ok([{"number": 7, "head": self.pull()["head"]}, *self.twins])
+            return ok([{"number": 7, "closed_at": None}, *self.twins])
         if "/actions/runs?" in path:
             assert f"head_sha={self.pull()['head']['sha']}" in path
             return ok({"workflow_runs": self.runs})
@@ -513,13 +513,17 @@ def test_no_run_is_left_out(world):
     ]
 
 
-def test_runs_of_a_pr_with_the_same_branch_and_commit_are_not_taken_for_ours(world):
+@pytest.mark.parametrize(
+    "closed_at, known",
+    [(None, False), ("2026-12-21T00:00:00Z", False), ("2026-12-19T00:00:00Z", True)],
+)
+def test_runs_are_unknown_when_another_pr_used_the_branch(world, closed_at, known):
+    """Whatever its commit is now: the branch may have been moved and moved back."""
     world.runs = [_run("Lint", 1, "success")]
-    world.twins = [{"number": 6, "head": {"sha": "b" * 40}}]
-    assert "check: Lint: success" in world.triage()
-    world.twins = [{"number": 8, "head": {"sha": world.first}}]
+    world.twins = [{"number": 8, "closed_at": closed_at, "head": {"sha": "b" * 40}}]
     text = world.triage()
-    assert "check: UNKNOWN" in text and "#8" in text and "Lint" not in text
+    assert ("check: Lint: success" in text) is known
+    assert ("check: UNKNOWN" in text and "#8" in text) is not known
 
 
 def test_a_cut_off_list_is_not_reported_as_no_other_pr(world):
@@ -553,6 +557,18 @@ def test_the_command_ignores_settings_that_push_more(world):
     assert "--recurse-submodules=no" in text
     assert world.push(text) == 0 and world.fork_head() == head
     assert world.sh("tag", "--list", cwd=world.fork) == ""
+
+
+@pytest.mark.parametrize("rule", ["insteadOf", "pushInsteadOf"])
+@pytest.mark.parametrize("prefix, refused", [("https://github.com/helper/", True), ("gh:", False)])
+def test_a_push_that_git_would_redirect_is_refused(world, rule, prefix, refused):
+    world.read()
+    world.worktree()
+    world.sh("config", f"url.https://elsewhere.test/.{rule}", prefix, cwd=world.ours)
+    if refused:
+        _refused(world, "redirect the push")
+    else:
+        assert FORK_URL in world.outgoing()
 
 
 def test_merged_main_is_not_listed_as_ours(world):

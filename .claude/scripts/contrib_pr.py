@@ -142,6 +142,17 @@ def origin_address(run: Runner, repo: Dict[str, Any], name: str = "") -> str:
     return f"{match.group(1)}{name or repo['full_name']}{match.group(2)}"
 
 
+def refuse_rewritten(run: Runner, address: str) -> None:
+    """Refuse when a git setting (``insteadOf``) would send a push for ``address`` elsewhere."""
+    argv = ["git", "config", "-z", "--get-regexp", r"^url\..*\.(push)?insteadof$"]
+    result = run(argv, FETCH_TIMEOUT_S)
+    if result.returncode not in (0, 1):  # 1: no such setting
+        raise CommandError("git's address rules could not be read")
+    for entry in filter(None, result.stdout.split("\0")):
+        if address.startswith(entry.split("\n", 1)[-1]):
+            raise Refused("a git setting (insteadOf) would redirect the push: push by hand")
+
+
 def fetch_head(run: Runner, number: int, sha: str, main: str) -> None:
     """Bring ``origin/<main>`` up to date and the PR's head into the object store."""
     ref = f"refs/pull/{number}/head"
@@ -258,9 +269,10 @@ def workflow_runs(run: Runner, pr: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 
 def twin_prs(run: Runner, pr: Dict[str, Any]) -> List[int]:
-    """Other PRs from the same branch and commit, to another base for example.
+    """Other PRs from the same branch that were open at the same time as this one.
 
-    GitHub names no PR on the runs of a fork, so their runs cannot be told apart.
+    GitHub names no PR on the runs of a fork, so their runs cannot be told apart. The commit does not
+    help: a branch can go back to one that it had before.
     """
     head = urllib.parse.quote(f"{fork_name(pr).split('/')[0]}:{pr['head']['ref']}", safe="")
     path = f"repos/{{owner}}/{{repo}}/pulls?state=all&per_page=100&head={head}"
@@ -268,7 +280,7 @@ def twin_prs(run: Runner, pr: Dict[str, Any]) -> List[int]:
     return sorted(
         item["number"]
         for item in found
-        if item["number"] != pr["number"] and item["head"]["sha"] == pr["head"]["sha"]
+        if item["number"] != pr["number"] and (item["closed_at"] or "9") >= pr["created_at"]
     )
 
 
@@ -373,9 +385,7 @@ def triage(run: Runner, number: int) -> str:
     twins = twin_prs(run, pr) if fork_name(pr) else []
     if twins:
         same = ", ".join(f"#{other}" for other in twins)
-        lines.append(
-            f"check: UNKNOWN, look at the PR's page: {same} has the same branch and commit"
-        )
+        lines.append(f"check: UNKNOWN, look at the PR's page: {same} came from the same branch")
         return "\n".join(lines)
     runs = workflow_runs(run, pr)
     for item in runs:
@@ -477,7 +487,9 @@ def outgoing(run: Runner, number: int) -> str:
     # This branch only, whatever `push.followTags` and `push.recurseSubmodules` say.
     argv = ["git", "push", "--no-follow-tags", "--recurse-submodules=no"]
     argv += [f"--force-with-lease={ref}:{read[-1]}"]
-    argv += [origin_address(run, repo, name), f"{head}:{ref}"]
+    address = origin_address(run, repo, name)
+    refuse_rewritten(run, address)
+    argv += [address, f"{head}:{ref}"]
     return "\n".join([*lines, "command, only after the maintainer's yes:", shlex.join(argv)])
 
 
