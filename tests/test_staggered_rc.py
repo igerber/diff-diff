@@ -1383,3 +1383,28 @@ def test_rc_nullable_covariate_matches_float64(method):
         )
     assert np.isfinite(ref.att)
     np.testing.assert_allclose([res.att, res.se], [ref.att, ref.se], rtol=1e-12)
+
+
+@pytest.mark.parametrize("kind", ["datetime", "timedelta"])
+def test_rc_datetime_covariate_with_nat_is_refused(kind):
+    # Only real-number covariates convert to float64: a cast would read NaT as a
+    # finite number and return a large finite ATT.
+    rng = np.random.default_rng(0)
+    n = 600
+    d = pd.DataFrame(
+        dict(
+            unit=np.arange(n),
+            time=rng.integers(1, 4, n),
+            first_treat=rng.choice([0, 3], n),
+            y=rng.standard_normal(n),
+        )
+    )
+    days = pd.to_timedelta(rng.integers(0, 365, n), unit="D")
+    d["x"] = pd.Timestamp("2020-01-01") + days if kind == "datetime" else days
+    d.loc[(d["first_treat"] == 3) & (d["time"] == 3), "x"] = pd.NaT
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with pytest.raises(TypeError):
+            CallawaySantAnna(panel=False).fit(
+                d, "y", "unit", "time", "first_treat", covariates=["x"]
+            )

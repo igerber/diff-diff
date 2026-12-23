@@ -656,11 +656,15 @@ def _rc_covariate_matrix(frame: pd.DataFrame) -> np.ndarray:
     Nullable columns (``Float64``, ``Int64``) and ``object`` columns that hold
     only real numbers and missing values (``pd.NA``, ``None``) would otherwise
     give an ``object`` matrix that the cell code cannot read. Any other
-    ``object`` column is returned as it is, and refused downstream as before.
+    matrix (datetime, timedelta, other ``object`` values) is returned as it is
+    and refused downstream as before: a cast would turn ``NaT`` into a finite
+    number.
     """
     values = frame.to_numpy()
-    if values.dtype != object:
+    if values.dtype.kind in "biuf":
         return values.astype(np.float64)
+    if values.dtype != object:
+        return values
     missing = np.asarray(pd.isna(values), dtype=bool)
     if not all(isinstance(v, numbers.Real) for v in values[~missing]):
         return values
