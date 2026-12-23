@@ -4438,22 +4438,30 @@ class TestRunEndEncodedCovariate:
         assert _check(result, "data_sha256")["status"] == "match"
 
     def test_covariate_adjusted_fit(self):
-        """With ``x`` a covariate of the candidate, an encoded ``x`` gives the
-        diagnosis, the lock and the fit of the dense one."""
+        """With ``x`` and ``z`` covariates of the candidate, encoded ``x`` and
+        ``z`` give the diagnosis, the lock and the fit of the dense ones."""
+        covariates = ["x", "z"]
         panel = dates_panel()
-        panel["x"] = np.random.default_rng(3).normal(size=len(panel))
-        encoded_panel = panel.assign(x=_run_end_encoded(panel["x"]))
-        kwargs = {"estimator_kwargs": {"covariates": ["x"]}}
+        rng = np.random.default_rng(3)
+        for name in covariates:
+            panel[name] = rng.normal(size=len(panel))
+
+        def encode(frame):
+            return frame.assign(**{name: _run_end_encoded(frame[name]) for name in covariates})
+
+        kwargs = {"estimator_kwargs": {"covariates": covariates}}
         dense_diagnosis = quiet(run_dates, panel, [CallawaySantAnna()], **kwargs)
-        encoded_diagnosis = quiet(run_dates, encoded_panel, [CallawaySantAnna()], **kwargs)
+        encoded_diagnosis = quiet(run_dates, encode(panel), [CallawaySantAnna()], **kwargs)
         assert encoded_diagnosis.data_sha256 == dense_diagnosis.data_sha256
         # Same rates, verdicts and ranges in every table.
         assert encoded_diagnosis.summary() == dense_diagnosis.summary()
-        lock = quiet(dense_diagnosis.lock, data=encoded_panel, progress=False)
-        frame = declared_frame(panel).merge(panel[["unit", "period", "x"]], how="left")
-        # x varies across units in every later period, the baseline included.
+        lock = quiet(dense_diagnosis.lock, data=encode(panel), progress=False)
+        frame = declared_frame(panel).merge(panel[["unit", "period"] + covariates], how="left")
+        # The covariates vary across units in every later period, the
+        # baseline included.
         later = frame["x"].isna()
-        frame.loc[later, "x"] = np.random.default_rng(8).normal(size=int(later.sum()))
+        for name in covariates:
+            frame.loc[later, name] = rng.normal(size=int(later.sum()))
         dense = quiet(lock.fit, frame, first_treat="g")
         unadjusted = quiet(
             CallawaySantAnna().fit,
@@ -4463,8 +4471,8 @@ class TestRunEndEncodedCovariate:
             time="period",
             first_treat="g",
         )
-        assert dense.results.att != unadjusted.att  # the covariate is used
-        fitted = quiet(lock.fit, frame.assign(x=_run_end_encoded(frame["x"])), first_treat="g")
+        assert dense.results.att != unadjusted.att  # the covariates are used
+        fitted = quiet(lock.fit, encode(frame), first_treat="g")
         assert fitted.status == dense.status == "match"
         assert fitted.results.att == dense.results.att
         assert fitted.results.se == dense.results.se
@@ -4580,12 +4588,39 @@ class TestRunEndEncodedCovariate:
     def test_values_are_not_converted(self):
         from diff_diff.design import _selectable_columns
 
-        frame = pd.DataFrame({"y": [1.0, 2.0, 3.0], "x": [5, 5, 7], "s": ["a", "a", "b"]})
-        encoded = frame.assign(x=_run_end_encoded(frame["x"]), s=_run_end_encoded(frame["s"]))
+        pa = pytest.importorskip("pyarrow")
+        frame = pd.DataFrame(
+            {
+                "y": [1.0, 2.0, 3.0],
+                "x": [5, 5, 7],
+                "f": [0.25, 0.25, 1.5],
+                "b": [True, True, False],
+                "s": ["a", "a", "b"],
+            }
+        )
+        import pyarrow.compute as pc
+
+        gappy = pd.Series(
+            pd.arrays.ArrowExtensionArray(
+                pa.chunked_array([pc.run_end_encode(pa.array([1, None, 3], pa.int64()))])
+            )
+        )
+        encoded = frame.assign(
+            x=_run_end_encoded(frame["x"]),
+            f=_run_end_encoded(frame["f"]),
+            b=_run_end_encoded(frame["b"]),
+            s=_run_end_encoded(frame["s"]),
+            m=gappy,
+        )
         read = _selectable_columns(encoded, "y")
-        assert read["x"].tolist() == [5, 5, 7] and read["s"].tolist() == ["a", "a", "b"]
-        assert str(read["x"].dtype) == "int64[pyarrow]"
+        # Numbers and booleans with no missing value become NumPy columns.
+        assert read["x"].dtype == np.int64 and read["x"].tolist() == [5, 5, 7]
+        assert read["f"].dtype == np.float64 and read["f"].tolist() == [0.25, 0.25, 1.5]
+        assert read["b"].dtype == np.bool_ and read["b"].tolist() == [True, True, False]
+        # Text, and a column with a missing value, keep their plain Arrow type.
         assert str(read["s"].dtype) in ("string[pyarrow]", "large_string[pyarrow]")
+        assert str(read["m"].dtype) == "int64[pyarrow]"
+        assert read["m"].isna().tolist() == [False, True, False]
         assert read.iloc[[2, 0]]["x"].tolist() == [7, 5]
 
 

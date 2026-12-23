@@ -2163,9 +2163,10 @@ def _selectable_columns(
     ``take`` for it) is decoded to its plain Arrow type, without converting
     its values: the caller checks exactness and finiteness on the rows it
     keeps, so a value outside them does not matter. Every other run-end-encoded
-    column (a covariate, a calendar, an identifier) is decoded to its plain
-    Arrow type as well, whatever its value type and without converting a
-    value, so that windowing and the fingerprint can take its rows; one Arrow
+    column (a covariate, a calendar, an identifier) is decoded as well,
+    whatever its value type and without converting a value
+    (``_run_end_decoded``), so that windowing and the fingerprint can take its
+    rows; one Arrow
     cannot decode (a nested encoding, or a value type the installed pyarrow
     has no decoding kernel for) is left as it is. ``decode`` limits that to
     the columns its names select, by pandas' lookup or by string name (and
@@ -2231,11 +2232,14 @@ def _selectable_columns(
 
 
 def _run_end_decoded(column: pd.Series) -> Optional[pd.Series]:
-    """A run-end-encoded column decoded to its plain Arrow type, or None.
+    """A run-end-encoded column decoded, or None when Arrow cannot decode it.
 
-    Any value type is decoded and no value is converted; None when Arrow
-    cannot decode it (a nested encoding, or a value type the installed
-    pyarrow has no decoding kernel for).
+    A column of integers, floats or booleans with no missing value becomes
+    the NumPy column of the same type (``int64``, ``float64``, ``bool``, ...),
+    which every estimator reads as a covariate; any other column keeps its
+    plain Arrow type. No value is converted. None when Arrow cannot decode it
+    (a nested encoding, or a value type the installed pyarrow has no decoding
+    kernel for).
     """
     import pyarrow as pa
     import pyarrow.compute as pc
@@ -2249,6 +2253,14 @@ def _run_end_decoded(column: pd.Series) -> Optional[pd.Series]:
         decoded = pa.chunked_array(chunks, type=value_type)
     except (pa.ArrowNotImplementedError, pa.ArrowInvalid, pa.ArrowTypeError):
         return None
+    numeric = (
+        pa.types.is_integer(value_type)
+        or pa.types.is_floating(value_type)
+        or pa.types.is_boolean(value_type)
+    )
+    if numeric and decoded.null_count == 0:
+        # Arrow and NumPy hold these types identically: the values are kept.
+        return pd.Series(decoded.to_numpy(), index=column.index, name=column.name)
     return pd.Series(pd.arrays.ArrowExtensionArray(decoded), index=column.index, name=column.name)
 
 
@@ -5732,13 +5744,15 @@ def _design_checks(
             problems[item] = f"DesignLock.reconcile: {aliased}"
         data = None
     if data is not None:
-        # The role columns reconcile reads; the fingerprint decodes the
-        # columns it selects once it knows it will read them.
+        # The columns the timing and overlap checks read (the analysis roles
+        # and the lock's calendar); the fingerprint decodes the columns it
+        # selects, the locked outcome and unit among them, once it knows it
+        # will read them.
         data = _selectable_columns(
             data,
             lock.outcome,
             strict=False,
-            decode=(lock.unit, lock.time, outcome, unit, time, first_treat, treatment, post),
+            decode=(lock.time, unit, time, first_treat, treatment, post),
         )
         if first_treat is not None:
             # The time and cohort labels as the estimator reads them (the

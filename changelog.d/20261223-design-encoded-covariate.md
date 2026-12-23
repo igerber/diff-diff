@@ -6,9 +6,11 @@
   (and `n_units`, `is_balanced` or the timing items when the unit, treatment or
   post column was the encoded one).
   `diagnose_design`, `lock(data=...)` and `fit` now decode every
-  run-end-encoded column that pyarrow can decode to its plain Arrow type
-  before taking rows, without converting a value, so the window is taken and
-  the fingerprint matches; `reconcile` decodes the columns it reads (the
-  outcome, unit, calendar, cohort, treatment and post columns, and the
-  fingerprinted columns). A column pyarrow cannot decode (a nested encoding,
-  or a value type without a decoding kernel) is left as it is.
+  run-end-encoded column that pyarrow can decode before taking rows, without
+  converting a value: a column of integers, floats or booleans with no missing
+  value becomes the NumPy column of the same type, so any number of encoded
+  covariates can be passed, and any other column keeps its plain Arrow type.
+  `reconcile` decodes the columns it reads (the locked outcome, the analysis's
+  unit, calendar, cohort, treatment and post columns, the lock's calendar, and
+  the fingerprinted columns). A column pyarrow cannot decode (a nested
+  encoding, or a value type without a decoding kernel) is left as it is.
