@@ -1142,8 +1142,8 @@ def _zero_weight_rows(
         base_weights = data[design.weights].to_numpy(dtype=np.float64)
     else:
         base_weights = np.ones(len(data), dtype=np.float64)
-    weight_col = _fresh("_ic03_weight")
-    out[weight_col] = np.where(keep, base_weights, 0.0)
+    masked_name = _fresh("_ic03_weight")
+    out[masked_name] = np.where(keep, base_weights, 0.0)
     replicate_cols = None
     if design.replicate_weights is not None:
         replicate_cols = []
@@ -1151,7 +1151,7 @@ def _zero_weight_rows(
             name = _fresh(f"_ic03_rep_{i}")
             out[name] = np.where(keep, data[col].to_numpy(dtype=np.float64), 0.0)
             replicate_cols.append(name)
-    return replace(design, weights=weight_col, replicate_weights=replicate_cols), out
+    return replace(design, weights=masked_name, replicate_weights=replicate_cols), out
 
 
 def _resolve_pweight_only(resolved_survey, estimator_name):
