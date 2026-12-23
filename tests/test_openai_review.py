@@ -3333,20 +3333,21 @@ class TestRustTestLanes:
             "HALF: ${{ matrix.half }}",
             "DIFF_DIFF_TEST_SHARD: ${{ matrix.half }}/2",
             "if: needs.select.outputs.lane == 'full' && github.event_name != 'pull_request'",
-            "uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7",
             "name: fallback-junit-${{ matrix.half }}",
             "path: fallback-${{ matrix.half }}.xml",
+            "overwrite: true",
             "retention-days: 35",
             "continue-on-error: ${{ github.event_name != 'schedule' }}",
         ):
             assert self._has_line(fallback, line), line
         assert '--junitxml="fallback-$HALF.xml"' in fallback
+        # Pinned to a commit; the exact SHA is Dependabot's to move.
+        pin = r"@[0-9a-f]{40} # v\d"
+        assert re.search(rf"uses: actions/upload-artifact{pin}", fallback)
         balance = _workflow_job(workflow, "fallback-balance")
         for line in (
             "needs: [select, python-fallback]",
             "continue-on-error: ${{ github.event_name != 'schedule' }}",
-            "- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7",
-            "uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8",
             "pattern: fallback-junit-*",
             "merge-multiple: true",
             "path: junit",
@@ -3354,6 +3355,8 @@ class TestRustTestLanes:
             "junit/fallback-2.xml --max-share 0.60",
         ):
             assert self._has_line(balance, line), line
+        for action in ("- uses: actions/checkout", "uses: actions/download-artifact"):
+            assert re.search(rf"{re.escape(action)}{pin}", balance), action
 
     @pytest.mark.parametrize(
         "event, action, label, pr_labels, attempt, in_pr_group",

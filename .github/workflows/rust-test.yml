@@ -477,6 +477,8 @@ jobs:
         with:
           name: fallback-junit-${{ matrix.half }}
           path: fallback-${{ matrix.half }}.xml
+          # A re-run of the half (or of the nightly) replaces its own report.
+          overwrite: true
           # Longer than the 30 days GitHub allows a job to be re-run, so a re-run half still
           # finds the other's report.
           retention-days: 35

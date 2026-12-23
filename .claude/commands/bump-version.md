@@ -128,7 +128,7 @@ Files that need updating:
         git fetch origin
         git push origin COMMIT:refs/heads/release-check-SHORTSHA
         gh workflow run release-build-check.yml --ref release-check-SHORTSHA
-        gh workflow run rust-test.yml --ref release-check-SHORTSHA
+        gh workflow run rust-test.yml --ref release-check-SHORTSHA -f lane=full
    5. Wait until both pass. The newest run of each workflow must show COMMIT as headSha:
         gh run list --branch release-check-SHORTSHA --event workflow_dispatch \
           --json workflowName,headSha,status,conclusion
