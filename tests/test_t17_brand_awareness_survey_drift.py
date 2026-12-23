@@ -126,6 +126,8 @@ def test_notebook_full_fit_uses_the_full_design(survey):
             "TRUE_AWARE": 5.1875,
         },
     )
+    # and the notebook's fit_columns are the test's FIT (resolved statically)
+    assert {**FIT, "survey_design": "<design>"} in notebook_calls(NB, "fit")
     design = ns["design"]
     assert (design.weights, design.strata, design.psu) == ("weight", "region", "market")
     assert ns["full"].se == pytest.approx(1.334, abs=TOL)
