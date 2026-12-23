@@ -10,6 +10,7 @@ wrong arguments.
 
 import argparse
 import math
+import numbers
 import os
 import shlex
 import subprocess
@@ -454,10 +455,10 @@ def _fit_lines(ledger: FitLedger) -> List[List[str]]:
         if row.get("status") != "ok":
             att = se = p_value = "-"
         else:
-            n_coefficients = _number(row.get("n_coefficients"))
-            if n_coefficients not in ("-", "nan"):
+            count = row.get("n_coefficients")
+            if isinstance(count, numbers.Real) and math.isfinite(count):
                 # A vector result has no single att, se or p-value.
-                att, se, p_value = f"{n_coefficients} coef.", "-", "-"
+                att, se, p_value = f"{round(float(count))} coef.", "-", "-"
             else:
                 att, se, p_value = field("att"), field("se"), field("p_value")
         rows.append(

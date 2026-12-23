@@ -37,8 +37,8 @@ through diff-diff are recorded in local files (the FitLedger API page lists what
 is not recorded). Turning it on or off is the user's decision, not yours. Set
 `DIFF_DIFF_LEDGER_LABEL` for every process of the analysis, your own included: a
 name unique to this analysis, a slash, and the agent (`wage-2026-12-22/explorer`).
-A process keeps the label it started with, so start a new process for each
-analysis, with the label set beforehand. When it is
+A process reads the label at its first recorded fit and keeps it, so set it before
+the process starts, and start a new process for each analysis. When it is
 off, open `with FitLedger() as ledger:` around the whole analysis. Step 8 uses the
 record.
 
