@@ -4129,16 +4129,18 @@ def solve_logit(
                 UserWarning,
                 stacklevel=2,
             )
+        # Zero-weight rows (outside the estimation domain) are not counted.
+        probs_in = probs if weights is None else probs[weights > 0]
         n_extreme = int(
             np.sum(
-                (probs < _LOGIT_SEPARATION_PROB_THRESHOLD)
-                | (probs > 1 - _LOGIT_SEPARATION_PROB_THRESHOLD)
+                (probs_in < _LOGIT_SEPARATION_PROB_THRESHOLD)
+                | (probs_in > 1 - _LOGIT_SEPARATION_PROB_THRESHOLD)
             )
         )
         if n_extreme > 0:
             warnings.warn(
                 f"Near-separation detected in propensity score model: "
-                f"{n_extreme} of {n} observations have predicted probabilities "
+                f"{n_extreme} of {len(probs_in)} observations have predicted probabilities "
                 f"within {_LOGIT_SEPARATION_PROB_THRESHOLD} of 0 or 1. ATT estimates may be sensitive to "
                 f"model specification.",
                 UserWarning,

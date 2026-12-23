@@ -3780,15 +3780,17 @@ class TestIC03Survey:
         assert res.survey_metadata.df_survey == ref.survey_metadata.df_survey
 
     @pytest.mark.parametrize("method", ["ipw", "dr"])
-    def test_cs_panel_false_trimming_warning_counts_in_domain_rows(self, method):
-        # In-domain covariates of 10 and 11 give scores of 0.5 and 2/3; the
-        # unobserved copies of those rows are read as 0 and score near 0. They
-        # carry no weight, so the trimming warning does not count them.
+    @pytest.mark.parametrize("level", [10.0, 20.0])
+    def test_cs_panel_false_propensity_warnings_count_in_domain_rows(self, method, level):
+        # In-domain covariates of `level` and `level + 1` give scores of 0.5 and
+        # 2/3; the unobserved copies of those rows are read as 0 and score near 0
+        # (the trimming bound at 10, the near-separation bound at 20). They
+        # carry no weight, so neither warning counts them.
         rows = []
         for t in (1, 2):
-            for x, n_treated in ((10.0, 50), (11.0, 100)):
+            for x, n_treated in ((level, 50), (level + 1, 100)):
                 for g, n in ((0, 50), (2, n_treated)):
-                    y = (x / 10 + (g == 2)) * (t == 2)
+                    y = (x / level + (g == 2)) * (t == 2)
                     rows += [dict(time=t, first_treat=g, x1=x, outcome=y)] * n
         df = pd.DataFrame(rows, dtype=float)
         df["psu"] = np.arange(len(df)) % 10
@@ -3810,7 +3812,7 @@ class TestIC03Survey:
                 )
             texts.append([str(w.message) for w in rec])
         ref, res = fits
-        assert not any("will be trimmed" in t for t in texts[1])
+        assert not any("will be trimmed" in t or "Near-separation" in t for t in texts[1])
         np.testing.assert_allclose([res.att, res.se], [ref.att, ref.se], rtol=1e-10)
 
     @pytest.mark.parametrize("name", ["CS", "DMLDiD"])
