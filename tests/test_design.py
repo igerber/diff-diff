@@ -695,6 +695,13 @@ class TestSizeCheck:
         assert _size_bound(alpha, np.inf) == pytest.approx(0.075)
         assert _size_bound(0.10, 10_000) == pytest.approx(0.15)
 
+    def test_rate_at_the_floor_passes_despite_rounding(self):
+        # 1.5 * 0.15 computes as 0.22499999999999998, below 90 / 400.
+        assert 1.5 * 0.15 < 90 / 400
+        assert _size_controlled(90 / 400, 400, 0, 0.15) is True
+        assert _size_controlled(91 / 400, 400, 0, 0.15) is False
+        assert _size_controlled(0.225, 400, 0, 0.15, n_effective=400.0) is True
+
     def test_rate_near_alpha_passes_with_many_runs(self):
         # 7.4% over 1,000 runs failed under alpha plus 1.96 standard errors
         # (6.35%) and passes under the floor.
