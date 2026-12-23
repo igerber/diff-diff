@@ -39,6 +39,15 @@ This module implements the methodology from Callaway, Goodman-Bacon & Sant'Anna 
 - An **untreated group** (D = 0) must be present in the data
 - A **balanced panel** is required (all units observed in all time periods)
 - **Dose must be time-invariant** — each unit's dose is fixed across periods
+- With several adoption cohorts, the spline ATT(d) and ACRT(d) are not reported at doses outside
+  a cohort's dose range (its lowest to highest modelled dose; under a survey design, among units
+  with positive weight). The default grid stops at the common range of the cohorts that have a
+  post-treatment period in the panel (a cohort whose cells are all skipped can still narrow it).
+  An explicit ``dvals`` value outside the range of a cohort that contributes a post-treatment
+  estimate is NaN, with a warning. If a contributing cohort has a single dose, its slope is not
+  identified: ACRT(d) and overall ACRT are NaN, with a warning.
+  With ``treatment_type="discrete"`` the cohorts must share their dose levels, and an off-level
+  ``dvals`` value raises ``ValueError``
 
 **Reference:** Callaway, B., Goodman-Bacon, A., & Sant'Anna, P. H. C. (2024).
 Difference-in-Differences with a Continuous Treatment. *NBER Working Paper* 32117.

@@ -873,8 +873,13 @@ covariate / survey); without survey weights or covariates and with a single post
 the analytical SE of `ATT(d_j)` is the per-level 2×2 DiD SE (NaN where the control-side variance is not
 identified, above); several cohorts add the sampling variability of the cohort shares. With survey weights the analytical SE is
 the square root of the design-based variance of the survey-weighted influence function (Taylor
-linearization or replicate weights). Multi-cohort fits need a shared dose
+linearization or replicate weights). Discrete multi-cohort fits need a shared dose
 support across cohorts (else `NotImplementedError`); an off-support `dvals` value raises `ValueError`.
+On the spline path cohorts may differ in dose range: the default grid keeps only the doses inside every
+contributing cohort's range, and an explicit `dvals` value outside some cohort's range gets NaN
+`ATT(d)`/`ACRT(d)` and NaN inference with one UserWarning (that cohort's curve would be extrapolated);
+overall ATT and the event study are unaffected. A contributing cohort with a single dose has no
+identified slope: `ACRT(d)` and overall ACRT are NaN with a UserWarning, `ATT(d)` is kept.
 A treated unit that the dose-response regression fits exactly (the only unit of its cohort at a discrete
 dose level, or the only one that identifies part of the spline) warns: the SEs of `ATT(d)` and `ACRT(d)`
 at or near its dose and of overall ACRT miss its own sampling variance, and those still reported (the

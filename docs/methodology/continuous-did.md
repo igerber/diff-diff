@@ -254,7 +254,8 @@ For each (g,t) 2x2 cell:
    ```
 
 **R package defaults**: degree=3 (cubic), num_knots=0 (global polynomial),
-dose grid = quantiles P10 to P99 in 1% steps (90 points).
+dose grid = quantiles P10 to P99 in 1% steps (90 points). With several cohorts the library keeps
+only the grid points inside every cohort's dose range (§6, "Doses outside a cohort's dose range").
 
 ### 5.3 Continuous treatment: nonparametric CCK
 
@@ -404,6 +405,28 @@ Treated units in a certainty or full-census stratum are exempt, and a single tre
 SE, with a warning that it misses that unit's own variance (REGISTRY Note #14). The full rule is REGISTRY § ContinuousDiD Note #15; the spline analog,
 where the units that carry the curve at some doses all come from one PSU, is tracked in issue #1011.
 
+### Doses outside a cohort's dose range (library rule)
+
+The aggregate curve averages the cohorts' cell curves with fixed cohort shares,
+`ATT(d) = sum_g P(G=g | treated) mean_t ATT_gt(d)`. The spline basis spans the pooled treated
+doses, so at a dose that one cohort never received its curve is extrapolated, and the average is
+not identified there (Appendix D, Assumption 2-MP(a), asks every cohort to have positive dose
+density on the whole support; the fixed-share target is that appendix's `ATE^{dose}(d)`). On the spline path the library therefore:
+
+- restricts the default grid (R's P10-P99 quantiles of the pooled doses) to the common range of
+  the cohorts' doses; when the common range holds no grid point it uses the same quantiles of the
+  doses inside it, and when the ranges do not overlap it keeps the pooled grid and withholds it;
+- reports NaN ATT(d), ACRT(d) and NaN inference at any grid dose (default or explicit `dvals`)
+  outside the range of a cohort with a post-treatment cell, with one warning naming the cohorts
+  and their ranges.
+
+A cohort's range uses its units with a positive dose (above `d_L` under `lowest_dose`) and, under
+a survey design, positive weight. A contributing cohort with a single dose has no slope to
+identify (2-MP(a) fails for it at every other dose): ACRT(d) and overall ACRT are then NaN with
+NaN inference and a warning, while ATT(d) is kept. The overall ATT and the event study are not
+affected, except that on a replicate-weight design a withheld dose column no longer reduces the
+fit's survey degrees of freedom, which the overall targets and the event study use. The full rule is REGISTRY § ContinuousDiD Deviation #16.
+
 ### Treated units with zero dose under a survey design (library rule)
 
 The fit drops treated units whose dose is zero, and the point estimates use the remaining units.
@@ -475,7 +498,9 @@ cont_did(yname, dname, gname, tname, idname, data,
    > training doses (`range(dose_treated)`). Evaluation at `dvals` is clamped
    > to these boundaries. R's `contdid` v0.1.0 uses `range(dvals)` as boundary
    > knots when evaluating, which can cause extrapolation artifacts. This is an
-   > intentional deviation.
+   > intentional deviation. Clamping does not stop a cohort's curve from being
+   > extrapolated past that cohort's own doses; the aggregate is withheld there
+   > (§6, "Doses outside a cohort's dose range").
 
 3. OLS: regress Delta Y on B-spline basis
 4. Evaluate fitted spline at `dvals` -> ATT(d) vector
