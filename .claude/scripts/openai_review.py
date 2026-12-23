@@ -1979,16 +1979,17 @@ def _reached_without_links(supplied: str, repo_root: str) -> bool:
     """Whether the path, walked part by part from the repository root, meets no link.
 
     Each part below the root is checked before the next one is added, so a link
-    followed by ``..`` is caught too. An absolute path that does not start with
-    the root (another drive on Windows) does not count as reached without links.
+    followed by ``..`` is caught too. An absolute path counts only when it starts
+    with the repository root spelled exactly as ``os.path.abspath`` gives it; any
+    other spelling (another drive, other case, ``.`` or doubled separators in the
+    root part) is refused rather than reinterpreted.
     """
     base = os.path.abspath(repo_root)
     rel = supplied
     if os.path.isabs(supplied):
         # Compare the path as given: normalizing it first would drop a ``..`` and
-        # the link before it. normcase only folds case and slashes (Windows) and
-        # keeps the length, so the slice below stays aligned.
-        if not os.path.normcase(supplied).startswith(os.path.normcase(base + os.sep)):
+        # the link before it, and folding case could walk a different directory.
+        if not supplied.startswith(base + os.sep):
             return False
         rel = supplied[len(base) + 1 :]
     parts = re.split(r"[\\/]", rel) if os.altsep else rel.split(os.sep)
