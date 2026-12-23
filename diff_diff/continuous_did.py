@@ -294,23 +294,34 @@ def _single_dose_message(single: Dict[Any, float]) -> str:
     )
 
 
+def _fmt_dose(x: float) -> str:
+    """A dose for a message: 4 significant digits unless that changes its value."""
+    short = f"{x:.4g}"
+    return short if float(short) == float(x) else repr(float(x))
+
+
 def _dose_support_message(mask: np.ndarray, info: Dict[str, Any]) -> str:
-    """Warning text for doses outside a contributing cohort's range."""
+    """Warning text for doses outside a contributing cohort's range.
+
+    Endpoints print at full precision when 4 digits would change them, so a
+    printed range can be passed back as ``dvals``.
+    """
     parts = []
-    for g, (lo, hi, doses) in info["cohorts"].items():
+    for g, (lo, hi, n_out, d_min, d_max) in info["cohorts"].items():
         if lo is None:
             parts.append(f"cohort {g} (no modelled dose)")
             continue
         parts.append(
-            f"cohort {g} (doses {lo:.4g} to {hi:.4g}): {len(doses)} dose(s) in "
-            f"[{min(doses):.4g}, {max(doses):.4g}]"
+            f"cohort {g} (doses {_fmt_dose(lo)} to {_fmt_dose(hi)}): {n_out} dose(s) in "
+            f"[{_fmt_dose(d_min)}, {_fmt_dose(d_max)}]"
         )
     common = info["common"]
     if any(v[0] is None for v in info["cohorts"].values()):
         remedy = "A contributing cohort has no modelled dose, so no dose is identified for it."
     elif common is not None:
         remedy = (
-            f"Choose dvals inside every cohort's dose range ([{common[0]:.4g}, {common[1]:.4g}])."
+            "Choose dvals inside every cohort's dose range "
+            f"([{_fmt_dose(common[0])}, {_fmt_dose(common[1])}])."
         )
     else:
         remedy = (
@@ -2230,16 +2241,21 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
     ) -> np.ndarray:
         """Restrict the default dose grid to the cohorts' common dose range.
 
-        The cohorts expected to contribute (a post-treatment period in the
-        panel and modelled doses) bound the grid; a narrow overlap that holds
+        The cohorts expected to contribute (a post-treatment period and its
+        base period in the panel, and modelled doses) bound the grid; a narrow overlap that holds
         no grid point gets quantiles of the doses inside it, and disjoint
         ranges keep the pooled grid, which the dose-support mask then
         withholds (REGISTRY ContinuousDiD Deviation #16).
         """
         if self.treatment_type == "discrete" or grid.size == 0:
             return grid
+        # A post cell needs the base period g - 1 - anticipation (either
+        # base_period), so a cohort without it never contributes.
         expected = [
-            g for g in treatment_groups if any(t >= g - self.anticipation for t in time_periods)
+            g
+            for g in treatment_groups
+            if any(t >= g - self.anticipation for t in time_periods)
+            and (g - 1 - self.anticipation) in time_periods
         ]
         ranges = _cohort_dose_ranges(precomp, expected, lowest_dose)
         if not ranges:
@@ -2272,8 +2288,9 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         """Grid doses outside some contributing cohort's dose range.
 
         Returns the mask and, for the warning, each offending cohort's range
-        with its out-of-range doses, the common range (None when the ranges
-        do not overlap) and the contributing cohorts with a single distinct
+        with the count and extremes of its out-of-range doses, the common
+        range (None when the ranges do not overlap) and the contributing
+        cohorts with a single distinct
         dose, whose dose-response slope is not identified (``"single_dose"``,
         cohort -> dose). REGISTRY ContinuousDiD Deviation #16.
         """
@@ -2285,7 +2302,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             if g not in ranges:
                 # A contributing cohort with no modelled dose has no range to
                 # evaluate its curve on: nothing in the grid is supported.
-                info["cohorts"][g] = (None, None, [float(d) for d in dvals])
+                info["cohorts"][g] = (None, None, len(dvals), None, None)
                 mask[:] = True
         if not ranges:
             return mask, info
@@ -2295,7 +2312,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 info["single_dose"][g] = lo
             out = (dvals < lo) | (dvals > hi)
             if out.any():
-                info["cohorts"][g] = (lo, hi, [float(d) for d in dvals[out]])
+                out_d = dvals[out]
+                info["cohorts"][g] = (lo, hi, int(out.sum()), out_d.min(), out_d.max())
                 mask |= out
         info["common"] = _common_range(ranges)
         return mask, info

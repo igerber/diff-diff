@@ -3967,6 +3967,45 @@ class TestDoseSupport:
         _curve_nan(res.dose_response_att, 0)
         _curve_nan(res.dose_response_acrt, 0)
 
+    def test_cohort_without_base_period_does_not_bound_default_grid(self):
+        """Periods 2-4: cohort 2 has no base period, so it never contributes and
+        must not bound the default grid; cohort 3 alone sets it."""
+        rng = np.random.default_rng(0)
+        rows, uid = [], 0
+        for g, doses in ((2, rng.uniform(3, 4, 100)), (3, rng.uniform(1, 2, 6))):
+            for d in doses:
+                a = rng.normal()
+                for t in (2, 3, 4):
+                    rows.append((uid, t, g, d, a + 0.5 * t + (t >= g) * 2 * d + rng.normal()))
+                uid += 1
+        for _ in range(40):
+            a = rng.normal()
+            for t in (2, 3, 4):
+                rows.append((uid, t, 0, 0.0, a + 0.5 * t + rng.normal()))
+            uid += 1
+        data = pd.DataFrame(rows, columns=["unit", "period", "first_treat", "dose", "outcome"])
+        res, msgs = _ds_fit(data)
+        c3 = data.loc[data["first_treat"] == 3, "dose"]
+        grid = res.dose_response_att.dose_grid
+        assert msgs == []
+        assert grid.min() >= c3.min() and grid.max() <= c3.max()
+        assert np.all(np.isfinite(res.dose_response_att.effects))
+
+    def test_printed_common_range_can_be_passed_back(self):
+        """The warning prints endpoints at full precision when 4 digits would
+        change them, so the printed common range is supported as dvals."""
+        import re
+
+        data = _ds_panel({2: (1.0, 2.0), 3: (1.5, 2.5)})
+        pos = data["dose"] > 0
+        data.loc[pos, "dose"] = 101.25 + 1e-7 * data.loc[pos, "dose"]
+        _, msgs = _ds_fit(data, dvals=np.array([101.25 + 1e-7 * 3.0]))
+        assert len(msgs) == 1
+        lo, hi = (float(v) for v in re.search(r"range \(\[([^,]+), ([^\]]+)\]\)", msgs[0]).groups())
+        res, msgs2 = _ds_fit(data, dvals=np.array([lo, hi]))
+        assert msgs2 == []
+        assert np.all(np.isfinite(res.dose_response_att.effects))
+
     @pytest.mark.parametrize("n_boot", [0, 49])
     def test_rescaled_doses_same_decision(self, n_boot, monkeypatch):
         """The range check does not depend on the dose units: doses near 1e-10

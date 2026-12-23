@@ -414,7 +414,8 @@ not identified there (Appendix D, Assumption 2-MP(a), asks every cohort to have 
 density on the whole support; the fixed-share target is that appendix's `ATE^{dose}(d)`). On the spline path the library therefore:
 
 - restricts the default grid (R's P10-P99 quantiles of the pooled doses) to the common range of
-  the cohorts' doses; when the common range holds no grid point it uses the same quantiles of the
+  the doses of the cohorts that can contribute (a post-treatment period and its base period in
+  the panel); when the common range holds no grid point it uses the same quantiles of the
   doses inside it, and when the ranges do not overlap it keeps the pooled grid and withholds it;
 - reports NaN ATT(d), ACRT(d) and NaN inference at any grid dose (default or explicit `dvals`)
   outside the range of a cohort with a post-treatment cell, with one warning naming the cohorts
