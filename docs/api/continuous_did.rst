@@ -44,7 +44,8 @@ This module implements the methodology from Callaway, Goodman-Bacon & Sant'Anna 
   with positive weight). The default grid, chosen before the cells are fitted, stops at the
   common range of the cohorts that have a post-treatment period and its base period in the panel
   (one of them whose cells are all skipped can still narrow it; grid points are lost, values are
-  not changed).
+  not changed). When those ranges do not overlap, the pooled grid is kept and every point is NaN,
+  with a warning.
   An explicit ``dvals`` value outside the range of a cohort that contributes a post-treatment
   estimate is NaN, with a warning. If a contributing cohort has a single dose, its slope is not
   identified: ACRT(d) and overall ACRT are NaN, with a warning.

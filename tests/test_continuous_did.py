@@ -3855,6 +3855,13 @@ class TestDoseSupport:
         assert np.isfinite(res.dose_response_att.se[0])
         assert np.isfinite(res.att) and np.isfinite(res.se)
 
+    def test_single_dose_message_prints_the_exact_dose(self):
+        """A dose of 1.5001 prints as 1.5001, not 1.5 (which would be withheld)."""
+        data = self._single_dose_panel()
+        data.loc[data["dose"] == 1.5, "dose"] = 1.5001
+        _, msgs = self._single_msgs(np.array([1.5001]), data)
+        assert len(msgs) == 1 and "cohort 2 (dose 1.5001)" in msgs[0]
+
     def test_single_dose_by_survey_weights(self):
         """Positive survey weights that leave cohort 2 one distinct dose
         trigger the same rule; with all weights positive it does not."""

@@ -285,7 +285,7 @@ def _common_range(ranges: Dict[Any, Tuple[float, float]]) -> Optional[Tuple[floa
 
 def _single_dose_message(single: Dict[Any, float]) -> str:
     """Warning text for contributing cohorts with a single distinct dose."""
-    parts = ", ".join(f"cohort {g} (dose {d:.4g})" for g, d in sorted(single.items()))
+    parts = ", ".join(f"cohort {g} (dose {_fmt_dose(d)})" for g, d in sorted(single.items()))
     return (
         "ContinuousDiD: ACRT(d) and overall ACRT are not identified: "
         f"{parts} received a single dose, so the slope of its dose-response "
@@ -463,7 +463,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         Custom dose evaluation grid. If None, uses the quantile-based default
         (10th to 99th percentile of the treated doses), restricted on the
         spline path to the doses inside every contributing cohort's own dose
-        range. An explicit value outside some contributing cohort's range
+        range (when the ranges do not overlap, the pooled grid is kept with
+        every point withheld). An explicit value outside some contributing cohort's range
         returns NaN for ATT(d), ACRT(d) and their inference, with a
         ``UserWarning`` (REGISTRY ContinuousDiD Deviation #16); the
         ``ValueError`` for ``dvals <= d_L`` under ``lowest_dose`` and for
