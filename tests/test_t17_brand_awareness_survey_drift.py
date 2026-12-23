@@ -8,6 +8,10 @@ design against its assignment rule (half the sampled markets in every region).
 
 from __future__ import annotations
 
+import contextlib
+import io
+import warnings
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -98,10 +102,38 @@ def test_design_assigns_half_the_markets_in_every_region(survey, staggered):
     assert cohorts[3].tolist() == [2] * 5 and cohorts[5].tolist() == [2] * 5
 
 
+def _run_notebook_cell(marker: str, ns: dict) -> dict:
+    """Execute the notebook's code cell containing ``marker`` in ``ns``."""
+    nb = _read_notebook(NB)
+    cells = ["".join(c["source"]) for c in nb["cells"] if c["cell_type"] == "code"]
+    (cell,) = [c for c in cells if marker in c]
+    with warnings.catch_warnings(), contextlib.redirect_stdout(io.StringIO()):
+        exec(cell, ns)
+    return ns
+
+
+def test_notebook_full_fit_uses_the_full_design(survey):
+    # Run the notebook's own full-design cell, so a design that stops reaching the
+    # fit (say weights only) fails here even while the stored output stays put.
+    ns = _run_notebook_cell(
+        "full = DifferenceInDifferences().fit(",
+        {
+            "warnings": warnings,
+            "survey": survey,
+            "fit_columns": FIT,
+            "SurveyDesign": SurveyDesign,
+            "DifferenceInDifferences": DifferenceInDifferences,
+            "TRUE_AWARE": 5.1875,
+        },
+    )
+    design = ns["design"]
+    assert (design.weights, design.strata, design.psu) == ("weight", "region", "market")
+    assert ns["full"].se == pytest.approx(1.334, abs=TOL)
+    assert ns["full"].att == pytest.approx(4.201, abs=TOL)
+
+
 def test_three_fits(survey):
-    # the notebook declares the same designs the test refits with
     designs = notebook_calls(NB, "SurveyDesign")
-    assert {"weights": "weight", "strata": "region", "psu": "market"} in designs
     assert {"weights": "weight"} in designs
     naive = DifferenceInDifferences().fit(survey, **FIT)
     weights_only = DifferenceInDifferences().fit(survey, **FIT, survey_design=WEIGHTS_ONLY)
