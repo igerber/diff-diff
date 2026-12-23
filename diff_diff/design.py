@@ -2152,6 +2152,7 @@ def _selectable_columns(
     outcome: Optional[str] = None,
     owner: str = "DesignLock",
     strict: bool = True,
+    decode: Optional[Sequence[Any]] = None,
 ) -> pd.DataFrame:
     """``frame`` in a form pandas can take rows of.
 
@@ -2161,9 +2162,15 @@ def _selectable_columns(
     run-end-encoded Arrow outcome (also covered by IC-01; Arrow has no
     ``take`` for it) is decoded to its plain Arrow type, without converting
     its values: the caller checks exactness and finiteness on the rows it
-    keeps, so a value outside them does not matter. Other encoded columns are
-    left as they are: the input contract covers the encoding of the outcome
-    only.
+    keeps, so a value outside them does not matter. Every other run-end-encoded
+    column (a covariate, a calendar, an identifier) is decoded to its plain
+    Arrow type as well, whatever its value type and without converting a
+    value, so that windowing and the fingerprint can take its rows; one Arrow
+    cannot decode (a nested encoding, or a value type the installed pyarrow
+    has no decoding kernel for) is left as it is. ``decode`` limits that to
+    the columns its names select, by pandas' lookup or by string name (and
+    the outcome), for a caller that reads only those (``reconcile``), so an
+    unused column is not expanded.
 
     With ``strict`` a run-end-encoded outcome that cannot be decoded (a
     nested encoding, a non-numeric value type) raises ``TypeError``;
@@ -2179,20 +2186,70 @@ def _selectable_columns(
     }
     if changes:
         frame = frame.astype(changes)
-    if outcome is None:
+    if not any(_is_run_end_encoded(dtype) for dtype in frame.dtypes):
         return frame
-    matches = [label for label in frame.columns if str(label) == str(outcome)]
-    if len(matches) != 1 or not _is_run_end_encoded(frame[matches[0]].dtype):
-        return frame
-    try:
-        values = _decode_encoded_arrow(frame[matches[0]], owner=owner, name=matches[0])
-    except TypeError:
-        if strict:
-            raise
+    matches = (
+        []
+        if outcome is None
+        else [i for i, c in enumerate(frame.columns) if str(c) == str(outcome)]
+    )
+    target = matches[0] if len(matches) == 1 else None
+    # Positions either lookup can select for a listed name: pandas' own (a
+    # column labelled 2 for 2.0) and the unique string name.
+    wanted: Optional[set] = None
+    if decode is not None:
+        strings = _string_positions(frame)  # once: a wide frame has many names
+        wanted = {
+            i
+            for name in decode
+            if name is not None
+            for i in _column_positions(frame, name, strings)
+        }
+    decoded: Dict[Any, pd.Series] = {}
+    for position, dtype in enumerate(frame.dtypes):
+        if not _is_run_end_encoded(dtype):
+            continue
+        label = frame.columns[position]
+        if position == target:
+            try:
+                decoded[label] = _decode_encoded_arrow(frame[label], owner=owner, name=label)
+            except TypeError:
+                if strict:
+                    raise
+            continue
+        if wanted is not None and position not in wanted:
+            continue
+        values = _run_end_decoded(frame[label])
+        if values is not None:
+            decoded[label] = values
+    if not decoded:
         return frame
     frame = frame.copy()
-    frame[matches[0]] = values
+    for label, values in decoded.items():
+        frame[label] = values
     return frame
+
+
+def _run_end_decoded(column: pd.Series) -> Optional[pd.Series]:
+    """A run-end-encoded column decoded to its plain Arrow type, or None.
+
+    Any value type is decoded and no value is converted; None when Arrow
+    cannot decode it (a nested encoding, or a value type the installed
+    pyarrow has no decoding kernel for).
+    """
+    import pyarrow as pa
+    import pyarrow.compute as pc
+
+    value_type = column.dtype.pyarrow_dtype.value_type
+    data = column.array.__arrow_array__()
+    if not isinstance(data, pa.ChunkedArray):
+        data = pa.chunked_array([data])
+    try:
+        chunks = [pc.run_end_decode(chunk) for chunk in data.chunks]
+        decoded = pa.chunked_array(chunks, type=value_type)
+    except (pa.ArrowNotImplementedError, pa.ArrowInvalid, pa.ArrowTypeError):
+        return None
+    return pd.Series(pd.arrays.ArrowExtensionArray(decoded), index=column.index, name=column.name)
 
 
 def _untreated_rows(
@@ -5675,7 +5732,14 @@ def _design_checks(
             problems[item] = f"DesignLock.reconcile: {aliased}"
         data = None
     if data is not None:
-        data = _selectable_columns(data, lock.outcome, strict=False)
+        # The role columns reconcile reads; the fingerprint decodes the
+        # columns it selects once it knows it will read them.
+        data = _selectable_columns(
+            data,
+            lock.outcome,
+            strict=False,
+            decode=(lock.unit, lock.time, outcome, unit, time, first_treat, treatment, post),
+        )
         if first_treat is not None:
             # The time and cohort labels as the estimator reads them (the
             # input contract's label clauses, IC-14 left to its fit). Labels
@@ -5841,7 +5905,9 @@ def _numeric_calendar(data: pd.DataFrame, times: Sequence[Any], owner: str) -> p
     elsewhere; only its storage is made selectable: a run-end-encoded column
     of integers, floats or booleans is decoded to its plain Arrow type and a
     ``float16`` one widened to ``float64``, both without changing a value. A
-    run-end-encoded column of text is left as it is.
+    run-end-encoded column of text is left as it is here; both callers read
+    the frame through ``_selectable_columns`` first, which decodes every
+    run-end-encoded column they read.
     """
     if not isinstance(data, pd.DataFrame):
         return data

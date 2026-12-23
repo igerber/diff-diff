@@ -4395,6 +4395,200 @@ class TestRunEndEncodedOutcome:
         assert row["status"] == "deviates" and "unavailable" in row["realized"]
 
 
+@pytest.fixture(scope="module")
+def declared_covariate_lock():
+    """A declared-units lock whose diagnosed panel holds a covariate ``x``."""
+    panel = dates_panel()
+    panel["x"] = np.random.default_rng(3).normal(size=len(panel))
+    return panel, run_dates(panel, [CallawaySantAnna()]).lock(progress=False)
+
+
+class TestRunEndEncodedCovariate:
+    """Every run-end-encoded column is decoded before rows are taken, without
+    converting a value, so the window and the fingerprint can take its rows."""
+
+    @pytest.mark.parametrize("text", [False, True])
+    def test_declared_fit_and_reconcile(self, declared_covariate_lock, text):
+        panel, lock = declared_covariate_lock
+        assert "x" in lock.data_columns
+        # The diagnosed covariate, and values for the periods after the panel.
+        frame = declared_frame(panel).merge(panel[["unit", "period", "x"]], how="left")
+        frame["x"] = frame["x"].fillna(0.5)
+        if text:
+            frame = frame.assign(label=frame["unit"].map(lambda u: f"market {u % 3}"))
+
+        def encode(each):
+            each = each.assign(x=_run_end_encoded(each["x"]))
+            return each.assign(label=_run_end_encoded(each["label"])) if text else each
+
+        encoded = encode(frame)
+        dense = quiet(lock.fit, frame, first_treat="g")
+        fitted = quiet(lock.fit, encoded, first_treat="g")
+        assert fitted.status == dense.status == "match"
+        assert fitted.results.att == dense.results.att
+        assert fitted.results.se == dense.results.se
+        result = lock.reconcile(
+            lock.to_estimator(),
+            outcome="y",
+            unit="unit",
+            time="period",
+            first_treat="g",
+            data=encode(window(frame)),
+        )
+        assert _check(result, "data_sha256")["status"] == "match"
+
+    def test_covariate_adjusted_fit(self):
+        """With ``x`` a covariate of the candidate, an encoded ``x`` gives the
+        diagnosis, the lock and the fit of the dense one."""
+        panel = dates_panel()
+        panel["x"] = np.random.default_rng(3).normal(size=len(panel))
+        encoded_panel = panel.assign(x=_run_end_encoded(panel["x"]))
+        kwargs = {"estimator_kwargs": {"covariates": ["x"]}}
+        dense_diagnosis = quiet(run_dates, panel, [CallawaySantAnna()], **kwargs)
+        encoded_diagnosis = quiet(run_dates, encoded_panel, [CallawaySantAnna()], **kwargs)
+        assert encoded_diagnosis.data_sha256 == dense_diagnosis.data_sha256
+        # Same rates, verdicts and ranges in every table.
+        assert encoded_diagnosis.summary() == dense_diagnosis.summary()
+        lock = quiet(dense_diagnosis.lock, data=encoded_panel, progress=False)
+        frame = declared_frame(panel).merge(panel[["unit", "period", "x"]], how="left")
+        # x varies across units in every later period, the baseline included.
+        later = frame["x"].isna()
+        frame.loc[later, "x"] = np.random.default_rng(8).normal(size=int(later.sum()))
+        dense = quiet(lock.fit, frame, first_treat="g")
+        unadjusted = quiet(
+            CallawaySantAnna().fit,
+            window(frame),
+            outcome="y",
+            unit="unit",
+            time="period",
+            first_treat="g",
+        )
+        assert dense.results.att != unadjusted.att  # the covariate is used
+        fitted = quiet(lock.fit, frame.assign(x=_run_end_encoded(frame["x"])), first_treat="g")
+        assert fitted.status == dense.status == "match"
+        assert fitted.results.att == dense.results.att
+        assert fitted.results.se == dense.results.se
+
+    def test_encoded_role_columns_reconcile_as_dense(self, two_group, declared_did_lock):
+        """The columns reconcile reads besides the fingerprint (unit, treatment,
+        post) are decoded too, so their storage changes no status."""
+
+        def reconcile(lock, data):
+            return statuses(
+                lock.reconcile(
+                    lock.to_estimator(),
+                    outcome="y",
+                    unit="unit",
+                    time="period",
+                    treatment="treated",
+                    post="post",
+                    data=data,
+                )
+            )
+
+        frame, lock = two_group
+        panel, declared_lock = declared_did_lock
+        cases = ((lock, frame), (declared_lock, window(declared_frame(panel))))
+        for each_lock, each_frame in cases:
+            dense = reconcile(each_lock, each_frame)
+            for column in ("unit", "treated", "post"):
+                encoded = each_frame.assign(**{column: _run_end_encoded(each_frame[column])})
+                assert reconcile(each_lock, encoded) == dense, column
+
+    def test_role_named_through_an_equal_label(self, declared_did_lock):
+        """A role pandas selects through an equal label (column 2 for 2.0) is
+        decoded too."""
+        panel, lock = declared_did_lock
+        frame = window(declared_frame(panel)).rename(columns={"treated": 2})
+
+        def reconcile(data):
+            return statuses(
+                lock.reconcile(
+                    lock.to_estimator(),
+                    outcome="y",
+                    unit="unit",
+                    time="period",
+                    treatment=2.0,
+                    post="post",
+                    data=data,
+                )
+            )
+
+        encoded = frame.copy()
+        encoded[2] = _run_end_encoded(frame[2])
+        assert reconcile(encoded) == reconcile(frame)
+
+    def test_unread_fingerprint_column_stays_encoded(self, declared_covariate_lock, monkeypatch):
+        """With no diagnosed period in the analysis the fingerprint is not
+        taken, so its columns are not decoded."""
+        import diff_diff.design as design
+
+        panel, lock = declared_covariate_lock
+        frame = declared_frame(panel).merge(panel[["unit", "period", "x"]], how="left")
+        frame = frame[frame["period"] > 40].assign(x=0.5)
+        frame = frame.assign(x=_run_end_encoded(frame["x"]))
+        seen = []
+        original = design._run_end_decoded
+        monkeypatch.setattr(
+            design, "_run_end_decoded", lambda column: seen.append(column.name) or original(column)
+        )
+        result = lock.reconcile(
+            lock.to_estimator(),
+            outcome="y",
+            unit="unit",
+            time="period",
+            first_treat="g",
+            data=frame,
+        )
+        assert _check(result, "data_sha256")["status"] == "not_checked"
+        assert "x" not in seen
+
+    def test_encoded_text_calendar_with_no_diagnosed_period(self, declared_did_lock):
+        panel, lock = declared_did_lock
+        frame = window(declared_frame(panel))
+        frame = frame.assign(period=frame["period"].map(lambda p: f"week {p:02d}"))
+
+        def data_row(data):
+            result = lock.reconcile(
+                lock.to_estimator(),
+                outcome="y",
+                unit="unit",
+                time="period",
+                treatment="treated",
+                post="post",
+                data=data,
+            )
+            return _check(result, "data_sha256")["status"]
+
+        assert data_row(frame) == "not_checked"
+        assert data_row(frame.assign(period=_run_end_encoded(frame["period"]))) == "not_checked"
+
+    def test_random_assignment_reconcile(self):
+        panel = make_panel()
+        panel["x"] = np.random.default_rng(4).normal(size=len(panel))
+        lock = run(panel, [DifferenceInDifferences()]).lock(progress=False)
+        assert "x" in lock.data_columns
+        # A later period outside the diagnosed panel, so rows are taken.
+        later = panel[panel["period"] == 8].assign(period=9)
+        frame = pd.concat([panel, later], ignore_index=True)
+        encoded = frame.assign(x=_run_end_encoded(frame["x"]))
+        result = lock.reconcile(
+            lock.to_estimator(), outcome="y", unit="unit", time="period", data=encoded
+        )
+        assert statuses(result)["data_sha256"] == "match"
+
+    def test_values_are_not_converted(self):
+        from diff_diff.design import _selectable_columns
+
+        frame = pd.DataFrame({"y": [1.0, 2.0, 3.0], "x": [5, 5, 7], "s": ["a", "a", "b"]})
+        encoded = frame.assign(x=_run_end_encoded(frame["x"]), s=_run_end_encoded(frame["s"]))
+        read = _selectable_columns(encoded, "y")
+        assert read["x"].tolist() == [5, 5, 7] and read["s"].tolist() == ["a", "a", "b"]
+        assert str(read["x"].dtype) == "int64[pyarrow]"
+        assert str(read["s"].dtype) in ("string[pyarrow]", "large_string[pyarrow]")
+        assert read.iloc[[2, 0]]["x"].tolist() == [7, 5]
+
+
 class TestBoundWordingAndRerunWarning:
     def test_a_check_can_fail_below_its_bound(self):
         """80 scored and 20 lost: the loss rule fails the check at a rate of 0."""
