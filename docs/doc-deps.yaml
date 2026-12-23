@@ -1467,6 +1467,12 @@ sources:
         type: user_guide
       - path: diff_diff/guides/llms-full.txt
         type: user_guide
+      - path: diff_diff/guides/llms-practitioner.txt
+        type: user_guide
+        section: "Instructions for AI Agents; Step 8"
+      - path: docs/tutorials/36_project_ledger.ipynb
+        type: tutorial
+        note: "drift-locked at tests/test_t36_project_ledger_drift.py"
 
   diff_diff/_ledger_files.py:
     drift_risk: medium
@@ -1474,6 +1480,21 @@ sources:
       - path: docs/api/fit_ledger.rst
         type: api_reference
         note: "Project ledger: setting, lookup of the project, environment variables, file contents, limits"
+      - path: diff_diff/guides/llms-full.txt
+        type: user_guide
+        section: "FitLedger"
+      - path: docs/tutorials/36_project_ledger.ipynb
+        type: tutorial
+        note: "drift-locked at tests/test_t36_project_ledger_drift.py"
+
+  diff_diff/__main__.py:
+    drift_risk: low
+    docs:
+      - path: docs/api/fit_ledger.rst
+        type: api_reference
+        note: "Project ledger: From a terminal"
+      - path: diff_diff/guides/llms.txt
+        type: user_guide
       - path: diff_diff/guides/llms-full.txt
         type: user_guide
         section: "FitLedger"

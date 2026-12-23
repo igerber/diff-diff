@@ -1,5 +1,5 @@
 .. meta::
-   :description: Hands-on diff-diff tutorials — 35 Jupyter notebooks covering basic 2x2 DiD, staggered adoption, synthetic DiD, power analysis, and business applications.
+   :description: Hands-on diff-diff tutorials — 37 Jupyter notebooks covering basic 2x2 DiD, staggered adoption, synthetic DiD, power analysis, and business applications.
    :keywords: DiD tutorial, difference-in-differences examples, causal inference notebooks
 
 Tutorials
@@ -337,6 +337,13 @@ Assess identifying assumptions and size your study before committing to it.
       Check candidate estimators on your own untreated history, lock the
       chosen one, and report how the analysis compares with the lock.
 
+   .. grid-item-card:: Project Ledger
+      :link: 36_project_ledger
+      :link-type: doc
+
+      Record every fit of every script and agent in a project, read them
+      back as one ledger, and see what an edited record shows.
+
 .. toctree::
    :maxdepth: 1
    :caption: Study Design
@@ -348,3 +355,4 @@ Assess identifying assumptions and size your study before committing to it.
    Pre-Trends Power <07_pretrends_power>
    Staggered vs Collapsed Power <24_staggered_vs_collapsed_power>
    Design Diagnosis and Lock <34_design_diagnosis>
+   Project Ledger <36_project_ledger>

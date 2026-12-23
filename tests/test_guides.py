@@ -39,6 +39,18 @@ def test_content_stability_practitioner_workflow():
     assert "8-step" in get_llm_guide("practitioner").lower()
 
 
+def test_practitioner_guide_names_the_ledger_for_agents_and_the_report():
+    """Agents read that recording is the user's decision and that each agent gets
+    a label; Step 8 asks for every specification the ledger lists."""
+    guide = get_llm_guide("practitioner")
+    agents = guide[guide.index("## Instructions for AI Agents") : guide.index("## Step 1")]
+    for needle in ("project ledger", "user's decision", "DIFF_DIFF_LEDGER_LABEL", "FitLedger()"):
+        assert needle in agents, f"agent instructions lost {needle!r}"
+    step8 = guide[guide.index("## Step 8") : guide.index("## Common Pitfalls")]
+    for needle in ("every specification", "FitLedger.from_project()", '"params"', "ledger show"):
+        assert needle in step8, f"Step 8 lost {needle!r}"
+
+
 def test_practitioner_step8_mmm_handoff_route_qualified():
     """The Step-8 MMM hand-off must stay ROUTE-QUALIFIED: both exporters named,
     the total-container route AND the scaled simple/group route both present
