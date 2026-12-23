@@ -3793,6 +3793,8 @@ class TestIC03Survey:
                     y = (x / level + (g == 2)) * (t == 2)
                     rows += [dict(time=t, first_treat=g, x1=x, outcome=y)] * n
         df = pd.DataFrame(rows, dtype=float)
+        # Noise gives a nonzero SE to compare; the scores do not depend on it.
+        df["outcome"] += np.random.default_rng(0).normal(size=len(df))
         df["psu"] = np.arange(len(df)) % 10
         fits, texts = [], []
         for frame in (df, pd.concat([df, df.assign(outcome=np.nan)], ignore_index=True)):
