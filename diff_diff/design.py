@@ -67,6 +67,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 import numpy as np
 import pandas as pd
 
+from diff_diff import _input_boundary
 from diff_diff._input_boundary import _decode_encoded_arrow, _outcome_to_float64
 from diff_diff.power import (
     SimulationMDEResults,
@@ -236,7 +237,10 @@ class DesignDiagnosisResults(Diagnostic):
     estimators : dict
         Label -> an unfitted copy of the estimator as configured.
     size_controlled : dict
-        Label -> whether the estimator passed the size check at effect 0. When
+        Label -> whether the estimator passed the size check at effect 0: at
+        most 10% of the replicates lost, and a no-effect rejection rate of at
+        most ``1.5 * alpha``, or ``alpha`` plus 1.96 Monte Carlo standard
+        errors where that is higher (with few replicates scored). When
         ``treated_units`` was given, whether it passed both the placebo-date
         check and the random-units check (``summary()`` shows each).
     n_nan_inference : dict
@@ -360,6 +364,15 @@ class DesignDiagnosisResults(Diagnostic):
     _size_checks: Dict[str, Dict[str, bool]] = field(
         default_factory=dict, repr=False, compare=False
     )
+    # Per label, the limit each size check used (``_size_bound`` when the
+    # diagnosis ran): {"no_effect": float} under random assignment, {"dates":
+    # float, "units": float} with declared treated units; NaN when nothing was
+    # scored. Empty on a diagnosis pickled by an earlier version, whose
+    # verdicts were made under the rule of that version: the limits are then
+    # not shown rather than recomputed under today's rule.
+    _size_bounds: Dict[str, Dict[str, float]] = field(
+        default_factory=dict, repr=False, compare=False
+    )
     # Declared treated units only. Per label with a reported MDE, the same
     # value read from the more recent half of the scored placebo dates.
     _recent_mde: Dict[str, float] = field(default_factory=dict, repr=False, compare=False)
@@ -381,6 +394,7 @@ class DesignDiagnosisResults(Diagnostic):
         self.__dict__.setdefault("_n_effective", {})
         self.__dict__.setdefault("_units_cells", {})
         self.__dict__.setdefault("_size_checks", {})
+        self.__dict__.setdefault("_size_bounds", {})
         self.__dict__.setdefault("_recent_mde", {})
         self.__dict__.setdefault("_period_sha256", [])
 
@@ -491,6 +505,7 @@ class DesignDiagnosisResults(Diagnostic):
                     self._n_effective.get(label, float("nan")),
                     checks,
                     self.alpha,
+                    bounds=self._size_bounds.get(label, {}),
                 ),
                 f"size_checks[{label!r}]",
                 "none",
@@ -559,6 +574,18 @@ class DesignDiagnosisResults(Diagnostic):
                 f"{_fmt_rate(null.coverage):>10}"
                 f"{('yes' if self.size_controlled[label] else 'NO'):>9}{mde_text:>10}"
             )
+        if not dates:
+            lines.extend(["", "No-effect rate with its 95% range (independent draws):"])
+            for label, cells in self.power_results.items():
+                null = cells[0]
+                lines.append(
+                    _range_line(
+                        label,
+                        float(null.rejection_rate),
+                        int(null.n_simulations),
+                        self._size_bounds.get(label, {}).get("no_effect", float("nan")),
+                    )
+                )
         if len(self.effect_sizes) > 1:
             lines.extend(["", "-" * width, "Injected effects".center(width), "-" * width])
             lines.append(
@@ -582,10 +609,18 @@ class DesignDiagnosisResults(Diagnostic):
                 "Estimators are listed in input order and are not ranked. 'Size OK' is",
                 "a check on the no-effect runs only; power for an estimator that fails",
                 "it is not meaningful.",
-                *(_DATES_SCOPE_LINES if dates else _SCOPE_LINES),
-                "=" * width,
+                *_size_rule_lines(self.alpha, dates, width),
             ]
         )
+        if self.size_controlled and not self._size_bounds:
+            lines.extend(
+                textwrap.wrap(
+                    "Size verdicts were made by an earlier diff-diff version; their "
+                    "limits are not shown.",
+                    width,
+                )
+            )
+        lines.extend([*(_DATES_SCOPE_LINES if dates else _SCOPE_LINES), "=" * width])
         return "\n".join(lines)
 
     def print_summary(self) -> None:
@@ -700,13 +735,33 @@ def _fmt_passed(checks: Optional[Dict[str, bool]], key: str) -> str:
     return "yes" if checks[key] else "NO"
 
 
+def _against(bound: float) -> str:
+    """ " against a bound of X%" in a cause, or nothing when the bound is unknown."""
+    return f" against a bound of {bound:.1%}" if np.isfinite(bound) else ""
+
+
+_UNSTORED_CAUSE = (
+    "its rate was {rate}; the diagnosis was made by an earlier diff-diff "
+    "version, which did not store the limit, so the cause is not shown."
+)
+
+
 def _units_check_cause(
-    n_treated: int, rate: float, scored: int, lost: int, alpha: float
+    n_treated: int,
+    rate: float,
+    scored: int,
+    lost: int,
+    alpha: float,
+    bound: Optional[float] = None,
 ) -> Tuple[str, bool]:
     """Why the random-units check of declared treated units failed.
 
     Returns the explanation and whether the cause is a rejection rate above
-    the bound (rather than lost or too few draws).
+    the bound (rather than lost or too few draws). ``bound`` is the limit the
+    verdict was made with; None computes it now. NaN (a diagnosis from an
+    earlier version, which did not store it) leaves the cause out: with the
+    losses within the tolerance, the rate and the limit decide between too
+    many rejections and a limit at its ceiling, and the limit is unknown.
     """
     if scored <= 0:
         return "none of its random-units draws could be fitted.", False
@@ -716,7 +771,10 @@ def _units_check_cause(
             f"({lost} of {scored + lost}).",
             False,
         )
-    bound = _size_bound(alpha, scored)
+    if bound is None:
+        bound = _size_bound(alpha, scored)
+    if np.isnan(bound):
+        return _UNSTORED_CAUSE.format(rate=_fmt_rate(rate)), False
     if bound >= _UNITS_BOUND_FACTOR * alpha:
         return (
             f"too few random-units draws were scored ({scored}) for the check to "
@@ -725,8 +783,7 @@ def _units_check_cause(
         )
     return (
         f"it rejects too often when {n_treated} units are treated at "
-        f"random ({_fmt_rate(rate)} against a bound of "
-        f"{bound:.1%}). Standard errors that are too small for this number "
+        f"random ({_fmt_rate(rate)}{_against(bound)}). Standard errors that are too small for this number "
         f"of treated units are the usual cause; consider inference built for "
         f"few treated units, for example "
         f"CallawaySantAnna(vcov_type='jackknife'), and diagnose it the same "
@@ -736,12 +793,17 @@ def _units_check_cause(
 
 
 def _dates_check_cause(
-    rate: float, scored: int, lost: int, effective: float, alpha: float
+    rate: float,
+    scored: int,
+    lost: int,
+    effective: float,
+    alpha: float,
+    bound: Optional[float] = None,
 ) -> Tuple[str, bool]:
     """Why the placebo-date check of declared treated units failed.
 
     Returns the explanation and whether the cause is a rejection rate above
-    the bound.
+    the bound. ``bound`` is as in ``_units_check_cause``.
     """
     if scored <= 0:
         return "none of its placebo dates could be fitted.", False
@@ -751,7 +813,10 @@ def _dates_check_cause(
             f"({lost} of {scored + lost}).",
             False,
         )
-    bound = _size_bound(alpha, effective)
+    if bound is None:
+        bound = _size_bound(alpha, effective)
+    if np.isnan(bound):
+        return _UNSTORED_CAUSE.format(rate=_fmt_rate(rate)), False
     if bound >= _MAX_DATES_BOUND:
         return (
             f"the history holds too few effective placebo dates ({effective:.4g}) "
@@ -760,7 +825,7 @@ def _dates_check_cause(
         )
     return (
         f"the declared units reject too often at the placebo dates "
-        f"({_fmt_rate(rate)} against a bound of {bound:.1%}). Either they trended "
+        f"({_fmt_rate(rate)}{_against(bound)}). Either they trended "
         f"differently from the other units before treatment, or the standard "
         f"errors are too small for this set.",
         True,
@@ -805,40 +870,113 @@ def _size_withheld_message(surface: Any, what: str) -> Optional[str]:
     return message
 
 
+def _check_bounds(alpha: float, n_effective: float, n_scored: int) -> Dict[str, float]:
+    """The limits of the two checks of declared treated units (NaN if unscored)."""
+    nan = float("nan")
+    return {
+        "dates": _size_bound(alpha, n_effective) if n_effective > 0 else nan,
+        "units": _size_bound(alpha, n_scored) if n_scored > 0 else nan,
+    }
+
+
+def _rate_range(rate: float, n: int) -> Optional[Tuple[float, float]]:
+    """The 95% Wilson score interval of a rate over ``n`` independent draws.
+
+    None when nothing was scored or the rate is NaN. Printed next to the
+    no-effect rates of independent draws only (random assignment, and the
+    random-units check of declared treated units): the placebo dates are
+    enumerated and dependent, so no interval of this kind applies to them.
+    """
+    if n <= 0 or not np.isfinite(rate):
+        return None
+    z = 1.96
+    denominator = 1.0 + z**2 / n
+    centre = (rate + z**2 / (2 * n)) / denominator
+    half = z * math.sqrt(rate * (1.0 - rate) / n + z**2 / (4 * n**2)) / denominator
+    return max(0.0, centre - half), min(1.0, centre + half)
+
+
+def _fmt_range(rate: float, n: int) -> str:
+    """``_rate_range`` as "lo-hi%" with one decimal, or "-"."""
+    bounds = _rate_range(rate, n)
+    if bounds is None:
+        return "-"
+    return f"{100 * bounds[0]:.1f}-{100 * bounds[1]:.1f}%"
+
+
+def _stored_rate(value: Any) -> float:
+    """A rate read from a lock record: None (not scored) becomes NaN."""
+    return float("nan") if value is None else float(value)
+
+
+def _range_line(
+    label: str, rate: float, n: int, bound: Optional[float], ceiling: float = np.inf
+) -> str:
+    """One line of the 95% ranges printed under a table of the summary."""
+    if _rate_range(rate, n) is None:
+        return f"  {label[:25]:<26}-"
+    limit = "-" if bound is None else _fmt_bound(bound, ceiling)
+    return (
+        f"  {label[:25]:<26}{_fmt_rate(rate)} (95% range {_fmt_range(rate, n)}), " f"limit {limit}"
+    )
+
+
 def _size_check_record(
     null_cell: Any,
     units_cell: Any,
     n_effective: float,
     checks: Mapping[str, bool],
     alpha: float,
+    bounds: Optional[Mapping[str, float]] = None,
 ) -> Dict[str, Dict[str, Any]]:
     """The two checks behind ``size_controlled`` of one estimator, as data.
 
     ``null_cell`` is the no-effect cell of the placebo dates, ``units_cell``
     that of the random-units check and ``checks`` their verdicts
-    (``{"dates": bool, "units": bool}``). A bound is NaN when nothing was
-    scored. The summary, ``to_dict()`` and the design lock read this record.
+    (``{"dates": bool, "units": bool}``). ``bounds`` holds the limits the
+    verdicts were made with (``_size_bounds`` of the diagnosis; a missing one
+    is NaN); None computes them now, for checks that were just run. A bound
+    is NaN when nothing was scored. ``to_dict()`` and the design lock read
+    this record.
     """
     nan = float("nan")
     scored = int(units_cell.n_simulations)
     effective = float(n_effective)
+    if bounds is None:
+        bounds = _check_bounds(alpha, effective, scored)
     return {
         "placebo_dates": {
             "rejection_rate": float(null_cell.rejection_rate),
             "n_scored": int(null_cell.n_simulations),
             "n_lost": int(null_cell.n_simulation_failures),
             "n_effective": effective,
-            "bound": _size_bound(alpha, effective) if effective > 0 else nan,
+            "bound": float(bounds.get("dates", nan)),
             "passed": bool(checks["dates"]),
         },
         "random_units": {
             "rejection_rate": float(units_cell.rejection_rate),
             "n_scored": scored,
             "n_lost": int(units_cell.n_simulation_failures),
-            "bound": _size_bound(alpha, scored) if scored > 0 else nan,
+            "bound": float(bounds.get("units", nan)),
             "passed": bool(checks["units"]),
         },
     }
+
+
+def _size_rule_lines(alpha: float, dates: bool, width: int) -> List[str]:
+    """The rule behind 'Size OK', stated with the diagnosis's own ``alpha``."""
+    text = (
+        f"'Size OK': the no-effect rate is at most {1.5 * alpha:.1%} (1.5 x alpha), "
+        f"or alpha plus 1.96 Monte Carlo standard errors where that is higher "
+        f"(with few scored runs), and at most 10% of runs were lost."
+    )
+    if dates:
+        text += (
+            " With declared treated units both checks behind it (listed above) must "
+            "pass, each under that rule and its ceiling (shown as 'any' in the "
+            "Bound column)."
+        )
+    return textwrap.wrap(text, width, break_on_hyphens=False)
 
 
 # Printed under the size checks: ``bound`` is not the only way a check fails.
@@ -866,7 +1004,7 @@ def _size_check_lines(diagnosis: "DesignDiagnosisResults", width: int) -> List[s
     for label, cells in diagnosis.power_results.items():
         null = cells[0]
         effective = diagnosis._n_effective.get(label, nan)
-        bound = _size_bound(alpha, effective) if effective > 0 else nan
+        bound = diagnosis._size_bounds.get(label, {}).get("dates", nan)
         lines.append(
             f"{label[:25]:<26}{_fmt_rate(null.rejection_rate):>8}{null.n_simulations:>7}"
             f"{_fmt_num(effective):>11}{_fmt_bound(bound, _MAX_DATES_BOUND):>13}"
@@ -882,6 +1020,7 @@ def _size_check_lines(diagnosis: "DesignDiagnosisResults", width: int) -> List[s
                     int(null.n_simulation_failures),
                     effective,
                     alpha,
+                    bound=bound,
                 )[0]
             )
     for text in dates_causes:
@@ -896,6 +1035,7 @@ def _size_check_lines(diagnosis: "DesignDiagnosisResults", width: int) -> List[s
         ]
     )
     causes: List[str] = []
+    ranges: List[str] = []
     for label in diagnosis.power_results:
         cell = diagnosis._units_cells.get(label)
         checks = diagnosis._size_checks.get(label)
@@ -904,17 +1044,20 @@ def _size_check_lines(diagnosis: "DesignDiagnosisResults", width: int) -> List[s
             continue
         scored = int(cell.n_simulations)
         lost = int(cell.n_simulation_failures)
-        bound = _size_bound(alpha, scored) if scored > 0 else nan
+        bound = diagnosis._size_bounds.get(label, {}).get("units", nan)
         lines.append(
             f"{label[:25]:<26}{_fmt_rate(cell.rejection_rate):>8}{scored:>8}{lost:>7}"
             f"{_fmt_bound(bound, ceiling):>13}{_fmt_passed(checks, 'units'):>8}"
         )
+        ranges.append(_range_line(label, float(cell.rejection_rate), scored, bound, ceiling))
         if checks is None or checks.get("units", True):
             continue
         cause, _ = _units_check_cause(
-            diagnosis.n_treated, float(cell.rejection_rate), scored, lost, alpha
+            diagnosis.n_treated, float(cell.rejection_rate), scored, lost, alpha, bound=bound
         )
         causes.append(f"{label} fails the random-units check: {cause}")
+    if ranges:
+        lines.extend(["", "Random-units rate with its 95% range (independent draws):", *ranges])
     for text in causes:
         lines.append("")
         lines.extend(textwrap.wrap(text, width, break_on_hyphens=False))
@@ -1498,10 +1641,11 @@ def _pretest_size_ok(counted: float, expected: float, n_draws: int) -> bool:
     """Whether the counted no-violation rejection rate agrees with the expected one.
 
     True when the two differ by at most 1.96 Monte Carlo standard errors of a
-    rate estimated from ``n_draws`` replicates at the expected rate (the form
-    of ``_size_controlled``, applied in both directions: a pre-test that
-    rejects less often than the formula assumes makes the planned power too
-    high, one that rejects more often makes it meaningless).
+    rate estimated from ``n_draws`` replicates at the expected rate, in both
+    directions: a pre-test that rejects less often than the formula assumes
+    makes the planned power too high, one that rejects more often makes it
+    meaningless. Unlike ``_size_bound`` there is no floor: the check compares
+    the counted rate with a computed one, not with a nominal level.
     """
     if n_draws <= 0 or not np.isfinite(counted) or not np.isfinite(expected):
         return False
@@ -1576,8 +1720,16 @@ def _event_study_lines(diagnosis: "DesignDiagnosisResults", width: int) -> List[
 
 
 def _size_bound(alpha: float, n: float) -> float:
-    """``alpha`` plus 1.96 standard errors of a rate of ``alpha`` over ``n`` draws."""
-    return float(alpha + 1.96 * np.sqrt(alpha * (1.0 - alpha) / n))
+    """The largest no-effect rejection rate that passes the size check.
+
+    ``1.5 * alpha``, or ``alpha`` plus 1.96 standard errors of a rate of
+    ``alpha`` over ``n`` draws where that is higher. The second term shrinks
+    toward ``alpha`` as ``n`` grows, so on its own it would fail a candidate
+    whose true size is a little above ``alpha`` more often the more draws were
+    run. The floor of ``1.5 * alpha`` stops that: at ``alpha = 0.05`` it binds
+    from 292 draws up, and below that the Monte Carlo term is the larger.
+    """
+    return float(max(1.5 * alpha, alpha + 1.96 * np.sqrt(alpha * (1.0 - alpha) / n)))
 
 
 def _size_controlled(
@@ -1593,7 +1745,8 @@ def _size_controlled(
     False when nothing was scored, or when more than 10% of the replicates
     were lost (an estimator that fails on hard draws would otherwise look
     better than it is). Otherwise true exactly when the rejection rate is at
-    most ``alpha`` plus 1.96 Monte Carlo standard errors at ``alpha``.
+    most ``_size_bound``: ``1.5 * alpha``, or ``alpha`` plus 1.96 Monte Carlo
+    standard errors at ``alpha`` where that is higher.
 
     ``n_effective`` replaces the scored count in that bound when the scored
     replicates are dependent (placebo dates of declared treated units); the
@@ -2041,16 +2194,22 @@ def _untreated_rows(
     unit: str,
     time: str,
     first_treat: Optional[str],
+    owner: str = "diagnose_design",
 ) -> Tuple[pd.DataFrame, int]:
     """Drop every row from the earliest real adoption on.
 
     Reads the ``unit``, ``time`` and ``first_treat`` columns to choose the
     rows; a run-end-encoded outcome is decoded first so its rows can be taken
-    (its values are checked later, on the rows kept).
+    (its values are checked later, on the rows kept). The time and cohort
+    columns pass the input contract's label clauses (IC-10 to IC-13, IC-15,
+    IC-19; ``_input_boundary.check_inputs``) and are read as converted from
+    then on: an ``object`` column of whole numbers becomes ``int64``. IC-14
+    (unevenly spaced periods) is left to each candidate's own fit, which
+    warns about it.
     """
     if not isinstance(data, pd.DataFrame):
         raise TypeError("data must be a pandas DataFrame.")
-    data = _selectable_columns(data, outcome, owner="diagnose_design")
+    data = _selectable_columns(data, outcome, owner=owner)
     needed = [outcome, unit, time] + ([first_treat] if first_treat is not None else [])
     missing = [col for col in needed if col not in data.columns]
     if missing:
@@ -2058,33 +2217,28 @@ def _untreated_rows(
     present = [col for col in _PLACEBO_COLUMNS if col in data.columns]
     if present:
         raise ValueError(
-            f"data already has column(s) {present}; diagnose_design reserves the "
+            f"data already has column(s) {present}; {owner} reserves the "
             f"'_placebo_' prefix. Rename them."
         )
-    if not pd.api.types.is_numeric_dtype(data[time]) or pd.api.types.is_bool_dtype(data[time]):
-        raise ValueError(
-            f"'{time}' must be numeric: the staggered estimators need numeric "
-            f"periods. Convert dates to an integer period index first."
-        )
-    if data[time].isna().any() or data[unit].isna().any():
-        raise ValueError(f"'{unit}' and '{time}' must not contain missing values.")
-    if np.isinf(data[time].to_numpy(dtype=float)).any():
-        raise ValueError(f"'{time}' must not contain infinite values (input contract IC-19).")
+    labels = [time] + ([first_treat] if first_treat is not None else [])
+    for column in labels:
+        # The shared check skips a repeated column name, so refuse it here.
+        problem = _column_problem(data, column)
+        if problem is not None:
+            raise ValueError(f"{owner}: {problem}.")
+    data = _input_boundary.check_inputs(
+        data, owner=owner, labels=tuple(labels), label_exempt=("IC-14",)
+    )
+    if data[unit].isna().any():
+        raise ValueError(f"'{unit}' must not contain missing values.")
     data = _with_exact_keys(data, unit, time)
 
     n_dropped = 0
     panel = data
     if first_treat is not None:
-        if not pd.api.types.is_numeric_dtype(data[first_treat]):
-            raise ValueError(f"'{first_treat}' must be numeric (0 or inf = never treated).")
         if (data.groupby(unit, observed=True)[first_treat].nunique(dropna=False) > 1).any():
             raise ValueError(f"'{first_treat}' must be constant within each unit.")
-        # na_value: a nullable column (Int64 / Float64) holding pd.NA reaches
-        # the IC-15 check as NaN, which it refuses.
-        values = data[first_treat].to_numpy(dtype=float, na_value=np.nan)
-        problem = _first_treat_code_problem(data, unit, time, first_treat)
-        if problem is not None:
-            raise ValueError(problem)
+        values = data[first_treat].to_numpy(dtype=float)
         adopted = np.isfinite(values) & (values > 0)
         if adopted.any():
             first_period = data[time].min()
@@ -2860,6 +3014,22 @@ def _min_units_draws(alpha: float) -> int:
     return need
 
 
+def _declared_alpha_problem(alpha: float) -> Optional[str]:
+    """Why ``alpha`` is too large for declared treated units, or None.
+
+    The placebo-date check fails whenever its bound reaches
+    ``_MAX_DATES_BOUND``, and the bound is never below ``1.5 * alpha``
+    (``_size_bound``). From ``alpha = 1/3`` every placebo-date check would
+    fail, whatever the history, so such an alpha is refused.
+    """
+    if _size_bound(alpha, np.inf) >= _MAX_DATES_BOUND:
+        return (
+            "the size check of the placebo dates fails every rate once its bound "
+            f"(at least 1.5 x alpha) reaches {_MAX_DATES_BOUND:g}"
+        )
+    return None
+
+
 def _check_dates_arguments(
     n_pre: Any, resample_units: Any, alpha: float, n_simulations: int
 ) -> None:
@@ -2875,11 +3045,9 @@ def _check_dates_arguments(
             "units and their controls are used as observed. Leave resample_units "
             "unset."
         )
-    if alpha >= _MAX_DATES_BOUND:
-        raise ValueError(
-            f"alpha must be below {_MAX_DATES_BOUND:g} with treated_units, got {alpha}: "
-            f"the size check there fails any rejection rate of {_MAX_DATES_BOUND:g} or more."
-        )
+    problem = _declared_alpha_problem(alpha)
+    if problem is not None:
+        raise ValueError(f"alpha must be below 1/3 with treated_units, got {alpha}: {problem}.")
     if not _units_draws_suffice(alpha, n_simulations):
         need = _min_units_draws(alpha)
         raise ValueError(
@@ -3517,6 +3685,7 @@ def _diagnose_dates(
     n_effective: Dict[str, float] = {}
     units_cells: Dict[str, Any] = {}
     size_checks: Dict[str, Dict[str, bool]] = {}
+    size_bounds: Dict[str, Dict[str, float]] = {}
     recent_mde: Dict[str, float] = {}
     event_study_results: Dict[str, EventStudyResults] = {}
     event_study_checks: Dict[str, Dict[str, Any]] = {}
@@ -3557,6 +3726,7 @@ def _diagnose_dates(
         n_effective[label] = effective
         units_cells[label] = units_cell
         size_checks[label] = checks
+        size_bounds[label] = _check_bounds(alpha, effective, int(units_cell.n_simulations))
         if np.isfinite(recent):
             recent_mde[label] = recent
         if captured is None:
@@ -3625,6 +3795,7 @@ def _diagnose_dates(
         _n_effective=n_effective,
         _units_cells=units_cells,
         _size_checks=size_checks,
+        _size_bounds=size_bounds,
         _recent_mde=recent_mde,
         event_study_results=event_study_results,
         _event_study_checks=event_study_checks,
@@ -3686,7 +3857,10 @@ def diagnose_design(
     unit : str
         Name of the unit identifier column.
     time : str
-        Name of the calendar period column (numeric).
+        Name of the calendar period column: whole numbers below ``2**53`` in
+        magnitude, with no missing or infinite value (input contract IC-10
+        to IC-13, IC-19; an ``object`` column of whole numbers is read as
+        numbers). A non-numeric column raises ``TypeError``.
     estimators : list or dict
         Estimator instances to compare. A list is labelled by class name; pass
         a dict ``{label: estimator}`` to compare variants of one class.
@@ -3700,7 +3874,10 @@ def diagnose_design(
         from the list. Each needs at least two earlier periods. A period of
         the panel, not a future date: for a campaign that has not started,
         pass the period that begins the last stretch of the panel as long as
-        the campaign (the periods from it onward are the post window).
+        the campaign (the periods from it onward are the post window). Each
+        must be positive, since 0 marks never-treated units (input contract
+        IC-15); with ``treated_units`` the earlier placebo dates may be at or
+        below 0.
     treatment_fraction : float, optional
         Share of units treated; the count is ``int(n_units * treatment_fraction)``.
         Pass exactly one of ``treatment_fraction``, ``n_treated`` and
@@ -3717,16 +3894,20 @@ def diagnose_design(
         that rejects twice as often as it should: at least 81 at
         ``alpha=0.05``, more at a smaller ``alpha``; fewer are refused.
     alpha : float, default=0.05
-        Significance level. Must equal each estimator's own ``alpha``.
+        Significance level. Must equal each estimator's own ``alpha``. With
+        ``treated_units`` it must be below 1/3: the placebo-date check's
+        bound is never below ``1.5 * alpha`` and fails every rate at 0.5.
     power : float, optional
         Target power for a minimum-detectable-effect search, run only for
         estimators that pass the size check. ``None`` skips the search.
     first_treat : str, optional
         Column with each unit's real first treatment period (0 or inf for
         never-treated). When given, the panel is truncated just before the
-        earliest real adoption. A missing, ``-inf`` or negative code raises
-        ``ValueError`` (input contract IC-15): estimators read such codes
-        differently, and the lock fingerprints this column.
+        earliest real adoption. Read through the input contract's label
+        clauses, as the estimators read it: a missing, ``-inf`` or negative
+        code, a fractional code, one at or above ``2**53`` and a ``bool``
+        column are refused (IC-11 to IC-13, IC-15); an ``object`` column of
+        whole numbers is read as numbers.
     resample_units : bool, optional
         Draw units with replacement in every replicate before assigning the
         placebo. With ``False`` the panel is used as observed and the expected
@@ -3848,8 +4029,10 @@ def diagnose_design(
 
     ``summary()`` prints both rejection rates, each check's bound (the rate
     above which it fails; a check also fails when more than 10% of its fits
-    are lost or its bound reaches its ceiling), and which one failed. ``power_se`` and ``power_ci`` are NaN
-    for the placebo-date cells.
+    are lost or its bound reaches its ceiling), and which one failed, with a
+    95% range for the random-units rate (its draws are independent; the
+    placebo dates are not). ``power_se`` and ``power_ci`` are NaN for the
+    placebo-date cells.
 
     The minimum detectable effect is then the larger of the two directions:
     the effect that at least ``power`` of the placebo dates detect whichever
@@ -4091,6 +4274,7 @@ def diagnose_design(
     mde: Dict[str, float] = {}
     event_study_results: Dict[str, EventStudyResults] = {}
     event_study_checks: Dict[str, Dict[str, Any]] = {}
+    size_bounds: Dict[str, Dict[str, float]] = {}
 
     for label, est in resolved.items():
         cells, nan_counts, size_ok, found, value, captured = _run_estimator(
@@ -4112,6 +4296,10 @@ def diagnose_design(
         results[label] = cells
         n_nan_inference[label] = nan_counts
         size_controlled[label] = size_ok
+        scored = int(cells[0].n_simulations)
+        size_bounds[label] = {
+            "no_effect": _size_bound(alpha, scored) if scored > 0 else float("nan")
+        }
         if found is not None:
             mde_results[label] = found
         mde[label] = value
@@ -4158,6 +4346,7 @@ def diagnose_design(
         mde=mde,
         event_study_results=event_study_results,
         _event_study_checks=event_study_checks,
+        _size_bounds=size_bounds,
         **shared,
     )
 
@@ -4269,7 +4458,9 @@ def _lock(
         )
 
     if data is not None:
-        untreated, _ = _untreated_rows(data, outcome, unit, time, diagnosis.first_treat)
+        untreated, _ = _untreated_rows(
+            data, outcome, unit, time, diagnosis.first_treat, owner="DesignDiagnosisResults.lock"
+        )
         untreated = _select_columns(untreated, diagnosis.data_columns)
         found_periods = np.unique(_period_values(untreated[time])).tolist()
         if found_periods != time_periods:
@@ -4816,6 +5007,24 @@ class DesignLock(Diagnostic):
             compared[0].get(name) == self.rerun_results[0].get(name) for name in _CELL_FIELDS
         )
 
+    def _no_effect_range_line(self) -> List[str]:
+        """The reported no-effect rate with its 95% range (random assignment).
+
+        No limit is printed: a lock stores its verdict, not the limit behind
+        it, and one recomputed under today's rule could contradict the
+        verdict of a lock made by an earlier version.
+        """
+        if self._declared:
+            return []
+        rows = self.to_dataframe().to_dict("records")
+        if not rows:
+            return []
+        rate = _stored_rate(rows[0].get("rejection_rate"))
+        scored = int(rows[0].get("n_simulations") or 0)
+        if _rate_range(rate, scored) is None:
+            return [f"{'No-effect rate:':<32} -"]
+        return [f"{'No-effect rate:':<32} {_fmt_rate(rate)} (95% range {_fmt_range(rate, scored)})"]
+
     def _size_check_summary(self) -> List[str]:
         """The two checks of a lock of declared treated units, one line each."""
         if not self.size_checks:
@@ -4833,6 +5042,13 @@ class DesignLock(Diagnostic):
                 f"{_fmt_bound(float('nan') if bound is None else bound, ceiling)}, "
                 f"passed {'yes' if check.get('passed') else 'NO'}"
             )
+            if key == "random_units":
+                # Independent draws: the stored rate and scored count give a
+                # range. The placebo dates are dependent and get none.
+                lines.append(
+                    f"{'Random-units 95% range:':<32} "
+                    f"{_fmt_range(_stored_rate(rate), int(check.get('n_scored') or 0))}"
+                )
         lines.extend(textwrap.wrap(_BOUND_FOOTNOTE, 78, break_on_hyphens=False))
         return lines
 
@@ -4883,6 +5099,7 @@ class DesignLock(Diagnostic):
             f"{'Significance level (alpha):':<32} {self.alpha:.3f}",
             f"{'Reported numbers from:':<32} {source}",
             f"{'Size OK:':<32} {size_text}",
+            *self._no_effect_range_line(),
             f"{'MDE:':<32} {mde_text}",
             *self._size_check_summary(),
             "",
@@ -4957,10 +5174,12 @@ class DesignLock(Diagnostic):
             The analysis data.
         first_treat : str, optional
             Column with each unit's real first treatment period (0 or inf
-            for never-treated; in a numeric column, a missing, ``-inf`` or
-            negative code raises ``ValueError``, input contract IC-15).
-            Required for the estimators that take
-            one, refused for the others.
+            for never-treated). Required for the estimators that take one,
+            refused for the others. The time and ``first_treat`` labels go
+            through the input contract's label clauses before the fit
+            (IC-10 to IC-13, IC-15, IC-19): fractional, missing, infinite
+            or out-of-range labels and a negative cohort code raise, under
+            this method's name.
         treatment : str, optional
             0/1 group column. Required, with ``post``, for
             ``DifferenceInDifferences`` and ``TwoWayFixedEffects``; refused
@@ -5041,9 +5260,26 @@ class DesignLock(Diagnostic):
                         f"column: pass first_treat=, not treatment= or post=."
                     )
                 columns = {"first_treat": first_treat}
-                problem = _first_treat_code_problem(data, self.unit, self.time, first_treat)
-                if problem is not None:
-                    raise ValueError(problem)
+                # The labels the estimator would refuse are refused here, under
+                # the lock's name, and the fit and the reconciliation read the
+                # converted frame (IC-14 is left to the estimator's own fit).
+                data = _input_boundary.check_inputs(
+                    data,
+                    owner="DesignLock.fit",
+                    labels=(self.time, first_treat),
+                    label_exempt=("IC-14",),
+                )
+            aliased = _aliased_column(
+                data,
+                (self.outcome, self.unit, self.time, first_treat, treatment, post)
+                + tuple(self.data_columns),
+            )
+            if aliased is not None:
+                raise ValueError(f"DesignLock.fit: {aliased}.")
+            # A numeric calendar is read as the diagnosis read it (the
+            # treatment/post estimators apply no label clauses), so that
+            # windowing and the reconciliation can take its rows.
+            data = _numeric_calendar(data, (self.time,), "DesignLock.fit")
             keywords = _fit_kwargs(
                 estimator,
                 self.outcome,
@@ -5179,9 +5415,12 @@ class DesignLock(Diagnostic):
             Outcome, unit and calendar-period column names of the analysis.
         first_treat : str, optional
             Column with each unit's real first treatment period (0 or inf
-            for never-treated), for the estimators that take one. A missing,
-            ``-inf`` or negative code makes the timing checks deviate
-            (input contract IC-15).
+            for never-treated), for the estimators that take one. The time
+            and ``first_treat`` labels of ``data`` are read through the
+            input contract's label clauses (IC-10 to IC-13, IC-15, IC-19):
+            fractional, missing, infinite or out-of-range labels and a
+            negative cohort code make the timing checks deviate, with the
+            reason.
         treatment : str, optional
             0/1 group column, for ``DifferenceInDifferences`` and
             ``TwoWayFixedEffects``. Pass ``first_treat`` or ``treatment``,
@@ -5297,7 +5536,7 @@ class DesignLock(Diagnostic):
             checks.append(_check_row("alpha", self.alpha, None, _NOT_CHECKED))
         else:
             checks.append(_compare("alpha", self.alpha, getattr(results, "alpha", _ABSENT)))
-        checks.extend(_design_checks(self, data, unit, time, first_treat, treatment, post))
+        checks.extend(_design_checks(self, data, unit, time, first_treat, treatment, post, outcome))
 
         deviates = any(check["status"] == _DEVIATES for check in checks)
         return DesignReconciliationResults(
@@ -5366,6 +5605,7 @@ def _design_checks(
     first_treat: Optional[str],
     treatment: Optional[str],
     post: Optional[str],
+    outcome: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """The checks that need the analysis data."""
     cohorts = sorted(lock.cohort_periods)
@@ -5390,8 +5630,39 @@ def _design_checks(
         locked["n_pre"] = lock.n_pre
         timing += ("treated_units", "n_pre")
 
+    label_problem: Optional[str] = None
+    aliased = _aliased_column(
+        data,
+        (lock.outcome, lock.unit, lock.time, outcome, unit, time, first_treat, treatment, post)
+        + tuple(lock.data_columns),
+    )
+    if aliased is not None:
+        # The analysis and the check would read different columns: the data
+        # and every timing item deviate, with the reason.
+        for item in ("data_sha256", "n_units", "is_balanced") + timing:
+            problems[item] = f"DesignLock.reconcile: {aliased}"
+        data = None
     if data is not None:
         data = _selectable_columns(data, lock.outcome, strict=False)
+        if first_treat is not None:
+            # The time and cohort labels as the estimator reads them (the
+            # input contract's label clauses, IC-14 left to its fit). Labels
+            # it would refuse make the timing items deviate; the frame it
+            # returns is read from here on (an object column of whole numbers
+            # becomes int64; a float32 calendar is widened to float64).
+            try:
+                data = _input_boundary.check_inputs(
+                    data,
+                    owner="DesignLock.reconcile",
+                    labels=(time, first_treat),
+                    label_exempt=("IC-14",),
+                )
+            except (TypeError, ValueError) as exc:
+                label_problem = str(exc)
+        # The analysis calendar and the lock's own (the fingerprint reads the
+        # latter), read as the diagnosis read them, so that the remaining
+        # checks can take their rows; already converted columns are unchanged.
+        data = _numeric_calendar(data, (time, lock.time), "DesignLock.reconcile")
         # The fingerprint is taken with the lock's own column names: it asks
         # whether the diagnosed panel is still in the data.
         try:
@@ -5407,23 +5678,28 @@ def _design_checks(
                 rows = selected.loc[selected[lock_time].isin(lock.time_periods)]
                 rows = _as_fitted_outcome(rows, lock.outcome)
                 realized["data_sha256"], _ = _data_fingerprint(rows, lock_unit, lock_time)
-        except (KeyError, ValueError, TypeError) as exc:
+        except (KeyError, ValueError, TypeError, NotImplementedError) as exc:
+            # NotImplementedError: storage pandas or Arrow cannot take rows of.
             problems["data_sha256"] = f"unavailable: {exc}"
 
         requested = timing if (first_treat is not None or treatment is not None) else ()
+        if label_problem is not None:
+            for item in requested:
+                problems[item] = label_problem
+            requested = ()
         try:
             _realized_design(
                 _with_exact_keys(data, unit, time),
                 unit,
                 time,
-                first_treat,
+                first_treat if label_problem is None else None,
                 treatment,
                 post,
                 requested,
                 realized,
                 problems,
             )
-        except (KeyError, TypeError, ValueError) as exc:
+        except (KeyError, TypeError, ValueError, NotImplementedError) as exc:
             # reconcile() does not raise because of what the analysis frame
             # looks like: a check that could not be read is a deviation.
             for item in ("n_units", "is_balanced") + requested:
@@ -5439,6 +5715,112 @@ def _design_checks(
         else:
             rows_out.append(_check_row(item, value, unchecked.get(item), _NOT_CHECKED))
     return rows_out
+
+
+def _string_positions(data: pd.DataFrame) -> Dict[str, List[int]]:
+    """Column positions by the string name of their label."""
+    positions: Dict[str, List[int]] = {}
+    for i, label in enumerate(data.columns):
+        positions.setdefault(str(label), []).append(i)
+    return positions
+
+
+def _column_positions(
+    data: pd.DataFrame, wanted: Any, strings: Optional[Dict[str, List[int]]] = None
+) -> List[int]:
+    """The positions of the columns a lookup of ``wanted`` can select.
+
+    Two lookups read a column name: pandas' own (as the estimators and the
+    window take it) and the fingerprint's, by unique string name (a lock
+    records the calendar "1" for a column labelled 1). They can pick
+    different columns when labels alias one another, so both are returned,
+    once each; a lookup that finds no single column adds nothing.
+    """
+    positions: List[int] = []
+    try:
+        found = data.columns.get_loc(wanted)
+    except (KeyError, TypeError, ValueError, pd.errors.InvalidIndexError):
+        found = None
+    if isinstance(found, (int, np.integer)):
+        positions.append(int(found))
+    if strings is None:
+        strings = _string_positions(data)
+    matches = strings.get(str(wanted), [])
+    if len(matches) == 1 and matches[0] not in positions:
+        positions.append(matches[0])
+    return positions
+
+
+def _aliased_column(data: Any, names: Sequence[Any]) -> Optional[str]:
+    """Why a column name of ``names`` is ambiguous in ``data``, or None.
+
+    The estimators take a column through pandas' lookup and the fingerprint
+    through its unique string name. When the two take the same stored name to
+    different columns (a label that compares equal to the name without
+    printing as it, such as a ``str`` enum member, beside one that prints as
+    the name), the fit and the check would read different data, so the frame
+    is not reconciled. Labels that differ in both lookups are different
+    names and are not compared.
+    """
+    if not isinstance(data, pd.DataFrame):
+        return None
+    strings = _string_positions(data)  # once: a wide panel has many names
+    seen = set()
+    for name in names:
+        # The key as given goes to pandas' lookup (a str enum member selects
+        # the column of its value), its string to the fingerprint's. Only
+        # plain strings are checked once; any other key is checked as given.
+        if name is None or (type(name) is str and name in seen):
+            continue
+        if type(name) is str:
+            seen.add(name)
+        positions = _column_positions(data, name, strings)
+        if len(positions) > 1:
+            first, second = (data.columns[i] for i in positions[:2])
+            return (
+                f"the column name {name!r} selects the column labelled "
+                f"{first!r} and, by its string name, the column labelled "
+                f"{second!r}; rename one of them"
+            )
+    return None
+
+
+def _numeric_calendar(data: pd.DataFrame, times: Sequence[Any], owner: str) -> pd.DataFrame:
+    """``data`` with its calendar columns read through the shared label check.
+
+    The diagnosis reads the calendar through that check, so a ``float16``, an
+    encoded Arrow or an ``object`` column of whole numbers reaches the lock as
+    plain numbers. The lock's own steps read each column of ``times`` the
+    same way where the check accepts it. A column it refuses (text, ordered
+    categories, fractional or missing labels) keeps its values, as the
+    treatment/post path accepts such calendars and the refusal is reported
+    elsewhere; only its storage is made selectable: a run-end-encoded column
+    is decoded to its plain Arrow type and a ``float16`` one widened to
+    ``float64``, both without changing a value.
+    """
+    if not isinstance(data, pd.DataFrame):
+        return data
+    positions = dict.fromkeys(i for wanted in times for i in _column_positions(data, wanted))
+    for position in positions:
+        time = data.columns[position]
+        try:
+            data = _input_boundary.check_inputs(
+                data, owner=owner, labels=(time,), label_exempt=("IC-14",)
+            )
+        except (TypeError, ValueError):
+            column = data[time]
+            if _is_run_end_encoded(column.dtype):
+                try:
+                    column = _decode_encoded_arrow(column, owner=owner, name=time)
+                except TypeError:
+                    continue
+            elif column.dtype == np.float16:
+                column = column.astype(np.float64)
+            else:
+                continue
+            data = data.copy()
+            data[time] = column
+    return data
 
 
 def _sorted_codes(codes: Sequence[Any]) -> List[Any]:

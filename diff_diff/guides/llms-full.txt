@@ -2618,6 +2618,9 @@ table = result.to_dataframe()    # one row per estimator and effect size
 null_run = result.power_results["cs"][0]           # SimulationPowerResults at effect 0
 size = null_run.rejection_rate               # should be near alpha
 ok = result.size_controlled["cs"]            # False -> power is not meaningful
+# Size check: at most 10% of replicates lost and a no-effect rejection rate at
+# most max(1.5 * alpha, alpha + 1.96 * sqrt(alpha * (1 - alpha) / R)); the
+# summary prints each such rate with its 95% range.
 mde = result.mde["cs"]                       # NaN unless size is controlled
 
 # Planned pre-trend power, before any outcome exists: keep the placebo event
@@ -2826,7 +2829,10 @@ checking `size_controlled` first. An estimator that over-rejects under no effect
 (for example unclustered standard errors with serially correlated outcomes, or
 asymptotic inference with very few treated units) shows inflated power.
 
-**Refusals:** unbalanced panels, missing outcomes, non-numeric `time`, a
+**Refusals:** unbalanced panels, missing outcomes, time or `first_treat` labels
+the estimators' input check refuses (non-numeric, fractional, missing or
+infinite periods, labels of `2**53` or more; an `object` column of whole
+numbers is accepted), with `treated_units` an `alpha` of 1/3 or more, a
 non-zero `anticipation`, `vcov_type="conley"`, an estimator `alpha` different from `alpha`,
 DifferenceInDifferences / TwoWayFixedEffects under a staggered declaration, and
 the fit keywords `formula`, `survey_design`, `post_periods` and the column-role

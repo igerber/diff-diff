@@ -440,6 +440,15 @@ class TestScoring:
             upper = np.array([1.5] * rejections + [1.0] * (100 - rejections))
             assert bool(np.isfinite(_score(lower, upper)["mde"])) is reported
 
+    def test_many_draws_use_the_floor_of_one_and_a_half_alpha(self):
+        # 500 draws: alpha plus 1.96 standard errors is 6.9%, below the floor
+        # of 7.5%, so 36 rejections (7.2%) are reported and 38 (7.6%) are not.
+        assert 0.05 + 1.96 * np.sqrt(0.05 * 0.95 / 500) < 0.072
+        for rejections, reported in ((36, True), (37, True), (38, False)):
+            lower = np.array([0.5] * rejections + [-1.0] * (500 - rejections))
+            upper = np.array([1.5] * rejections + [1.0] * (500 - rejections))
+            assert bool(np.isfinite(_score(lower, upper)["mde"])) is reported
+
     def test_draws_without_a_finite_interval_are_lost(self):
         lower = np.array([np.nan, -np.inf] + [-1.0] * 98)
         upper = np.array([np.nan, np.inf] + [1.0] * 98)
@@ -866,7 +875,7 @@ class TestSensitivityEvidence:
         meta = sensitivity_evidence["meta"]
         assert (meta["n_diagnosis"], meta["n_direct"]) == (500, 1000)
         assert (meta["n_runs"], meta["n_rows"]) == (18, 72)
-        assert (meta["n_rows_reported"], meta["n_rows_withheld"]) == (60, 12)
+        assert (meta["n_rows_reported"], meta["n_rows_withheld"]) == (61, 11)
         assert all(run["recorded"] for run in sensitivity_evidence["runs"])
         rows = self._rows(sensitivity_evidence)
         assert {row["fresh_no_effect_n"] for row in rows} == {1000}
@@ -876,7 +885,7 @@ class TestSensitivityEvidence:
         "method, positive, units, n_reported, n_rows, in_sample, fresh",
         [
             ("smoothness", False, 40, 0, 9, (0.140, 0.452), (0.119, 0.435)),
-            ("smoothness", False, 200, 6, 9, (0.046, 0.110), (0.047, 0.107)),
+            ("smoothness", False, 200, 7, 9, (0.046, 0.110), (0.047, 0.107)),
             ("smoothness", True, 40, 9, 9, (0.016, 0.042), (0.010, 0.040)),
             ("smoothness", True, 200, 9, 9, (0.000, 0.010), (0.002, 0.009)),
             ("relative_magnitude", None, 40, 18, 18, (0.000, 0.002), (0.000, 0.004)),
@@ -898,7 +907,7 @@ class TestSensitivityEvidence:
         rows = self._rows(sensitivity_evidence, "smoothness", False, 200, reported=True)
         counted = [row["placebo_rejection_rate"] for row in rows]
         fresh = [row["fresh_no_effect_rate"] for row in rows]
-        assert (min(counted), max(counted)) == pytest.approx((0.046, 0.064), abs=5e-4)
+        assert (min(counted), max(counted)) == pytest.approx((0.046, 0.070), abs=5e-4)
         assert (min(fresh), max(fresh)) == pytest.approx((0.047, 0.094), abs=5e-4)
         # The one reported row whose fresh rate crosses the level flag.
         assert sum(row["flag_level"] for row in rows) == 1
@@ -924,7 +933,7 @@ class TestSensitivityEvidence:
 
     def test_seconds_per_row(self, sensitivity_evidence):
         slow = [row["seconds"] for row in self._rows(sensitivity_evidence, "smoothness", True)]
-        assert 102 <= min(slow) and max(slow) <= 181
+        assert 95 <= min(slow) and max(slow) <= 139
         fast = [
             row["seconds"]
             for row in self._rows(sensitivity_evidence)

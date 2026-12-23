@@ -6,7 +6,13 @@
   "n_panels": 400,
   "panel_seed": "10_000 + m",
   "rerun_seed": "SeedSequence([comparison_seed, 1])",
-  "script": "benchmarks/python/design_lock_rerun.py"
+  "script": "benchmarks/python/design_lock_rerun.py",
+  "reruns": {
+   "S5_default_replicates": {
+    "diff_diff_version": "4.2.0",
+    "commit": "2d0ea84849958ceadb2671ad42b1ab9a3668216b"
+   }
+  }
  },
  "scenarios": {
   "S1_typical": {
@@ -398,30 +404,31 @@
    ],
    "effect_size": 0.3,
    "held_out": {
-    "comparison_minus_reference": -0.1496956905370844,
-    "comparison_minus_reference_se": 0.0035452289192839975,
-    "n_chosen": 391,
+    "comparison_minus_reference": -0.14805631578947367,
+    "comparison_minus_reference_se": 0.003504836265143385,
+    "n_chosen": 399,
     "picks": {
-     "cs": 2,
+     "cs": 1,
      "did_cl": 1,
-     "imp": 220,
-     "twfe": 96,
-     "twfe_classical": 72
+     "imp": 249,
+     "twfe": 57,
+     "twfe_classical": 91
     },
-    "reference_power_of_chosen": 0.5206777877237851,
-    "reference_size_of_chosen": 0.0616002685421995,
-    "rerun_minus_reference": 0.0002685038363171277,
-    "rerun_minus_reference_se": 0.004247654096860655,
-    "rerun_size_fail": 0.27877237851662406,
+    "reference_power_of_chosen": 0.5256452882205513,
+    "reference_size_of_chosen": 0.06287734335839601,
+    "rerun_minus_reference": 0.002530150375939848,
+    "rerun_minus_reference_se": 0.004191771938511204,
+    "rerun_size_fail": 0.18295739348370926,
     "rerun_size_fail_by_candidate": {
-     "cs": 0.5,
+     "cs": 0.0,
      "did_cl": 0.0,
-     "imp": 0.31363636363636366,
-     "twfe": 0.08333333333333333,
-     "twfe_classical": 0.4305555555555556
+     "imp": 0.13253012048192772,
+     "twfe": 0.017543859649122806,
+     "twfe_classical": 0.42857142857142855
     }
    },
    "lock_matches_rerun": [
+    true,
     true,
     true,
     true,
@@ -440,8 +447,8 @@
    "n_simulations": 500,
    "n_treated": 20,
    "n_units": 40,
-   "paired_difference": -0.00018870466321243578,
-   "paired_difference_se": 0.0017455653203130273,
+   "paired_difference": -0.0024304135338345865,
+   "paired_difference_se": 0.0015974909120619503,
    "reference_power": {
     "cs": 0.17674,
     "did_cl": 0.494035,
@@ -457,29 +464,27 @@
     "twfe_classical": 0.067155
    },
    "rho": 0.11,
-   "same_choice_share": 0.47668393782383417,
+   "same_choice_share": 0.5513784461152882,
    "same_panel": {
-    "comparison_minus_reference": -0.0011387244897959213,
-    "comparison_minus_reference_se": 0.004412635645495113,
-    "n_chosen": 392,
+    "comparison_minus_reference": 0.0031219500000000044,
+    "comparison_minus_reference_se": 0.004372190038020438,
+    "n_chosen": 400,
     "picks": {
-     "cs": 6,
-     "did_cl": 1,
-     "imp": 229,
-     "twfe": 80,
-     "twfe_classical": 76
+     "cs": 0,
+     "did_cl": 0,
+     "imp": 256,
+     "twfe": 50,
+     "twfe_classical": 94
     },
-    "reference_power_of_chosen": 0.5186234183673469,
-    "reference_size_of_chosen": 0.06208801020408165,
-    "rerun_minus_reference": 0.000927602040816321,
-    "rerun_minus_reference_se": 0.004441220942705212,
-    "rerun_size_fail": 0.26785714285714285,
+    "reference_power_of_chosen": 0.5273080499999999,
+    "reference_size_of_chosen": 0.06312467500000002,
+    "rerun_minus_reference": 0.004581949999999999,
+    "rerun_minus_reference_se": 0.004419695580785036,
+    "rerun_size_fail": 0.1775,
     "rerun_size_fail_by_candidate": {
-     "cs": 0.3333333333333333,
-     "did_cl": 0.0,
-     "imp": 0.30131004366812225,
-     "twfe": 0.0875,
-     "twfe_classical": 0.35526315789473684
+     "imp": 0.125,
+     "twfe": 0.0,
+     "twfe_classical": 0.4148936170212766
     }
    }
   }

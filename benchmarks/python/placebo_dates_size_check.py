@@ -67,8 +67,9 @@ Checks (the PR that adds the mode requires all four to pass):
           histories with ``size_controlled`` true must not fall below 0.80 by
           more than 1.96 Monte Carlo standard errors. An estimator whose rate
           is further above ``alpha`` is borderline for a rule that fails
-          anything above ``alpha`` plus 1.96 Monte Carlo standard errors: it
-          passes or fails by chance, and its cell is reported, not checked.
+          anything above ``1.5 * alpha`` (``alpha`` plus 1.96 Monte Carlo
+          standard errors where that is higher): it passes or fails by
+          chance, and its cell is reported, not checked.
 
 The S3, S4 and S5 cells and the jackknife cell are reported only. S5 records a
 limit of the two checks: the random-units check draws typical sets, so a
@@ -113,6 +114,7 @@ import pandas as pd  # noqa: E402
 
 import diff_diff  # noqa: E402
 from diff_diff import CallawaySantAnna, DifferenceInDifferences, diagnose_design  # noqa: E402
+from diff_diff.design import _size_bound  # noqa: E402
 
 N_UNITS = 50
 N_PRE, N_POST = 12, 4
@@ -314,7 +316,7 @@ def one_history(task):
             passes_dates_counted_singly=bool(
                 n_scored > 0
                 and n_lost / (n_scored + n_lost) <= MAX_LOST
-                and rate <= ALPHA + 1.96 * np.sqrt(ALPHA * (1 - ALPHA) / n_scored)
+                and rate <= _size_bound(ALPHA, n_scored)
             ),
             mde=mde,
         )

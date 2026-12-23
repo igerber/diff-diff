@@ -11,14 +11,16 @@
     "band_level": 0.03,
     "n_runs": 18,
     "n_rows": 72,
-    "n_rows_reported": 60,
-    "n_rows_withheld": 12,
+    "n_rows_reported": 61,
+    "n_rows_withheld": 11,
     "n_flag_power_reported": 0,
     "n_flag_level_reported": 1,
     "n_flag_power_withheld": 0,
     "n_flag_level_withheld": 11,
-    "minutes": 34.8,
-    "workers": 10
+    "minutes": 31.9,
+    "workers": 8,
+    "diff_diff_version": "4.2.0",
+    "commit": "2d0ea84849958ceadb2671ad42b1ab9a3668216b"
   },
   "runs": [
     {
@@ -48,7 +50,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": true,
-          "seconds": 0.28
+          "seconds": 0.26
         },
         {
           "method": "smoothness",
@@ -67,7 +69,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 138.07
+          "seconds": 121.14
         },
         {
           "method": "relative_magnitude",
@@ -86,7 +88,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 0.82
+          "seconds": 0.38
         },
         {
           "method": "relative_magnitude",
@@ -105,7 +107,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 0.67
+          "seconds": 0.38
         }
       ]
     },
@@ -136,7 +138,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": true,
-          "seconds": 0.31
+          "seconds": 0.26
         },
         {
           "method": "smoothness",
@@ -155,7 +157,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 113.09
+          "seconds": 98.36
         },
         {
           "method": "relative_magnitude",
@@ -174,7 +176,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 0.5
+          "seconds": 0.38
         },
         {
           "method": "relative_magnitude",
@@ -193,7 +195,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 0.52
+          "seconds": 0.38
         }
       ]
     },
@@ -224,7 +226,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": true,
-          "seconds": 0.28
+          "seconds": 0.26
         },
         {
           "method": "smoothness",
@@ -243,7 +245,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 170.56
+          "seconds": 138.38
         },
         {
           "method": "relative_magnitude",
@@ -262,7 +264,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 0.42
+          "seconds": 0.35
         },
         {
           "method": "relative_magnitude",
@@ -281,7 +283,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 0.39
+          "seconds": 0.35
         }
       ]
     },
@@ -312,7 +314,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 0.25
+          "seconds": 0.26
         },
         {
           "method": "smoothness",
@@ -331,7 +333,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 130.76
+          "seconds": 120.33
         },
         {
           "method": "relative_magnitude",
@@ -350,7 +352,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 0.44
+          "seconds": 0.38
         },
         {
           "method": "relative_magnitude",
@@ -369,7 +371,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 0.41
+          "seconds": 0.38
         }
       ]
     },
@@ -400,7 +402,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 0.24
+          "seconds": 0.25
         },
         {
           "method": "smoothness",
@@ -419,7 +421,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 102.3
+          "seconds": 95.44
         },
         {
           "method": "relative_magnitude",
@@ -438,7 +440,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 0.41
+          "seconds": 0.38
         },
         {
           "method": "relative_magnitude",
@@ -457,7 +459,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 0.48
+          "seconds": 0.37
         }
       ]
     },
@@ -507,7 +509,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 132.01
+          "seconds": 123.76
         },
         {
           "method": "relative_magnitude",
@@ -526,7 +528,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 0.44
+          "seconds": 0.39
         },
         {
           "method": "relative_magnitude",
@@ -545,7 +547,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 0.44
+          "seconds": 0.38
         }
       ]
     },
@@ -576,7 +578,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": true,
-          "seconds": 0.28
+          "seconds": 0.26
         },
         {
           "method": "smoothness",
@@ -595,7 +597,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 149.49
+          "seconds": 120.68
         },
         {
           "method": "relative_magnitude",
@@ -614,7 +616,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 0.53
+          "seconds": 0.36
         },
         {
           "method": "relative_magnitude",
@@ -633,7 +635,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 0.49
+          "seconds": 0.35
         }
       ]
     },
@@ -664,7 +666,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": true,
-          "seconds": 0.3
+          "seconds": 0.25
         },
         {
           "method": "smoothness",
@@ -683,7 +685,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 122.85
+          "seconds": 99.04
         },
         {
           "method": "relative_magnitude",
@@ -702,7 +704,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 0.64
+          "seconds": 0.37
         },
         {
           "method": "relative_magnitude",
@@ -721,7 +723,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 0.57
+          "seconds": 0.37
         }
       ]
     },
@@ -752,7 +754,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": true,
-          "seconds": 0.35
+          "seconds": 0.27
         },
         {
           "method": "smoothness",
@@ -771,7 +773,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 180.41
+          "seconds": 127.53
         },
         {
           "method": "relative_magnitude",
@@ -790,7 +792,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 0.36
+          "seconds": 0.35
         },
         {
           "method": "relative_magnitude",
@@ -830,8 +832,8 @@
           "ci_width": 0.901217,
           "n_simulations": 500,
           "n_simulation_failures": 0,
-          "reported": false,
-          "mde": null,
+          "reported": true,
+          "mde": 0.670643,
           "mde_unchecked": 0.670643,
           "injected_sign": -1,
           "fresh_no_effect_rate": 0.081,
@@ -859,7 +861,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 118.1
+          "seconds": 110.21
         },
         {
           "method": "relative_magnitude",
@@ -878,7 +880,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 0.46
+          "seconds": 0.39
         },
         {
           "method": "relative_magnitude",
@@ -897,7 +899,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 0.44
+          "seconds": 0.38
         }
       ]
     },
@@ -928,7 +930,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 0.24
+          "seconds": 0.25
         },
         {
           "method": "smoothness",
@@ -947,7 +949,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 102.09
+          "seconds": 97.48
         },
         {
           "method": "relative_magnitude",
@@ -966,7 +968,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 0.42
+          "seconds": 0.38
         },
         {
           "method": "relative_magnitude",
@@ -985,7 +987,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 0.41
+          "seconds": 0.38
         }
       ]
     },
@@ -1016,7 +1018,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": true,
-          "seconds": 0.25
+          "seconds": 0.26
         },
         {
           "method": "smoothness",
@@ -1035,7 +1037,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 128.11
+          "seconds": 121.81
         },
         {
           "method": "relative_magnitude",
@@ -1054,7 +1056,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 0.49
+          "seconds": 0.39
         },
         {
           "method": "relative_magnitude",
@@ -1073,7 +1075,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 0.43
+          "seconds": 0.39
         }
       ]
     },
@@ -1104,7 +1106,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": true,
-          "seconds": 0.32
+          "seconds": 0.26
         },
         {
           "method": "smoothness",
@@ -1123,7 +1125,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 167.02
+          "seconds": 116.88
         },
         {
           "method": "relative_magnitude",
@@ -1142,7 +1144,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 0.38
+          "seconds": 0.35
         },
         {
           "method": "relative_magnitude",
@@ -1192,7 +1194,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": true,
-          "seconds": 0.35
+          "seconds": 0.25
         },
         {
           "method": "smoothness",
@@ -1211,7 +1213,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 138.5
+          "seconds": 97.25
         },
         {
           "method": "relative_magnitude",
@@ -1230,7 +1232,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 0.54
+          "seconds": 0.35
         },
         {
           "method": "relative_magnitude",
@@ -1249,7 +1251,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 0.52
+          "seconds": 0.34
         }
       ]
     },
@@ -1280,7 +1282,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": true,
-          "seconds": 0.45
+          "seconds": 0.26
         },
         {
           "method": "smoothness",
@@ -1299,7 +1301,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 174.04
+          "seconds": 123.43
         },
         {
           "method": "relative_magnitude",
@@ -1318,7 +1320,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 0.39
+          "seconds": 0.34
         },
         {
           "method": "relative_magnitude",
@@ -1368,7 +1370,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 0.3
+          "seconds": 0.26
         },
         {
           "method": "smoothness",
@@ -1387,7 +1389,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 126.23
+          "seconds": 111.1
         },
         {
           "method": "relative_magnitude",
@@ -1406,7 +1408,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 0.61
+          "seconds": 0.38
         },
         {
           "method": "relative_magnitude",
@@ -1425,7 +1427,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 0.65
+          "seconds": 0.38
         }
       ]
     },
@@ -1456,7 +1458,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 0.27
+          "seconds": 0.25
         },
         {
           "method": "smoothness",
@@ -1475,7 +1477,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 111.23
+          "seconds": 98.22
         },
         {
           "method": "relative_magnitude",
@@ -1494,7 +1496,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 0.55
+          "seconds": 0.38
         },
         {
           "method": "relative_magnitude",
@@ -1513,7 +1515,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 0.6
+          "seconds": 0.38
         }
       ]
     },
@@ -1544,7 +1546,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": true,
-          "seconds": 0.29
+          "seconds": 0.26
         },
         {
           "method": "smoothness",
@@ -1563,7 +1565,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 130.51
+          "seconds": 113.81
         },
         {
           "method": "relative_magnitude",
@@ -1582,7 +1584,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 0.49
+          "seconds": 0.39
         },
         {
           "method": "relative_magnitude",
@@ -1601,7 +1603,7 @@
           "observed_power_n": 1000,
           "flag_power": false,
           "flag_level": false,
-          "seconds": 0.6
+          "seconds": 0.38
         }
       ]
     }
