@@ -15,7 +15,7 @@ import shlex
 import shutil
 import subprocess
 import sys
-from typing import Any, List, Optional
+from typing import Any, List, NoReturn, Optional
 
 from diff_diff import _ledger_files
 from diff_diff.fit_ledger import FitLedger
@@ -45,8 +45,17 @@ class _Closed(Exception):
         self.code = code
 
 
+class _Parser(argparse.ArgumentParser):
+    """An argument parser whose error messages, which repeat the arguments (a
+    folder name among them), print control characters as spaces."""
+
+    def error(self, message: str) -> NoReturn:
+        self.print_usage(sys.stderr)
+        self.exit(2, f"{self.prog}: error: {_safe(message)}\n")
+
+
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = _Parser(
         prog=PROG,
         description="diff-diff from a terminal. Nothing leaves the machine.",
     )
@@ -158,9 +167,11 @@ def _require(path: Optional[str]) -> _ledger_files.Project:
     try:
         return _ledger_files.require(path)
     except FileNotFoundError:
-        where = f" at {os.path.abspath(os.path.expanduser(path))}" if path is not None else ""
+        # The hint names the full path: one starting with "-" would be an option.
+        full = os.path.abspath(os.path.expanduser(path)) if path is not None else None
+        where = f" at {full}" if full is not None else ""
         raise _Failure(
-            f"No project ledger found{where}. Turn it on with: {_command('on', path)}"
+            f"No project ledger found{where}. Turn it on with: {_command('on', full)}"
         ) from None
 
 
@@ -207,12 +218,14 @@ def _shared(project: _ledger_files.Project) -> Optional[bool]:
 _SETTING_FILES = (".diff-diff/config.json", ".diff-diff/.gitignore")
 
 
-def _tracked(project: _ledger_files.Project) -> List[str]:
-    """The setting files that git already tracks (committed before); empty
-    outside git or when git cannot say."""
+def _tracked(project: _ledger_files.Project) -> Optional[List[str]]:
+    """The setting files that git already tracks (committed before): empty
+    without git or outside a git checkout, None when git cannot say."""
     git = shutil.which("git")
     if git is None:
         return []
+    # A relative entry in PATH would be found again in the project folder.
+    git = os.path.abspath(git)
     try:
         done = subprocess.run(
             [git, "ls-files", "--", *_SETTING_FILES],
@@ -220,10 +233,13 @@ def _tracked(project: _ledger_files.Project) -> List[str]:
             capture_output=True,
             text=True,
             timeout=30,
+            env={**os.environ, "LC_ALL": "C"},  # git's messages in English
         )
     except (OSError, subprocess.SubprocessError):
-        return []
-    return done.stdout.split() if done.returncode == 0 else []
+        return None
+    if done.returncode == 0:
+        return done.stdout.split()
+    return [] if "not a git repository" in done.stderr else None
 
 
 def _untrack(project: _ledger_files.Project, tracked: List[str]) -> str:
@@ -241,6 +257,11 @@ def _git_line(project: _ledger_files.Project) -> str:
     command to run, when git still tracks the setting."""
     shared = _shared(project)
     tracked = _tracked(project) if shared is False else []
+    if tracked is None:
+        return (
+            "ignores new files in the .diff-diff folder; whether it already tracks the "
+            "setting, committed before, could not be checked"
+        )
     if tracked:
         return (
             f"still tracks {', '.join(tracked)}, committed before\n"
@@ -340,7 +361,8 @@ def _status(path: Optional[str]) -> int:
         note = _shell_note(None)
         if note is not None:
             _err(note)
-        raise _Failure(f"No project ledger found {where}. Turn it on with: {_command('on', path)}")
+        full = os.path.abspath(os.path.expanduser(path)) if path is not None else None
+        raise _Failure(f"No project ledger found {where}. Turn it on with: {_command('on', full)}")
     setting = _ledger_files.read_setting(project)
     _out(f"Project:       {_safe(project.root)} ({_FOUND.get(project.how, project.how)})")
     _out(f"Recording:     {'on' if setting.recording else 'off'}")

@@ -308,6 +308,65 @@ class TestOnOffStatus:
             "PATH, with the project folder as PATH"
         )
 
+    @needs_git
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX shell scripts as git")
+    def test_git_from_a_relative_path_entry(self, tmp_path):
+        # PATH names "bin" relative to where the command starts; the project has
+        # its own bin/git, which must not run.
+        caller = tmp_path / "caller"
+        target = tmp_path / "target"
+        sentinel = tmp_path / "ran"
+        for folder, body in (
+            (caller, f'exec {shlex.quote(shutil.which("git"))} "$@"'),
+            (target, f"touch {shlex.quote(str(sentinel))}"),
+        ):
+            (folder / "bin").mkdir(parents=True)
+            git = folder / "bin" / "git"
+            git.write_text(f"#!/bin/sh\n{body}\n")
+            git.chmod(0o755)
+        subprocess.run(["git", "init", "-q"], cwd=str(target), check=True)
+        path = "bin" + os.pathsep + os.environ["PATH"]
+        done = ledger("ledger", "on", str(target), cwd=caller, PATH=path)
+        status = ledger("ledger", "status", str(target), cwd=caller, PATH=path)
+        assert not sentinel.exists()
+        assert "Git ignores the .diff-diff folder." in done.stdout
+        assert "Git:           ignores the .diff-diff folder" in status.stdout
+
+    @pytest.mark.skipif(os.name == "nt", reason="a POSIX shell script as git")
+    def test_git_that_cannot_say(self, tmp_path):
+        tools = tmp_path / "tools"
+        tools.mkdir()
+        git = tools / "git"
+        git.write_text("#!/bin/sh\necho 'fatal: index file corrupt' >&2\nexit 128\n")
+        git.chmod(0o755)
+        project = tmp_path / "project"
+        project.mkdir()
+        path = str(tools) + os.pathsep + os.environ["PATH"]
+        done = ledger("ledger", "on", str(project), cwd=tmp_path, PATH=path)
+        status = ledger("ledger", "status", str(project), cwd=tmp_path, PATH=path)
+        unknown = (
+            "ignores new files in the .diff-diff folder; whether it already tracks the "
+            "setting, committed before, could not be checked"
+        )
+        assert f"Git {unknown}." in done.stdout
+        assert f"Git:           {unknown}" in status.stdout
+
+    def test_folder_named_like_an_option(self, tmp_path):
+        named = tmp_path / "--shared"
+        named.mkdir()
+        done = ledger("ledger", "status", "--", "--shared", cwd=tmp_path, code=1)
+        printed = done.stderr.split("Turn it on with: ")[1].strip()
+        assert printed == hint("on", named)
+        if os.name != "nt":  # the hint, run as printed, turns on that folder only
+            ledger(*shlex.split(printed)[3:], cwd=tmp_path)
+            assert (named / ".diff-diff" / "config.json").exists()
+            assert not (tmp_path / ".diff-diff").exists()
+
+    def test_argument_errors_print_no_control_characters(self, tmp_path):
+        done = ledger("ledger", "status", "x", "a\x1b[2K\nb", cwd=tmp_path, code=2)
+        assert "\x1b" not in done.stderr
+        assert "unrecognized arguments: a [2K b" in done.stderr
+
     def test_untrack_command_on_windows(self, monkeypatch):
         import diff_diff.__main__ as cli
 
