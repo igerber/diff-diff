@@ -648,7 +648,8 @@ runs `--force-fresh` or when a rebase invalidates the tracked commit.
 - **Data transmission**: In non-dry-run mode:
   - **api backend**: this skill transmits the unified diff, changed-file
     metadata, full source file contents (in standard/deep mode), import-context
-    files (in deep mode), selected methodology registry text, the titles of open
+    files (in deep mode), selected methodology registry text (always including the
+    "Numerical conventions" section), `docs/input-contract.md`, the titles of open
     backlog issues, and prior review context (if present) to OpenAI via the Responses API.
   - **codex backend**: the compiled prompt (criteria + diff + previous review)
     is piped to `codex exec`'s stdin, and Codex itself reads additional repo

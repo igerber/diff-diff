@@ -1159,6 +1159,7 @@ def compile_prompt(
     structured_findings: "list[dict] | None" = None,
     shell_access: bool = False,
     backlog_block: "str | None" = None,
+    input_contract_text: "str | None" = None,
 ) -> str:
     """Assemble the full review prompt.
 
@@ -1166,6 +1167,9 @@ def compile_prompt(
     the criteria's shell directives; the api backend is single-shot and gets
     the static-context wording (see _API_ONLY_SUBSTITUTIONS). ``backlog_block`` is
     the list of open backlog issues; without it the prompt says UNAVAILABLE.
+    ``input_contract_text`` is ``docs/input-contract.md``, which the criteria
+    point at; main() passes it for the api backend only (codex reads the file
+    from the checkout).
     """
     sections: list[str] = []
 
@@ -1180,6 +1184,16 @@ def compile_prompt(
         "for cross-checking methodology adherence against academic sources.\n"
     )
     sections.append(registry_content)
+
+    # The input contract, which the criteria cite (api backend only)
+    if input_contract_text is not None:
+        sections.append("\n---\n")
+        sections.append("## Input Contract (Reference Material)\n")
+        sections.append(
+            "The project's input contract (`docs/input-contract.md`): which input data the "
+            "library guarantees, refuses, or leaves out of contract.\n"
+        )
+        sections.append(input_contract_text)
 
     # Open backlog issues, for "Tracked Work" in the criteria
     sections.append("\n---\n")
@@ -1958,6 +1972,41 @@ def call_openai(
 # ---------------------------------------------------------------------------
 
 
+CONTRACT_UNAVAILABLE = "(Unavailable: the input contract could not be read for this review.)\n"
+
+
+def _read_input_contract(supplied: str, repo_root: str) -> str:
+    """The input contract for the api prompt, or the UNAVAILABLE text.
+
+    The same rules as --include-files: the file, after symlinks, must lie
+    inside the repository, and neither the name given nor the file it
+    resolves to may look like a secret (_SECRET_FILENAME). Otherwise, or when
+    it cannot be read as UTF-8 text, a warning goes to stderr and nothing of it is sent.
+    """
+    path = supplied if os.path.isabs(supplied) else os.path.join(repo_root, supplied)
+    resolved = os.path.realpath(path)
+    root = os.path.realpath(repo_root)
+    problem = ""
+    if not resolved.startswith(root + os.sep):
+        problem = "it resolves outside the repository"
+    elif _SECRET_FILENAME.search(supplied) or _SECRET_FILENAME.search(resolved):
+        problem = "its name looks sensitive"
+    else:
+        try:
+            with open(resolved, encoding="utf-8") as f:
+                return f.read()
+        except OSError as exc:
+            problem = str(exc.strerror or exc)
+        except UnicodeDecodeError:
+            problem = "it is not UTF-8 text"
+    print(
+        f"Warning: input contract not read ({supplied}: {problem}); "
+        "the prompt says it is unavailable.",
+        file=sys.stderr,
+    )
+    return CONTRACT_UNAVAILABLE
+
+
 def _read_file(path: str, label: str) -> str:
     """Read a file or exit with an error message."""
     try:
@@ -2018,6 +2067,15 @@ def main() -> None:
         "--full-registry",
         action="store_true",
         help="Include the entire REGISTRY.md instead of selective sections",
+    )
+    parser.add_argument(
+        "--input-contract",
+        default=os.path.join("docs", "input-contract.md"),
+        help=(
+            "Path to the input contract, relative to --repo-root (or to the current directory "
+            "when --repo-root is omitted). Api backend only: its text goes into the prompt; the "
+            "codex backend reads the file from the checkout. Default: docs/input-contract.md"
+        ),
     )
     parser.add_argument(
         "--model",
@@ -2193,19 +2251,31 @@ def main() -> None:
         print("No changes to review.", file=sys.stderr)
         sys.exit(0)
 
-    # Extract relevant registry sections (or use full)
+    # Extract relevant registry sections (or use full). The library-wide
+    # "Numerical conventions" section, which the criteria cite, is always in.
     if args.full_registry:
         registry_content = registry_text
     else:
         needed = _needed_sections(changed_files_text)
-        if needed:
-            registry_content = extract_registry_sections(registry_text, needed)
-        else:
+        registry_content = extract_registry_sections(
+            registry_text, needed | {"Numerical conventions"}
+        )
+        if not needed:
             # No methodology files changed — include a minimal note
-            registry_content = (
+            note = (
                 "(No methodology-specific sections matched the changed files. "
                 "Use --full-registry for complete reference.)\n"
             )
+            registry_content = (
+                registry_content.rstrip("\n") + "\n\n" + note if registry_content.strip() else note
+            )
+
+    # The input contract, which the criteria cite: the api backend cannot open it.
+    input_contract_text = None
+    if backend == "api":
+        input_contract_text = _read_input_contract(
+            args.input_contract, args.repo_root or os.getcwd()
+        )
 
     backlog_block = _read_backlog_block(args.backlog_block)
 
@@ -2335,6 +2405,7 @@ def main() -> None:
         + estimate_tokens(registry_content)
         + estimate_tokens(diff_text)
         + estimate_tokens(backlog_block)
+        + estimate_tokens(input_contract_text or "")
     )
     # In delta mode, changed_files_text is NOT in the prompt (replaced by delta sections);
     # only count it for fresh reviews where it appears in "Changes Under Review"
@@ -2384,6 +2455,7 @@ def main() -> None:
         structured_findings=structured_findings,
         shell_access=(backend == "codex"),
         backlog_block=backlog_block,
+        input_contract_text=input_contract_text,
     )
 
     est_tokens = estimate_tokens(prompt)

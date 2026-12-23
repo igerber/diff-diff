@@ -1961,6 +1961,143 @@ class TestPreExistingFindings:
         assert status["diff_diff/c.py:30"] == "open"
 
 
+class TestApiContext:
+    """The api backend sends the input contract and the registry's library-wide
+    "Numerical conventions" section, which the criteria cite."""
+
+    REGISTRY = (
+        "# Registry\n\n"
+        "## Numerical conventions (all estimators)\nNC-BODY float64 range rule.\n\n"
+        "## SunAbraham\nSA-BODY interaction weights.\n\n"
+        "## TROP\nTROP-BODY.\n"
+    )
+
+    def _prompt(self, review_mod, **kwargs):
+        return review_mod.compile_prompt(
+            criteria_text="criteria",
+            registry_content="registry",
+            diff_text="diff",
+            changed_files_text="M\tdiff_diff/a.py",
+            branch_info="b",
+            previous_review=None,
+            **kwargs,
+        )
+
+    def test_compile_prompt_includes_the_contract_when_given(self, review_mod):
+        prompt = self._prompt(review_mod, input_contract_text="IC-01 CONTRACT-BODY")
+        assert "## Input Contract (Reference Material)" in prompt
+        assert "IC-01 CONTRACT-BODY" in prompt
+        # after the registry, before the backlog block
+        assert prompt.index("registry") < prompt.index("CONTRACT-BODY")
+        assert prompt.index("CONTRACT-BODY") < prompt.index("Backlog issues")
+        assert "## Input Contract" not in self._prompt(review_mod)
+
+    @pytest.fixture
+    def run_dry(self, review_mod, monkeypatch, tmp_path, capsys):
+        repo = tmp_path / "repo"
+        (repo / "docs").mkdir(parents=True)
+        (repo / "docs" / "input-contract.md").write_text("# Input contract\nCONTRACT-BODY IC-01\n")
+        (tmp_path / "criteria.md").write_text("criteria")
+        (tmp_path / "registry.md").write_text(self.REGISTRY)
+        (tmp_path / "diff.patch").write_text("diff --git a/x.py b/x.py\n+x = 1\n")
+        monkeypatch.setattr(review_mod, "_scan_sensitive_files", lambda root: [])
+
+        def run(backend, changed="M\tx.py\n", *extra):
+            (tmp_path / "files.txt").write_text(changed)
+            monkeypatch.setattr(review_mod, "_detect_backend", lambda requested: backend)
+            argv = ["openai_review.py", "--backend", backend, "--context", "minimal", "--dry-run"]
+            argv += ["--review-criteria", str(tmp_path / "criteria.md")]
+            argv += ["--registry", str(tmp_path / "registry.md")]
+            argv += ["--diff", str(tmp_path / "diff.patch")]
+            argv += ["--changed-files", str(tmp_path / "files.txt")]
+            argv += ["--output", str(tmp_path / "out" / "review.md")]
+            argv += ["--repo-root", str(repo), *extra]
+            monkeypatch.setattr(sys, "argv", argv)
+            with pytest.raises(SystemExit) as exc:
+                review_mod.main()
+            assert exc.value.code == 0
+            return capsys.readouterr()
+
+        return run, repo
+
+    def test_api_dry_run_sends_the_contract_and_codex_does_not(self, run_dry):
+        run, _ = run_dry
+        api = run("api").out
+        assert "## Input Contract (Reference Material)" in api and "CONTRACT-BODY" in api
+        codex = run("codex").out
+        assert "## Input Contract" not in codex and "CONTRACT-BODY" not in codex
+
+    def test_contract_outside_the_checkout_is_withheld(
+        self, run_dry, review_mod, monkeypatch, tmp_path, capsys
+    ):
+        run, repo = run_dry
+        outside = tmp_path / "outside.md"
+        outside.write_text("OUTSIDE-BODY")
+        contract = repo / "docs" / "input-contract.md"
+        contract.unlink()
+        contract.symlink_to(outside)
+        shown = run("api")
+        assert "OUTSIDE-BODY" not in shown.out
+        assert "Unavailable: the input contract could not be read" in shown.out
+        assert "outside the repository" in shown.err
+        # Nor is it sent.
+        sent = []
+        monkeypatch.setattr(
+            review_mod, "call_openai", lambda prompt, *a, **k: (sent.append(prompt), ("ok", {}))[1]
+        )
+        monkeypatch.setenv("OPENAI_API_KEY", "x")
+        argv = [a for a in sys.argv if a != "--dry-run"]
+        monkeypatch.setattr(sys, "argv", argv)
+        review_mod.main()
+        assert len(sent) == 1 and "OUTSIDE-BODY" not in sent[0]
+
+    @pytest.mark.parametrize("how", ["named", "linked"])
+    def test_contract_with_a_sensitive_name_is_withheld(self, run_dry, how):
+        run, repo = run_dry
+        if how == "named":
+            (repo / "docs" / "contract.env").write_text("HARMLESS-BODY")
+            shown = run("api", "M\tx.py\n", "--input-contract", "docs/contract.env")
+        else:
+            (repo / "docs" / "server.pem").write_text("HARMLESS-BODY")
+            contract = repo / "docs" / "input-contract.md"
+            contract.unlink()
+            contract.symlink_to(repo / "docs" / "server.pem")
+            shown = run("api")
+        assert "HARMLESS-BODY" not in shown.out
+        assert "Unavailable: the input contract could not be read" in shown.out
+        assert "sensitive" in shown.err
+
+    def test_missing_contract_is_reported(self, run_dry):
+        run, repo = run_dry
+        (repo / "docs" / "input-contract.md").unlink()
+        shown = run("api")
+        assert "input contract not read" in shown.err
+        assert "## Input Contract (Reference Material)" in shown.out
+        assert "Unavailable: the input contract could not be read" in shown.out
+
+    def test_numerical_conventions_always_in_the_registry_content(self, run_dry):
+        run, _ = run_dry
+        # No estimator file changed: the section and the no-match note.
+        out = run("api").out
+        assert "NC-BODY" in out and "SA-BODY" not in out and "TROP-BODY" not in out
+        assert "No methodology-specific sections matched the changed files" in out
+        # An estimator file changed: the section next to the estimator's.
+        out = run("api", "M\tdiff_diff/sun_abraham.py\n").out
+        assert "NC-BODY" in out and "SA-BODY" in out and "TROP-BODY" not in out
+        assert "No methodology-specific sections matched" not in out
+        # Both backends get the registry section.
+        assert "NC-BODY" in run("codex").out
+
+    def test_undecodable_contract_is_withheld(self, run_dry):
+        run, repo = run_dry
+        (repo / "docs" / "input-contract.md").write_bytes(b"NOT-UTF8 \xff\xfe\x80 BODY\n")
+        shown = run("api")
+        assert "NOT-UTF8" not in shown.out
+        assert "Unavailable: the input contract could not be read" in shown.out
+        assert "input contract not read" in shown.err
+        assert "not UTF-8 text" in shown.err
+
+
 class TestValidateReviewState:
     def test_valid_state_returns_true(self, review_mod, tmp_path):
         path = str(tmp_path / "review-state.json")
