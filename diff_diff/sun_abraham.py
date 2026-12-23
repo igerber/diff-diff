@@ -1620,6 +1620,9 @@ class SunAbraham(BaseEstimator):
             # The refit returns [overall_att, es_e0, es_e1, ...] after
             # full re-aggregation with replicate-weighted cohort shares.
             _sa_rel_periods = list(rel_periods_to_estimate)
+            # Named once, before the refits: a column of the data (a cohort
+            # column called "_rep_wt", say) is never overwritten.
+            _wt_col = _unused_name("_rep_wt", df)
 
             def _refit_sa(w_r):
                 # Drop zero-weight obs for within-transform safety
@@ -1643,7 +1646,6 @@ class SunAbraham(BaseEstimator):
                 )
                 # Create temp weight column for IW aggregation with w_r
                 # Use full w_r (including zeros) for correct mass computation
-                _wt_col = "_rep_wt"
                 df[_wt_col] = w_r
                 es_r, _ = self._compute_iw_effects(
                     df,
@@ -2027,6 +2029,11 @@ class SunAbraham(BaseEstimator):
                 survey_weight_col=survey_weight_col,
                 use_rao_wu=_use_rao_wu,
                 named_cluster=user_cluster if draws_named_clusters else None,
+                psu_label=(
+                    survey_design.psu
+                    if survey_design is not None and survey_design.psu is not None
+                    else unit
+                ),
                 cells=[
                     (g, e)
                     for e, shares in cohort_weights.items()
@@ -3058,6 +3065,7 @@ class SunAbraham(BaseEstimator):
         use_rao_wu: bool = False,
         named_cluster: Optional[str] = None,
         cells: Sequence[Tuple[Any, int]] = (),
+        psu_label: Optional[str] = None,
     ) -> SABootstrapResults:
         """
         Run bootstrap for inference.
@@ -3078,6 +3086,38 @@ class SunAbraham(BaseEstimator):
 
         rng = np.random.default_rng(self.seed)
 
+        if (
+            use_rao_wu
+            and resolved_survey is not None
+            and resolved_survey.weight_type == "fweight"
+            and resolved_survey.fpc is not None
+        ):
+            # The draws would count the stored units, not the population the
+            # frequency weights expand to, so a census can look partially sampled.
+            warnings.warn(
+                "The survey bootstrap does not support frequency weights "
+                "(weight_type='fweight') together with fpc: its draws would count the "
+                "stored units rather than the units the frequency weights stand for. "
+                "Bootstrap standard errors, p-values and confidence intervals are NaN; "
+                "the estimates are unaffected.",
+                UserWarning,
+                stacklevel=3,
+            )
+            rel_periods = sorted(original_event_study)
+            nan_ci = (np.nan, np.nan)
+            return SABootstrapResults(
+                n_bootstrap=self.n_bootstrap,
+                weight_type="rao_wu",
+                alpha=self.alpha,
+                overall_att_se=np.nan,
+                overall_att_ci=nan_ci,
+                overall_att_p_value=np.nan,
+                event_study_ses={e: np.nan for e in rel_periods},
+                event_study_cis={e: nan_ci for e in rel_periods},
+                event_study_p_values={e: np.nan for e in rel_periods},
+                bootstrap_distribution=np.full(self.n_bootstrap, np.nan),
+            )
+
         if use_rao_wu:
             return self._run_rao_wu_bootstrap(
                 df=df,
@@ -3096,6 +3136,7 @@ class SunAbraham(BaseEstimator):
                 rng=rng,
                 named_cluster=named_cluster,
                 cells=cells,
+                psu_label=psu_label,
             )
 
         # --- Pairs bootstrap (non-survey or weights-only survey) ---
@@ -3178,6 +3219,7 @@ class SunAbraham(BaseEstimator):
         rng: np.random.Generator,
         named_cluster: Optional[str] = None,
         cells: Sequence[Tuple[Any, int]] = (),
+        psu_label: Optional[str] = None,
     ) -> SABootstrapResults:
         """
         Run Rao-Wu rescaled bootstrap for survey-aware inference.
@@ -3185,6 +3227,12 @@ class SunAbraham(BaseEstimator):
         Instead of physically resampling units, each iteration generates
         rescaled observation weights via Rao-Wu (1988) weight perturbation.
         The rescaled weights feed into the existing WLS regression path.
+
+        With an FPC every partially sampled PSU keeps a positive weight in every
+        draw, so a PSU that alone supplies one side of an estimate is in every
+        draw and the draws cannot show how that side varies. Such fits run the
+        leave-one-out check of the named-cluster rule over the resolved PSUs
+        (labelled ``psu_label``).
         """
         from diff_diff.bootstrap_utils import generate_rao_wu_weights
         from diff_diff.survey import ResolvedSurveyDesign
@@ -3258,14 +3306,21 @@ class SunAbraham(BaseEstimator):
         psu_codes = np.arange(len(all_units)) if psu_unit is None else pd.factorize(psu_unit)[0]
         n_blocks = int(psu_codes.max()) + 1
 
+        # With an FPC and no named cluster, check the resolved PSUs themselves
+        # (Every partially sampled PSU is then in every draw, so each one an
+        # estimate needs is refit once without it, as for named clusters.)
+        check_label = named_cluster
+        if named_cluster is None and fpc_unit is not None and cells:
+            check_label = unit if psu_label is None else psu_label
+
         def estimate(unit_boot_weights: np.ndarray) -> _Draw:
             # Expand unit-level weights to observation level
             boot_weights = np.empty(len(df), dtype=np.float64)
             for u, idx in unit_to_rows.items():
                 boot_weights[idx] = unit_boot_weights[unit_order[u]]
 
-            # Drop observations with zero weight (PSUs not drawn in this
-            # iteration) to avoid NaN/Inf in within-transformation.
+            # Drop observations with zero weight (without an FPC, PSUs not
+            # drawn in this iteration) to avoid NaN/Inf in within-transformation.
             positive_mask = boot_weights > 0
             if positive_mask.sum() < 2:
                 # Too few observations with positive weight
@@ -3284,17 +3339,17 @@ class SunAbraham(BaseEstimator):
                 covariates=covariates,
                 cluster_var=cluster_var,
                 survey_weight_type=survey_weight_type,
-                keep_cells=named_cluster is not None,
+                keep_cells=check_label is not None,
             )
 
         estimates: List[_Draw] = []
-        drawn = np.zeros((self.n_bootstrap, 0 if named_cluster is None else n_blocks), dtype=bool)
+        drawn = np.zeros((self.n_bootstrap, 0 if check_label is None else n_blocks), dtype=bool)
         resampled = np.zeros(n_blocks, dtype=bool)
         for b in range(self.n_bootstrap):
             try:
                 # Generate Rao-Wu rescaled weights at unit level
                 unit_boot_weights = generate_rao_wu_weights(unit_resolved, rng)
-                if named_cluster is not None:
+                if check_label is not None:
                     drawn[b, psu_codes[unit_boot_weights > 0]] = True
                 # A fixed PSU keeps its weights; a draw of any other rescales them
                 resampled[psu_codes[unit_boot_weights != weights_unit]] = True
@@ -3312,7 +3367,7 @@ class SunAbraham(BaseEstimator):
             original_event_study,
             original_overall_att,
             "rao_wu",
-            named_cluster,
+            check_label,
         )
 
     # get_params/set_params come from BaseEstimator.

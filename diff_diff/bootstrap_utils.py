@@ -884,13 +884,24 @@ def generate_rao_wu_weights(
 ) -> np.ndarray:
     """Generate one set of Rao-Wu (1988) rescaled observation weights.
 
-    Within each stratum *h* with *n_h* PSUs, draw ``m_h`` PSUs with
-    replacement and rescale observation weights by ``(n_h / m_h) * r_hi``
-    where ``r_hi`` is the count of PSU *i* being selected.
+    Within each stratum *h* with *n_h* PSUs, draw ``m_h = n_h - 1`` PSUs with
+    replacement and multiply the weights of PSU *i* by
+    ``1 - lambda_h + lambda_h * (n_h / m_h) * r_hi``, where ``r_hi`` is the
+    number of times PSU *i* is drawn and ``lambda_h = sqrt(1 - f_h)`` with a
+    finite population correction (``f_h = n_h / N_h``), ``1`` without.
 
-    Without FPC: ``m_h = n_h - 1``.
-    With FPC: ``m_h = max(1, round((1 - f_h) * (n_h - 1)))``
-    (Rao, Wu & Yue 1992, Section 3).
+    For a linear estimator the bootstrap variance is then
+    ``lambda_h**2 * (n_h / m_h) * sum_i (z_hi - zbar_h)**2``, which equals the
+    first-stage (between-PSU) variance estimator for PSUs drawn by simple
+    random sampling without replacement within strata,
+    ``(1 - f_h) * n_h / (n_h - 1) * sum_i (z_hi - zbar_h)**2`` (``z_hi`` the
+    weighted PSU totals), the form the library's Taylor variance uses. The
+    expected weight is the original weight, and with ``0 < f_h < 1`` no PSU
+    gets weight zero. A census stratum (``f_h = 1``) keeps its weights, so,
+    as in the Taylor variance, it adds no variance even when units are
+    subsampled within its PSUs; unequal-probability PSU selection is not
+    modelled beyond the weights. Checked by this derivation and by
+    simulation against the analytical variance.
 
     For ``lonely_psu="adjust"``, singleton PSUs are pooled into a combined
     pseudo-stratum and resampled together (no FPC scaling on pooled group).
@@ -956,16 +967,20 @@ def generate_rao_wu_weights(
                 # Census stratum — keep original weights (zero variance)
                 rescaled[mask_h] = base_weights[mask_h]
                 continue
-            m_h = max(1, round((1.0 - f_h) * (n_h - 1)))
+            # 1 - sqrt(1 - f) written without cancellation, so it stays positive
+            # for a tiny sampling fraction
+            offset_h = f_h / (1.0 + np.sqrt(1.0 - f_h))
         else:
-            m_h = n_h - 1
+            offset_h = 0.0
+        lam_h = 1.0 - offset_h
+        m_h = n_h - 1
 
         # Draw m_h PSUs with replacement
         drawn_indices = rng.choice(n_h, size=m_h, replace=True)
         counts = np.bincount(drawn_indices, minlength=n_h)
 
-        # Rescale factor per PSU: (n_h / m_h) * r_hi
-        scale_per_psu = (n_h / m_h) * counts.astype(np.float64)
+        # Rescale factor per PSU: 1 - lambda_h + lambda_h * (n_h / m_h) * r_hi
+        scale_per_psu = offset_h + lam_h * (n_h / m_h) * counts.astype(np.float64)
 
         # Map PSU → local index for vectorized application
         psu_to_local = {int(p): i for i, p in enumerate(unique_psu_h)}
