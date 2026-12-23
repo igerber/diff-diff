@@ -43,7 +43,7 @@ python3 <script> triage --pr "$PR"
 - **STOP lines**: read the diff, report, and do nothing else locally. The maintainer decides. A PR that
   changes `.claude/`, `CLAUDE.md`, `.github/` or similar must not be checked out here at all: those files
   steer the session, the review and CI.
-- **Another open PR or an assignee on the same issue**: report that before anything else.
+- **The issue is already closed, or has another open PR or an assignee**: report that before anything else.
 - "the PR's head moved": run it again.
 
 ### 2. Read the diff
@@ -91,7 +91,11 @@ git worktree add -b "contrib-$PR" -- "$WT" "$SHA" &&
   git -C "$WT" merge --no-edit origin/main
 ```
 
-Go on only when this ends without an error. After a merge conflict, resolve it and commit the merge
+**The worktree exists already** (a later session): do not run the block. Check that `gh pr view` in it
+prints this PR, keep the commits that are there, and go to step 7 if the PR's head is not in it yet,
+otherwise to step 6.
+
+Go on only when the block ends without an error. After a merge conflict, resolve it and commit the merge
 first; after any other error, stop and report.
 
 `SHA` is the commit you marked as read. The two settings let `gh pr view` find the PR, which local review
@@ -167,7 +171,9 @@ first detailed reply.
 6. Steps 4 to 6, up to a clean local review.
 7. CI's AI review does not run on fork PRs, so use a mirror: with a yes, push the same `contrib-<PR>`
    branch to this repository and open a PR titled
-   `[Mirror] <title> - CI-review mirror of PR #<PR>`. `main` must be merged in, or the review reports its
+   `[Mirror] <title> - CI-review mirror of PR #<PR>`. Its body repeats `Fixes #N` for every issue that
+   the contributor's PR closes, so that the review does not count those as open. (The mirror is never
+   merged, so it closes nothing itself.) `main` must be merged in, or the review reports its
    newer commits as removed. Verify and rule on the findings, fix in the same worktree, review locally,
    and ask before each push.
 8. When the mirror is clean, go on with `outgoing` in step 6 **to its end**: the contributor's PR needs

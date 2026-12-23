@@ -155,6 +155,7 @@ def fetch_head(run: Runner, number: int, sha: str, main: str) -> None:
 
 # `--no-renames` lists both paths of a move. The options keep local git settings out of the diff.
 _DIFF = ["git", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames"]
+_DIFF += ["--ignore-submodules=none"]
 
 
 def save_diff(run: Runner, path: str, old: str, new: str) -> str:
@@ -234,7 +235,9 @@ def suggest_tier(files: List[Change], diff: str) -> str:
 
 
 def workflow_runs(run: Runner, pr: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """The newest run of each workflow for the PR's head.
+    """The newest run of each workflow for the PR's head; a skipped one only when no other exists.
+
+    Any label change starts a run that skips all its jobs, next to the one that tests.
 
     Only runs of the contributor's branch: a mirror PR can share the commit.
     """
@@ -246,9 +249,14 @@ def workflow_runs(run: Runner, pr: Dict[str, Any]) -> List[Dict[str, Any]]:
             continue
         if item["event"] != "pull_request" or item["created_at"] < pr["created_at"]:
             continue
-        if item["name"] not in newest or newest[item["name"]]["id"] < item["id"]:
+        best = newest.get(item["name"])
+        if best is None or _weight(best) < _weight(item):
             newest[item["name"]] = item
     return [newest[name] for name in sorted(newest)]
+
+
+def _weight(item: Dict[str, Any]) -> Tuple[bool, int]:
+    return item["conclusion"] != "skipped", item["id"]
 
 
 def twin_prs(run: Runner, pr: Dict[str, Any]) -> List[int]:
@@ -270,7 +278,9 @@ def issue_lines(run: Runner, pr: Dict[str, Any], repo: str) -> List[str]:
     """The issues the PR closes or mentions, and who else is on them."""
     number = pr["number"]
     argv = ["gh", "pr", "view", str(number), "--json", "closingIssuesReferences"]
-    closes = {item["number"] for item in _json(run, argv)["closingIssuesReferences"]}
+    ours = f"/{repo}/issues/".lower()
+    links = _json(run, argv)["closingIssuesReferences"]
+    closes = {item["number"] for item in links if ours in item["url"].lower()}
     text = f"{pr['title']}\n{pr['body'] or ''}"
     mentions = {int(found) for found in re.findall(r"(?<![\w/])#([1-9]\d{0,8})\b", text)}
     wanted = sorted(closes) + sorted(mentions - closes - {number})
@@ -284,8 +294,10 @@ def issue_lines(run: Runner, pr: Dict[str, Any], repo: str) -> List[str]:
                 continue
             lines.append(f"{verb} #{item}: could not be read")
             continue
-        if "pull_request" in json.loads(found.stdout):
+        listed = json.loads(found.stdout)
+        if "pull_request" in listed:
             continue
+        closed = "" if listed["state"] == "open" else ", ALREADY CLOSED"
         issue = backlog.fetch_issue_activity(repo, item)
         if issue is None:
             continue
@@ -295,7 +307,7 @@ def issue_lines(run: Runner, pr: Dict[str, Any], repo: str) -> List[str]:
         if prs is not None:
             others = ", ".join(f"#{other}" for other in prs) or "none"
         lines.append(
-            f"{verb} #{item} ({_plain(issue['title'])}); assigned to {', '.join(holders) or 'nobody'}; "
+            f"{verb} #{item} ({_plain(issue['title'])}){closed}; assigned to {', '.join(holders) or 'nobody'}; "
             f"other open PRs: {others}"
         )
     if len(wanted) > MAX_ISSUES:

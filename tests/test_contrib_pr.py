@@ -43,7 +43,7 @@ class World:
         self.base, self.fork = root / "base.git", root / "fork.git"
         self.theirs, self.ours = root / "theirs", root / "ours"
         self.over, self.runs, self.issues, self.closes = {}, [], {}, []
-        self.earlier, self.twins = [], []
+        self.earlier, self.twins, self.elsewhere, self.closed = [], [], [], []
         self.moved = False
         self.argvs = []
         self.sh("init", "-q", "--bare", "-b", "main", str(self.base), cwd=root)
@@ -118,7 +118,10 @@ class World:
     def _gh(self, argv):
         ok = lambda data: self.mod_result(0, json.dumps(data), "")  # noqa: E731
         if argv[1:3] == ["pr", "view"]:
-            return ok({"closingIssuesReferences": [{"number": n} for n in self.closes]})
+            url = "https://github.com/{}/issues/{}"
+            items = [(BASE, n) for n in self.closes] + [("other/repo", n) for n in self.elsewhere]
+            links = [{"number": n, "url": url.format(repo, n)} for repo, n in items]
+            return ok({"closingIssuesReferences": links})
         if argv[1:3] == ["pr", "list"]:
             return ok([{"number": n} for n in [7, *self.earlier]])
         assert argv[1] == "api" and len(argv) == 3, argv
@@ -138,7 +141,8 @@ class World:
         if number not in self.issues:
             return self.mod_result(1, "", "gh: Not Found (HTTP 404)")
         found = self.issues[number]
-        return ok({"pull_request": {}} if found == "pr" else {})
+        state = {"state": "closed" if number in self.closed else "open"}
+        return ok({"pull_request": {}, **state} if found == "pr" else state)
 
     def mod_result(self, *args):
         return sys.modules["pr_review_watch"].Result(*args)
@@ -279,7 +283,9 @@ def test_bytes_that_are_not_utf8_need_their_own_look(world):
         world.mod.mark_read(world.run, 7, sha)
 
 
-def test_a_submodule_needs_its_own_look(world):
+@pytest.mark.parametrize("setting", ["none", "all"])
+def test_a_submodule_needs_its_own_look(world, setting):
+    world.sh("config", "diff.ignoreSubmodules", setting, cwd=world.ours)
     entry = f"160000,{'a' * 40},vendor"
     world.sh("update-index", "--add", "--cacheinfo", entry, cwd=world.theirs)
     world.sh("commit", "-q", "-m", "add a submodule", cwd=world.theirs)
@@ -444,6 +450,18 @@ def test_others_on_the_same_issue_are_shown(world):
     ]
 
 
+def test_an_issue_that_was_closed_meanwhile_is_shown(world):
+    world.closes = world.closed = [21]
+    world.issues = {21: _issue()}
+    assert "closes #21 (Broken), ALREADY CLOSED; assigned" in world.triage()
+
+
+def test_an_issue_of_another_repository_is_not_taken_for_ours(world):
+    world.elsewhere = [21]
+    world.issues = {21: _issue()}
+    assert "issue: " not in world.triage()
+
+
 def _run(name, run_id, conclusion=None, status="completed", **over):
     item = {
         "id": run_id,
@@ -475,6 +493,20 @@ def test_runs_of_the_contributors_branch_only(world):
         "check: CI Gate: success",
         "WAITS FOR APPROVAL: Lint https://example.test/1",
         "check: Tests: in_progress",
+    ]
+
+
+@pytest.mark.parametrize("status, conclusion", [("completed", "failure"), ("in_progress", None)])
+def test_a_skipped_run_does_not_hide_the_one_that_tests(world, status, conclusion):
+    world.runs = [
+        _run("Tests", 1, "skipped"),
+        _run("Tests", 2, conclusion, status),
+        _run("Tests", 3, "skipped"),
+        _run("Docs", 4, "skipped"),
+    ]
+    assert world.triage().splitlines()[-2:] == [
+        "check: Docs: skipped",
+        f"check: Tests: {conclusion or status}",
     ]
 
 
