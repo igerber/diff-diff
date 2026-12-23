@@ -72,7 +72,7 @@ def ledger(*args, cwd, code=0, **extra):
         capture_output=True,
         text=True,
         # Decode as the child writes: PYTHONIOENCODING when the test sets it.
-        encoding=extra.get("PYTHONIOENCODING"),
+        encoding=str(extra.get("PYTHONIOENCODING", "")).split(":")[0] or None,
         timeout=300,
     )
     assert done.returncode == code, (done.stdout, done.stderr)
@@ -330,6 +330,63 @@ class TestOnOffStatus:
         status = ledger("ledger", "status", str(target), cwd=caller, PATH=path)
         assert not sentinel.exists()
         assert "Git ignores the .diff-diff folder." in done.stdout
+        assert "Git:           ignores the .diff-diff folder" in status.stdout
+
+    @needs_git
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks and a shell script")
+    def test_git_through_a_symlink_and_dotdot(self, tmp_path):
+        # PATH entry link/../bin: the link is followed before "..", so it names
+        # real/bin, not ./bin (which does not exist).
+        (tmp_path / "real" / "sub").mkdir(parents=True)
+        (tmp_path / "real" / "bin").mkdir()
+        (tmp_path / "link").symlink_to(tmp_path / "real" / "sub")
+        git = tmp_path / "real" / "bin" / "git"
+        git.write_text(f'#!/bin/sh\nexec {shlex.quote(shutil.which("git"))} "$@"\n')
+        git.chmod(0o755)
+        project = tmp_path / "project"
+        project.mkdir()
+        path = "link/../bin" + os.pathsep + "/usr/bin" + os.pathsep + "/bin"
+        status = ledger("ledger", "on", str(project), cwd=tmp_path, PATH=path)
+        assert "Git ignores the .diff-diff folder." in status.stdout
+
+    @needs_git
+    def test_git_pointed_elsewhere_or_broken(self, tmp_path):
+        unknown = "could not be checked"
+        project = tmp_path / "project"
+        project.mkdir()
+        done = ledger("ledger", "on", str(project), cwd=tmp_path, GIT_INDEX_FILE="other")
+        assert unknown in done.stdout
+        # A .git file that points nowhere is a broken checkout, not "outside git".
+        (project / ".git").write_text("gitdir: /nonexistent/worktree\n")
+        status = ledger("ledger", "status", str(project), cwd=tmp_path)
+        assert unknown in status.stdout
+
+    @needs_git
+    def test_only_the_setting_files_themselves(self, tmp_path):
+        subprocess.run(["git", "init", "-q"], cwd=str(tmp_path), check=True)
+        ledger("ledger", "on", str(tmp_path), cwd=tmp_path)
+        # A name below a setting path in the index (config.json as a folder there).
+        blob = subprocess.run(
+            ["git", "hash-object", "-w", "--stdin"],
+            cwd=str(tmp_path),
+            input="x",
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        subprocess.run(
+            [
+                "git",
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                f"100644,{blob},.diff-diff/config.json/$(touch x)",
+            ],
+            cwd=str(tmp_path),
+            check=True,
+        )
+        status = ledger("ledger", "status", str(tmp_path), cwd=tmp_path)
+        assert "$(touch x)" not in status.stdout
         assert "Git:           ignores the .diff-diff folder" in status.stdout
 
     @pytest.mark.skipif(os.name == "nt", reason="a POSIX shell script as git")

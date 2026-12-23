@@ -218,17 +218,26 @@ def _shared(project: _ledger_files.Project) -> Optional[bool]:
 _SETTING_FILES = (".diff-diff/config.json", ".diff-diff/.gitignore")
 
 
+# Variables that point git at another repository or index than the folder's.
+_GIT_REDIRECTS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR")
+
+
 def _tracked(project: _ledger_files.Project) -> Optional[List[str]]:
     """The setting files that git already tracks (committed before): empty
-    without git or outside a git checkout, None when git cannot say."""
+    without git or outside a git checkout, None when git cannot say (also when
+    a variable of this shell points git at another repository or index)."""
     git = shutil.which("git")
     if git is None:
         return []
-    # A relative entry in PATH would be found again in the project folder.
-    git = os.path.abspath(git)
+    if any(name in os.environ for name in _GIT_REDIRECTS):
+        return None
+    if not os.path.isabs(git):
+        # A relative entry in PATH would be found again in the project folder;
+        # joined as it is, without collapsing "..".
+        git = os.path.join(os.getcwd(), git)
     try:
         done = subprocess.run(
-            [git, "ls-files", "--", *_SETTING_FILES],
+            [git, "ls-files", "-z", "--", *_SETTING_FILES],
             cwd=project.root,
             capture_output=True,
             text=True,
@@ -238,8 +247,13 @@ def _tracked(project: _ledger_files.Project) -> Optional[List[str]]:
     except (OSError, subprocess.SubprocessError):
         return None
     if done.returncode == 0:
-        return done.stdout.split()
-    return [] if "not a git repository" in done.stderr else None
+        # Only the two files themselves: a pathspec also matches names below it.
+        names = set(done.stdout.split("\0"))
+        return [name for name in _SETTING_FILES if name in names]
+    # Outside any checkout; a broken one (a .git file pointing nowhere) says
+    # "not a git repository: ..." instead.
+    outside = "not a git repository (or any of the parent directories)"
+    return [] if outside in done.stderr else None
 
 
 def _untrack(project: _ledger_files.Project, tracked: List[str]) -> str:
