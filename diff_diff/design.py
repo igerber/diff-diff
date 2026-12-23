@@ -2225,7 +2225,9 @@ def _selectable_columns(
             decoded[label] = values
     if not decoded:
         return frame
-    frame = frame.copy()
+    # A shallow copy: the columns left as they are are not copied, and
+    # replacing a column of the copy leaves the caller's frame unchanged.
+    frame = frame.copy(deep=False)
     for label, values in decoded.items():
         frame[label] = values
     return frame
@@ -2234,12 +2236,14 @@ def _selectable_columns(
 def _run_end_decoded(column: pd.Series) -> Optional[pd.Series]:
     """A run-end-encoded column decoded, or None when Arrow cannot decode it.
 
-    A column of integers, floats or booleans with no missing value becomes
-    the NumPy column of the same type (``int64``, ``float64``, ``bool``, ...),
-    which every estimator reads as a covariate; any other column keeps its
-    plain Arrow type. No value is converted. None when Arrow cannot decode it
-    (a nested encoding, or a value type the installed pyarrow has no decoding
-    kernel for).
+    A column of floats becomes the NumPy column of the same type, a missing
+    value becoming NaN (which the fingerprint and the estimators read as
+    missing, as they read Arrow's null); a column of integers or booleans
+    with no missing value becomes the NumPy column of the same type. So an
+    encoded covariate reaches the estimator as the dense column would. Any
+    other column keeps its plain Arrow type. No value is converted. None when
+    Arrow cannot decode it (a nested encoding, or a value type the installed
+    pyarrow has no decoding kernel for).
     """
     import pyarrow as pa
     import pyarrow.compute as pc
@@ -2253,14 +2257,12 @@ def _run_end_decoded(column: pd.Series) -> Optional[pd.Series]:
         decoded = pa.chunked_array(chunks, type=value_type)
     except (pa.ArrowNotImplementedError, pa.ArrowInvalid, pa.ArrowTypeError):
         return None
-    numeric = (
-        pa.types.is_integer(value_type)
-        or pa.types.is_floating(value_type)
-        or pa.types.is_boolean(value_type)
-    )
-    if numeric and decoded.null_count == 0:
+    exact = pa.types.is_integer(value_type) or pa.types.is_boolean(value_type)
+    if pa.types.is_floating(value_type) or (exact and decoded.null_count == 0):
         # Arrow and NumPy hold these types identically: the values are kept.
-        return pd.Series(decoded.to_numpy(), index=column.index, name=column.name)
+        return pd.Series(
+            decoded.to_numpy(zero_copy_only=False), index=column.index, name=column.name
+        )
     return pd.Series(pd.arrays.ArrowExtensionArray(decoded), index=column.index, name=column.name)
 
 

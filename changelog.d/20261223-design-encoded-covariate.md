@@ -7,9 +7,11 @@
   post column was the encoded one).
   `diagnose_design`, `lock(data=...)` and `fit` now decode every
   run-end-encoded column that pyarrow can decode before taking rows, without
-  converting a value: a column of integers, floats or booleans with no missing
-  value becomes the NumPy column of the same type, so any number of encoded
-  covariates can be passed, and any other column keeps its plain Arrow type.
+  converting a value: a column of floats becomes the NumPy column of the same
+  type (a missing value becoming NaN), and a column of integers or booleans
+  with no missing value the NumPy column of the same type, so an encoded
+  covariate reaches the estimator as the dense column would; any other column
+  keeps its plain Arrow type.
   `reconcile` decodes the columns it reads (the locked outcome, the analysis's
   unit, calendar, cohort, treatment and post columns, the lock's calendar, and
   the fingerprinted columns). A column pyarrow cannot decode (a nested

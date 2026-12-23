@@ -4286,13 +4286,14 @@ class TestLockCohortCodes:
             lock.fit(frame.assign(g=np.nan), first_treat="g")
 
 
-def _run_end_encoded(series, values_type=None, dictionary=False):
+def _run_end_encoded(series, values_type=None, dictionary=False, nulls=False):
+    """``nulls``: a missing value becomes Arrow's null instead of NaN."""
     pa = pytest.importorskip("pyarrow")
     import pyarrow.compute as pc
 
     if not hasattr(pc, "run_end_encode"):
         pytest.skip("pyarrow < 12 has no run-end encoding")
-    array = pa.array(series.to_numpy(), type=values_type)
+    array = pa.array(series.to_numpy(), type=values_type, from_pandas=nulls)
     if dictionary:
         encoded = pa.RunEndEncodedArray.from_arrays(
             pa.array(np.arange(1, len(array) + 1), pa.int32()), array.dictionary_encode()
@@ -4439,15 +4440,20 @@ class TestRunEndEncodedCovariate:
 
     def test_covariate_adjusted_fit(self):
         """With ``x`` and ``z`` covariates of the candidate, encoded ``x`` and
-        ``z`` give the diagnosis, the lock and the fit of the dense ones."""
+        ``z`` give the diagnosis, the lock and the fit of the dense ones, also
+        with a missing ``x`` (Arrow's null) in a row no fit reads."""
         covariates = ["x", "z"]
         panel = dates_panel()
         rng = np.random.default_rng(3)
         for name in covariates:
             panel[name] = rng.normal(size=len(panel))
+        # A declared unit's row after the adoption period 39 is not untreated.
+        panel.loc[(panel["unit"] == DECLARED[0]) & (panel["period"] == 40), "x"] = np.nan
 
         def encode(frame):
-            return frame.assign(**{name: _run_end_encoded(frame[name]) for name in covariates})
+            return frame.assign(
+                **{name: _run_end_encoded(frame[name], nulls=True) for name in covariates}
+            )
 
         kwargs = {"estimator_kwargs": {"covariates": covariates}}
         dense_diagnosis = quiet(run_dates, panel, [CallawaySantAnna()], **kwargs)
@@ -4459,9 +4465,10 @@ class TestRunEndEncodedCovariate:
         frame = declared_frame(panel).merge(panel[["unit", "period"] + covariates], how="left")
         # The covariates vary across units in every later period, the
         # baseline included.
-        later = frame["x"].isna()
+        later = frame["period"] > panel["period"].max()
         for name in covariates:
             frame.loc[later, name] = rng.normal(size=int(later.sum()))
+        assert frame["x"].isna().sum() == 1  # the lock's own missing row
         dense = quiet(lock.fit, frame, first_treat="g")
         unadjusted = quiet(
             CallawaySantAnna().fit,
@@ -4598,26 +4605,24 @@ class TestRunEndEncodedCovariate:
                 "s": ["a", "a", "b"],
             }
         )
-        import pyarrow.compute as pc
-
-        gappy = pd.Series(
-            pd.arrays.ArrowExtensionArray(
-                pa.chunked_array([pc.run_end_encode(pa.array([1, None, 3], pa.int64()))])
-            )
-        )
         encoded = frame.assign(
             x=_run_end_encoded(frame["x"]),
             f=_run_end_encoded(frame["f"]),
             b=_run_end_encoded(frame["b"]),
             s=_run_end_encoded(frame["s"]),
-            m=gappy,
+            m=_run_end_encoded(pd.Series([1.0, np.nan, 3.0]), pa.int64(), nulls=True),
+            g=_run_end_encoded(pd.Series([0.5, np.nan, np.nan]), nulls=True),
         )
+        before = encoded.dtypes.copy()
         read = _selectable_columns(encoded, "y")
+        assert encoded.dtypes.equals(before)  # the caller's frame is unchanged
         # Numbers and booleans with no missing value become NumPy columns.
         assert read["x"].dtype == np.int64 and read["x"].tolist() == [5, 5, 7]
         assert read["f"].dtype == np.float64 and read["f"].tolist() == [0.25, 0.25, 1.5]
         assert read["b"].dtype == np.bool_ and read["b"].tolist() == [True, True, False]
-        # Text, and a column with a missing value, keep their plain Arrow type.
+        # Floats with a missing value become floats with NaN.
+        assert read["g"].dtype == np.float64 and read["g"].isna().tolist() == [False, True, True]
+        # Text, and integers with a missing value, keep their plain Arrow type.
         assert str(read["s"].dtype) in ("string[pyarrow]", "large_string[pyarrow]")
         assert str(read["m"].dtype) == "int64[pyarrow]"
         assert read["m"].isna().tolist() == [False, True, False]
