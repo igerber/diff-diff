@@ -3903,9 +3903,13 @@ def plain_key_results():
 def _assert_same_extract(got, expected, where):
     assert expected, f"{where}: the extractor found no numeric output"
     assert got.keys() == expected.keys()
+    # SyntheticControl chooses its predictor weights with an iterative optimizer:
+    # a last-bit change of the outcome moves its effect by about 1e-8 of its size,
+    # and so can the same arrays at another memory alignment (seen on x86 Linux).
+    rtol, atol = (1e-6, 1e-5) if where.startswith("SyntheticControl") else (1e-14, 0)
     for key in expected:
         np.testing.assert_allclose(
-            got[key], expected[key], rtol=1e-14, atol=0, equal_nan=True, err_msg=key
+            got[key], expected[key], rtol=rtol, atol=atol, equal_nan=True, err_msg=key
         )
 
 
@@ -4235,7 +4239,7 @@ def test_every_key_argument_in_other_byte_order_gives_the_native_fit(entry, arg)
     column = kw[arg]
     expected = _extract(_fit(name, ctor, data, kw))
     stored = data.assign(**{column: _swapped_ids(data[column])})
-    _assert_same_extract(_extract(_fit(name, ctor, stored, kw)), expected, arg)
+    _assert_same_extract(_extract(_fit(name, ctor, stored, kw)), expected, f"{name}-{arg}")
 
 
 def test_did_conley_cluster_with_a_unit_column_named_empty_string():
