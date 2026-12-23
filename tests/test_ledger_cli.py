@@ -71,6 +71,8 @@ def ledger(*args, cwd, code=0, **extra):
         env=environment(**extra),
         capture_output=True,
         text=True,
+        # Decode as the child writes: PYTHONIOENCODING when the test sets it.
+        encoding=extra.get("PYTHONIOENCODING"),
         timeout=300,
     )
     assert done.returncode == code, (done.stdout, done.stderr)
