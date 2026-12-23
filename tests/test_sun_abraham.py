@@ -4021,8 +4021,8 @@ class TestFPCSinglePSUSupport:
         _all_nan(res)
         assert any(t.startswith("Without one of the") for t in texts)
 
-    def test_not_yet_treated_with_one_never_treated_psu_withholds(self):
-        """Later cohorts get their own interactions, so they do not stand in for controls."""
+    def test_several_cohorts_with_one_never_treated_psu_withhold(self):
+        """Never-treated comparisons: one never-treated PSU carries every estimate."""
         from diff_diff.survey import SurveyDesign
 
         spec = [(2, 3.0), (2, -3.0), (0, 0.1), (4, 0.0), (4, 0.2)]
@@ -4033,7 +4033,7 @@ class TestFPCSinglePSUSupport:
                 rows.append(dict(unit=u, t=t, g=g, y=y))
         data = pd.DataFrame(rows).assign(w=1.0, N=8.0)
         survey = SurveyDesign(weights="w", fpc="N")
-        est = dict(control_group="not_yet_treated", n_bootstrap=60, seed=1)
+        est = dict(n_bootstrap=60, seed=1)
         res, texts = _cluster_fit(data, survey, **est)
         _all_nan(res)
         assert any(t.startswith("Without one of the") for t in texts)
