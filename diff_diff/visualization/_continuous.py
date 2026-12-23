@@ -390,6 +390,7 @@ def _render_dose_response_plotly(
                     fillcolor=_color_to_rgba(band_color, 0.15),
                     line=dict(color="rgba(0,0,0,0)"),
                     name=ci_label,
+                    legendgroup="ci",
                     hoverinfo="skip",
                 )
             )
@@ -402,6 +403,7 @@ def _render_dose_response_plotly(
             mode="lines",
             line=dict(color=color, width=2),
             name="Effect",
+            legendgroup="effect",
         )
     )
 
@@ -426,6 +428,7 @@ def _render_dose_response_plotly(
                     mode="lines",
                     line=dict(color=ci_color or color, width=2),
                     name=ci_label,
+                    legendgroup="ci",
                     showlegend=False,
                     hoverinfo="skip",
                 )
@@ -437,6 +440,7 @@ def _render_dose_response_plotly(
                 mode="markers",
                 marker=dict(color=color, size=8),
                 name="Effect",
+                legendgroup="effect",
                 showlegend=False,
             )
         )

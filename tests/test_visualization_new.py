@@ -520,6 +520,10 @@ class TestPlotDoseResponse:
         assert len(segs) == 1
         assert list(segs[0].x) == [2.0, 2.0, None]
         assert list(segs[0].y)[:2] == pytest.approx([0.5, 1.0])
+        # Legend toggles hide the isolated pieces with their line and band.
+        assert marks[0].legendgroup == "effect" and segs[0].legendgroup == "ci"
+        groups = {tr.name: tr.legendgroup for tr in fig.data if tr.showlegend is not False}
+        assert groups.get("Effect") == "effect"
 
     @pytest.mark.parametrize("backend", ["matplotlib", "plotly"])
     def test_missing_interval_gets_a_marker_but_no_bar(self, backend):
