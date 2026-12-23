@@ -140,7 +140,11 @@ class TestOnOffStatus:
     def test_on_status_off(self, folder):
         done = ledger("ledger", "on", cwd=folder)
         assert done.stdout.splitlines()[0] == f"Recording is on for {folder}"
-        assert "Git ignores the .diff-diff folder." in done.stdout
+        committed = (
+            "Files committed before stay tracked; in the project folder, "
+            "git ls-files .diff-diff lists them."
+        )
+        assert f"Git ignores new files in the .diff-diff folder. {committed}\n" in done.stdout
         assert "python -m diff_diff ledger off" in done.stdout
         assert done.stderr == ""
         assert config(folder)["recording"] is True
@@ -148,6 +152,10 @@ class TestOnOffStatus:
         status = ledger("ledger", "status", cwd=folder)
         assert f"Project:       {folder} (found from the working directory)" in status.stdout
         assert "Recording:     on" in status.stdout
+        assert (
+            f"Git:           ignores new files in the .diff-diff folder\n               {committed}\n"
+            in (status.stdout)
+        )
         assert "Record files:  0" in status.stdout  # records/ comes with the first fit
         assert status.stderr == ""
 
@@ -248,50 +256,6 @@ class TestOnOffStatus:
         ledger("ledger", "on", cwd=sub)  # keeps what it has
         assert ignored()
 
-    @needs_git
-    @pytest.mark.skipif(os.name == "nt", reason="the POSIX command names the folder")
-    def test_setting_committed_before_going_private(self, tmp_path):
-        identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
-
-        def committed(root, *paths):
-            subprocess.run(["git", "init", "-q"], cwd=str(root), check=True)
-            ledger("ledger", "on", "--shared", str(root), cwd=tmp_path)
-            subprocess.run(["git", "add", *paths], cwd=str(root), check=True)
-            subprocess.run(["git", *identity, "commit", "-q", "-m", "s"], cwd=str(root), check=True)
-
-        def index(root):
-            done = subprocess.run(
-                ["git", "ls-files", ".diff-diff"], cwd=str(root), capture_output=True, text=True
-            )
-            return done.stdout.split()
-
-        # The project, with a space in its name, tracks config.json only; the
-        # folder the commands run from is another checkout that tracks both files.
-        target = tmp_path / "my project"
-        caller = tmp_path / "caller"
-        target.mkdir()
-        caller.mkdir()
-        committed(target, ".diff-diff/config.json")
-        committed(caller, ".diff-diff")
-        done = ledger("ledger", "on", "--no-shared", str(target), cwd=caller)
-        status = ledger("ledger", "status", str(target), cwd=caller)
-        expected = f"git -C {shlex.quote(str(target))} rm --cached -- .diff-diff/config.json"
-        assert "Git still tracks .diff-diff/config.json, committed before." in done.stdout
-        assert f"To keep the setting private, run: {expected}\n" in done.stdout
-        assert "Git:           still tracks .diff-diff/config.json, committed before\n" in (
-            status.stdout
-        )
-        assert f"               To keep the setting private, run: {expected}\n" in status.stdout
-        # Run as printed, from the other checkout: only the project's index changes.
-        before = index(caller)
-        subprocess.run(shlex.split(expected), cwd=str(caller), check=True, capture_output=True)
-        assert index(target) == [] and index(caller) == before == [
-            ".diff-diff/.gitignore",
-            ".diff-diff/config.json",
-        ]
-        status = ledger("ledger", "status", str(target), cwd=caller)
-        assert "Git:           ignores the .diff-diff folder" in status.stdout
-
     def test_lossy_encoding_does_not_name_the_folder(self, monkeypatch):
         import io
 
@@ -307,140 +271,6 @@ class TestOnOffStatus:
         assert cli._command("off", "/work/a\u203eb").endswith(
             "PATH, with the project folder as PATH"
         )
-
-    @needs_git
-    @pytest.mark.skipif(os.name == "nt", reason="POSIX shell scripts as git")
-    def test_git_from_a_relative_path_entry(self, tmp_path):
-        # PATH names "bin" relative to where the command starts; the project has
-        # its own bin/git, which must not run.
-        caller = tmp_path / "caller"
-        target = tmp_path / "target"
-        sentinel = tmp_path / "ran"
-        for folder, body in (
-            (caller, f'exec {shlex.quote(shutil.which("git"))} "$@"'),
-            (target, f"touch {shlex.quote(str(sentinel))}"),
-        ):
-            (folder / "bin").mkdir(parents=True)
-            git = folder / "bin" / "git"
-            git.write_text(f"#!/bin/sh\n{body}\n")
-            git.chmod(0o755)
-        subprocess.run(["git", "init", "-q"], cwd=str(target), check=True)
-        path = "bin" + os.pathsep + os.environ["PATH"]
-        done = ledger("ledger", "on", str(target), cwd=caller, PATH=path)
-        status = ledger("ledger", "status", str(target), cwd=caller, PATH=path)
-        assert not sentinel.exists()
-        assert "Git ignores the .diff-diff folder." in done.stdout
-        assert "Git:           ignores the .diff-diff folder" in status.stdout
-
-    @needs_git
-    @pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks and a shell script")
-    def test_git_through_a_symlink_and_dotdot(self, tmp_path):
-        # PATH entry link/../bin: the link is followed before "..", so it names
-        # real/bin, not ./bin (which does not exist).
-        (tmp_path / "real" / "sub").mkdir(parents=True)
-        (tmp_path / "real" / "bin").mkdir()
-        (tmp_path / "link").symlink_to(tmp_path / "real" / "sub")
-        git = tmp_path / "real" / "bin" / "git"
-        marker = tmp_path / "ran"
-        git.write_text(
-            f"#!/bin/sh\ntouch {shlex.quote(str(marker))}\n"
-            f'exec {shlex.quote(shutil.which("git"))} "$@"\n'
-        )
-        git.chmod(0o755)
-        project = tmp_path / "project"
-        project.mkdir()
-        path = "link/../bin" + os.pathsep + "/usr/bin" + os.pathsep + "/bin"
-        status = ledger("ledger", "on", str(project), cwd=tmp_path, PATH=path)
-        assert marker.exists()  # the git that link/../bin names ran
-        assert "Git ignores the .diff-diff folder." in status.stdout
-
-    @needs_git
-    def test_git_pointed_elsewhere_or_broken(self, tmp_path):
-        unknown = "could not be checked"
-        project = tmp_path / "project"
-        project.mkdir()
-        done = ledger("ledger", "on", str(project), cwd=tmp_path, GIT_INDEX_FILE="other")
-        assert unknown in done.stdout
-        # A .git file that points nowhere is a broken checkout, not "outside git".
-        (project / ".git").write_text("gitdir: /nonexistent/worktree\n")
-        status = ledger("ledger", "status", str(project), cwd=tmp_path)
-        assert unknown in status.stdout
-        # So is a .git folder without HEAD.
-        (project / ".git").unlink()
-        subprocess.run(["git", "init", "-q"], cwd=str(project), check=True)
-        (project / ".git" / "HEAD").unlink()
-        status = ledger("ledger", "status", str(project), cwd=tmp_path)
-        assert unknown in status.stdout
-
-    @needs_git
-    def test_only_the_setting_files_themselves(self, tmp_path):
-        subprocess.run(["git", "init", "-q"], cwd=str(tmp_path), check=True)
-        ledger("ledger", "on", str(tmp_path), cwd=tmp_path)
-        # A name below a setting path in the index (config.json as a folder there).
-        blob = subprocess.run(
-            ["git", "hash-object", "-w", "--stdin"],
-            cwd=str(tmp_path),
-            input="x",
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout.strip()
-        subprocess.run(
-            [
-                "git",
-                "update-index",
-                "--add",
-                "--cacheinfo",
-                f"100644,{blob},.diff-diff/config.json/$(touch x)",
-            ],
-            cwd=str(tmp_path),
-            check=True,
-        )
-        status = ledger("ledger", "status", str(tmp_path), cwd=tmp_path)
-        assert "$(touch x)" not in status.stdout
-        assert "Git:           ignores the .diff-diff folder" in status.stdout
-        # A name below the other path that is not UTF-8, and config.json itself.
-        subprocess.run(
-            ["git", "update-index", "--force-remove", ".diff-diff/config.json/$(touch x)"],
-            cwd=str(tmp_path),
-            check=True,
-        )
-        # Through stdin: Windows cannot pass the raw byte as an argument.
-        entries = b"".join(
-            b"100644 " + blob.encode() + b"\t" + name + b"\0"
-            for name in (b".diff-diff/.gitignore/caf\xe9", b".diff-diff/config.json")
-        )
-        subprocess.run(
-            ["git", "update-index", "-z", "--index-info"],
-            cwd=str(tmp_path),
-            input=entries,
-            check=True,
-        )
-        done = ledger("ledger", "on", str(tmp_path), cwd=tmp_path)
-        status = ledger("ledger", "status", str(tmp_path), cwd=tmp_path)
-        assert "Git still tracks .diff-diff/config.json, committed before.\n" in done.stdout
-        assert "Git:           still tracks .diff-diff/config.json, committed before\n" in (
-            status.stdout
-        )
-
-    @pytest.mark.skipif(os.name == "nt", reason="a POSIX shell script as git")
-    def test_git_that_cannot_say(self, tmp_path):
-        tools = tmp_path / "tools"
-        tools.mkdir()
-        git = tools / "git"
-        git.write_text("#!/bin/sh\necho 'fatal: index file corrupt' >&2\nexit 128\n")
-        git.chmod(0o755)
-        project = tmp_path / "project"
-        project.mkdir()
-        path = str(tools) + os.pathsep + os.environ["PATH"]
-        done = ledger("ledger", "on", str(project), cwd=tmp_path, PATH=path)
-        status = ledger("ledger", "status", str(project), cwd=tmp_path, PATH=path)
-        unknown = (
-            "ignores new files in the .diff-diff folder; whether it already tracks the "
-            "setting, committed before, could not be checked"
-        )
-        assert f"Git {unknown}." in done.stdout
-        assert f"Git:           {unknown}" in status.stdout
 
     def test_folder_named_like_an_option(self, tmp_path):
         named = tmp_path / "--shared"
@@ -458,60 +288,6 @@ class TestOnOffStatus:
         assert "\x1b" not in done.stderr
         assert "unrecognized arguments: a [2K b" in done.stderr
 
-    def test_git_lookup_searches_path_only(self, tmp_path, monkeypatch):
-        import diff_diff.__main__ as cli
-
-        # Windows: a git.exe in the working directory (the project) is not used.
-        tools = tmp_path / "tools"
-        project = tmp_path / "project"
-        for folder in (tools, project):
-            folder.mkdir()
-            program = folder / "git.EXE"
-            program.write_text("")
-            program.chmod(0o755)
-        monkeypatch.chdir(project)
-        monkeypatch.setattr(cli.os, "name", "nt")
-        monkeypatch.setenv("PATHEXT", ".EXE")
-        monkeypatch.setenv("PATH", str(tools))
-        assert cli._git_program() == os.path.join(str(tools), "git.EXE")
-        monkeypatch.setenv("PATHEXT", "")  # empty: the default extensions
-        assert cli._git_program() == os.path.join(str(tools), "git.EXE")
-        for path in (str(tmp_path / "missing"), "", os.pathsep + str(tmp_path / "missing")):
-            monkeypatch.setenv("PATH", path)  # an empty PATH or entry: not the project
-            assert cli._git_program() is None
-        monkeypatch.delenv("PATH")  # no PATH on Windows: no search at all
-        assert cli._git_program() is None
-
-    @needs_git
-    def test_no_git_in_a_checkout(self, tmp_path):
-        subprocess.run(["git", "init", "-q"], cwd=str(tmp_path), check=True)
-        empty = tmp_path / "empty"
-        empty.mkdir()
-        done = ledger("ledger", "on", str(tmp_path), cwd=tmp_path, PATH=str(empty))
-        status = ledger("ledger", "status", str(tmp_path), cwd=tmp_path, PATH=str(empty))
-        assert "could not be checked" in done.stdout
-        assert "could not be checked" in status.stdout
-        outside = tmp_path / "empty" / "project"  # .git above: still a checkout
-        outside.mkdir()
-        elsewhere = ledger("ledger", "on", str(outside), cwd=tmp_path, PATH=str(empty))
-        assert "could not be checked" in elsewhere.stdout
-
-    def test_untrack_command_on_windows(self, monkeypatch):
-        import diff_diff.__main__ as cli
-
-        monkeypatch.setattr(cli.os, "name", "nt")
-        project = _ledger_files.Project(r"C:\work\a&b", "path")
-        expected = (
-            "run: git -C PATH rm --cached -- .diff-diff/config.json, "
-            "with the project folder as PATH"
-        )
-        assert cli._untrack(project, [".diff-diff/config.json"]) == expected
-        monkeypatch.setattr(cli.os, "name", "posix")
-        for odd in ("/work/a\tb", "/work/a\nb"):
-            assert cli._untrack(_ledger_files.Project(odd, "path"), [".diff-diff/config.json"]) == (
-                expected
-            )
-
     def test_sharing_follows_the_last_block(self, folder):
         ledger("ledger", "on", "--shared", cwd=folder)
         ignore = folder / ".diff-diff" / ".gitignore"
@@ -522,11 +298,11 @@ class TestOnOffStatus:
         rules = b"".join(rule.encode() + b"\n" for rule in _ledger_files.SHARED_RULES)
         ignore.write_bytes(b"# caf\xe9\n" + rules + private_block)
         status = ledger("ledger", "status", cwd=folder)
-        assert "Git:           ignores the .diff-diff folder" in status.stdout
+        assert "Git:           ignores new files in the .diff-diff folder" in status.stdout
         # CRLF line endings: git drops the carriage returns, the block is the same.
         ignore.write_bytes(private_block.replace(b"\n", b"\r\n"))
         status = ledger("ledger", "status", cwd=folder)
-        assert "Git:           ignores the .diff-diff folder" in status.stdout
+        assert "Git:           ignores new files in the .diff-diff folder" in status.stdout
         # A rule of the user's after diff-diff's block, also inside a block that
         # is not finished: git follows it.
         begin = _ledger_files.IGNORE_BEGIN.encode()

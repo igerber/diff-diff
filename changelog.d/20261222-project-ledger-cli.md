@@ -7,8 +7,8 @@
   The command itself records nothing and leaves `DIFF_DIFF_LEDGER` alone; it says on
   stderr when that variable in the shell sends new processes elsewhere. Exit code 1
   when there is no project ledger or `show` finds that the records do not verify.
-  `on` and `status` say when git still tracks a setting committed before it was
-  made private, with the `git rm --cached` command.
+  `on` and `status` say what the project's ignore file tells git, and that files
+  committed before stay tracked (`git ls-files .diff-diff` lists them).
 
 ### Fixed
 - **Project ledger notices on stderr** (`diff-diff: recording fits in ...`) print

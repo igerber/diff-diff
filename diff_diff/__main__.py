@@ -13,7 +13,6 @@ import math
 import numbers
 import os
 import shlex
-import subprocess
 import sys
 from typing import Any, List, NoReturn, Optional
 
@@ -215,110 +214,23 @@ def _shared(project: _ledger_files.Project) -> Optional[bool]:
     return None  # a block edited by hand
 
 
-_SETTING_FILES = (".diff-diff/config.json", ".diff-diff/.gitignore")
-
-
-# Variables that point git at another repository or index than the folder's.
-_GIT_REDIRECTS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR")
-
-
-def _git_marker(folder: str) -> bool:
-    """Whether ``folder`` or a folder above it holds a .git entry."""
-    while True:
-        if os.path.lexists(os.path.join(folder, ".git")):
-            return True
-        parent = os.path.dirname(folder)
-        if parent == folder:
-            return False
-        folder = parent
-
-
-def _git_program() -> Optional[str]:
-    """The git that PATH names, as an absolute path (the command runs git in
-    the project folder). Only the PATH entries are searched: on Windows,
-    ``shutil.which`` would look in the working directory first."""
-    path = os.environ.get("PATH")
-    if os.name == "nt":
-        extensions = (os.environ.get("PATHEXT") or ".COM;.EXE;.BAT;.CMD").split(";")
-        names = ["git" + ext for ext in extensions if ext]
-    else:
-        names = ["git"]
-        path = os.defpath if path is None else path
-    # No PATH on Windows (its default starts with "."), an empty one, or an empty
-    # entry: no search in the working directory.
-    entries = [entry for entry in (path or "").split(os.pathsep) if entry]
-    for entry in entries:
-        # A relative entry is relative to the working directory; joined as it
-        # is, without collapsing "..".
-        folder = os.path.join(os.getcwd(), entry)
-        for name in names:
-            candidate = os.path.join(folder, name)
-            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
-                return candidate
-    return None
-
-
-def _tracked(project: _ledger_files.Project) -> Optional[List[str]]:
-    """The setting files that git already tracks (committed before): empty
-    without git or outside a git checkout, None when git cannot say (also when
-    a variable of this shell points git at another repository or index)."""
-    git = _git_program()
-    if git is None:
-        # Without git nothing can be checked; outside a checkout nothing is tracked.
-        return None if _git_marker(project.root) else []
-    if any(name in os.environ for name in _GIT_REDIRECTS):
-        return None
-    try:
-        done = subprocess.run(
-            [git, "ls-files", "-z", "--", *_SETTING_FILES],
-            cwd=project.root,
-            capture_output=True,
-            timeout=30,
-            env={**os.environ, "LC_ALL": "C"},  # git's messages in English
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if done.returncode == 0:
-        # Only the two files themselves: a pathspec also matches names below
-        # it. Bytes, since git gives names as they are, in any encoding.
-        names = set(done.stdout.split(b"\0"))
-        return [name for name in _SETTING_FILES if name.encode() in names]
-    # Outside any checkout, unless a .git marker above says the checkout is
-    # there but broken.
-    outside = b"not a git repository (or any of the parent directories)"
-    return [] if outside in done.stderr and not _git_marker(project.root) else None
-
-
-def _untrack(project: _ledger_files.Project, tracked: List[str]) -> str:
-    """The command that stops git tracking the setting files of ``project``,
-    bound to its folder with ``git -C`` wherever it runs: the folder itself when
-    it can be named exactly (``_exact``), else PATH."""
-    files = " ".join(tracked)  # fixed names under .diff-diff, relative to the folder
-    if _exact(project.root):
-        return f"run: git -C {shlex.quote(project.root)} rm --cached -- {files}"
-    return f"run: git -C PATH rm --cached -- {files}{_AS_PATH}"
-
-
 def _git_line(project: _ledger_files.Project) -> str:
-    """How git treats the project's .diff-diff folder; a second line, with the
-    command to run, when git still tracks the setting."""
+    """What the project's ignore file tells git, and a second line: ignore rules
+    apply only to files git does not track yet."""
     shared = _shared(project)
-    tracked = _tracked(project) if shared is False else []
-    if tracked is None:
-        return (
-            "ignores new files in the .diff-diff folder; whether it already tracks the "
-            "setting, committed before, could not be checked"
-        )
-    if tracked:
-        return (
-            f"still tracks {', '.join(tracked)}, committed before\n"
-            f"To keep the setting private, {_untrack(project, tracked)}"
-        )
     if shared is None:
-        return "follows your own rules in .diff-diff/.gitignore"
-    if shared:
-        return "may track .diff-diff/config.json and .diff-diff/.gitignore, never the records"
-    return "ignores the .diff-diff folder"
+        line = "follows your own rules in .diff-diff/.gitignore"
+    elif shared:
+        line = (
+            "may track .diff-diff/config.json and .diff-diff/.gitignore; the records "
+            "stay out of new commits"
+        )
+    else:
+        line = "ignores new files in the .diff-diff folder"
+    return (
+        f"{line}\nFiles committed before stay tracked; in the project folder, "
+        "git ls-files .diff-diff lists them."
+    )
 
 
 def _shell_note(project: Optional[_ledger_files.Project]) -> Optional[str]:
@@ -372,10 +284,8 @@ def _on(path: Optional[str], shared: Optional[bool]) -> int:
         "resumes at its next fit; one that started while recording was off records after a "
         "restart."
     )
-    git, *command = _git_line(project).split("\n")
-    _out(f"Git {git}.")
-    for line in command:
-        _out(line)
+    git, committed = _git_line(project).split("\n")
+    _out(f"Git {git}. {committed}")
     _out(f"Turn it off with: {_next_command('off', project)}")
     note = _shell_note(project)
     if note is not None:
@@ -413,10 +323,9 @@ def _status(path: Optional[str]) -> int:
     setting = _ledger_files.read_setting(project)
     _out(f"Project:       {_safe(project.root)} ({_FOUND.get(project.how, project.how)})")
     _out(f"Recording:     {'on' if setting.recording else 'off'}")
-    git, *command = _git_line(project).split("\n")
+    git, committed = _git_line(project).split("\n")
     _out(f"Git:           {git}")
-    for line in command:
-        _out(f"               {line}")
+    _out(f"               {committed}")
     _out(f"Record files:  {_record_files(project)}")
     note = _shell_note(project)
     if note is not None:
