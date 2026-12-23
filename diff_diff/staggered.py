@@ -2452,6 +2452,7 @@ class CallawaySantAnna(
             outcome=outcome,
             missing_outcome="unobserved",
             unit_time=(unit, time) if self.panel else None,
+            key_columns=(unit, time),
             labels=(time, first_treat),
         )
         # IC-03 exemption (REGISTRY.md, CallawaySantAnna): missing outcomes are

@@ -1143,6 +1143,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             owner=type(self).__name__,
             outcome=outcome,
             out_of_sample=_zero_weight_rows(data, survey_design),
+            key_columns=(group, time),
         )
 
         required_cols = [outcome, group, time, treatment]

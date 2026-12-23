@@ -1648,7 +1648,11 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
         # directly, not the frames the two fits convert. The fits warn about
         # uneven periods (IC-14).
         data = _input_boundary.check_inputs(
-            data, owner=cls.__name__, labels=(time, first_treat), label_exempt=("IC-14",)
+            data,
+            owner=cls.__name__,
+            labels=(time, first_treat),
+            label_exempt=("IC-14",),
+            key_columns=(unit, time),
         )
 
         # Fit under both assumptions (analytical SEs only, no bootstrap)

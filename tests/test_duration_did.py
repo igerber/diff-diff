@@ -1360,7 +1360,8 @@ class TestNumericClock:
             pre_periods=[dtype(0.25), dtype(0.375)],
             pre_period_weights=[0, 1],
         )
-        assert result.periods.dtype.type is dtype
+        # A float16 clock is read as float64, the plain-column fit (IC-07)
+        assert result.periods.dtype.type is (np.float64 if dtype is np.float16 else dtype)
         assert type(result.last_pre_period) is float
         assert type(result.pretest.anchor_period) is float
         assert list(result.excluded_pre_periods) == [0.25]

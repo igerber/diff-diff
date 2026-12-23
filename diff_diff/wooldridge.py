@@ -1162,6 +1162,7 @@ class WooldridgeDiD(BaseEstimator):
             owner=type(self).__name__,
             outcome=outcome,
             labels=(time, first_treat),
+            key_columns=(unit, time),
         )
 
         df = data.copy()

@@ -290,7 +290,9 @@ class SyntheticControl(BaseEstimator):
         # resolution), so a one-shot iterator is materialised once here.
         if isinstance(donor_pool, Iterator):
             donor_pool = list(donor_pool)
-        # Input contract (docs/input-contract.md): one shared entry check.
+        # Input contract (docs/input-contract.md): one shared entry check. The
+        # donor mask groups by unit, so the keys are read into plain storage first.
+        data = _input_boundary.readable_keys(data, (unit, time))
         data = _input_boundary.check_inputs(
             data,
             owner=type(self).__name__,
