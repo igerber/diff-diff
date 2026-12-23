@@ -405,19 +405,20 @@ class TestOnOffStatus:
             cwd=str(tmp_path),
             check=True,
         )
-        for name in (b".diff-diff/.gitignore/caf\xe9", b".diff-diff/config.json"):
-            subprocess.run(
-                [
-                    b"git",
-                    b"update-index",
-                    b"--add",
-                    b"--cacheinfo",
-                    b"100644," + blob.encode() + b"," + name,
-                ],
-                cwd=str(tmp_path),
-                check=True,
-            )
+        # Through stdin: Windows cannot pass the raw byte as an argument.
+        entries = b"".join(
+            b"100644 " + blob.encode() + b"\t" + name + b"\0"
+            for name in (b".diff-diff/.gitignore/caf\xe9", b".diff-diff/config.json")
+        )
+        subprocess.run(
+            ["git", "update-index", "-z", "--index-info"],
+            cwd=str(tmp_path),
+            input=entries,
+            check=True,
+        )
+        done = ledger("ledger", "on", str(tmp_path), cwd=tmp_path)
         status = ledger("ledger", "status", str(tmp_path), cwd=tmp_path)
+        assert "Git still tracks .diff-diff/config.json, committed before.\n" in done.stdout
         assert "Git:           still tracks .diff-diff/config.json, committed before\n" in (
             status.stdout
         )
