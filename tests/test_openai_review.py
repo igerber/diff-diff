@@ -2098,20 +2098,30 @@ class TestApiContext:
         assert "DIR-BODY" not in shown.out
         assert "symbolic link" in shown.err
 
-    def test_contract_path_that_cannot_be_made_relative_is_withheld(
-        self, run_dry, review_mod, monkeypatch
-    ):
-        # On Windows, a path on another drive makes os.path.relpath raise ValueError.
-        run, _ = run_dry
-
-        def no_relpath(*args, **kwargs):
-            raise ValueError("path is on mount 'D:', start on mount 'C:'")
-
-        monkeypatch.setattr(review_mod.os.path, "relpath", no_relpath)
-        shown = run("api")
+    def test_contract_through_a_link_and_dotdot_is_withheld(self, run_dry):
+        # docs/link -> repo/other, so docs/link/../docs/input-contract.md resolves
+        # to the real contract: the link must still be refused.
+        run, repo = run_dry
+        (repo / "other" / "docs").mkdir(parents=True)
+        (repo / "docs" / "link").symlink_to(repo / "other", target_is_directory=True)
+        shown = run("api", "M\tx.py\n", "--input-contract", "docs/link/../docs/input-contract.md")
         assert "CONTRACT-BODY" not in shown.out
+        assert "symbolic link" in shown.err
+
+    @pytest.mark.parametrize("body", ["", "  \n\t\n"])
+    def test_empty_contract_is_withheld(self, run_dry, body):
+        run, repo = run_dry
+        (repo / "docs" / "input-contract.md").write_text(body)
+        shown = run("api")
         assert "Unavailable: the input contract could not be read" in shown.out
-        assert "input contract not read" in shown.err
+        assert "it is empty" in shown.err
+
+    def test_absolute_contract_path_inside_the_checkout_is_read(self, run_dry):
+        run, repo = run_dry
+        shown = run(
+            "api", "M\tx.py\n", "--input-contract", str(repo / "docs" / "input-contract.md")
+        )
+        assert "CONTRACT-BODY" in shown.out
 
     def test_missing_contract_is_reported(self, run_dry):
         run, repo = run_dry

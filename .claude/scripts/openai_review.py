@@ -1975,18 +1975,32 @@ def call_openai(
 CONTRACT_UNAVAILABLE = "(Unavailable: the input contract could not be read for this review.)\n"
 
 
-def _reached_without_links(path: str, repo_root: str, root: str, resolved: str) -> bool:
-    """Whether `path` reaches `resolved` with no link below the repository root.
+def _reached_without_links(supplied: str, repo_root: str) -> bool:
+    """Whether the path, walked part by part from the repository root, meets no link.
 
-    The path with only the root resolved differs from `resolved` exactly when a
-    part of it below the root is a link. A path that cannot be put relative to
+    Each part below the root is checked before the next one is added, so a link
+    followed by ``..`` is caught too. An absolute path that does not start with
     the root (another drive on Windows) does not count as reached without links.
     """
-    try:
-        below = os.path.relpath(os.path.abspath(path), os.path.abspath(repo_root))
-    except ValueError:
-        return False
-    return os.path.normpath(os.path.join(root, below)) == resolved
+    base = os.path.abspath(repo_root)
+    rel = supplied
+    if os.path.isabs(supplied):
+        absolute = os.path.abspath(supplied) if os.altsep is None else supplied
+        if not (
+            absolute.startswith(base + os.sep)
+            or (os.altsep and absolute.startswith(base + os.altsep))
+        ):
+            return False
+        rel = absolute[len(base) + 1 :]
+    parts = re.split(r"[\\/]", rel) if os.altsep else rel.split(os.sep)
+    current = base
+    for part in parts:
+        if part in ("", "."):
+            continue
+        current = os.path.join(current, part)
+        if os.path.islink(current):
+            return False
+    return True
 
 
 def _read_input_contract(supplied: str, repo_root: str) -> str:
@@ -2007,12 +2021,15 @@ def _read_input_contract(supplied: str, repo_root: str) -> str:
         problem = "it resolves outside the repository"
     elif _SECRET_FILENAME.search(supplied) or _SECRET_FILENAME.search(resolved):
         problem = "its name looks sensitive"
-    elif not _reached_without_links(path, repo_root, root, resolved):
+    elif not _reached_without_links(supplied, repo_root):
         problem = "it is reached through a symbolic link"
     else:
         try:
             with open(resolved, encoding="utf-8") as f:
-                return f.read()
+                text = f.read()
+            if text.strip():
+                return text
+            problem = "it is empty"
         except OSError as exc:
             problem = str(exc.strerror or exc)
         except UnicodeDecodeError:
@@ -2113,8 +2130,9 @@ def main() -> None:
         "--context",
         choices=["minimal", "standard", "deep"],
         default="standard",
-        help="Context depth: minimal (diff only), standard (full changed files), "
-        "deep (changed files + imports). Default: standard",
+        help="Context depth (api backend): minimal (diff plus the criteria, selected "
+        "registry sections and input contract), standard (also the full changed files), "
+        "deep (also their imports). Default: standard",
     )
     parser.add_argument(
         "--repo-root",
