@@ -128,7 +128,7 @@ Files that need updating:
         git fetch origin
         git push origin COMMIT:refs/heads/release-check-SHORTSHA
         gh workflow run release-build-check.yml --ref release-check-SHORTSHA
-        gh workflow run rust-test.yml --ref release-check-SHORTSHA
+        gh workflow run rust-test.yml --ref release-check-SHORTSHA -f lane=full
    5. Wait until both pass. The newest run of each workflow must show COMMIT as headSha:
         gh run list --branch release-check-SHORTSHA --event workflow_dispatch \
           --json workflowName,headSha,status,conclusion
@@ -138,8 +138,9 @@ Files that need updating:
         git push origin --delete release-check-SHORTSHA
    ```
 
-   Publishing runs no tests, and merges to main run only two Linux jobs, so step 5 is the
-   only full check of the release. The tag comes last because `v*` tags are protected: once
+   Publishing runs no tests, and merges to main run only three Linux jobs, so step 5 is the
+   only full check of the release. Its "Fallback balance" job may report uneven fallback
+   halves without failing; that does not block the release. The tag comes last because `v*` tags are protected: once
    pushed, they cannot be deleted or moved.
 
    If a run fails, or the release slips to another day, merge the fix or the corrected

@@ -21,7 +21,8 @@ the fit diagnostics and the regularization sweep do not depend on the variance
 method, so the unmarked tests read them from a deterministic jackknife fit
 (seconds on either backend). The placebo fits cost about 0.2 s per replication
 in pure Python and must reproduce the notebook's seed and replication count,
-so they are ``@pytest.mark.slow`` and run in the ``-m ''`` CI legs. Placebo
+so they are ``@pytest.mark.slow`` and run in the CI jobs that run slow-marked
+tests (every nightly job; on PRs, Linux 3.15 and macOS 3.15). Placebo
 replications are drawn by the active backend: their SE and interval are pinned
 loosely and the digits are checked on the rendered surface.
 """

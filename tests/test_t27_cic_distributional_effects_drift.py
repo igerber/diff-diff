@@ -40,8 +40,8 @@ fail loudly.
 Structure (T24/T25 split): deterministic single-fit pins run unmarked; the
 covariate quantile-regression bootstrap re-derivation (~1 min of LP solves,
 not ``ci_params``-scalable - it must reproduce the notebook's exact
-seed/n_bootstrap numbers) is ``@pytest.mark.slow`` and runs in the ``-m ''``
-CI legs.
+seed/n_bootstrap numbers) is ``@pytest.mark.slow`` and runs in the CI jobs that
+run slow-marked tests (every nightly job; on PRs, Linux 3.15 and macOS 3.15).
 """
 
 from __future__ import annotations
@@ -318,7 +318,8 @@ class TestCovariateSection:
     def test_conditional_recovers_truth(self):
         # ~1 min of quantile-regression LP solves (2 cells x 99 taus x 100
         # fits); must reproduce the notebook's exact seed/n_bootstrap, so it
-        # cannot be ci_params-scaled. Runs in the -m '' CI legs.
+        # cannot be ci_params-scaled. Runs in the CI jobs that run slow-marked
+        # tests (every nightly job; on PRs, Linux 3.15 and macOS 3.15).
         eng = make_engagement_data()
         with warnings.catch_warnings():
             warnings.simplefilter("error")

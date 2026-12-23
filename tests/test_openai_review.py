@@ -2781,6 +2781,9 @@ class TestCiWorkflowLabelEventGuard:
             ),
             "python-tests": "needs.select.outputs.lane != 'none'",
             "python-fallback": "needs.select.outputs.lane != 'none'",
+            "fallback-balance": (
+                "needs.select.outputs.lane == 'full' && github.event_name != 'pull_request'"
+            ),
         },
     }
 
@@ -2968,7 +2971,10 @@ class TestCiWorkflowLabelEventGuard:
             text = (workflows_dir / wf_name).read_text()
             guards = self._job_if_guards(text)
             for job, expected_if in jobs.items():
-                assert "\n    needs: select\n" in _workflow_job(text, job), (wf_name, job)
+                needs = re.search(r"^    needs: (.*)$", _workflow_job(text, job), re.MULTILINE)
+                assert needs, (wf_name, job)
+                listed = needs.group(1).strip("[]").replace(" ", "").split(",")
+                assert "select" in listed, (wf_name, job)
                 assert self._norm(guards[job]) == self._norm(expected_if), (wf_name, job)
 
     def test_py39_job_runs_the_harness_suites(self, workflows_dir):
@@ -3074,17 +3080,46 @@ class TestReviewWorkflowConcurrency:
         assert group == (7 if in_pr_group else "run")
 
 
-class TestRustTestLanes:
-    """Which Python test jobs each event runs, from the real script in rust-test.yml."""
+_EVERY_TEST = "slow or not slow"
 
-    MAIN = {("ubuntu-24.04", "3.15")}
-    PR = (
-        {("ubuntu-24.04", v) for v in ("3.9", "3.10", "3.11", "3.13", "3.14", "3.15")}
-        | {("macos-latest", v) for v in ("3.11", "3.14", "3.15")}
-        | {("windows-latest", v) for v in ("3.11", "3.13", "3.14", "3.15")}
-        | {("ubuntu-24.04-arm", v) for v in ("3.11", "3.13", "3.14", "3.15")}
+
+def _entries(rows, markers, part=""):
+    return {(os_name, version, markers, part) for os_name, version in rows}
+
+
+class TestRustTestLanes:
+    """Which Python test jobs each event runs, from the real script in rust-test.yml.
+
+    An entry is (runner, Python version, marker expression, name suffix)."""
+
+    MAIN_ROWS = {("ubuntu-24.04", "3.15")}
+    PR_ROWS = (
+        MAIN_ROWS
+        | {("ubuntu-24.04", "3.9")}
+        | {
+            (o, v)
+            for o in ("macos-latest", "windows-latest", "ubuntu-24.04-arm")
+            for v in ("3.11", "3.15")
+        }
     )
-    FULL = PR | {("ubuntu-24.04", "3.12"), ("macos-latest", "3.13")}
+    FULL_ROWS = (
+        PR_ROWS
+        | {("ubuntu-24.04", v) for v in ("3.10", "3.11", "3.12", "3.13", "3.14")}
+        | {("macos-latest", v) for v in ("3.13", "3.14")}
+        | {(o, v) for o in ("windows-latest", "ubuntu-24.04-arm") for v in ("3.13", "3.14")}
+    )
+    MAIN = _entries(MAIN_ROWS, _EVERY_TEST)
+    PR = _entries(PR_ROWS, "not slow") | _entries(
+        {("ubuntu-24.04", "3.15"), ("macos-latest", "3.15")}, "slow", ", slow tests"
+    )
+    FULL = _entries(FULL_ROWS, _EVERY_TEST)
+    # One page: later pages of a comparison list only commits, not files.
+    COMPARE = [
+        "api",
+        "repos/owner/repo/compare/base0...head1",
+        "--jq",
+        "(.files | length), (.files[] | .filename, (.previous_filename // empty))",
+    ]
 
     @pytest.fixture
     def workflow(self):
@@ -3107,7 +3142,7 @@ class TestRustTestLanes:
         )
         gh.chmod(0o755)
 
-        def run(event, last="", gh_exit=0, attempt=1):
+        def run(event, prints="", gh_exit=0, attempt=1, input_lane=""):
             output, args = tmp_path / "output", tmp_path / "args"
             for path in (output, args):
                 path.write_text("")
@@ -3119,10 +3154,14 @@ class TestRustTestLanes:
                     "ATTEMPT": str(attempt),
                     "REPO": "owner/repo",
                     "SHA": "abc123",
+                    "INPUT_LANE": input_lane,
+                    "BASE": "base0",
+                    "HEAD": "head1",
                     "JOBS": _block_scalar(step, "JOBS"),
+                    "SLOW_JOBS": _block_scalar(step, "SLOW_JOBS"),
                     "GITHUB_OUTPUT": str(output),
                     "GH_ARGS": str(args),
-                    "GH_PRINTS": last,
+                    "GH_PRINTS": prints,
                     "GH_EXIT": str(gh_exit),
                 },
                 capture_output=True,
@@ -3130,24 +3169,78 @@ class TestRustTestLanes:
             )
             assert done.returncode == 0, done.stderr
             result = dict(line.split("=", 1) for line in output.read_text().splitlines())
-            jobs = [(row["os"], row["python-version"]) for row in json.loads(result["python"])]
+            jobs = [
+                (row["os"], row["python-version"], row["markers"], row["part"])
+                for row in json.loads(result["python"])
+            ]
             assert len(jobs) == len(set(jobs)), "a job is listed twice"
+            # Windows drops an empty value, and pytest would get a bare -m.
+            assert all(markers for _, _, markers, _ in jobs), "an empty marker expression"
             return result["lane"], set(jobs), args.read_text().splitlines(), done.stdout
 
         return run
 
     @pytest.mark.parametrize(
-        "event, lane, jobs",
+        "event, input_lane, lane, jobs",
         [
-            ("push", "main", MAIN),
-            ("pull_request", "pr", PR),
-            ("workflow_dispatch", "full", FULL),
+            ("push", "", "main", MAIN),
+            ("workflow_dispatch", "", "full", FULL),
+            ("workflow_dispatch", "full", "full", FULL),
+            ("workflow_dispatch", "pr", "pr", PR),
         ],
     )
-    def test_jobs_per_event(self, pick, event, lane, jobs):
-        got_lane, got_jobs, gh_args, _ = pick(event)
+    def test_jobs_per_event(self, pick, event, input_lane, lane, jobs):
+        got_lane, got_jobs, gh_args, _ = pick(event, input_lane=input_lane)
         assert (got_lane, got_jobs) == (lane, jobs)
-        assert gh_args == [], "only the nightly looks up an earlier run"
+        assert gh_args == [], "only PRs and the nightly call gh"
+
+    @staticmethod
+    def _listing(files):
+        """What the compare lookup prints: the number of files, then every path of each."""
+        return "\n".join([str(len(files)), *(path for names in files for path in names)])
+
+    @pytest.mark.parametrize(
+        "files, lane, named",
+        [
+            ([("diff_diff/estimators.py",), ("tests/test_estimators.py",)], "pr", None),
+            ([], "pr", None),
+            (
+                [
+                    ("docs/pyproject.toml",),
+                    ("rust-notes.md",),
+                    (".github/workflows/rust-test.yml.bak",),
+                ],
+                "pr",
+                None,
+            ),
+            ([("diff_diff/x.py",), ("rust/src/lib.rs",)], "full", "rust/src/lib.rs"),
+            ([("pyproject.toml",)], "full", "pyproject.toml"),
+            ([(".github/workflows/rust-test.yml",)], "full", ".github/workflows/rust-test.yml"),
+            # A rename lists the new path, then the old one.
+            ([("diff_diff/moved.rs", "rust/src/moved.rs")], "full", "rust/src/moved.rs"),
+        ],
+    )
+    def test_pr_lane_follows_the_changed_files(self, pick, files, lane, named):
+        got_lane, jobs, gh_args, stdout = pick("pull_request", self._listing(files))
+        assert (got_lane, jobs) == (lane, self.PR if lane == "pr" else self.FULL)
+        # The event's own commits, so the lane matches the commit under test.
+        assert gh_args == self.COMPARE
+        assert "::warning::" not in stdout
+        if named:
+            assert f"Full matrix: this PR changes {named}." in stdout
+
+    def test_pr_lookup_failure_runs_the_full_matrix(self, pick):
+        got_lane, jobs, _, stdout = pick("pull_request", "", gh_exit=1)
+        assert (got_lane, jobs) == ("full", self.FULL)
+        assert "::warning::Could not list the PR's files" in stdout
+
+    @pytest.mark.parametrize("count, lane", [(299, "pr"), (300, "full")])
+    def test_pr_with_too_many_files_runs_the_full_matrix(self, pick, count, lane):
+        # Renames, so the listing has twice as many paths as files: files are what count.
+        files = [(f"docs/new{i}.md", f"docs/old{i}.md") for i in range(count)]
+        got_lane, _, _, stdout = pick("pull_request", self._listing(files))
+        assert got_lane == lane
+        assert ("::warning::GitHub listed its maximum of 300" in stdout) == (lane == "full")
 
     @pytest.mark.parametrize(
         "last, gh_exit, lane",
@@ -3174,10 +3267,17 @@ class TestRustTestLanes:
     def test_nightly_rerun_by_hand_runs_the_tests(self, pick):
         assert pick("schedule", "success", attempt=2)[:2] == ("full", self.FULL)
 
+    @staticmethod
+    def _has_line(text, line):
+        return re.search(rf"^ +{re.escape(line)}(?:  #.*)?$", text, re.MULTILINE)
+
     def test_wiring(self, workflow):
         triggers = workflow.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
         assert re.search(r"^  schedule:\n    - cron: '", triggers, re.MULTILINE)
-        assert re.search(r"^  workflow_dispatch:$", triggers, re.MULTILINE)
+        dispatch = triggers.split("\n  workflow_dispatch:\n", 1)[1]
+        assert dispatch.startswith("    inputs:\n      lane:\n")
+        for line in ("type: choice", "options: [full, pr]", "default: full"):
+            assert self._has_line(dispatch, line), line
         select = _workflow_job(workflow, "select")
         for line in (
             "actions: read",
@@ -3190,12 +3290,73 @@ class TestRustTestLanes:
             "ATTEMPT: ${{ github.run_attempt }}",
             "REPO: ${{ github.repository }}",
             "SHA: ${{ github.sha }}",
+            "INPUT_LANE: ${{ inputs.lane }}",
+            "BASE: ${{ github.event.pull_request.base.sha }}",
+            "HEAD: ${{ github.event.pull_request.head.sha }}",
         ):
-            assert re.search(rf"^ +{re.escape(line)}(?:  #.*)?$", select, re.MULTILINE), line
-        matrix = _workflow_job(workflow, "python-tests").split("      matrix:\n", 1)[1]
+            assert self._has_line(select, line), line
+        tests = _workflow_job(workflow, "python-tests")
+        matrix = tests.split("      matrix:\n", 1)[1]
         assert matrix.startswith(
             "        include: ${{ fromJSON(needs.select.outputs.python) }}\n\n"
         )
+        # Without the suffix, a slow-tests job would share its name with its companion.
+        assert self._has_line(
+            tests,
+            "name: Python Tests (${{ matrix.os }}, py${{ matrix.python-version }}${{ matrix.part }})",
+        )
+        assert tests.count("MARKERS: ${{ matrix.markers }}\n") == 2
+        unix, windows = (
+            tests.split(f"- name: Run tests with Rust backend ({name})\n", 1)[1].split("- name:")[0]
+            for name in ("Unix", "Windows")
+        )
+        assert '-m "$MARKERS"' in unix and "-m $env:MARKERS" in windows
+        for step in (unix, windows):
+            # The step before runs that file in full; here it would run a second time.
+            assert "--ignore=tests/test_rust_backend.py" in step
+            assert "-m ''" not in step
+        # The Arrow tests need a job that runs on every PR (Linux 3.13 is nightly only).
+        arrow = tests.split("- name: Install pyarrow (one job)\n", 1)[1].split("- name:")[0]
+        assert self._has_line(
+            arrow,
+            "if: matrix.os == 'ubuntu-24.04' && matrix.python-version == '3.15' "
+            "&& matrix.markers != 'slow'",
+        )
+        for name in ("Unix", "Windows"):
+            step = tests.split(f"- name: Run Rust backend tests ({name})\n", 1)[1]
+            assert step.splitlines()[0].endswith(" && matrix.markers != 'slow'"), name
+        fallback = _workflow_job(workflow, "python-fallback")
+        for line in (
+            "name: Pure Python Fallback (${{ matrix.half }}/2)",
+            "half: [1, 2]",
+            "fail-fast: false",
+            "HALF: ${{ matrix.half }}",
+            "DIFF_DIFF_TEST_SHARD: ${{ matrix.half }}/2",
+            "if: needs.select.outputs.lane == 'full' && github.event_name != 'pull_request'",
+            "name: fallback-junit-${{ matrix.half }}",
+            "path: fallback-${{ matrix.half }}.xml",
+            "overwrite: true",
+            "retention-days: 35",
+            "continue-on-error: ${{ github.event_name != 'schedule' }}",
+        ):
+            assert self._has_line(fallback, line), line
+        assert '--junitxml="fallback-$HALF.xml"' in fallback
+        # Pinned to a commit; the exact SHA is Dependabot's to move.
+        pin = r"@[0-9a-f]{40} # v\d"
+        assert re.search(rf"uses: actions/upload-artifact{pin}", fallback)
+        balance = _workflow_job(workflow, "fallback-balance")
+        for line in (
+            "needs: [select, python-fallback]",
+            "continue-on-error: ${{ github.event_name != 'schedule' }}",
+            "pattern: fallback-junit-*",
+            "merge-multiple: true",
+            "path: junit",
+            "run: python tools/ci_fallback_balance.py junit/fallback-1.xml "
+            "junit/fallback-2.xml --max-share 0.60",
+        ):
+            assert self._has_line(balance, line), line
+        for action in ("- uses: actions/checkout", "uses: actions/download-artifact"):
+            assert re.search(rf"{re.escape(action)}{pin}", balance), action
 
     @pytest.mark.parametrize(
         "event, action, label, pr_labels, attempt, in_pr_group",

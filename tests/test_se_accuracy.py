@@ -22,8 +22,8 @@ from diff_diff import CallawaySantAnna
 
 # Wall-clock timing assertions on shared CI runners are flaky (neighbor-VM
 # contention, BLAS path variation, cold caches). Default Python CI already
-# excludes `@pytest.mark.slow`; Rust-backend CI invokes pytest with `-m ''`
-# which overrides that filter and re-includes the slow set. GitHub Actions
+# excludes `@pytest.mark.slow`; the CI jobs that run slow-marked tests (every
+# nightly job; on PRs, Linux 3.15 and macOS 3.15) override that filter. GitHub Actions
 # sets ``CI=true`` on every runner, so this predicate catches both.
 _SKIP_WALLCLOCK_ON_CI = pytest.mark.skipif(
     os.environ.get("CI") == "true",
@@ -269,8 +269,8 @@ class TestCallawaySantAnnaSEAccuracy:
         via ``skipif(CI=="true")`` — wall-clock time on shared runners is
         noisy (BLAS path variation, neighbor VM contention, cold caches)
         and produces false positives. The ``skipif`` layer is needed
-        because the Rust-backend CI jobs override ``-m 'not slow'`` with
-        ``-m ''`` to include the full slow suite. Run locally with
+        because the CI jobs that run slow-marked tests (every nightly job; on
+        PRs, Linux 3.15 and macOS 3.15) override ``-m 'not slow'``. Run locally with
         ``pytest -m slow`` for ad-hoc performance sanity checks.
         """
         _, elapsed = cs_results
@@ -416,8 +416,8 @@ class TestPerformanceRegression:
     ``skipif(CI=="true")`` — wall-clock time on shared runners is noisy
     (BLAS path variation, neighbor VM contention, cold caches) and
     produces false positives. The ``skipif`` layer is needed because the
-    Rust-backend CI jobs override ``-m 'not slow'`` with ``-m ''`` to
-    include the full slow suite. Run locally with ``pytest -m slow`` for
+    CI jobs that run slow-marked tests (every nightly job; on PRs, Linux 3.15
+    and macOS 3.15) override ``-m 'not slow'``. Run locally with ``pytest -m slow`` for
     ad-hoc performance sanity checks.
     """
 
