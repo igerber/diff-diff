@@ -4473,3 +4473,43 @@ class TestSplineIdentification:
         res, msgs = self._fit(data, survey_design=sd)
         assert len(msgs) == 1 and "cohort 2 (2 distinct doses)" in msgs[0]
         assert np.isnan(res.overall_acrt) and np.isnan(res.overall_acrt_se)
+
+    @pytest.mark.parametrize("n_boot", [0, 49])
+    def test_dose_mix_withholds_overall_acrt_inference(self, n_boot):
+        """Quadratic on two balanced doses: the average slope is identified,
+        the slope at each dose is not. Overall ACRT keeps its estimate, and
+        its inference (which uses each unit's slope) is NaN; a zero-weight
+        unit's dose no longer moves the SE."""
+        from diff_diff import SurveyDesign
+
+        def panel(zero_dose):
+            rng = np.random.default_rng(0)
+            rows, uid = [], 0
+            spec = [(2, 1.2, 1.0)] * 40 + [(2, 3.2, 1.0)] * 40 + [(2, zero_dose, 0.0)]
+            for g, d, w in spec + [(0, 0.0, 1.0)] * 40:
+                a = rng.normal()
+                for t in (1, 2):
+                    y = a + (d if g and t >= 2 else 0.0) + rng.normal()
+                    rows.append((uid, t, g, d, y, w))
+                uid += 1
+            return pd.DataFrame(
+                rows, columns=["unit", "period", "first_treat", "dose", "outcome", "w"]
+            )
+
+        sd = SurveyDesign(weights="w")
+        fits = [
+            self._fit(panel(z), degree=2, n_bootstrap=n_boot, seed=1, survey_design=sd)
+            for z in (3.3, 9.2)
+        ]
+        for res, msgs in fits:
+            assert np.isfinite(res.overall_acrt)
+            assert_nan_inference(
+                {
+                    "se": res.overall_acrt_se,
+                    "t_stat": res.overall_acrt_t_stat,
+                    "p_value": res.overall_acrt_p_value,
+                    "conf_int": res.overall_acrt_conf_int,
+                }
+            )
+            assert len(msgs) == 1 and "standard error uses the slope" in msgs[0]
+        assert fits[0][0].overall_acrt == pytest.approx(fits[1][0].overall_acrt, rel=1e-12)

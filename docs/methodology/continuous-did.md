@@ -430,7 +430,9 @@ NaN inference and a warning, while ATT(d) is kept. More generally, when a contri
 more units than basis functions but too few distinct doses for the spline (two doses under the
 default cubic), a target its doses do not identify - an ATT(d) between them, an ACRT(d) or the
 overall ACRT - would depend on which basis columns the solver drops; it is NaN with NaN inference
-and a warning, in the aggregate and in that cohort's `group_time_effects`. The overall ATT and the event study are not
+and a warning, in the aggregate and in that cohort's `group_time_effects`. When the average slope is
+identified but the slope at each dose is not, overall ACRT keeps its estimate and its inference is
+NaN, because its standard error uses each unit's slope. The overall ATT and the event study are not
 affected, except that on a replicate-weight design a withheld dose column no longer reduces the
 fit's survey degrees of freedom, which the overall targets and the event study use. The full rule is REGISTRY § ContinuousDiD Deviation #16.
 

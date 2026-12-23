@@ -526,6 +526,33 @@ class TestPlotDoseResponse:
         assert groups.get("Effect") == "effect"
         assert groups.get("CI") == segs[0].legendgroup
 
+    @pytest.mark.parametrize("backend", ["matplotlib", "plotly"])
+    def test_interval_next_to_a_missing_one_gets_a_bar(self, backend):
+        """All effects finite, inference missing at dose 2 only: the intervals
+        at doses 1 and 3 are shown as bars, though the effect line is whole."""
+        if backend == "plotly":
+            pytest.importorskip("plotly")
+        from diff_diff import plot_dose_response
+
+        df = pd.DataFrame(
+            {
+                "dose": [1.0, 2.0, 3.0],
+                "effect": [0.7, 0.8, 0.9],
+                "conf_int_lower": [0.5, np.nan, 0.7],
+                "conf_int_upper": [0.9, np.nan, 1.1],
+            }
+        )
+        out = plot_dose_response(data=df, backend=backend, show=False)
+        if backend == "plotly":
+            marks, segs = self._plotly_marks_and_segments(out)
+            assert not marks
+            assert len(segs) == 1 and list(segs[0].x) == [1.0, 1.0, None, 3.0, 3.0, None]
+        else:
+            marks, segs = self._mpl_marks_and_segments(out)
+            assert not marks
+            assert any(np.allclose(seg, [[1.0, 0.5], [1.0, 0.9]]) for seg in segs)
+            assert any(np.allclose(seg, [[3.0, 0.7], [3.0, 1.1]]) for seg in segs)
+
     def test_plotly_band_does_not_bridge_a_missing_interval(self):
         pytest.importorskip("plotly")
         from diff_diff import plot_dose_response

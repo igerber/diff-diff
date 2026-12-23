@@ -327,6 +327,7 @@ def _spline_unidentified_message(
     att_d: np.ndarray,
     acrt_d: np.ndarray,
     acrt_glob: bool,
+    acrt_glob_inf: bool,
     dvals: np.ndarray,
     degree: int,
     num_knots: int,
@@ -343,12 +344,21 @@ def _spline_unidentified_message(
             )
     if acrt_glob:
         parts.append("overall ACRT")
-    return (
+    lead = (
         f"ContinuousDiD: the doses of {who} do not identify the dose-response spline "
         f"(degree {degree}, {num_knots} interior knot(s)) at every target: its fitted "
         "curve there depends on which basis columns the solver drops. "
-        f"{'; '.join(parts)} are NaN, with NaN inference. A lower degree or fewer "
-        "knots identifies them (REGISTRY ContinuousDiD Deviation #16)."
+    )
+    body = f"{'; '.join(parts)} are NaN, with NaN inference. " if parts else ""
+    if acrt_glob_inf:
+        body += (
+            "The overall ACRT is identified, but its standard error uses the slope at "
+            "each treated dose, which is not: its inference is NaN. "
+        )
+    return (
+        lead
+        + body
+        + ("A lower degree or fewer knots identifies them (REGISTRY ContinuousDiD Deviation #16).")
     )
 
 
@@ -1532,6 +1542,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 unid_att = np.zeros(n_grid, dtype=bool)
                 unid_acrt = np.zeros(n_grid, dtype=bool)
                 unid_glob = False
+                unid_glob_inf = False
                 unid_cohorts: Dict[Any, int] = {}
                 for gt, w in cell_weights.items():
                     u = post_gt[gt].get("_unidentified")
@@ -1540,7 +1551,13 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                     unid_att |= u["att_d"]
                     unid_acrt |= u["acrt_d"]
                     unid_glob = unid_glob or u["acrt_glob"]
-                    flagged = u["att_d"].any() or u["acrt_d"].any() or u["acrt_glob"]
+                    unid_glob_inf = unid_glob_inf or u["acrt_glob_inf"]
+                    flagged = (
+                        u["att_d"].any()
+                        or u["acrt_d"].any()
+                        or u["acrt_glob"]
+                        or u["acrt_glob_inf"]
+                    )
                     if flagged and gt[0] not in single:
                         unid_cohorts[gt[0]] = u["n_doses"]
                 # Report only what the range and single-dose rules do not
@@ -1548,13 +1565,15 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 new_att = unid_att & ~out_mask
                 new_acrt = unid_acrt & ~out_mask & (not single)
                 new_glob = unid_glob and not single
-                if unid_cohorts and (new_att.any() or new_acrt.any() or new_glob):
+                new_glob_inf = unid_glob_inf and not unid_glob and not single
+                if unid_cohorts and (new_att.any() or new_acrt.any() or new_glob or new_glob_inf):
                     warnings.warn(
                         _spline_unidentified_message(
                             unid_cohorts,
                             new_att,
                             new_acrt,
                             new_glob,
+                            new_glob_inf,
                             dvals,
                             degree,
                             int(self.num_knots),
@@ -1562,11 +1581,21 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                         UserWarning,
                         stacklevel=2,
                     )
-                if out_mask.any() or single or unid_att.any() or unid_acrt.any() or unid_glob:
+                if (
+                    out_mask.any()
+                    or single
+                    or unid_att.any()
+                    or unid_acrt.any()
+                    or unid_glob
+                    or unid_glob_inf
+                ):
                     dose_unsupported = {
                         "att_d": out_mask | unid_att,
                         "acrt_d": out_mask | bool(single) | unid_acrt,
                         "acrt_glob": bool(single) or unid_glob,
+                        # Overall ACRT identified, but its dose-mix influence
+                        # term is not: the estimate is kept, inference withheld.
+                        "acrt_glob_inf": unid_glob_inf,
                     }
                     agg_att_d = np.where(dose_unsupported["att_d"], np.nan, agg_att_d)
                     agg_acrt_d = np.where(dose_unsupported["acrt_d"], np.nan, agg_acrt_d)
@@ -2991,14 +3020,19 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             pos = w_treated > 0 if w_treated is not None else np.ones(n_treated, dtype=bool)
             sw = np.sqrt(w_treated[pos]) if w_treated is not None else np.ones(int(pos.sum()))
             n_grid = Psi_eval.shape[0]
+            design_t = Psi[pos] * sw[:, np.newaxis]
             flags = _outside_row_space(
-                Psi[pos] * sw[:, np.newaxis],
-                np.vstack([Psi_eval, dPsi_eval, dpsi_bar[np.newaxis, :]]),
+                design_t, np.vstack([Psi_eval, dPsi_eval, dpsi_bar[np.newaxis, :]])
             )
+            # Overall ACRT's influence function has a dose-mix term in each
+            # unit's slope dPsi(D_i)' beta about the mean: it needs every
+            # centered slope row identified, not only their mean.
+            mix = _outside_row_space(design_t, dPsi_treated[pos] - dpsi_bar[np.newaxis, :])
             unidentified = {
                 "att_d": flags[:n_grid],
                 "acrt_d": flags[n_grid : 2 * n_grid],
                 "acrt_glob": bool(flags[-1]),
+                "acrt_glob_inf": bool(mix.any()),
                 "n_doses": int(np.unique(treated_doses[pos]).size),
             }
 
@@ -3088,7 +3122,11 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             # single-dose cohort (Deviation #16).
             withhold["att_d"] |= unsupported["att_d"]
             withhold["acrt_d"] |= unsupported["acrt_d"]
-            withhold["acrt_glob"] = withhold["acrt_glob"] or unsupported["acrt_glob"]
+            withhold["acrt_glob"] = (
+                withhold["acrt_glob"]
+                or unsupported["acrt_glob"]
+                or unsupported.get("acrt_glob_inf", False)
+            )
         contributing = [gt for gt, w in cell_weights.items() if w > 0]
         # A cohort's own value is the equal-weight mean over its post cells.
         cells_of: Dict[Any, List[np.ndarray]] = {}
