@@ -474,7 +474,12 @@ class TestOnOffStatus:
         monkeypatch.setenv("PATHEXT", ".EXE")
         monkeypatch.setenv("PATH", str(tools))
         assert cli._git_program() == os.path.join(str(tools), "git.EXE")
-        monkeypatch.setenv("PATH", str(tmp_path / "missing"))
+        monkeypatch.setenv("PATHEXT", "")  # empty: the default extensions
+        assert cli._git_program() == os.path.join(str(tools), "git.EXE")
+        for path in (str(tmp_path / "missing"), "", os.pathsep + str(tmp_path / "missing")):
+            monkeypatch.setenv("PATH", path)  # an empty PATH or entry: not the project
+            assert cli._git_program() is None
+        monkeypatch.delenv("PATH")  # no PATH on Windows: no search at all
         assert cli._git_program() is None
 
     @needs_git

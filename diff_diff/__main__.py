@@ -236,14 +236,19 @@ def _git_program() -> Optional[str]:
     """The git that PATH names, as an absolute path (the command runs git in
     the project folder). Only the PATH entries are searched: on Windows,
     ``shutil.which`` would look in the working directory first."""
+    path = os.environ.get("PATH")
     if os.name == "nt":
-        extensions = os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(os.pathsep)
+        extensions = (os.environ.get("PATHEXT") or ".COM;.EXE;.BAT;.CMD").split(";")
         names = ["git" + ext for ext in extensions if ext]
     else:
         names = ["git"]
-    for entry in os.environ.get("PATH", os.defpath).split(os.pathsep):
-        # An empty or relative entry is relative to the working directory;
-        # joined as it is, without collapsing "..".
+        path = os.defpath if path is None else path
+    # No PATH on Windows (its default starts with "."), an empty one, or an empty
+    # entry: no search in the working directory.
+    entries = [entry for entry in (path or "").split(os.pathsep) if entry]
+    for entry in entries:
+        # A relative entry is relative to the working directory; joined as it
+        # is, without collapsing "..".
         folder = os.path.join(os.getcwd(), entry)
         for name in names:
             candidate = os.path.join(folder, name)
