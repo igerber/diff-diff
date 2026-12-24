@@ -381,7 +381,7 @@ def _prevalidate_frame(data, outcome, unit, time, treatment, cohort, cluster, co
     validate_binary(frame[treatment].values, treatment)
     time_col, cohort_col = time, cohort
     if cohort is not None:
-        frame, time_col, cohort_col, _ = _encode_staggered_time_scale(frame, time, cohort)
+        frame, time_col, cohort_col, _, _ = _encode_staggered_time_scale(frame, time, cohort)
         with warnings.catch_warnings():
             # fit() re-normalizes and re-warns; suppress the duplicate here.
             warnings.simplefilter("ignore")

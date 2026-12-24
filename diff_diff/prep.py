@@ -15,6 +15,8 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 import numpy as np
 import pandas as pd
 
+from diff_diff._working_names import _unused_names
+
 # Re-export data generation functions from prep_dgp for backward compatibility
 from diff_diff.prep_dgp import (  # noqa: F401
     generate_continuous_did_data,
@@ -741,7 +743,12 @@ def aggregate_to_cohorts(
     Returns
     -------
     pd.DataFrame
-        Cohort-level data with mean outcomes by treatment status and period.
+        Cohort-level data with mean outcomes by treatment status and period:
+        the treatment and time columns, ``mean_{outcome}``, ``n_units`` and
+        one column per covariate. If ``mean_{outcome}`` or ``n_units`` is
+        already the name of the treatment, time or a covariate column, that
+        output column takes the name with ``_`` appended (repeated until the
+        name is free).
 
     Examples
     --------
@@ -763,8 +770,12 @@ def aggregate_to_cohorts(
 
     cohort_data = data.groupby([treatment_column, time_column]).agg(agg_cols).reset_index()
 
-    # Rename columns
-    cohort_data = cohort_data.rename(columns={unit_column: "n_units", outcome: f"mean_{outcome}"})
+    # Rename columns. A name the table already holds (a grouping column or a
+    # covariate) is not reused: the next free name is taken instead.
+    mean_col, n_units_col = _unused_names(
+        [f"mean_{outcome}", "n_units"], [treatment_column, time_column, *(covariates or [])]
+    )
+    cohort_data = cohort_data.rename(columns={unit_column: n_units_col, outcome: mean_col})
 
     return cohort_data
 
@@ -1602,7 +1613,11 @@ def aggregate_survey(
         or cleaned precision (NaN/Inf mapped to 0.0) in aweight mode.
         ``cell_sum_w`` is always present as a diagnostic column
         containing the sum of normalized survey weights per cell
-        (proportional to estimated population).
+        (proportional to estimated population). If one of these names is
+        already taken (by a grouping column, or by an earlier output column),
+        that output column takes the name with ``_`` appended (repeated until
+        the name is free); ``second_stage_design.weights`` names the weight
+        column actually used.
     second_stage_design : SurveyDesign
         Pre-configured for second-stage estimation with the chosen
         ``weight_type``, weights from the first outcome, and
@@ -1719,6 +1734,22 @@ def aggregate_survey(
     srs_cells: List[str] = []
     zero_var_cells: List[str] = []
 
+    # Output column names. A fixed or derived name the table already holds
+    # (a grouping column, or an earlier output column) takes the next free
+    # name, so no output column overwrites another.
+    # Keys are (variable, statistic); a variable that is both an outcome and a
+    # covariate shares its ``_mean`` column, as before.
+    _keys: List[Tuple[Optional[str], str]] = [(None, "cell_n"), (None, "cell_n_eff")]
+    _keys += [(None, "cell_sum_w")]
+    _keys += [(var, stat) for var in outcome_cols for stat in ("mean", "se", "n", "precision")]
+    _keys += [(var, "mean") for var in cov_cols]
+    _keys += [(None, "srs_fallback"), (outcome_cols[0], "weight")]
+    _keys = list(dict.fromkeys(_keys))
+    _picked = _unused_names(
+        [stat if var is None else f"{var}_{stat}" for var, stat in _keys], by_cols
+    )
+    out_col = dict(zip(_keys, _picked))
+
     for cell_key, pos_idx in cell_indices.items():
         # Boolean mask for full-design domain estimation
         cell_mask = np.zeros(n_total, dtype=bool)
@@ -1741,9 +1772,9 @@ def aggregate_survey(
             for i, col in enumerate(by_cols):
                 row[col] = cell_key[i]
 
-        row["cell_n"] = cell_n
-        row["cell_n_eff"] = cell_n_eff
-        row["cell_sum_w"] = sum_w
+        row[out_col[(None, "cell_n")]] = cell_n
+        row[out_col[(None, "cell_n_eff")]] = cell_n_eff
+        row[out_col[(None, "cell_sum_w")]] = sum_w
 
         cell_srs_fallback = False
 
@@ -1770,10 +1801,10 @@ def aggregate_survey(
             else:
                 precision = 1.0 / variance
 
-            row[f"{var}_mean"] = y_bar
-            row[f"{var}_se"] = se
-            row[f"{var}_n"] = n_valid
-            row[f"{var}_precision"] = precision
+            row[out_col[(var, "mean")]] = y_bar
+            row[out_col[(var, "se")]] = se
+            row[out_col[(var, "n")]] = n_valid
+            row[out_col[(var, "precision")]] = precision
 
         # Covariates: design-weighted mean only
         for var in cov_cols:
@@ -1782,11 +1813,13 @@ def aggregate_survey(
             w_valid = cell_w * valid.astype(np.float64)
             sw = float(np.sum(w_valid))
             if sw > 0:
-                row[f"{var}_mean"] = float(np.sum(w_valid * np.where(valid, y_cell, 0.0)) / sw)
+                row[out_col[(var, "mean")]] = float(
+                    np.sum(w_valid * np.where(valid, y_cell, 0.0)) / sw
+                )
             else:
-                row[f"{var}_mean"] = np.nan
+                row[out_col[(var, "mean")]] = np.nan
 
-        row["srs_fallback"] = cell_srs_fallback
+        row[out_col[(None, "srs_fallback")]] = cell_srs_fallback
         if cell_srs_fallback:
             srs_cells.append(cell_key_str)
 
@@ -1821,7 +1854,7 @@ def aggregate_survey(
     # to second-stage estimation and would cause fit() to reject NaN outcomes.
     # Dropping them also removes all-zero-weight PSUs from the panel.
     first_outcome = outcome_cols[0]
-    mean_col = f"{first_outcome}_mean"
+    mean_col = out_col[(first_outcome, "mean")]
     nonestimable = ~np.isfinite(panel_df[mean_col].values)
     if np.any(nonestimable):
         n_dropped = int(np.sum(nonestimable))
@@ -1829,7 +1862,7 @@ def aggregate_survey(
         # Warn about secondary outcomes losing valid data in dropped cells
         secondary_loss = []
         for var in outcome_cols[1:]:
-            valid_secondary = np.isfinite(panel_df.loc[nonestimable, f"{var}_mean"].values)
+            valid_secondary = np.isfinite(panel_df.loc[nonestimable, out_col[(var, "mean")]].values)
             if np.any(valid_secondary):
                 secondary_loss.append(var)
         msg = (
@@ -1847,7 +1880,7 @@ def aggregate_survey(
 
     # --- Construct second-stage SurveyDesign ---
     geo_col = by_cols[0]
-    weight_col = f"{first_outcome}_weight"
+    weight_col = out_col[(first_outcome, "weight")]
     if second_stage_weights == "pweight":
         # Unit-level population weight: average cell_sum_w across periods
         # within each geographic unit.  This produces a unit-constant
@@ -1855,14 +1888,16 @@ def aggregate_survey(
         # panel estimators, while representing each unit's average
         # population share (averaging out period-to-period sampling
         # variability in per-cell weight sums).
-        panel_df[weight_col] = panel_df.groupby(geo_col)["cell_sum_w"].transform("mean")
+        panel_df[weight_col] = panel_df.groupby(geo_col)[out_col[(None, "cell_sum_w")]].transform(
+            "mean"
+        )
     else:
         # Precision weight: inverse variance, with NaN/Inf -> 0.0 so
         # downstream resolve() doesn't reject missing weights.
         # Diagnostic *_precision column is kept unchanged.
         panel_df[weight_col] = np.where(
-            np.isfinite(panel_df[f"{first_outcome}_precision"]),
-            panel_df[f"{first_outcome}_precision"],
+            np.isfinite(panel_df[out_col[(first_outcome, "precision")]]),
+            panel_df[out_col[(first_outcome, "precision")]],
             0.0,
         )
 

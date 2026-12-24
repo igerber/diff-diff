@@ -191,6 +191,7 @@ class CallawaySantAnnaBootstrapMixin:
             precomputed: Optional["PrecomputedData"] = None,
             global_unit_to_idx: Optional[Dict[Any, int]] = None,
             n_global_units: Optional[int] = None,
+            first_treat: str = "first_treat",
         ) -> Tuple[np.ndarray, Optional[List]]: ...
 
     def _run_multiplier_bootstrap(

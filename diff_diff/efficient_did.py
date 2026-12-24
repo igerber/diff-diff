@@ -30,6 +30,7 @@ import pandas as pd
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
+from diff_diff._working_names import _unused_name
 from diff_diff.aggregation import (
     AggregationKit,
     BootstrapReplaySpec,
@@ -676,6 +677,10 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
         missing = [c for c in required_cols if c not in data.columns]
         if missing:
             raise ValueError(f"Missing columns: {missing}")
+        # Checked on the caller's data, before any working column is added: an absent
+        # cluster column must not resolve to one.
+        if user_cluster is not None and user_cluster not in data.columns:
+            raise ValueError(f"Cluster column '{user_cluster}' not found in data.")
 
         df = data.copy()
         df[time] = pd.to_numeric(df[time])
@@ -695,7 +700,8 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                 df[_col] = df[_col].astype(np.int64)
 
         # Normalize never-treated: inf -> 0 internally, keep track
-        df["_never_treated"] = (df[first_treat] == 0) | (df[first_treat] == np.inf)
+        nt_col = _unused_name("_never_treated", df)
+        df[nt_col] = (df[first_treat] == 0) | (df[first_treat] == np.inf)
         df.loc[df[first_treat] == np.inf, first_treat] = 0
 
         time_periods = sorted(df[time].unique())
@@ -744,13 +750,13 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             .agg(
                 {
                     first_treat: "first",
-                    "_never_treated": "first",
+                    nt_col: "first",
                 }
             )
             .reset_index()
         )
         n_treated_units = int((unit_info[first_treat] > 0).sum())
-        n_control_units = int(unit_info["_never_treated"].sum())
+        n_control_units = int(unit_info[nt_col].sum())
 
         # Control group logic
         if self.control_group == "last_cohort":
@@ -771,9 +777,9 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                     "Fewer than 2 time periods remain after trimming for last_cohort control."
                 )
             unit_info.loc[unit_info[first_treat] == last_g, first_treat] = 0
-            unit_info.loc[unit_info[first_treat] == 0, "_never_treated"] = True
+            unit_info.loc[unit_info[first_treat] == 0, nt_col] = True
             n_treated_units = int((unit_info[first_treat] > 0).sum())
-            n_control_units = int(unit_info["_never_treated"].sum())
+            n_control_units = int(unit_info[nt_col].sum())
         elif n_control_units == 0:
             raise ValueError(
                 "No never-treated units found. Use control_group='last_cohort' "

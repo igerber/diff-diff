@@ -36,6 +36,7 @@ from scipy import sparse
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
+from diff_diff._working_names import _unused_name
 from diff_diff.conley import (
     _CONLEY_EARTH_RADIUS_KM,
     _CONLEY_SPARSE_N_THRESHOLD,
@@ -1328,7 +1329,8 @@ def _convert_treatment_to_first_treat(
     """Auto-convert a binary ``D_it`` column to a per-unit ``first_treat`` column.
 
     Returns a defensive-copy frame augmented with a new
-    ``"_spillover_first_treat"`` column whose value per unit is
+    ``"_spillover_first_treat"`` column (``_`` appended until the name is not a
+    column of ``data``), and that column's name. Its value per unit is
     ``min{t : D_it = 1}`` for ever-treated units and ``np.inf`` for
     never-treated. The original ``treatment`` column is preserved.
 
@@ -1374,10 +1376,11 @@ def _convert_treatment_to_first_treat(
         )
 
     out = data.copy(deep=False)
+    ft_col = _unused_name("_spillover_first_treat", out)
     treated_rows = out[out[treatment] == 1]
     if treated_rows.empty:
-        out["_spillover_first_treat"] = np.inf
-        return out, "_spillover_first_treat"
+        out[ft_col] = np.inf
+        return out, ft_col
 
     onset_by_unit = treated_rows.groupby(unit)[time].min()
 
@@ -1407,8 +1410,8 @@ def _convert_treatment_to_first_treat(
         uid: float(onset_by_unit.loc[uid]) if uid in onset_by_unit.index else np.inf
         for uid in out[unit].unique()
     }
-    out["_spillover_first_treat"] = out[unit].map(onset_lookup).astype(np.float64).values
-    return out, "_spillover_first_treat"
+    out[ft_col] = out[unit].map(onset_lookup).astype(np.float64).values
+    return out, ft_col
 
 
 # =============================================================================

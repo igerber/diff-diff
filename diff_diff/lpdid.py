@@ -6,6 +6,7 @@ import pandas as pd
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
+from diff_diff._working_names import _unused_names
 from diff_diff.linalg import InvalidClusterKAdjustment, _rank_guarded_inv, solve_ols
 from diff_diff.lpdid_results import LPDiDResults
 from diff_diff.utils import (
@@ -102,10 +103,50 @@ class LPDiD(BaseEstimator):
         # too (LPDiD adopted it at 3.9, ahead of the other knob surfaces).
         validate_df_convention(self.df_convention)
 
-    def _rhs_column_names(self, covariates=None, ylags=0, dylags=0):
+    def _working_names(self, data, *, ylags=0, dylags=0, n_pooled=0):
+        """Working-column names for one fit, keyed by their readable names.
+
+        Each name is the readable one (``_treated``, ``_y_lag_1``, ...) unless a
+        column of ``data`` already uses it (e.g. an outcome, unit, time or
+        treatment column named ``_entry``), in which case it takes a free name
+        (see :func:`diff_diff._working_names._unused_names`).
+        """
+        bases = [
+            "_treated",
+            "_cluster",
+            "_observed",
+            "_first_treat",
+            "_entry",
+            "_delta_d",
+            "_switch_cum",
+            "_d_cum",
+            "_unit_min_t",
+            "_pmd_all_baseline",
+            "_pmd_k_baseline",
+            "_dy_current",
+            "_common_event_ok",
+            "_common_pooled_ok",
+            "_baseline_time",
+            "_target_time",
+            "_baseline_outcome",
+            "_target_outcome",
+            "horizon",
+            "_event_time",
+            "_long_diff",
+            "_pooled_diff",
+            "_rw_event_weight",
+            "_rw_pooled_weight",
+            *(f"_y_lag_{lag}" for lag in range(1, ylags + 1)),
+            *(f"_dy_lag_{lag}" for lag in range(1, dylags + 1)),
+            *(f"_target_time_{idx}" for idx in range(n_pooled)),
+            *(f"_target_outcome_{idx}" for idx in range(n_pooled)),
+        ]
+        return dict(zip(bases, _unused_names(bases, data)))
+
+    def _rhs_column_names(self, covariates=None, ylags=0, dylags=0, *, wn):
         rhs_columns = list(covariates or [])
-        rhs_columns.extend([f"_y_lag_{lag}" for lag in range(1, ylags + 1)])
-        rhs_columns.extend([f"_dy_lag_{lag}" for lag in range(1, dylags + 1)])
+        rhs_columns.extend([wn[f"_y_lag_{lag}"] for lag in range(1, ylags + 1)])
+        rhs_columns.extend([wn[f"_dy_lag_{lag}"] for lag in range(1, dylags + 1)])
         return rhs_columns
 
     def _survey_columns(self, survey_design):
@@ -133,7 +174,10 @@ class LPDiD(BaseEstimator):
         dylags=0,
         absorb=None,
         survey_design=None,
+        wn=None,
     ):
+        if wn is None:
+            wn = self._working_names(data, ylags=ylags, dylags=dylags)
         selected_columns = list(
             dict.fromkeys(
                 [
@@ -160,9 +204,9 @@ class LPDiD(BaseEstimator):
                 "treatment must contain binary numeric 0/1 values with no missing data"
             )
 
-        panel["_treated"] = treated_numeric.astype(int)
-        panel["_cluster"] = panel[cluster]
-        if panel["_cluster"].isna().any():
+        panel[wn["_treated"]] = treated_numeric.astype(int)
+        panel[wn["_cluster"]] = panel[cluster]
+        if panel[wn["_cluster"]].isna().any():
             raise ValueError(
                 f"cluster column '{cluster}' contains missing values; LPDiD cannot form "
                 "cluster-robust standard errors with missing cluster labels (the affected "
@@ -173,8 +217,8 @@ class LPDiD(BaseEstimator):
         # BEFORE any calendar reindex below (the absorbing fill would otherwise make
         # the monotonicity check trivially pass, and gap rows carry NaN clusters).
         if self.non_absorbing is None:
-            treated_cummax = panel.groupby(unit)["_treated"].cummax()
-            if (treated_cummax > panel["_treated"]).any():
+            treated_cummax = panel.groupby(unit)[wn["_treated"]].cummax()
+            if (treated_cummax > panel[wn["_treated"]]).any():
                 raise ValueError(
                     "LPDiD requires an absorbing treatment path (once treated, always "
                     "treated) unless non_absorbing is set to 'first_entry' or "
@@ -182,7 +226,7 @@ class LPDiD(BaseEstimator):
                 )
         # Entry = first OBSERVED treated period (documented convention; an unobserved
         # pre-onset gap is unknowable). For an absorbing path this is min(t | D=1).
-        first_treat = panel.loc[panel["_treated"].eq(1)].groupby(unit)[time].min()
+        first_treat = panel.loc[panel[wn["_treated"]].eq(1)].groupby(unit)[time].min()
 
         # LP-DiD's per-unit features (outcome lags, first differences, premean
         # baselines) are CALENDAR quantities (t-1, t-k, t+h). Computing them with
@@ -202,7 +246,7 @@ class LPDiD(BaseEstimator):
                 "path. (Interior gaps are not supported for non-absorbing treatment.)"
             )
         if has_gap:
-            panel["_observed"] = True
+            panel[wn["_observed"]] = True
             grid = pd.concat(
                 [
                     pd.DataFrame({unit: u, time: np.arange(int(lo), int(hi) + 1)})
@@ -211,16 +255,16 @@ class LPDiD(BaseEstimator):
                 ignore_index=True,
             )
             panel = grid.merge(panel, on=[unit, time], how="left")
-            panel["_observed"] = panel["_observed"].fillna(False).astype(bool)
+            panel[wn["_observed"]] = panel[wn["_observed"]].fillna(False).astype(bool)
             panel = panel.sort_values([unit, time]).reset_index(drop=True)
-            panel["_first_treat"] = panel[unit].map(first_treat).astype(float).fillna(np.inf)
+            panel[wn["_first_treat"]] = panel[unit].map(first_treat).astype(float).fillna(np.inf)
             # Absorbing fill: treatment is fully determined by the entry period, so the
             # filled gap rows are consistent and observed rows are reproduced exactly.
-            panel["_treated"] = (panel[time] >= panel["_first_treat"]).astype(int)
-            panel["_entry"] = (panel[time] == panel["_first_treat"]).astype(float)
+            panel[wn["_treated"]] = (panel[time] >= panel[wn["_first_treat"]]).astype(int)
+            panel[wn["_entry"]] = (panel[time] == panel[wn["_first_treat"]]).astype(float)
         else:
-            panel["_first_treat"] = panel[unit].map(first_treat).astype(float).fillna(np.inf)
-            panel["_entry"] = (panel[time] == panel["_first_treat"]).astype(float)
+            panel[wn["_first_treat"]] = panel[unit].map(first_treat).astype(float).fillna(np.inf)
+            panel[wn["_entry"]] = (panel[time] == panel[wn["_first_treat"]]).astype(float)
 
         if self.non_absorbing is not None:
             # Non-absorbing window operators (Dube et al. 2025 Section 4.2 / online
@@ -232,14 +276,14 @@ class LPDiD(BaseEstimator):
             # before a unit's first observed period are untreated with no change, so the
             # first first-difference uses fill_value=0 and the mask lookups clamp
             # pre-`_unit_min_t` offsets to 0.
-            prev_treated = panel.groupby(unit)["_treated"].shift(1, fill_value=0)
-            panel["_delta_d"] = panel["_treated"].astype(float) - prev_treated.astype(float)
+            prev_treated = panel.groupby(unit)[wn["_treated"]].shift(1, fill_value=0)
+            panel[wn["_delta_d"]] = panel[wn["_treated"]].astype(float) - prev_treated.astype(float)
             # `_switch_cum` = cumulative count of treatment CHANGES (for "no change in
             # window" conditions); `_d_cum` = cumulative SUM of D (for "D=0 across window"
             # level conditions). Both keyed by calendar time for offset lookups.
-            panel["_switch_cum"] = panel["_delta_d"].abs().groupby(panel[unit]).cumsum()
-            panel["_d_cum"] = panel["_treated"].astype(float).groupby(panel[unit]).cumsum()
-            panel["_unit_min_t"] = panel.groupby(unit)[time].transform("min")
+            panel[wn["_switch_cum"]] = panel[wn["_delta_d"]].abs().groupby(panel[unit]).cumsum()
+            panel[wn["_d_cum"]] = panel[wn["_treated"]].astype(float).groupby(panel[unit]).cumsum()
+            panel[wn["_unit_min_t"]] = panel.groupby(unit)[time].transform("min")
 
         # Premean ("max") baseline = mean of all AVAILABLE strictly-prior outcomes.
         # It must NOT depend on the base row's own outcome y_t: PMD replaces the
@@ -254,11 +298,11 @@ class LPDiD(BaseEstimator):
         outcome_history_sum = _filled_outcome.groupby(panel[unit]).cumsum() - _filled_outcome
         prior_nonnull = panel[outcome].notna().astype(int)
         history_count = prior_nonnull.groupby(panel[unit]).cumsum() - prior_nonnull
-        panel["_pmd_all_baseline"] = outcome_history_sum / history_count.replace(0, np.nan)
+        panel[wn["_pmd_all_baseline"]] = outcome_history_sum / history_count.replace(0, np.nan)
 
         lagged_outcome = panel.groupby(unit)[outcome].shift(1)
         if isinstance(self.pmd, int):
-            panel["_pmd_k_baseline"] = (
+            panel[wn["_pmd_k_baseline"]] = (
                 lagged_outcome.groupby(panel[unit])
                 .rolling(window=self.pmd, min_periods=self.pmd)
                 .mean()
@@ -266,11 +310,11 @@ class LPDiD(BaseEstimator):
             )
 
         for lag in range(1, ylags + 1):
-            panel[f"_y_lag_{lag}"] = panel.groupby(unit)[outcome].shift(lag)
+            panel[wn[f"_y_lag_{lag}"]] = panel.groupby(unit)[outcome].shift(lag)
 
-        panel["_dy_current"] = panel.groupby(unit)[outcome].diff()
+        panel[wn["_dy_current"]] = panel.groupby(unit)[outcome].diff()
         for lag in range(1, dylags + 1):
-            panel[f"_dy_lag_{lag}"] = panel.groupby(unit)["_dy_current"].shift(lag)
+            panel[wn[f"_dy_lag_{lag}"]] = panel.groupby(unit)[wn["_dy_current"]].shift(lag)
 
         if has_gap:
             # Drop the synthetic gap rows. The features above are now calendar-correct
@@ -278,30 +322,30 @@ class LPDiD(BaseEstimator):
             # observation fails closed via the downstream dropna), and no NaN-outcome /
             # NaN-cluster phantom row reaches estimation or the reweight denominators.
             panel = (
-                panel.loc[panel["_observed"]]
-                .drop(columns="_observed")
+                panel.loc[panel[wn["_observed"]]]
+                .drop(columns=wn["_observed"])
                 .sort_values([unit, time])
                 .reset_index(drop=True)
             )
         return panel
 
-    def _baseline_column(self):
+    def _baseline_column(self, *, wn):
         if self.pmd == "max":
-            return "_pmd_all_baseline"
+            return wn["_pmd_all_baseline"]
         if isinstance(self.pmd, int):
-            return "_pmd_k_baseline"
-        return "_baseline_outcome"
+            return wn["_pmd_k_baseline"]
+        return wn["_baseline_outcome"]
 
-    def _clean_control_mask(self, panel: pd.DataFrame, *, time: str, horizon: int) -> pd.Series:
+    def _clean_control_mask(self, panel: pd.DataFrame, *, time: str, horizon: int, wn) -> pd.Series:
         if self.control_group == "never_treated":
-            return panel["_treated"].eq(0) & np.isinf(panel["_first_treat"])
+            return panel[wn["_treated"]].eq(0) & np.isinf(panel[wn["_first_treat"]])
 
-        control_mask = panel["_treated"].eq(0) & panel[time].lt(panel["_first_treat"])
+        control_mask = panel[wn["_treated"]].eq(0) & panel[time].lt(panel[wn["_first_treat"]])
         if horizon >= 0:
-            control_mask &= (panel[time] + horizon).lt(panel["_first_treat"])
+            control_mask &= (panel[time] + horizon).lt(panel[wn["_first_treat"]])
         return control_mask
 
-    def _nonabsorbing_masks(self, sample, panel, *, unit, time, horizon):
+    def _nonabsorbing_masks(self, sample, panel, *, unit, time, horizon, wn):
         """Mode-aware (treated_event, clean_control) masks for non-absorbing treatment.
 
         Dube et al. (2025) Section 4.2 / online Appendix C. Window conditions over
@@ -314,11 +358,11 @@ class LPDiD(BaseEstimator):
         """
         u = sample[unit].to_numpy()
         t = sample[time].to_numpy()
-        min_t = sample["_unit_min_t"].to_numpy()
+        min_t = sample[wn["_unit_min_t"]].to_numpy()
         th = t + horizon
 
-        switch_by_key = panel.set_index([unit, time])["_switch_cum"]
-        d_by_key = panel.set_index([unit, time])["_d_cum"]
+        switch_by_key = panel.set_index([unit, time])[wn["_switch_cum"]]
+        d_by_key = panel.set_index([unit, time])[wn["_d_cum"]]
 
         def _at(series, times):
             keys = pd.MultiIndex.from_arrays([u, np.asarray(times)])
@@ -328,15 +372,15 @@ class LPDiD(BaseEstimator):
         if self.non_absorbing == "first_entry":
             # Eq. 12: treated = first entry that stays treated through t+h; control =
             # untreated from start through t+h (== absorbing clean control, reused).
-            treated = sample["_entry"].to_numpy(dtype=float) == 1.0
+            treated = sample[wn["_entry"]].to_numpy(dtype=float) == 1.0
             if horizon >= 0:
                 # no exit in (t, t+h]
                 treated = treated & (_at(switch_by_key, th) - _at(switch_by_key, t) == 0.0)
-            control = self._clean_control_mask(sample, time=time, horizon=horizon).to_numpy()
+            control = self._clean_control_mask(sample, time=time, horizon=horizon, wn=wn).to_numpy()
         else:
             # Eq. 13 (effect stabilization, window L).
             L = self.stabilization_window
-            delta_d = sample["_delta_d"].to_numpy(dtype=float)
+            delta_d = sample[wn["_delta_d"]].to_numpy(dtype=float)
             if horizon >= 0:
                 # treated = fresh entry untreated in [t-L, t-1] (level sum 0) with no other
                 # change in (t, t+h]; control = no treatment change in [t-L, t+h] (admits
@@ -364,17 +408,18 @@ class LPDiD(BaseEstimator):
         return treated_mask, control_mask
 
     def _common_clean_sample_indicator(
-        self, panel: pd.DataFrame, *, unit: str, time: str, outcome: str, max_post_horizon: int
+        self, panel: pd.DataFrame, *, unit: str, time: str, outcome: str, max_post_horizon: int, wn
     ) -> pd.Series:
         if self.non_absorbing is None:
-            common_sample = panel["_entry"].eq(1.0) | self._clean_control_mask(
+            common_sample = panel[wn["_entry"]].eq(1.0) | self._clean_control_mask(
                 panel,
                 time=time,
                 horizon=max_post_horizon,
+                wn=wn,
             )
         else:
             _treated_mask, _control_mask = self._nonabsorbing_masks(
-                panel, panel, unit=unit, time=time, horizon=max_post_horizon
+                panel, panel, unit=unit, time=time, horizon=max_post_horizon, wn=wn
             )
             common_sample = _treated_mask | _control_mask
         # Fixed composition requires the active baseline AND every post-treatment
@@ -393,12 +438,12 @@ class LPDiD(BaseEstimator):
         if self.pmd is None:
             available = _value_available(-1)  # t-1 baseline outcome
         else:
-            available = panel[self._baseline_column()].notna()
+            available = panel[self._baseline_column(wn=wn)].notna()
         for h in range(0, max_post_horizon + 1):
             available &= _value_available(h)
         return common_sample & available
 
-    def _rw_weights_from_sample(self, sample: pd.DataFrame) -> pd.Series:
+    def _rw_weights_from_sample(self, sample: pd.DataFrame, *, wn) -> pd.Series:
         """Equal-weighting weights from the REALIZED estimation sample.
 
         Computed after all row drops and clean-control restrictions, so the
@@ -409,7 +454,7 @@ class LPDiD(BaseEstimator):
         """
         if sample.empty:
             return pd.Series(dtype=float)
-        group_stats = sample.groupby("_event_time")["_entry"].agg(["sum", "count"])
+        group_stats = sample.groupby(wn["_event_time"])[wn["_entry"]].agg(["sum", "count"])
         treated_counts = group_stats["sum"]
         control_counts = group_stats["count"] - treated_counts
 
@@ -433,19 +478,26 @@ class LPDiD(BaseEstimator):
         absorb=None,
         apply_no_composition: bool = True,
         survey_design=None,
+        wn,
     ):
-        rhs_columns = self._rhs_column_names(covariates=covariates, ylags=ylags, dylags=dylags)
+        rhs_columns = self._rhs_column_names(
+            covariates=covariates, ylags=ylags, dylags=dylags, wn=wn
+        )
         base_columns = list(
             dict.fromkeys(
                 [
                     unit,
                     time,
-                    "_treated",
-                    "_entry",
-                    "_first_treat",
-                    "_cluster",
-                    "_common_event_ok",
-                    *(["_delta_d", "_unit_min_t"] if self.non_absorbing is not None else []),
+                    wn["_treated"],
+                    wn["_entry"],
+                    wn["_first_treat"],
+                    wn["_cluster"],
+                    wn["_common_event_ok"],
+                    *(
+                        [wn["_delta_d"], wn["_unit_min_t"]]
+                        if self.non_absorbing is not None
+                        else []
+                    ),
                     *rhs_columns,
                     *(absorb or []),
                     *self._survey_columns(survey_design),
@@ -453,37 +505,39 @@ class LPDiD(BaseEstimator):
             )
         )
         if self.pmd == "max":
-            base_columns.append("_pmd_all_baseline")
+            base_columns.append(wn["_pmd_all_baseline"])
         elif isinstance(self.pmd, int):
-            base_columns.append("_pmd_k_baseline")
+            base_columns.append(wn["_pmd_k_baseline"])
 
         base = panel[base_columns].copy()
-        base["_baseline_time"] = base[time] - 1
-        base["_target_time"] = base[time] + horizon
+        base[wn["_baseline_time"]] = base[time] - 1
+        base[wn["_target_time"]] = base[time] + horizon
 
         outcomes = panel[[unit, time, outcome]].copy()
 
-        baseline = outcomes.rename(columns={time: "_baseline_time", outcome: "_baseline_outcome"})
-        target = outcomes.rename(columns={time: "_target_time", outcome: "_target_outcome"})
+        baseline = outcomes.rename(
+            columns={time: wn["_baseline_time"], outcome: wn["_baseline_outcome"]}
+        )
+        target = outcomes.rename(columns={time: wn["_target_time"], outcome: wn["_target_outcome"]})
 
-        sample = base.merge(baseline, on=[unit, "_baseline_time"], how="left")
-        sample = sample.merge(target, on=[unit, "_target_time"], how="left")
-        baseline_column = self._baseline_column()
+        sample = base.merge(baseline, on=[unit, wn["_baseline_time"]], how="left")
+        sample = sample.merge(target, on=[unit, wn["_target_time"]], how="left")
+        baseline_column = self._baseline_column(wn=wn)
         # Require the ACTIVE baseline column only: under PMD the long difference
         # uses the premean baseline, so a missing exact t-1 outcome must not drop
         # an otherwise-identified observation (matters on unbalanced panels).
-        required_columns = [baseline_column, "_target_outcome", *rhs_columns, *(absorb or [])]
+        required_columns = [baseline_column, wn["_target_outcome"], *rhs_columns, *(absorb or [])]
         sample = sample.dropna(subset=required_columns).copy()
 
         if self.non_absorbing is None:
-            treated_mask = sample["_entry"].eq(1.0)
+            treated_mask = sample[wn["_entry"]].eq(1.0)
             if self.control_group == "never_treated":
-                control_mask = sample["_entry"].eq(0.0) & np.isinf(sample["_first_treat"])
+                control_mask = sample[wn["_entry"]].eq(0.0) & np.isinf(sample[wn["_first_treat"]])
             else:
-                control_mask = self._clean_control_mask(sample, time=time, horizon=horizon)
+                control_mask = self._clean_control_mask(sample, time=time, horizon=horizon, wn=wn)
         else:
             treated_mask, control_mask = self._nonabsorbing_masks(
-                sample, panel, unit=unit, time=time, horizon=horizon
+                sample, panel, unit=unit, time=time, horizon=horizon, wn=wn
             )
 
         sample = sample.loc[treated_mask | control_mask].copy()
@@ -494,23 +548,23 @@ class LPDiD(BaseEstimator):
             # first_entry this equals the original first-entry _entry on the realized
             # sample; under effect_stabilization it also marks re-entry events (which have
             # _entry==0) as treated.
-            sample["_entry"] = treated_mask.loc[sample.index].astype(float)
+            sample[wn["_entry"]] = treated_mask.loc[sample.index].astype(float)
         # Fixed composition is a POST-treatment contract: apply it only to post
         # horizons; pre-treatment placebos use whatever pre-period data exists.
         if self.no_composition and apply_no_composition and horizon >= 0:
-            sample = sample.loc[sample["_common_event_ok"]].copy()
-        sample["horizon"] = horizon
-        sample["_event_time"] = sample[time]
-        sample["_long_diff"] = sample["_target_outcome"] - sample[baseline_column]
+            sample = sample.loc[sample[wn["_common_event_ok"]]].copy()
+        sample[wn["horizon"]] = horizon
+        sample[wn["_event_time"]] = sample[time]
+        sample[wn["_long_diff"]] = sample[wn["_target_outcome"]] - sample[baseline_column]
         return sample[
             list(
                 dict.fromkeys(
                     [
-                        "horizon",
-                        "_event_time",
-                        "_long_diff",
-                        "_entry",
-                        "_cluster",
+                        wn["horizon"],
+                        wn["_event_time"],
+                        wn["_long_diff"],
+                        wn["_entry"],
+                        wn["_cluster"],
                         *rhs_columns,
                         *(absorb or []),
                         *self._survey_columns(survey_design),
@@ -519,8 +573,8 @@ class LPDiD(BaseEstimator):
             )
         ]
 
-    def _sample_is_identified(self, sample: pd.DataFrame) -> bool:
-        return len(sample) > 0 and sample["_entry"].nunique() >= 2
+    def _sample_is_identified(self, sample: pd.DataFrame, *, wn) -> bool:
+        return len(sample) > 0 and sample[wn["_entry"]].nunique() >= 2
 
     def _build_feature_frame(
         self,
@@ -531,6 +585,7 @@ class LPDiD(BaseEstimator):
         include_time_fe: bool = True,
         time_levels=None,
         absorb_levels=None,
+        wn,
     ) -> pd.DataFrame:
         rhs_columns = list(rhs_columns or [])
         absorb_columns = list(absorb_columns or [])
@@ -548,10 +603,10 @@ class LPDiD(BaseEstimator):
 
         if include_time_fe:
             time_categories = list(
-                time_levels if time_levels is not None else pd.unique(sample["_event_time"])
+                time_levels if time_levels is not None else pd.unique(sample[wn["_event_time"]])
             )
             time_dummies = pd.get_dummies(
-                pd.Categorical(sample["_event_time"], categories=time_categories),
+                pd.Categorical(sample[wn["_event_time"]], categories=time_categories),
                 prefix="time",
                 drop_first=True,
                 dtype=float,
@@ -582,11 +637,14 @@ class LPDiD(BaseEstimator):
         self,
         sample: pd.DataFrame,
         *,
-        response_column: str = "_long_diff",
+        response_column: Optional[str] = None,
         include_time_fe: bool = True,
         rhs_columns=None,
         absorb_columns=None,
+        wn,
     ) -> Dict[str, Optional[float]]:
+        if response_column is None:
+            response_column = wn["_long_diff"]
         rhs_columns = list(rhs_columns or [])
         absorb_columns = list(absorb_columns or [])
         dropna_columns = [*rhs_columns, *absorb_columns]
@@ -605,11 +663,11 @@ class LPDiD(BaseEstimator):
             "n_clusters": np.nan,
             "df": np.nan,
         }
-        if n_obs == 0 or sample["_entry"].nunique() < 2:
+        if n_obs == 0 or sample[wn["_entry"]].nunique() < 2:
             return empty_result
 
-        controls = sample.loc[sample["_entry"].eq(0.0)].copy()
-        treated = sample.loc[sample["_entry"].eq(1.0)].copy()
+        controls = sample.loc[sample[wn["_entry"]].eq(0.0)].copy()
+        treated = sample.loc[sample[wn["_entry"]].eq(1.0)].copy()
         if controls.empty or treated.empty:
             return empty_result
 
@@ -620,8 +678,8 @@ class LPDiD(BaseEstimator):
         # drop them (and surface the drop) rather than extrapolate off a
         # rank-deficient fit.
         if include_time_fe:
-            control_event_times = set(controls["_event_time"].unique())
-            identified = treated["_event_time"].isin(control_event_times)
+            control_event_times = set(controls[wn["_event_time"]].unique())
+            identified = treated[wn["_event_time"]].isin(control_event_times)
             if not bool(identified.all()):
                 n_drop = int((~identified).sum())
                 warnings.warn(
@@ -661,7 +719,7 @@ class LPDiD(BaseEstimator):
                 sample = pd.concat([controls, treated])
                 n_obs = int(len(sample))
 
-        time_levels = list(pd.unique(sample["_event_time"])) if include_time_fe else None
+        time_levels = list(pd.unique(sample[wn["_event_time"]])) if include_time_fe else None
         absorb_levels = {col: list(pd.unique(sample[col])) for col in absorb_columns}
         control_features = self._build_feature_frame(
             controls,
@@ -670,6 +728,7 @@ class LPDiD(BaseEstimator):
             include_time_fe=include_time_fe,
             time_levels=time_levels,
             absorb_levels=absorb_levels,
+            wn=wn,
         )
         treated_features = self._build_feature_frame(
             treated,
@@ -678,6 +737,7 @@ class LPDiD(BaseEstimator):
             include_time_fe=include_time_fe,
             time_levels=time_levels,
             absorb_levels=absorb_levels,
+            wn=wn,
         )
 
         control_design = np.column_stack(
@@ -711,7 +771,7 @@ class LPDiD(BaseEstimator):
 
         effect = float(treated_residual.mean())
         se = np.nan
-        cluster_ids = sample["_cluster"].to_numpy()
+        cluster_ids = sample[wn["_cluster"]].to_numpy()
         unclustered = self.cluster is False
         n_clusters: Optional[int] = None if unclustered else len(pd.unique(cluster_ids))
         # Hoisted above the branch: the "residual" df resolution below needs
@@ -725,7 +785,7 @@ class LPDiD(BaseEstimator):
             control_projection = control_design @ (q0_inv @ mu_treated)
 
             phi = np.zeros(n_total, dtype=float)
-            treated_mask = sample["_entry"].to_numpy(dtype=float) == 1.0
+            treated_mask = sample[wn["_entry"]].to_numpy(dtype=float) == 1.0
             phi[treated_mask] = (n_total / n_treated) * (treated_residual - effect)
             control_residual = (
                 controls[response_column].to_numpy(dtype=float) - control_design @ control_coef
@@ -781,13 +841,16 @@ class LPDiD(BaseEstimator):
         self,
         sample: pd.DataFrame,
         *,
-        response_column: str = "_long_diff",
+        response_column: Optional[str] = None,
         include_time_fe: bool = True,
         rhs_columns=None,
         absorb_columns=None,
         weight_column: Optional[str] = None,
         survey_design=None,
+        wn,
     ) -> Dict[str, Optional[float]]:
+        if response_column is None:
+            response_column = wn["_long_diff"]
         rhs_columns = list(rhs_columns or [])
         absorb_columns = list(absorb_columns or [])
         dropna_columns = [*rhs_columns, *absorb_columns]
@@ -809,7 +872,7 @@ class LPDiD(BaseEstimator):
             "df": np.nan,
         }
 
-        if n_obs == 0 or sample["_entry"].nunique() < 2:
+        if n_obs == 0 or sample[wn["_entry"]].nunique() < 2:
             return empty_result
 
         if include_time_fe:
@@ -820,8 +883,10 @@ class LPDiD(BaseEstimator):
             # comparisons, so drop those unsupported treated observations (and
             # surface the drop) rather than emit a spurious estimate. Mirrors the
             # regression-adjustment path's event-time identification check.
-            control_event_times = set(sample.loc[sample["_entry"].eq(0.0), "_event_time"].unique())
-            unsupported = sample["_entry"].eq(1.0) & ~sample["_event_time"].isin(
+            control_event_times = set(
+                sample.loc[sample[wn["_entry"]].eq(0.0), wn["_event_time"]].unique()
+            )
+            unsupported = sample[wn["_entry"]].eq(1.0) & ~sample[wn["_event_time"]].isin(
                 control_event_times
             )
             if bool(unsupported.any()):
@@ -834,12 +899,12 @@ class LPDiD(BaseEstimator):
                 )
                 sample = sample.loc[~unsupported].copy()
                 n_obs = int(len(sample))
-                if n_obs == 0 or sample["_entry"].nunique() < 2:
+                if n_obs == 0 or sample[wn["_entry"]].nunique() < 2:
                     return {**empty_result, "n_obs": n_obs}
 
         design_columns = [
             np.ones(n_obs, dtype=float),
-            sample["_entry"].to_numpy(dtype=float),
+            sample[wn["_entry"]].to_numpy(dtype=float),
         ]
         column_names = ["intercept", "treatment_entry"]
 
@@ -854,7 +919,7 @@ class LPDiD(BaseEstimator):
 
         if include_time_fe:
             time_dummies = pd.get_dummies(
-                sample["_event_time"],
+                sample[wn["_event_time"]],
                 prefix="time",
                 drop_first=True,
                 dtype=float,
@@ -871,7 +936,7 @@ class LPDiD(BaseEstimator):
 
         design = np.column_stack(design_columns)
         response = sample[response_column].to_numpy(dtype=float)
-        cluster_ids = sample["_cluster"].to_numpy()
+        cluster_ids = sample[wn["_cluster"]].to_numpy()
         unclustered = self.cluster is False
         weights = None if weight_column is None else sample[weight_column].to_numpy(dtype=float)
         if survey_design is not None:
@@ -880,7 +945,7 @@ class LPDiD(BaseEstimator):
             # reweight is rejected upstream when survey_design is set, so weight_column
             # is None here (the survey weights are the only observation weights).
             return self._estimate_survey_sample(
-                sample, design, response, column_names, n_obs, survey_design
+                sample, design, response, column_names, n_obs, survey_design, wn=wn
             )
         if n_obs <= design.shape[1]:
             coef, _, _ = solve_ols(
@@ -926,7 +991,7 @@ class LPDiD(BaseEstimator):
             # `sample` rows/cluster the solve uses.
             _lp_fe_dims = []
             if include_time_fe:
-                _lp_fe_dims.append("_event_time")
+                _lp_fe_dims.append(wn["_event_time"])
             _lp_fe_dims.extend(absorb_columns)
             _cr1_k_adj_lp = 0
             if _lp_fe_dims:
@@ -1015,7 +1080,9 @@ class LPDiD(BaseEstimator):
             "df": float(df) if df is not None else np.nan,
         }
 
-    def _estimate_survey_sample(self, sample, design, response, column_names, n_obs, survey_design):
+    def _estimate_survey_sample(
+        self, sample, design, response, column_names, n_obs, survey_design, *, wn
+    ):
         """Complex-survey variance for the (variance-weighted) long-difference
         regression: WLS point estimate weighted by the survey design, stratified-PSU
         Taylor-linearization sandwich (Binder TSL). Mirrors ``survey::svyglm`` on the
@@ -1031,7 +1098,7 @@ class LPDiD(BaseEstimator):
             compute_survey_vcov,
         )
 
-        cluster_ids = sample["_cluster"].to_numpy()
+        cluster_ids = sample[wn["_cluster"]].to_numpy()
         with warnings.catch_warnings():
             warnings.filterwarnings(
                 "ignore", message="pweight weights normalized", category=UserWarning
@@ -1121,8 +1188,11 @@ class LPDiD(BaseEstimator):
         dylags=0,
         absorb=None,
         survey_design=None,
+        wn,
     ):
-        rhs_columns = self._rhs_column_names(covariates=covariates, ylags=ylags, dylags=dylags)
+        rhs_columns = self._rhs_column_names(
+            covariates=covariates, ylags=ylags, dylags=dylags, wn=wn
+        )
         sample = self._build_horizon_sample(
             panel,
             outcome=outcome,
@@ -1134,6 +1204,7 @@ class LPDiD(BaseEstimator):
             dylags=dylags,
             absorb=absorb,
             survey_design=survey_design,
+            wn=wn,
         )
         ra_required = self.reweight and bool(rhs_columns or absorb)
         if ra_required:
@@ -1141,16 +1212,18 @@ class LPDiD(BaseEstimator):
                 sample,
                 rhs_columns=rhs_columns,
                 absorb_columns=absorb,
+                wn=wn,
             )
         if self.reweight:
-            weight_map = self._rw_weights_from_sample(sample)
-            sample["_rw_event_weight"] = sample["_event_time"].map(weight_map)
+            weight_map = self._rw_weights_from_sample(sample, wn=wn)
+            sample[wn["_rw_event_weight"]] = sample[wn["_event_time"]].map(weight_map)
         return self._estimate_sample(
             sample,
             rhs_columns=rhs_columns,
             absorb_columns=absorb,
-            weight_column="_rw_event_weight" if self.reweight else None,
+            weight_column=wn["_rw_event_weight"] if self.reweight else None,
             survey_design=survey_design,
+            wn=wn,
         )
 
     def _build_pooled_sample(
@@ -1167,19 +1240,26 @@ class LPDiD(BaseEstimator):
         dylags=0,
         absorb=None,
         survey_design=None,
+        wn,
     ):
-        rhs_columns = self._rhs_column_names(covariates=covariates, ylags=ylags, dylags=dylags)
+        rhs_columns = self._rhs_column_names(
+            covariates=covariates, ylags=ylags, dylags=dylags, wn=wn
+        )
         base_columns = list(
             dict.fromkeys(
                 [
                     unit,
                     time,
-                    "_treated",
-                    "_entry",
-                    "_first_treat",
-                    "_cluster",
-                    "_common_pooled_ok",
-                    *(["_delta_d", "_unit_min_t"] if self.non_absorbing is not None else []),
+                    wn["_treated"],
+                    wn["_entry"],
+                    wn["_first_treat"],
+                    wn["_cluster"],
+                    wn["_common_pooled_ok"],
+                    *(
+                        [wn["_delta_d"], wn["_unit_min_t"]]
+                        if self.non_absorbing is not None
+                        else []
+                    ),
                     *rhs_columns,
                     *(absorb or []),
                     *self._survey_columns(survey_design),
@@ -1187,38 +1267,42 @@ class LPDiD(BaseEstimator):
             )
         )
         if self.pmd == "max":
-            base_columns.append("_pmd_all_baseline")
+            base_columns.append(wn["_pmd_all_baseline"])
         elif isinstance(self.pmd, int):
-            base_columns.append("_pmd_k_baseline")
+            base_columns.append(wn["_pmd_k_baseline"])
 
         base = panel[base_columns].copy()
-        base["_baseline_time"] = base[time] - 1
+        base[wn["_baseline_time"]] = base[time] - 1
 
         outcomes = panel[[unit, time, outcome]].copy()
-        baseline = outcomes.rename(columns={time: "_baseline_time", outcome: "_baseline_outcome"})
-        sample = base.merge(baseline, on=[unit, "_baseline_time"], how="left")
+        baseline = outcomes.rename(
+            columns={time: wn["_baseline_time"], outcome: wn["_baseline_outcome"]}
+        )
+        sample = base.merge(baseline, on=[unit, wn["_baseline_time"]], how="left")
 
         target_columns = []
         for idx, horizon in enumerate(horizons):
-            target_time_col = f"_target_time_{idx}"
-            target_outcome_col = f"_target_outcome_{idx}"
+            target_time_col = wn[f"_target_time_{idx}"]
+            target_outcome_col = wn[f"_target_outcome_{idx}"]
             sample[target_time_col] = sample[time] + horizon
             target = outcomes.rename(columns={time: target_time_col, outcome: target_outcome_col})
             sample = sample.merge(target, on=[unit, target_time_col], how="left")
             target_columns.append(target_outcome_col)
 
-        baseline_column = self._baseline_column()
+        baseline_column = self._baseline_column(wn=wn)
         # Require the ACTIVE baseline column only (see _build_horizon_sample).
         required_columns = [baseline_column, *target_columns, *rhs_columns, *(absorb or [])]
         sample = sample.dropna(subset=required_columns).copy()
 
         if self.non_absorbing is None:
-            treated_mask = sample["_entry"].eq(1.0)
+            treated_mask = sample[wn["_entry"]].eq(1.0)
             if self.control_group == "never_treated":
-                control_mask = sample["_entry"].eq(0.0) & np.isinf(sample["_first_treat"])
+                control_mask = sample[wn["_entry"]].eq(0.0) & np.isinf(sample[wn["_first_treat"]])
             else:
                 control_horizon = max(horizons) if kind == "post" else 0
-                control_mask = self._clean_control_mask(sample, time=time, horizon=control_horizon)
+                control_mask = self._clean_control_mask(
+                    sample, time=time, horizon=control_horizon, wn=wn
+                )
         else:
             # Pre pooling reaches back to the MOST NEGATIVE horizon, so the
             # non-absorbing clean window must cover it (the effect_stabilization
@@ -1228,24 +1312,24 @@ class LPDiD(BaseEstimator):
             # implies clean across the whole pre-span, so it is unaffected.)
             control_horizon = max(horizons) if kind == "post" else min(horizons)
             treated_mask, control_mask = self._nonabsorbing_masks(
-                sample, panel, unit=unit, time=time, horizon=control_horizon
+                sample, panel, unit=unit, time=time, horizon=control_horizon, wn=wn
             )
 
         sample = sample.loc[treated_mask | control_mask].copy()
         if self.non_absorbing is not None:
-            sample["_entry"] = treated_mask.loc[sample.index].astype(float)
+            sample[wn["_entry"]] = treated_mask.loc[sample.index].astype(float)
         if self.no_composition and kind == "post":
-            sample = sample.loc[sample["_common_pooled_ok"]].copy()
-        sample["_event_time"] = sample[time]
-        sample["_pooled_diff"] = sample[target_columns].mean(axis=1) - sample[baseline_column]
+            sample = sample.loc[sample[wn["_common_pooled_ok"]]].copy()
+        sample[wn["_event_time"]] = sample[time]
+        sample[wn["_pooled_diff"]] = sample[target_columns].mean(axis=1) - sample[baseline_column]
         return sample[
             list(
                 dict.fromkeys(
                     [
-                        "_event_time",
-                        "_pooled_diff",
-                        "_entry",
-                        "_cluster",
+                        wn["_event_time"],
+                        wn["_pooled_diff"],
+                        wn["_entry"],
+                        wn["_cluster"],
                         *rhs_columns,
                         *(absorb or []),
                         *self._survey_columns(survey_design),
@@ -1268,6 +1352,7 @@ class LPDiD(BaseEstimator):
         dylags=0,
         absorb=None,
         survey_design=None,
+        wn,
     ):
         horizons = list(horizons)
         if not horizons:
@@ -1292,13 +1377,17 @@ class LPDiD(BaseEstimator):
                     # Base identification only; pooled estimation applies its own
                     # (pooled-window) composition mask via _common_pooled_ok.
                     apply_no_composition=False,
-                )
+                    wn=wn,
+                ),
+                wn=wn,
             )
         ]
         if unidentified_horizons:
             raise ValueError(f"unidentified pooled {kind} horizons: {unidentified_horizons}")
 
-        rhs_columns = self._rhs_column_names(covariates=covariates, ylags=ylags, dylags=dylags)
+        rhs_columns = self._rhs_column_names(
+            covariates=covariates, ylags=ylags, dylags=dylags, wn=wn
+        )
         pooled_sample = self._build_pooled_sample(
             panel,
             outcome=outcome,
@@ -1311,6 +1400,7 @@ class LPDiD(BaseEstimator):
             dylags=dylags,
             absorb=absorb,
             survey_design=survey_design,
+            wn=wn,
         )
         if pooled_sample.empty:
             raise ValueError(f"pooled {kind} window did not contain any horizons")
@@ -1318,22 +1408,26 @@ class LPDiD(BaseEstimator):
         if ra_required:
             return self._estimate_regression_adjustment_sample(
                 pooled_sample,
-                response_column="_pooled_diff",
+                response_column=wn["_pooled_diff"],
                 include_time_fe=True,
                 rhs_columns=rhs_columns,
                 absorb_columns=absorb,
+                wn=wn,
             )
         if self.reweight:
-            weight_map = self._rw_weights_from_sample(pooled_sample)
-            pooled_sample["_rw_pooled_weight"] = pooled_sample["_event_time"].map(weight_map)
+            weight_map = self._rw_weights_from_sample(pooled_sample, wn=wn)
+            pooled_sample[wn["_rw_pooled_weight"]] = pooled_sample[wn["_event_time"]].map(
+                weight_map
+            )
         return self._estimate_sample(
             pooled_sample,
-            response_column="_pooled_diff",
+            response_column=wn["_pooled_diff"],
             include_time_fe=True,
             rhs_columns=rhs_columns,
             absorb_columns=absorb,
-            weight_column="_rw_pooled_weight" if self.reweight else None,
+            weight_column=wn["_rw_pooled_weight"] if self.reweight else None,
             survey_design=survey_design,
+            wn=wn,
         )
 
     def _resolve_pooled_horizons(self, pooled, *, kind):
@@ -1575,6 +1669,12 @@ class LPDiD(BaseEstimator):
 
         pre_horizons = self._resolve_pooled_horizons(pre_pooled, kind="pre")
         post_horizons = self._resolve_pooled_horizons(post_pooled, kind="post")
+        wn = self._working_names(
+            data,
+            ylags=ylags,
+            dylags=dylags,
+            n_pooled=max(len(pre_horizons), len(post_horizons)),
+        )
         panel = self._prepare_panel(
             data,
             outcome=outcome,
@@ -1587,22 +1687,25 @@ class LPDiD(BaseEstimator):
             dylags=dylags,
             absorb=absorb,
             survey_design=survey_design,
+            wn=wn,
         )
-        panel["_common_event_ok"] = self._common_clean_sample_indicator(
+        panel[wn["_common_event_ok"]] = self._common_clean_sample_indicator(
             panel,
             unit=unit,
             time=time,
             outcome=outcome,
             max_post_horizon=self.post_window,
+            wn=wn,
         )
-        panel["_common_pooled_ok"] = self._common_clean_sample_indicator(
+        panel[wn["_common_pooled_ok"]] = self._common_clean_sample_indicator(
             panel,
             unit=unit,
             time=time,
             outcome=outcome,
             max_post_horizon=max(post_horizons) if post_horizons else 0,
+            wn=wn,
         )
-        treatment_by_unit = panel.groupby(unit)["_treated"].max()
+        treatment_by_unit = panel.groupby(unit)[wn["_treated"]].max()
         event_study = None
         pooled = None
 
@@ -1634,6 +1737,7 @@ class LPDiD(BaseEstimator):
                         dylags=dylags,
                         absorb=absorb,
                         survey_design=survey_design,
+                        wn=wn,
                     )
                 # Pop the df provenance BEFORE building the frame row so the
                 # native event_study schema is unchanged; the synthetic
@@ -1662,6 +1766,7 @@ class LPDiD(BaseEstimator):
                 dylags=dylags,
                 absorb=absorb,
                 survey_design=survey_design,
+                wn=wn,
             )
             post_estimate = self._estimate_window(
                 panel,
@@ -1675,6 +1780,7 @@ class LPDiD(BaseEstimator):
                 dylags=dylags,
                 absorb=absorb,
                 survey_design=survey_design,
+                wn=wn,
             )
             # Capture the pooled windows' df provenance BEFORE building the
             # frame so the native pooled schema stays unchanged (it feeds
@@ -1703,7 +1809,7 @@ class LPDiD(BaseEstimator):
         # Headline G = realized clusters in the pooled-post (headline ATT) sample
         # when computed; otherwise the panel-level cluster count. Per-horizon rows
         # carry their own realized n_clusters in the event_study/pooled tables.
-        headline_n_clusters: Optional[int] = int(panel["_cluster"].nunique())
+        headline_n_clusters: Optional[int] = int(panel[wn["_cluster"]].nunique())
         if survey_n_psu is not None:
             # Under a survey design the effective variance cluster is the PSU, and
             # cluster_name reports the PSU column. Use the panel-level PSU count so the

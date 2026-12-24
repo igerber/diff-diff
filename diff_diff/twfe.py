@@ -14,6 +14,7 @@ if TYPE_CHECKING:
 
 from diff_diff import _input_boundary
 from diff_diff._deprecation import NOT_SUPPLIED, require_arg
+from diff_diff._working_names import _require_columns, _unused_name, _unused_suffix
 from diff_diff.estimators import DifferenceInDifferences
 from diff_diff.linalg import LinearRegression
 from diff_diff.results import DiDResults
@@ -352,6 +353,18 @@ class TwoWayFixedEffects(DifferenceInDifferences):
         # Validate unit column exists
         if unit not in data.columns:
             raise ValueError(f"Unit column '{unit}' not found in data")
+        # Every other declared column, before the working column is added: an absent
+        # column must not resolve to it (its free name may be the name passed).
+        _require_columns(
+            data,
+            {
+                "Outcome": outcome,
+                "Treatment": treatment,
+                "Post": time,
+                "Covariate": list(covariates or []),
+                "Cluster": user_cluster,
+            },
+        )
 
         # HC2 / HC2 Bell-McCaffrey are now SUPPORTED via the inline
         # full-dummy build below (see "use_full_dummy" branch around the
@@ -500,7 +513,10 @@ class TwoWayFixedEffects(DifferenceInDifferences):
 
         # Create treatment × post interaction from raw data.
         data = data.copy()
-        data["_treatment_post"] = data[treatment] * data[time]
+        # The interaction's working column takes a name the data does not use
+        # (a user outcome/unit column may be named "_treatment_post").
+        tp_col = _unused_name("_treatment_post", data)
+        data[tp_col] = data[treatment] * data[time]
 
         n_units = data[unit].nunique()
         n_times = data[time].nunique()
@@ -561,9 +577,7 @@ class TwoWayFixedEffects(DifferenceInDifferences):
             _fe_blocks, _fe_dummy_names = build_fe_dummy_blocks(
                 data, [unit, time], prefixes=[f"_fe_{unit}", f"_fe_{time}"]
             )
-            X = np.column_stack(
-                [np.ones(len(data)), data["_treatment_post"].values] + cov_arrs + _fe_blocks
-            )
+            X = np.column_stack([np.ones(len(data)), data[tp_col].values] + cov_arrs + _fe_blocks)
             # FEs are now in X explicitly; solve_ols's n - k accounting
             # already subtracts them, so the extra unit + time DOF
             # adjustment used on the within-transform path would
@@ -584,15 +598,16 @@ class TwoWayFixedEffects(DifferenceInDifferences):
             # Default within-transform path (HC1 / classical / Conley):
             # demean outcome, covariates, AND interaction in a single pass
             # so the regression uses demeaned regressors (FWL theorem).
-            all_vars = [outcome] + (covariates or []) + ["_treatment_post"]
+            all_vars = [outcome] + (covariates or []) + [tp_col]
             _twfe_regressors = all_vars[1:]  # everything except outcome
             _pre_norms = pre_demean_norms(data, _twfe_regressors, weights=survey_weights)
+            dm_sfx = _unused_suffix("_demeaned", all_vars, data)
             data_demeaned = _within_transform_util(
                 data,
                 all_vars,
                 unit,
                 time,
-                suffix="_demeaned",
+                suffix=dm_sfx,
                 weights=survey_weights,
             )
             # Snap FE-spanned regressors (e.g. a unit-constant covariate) to
@@ -604,15 +619,15 @@ class TwoWayFixedEffects(DifferenceInDifferences):
                 absorbed_desc=f"unit '{unit}' and time '{time}' fixed effects",
                 group_vars=[unit, time],
                 rank_deficient_action=self.rank_deficient_action,
-                suffix="_demeaned",
-                display_names={"_treatment_post": f"{treatment}:{time}"},
+                suffix=dm_sfx,
+                display_names={tp_col: f"{treatment}:{time}"},
                 weights=survey_weights,
             )
-            y = data_demeaned[f"{outcome}_demeaned"].values
-            X_list = [data_demeaned["_treatment_post_demeaned"].values]
+            y = data_demeaned[f"{outcome}{dm_sfx}"].values
+            X_list = [data_demeaned[f"{tp_col}{dm_sfx}"].values]
             if covariates:
                 for cov in covariates:
-                    X_list.append(data_demeaned[f"{cov}_demeaned"].values)
+                    X_list.append(data_demeaned[f"{cov}{dm_sfx}"].values)
             X = np.column_stack([np.ones(len(y))] + X_list)
             # Absorbed df from the PRE-transform frame. Equals the historical
             # `n_units + n_times - 2` on a connected panel; smaller when the
@@ -849,12 +864,13 @@ class TwoWayFixedEffects(DifferenceInDifferences):
                 data_nz = data[nz].copy()
                 w_nz = w_r[nz]
                 _rep_norms_twfe = pre_demean_norms(data_nz, _all_vars_twfe[1:], weights=w_nz)
+                dm_sfx_r = _unused_suffix("_demeaned", _all_vars_twfe, data_nz)
                 data_dem_r = _within_transform_util(
                     data_nz,
                     _all_vars_twfe,
                     unit,
                     time,
-                    suffix="_demeaned",
+                    suffix=dm_sfx_r,
                     weights=w_nz,
                 )
                 # Replicate-local FE spanning: snap silently (see DiD closure).
@@ -865,13 +881,13 @@ class TwoWayFixedEffects(DifferenceInDifferences):
                     absorbed_desc=f"unit '{unit}' and time '{time}' fixed effects",
                     group_vars=[unit, time],
                     rank_deficient_action="silent",
-                    suffix="_demeaned",
+                    suffix=dm_sfx_r,
                     weights=w_nz,
                 )
-                y_r = data_dem_r[f"{outcome}_demeaned"].values
-                X_list_r = [data_dem_r["_treatment_post_demeaned"].values]
+                y_r = data_dem_r[f"{outcome}{dm_sfx_r}"].values
+                X_list_r = [data_dem_r[f"{tp_col}{dm_sfx_r}"].values]
                 for cov_ in _covariates_twfe:
-                    X_list_r.append(data_dem_r[f"{cov_}_demeaned"].values)
+                    X_list_r.append(data_dem_r[f"{cov_}{dm_sfx_r}"].values)
                 X_r = np.column_stack([np.ones(len(y_r))] + X_list_r)
                 coef_r, _, _ = solve_ols(
                     X_r[:, _id_cols_twfe],

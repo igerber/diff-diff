@@ -326,7 +326,11 @@ class _ParityRecorder:
                     {"unit": np.arange(len(cohorts)), "first_treat": cohorts}
                 )
                 frozen_args[6] = "unit"
-            old_psi, _ = _frozen_combined_influence_function(*frozen_args, **kwargs)
+            # The frozen copy predates the ``first_treat`` (cohort column name)
+            # parameter and reads the column "first_treat", the name these
+            # fixtures use.
+            frozen_kwargs = {k: v for k, v in kwargs.items() if k != "first_treat"}
+            old_psi, _ = _frozen_combined_influence_function(*frozen_args, **frozen_kwargs)
             assert new_psi.shape == old_psi.shape
             np.testing.assert_allclose(
                 new_psi,

@@ -734,6 +734,8 @@ class _PointOnlyAggregator(CallawaySantAnnaAggregationMixin):
         unit: Any,
         precomputed: Any = None,
         return_psi: bool = False,
+        *,
+        first_treat: str = "first_treat",
     ) -> Any:
         if return_psi:
             return np.nan, np.empty(0), None

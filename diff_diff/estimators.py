@@ -22,6 +22,7 @@ import pandas as pd
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
+from diff_diff._working_names import _unused_name, _unused_names
 from diff_diff.linalg import (
     LinearRegression,
     _absorbed_fe_vcov_scale,
@@ -523,6 +524,9 @@ class DifferenceInDifferences(BaseEstimator):
 
         # Handle absorbed fixed effects (within-transformation)
         working_data = data.copy()
+        # Working column of the absorbed-path interaction: a name the data
+        # does not use (a user outcome/time column may be named "_treat_time").
+        tt_col = _unused_name("_treat_time", working_data)
         absorbed_vars = []
         n_absorbed_effects = 0
 
@@ -641,10 +645,10 @@ class DifferenceInDifferences(BaseEstimator):
             # FWL theorem: demean ALL regressors alongside outcome.
             # Regressors collinear with absorbed FE (e.g., treatment after
             # absorbing unit FE) will zero out and be handled by rank-deficiency.
-            working_data["_treat_time"] = working_data[treatment].values.astype(
-                float
-            ) * working_data[time].values.astype(float)
-            vars_to_demean = [outcome, treatment, time, "_treat_time"] + (covariates or [])
+            working_data[tt_col] = working_data[treatment].values.astype(float) * working_data[
+                time
+            ].values.astype(float)
+            vars_to_demean = [outcome, treatment, time, tt_col] + (covariates or [])
             _absorb_regressors = vars_to_demean[1:]  # everything except outcome
             _pre_norms = pre_demean_norms(working_data, _absorb_regressors, weights=survey_weights)
             # Absorbed df MUST be measured before the in-place demean below
@@ -681,7 +685,7 @@ class DifferenceInDifferences(BaseEstimator):
                 absorbed_desc=f"absorb={list(absorb)}",
                 group_vars=list(absorb),
                 rank_deficient_action=self.rank_deficient_action,
-                display_names={"_treat_time": f"{treatment}:{time}"},
+                display_names={tt_col: f"{treatment}:{time}"},
                 weights=survey_weights,
             )
             n_absorbed_effects += _absorbed_df
@@ -694,7 +698,7 @@ class DifferenceInDifferences(BaseEstimator):
 
         # Create interaction term
         if absorb:
-            dt = working_data["_treat_time"].values.astype(float)
+            dt = working_data[tt_col].values.astype(float)
         else:
             dt = d * t
 
@@ -893,10 +897,8 @@ class DifferenceInDifferences(BaseEstimator):
                 nz = w_r > 0
                 wd = data[nz].copy()
                 w_nz = w_r[nz]
-                wd["_treat_time"] = wd[treatment].values.astype(float) * wd[time].values.astype(
-                    float
-                )
-                vars_dm = [outcome, treatment, time, "_treat_time"] + (covariates or [])
+                wd[tt_col] = wd[treatment].values.astype(float) * wd[time].values.astype(float)
+                vars_dm = [outcome, treatment, time, tt_col] + (covariates or [])
                 _rep_norms = pre_demean_norms(wd, vars_dm[1:], weights=w_nz)
                 wd, _ = demean_by_groups(wd, vars_dm, _absorb_list, inplace=True, weights=w_nz)
                 # A regressor can become FE-spanned WITHIN a replicate's
@@ -915,7 +917,7 @@ class DifferenceInDifferences(BaseEstimator):
                 y_r = wd[outcome].values.astype(float)
                 d_r = wd[treatment].values.astype(float)
                 t_r = wd[time].values.astype(float)
-                dt_r = wd["_treat_time"].values.astype(float)
+                dt_r = wd[tt_col].values.astype(float)
                 X_r = np.column_stack([np.ones(len(y_r)), d_r, t_r, dt_r])
                 if covariates:
                     for cov in covariates:
@@ -1738,6 +1740,18 @@ class DifferenceInDifferences(BaseEstimator):
             )
         # Pre-compute non_ref_periods (needed for absorb demeaning)
         non_ref_periods = [p for p in all_periods if p != reference_period]
+        # Working columns of the absorbed design take names the data does not
+        # use (a user outcome/unit column may be named "_did_period_3", ...).
+        # Coefficient keys (period_{p}, {treatment}:period_{p}) are unaffected.
+        _did_names = _unused_names(
+            ["_did_treatment"]
+            + [f"_did_period_{p}" for p in non_ref_periods]
+            + [f"_did_interact_{p}" for p in non_ref_periods],
+            working_data,
+        )
+        trt_col = _did_names[0]
+        per_col = dict(zip(non_ref_periods, _did_names[1 : 1 + len(non_ref_periods)]))
+        int_col = dict(zip(non_ref_periods, _did_names[1 + len(non_ref_periods) :]))
 
         if absorb:
             # FWL theorem: demean ALL regressors alongside outcome.
@@ -1751,15 +1765,15 @@ class DifferenceInDifferences(BaseEstimator):
             # emit a spurious collinearity warning. Interactions are built
             # from the RAW indicator either way.
             if include_treatment_main:
-                working_data["_did_treatment"] = d_raw
+                working_data[trt_col] = d_raw
             for period in non_ref_periods:
-                working_data[f"_did_period_{period}"] = (t_raw == period).astype(float)
-                working_data[f"_did_interact_{period}"] = d_raw * (t_raw == period).astype(float)
+                working_data[per_col[period]] = (t_raw == period).astype(float)
+                working_data[int_col[period]] = d_raw * (t_raw == period).astype(float)
             vars_to_demean = (
                 [outcome]
-                + (["_did_treatment"] if include_treatment_main else [])
-                + [f"_did_period_{p}" for p in non_ref_periods]
-                + [f"_did_interact_{p}" for p in non_ref_periods]
+                + ([trt_col] if include_treatment_main else [])
+                + [per_col[p] for p in non_ref_periods]
+                + [int_col[p] for p in non_ref_periods]
                 + (covariates or [])
             )
             _absorb_regressors = vars_to_demean[1:]  # everything except outcome
@@ -1798,9 +1812,9 @@ class DifferenceInDifferences(BaseEstimator):
                 rank_deficient_action=self.rank_deficient_action,
                 stacklevel=3 + _frame_offset,
                 display_names={
-                    "_did_treatment": treatment,
-                    **{f"_did_period_{p}": f"{time}=={p}" for p in non_ref_periods},
-                    **{f"_did_interact_{p}": f"{treatment}:{time}=={p}" for p in non_ref_periods},
+                    trt_col: treatment,
+                    **{per_col[p]: f"{time}=={p}" for p in non_ref_periods},
+                    **{int_col[p]: f"{treatment}:{time}=={p}" for p in non_ref_periods},
                 },
                 weights=survey_weights,
             )
@@ -1809,7 +1823,7 @@ class DifferenceInDifferences(BaseEstimator):
         # Extract outcome and treatment (may be demeaned if absorb was used)
         y = working_data[outcome].values.astype(float)
         if absorb and include_treatment_main:
-            d = working_data["_did_treatment"].values.astype(float)
+            d = working_data[trt_col].values.astype(float)
         else:
             # Raw indicator: the non-absorb design uses it for the main
             # effect and interactions; with include_treatment_main=False it
@@ -1852,7 +1866,7 @@ class DifferenceInDifferences(BaseEstimator):
 
         for period in non_ref_periods:
             if absorb:
-                period_dummy = working_data[f"_did_period_{period}"].values.astype(float)
+                period_dummy = working_data[per_col[period]].values.astype(float)
             else:
                 period_dummy = (t == period).astype(float)
             X = np.column_stack([X, period_dummy])
@@ -1866,7 +1880,7 @@ class DifferenceInDifferences(BaseEstimator):
 
         for period in non_ref_periods:
             if absorb:
-                interaction = working_data[f"_did_interact_{period}"].values.astype(float)
+                interaction = working_data[int_col[period]].values.astype(float)
             else:
                 interaction = d * (t == period).astype(float)
             X = np.column_stack([X, interaction])
@@ -2064,15 +2078,15 @@ class DifferenceInDifferences(BaseEstimator):
                 d_raw_ = wd[treatment].values.astype(float)
                 t_raw_ = _time_values_for_matching(wd[time])
                 if include_treatment_main:
-                    wd["_did_treatment"] = d_raw_
+                    wd[trt_col] = d_raw_
                 for period_ in non_ref_periods:
-                    wd[f"_did_period_{period_}"] = (t_raw_ == period_).astype(float)
-                    wd[f"_did_interact_{period_}"] = d_raw_ * (t_raw_ == period_).astype(float)
+                    wd[per_col[period_]] = (t_raw_ == period_).astype(float)
+                    wd[int_col[period_]] = d_raw_ * (t_raw_ == period_).astype(float)
                 vars_dm_ = (
                     [outcome]
-                    + (["_did_treatment"] if include_treatment_main else [])
-                    + [f"_did_period_{p}" for p in non_ref_periods]
-                    + [f"_did_interact_{p}" for p in non_ref_periods]
+                    + ([trt_col] if include_treatment_main else [])
+                    + [per_col[p] for p in non_ref_periods]
+                    + [int_col[p] for p in non_ref_periods]
                     + (covariates or [])
                 )
                 _rep_norms_mp = pre_demean_norms(wd, vars_dm_[1:], weights=w_nz)
@@ -2089,16 +2103,14 @@ class DifferenceInDifferences(BaseEstimator):
                 )
                 y_r = wd[outcome].values.astype(float)
                 if include_treatment_main:
-                    d_r = wd["_did_treatment"].values.astype(float)
+                    d_r = wd[trt_col].values.astype(float)
                     X_r = np.column_stack([np.ones(len(y_r)), d_r])
                 else:
                     X_r = np.ones((len(y_r), 1))
                 for period_ in non_ref_periods:
-                    X_r = np.column_stack([X_r, wd[f"_did_period_{period_}"].values.astype(float)])
+                    X_r = np.column_stack([X_r, wd[per_col[period_]].values.astype(float)])
                 for period_ in non_ref_periods:
-                    X_r = np.column_stack(
-                        [X_r, wd[f"_did_interact_{period_}"].values.astype(float)]
-                    )
+                    X_r = np.column_stack([X_r, wd[int_col[period_]].values.astype(float)])
                 if covariates:
                     for cov_ in covariates:
                         X_r = np.column_stack([X_r, wd[cov_].values.astype(float)])

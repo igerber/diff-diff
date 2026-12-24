@@ -57,6 +57,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, Un
 import numpy as np
 import pandas as pd
 
+from diff_diff._working_names import _unused_name
 from diff_diff.linalg import solve_ols
 from diff_diff.twfe_weights_results import (
     ATTGTWeightsResult,
@@ -1201,10 +1202,11 @@ class _Panel:
             raise ValueError(f"weights column {weights!r} not found in data")
 
         time_key = _validate_time_labels(data[time].to_numpy(), what=time)
-        frame = data.assign(_twfe_time_key=time_key)
-        frame = frame.sort_values([unit, "_twfe_time_key"]).reset_index(drop=True)
+        tk = _unused_name("_twfe_time_key", data)
+        frame = data.assign(**{tk: time_key})
+        frame = frame.sort_values([unit, tk]).reset_index(drop=True)
         units = frame[unit].to_numpy()
-        periods = frame["_twfe_time_key"].to_numpy(dtype=float)
+        periods = frame[tk].to_numpy(dtype=float)
         # Row order of the sorted frame (category order for a categorical unit
         # column), i.e. the order every reshaped block below is in.
         self.unit_ids = pd.unique(units)
@@ -1223,9 +1225,7 @@ class _Panel:
             )
         # observed=True: an unused category of a categorical unit column is not a
         # unit (pandas < 3 keeps it otherwise).
-        counts = (
-            frame.groupby(unit, sort=True, observed=True)["_twfe_time_key"].nunique().to_numpy()
-        )
+        counts = frame.groupby(unit, sort=True, observed=True)[tk].nunique().to_numpy()
         if not np.all(counts == n_periods):
             raise ValueError(
                 "decompose_twfe_weights requires a balanced panel: some units "
@@ -1235,7 +1235,7 @@ class _Panel:
         self.grid = _positional_grid(self.period_keys)
         self.n_units = n_units
         self.n_periods = n_periods
-        labels = frame.groupby("_twfe_time_key")[time]
+        labels = frame.groupby(tk)[time]
         if (labels.nunique() > 1).any():
             raise ValueError(
                 f"{time!r} mixes representations of the same period (e.g. '2' and "
@@ -1325,7 +1325,7 @@ class _Panel:
         # the demeaned covariate blocks are kept: the annihilation filter in
         # _fwl_residuals compares one against the other.
         demean_frame = pd.DataFrame(
-            {"_unit": frame[unit].to_numpy(), "_time": frame["_twfe_time_key"].to_numpy()}
+            {"_unit": frame[unit].to_numpy(), "_time": frame[tk].to_numpy()}
         )
         demean_frame["_treated"] = self.treated.reshape(-1)
         for j, name in enumerate(self.covariates):
@@ -1363,8 +1363,13 @@ class _Panel:
         within a unit before comparing groups, so a time-varying covariate is
         summarized by its unit mean.
         """
-        frame = data.assign(_twfe_time_key=_validate_time_labels(data[time].to_numpy(), what=time))
-        frame = frame.sort_values([unit, "_twfe_time_key"]).reset_index(drop=True)
+        # Checked before the sort key is added: an absent name must not resolve to it.
+        for name in names:
+            if name not in data.columns:
+                raise ValueError(f"balance covariate column {name!r} not found in data")
+        tk = _unused_name("_twfe_time_key", data)
+        frame = data.assign(**{tk: _validate_time_labels(data[time].to_numpy(), what=time)})
+        frame = frame.sort_values([unit, tk]).reset_index(drop=True)
         block = (
             frame[list(names)]
             .to_numpy(dtype=float)

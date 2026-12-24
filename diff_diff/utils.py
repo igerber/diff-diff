@@ -24,6 +24,7 @@ from diff_diff._backend import (
     _rust_sc_weight_fw_with_convergence,
     _rust_sdid_unit_weights,
 )
+from diff_diff._working_names import _require_columns, _unused_name
 from diff_diff.linalg import _validate_cluster_k_adjustment_type
 from diff_diff.linalg import compute_robust_vcov as _compute_robust_vcov_linalg
 from diff_diff.linalg import solve_ols as _solve_ols_linalg
@@ -1584,6 +1585,10 @@ def check_parallel_trends_robust(
     # Use local RNG to avoid affecting global random state
     rng = np.random.default_rng(seed)
 
+    _require_columns(
+        data, {"outcome": outcome, "time": time, "treatment_group": treatment_group, "unit": unit}
+    )
+
     # Identify pre-treatment periods
     if pre_periods is None:
         all_periods = sorted(data[time].unique())
@@ -1703,17 +1708,23 @@ def _compute_outcome_changes(
     tuple
         (treated_changes, control_changes) as numpy arrays.
     """
+    # Checked before the working change column is added: an absent column must not
+    # resolve to it.
+    _require_columns(
+        data, {"outcome": outcome, "time": time, "treatment_group": treatment_group, "unit": unit}
+    )
     if unit is not None:
         # Unit-level changes: compute change for each unit across periods
         data_sorted = data.sort_values([unit, time])
-        data_sorted["_outcome_change"] = data_sorted.groupby(unit)[outcome].diff()
+        change_col = _unused_name("_outcome_change", data_sorted)
+        data_sorted[change_col] = data_sorted.groupby(unit)[outcome].diff()
 
         # Remove NaN from first period of each unit. The first period per unit
         # has no prior observation to diff against, so n_units drops are
         # expected. Anything beyond that is a silent side-effect of gaps or
         # NaN outcomes — surface the excess via warning (axis-E drop counter).
         n_units_observed = int(data_sorted[unit].nunique())
-        n_dropped = int(data_sorted["_outcome_change"].isna().sum())
+        n_dropped = int(data_sorted[change_col].isna().sum())
         n_unexpected_drops = max(0, n_dropped - n_units_observed)
         if n_unexpected_drops > 0:
             warnings.warn(
@@ -1726,11 +1737,11 @@ def _compute_outcome_changes(
                 UserWarning,
                 stacklevel=3,
             )
-        changes_data = data_sorted.dropna(subset=["_outcome_change"])
+        changes_data = data_sorted.dropna(subset=[change_col])
 
-        treated_changes = changes_data[changes_data[treatment_group] == 1]["_outcome_change"].values
+        treated_changes = changes_data[changes_data[treatment_group] == 1][change_col].values
 
-        control_changes = changes_data[changes_data[treatment_group] == 0]["_outcome_change"].values
+        control_changes = changes_data[changes_data[treatment_group] == 0][change_col].values
     else:
         # Aggregate changes: compute mean change per period per group
         treated_data = data[data[treatment_group] == 1]
@@ -1791,6 +1802,10 @@ def equivalence_test_trends(
         - tost_p_value: Maximum of the two p-values
         - equivalent: Boolean indicating equivalence at alpha=0.05
     """
+    _require_columns(
+        data, {"outcome": outcome, "time": time, "treatment_group": treatment_group, "unit": unit}
+    )
+
     # Get pre-treatment periods
     if pre_periods is None:
         all_periods = sorted(data[time].unique())

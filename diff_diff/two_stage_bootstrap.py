@@ -7,7 +7,7 @@ for module size management.
 """
 
 import warnings
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Set, Tuple
 
 import numpy as np
 import pandas as pd
@@ -23,6 +23,7 @@ from diff_diff.bootstrap_utils import (
     generate_survey_multiplier_weights_batch as _generate_survey_multiplier_weights_batch,
 )
 from diff_diff.linalg import _rank_guarded_inv
+from diff_diff.two_stage_aggregation import _TS_WORKING_COLS
 from diff_diff.two_stage_results import TwoStageBootstrapResults
 
 # Maximum number of elements before falling back to per-column sparse aggregation.
@@ -82,7 +83,11 @@ class TwoStageDiDBootstrapMixin:
         ) -> Tuple[np.ndarray, np.ndarray]: ...
 
         @staticmethod
-        def _build_cohort_rel_times(df: pd.DataFrame, first_treat: str) -> Dict[Any, Set[int]]: ...
+        def _build_cohort_rel_times(
+            df: pd.DataFrame,
+            first_treat: str,
+            working_cols: Optional[Mapping[str, str]] = None,
+        ) -> Dict[Any, Set[int]]: ...
 
     def _compute_cluster_S_scores(
         self,
@@ -98,6 +103,7 @@ class TwoStageDiDBootstrapMixin:
         X_2: np.ndarray,
         cluster_ids: np.ndarray,
         survey_weights: Optional[np.ndarray] = None,
+        working_cols: Optional[Mapping[str, str]] = None,
     ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         """
         Compute per-cluster S_g scores for bootstrap.
@@ -145,7 +151,7 @@ class TwoStageDiDBootstrapMixin:
             else:
                 fitted_1 = fitted_1 + np.dot(df[cov_list].values, delta_hat)
 
-        y_tilde = df["_y_tilde"].values
+        y_tilde = df[(working_cols or _TS_WORKING_COLS)["y_tilde"]].values
         y_vals_clean = np.nan_to_num(y_tilde + fitted_1, nan=0.0)
         omega_0 = omega_0_mask.values
 
@@ -343,6 +349,7 @@ class TwoStageDiDBootstrapMixin:
         aggregate: Optional[str],
         resolved_survey: Optional[Any] = None,
         survey_weights: Optional[np.ndarray] = None,
+        working_cols: Optional[Mapping[str, str]] = None,
     ) -> Optional[TwoStageBootstrapResults]:
         """Run multiplier bootstrap on GMM influence function.
 
@@ -362,7 +369,8 @@ class TwoStageDiDBootstrapMixin:
 
         rng = np.random.default_rng(self.seed)
 
-        y_tilde = df["_y_tilde"].values.copy()  # .copy() to avoid mutating df column
+        wc = working_cols or _TS_WORKING_COLS
+        y_tilde = df[wc["y_tilde"]].values.copy()  # .copy() to avoid mutating df column
         n = len(df)
         cluster_ids = df[cluster_var].values
 
@@ -406,6 +414,7 @@ class TwoStageDiDBootstrapMixin:
                     X_2=D.reshape(-1, 1),
                     cluster_ids=cluster_ids,
                     survey_weights=survey_weights,
+                    working_cols=wc,
                 )
             except _TS_LSMRUnconverged:
                 return None
@@ -472,7 +481,8 @@ class TwoStageDiDBootstrapMixin:
                 )
                 return self._build_nan_bootstrap_results(original_event_study, original_group)
             # Map unique_clusters (PSU values) to PSU weight columns.
-            # When survey+PSU is active, cluster_var == "_survey_cluster" so
+            # When survey+PSU is active, cluster_var is the survey-cluster
+            # working column (default name "_survey_cluster"), so
             # unique_clusters are the PSU ids used in S-score aggregation.
             psu_id_to_col = {int(p): c for c, p in enumerate(psu_ids)}
             cluster_to_psu_col = np.array([psu_id_to_col[int(cl)] for cl in unique_clusters])
@@ -509,9 +519,9 @@ class TwoStageDiDBootstrapMixin:
 
         if original_event_study and aggregate in ("event_study", "all"):
             # Recompute S scores for event study specification
-            rel_times = df["_rel_time"].values
+            rel_times = df[wc["rel_time"]].values
             if self.pretrends:
-                evt_rel = rel_times[~df["_never_treated"].values]
+                evt_rel = rel_times[~df[wc["never_treated"]].values]
             else:
                 evt_rel = rel_times[omega_1_mask.values]
             all_horizons = sorted(set(int(h) for h in evt_rel if np.isfinite(h)))
@@ -519,7 +529,7 @@ class TwoStageDiDBootstrapMixin:
                 all_horizons = [h for h in all_horizons if abs(h) <= self.horizon_max]
 
             if balance_e is not None:
-                cohort_rel_times = self._build_cohort_rel_times(df, first_treat)
+                cohort_rel_times = self._build_cohort_rel_times(df, first_treat, wc)
                 balanced_cohorts = set()
                 if all_horizons:
                     max_h = max(all_horizons)
@@ -537,7 +547,7 @@ class TwoStageDiDBootstrapMixin:
             est_horizons = [h for h in all_horizons if h != ref_period]
 
             # Filter out Prop 5 horizons (same logic as _stage2_event_study)
-            has_never_treated = df["_never_treated"].any()
+            has_never_treated = df[wc["never_treated"]].any()
             h_bar_boot = np.inf
             if not has_never_treated and len(treatment_groups) > 1:
                 h_bar_boot = max(treatment_groups) - min(treatment_groups)
@@ -575,6 +585,7 @@ class TwoStageDiDBootstrapMixin:
                         X_2=X_2_es,
                         cluster_ids=cluster_ids,
                         survey_weights=survey_weights,
+                        working_cols=wc,
                     )
                 except _TS_LSMRUnconverged:
                     return None
@@ -650,6 +661,7 @@ class TwoStageDiDBootstrapMixin:
                     X_2=X_2_grp,
                     cluster_ids=cluster_ids,
                     survey_weights=survey_weights,
+                    working_cols=wc,
                 )
             except _TS_LSMRUnconverged:
                 return None

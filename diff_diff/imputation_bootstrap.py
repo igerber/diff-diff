@@ -6,7 +6,7 @@ bootstrap inference. Extracted from imputation.py for module size management.
 """
 
 import warnings
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Set, Tuple
 
 import numpy as np
 import pandas as pd
@@ -20,7 +20,10 @@ from diff_diff.bootstrap_utils import (
 from diff_diff.bootstrap_utils import (
     generate_survey_multiplier_weights_batch as _generate_survey_multiplier_weights_batch,
 )
-from diff_diff.imputation_aggregation import _compute_target_weights  # noqa: F401 (shared helper)
+from diff_diff.imputation_aggregation import (
+    _IMP_WORKING_COLS,
+    _compute_target_weights,  # noqa: F401 (shared helper)
+)
 from diff_diff.imputation_results import ImputationBootstrapResults
 
 __all__ = [
@@ -60,12 +63,14 @@ class ImputationDiDBootstrapMixin:
             kept_cov_mask: Optional[np.ndarray] = None,
             survey_weights_0: Optional[np.ndarray] = None,
             proj_cache: Optional[Dict[Any, Any]] = None,
+            working_cols: Optional[Mapping[str, str]] = None,
         ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]: ...
 
         @staticmethod
         def _build_cohort_rel_times(
             df: pd.DataFrame,
             first_treat: str,
+            working_cols: Optional[Mapping[str, str]] = None,
         ) -> Dict[Any, Set[int]]: ...
 
         @staticmethod
@@ -102,6 +107,7 @@ class ImputationDiDBootstrapMixin:
         survey_weights_0: Optional[np.ndarray] = None,
         survey_weights_1: Optional[np.ndarray] = None,
         proj_cache: Optional[Dict[Any, Any]] = None,
+        working_cols: Optional[Mapping[str, str]] = None,
     ) -> Dict[str, Any]:
         """
         Pre-compute cluster-level influence function sums for each bootstrap target.
@@ -117,6 +123,7 @@ class ImputationDiDBootstrapMixin:
         built once rather than once per target.
         """
         result: Dict[str, Any] = {}
+        wc = working_cols or _IMP_WORKING_COLS
 
         common = dict(
             df=df,
@@ -135,6 +142,7 @@ class ImputationDiDBootstrapMixin:
             kept_cov_mask=kept_cov_mask,
             survey_weights_0=survey_weights_0,
             proj_cache=proj_cache,
+            working_cols=wc,
         )
 
         # Overall ATT
@@ -147,7 +155,7 @@ class ImputationDiDBootstrapMixin:
         if event_study_effects:
             result["event_study"] = {}
             df_1 = df.loc[omega_1_mask]
-            rel_times = df_1["_rel_time"].values
+            rel_times = df_1[wc["rel_time"]].values
 
             all_horizons = sorted(set(int(h) for h in rel_times if np.isfinite(h)))
             if self.horizon_max is not None:
@@ -156,7 +164,7 @@ class ImputationDiDBootstrapMixin:
             # Balanced cohort mask (same logic as _aggregate_event_study)
             balanced_mask = None
             if balance_e is not None:
-                cohort_rel_times = self._build_cohort_rel_times(df, first_treat)
+                cohort_rel_times = self._build_cohort_rel_times(df, first_treat, wc)
                 balanced_mask = self._compute_balanced_cohort_mask(
                     df_1, first_treat, all_horizons, balance_e, cohort_rel_times
                 )

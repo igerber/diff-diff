@@ -21,6 +21,7 @@ from typing import Any, Callable, List, Optional, Sequence, Tuple
 import numpy as np
 import pandas as pd
 
+from diff_diff._working_names import _unused_name
 from diff_diff.linalg import _factorize_cluster_ids
 
 
@@ -470,8 +471,11 @@ class SurveyDesign:
         -------
         (SurveyDesign, pd.DataFrame)
             A new SurveyDesign pointing to a ``_subpop_weight`` column in the
-            returned DataFrame copy.  The pair should be used together: pass
-            the returned DataFrame to ``fit()`` with the returned SurveyDesign.
+            returned DataFrame copy (``_subpop_weight_`` etc. if ``data``
+            already has a column by that name or a design field names it;
+            the design's ``weights`` names the column used).  The pair should
+            be used together: pass the returned DataFrame to ``fit()`` with the
+            returned SurveyDesign.
         """
         # Resolve mask to boolean array
         if callable(mask):
@@ -552,7 +556,15 @@ class SurveyDesign:
 
         # Create data copy with synthetic weight column
         data_out = data.copy()
-        data_out["_subpop_weight"] = subpop_weights
+        # The name avoids every declared design field too, present in data or not: a
+        # field naming an absent column must not resolve to the generated weights.
+        declared = [self.weights, self.strata, self.psu, self.fpc]
+        if self.replicate_weights is not None:
+            declared += list(self.replicate_weights)
+        wt_name = _unused_name(
+            "_subpop_weight", data_out, reserved=[n for n in declared if n is not None]
+        )
+        data_out[wt_name] = subpop_weights
 
         # Zero out replicate weight columns for excluded observations
         if self.replicate_weights is not None:
@@ -562,7 +574,7 @@ class SurveyDesign:
 
         # Return new SurveyDesign using the synthetic column
         new_design = SurveyDesign(
-            weights="_subpop_weight",
+            weights=wt_name,
             strata=self.strata,
             psu=self.psu,
             fpc=self.fpc,

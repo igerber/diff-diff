@@ -118,6 +118,8 @@ class CallawaySantAnnaAggregationMixin:
         df: Optional[pd.DataFrame],
         unit: Optional[str],
         precomputed: Optional["PrecomputedData"] = None,
+        *,
+        first_treat: str = "first_treat",
     ) -> Tuple[float, float, Optional[int]]:
         """
         Compute simple weighted average of ATT(g,t).
@@ -213,6 +215,7 @@ class CallawaySantAnnaAggregationMixin:
             df,
             unit,
             precomputed,
+            first_treat=first_treat,
         )
 
         return overall_att, overall_se, effective_df
@@ -424,6 +427,7 @@ class CallawaySantAnnaAggregationMixin:
         precomputed: Optional["PrecomputedData"] = None,
         global_unit_to_idx: Optional[Dict[Any, int]] = None,
         n_global_units: Optional[int] = None,
+        first_treat: str = "first_treat",
     ) -> Tuple[np.ndarray, Optional[List]]:
         """
         Compute the combined (standard IF + WIF) influence function vector.
@@ -432,6 +436,9 @@ class CallawaySantAnnaAggregationMixin:
         is zero-padded to the global unit set for bootstrap alignment.
         Otherwise, the returned vector is indexed by the local unit set
         (all units appearing in the (g,t) pairs).
+
+        ``first_treat`` names the cohort column of ``df``; it is read only when
+        ``precomputed`` is absent.
 
         Returns
         -------
@@ -570,7 +577,7 @@ class CallawaySantAnnaAggregationMixin:
                     "frame; neither was supplied."
                 )
             for g in unique_groups:
-                treated_in_g = df[df["first_treat"] == g][unit].nunique()
+                treated_in_g = df[df[first_treat] == g][unit].nunique()
                 group_sizes[g] = treated_in_g
             total_weight = float(n_units)
 
@@ -636,7 +643,7 @@ class CallawaySantAnnaAggregationMixin:
                         "fit-time frame; neither was supplied."
                     )
                 for idx, uid in idx_uid_pairs:
-                    unit_first_treat = df[df[unit] == uid]["first_treat"].iloc[0]
+                    unit_first_treat = df[df[unit] == uid][first_treat].iloc[0]
                     if unit_first_treat in unique_groups_set:
                         unit_groups_array[idx] = unit_first_treat
         else:
@@ -658,7 +665,7 @@ class CallawaySantAnnaAggregationMixin:
                         "fit-time frame; neither was supplied."
                     )
                 for idx, uid in idx_uid_pairs:
-                    unit_first_treat = df[df[unit] == uid]["first_treat"].iloc[0]
+                    unit_first_treat = df[df[unit] == uid][first_treat].iloc[0]
                     if unit_first_treat in unique_groups_set:
                         unit_groups_array[idx] = unit_first_treat
 
@@ -743,6 +750,8 @@ class CallawaySantAnnaAggregationMixin:
         unit: Optional[str],
         precomputed: Optional["PrecomputedData"] = None,
         return_psi: Literal[False] = False,
+        *,
+        first_treat: str = "first_treat",
     ) -> Tuple[float, Optional[int]]: ...
 
     @overload
@@ -758,6 +767,7 @@ class CallawaySantAnnaAggregationMixin:
         precomputed: Optional["PrecomputedData"] = None,
         *,
         return_psi: Literal[True],
+        first_treat: str = "first_treat",
     ) -> Tuple[float, np.ndarray, Optional[int]]: ...
 
     def _compute_aggregated_se_with_wif(
@@ -771,6 +781,8 @@ class CallawaySantAnnaAggregationMixin:
         unit: Optional[str],
         precomputed: Optional["PrecomputedData"] = None,
         return_psi: bool = False,
+        *,
+        first_treat: str = "first_treat",
     ) -> "Union[Tuple[float, Optional[int]], Tuple[float, np.ndarray, Optional[int]]]":
         """
         Compute SE with weight influence function (wif) adjustment.
@@ -821,6 +833,7 @@ class CallawaySantAnnaAggregationMixin:
             precomputed,
             global_unit_to_idx=global_unit_to_idx,
             n_global_units=n_global_units,
+            first_treat=first_treat,
         )
 
         # Consistent return arity across ALL branches: return_psi=True -> 3-tuple
