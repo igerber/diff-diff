@@ -129,9 +129,10 @@ Files that need updating:
         git push origin COMMIT:refs/heads/release-check-SHORTSHA
         gh workflow run release-build-check.yml --ref release-check-SHORTSHA
         gh workflow run rust-test.yml --ref release-check-SHORTSHA -f lane=full
-   5. Wait until both pass. The newest run of each workflow must show COMMIT as headSha:
+   5. Wait until both pass. The newest run of each workflow must show COMMIT as headSha,
+      and the newest rust-test.yml run the title `Rust Backend Tests (lane full)`:
         gh run list --branch release-check-SHORTSHA --event workflow_dispatch \
-          --json workflowName,headSha,status,conclusion
+          --json workflowName,displayTitle,headSha,status,conclusion
    6. Tag and publish:
         git tag vNEW_VERSION COMMIT && git push origin vNEW_VERSION
         publish the GitHub release from that tag (this uploads to PyPI)

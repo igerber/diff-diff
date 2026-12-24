@@ -3581,11 +3581,32 @@ class TestRustTestLanes:
             "merge-multiple: true",
             "path: junit",
             "run: python tools/ci_fallback_balance.py junit/fallback-1.xml "
-            "junit/fallback-2.xml --max-share 0.60",
+            "junit/fallback-2.xml --max-share 0.65",
         ):
             assert self._has_line(balance, line), line
         for action in ("- uses: actions/checkout", "uses: actions/download-artifact"):
             assert re.search(rf"{re.escape(action)}{pin}", balance), action
+
+    RUN_NAME = (
+        "run-name: ${{ github.event_name == 'workflow_dispatch' && "
+        "format('Rust Backend Tests (lane {0})', inputs.lane) || ' ' }}"
+    )
+
+    def test_runs_by_hand_name_their_lane(self, workflow):
+        # A top-level key, so not _has_line (which wants indentation). Only whitespace keeps
+        # GitHub's usual title for the other events.
+        head = workflow.split("\non:\n", 1)[0]
+        assert re.search(rf"^{re.escape(self.RUN_NAME)}$", head, re.MULTILINE)
+
+    def test_release_check_reads_the_lane(self):
+        # /bump-version step 5 must reject a hand-started `lane=pr` run on the release branch.
+        assert _SCRIPT_PATH is not None
+        root = _SCRIPT_PATH.parent.parent.parent
+        steps = (root / ".claude" / "commands" / "bump-version.md").read_text(encoding="utf-8")
+        assert "gh workflow run rust-test.yml --ref release-check-SHORTSHA -f lane=full" in steps
+        assert "--json workflowName,displayTitle,headSha,status,conclusion" in steps
+        assert "the title `Rust Backend Tests (lane full)`" in steps
+        assert "format('Rust Backend Tests (lane {0})'" in self.RUN_NAME
 
     @pytest.mark.parametrize(
         "event, action, label, pr_labels, attempt, in_pr_group",

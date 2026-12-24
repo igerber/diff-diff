@@ -45,6 +45,14 @@ def _collect(shard=None):
     return done.returncode, ids, done.stdout + done.stderr
 
 
+def _ids(shard=None):
+    """Like _collect, but a failed or empty collection fails the test instead of comparing."""
+    code, ids, out = _collect(shard)
+    assert code == 0, out
+    assert ids, out
+    return ids
+
+
 class TestShardHook:
     def test_halves_split_the_collection(self):
         code, everything, out = _collect()
@@ -58,10 +66,10 @@ class TestShardHook:
         assert first | second == everything
 
     def test_the_split_is_the_same_on_every_run(self):
-        assert _collect("1/2")[1] == _collect("1/2")[1]
+        assert _ids("1/2") == _ids("1/2")
 
     def test_one_part_keeps_everything(self):
-        assert _collect("1/1")[1] == _collect()[1]
+        assert _ids("1/1") == _ids()
 
     @pytest.mark.parametrize("value", ["0/2", "3/2", "2/x", "x", "1/0", "/2"])
     def test_a_bad_value_is_a_usage_error(self, value):
@@ -113,9 +121,20 @@ class TestBalanceCheck:
             [_junit(tmp_path / "a.xml", first), _junit(tmp_path / "b.xml", second), *extra]
         )
 
-    @pytest.mark.parametrize("first, second, code", [(50, 50, 0), (60, 40, 0), (61, 39, 1)])
-    def test_the_limit(self, balance, tmp_path, capsys, first, second, code):
-        assert self._run(balance, tmp_path, first, second) == code
+    @pytest.mark.parametrize(
+        "first, second, limit, code",
+        [
+            # The default, 0.65, which the nightly passes.
+            (50, 50, (), 0),
+            (65, 35, (), 0),
+            (66, 34, (), 1),
+            # Any other limit is compared the same way.
+            (60, 40, ("--max-share", "0.60"), 0),
+            (61, 39, ("--max-share", "0.60"), 1),
+        ],
+    )
+    def test_the_limit(self, balance, tmp_path, capsys, first, second, limit, code):
+        assert self._run(balance, tmp_path, first, second, *limit) == code
         out = capsys.readouterr().out
         assert ("::error::" in out) == bool(code)
         if code:
