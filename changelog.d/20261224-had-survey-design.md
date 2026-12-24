@@ -13,7 +13,7 @@
   simultaneous band and the pretest bootstrap. The retained units are now a domain of the full design.
   Point estimates are unchanged; survey SEs, bands and p-values change on staggered panels (3 strata
   of 30 PSUs with 10 earlier-cohort units each, `fpc=60`: first-horizon SE 0.86 before, 0.74 now).
-  Every unit in the panel now needs valid design columns.
+  Every unit in the panel now needs valid strata, PSU and FPC values.
 - **HAD Stute pretests return NaN when all tested units share one bootstrap multiplier**: their p-value
   would not depend on the data. This is the case when the staggered filter leaves only units of one
   PSU, or only units of singleton strata under `lonely_psu="remove"` or `"certainty"`. The tests warn
@@ -23,7 +23,8 @@
 
 ### Added
 - **`lonely_psu="adjust"` with singleton strata on the HAD simultaneous band and Stute pretests**,
-  which raised `NotImplementedError`. Prefer it for the Stute tests: under `"remove"` and
+  which raised `NotImplementedError`. The band is withheld with a warning when the design has no
+  survey degrees of freedom (one PSU in every stratum), as pointwise inference is. Prefer it for the Stute tests: under `"remove"` and
   `"certainty"` they reject a true null too often when singletons are common, and now warn.
 - **Warning for few tested PSUs in the HAD Stute pretests**: under a survey design, tested units in fewer
   than 10 PSUs draw one `UserWarning` per call, because the tests can then reject too often or hardly

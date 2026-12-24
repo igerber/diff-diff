@@ -5093,6 +5093,63 @@ class TestEventStudySurveyCband:
             with pytest.raises(NotImplementedError, match="cluster"):
                 est.fit(panel, "outcome", "dose", "period", "unit", survey_design=sd)
 
+    @staticmethod
+    def _assert_no_inference_at_zero_df(df, first_treat=None, **kwargs):
+        design = SurveyDesign(weights="w", strata="unit", psu="unit", lonely_psu="adjust")
+        est = HeterogeneousAdoptionDiD(seed=0, n_bootstrap=199, **kwargs)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            result = est.fit(
+                df, "y", "d", "time", "unit", first_treat=first_treat, survey_design=design
+            )
+        assert sum("df_survey=0" in str(w.message) for w in caught) == 1
+        assert result.survey_metadata.df_survey == 0
+        assert np.all(np.isfinite(result.att)) and np.all(result.se[1:] > 0)
+        assert np.all(np.isnan(result.p_value)) and np.all(np.isnan(result.conf_int_low))
+        assert np.isnan(result.cband_crit_value)
+        assert result.cband_low is None and result.cband_high is None
+        table = result.aggregate("event_study").to_dataframe()
+        assert table[["cband_lower", "cband_upper", "conf_int_lower"]].isna().all().all()
+        assert "Sup-t crit" in result.summary()
+        return result
+
+    def test_band_withheld_at_zero_survey_df_three_psus(self):
+        rows = [
+            {"unit": u, "time": t, "y": y * (t == 2), "d": d * (t == 2), "w": 1.0}
+            for u, (d, y) in enumerate([(1.0, 0.0), (1.0, 2.0), (2.0, 4.0)])
+            for t in range(3)
+        ]
+        result = self._assert_no_inference_at_zero_df(
+            pd.DataFrame(rows), design="mass_point", vcov_type="hc1"
+        )
+        assert result.att[-1] == pytest.approx(3.0)
+        assert result.se[-1] == pytest.approx(1.0)
+
+    @pytest.mark.parametrize("staggered", [True, False])
+    @pytest.mark.parametrize("mass_point", [True, False])
+    def test_band_withheld_when_every_stratum_is_a_singleton(self, staggered, mass_point):
+        df = _staggered_survey_panel(mass_point=mass_point)
+        if not staggered:
+            df = df[df["F"] != 3].reset_index(drop=True)
+        kwargs = {"design": "mass_point", "vcov_type": "hc1"} if mass_point else {}
+        self._assert_no_inference_at_zero_df(df, "F" if staggered else None, **kwargs)
+
+    @pytest.mark.parametrize("bad", [np.nan, -1.0, np.inf])
+    def test_weights_of_dropped_units_are_not_checked(self, bad):
+        df = _staggered_survey_panel()
+        spoiled = df.assign(w=df["w"].where(df["F"] != 3, bad))
+        design = SurveyDesign(weights="w", strata="stratum", psu="psu", fpc="fpc")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            a, b = (
+                HeterogeneousAdoptionDiD(seed=0, n_bootstrap=199).fit(
+                    x, "y", "d", "time", "unit", first_treat="F", survey_design=design
+                )
+                for x in (df, spoiled)
+            )
+        np.testing.assert_array_equal(a.se, b.se)
+        assert a.cband_crit_value == b.cband_crit_value
+
     @pytest.mark.parametrize("with_fpc", [False, True])
     def test_lonely_psu_adjust_sup_t_matches_exact_enumeration(self, with_fpc):
         """Two sampled strata plus three singletons under ``adjust``: every

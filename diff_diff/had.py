@@ -2293,8 +2293,8 @@ def _sup_t_multiplier_bootstrap(
         / ``cband_high`` are simultaneous-band endpoints shape
         ``(n_horizons,)``; ``n_valid`` is the count of finite sup-t
         draws (<= ``n_bootstrap``). Returns ``(nan, None, None,
-        n_valid)`` when fewer than half the draws are finite — warns the
-        caller.
+        n_valid)`` with a warning when fewer than half the draws are
+        finite, or without drawing when ``df_survey <= 0``.
     """
     influence_matrix = np.asarray(influence_matrix, dtype=np.float64)
     att_per_horizon = np.asarray(att_per_horizon, dtype=np.float64)
@@ -2312,6 +2312,21 @@ def _sup_t_multiplier_bootstrap(
     # centering and small-sample factor). The unit-level branch below is
     # reserved for the unweighted path (no survey object at all).
     use_survey_bootstrap = resolved_survey is not None
+
+    if use_survey_bootstrap:
+        df_survey = resolved_survey.df_survey
+        if df_survey is not None and df_survey <= 0:
+            # Same rule as safe_inference for the pointwise fields. The SEs can
+            # be positive here: lonely_psu="adjust" with one PSU per stratum.
+            warnings.warn(
+                f"The survey design has no degrees of freedom (df_survey={df_survey}, "
+                "e.g. one PSU in every stratum), so the simultaneous confidence "
+                "band is undefined, like the pointwise inference. Point estimates "
+                "are not affected.",
+                UserWarning,
+                stacklevel=4,
+            )
+            return float("nan"), None, None, 0
 
     if cluster_ids is not None:
         # Cluster-robust multiplier bootstrap (had.py clustered event-study
@@ -3124,8 +3139,10 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
             domain of the full design: dropped units keep their PSUs and
             strata at zero weight, so the PSU and stratum counts,
             ``df_survey``, the FPC sampling fractions, the SEs and the
-            simultaneous band follow the full design. Every unit in
-            ``data``, dropped or not, therefore needs valid design columns.
+            simultaneous band follow the full design. Dropped units therefore
+            need valid strata, PSU and FPC values; their weights are set to
+            zero and not checked. With ``df_survey <= 0`` the p-values,
+            intervals and band are NaN or ``None``.
         cband : bool, default True
             Controls the multiplier-bootstrap simultaneous confidence band
             on the event-study path. When ``True`` (default) on a
