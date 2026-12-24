@@ -270,6 +270,91 @@ class TestDataPrep:
         assert X_cov.shape[0] == len(df)
         assert X_cov.shape[1] == 1  # just x1
 
+    @pytest.mark.parametrize("dtype", ["float64", "Float64", "object"])
+    def test_xtvar_groups_signed_zero_by_value(self, dtype):
+        # The sign of zero in either key must not split a cohort-period cell.
+        data = pd.DataFrame(
+            {
+                "cohort": pd.Series([0.0, -0.0, 3.0, 3.0, 3.0, 3.0], dtype=dtype),
+                "time": pd.Series([1.0, 1.0, -0.0, 0.0, 1.0, 1.0], dtype=dtype),
+                "x": [2, 6, 10, 16, 20, 30],
+            }
+        )
+        result = _prepare_covariates(
+            data,
+            exovar=None,
+            xtvar=["x"],
+            xgvar=None,
+            cohort="cohort",
+            time="time",
+            demean_covariates=True,
+            groups=[3],
+        )
+        np.testing.assert_array_equal(result[:, 0], [-2, 2, -3, 3, -5, 5])
+
+    @pytest.mark.parametrize("key", ["cohort", "time"])
+    def test_xtvar_may_be_a_label_column(self, key):
+        # A label column is constant within its cells, so it centers to zero.
+        df = _make_panel()
+        result = _prepare_covariates(
+            df,
+            exovar=None,
+            xtvar=[key, "x1"],
+            xgvar=None,
+            cohort="cohort",
+            time="time",
+            demean_covariates=True,
+            groups=sorted(g for g in df["cohort"].unique() if g > 0),
+        )
+        means = df["x1"].groupby([df["cohort"], df["time"]]).transform("mean")
+        np.testing.assert_array_equal(result[:, 0], 0.0)
+        np.testing.assert_allclose(result[:, 1], df["x1"] - means, atol=1e-12)
+
+    def test_xtvar_object_column_beside_a_float_column(self):
+        # pandas 1.x leaves object columns out of a grouped mean over a mixed frame.
+        df = _make_panel()
+        df["x2"] = df["x1"] ** 2
+        mixed = df.assign(x2=df["x2"].astype(object))
+        want, got = (
+            _prepare_covariates(
+                d,
+                exovar=None,
+                xtvar=["x1", "x2"],
+                xgvar=None,
+                cohort="cohort",
+                time="time",
+                demean_covariates=True,
+                groups=[3],
+            )
+            for d in (df, mixed)
+        )
+        assert np.isfinite(want).all()
+        np.testing.assert_array_equal(got, want)
+
+    @pytest.mark.parametrize("method", ["ols", "logit", "poisson"])
+    def test_fit_ignores_the_sign_of_zero_labels(self, method):
+        df = _make_panel().astype({"cohort": float, "time": float})
+        df["time"] -= df["time"].min()
+        df.loc[df["cohort"] > 0, "cohort"] -= 1.0
+        if method == "logit":
+            df["y"] = (df["y"] > df["y"].median()).astype(float)
+        elif method == "poisson":
+            df["y"] = np.exp(df["y"] / 10)
+        signed = df.copy()
+        even = signed["unit"] % 2 == 0
+        for col in ("cohort", "time"):
+            signed.loc[even & (signed[col] == 0), col] = -0.0
+
+        def fit(data):
+            return WooldridgeDiD(method=method).fit(
+                data, "y", "unit", "time", "cohort", xtvar=["x1"]
+            )
+
+        plain, mixed = fit(df), fit(signed)
+        assert np.isfinite(plain.att) and np.isfinite(plain.se)
+        assert mixed.att == pytest.approx(plain.att, rel=1e-10)
+        assert mixed.se == pytest.approx(plain.se, rel=1e-10)
+
     def test_prepare_covariates_xtvar_demeaned(self):
         df = _make_panel()
         X_raw = _prepare_covariates(

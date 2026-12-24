@@ -795,12 +795,13 @@ def _prepare_covariates(
 
     if xtvar:
         if demean_covariates:
-            # Within-cohort×period demeaning
-            grp_key = data[cohort].astype(str) + "_" + data[time].astype(str)
-            tmp = data[xtvar].copy()
-            for col in xtvar:
-                tmp[col] = tmp[col] - tmp.groupby(grp_key)[col].transform("mean")
-            parts.append(tmp.values.astype(float))
+            # Group by value: equal labels such as 0.0 and -0.0 can print differently.
+            values = data[xtvar].astype(float)
+            # Arrays as keys: a covariate that is itself the cohort or time column
+            # would otherwise count as a key and get no mean.
+            keys = [data[cohort].to_numpy(), data[time].to_numpy()]
+            means = values.groupby(keys, sort=False).transform("mean")
+            parts.append((values - means).to_numpy())
         else:
             parts.append(data[xtvar].values.astype(float))
 
