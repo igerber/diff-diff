@@ -2853,10 +2853,22 @@ class TestRustTestWorkflowPathFilter:
         # Extract the `push.paths:` and `pull_request.paths:` lists.
         # Both must contain each REQUIRED_PATHS entry — a future edit that
         # removes from one and not the other would still bypass tests on
-        # one of the two trigger paths.
-        push_section = text.split("push:", 1)[1].split("pull_request:", 1)[0]
-        pr_section = text.split("pull_request:", 1)[1]
-        return push_section, pr_section
+        # one of the two trigger paths. Only the list's own entries count:
+        # a comment naming a path, or an exclusion (`!path`), is not one.
+        def entries(trigger):
+            block = text.split(f"\n  {trigger}:\n", 1)[1].split("\n    paths:\n", 1)[1]
+            found = set()
+            for line in block.splitlines():
+                if not line.strip() or line.lstrip().startswith("#"):
+                    continue
+                entry = re.fullmatch(r"      - '([^']+)'", line)
+                if entry is None:
+                    break
+                found.add(entry.group(1))
+            assert found, f"no paths under {trigger}"
+            return found
+
+        return entries("push"), entries("pull_request")
 
     def test_rust_test_yml_push_filter_covers_ai_review_surfaces(self, workflow_paths):
         push_section, _ = workflow_paths
