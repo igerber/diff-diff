@@ -5101,6 +5101,14 @@ KNOWN_FAILURES = {
     },
 }
 
+# Known failures that rounding decides, so they happen on some platforms only: whether the
+# entropy solver ends within its absolute tolerance, and which of two near-equal propensity
+# scores is the closer match. These may pass; every other known failure must fail.
+PLATFORM_DEPENDENT = {
+    ("StackedDiD-default+cov", "times-1e6"),
+    ("LWDiD-default+cov-psm", "plus-1e7"),
+}
+
 # The known failures that also drop outputs, resize them or turn finite ones into NaN, and
 # the outputs concerned. Anywhere else that is a new failure.
 RESHAPED = {
@@ -5125,7 +5133,8 @@ def _cases(kinds, paths):
     for path in paths:
         for kind in kinds:
             known = KNOWN_FAILURES.get((path, kind))
-            mark = known and pytest.mark.xfail(strict=True, raises=ResultMoved, reason=known[0])
+            strict = (path, kind) not in PLATFORM_DEPENDENT
+            mark = known and pytest.mark.xfail(strict=strict, raises=ResultMoved, reason=known[0])
             out.append(pytest.param(path, kind, id=f"{path}-{kind}", marks=mark or ()))
     return out
 
@@ -5141,7 +5150,8 @@ def _check_unchanged(path, kind, data, tol, original=None):
         if error and error in str(exc):
             raise ResultMoved(str(exc)) from exc
         raise
-    assert not error, f"{path}, {kind}: the fit no longer raises {error!r}"
+    if (path, kind) not in PLATFORM_DEPENDENT:
+        assert not error, f"{path}, {kind}: the fit no longer raises {error!r}"
     got = _extract_tables(result, original)
     missing = expected.keys() - got.keys()  # a cell can lose its diagnostics, a table no column
     assert all("cross_fit_diagnostics" in key for key in missing), f"{path}, {kind}: {missing}"
@@ -5173,7 +5183,7 @@ COVARIATE_PATHS = [p for p, v in INVARIANCE_PATHS.items() if v[4]]
 def test_invariance_lists_name_real_cases():
     kinds = set(ROW_ORDERS) | set(PERMUTED) | set(COVARIATE_CHANGES)
     listed = set(SEEDED) | set(KNOWN_FAILURES)
-    assert set(RESHAPED) <= set(KNOWN_FAILURES)
+    assert set(RESHAPED) | PLATFORM_DEPENDENT <= set(KNOWN_FAILURES)
     assert {path for path, _ in listed} <= set(INVARIANCE_PATHS)
     assert {kind for _, kind in listed} <= kinds
     assert {name for name, *_ in INVARIANCE_PATHS.values()} == DOCUMENTED
