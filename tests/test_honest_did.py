@@ -387,6 +387,18 @@ class TestHonestDiD:
         assert lb == ub == 0.0
         assert ci_lb < 0.0 < ci_ub
 
+    @pytest.mark.parametrize("grid, n_fallback", [([1.0, 2.0], 0), ([0.25, 1.0, 2.0], 1)])
+    def test_combined_sensitivity_warns_only_for_requested_M(self, grid, n_fallback):
+        """Internal fits (the M=0 estimate read, the breakdown search) stay quiet."""
+        rows = {0: (-1.0, 0.1, -10.0, 0.0, (-1.2, -0.8)), 2: (0.5, 0.1, 5.0, 0.0, (0.3, 0.7))}
+        es = calendar_surface(rows, reference=1, post_periods=[2], vcov=np.diag([0.01, 0.01]))
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            HonestDiD(method="combined").sensitivity_analysis(es, M_grid=grid)
+        fallback = [str(w.message) for w in caught if "do not overlap" in str(w.message)]
+        assert len(fallback) == n_fallback
+        assert all(m.startswith("HonestDiD method='combined' at M=0.25:") for m in fallback)
+
     def test_fit_override_M(self, mock_event_study_results):
         """Test that M can be overridden in fit."""
         honest = HonestDiD(method="relative_magnitude", M=1.0)

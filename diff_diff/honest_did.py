@@ -34,6 +34,10 @@ from diff_diff.utils import _get_critical_value
 #: Opening words of the small-sample warning for smoothness intervals at M = 0.
 _SMALL_SMOOTHNESS = "HonestDiD smoothness interval at M=0: only"
 
+#: Opening words of the warning for a ``method="combined"`` fit whose two sets
+#: do not overlap (the bounds fall back to the original estimate).
+_COMBINED_FALLBACK = "HonestDiD method='combined' at M="
+
 # =============================================================================
 # Delta Restriction Classes
 # =============================================================================
@@ -3396,7 +3400,7 @@ class HonestDiD(BaseEstimator):
         if lb > ub:
             theta = np.dot(l_vec, beta_post)
             warnings.warn(
-                "HonestDiD method='combined': the smoothness bounds "
+                f"{_COMBINED_FALLBACK}{M:.4g}: the smoothness bounds "
                 f"[{lb_sd:.4g}, {ub_sd:.4g}] and the relative-magnitudes bounds "
                 f"[{lb_rm:.4g}, {ub_rm:.4g}] do not overlap, so no violation path "
                 "that matches the estimated pre-treatment coefficients satisfies "
@@ -3493,6 +3497,7 @@ class HonestDiD(BaseEstimator):
         with warnings.catch_warnings():
             # Read for the estimate only; a grid that holds M=0 has warned above.
             warnings.filterwarnings("ignore", message=_SMALL_SMOOTHNESS, category=UserWarning)
+            warnings.filterwarnings("ignore", message=_COMBINED_FALLBACK, category=UserWarning)
             first_result = self.fit(results, M=0)
 
         return SensitivityResults(
@@ -3811,7 +3816,13 @@ class HonestDiD(BaseEstimator):
 
                 for _ in range(20):  # 20 iterations for precision
                     mid = (lo + hi) / 2
-                    result = self.fit(results, M=mid)
+                    with warnings.catch_warnings():
+                        # Internal search points: the requested grid has
+                        # already warned for each M the user asked for.
+                        warnings.filterwarnings(
+                            "ignore", message=_COMBINED_FALLBACK, category=UserWarning
+                        )
+                        result = self.fit(results, M=mid)
                     if _ci_includes_zero(result.ci_lb, result.ci_ub):
                         hi = mid
                     else:
