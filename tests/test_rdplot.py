@@ -88,6 +88,7 @@ def _build(cfg):
         masspoints=a["masspoints"],
         ci=a["ci"],
         covs_drop=a["covs_drop"],
+        ties="input",  # R's rdplot keeps file order within running ties.
     )
 
 
@@ -226,7 +227,7 @@ class TestPaperAnchors:
     )
     def test_senate_anchor(self, binselect, expected_J):
         df = _senate_frame()
-        r = RDPlot(binselect=binselect).fit(df, "vote", "margin")
+        r = RDPlot(binselect=binselect, ties="input").fit(df, "vote", "margin")
         assert r.J == tuple(float(v) for v in expected_J)
         if binselect in ("esmv", "es"):
             assert r.J_IMSE == (8.0, 9.0)
@@ -384,6 +385,34 @@ class TestRQuirkLocks:
         assert np.isfinite(r.J).all() and min(r.J) >= 1
 
 
+@pytest.mark.parametrize("method", ["es", "esmv", "qs", "qsmv"])
+def test_spacings_break_running_ties_by_outcome(method):
+    # #1067: mild rounding leaves ties on both sides below the masspoints
+    # adjustment threshold. The reference explicitly orders each tied group.
+    rng = np.random.default_rng(0)
+    x = rng.uniform(-1, 1, 400).round(3)
+    df = pd.DataFrame({"x": x, "y": 0.5 * x + (x >= 0) + 0.3 * rng.normal(size=len(x))})
+    ordered = df.sort_values(["x", "y"])
+    reference = RDPlot(binselect=method, ties="input").fit(ordered, "y", "x")
+
+    for frame in (df, ordered.iloc[::-1], df.sample(frac=1, random_state=1)):
+        result = RDPlot(binselect=method).fit(frame, "y", "x")
+        assert result.J == reference.J
+        assert result.J_IMSE == reference.J_IMSE
+        assert result.J_MV == reference.J_MV
+
+
+def test_senate_spacings_tie_conventions():
+    # The paper anchor uses file order. Reproduce the default independently
+    # by ordering the data before applying the R convention.
+    df = _senate_frame()
+    ordered = df.sort_values(["margin", "vote"])
+    reference = RDPlot(binselect="qsmv", ties="input").fit(ordered, "vote", "margin")
+    result = RDPlot(binselect="qsmv").fit(df, "vote", "margin")
+    assert result.J == reference.J == (28.0, 53.0)
+    pd.testing.assert_frame_equal(result.vars_bins, reference.vars_bins)
+
+
 class TestDocumentedDeviations:
     """Surfaces where R 4.0.0's rdplot crashes by accident and this port
     implements the paper's formula instead (REGISTRY Deviation notes)."""
@@ -518,6 +547,7 @@ class TestValidationAndErrors:
             {"support": (3, 1)},
             {"support": (1,)},
             {"masspoints": "on"},
+            {"ties": "random"},
             {"ci": 0},
             {"ci": 100},
             {"ci": True},
@@ -545,6 +575,7 @@ class TestAPIContracts:
             "masspoints",
             "ci",
             "covs_drop",
+            "ties",
         }
         clone = RDPlot(**params)
         assert clone.get_params() == params

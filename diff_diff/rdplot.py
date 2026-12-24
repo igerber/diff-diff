@@ -17,6 +17,8 @@ line references in comments below point there). All numerical outputs -
 ``J``/``J_IMSE``/``J_MV``, the implied scale and WIMSE weights, bin means,
 per-bin CIs, and the global-fit coefficients/curves - are tested
 against R output on the vendored Senate dataset and simulated designs.
+The R comparisons use ``ties="input"`` to reproduce R's order within
+tied running values. By default, spacings selectors break ties by outcome.
 
 Notes on scope (documented seams, mirroring :class:`RegressionDiscontinuity`):
 sampling weights and R's ``subset=`` are not parameters (filter the DataFrame
@@ -368,6 +370,12 @@ class RDPlot(BaseEstimator):
         Drop redundant covariates (R's pipeline: stable name-length sort +
         LINPACK-style QR check) with a warning naming the dropped columns;
         ``False`` raises a deterministic error on collinear covariates.
+    ties : {"outcome", "input"}, default "outcome"
+        For spacings selectors, order observations with the same running
+        value by ascending outcome. This makes adjacent differences
+        independent of row order. Use ``"input"`` to reproduce R's
+        ``rdplot`` or earlier versions, which keep ties in input order.
+        This choice does not affect polynomial-regression selectors.
     """
 
     def __init__(
@@ -383,6 +391,7 @@ class RDPlot(BaseEstimator):
         masspoints: str = "adjust",
         ci: Optional[float] = None,
         covs_drop: bool = True,
+        ties: str = "outcome",
     ):
         self.cutoff = cutoff
         self.p = p
@@ -395,6 +404,7 @@ class RDPlot(BaseEstimator):
         self.masspoints = masspoints
         self.ci = ci
         self.covs_drop = covs_drop
+        self.ties = ties
         self._validate_constructor_args()
 
     # ------------------------------------------------------------------
@@ -467,6 +477,8 @@ class RDPlot(BaseEstimator):
             raise ValueError(f"ci must be a confidence level in (0, 100); got {self.ci!r}.")
         if not isinstance(self.covs_drop, (bool, np.bool_)):
             raise ValueError(f"covs_drop must be a bool; got {self.covs_drop!r}.")
+        if self.ties not in ("outcome", "input"):
+            raise ValueError(f"ties must be 'outcome' or 'input'; got {self.ties!r}.")
 
     # get_params/set_params come from BaseEstimator.
 
@@ -823,8 +835,14 @@ class RDPlot(BaseEstimator):
         gamma_k1_r = invG_k_r @ rk_r.T @ y_r
         gamma_k2_r = invG_k_r @ rk_r.T @ y_r**2
 
-        ord_l = np.argsort(x_l, kind="stable")
-        ord_r = np.argsort(x_r, kind="stable")
+        # Spacings depend on adjacent outcome differences. Break running
+        # ties by outcome so input order cannot choose the neighbors (#1067).
+        if self.ties == "outcome" and _BINSELECT_INFO[binselect][1] == "hat":
+            ord_l = np.lexsort((y_l, x_l))
+            ord_r = np.lexsort((y_r, x_r))
+        else:
+            ord_l = np.argsort(x_l, kind="stable")
+            ord_r = np.argsort(x_r, kind="stable")
         x_i_l, y_i_l = x_l[ord_l], y_l[ord_l]
         x_i_r, y_i_r = x_r[ord_r], y_r[ord_r]
         dxi_l, dyi_l = np.diff(x_i_l), np.diff(y_i_l)

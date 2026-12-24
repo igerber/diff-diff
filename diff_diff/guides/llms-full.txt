@@ -2296,6 +2296,7 @@ RDPlot(
     masspoints: str = "adjust",        # >= 20% ties: warn + switch spacings binselect to its *pr sibling ("check" warns only; "off" disables)
     ci: float | None = None,           # Per-bin CI level for plotted error bars (CI columns are ALWAYS computed, at 95 when None)
     covs_drop: bool = True,            # Drop collinear covariates with a warning; False = strict error
+    ties: str = "outcome",            # Break running ties by outcome for spacings; "input" matches R
 )
 ```
 
@@ -2324,6 +2325,10 @@ res.vars_poly                    # 500-point global-fit curve per side
 print(res.summary())             # R summary.rdplot layout incl. implied scale + WIMSE weights
 res.plot()                       # optional matplotlib rendering (matplotlib NOT a dependency; ImportError if absent)
 ```
+
+For spacings selectors (es, esmv, qs, qsmv), ties in the running variable
+are broken by ascending outcome. R preserves input order within ties, so
+its selected bin counts may differ on rounded data. Use ties="input" to match R.
 
 Empty bins are dropped from vars_bins (R's tapply) while bin_avg/bin_med
 cover all partition cells; single-observation bins get se = 0 (R's NA -> 0

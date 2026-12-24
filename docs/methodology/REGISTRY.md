@@ -6225,7 +6225,8 @@ data-driven number of bins. Parity target: `rdplot()` in CRAN rdrobust 4.0.0
 (`benchmarks/data/rdplot_golden.json`, 24 configs incl. the vendored Senate
 data; the supplement's Figures SA-1/SA-2 selector outputs on that dataset -
 esmv J=(15,35), es (8,9), qs (21,16), qsmv (28,49) - are asserted as
-JSON-independent paper anchors in `tests/test_rdplot.py`).
+JSON-independent paper anchors in `tests/test_rdplot.py`). Both sets of
+comparisons use `ties="input"` for R's ordering within tied running values.
 
 **Bin selectors (rdplot.R:276-447):** all 8 `binselect` values =
 {ES, QS partition} x {IMSE-optimal, mimicking-variance target} x
@@ -6251,6 +6252,16 @@ reports the selected pair alongside `J_IMSE`, `J_MV`, the implied scale
   either side warns; `masspoints="adjust"` remaps a spacings `binselect` to
   its `*pr` sibling (spacings degenerate under ties); `"check"` warns
   without remapping; explicit `*pr` picks are untouched.
+- **Deviation from R:** For spacings selectors (`es`, `esmv`, `qs`, `qsmv`),
+  we order ties in the running variable by ascending outcome. R preserves
+  row order within ties, so a shuffle can change the adjacent outcome
+  differences and hence the selected bin counts, even below the mass-point
+  threshold. This tie convention is equivalent to sorting the input by
+  running variable and then outcome before calling R's `rdplot`. It does
+  not address the limitations of spacings on discrete data. Use
+  `ties="input"` to reproduce R's file order, as in the golden comparisons
+  and paper anchors. On the Senate data `qsmv` yields (28, 53) by default
+  and the paper's (28, 49) with `ties="input"`.
 - **Zero outcome variance on a side**: R propagates `Inf`/`NaN` through the
   selectors (`J_IMSE = Inf`) and rescues `J = 1` with a warning; replicated
   including the `Inf` echo (numpy division semantics, no exception).
