@@ -47,7 +47,9 @@ You can override the verdict in writing. The campaign record then shows both.
 - no isolation failure, and faults on at most 5% of attempts
 - the two graders differ on at most 15% of the checks they judge
 - with the measured pass rates, a simulated equal model gets STAY at most 15% of the time,
-  and one that is 15 points worse on all gates gets STAY at least 60% of the time
+  and one that is 15 points worse on all gates gets STAY at least 60% of the time, both when
+  the gates fail independently and when they fail together as often as possible. (The second
+  case was added on 2026-12-24, after the first campaign, whose calibration also meets it: about 61%.)
 
 If not, the campaign does not start.
 

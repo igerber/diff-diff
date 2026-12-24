@@ -74,15 +74,20 @@ def decide(outcomes, ratings, base, other, rule):
     return ("INCONCLUSIVE" if result["one_short"] else "SWITCH"), result
 
 
-def simulate(rates, drop, rule, prefer=0.5, tie=0.2, runs=4000, seed=1, k=2):
+def simulate(rates, drop, rule, prefer=0.5, tie=0.2, runs=4000, seed=1, k=2, together=False):
     """Shares of each verdict. ``rates``: ``{task: {gate: pass rate of the current model}}``;
     ``drop``: ``{gate: points the candidate is worse}``; ``prefer``: chance that a rating
-    with a winner goes to the current model."""
+    with a winner goes to the current model; ``together``: one draw decides all gates of an attempt,
+    so that they fail together as often as their rates allow."""
     rng, counts = random.Random(seed), {"SWITCH": 0, "STAY": 0, "INCONCLUSIVE": 0}
 
     def draw(task, label, number):
         worse = drop if label == "B" else {}
-        gates = {g: rng.random() < max(0, r - worse.get(g, 0)) for g, r in rates[task].items()}
+        one = rng.random() if together else None
+        gates = {
+            g: (one if together else rng.random()) < max(0, r - worse.get(g, 0))
+            for g, r in rates[task].items()
+        }
         return {"task": task, "label": label, "round": number, "gates": gates}
 
     for _ in range(runs):

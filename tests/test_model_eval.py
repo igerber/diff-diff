@@ -534,3 +534,11 @@ def test_graders_cannot_read_transcripts():
     rules = " ".join(codex.sandbox("/tmp"))
     for path in (attempt.LIVE, os.path.join(attempt.ROOT, "faults")):
         assert f'"{path}"="none"' in rules
+
+
+def test_gates_that_fail_together_are_simulated_too():
+    rates = {str(t): {g: 0.75 for g in verdict.GATES} for t in range(13)}
+    worse = {g: 0.15 for g in verdict.GATES}
+    apart = verdict.simulate(rates, worse, RULE, runs=600)
+    together = verdict.simulate(rates, worse, RULE, runs=600, together=True)
+    assert together["STAY"] < apart["STAY"] - 0.05

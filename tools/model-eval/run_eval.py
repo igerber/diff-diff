@@ -108,6 +108,10 @@ def noise(name):
     ):
         shares[title] = verdict.simulate(rates, drop, rule, prefer=prefer)
         print(f"{title}: {shares[title]}")
+    title = "15 points worse on all gates, failing together"
+    worse = {g: 0.15 for g in verdict.GATES}
+    shares[title] = verdict.simulate(rates, worse, rule, together=True)
+    print(f"{title}: {shares[title]}")
     all_faults = [f["fault"] for f in campaign.faults(folder)]
     faults = [f for f in all_faults if f not in (*campaign.STOPPING, campaign.VOID)]
     path = os.path.join(folder, "reviewed.json")  # attempts whose disputed checks Codex settled
@@ -124,6 +128,7 @@ def noise(name):
         "changed checks installed": not check_review.waiting(name),
         "equal model: STAY at most 15%": shares["equal"]["STAY"] <= 0.15,
         "15 points worse: STAY at least 60%": shares["15 points worse on all gates"]["STAY"] >= 0.6,
+        "the same with gates that fail together: STAY at least 60%": shares[title]["STAY"] >= 0.6,
     }
     for test, ok in tests.items():
         print("ok  " if ok else "FAIL", test)
