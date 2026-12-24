@@ -399,6 +399,18 @@ class TestHonestDiD:
         assert len(fallback) == n_fallback
         assert all(m.startswith("HonestDiD method='combined' at M=0.25:") for m in fallback)
 
+    def test_combined_fallback_warning_returns_after_internal_fits(self):
+        """The quiet internal fits leave later fits of the same instance warning."""
+        rows = {0: (-1.0, 0.1, -10.0, 0.0, (-1.2, -0.8)), 2: (0.5, 0.1, 5.0, 0.0, (0.3, 0.7))}
+        es = calendar_surface(rows, reference=1, post_periods=[2], vcov=np.diag([0.01, 0.01]))
+        honest = HonestDiD(method="combined")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            honest.sensitivity_analysis(es, M_grid=[1.0, 2.0])
+            honest.breakdown_value(es)
+        with pytest.warns(UserWarning, match="at M=0.25: the smoothness bounds"):
+            honest.fit(es, M=0.25)
+
     def test_fit_override_M(self, mock_event_study_results):
         """Test that M can be overridden in fit."""
         honest = HonestDiD(method="relative_magnitude", M=1.0)

@@ -17,9 +17,10 @@ See Also
 https://github.com/asheshrambachan/HonestDiD - R package implementation
 """
 
+import contextlib
 import warnings
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Literal, Optional, Tuple, Union
+from typing import Any, Dict, Iterator, List, Literal, Optional, Tuple, Union
 
 import numpy as np
 import pandas as pd
@@ -3335,6 +3336,22 @@ class HonestDiD(BaseEstimator):
 
         return lb, ub, ci_lb, ci_ub
 
+    @contextlib.contextmanager
+    def _quiet_combined_fallback(self) -> Iterator[None]:
+        """Silence the ``method="combined"`` fallback warning for internal fits.
+
+        The estimate read in ``sensitivity_analysis`` and the breakdown searches
+        fit at M values the user did not request; the requested ones still warn.
+        A flag on the instance, not a warning filter, so other warnings keep
+        their usual once-per-location delivery.
+        """
+        previous = getattr(self, "_warn_combined_fallback", True)
+        self._warn_combined_fallback = False
+        try:
+            yield
+        finally:
+            self._warn_combined_fallback = previous
+
     def _compute_combined_bounds(
         self,
         beta_pre: np.ndarray,
@@ -3399,17 +3416,18 @@ class HonestDiD(BaseEstimator):
         # (a fallback, not point identification) and says so.
         if lb > ub:
             theta = np.dot(l_vec, beta_post)
-            warnings.warn(
-                f"{_COMBINED_FALLBACK}{M:.4g}: the smoothness bounds "
-                f"[{lb_sd:.4g}, {ub_sd:.4g}] and the relative-magnitudes bounds "
-                f"[{lb_rm:.4g}, {ub_rm:.4g}] do not overlap, so no violation path "
-                "that matches the estimated pre-treatment coefficients satisfies "
-                "both restrictions at this M. The reported bounds are "
-                f"the original estimate, {theta:.4g}, as a fallback; they do not "
-                "mean the effect is point identified.",
-                UserWarning,
-                stacklevel=3,
-            )
+            if getattr(self, "_warn_combined_fallback", True):
+                warnings.warn(
+                    f"{_COMBINED_FALLBACK}{M:.4g}: the smoothness bounds "
+                    f"[{lb_sd:.4g}, {ub_sd:.4g}] and the relative-magnitudes bounds "
+                    f"[{lb_rm:.4g}, {ub_rm:.4g}] do not overlap, so no violation path "
+                    "that matches the estimated pre-treatment coefficients satisfies "
+                    "both restrictions at this M. The reported bounds are "
+                    f"the original estimate, {theta:.4g}, as a fallback; they do not "
+                    "mean the effect is point identified.",
+                    UserWarning,
+                    stacklevel=3,
+                )
             lb = ub = theta
 
         # Compute FLCI on combined bounds
@@ -3497,8 +3515,8 @@ class HonestDiD(BaseEstimator):
         with warnings.catch_warnings():
             # Read for the estimate only; a grid that holds M=0 has warned above.
             warnings.filterwarnings("ignore", message=_SMALL_SMOOTHNESS, category=UserWarning)
-            warnings.filterwarnings("ignore", message=_COMBINED_FALLBACK, category=UserWarning)
-            first_result = self.fit(results, M=0)
+            with self._quiet_combined_fallback():
+                first_result = self.fit(results, M=0)
 
         return SensitivityResults(
             M_values=M_values,
@@ -3816,12 +3834,9 @@ class HonestDiD(BaseEstimator):
 
                 for _ in range(20):  # 20 iterations for precision
                     mid = (lo + hi) / 2
-                    with warnings.catch_warnings():
-                        # Internal search points: the requested grid has
-                        # already warned for each M the user asked for.
-                        warnings.filterwarnings(
-                            "ignore", message=_COMBINED_FALLBACK, category=UserWarning
-                        )
+                    # Internal search point: the requested grid has already
+                    # warned for each M the user asked for.
+                    with self._quiet_combined_fallback():
                         result = self.fit(results, M=mid)
                     if _ci_includes_zero(result.ci_lb, result.ci_ub):
                         hi = mid
@@ -3863,12 +3878,14 @@ class HonestDiD(BaseEstimator):
             return r.ci_lb <= 0 <= r.ci_ub
 
         # Check at M=0
-        result_0 = self.fit(results, M=0)
+        with self._quiet_combined_fallback():
+            result_0 = self.fit(results, M=0)
         if _ci_covers_zero(result_0):
             return 0.0
 
         # Check if significant even for large M
-        result_large = self.fit(results, M=10)
+        with self._quiet_combined_fallback():
+            result_large = self.fit(results, M=10)
         if not _ci_covers_zero(result_large):
             return None  # Always significant
 
@@ -3877,7 +3894,8 @@ class HonestDiD(BaseEstimator):
 
         while hi - lo > tol:
             mid = (lo + hi) / 2
-            result = self.fit(results, M=mid)
+            with self._quiet_combined_fallback():
+                result = self.fit(results, M=mid)
             if _ci_covers_zero(result):
                 hi = mid
             else:

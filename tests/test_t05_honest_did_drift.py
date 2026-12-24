@@ -277,6 +277,8 @@ class TestNotebookSurface:
             "large-sample conditions (the event-study coefficients are approximately jointly normal and",
             "their covariance is estimated consistently), the interval covers the true effect at least",
             "relative magnitudes, the library reports a simpler interval at nominal 95% that can cover",
+            "95% of the time *provided the violation is in* $\\Delta$. A poor covariance estimate",
+            "less often even when the violation is in $\\Delta$ (explained below).",
         ):
             assert needle in md, needle
 
