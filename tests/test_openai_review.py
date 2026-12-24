@@ -3029,6 +3029,16 @@ class TestRustTestWorkflowPathFilter:
             )
 
 
+def _floor_python(repo_root):
+    """The library's Python floor, '3.N', from requires-python (`>=3.N`) in pyproject.toml."""
+    import tomllib
+
+    spec = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))
+    m = re.fullmatch(r">=\s*(3\.\d+)", spec["project"]["requires-python"].strip())
+    assert m, spec["project"]["requires-python"]
+    return m.group(1)
+
+
 def _workflow_job(text, job):
     """The lines of one top-level job, up to the next one (no PyYAML in the test deps)."""
     body = text.split("\njobs:\n", 1)[1]
@@ -3311,10 +3321,11 @@ class TestCiWorkflowLabelEventGuard:
         ],
     )
     def test_floor_job_runs_the_harness_suites(self, workflows_dir, step):
-        """Only the Linux x64 floor job: the other OSes run 3.11 too. The condition must
-        name the version as the job list writes it (a string)."""
+        """Only the Linux x64 floor job: the other OSes run the floor too. The condition
+        must name the floor from requires-python as the job list writes it (a string)."""
+        floor = _floor_python(workflows_dir.parent.parent)
         step_if = self._named_step_if((workflows_dir / "rust-test.yml").read_text(), step)
-        assert step_if == "matrix.os == 'ubuntu-24.04' && matrix.python-version == '3.11'"
+        assert step_if == f"matrix.os == 'ubuntu-24.04' && matrix.python-version == '{floor}'"
 
     def test_ci_gate_locks_presence_based_contract(self, workflows_dir):
         """ci-gate.yml is the cheap one-step REQUIRED check: it must keep
@@ -3451,6 +3462,14 @@ class TestRustTestLanes:
         "--jq",
         "(.files | length), (.files[] | .filename, (.previous_filename // empty))",
     ]
+
+    def test_floor_row_runs_on_prs_and_in_full_runs(self):
+        """The floor-only steps need a Linux x64 row at the floor in both lanes;
+        test_jobs_per_event ties these rows to the real job list."""
+        assert _SCRIPT_PATH is not None
+        floor = _floor_python(_SCRIPT_PATH.parent.parent.parent)
+        assert ("ubuntu-24.04", floor) in self.PR_ROWS
+        assert ("ubuntu-24.04", floor) in self.FULL_ROWS
 
     @pytest.fixture
     def workflow(self):

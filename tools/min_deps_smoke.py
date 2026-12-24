@@ -73,18 +73,16 @@ def fixture_panel(np, pd):
 
 
 def hc1_se(np, df) -> float:
-    """The interaction's HC1 standard error, computed directly with numpy from the 2x2
-    design (intercept, treated, post, treated x post)."""
-    t = df["treated"].to_numpy(float)
-    p = df["post"].to_numpy(float)
-    X = np.column_stack([np.ones_like(t), t, p, t * p])
-    y = df["y"].to_numpy(float)
-    bread = np.linalg.inv(X.T @ X)
-    resid = y - X @ (bread @ (X.T @ y))
-    n, k = X.shape
-    meat = (X * resid[:, None] ** 2).T @ X
-    vcov = bread @ meat @ bread * n / (n - k)
-    return float(np.sqrt(vcov[3, 3]))
+    """The interaction's HC1 standard error in closed form. The 2x2 model is saturated,
+    so its residuals are deviations from the cell means and the HC0 variance of the
+    difference in differences is the sum over the four cells of (sum of squared
+    residuals) / n_cell^2; HC1 scales it by n / (n - 4). No matrix products, so no BLAS."""
+    var = 0.0
+    for _, y in df.groupby(["treated", "post"])["y"]:
+        r = y.to_numpy(float) - y.mean()
+        var += float((r**2).sum()) / len(r) ** 2
+    n = len(df)
+    return float(np.sqrt(var * n / (n - 4)))
 
 
 def se_ok(se, expected) -> bool:
