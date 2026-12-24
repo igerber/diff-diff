@@ -15,4 +15,5 @@
 - **Every estimator that takes an outcome column is refitted with shuffled rows, with
   relabelled units where the data name units, and with shifted and rescaled covariates where
   it takes them**, in `tests/test_input_contract.py`. New estimators are enrolled automatically,
-  and known failures are strict expected failures that name their issue.
+  and known failures are expected failures that name their issue: strict ones, except two
+  that rounding makes pass on some platforms.

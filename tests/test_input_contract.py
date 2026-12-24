@@ -5045,7 +5045,7 @@ SEEDED = {(path, kind): keys for (path, kinds), keys in SEEDED.items() for kind 
 
 # Changes that do not leave the results alone today: (path, transform) -> (where it is
 # tracked, the outputs that move, the error if the fit raises). Each is a strict xfail,
-# so a fix must delete its entry. Only failures of at least 10 times the tolerance are
+# so a fix must delete its entry, except those in PLATFORM_DEPENDENT. Only failures of at least 10 times the tolerance are
 # listed.
 # Any estimate or statistic, but no count, label or setting of the fit.
 _ANY = r"^(?!to_dict\.(n_|alpha|anticipation|seed)|.*\[(n|n_\w+|group|cohort|time|event_time)\]$)"
@@ -5072,7 +5072,11 @@ KNOWN_FAILURES = {
     ("ImputationDiD-default+cov", "plus-1e7"): (_ABSORBED_SE, INFERENCE, None),
     ("TwoStageDiD-default+cov", "plus-1e7"): (_ABSORBED_SE, INFERENCE, None),
     ("DMLDiD-default+cov", "plus-1e7"): ("#1064", _ANY, "Could not estimate any group-time"),
-    ("DMLDiD-rcs+cov", "plus-1e7"): ("#1064", "", None),  # loses cells, so counts move too
+    ("DMLDiD-rcs+cov", "plus-1e7"): (
+        "#1064",
+        r"^(?!to_dict\.(n_obs|n_folds)$)",  # loses cells, so the counts by cell move too
+        None,
+    ),
     **{(path, "plus-1e7"): ("#1003, #1064", _ANY, None) for path in _CS_METHODS},
     **{
         (path, "plus-1e7"): ("#1064", _ANY, None)
@@ -5102,8 +5106,9 @@ KNOWN_FAILURES = {
 }
 
 # Known failures that rounding decides, so they happen on some platforms only: whether the
-# entropy solver ends within its absolute tolerance, and which of two near-equal propensity
-# scores is the closer match. These may pass; every other known failure must fail.
+# entropy solver ends within its absolute tolerance, and whether the rank check of the
+# propensity model drops the intercept, which changes the matches. These may pass; every
+# other known failure must fail.
 PLATFORM_DEPENDENT = {
     ("StackedDiD-default+cov", "times-1e6"),
     ("LWDiD-default+cov-psm", "plus-1e7"),
@@ -5150,8 +5155,9 @@ def _check_unchanged(path, kind, data, tol, original=None):
         if error and error in str(exc):
             raise ResultMoved(str(exc)) from exc
         raise
-    if (path, kind) not in PLATFORM_DEPENDENT:
-        assert not error, f"{path}, {kind}: the fit no longer raises {error!r}"
+    if error:  # the known failure is the error, so a fit that succeeds must be right
+        assert (path, kind) in PLATFORM_DEPENDENT, f"{path}, {kind}: no longer raises {error!r}"
+        moves = None
     got = _extract_tables(result, original)
     missing = expected.keys() - got.keys()  # a cell can lose its diagnostics, a table no column
     assert all("cross_fit_diagnostics" in key for key in missing), f"{path}, {kind}: {missing}"
@@ -5288,6 +5294,7 @@ def test_callaway_santanna_reports_no_effect_where_the_comparison_has_no_support
         raise
     if np.isfinite(result.att):
         raise ResultMoved(f"an effect that is not identified: {result.att}")
+    assert np.isnan(result.att) and np.isnan(result.se)
     assert_nan_inference(
         dict(
             se=result.se,
