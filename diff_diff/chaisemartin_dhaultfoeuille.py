@@ -754,9 +754,11 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         ``results.path_cumulated_event_study`` (under
         ``trends_linear``), and the ``level="by_path"`` DataFrame.
     rank_deficient_action : str, default="warn"
-        Action when the TWFE decomposition diagnostic OLS encounters a
-        rank-deficient design matrix: ``"warn"``, ``"error"``, or
-        ``"silent"``. Only used when ``twfe_diagnostic=True``.
+        Action when an auxiliary regression cannot identify a coefficient:
+        ``"warn"``, ``"error"``, or ``"silent"``. Applies to the TWFE
+        decomposition diagnostic (``twfe_diagnostic=True``), the first
+        stage of ``covariates`` (collinear covariates) and a
+        ``heterogeneity`` covariate that does not vary within cohorts.
 
     Attributes
     ----------
@@ -1038,7 +1040,13 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             (per-path placebo heterogeneity matches R
             ``did_multiplegt_dyn(by_path, predict_het, placebo)``).
             Joint Wald F-test across rows is NOT computed
-            (per-horizon inference only). Cannot be combined with
+            (per-horizon inference only). Only differences between
+            switchers of the same cohort (first-period treatment, date
+            and direction of the first switch) identify the coefficient;
+            it is NaN, with a warning, where there are none. Switchers
+            without an observed comparison group at the horizon (for a
+            placebo lag, at the mirrored horizon) are left out, as in R.
+            Cannot be combined with
             ``covariates``, ``trends_linear``, or ``trends_nonparam``.
             Requires ``L_max >= 1``. Under ``by_path`` /
             ``paths_of_interest``, per-path heterogeneity coefficients
@@ -4173,7 +4181,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         # Heterogeneity testing (Web Appendix Section 1.5, Lemma 7)
         # ------------------------------------------------------------------
         heterogeneity_effects: Optional[Dict[int, Dict[str, Any]]] = None
-        _het_limits: Dict[str, List[str]] = {"alias": [], "no_control": []}
+        _het_unidentified: List[str] = []
         if heterogeneity is not None:
             if L_max is None:
                 raise ValueError(
@@ -4258,7 +4266,6 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 baselines=baselines,
                 first_switch_idx=first_switch_idx_arr,
                 switch_direction=switch_direction_arr,
-                T_g=T_g_arr,
                 X_het=X_het,
                 L_max=L_max,
                 placebo=_het_placebo,
@@ -4267,7 +4274,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 group_ids_order=pd.Index(all_groups).to_numpy(),
                 obs_survey_info=_obs_survey_info,
                 replicate_n_valid_list=_replicate_n_valid_list,
-                limits=_het_limits,
+                unidentified=_het_unidentified,
             )
 
         # Per-path heterogeneity (mirrors R `did_multiplegt_dyn(...,
@@ -4298,7 +4305,6 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 baselines=baselines,
                 first_switch_idx=first_switch_idx_arr,
                 switch_direction=switch_direction_arr,
-                T_g=T_g_arr,
                 X_het=X_het,
                 L_max=L_max,
                 by_path=self.by_path,
@@ -4310,7 +4316,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 group_ids_order=pd.Index(all_groups).to_numpy(),
                 obs_survey_info=_obs_survey_info,
                 replicate_n_valid_list=_replicate_n_valid_list,
-                limits=_het_limits,
+                unidentified=_het_unidentified,
             )
 
         twfe_weights_df = None
@@ -4707,28 +4713,16 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                     UserWarning,
                     stacklevel=2,
                 )
-        if _het_limits["alias"]:
-            warnings.warn(
-                f"heterogeneity: the covariate hardly varies within switching "
-                f"cohorts compared with its size, for {_het_limits['alias'][:5]}. "
-                f"The coefficient can then reflect differences between cohorts "
-                f"rather than heterogeneous effects. If the covariate does vary "
-                f"within cohorts, subtract a constant from it.",
-                UserWarning,
-                stacklevel=2,
+        if _het_unidentified and self.rank_deficient_action != "silent":
+            _het_message = (
+                f"heterogeneity: the covariate does not vary within switching "
+                f"cohorts (same first-period treatment, date and direction of "
+                f"the first switch) for {_het_unidentified[:5]}, so its "
+                f"coefficient is not identified"
             )
-        if _het_limits["no_control"]:
-            warnings.warn(
-                f"heterogeneity: the regressions for "
-                f"{_het_limits['no_control'][:5]} include switchers without an "
-                f"observed comparison group at that horizon. R leaves these "
-                f"switchers out. No comparison group then shows how their "
-                f"outcomes would have changed, so the coefficients rest only "
-                f"on the assumption that, within a switching cohort, this "
-                f"change does not depend on the covariate.",
-                UserWarning,
-                stacklevel=2,
-            )
+            if self.rank_deficient_action == "error":
+                raise ValueError(f"{_het_message}.")
+            warnings.warn(f"{_het_message} and is NaN.", UserWarning, stacklevel=2)
 
         results = ChaisemartinDHaultfoeuilleResults(
             att=effective_overall_att,
@@ -5531,7 +5525,6 @@ def _compute_heterogeneity_test(
     baselines: np.ndarray,
     first_switch_idx: np.ndarray,
     switch_direction: np.ndarray,
-    T_g: np.ndarray,
     X_het: np.ndarray,
     L_max: int,
     placebo: int = 0,
@@ -5541,8 +5534,8 @@ def _compute_heterogeneity_test(
     obs_survey_info: Optional[Dict[str, Any]] = None,
     replicate_n_valid_list: Optional[List[int]] = None,
     path_groups: Optional[Set[int]] = None,
-    limits: Optional[Dict[str, List[str]]] = None,
-    limits_label: str = "",
+    unidentified: Optional[List[str]] = None,
+    unidentified_label: str = "",
 ) -> Dict[int, Dict[str, Any]]:
     """Test for heterogeneous treatment effects (Web Appendix Section 1.5).
 
@@ -5551,6 +5544,12 @@ def _compute_heterogeneity_test(
     (Lemma 7), the coefficient on ``X_g`` is an unbiased estimator of the
     variance-weighted average of effect differences. Standard OLS inference
     is valid - no need to account for DID estimation error.
+
+    The sample at ``l`` holds the switchers with an observed comparison group
+    (same first-period treatment, not switched yet) at ``F_g - 1 + |l|``, the
+    paper's ``F_g - 1 + l <= T_g``; R applies it to placebo lags in the same
+    mirrored way. The coefficient is identified by differences in ``X_g``
+    within cohorts only, and is NaN when there are none.
 
     Forward horizons ``l in 1..L_max`` use ``out_idx = F_g - 1 + l`` (post-
     period). Backward placebo horizons ``l in -1..-placebo`` use the same
@@ -5565,7 +5564,7 @@ def _compute_heterogeneity_test(
     ----------
     Y_mat : np.ndarray, shape (n_groups, n_periods)
     N_mat : np.ndarray, shape (n_groups, n_periods)
-    baselines, first_switch_idx, switch_direction, T_g : np.ndarray
+    baselines, first_switch_idx, switch_direction : np.ndarray
     X_het : np.ndarray, shape (n_groups,)
         Time-invariant covariate to test for heterogeneity.
     L_max : int
@@ -5622,6 +5621,9 @@ def _compute_heterogeneity_test(
         local effective df — so both the local inference fields and the
         final ``survey_metadata.df_survey`` (set by ``fit()``) reflect
         this site's contribution.
+    unidentified : list[str], optional
+        Receives a label for each horizon at which ``X_g`` does not vary
+        within cohorts.
 
     Returns
     -------
@@ -5727,7 +5729,8 @@ def _compute_heterogeneity_test(
                 continue  # never-switcher
             ref_idx = f_g - 1
             out_idx = f_g - 1 + l_h
-            if out_idx >= n_periods:
+            control_idx = f_g - 1 + abs(l_h)
+            if control_idx >= n_periods or not has_control[g, control_idx]:
                 continue
             if ref_idx < 0:
                 continue
@@ -5740,8 +5743,6 @@ def _compute_heterogeneity_test(
                 # any l_h sign.
                 continue
             if N_mat[g, ref_idx] <= 0 or N_mat[g, out_idx] <= 0:
-                continue
-            if T_g[g] < out_idx:
                 continue
             S_g = float(switch_direction[g])
             y_diff = Y_mat[g, out_idx] - Y_mat[g, ref_idx]
@@ -5763,60 +5764,33 @@ def _compute_heterogeneity_test(
             continue
 
         dep_arr = np.array(dep_var)
-        x_arr = np.array(x_vals).reshape(-1, 1)
-        if limits is not None:
-            # Recorded for fit()'s warnings; the regression is unchanged.
-            in_cohort = pd.Series(x_arr[:, 0]).groupby(pd.MultiIndex.from_tuples(cohort_keys))
-            spread = float((in_cohort.transform("max") - in_cohort.transform("min")).max())
-            if spread <= _MIN_HET_SPREAD * float(np.abs(x_arr).max()):
-                limits["alias"].append(f"{limits_label}horizon {l_h}")
-            at = first_switch_idx[eligible] - 1 + abs(l_h)
-            if not all(t < n_periods and has_control[g, t] for g, t in zip(eligible, at)):
-                limits["no_control"].append(f"{limits_label}horizon {l_h}")
+        x_arr = np.array(x_vals)
+        if not np.isfinite(x_arr).all():
+            raise ValueError("The heterogeneity covariate is missing or infinite for a switcher.")
+        cohort_idx, cohorts = pd.MultiIndex.from_tuples(cohort_keys).factorize()
+        n_cohorts = len(cohorts)
+        W_elig = W_g_all[eligible] if use_survey else np.ones(n_obs)
 
-        # Design: [intercept, X_g, cohort_dummies (reference dropped)]
-        # The intercept is required when dropping one cohort dummy as
-        # reference; without it the omitted cohort's mean is forced to
-        # zero, which biases beta^{het}_l.
-        intercept = np.ones((n_obs, 1))
-        unique_cohorts = sorted(set(cohort_keys))
-        n_cohort_dummies = len(unique_cohorts) - 1
-        if n_cohort_dummies > 0:
-            cohort_map = {c: i for i, c in enumerate(unique_cohorts)}
-            cohort_idx = np.array([cohort_map[c] for c in cohort_keys])
-            cohort_dummies = np.zeros((n_obs, len(unique_cohorts)))
-            cohort_dummies[np.arange(n_obs), cohort_idx] = 1.0
-            # Drop first cohort as reference
-            cohort_dummies = cohort_dummies[:, 1:]
-            design = np.hstack([intercept, x_arr, cohort_dummies])
-        else:
-            design = np.hstack([intercept, x_arr])
+        # X_g net of its weighted cohort means. By Frisch-Waugh-Lovell the
+        # regression on X_g and cohort dummies has the same coefficient,
+        # residuals and variance, but a rank check on that design can drop a
+        # cohort dummy in place of an X_g that hardly varies within cohorts,
+        # and then return a difference between cohorts.
+        x_size = float(np.abs(x_arr).max())
+        x_net = x_arr / x_size if x_size > 0 else x_arr
+        # Twice: the second pass removes the rounding error of the first.
+        for _ in range(2):
+            cohort_means = np.bincount(cohort_idx, W_elig * x_net) / np.bincount(cohort_idx, W_elig)
+            x_net = x_net - cohort_means[cohort_idx]
+        x_spread = float(np.abs(x_net).max())
+        identified = x_spread > _MIN_HET_SPREAD
+        if not identified and n_obs > n_cohorts and unidentified is not None:
+            unidentified.append(f"{unidentified_label}horizon {l_h}")
 
-        # Compute post-drop numerical rank for both the small-sample
-        # guard and the t-distribution df. `_detect_rank_deficiency` is
-        # the same helper `solve_ols` calls internally; calling it
-        # explicitly here lets the guard use post-drop rank (matching
-        # R's `df.residual = n_obs - rank(design)` convention from
-        # `DIDmultiplegtDYN:::did_multiplegt_main` `qt(0.975,
-        # df.residual(model))`) instead of pre-drop column count,
-        # which would incorrectly short-circuit cases where solve_ols's
-        # R-style alias drop leaves `n_obs > rank > 0` (e.g., cohort-
-        # dummy collinearity at high horizons). For full-rank designs
-        # `rank == n_params` and behavior is bit-identical to the
-        # pre-PR `n_obs - n_params` path. The extra O(nk^2) cost is
-        # negligible at heterogeneity scale (k = intercept + X_het +
-        # cohort dummies, typically 5-30 columns; n = path-switcher
-        # count, typically 30-300 groups).
-        from diff_diff.linalg import _detect_rank_deficiency
-
-        rank, _dropped, _pivot = _detect_rank_deficiency(design)
-
-        # Guard: need MORE observations than rank for a well-defined
-        # residual df. When `n_obs <= rank`, the regression has zero
-        # residual df (perfect fit or under-identified) and inference
-        # is undefined. This is the rank-based replacement for the
-        # pre-PR `n_obs <= n_params` short-circuit.
-        if n_obs <= rank:
+        # One coefficient per cohort plus X_g; inference needs a residual
+        # degree of freedom.
+        rank = n_cohorts + 1
+        if not identified or n_obs <= rank:
             results[l_h] = {
                 "beta": float("nan"),
                 "se": float("nan"),
@@ -5827,7 +5801,13 @@ def _compute_heterogeneity_test(
             }
             continue
 
-        df_ols = int(n_obs) - int(rank)
+        # Regress on x_net in units of its largest value; x_unit converts back.
+        x_net = x_net / x_spread
+        x_unit = x_size * x_spread
+        cohort_dummies = (cohort_idx[:, None] == np.arange(1, n_cohorts)).astype(float)
+        design = np.column_stack([np.ones(n_obs), x_net, cohort_dummies])
+
+        df_ols = n_obs - rank
 
         if not use_survey:
             # Plain OLS path: standard inference per Lemma 7.
@@ -5837,32 +5817,13 @@ def _compute_heterogeneity_test(
                 return_vcov=True,
                 rank_deficient_action=rank_deficient_action,
             )
-            # Under rank-deficient designs solve_ols R-style-drops one
-            # or more columns and NaN-fills their coefs. If `X_het`
-            # (column index 1) is the dropped column, the heterogeneity
-            # coefficient is unidentified — NaN-fill the inference
-            # tuple (matches R's lm() returning NA for aliased
-            # coefficients). Other columns being dropped is fine: the
-            # X_het coefficient and its (1,1) vcov entry remain
-            # identified, df_ols already reflects the post-drop rank.
-            if not np.isfinite(coefs[1]):
-                results[l_h] = {
-                    "beta": float("nan"),
-                    "se": float("nan"),
-                    "t_stat": float("nan"),
-                    "p_value": float("nan"),
-                    "conf_int": (float("nan"), float("nan")),
-                    "n_obs": n_obs,
-                }
-                continue
-            beta_het = float(coefs[1])
+            beta_het = float(coefs[1]) / x_unit
             se_het = float("nan")
             if vcov is not None and np.isfinite(vcov[1, 1]) and vcov[1, 1] > 0:
-                se_het = float(np.sqrt(vcov[1, 1]))
+                se_het = float(np.sqrt(vcov[1, 1])) / x_unit
             t_stat, p_val, ci = safe_inference(beta_het, se_het, alpha=alpha, df=df_ols)
         else:
             # Survey-aware path: WLS with per-group weights + TSL IF variance.
-            W_elig = W_g_all[eligible]
             # solve_ols handles sqrt-weight scaling natively when
             # weight_type='pweight' (linalg.py). Skip vcov — we compute
             # design-based variance ourselves below.
@@ -5888,29 +5849,16 @@ def _compute_heterogeneity_test(
                 }
                 continue
 
-            beta_het = float(coefs[1])
+            beta_het = float(coefs[1]) / x_unit
             # Original-scale residuals (solve_ols applies sqrt-weight scaling
             # internally and back-transforms residuals, but we need them for
             # our IF computation below).
             r_g = dep_arr - design @ coefs
 
-            # Group-level IF for β_X: ψ_g[X] = inv(X'WX)[1,:] @ x_g * W_g * r_g.
-            # The intercept and cohort dummies span the cohort means, so this
-            # is the score of X net of its weighted cohort means
-            # (Frisch-Waugh-Lovell), which does not depend on X's units or
-            # level. A pseudo-inverse of X'WX does: it drops X when X is small
-            # or lies far from 0.
-            het_codes = pd.MultiIndex.from_tuples(cohort_keys).factorize()[0]
-            x_net = x_arr[:, 0] / np.abs(x_arr).max()
-            # Twice: the second pass removes the rounding error of the first.
-            for _ in range(2):
-                x_net = (
-                    x_net
-                    - (np.bincount(het_codes, W_elig * x_net) / np.bincount(het_codes, W_elig))[
-                        het_codes
-                    ]
-                )
-            psi_g = x_net * W_elig * r_g / (W_elig @ x_net**2) / np.abs(x_arr).max()
+            # Group-level IF for β_X: ψ_g[X] = inv(X'WX)[1,:] @ x_g * W_g * r_g,
+            # the score of X net of its weighted cohort means
+            # (Frisch-Waugh-Lovell).
+            psi_g = x_net * W_elig * r_g / (W_elig @ x_net**2) / x_unit
 
             # Allocator dispatch. Two observation-level expansions of
             # ψ_g coexist on this path, split by variance helper:
@@ -6249,10 +6197,9 @@ def _compute_group_switch_metadata(
 # groups with fewer than _MIN_CONTROL_DF degrees of freedom, or any has none.
 _MIN_CONTROL_DF = 3
 _FEW_CONTROLS_SHARE = 0.2
-# Within-cohort range of the heterogeneity covariate, relative to its largest
-# value, at or below which fit() warns. The rank check of the regression starts
-# to drop a cohort dummy instead of the covariate at about 1e-7 to 1e-6.
-_MIN_HET_SPREAD = 1e-5
+# Deviations of the heterogeneity covariate from its cohort means, relative to
+# its largest value, that count as rounding error.
+_MIN_HET_SPREAD = 1e-10
 
 
 def _switch_cohort_code(
@@ -7815,7 +7762,6 @@ def _compute_path_heterogeneity_test(
     baselines: np.ndarray,
     first_switch_idx: np.ndarray,
     switch_direction: np.ndarray,
-    T_g: np.ndarray,
     X_het: np.ndarray,
     L_max: int,
     by_path: Optional[int],
@@ -7827,7 +7773,7 @@ def _compute_path_heterogeneity_test(
     group_ids_order: Optional[np.ndarray] = None,
     obs_survey_info: Optional[Dict[str, Any]] = None,
     replicate_n_valid_list: Optional[List[int]] = None,
-    limits: Optional[Dict[str, List[str]]] = None,
+    unidentified: Optional[List[str]] = None,
 ) -> Optional[Dict[Tuple[int, ...], Dict[int, Dict[str, Any]]]]:
     """Per-path heterogeneity test (Web Appendix Section 1.5, Lemma 7).
 
@@ -7886,7 +7832,6 @@ def _compute_path_heterogeneity_test(
             baselines=baselines,
             first_switch_idx=first_switch_idx,
             switch_direction=switch_direction,
-            T_g=T_g,
             X_het=X_het,
             L_max=L_max,
             placebo=placebo,
@@ -7896,8 +7841,8 @@ def _compute_path_heterogeneity_test(
             obs_survey_info=obs_survey_info,
             replicate_n_valid_list=replicate_n_valid_list,
             path_groups=path_groups,
-            limits=limits,
-            limits_label=f"path {path}, ",
+            unidentified=unidentified,
+            unidentified_label=f"path {path}, ",
         )
     return out
 

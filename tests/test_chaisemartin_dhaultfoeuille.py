@@ -12560,7 +12560,6 @@ class TestByPathPredictHetPlacebo:
         baselines = np.zeros(n_groups)
         first_switch_idx = np.full(n_groups, 3, dtype=int)
         switch_direction = np.ones(n_groups)
-        T_g = np.full(n_groups, n_periods - 1, dtype=int)
         X_het = np.zeros(n_groups)
         obs_survey_info = {
             "group_ids": df["group"].to_numpy(),
@@ -12579,7 +12578,6 @@ class TestByPathPredictHetPlacebo:
                 baselines=baselines,
                 first_switch_idx=first_switch_idx,
                 switch_direction=switch_direction,
-                T_g=T_g,
                 X_het=X_het,
                 L_max=2,
                 placebo=2,
@@ -12788,142 +12786,58 @@ class TestByPathPredictHetPlacebo:
         assert isinstance(s, str)
         assert len(s) > 0
 
-    def test_heterogeneity_df_uses_post_drop_rank(self):
-        """Heterogeneity inference uses df = n_obs - rank(design).
-
-        Pre-PR (#449) Python used ``df = n_obs - n_params`` AND a
-        small-sample short-circuit at ``n_obs <= n_params``. For the
-        boundary case ``n_obs == n_params > rank(design)`` (e.g.,
-        cohort-dummy collinearity at high horizons), R's
-        ``did_multiplegt_dyn`` / ``lm()`` alias-drops the redundant
-        column and fits with ``df = n_obs - rank``; pre-PR Python
-        short-circuited and NaN-filled. Post-PR uses ``n_obs <= rank``
-        as the small-sample guard AND ``df = n_obs - rank``.
-
-        Test construction: 5 switchers with first_switch_idx in
-        ``{3, 3, 4, 5, 6}`` (4 unique cohorts), ``X_het = [1, 1, 0,
-        0, 0]``. X_het is exactly 1 on the F_g=3 cohort (which is
-        sorted first and dropped as reference) and 0 on the other 3
-        cohorts. The design matrix
-        ``[intercept, X_het, F=4 dummy, F=5 dummy, F=6 dummy]`` has
-        5 columns but ``X_het = intercept - (F=4 + F=5 + F=6)``, so
-        rank = 4. ``n_obs = 5``, ``n_params = 5``, ``rank = 4``.
-        Pre-PR: short-circuit fires (``5 <= 5``) → NaN-fill. Post-PR:
-        ``n_obs > rank`` → fit with ``df = 1``.
-
-        The X_het column itself is identifiable (one of the cohort
-        dummies gets alias-dropped, not X_het) because pivoted QR
-        orders columns by norm and ``||X_het|| = sqrt(2)`` exceeds
-        the cohort dummies' unit norm.
-        """
-        from diff_diff.chaisemartin_dhaultfoeuille import (
-            _compute_heterogeneity_test,
-        )
+    @pytest.mark.parametrize(
+        "x_het, identified", [([1.0, 1.0, 0.0, 0.0, 0.0], False), ([1.0, 0.0, 0.0, 0.0, 1.0], True)]
+    )
+    def test_heterogeneity_needs_variation_within_a_cohort(self, x_het, identified):
+        """Switchers in cohorts {3, 3, 4, 5, 6}: only the first cohort can
+        identify the coefficient, by the difference between its two groups.
+        One residual degree of freedom would be left without the covariate and
+        none with it, so inference needs a sixth switcher."""
+        from diff_diff.chaisemartin_dhaultfoeuille import _compute_heterogeneity_test
         from diff_diff.utils import safe_inference
 
-        n_periods = 8
-        # 5 switchers, F_g in {3, 3, 4, 5, 6} — 4 unique cohort keys.
-        # baselines all 0, switch_direction all +1.
-        first_switch = np.array([3, 3, 4, 5, 6], dtype=int)
-        n_groups = 5
-        baselines = np.zeros(n_groups, dtype=float)
-        switch_direction = np.array([1.0, 1.0, 1.0, 1.0, 1.0])
-        T_g = np.full(n_groups, n_periods - 1, dtype=int)
-        # X_het = 1 for the F_g=3 cohort (reference), 0 for others.
-        # This makes X_het exactly equal to
-        # intercept - (sum of non-reference cohort dummies).
-        X_het = np.array([1.0, 1.0, 0.0, 0.0, 0.0])
-
-        rng = np.random.RandomState(202)
-        Y_mat = rng.normal(0, 1, size=(n_groups, n_periods))
-        # Add het signal at post-period so beta != 0
-        for g in range(n_groups):
-            f = first_switch[g]
-            Y_mat[g, f] += 5.0 + 3.0 * X_het[g]
-        N_mat = np.ones((n_groups, n_periods))
-
+        first_switch = np.array([3, 3, 4, 5, 6, 6, -1])
+        x = np.array(x_het + [x_het[-1], 0.0])
+        Y = np.random.default_rng(202).normal(size=(7, 8))
         result = _compute_heterogeneity_test(
-            Y_mat=Y_mat,
-            N_mat=N_mat,
-            baselines=baselines,
+            Y_mat=Y,
+            N_mat=np.ones((7, 8)),
+            baselines=np.zeros(7),
             first_switch_idx=first_switch,
-            switch_direction=switch_direction,
-            T_g=T_g,
-            X_het=X_het,
+            switch_direction=(first_switch > 0).astype(int),
+            X_het=x,
             L_max=1,
-        )
-        assert 1 in result
-        h = result[1]
-        # POST-PR: regression fits despite n_obs == n_params (= 5),
-        # because rank == 4 < n_params. Pre-PR would have short-
-        # circuited at the `n_obs <= n_params` guard and returned NaN.
-        assert np.isfinite(h["beta"]), (
-            f"beta should be finite under post-drop-rank guard "
-            f"(n_obs=5, n_params=5, rank=4). Pre-PR would NaN-fill. "
-            f"Entry: {h}"
-        )
-        assert np.isfinite(h["se"]), f"se non-finite: {h}"
-        n_obs = int(h["n_obs"])
-        assert n_obs == 5, f"expected n_obs=5, got {n_obs}"
-        # df = n_obs - rank = 5 - 4 = 1. safe_inference at df=1
-        # reproduces stored t/p/CI bit-exactly.
-        expected_t, expected_p, expected_ci = safe_inference(h["beta"], h["se"], df=1)
-        np.testing.assert_allclose(
-            h["t_stat"],
-            expected_t,
-            atol=1e-12,
-            rtol=1e-12,
-            err_msg="t_stat does not match safe_inference(df=1)",
-        )
-        np.testing.assert_allclose(
-            h["p_value"],
-            expected_p,
-            atol=1e-12,
-            rtol=1e-12,
-            err_msg="p_value does not match safe_inference(df=1)",
-        )
-        np.testing.assert_allclose(
-            h["conf_int"],
-            expected_ci,
-            atol=1e-12,
-            rtol=1e-12,
-            err_msg="conf_int does not match safe_inference(df=1)",
-        )
-        # safe_inference(df=n_obs - n_params=0) would produce different
-        # p_value/conf_int. Pin the asymmetry so a regression that
-        # reverts to pre-drop n_params is caught here.
-        wrong_t, wrong_p, wrong_ci = safe_inference(h["beta"], h["se"], df=n_obs - 5)
-        if np.isfinite(wrong_p):
-            # When df=0, safe_inference NaN-fills; the asymmetry check
-            # only fires when wrong_p is finite (which it isn't at df=0).
-            # We still pin that the stored p_value is NOT equal to the
-            # pre-drop result.
-            assert not np.isclose(h["p_value"], wrong_p, atol=1e-10), (
-                "stored p_value matches pre-drop n_params df; " "rank-threading may have reverted"
-            )
+        )[1]
+        assert result["n_obs"] == 6
+        if not identified:
+            assert_nan_inference({**result, "effect": result["beta"]})
+            assert np.isnan(result["beta"])
+            return
+        change = Y[np.arange(6), first_switch[:6]] - Y[np.arange(6), first_switch[:6] - 1]
+        assert result["beta"] == pytest.approx(change[0] - change[1], rel=1e-10)
+        # df = 6 switchers - 4 cohorts - 1 covariate
+        t, pv, ci = safe_inference(result["beta"], result["se"], df=1)
+        assert (result["t_stat"], result["p_value"]) == pytest.approx((t, pv), rel=1e-12)
+        assert result["conf_int"] == pytest.approx(ci, rel=1e-12)
 
     def test_heterogeneity_underidentified_nan_fills(self):
         """Genuinely under-identified case (n_obs <= rank) NaN-fills.
 
         Guards against accidentally removing the small-sample short-
         circuit entirely. Construction: 4 switchers, each its own
-        cohort. Design = [intercept, X_het, 3 cohort dummies] = 5
-        columns. With X_het non-collinear, rank = min(4, 5) = 4 =
-        n_obs. Post-PR's `n_obs <= rank` guard fires (4 <= 4) and
-        NaN-fills.
+        cohort, and a never-switching group as their control.
         """
         from diff_diff.chaisemartin_dhaultfoeuille import (
             _compute_heterogeneity_test,
         )
 
         n_periods = 8
-        first_switch = np.array([3, 4, 5, 6], dtype=int)
-        n_groups = 4
+        first_switch = np.array([3, 4, 5, 6, -1], dtype=int)
+        n_groups = 5
         baselines = np.zeros(n_groups, dtype=float)
-        switch_direction = np.array([1.0, 1.0, 1.0, 1.0])
-        T_g = np.full(n_groups, n_periods - 1, dtype=int)
-        # X_het with both 0s and 1s, not collinear with cohort dummies
-        X_het = np.array([1.0, 0.0, 1.0, 0.0])
+        switch_direction = np.array([1.0, 1.0, 1.0, 1.0, 0.0])
+        X_het = np.array([1.0, 0.0, 1.0, 0.0, 0.0])
 
         rng = np.random.RandomState(203)
         Y_mat = rng.normal(0, 1, size=(n_groups, n_periods))
@@ -12935,7 +12849,6 @@ class TestByPathPredictHetPlacebo:
             baselines=baselines,
             first_switch_idx=first_switch,
             switch_direction=switch_direction,
-            T_g=T_g,
             X_het=X_het,
             L_max=1,
         )
@@ -13988,64 +13901,6 @@ class TestKnownLimitWarnings:
         )
         assert len(hits) == 1
 
-    def test_heterogeneity_covariate_constant_within_cohorts(self):
-        data = _ms_panel({"001111": 15, "000111": 15, "000000": 15})
-        by_cohort = data.assign(z=np.where(data["group"] < 15, 1.0, 2.0))
-        varying = data.assign(z=(data["group"] % 3).astype(float))
-        _, hits = self._hits(by_cohort, "hardly varies", L_max=1, heterogeneity="z")
-        assert len(hits) == 1 and "horizon 1" in hits[0]
-        _, hits = self._hits(varying, "hardly varies", L_max=1, heterogeneity="z")
-        assert hits == []
-
-    @pytest.mark.parametrize("scale, shift", [(2e-8, 0.0), (1e8, 0.0), (1.0, 2.0**17)])
-    @pytest.mark.parametrize("design", ["taylor", "replicate"])
-    @pytest.mark.parametrize("by_path", [None, 1])
-    def test_heterogeneity_survey_se_does_not_depend_on_units(self, scale, shift, design, by_path):
-        """Rescaling the covariate, or shifting it for one cohort, changes
-        neither the test nor the SE in the covariate's own units."""
-        from diff_diff import SurveyDesign
-
-        data = _ms_panel({"001111": 20, "000111": 20, "000000": 20})
-        data["pw"] = 1.0 + (data["group"] % 3) + 0.1 * data["period"]
-        if design == "taylor":
-            survey = SurveyDesign(weights="pw", psu="group")
-        else:
-            reps = [f"rep{k}" for k in range(12)]
-            for k, rep in enumerate(reps):
-                data[rep] = data["pw"] * np.where(data["group"] % 12 == k, 0.0, 12 / 11)
-            survey = SurveyDesign(weights="pw", replicate_weights=reps, replicate_method="JK1")
-        z = np.random.default_rng(2).normal(size=60)[data["group"]]
-        rows = []
-        for column in (z, scale * (z + shift * (data["group"] < 20))):
-            results, hits = self._hits(
-                data.assign(z=column),
-                "hardly varies",
-                est={"by_path": by_path},
-                L_max=1,
-                heterogeneity="z",
-                survey_design=survey,
-            )
-            assert hits == []
-            rows.append(results.heterogeneity_effects[1])
-            if by_path is not None:
-                rows.append(results.path_heterogeneity_effects[(0, 1)][1])
-        half = len(rows) // 2
-        for a, b in zip(rows[:half], rows[half:]):
-            assert a["se"] > 0.01
-            for key, factor in (("beta", scale), ("se", scale), ("t_stat", 1), ("p_value", 1)):
-                assert b[key] * factor == pytest.approx(a[key], rel=1e-6)
-
-    def test_heterogeneity_without_comparison_groups(self):
-        data = _ms_panel({"0001111": 8, "0000011": 8, "0000000": 8})
-        data["z"] = data["group"] % 2
-        left = data[(data["group"] < 16) | (data["period"] < 4)]
-        _, hits = self._hits(data, "without an observed", L_max=1, heterogeneity="z")
-        assert hits == []
-        results, hits = self._hits(left, "without an observed", L_max=1, heterogeneity="z")
-        assert len(hits) == 1 and "does not depend on the covariate" in hits[0]
-        assert results.heterogeneity_effects[1]["n_obs"] == 16
-        assert results.event_study_effects[1]["n_obs"] == 8
-
     @pytest.mark.parametrize("late, warns", [("0000001", True), ("0001111", False)])
     def test_cumulated_trend_effects(self, late, warns):
         data = _ms_panel({"0001111": 10, late: 10, "0000000": 20})
@@ -14127,3 +13982,101 @@ class TestTrendsLinearFlag:
     def test_other_values_raise(self, value):
         with pytest.raises(ValueError, match="trends_linear must be True, False or None"):
             _ms_fit(_ms_panel({"000111": 3, "000000": 3}), L_max=1, trends_linear=value)
+
+
+class TestHeterogeneityWithinCohorts:
+    """The heterogeneity coefficient rests on differences within switching
+    cohorts, among switchers that have an observed comparison group."""
+
+    @pytest.mark.parametrize("weighted", [False, True])
+    def test_covariate_constant_within_cohorts(self, weighted):
+        """Effects 4 and 2 in two cohorts with covariate 1 and 2: the
+        difference between the cohorts is not a heterogeneity estimate."""
+        from diff_diff import SurveyDesign
+
+        data = _ms_panel({"001111": 20, "000111": 20, "000011": 20, "000000": 20})
+        data["z"] = 0.1 * np.minimum(data["group"] // 20, 2)
+        data["outcome"] += 2.0 * data["treatment"] * (data["group"] < 20)
+        data["pw"] = 1.0 + 0.1 * (data["group"] % 7)
+        kwargs = {"survey_design": SurveyDesign(weights="pw")} if weighted else {}
+        for action in ("warn", "silent"):
+            est = {"by_path": 1, "rank_deficient_action": action}
+            results, messages = _ms_fit(data, L_max=1, est_kwargs=est, heterogeneity="z", **kwargs)
+            tables = [results.heterogeneity_effects, results.path_heterogeneity_effects[(0, 1)]]
+            for table in tables:
+                assert set(table) == ({1} if weighted else {1, -1})
+                for entry in table.values():
+                    assert entry["n_obs"] == 60
+                    assert np.isnan(entry["beta"])
+                    assert_nan_inference({**entry, "effect": entry["beta"]})
+            hits = [m for m in messages if "does not vary within switching cohorts" in m]
+            assert len(hits) == (action == "warn")
+        with pytest.raises(ValueError, match="does not vary within switching cohorts"):
+            _ms_fit(
+                data,
+                L_max=1,
+                est_kwargs={"rank_deficient_action": "error"},
+                heterogeneity="z",
+                **kwargs,
+            )
+
+    def test_missing_covariate_raises(self):
+        data = _ms_panel({"001111": 8, "000000": 8})
+        data["z"] = np.where(data["group"] == 3, np.nan, data["group"] % 3)
+        with pytest.raises(ValueError, match="missing or infinite for a switcher"):
+            _ms_fit(data, L_max=1, heterogeneity="z")
+
+    def test_switchers_without_controls_are_left_out(self):
+        """The never-treated groups leave after period 3, so the 0000011
+        groups have no comparison group at horizon 1 or, mirrored, at -1."""
+        data = _ms_panel({"0011111": 9, "0000011": 9, "0000000": 9})
+        data["z"] = (data["group"] * 5) % 4
+        left = data[(data["group"] < 18) | (data["period"] < 4)]
+        results, _ = _ms_fit(left, L_max=1, heterogeneity="z")
+        assert results.event_study_effects[1]["n_obs"] == 9
+        y = data.pivot(index="group", columns="period", values="outcome").to_numpy()[:9]
+        z = data.groupby("group")["z"].first().to_numpy()[:9]
+        for horizon, change in ((1, y[:, 2] - y[:, 1]), (-1, y[:, 0] - y[:, 1])):
+            entry = results.heterogeneity_effects[horizon]
+            assert entry["n_obs"] == 9
+            assert entry["beta"] == pytest.approx(np.polyfit(z, change, 1)[0], rel=1e-9)
+
+    @pytest.mark.parametrize(
+        "scale, shift", [(2e-8, 0.0), (1e8, 0.0), (1.0, 2.0**17), (1.0, 2.0**28)]
+    )
+    @pytest.mark.parametrize("design", [None, "taylor", "replicate"])
+    @pytest.mark.parametrize("by_path", [None, 1])
+    def test_units_and_cohort_levels_do_not_matter(self, scale, shift, design, by_path):
+        """Rescaling the covariate, or shifting it for one cohort, changes
+        neither the test nor the SE in the covariate's own units."""
+        from diff_diff import SurveyDesign
+
+        data = _ms_panel({"001111": 20, "000111": 20, "000000": 20})
+        data["pw"] = 1.0 + (data["group"] % 3) + 0.1 * data["period"]
+        survey = None
+        if design == "taylor":
+            survey = SurveyDesign(weights="pw", psu="group")
+        elif design == "replicate":
+            reps = [f"rep{k}" for k in range(12)]
+            for k, rep in enumerate(reps):
+                data[rep] = data["pw"] * np.where(data["group"] % 12 == k, 0.0, 12 / 11)
+            survey = SurveyDesign(weights="pw", replicate_weights=reps, replicate_method="JK1")
+        z = np.random.default_rng(2).normal(size=60)[data["group"]]
+        rows = []
+        for column in (z, scale * (z + shift * (data["group"] < 20))):
+            results, messages = _ms_fit(
+                data.assign(z=column),
+                L_max=1,
+                est_kwargs={"by_path": by_path},
+                heterogeneity="z",
+                survey_design=survey,
+            )
+            assert not any("does not vary" in m for m in messages)
+            rows.append(results.heterogeneity_effects[1])
+            if by_path is not None:
+                rows.append(results.path_heterogeneity_effects[(0, 1)][1])
+        half = len(rows) // 2
+        for a, b in zip(rows[:half], rows[half:]):
+            assert a["se"] > 0.01
+            for key, factor in (("beta", scale), ("se", scale), ("t_stat", 1), ("p_value", 1)):
+                assert b[key] * factor == pytest.approx(a[key], rel=1e-6)

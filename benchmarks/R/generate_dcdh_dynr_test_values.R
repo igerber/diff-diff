@@ -1491,6 +1491,20 @@ scenarios$path_state_set_controls <- list(
     fit_panel(panel, effects = 2, by_path = 1, trends_nonparam = "state"), 2)
 )
 
+# Switchers without a comparison group (the never-treated groups leave the
+# panel) take no part in the heterogeneity regressions, placebo lags included.
+cat("  Scenario: heterogeneity_partial_controls\n")
+panel <- multi_switch_panel(
+  c("0011111", "0001111", "0000011", "0000000"), c(8, 8, 8, 8), 14L)
+panel$z <- (panel$group * 7) %% 5
+panel <- panel[panel$group < 24 | panel$period < 5, ]
+scenarios$heterogeneity_partial_controls <- list(
+  data = export_panel(panel),
+  params = list(effects = 2, placebo = 1, predict_het = "z"),
+  results = extract_dcdh_predict_het(
+    fit_panel(panel, effects = 2, placebo = 1, predict_het = list("z", c(-1))), 2)
+)
+
 # ---------------------------------------------------------------------------
 # Write output
 # ---------------------------------------------------------------------------

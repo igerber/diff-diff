@@ -1890,3 +1890,27 @@ class TestDCDHDynRParityPathsNeedControls:
         for horizon, r in r_by_path[0]["horizons"].items():
             se = results.path_effects[path]["horizons"][int(horizon)]["se"]
             assert se == pytest.approx(r["se"], rel=self.SE_RTOL)
+
+
+class TestDCDHDynRParityHeterogeneityNeedsControls:
+    def test_switchers_without_controls(self, golden_values):
+        """The late cohorts lack a comparison group: R leaves them out of the
+        regressions, placebo lags included."""
+        scenario = golden_values["heterogeneity_partial_controls"]
+        with pytest.warns(UserWarning):  # switchers without controls
+            results = ChaisemartinDHaultfoeuille(twfe_diagnostic=False).fit(
+                pd.DataFrame(scenario["data"]),
+                outcome="outcome",
+                unit="group",
+                time="period",
+                treatment="treatment",
+                L_max=scenario["params"]["effects"],
+                heterogeneity="z",
+            )
+        r = scenario["results"]
+        for horizon, entry in {**r["predict_het"], **r["placebo_predict_het"]}.items():
+            py = results.heterogeneity_effects[int(horizon)]
+            assert py["n_obs"] == entry["n_obs"] == 16
+            assert py["beta"] == pytest.approx(entry["beta"], rel=1e-6, abs=1e-8)
+            # HC1 here, HC2 in R
+            assert py["se"] == pytest.approx(entry["se"], rel=0.03)
