@@ -89,6 +89,13 @@ Accessing the stacked dataset::
     stacked = results.stacked_data
     print(stacked[['unit', 'period', '_sub_exp', '_event_time', '_D_sa', '_Q_weight']].head())
 
+The working columns ``_sub_exp``, ``_event_time``, ``_D_sa``, ``_Q_weight`` (and
+``_b_sa`` when balancing) keep these names unless the input data already has a
+column of that name; then the working column takes the name with ``_`` appended
+(as many times as it takes to be free), and the user's column keeps its name. Its
+values are those the stack holds for every input column: the cohort column, for
+example, codes never-treated units as ``inf`` whether the input used ``0`` or ``inf``.
+
 Different weighting schemes. Each fixes the share with which a sub-experiment
 enters the aggregate (Wing et al. 2024, Table 1): the share of treated units
 (``'aggregate'``, the default), of the treated units' population

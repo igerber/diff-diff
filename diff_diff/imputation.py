@@ -33,8 +33,10 @@ from scipy import stats
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
+from diff_diff._working_names import _unused_names
 from diff_diff.aggregation import AggregationKit
 from diff_diff.imputation_aggregation import (  # noqa: F401 (compat re-exports)
+    _IMP_WORKING_COLS,
     _compute_target_weights,
     _ImputationAggregationMixin,
     _lsmr_minnorm_normal_solve,
@@ -365,6 +367,13 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
         missing = [c for c in required_cols if c not in data.columns]
         if missing:
             raise ValueError(f"Missing columns: {missing}")
+        # Checked on the caller's data, before any working column is added: an
+        # absent cluster column must not resolve to one.
+        if user_cluster is not None and user_cluster not in data.columns:
+            raise ValueError(
+                f"Cluster column '{user_cluster}' not found in data. "
+                f"Available columns: {list(data.columns)}"
+            )
 
         # (pretrends + replicate-weight survey: the analytical combination
         # is rejected post-fit by ImputationDiDResults._aggregate_compute;
@@ -398,6 +407,12 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
 
         # Create working copy
         df = data.copy()
+        # Working columns take names the data does not use: a user column may
+        # already be called "_tau_hat" etc. (readable defaults otherwise).
+        nt_col, treated_col, sc_col, rel_col, tau_col = _unused_names(
+            ["_never_treated", "_treated", "_survey_cluster", "_rel_time", "_tau_hat"], df
+        )
+        working_cols = {"never_treated": nt_col, "rel_time": rel_col, "tau_hat": tau_col}
 
         # Resolve survey design if provided
         from diff_diff.survey import (
@@ -498,11 +513,11 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
             df[first_treat] = df.groupby(unit)[first_treat].transform("first")
 
         # Identify treatment status
-        df["_never_treated"] = (df[first_treat] == 0) | (df[first_treat] == np.inf)
+        df[nt_col] = (df[first_treat] == 0) | (df[first_treat] == np.inf)
 
         # Check for always-treated units (treated in all observed periods)
         min_time = df[time].min()
-        always_treated_mask = (~df["_never_treated"]) & (df[first_treat] <= min_time)
+        always_treated_mask = (~df[nt_col]) & (df[first_treat] <= min_time)
         n_always_treated = df.loc[always_treated_mask, unit].nunique()
         if n_always_treated > 0:
             warnings.warn(
@@ -518,11 +533,11 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
         # D_it = 1 if t >= first_treat, for units that are not never-treated
         # With anticipation: D_it = 1 if t >= first_treat - anticipation
         effective_treat = df[first_treat] - self.anticipation
-        df["_treated"] = (~df["_never_treated"]) & (df[time] >= effective_treat)
+        df[treated_col] = (~df[nt_col]) & (df[time] >= effective_treat)
 
         # Identify Omega_0 (untreated) and Omega_1 (treated)
-        omega_0_mask = ~df["_treated"]
-        omega_1_mask = df["_treated"]
+        omega_0_mask = ~df[treated_col]
+        omega_1_mask = df[treated_col]
 
         # Per-fit cache of the target-invariant untreated-projection design +
         # factorization, shared across every estimand target (overall ATT, each
@@ -551,21 +566,14 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
             raise ValueError("No treated units found. Check 'first_treat' column.")
 
         # Unit info
-        unit_info = (
-            df.groupby(unit).agg({first_treat: "first", "_never_treated": "first"}).reset_index()
-        )
-        n_treated_units = int((~unit_info["_never_treated"]).sum())
+        unit_info = df.groupby(unit).agg({first_treat: "first", nt_col: "first"}).reset_index()
+        n_treated_units = int((~unit_info[nt_col]).sum())
         # Control units = units with at least one untreated observation
         units_in_omega_0 = df.loc[omega_0_mask, unit].unique()
         n_control_units = len(units_in_omega_0)
 
         # Cluster variable
         cluster_var = user_cluster if user_cluster is not None else unit
-        if user_cluster is not None and user_cluster not in df.columns:
-            raise ValueError(
-                f"Cluster column '{user_cluster}' not found in data. "
-                f"Available columns: {list(df.columns)}"
-            )
 
         # Resolve effective cluster and inject cluster-as-PSU for survey variance
         if resolved_survey is not None:
@@ -580,8 +588,8 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
             # Theorem 3 variance (PSU overrides unit-level clustering)
             if resolved_survey.psu is not None:
                 # Create a temporary column with PSU IDs for cluster_var
-                df["_survey_cluster"] = resolved_survey.psu
-                cluster_var = "_survey_cluster"
+                df[sc_col] = resolved_survey.psu
+                cluster_var = sc_col
             # Recompute metadata after PSU injection
             if resolved_survey.psu is not None and survey_metadata is not None:
                 from diff_diff.survey import compute_survey_metadata
@@ -596,8 +604,8 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
                 survey_metadata = compute_survey_metadata(resolved_survey, raw_w)
 
         # Compute relative time
-        df["_rel_time"] = np.where(
-            ~df["_never_treated"],
+        df[rel_col] = np.where(
+            ~df[nt_col],
             df[time] - df[first_treat],
             np.nan,
         )
@@ -679,8 +687,8 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
         )
 
         # Store tau_hat in dataframe
-        df["_tau_hat"] = np.nan
-        df.loc[omega_1_mask, "_tau_hat"] = tau_hat
+        df[tau_col] = np.nan
+        df.loc[omega_1_mask, tau_col] = tau_hat
 
         # ---- Step 3: Aggregate ----
         # Always compute overall ATT (simple aggregation)
@@ -736,6 +744,7 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
                     survey_weights=survey_weights,
                     resolved_survey=(resolved_survey if not _uses_replicate_imp else None),
                     proj_cache=proj_cache,
+                    working_cols=working_cols,
                 )
 
         # Survey degrees of freedom for t-distribution inference
@@ -793,6 +802,7 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
                     survey_df=_survey_df,
                     resolved_survey=(resolved_survey if not _uses_replicate_imp else None),
                     proj_cache=proj_cache,
+                    working_cols=working_cols,
                 )
                 group_effects = self._aggregate_group(
                     df=df,
@@ -814,6 +824,7 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
                     survey_df=_survey_df,
                     resolved_survey=(resolved_survey if not _uses_replicate_imp else None),
                     proj_cache=proj_cache,
+                    working_cols=working_cols,
                 )
             except Exception as e:  # noqa: BLE001 - fail-soft by design
                 _surface_failure = e
@@ -842,6 +853,7 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
                 group_effects=group_effects,
                 balance_e=None,
                 survey_df_seed=_survey_df,
+                working_cols=working_cols,
             )
             overall_se = float(np.sqrt(max(_vcov_rep_imp[0, 0], 0.0)))
             if survey_metadata is not None:
@@ -850,11 +862,13 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
                 overall_att, overall_se, alpha=self.alpha, df=_survey_df
             )
 
-        # Build treatment effects dataframe
-        treated_df = df.loc[omega_1_mask, [unit, time, "_tau_hat", "_rel_time"]].copy()
-        treated_df = treated_df.rename(columns={"_tau_hat": "tau_hat", "_rel_time": "rel_time"})
+        # Build treatment effects dataframe. Its columns tau_hat / rel_time /
+        # weight take free names beside the user's unit and time columns.
+        te_tau, te_rel, te_w = _unused_names(["tau_hat", "rel_time", "weight"], [unit, time])
+        treated_df = df.loc[omega_1_mask, [unit, time, tau_col, rel_col]].copy()
+        treated_df = treated_df.rename(columns={tau_col: te_tau, rel_col: te_rel})
         # Weights consistent with actual ATT: zero for NaN tau_hat
-        tau_finite = treated_df["tau_hat"].notna()
+        tau_finite = treated_df[te_tau].notna()
         n_valid_te = int(tau_finite.sum())
         if n_valid_te > 0:
             if survey_weights is not None:
@@ -862,11 +876,11 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
                 treated_sw = survey_weights[omega_1_mask.values]
                 sw_finite = np.where(tau_finite, treated_sw, 0.0)
                 sw_sum = sw_finite.sum()
-                treated_df["weight"] = sw_finite / sw_sum if sw_sum > 0 else 0.0
+                treated_df[te_w] = sw_finite / sw_sum if sw_sum > 0 else 0.0
             else:
-                treated_df["weight"] = np.where(tau_finite, 1.0 / n_valid_te, 0.0)
+                treated_df[te_w] = np.where(tau_finite, 1.0 / n_valid_te, 0.0)
         else:
-            treated_df["weight"] = 0.0
+            treated_df[te_w] = 0.0
 
         # Store fit data for pretrend_test
         self._fit_data = {
@@ -887,6 +901,7 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
             "survey_design": survey_design,
             "resolved_survey": resolved_survey,
             "survey_weights": survey_weights,
+            "working_cols": working_cols,
         }
 
         # Bootstrap stage: psi precompute + multiplier bootstrap. The
@@ -935,6 +950,7 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
                     survey_weights_0=_sw_0,
                     survey_weights_1=_sw_1,
                     proj_cache=proj_cache,
+                    working_cols=working_cols,
                 )
 
             _surfaces_present = event_study_effects is not None or group_effects is not None
@@ -1192,8 +1208,11 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
         df_0 = df.loc[omega_0_mask].copy()
 
         # Compute relative time for untreated obs
+        # Older pickled fits predate stored names: they used the defaults.
+        working_cols = fd.get("working_cols")
+        nt_col = (working_cols or _IMP_WORKING_COLS)["never_treated"]
         rel_time_0 = np.where(
-            ~df_0["_never_treated"],
+            ~df_0[nt_col],
             df_0[time] - df_0[first_treat],
             np.nan,
         )
@@ -1256,6 +1275,7 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
             n_obs_full=_n_full_pt,
             omega_0_indices=_o0_idx_pt,
             survey_df=(resolved_survey.df_survey if resolved_survey is not None else None),
+            working_cols=working_cols,
         )
 
         n_leads_actual = len(pre_rel_times)
@@ -1438,6 +1458,8 @@ def _build_imputation_aggregation_kit(
         "kept_cov_mask": fit_data["kept_cov_mask"],
         "resolved_survey": fit_data["resolved_survey"],
         "survey_weights": fit_data["survey_weights"],
+        # The working-column names fit used (free names the data does not use).
+        "working_cols": fit_data.get("working_cols"),
         # Value snapshots (isolation from public-field / estimator mutation)
         "treatment_groups": list(treatment_groups),
         "overall_att": float(overall_att),
@@ -1449,7 +1471,13 @@ def _build_imputation_aggregation_kit(
         # route fails closed with the refit message).
         "total_support": float(
             np.isfinite(
-                np.asarray(fit_data["df"].loc[fit_data["omega_1_mask"], "_tau_hat"], dtype=float)
+                np.asarray(
+                    fit_data["df"].loc[
+                        fit_data["omega_1_mask"],
+                        (fit_data.get("working_cols") or _IMP_WORKING_COLS)["tau_hat"],
+                    ],
+                    dtype=float,
+                )
             ).sum()
         ),
         "uses_replicate": bool(uses_replicate),

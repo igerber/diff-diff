@@ -31,7 +31,7 @@ from diff_diff.results_base import (
     _require_fit_alpha,
     build_event_study_surface,
 )
-from diff_diff.two_stage_aggregation import _TwoStageAggregationMixin
+from diff_diff.two_stage_aggregation import _TS_WORKING_COLS, _TwoStageAggregationMixin
 
 
 class _TwoStageKitAggregator(_TwoStageAggregationMixin):
@@ -130,8 +130,11 @@ class TwoStageDiDResults(BaseResults, AggregationMixin):
     ----------
     treatment_effects : pd.DataFrame
         Per-observation treatment effects with columns: unit, time,
-        tau_hat, weight. tau_hat is the residualized outcome y_tilde
-        for treated observations; weight is 1/n_treated.
+        tau_hat, rel_time, weight. tau_hat is the residualized outcome y_tilde
+        for treated observations; weight is 1/n_treated. If the unit or time
+        column is itself named ``tau_hat``, ``rel_time`` or ``weight``, the
+        added column takes that name followed by ``_`` (as many as it takes
+        to be free), so no user column is replaced.
     att : float
         Overall average treatment effect on the treated.
     se : float
@@ -335,6 +338,8 @@ class TwoStageDiDResults(BaseResults, AggregationMixin):
             resolved_survey=(None if bk["uses_replicate"] else bk["resolved_survey"]),
             score_pad_mask=bk["score_pad_mask"],
             cluster_ids_full=bk["cluster_ids_full"],
+            # Older pickled kits predate stored names: they used the defaults.
+            working_cols=bk.get("working_cols"),
         )
         if level == "group":
             effects = agg._stage2_group(**common)
@@ -361,6 +366,7 @@ class TwoStageDiDResults(BaseResults, AggregationMixin):
                     event_study_effects=None,
                     group_effects=effects,
                     survey_df_seed=bk["survey_df_stage2"],
+                    working_cols=bk.get("working_cols"),
                 )
             return self._group_effects_to_aggregation(effects, kit, group_df=replay_df_g)
         # level == "event_study" (the mixin validated the vocabulary)
@@ -389,6 +395,7 @@ class TwoStageDiDResults(BaseResults, AggregationMixin):
                 event_study_effects=es,
                 group_effects=None,
                 survey_df_seed=bk["survey_df_stage2"],
+                working_cols=bk.get("working_cols"),
             )
         # Carrier + shared builder, reproducing fit's M-092 mode gates
         # exactly (two_stage.py): analytical -> recomputed V + index + the
@@ -495,7 +502,8 @@ class TwoStageDiDResults(BaseResults, AggregationMixin):
                 "(without survey_design) supports totals."
             )
         d_mask = np.asarray(bk["omega_1_mask"], dtype=bool)
-        y_tilde = np.asarray(bk["df"]["_y_tilde"], dtype=float)
+        y_tilde_col = (bk.get("working_cols") or _TS_WORKING_COLS)["y_tilde"]
+        y_tilde = np.asarray(bk["df"][y_tilde_col], dtype=float)
         support = float(np.sum(d_mask & np.isfinite(y_tilde)))
         mass = support if support > 0 else float(np.nan)
         return build_total_relay_row(

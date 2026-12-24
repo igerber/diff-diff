@@ -19,6 +19,7 @@ import pandas as pd
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
+from diff_diff._working_names import _unused_name, _unused_names, _unused_suffix
 from diff_diff.results import _format_survey_block
 from diff_diff.results_base import Diagnostic
 from diff_diff.utils import pre_demean_norms, snap_absorbed_regressors
@@ -614,15 +615,15 @@ class BaconDecomposition(BaseEstimator):
         # supported (the entry check refuses a `0` code when `time` has labels
         # below `0`, so never-treated units are `np.inf` on such a panel).
         # Remapping writes to an internal column; the user's `first_treat`
-        # column is preserved unchanged (df = data.copy() above).
-        df["__bacon_first_treat_internal__"] = df[first_treat]
+        # column is preserved unchanged (df = data.copy() above). The internal
+        # columns take names the data does not use.
+        ft_internal, _TREAT_COL = _unused_names(
+            ("__bacon_first_treat_internal__", "__bacon_treated_internal__"), df
+        )
+        df[ft_internal] = df[first_treat]
         min_period = df[time].min()
-        is_U_sentinel = (df["__bacon_first_treat_internal__"] == 0) | (
-            df["__bacon_first_treat_internal__"] == np.inf
-        )
-        always_treated_mask = (~is_U_sentinel) & (
-            df["__bacon_first_treat_internal__"] <= min_period
-        )
+        is_U_sentinel = (df[ft_internal] == 0) | (df[ft_internal] == np.inf)
+        always_treated_mask = (~is_U_sentinel) & (df[ft_internal] <= min_period)
         n_always_treated_remapped = int(df.loc[always_treated_mask, unit].nunique())
         if n_always_treated_remapped > 0:
             warnings.warn(
@@ -637,11 +638,11 @@ class BaconDecomposition(BaseEstimator):
                 UserWarning,
                 stacklevel=2,
             )
-            df.loc[always_treated_mask, "__bacon_first_treat_internal__"] = 0
+            df.loc[always_treated_mask, ft_internal] = 0
         # Rebind the local first_treat name to the internal column so all
         # downstream df[first_treat] reads (and helper-function passthroughs)
         # see the remapped data without per-site rewrites.
-        first_treat = "__bacon_first_treat_internal__"
+        first_treat = ft_internal
 
         # Check for balanced panel
         periods_per_unit = df.groupby(unit)[time].count()
@@ -694,8 +695,7 @@ class BaconDecomposition(BaseEstimator):
         )
 
         # Create treatment indicator (D_it = 1 if treated at time t)
-        # Use unique internal name to avoid conflicts with user data
-        _TREAT_COL = "__bacon_treated_internal__"
+        # Under the internal name picked above (never a column of the data)
         df[_TREAT_COL] = (~never_treated_mask) & (df[time] >= df[first_treat])
 
         # First, compute TWFE estimate for reference
@@ -843,12 +843,13 @@ class BaconDecomposition(BaseEstimator):
         """Compute TWFE estimate using within-transformation."""
         # Apply two-way within transformation (weighted if survey weights provided)
         _pre_norms = pre_demean_norms(df, [treat_col], weights=weights)
+        dm_sfx = _unused_suffix("_within", [outcome, treat_col], df)
         df_dm = _within_transform_util(
             df,
             [outcome, treat_col],
             unit,
             time,
-            suffix="_within",
+            suffix=dm_sfx,
             weights=weights,
         )
         # Snap an FE-spanned treatment to exact zero: the d_var == 0 guard
@@ -860,14 +861,14 @@ class BaconDecomposition(BaseEstimator):
             _pre_norms,
             absorbed_desc=f"unit '{unit}' and time '{time}' fixed effects",
             group_vars=[unit, time],
-            suffix="_within",
+            suffix=dm_sfx,
             display_names={treat_col: "treatment"},
             weights=weights,
         )
 
         # Extract within-transformed values
-        y_within = df_dm[f"{outcome}_within"].values
-        d_within = df_dm[f"{treat_col}_within"].values
+        y_within = df_dm[f"{outcome}{dm_sfx}"].values
+        d_within = df_dm[f"{treat_col}{dm_sfx}"].values
 
         # OLS on demeaned data: beta = sum(w * d * y) / sum(w * d^2)
         w = weights if weights is not None else np.ones(len(y_within))
@@ -934,10 +935,11 @@ class BaconDecomposition(BaseEstimator):
 
         # Per-unit first observation (treatment timing is unit-invariant)
         df_copy = df.copy()
-        df_copy["_sw"] = weights if weights is not None else np.ones(len(df))
-        unit_first = df_copy.groupby(unit).agg({first_treat: "first", "_sw": "first"})
+        sw_col = _unused_name("_sw", df_copy)
+        df_copy[sw_col] = weights if weights is not None else np.ones(len(df))
+        unit_first = df_copy.groupby(unit).agg({first_treat: "first", sw_col: "first"})
         ft_per_unit = unit_first[first_treat]
-        sw_per_unit = unit_first["_sw"]
+        sw_per_unit = unit_first[sw_col]
 
         # Total weighted unit mass (denominator for n_k, n_U)
         if weights is None:
@@ -958,7 +960,7 @@ class BaconDecomposition(BaseEstimator):
             return
 
         # U bucket sample share (never-treated + always-treated post-remap;
-        # remap to 0/inf already happened in fit() via __bacon_first_treat_internal__).
+        # remap to 0/inf already happened in fit() in its internal cohort column).
         is_U = (ft_per_unit == 0) | (ft_per_unit == np.inf)
         n_U = _mass(is_U) / unit_mass_total
 

@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 import numpy as np
 import pandas as pd
 
+from diff_diff._working_names import _require_columns, _unused_name, _unused_names
 from diff_diff.estimators import DifferenceInDifferences
 from diff_diff.results import _get_significance_stars
 from diff_diff.results_base import Diagnostic, _coverage_pct
@@ -192,6 +193,16 @@ class PlaceboTestResults(Diagnostic):
 
 
 _PLACEBO_POST_COL = "_placebo_post"
+
+
+def _require_placebo_columns(
+    data: pd.DataFrame, estimator_kwargs: Dict[str, Any], **roles: Any
+) -> None:
+    """Check the declared columns (and a ``cluster`` passed on to the estimator) on the
+    caller's data, before a placebo test adds its working columns: an absent column must
+    never resolve to one of them."""
+    cluster = estimator_kwargs.get("cluster")
+    _require_columns(data, {**roles, "cluster": cluster if isinstance(cluster, str) else None})
 
 
 def _resolve_placebo_post(
@@ -372,6 +383,9 @@ def run_placebo_test(
     elif test_type == "permutation":
         if unit is None:
             raise ValueError("unit is required for permutation test")
+        _require_placebo_columns(
+            data, estimator_kwargs, outcome=outcome, treatment=treatment, unit=unit
+        )
         post_dummy = _resolve_placebo_post(data, time, post_periods)
         data = data.copy()
         data[_PLACEBO_POST_COL] = post_dummy
@@ -390,6 +404,9 @@ def run_placebo_test(
     elif test_type == "leave_one_out":
         if unit is None:
             raise ValueError("unit is required for leave_one_out test")
+        _require_placebo_columns(
+            data, estimator_kwargs, outcome=outcome, treatment=treatment, unit=unit
+        )
         post_dummy = _resolve_placebo_post(data, time, post_periods)
         data = data.copy()
         data[_PLACEBO_POST_COL] = post_dummy
@@ -448,6 +465,9 @@ def placebo_timing_test(
     PlaceboTestResults
         Results of the fake timing placebo test.
     """
+    _require_placebo_columns(
+        data, estimator_kwargs, outcome=outcome, treatment=treatment, time=time
+    )
     all_periods = sorted(data[time].unique())
 
     # Infer post periods if not provided
@@ -468,17 +488,19 @@ def placebo_timing_test(
     pre_data = data[data[time].isin(pre_periods)].copy()
 
     # Create fake post indicator
-    pre_data["_fake_post"] = (pre_data[time] >= fake_treatment_period).astype(int)
+    fake_post = _unused_name("_fake_post", pre_data)
+    pre_data[fake_post] = (pre_data[time] >= fake_treatment_period).astype(int)
 
     # Fit DiD on pre-treatment data with fake post
     did = DifferenceInDifferences(**estimator_kwargs)
-    results = did.fit(pre_data, outcome=outcome, treatment=treatment, post="_fake_post")
+    results = did.fit(pre_data, outcome=outcome, treatment=treatment, post=fake_post)
 
     # Also fit on full data for comparison
     data_with_post = data.copy()
-    data_with_post["_post"] = data_with_post[time].isin(post_periods).astype(int)
+    post_col = _unused_name("_post", data_with_post)
+    data_with_post[post_col] = data_with_post[time].isin(post_periods).astype(int)
     did_full = DifferenceInDifferences(**estimator_kwargs)
-    results_full = did_full.fit(data_with_post, outcome=outcome, treatment=treatment, post="_post")
+    results_full = did_full.fit(data_with_post, outcome=outcome, treatment=treatment, post=post_col)
 
     return PlaceboTestResults(
         test_type="fake_timing",
@@ -550,6 +572,9 @@ def placebo_group_test(
     """
     if fake_treated_units is None or len(fake_treated_units) == 0:
         raise ValueError("fake_treated_units must be a non-empty list")
+    _require_placebo_columns(
+        data, estimator_kwargs, outcome=outcome, time=time, unit=unit, treatment=treatment
+    )
 
     fake_data = data.copy()
 
@@ -587,29 +612,30 @@ def placebo_group_test(
         post_periods = all_periods[mid:]
 
     # Create fake treatment indicator
-    fake_data["_fake_treated"] = fake_data[unit].isin(fake_treated_units).astype(int)
-    fake_data["_post"] = fake_data[time].isin(post_periods).astype(int)
+    fake_treated, post_col = _unused_names(["_fake_treated", "_post"], fake_data)
+    fake_data[fake_treated] = fake_data[unit].isin(fake_treated_units).astype(int)
+    fake_data[post_col] = fake_data[time].isin(post_periods).astype(int)
 
     # Guard degenerate designs (e.g., all fake_treated_units were dropped as
     # real-treated, or no controls remain) before they surface as a cryptic
     # LinAlgError inside the estimator.
-    if fake_data["_fake_treated"].sum() == 0:
+    if fake_data[fake_treated].sum() == 0:
         raise ValueError(
             "No fake-treated observations remain (all fake_treated_units were "
             "dropped as real-treated, or are absent from the data). Pass "
             "never-treated units as fake_treated_units."
         )
-    if (fake_data["_fake_treated"] == 0).sum() == 0:
+    if (fake_data[fake_treated] == 0).sum() == 0:
         raise ValueError("No control (non-fake-treated) units remain for the placebo comparison.")
 
     # Fit DiD
     did = DifferenceInDifferences(**estimator_kwargs)
-    results = did.fit(fake_data, outcome=outcome, treatment="_fake_treated", post="_post")
+    results = did.fit(fake_data, outcome=outcome, treatment=fake_treated, post=post_col)
 
     # Record the fake-treated units actually used (after any never-treated
     # filtering), not just the originally requested list, to avoid metadata drift.
     # Preserve the caller's order (sorting could raise TypeError on mixed-type IDs).
-    retained = set(fake_data.loc[fake_data["_fake_treated"] == 1, unit].unique())
+    retained = set(fake_data.loc[fake_data[fake_treated] == 1, unit].unique())
     used_fake_treated = [u for u in fake_treated_units if u in retained]
 
     return PlaceboTestResults(
@@ -689,6 +715,9 @@ def permutation_test(
     reserved for that full enumeration; the sampled value approximates it.
     """
     rng = np.random.default_rng(seed)
+    _require_placebo_columns(
+        data, estimator_kwargs, outcome=outcome, treatment=treatment, post=post, unit=unit
+    )
 
     # First, fit original model
     did = DifferenceInDifferences(**estimator_kwargs)
@@ -703,6 +732,7 @@ def permutation_test(
 
     # Permutation loop
     permuted_effects = np.zeros(n_permutations)
+    perm_col = _unused_name("_perm_treatment", data)
 
     for i in range(n_permutations):
         # Randomly assign treatment to units
@@ -710,14 +740,12 @@ def permutation_test(
 
         # Create permuted data
         perm_data = data.copy()
-        perm_data["_perm_treatment"] = perm_data[unit].isin(perm_treated_units).astype(int)
+        perm_data[perm_col] = perm_data[unit].isin(perm_treated_units).astype(int)
 
         # Fit DiD
         try:
             perm_did = DifferenceInDifferences(**estimator_kwargs)
-            perm_results = perm_did.fit(
-                perm_data, outcome=outcome, treatment="_perm_treatment", post=time
-            )
+            perm_results = perm_did.fit(perm_data, outcome=outcome, treatment=perm_col, post=time)
             permuted_effects[i] = perm_results.att
         except (ValueError, KeyError, np.linalg.LinAlgError):
             # Handle edge cases where fitting fails
@@ -818,6 +846,10 @@ def leave_one_out_test(
     PlaceboTestResults
         Results with leave_one_out_effects dict mapping unit -> ATT estimate.
     """
+    _require_placebo_columns(
+        data, estimator_kwargs, outcome=outcome, treatment=treatment, post=post, unit=unit
+    )
+
     # Fit original model
     did = DifferenceInDifferences(**estimator_kwargs)
     time = post  # body-local name; the public parameter is post
@@ -934,7 +966,9 @@ def run_all_placebo_tests(
         permutation and leave-one-out tests derive their 0/1 post dummy as
         ``data[time].isin(post_periods)``. A malformed ``post_periods`` (or
         ``time`` column) raises ``ValueError`` before any test runs - it is
-        never recorded as an error dict.
+        never recorded as an error dict. So does a declared column (``outcome``,
+        ``treatment``, ``unit``, or a ``cluster`` in ``estimator_kwargs``) the
+        data does not hold.
     n_permutations : int, default=500
         Permutations for permutation test.
     alpha : float, default=0.05
@@ -951,6 +985,9 @@ def run_all_placebo_tests(
         Keys: "fake_timing_{period}", "permutation", "leave_one_out"
     """
     post_dummy = _resolve_placebo_post(data, time, post_periods)
+    _require_placebo_columns(
+        data, estimator_kwargs, outcome=outcome, treatment=treatment, unit=unit
+    )
     dummy_data = data.copy()
     dummy_data[_PLACEBO_POST_COL] = post_dummy
 

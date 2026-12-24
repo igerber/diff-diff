@@ -48,6 +48,7 @@ import pandas as pd
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
+from diff_diff._working_names import _unused_name, _unused_names
 from diff_diff.chaisemartin_dhaultfoeuille_bootstrap import (
     _DELTA_CANCEL_WARNING,
     ChaisemartinDHaultfoeuilleBootstrapMixin,
@@ -81,6 +82,10 @@ class TWFEWeightsResult:
     information that the dCDH estimator stores on its results object when
     ``twfe_diagnostic=True``, but available as a standalone function for
     users who only want the diagnostic without fitting the full estimator.
+
+    ``weights`` holds the group and time columns plus a ``weight`` column;
+    when the group or time column is itself named ``weight``, the weight
+    column takes the first free name formed by appending ``_``.
     """
 
     __slots__ = ("weights", "fraction_negative", "sigma_fe", "beta_fe")
@@ -110,6 +115,20 @@ class TWFEWeightsResult:
 # =============================================================================
 
 
+_CELL_NAME_BASES = ("y_gt", "d_gt", "n_gt", "w_gt", "d_min", "d_max", "_wy_sum")
+
+
+def _cell_names(taken: Any) -> Dict[str, str]:
+    """Column names of the aggregated ``(g, t)`` cell frame, keyed by readable name.
+
+    Each name (``y_gt``, ``d_gt``, ``n_gt``, ``w_gt``, plus the transient
+    ``d_min`` / ``d_max`` / ``_wy_sum``) is the readable one unless ``taken``
+    (the group and time columns, and every column later merged into the cell
+    frame such as covariates) already uses it; then it takes a free name.
+    """
+    return dict(zip(_CELL_NAME_BASES, _unused_names(_CELL_NAME_BASES, taken)))
+
+
 def _validate_and_aggregate_to_cells(
     data: pd.DataFrame,
     outcome: str,
@@ -117,6 +136,7 @@ def _validate_and_aggregate_to_cells(
     time: str,
     treatment: str,
     weights: Optional[np.ndarray] = None,
+    cell_names: Optional[Dict[str, str]] = None,
 ) -> pd.DataFrame:
     """
     Validate input data and aggregate to ``(g, t)`` cells per the dCDH contract.
@@ -157,7 +177,10 @@ def _validate_and_aggregate_to_cells(
 
     Returns the aggregated cell DataFrame with columns
     ``[group, time, y_gt, d_gt, n_gt]`` (plus ``w_gt`` when weighted),
-    sorted by ``[group, time]`` with a fresh index.
+    sorted by ``[group, time]`` with a fresh index. The cell columns take
+    the names in ``cell_names`` (see :func:`_cell_names`; default: names
+    free against ``group`` and ``time``), so a user column named like one
+    of them never collides.
 
     Raises
     ------
@@ -193,6 +216,7 @@ def _validate_and_aggregate_to_cells(
         )
 
     df = data.copy()
+    cn = cell_names if cell_names is not None else _cell_names([group, time])
 
     # 1a. SurveyDesign.subpopulation() contract: zero-weight rows are
     # out-of-sample. Pre-filter them *before* any NaN/coercion validation
@@ -263,43 +287,50 @@ def _validate_and_aggregate_to_cells(
         # Treatment is constant within cells (checked below), so the cell
         # minimum is the exact value; a mean can differ in the last bits
         # and make an unchanged dose look like a switch.
-        df["_w_"] = weights
-        df["_wy_"] = weights * df[outcome].values
+        w_col, wy_col = _unused_names(["_w_", "_wy_"], df)
+        df[w_col] = weights
+        df[wy_col] = weights * df[outcome].values
         g_obj = df.groupby([group, time], as_index=False)
         cell = g_obj.agg(
-            _wy_sum=("_wy_", "sum"),
-            w_gt=("_w_", "sum"),
-            d_gt=(treatment, "min"),
-            d_min=(treatment, "min"),
-            d_max=(treatment, "max"),
-            n_gt=(treatment, "count"),
+            **{
+                cn["_wy_sum"]: (wy_col, "sum"),
+                cn["w_gt"]: (w_col, "sum"),
+                cn["d_gt"]: (treatment, "min"),
+                cn["d_min"]: (treatment, "min"),
+                cn["d_max"]: (treatment, "max"),
+                cn["n_gt"]: (treatment, "count"),
+            }
         )
-        cell["y_gt"] = cell["_wy_sum"] / cell["w_gt"]
-        cell = cell.drop(columns=["_wy_sum"])
+        cell[cn["y_gt"]] = cell[cn["_wy_sum"]] / cell[cn["w_gt"]]
+        cell = cell.drop(columns=[cn["_wy_sum"]])
         # Zero-weight cells: drop entirely so downstream validators
         # (ragged-panel, baseline requirement) don't see them.
-        zero_w_mask = cell["w_gt"] <= 0
+        zero_w_mask = cell[cn["w_gt"]] <= 0
         if zero_w_mask.any():
             cell = cell[~zero_w_mask].reset_index(drop=True)
-        df.drop(columns=["_w_", "_wy_"], inplace=True)
+        df.drop(columns=[w_col, wy_col], inplace=True)
     else:
         cell = df.groupby([group, time], as_index=False).agg(
-            y_gt=(outcome, "mean"),
-            d_gt=(treatment, "min"),
-            d_min=(treatment, "min"),
-            d_max=(treatment, "max"),
-            n_gt=(treatment, "count"),
+            **{
+                cn["y_gt"]: (outcome, "mean"),
+                cn["d_gt"]: (treatment, "min"),
+                cn["d_min"]: (treatment, "min"),
+                cn["d_max"]: (treatment, "max"),
+                cn["n_gt"]: (treatment, "count"),
+            }
         )
 
     # 6. Within-cell-varying treatment rejection.
     # All observations in a cell must have the same treatment value
     # (for both binary and non-binary treatment). Detect by checking
     # that cell min equals cell max.
-    cell["d_gt"] = cell["d_gt"].astype(float)
-    non_constant_mask = cell["d_min"] != cell["d_max"]
+    cell[cn["d_gt"]] = cell[cn["d_gt"]].astype(float)
+    non_constant_mask = cell[cn["d_min"]] != cell[cn["d_max"]]
     if non_constant_mask.any():
         n_non_constant = int(non_constant_mask.sum())
-        example_cells = cell.loc[non_constant_mask, [group, time, "d_gt", "d_min", "d_max"]].head(5)
+        example_cells = cell.loc[
+            non_constant_mask, [group, time, cn["d_gt"], cn["d_min"], cn["d_max"]]
+        ].head(5)
         raise ValueError(
             f"Within-cell-varying treatment detected in {n_non_constant} "
             f"(group, time) cell(s). dCDH requires treatment to be "
@@ -312,7 +343,7 @@ def _validate_and_aggregate_to_cells(
         )
     # Drop the min/max columns; keep d_gt as float (no int cast - supports
     # ordinal and continuous treatment). w_gt retained when weighted.
-    drop_cols = ["d_min", "d_max"]
+    drop_cols = [cn["d_min"], cn["d_max"]]
     cell = cell.drop(columns=drop_cols)
 
     # Sort to ensure deterministic order in downstream operations
@@ -1244,7 +1275,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             # resolved design preserves the full-design df_survey
             # contract (n_psu / n_strata reflect the full sample, not
             # the positive-weight subset).
-            psu_col_name = "__dcdh_eff_psu__"
+            psu_col_name = _unused_name("__dcdh_eff_psu__", data)
             synth_data = data.copy()
             synth_psu = synth_data[group].copy()
             try:
@@ -1352,6 +1383,9 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         # REGISTRY.md and returns a sorted cell DataFrame with columns
         # [group, time, y_gt, d_gt, n_gt].
         # ------------------------------------------------------------------
+        # Cell columns take names free against the group/time keys AND the
+        # covariates merged into the cell frame below (Step 4b).
+        cn = _cell_names([group, time, *(controls or [])])
         cell = _validate_and_aggregate_to_cells(
             data=data,
             outcome=outcome,
@@ -1359,6 +1393,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             time=time,
             treatment=treatment,
             weights=survey_weights,
+            cell_names=cn,
         )
 
         # Retain observation-level survey info for IF expansion (Step 3
@@ -1451,16 +1486,18 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             x_agg_input[controls] = data_controls[controls].values
             if survey_weights_eff is not None:
                 # Survey-weighted covariate cell means: sum(w*x)/sum(w)
-                x_agg_input["_w_"] = survey_weights_eff
-                for c in controls:
-                    x_agg_input[f"_wx_{c}"] = survey_weights_eff * x_agg_input[c].values
-                wx_cols = [f"_wx_{c}" for c in controls]
-                g_agg = x_agg_input.groupby([group, time], as_index=False).agg(
-                    {**{wc: "sum" for wc in wx_cols}, "_w_": "sum"}
+                xw_col, *wx_cols = _unused_names(
+                    ["_w_"] + [f"_wx_{c}" for c in controls], [group, time, *controls]
                 )
-                for c in controls:
-                    w_safe = g_agg["_w_"].replace(0, 1)
-                    g_agg[c] = g_agg[f"_wx_{c}"] / w_safe
+                x_agg_input[xw_col] = survey_weights_eff
+                for c, wc in zip(controls, wx_cols):
+                    x_agg_input[wc] = survey_weights_eff * x_agg_input[c].values
+                g_agg = x_agg_input.groupby([group, time], as_index=False).agg(
+                    {**{wc: "sum" for wc in wx_cols}, xw_col: "sum"}
+                )
+                for c, wc in zip(controls, wx_cols):
+                    w_safe = g_agg[xw_col].replace(0, 1)
+                    g_agg[c] = g_agg[wc] / w_safe
                 x_cell_agg = g_agg[[group, time] + controls]
             else:
                 x_cell_agg = x_agg_input.groupby([group, time], as_index=False)[controls].mean()
@@ -1478,7 +1515,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         twfe_diagnostic_payload = None
         # TWFE diagnostic assumes binary treatment (d_arr == 1 for
         # treated mask). Skip for non-binary data with a warning.
-        is_binary_pre = set(cell["d_gt"].unique()).issubset({0.0, 1.0, 0, 1})
+        is_binary_pre = set(cell[cn["d_gt"]].unique()).issubset({0.0, 1.0, 0, 1})
         if self.twfe_diagnostic and not is_binary_pre:
             warnings.warn(
                 "TWFE diagnostic (twfe_diagnostic=True) is not supported for "
@@ -1494,6 +1531,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                     group_col=group,
                     time_col=time,
                     rank_deficient_action=self.rank_deficient_action,
+                    cell_names=cn,
                 )
             except Exception as exc:  # noqa: BLE001
                 # Honor rank_deficient_action="error": if the user
@@ -1606,10 +1644,10 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         n_groups_dropped_crossers = 0
         if self.drop_larger_lower:
             cell, n_groups_dropped_crossers = _drop_crossing_cells(
-                cell=cell, group_col=group, d_col="d_gt"
+                cell=cell, group_col=group, d_col=cn["d_gt"]
             )
         else:
-            crossing_kept = cell.loc[_crossed_baseline_mask(cell, group, "d_gt"), group]
+            crossing_kept = cell.loc[_crossed_baseline_mask(cell, group, cn["d_gt"]), group]
             if len(crossing_kept) > 0:
                 crossing_ids = crossing_kept.unique().tolist()
                 warnings.warn(
@@ -1635,7 +1673,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         # Determine the post-filter group set, period set, and per-group state
         all_groups = sorted(cell[group].unique().tolist())
         all_periods = sorted(cell[time].unique().tolist())
-        n_obs_post = int(cell["n_gt"].sum())
+        n_obs_post = int(cell[cn["n_gt"]].sum())
 
         # ------------------------------------------------------------------
         # L_max validation (Phase 2): must be a positive integer not
@@ -1662,14 +1700,14 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             )
 
         # Pivot to (group x time) matrices for vectorized computations
-        d_pivot = cell.pivot(index=group, columns=time, values="d_gt").reindex(
+        d_pivot = cell.pivot(index=group, columns=time, values=cn["d_gt"]).reindex(
             index=all_groups, columns=all_periods
         )
-        y_pivot = cell.pivot(index=group, columns=time, values="y_gt").reindex(
+        y_pivot = cell.pivot(index=group, columns=time, values=cn["y_gt"]).reindex(
             index=all_groups, columns=all_periods
         )
         n_pivot = (
-            cell.pivot(index=group, columns=time, values="n_gt")
+            cell.pivot(index=group, columns=time, values=cn["n_gt"])
             .reindex(index=all_groups, columns=all_periods)
             .fillna(0)
             .astype(int)
@@ -1762,7 +1800,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 if L_max is not None:
                     _check_l_max_fits_panel(L_max, all_periods)
                 cell = cell[cell[group].isin(all_groups)].reset_index(drop=True)
-                n_obs_post = int(cell["n_gt"].sum())
+                n_obs_post = int(cell[cn["n_gt"]].sum())
                 y_pivot = y_pivot.loc[all_groups, all_periods]
                 kept = np.ix_(keep_g, keep_t)
                 D_mat, Y_mat, N_mat = D_mat[kept], Y_mat[kept], N_mat[kept]
@@ -1923,14 +1961,15 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         # Step 5b guarantees every group has an observation at this period,
         # so we can read it directly without a groupby.first() that could
         # otherwise return a later observed period for late-entry groups.
-        baselines_per_group = cell.loc[cell[time] == first_global_period, [group, "d_gt"]].rename(
-            columns={"d_gt": "_baseline"}
-        )
-        baseline_counts = baselines_per_group["_baseline"].value_counts()
+        bl_col = _unused_name("_baseline", [group])
+        baselines_per_group = cell.loc[
+            cell[time] == first_global_period, [group, cn["d_gt"]]
+        ].rename(columns={cn["d_gt"]: bl_col})
+        baseline_counts = baselines_per_group[bl_col].value_counts()
         singleton_baseline_values = baseline_counts[baseline_counts < 2].index.tolist()
         singleton_baseline_groups: List[Any] = (
             baselines_per_group.loc[
-                baselines_per_group["_baseline"].isin(singleton_baseline_values), group
+                baselines_per_group[bl_col].isin(singleton_baseline_values), group
             ].tolist()
             if singleton_baseline_values
             else []
@@ -4826,6 +4865,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                     group=group,
                     time=time,
                     L_max=L_max if L_max is not None else 1,
+                    cell_names=cn,
                 )
                 if design2
                 else None
@@ -6101,6 +6141,7 @@ def _design2_effects_on_full_path(
     group: str,
     time: str,
     L_max: int,
+    cell_names: Optional[Dict[str, str]] = None,
 ) -> Optional[Dict[str, Any]]:
     """Design-2 summary from the cells before ``drop_larger_lower``.
 
@@ -6120,7 +6161,9 @@ def _design2_effects_on_full_path(
             .to_numpy(dtype=float)
         )
 
-    D_mat, Y_mat, N_mat = _matrix("d_gt"), _matrix("y_gt"), np.nan_to_num(_matrix("n_gt"))
+    cn = cell_names if cell_names is not None else _cell_names([group, time])
+    D_mat, Y_mat = _matrix(cn["d_gt"]), _matrix(cn["y_gt"])
+    N_mat = np.nan_to_num(_matrix(cn["n_gt"]))
     baselines, first_switch_idx, switch_direction, T_g = _compute_group_switch_metadata(
         D_mat, N_mat
     )
@@ -10203,6 +10246,7 @@ def _compute_twfe_diagnostic(
     group_col: str,
     time_col: str,
     rank_deficient_action: str,
+    cell_names: Optional[Dict[str, str]] = None,
 ) -> TWFEWeightsResult:
     """
     Compute the per-cell TWFE decomposition diagnostic from Theorem 1 of AER 2020.
@@ -10228,19 +10272,23 @@ def _compute_twfe_diagnostic(
        which is the smallest standard deviation of cell-level treatment
        effects that could flip the sign of the plain TWFE estimator.
     """
+    cn = cell_names if cell_names is not None else _cell_names([group_col, time_col])
     X, _ = _build_group_time_design(cell, group_col, time_col)
-    d_arr = cell["d_gt"].to_numpy().astype(float)
+    d_arr = cell[cn["d_gt"]].to_numpy().astype(float)
     # Cell weight for Theorem 1: under survey_design, survey-weighted
     # cell totals (w_gt) replace raw cell counts (n_gt) so the FE
     # regressions, normalization denominator, and Corollary 1 shares
     # match the observation-level pweighted TWFE estimand. Without
     # survey_design (w_gt column absent), fall back to n_gt — the
     # non-survey path is unchanged.
-    if "w_gt" in cell.columns:
-        cell_weight = cell["w_gt"].to_numpy().astype(float)
+    if cn["w_gt"] in cell.columns:
+        cell_weight = cell[cn["w_gt"]].to_numpy().astype(float)
     else:
-        cell_weight = cell["n_gt"].to_numpy().astype(float)
-    y_arr = cell["y_gt"].to_numpy().astype(float)
+        cell_weight = cell[cn["n_gt"]].to_numpy().astype(float)
+    y_arr = cell[cn["y_gt"]].to_numpy().astype(float)
+    # The weights table holds the user's group/time columns plus a weight
+    # column, named "weight" unless group or time already uses that name.
+    wt_name = _unused_name("weight", [group_col, time_col])
 
     # Step 1-2: regress d on FE
     coef_d, residuals_d, _ = solve_ols(
@@ -10270,7 +10318,7 @@ def _compute_twfe_diagnostic(
             stacklevel=3,
         )
         weights_df = cell[[group_col, time_col]].copy()
-        weights_df["weight"] = 0.0
+        weights_df[wt_name] = 0.0
         return TWFEWeightsResult(
             weights=weights_df,
             fraction_negative=float("nan"),
@@ -10280,7 +10328,7 @@ def _compute_twfe_diagnostic(
     contribution_weights = (cell_weight * eps) / denom
 
     weights_df = cell[[group_col, time_col]].copy()
-    weights_df["weight"] = contribution_weights
+    weights_df[wt_name] = contribution_weights
 
     fraction_negative = float((contribution_weights[treated_mask] < 0).sum() / treated_mask.sum())
 
@@ -10386,7 +10434,11 @@ def twowayfeweights(
     -------
     TWFEWeightsResult
         Object with attributes ``weights`` (DataFrame), ``fraction_negative``
-        (float), ``sigma_fe`` (float), and ``beta_fe`` (float).
+        (float), ``sigma_fe`` (float), and ``beta_fe`` (float). The
+        ``weights`` table holds the ``unit`` and ``time`` columns plus a
+        ``weight`` column; when ``unit`` or ``time`` is itself named
+        ``weight``, the weight column takes the first free name formed by
+        appending ``_`` (``weight_``, ``weight__``, ...).
     """
     # Body-local name (the R/Stata "group" vocabulary); the public parameter is unit.
     group = unit
@@ -10416,6 +10468,7 @@ def twowayfeweights(
     # ChaisemartinDHaultfoeuille.fit() — enforces NaN/binary/within-cell
     # rules from REGISTRY.md so the standalone diagnostic does not
     # silently mishandle malformed input.
+    cn = _cell_names([group, time])
     cell = _validate_and_aggregate_to_cells(
         data=data,
         outcome=outcome,
@@ -10423,9 +10476,10 @@ def twowayfeweights(
         time=time,
         treatment=treatment,
         weights=survey_weights,
+        cell_names=cn,
     )
     # TWFE diagnostic assumes binary treatment (d_arr == 1 for treated mask).
-    if not set(cell["d_gt"].unique()).issubset({0.0, 1.0, 0, 1}):
+    if not set(cell[cn["d_gt"]].unique()).issubset({0.0, 1.0, 0, 1}):
         raise ValueError(
             "twowayfeweights() requires binary treatment {0, 1}. "
             "Non-binary treatment is supported by fit() with L_max >= 1 "
@@ -10437,4 +10491,5 @@ def twowayfeweights(
         group_col=group,
         time_col=time,
         rank_deficient_action=rank_deficient_action,
+        cell_names=cn,
     )

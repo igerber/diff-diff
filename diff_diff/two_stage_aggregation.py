@@ -20,7 +20,7 @@ Contents:
 """
 
 import warnings
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Set, Tuple
 
 import numpy as np
 import pandas as pd
@@ -44,6 +44,16 @@ from diff_diff.utils import (
 # 10M float64 elements ≈ 80 MB peak allocation. Above this, per-column .getcol()
 # trades throughput for bounded memory. Keep in sync with two_stage_bootstrap.py.
 _SPARSE_DENSE_THRESHOLD = 10_000_000
+
+# Readable names of the working columns TwoStageDiD.fit() adds to its copy of the
+# data. fit() takes free names with ``_unused_names`` (a user column may already use
+# one of these) and passes them to the methods below as ``working_cols``; the
+# defaults serve direct callers and results pickled before the names were stored.
+_TS_WORKING_COLS: Dict[str, str] = {
+    "never_treated": "_never_treated",
+    "rel_time": "_rel_time",
+    "y_tilde": "_y_tilde",
+}
 
 
 class _LSMRUnconvergedError(RuntimeError):
@@ -370,13 +380,15 @@ class _TwoStageAggregationMixin:
         score_pad_mask: Optional[np.ndarray] = None,
         cluster_ids_full: Optional[np.ndarray] = None,
         warn_nan: bool = True,
+        working_cols: Optional[Mapping[str, str]] = None,
     ) -> Tuple[float, float]:
         """
         Static (simple ATT) Stage 2: OLS of y_tilde on D_it.
 
         Returns (att, se).
         """
-        y_tilde = df["_y_tilde"].values.copy()
+        wc = working_cols or _TS_WORKING_COLS
+        y_tilde = df[wc["y_tilde"]].values.copy()
         silent = self.rank_deficient_action == "silent" or not warn_nan
         nan_mask = self._mask_nan_ytilde(y_tilde, warn=not silent)
 
@@ -423,6 +435,7 @@ class _TwoStageAggregationMixin:
                 score_pad_mask=score_pad_mask,
                 cluster_ids_full=cluster_ids_full,
                 warn_rank=not silent,
+                working_cols=wc,
             )
         except _LSMRUnconvergedError:
             V = np.full((X_2.shape[1], X_2.shape[1]), np.nan)
@@ -456,6 +469,7 @@ class _TwoStageAggregationMixin:
         cluster_ids_full: Optional[np.ndarray] = None,
         warn_nan: bool = True,
         count_support: bool = True,
+        working_cols: Optional[Mapping[str, str]] = None,
     ) -> Tuple[
         Dict[int, Dict[str, Any]],
         Optional[np.ndarray],
@@ -474,15 +488,16 @@ class _TwoStageAggregationMixin:
         the units behind each coefficient. ``(dict, None, None, None)`` on the degenerate early returns that fit no Stage-2
         regression.
         """
-        y_tilde = df["_y_tilde"].values.copy()
+        wc = working_cols or _TS_WORKING_COLS
+        y_tilde = df[wc["y_tilde"]].values.copy()
         silent = self.rank_deficient_action == "silent" or not warn_nan
         nan_mask = self._mask_nan_ytilde(y_tilde, warn=not silent)
-        rel_times = df["_rel_time"].values
+        rel_times = df[wc["rel_time"]].values
         n = len(df)
 
         # Get all horizons — include pre-periods when pretrends=True
         if self.pretrends:
-            evt_rel = rel_times[~df["_never_treated"].values]
+            evt_rel = rel_times[~df[wc["never_treated"]].values]
         else:
             evt_rel = rel_times[omega_1_mask.values]
         all_horizons = sorted(set(int(h) for h in evt_rel if np.isfinite(h)))
@@ -493,7 +508,7 @@ class _TwoStageAggregationMixin:
 
         # Apply balance_e filter
         if balance_e is not None:
-            cohort_rel_times = self._build_cohort_rel_times(df, first_treat)
+            cohort_rel_times = self._build_cohort_rel_times(df, first_treat, wc)
             balanced_cohorts = set()
             if all_horizons:
                 max_h = max(all_horizons)
@@ -529,7 +544,7 @@ class _TwoStageAggregationMixin:
             balance_mask = np.ones(n, dtype=bool)
 
         # Check Proposition 5: no never-treated units
-        has_never_treated = df["_never_treated"].any()
+        has_never_treated = df[wc["never_treated"]].any()
         h_bar = np.inf
         if not has_never_treated and len(treatment_groups) > 1:
             h_bar = max(treatment_groups) - min(treatment_groups)
@@ -643,6 +658,7 @@ class _TwoStageAggregationMixin:
                     score_pad_mask=score_pad_mask,
                     cluster_ids_full=cluster_ids_full,
                     warn_rank=not silent,
+                    working_cols=wc,
                 )
             except _LSMRUnconvergedError:
                 V = np.full((X_2.shape[1], X_2.shape[1]), np.nan)
@@ -741,9 +757,11 @@ class _TwoStageAggregationMixin:
         score_pad_mask: Optional[np.ndarray] = None,
         cluster_ids_full: Optional[np.ndarray] = None,
         warn_nan: bool = True,
+        working_cols: Optional[Mapping[str, str]] = None,
     ) -> Dict[Any, Dict[str, Any]]:
         """Group (cohort) Stage 2: OLS of y_tilde on cohort dummies."""
-        y_tilde = df["_y_tilde"].values.copy()
+        wc = working_cols or _TS_WORKING_COLS
+        y_tilde = df[wc["y_tilde"]].values.copy()
         silent = self.rank_deficient_action == "silent" or not warn_nan
         nan_mask = self._mask_nan_ytilde(y_tilde, warn=not silent)
         n = len(df)
@@ -796,6 +814,7 @@ class _TwoStageAggregationMixin:
                     score_pad_mask=score_pad_mask,
                     cluster_ids_full=cluster_ids_full,
                     warn_rank=not silent,
+                    working_cols=wc,
                 )
             except _LSMRUnconvergedError:
                 V = np.full((X_2.shape[1], X_2.shape[1]), np.nan)
@@ -881,6 +900,7 @@ class _TwoStageAggregationMixin:
         score_pad_mask: Optional[np.ndarray] = None,
         cluster_ids_full: Optional[np.ndarray] = None,
         warn_rank: bool = True,
+        working_cols: Optional[Mapping[str, str]] = None,
     ) -> np.ndarray:
         """
         Compute GMM sandwich variance (Butts & Gardner 2022).
@@ -988,7 +1008,7 @@ class _TwoStageAggregationMixin:
             else:
                 fitted_1 = fitted_1 + np.dot(df[cov_list].values, delta_hat)
 
-        y_tilde = df["_y_tilde"].values
+        y_tilde = df[(working_cols or _TS_WORKING_COLS)["y_tilde"]].values
         y_vals = y_tilde + fitted_1  # reconstruct Y
         y_vals_clean = np.nan_to_num(y_vals, nan=0.0)
 
@@ -1448,13 +1468,15 @@ class _TwoStageAggregationMixin:
     def _build_cohort_rel_times(
         df: pd.DataFrame,
         first_treat: str,
+        working_cols: Optional[Mapping[str, str]] = None,
     ) -> Dict[Any, Set[int]]:
         """Build mapping of cohort -> set of observed relative times."""
-        treated_mask = ~df["_never_treated"]
+        wc = working_cols or _TS_WORKING_COLS
+        treated_mask = ~df[wc["never_treated"]]
         treated_df = df.loc[treated_mask]
         result: Dict[Any, Set[int]] = {}
         ft_vals = treated_df[first_treat].values
-        rt_vals = treated_df["_rel_time"].values
+        rt_vals = treated_df[wc["rel_time"]].values
         for i in range(len(treated_df)):
             h = rt_vals[i]
             if np.isfinite(h):
@@ -1483,6 +1505,7 @@ class _TwoStageAggregationMixin:
         event_study_effects: Optional[Dict[int, Dict[str, Any]]],
         group_effects: Optional[Dict[Any, Dict[str, Any]]],
         survey_df_seed: Optional[int],
+        working_cols: Optional[Mapping[str, str]] = None,
     ) -> Tuple[np.ndarray, int, Optional[int]]:
         """Replicate-weight inference override for the aggregation surfaces.
 
@@ -1534,8 +1557,9 @@ class _TwoStageAggregationMixin:
         _full_est_ts.extend([_es_effects_ts[e]["effect"] for e in _sorted_es_periods_ts])
         _full_est_ts.extend([_grp_effects_ts[g]["effect"] for g in _sorted_groups_ts])
 
+        wc = working_cols or _TS_WORKING_COLS
         _unit_vals, _time_vals = df[unit].values, df[time].values
-        _finite_full = omega_1_mask.values & np.isfinite(df["_y_tilde"].values)
+        _finite_full = omega_1_mask.values & np.isfinite(df[wc["y_tilde"]].values)
 
         def _refit_ts(w_r, covariates=covariates):
             # Wave E.3 parity (PR #482 SpilloverDiD precedent): the main fit
@@ -1575,7 +1599,7 @@ class _TwoStageAggregationMixin:
                 ),
             )
             df_tmp = df.copy()
-            df_tmp["_y_tilde"] = y_tilde_r
+            df_tmp[wc["y_tilde"]] = y_tilde_r
             results = []
 
             att_r, _ = self._stage2_static(
@@ -1595,6 +1619,7 @@ class _TwoStageAggregationMixin:
                 survey_weights=w_r_fit,
                 survey_weight_type="pweight",
                 warn_nan=False,
+                working_cols=wc,
             )
             results.append(att_r)
 
@@ -1623,6 +1648,7 @@ class _TwoStageAggregationMixin:
                     survey_df=None,
                     warn_nan=False,
                     count_support=False,
+                    working_cols=wc,
                 )
                 for e in _sorted_es_periods_ts:
                     results.append(es_r[e]["effect"] if e in es_r else np.nan)
@@ -1647,6 +1673,7 @@ class _TwoStageAggregationMixin:
                     survey_weight_type="pweight",
                     survey_df=None,
                     warn_nan=False,
+                    working_cols=wc,
                 )
                 for g in _sorted_groups_ts:
                     results.append(grp_r[g]["effect"] if g in grp_r else np.nan)

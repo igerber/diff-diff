@@ -61,7 +61,13 @@ class StackedDiDResults(BaseResults, AggregationMixin):
         Dictionary mapping cohort g to effect dict.
     stacked_data : pd.DataFrame
         Full stacked dataset with _sub_exp, _event_time, _D_sa,
-        _Q_weight columns. Accessible for custom analysis.
+        _Q_weight columns (and _b_sa when balancing). Accessible for custom
+        analysis. These working columns keep these names unless the input data
+        already has a column of that name; then the working column takes the
+        name with ``_`` appended (as many times as it takes to be free), and the
+        user's column keeps its name. Its values are those the stack holds for
+        every input column: the cohort column, for example, codes never-treated
+        units as ``inf`` whether the input used ``0`` or ``inf``.
     groups : list
         Adoption events in the trimmed set (Omega_kappa) whose
         sub-experiment was built: IC1 and IC2 hold and at least one

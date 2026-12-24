@@ -18,6 +18,8 @@ from typing import Any, Optional
 import numpy as np
 import pandas as pd
 
+from diff_diff._working_names import _require_columns, _unused_name, _unused_names
+
 
 def _require_matplotlib():
     try:
@@ -53,44 +55,62 @@ def plot_cohort_trends(
     """
     plt = _require_matplotlib()
 
+    # Checked before the group column is added: an absent column must not resolve to it.
+    # (``treatment`` is read only without ``cohort``.)
+    _require_columns(
+        data,
+        {
+            "outcome": outcome,
+            "unit": unit,
+            "time": time,
+            "cohort": cohort,
+            "treatment": treatment if cohort is None else None,
+        },
+    )
+
     if ax is None:
         fig, ax = plt.subplots(figsize=figsize)
     else:
         fig = ax.get_figure()
 
     data = data.copy()
+    # Working names the data does not already use.
+    grp = _unused_name("_plot_group", data)
+    mean_c, std_c, count_c, se_c = _unused_names(["mean", "std", "count", "se"], [time, grp])
     if cohort is not None:
         cohort_by_unit = data.drop_duplicates(subset=[unit], keep="first").set_index(unit)[cohort]
         never_mask = cohort_by_unit.isna() | (cohort_by_unit == 0)
-        data["_plot_group"] = data[unit].map(
+        data[grp] = data[unit].map(
             {
                 u: ("Control" if never_mask[u] else f"Cohort {cohort_by_unit[u]}")
                 for u in cohort_by_unit.index
             }
         )
-        group_order = sorted({g for g in data["_plot_group"].unique() if g != "Control"}) + (
-            ["Control"] if (data["_plot_group"] == "Control").any() else []
+        group_order = sorted({g for g in data[grp].unique() if g != "Control"}) + (
+            ["Control"] if (data[grp] == "Control").any() else []
         )
     else:
         treated_units = data.loc[data[treatment] == 1, unit].unique()
-        data["_plot_group"] = np.where(data[unit].isin(treated_units), "Treated", "Control")
+        data[grp] = np.where(data[unit].isin(treated_units), "Treated", "Control")
         group_order = ["Treated", "Control"]
 
     group_means = (
-        data.groupby([time, "_plot_group"])[outcome].agg(["mean", "std", "count"]).reset_index()
+        data.groupby([time, grp])[outcome]
+        .agg(**{mean_c: "mean", std_c: "std", count_c: "count"})
+        .reset_index()
     )
-    group_means["se"] = group_means["std"] / np.sqrt(group_means["count"])
+    group_means[se_c] = group_means[std_c] / np.sqrt(group_means[count_c])
 
     colors = plt.rcParams["axes.prop_cycle"].by_key().get("color", ["steelblue", "coral"])
     for i, label in enumerate(group_order):
-        gdf = group_means[group_means["_plot_group"] == label]
+        gdf = group_means[group_means[grp] == label]
         color = "coral" if label == "Control" else colors[i % len(colors)]
-        ax.plot(gdf[time], gdf["mean"], "o-", label=label, color=color)
+        ax.plot(gdf[time], gdf[mean_c], "o-", label=label, color=color)
         if show_ci:
             ax.fill_between(
                 gdf[time],
-                gdf["mean"] - 1.96 * gdf["se"],
-                gdf["mean"] + 1.96 * gdf["se"],
+                gdf[mean_c] - 1.96 * gdf[se_c],
+                gdf[mean_c] + 1.96 * gdf[se_c],
                 alpha=0.15,
                 color=color,
             )

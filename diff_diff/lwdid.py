@@ -26,6 +26,7 @@ from scipy import linalg as scipy_linalg
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
+from diff_diff._working_names import _unused_names
 from diff_diff.linalg import _detect_rank_deficiency, solve_logit, solve_ols
 from diff_diff.lwdid_results import LWDiDResults
 from diff_diff.utils import (
@@ -289,7 +290,7 @@ def _encode_staggered_time_scale(
     df: pd.DataFrame,
     time: str,
     first_treat: str,
-) -> Tuple[pd.DataFrame, str, str, Optional[Dict[str, Dict[int, Any]]]]:
+) -> Tuple[pd.DataFrame, str, str, Optional[Dict[str, Dict[int, Any]]], Optional[str]]:
     """Re-encode datetime/Period time scales as integer positions.
 
     The staggered machinery relies on integer time semantics: cohort
@@ -313,9 +314,12 @@ def _encode_staggered_time_scale(
     Returns
     -------
     tuple
-        ``(df, time_column, cohort_column, label_maps)`` where
+        ``(df, time_column, cohort_column, label_maps, season_column)`` where
         ``label_maps`` is None for numeric panels and otherwise maps
-        integer positions back to the original time/cohort labels.
+        integer positions back to the original time/cohort labels, and
+        ``season_column`` is None for numeric panels and otherwise names the
+        column holding the calendar quarter. The added columns take names the
+        data does not use.
 
     Raises
     ------
@@ -329,7 +333,7 @@ def _encode_staggered_time_scale(
     time_is_period = isinstance(df[time].dtype, pd.PeriodDtype)
     cohort_is_period = isinstance(df[first_treat].dtype, pd.PeriodDtype)
     if not (time_is_datetime or time_is_period or cohort_is_datetime or cohort_is_period):
-        return df, time, first_treat, None
+        return df, time, first_treat, None, None
     # datetime64 and Period are distinct time families: position lookups
     # (searchsorted, dict membership) crash inside pandas when mixed, so
     # both directions are rejected up front with the documented ValueError.
@@ -364,17 +368,20 @@ def _encode_staggered_time_scale(
         for value in pd.Index(pd.unique(df[first_treat]))
         if pd.notna(value)
     }
-    df["_lwdid_time_pos"] = df[time].map(time_pos).astype(int)
-    df["_lwdid_cohort_pos"] = df[first_treat].map(cohort_map).fillna(0).astype(int)
+    time_pos_col, cohort_pos_col, season_col = _unused_names(
+        ("_lwdid_time_pos", "_lwdid_cohort_pos", "_lwdid_season"), df
+    )
+    df[time_pos_col] = df[time].map(time_pos).astype(int)
+    df[cohort_pos_col] = df[first_treat].map(cohort_map).fillna(0).astype(int)
     # Preserve the CALENDAR season before time values become dense
     # positions: the seasonal transforms' numeric fallback derives quarter
     # as (t - 1) % 4 + 1, which relabels every season after a globally
     # missing calendar period (review round 3 P0 - silent seasonal
-    # mixing). The q-variant transforms prefer this column when present.
+    # mixing). The q-variant transforms read this column when given it.
     if time_is_datetime:
-        df["_lwdid_season"] = df[time].dt.quarter.to_numpy()
+        df[season_col] = df[time].dt.quarter.to_numpy()
     else:
-        df["_lwdid_season"] = np.array([value.quarter for value in df[time]])
+        df[season_col] = np.array([value.quarter for value in df[time]])
     time_reverse = {position: value for value, position in time_pos.items()}
     # Cohort positions relabel to the CANONICAL observed period at that
     # position (round-24 review: reversing cohort_map let two raw
@@ -389,7 +396,7 @@ def _encode_staggered_time_scale(
             for value, position in sorted(cohort_map.items(), key=lambda kv: str(kv[0]))
         },
     }
-    return df, "_lwdid_time_pos", "_lwdid_cohort_pos", label_maps
+    return df, time_pos_col, cohort_pos_col, label_maps, season_col
 
 
 def _relabel_staggered_results(
@@ -749,8 +756,11 @@ class LWDiD(BaseEstimator):
         # compare cohorts against the never-treated sentinel 0 and build
         # event times as t - g, which are undefined for datetime values.
         label_maps = None
+        season_col = None
         if first_treat is not None:
-            df, time, first_treat, label_maps = _encode_staggered_time_scale(df, time, first_treat)
+            df, time, first_treat, label_maps, season_col = _encode_staggered_time_scale(
+                df, time, first_treat
+            )
             # Cohort normalization runs AFTER encoding (numeric positions
             # only — datetime beyond-window cohorts arrive as T+1 and are
             # caught by the g > max_time rule) and BEFORE the design check
@@ -804,7 +814,9 @@ class LWDiD(BaseEstimator):
             return self._fit_common_timing(df, outcome, unit, time, treatment, cluster, covariates)
         from diff_diff.lwdid_staggered import fit_staggered
 
-        results = fit_staggered(self, df, outcome, unit, time, first_treat, cluster, covariates)
+        results = fit_staggered(
+            self, df, outcome, unit, time, first_treat, cluster, covariates, season_col=season_col
+        )
         if label_maps is not None:
             _relabel_staggered_results(results, label_maps)
         return results
@@ -915,7 +927,9 @@ class LWDiD(BaseEstimator):
             # Staggered: each cohort g has its own pre-period t < g,
             # mirroring _transform_for_cohort in estimation. Datetime and
             # Period panels use the same integer-position encoding as fit().
-            df, time, first_treat, label_maps = _encode_staggered_time_scale(df, time, first_treat)
+            df, time, first_treat, label_maps, season_col = _encode_staggered_time_scale(
+                df, time, first_treat
+            )
             # Same cohort normalization as fit(): inf and beyond-window
             # cohorts are recoded to never-treated here too, so the
             # diagnostics iterate the same cohort set estimation uses.
@@ -946,7 +960,7 @@ class LWDiD(BaseEstimator):
                 cohort_frame = df.loc[df[unit].isin(relevant_units)].copy()
                 pre_mask = cohort_frame[time] < g
                 by_cohort[g] = self._run_transformation_diagnostics(
-                    cohort_frame, outcome, unit, time, pre_mask
+                    cohort_frame, outcome, unit, time, pre_mask, season_col=season_col
                 )
             if label_maps is not None:
                 cohort_labels = label_maps["cohort"]
@@ -980,8 +994,13 @@ class LWDiD(BaseEstimator):
         unit: str,
         time: str,
         pre_mask: Union[pd.Series, np.ndarray],
+        season_col: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Dispatch to the configured transformation with diagnostics enabled."""
+        """Dispatch to the configured transformation with diagnostics enabled.
+
+        ``season_col`` names the calendar-quarter column of an encoded staggered
+        frame (see :func:`_encode_staggered_time_scale`), or is None.
+        """
         if self.rolling == "demean":
             _, diagnostics = self._transform_demean(
                 df, outcome, unit, pre_mask, return_diagnostics=True
@@ -992,11 +1011,11 @@ class LWDiD(BaseEstimator):
             )
         elif self.rolling == "demeanq":
             _, diagnostics = self._transform_demeanq(
-                df, outcome, unit, time, pre_mask, return_diagnostics=True
+                df, outcome, unit, time, pre_mask, return_diagnostics=True, season_col=season_col
             )
         elif self.rolling == "detrendq":
             _, diagnostics = self._transform_detrendq(
-                df, outcome, unit, time, pre_mask, return_diagnostics=True
+                df, outcome, unit, time, pre_mask, return_diagnostics=True, season_col=season_col
             )
         else:
             _, diagnostics = self._transform_detrend(
@@ -2382,6 +2401,7 @@ class LWDiD(BaseEstimator):
         time_col: str,
         pre_mask: Union[pd.Series, np.ndarray],
         return_diagnostics: bool = False,
+        season_col: Optional[str] = None,
     ) -> Union[pd.DataFrame, Tuple[pd.DataFrame, Dict[str, Any]]]:
         """Apply unit-specific seasonal (quarterly) demeaning transformation.
 
@@ -2403,6 +2423,9 @@ class LWDiD(BaseEstimator):
             Boolean mask indicating pre-treatment observations.
         return_diagnostics : bool, default False
             If True, return (df, diagnostics) tuple instead of just df.
+        season_col : str, optional
+            Column holding the calendar quarter (encoded staggered frames, see
+            ``_encode_staggered_time_scale``). None derives it from ``time_col``.
 
         Returns
         -------
@@ -2415,11 +2438,11 @@ class LWDiD(BaseEstimator):
 
         # Determine quarter from time column (0-indexed modulo 4 → 1-4).
         # Encoded staggered frames carry the CALENDAR season in
-        # _lwdid_season (the time column holds dense positions there, and
+        # ``season_col`` (the time column holds dense positions there, and
         # (pos - 1) % 4 + 1 would relabel seasons after a calendar gap).
         t_series = df[time_col]
-        if "_lwdid_season" in df.columns:
-            quarters = df["_lwdid_season"].to_numpy()
+        if season_col is not None:
+            quarters = df[season_col].to_numpy()
         elif pd.api.types.is_datetime64_any_dtype(t_series):
             quarters = t_series.dt.quarter.to_numpy()
         elif hasattr(t_series.iloc[0], "quarter"):
@@ -2571,6 +2594,7 @@ class LWDiD(BaseEstimator):
         time_col: str,
         pre_mask: Union[pd.Series, np.ndarray],
         return_diagnostics: bool = False,
+        season_col: Optional[str] = None,
     ) -> Union[pd.DataFrame, Tuple[pd.DataFrame, Dict[str, Any]]]:
         """Apply unit-specific linear detrending with seasonal adjustment.
 
@@ -2592,6 +2616,9 @@ class LWDiD(BaseEstimator):
             Boolean mask indicating pre-treatment observations.
         return_diagnostics : bool, default False
             If True, return (df, diagnostics) tuple instead of just df.
+        season_col : str, optional
+            Column holding the calendar quarter (encoded staggered frames, see
+            ``_encode_staggered_time_scale``). None derives it from ``time_col``.
 
         Returns
         -------
@@ -2603,10 +2630,10 @@ class LWDiD(BaseEstimator):
         df["_ydot"] = np.nan
 
         # Determine quarter from time column. Encoded staggered frames
-        # carry the CALENDAR season in _lwdid_season (see _transform_demeanq).
+        # carry the CALENDAR season in ``season_col`` (see _transform_demeanq).
         t_series = df[time_col]
-        if "_lwdid_season" in df.columns:
-            quarters = df["_lwdid_season"].to_numpy()
+        if season_col is not None:
+            quarters = df[season_col].to_numpy()
         elif pd.api.types.is_datetime64_any_dtype(t_series):
             quarters = t_series.dt.quarter.to_numpy()
         elif hasattr(t_series.iloc[0], "quarter"):

@@ -390,7 +390,9 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
     twfe_weights : pd.DataFrame, optional
         Per-cell TWFE decomposition weights from Theorem 1 of de
         Chaisemartin & D'Haultfoeuille (2020). Columns: ``group``,
-        ``time``, ``weight``. Computed on the **FULL pre-filter cell
+        ``time``, ``weight`` (the user's group and time columns; when
+        either is itself named ``weight``, the weight column takes the
+        first free name formed by appending ``_``). Computed on the **FULL pre-filter cell
         sample** passed by the user (the same input the standalone
         :func:`twowayfeweights` function uses) — NOT the post-filter
         estimation sample described by ``att`` and

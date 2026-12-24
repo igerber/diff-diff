@@ -20,13 +20,14 @@ Contents:
 """
 
 import warnings
-from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Set, Tuple
 
 import numpy as np
 import pandas as pd
 from scipy import sparse
 from scipy.sparse.linalg import factorized as sparse_factorized
 
+from diff_diff._working_names import _unused_names
 from diff_diff.linalg import solve_ols
 from diff_diff.utils import (
     _identified_fe_levels,
@@ -163,6 +164,17 @@ def _lsmr_minnorm_normal_solve(A0tA0_csc, rhs: np.ndarray) -> np.ndarray:
     return z
 
 
+# Readable names of the working columns ImputationDiD.fit() adds to its copy of the
+# data. fit() takes free names with ``_unused_names`` (a user column may already use
+# one of these) and passes them to the methods below as ``working_cols``; the
+# defaults serve direct callers and results pickled before the names were stored.
+_IMP_WORKING_COLS: Dict[str, str] = {
+    "never_treated": "_never_treated",
+    "rel_time": "_rel_time",
+    "tau_hat": "_tau_hat",
+}
+
+
 class _ImputationAggregationMixin:
     """Shared aggregation/variance methods (moved verbatim from ``ImputationDiD``).
 
@@ -285,17 +297,20 @@ class _ImputationAggregationMixin:
     def _build_cohort_rel_times(
         df: pd.DataFrame,
         first_treat: str,
+        working_cols: Optional[Mapping[str, str]] = None,
     ) -> Dict[Any, Set[int]]:
         """Build mapping of cohort -> set of observed relative times from full panel.
 
-        Precondition: df must have '_never_treated' and '_rel_time' columns
-        (set by fit() before any aggregation calls).
+        Precondition: df must have the never-treated and relative-time working
+        columns named in ``working_cols`` (set by fit() before any aggregation
+        calls).
         """
-        treated_mask = ~df["_never_treated"]
+        wc = working_cols or _IMP_WORKING_COLS
+        treated_mask = ~df[wc["never_treated"]]
         treated_df = df.loc[treated_mask]
         result: Dict[Any, Set[int]] = {}
         ft_vals = treated_df[first_treat].values
-        rt_vals = treated_df["_rel_time"].values
+        rt_vals = treated_df[wc["rel_time"]].values
         for i in range(len(treated_df)):
             h = rt_vals[i]
             if np.isfinite(h):
@@ -494,6 +509,7 @@ class _ImputationAggregationMixin:
         kept_cov_mask: Optional[np.ndarray] = None,
         survey_weights_0: Optional[np.ndarray] = None,
         proj_cache: Optional[Dict[Any, _UntreatedProjection]] = None,
+        working_cols: Optional[Mapping[str, str]] = None,
     ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
         """
         Compute cluster-level influence function sums (Theorem 3).
@@ -571,6 +587,7 @@ class _ImputationAggregationMixin:
             grand_mean,
             delta_hat,
             v_treated,
+            working_cols=working_cols,
         )
         epsilon_untreated = self._compute_residuals_untreated(
             df_0, outcome, unit, time, covariates, unit_fe, time_fe, grand_mean, delta_hat
@@ -617,6 +634,7 @@ class _ImputationAggregationMixin:
         survey_weights: Optional[np.ndarray] = None,
         resolved_survey=None,
         proj_cache: Optional[Dict[Any, _UntreatedProjection]] = None,
+        working_cols: Optional[Mapping[str, str]] = None,
     ) -> float:
         """
         Compute conservative clustered variance (Theorem 3, Equation 7).
@@ -659,6 +677,7 @@ class _ImputationAggregationMixin:
                 kept_cov_mask=kept_cov_mask,
                 survey_weights_0=sw_0,
                 proj_cache=proj_cache,
+                working_cols=working_cols,
             )
         except _LSMRUnconvergedError:
             # Solver failure is GLOBAL (the untreated projection is invalid),
@@ -872,6 +891,7 @@ class _ImputationAggregationMixin:
         grand_mean: float,
         delta_hat: Optional[np.ndarray],
         v_treated: np.ndarray,
+        working_cols: Optional[Mapping[str, str]] = None,
     ) -> np.ndarray:
         """
         Compute auxiliary residuals for treated obs (Theorem 3, Equation 8).
@@ -911,12 +931,13 @@ class _ImputationAggregationMixin:
         tau_hat = df_1[outcome].values - y_hat_0
 
         # Partition Omega_1 into groups G_g
+        rel_col = (working_cols or _IMP_WORKING_COLS)["rel_time"]
         if self.aux_partition == "cohort_horizon":
-            group_keys = list(zip(df_1[first_treat].values, df_1["_rel_time"].values))
+            group_keys = list(zip(df_1[first_treat].values, df_1[rel_col].values))
         elif self.aux_partition == "cohort":
             group_keys = list(df_1[first_treat].values)
         elif self.aux_partition == "horizon":
-            group_keys = list(df_1["_rel_time"].values)
+            group_keys = list(df_1[rel_col].values)
         else:
             group_keys = list(range(n_1))  # each obs is its own group
 
@@ -1052,11 +1073,13 @@ class _ImputationAggregationMixin:
         survey_df: Optional[int] = None,
         resolved_survey=None,
         proj_cache: Optional[Dict[Any, _UntreatedProjection]] = None,
+        working_cols: Optional[Mapping[str, str]] = None,
     ) -> Dict[int, Dict[str, Any]]:
         """Aggregate treatment effects by event-study horizon."""
+        wc = working_cols or _IMP_WORKING_COLS
         df_1 = df.loc[omega_1_mask]
-        tau_hat = df["_tau_hat"].loc[omega_1_mask].values
-        rel_times = df_1["_rel_time"].values
+        tau_hat = df[wc["tau_hat"]].loc[omega_1_mask].values
+        rel_times = df_1[wc["rel_time"]].values
 
         # Get all horizons
         all_horizons = sorted(set(int(h) for h in rel_times if np.isfinite(h)))
@@ -1067,7 +1090,7 @@ class _ImputationAggregationMixin:
 
         # Apply balance_e filter
         if balance_e is not None:
-            cohort_rel_times = self._build_cohort_rel_times(df, first_treat)
+            cohort_rel_times = self._build_cohort_rel_times(df, first_treat, wc)
             balanced_mask = pd.Series(
                 self._compute_balanced_cohort_mask(
                     df_1, first_treat, all_horizons, balance_e, cohort_rel_times
@@ -1078,7 +1101,7 @@ class _ImputationAggregationMixin:
             balanced_mask = pd.Series(True, index=df_1.index)
 
         # Check Proposition 5: no never-treated units
-        has_never_treated = df["_never_treated"].any()
+        has_never_treated = df[wc["never_treated"]].any()
         h_bar = np.inf
         if not has_never_treated and len(treatment_groups) > 1:
             h_bar = max(treatment_groups) - min(treatment_groups)
@@ -1111,7 +1134,7 @@ class _ImputationAggregationMixin:
             balanced_cohorts = None
             skip_preperiods = False
             if balance_e is not None:
-                cohort_rel_times_0 = self._build_cohort_rel_times(df, first_treat)
+                cohort_rel_times_0 = self._build_cohort_rel_times(df, first_treat, wc)
                 balanced_cohorts = set()
                 if all_horizons:
                     max_h = max(all_horizons)
@@ -1124,7 +1147,7 @@ class _ImputationAggregationMixin:
 
             if not skip_preperiods:
                 rel_time_0 = np.where(
-                    ~df_0["_never_treated"],
+                    ~df_0[wc["never_treated"]],
                     df_0[time] - df_0[first_treat],
                     np.nan,
                 )
@@ -1176,6 +1199,7 @@ class _ImputationAggregationMixin:
                         n_obs_full=_n_full_pre,
                         omega_0_indices=_o0_idx_pre,
                         survey_df=_survey_df_pre,
+                        working_cols=wc,
                     )
                     event_study_effects.update(pre_effects)
 
@@ -1267,6 +1291,7 @@ class _ImputationAggregationMixin:
                 survey_weights=survey_weights,
                 resolved_survey=resolved_survey,
                 proj_cache=proj_cache,
+                working_cols=wc,
             )
 
             t_stat, p_value, conf_int = safe_inference(effect, se, alpha=self.alpha, df=survey_df)
@@ -1331,10 +1356,12 @@ class _ImputationAggregationMixin:
         survey_df: Optional[int] = None,
         resolved_survey=None,
         proj_cache: Optional[Dict[Any, _UntreatedProjection]] = None,
+        working_cols: Optional[Mapping[str, str]] = None,
     ) -> Dict[Any, Dict[str, Any]]:
         """Aggregate treatment effects by cohort."""
+        wc = working_cols or _IMP_WORKING_COLS
         df_1 = df.loc[omega_1_mask]
-        tau_hat = df["_tau_hat"].loc[omega_1_mask].values
+        tau_hat = df[wc["tau_hat"]].loc[omega_1_mask].values
         cohorts = df_1[first_treat].values
 
         group_effects: Dict[Any, Dict[str, Any]] = {}
@@ -1404,6 +1431,7 @@ class _ImputationAggregationMixin:
                 survey_weights=survey_weights,
                 resolved_survey=resolved_survey,
                 proj_cache=proj_cache,
+                working_cols=wc,
             )
 
             t_stat, p_value, conf_int = safe_inference(effect, se, alpha=self.alpha, df=survey_df)
@@ -1442,6 +1470,7 @@ class _ImputationAggregationMixin:
         n_obs_full: Optional[int] = None,
         omega_0_indices: Optional[np.ndarray] = None,
         survey_df: Optional[int] = None,
+        working_cols: Optional[Mapping[str, str]] = None,
     ) -> Tuple[Dict[int, Dict[str, Any]], np.ndarray, np.ndarray]:
         """
         Compute pre-period lead coefficients via within-transformed OLS (Test 1).
@@ -1466,7 +1495,7 @@ class _ImputationAggregationMixin:
             Sub-VCV matrix for lead coefficients.
         """
         rel_time_0 = np.where(
-            ~df_0["_never_treated"],
+            ~df_0[(working_cols or _IMP_WORKING_COLS)["never_treated"]],
             df_0[time] - df_0[first_treat],
             np.nan,
         )
@@ -1477,14 +1506,13 @@ class _ImputationAggregationMixin:
         else:
             is_balanced = None
 
-        lead_cols = []
-        for h in pre_rel_times:
-            col_name = f"_lead_{h}"
+        # Lead columns take names df_0 does not use (a user column may be "_lead_-2").
+        lead_cols = _unused_names([f"_lead_{h}" for h in pre_rel_times], df_0)
+        for h, col_name in zip(pre_rel_times, lead_cols):
             indicator = (rel_time_0 == h).astype(float)
             if is_balanced is not None:
                 indicator = indicator * is_balanced  # zero out non-balanced cohorts
             df_0[col_name] = indicator
-            lead_cols.append(col_name)
 
         all_x_cols = lead_cols[:]
         if covariates:
@@ -1521,7 +1549,7 @@ class _ImputationAggregationMixin:
             absorbed_desc="unit and time fixed effects (pretrends lead model)",
             group_vars=[time, unit],
             rank_deficient_action=self.rank_deficient_action,
-            display_names={f"_lead_{h}": f"lead[{h}]" for h in pre_rel_times},
+            display_names={col: f"lead[{h}]" for h, col in zip(pre_rel_times, lead_cols)},
             weights=survey_weights_0,
         )
         y_dm = demeaned[outcome].to_numpy(dtype=np.float64)
@@ -1564,8 +1592,8 @@ class _ImputationAggregationMixin:
         except (IndexError, np.linalg.LinAlgError):
             # All lead columns dropped (rank deficient after demeaning), or no weight
             effects: Dict[int, Dict[str, Any]] = {}
-            for h in pre_rel_times:
-                n_obs = int(df_0[f"_lead_{h}"].sum())
+            for h, col in zip(pre_rel_times, lead_cols):
+                n_obs = int(df_0[col].sum())
                 effects[h] = {
                     "effect": np.nan,
                     "se": np.nan,
@@ -1671,7 +1699,7 @@ class _ImputationAggregationMixin:
             effect = float(gamma[j])
             se = float(np.sqrt(max(V_gamma[j, j], 0.0)))
             # n_obs from the lead indicator (respects balanced_cohorts restriction)
-            n_obs = int(df_0[f"_lead_{h}"].sum())
+            n_obs = int(df_0[lead_cols[j]].sum())
             t_stat, p_value, conf_int = safe_inference(effect, se, alpha=alpha, df=_df)
             effects[h] = {
                 "effect": effect,
@@ -1739,6 +1767,7 @@ class _ImputationAggregationMixin:
         group_effects: Optional[Dict[Any, Dict[str, Any]]],
         balance_e: Optional[int],
         survey_df_seed: Optional[int],
+        working_cols: Optional[Mapping[str, str]] = None,
     ) -> Tuple[np.ndarray, int, Optional[int]]:
         """Replicate-weight inference override for the aggregation surfaces.
 
@@ -1770,7 +1799,8 @@ class _ImputationAggregationMixin:
         if covariates and kept_cov_mask is not None:
             covariates = [c for c, kept in zip(covariates, kept_cov_mask) if kept]
 
-        _rel_times_treated = df.loc[omega_1_mask, "_rel_time"].values
+        wc = working_cols or _IMP_WORKING_COLS
+        _rel_times_treated = df.loc[omega_1_mask, wc["rel_time"]].values
         _cohorts_treated = df.loc[omega_1_mask, first_treat].values
 
         # Derive keys from actual outputs (excludes filtered/Prop5/ref)
@@ -1792,17 +1822,17 @@ class _ImputationAggregationMixin:
         _balanced_mask_treated = None
         if balance_e is not None and _sorted_rel_times:
             df_1 = df.loc[omega_1_mask]
-            rel_times_all = df_1["_rel_time"].values
+            rel_times_all = df_1[wc["rel_time"]].values
             all_horizons_full = sorted(set(int(h) for h in rel_times_all if np.isfinite(h)))
             if self.horizon_max is not None:
                 all_horizons_full = [h for h in all_horizons_full if abs(h) <= self.horizon_max]
-            cohort_rel_times = self._build_cohort_rel_times(df, first_treat)
+            cohort_rel_times = self._build_cohort_rel_times(df, first_treat, wc)
             _balanced_mask_treated = self._compute_balanced_cohort_mask(
                 df_1, first_treat, all_horizons_full, balance_e, cohort_rel_times
             )
 
         _unit_vals, _time_vals = df[unit].values, df[time].values
-        _finite_full = np.isfinite(df.loc[omega_1_mask, "_tau_hat"].values)
+        _finite_full = np.isfinite(df.loc[omega_1_mask, wc["tau_hat"]].values)
 
         # Single vectorized refit: [overall, es_e0..., grp_g0...]
         def _refit_imp(w_r, covariates=covariates):

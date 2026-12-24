@@ -134,7 +134,11 @@ class ImputationDiDResults(BaseResults, AggregationMixin):
     Attributes
     ----------
     treatment_effects : pd.DataFrame
-        Unit-level treatment effects with columns: unit, time, tau_hat, weight.
+        Unit-level treatment effects with columns: unit, time, tau_hat,
+        rel_time, weight. If the unit or time column is itself named
+        ``tau_hat``, ``rel_time`` or ``weight``, the added column takes that
+        name followed by ``_`` (as many as it takes to be free), so no user
+        column is replaced.
     att : float
         Overall average treatment effect on the treated.
     se : float
@@ -358,6 +362,8 @@ class ImputationDiDResults(BaseResults, AggregationMixin):
             survey_df=bk["survey_df_seed"],
             resolved_survey=(None if bk["uses_replicate"] else bk["resolved_survey"]),
             proj_cache=proj_cache,
+            # Older pickled kits predate stored names: they used the defaults.
+            working_cols=bk.get("working_cols"),
         )
         if level == "group":
             effects = agg._aggregate_group(**common)
@@ -379,6 +385,7 @@ class ImputationDiDResults(BaseResults, AggregationMixin):
                     group_effects=effects,
                     balance_e=None,
                     survey_df_seed=bk["survey_df_seed"],
+                    working_cols=bk.get("working_cols"),
                 )
             return self._group_effects_to_aggregation(effects, kit)
         # level == "event_study" (the mixin validated the vocabulary)
@@ -401,6 +408,7 @@ class ImputationDiDResults(BaseResults, AggregationMixin):
                 group_effects=None,
                 balance_e=balance_e,
                 survey_df_seed=bk["survey_df_seed"],
+                working_cols=bk.get("working_cols"),
             )
         # Carrier + shared builder: ImputationDiD is a _from_relative_dict
         # producer, so the recomputed dict rides the same route as the

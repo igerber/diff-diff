@@ -15,6 +15,7 @@ import pandas as pd
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
+from diff_diff._working_names import _unused_name
 from diff_diff.aggregation import (
     AggregationKit,
     BootstrapReplaySpec,
@@ -2946,12 +2947,10 @@ class CallawaySantAnna(
             df[time] = pd.to_numeric(df[time])
         df[first_treat] = pd.to_numeric(df[first_treat])
 
-        # Standardize the first_treat column name for internal use
-        # This avoids hardcoding column names in internal methods
-        df["first_treat"] = df[first_treat]
-
-        # Never-treated indicator (must precede treatment_groups to exclude np.inf)
-        df["_never_treated"] = (df[first_treat] == 0) | (df[first_treat] == np.inf)
+        # Never-treated indicator (must precede treatment_groups to exclude np.inf),
+        # under a name the data does not use.
+        nt_col = _unused_name("_never_treated", df)
+        df[nt_col] = (df[first_treat] == 0) | (df[first_treat] == np.inf)
         # Normalize np.inf → 0 so all downstream `> 0` checks exclude never-treated
         _inf_mask = df[first_treat] == np.inf
         if _inf_mask.any():
@@ -2977,7 +2976,7 @@ class CallawaySantAnna(
         # a survey design the others have already left; with one they stay in the
         # design with zero weight and are not counted.
         _observed_row = np.isfinite(df[outcome].to_numpy(dtype=np.float64))
-        _id_cols = df[[unit, first_treat, "_never_treated"]]
+        _id_cols = df[[unit, first_treat, nt_col]]
         if self.panel:
             # Panel (incl. an unbalanced panel routed as RC): count unique
             # UNITS — the units are real even when the aggregation runs the RC
@@ -2985,17 +2984,15 @@ class CallawaySantAnna(
             # counts observations.
             _counted = _id_cols[_id_cols[unit].isin(df.loc[_observed_row, unit].unique())]
             unit_info = (
-                _counted.groupby(unit)
-                .agg({first_treat: "first", "_never_treated": "first"})
-                .reset_index()
+                _counted.groupby(unit).agg({first_treat: "first", nt_col: "first"}).reset_index()
             )
             n_treated_units = (unit_info[first_treat] > 0).sum()
-            n_control_units = (unit_info["_never_treated"]).sum()
+            n_control_units = (unit_info[nt_col]).sum()
         else:
             # RCS: count observations per cohort (no unit tracking)
             _counted = _id_cols[_observed_row]
             n_treated_units = int((_counted[first_treat] > 0).sum())
-            n_control_units = int(_counted["_never_treated"].sum())
+            n_control_units = int(_counted[nt_col].sum())
         _observed_groups = [g for g in _counted[first_treat].unique() if g > 0]
 
         if n_control_units == 0 and self.control_group == "never_treated":
@@ -3086,7 +3083,7 @@ class CallawaySantAnna(
                 # weights would misreport sum_weights/weight_range; the
                 # scale-invariant fields — effective_n, design_effect, df —
                 # are unaffected either way). Read from ``data``: ``df``
-                # has first_treat/_never_treated overwritten by this point.
+                # has the cohort column recoded and a working column added.
                 assert survey_design is not None
                 if precomputed.get("is_panel", True):
                     raw_unit_w = _extract_unit_survey_weights(
@@ -3513,7 +3510,7 @@ class CallawaySantAnna(
 
         # Compute overall ATT (simple aggregation)
         overall_att, overall_se, overall_effective_df = self._aggregate_simple(
-            group_time_effects, influence_func_info, df, unit, precomputed
+            group_time_effects, influence_func_info, df, unit, precomputed, first_treat=first_treat
         )
         # Use per-statistic effective df from replicate aggregation if available;
         # otherwise fall back to the original df from the survey design.

@@ -33,6 +33,7 @@ from scipy.sparse.linalg import factorized as sparse_factorized
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
 from diff_diff._treated_support import SUPPORT_ATTR, EventSupport
+from diff_diff._working_names import _unused_names
 from diff_diff.aggregation import AggregationKit
 from diff_diff.conley import (
     ConleyMetric,
@@ -1468,9 +1469,22 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
         missing = [c for c in required_cols if c not in data.columns]
         if missing:
             raise ValueError(f"Missing columns: {missing}")
+        # Checked on the caller's data, before any working column is added: an
+        # absent cluster column must not resolve to one.
+        if user_cluster is not None and user_cluster not in data.columns:
+            raise ValueError(
+                f"Cluster column '{user_cluster}' not found in data. "
+                f"Available columns: {list(data.columns)}"
+            )
 
         # Create working copy
         df = data.copy()
+        # Working columns take names the data does not use: a user column may
+        # already be called "_y_tilde" etc. (readable defaults otherwise).
+        nt_col, treated_col, sc_col, rel_col, yt_col = _unused_names(
+            ["_never_treated", "_treated", "_survey_cluster", "_rel_time", "_y_tilde"], df
+        )
+        working_cols = {"never_treated": nt_col, "rel_time": rel_col, "y_tilde": yt_col}
 
         # Resolve survey design if provided
         from diff_diff.survey import (
@@ -1536,11 +1550,11 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
             df[first_treat] = df.groupby(unit)[first_treat].transform("first")
 
         # Identify treatment status
-        df["_never_treated"] = (df[first_treat] == 0) | (df[first_treat] == np.inf)
+        df[nt_col] = (df[first_treat] == 0) | (df[first_treat] == np.inf)
 
         # Check for always-treated units
         min_time = df[time].min()
-        always_treated_mask = (~df["_never_treated"]) & (df[first_treat] <= min_time)
+        always_treated_mask = (~df[nt_col]) & (df[first_treat] <= min_time)
         always_treated_units = df.loc[always_treated_mask, unit].unique()
         n_always_treated = len(always_treated_units)
         # `keep_mask` is always defined (defaults to all-True over `data`) so
@@ -1595,11 +1609,11 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
 
         # Treatment indicator with anticipation
         effective_treat = df[first_treat] - self.anticipation
-        df["_treated"] = (~df["_never_treated"]) & (df[time] >= effective_treat)
+        df[treated_col] = (~df[nt_col]) & (df[time] >= effective_treat)
 
         # Partition into Omega_0 (untreated) and Omega_1 (treated)
-        omega_0_mask = ~df["_treated"]
-        omega_1_mask = df["_treated"]
+        omega_0_mask = ~df[treated_col]
+        omega_1_mask = df[treated_col]
 
         n_omega_0 = int(omega_0_mask.sum())
         n_omega_1 = int(omega_1_mask.sum())
@@ -1621,20 +1635,13 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
             raise ValueError("No treated units found. Check 'first_treat' column.")
 
         # Unit info
-        unit_info = (
-            df.groupby(unit).agg({first_treat: "first", "_never_treated": "first"}).reset_index()
-        )
-        n_treated_units = int((~unit_info["_never_treated"]).sum())
+        unit_info = df.groupby(unit).agg({first_treat: "first", nt_col: "first"}).reset_index()
+        n_treated_units = int((~unit_info[nt_col]).sum())
         units_in_omega_0 = df.loc[omega_0_mask, unit].unique()
         n_control_units = len(units_in_omega_0)
 
         # Cluster variable
         cluster_var = user_cluster if user_cluster is not None else unit
-        if user_cluster is not None and user_cluster not in df.columns:
-            raise ValueError(
-                f"Cluster column '{user_cluster}' not found in data. "
-                f"Available columns: {list(df.columns)}"
-            )
 
         # Resolve effective cluster and inject cluster-as-PSU for survey variance.
         # Wave E.3 parity: under always-treated drop, `resolved_survey` retains
@@ -1658,14 +1665,14 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
             resolved_survey = _inject_cluster_as_psu(resolved_survey, effective_cluster_ids)
             # When survey PSU is present, use it as the effective cluster for
             # GMM variance (PSU overrides unit-level clustering). Both
-            # `df["_survey_cluster"]` (post-drop) and `cluster_ids_full`
+            # `df[sc_col]` (post-drop) and `cluster_ids_full`
             # (full-domain) reference the post-injection PSU labels: the OLS
-            # aggregation downstream uses `df["_survey_cluster"]` (df-aligned);
+            # aggregation downstream uses `df[sc_col]` (df-aligned);
             # `_compute_gmm_variance` receives `cluster_ids_full` (full-domain)
             # so the zero-padded per-PSU meat sees the full-domain PSU list.
             if resolved_survey.psu is not None:
-                df["_survey_cluster"] = resolved_survey.psu[keep_mask.values]
-                cluster_var = "_survey_cluster"
+                df[sc_col] = resolved_survey.psu[keep_mask.values]
+                cluster_var = sc_col
                 cluster_ids_full = np.asarray(resolved_survey.psu)
             elif effective_cluster_ids is not None:
                 # No PSU injected (e.g., user-only cluster=, no survey.psu);
@@ -1688,8 +1695,8 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
                 survey_metadata = compute_survey_metadata(resolved_survey, raw_w)
 
         # Relative time
-        df["_rel_time"] = np.where(
-            ~df["_never_treated"],
+        df[rel_col] = np.where(
+            ~df[nt_col],
             df[time] - df[first_treat],
             np.nan,
         )
@@ -1764,7 +1771,7 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
             delta_hat,
             linked=linked,
         )
-        df["_y_tilde"] = y_tilde
+        df[yt_col] = y_tilde
 
         # ---- Stage 2: OLS of y_tilde on treatment indicators ----
         # Build design matrices and compute effects + GMM variance
@@ -1823,6 +1830,7 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
             resolved_survey=(resolved_survey if not _uses_replicate_ts else None),
             score_pad_mask=score_pad_mask_arg,
             cluster_ids_full=cluster_ids_full_arg,
+            working_cols=working_cols,
         )
 
         # Compute overall ATT inference (may be overridden by replicate below)
@@ -1874,6 +1882,7 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
                         resolved_survey=(resolved_survey if not _uses_replicate_ts else None),
                         score_pad_mask=score_pad_mask_arg,
                         cluster_ids_full=cluster_ids_full_arg,
+                        working_cols=working_cols,
                     )
                 )
                 group_effects = self._stage2_group(
@@ -1897,6 +1906,7 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
                     resolved_survey=(resolved_survey if not _uses_replicate_ts else None),
                     score_pad_mask=score_pad_mask_arg,
                     cluster_ids_full=cluster_ids_full_arg,
+                    working_cols=working_cols,
                 )
             except Exception as e:  # noqa: BLE001 - fail-soft by design
                 _surface_failure = e
@@ -1933,6 +1943,7 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
                 event_study_effects=event_study_effects,
                 group_effects=group_effects,
                 survey_df_seed=_survey_df,
+                working_cols=working_cols,
             )
             overall_se = float(np.sqrt(max(_vcov_rep_ts[0, 0], 0.0)))
             if survey_metadata is not None:
@@ -1942,21 +1953,23 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
                 overall_att, overall_se, alpha=self.alpha, df=_survey_df
             )
 
-        # Build treatment effects DataFrame
-        treated_df = df.loc[omega_1_mask, [unit, time, "_y_tilde", "_rel_time"]].copy()
-        treated_df = treated_df.rename(columns={"_y_tilde": "tau_hat", "_rel_time": "rel_time"})
-        tau_finite = treated_df["tau_hat"].notna() & np.isfinite(treated_df["tau_hat"].values)
+        # Build treatment effects DataFrame. Its columns tau_hat / rel_time /
+        # weight take free names beside the user's unit and time columns.
+        te_tau, te_rel, te_w = _unused_names(["tau_hat", "rel_time", "weight"], [unit, time])
+        treated_df = df.loc[omega_1_mask, [unit, time, yt_col, rel_col]].copy()
+        treated_df = treated_df.rename(columns={yt_col: te_tau, rel_col: te_rel})
+        tau_finite = treated_df[te_tau].notna() & np.isfinite(treated_df[te_tau].values)
         n_valid_te = int(tau_finite.sum())
         if n_valid_te > 0:
             if survey_weights is not None:
                 treated_sw = survey_weights[omega_1_mask.values]
                 sw_finite = np.where(tau_finite, treated_sw, 0.0)
                 sw_sum = sw_finite.sum()
-                treated_df["weight"] = sw_finite / sw_sum if sw_sum > 0 else 0.0
+                treated_df[te_w] = sw_finite / sw_sum if sw_sum > 0 else 0.0
             else:
-                treated_df["weight"] = np.where(tau_finite, 1.0 / n_valid_te, 0.0)
+                treated_df[te_w] = np.where(tau_finite, 1.0 / n_valid_te, 0.0)
         else:
-            treated_df["weight"] = 0.0
+            treated_df[te_w] = 0.0
 
         # ---- Bootstrap ----
         # The engine draws the full weight matrix from the seeded RNG BEFORE
@@ -2001,6 +2014,7 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
                     aggregate=("all" if (_es is not None or _grp is not None) else None),
                     resolved_survey=resolved_survey,
                     survey_weights=survey_weights,
+                    working_cols=working_cols,
                 )
 
             _surfaces_present = event_study_effects is not None or group_effects is not None
@@ -2233,6 +2247,8 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
             rank_deficient_action=self.rank_deficient_action,
             alpha=self.alpha,
             anticipation=self.anticipation,
+            working_cols=working_cols,
+            survey_cluster_col=sc_col,
         )
         if self.results_.event_study_effects is not None:
             setattr(self.results_, SUPPORT_ATTR, _es_support)
@@ -2368,6 +2384,8 @@ def _build_twostage_aggregation_kit(
     rank_deficient_action: str,
     alpha: float,
     anticipation: int,
+    working_cols: Dict[str, str],
+    survey_cluster_col: str,
 ) -> AggregationKit:
     """Build the PANEL-BACKED post-fit aggregation kit (rows M-022/M-119).
 
@@ -2398,14 +2416,17 @@ def _build_twostage_aggregation_kit(
 
     ``influence`` is EMPTY BY DESIGN: the recompute is panel-backed
     (scores re-derived from the retained frame), not IF-payload-backed.
+
+    ``working_cols`` holds the names fit gave its working columns (free names
+    the data does not use); the kit keeps them for the post-fit recompute.
     """
     subset_cols = list(
         dict.fromkeys(
             [unit, time, outcome, first_treat]
             + list(covariates or [])
             + [cluster_var]
-            + (["_survey_cluster"] if "_survey_cluster" in df.columns else [])
-            + ["_never_treated", "_rel_time", "_y_tilde"]
+            + ([survey_cluster_col] if survey_cluster_col in df.columns else [])
+            + [working_cols["never_treated"], working_cols["rel_time"], working_cols["y_tilde"]]
         )
     )
     bookkeeping: Dict[str, Any] = {
@@ -2445,6 +2466,7 @@ def _build_twostage_aggregation_kit(
         "pretrends": pretrends,
         "horizon_max": horizon_max,
         "rank_deficient_action": rank_deficient_action,
+        "working_cols": dict(working_cols),
     }
     return AggregationKit(
         bookkeeping=bookkeeping,

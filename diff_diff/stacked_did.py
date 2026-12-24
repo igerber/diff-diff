@@ -28,6 +28,7 @@ import pandas as pd
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
 from diff_diff._treated_support import SUPPORT_ATTR, EventSupport, smallest_group
+from diff_diff._working_names import _unused_names
 from diff_diff.balancing import BalanceError, entropy_balance
 from diff_diff.linalg import effective_cluster_count, solve_ols
 from diff_diff.stacked_did_results import StackedDiDResults  # noqa: F401 (re-export)
@@ -677,6 +678,12 @@ class StackedDiD(BaseEstimator):
                 survey_cols.extend(survey_design.replicate_weights)
 
         df = data.copy()
+        # Working columns of the stack (and of ``stacked_data``) under names the
+        # data does not use.
+        sub_col, et_col, d_col, q_col, b_col, ft_col = _unused_names(
+            ("_sub_exp", "_event_time", "_D_sa", "_Q_weight", "_b_sa", "_first_treat"),
+            list(df.columns),
+        )
         df[time] = pd.to_numeric(df[time])
         df[first_treat] = pd.to_numeric(df[first_treat])
         self._validate_panel_grid(df, unit, time, first_treat)
@@ -700,7 +707,7 @@ class StackedDiD(BaseEstimator):
             df.groupby(unit)
             .agg({first_treat: "first"})
             .reset_index()
-            .rename(columns={first_treat: "_first_treat"})
+            .rename(columns={first_treat: ft_col})
         )
 
         T_min = int(df[time].min())
@@ -708,7 +715,7 @@ class StackedDiD(BaseEstimator):
         time_periods = sorted(df[time].unique())
 
         # Extract unique adoption events (finite first_treat values)
-        omega_A = sorted([a for a in unit_info["_first_treat"].unique() if np.isfinite(a)])
+        omega_A = sorted([a for a in unit_info[ft_col].unique() if np.isfinite(a)])
 
         if len(omega_A) == 0:
             raise ValueError(
@@ -717,7 +724,9 @@ class StackedDiD(BaseEstimator):
             )
 
         # ---- Trim adoption events (IC1 + IC2) ----
-        omega_kappa, trimmed = self._trim_adoption_events(omega_A, T_min, T_max, unit_info)
+        omega_kappa, trimmed = self._trim_adoption_events(
+            omega_A, T_min, T_max, unit_info, ft_col=ft_col
+        )
 
         # Under a survey design the anticipation-adjusted clean-control cutoff
         # must not take sampled units out of the stack altogether: the design
@@ -725,7 +734,9 @@ class StackedDiD(BaseEstimator):
         # leave the variance and df_survey (REGISTRY StackedDiD, anticipation
         # Note). Refused before any estimate is formed.
         if survey_design is not None:
-            lost = self._units_lost_to_anticipation_cutoff(omega_A, T_min, T_max, unit_info)
+            lost = self._units_lost_to_anticipation_cutoff(
+                omega_A, T_min, T_max, unit_info, ft_col=ft_col
+            )
             if lost:
                 raise NotImplementedError(
                     "StackedDiD with survey_design= and "
@@ -777,6 +788,10 @@ class StackedDiD(BaseEstimator):
                 first_treat,
                 outcome,
                 extra_cols=survey_cols,
+                ft_col=ft_col,
+                sub_col=sub_col,
+                et_col=et_col,
+                d_col=d_col,
             )
             coverage[a] = counts
             if sub_exp is not None:
@@ -886,8 +901,8 @@ class StackedDiD(BaseEstimator):
         # Both arms must carry the same cohort shares (helper docstring), so
         # the shares are formed from survey-weighted unit masses when a
         # survey design supplies weights, and recomputed in every replicate.
-        _sub_arr = stacked_df["_sub_exp"].to_numpy()
-        _d_arr = stacked_df["_D_sa"].to_numpy()
+        _sub_arr = stacked_df[sub_col].to_numpy()
+        _d_arr = stacked_df[d_col].to_numpy()
         _unit_arr = stacked_df[unit].to_numpy()
         _survey_w_rows: Optional[np.ndarray] = None
         if survey_design is not None and getattr(survey_design, "weights", None) is not None:
@@ -895,7 +910,7 @@ class StackedDiD(BaseEstimator):
         _pop_rows: Optional[np.ndarray] = None
         if self.weighting == "population":
             assert population is not None  # validated at the top of fit()
-            self._validate_treated_population(stacked_df, unit, population)
+            self._validate_treated_population(stacked_df, unit, population, d_col=d_col)
             # Only treated rows are read: control populations are unused and
             # may hold anything (missing values, pd.NA in an object column).
             _treated_rows = _d_arr == 1
@@ -911,7 +926,7 @@ class StackedDiD(BaseEstimator):
             row_weights=_survey_w_rows,
             population=_pop_rows,
         )
-        stacked_df["_Q_weight"] = _q_rows
+        stacked_df[q_col] = _q_rows
         if _zero_weight_events:
             warnings.warn(
                 f"{len(_zero_weight_events)} sub-experiment(s) carry zero weight "
@@ -931,12 +946,21 @@ class StackedDiD(BaseEstimator):
         if balancing:
             assert covariates is not None  # narrowed by the cross-validation above
             stacked_df, balance_diagnostics = self._compute_balancing_weights(
-                stacked_df, df, unit, time, first_treat, covariates
+                stacked_df,
+                df,
+                unit,
+                time,
+                first_treat,
+                covariates,
+                sub_col=sub_col,
+                d_col=d_col,
+                q_col=q_col,
+                b_col=b_col,
             )
 
         # ---- Count units ----
-        treated_units = stacked_df.loc[stacked_df["_D_sa"] == 1, unit].unique()
-        control_units = stacked_df.loc[stacked_df["_D_sa"] == 0, unit].unique()
+        treated_units = stacked_df.loc[stacked_df[d_col] == 1, unit].unique()
+        control_units = stacked_df.loc[stacked_df[d_col] == 0, unit].unique()
         n_treated_units = len(treated_units)
         n_control_units = len(control_units)
 
@@ -960,13 +984,13 @@ class StackedDiD(BaseEstimator):
         # [K+2..2K+1] D_sa * event-time interactions
         interaction_indices: Dict[int, int] = {}
 
-        et_vals = stacked_df["_event_time"].values
-        d_vals = stacked_df["_D_sa"].values
+        et_vals = stacked_df[et_col].values
+        d_vals = stacked_df[d_col].values
 
         # Build design matrix
         X = np.zeros((n, 2 + 2 * n_event_dummies))
         X[:, 0] = 1.0  # intercept
-        X[:, 1] = stacked_df["_D_sa"].values  # treatment indicator
+        X[:, 1] = stacked_df[d_col].values  # treatment indicator
 
         for j, h in enumerate(event_times):
             col_lambda = 2 + j  # event-time dummy
@@ -977,7 +1001,7 @@ class StackedDiD(BaseEstimator):
             interaction_indices[h] = col_delta
 
         # WLS via sqrt(w) transformation
-        Q_weights = stacked_df["_Q_weight"].values
+        Q_weights = stacked_df[q_col].values
         n_stacked = len(stacked_df)
 
         # Compose Q-weights with survey weights if survey design is present
@@ -1051,7 +1075,7 @@ class StackedDiD(BaseEstimator):
             # Pairs by value, not by string: a unit ID stored as 0.0 in some rows
             # and -0.0 in others is one unit (IC-07), but not one string.
             cluster_ids = (
-                stacked_df.groupby([unit, "_sub_exp"], sort=True, dropna=False).ngroup().to_numpy()
+                stacked_df.groupby([unit, sub_col], sort=True, dropna=False).ngroup().to_numpy()
             )
 
         # WLS with weights=composed_weights. solve_ols internally bakes
@@ -1549,7 +1573,7 @@ class StackedDiD(BaseEstimator):
         _cells: Dict[Any, List[List[np.ndarray]]] = {}
         _used = np.flatnonzero(composed_weights > 0)
         for (h, _), _rows in pd.Series(_used).groupby(
-            [et_vals[_used], stacked_df["_sub_exp"].to_numpy()[_used]]
+            [et_vals[_used], stacked_df[sub_col].to_numpy()[_used]]
         ):
             _d = d_vals[_rows]
             _cells.setdefault(h, []).append([np.unique(_codes[_rows[_d == arm]]) for arm in (1, 0)])
@@ -1669,6 +1693,8 @@ class StackedDiD(BaseEstimator):
         T_min: int,
         T_max: int,
         unit_info: pd.DataFrame,
+        *,
+        ft_col: str = "_first_treat",
     ) -> Tuple[List[Any], List[Any]]:
         """
         Trim adoption events based on IC1 (window) and IC2 (controls).
@@ -1687,7 +1713,9 @@ class StackedDiD(BaseEstimator):
         T_min, T_max : int
             Min and max time periods in the data.
         unit_info : pd.DataFrame
-            One row per unit with _first_treat column.
+            One row per unit with the cohort in column ``ft_col``.
+        ft_col : str, default "_first_treat"
+            The cohort column of ``unit_info``.
 
         Returns
         -------
@@ -1709,7 +1737,7 @@ class StackedDiD(BaseEstimator):
             ic1 = self._window_fits(a_int, T_min, T_max)
 
             # IC2: Clean controls exist
-            ic2 = self._check_clean_controls_exist(a_int, unit_info)
+            ic2 = self._check_clean_controls_exist(a_int, unit_info, ft_col=ft_col)
 
             if ic1 and ic2:
                 omega_kappa.append(a)
@@ -1763,7 +1791,13 @@ class StackedDiD(BaseEstimator):
         return np.isinf(ft)  # never_treated
 
     def _units_lost_to_anticipation_cutoff(
-        self, adoption_events: List[Any], T_min: int, T_max: int, unit_info: pd.DataFrame
+        self,
+        adoption_events: List[Any],
+        T_min: int,
+        T_max: int,
+        unit_info: pd.DataFrame,
+        *,
+        ft_col: str = "_first_treat",
     ) -> Dict[Any, int]:
         """Units the anticipation term keeps out of EVERY sub-experiment.
 
@@ -1777,7 +1811,7 @@ class StackedDiD(BaseEstimator):
         """
         if self.anticipation == 0 or self.control_group == "never_treated":
             return {}
-        ft = unit_info["_first_treat"].values
+        ft = unit_info[ft_col].values
 
         def members(shift: int) -> np.ndarray:
             inside = np.zeros(len(ft), dtype=bool)
@@ -1801,9 +1835,11 @@ class StackedDiD(BaseEstimator):
         lower bound, ``T_min + 1``; the co-author's R code uses ``T_min``.)"""
         return (a - self.kappa_pre - self.anticipation) >= T_min and (a + self.kappa_post) <= T_max
 
-    def _check_clean_controls_exist(self, a: int, unit_info: pd.DataFrame) -> bool:
+    def _check_clean_controls_exist(
+        self, a: int, unit_info: pd.DataFrame, *, ft_col: str = "_first_treat"
+    ) -> bool:
         """Check IC2: whether clean control units exist for adoption event a."""
-        return bool(np.any(self._clean_control_mask(a, unit_info["_first_treat"].values)))
+        return bool(np.any(self._clean_control_mask(a, unit_info[ft_col].values)))
 
     # =========================================================================
     # Sub-experiment construction
@@ -1819,6 +1855,11 @@ class StackedDiD(BaseEstimator):
         first_treat: str,
         outcome: str,
         extra_cols: Optional[List[str]] = None,
+        *,
+        ft_col: str = "_first_treat",
+        sub_col: str = "_sub_exp",
+        et_col: str = "_event_time",
+        d_col: str = "_D_sa",
     ) -> Tuple[Optional[pd.DataFrame], Dict[str, int]]:
         """
         Build a single sub-experiment for adoption event a.
@@ -1834,7 +1875,7 @@ class StackedDiD(BaseEstimator):
         df : pd.DataFrame
             Full panel data.
         unit_info : pd.DataFrame
-            One row per unit with _first_treat.
+            One row per unit with the cohort in column ``ft_col``.
         a : int/float
             Adoption event time.
         unit, time, first_treat, outcome : str
@@ -1843,11 +1884,14 @@ class StackedDiD(BaseEstimator):
             Additional columns to propagate from the source data into the
             sub-experiment (e.g., survey design columns: weights, strata,
             psu, fpc).
+        ft_col, sub_col, et_col, d_col : str
+            The working column names: the cohort column of ``unit_info``, and the
+            sub-experiment, event-time and treatment columns added here.
 
         Returns
         -------
         sub_df : pd.DataFrame or None
-            Sub-experiment data with _sub_exp, _event_time, _D_sa columns, or
+            Sub-experiment data with sub_col, et_col, d_col columns, or
             None when no treated unit or no clean control is complete.
         counts : dict
             ``treated_eligible`` / ``control_eligible`` (units eligible by
@@ -1856,7 +1900,7 @@ class StackedDiD(BaseEstimator):
             event time).
         """
         a_int = int(a)
-        ft = unit_info["_first_treat"].values
+        ft = unit_info[ft_col].values
         unit_ids = unit_info[unit].values
 
         # Treated units: A_s = a
@@ -1904,9 +1948,9 @@ class StackedDiD(BaseEstimator):
             sub_df = sub_df.loc[sub_df[unit].isin(complete)].copy()
 
         # Add sub-experiment columns
-        sub_df["_sub_exp"] = a
-        sub_df["_event_time"] = sub_df[time] - a_int
-        sub_df["_D_sa"] = sub_df[unit].isin(treated_units).astype(int)
+        sub_df[sub_col] = a
+        sub_df[et_col] = sub_df[time] - a_int
+        sub_df[d_col] = sub_df[unit].isin(treated_units).astype(int)
 
         return sub_df, counts
 
@@ -1916,7 +1960,7 @@ class StackedDiD(BaseEstimator):
 
     @staticmethod
     def _validate_treated_population(
-        stacked_df: pd.DataFrame, unit_col: str, population_col: str
+        stacked_df: pd.DataFrame, unit_col: str, population_col: str, *, d_col: str = "_D_sa"
     ) -> None:
         """Validate the population of the treated units in the stack.
 
@@ -1925,7 +1969,7 @@ class StackedDiD(BaseEstimator):
         within a unit. Control units, and treated units that never enter the
         stack, are not read and not validated.
         """
-        rows = stacked_df.loc[stacked_df["_D_sa"] == 1, [unit_col, population_col]]
+        rows = stacked_df.loc[stacked_df[d_col] == 1, [unit_col, population_col]]
         values = pd.to_numeric(rows[population_col], errors="coerce").to_numpy(dtype=float)
         bad = ~np.isfinite(values)
         if np.any(bad):
@@ -1959,6 +2003,11 @@ class StackedDiD(BaseEstimator):
         time: str,
         first_treat: str,
         covariates: List[str],
+        *,
+        sub_col: str = "_sub_exp",
+        d_col: str = "_D_sa",
+        q_col: str = "_Q_weight",
+        b_col: str = "_b_sa",
     ) -> Tuple[pd.DataFrame, Dict[Any, Dict[str, Any]]]:
         """Compute CBWSDID covariate-balancing weights (Ustyuzhanin 2026, §3.1).
 
@@ -1977,13 +2026,15 @@ class StackedDiD(BaseEstimator):
         cohort control means with weights ∝ (N^D_a/N^D_Ω)·(Ñ^C_a/N^C_a) instead of the
         required ∝ (N^D_a/N^D_Ω), biasing the estimate unless ``b_sa`` is uniform.
 
-        Overwrites ``_Q_weight`` with W_sa (so the downstream WLS consumes it
-        transparently) and records the raw design weights in ``_b_sa``. Fail-closed:
+        Overwrites ``q_col`` (``_Q_weight``) with W_sa (so the downstream WLS
+        consumes it transparently) and records the raw design weights in ``b_col``
+        (``_b_sa``); ``sub_col`` and ``d_col`` name the sub-experiment and treatment
+        columns of the stack. Fail-closed:
         raises a cohort-named ``ValueError`` if a cohort's balance is infeasible —
         dropping the cohort would silently shift the estimand to an overlap-trimmed ATT.
         """
         balance_tol = 1e-8
-        sub_exps = list(pd.unique(stacked_df["_sub_exp"]))
+        sub_exps = list(pd.unique(stacked_df[sub_col]))
 
         b_lookup: Dict[Tuple[Any, Any], float] = {}
         N_D: Dict[Any, float] = {}
@@ -1996,9 +2047,9 @@ class StackedDiD(BaseEstimator):
         # unit-count corrective and the observation-count "aggregate" Q-weights
         # therefore coincide here, on ragged input panels too.
         for a in sub_exps:
-            sub = stacked_df[stacked_df["_sub_exp"] == a]
-            treated_units = list(pd.unique(sub.loc[sub["_D_sa"] == 1, unit]))
-            control_units = list(pd.unique(sub.loc[sub["_D_sa"] == 0, unit]))
+            sub = stacked_df[stacked_df[sub_col] == a]
+            treated_units = list(pd.unique(sub.loc[sub[d_col] == 1, unit]))
+            control_units = list(pd.unique(sub.loc[sub[d_col] == 0, unit]))
 
             ref_time = a - 1 - self.anticipation
             pre = df.loc[df[time] == ref_time].drop_duplicates(subset=[unit]).set_index(unit)
@@ -2064,16 +2115,16 @@ class StackedDiD(BaseEstimator):
         Nt_C_Omega = sum(Nt_C.values())
         corr = {a: (N_D[a] / N_D_Omega) / (Nt_C[a] / Nt_C_Omega) for a in sub_exps}
 
-        sub_vals = stacked_df["_sub_exp"].to_numpy()
+        sub_vals = stacked_df[sub_col].to_numpy()
         unit_vals = stacked_df[unit].to_numpy()
-        d_vals = stacked_df["_D_sa"].to_numpy()
+        d_vals = stacked_df[d_col].to_numpy()
         b_vals = np.array([b_lookup[(sub_vals[i], unit_vals[i])] for i in range(len(stacked_df))])
         corr_vals = np.array([corr[a] for a in sub_vals])
         W = np.where(d_vals == 0, b_vals * corr_vals, 1.0)
 
         stacked_df = stacked_df.copy()
-        stacked_df["_b_sa"] = b_vals
-        stacked_df["_Q_weight"] = W
+        stacked_df[b_col] = b_vals
+        stacked_df[q_col] = W
         return stacked_df, diagnostics
 
     # =========================================================================

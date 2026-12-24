@@ -132,6 +132,7 @@ def _transform_for_cohort(
     unit: str,
     time: str,
     g: Any,
+    season_col: Optional[str] = None,
 ) -> pd.DataFrame:
     pre_mask = frame[time] < g
     if estimator.rolling == "demean":
@@ -139,8 +140,12 @@ def _transform_for_cohort(
     if estimator.rolling == "detrend":
         return estimator._transform_detrend(frame, outcome, unit, time, pre_mask)
     if estimator.rolling == "demeanq":
-        return estimator._transform_demeanq(frame, outcome, unit, time, pre_mask)
-    return estimator._transform_detrendq(frame, outcome, unit, time, pre_mask)
+        return estimator._transform_demeanq(
+            frame, outcome, unit, time, pre_mask, season_col=season_col
+        )
+    return estimator._transform_detrendq(
+        frame, outcome, unit, time, pre_mask, season_col=season_col
+    )
 
 
 def compute_event_study_bands(
@@ -250,8 +255,13 @@ def fit_staggered(
     cohort: str,
     cluster: Optional[str],
     controls: List[str],
+    season_col: Optional[str] = None,
 ) -> LWDiDResults:
-    """Estimate all supported cohort-time cells and aggregate them jointly."""
+    """Estimate all supported cohort-time cells and aggregate them jointly.
+
+    ``season_col`` names the calendar-quarter column of a frame whose time
+    scale was encoded as positions (``_encode_staggered_time_scale``), or is None.
+    """
     varying = df.groupby(unit)[cohort].nunique(dropna=False)
     if (varying > 1).any():
         raise ValueError(
@@ -343,7 +353,9 @@ def fit_staggered(
                     skipped.append((g, t, "insufficient_pre_periods"))
             continue
 
-        transformed = _transform_for_cohort(estimator, cohort_frame, outcome, unit, time, g)
+        transformed = _transform_for_cohort(
+            estimator, cohort_frame, outcome, unit, time, g, season_col=season_col
+        )
         for t in all_times:
             relative_time = t - g
             if relative_time in reference_periods:

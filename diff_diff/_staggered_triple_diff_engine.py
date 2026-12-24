@@ -112,6 +112,8 @@ class _StaggeredTripleDiffEngineMixin:
             df: Optional[pd.DataFrame],
             unit: Optional[str],
             precomputed: Optional["PrecomputedData"] = None,
+            *,
+            first_treat: str = "first_treat",
         ) -> Tuple[float, float, Optional[int]]: ...
 
         def _aggregate_event_study(
@@ -219,13 +221,11 @@ class _StaggeredTripleDiffEngineMixin:
                 partition_label=partition_label,
             )
 
-            if first_treat != "first_treat":
-                df["first_treat"] = df[first_treat]
             # Surface the inf → 0 recategorization the same way StaggeredDiD does
             # (see `staggered.py:1508-1519`). Silently recoding inf would shift
             # units between treated and never-treated pools with no signal
             # (axis-E silent coercion under the Phase 2 audit).
-            _inf_mask = np.isposinf(df["first_treat"].values)
+            _inf_mask = np.isposinf(df[first_treat].values)
             if _inf_mask.any():
                 n_inf_rows = int(_inf_mask.sum())
                 warnings.warn(
@@ -233,7 +233,7 @@ class _StaggeredTripleDiffEngineMixin:
                     UserWarning,
                     stacklevel=2 + _frame_offset,
                 )
-            df["first_treat"] = df["first_treat"].replace([np.inf, float("inf")], 0)
+            df[first_treat] = df[first_treat].replace([np.inf, float("inf")], 0)
 
             # Negative cohorts belong to NEITHER population and must fail closed.
             # _precompute_structures builds the treated set from `g > 0` and the
@@ -249,7 +249,7 @@ class _StaggeredTripleDiffEngineMixin:
             # negative value has no unambiguous intent (-1 as "never" is a
             # convention, not a limit), and guessing would be exactly the silent
             # sample change being fixed.
-            _ft_vals = np.asarray(pd.to_numeric(df["first_treat"], errors="coerce"), dtype=float)
+            _ft_vals = np.asarray(pd.to_numeric(df[first_treat], errors="coerce"), dtype=float)
             _neg_mask = _ft_vals < 0
             if _neg_mask.any():
                 _bad = np.unique(_ft_vals[_neg_mask])
@@ -270,6 +270,7 @@ class _StaggeredTripleDiffEngineMixin:
                 eligibility,
                 covariates,
                 resolved_survey=resolved_survey,
+                first_treat=first_treat,
             )
 
             # Recompute survey metadata from unit-level resolved survey
@@ -283,8 +284,8 @@ class _StaggeredTripleDiffEngineMixin:
                     # scale (resolve() rescales pweights to mean 1, so the
                     # resolved weights would misreport sum_weights/
                     # weight_range; scale-invariant fields are unaffected
-                    # either way). Read from ``data``: ``df`` has first_treat
-                    # overwritten by this point.
+                    # either way). Read from ``data``: ``df`` has the cohort
+                    # column recoded by this point.
                     assert survey_design is not None
                     raw_unit_w = _extract_unit_survey_weights(
                         data, unit, survey_design, precomputed["all_units"]
@@ -599,7 +600,7 @@ class _StaggeredTripleDiffEngineMixin:
             # aggregation weights over the treated population (G_i defined only
             # for Q=1 units). Ineligible units get cohort=0 so they don't
             # contribute to pg for any treatment group.
-            # Both precomputed["unit_cohorts"] AND df["first_treat"] must be
+            # Both precomputed["unit_cohorts"] AND df[first_treat] must be
             # zeroed for ineligible units because the WIF code reads both.
             precomputed_agg = dict(precomputed)
             cohorts_for_agg = precomputed["unit_cohorts"].copy()
@@ -607,11 +608,16 @@ class _StaggeredTripleDiffEngineMixin:
             precomputed_agg["unit_cohorts"] = cohorts_for_agg
 
             df_agg = df.copy()
-            df_agg.loc[df_agg[eligibility] == 0, "first_treat"] = 0
+            df_agg.loc[df_agg[eligibility] == 0, first_treat] = 0
 
             # Overall ATT via aggregation mixin
             overall_att, overall_se, overall_effective_df = self._aggregate_simple(
-                group_time_effects, influence_func_info, df_agg, unit, precomputed_agg
+                group_time_effects,
+                influence_func_info,
+                df_agg,
+                unit,
+                precomputed_agg,
+                first_treat=first_treat,
             )
             # Preserve the ORIGINAL survey df before the simple-overall statistic mutates
             # it below. The post-fit Eq. 4.14 overall (aggregate('simple',
@@ -891,8 +897,12 @@ class _StaggeredTripleDiffEngineMixin:
         eligibility: str,
         covariates: Optional[List[str]],
         resolved_survey=None,
+        first_treat: str = "first_treat",
     ) -> PrecomputedData:
-        """Build precomputed structures for efficient computation."""
+        """Build precomputed structures for efficient computation.
+
+        ``first_treat`` names the cohort column of ``df``.
+        """
         all_units = np.array(sorted(df[unit].unique()))
         time_periods = sorted(df[time].unique())
         n_units = len(all_units)
@@ -908,7 +918,7 @@ class _StaggeredTripleDiffEngineMixin:
             outcome_matrix[u_idx, t_idx] = row[outcome]
 
         unit_df = df.groupby(unit).first().reindex(all_units)
-        unit_cohorts = unit_df["first_treat"].values.astype(float)
+        unit_cohorts = unit_df[first_treat].values.astype(float)
         eligibility_per_unit = unit_df[eligibility].values.astype(int)
 
         treatment_groups = sorted([g for g in np.unique(unit_cohorts) if g > 0])
