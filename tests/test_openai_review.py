@@ -5,7 +5,6 @@ the package is installed via pip into a temp directory). They run locally
 where the repo checkout includes .claude/scripts/.
 """
 
-import fnmatch
 import importlib.util
 import json
 import os
@@ -2847,11 +2846,18 @@ class TestRustTestWorkflowPathFilter:
         def __init__(self, patterns):
             self.patterns = patterns
 
+        @staticmethod
+        def _regex(pattern):
+            # GitHub's globs: `**` crosses `/`, `*` and `?` stay within one segment.
+            parts = re.split(r"(\*\*|\*|\?)", pattern)
+            wild = {"**": ".*", "*": "[^/]*", "?": "[^/]"}
+            return "".join(wild.get(part, re.escape(part)) for part in parts)
+
         def __contains__(self, path):
             included = False
             for pattern in self.patterns:
                 negated = pattern.startswith("!")
-                if fnmatch.fnmatchcase(path, pattern.lstrip("!")):
+                if re.fullmatch(self._regex(pattern.lstrip("!")), path):
                     included = not negated
             return included
 
@@ -2860,7 +2866,8 @@ class TestRustTestWorkflowPathFilter:
         """The `push` and `pull_request` path filters of a workflow's text.
 
         Each list is read from its own trigger, which must have a `paths:` key (a
-        `paths-ignore:` list or none at all fails); comments are not entries."""
+        `paths-ignore:` list or none at all fails); comments are not entries, and a
+        list line in any other form than `- 'pattern'` fails rather than ending the list."""
 
         def read(trigger):
             rest = text.split(f"\n  {trigger}:\n", 1)[1]
@@ -2870,9 +2877,10 @@ class TestRustTestWorkflowPathFilter:
             for line in block.split("\n    paths:\n", 1)[1].splitlines():
                 if not line.strip() or line.lstrip().startswith("#"):
                     continue
-                entry = re.fullmatch(r"      - '([^']+)'", line)
-                if entry is None:
-                    break
+                if not line.startswith("      "):
+                    break  # the next key: the list has ended
+                entry = re.fullmatch(r"      - '([^'#]+)'", line)
+                assert entry is not None, f"{trigger}.paths: unsupported line {line!r}"
                 patterns.append(entry.group(1))
             assert patterns, f"no paths under {trigger}"
             return cls._PathFilter(patterns)
@@ -2926,6 +2934,17 @@ class TestRustTestWorkflowPathFilter:
         ignore = self._SAMPLE.replace("    branches: [main]\n    paths:", "    paths-ignore:")
         with pytest.raises(AssertionError, match="push has no `paths:` list"):
             self._filters(ignore)
+        # `*` stays within one segment, as on GitHub; `**` crosses them.
+        push, pr = self._filters(
+            self._SAMPLE.replace(f"'{path}'", "'.claude/*'").replace(
+                "'.claude/commands/**'", "'.claude/**'"
+            )
+        )
+        assert path not in push and path in pr
+        # Any other list form fails instead of hiding the entries after it.
+        for odd in (f'      - "!{path}"', f"      - '!{path}'  # skip it"):
+            with pytest.raises(AssertionError, match="unsupported line"):
+                self._filters(self._SAMPLE.replace("  pull_request:", f"{odd}\n  pull_request:"))
 
     def test_rust_test_yml_push_filter_covers_ai_review_surfaces(self, workflow_paths):
         push_section, _ = workflow_paths
