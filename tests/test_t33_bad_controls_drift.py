@@ -23,7 +23,6 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
-import re
 import warnings
 from pathlib import Path
 
@@ -450,16 +449,29 @@ _TREATED_SHARE = (
 
 
 def test_warning_filters_hide_only_the_explained_warnings():
-    patterns = []
+    """Each cell's own filters hide its explained warnings and nothing else."""
+    checked = 0
     for cell in _load_nb()["cells"]:
-        if cell["cell_type"] != "code":
+        src = "".join(cell["source"])
+        if cell["cell_type"] != "code" or "filterwarnings" not in src:
             continue
-        for node in ast.walk(ast.parse("".join(cell["source"]))):
-            if isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "filterwarnings":
-                kw = {k.arg: k.value for k in node.keywords}
-                assert "message" in kw and "category" in kw
-                patterns.append(ast.literal_eval(kw["message"]))
-    assert patterns
-    for pat in patterns:
-        assert re.match(pat, _OMEGA_CLIP) or re.match(pat, _TRIM), pat
-        assert not re.match(pat, _TREATED_SHARE), pat
+        calls = [
+            node
+            for node in ast.walk(ast.parse(src))
+            if isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "filterwarnings"
+        ]
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            for node in calls:
+                kw = {k.arg: ast.literal_eval(k.value) for k in node.keywords if k.arg == "message"}
+                assert "message" in kw and any(k.arg == "category" for k in node.keywords)
+                warnings.filterwarnings(ast.literal_eval(node.args[0]), category=UserWarning, **kw)
+            for msg in (_OMEGA_CLIP, _TRIM, _TREATED_SHARE):
+                warnings.warn(msg, UserWarning)
+        shown = {str(w.message) for w in caught}
+        assert _TREATED_SHARE in shown
+        assert _TRIM not in shown
+        # the DMLDiD cells also hide the omega-clip warning
+        assert (_OMEGA_CLIP in shown) == ("DMLDiD(" not in src)
+        checked += 1
+    assert checked == 3
