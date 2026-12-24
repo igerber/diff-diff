@@ -1264,15 +1264,16 @@ CI and extending covariate-adjusted R parity are tracked follow-ups in `DEFERRED
    looser Nelder-Mead tolerances.
 
 **Outstanding Concerns:**
-- **Delta^RM CI**: uses naive FLCI (conservative) instead of the paper's ARP conditional/hybrid
-  confidence sets. ARP infrastructure exists but moment inequality transformation needs
-  calibration. Tracked in DEFERRED.md.
+- **Delta^RM CI**: uses naive FLCI, which can under-cover, instead of the paper's ARP
+  conditional/hybrid confidence sets. ARP infrastructure exists but moment inequality
+  transformation needs calibration. Tracked in #1054.
 - R benchmark comparison not yet run (Python benchmark needs API update)
 - Combined method uses single M for both SD and RM (DeltaSDRM dataclass has separate M/Mbar)
 
 **Deviations from R's HonestDiD:**
 1. **Deviation from R:** Delta^RM CIs use naive FLCI (`lb - z*se, ub + z*se`) instead of ARP
-   conditional/hybrid. Conservative (wider CIs, valid coverage). ARP deferred.
+   conditional/hybrid. Coverage can fall below nominal, because the estimated largest
+   pre-treatment change is treated as known. ARP tracked in #1054.
 2. **Note:** Delta^SD optimal FLCI matches the paper's Section 4.1 methodology: first-difference
    reparameterization, slope weights with sum(w)=sum_j j*l_j constraint (Eq. 17), bias LP in
    fd-space, folded normal (or folded non-central t for survey df). Nelder-Mead optimizer vs

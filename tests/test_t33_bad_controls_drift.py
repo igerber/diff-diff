@@ -20,8 +20,10 @@ outputs verbatim). Three layers here:
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
+import re
 import warnings
 from pathlib import Path
 
@@ -42,11 +44,11 @@ ALL_CODE_CELL_HASHES = [
     "9e484fe6603ca81c",
     "65244e784d2b85f8",
     "b44219f7b25a0eae",
-    "dae3beed78d843ae",
+    "39afaaef193f18a4",
     "9b2c8d153cfa8488",
-    "a6d67e8cfd91946a",
+    "5aaeb13305573bc1",
     "0c8cf0d2120a3941",
-    "2c6701475db185fe",
+    "d84bf14c7e09eefc",
     "9ee221cd97948c35",
 ]
 
@@ -432,3 +434,32 @@ class TestRederivation:
             np.testing.assert_allclose([row["att"], row["se"]], EVENT_STUDY[e], atol=ATOL)
             if e < 0:
                 assert abs(row["att"] / row["se"]) < 2  # narrative guard
+
+
+# Messages as the library words them (the omega-clip and trim warnings the
+# notebook explains, and the treated-share warning it must leave visible).
+_OMEGA_CLIP = (
+    "DMLDiD cell (g=3, t=2): 61 of 2000 nested odds-projection predictions "
+    "(omega_hat) fell outside [0, 99] and were clipped"
+)
+_TRIM = "Propensity scores for 1 of 1505 observations (0.1%) were outside [0.01, 0.99]"
+_TREATED_SHARE = (
+    "DMLDiD cell (g=3, t=2): empirical treated share p_hat=0.0040 "
+    "(8 treated / 1992 control) is extreme"
+)
+
+
+def test_warning_filters_hide_only_the_explained_warnings():
+    patterns = []
+    for cell in _load_nb()["cells"]:
+        if cell["cell_type"] != "code":
+            continue
+        for node in ast.walk(ast.parse("".join(cell["source"]))):
+            if isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "filterwarnings":
+                kw = {k.arg: k.value for k in node.keywords}
+                assert "message" in kw and "category" in kw
+                patterns.append(ast.literal_eval(kw["message"]))
+    assert patterns
+    for pat in patterns:
+        assert re.match(pat, _OMEGA_CLIP) or re.match(pat, _TRIM), pat
+        assert not re.match(pat, _TREATED_SHARE), pat

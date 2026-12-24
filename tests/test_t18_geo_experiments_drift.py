@@ -6,7 +6,7 @@ Re-fits the tutorial's geo panel (``generate_factor_data``, seed 42, true effect
 Structure as in the Tutorial 03 test: the point estimate, the weights, the
 pre-launch fit diagnostics and the jackknife cross-check do not depend on the
 placebo draws, so the unmarked tests read them from a deterministic jackknife
-fit. The 999-draw placebo fit must reproduce the notebook's seed and count, and
+fit. The 499-draw placebo fit must reproduce the notebook's seed and count, and
 takes minutes in pure Python, so it is ``@pytest.mark.slow``. Its quoted digits
 are checked on the committed notebook in an unmarked test.
 """
@@ -25,7 +25,7 @@ from tests._tutorial_drift import _read_notebook, assert_quotes_in_rendered, not
 
 NB = "docs/tutorials/18_geo_experiments.ipynb"
 TRUE_EFFECT = 300.0
-N_PLACEBO = 999
+N_PLACEBO = 499
 DGP = dict(
     n_units=80,
     n_pre=6,
@@ -91,10 +91,10 @@ def test_point_estimate_and_jackknife(jackknife):
     assert_quotes_in_rendered(
         NB,
         [
-            "5.01 against 7.95",
+            "5.01 against 7.78",
             "[302.04, 321.67], misses the true 300",
             "The estimate is about 12 above the truth",
-            "**about 312 per pilot market** (95% CI: 296 to 327)",
+            "**about 312 per pilot market** (95% CI: 297 to 327)",
         ],
         surface="markdown",
     )
@@ -182,18 +182,18 @@ def test_placebo_quotes_in_the_notebook():
     assert_quotes_in_rendered(
         NB,
         [
-            "ATT                 311.8536       7.9550     39.202     0.0010",
-            "95% Confidence Interval: [296.2621, 327.4450]",
-            "Placebo (default) 311.85 7.95  296.26   327.44",
+            "ATT                 311.8536       7.7778     40.095     0.0020",
+            "95% Confidence Interval: [296.6094, 327.0977]",
+            "Placebo (default) 311.85 7.78  296.61   327.10",
         ],
         surface="output",
     )
     assert_quotes_in_rendered(
         NB,
         [
-            "None of the 999 placebo estimates is as\nlarge as the actual one",
-            "floor of 1/(999 + 1) = 0.001",
-            "The p-value, 0.0010",
+            "None of the 499 placebo estimates is as\nlarge as the actual one",
+            "floor of 1/(499 + 1) = 0.002",
+            "The p-value, 0.0020",
         ],
         surface="markdown",
     )
@@ -209,6 +209,6 @@ def test_placebo_fit(placebo, jackknife):
     low, high = placebo.conf_int
     assert low <= TRUE_EFFECT <= high
     # placebo draws are backend-specific: loose numeric pin, digits on the surface
-    assert placebo.se == pytest.approx(7.95, abs=1.0)
-    # the pre-fit placebo reference reuses the placebo refits
+    assert placebo.se == pytest.approx(7.78, abs=1.0)
+    # the pre-fit diagnostic draws its own reference fits (up to 20), seeded by the same seed
     assert placebo.pre_fit_placebo_pvalue == pytest.approx(0.381, abs=0.05)

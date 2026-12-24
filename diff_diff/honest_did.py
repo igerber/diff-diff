@@ -3300,7 +3300,8 @@ class HonestDiD(BaseEstimator):
         Rambachan & Roth (2023). Delta^RM constrains post-treatment
         first differences relative to the max pre-treatment first difference.
 
-        CI construction uses naive FLCI (conservative). The paper recommends
+        CI construction uses naive FLCI, which treats the estimated largest
+        pre-treatment change as known and can under-cover. The paper recommends
         ARP hybrid confidence sets (Sections 3.2.1-3.2.2); infrastructure
         is implemented but disabled pending calibration of the moment
         inequality transformation.
@@ -3313,8 +3314,9 @@ class HonestDiD(BaseEstimator):
         # (Sections 3.2.1-3.2.2). The ARP infrastructure is implemented
         # (_arp_confidence_set) but the moment inequality transformation
         # requires further calibration to produce valid CIs consistently.
-        # Currently uses conservative naive FLCI (extends identified set
-        # by z*se); ARP will be enabled once calibrated.
+        # Currently uses naive FLCI (extends identified set by z*se), which
+        # can under-cover when the estimated pre-treatment bound is too
+        # small; ARP will be enabled once calibrated (#1054).
         # TODO: enable ARP hybrid for RM once transformation is validated
         se = np.sqrt(l_vec @ sigma_post @ l_vec)
         if np.isfinite(lb) and np.isfinite(ub):
