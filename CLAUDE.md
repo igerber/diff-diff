@@ -34,8 +34,8 @@ mypy diff_diff
 Lint/format/type tool versions are **pinned exactly** in the `dev` extra of
 `pyproject.toml` and mirrored in `.github/workflows/lint.yml` (the ungated
 `Lint Gate` check runs `ruff check` + `black --check` + `mypy diff_diff` on
-every PR push; sync enforced by `TestLintWorkflowPinSync`) — update both
-surfaces together on any bump. Mypy is enforced at ZERO errors; new code
+every PR push, on fork PRs once the maintainer approves
+the run; sync enforced by `TestLintWorkflowPinSync`) — update both surfaces together on any bump. Mypy is enforced at ZERO errors; new code
 must type-check cleanly. Refresh local tools with `pip install -e ".[dev]"`
 (the pinned tools need Python >= 3.10; the library floor stays 3.9). Some
 ruff rules are deliberately ignored per-file (`[tool.ruff.lint.per-file-ignores]`)
@@ -232,7 +232,13 @@ When adding new functionality, the source of truth is:
 
 - CI tests are gated behind the `ready-for-ci` label. The `CI Gate` required status check
   enforces this — PRs cannot merge until the label is added. Tests run automatically once
-  the label is present.
+  the label is present; on fork PRs each run, Lint included, also waits for the maintainer's
+  approval.
+- PRs from forks go through `/contrib-pr <N>`: triage, reading the diff before running any of it, tier,
+  review, and pushing our fixes to the contributor's branch.
+- Choose backlog work with `python3 .claude/scripts/backlog.py list --repo igerber/diff-diff --available`:
+  it leaves out what a contributor has claimed or already has an open PR. Plain `list` is for the
+  duplicate check.
 - To see what work is in flight, run `gh pr list --state open` and `git worktree list` — do
   not rely on a cached list of "active initiatives," which goes stale within hours. Open PRs,
   their branches, and worktrees are the source of truth.

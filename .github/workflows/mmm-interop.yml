@@ -73,11 +73,10 @@ jobs:
           python-version: '3.12'
 
       - name: Install dependencies
-        # arviz-stats pinned below 1.4: 1.4.0 removed compute_ecdf, which
-        # pymc-marketing 1.6.0 still imports (#996). Drop the pin once a
-        # pymc-marketing release supports arviz-stats 1.4.
+        # pymc-marketing floor 1.6.1: 1.6.0 imports compute_ecdf, which
+        # arviz-stats 1.4.0 removed (#996); 1.6.1 no longer imports it.
         run: |
-          pip install numpy pandas scipy pytest "pymc-marketing>=1.0,<2" "arviz-stats<1.4"
+          pip install numpy pandas scipy pytest "pymc-marketing>=1.6.1,<2"
           # Add repo root to Python path so tests can import diff_diff
           # (pip install -e . requires the Rust/maturin toolchain; .pth avoids that)
           python -c "import site; print(site.getsitepackages()[0])" | xargs -I{} sh -c 'echo "$PWD" > {}/diff_diff_dev.pth'

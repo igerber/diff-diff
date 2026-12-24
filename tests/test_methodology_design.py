@@ -332,6 +332,20 @@ class TestLockRerunEvidence:
         for name in LONG_WINDOW:
             assert evidence[name]["held_out"]["comparison_minus_reference"] <= -0.10, name
 
+    def test_size_verdict_near_the_threshold(self, evidence):
+        """REGISTRY ``Note (size verdict near the threshold)``: the R = 500 scenario,
+        regenerated under the floor of 1.5 x alpha."""
+        arm = evidence["S5_default_replicates"]["same_panel"]
+        assert round(100 * arm["rerun_size_fail"]) == 18
+        by_candidate = arm["rerun_size_fail_by_candidate"]
+        assert round(100 * by_candidate["imp"]) == 12
+        assert round(100 * by_candidate["twfe_classical"]) == 41
+        assert by_candidate["twfe"] == 0.0
+        assert arm["picks"]["twfe_classical"] == 94
+        assert round(100 * arm["reference_size_of_chosen"], 1) == 6.3
+        reruns = json.loads(EVIDENCE.read_text())["meta"]["reruns"]
+        assert set(reruns) == {"S5_default_replicates"}
+
     def test_lock_reports_the_rerun(self, evidence):
         recorded = [s["lock_matches_rerun"] for s in evidence.values() if s["lock_matches_rerun"]]
         assert len(recorded) == 4  # not the specification search: one estimator per call
@@ -532,7 +546,7 @@ class TestPlaceboDatesEvidence:
             assert check["applies"] is True and check["holds"] is True, name
             assert check["n_reported"] >= n / 2 and check["n_with_realized_power"] >= n / 2, name
             for side in ("realized_power_positive", "realized_power_negative"):
-                assert 0.80 <= check[side]["mean"] <= 0.86, (name, side)
+                assert 0.79 <= check[side]["mean"] <= 0.86, (name, side)
 
     def test_over_rejecting_tests_are_withheld(self, dates_evidence):
         assert dates_evidence["meta"]["over_rejection_check_has_a_cell"] is True
@@ -559,16 +573,21 @@ class TestPlaceboDatesEvidence:
             check = cell["sound_design_check"]
             assert check["applies"] is True and check["holds"] is True, name
             assert cell["random_units_rate"]["mean"] <= 0.06, name
-            assert 0.915 <= cell["size_controlled"]["share"] <= 0.96, name
+            assert 0.975 <= cell["size_controlled"]["share"] <= 0.985, name
             passed = cell["realized_false_positive_rate_when_size_controlled"]["mean"]
-            assert 0.054 <= round(passed, 3) <= 0.062, name
+            assert 0.053 <= round(passed, 3) <= 0.059, name
             # Counting every date as its own draw would fail far more of them.
             assert 0.12 <= cell["fails_with_dates_counted_singly"]["share"] <= 0.16, name
             assert cell["fails_placebo_date_check"]["share"] <= 0.005, name
 
     def test_a_candidate_near_the_threshold_passes_by_chance(self, dates_evidence):
         cs = self.cells(dates_evidence, declared=20, estimator="CallawaySantAnna")
-        assert sorted(round(c["size_controlled"]["share"], 2) for c in cs.values()) == [0.69, 0.78]
+        assert sorted(round(c["size_controlled"]["share"], 2) for c in cs.values()) == [0.79, 0.89]
+        passed = sorted(
+            round(c["realized_false_positive_rate_when_size_controlled"]["mean"], 3)
+            for c in cs.values()
+        )
+        assert passed == [0.06, 0.073]
         for name, cell in cs.items():
             check = cell["sound_design_check"]
             assert check["near_nominal"] is False and check["applies"] is False, name
@@ -604,9 +623,9 @@ class TestPlaceboDatesEvidence:
         cell = dates_evidence["cells"]["S5_T104_K5_DifferenceInDifferencesDefault"]
         assert round(cell["random_units_rate"]["mean"], 3) == 0.031
         assert round(cell["placebo_date_rate"]["mean"], 3) == 0.090
-        assert cell["size_controlled"]["share"] == 0.99
+        assert cell["size_controlled"]["share"] == 0.995
         passed = cell["realized_false_positive_rate_when_size_controlled"]
-        assert passed["n"] == 198
+        assert passed["n"] == 199
         assert round(passed["mean"], 3) == 0.095
 
     def test_larger_direction_against_the_average(self, dates_evidence):
@@ -617,10 +636,10 @@ class TestPlaceboDatesEvidence:
         for name, cell in trends.items():
             both = compared(cell)["all"]
             assert 1.15 <= both["larger_over_average"]["mean"] <= 1.16, name
-            assert 0.785 <= both["larger_against_the_lean"]["mean"] <= 0.80, name
-            assert 0.625 <= both["average_against_the_lean"]["mean"] <= 0.655, name
+            assert 0.785 <= both["larger_against_the_lean"]["mean"] <= 0.805, name
+            assert 0.625 <= both["average_against_the_lean"]["mean"] <= 0.66, name
             quarter = compared(cell)["most_leaning_quarter"]
-            assert 0.455 <= quarter["average_against_the_lean"]["mean"] <= 0.475, name
+            assert 0.455 <= quarter["average_against_the_lean"]["mean"] <= 0.48, name
             assert quarter["larger_against_the_lean"]["mean"] >= 0.79, name
         no_lean = {
             n: c
@@ -634,8 +653,8 @@ class TestPlaceboDatesEvidence:
             assert 1.018 <= round(both["larger_over_average"]["mean"], 3) <= 1.074, name
             # Less power in the direction of the set's mean placebo estimate.
             assert both["larger_with_the_lean"]["mean"] < both["larger_against_the_lean"]["mean"]
-            assert 0.738 <= round(both["larger_with_the_lean"]["mean"], 3) <= 0.80, name
-            assert 0.70 <= round(both["average_with_the_lean"]["mean"], 3) <= 0.75, name
+            assert 0.738 <= round(both["larger_with_the_lean"]["mean"], 3) <= 0.805, name
+            assert 0.70 <= round(both["average_with_the_lean"]["mean"], 3) <= 0.76, name
 
 
 # ---------------------------------------------------------------------------

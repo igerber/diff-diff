@@ -2,7 +2,7 @@
 
 > A Python library for Difference-in-Differences causal inference analysis. Provides sklearn-like estimators with statsmodels-style output for econometric analysis.
 
-- Version: 4.2.0
+- Version: 4.2.1
 - Repository: https://github.com/igerber/diff-diff
 - License: MIT
 - Dependencies: numpy, pandas, scipy (no statsmodels dependency)
@@ -858,6 +858,12 @@ control the covariate regression fits exactly, or every survey control in one PS
 cluster) keeps its point
 estimates but gives NaN SE/t/p/CI on the estimates its control side enters (overall ATT, ATT(d),
 event-study bins; ACRT with covariates or at the lowest discrete level), with one UserWarning.
+Under a survey design the treated side has the same rule: when two or more positive-weight treated
+units of a cell all lie in one PSU or replicate cluster, every estimate the cell enters gets NaN
+inference; when that holds for the units at one discrete dose level, only ATT(d)/ACRT(d) that depend
+on that level (and overall ACRT when it does) do, with one UserWarning. A single treated unit, units in
+certainty or census strata, and the universal-base reference cell are exempt. When one PSU holds most but
+not all of a cohort's treated weight, the SEs stay finite but are understated.
 
 `treatment_type="discrete"` fits a **saturated regression** for a multi-valued dose: one indicator per
 distinct dose level, so `ATT(d_j) = mean_{D=d_j}(ΔY) − control` (a per-level 2×2 DiD) and `ACRT(d_j)`
@@ -871,8 +877,8 @@ linearization or replicate weights). Multi-cohort fits need a shared dose
 support across cohorts (else `NotImplementedError`); an off-support `dvals` value raises `ValueError`.
 A treated unit that the dose-response regression fits exactly (the only unit of its cohort at a discrete
 dose level, or the only one that identifies part of the spline) warns: the SEs of `ATT(d)` and `ACRT(d)`
-at or near its dose and of overall ACRT miss its own sampling variance, and those still reported (the control-side
-rule above can withhold them) are usually understated.
+at or near its dose and of overall ACRT miss its own sampling variance, and those still reported (the
+rules above can withhold them) are usually understated.
 
 **Alias:** none (`CDiD` was removed in 4.0 - use `ContinuousDiD`)
 
@@ -1388,7 +1394,7 @@ Key contracts:
 - HonestDiD / PreTrendsPower consume the aggregate('event_study') container (admitted source); the native `compute_honest_did(results)` route raises with the container instruction. Varying-base containers warn; use base_period='universal' for clean Rambachan-Roth interpretation.
 - `SieveLearner(k_max=None, criterion="bic")` is the exported configurable learner (adaptive polynomial degree by IC); any sklearn-style estimator object also plugs in (seed stochastic learners yourself — the library seed pins folds, not learner internals).
 - Per-cell complete cases (one consolidated unbalanced-input warning); degenerate cells (fewer members than folds, singleton treated stratum, fail-closed learner) become NaN cells with machine-readable skip_reason and a consolidated warning; surviving cells still aggregate.
-- Missing outcomes (input contract IC-03): without a survey design, units with no observed outcome (rows, with panel=False) leave the sample at entry, so the fit equals the fit without those rows when every period keeps an observed outcome. A period with no observed outcome stays on the time axis (the fit without those rows would drop it): the cells that need it are NaN, and since DMLDiD's cross-fitting folds depend on the calendar, its other cells keep their base periods but can differ in value. Under base_period="universal" a cohort none of whose units has an observed outcome at its base period (missing outcomes or absent rows) raises ValueError (both estimators; with a survey design only outcomes with a positive weight count, and a CallawaySantAnna jackknife delete-one refit leaves such a cohort out instead). When the cohort's own units are observed at its base but none of its cells can be estimated (for example, no comparison unit is observed there), its reference cell is left out with a warning; a fit with no estimable cell at all still raises. `n_obs` counts observed outcomes. Survey-design fits keep those units for now and warn that the aggregated estimates and SEs may be wrong. CallawaySantAnna follows the same rule (except `allow_unbalanced_panel=True` on unbalanced data, which drops every missing-outcome row as R does).
+- Missing outcomes (input contract IC-03): without a survey design, units with no observed outcome (rows, with panel=False) leave the sample at entry, so the fit equals the fit without those rows when every period keeps an observed outcome. A period with no observed outcome stays on the time axis (the fit without those rows would drop it): the cells that need it are NaN, and since DMLDiD's cross-fitting folds depend on the calendar, its other cells keep their base periods but can differ in value. Under base_period="universal" a cohort none of whose units has an observed outcome at its base period (missing outcomes or absent rows) raises ValueError (both estimators; with a survey design only outcomes with a positive weight count, and a CallawaySantAnna jackknife delete-one refit leaves such a cohort out instead). When the cohort's own units are observed at its base but none of its cells can be estimated (for example, no comparison unit is observed there), its reference cell is left out with a warning; a fit with no estimable cell at all still raises. `n_obs` counts observed outcomes. With a survey design those units (rows) stay in the design with zero weight, outside the estimation domain: estimates, cohort masses and counts follow the observed units, while their strata and PSUs stay in the variance. CallawaySantAnna follows the same rule (except `allow_unbalanced_panel=True` on unbalanced data, which drops every missing-outcome row as R does).
 - Bad controls (Caetano, Callaway, Payne & Sant'Anna 2026): `fit(..., bad_control='x', bad_control_covariates=[outcome])` swaps the cell score for the paper's Neyman-orthogonal doubly-robust score (Eq. 10; parallel trends conditional on the bad control's UNTREATED path, its untreated evolution identified by covariate unconfoundedness given the base-period bad control, W and Z; four cross-fitted nuisances incl. two nested second stages) and stores the per-cell `ATT_X(g,t)` pre-test (`results.bad_control_summary()`, `results.bad_control_diagnostics`; analytical SE only, never bootstrapped/aggregated). Panel lane only, bare `cluster=` only (`survey_design=` raises), `anticipation=0` and `base_period='varying'` only; the bad control may not appear in `covariates`; `bad_control_covariates=None` means no W. Headline `att` keeps the CS simple weighting (not the paper's Remark 4 overall). Approach 1 (condition on the PRE-treatment bad control) = pass it in `covariates` on the panel lane instead.
 - Survey/cluster support on BOTH designs (bad-control lane: panel only, `cluster=` only). `survey_design=` (pweight-only): weighted moment kernels (Hajek p-hat/lambda-hat/theta), sample_weight into the nuisance learners (user learner objects must accept sample_weight by keyword — rejected up front otherwise); two variance lanes. Full-design TSL (weights/strata/PSU/FPC): PSU-cohesive cross-fitting folds when the PSU is strictly coarser than the sampling unit, design-based per-cell/aggregate variance with df = n_PSU - n_strata t-inference. Replicate weights (BRR/Fay/JK1/JKn/SDR): per-cell AND aggregate IF-reweighting variance on the augmented cross-fitted scores with df = rank(replicate matrix) - 1 t-inference (nuisances not re-estimated per replicate; replicate + cluster= and replicate + bootstrap rejected). A documented library EXTENSION of Chang's i.i.d. theory (Theorem 2's coverage claim does not carry over on the weighted-lambda RCS lane — REGISTRY DMLDiD Notes). Bare cluster= keeps the kernels unweighted (variance/folds/df only). aggregate('total') fails closed on declared-survey fits. panel=False requires row-unique unit IDs and assumes stationary cross-sectional sampling (Assumption 2.3, warned, not data-checkable). Reproducibility: set seed (fold draws move point estimates; PSU folds consume the RNG differently than stratified folds).
 
@@ -2618,6 +2624,9 @@ table = result.to_dataframe()    # one row per estimator and effect size
 null_run = result.power_results["cs"][0]           # SimulationPowerResults at effect 0
 size = null_run.rejection_rate               # should be near alpha
 ok = result.size_controlled["cs"]            # False -> power is not meaningful
+# Size check: at most 10% of replicates lost and a no-effect rejection rate at
+# most max(1.5 * alpha, alpha + 1.96 * sqrt(alpha * (1 - alpha) / R)); the
+# summary prints each such rate with its 95% range.
 mde = result.mde["cs"]                       # NaN unless size is controlled
 
 # Planned pre-trend power, before any outcome exists: keep the placebo event
@@ -2826,7 +2835,10 @@ checking `size_controlled` first. An estimator that over-rejects under no effect
 (for example unclustered standard errors with serially correlated outcomes, or
 asymptotic inference with very few treated units) shows inflated power.
 
-**Refusals:** unbalanced panels, missing outcomes, non-numeric `time`, a
+**Refusals:** unbalanced panels, missing outcomes, time or `first_treat` labels
+the estimators' input check refuses (non-numeric, fractional, missing or
+infinite periods, labels of `2**53` or more; an `object` column of whole
+numbers is accepted), with `treated_units` an `alpha` of 1/3 or more, a
 non-zero `anticipation`, `vcov_type="conley"`, an estimator `alpha` different from `alpha`,
 DifferenceInDifferences / TwoWayFixedEffects under a staggered declaration, and
 the fit keywords `formula`, `survey_design`, `post_periods` and the column-role
@@ -3600,8 +3612,11 @@ text = ledger.to_json()        # a string
 FitLedger.from_json(text).verify()   # None when the hash chain is intact
 ```
 
-Project ledger: when the user has turned it on, every process in the project that
-imports diff-diff records its fits; each prints one line on stderr saying so.
+Project ledger: when the user has turned it on, the processes in the project that
+import diff-diff record their fits; each that records prints one line on stderr
+saying so, by its first fit at the latest. A process started with
+`DIFF_DIFF_LEDGER=off`, or one that imported diff-diff while recording was off
+(until it restarts or turns recording on itself), does not record.
 
 ```python
 FitLedger.project_on()              # once, in the project folder; the user's decision
@@ -3610,6 +3625,10 @@ ledger.to_dataframe()               # also: process, run, script, label, session
 ledger.verify()                     # None, or the first problem (edited, missing, ...)
 FitLedger.project_off()             # stops recording, keeps the records
 ```
+
+From a terminal: `python -m diff_diff ledger on` / `off` / `status` / `show`
+(the project folder as an optional last argument). `show` prints the summary and
+one line per fit, and exits 1 when the records do not verify.
 
 `DIFF_DIFF_LEDGER=off` turns it off for one process and the processes it starts
 afterwards, `DIFF_DIFF_LEDGER=<project folder>` records to that project from

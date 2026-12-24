@@ -2010,6 +2010,41 @@ class TestCovariateAPI:
         assert float(base.att) == float(alt.att)
         assert float(base.se) == float(alt.se)
 
+    @pytest.mark.parametrize("method", ["reg", "dr"])
+    @pytest.mark.parametrize("n_units,shift", [(120, 1e5), (120, 1e6), (14, 1e5)])
+    def test_covariate_shift_invariance(self, method, n_units, shift):
+        """Large constant covariate offsets leave reg and dr point estimates and
+        SEs unchanged across overall, curve, and event-study targets."""
+        data = _cov_data(seed=7, n_units=n_units)
+        shifted = data.copy()
+        shifted["x1"] = shifted["x1"] + shift
+        est_kw = dict(estimation_method=method, degree=1)
+
+        with warnings.catch_warnings(record=True) as base_w:
+            warnings.simplefilter("always")
+            base = ContinuousDiD(**est_kw).fit(
+                data, "outcome", "unit", "period", "first_treat", "dose", covariates=["x1"]
+            )
+            base_es = base.aggregate("event_study").to_dataframe()
+
+        with warnings.catch_warnings(record=True) as shifted_w:
+            warnings.simplefilter("always")
+            res = ContinuousDiD(**est_kw).fit(
+                shifted, "outcome", "unit", "period", "first_treat", "dose", covariates=["x1"]
+            )
+            res_es = res.aggregate("event_study").to_dataframe()
+
+        assert [str(w.message) for w in shifted_w] == [str(w.message) for w in base_w]
+        assert float(res.att) == pytest.approx(float(base.att), abs=1e-10)
+        assert float(res.se) == pytest.approx(float(base.se), abs=1e-10)
+        assert float(res.overall_acrt) == pytest.approx(float(base.overall_acrt), abs=1e-10)
+        assert float(res.overall_acrt_se) == pytest.approx(float(base.overall_acrt_se), abs=1e-10)
+        np.testing.assert_allclose(res.dose_response_att.se, base.dose_response_att.se, atol=1e-10)
+        np.testing.assert_allclose(
+            res.dose_response_acrt.se, base.dose_response_acrt.se, atol=1e-10
+        )
+        np.testing.assert_allclose(res_es["se"].to_numpy(), base_es["se"].to_numpy(), atol=1e-10)
+
 
 # =============================================================================
 # Discrete treatment: saturated regression API (treatment_type="discrete")
@@ -3134,3 +3169,533 @@ class TestControlVarianceUnidentified:
         msgs = [str(w.message) for w in caught]
         assert any("o post-treatment" in m for m in msgs)
         assert not any(_CV_MSG in m for m in msgs)
+
+
+# =============================================================================
+# Unidentified treated-side variance (REGISTRY ContinuousDiD Note #15)
+# =============================================================================
+
+_TV_MSG = "treated-side variance is not"
+
+
+def _tv_panel(
+    cohorts=((3, "one"),),
+    n_per=20,
+    n_never=20,
+    periods=range(1, 6),
+    seed=0,
+    dose="continuous",
+    level_one_psu=None,
+    weights=None,
+):
+    """Staggered panel whose controls spread over five PSUs of ``n_never / 5``.
+
+    Each cohort is ``(g, layout)``: ``"one"`` puts all its treated units in one
+    PSU, ``"spread"`` gives each pair of units its own PSU. With
+    ``dose="discrete"`` doses cycle over 1, 2, 3, and ``level_one_psu=d`` moves
+    every treated unit at level ``d`` into one PSU. Controls are stratum 0 and
+    cohort ``k`` stratum ``k + 1``. ``weights`` optionally maps a unit position
+    within a cohort to its survey weight (default: uniform draws).
+    """
+    rng = np.random.default_rng(seed)
+    rows = []
+    uid = 0
+    groups = [(0, n_never, "ctrl", 0)] + [
+        (g, n_per, layout, k + 1) for k, (g, layout) in enumerate(cohorts)
+    ]
+    for g, n, layout, stratum in groups:
+        for i in range(n):
+            if g == 0:
+                d, psu = 0.0, i % 5
+            else:
+                d = rng.uniform(0.5, 2.0) if dose == "continuous" else float(1 + i % 3)
+                psu = 500 + 100 * stratum + (0 if layout == "one" else i // 2)
+                if level_one_psu is not None and d == level_one_psu:
+                    psu = 500 + 100 * stratum + 99
+            w = rng.uniform(0.5, 1.5) if (weights is None or g == 0) else weights(i)
+            alpha = rng.normal()
+            for t in periods:
+                on = g > 0 and t >= g
+                y = alpha + 0.5 * t + (2.0 * d if on else 0.0) + rng.normal()
+                rows.append((uid, t, g, d, y, w, psu, stratum))
+            uid += 1
+    return pd.DataFrame(
+        rows,
+        columns=["unit", "period", "first_treat", "dose", "outcome", "w", "psu", "stratum"],
+    )
+
+
+def _tv_fit(data, survey_design, rule_off=False, monkeypatch=None, **kw):
+    """Fit and return the result and the treated-side warnings.
+
+    ``rule_off`` replaces the treated-side rule with a no-op (the behaviour
+    before the rule existed), for equality checks on unaffected targets.
+    """
+    if rule_off:
+        monkeypatch.setattr(
+            ContinuousDiD, "_treated_variance_rule", lambda self, *a, **k: (False, None, [])
+        )
+    try:
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = ContinuousDiD(**kw).fit(data, **_CV_KW, survey_design=survey_design)
+    finally:
+        if rule_off:
+            monkeypatch.undo()
+    msgs = [str(w.message) for w in caught if _TV_MSG in str(w.message)]
+    return res, msgs
+
+
+def _psu_design(**kw):
+    from diff_diff import SurveyDesign
+
+    return SurveyDesign(weights="w", psu="psu", **kw)
+
+
+class TestTreatedVarianceUnidentified:
+    """A cell whose positive-weight treated units all lie in one PSU or
+    replicate cluster centers its treated scores within that sampling unit,
+    so a shock it shares never reaches the variance: its targets get NaN
+    inference, point estimates stay. On a discrete treatment the same holds
+    for one dose level and the targets that load on it."""
+
+    def _withheld_overall(self, res):
+        assert np.isfinite(res.att)
+        assert_nan_inference(
+            {"se": res.se, "t_stat": res.t_stat, "p_value": res.p_value, "conf_int": res.conf_int}
+        )
+        assert np.isfinite(res.overall_acrt)
+        assert_nan_inference(
+            {
+                "se": res.overall_acrt_se,
+                "t_stat": res.overall_acrt_t_stat,
+                "p_value": res.overall_acrt_p_value,
+                "conf_int": res.overall_acrt_conf_int,
+            }
+        )
+
+    def test_cohort_in_one_psu(self, ci_params):
+        data = _tv_panel()
+        res, msgs = _tv_fit(data, _psu_design())
+        boot, bmsgs = _tv_fit(data, _psu_design(), n_bootstrap=ci_params.bootstrap(99), seed=3)
+        assert len(msgs) == 1 and len(bmsgs) == 1
+        assert "(3, 3)" in msgs[0] and "(3, 5)" in msgs[0]
+        for r in (res, boot):
+            self._withheld_overall(r)
+            assert np.all(np.isfinite(r.dose_response_att.effects))
+            _all_withheld(r.dose_response_att.to_dataframe())
+            _all_withheld(r.dose_response_acrt.to_dataframe())
+            _all_withheld(_es(r))
+
+    def test_universal_base_reference_bin(self):
+        res, msgs = _tv_fit(_tv_panel(), _psu_design(), base_period="universal")
+        assert len(msgs) == 1 and "(3, 2)" not in msgs[0]
+        es = _es(res)
+        assert es.loc[-1, "se"] == 0.0
+        _all_withheld(es.drop(index=-1))
+
+    def test_zero_weight_units_in_another_psu(self):
+        from diff_diff import SurveyDesign
+
+        data = _tv_panel(n_per=24)
+        treated = data.loc[data["first_treat"] == 3, "unit"].unique()
+        moved = data["unit"].isin(treated[:4])
+        data.loc[moved, "psu"] = 999
+        sd, sub = SurveyDesign(weights="w", psu="psu").subpopulation(data, ~moved)
+        res, msgs = _tv_fit(sub, sd)
+        assert len(msgs) == 1
+        self._withheld_overall(res)
+
+    def test_two_cohorts(self, monkeypatch):
+        data = _tv_panel(cohorts=((3, "one"), (4, "spread")))
+        res, msgs = _tv_fit(data, _psu_design())
+        base, _ = _tv_fit(data, _psu_design(), rule_off=True, monkeypatch=monkeypatch)
+        assert len(msgs) == 1 and "(3," in msgs[0] and "(4," not in msgs[0]
+        self._withheld_overall(res)
+        es, es0 = _es(res), _es(base)
+        # e = -2 holds only cohort 4's cell; e = 2 only cohort 3's.
+        assert np.isfinite(es.loc[-2, "se"]) and es.loc[-2, "se"] > 0
+        assert es.loc[-2, "se"] == es0.loc[-2, "se"]
+        _all_withheld(es.loc[[-1, 0, 1, 2]])
+
+    def test_spread_cohort_unchanged(self, monkeypatch):
+        data = _tv_panel(cohorts=((3, "spread"),))
+        res, msgs = _tv_fit(data, _psu_design())
+        base, _ = _tv_fit(data, _psu_design(), rule_off=True, monkeypatch=monkeypatch)
+        assert msgs == []
+        assert res.se == base.se and res.overall_acrt_se == base.overall_acrt_se
+        for name in ("dose_response_att", "dose_response_acrt"):
+            np.testing.assert_array_equal(getattr(res, name).se, getattr(base, name).se)
+        np.testing.assert_array_equal(_es(res)["se"], _es(base)["se"])
+
+    def test_discrete_level_in_one_psu(self, ci_params, monkeypatch):
+        data = _tv_panel(cohorts=((3, "spread"),), n_per=30, dose="discrete", level_one_psu=2.0)
+        sd = _psu_design()
+        res, msgs = _tv_fit(data, sd, treatment_type="discrete")
+        boot, bmsgs = _tv_fit(
+            data, sd, treatment_type="discrete", n_bootstrap=ci_params.bootstrap(99), seed=3
+        )
+        base, _ = _tv_fit(
+            data, sd, rule_off=True, monkeypatch=monkeypatch, treatment_type="discrete"
+        )
+        assert len(msgs) == 1 and len(bmsgs) == 1
+        assert "cohort 3: dose [2.0]" in msgs[0]
+        for r in (res, boot):
+            att = r.dose_response_att.to_dataframe().set_index("dose")
+            acrt = r.dose_response_acrt.to_dataframe().set_index("dose")
+            # beta_2 enters ATT(2), ACRT(2) = beta_2 - beta_1 and ACRT(3) = beta_3 - beta_2.
+            _all_withheld(att.loc[[2.0]])
+            _all_withheld(acrt.loc[[2.0, 3.0]])
+            _all_finite(att.loc[[1.0, 3.0]])
+            _all_finite(acrt.loc[[1.0]])
+            # Unequal level shares: the overall ACRT loads on beta_2.
+            assert np.isnan(r.overall_acrt_se)
+            # The overall ATT and the event study keep their (identified) SEs.
+            assert np.isfinite(r.se) and r.se > 0
+            _all_finite(_es(r))
+        np.testing.assert_array_equal(res.se, base.se)
+        np.testing.assert_array_equal(_es(res)["se"], _es(base)["se"])
+        att, att0 = (x.dose_response_att.to_dataframe().set_index("dose") for x in (res, base))
+        np.testing.assert_array_equal(att.loc[[1.0, 3.0], "se"], att0.loc[[1.0, 3.0], "se"])
+
+    def test_discrete_overall_acrt_cancels(self, monkeypatch):
+        # Levels 1 and 2 carry the same weighted mass (the same weights in a
+        # different order), so the overall ACRT's loading on beta_1,
+        # share_1 - share_2, cancels; only a rounding residue can remain.
+        ws = [0.3, 0.7, 1.1, 1.9, 0.45, 1.35, 0.8, 1.6, 0.55, 1.25]
+        order = {1.0: ws, 2.0: ws[::-1], 3.0: [1.0] * len(ws)}
+
+        def weights(i):
+            return order[float(1 + i % 3)][i // 3]
+
+        data = _tv_panel(
+            cohorts=((3, "spread"),),
+            n_per=30,
+            dose="discrete",
+            level_one_psu=1.0,
+            weights=weights,
+        )
+        sd = _psu_design()
+        res, msgs = _tv_fit(data, sd, treatment_type="discrete")
+        base, _ = _tv_fit(
+            data, sd, rule_off=True, monkeypatch=monkeypatch, treatment_type="discrete"
+        )
+        assert len(msgs) == 1 and "cohort 3: dose [1.0]" in msgs[0]
+        acrt = res.dose_response_acrt.to_dataframe().set_index("dose")
+        _all_withheld(acrt.loc[[1.0, 2.0]])
+        assert np.isfinite(res.overall_acrt_se) and res.overall_acrt_se == base.overall_acrt_se
+
+    def test_flagged_level_no_returned_target(self):
+        # Level 1 is flagged but cancels in the overall ACRT, and the grid
+        # holds only dose 3, whose ATT and ACRT do not load on beta_1.
+        ws = [0.3, 0.7, 1.1, 1.9, 0.45, 1.35, 0.8, 1.6, 0.55, 1.25]
+        order = {1.0: ws, 2.0: ws[::-1], 3.0: [1.0] * len(ws)}
+        data = _tv_panel(
+            cohorts=((3, "spread"),),
+            n_per=30,
+            dose="discrete",
+            level_one_psu=1.0,
+            weights=lambda i: order[float(1 + i % 3)][i // 3],
+        )
+        res, msgs = _tv_fit(data, _psu_design(), treatment_type="discrete", dvals=np.array([3.0]))
+        assert msgs == []
+        assert np.all(np.isfinite(res.dose_response_att.se))
+        assert np.all(np.isfinite(res.dose_response_acrt.se))
+        assert np.isfinite(res.overall_acrt_se)
+
+    def test_warning_names_only_exposing_levels(self):
+        # Levels 1 and 3 each sit in one PSU; with dvals=[3] and level 1's
+        # overall-ACRT loading cancelled, only level 3 withholds anything.
+        ws = [0.3, 0.7, 1.1, 1.9, 0.45, 1.35, 0.8, 1.6, 0.55, 1.25]
+        order = {1.0: ws, 2.0: ws[::-1], 3.0: [1.0] * len(ws)}
+        data = _tv_panel(
+            cohorts=((3, "spread"),),
+            n_per=30,
+            dose="discrete",
+            level_one_psu=1.0,
+            weights=lambda i: order[float(1 + i % 3)][i // 3],
+        )
+        data.loc[(data["first_treat"] == 3) & (data["dose"] == 3.0), "psu"] = 777
+        res, msgs = _tv_fit(data, _psu_design(), treatment_type="discrete", dvals=np.array([3.0]))
+        assert len(msgs) == 1 and "cohort 3: dose [3.0]" in msgs[0]
+        assert np.all(np.isnan(res.dose_response_att.se))
+        assert np.isnan(res.overall_acrt_se)
+        assert np.isfinite(res.se) and res.se > 0
+
+    def test_single_unit_level_keeps_se(self):
+        data = _tv_panel(cohorts=((3, "spread"),), n_per=30, dose="discrete")
+        lone = (
+            data["unit"]
+            == data.loc[(data["first_treat"] == 3) & (data["dose"] == 3.0), "unit"].min()
+        )
+        others = (data["first_treat"] == 3) & (data["dose"] == 3.0) & ~lone
+        data = data.loc[~others]
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = ContinuousDiD(treatment_type="discrete").fit(
+                data, **_CV_KW, survey_design=_psu_design()
+            )
+        text = " ".join(str(w.message) for w in caught)
+        assert _TV_MSG not in text
+        assert "fits a treated unit exactly" in text
+        assert np.all(np.isfinite(res.dose_response_att.se))
+
+    @pytest.mark.parametrize("case, flagged", [("certainty", False), ("remove", True)])
+    def test_singleton_stratum(self, case, flagged):
+        from diff_diff import SurveyDesign
+
+        sd = SurveyDesign(weights="w", strata="stratum", psu="psu", lonely_psu=case)
+        _, msgs = _tv_fit(_tv_panel(), sd)
+        assert bool(msgs) is flagged
+
+    @pytest.mark.parametrize("fpc, flagged", [(2.0, False), (10.0, True)])
+    def test_census_stratum(self, fpc, flagged):
+        from diff_diff import SurveyDesign
+
+        data = _tv_panel()
+        # Half of the controls join the cohort's stratum under their own PSU,
+        # so that stratum has two PSUs; fpc = 2 makes it a census.
+        ctrl = data.loc[data["first_treat"] == 0, "unit"].unique()
+        moved = data["unit"].isin(ctrl[::2])
+        data.loc[moved, "stratum"] = 1
+        data.loc[moved, "psu"] = 42
+        data["fpc"] = np.where(data["stratum"] == 1, fpc, 1000.0)
+        sd = SurveyDesign(weights="w", strata="stratum", psu="psu", fpc="fpc")
+        _, msgs = _tv_fit(data, sd)
+        assert bool(msgs) is flagged
+
+    @pytest.mark.parametrize("together", [True, False])
+    def test_replicate_cluster(self, together):
+        from diff_diff import SurveyDesign
+
+        data = _tv_panel()
+        # JK1 over four clusters: controls in clusters 0-3, the cohort in
+        # cluster 1 (every replicate keeps or drops it whole) or split 1 / 2.
+        cl = np.where(data["first_treat"] == 0, data["psu"] % 4, 1)
+        if not together:
+            cl = np.where((data["first_treat"] == 3) & (data["unit"] % 2 == 0), 2, cl)
+        reps = []
+        for j in range(4):
+            data[f"r{j}"] = np.where(cl == j, 0.0, 4 / 3 * data["w"])
+            reps.append(f"r{j}")
+        sd = SurveyDesign(weights="w", replicate_weights=reps, replicate_method="JK1")
+        res, msgs = _tv_fit(data, sd)
+        assert bool(msgs) is together
+        assert bool(np.isnan(res.se)) is together
+
+    def test_replicate_check_independent_of_unit_order(self):
+        """Ratios 4/3 x (1 - 0.75e-9, 1, 1 + 0.75e-9) in one replicate: the
+        middle one is within tolerance of both ends, the ends are not of each
+        other. Swapping the labels of the middle and the lowest unit must not
+        change the verdict (input contract IC-07)."""
+        from diff_diff import SurveyDesign
+
+        def panel(order):
+            rows = []
+            spec = [(0, c, cl) for c, cl in zip((-2.0, -1.0, 1.0, 2.0), (0, 2, 3, 3))]
+            spec += [(2, float(k), 1) for k in range(3)]
+            for u, (g, chg, cl) in enumerate(spec):
+                for t in (1, 2):
+                    rows.append((u, t, g, 1.0 if g else 0.0, chg if t == 2 else 0.0, cl))
+            df = pd.DataFrame(
+                rows, columns=["unit", "period", "first_treat", "dose", "outcome", "cl"]
+            )
+            df["w"] = 1.0
+            jitter = dict(zip((4, 5, 6), order))
+            for j in range(4):
+                base = np.where(df["cl"] == j, 0.0, 4 / 3)
+                if j == 0:
+                    base = base * (1 + df["unit"].map(jitter).fillna(0.0) * 0.75e-9)
+                df[f"r{j}"] = base
+            sd = SurveyDesign(
+                weights="w",
+                replicate_weights=[f"r{j}" for j in range(4)],
+                replicate_method="JK1",
+                combined_weights=False,
+            )
+            return df, sd
+
+        out = []
+        for order in ((-1.0, 0.0, 1.0), (0.0, -1.0, 1.0)):
+            df, sd = panel(order)
+            res, msgs = _tv_fit(df, sd, treatment_type="discrete")
+            out.append((bool(msgs), res.se))
+        assert out[0][0] == out[1][0]
+        np.testing.assert_array_equal(np.isnan(out[0][1]), np.isnan(out[1][1]))
+
+    def test_cohort_and_level_warning_consistent(self):
+        # Cohort 3 wholly in one PSU (cohort rule); cohort 4 spread except its
+        # dose-2 units (level rule). The level clause must not claim that the
+        # overall ATT keeps its SE, which the cohort rule withholds.
+        data = _tv_panel(cohorts=((3, "one"), (4, "spread")), n_per=30, dose="discrete")
+        mask = (data["first_treat"] == 4) & (data["dose"] == 2.0)
+        data.loc[mask, "psu"] = 4242
+        res, msgs = _tv_fit(data, _psu_design(), treatment_type="discrete")
+        assert len(msgs) == 1
+        assert "every positive-weight treated unit lies in one PSU" in msgs[0]
+        assert "cohort 4: dose [2.0]" in msgs[0]
+        assert "keep their standard errors" not in msgs[0]
+        assert np.isnan(res.se)
+
+    @staticmethod
+    def _split_cohort_clusters():
+        """The default panel with controls over clusters 0-3 and the cohort
+        split over clusters 1 and 2 (identified: not flagged)."""
+        data = _tv_panel()
+        cl = np.where(data["first_treat"] == 0, data["psu"] % 4, 1)
+        cl = np.where((data["first_treat"] == 3) & (data["unit"] % 2 == 0), 2, cl)
+        return data, cl
+
+    def test_replicate_check_rounding_allowance_in_ulps(self):
+        """The allowance is 64 ulps (``np.spacing``) of the largest ratio:
+        at 1.5, ratios 60 ulps apart share a cluster, 80 ulps apart do not."""
+        from diff_diff.continuous_did import _shares_one_sampling_unit
+
+        ulp = np.spacing(1.5)
+        for gap, shared in ((60, True), (80, False)):
+            rep = np.array([[1.5, 0.0], [1.5 + gap * ulp, 0.0], [0.0, 1.5]])
+            design = {
+                "psu": None,
+                "rep_weights": rep,
+                "rep_full_weights": np.ones(3),
+                "rep_combined": False,
+                "rep_active": np.array([True, True]),
+            }
+            assert _shares_one_sampling_unit(design, np.array([0, 1])) is shared
+
+    def test_replicate_check_scale_free_jk1(self):
+        """Compressing the JK1 contrasts by 2**-41 and compensating through
+        ``replicate_scale`` leaves the variance unchanged, so it must not flag
+        the split cohort as one cluster."""
+        from diff_diff import SurveyDesign
+
+        ses = []
+        for eps, scale in ((1.0, None), (2.0**-41, 2.0**82)):
+            data, cl = self._split_cohort_clusters()
+            reps = []
+            for j in range(4):
+                ratio = np.where(cl == j, 0.0, 4 / 3)
+                data[f"r{j}"] = data["w"] * (1 + (ratio - 1) * eps)
+                reps.append(f"r{j}")
+            sd = SurveyDesign(
+                weights="w",
+                replicate_weights=reps,
+                replicate_method="JK1",
+                replicate_scale=scale,
+            )
+            res, msgs = _tv_fit(data, sd)
+            assert msgs == []
+            ses.append(res.se)
+        assert np.isfinite(ses[0]) and ses[0] > 0
+        # At 2**-41 the replicate deviations keep ~12 significant bits, so the
+        # compensated SE matches only to about 1e-3.
+        np.testing.assert_allclose(ses[1], ses[0], rtol=1e-2)
+
+    def test_replicate_check_ignores_other_units_contrasts(self):
+        """Treated contrasts of 2**-31 next to control contrasts of order 1:
+        the treated units differ across clusters, so the split cohort is not
+        one cluster, whatever the controls do."""
+        from diff_diff import SurveyDesign
+
+        data, cl = self._split_cohort_clusters()
+        treated = (data["first_treat"] > 0).to_numpy()
+        reps = []
+        for j in range(4):
+            ratio = np.where(cl == j, 0.0, 4 / 3)
+            eps = np.where(treated, 2.0**-31, 1.0)
+            data[f"r{j}"] = data["w"] * (1 + (ratio - 1) * eps)
+            reps.append(f"r{j}")
+        sd = SurveyDesign(weights="w", replicate_weights=reps, replicate_method="JK1")
+        res, msgs = _tv_fit(data, sd)
+        assert msgs == []
+        assert np.isfinite(res.se) and res.se > 0
+
+    def test_replicate_check_scale_free_fay(self):
+        """Fay weights ``1 +/- (1 - rho)`` on a balanced pattern: the variance
+        factor 1 / (1 - rho)^2 compensates the contrast, so rho = 0.5 and
+        rho = 1 - 2**-41 give the same SE and neither flags the split cohort."""
+        from diff_diff import SurveyDesign
+
+        hadamard = np.array([[1, 1, 1, 1], [1, -1, 1, -1], [1, 1, -1, -1], [1, -1, -1, 1]])
+        ses = []
+        for rho in (0.5, 1 - 2.0**-41):
+            data, cl = self._split_cohort_clusters()
+            reps = []
+            for j in range(4):
+                data[f"r{j}"] = data["w"] * (1 + (1 - rho) * hadamard[cl, j])
+                reps.append(f"r{j}")
+            sd = SurveyDesign(
+                weights="w", replicate_weights=reps, replicate_method="Fay", fay_rho=rho
+            )
+            res, msgs = _tv_fit(data, sd)
+            assert msgs == []
+            ses.append(res.se)
+        assert np.isfinite(ses[0]) and ses[0] > 0
+        # At 2**-41 the replicate deviations keep ~12 significant bits, so the
+        # compensated SE matches only to about 1e-3.
+        np.testing.assert_allclose(ses[1], ses[0], rtol=1e-2)
+
+    def test_discrete_level_replicate(self):
+        from diff_diff import SurveyDesign
+
+        data = _tv_panel(cohorts=((3, "spread"),), n_per=30, dose="discrete")
+        cl = np.where(data["first_treat"] == 0, data["psu"] % 4, (data["unit"] // 3) % 3 + 1)
+        cl = np.where((data["first_treat"] == 3) & (data["dose"] == 2.0), 3, cl)
+        reps = []
+        for j in range(4):
+            data[f"r{j}"] = np.where(cl == j, 0.0, 4 / 3 * data["w"])
+            reps.append(f"r{j}")
+        sd = SurveyDesign(weights="w", replicate_weights=reps, replicate_method="JK1")
+        res, msgs = _tv_fit(data, sd, treatment_type="discrete")
+        assert len(msgs) == 1 and "dose [2.0]" in msgs[0]
+        att = res.dose_response_att.to_dataframe().set_index("dose")
+        _all_withheld(att.loc[[2.0]])
+        _all_finite(att.loc[[1.0, 3.0]])
+        assert np.isfinite(res.se) and res.se > 0
+
+    def test_legacy_payload_without_flag(self):
+        res, _ = _tv_fit(_tv_panel(), _psu_design())
+        _all_withheld(_es(res))
+        for payload in res._aggregation_kit.bookkeeping["gt_es_payload"].values():
+            payload.pop("treated_variance_unidentified", None)
+        assert np.all(np.isfinite(_es(res)["se"]))
+
+    def test_no_survey_design_never_flags(self):
+        data = _tv_panel()
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = ContinuousDiD().fit(data, **_CV_KW)
+        assert not any(_TV_MSG in str(w.message) for w in caught)
+        assert np.isfinite(res.se) and res.se > 0
+
+
+@pytest.fixture(scope="module")
+def treated_psu_benchmark():
+    """The #981 benchmark script as a module (skipped without benchmarks/)."""
+    import importlib.util
+    from pathlib import Path
+
+    path = (
+        Path(__file__).resolve().parents[1] / "benchmarks/python/cdid_treated_psu_variance_repro.py"
+    )
+    if not path.exists():
+        pytest.skip("benchmarks/python/cdid_treated_psu_variance_repro.py is not available")
+    spec = importlib.util.spec_from_file_location("cdid_treated_psu_variance_repro", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.slow
+class TestTreatedVarianceSimulation:
+    """Monte Carlo arms of the benchmark (REGISTRY ContinuousDiD Note #15)."""
+
+    def test_one_psu_always_withheld(self, treated_psu_benchmark):
+        s = treated_psu_benchmark.run_arm("one_psu", n=50)
+        assert s["n_nan"] == 50
+
+    def test_spread_cohort_calibrated(self, treated_psu_benchmark):
+        s = treated_psu_benchmark.run_arm("spread", n=200)
+        assert s["n_nan"] == 0
+        assert 0.85 <= s["ratio"] <= 1.15
+        assert 0.90 <= s["coverage"] <= 0.98

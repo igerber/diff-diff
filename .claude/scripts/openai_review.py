@@ -1159,6 +1159,7 @@ def compile_prompt(
     structured_findings: "list[dict] | None" = None,
     shell_access: bool = False,
     backlog_block: "str | None" = None,
+    input_contract_text: "str | None" = None,
 ) -> str:
     """Assemble the full review prompt.
 
@@ -1166,6 +1167,9 @@ def compile_prompt(
     the criteria's shell directives; the api backend is single-shot and gets
     the static-context wording (see _API_ONLY_SUBSTITUTIONS). ``backlog_block`` is
     the list of open backlog issues; without it the prompt says UNAVAILABLE.
+    ``input_contract_text`` is ``docs/input-contract.md``, which the criteria
+    point at; main() passes it for the api backend only (codex reads the file
+    from the checkout).
     """
     sections: list[str] = []
 
@@ -1180,6 +1184,16 @@ def compile_prompt(
         "for cross-checking methodology adherence against academic sources.\n"
     )
     sections.append(registry_content)
+
+    # The input contract, which the criteria cite (api backend only)
+    if input_contract_text is not None:
+        sections.append("\n---\n")
+        sections.append("## Input Contract (Reference Material)\n")
+        sections.append(
+            "The project's input contract (`docs/input-contract.md`): which input data the "
+            "library guarantees, refuses, or leaves out of contract.\n"
+        )
+        sections.append(input_contract_text)
 
     # Open backlog issues, for "Tracked Work" in the criteria
     sections.append("\n---\n")
@@ -1958,6 +1972,76 @@ def call_openai(
 # ---------------------------------------------------------------------------
 
 
+CONTRACT_UNAVAILABLE = "(Unavailable: the input contract could not be read for this review.)\n"
+
+
+def _reached_without_links(supplied: str, repo_root: str) -> bool:
+    """Whether the path, walked part by part from the repository root, meets no link.
+
+    Each part below the root is checked before the next one is added, so a link
+    followed by ``..`` is caught too. An absolute path counts only when it starts
+    with the repository root spelled exactly as ``os.path.abspath`` gives it; any
+    other spelling (another drive, other case, ``.`` or doubled separators in the
+    root part) is refused rather than reinterpreted.
+    """
+    base = os.path.abspath(repo_root)
+    rel = supplied
+    if os.path.isabs(supplied):
+        # Compare the path as given: normalizing it first would drop a ``..`` and
+        # the link before it, and folding case could walk a different directory.
+        if not supplied.startswith(base + os.sep):
+            return False
+        rel = supplied[len(base) + 1 :]
+    parts = re.split(r"[\\/]", rel) if os.altsep else rel.split(os.sep)
+    current = base
+    for part in parts:
+        if part in ("", "."):
+            continue
+        current = os.path.join(current, part)
+        if os.path.islink(current):
+            return False
+    return True
+
+
+def _read_input_contract(supplied: str, repo_root: str) -> str:
+    """The input contract for the api prompt, or the UNAVAILABLE text.
+
+    The file must lie inside the repository, neither the name given nor the
+    file it resolves to may look like a secret (_SECRET_FILENAME), and the path
+    may not go through a symbolic link: the file is read without asking, so a
+    link committed in its place must not bring in another file of the checkout.
+    Otherwise, or when it cannot be read as UTF-8 text, a warning goes to stderr
+    and nothing of it is sent.
+    """
+    path = supplied if os.path.isabs(supplied) else os.path.join(repo_root, supplied)
+    resolved = os.path.realpath(path)
+    root = os.path.realpath(repo_root)
+    problem = ""
+    if not resolved.startswith(root + os.sep):
+        problem = "it resolves outside the repository"
+    elif _SECRET_FILENAME.search(supplied) or _SECRET_FILENAME.search(resolved):
+        problem = "its name looks sensitive"
+    elif not _reached_without_links(supplied, repo_root):
+        problem = "it is reached through a symbolic link"
+    else:
+        try:
+            with open(resolved, encoding="utf-8") as f:
+                text = f.read()
+            if text.strip():
+                return text
+            problem = "it is empty"
+        except OSError as exc:
+            problem = str(exc.strerror or exc)
+        except UnicodeDecodeError:
+            problem = "it is not UTF-8 text"
+    print(
+        f"Warning: input contract not read ({supplied}: {problem}); "
+        "the prompt says it is unavailable.",
+        file=sys.stderr,
+    )
+    return CONTRACT_UNAVAILABLE
+
+
 def _read_file(path: str, label: str) -> str:
     """Read a file or exit with an error message."""
     try:
@@ -2020,6 +2104,15 @@ def main() -> None:
         help="Include the entire REGISTRY.md instead of selective sections",
     )
     parser.add_argument(
+        "--input-contract",
+        default=os.path.join("docs", "input-contract.md"),
+        help=(
+            "Path to the input contract, relative to --repo-root (or to the current directory "
+            "when --repo-root is omitted). Api backend only: its text goes into the prompt; the "
+            "codex backend reads the file from the checkout. Default: docs/input-contract.md"
+        ),
+    )
+    parser.add_argument(
         "--model",
         default=DEFAULT_MODEL,
         help=f"OpenAI model to use (default: {DEFAULT_MODEL})",
@@ -2037,8 +2130,9 @@ def main() -> None:
         "--context",
         choices=["minimal", "standard", "deep"],
         default="standard",
-        help="Context depth: minimal (diff only), standard (full changed files), "
-        "deep (changed files + imports). Default: standard",
+        help="Context depth (api backend): minimal (diff plus the criteria, selected "
+        "registry sections and input contract), standard (also the full changed files), "
+        "deep (also their imports). Default: standard",
     )
     parser.add_argument(
         "--repo-root",
@@ -2193,19 +2287,31 @@ def main() -> None:
         print("No changes to review.", file=sys.stderr)
         sys.exit(0)
 
-    # Extract relevant registry sections (or use full)
+    # Extract relevant registry sections (or use full). The library-wide
+    # "Numerical conventions" section, which the criteria cite, is always in.
     if args.full_registry:
         registry_content = registry_text
     else:
         needed = _needed_sections(changed_files_text)
-        if needed:
-            registry_content = extract_registry_sections(registry_text, needed)
-        else:
+        registry_content = extract_registry_sections(
+            registry_text, needed | {"Numerical conventions"}
+        )
+        if not needed:
             # No methodology files changed — include a minimal note
-            registry_content = (
+            note = (
                 "(No methodology-specific sections matched the changed files. "
                 "Use --full-registry for complete reference.)\n"
             )
+            registry_content = (
+                registry_content.rstrip("\n") + "\n\n" + note if registry_content.strip() else note
+            )
+
+    # The input contract, which the criteria cite: the api backend cannot open it.
+    input_contract_text = None
+    if backend == "api":
+        input_contract_text = _read_input_contract(
+            args.input_contract, args.repo_root or os.getcwd()
+        )
 
     backlog_block = _read_backlog_block(args.backlog_block)
 
@@ -2335,6 +2441,7 @@ def main() -> None:
         + estimate_tokens(registry_content)
         + estimate_tokens(diff_text)
         + estimate_tokens(backlog_block)
+        + estimate_tokens(input_contract_text or "")
     )
     # In delta mode, changed_files_text is NOT in the prompt (replaced by delta sections);
     # only count it for fresh reviews where it appears in "Changes Under Review"
@@ -2384,6 +2491,7 @@ def main() -> None:
         structured_findings=structured_findings,
         shell_access=(backend == "codex"),
         backlog_block=backlog_block,
+        input_contract_text=input_contract_text,
     )
 
     est_tokens = estimate_tokens(prompt)

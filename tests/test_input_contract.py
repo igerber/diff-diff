@@ -14,6 +14,7 @@ IC-09 (duplicate unit-time rows), IC-10 (integer label widths), and IC-11 to IC-
 and IC-19 (the values time and cohort labels may take).
 """
 
+import collections
 import inspect
 import re
 import warnings
@@ -1980,32 +1981,42 @@ class TestCallawaySantAnnaMissingOutcomeRoutes:
         np.testing.assert_allclose([res.att, res.se], [ref.att, ref.se], rtol=1e-12)
         assert res.n_obs == ref.n_obs == len(df) - 1
 
-    def test_survey_panel_false_missing_outcome_leaves_one_cell_unestimated(self):
-        # With a survey design the row stays (IC-03 part 1b, TODO.md): the cell
-        # that holds it is not estimated, and the warning says so.
+    def test_survey_panel_false_missing_outcome_row_has_zero_weight(self):
+        # With a survey design the row stays in the design with zero weight
+        # (IC-03): every cell is estimated, ATT, SE and cells equal the fit without
+        # that row, and the row still counts as its own PSU in the survey df.
         df = self._rcs()
         df["w"] = 1.0 + (df.index % 3)
-        with warnings.catch_warnings(record=True) as rec:
-            warnings.simplefilter("always")
-            res = diff_diff.CallawaySantAnna(panel=False, n_bootstrap=0).fit(
-                df,
-                outcome="y",
-                unit="unit",
-                time="period",
-                first_treat="first_treat",
-                survey_design=diff_diff.SurveyDesign(weights="w"),
+        design = diff_diff.SurveyDesign(weights="w")
+
+        def fit(data):
+            with warnings.catch_warnings(record=True) as rec:
+                warnings.simplefilter("always")
+                res = diff_diff.CallawaySantAnna(panel=False, n_bootstrap=0).fit(
+                    data,
+                    outcome="y",
+                    unit="unit",
+                    time="period",
+                    first_treat="first_treat",
+                    survey_design=design,
+                )
+            return res, [str(w.message) for w in rec]
+
+        res, texts = fit(df)
+        ref, _ = fit(df[df.y.notna()])
+        assert not any(v["skip_reason"] for v in res.group_time_effects.values())
+        assert res.group_time_effects.keys() == ref.group_time_effects.keys()
+        for k, v in res.group_time_effects.items():
+            np.testing.assert_allclose(
+                [v["effect"], v["se"]],
+                [ref.group_time_effects[k]["effect"], ref.group_time_effects[k]["se"]],
+                rtol=1e-10,
             )
-        skipped = {
-            k: v["skip_reason"] for k, v in res.group_time_effects.items() if v["skip_reason"]
-        }
-        assert skipped == {(3, 4): "non_finite_regression"}
-        assert np.isnan(res.group_time_effects[(3, 4)]["effect"])
-        assert np.isfinite(res.att)
-        assert any(
-            "a (group, time) cell that holds a missing outcome is not estimated" in str(w.message)
-            and "may be wrong" in str(w.message)
-            for w in rec
-        )
+        np.testing.assert_allclose([res.att, res.se], [ref.att, ref.se], rtol=1e-10)
+        assert res.survey_metadata.df_survey == ref.survey_metadata.df_survey + 1
+        assert res.n_treated_units + res.n_control_units == len(df) - 1
+        assert any("stay in the design with zero weight" in t for t in texts)
+        assert not any("may be wrong" in t for t in texts)
 
 
 class TestSyntheticControlUnselectedUnits:
@@ -3570,48 +3581,472 @@ class TestIC03Helper:
         assert out.index.equals(df.index[keep])
 
 
-# Survey designs are IC-03 part 1b (TODO.md): estimates unchanged from 5052f4ba,
-# the warning names the gap, and n_obs counts observed outcomes.
-_IC03_SURVEY_PINS = {
-    "CS": (121.62038840027671, 39.00263544660571),
-    "DMLDiD": (-2.3438699611898386, 78.22963349984954),
-}
+# IC-03 under a survey design: units (rows, with panel=False) with no observed
+# outcome stay in the design with zero weight, outside the estimation domain.
+_IC03S_MISSING = 7  # cohort 4; the first unit of its PSU (3 = {5, 7}) is unit 5
 
 
-class TestIC03SurveyGap:
-    @staticmethod
-    def _survey_panel():
-        df = _staggered_panel()
-        rng = np.random.default_rng(3)
-        u = df["unit"].to_numpy()
-        w = rng.uniform(0.5, 2, df["unit"].nunique())
-        df["w"] = w[u]
-        df["stratum"] = u % 2
-        df["psu"] = u // 4 * 2 + u % 2
-        treated = df.loc[df.first_treat > 0, "unit"].iloc[0]
-        df.loc[df.unit == treated, "outcome"] = np.nan
-        return df
+def _ic03s_panel(missing=(_IC03S_MISSING,), panel=True):
+    df = _staggered_panel()
+    rng = np.random.default_rng(3)
+    u = df["unit"].to_numpy()
+    df["w"] = rng.uniform(0.5, 2, df["unit"].nunique())[u]
+    df["stratum"] = u % 2
+    df["psu"] = u // 4 * 2 + u % 2
+    psus = sorted(df["psu"].unique())
+    for j, p in enumerate(psus):
+        df[f"r{j}"] = np.where(df["psu"] == p, 0.0, df["w"] * len(psus) / (len(psus) - 1))
+    df.loc[df["unit"].isin(missing), "outcome"] = np.nan
+    if not panel:
+        df["unit"] = np.arange(len(df))
+    return df
 
-    @pytest.mark.parametrize("name", sorted(_IC03_SURVEY_PINS))
-    def test_survey_fit_is_pinned_and_warns(self, name):
-        df = self._survey_panel()
-        design = diff_diff.SurveyDesign(weights="w", strata="stratum", psu="psu")
+
+def _ic03s_design(kind, df):
+    reps = sorted(c for c in df.columns if c.startswith("r") and c[1:].isdigit())
+    return {
+        "strata_psu": lambda: diff_diff.SurveyDesign(weights="w", strata="stratum", psu="psu"),
+        "psu_only": lambda: diff_diff.SurveyDesign(psu="psu"),
+        "weights_only": lambda: diff_diff.SurveyDesign(weights="w"),
+        "jk1": lambda: diff_diff.SurveyDesign(
+            weights="w", replicate_weights=reps, replicate_method="JK1"
+        ),
+    }[kind]()
+
+
+def _ic03s_make(name, panel, **kw):
+    if name == "CS":
+        return _CS(panel=panel, **kw), {}
+    return (
+        diff_diff.DMLDiD(seed=0, n_folds=2, panel=panel, **kw),
+        dict(covariates=["x1", "x2"]),
+    )
+
+
+def _ic03s_fit(name, df, design, panel=True, record=False, **kw):
+    est, fit_kw = _ic03s_make(name, panel, **kw)
+    with warnings.catch_warnings(record=True) as rec:
+        warnings.simplefilter("always")
+        res = est.fit(df, **_IC03_KW, survey_design=design, **fit_kw)
+    return (res, [str(w.message) for w in rec]) if record else res
+
+
+def _ic03s_assert_same(res, ref, rtol=1e-10, aggregates=True, se_rtol=None):
+    se_rtol = rtol if se_rtol is None else se_rtol
+    np.testing.assert_allclose(res.att, ref.att, rtol=rtol)
+    np.testing.assert_allclose(res.se, ref.se, rtol=se_rtol)
+    assert res.group_time_effects.keys() == ref.group_time_effects.keys()
+    for k, v in res.group_time_effects.items():
+        np.testing.assert_allclose(v["effect"], ref.group_time_effects[k]["effect"], rtol=rtol)
+        np.testing.assert_allclose(v["se"], ref.group_time_effects[k]["se"], rtol=se_rtol)
+    if aggregates:
+        for level in ("event_study", "group"):
+            a, b = res.aggregate(level), ref.aggregate(level)
+            np.testing.assert_allclose(a.att, b.att, rtol=rtol)
+            np.testing.assert_allclose(a.se, b.se, rtol=se_rtol)
+
+
+def _ic03s_absent(df):
+    return df[df["outcome"].notna()].reset_index(drop=True)
+
+
+class TestIC03Survey:
+    @pytest.mark.parametrize("name", ["CS", "DMLDiD"])
+    @pytest.mark.parametrize("panel", [True, False])
+    @pytest.mark.parametrize("kind", ["strata_psu", "psu_only", "jk1"])
+    def test_equals_the_fit_without_those_rows(self, name, panel, kind):
+        # Every PSU, period and cohort keeps an observed unit, and the unobserved
+        # unit is not the first of its PSU: the zero-weight fit equals the fit
+        # with those rows absent, including the survey df.
+        df = _ic03s_panel(panel=panel)
+        res, texts = _ic03s_fit(name, df, _ic03s_design(kind, df), panel, record=True)
+        ref = _ic03s_fit(name, _ic03s_absent(df), _ic03s_design(kind, df), panel)
+        _ic03s_assert_same(res, ref)
+        assert res.survey_metadata.df_survey == ref.survey_metadata.df_survey
+        assert res.n_obs == ref.n_obs == int(df["outcome"].notna().sum())
+        assert (res.n_treated_units, res.n_control_units) == (
+            ref.n_treated_units,
+            ref.n_control_units,
+        )
+        assert any("stay in the design with zero weight" in t for t in texts)
+        assert not any("may be wrong" in t for t in texts)
+        assert not any("a missing outcome is not estimated" in t for t in texts)
+        assert not any("excluded from" in t for t in texts)
+
+    @pytest.mark.parametrize("method", ["reg", "ipw", "dr"])
+    @pytest.mark.parametrize("panel", [True, False])
+    def test_cs_methods_with_covariates(self, method, panel):
+        df = _ic03s_panel(panel=panel)
+        kw = dict(estimation_method=method)
+        design = _ic03s_design("strata_psu", df)
+        est = lambda: _CS(panel=panel, **kw)  # noqa: E731
+        res = _ic03_fit(est, df, covariates=["x1", "x2"], survey_design=design)
+        ref = _ic03_fit(est, _ic03s_absent(df), covariates=["x1", "x2"], survey_design=design)
+        _ic03s_assert_same(res, ref)
+
+    @pytest.mark.parametrize("panel", [True, False])
+    def test_cs_bootstrap(self, panel):
+        df = _ic03s_panel(panel=panel)
+        design = _ic03s_design("strata_psu", df)
+        res = _ic03s_fit("CS", df, design, panel, n_bootstrap=49, seed=5)
+        ref = _ic03s_fit("CS", _ic03s_absent(df), design, panel, n_bootstrap=49, seed=5)
+        _ic03s_assert_same(res, ref, aggregates=False)
+
+    @pytest.mark.parametrize("name", ["CS", "DMLDiD"])
+    @pytest.mark.parametrize("panel", [True, False])
+    def test_weights_only_design(self, name, panel):
+        # Without a PSU column each unit (row) is its own PSU: the unobserved
+        # ones stay in the survey df, while ATT, SE and cells are unchanged.
+        df = _ic03s_panel(panel=panel)
+        res = _ic03s_fit(name, df, _ic03s_design("weights_only", df), panel)
+        ref = _ic03s_fit(name, _ic03s_absent(df), _ic03s_design("weights_only", df), panel)
+        _ic03s_assert_same(res, ref)
+        n_gone = 1 if panel else int(df["outcome"].isna().sum())
+        assert res.survey_metadata.df_survey == ref.survey_metadata.df_survey + n_gone
+
+    @pytest.mark.parametrize("name", ["CS", "DMLDiD"])
+    @pytest.mark.parametrize("panel", [True, False])
+    def test_a_psu_of_unobserved_units_stays_in_the_design(self, name, panel):
+        # Units 5 and 7 are all of PSU 3. Dropping their rows would delete the
+        # PSU; with zero weight it stays in n_psu and the survey df.
+        df = _ic03s_panel(missing=(5, 7), panel=panel)
+        design = _ic03s_design("strata_psu", df)
+        res = _ic03s_fit(name, df, design, panel)
+        ref = _ic03s_fit(name, _ic03s_absent(df), design, panel)
+        full = df.assign(outcome=df["outcome"].fillna(0.0))
+        full_fit = _ic03s_fit(name, full, design, panel)
+        assert res.survey_metadata.n_psu == full_fit.survey_metadata.n_psu
+        assert res.survey_metadata.n_psu == ref.survey_metadata.n_psu + 1
+        assert res.survey_metadata.df_survey == full_fit.survey_metadata.df_survey
         if name == "CS":
-            est, kw = _CS(), {}
+            # Independent oracle: an explicit subpopulation fit with those
+            # outcomes filled (no missing outcome reaches the new path).
+            sub_design, sub = design.subpopulation(full, df["outcome"].notna().to_numpy())
+            if panel:
+                keep_units = df.groupby("unit")["outcome"].transform(lambda s: s.notna().any())
+                sub_design, sub = design.subpopulation(full, keep_units.to_numpy())
+            oracle = _ic03s_fit("CS", sub, sub_design, panel)
+            np.testing.assert_allclose([res.att, res.se], [oracle.att, oracle.se], rtol=1e-10)
+
+    @pytest.mark.parametrize("name", ["CS", "DMLDiD"])
+    @pytest.mark.parametrize("panel", [True, False])
+    def test_nothing_about_an_unobserved_unit_but_its_design_matters(self, name, panel):
+        df = _ic03s_panel(panel=panel)
+        gone = df["outcome"].isna()
+        base = _ic03s_fit(name, df, _ic03s_design("strata_psu", df), panel)
+        moved = df.copy()
+        moved.loc[gone, "w"] *= 5
+        moved.loc[gone, ["x1", "x2"]] += 3.0
+        res = _ic03s_fit(name, moved, _ic03s_design("strata_psu", moved), panel)
+        np.testing.assert_allclose([res.att, res.se], [base.att, base.se], rtol=1e-10)
+        base_jk = _ic03s_fit(name, df, _ic03s_design("jk1", df), panel)
+        moved_jk = df.copy()
+        moved_jk.loc[gone, "r0"] = moved_jk.loc[gone, "r0"] * 5 + 1
+        res_jk = _ic03s_fit(name, moved_jk, _ic03s_design("jk1", moved_jk), panel)
+        np.testing.assert_allclose([res_jk.att, res_jk.se], [base_jk.att, base_jk.se], rtol=1e-10)
+
+    @pytest.mark.parametrize("method", ["ipw", "dr", "reg"])
+    def test_cs_panel_false_extreme_covariates_on_an_unobserved_row(self, method):
+        # Binary covariates; the untreated change is x1 + x2 and treatment adds 1.
+        # Covariates of 1e10 on one unobserved row used to reach the propensity
+        # fit's full-matrix rank check, drop a covariate and move the ipw ATT to
+        # 7/6. Zero-weight rows are read as 0.
+        rows = []
+        for t in (1, 2):
+            for (a, b), n_treated in {(0, 0): 100, (0, 1): 200, (1, 0): 200, (1, 1): 400}.items():
+                for g, n in ((0, 100), (2, n_treated)):
+                    y = (a + b + (g == 2)) * (t == 2)
+                    rows += [dict(time=t, first_treat=g, x1=a, x2=b, outcome=y)] * n
+        df = pd.DataFrame(rows, dtype=float)
+        df["psu"] = np.arange(len(df)) % 10
+        extra = df.iloc[[5]].assign(x1=1e10, x2=1e10, outcome=np.nan)
+        fits = []
+        for frame in (df, pd.concat([df, extra], ignore_index=True)):
+            frame = frame.assign(unit=np.arange(len(frame)), w=1.0)
+            fits.append(
+                _CS(panel=False, estimation_method=method, rank_deficient_action="error").fit(
+                    frame,
+                    outcome="outcome",
+                    unit="unit",
+                    time="time",
+                    first_treat="first_treat",
+                    covariates=["x1", "x2"],
+                    survey_design=diff_diff.SurveyDesign(weights="w", psu="psu"),
+                )
+            )
+        ref, res = fits
+        np.testing.assert_allclose(res.att, 1.0, rtol=1e-10)
+        np.testing.assert_allclose([res.att, res.se], [ref.att, ref.se], rtol=1e-10, atol=1e-12)
+        assert res.survey_metadata.df_survey == ref.survey_metadata.df_survey
+
+    @pytest.mark.parametrize("method", ["ipw", "dr"])
+    @pytest.mark.parametrize("level", [10.0, 20.0])
+    def test_cs_panel_false_propensity_warnings_count_in_domain_rows(self, method, level):
+        # In-domain covariates of `level` and `level + 1` give scores of 0.5 and
+        # 2/3; the unobserved copies of those rows are read as 0 and score near 0
+        # (the trimming bound at 10, the near-separation bound at 20). They
+        # carry no weight, so neither warning counts them.
+        rows = []
+        for t in (1, 2):
+            for x, n_treated in ((level, 50), (level + 1, 100)):
+                for g, n in ((0, 50), (2, n_treated)):
+                    y = (x / level + (g == 2)) * (t == 2)
+                    rows += [dict(time=t, first_treat=g, x1=x, outcome=y)] * n
+        df = pd.DataFrame(rows, dtype=float)
+        # Noise gives a nonzero SE to compare; the scores do not depend on it.
+        df["outcome"] += np.random.default_rng(0).normal(size=len(df))
+        df["psu"] = np.arange(len(df)) % 10
+        fits, texts = [], []
+        for frame in (df, pd.concat([df, df.assign(outcome=np.nan)], ignore_index=True)):
+            frame = frame.assign(unit=np.arange(len(frame)), w=1.0)
+            with warnings.catch_warnings(record=True) as rec:
+                warnings.simplefilter("always")
+                fits.append(
+                    _CS(panel=False, estimation_method=method).fit(
+                        frame,
+                        outcome="outcome",
+                        unit="unit",
+                        time="time",
+                        first_treat="first_treat",
+                        covariates=["x1"],
+                        survey_design=diff_diff.SurveyDesign(weights="w", psu="psu"),
+                    )
+                )
+            texts.append([str(w.message) for w in rec])
+        ref, res = fits
+        assert not any("will be trimmed" in t or "Near-separation" in t for t in texts[1])
+        np.testing.assert_allclose([res.att, res.se], [ref.att, ref.se], rtol=1e-10)
+
+    @pytest.mark.parametrize("name", ["CS", "DMLDiD"])
+    @pytest.mark.parametrize(
+        "column, value, kind, match",
+        [
+            ("w", np.nan, "strata_psu", "Weights contain NaN values"),
+            ("w", -1.0, "strata_psu", "Weights must be non-negative"),
+            ("r0", np.nan, "jk1", "Replicate weights contain NaN values"),
+        ],
+    )
+    def test_invalid_values_on_an_unobserved_unit_are_still_refused(
+        self, name, column, value, kind, match
+    ):
+        df = _ic03s_panel()
+        df.loc[df["outcome"].isna(), column] = value
+        with pytest.raises(ValueError, match=match):
+            _ic03s_fit(name, df, _ic03s_design(kind, df))
+
+    @pytest.mark.parametrize("name", ["CS", "DMLDiD"])
+    def test_malformed_combined_weights_on_an_unobserved_unit_is_refused(self, name):
+        df = _ic03s_panel()
+        df.loc[df["outcome"].isna(), "w"] = 0.0
+        df.loc[df["outcome"].isna(), "r0"] = 1.0
+        with pytest.raises(ValueError, match="Malformed combined_weights=True design"):
+            _ic03s_fit(name, df, _ic03s_design("jk1", df))
+
+    @pytest.mark.parametrize("name", ["CS", "DMLDiD"])
+    def test_weights_varying_within_an_unobserved_unit_are_refused(self, name):
+        df = _ic03s_panel()
+        rows = df.index[df["outcome"].isna()]
+        df.loc[rows[0], "w"] = df.loc[rows[0], "w"] + 1.0
+        with pytest.raises(ValueError, match="varies within units"):
+            _ic03s_fit(name, df, _ic03s_design("strata_psu", df))
+
+    @pytest.mark.parametrize("name", ["CS", "DMLDiD"])
+    def test_a_user_column_named_like_the_internal_one(self, name):
+        df = _ic03s_panel()
+        design = _ic03s_design("strata_psu", df)
+        res = _ic03s_fit(name, df, design)
+        renamed = df.rename(columns={"outcome": "_ic03_weight"})
+        est, fit_kw = _ic03s_make(name, True)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            out = est.fit(
+                renamed,
+                **{**_IC03_KW, "outcome": "_ic03_weight"},
+                survey_design=design,
+                **fit_kw,
+            )
+        np.testing.assert_allclose([out.att, out.se], [res.att, res.se], rtol=1e-10)
+
+    @pytest.mark.parametrize("name", ["CS", "DMLDiD"])
+    @pytest.mark.parametrize("role", ["cluster", "covariate"])
+    def test_an_absent_column_named_like_the_internal_one_is_refused(self, name, role):
+        # The zeroed weights go to a fresh column that avoids every column the
+        # fit asks for, so a requested column the frame lacks stays missing.
+        df = _ic03s_panel()
+        design = _ic03s_design("weights_only", df)
+        ctor = dict(cluster="_ic03_weight") if role == "cluster" else {}
+        est, fit_kw = _ic03s_make(name, True, **ctor)
+        if role == "covariate":
+            fit_kw = dict(covariates=["x1", "_ic03_weight"])
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            with pytest.raises((ValueError, KeyError), match="_ic03_weight"):
+                est.fit(df, **_IC03_KW, survey_design=design, **fit_kw)
+
+    @pytest.mark.parametrize(
+        "kind, absent", [("weights_only", "_ic03_weight"), ("jk1", "_ic03_rep_0")]
+    )
+    @pytest.mark.parametrize("wrap", [list, iter, pd.Index, np.array, collections.UserList])
+    @pytest.mark.parametrize("name", ["CS", "DMLDiD"])
+    def test_absent_covariate_named_like_an_internal_one(self, kind, absent, wrap, name):
+        # The covariate names are read once, whatever container holds them.
+        df = _ic03s_panel()
+        est, _ = _ic03s_make(name, True)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            with pytest.raises((ValueError, KeyError), match=absent):
+                est.fit(
+                    df,
+                    **_IC03_KW,
+                    covariates=wrap(["x1", absent]),
+                    survey_design=_ic03s_design(kind, df),
+                )
+
+    @pytest.mark.parametrize("explicit", [False, True])
+    def test_cs_panel_false_object_covariate_missing_on_zero_weight_rows(self, explicit):
+        # Real numbers on the in-domain rows, pd.NA on the zero-weight rows (the
+        # unobserved rows, or a user's own subpopulation exclusion).
+        df = _ic03s_panel(missing=() if explicit else (_IC03S_MISSING,), panel=False)
+        design = _ic03s_design("strata_psu", df)
+        if explicit:
+            out = np.asarray(df.index % 9 == 0)
+            design, df = design.subpopulation(df, ~out)
         else:
-            est, kw = diff_diff.DMLDiD(seed=0, n_folds=2), dict(covariates=["x1", "x2"])
+            out = df["outcome"].isna().to_numpy()
+        holes = df.copy()
+        holes["x1"] = holes["x1"].astype(object)
+        holes.loc[out, "x1"] = pd.NA
+        filled = df.copy()
+        filled.loc[out, "x1"] = 0.0
+        est = lambda: _CS(panel=False)  # noqa: E731
+        res = _ic03_fit(est, holes, covariates=["x1", "x2"], survey_design=design)
+        ref = _ic03_fit(est, filled, covariates=["x1", "x2"], survey_design=design)
+        _ic03s_assert_same(res, ref)
+
+    def test_cs_panel_false_nullable_covariate_missing_on_unobserved_rows(self):
+        df = _ic03s_panel(panel=False)
+        df["x1"] = df["x1"].astype("Float64")
+        df.loc[df["outcome"].isna(), "x1"] = pd.NA
+        design = _ic03s_design("strata_psu", df)
+        est = lambda: _CS(panel=False)  # noqa: E731
+        res = _ic03_fit(est, df, covariates=["x1", "x2"], survey_design=design)
+        ref = _ic03_fit(est, _ic03s_absent(df), covariates=["x1", "x2"], survey_design=design)
+        _ic03s_assert_same(res, ref)
+
+    @pytest.mark.parametrize("name", ["CS", "DMLDiD"])
+    def test_a_replicate_column_that_is_also_the_time_column(self, name):
+        # The zeroed replicate weights go to fresh columns; the time column the
+        # fit reads is left alone.
+        df = _ic03s_panel(panel=False)
+        df["time_copy"] = df["time"]
+        reps = [f"r{j}" for j in range(5)]
+        as_time = diff_diff.SurveyDesign(
+            weights="w", replicate_weights=reps + ["time"], replicate_method="JK1"
+        )
+        as_copy = diff_diff.SurveyDesign(
+            weights="w", replicate_weights=reps + ["time_copy"], replicate_method="JK1"
+        )
+        res = _ic03s_fit(name, df, as_time, panel=False)
+        ref = _ic03s_fit(name, df, as_copy, panel=False)
+        _ic03s_assert_same(res, ref, aggregates=False)
+
+    @pytest.mark.parametrize("name", ["CS", "DMLDiD"])
+    def test_replicate_columns_named_by_an_index(self, name):
+        # SurveyDesign accepts any sequence of replicate column names, e.g.
+        # ``df.filter(...).columns``; the caller's frame is left unchanged.
+        df = _ic03s_panel()
+        before = df.copy()
+        reps = sorted(c for c in df.columns if c.startswith("r") and c[1:].isdigit())
+        as_index = diff_diff.SurveyDesign(
+            weights="w", replicate_weights=pd.Index(reps), replicate_method="JK1"
+        )
+        res = _ic03s_fit(name, df, as_index)
+        ref = _ic03s_fit(name, df, _ic03s_design("jk1", df))
+        _ic03s_assert_same(res, ref, aggregates=False)
+        pd.testing.assert_frame_equal(df, before)
+
+    def test_dmldid_generator_covariates(self):
+        df = _ic03s_panel()
+        design = _ic03s_design("strata_psu", df)
+        est = diff_diff.DMLDiD(seed=0, n_folds=2)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            res = est.fit(
+                df, **_IC03_KW, covariates=(c for c in ["x1", "x2"]), survey_design=design
+            )
+        ref = _ic03s_fit("DMLDiD", df, design)
+        np.testing.assert_allclose([res.att, res.se], [ref.att, ref.se], rtol=1e-10)
+
+    def test_cs_panel_false_missing_covariates_on_unobserved_rows(self):
+        df = _ic03s_panel(panel=False)
+        df.loc[df["outcome"].isna(), "x1"] = np.nan
+        design = _ic03s_design("strata_psu", df)
+        est = lambda: _CS(panel=False)  # noqa: E731
         with warnings.catch_warnings(record=True) as rec:
             warnings.simplefilter("always")
-            res = est.fit(df, **_IC03_KW, survey_design=design, **kw)
-        np.testing.assert_allclose([res.att, res.se], _IC03_SURVEY_PINS[name], rtol=1e-10)
-        assert res.n_obs == int(df.outcome.notna().sum())
-        texts = [str(w.message) for w in rec]
-        assert any(
-            "with no observed outcome still count in the cohort masses" in t and "may be wrong" in t
-            for t in texts
+            res = est().fit(df, **_IC03_KW, covariates=["x1", "x2"], survey_design=design)
+        assert not any("Falling back to unconditional" in str(w.message) for w in rec)
+        ref = _ic03_fit(est, _ic03s_absent(df), covariates=["x1", "x2"], survey_design=design)
+        _ic03s_assert_same(res, ref)
+
+    def test_cs_panel_false_user_subpopulation_with_missing_values_outside(self):
+        # A user's own subpopulation design: missing values on its zero-weight
+        # rows no longer leave cells unestimated or force the fallback.
+        df = _ic03s_panel(missing=(), panel=False)
+        inside = np.asarray(df.index % 9 != 0)
+        design = _ic03s_design("strata_psu", df)
+        sub_design, filled = design.subpopulation(df, inside)
+        holes = filled.copy()
+        holes.loc[~inside, ["outcome", "x1"]] = np.nan
+        est = lambda: _CS(panel=False)  # noqa: E731
+        with warnings.catch_warnings(record=True) as rec:
+            warnings.simplefilter("always")
+            res = est().fit(holes, **_IC03_KW, covariates=["x1", "x2"], survey_design=sub_design)
+        assert not any("Falling back to unconditional" in str(w.message) for w in rec)
+        assert not any(v["skip_reason"] for v in res.group_time_effects.values())
+        ref = _ic03_fit(est, filled, covariates=["x1", "x2"], survey_design=sub_design)
+        _ic03s_assert_same(res, ref)
+        # Counts on a subpopulation fit without missing outcomes are unchanged:
+        # the excluded rows still count (only unobserved units leave the counts).
+        assert ref.n_treated_units + ref.n_control_units == int(
+            (filled["first_treat"] > 0).sum() + (filled["first_treat"] == 0).sum()
         )
-        # Panel fits leave out units per cell; only panel=False skips the cell.
-        assert not any("a missing outcome is not estimated" in t for t in texts)
+        assert res.n_treated_units + res.n_control_units == int(inside.sum())
+
+    @pytest.mark.parametrize("name", ["CS", "DMLDiD"])
+    @pytest.mark.parametrize("panel", [True, False])
+    def test_counts_match_the_fit_without_a_survey_design(self, name, panel):
+        df = _ic03s_panel(panel=panel)
+        res = _ic03s_fit(name, df, _ic03s_design("strata_psu", df), panel)
+        ref = _ic03s_fit(name, df, None, panel)
+        assert (res.n_treated_units, res.n_control_units) == (
+            ref.n_treated_units,
+            ref.n_control_units,
+        )
+        assert res.n_obs == ref.n_obs
+
+    @pytest.mark.parametrize("name", ["CS", "DMLDiD"])
+    @pytest.mark.parametrize("panel", [True, False])
+    def test_no_observed_never_treated_unit_is_refused(self, name, panel):
+        df = _ic03s_panel(panel=panel)
+        df.loc[df["first_treat"] == 0, "outcome"] = np.nan
+        with pytest.raises(ValueError, match=r"No never-treated units found.*IC-03"):
+            _ic03s_fit(name, df, _ic03s_design("strata_psu", df), panel)
+
+    @pytest.mark.parametrize("name", ["CS", "DMLDiD"])
+    @pytest.mark.parametrize("panel", [True, False])
+    def test_not_yet_treated_needs_two_observed_cohorts(self, name, panel):
+        df = _ic03s_panel(missing=(), panel=panel)
+        df = df[df["first_treat"] > 0].reset_index(drop=True)
+        df.loc[df["first_treat"] == 6, "outcome"] = np.nan
+        with pytest.raises(ValueError, match="at least 2 treatment cohorts"):
+            _ic03s_fit(
+                name,
+                df,
+                _ic03s_design("strata_psu", df),
+                panel,
+                control_group="not_yet_treated",
+            )
 
 
 class TestIC03UniversalEmptyBase:
@@ -3857,3 +4292,433 @@ class TestIC03UniversalEmptyBase:
         res = _ic03_fit(make, self._gapped(empty_base=False), **kw)
         assert np.isfinite(res.att)
         assert res.group_time_effects[(3, 1)].get("is_reference") is True
+
+
+# --------------------------------------------------------------------------- #
+# IC-07 / IC-10: storage of the unit and time columns
+# --------------------------------------------------------------------------- #
+
+
+def _swapped_ids(column):
+    values = column.to_numpy()
+    return pd.Series(values.astype(_swapped(values.dtype)), index=column.index)
+
+
+KEY_STORAGE = {
+    "float16": lambda column: column.astype("float16"),
+    "swapped": _swapped_ids,
+}
+_DML_RCS = [v for v in _variants() if v[:2] == ("DMLDiD", "rcs")][0]
+KEY_PATHS = ALL_PATHS + [
+    pytest.param(
+        "DMLDiD",
+        "rcs-cluster",
+        dict(_DML_RCS[2], cluster="unit"),
+        _DML_RCS[3],
+        _DML_RCS[4],
+        id="DMLDiD-rcs-cluster",
+    )
+]
+UNIT_PATHS = [e for e in KEY_PATHS if "unit" in e.values[4]]
+TIME_PATHS = [e for e in KEY_PATHS if "time" in e.values[4]]
+
+
+@pytest.fixture(scope="module")
+def plain_key_results():
+    cache = {}
+
+    def get(name, label, ctor, data, kw, key):
+        if key not in cache:
+            cache[key] = _extract(_fit(name, ctor, data, kw))
+        return cache[key]
+
+    return get
+
+
+def _assert_same_extract(got, expected, where):
+    assert expected, f"{where}: the extractor found no numeric output"
+    assert got.keys() == expected.keys()
+    # SyntheticControl chooses its predictor weights with an iterative optimizer:
+    # a last-bit change of the outcome moves its effect by about 1e-8 of its size,
+    # and so can the same arrays at another memory alignment (seen on x86 Linux).
+    rtol, atol = (1e-6, 1e-5) if where.startswith("SyntheticControl") else (1e-14, 0)
+    for key in expected:
+        np.testing.assert_allclose(
+            got[key], expected[key], rtol=rtol, atol=atol, equal_nan=True, err_msg=key
+        )
+
+
+@pytest.mark.parametrize("storage", sorted(KEY_STORAGE))
+@pytest.mark.parametrize("name, label, ctor, data, kw", UNIT_PATHS)
+def test_unit_column_storage_does_not_change_results(
+    name, label, ctor, data, kw, storage, plain_key_results
+):
+    """A ``float16`` or other-byte-order unit column gives the plain fit (IC-07).
+
+    pandas cannot group or index ``float16`` or the other byte order; the
+    boundary reads these columns into plain storage.
+    """
+    unit = kw["unit"]
+    ids = data[unit]
+    assert ids.dtype.kind in "iu" and ids.min() >= 0 and ids.max() < 2048  # exact in float16
+    expected = plain_key_results(name, label, ctor, data, kw, (name, label, "plain"))
+    stored = data.assign(**{unit: KEY_STORAGE[storage](ids)})
+    _assert_same_extract(_extract(_fit(name, ctor, stored, kw)), expected, f"{name}-{label}")
+
+
+@pytest.mark.parametrize("name, label, ctor, data, kw", UNIT_PATHS)
+def test_sparse_unit_column_is_refused(name, label, ctor, data, kw):
+    """A Sparse unit column is refused with a plain error (IC-07).
+
+    A lookup on a Sparse column can return the fill value for a unit missing from
+    the lookup, which silently gave LPDiD's never-treated unit 0 a treatment date.
+    """
+    unit = kw["unit"]
+    ids = pd.arrays.SparseArray(data[unit].to_numpy(), fill_value=data[unit].iloc[0])
+    with pytest.raises(
+        TypeError, match=r"to identify units because it is stored as a pandas Sparse"
+    ):
+        _fit(name, ctor, data.assign(**{unit: ids}), kw)
+
+
+@pytest.mark.parametrize("method", ["cd", "ph"])
+@pytest.mark.parametrize("clock", ["half-steps", "above-2**53"])
+def test_duration_did_sparse_clock_gives_the_dense_fit(method, clock):
+    """DurationDiD reads its own spell clock (IC-19 exempt): a Sparse clock, with
+    fractional steps or adjacent integers above ``2**53``, gives the dense fit,
+    bootstrap included."""
+    from diff_diff import DurationDiD
+
+    df = _duration_panel(n=60)
+    if clock == "half-steps":
+        df["time"] = df["time"] * 0.5
+        last_pre = 1.5
+    else:
+        df["time"] = df["time"].astype(np.int64) + 2**53
+        last_pre = 2**53 + 3
+    kw = dict(outcome="exited", unit="unit", time="time", treatment="treated")
+    kw["last_pre_period"] = last_pre
+
+    def fit(frame):
+        return DurationDiD(method=method, n_bootstrap=49, seed=7).fit(frame, **kw)
+
+    sparse = pd.arrays.SparseArray(df["time"].to_numpy(), fill_value=df["time"].iloc[0])
+    got, expected = fit(df.assign(time=sparse)), fit(df)
+    _assert_same_extract(_extract(got), _extract(expected), f"{method}-{clock}")
+    # Labels compared exactly, not through float64 (adjacent integers above 2**53).
+    for name in ("periods", "pre_periods", "post_periods"):
+        assert [repr(p) for p in getattr(got, name)] == [repr(p) for p in getattr(expected, name)]
+    assert list(got.att_by_period) == list(expected.att_by_period)
+
+
+_SPARSE_UNIT = r"to identify units because it is stored as a pandas Sparse"
+
+
+def _sparse(column):
+    return pd.arrays.SparseArray(column.to_numpy(), fill_value=column.iloc[0])
+
+
+def test_sparse_unit_that_is_also_the_cohort_column_is_refused():
+    """The unit check runs before the label clauses convert a Sparse cohort column."""
+    data = diff_diff.generate_staggered_data(n_units=40, n_periods=6, seed=2)
+    data = data[data["first_treat"].isin([0, 4])]
+    # The same Sparse column named as both the unit and the cohort.
+    data = data.assign(both=_sparse(data["unit"]))
+    with pytest.raises(TypeError, match=_SPARSE_UNIT):
+        diff_diff.WooldridgeDiD().fit(
+            data, outcome="outcome", unit="both", time="period", first_treat="both"
+        )
+
+
+def test_did_conley_refuses_a_sparse_unit_column():
+    rng = np.random.default_rng(0)
+    data = diff_diff.generate_did_data(n_units=30, n_periods=4, seed=5)
+    coords = pd.DataFrame(
+        {"unit": range(30), "lat": rng.uniform(40, 45, 30), "lon": rng.uniform(-80, -75, 30)}
+    )
+    data = data.merge(coords, on="unit")
+    data = data[data["period"].isin([1, 2])]
+    ctor = dict(
+        vcov_type="conley",
+        conley_coords=("lat", "lon"),
+        conley_cutoff_km=2000.0,
+        conley_lag_cutoff=1,
+    )
+    with pytest.raises(TypeError, match=_SPARSE_UNIT):
+        diff_diff.DifferenceInDifferences(**ctor).fit(
+            data.assign(unit=_sparse(data["unit"])),
+            outcome="outcome",
+            treatment="treated",
+            post="post",
+            unit="unit",
+        )
+
+
+@pytest.mark.parametrize("method", ["cic", "qdid"])
+def test_panel_changes_in_changes_refuses_a_sparse_unit_column(method):
+    data = diff_diff.generate_did_data(n_units=40, n_periods=4, seed=4)
+    data = data[data["period"].isin([1, 3])]
+    est = diff_diff.ChangesInChanges(panel=True, method=method, n_bootstrap=49, seed=7)
+    with pytest.raises(TypeError, match=_SPARSE_UNIT):
+        est.fit(
+            data.assign(unit=_sparse(data["unit"])),
+            outcome="outcome",
+            treatment="treated",
+            time="post",
+            unit="unit",
+        )
+
+
+def test_efficient_did_hausman_refuses_a_sparse_unit_column():
+    data = diff_diff.generate_staggered_data(n_units=60, n_periods=6, seed=1)
+    with pytest.raises(TypeError, match=_SPARSE_UNIT):
+        diff_diff.EfficientDiD.hausman_pretest(
+            data.assign(unit=_sparse(data["unit"])),
+            outcome="outcome",
+            unit="unit",
+            time="period",
+            first_treat="first_treat",
+        )
+
+
+def test_did_without_conley_ignores_a_sparse_unit_column():
+    """DifferenceInDifferences uses ``unit`` only for the Conley sandwich, so a
+    Sparse unit column is not refused (and not read) on its other paths."""
+    from diff_diff import DifferenceInDifferences
+
+    df = diff_diff.generate_did_data(n_units=40, n_periods=4, seed=3)
+    kw = dict(outcome="outcome", treatment="treated", post="post", unit="unit")
+    expected = DifferenceInDifferences().fit(df, **kw)
+    sparse = pd.arrays.SparseArray(df["unit"].to_numpy(), fill_value=0)
+    got = DifferenceInDifferences().fit(df.assign(unit=sparse), **kw)
+    assert got.att == expected.att and got.se == expected.se
+
+
+@pytest.mark.parametrize("name, label, ctor, data, kw", TIME_PATHS)
+def test_sparse_time_column_gives_the_dense_fit(name, label, ctor, data, kw, plain_key_results):
+    """Only the unit column is refused when Sparse: a Sparse time column gives the
+    dense fit, whether or not the fit converts it as a label (IC-07, IC-10)."""
+    time = kw["time"]
+    if not pd.api.types.is_integer_dtype(data[time]):
+        pytest.skip("not an integer time column")
+    expected = plain_key_results(name, label, ctor, data, kw, (name, label, "plain"))
+    sparse = pd.arrays.SparseArray(data[time].to_numpy(), fill_value=data[time].iloc[0])
+    got = _extract(_fit(name, ctor, data.assign(**{time: sparse}), kw))
+    _assert_same_extract(got, expected, f"{name}-{label}")
+
+
+@pytest.mark.parametrize("dtype", ["int64", "float64"])
+@pytest.mark.parametrize("name, label, ctor, data, kw", TIME_PATHS)
+def test_time_column_in_other_byte_order_gives_the_native_fit(
+    name, label, ctor, data, kw, dtype, plain_key_results
+):
+    """Time labels in the other byte order give the native fit (IC-10)."""
+    time = kw["time"]
+    if not pd.api.types.is_numeric_dtype(data[time]) or pd.api.types.is_bool_dtype(data[time]):
+        pytest.skip("not a numeric time column")
+    native = data.assign(**{time: data[time].astype(dtype)})
+    expected = plain_key_results(name, label, ctor, native, kw, (name, label, dtype))
+    swapped = native.assign(**{time: _swapped_ids(native[time])})
+    _assert_same_extract(_extract(_fit(name, ctor, swapped, kw)), expected, f"{name}-{label}")
+
+
+class TestReadableKeys:
+    def test_nothing_to_convert_returns_the_frame(self):
+        df = pd.DataFrame({"u": [1, 2], "t": [1.0, 2.0]})
+        assert _input_boundary.readable_keys(df, ["u", "t", "absent", ["unhashable"]]) is df
+
+    def test_conversions_keep_values_and_leave_the_input_alone(self):
+        df = pd.DataFrame(
+            {
+                "sparse": pd.arrays.SparseArray([0, 3, 0], fill_value=0),
+                "half": np.array([1.5, 2.0, 2048.0], dtype=np.float16),
+                "swapped": np.array([3, 1, 2], dtype=_swapped(np.int64)),
+                "other": np.array([1, 2, 3], dtype=_swapped(np.int64)),
+            }
+        )
+        out = _input_boundary.readable_keys(df, ["sparse", "half", "swapped", "half"])
+        assert isinstance(out["sparse"].dtype, pd.SparseDtype)  # passed on as it is
+        assert out["half"].dtype == np.float64
+        assert out["half"].tolist() == [1.5, 2.0, 2048.0]
+        assert out["swapped"].dtype.isnative and out["swapped"].tolist() == [3, 1, 2]
+        assert not out["other"].dtype.isnative  # not named: unchanged
+        assert isinstance(df["sparse"].dtype, pd.SparseDtype)
+        assert df["half"].dtype == np.float16 and not df["swapped"].dtype.isnative
+
+    def test_a_sparse_key_is_refused_with_the_owner_and_column(self):
+        df = pd.DataFrame({"u": pd.arrays.SparseArray([0, 3, 0], fill_value=0), "t": [1, 2, 3]})
+        with pytest.raises(
+            TypeError, match=r"^Owner cannot use column 'u' .*\(Sparse\[int64, 0\]\)"
+        ):
+            _input_boundary.readable_keys(df, ["t", "u"], owner="Owner", unit="u")
+        # Not the unit column: passed on as it is.
+        out = _input_boundary.readable_keys(df, ["t", "u"], owner="Owner", unit="t")
+        assert isinstance(out["u"].dtype, pd.SparseDtype)
+
+
+@pytest.mark.parametrize("storage", ["float16", "swapped"])
+def test_synthetic_control_donor_pool_reads_the_unit_storage(storage):
+    """The donor mask (IC-03) groups by unit, so it sees the same units at any storage."""
+    sc = TestSyntheticControlUnselectedUnits()
+    df = sc._panel()
+    df.loc[(df["unit"] == 7) & (df["period"] == 2), "y"] = np.nan  # outside the pool
+    pool = [1, 2, 3, 4, 5, 6]
+    stored = df.assign(unit=KEY_STORAGE[storage](df["unit"]))
+    assert sc._att(stored, donor_pool=pool) == sc._att(df, donor_pool=pool)
+
+
+def test_static_twfe_post_column_in_other_byte_order_gives_the_native_fit():
+    name, label, ctor, data, kw = [
+        e.values for e in ENTRIES if e.id == "TwoWayFixedEffects-static"
+    ][0]
+    expected = _extract(_fit(name, ctor, data, kw))
+    swapped = data.assign(**{kw["post"]: _swapped_ids(data[kw["post"]])})
+    _assert_same_extract(_extract(_fit(name, ctor, swapped, kw)), expected, "static TWFE")
+
+
+@pytest.mark.parametrize("how", ["fixed_effects", "absorb"])
+@pytest.mark.parametrize("storage", ["float16", "swapped"])
+def test_did_unit_fixed_effect_storage_gives_the_native_fit(how, storage):
+    data = diff_diff.generate_did_data(n_units=20, n_periods=4, seed=3)
+    kw = dict(outcome="outcome", treatment="treated", post="post", **{how: ["unit"]})
+    expected = diff_diff.DifferenceInDifferences().fit(data, **kw)
+    stored = data.assign(unit=KEY_STORAGE[storage](data["unit"]))
+    got = diff_diff.DifferenceInDifferences().fit(stored, **kw)
+    assert got.att == pytest.approx(expected.att, rel=1e-12)
+    assert got.se == pytest.approx(expected.se, rel=1e-12)
+
+
+def test_did_post_column_in_other_byte_order_gives_the_native_fit():
+    data = diff_diff.generate_did_data(n_units=20, n_periods=4, seed=3)
+    kw = dict(outcome="outcome", treatment="treated", post="post")
+    expected = diff_diff.DifferenceInDifferences().fit(data, **kw)
+    stored = data.assign(post=_swapped_ids(data["post"]))
+    got = diff_diff.DifferenceInDifferences().fit(stored, **kw)
+    assert got.att == pytest.approx(expected.att, rel=1e-12)
+    assert got.se == pytest.approx(expected.se, rel=1e-12)
+
+
+@pytest.mark.parametrize("storage", ["float16", "swapped"])
+def test_efficient_did_hausman_reads_the_unit_storage(storage):
+    data = diff_diff.generate_staggered_data(n_units=60, n_periods=6, seed=1)
+    kw = dict(outcome="outcome", unit="unit", time="period", first_treat="first_treat")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        expected = diff_diff.EfficientDiD.hausman_pretest(data, **kw)
+        stored = data.assign(unit=KEY_STORAGE[storage](data["unit"]))
+        got = diff_diff.EfficientDiD.hausman_pretest(stored, **kw)
+    assert got.statistic == pytest.approx(expected.statistic, rel=1e-12, nan_ok=True)
+    assert got.p_value == pytest.approx(expected.p_value, rel=1e-12, nan_ok=True)
+
+
+@pytest.mark.parametrize("unit_name", ["unit", ""])
+@pytest.mark.parametrize("method", ["cic", "qdid"])
+@pytest.mark.parametrize("storage", ["float16", "swapped"])
+def test_changes_in_changes_reads_the_unit_and_time_storage(storage, method, unit_name):
+    data = diff_diff.generate_did_data(n_units=40, n_periods=4, seed=4)
+    data = data[data["period"].isin([1, 3])].rename(columns={"unit": unit_name})
+    kw = dict(outcome="outcome", treatment="treated", time="post", unit=unit_name)
+    ctor = dict(panel=True, method=method, n_bootstrap=49, seed=7)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        expected = diff_diff.ChangesInChanges(**ctor).fit(data, **kw)
+        stored = data.assign(
+            **{unit_name: KEY_STORAGE[storage](data[unit_name])},
+            post=_swapped_ids(data["post"]),
+        )
+        got = diff_diff.ChangesInChanges(**ctor).fit(stored, **kw)
+    assert got.att == pytest.approx(expected.att, rel=1e-12)
+    assert got.se == pytest.approx(expected.se, rel=1e-12, nan_ok=True)
+
+
+def test_did_panel_conley_post_column_in_other_byte_order_gives_the_native_fit():
+    rng = np.random.default_rng(0)
+    data = diff_diff.generate_did_data(n_units=30, n_periods=4, seed=5)
+    coords = pd.DataFrame(
+        {"unit": range(30), "lat": rng.uniform(40, 45, 30), "lon": rng.uniform(-80, -75, 30)}
+    )
+    # Two periods: the static Conley path reads `post` as the calendar (#1014).
+    data = data.merge(coords, on="unit")
+    data = data[data["period"].isin([1, 2])]
+    kw = dict(outcome="outcome", treatment="treated", post="post", unit="unit")
+    ctor = dict(
+        vcov_type="conley",
+        conley_coords=("lat", "lon"),
+        conley_cutoff_km=2000.0,
+        conley_lag_cutoff=1,
+    )
+    expected = diff_diff.DifferenceInDifferences(**ctor).fit(data, **kw)
+    stored = data.assign(post=_swapped_ids(data["post"]))
+    got = diff_diff.DifferenceInDifferences(**ctor).fit(stored, **kw)
+    assert got.att == pytest.approx(expected.att, rel=1e-12)
+    assert got.se == pytest.approx(expected.se, rel=1e-12)
+
+
+# Every argument that names a unit, period or cell key, across the roster.
+_KEY_ARGS = ("unit", "group", "time", "post", "partition", "first_treat", "cohort")
+_KEY_ARG_CASES = [
+    pytest.param(e.values, arg, id=f"{e.id}-{arg}")
+    for e in ENTRIES
+    for arg, column in e.values[4].items()
+    if arg in _KEY_ARGS
+    and isinstance(column, str)
+    and column in e.values[3].columns
+    and e.values[3][column].dtype.kind in "iuf"
+]
+
+
+@pytest.mark.parametrize("entry, arg", _KEY_ARG_CASES)
+def test_every_key_argument_in_other_byte_order_gives_the_native_fit(entry, arg):
+    """A key column in the non-native byte order gives the native fit (IC-07)."""
+    name, _, ctor, data, kw = entry
+    column = kw[arg]
+    expected = _extract(_fit(name, ctor, data, kw))
+    stored = data.assign(**{column: _swapped_ids(data[column])})
+    _assert_same_extract(_extract(_fit(name, ctor, stored, kw)), expected, f"{name}-{arg}")
+
+
+def test_did_conley_cluster_with_a_unit_column_named_empty_string():
+    rng = np.random.default_rng(0)
+    data = diff_diff.generate_did_data(n_units=30, n_periods=4, seed=5)
+    coords = pd.DataFrame(
+        {"unit": range(30), "lat": rng.uniform(40, 45, 30), "lon": rng.uniform(-80, -75, 30)}
+    )
+    data = data.merge(coords, on="unit").rename(columns={"unit": ""})
+    data = data[data["period"].isin([1, 2])]  # static Conley reads `post` as the calendar
+    data["region"] = data[""] % 5
+    kw = dict(outcome="outcome", treatment="treated", post="post", unit="")
+    ctor = dict(
+        vcov_type="conley",
+        conley_coords=("lat", "lon"),
+        conley_cutoff_km=2000.0,
+        conley_lag_cutoff=1,
+        cluster="region",
+    )
+    expected = diff_diff.DifferenceInDifferences(**ctor).fit(data, **kw)
+    stored = data.assign(**{"": _swapped_ids(data[""])})
+    got = diff_diff.DifferenceInDifferences(**ctor).fit(stored, **kw)
+    assert got.att == pytest.approx(expected.att, rel=1e-12)
+    assert got.se == pytest.approx(expected.se, rel=1e-12)
+
+
+@pytest.mark.parametrize("vcov_type", ["hc1", "hc2_bm"])
+@pytest.mark.parametrize("dtype", ["float64", "float16", "Float64", "Float32", "object"])
+def test_stacked_did_counts_a_signed_zero_unit_id_as_one_cluster(dtype, vcov_type):
+    """``-0.0`` and ``0.0`` are one unit ID: ``unit_subexp`` clusters are built by value."""
+    data = diff_diff.generate_staggered_data(n_units=40, n_periods=6, seed=2)
+    floats = data["unit"].astype(float)
+    data = data.assign(unit=floats.astype(object) if dtype == "object" else floats.astype(dtype))
+    zero = data.index[data["unit"] == 0]
+    assert len(zero) > 1
+    mixed = data.copy()
+    mixed.loc[zero[::2], "unit"] = -0.0
+    assert np.signbit(mixed["unit"].to_numpy(dtype=float)).any()
+    kw = dict(outcome="outcome", unit="unit", time="period", first_treat="first_treat")
+    est = dict(cluster="unit_subexp", vcov_type=vcov_type)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        expected = diff_diff.StackedDiD(**est).fit(data, **kw)
+        got = diff_diff.StackedDiD(**est).fit(mixed, **kw)
+    assert got.n_clusters == expected.n_clusters
+    assert got.att == pytest.approx(expected.att, rel=1e-12)
+    assert got.se == pytest.approx(expected.se, rel=1e-12)

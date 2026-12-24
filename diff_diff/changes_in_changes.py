@@ -870,7 +870,12 @@ def _fit_distributional(
 
     # Input contract (docs/input-contract.md): one shared entry check.
     data = _input_boundary.check_inputs(
-        data, owner=estimator_name, outcome=outcome, missing_outcome="unobserved"
+        data,
+        owner=estimator_name,
+        outcome=outcome,
+        missing_outcome="unobserved",
+        key_columns=(time, *([unit] if est.panel and unit is not None else [])),
+        unit=unit if est.panel else None,
     )
 
     # ---- covariate validation ------------------------------------------------

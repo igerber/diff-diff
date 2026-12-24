@@ -50,8 +50,10 @@ raises. ``allow_unbalanced_panel=True`` on unbalanced data instead drops
 every missing-outcome row, as R ``did`` does. With ``vcov_type="jackknife"``
 the standard errors can differ from the fit without those rows when a single
 cluster holds every observed outcome of some period (see *Few clusters*).
-``n_obs`` counts rows with an observed outcome. Survey-design fits keep the unobserved units for now and
-warn that the aggregated estimates and standard errors may be wrong.
+``n_obs`` counts rows with an observed outcome. With a survey design, units
+(rows) with no observed outcome stay in the design with zero weight, outside
+the estimation domain: estimates, cohort masses and counts follow the
+observed units, while their strata and PSUs stay in the variance.
 
 **Few clusters.** With few clusters, and above all few treated clusters, the
 default influence-function standard errors and the multiplier bootstrap

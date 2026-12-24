@@ -472,7 +472,22 @@ class DifferenceInDifferences(BaseEstimator):
             )
 
         # Input contract (docs/input-contract.md): one shared entry check.
-        data = _input_boundary.check_inputs(data, owner=type(self).__name__, outcome=outcome)
+        # The post column and the fixed-effect/absorb/unit keys are grouped by,
+        # so they are read into groupable storage (IC-07).
+        keys = [
+            time,
+            *(fixed_effects or []),
+            *(absorb or []),
+            *([unit] if unit is not None else []),
+        ]
+        data = _input_boundary.check_inputs(
+            data,
+            owner=type(self).__name__,
+            outcome=outcome,
+            key_columns=keys,
+            # The unit column identifies units only for the panel Conley sandwich.
+            unit=unit if self.vcov_type == "conley" else None,
+        )
 
         # Validate inputs
         self._validate_data(data, outcome, treatment, time, covariates)

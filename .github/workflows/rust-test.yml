@@ -47,6 +47,10 @@ on:
       - '.claude/scripts/pr_review_watch.py'
       # The list of backlog issues for the AI review (tests/test_backlog.py).
       - '.claude/scripts/backlog.py'
+      # Contributor PRs and claims (tests/test_contrib_pr.py, tests/test_claim_workflow.py).
+      - '.claude/scripts/contrib_pr.py'
+      - '.claude/commands/contrib-pr.md'
+      - '.github/workflows/claim-issue.yml'
       - '.claude/commands/address-ci-review.md'
       - '.claude/commands/pre-merge-check.md'
       - '.claude/commands/push-pr-update.md'
@@ -91,6 +95,10 @@ on:
       - '.claude/scripts/pr_review_watch.py'
       # The list of backlog issues for the AI review (tests/test_backlog.py).
       - '.claude/scripts/backlog.py'
+      # Contributor PRs and claims (tests/test_contrib_pr.py, tests/test_claim_workflow.py).
+      - '.claude/scripts/contrib_pr.py'
+      - '.claude/commands/contrib-pr.md'
+      - '.github/workflows/claim-issue.yml'
       - '.claude/commands/address-ci-review.md'
       - '.claude/commands/pre-merge-check.md'
       - '.claude/commands/push-pr-update.md'
@@ -102,8 +110,15 @@ on:
   # GitHub's own email, which goes to whoever last edited the cron line.
   schedule:
     - cron: '17 23 * * *'
-  # Full run by hand, before a release (see .claude/commands/bump-version.md).
+  # Full run by hand, before a release (see .claude/commands/bump-version.md). `lane: pr`
+  # runs the jobs of an ordinary labeled PR instead.
   workflow_dispatch:
+    inputs:
+      lane:
+        description: Which jobs to run
+        type: choice
+        options: [full, pr]
+        default: full
 
 permissions:
   contents: read
@@ -153,37 +168,70 @@ jobs:
           ATTEMPT: ${{ github.run_attempt }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
+          INPUT_LANE: ${{ inputs.lane }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
           # The only list of Python test jobs: runner, Python version, and the smallest run
           # that includes the job. Each run includes the ones before it:
           #   main = merge to main, pr = labeled PR, full = nightly and by hand.
-          # macOS is kept short because GitHub runs at most 5 macOS jobs at once.
-          # 3.9 guards the library floor at runtime: mypy >= 2.2 cannot check against it.
+          # PRs run the oldest and newest Python on each OS; the versions in between run in
+          # the nightly. 3.9 guards the library floor at runtime: mypy >= 2.2 cannot check
+          # against it.
           JOBS: |
             ubuntu-24.04      3.15  main
             ubuntu-24.04      3.9   pr
-            ubuntu-24.04      3.10  pr
-            ubuntu-24.04      3.11  pr
+            ubuntu-24.04      3.10  full
+            ubuntu-24.04      3.11  full
             ubuntu-24.04      3.12  full
-            ubuntu-24.04      3.13  pr
-            ubuntu-24.04      3.14  pr
+            ubuntu-24.04      3.13  full
+            ubuntu-24.04      3.14  full
             macos-latest      3.11  pr
             macos-latest      3.13  full
-            macos-latest      3.14  pr
+            macos-latest      3.14  full
             macos-latest      3.15  pr
             windows-latest    3.11  pr
-            windows-latest    3.13  pr
-            windows-latest    3.14  pr
+            windows-latest    3.13  full
+            windows-latest    3.14  full
             windows-latest    3.15  pr
             ubuntu-24.04-arm  3.11  pr
-            ubuntu-24.04-arm  3.13  pr
-            ubuntu-24.04-arm  3.14  pr
+            ubuntu-24.04-arm  3.13  full
+            ubuntu-24.04-arm  3.14  full
             ubuntu-24.04-arm  3.15  pr
+          # On a PR the jobs above skip the slow-marked tests, and these two jobs run only
+          # those (Linux for coverage, macOS for the Rust-vs-Python comparisons on
+          # Accelerate). Other runs include the slow tests in every job.
+          SLOW_JOBS: |
+            ubuntu-24.04      3.15
+            macos-latest      3.15
         run: |
           case "$EVENT" in
-            push)         lane='main'; include='main' ;;
-            pull_request) lane='pr';   include='main|pr' ;;
-            *)            lane='full'; include='main|pr|full' ;;
+            push)         lane='main' ;;
+            pull_request) lane='pr' ;;
+            workflow_dispatch)
+              if [ "$INPUT_LANE" = pr ]; then lane='pr'; else lane='full'; fi ;;
+            *)            lane='full' ;;
           esac
+
+          # A PR that changes the Rust code, the build settings or this workflow gets the
+          # full run. The files come from the event's own commits, so the choice matches
+          # the commit under test, also for a late event or a re-run of an older run.
+          # The first page of the comparison lists up to 300 files (later pages list only
+          # commits). Output: the number of files, then each path, and the old path of a rename.
+          # The trigger's `paths` filter sees only the first 3,000 files: a larger PR whose
+          # first 3,000 match none of them does not start this workflow at all (#1027).
+          if [ "$EVENT" = pull_request ]; then
+            if ! listing=$(gh api "repos/$REPO/compare/$BASE...$HEAD" \
+                --jq '(.files | length), (.files[] | .filename, (.previous_filename // empty))'); then
+              echo "::warning::Could not list the PR's files; running the full matrix."
+              lane='full'
+            elif [ "$(head -n 1 <<<"$listing")" -ge 300 ]; then
+              echo "::warning::GitHub listed its maximum of 300 changed files, so some may be missing; running the full matrix."
+              lane='full'
+            elif match=$(grep -m 1 -E '^(rust/|pyproject\.toml$|\.github/workflows/rust-test\.yml$)' <<<"$listing"); then
+              echo "Full matrix: this PR changes $match."
+              lane='full'
+            fi
+          fi
 
           # Skip the nightly when the last one already passed on this commit. When the
           # lookup fails or finds nothing, or someone re-runs the nightly, the tests run.
@@ -200,9 +248,21 @@ jobs:
             fi
           fi
 
-          # Versions stay strings: as a number, 3.10 would become 3.1.
+          case "$lane" in
+            main) include='main'; markers='slow or not slow' ;;
+            pr)   include='main|pr'; markers='not slow' ;;
+            *)    include='main|pr|full'; markers='slow or not slow' ;;
+          esac
+          # Versions stay strings: as a number, 3.10 would become 3.1. The marker expression
+          # is never empty: Windows drops an empty value, and pytest would get a bare -m.
           python=$(grep -E " ($include)\$" <<<"$JOBS" \
-            | jq -Rnc '[inputs | [splits(" +")] | {os: .[0], "python-version": .[1]}]')
+            | jq -Rnc --arg markers "$markers" --arg lane "$lane" --arg slow "$SLOW_JOBS" '
+                [inputs | [splits(" +")]
+                 | {os: .[0], "python-version": .[1], markers: $markers, part: ""}]
+                + if $lane == "pr" then
+                    [$slow | splits("\n") | select(length > 0) | [splits(" +")]
+                     | {os: .[0], "python-version": .[1], markers: "slow", part: ", slow tests"}]
+                  else [] end')
           echo "lane=$lane" | tee -a "$GITHUB_OUTPUT"
           echo "python=$python" | tee -a "$GITHUB_OUTPUT"
 
@@ -245,7 +305,7 @@ jobs:
 
   # Build and test with Python on multiple platforms
   python-tests:
-    name: Python Tests (${{ matrix.os }}, py${{ matrix.python-version }})
+    name: Python Tests (${{ matrix.os }}, py${{ matrix.python-version }}${{ matrix.part }})
     needs: select
     if: needs.select.outputs.lane != 'none'
     runs-on: ${{ matrix.os }}
@@ -270,6 +330,13 @@ jobs:
       - name: Install test dependencies
         # Keep in sync with pyproject.toml [project.dependencies] and [project.optional-dependencies.dev]
         run: pip install pytest pytest-xdist numpy pandas scipy scikit-learn
+
+      - name: Install pyarrow (one job)
+        # The Arrow dtype tests of the input contract (TestArrowDtypes in
+        # tests/test_input_contract.py) skip without pyarrow; one job runs them. Linux 3.15
+        # runs on main, on every PR and nightly; on a PR, not the slow-tests one.
+        if: matrix.os == 'ubuntu-24.04' && matrix.python-version == '3.15' && matrix.markers != 'slow'
+        run: pip install pyarrow
 
       - name: Install OpenBLAS (Linux)
         if: runner.os == 'Linux'
@@ -316,6 +383,13 @@ jobs:
           python -c "import diff_diff; print('Location:', diff_diff.__file__)"
           python -c "from diff_diff import HAS_RUST_BACKEND; print('HAS_RUST_BACKEND:', HAS_RUST_BACKEND); assert HAS_RUST_BACKEND, 'Rust backend not available'"
 
+      # tests/test_claim_workflow.py runs that workflow's script.
+      - name: Set up Node for the claim workflow's tests
+        if: matrix.python-version == '3.9'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+
       - name: Run eval-harness suites in the checkout (py3.9 floor)
         # The matrix copies tests/ to /tmp and runs there, so the harness suites
         # (which need tools/, .claude/scripts, .github/workflows and .git) skip
@@ -324,7 +398,7 @@ jobs:
         if: matrix.python-version == '3.9'
         env:
           PYTHONPATH: .
-        run: pytest tests/test_openai_review.py tests/test_evals_runtime.py tests/test_evals_engine.py tests/test_evals_adapters.py tests/test_reviewer_verdict.py tests/test_reviewer_audit.py tests/test_plan_review_eval.py tests/test_plan_review_skill.py tests/test_ledger_eval.py tests/test_pr_review_watch.py tests/test_command_contract.py tests/test_backlog.py -q -rs
+        run: pytest tests/test_openai_review.py tests/test_evals_runtime.py tests/test_evals_engine.py tests/test_evals_adapters.py tests/test_reviewer_verdict.py tests/test_reviewer_audit.py tests/test_plan_review_eval.py tests/test_plan_review_skill.py tests/test_ledger_eval.py tests/test_pr_review_watch.py tests/test_command_contract.py tests/test_backlog.py tests/test_contrib_pr.py tests/test_claim_workflow.py -q -rs
 
       - name: Copy tests to isolated location (Unix)
         if: runner.os != 'Windows'
@@ -335,13 +409,15 @@ jobs:
         run: Copy-Item -Recurse tests $env:RUNNER_TEMP\tests
         shell: pwsh
 
+      # The whole file, slow tests included, in every job but the slow-tests ones: the job
+      # on the same runner and version already runs it. The test steps below skip it.
       - name: Run Rust backend tests (Unix)
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && matrix.markers != 'slow'
         working-directory: /tmp
         run: pytest tests/test_rust_backend.py -v -m ''
 
       - name: Run Rust backend tests (Windows)
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && matrix.markers != 'slow'
         working-directory: ${{ runner.temp }}
         run: pytest tests/test_rust_backend.py -v -m ''
 
@@ -352,24 +428,34 @@ jobs:
         # them here to keep one workflow per surface and avoid double
         # execution (the matrix copies tests/ to /tmp/tests without
         # docs/, so this ignore is defensive on the Rust path).
-        run: DIFF_DIFF_BACKEND=rust pytest tests/ --ignore=tests/test_doc_snippets.py -q -n auto --dist worksteal -m ''
+        # MARKERS comes from `select`: everything, `not slow` or `slow`.
+        env:
+          MARKERS: ${{ matrix.markers }}
+        run: DIFF_DIFF_BACKEND=rust pytest tests/ --ignore=tests/test_doc_snippets.py --ignore=tests/test_rust_backend.py -q -n auto --dist worksteal -m "$MARKERS"
 
       - name: Run tests with Rust backend (Windows)
         if: runner.os == 'Windows'
         working-directory: ${{ runner.temp }}
+        env:
+          MARKERS: ${{ matrix.markers }}
         run: |
           $env:DIFF_DIFF_BACKEND="rust"
-          pytest tests/ --ignore=tests/test_doc_snippets.py -q -n auto --dist worksteal -m ''
+          pytest tests/ --ignore=tests/test_doc_snippets.py --ignore=tests/test_rust_backend.py -q -n auto --dist worksteal -m $env:MARKERS
         shell: pwsh
 
-  # Test pure Python fallback (without Rust extension). Also on main: it runs in the
-  # checkout, so it is the only job there that runs the comparisons with R and Stata
-  # reference values (benchmarks/data) and the repo-tooling suites.
+  # Test pure Python fallback (without Rust extension), in two halves that run side by side.
+  # Also on main: it runs in the checkout, so it is the only job there that runs the
+  # comparisons with R and Stata reference values (benchmarks/data) and the repo-tooling
+  # suites. tests/conftest.py assigns each test to a half by its name (DIFF_DIFF_TEST_SHARD).
   python-fallback:
-    name: Pure Python Fallback
+    name: Pure Python Fallback (${{ matrix.half }}/2)
     needs: select
     if: needs.select.outputs.lane != 'none'
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        half: [1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -382,6 +468,12 @@ jobs:
         # Keep in sync with pyproject.toml [project.dependencies] and [project.optional-dependencies.dev]
         run: pip install numpy pandas scipy pytest pytest-xdist scikit-learn
 
+      # tests/test_claim_workflow.py runs that workflow's script.
+      - name: Set up Node for the claim workflow's tests
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+
       - name: Verify pure Python mode
         run: |
           # Use PYTHONPATH to import directly (skips maturin build)
@@ -392,4 +484,50 @@ jobs:
         # them here to keep one workflow per surface (this is the only
         # invocation that actually executes test_doc_snippets.py since
         # this job runs from the repo root, not /tmp/tests).
-        run: PYTHONPATH=. DIFF_DIFF_BACKEND=python pytest tests/ -q --ignore=tests/test_rust_backend.py --ignore=tests/test_doc_snippets.py -n auto --dist worksteal
+        env:
+          HALF: ${{ matrix.half }}
+          DIFF_DIFF_TEST_SHARD: ${{ matrix.half }}/2
+        run: PYTHONPATH=. DIFF_DIFF_BACKEND=python pytest tests/ -q --ignore=tests/test_rust_backend.py --ignore=tests/test_doc_snippets.py -n auto --dist worksteal --junitxml="fallback-$HALF.xml"
+
+      - name: Keep the timings for the balance check
+        if: needs.select.outputs.lane == 'full' && github.event_name != 'pull_request'
+        # Only the nightly's balance check may fail a run; a failed upload must not turn a
+        # passing run by hand, such as the release check, red.
+        continue-on-error: ${{ github.event_name != 'schedule' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: fallback-junit-${{ matrix.half }}
+          path: fallback-${{ matrix.half }}.xml
+          # A re-run of the half (or of the nightly) replaces its own report.
+          overwrite: true
+          # Longer than the 30 days GitHub allows a job to be re-run, so a re-run half still
+          # finds the other's report.
+          retention-days: 35
+
+  # Whether the two fallback halves still take about the same time. It fails only the
+  # nightly, which emails the failure; a run by hand, such as the release check, reports the
+  # share and stays green. The fix it names: change _SHARD_SALT in tests/conftest.py, or
+  # shorten the heavy tests it lists.
+  fallback-balance:
+    name: Fallback balance
+    needs: [select, python-fallback]
+    if: needs.select.outputs.lane == 'full' && github.event_name != 'pull_request'
+    continue-on-error: ${{ github.event_name != 'schedule' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.15'
+
+      - name: Download the timings
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: fallback-junit-*
+          merge-multiple: true
+          path: junit
+
+      - name: Compare the halves
+        run: python tools/ci_fallback_balance.py junit/fallback-1.xml junit/fallback-2.xml --max-share 0.60

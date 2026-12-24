@@ -76,6 +76,30 @@ all of them:
 Each process that records says so once, by its first recorded fit at the
 latest, in one line on stderr that names the project folder and the off switch.
 
+**From a terminal.** The same, without Python code:
+
+.. code-block:: bash
+
+   python -m diff_diff ledger on        # turn recording on (--shared / --no-shared)
+   python -m diff_diff ledger status    # which project, how it was found, on or off
+   python -m diff_diff ledger show      # the summary and one line per fit
+   python -m diff_diff ledger off       # turn it off; the records are kept
+
+Each command takes the project folder as an optional last argument; without it,
+the project is found as for ``project_on()`` (see "Which project" below), except
+that the command does not look above its own file. ``on`` saves the setting in
+``.diff-diff/config.json``, and writes the ignore rules in ``.diff-diff/.gitignore``
+for a new ledger, with ``--shared`` or ``--no-shared``, or when that file is
+missing; ``off`` changes only ``config.json``. Unlike ``project_on()``, the
+command does not record itself and does not set ``DIFF_DIFF_LEDGER``. ``on`` and ``status`` add a line on stderr when
+``DIFF_DIFF_LEDGER`` in the shell sends processes started from it elsewhere, or
+turns recording off for them. Results go to stdout, problems to stderr. The exit
+code is 0 when the command did its work; 1 when there is no project ledger, its
+folder cannot be used, or ``show`` finds that the records do not verify (the
+problem is printed on stderr); 2 for wrong arguments. When the reader of stdout
+goes away (``ledger show | head``), the command still does its work and keeps
+its exit code.
+
 **On and off.** Recording is on only while ``.diff-diff/config.json`` in the
 project folder says so. Turning it off also reaches processes that are already
 running, before their next fit; turning it on again resumes them. A process

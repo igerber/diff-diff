@@ -144,8 +144,14 @@ def direct() -> bool:
     return FORKED and stream is not None and stream is sys.__stderr__
 
 
+# Control characters (C0, DEL, C1), line separators and bidirectional
+# overrides, which can move or hide text on a terminal: a folder name in a
+# notice can hold them.
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]")
+
+
 def _write(text: str) -> None:
-    line = f"diff-diff: {text}\n"
+    line = f"diff-diff: {_CONTROL.sub(' ', text)}\n"
     try:
         stream = sys.stderr
         if stream is None:
@@ -370,9 +376,17 @@ def _inside(path: str, folder: str) -> bool:
     return bool(folder) and (path == folder or path.startswith(folder + os.sep))
 
 
+# The package's own command line (diff_diff/__main__.py).
+_OWN_MAIN = os.path.realpath(os.path.join(os.path.dirname(__file__), "__main__.py"))
+
+
 def _script_folder() -> Optional[str]:
     path = _main_file()
     if path is None:
+        return None
+    if os.path.realpath(path) == _OWN_MAIN:
+        # ``python -m diff_diff`` looks from the working directory only, also
+        # where the package sits inside a project (an editable install).
         return None
     folder = os.path.realpath(os.path.dirname(path))
     # A tool installed with Python (pytest, a notebook kernel) is not a script

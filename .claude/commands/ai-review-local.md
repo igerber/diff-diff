@@ -60,7 +60,8 @@ Notes:
 - `--backend {auto,codex,api}`: Reviewer backend (default: `auto`). See above.
 - `--context {minimal,standard,deep}`: Context depth (default: `standard`).
   *Api backend only.*
-  - `minimal`: Diff only (original behavior)
+  - `minimal`: Diff plus the review context every api run sends (criteria, selected
+    REGISTRY sections, input contract); no changed-source or import-context files
   - `standard`: Diff + full contents of changed `diff_diff/` source files
   - `deep`: Standard + import-graph expansion (files imported by changed files)
 - `--include-files <file1,file2,...>`: Extra files to include as read-only context
@@ -593,7 +594,7 @@ runs `--force-fresh` or when a rebase invalidates the tracked commit.
 # Force the fast api backend (single-shot; metered at the `PRICING` rates in openai_review.py — `--backend api --dry-run` prints the estimate for your diff)
 /ai-review-local --backend api
 
-# Api backend, minimal context (diff only)
+# Api backend, minimal context (diff plus the review context; no source files)
 /ai-review-local --backend api --context minimal
 
 # Api backend, deep context (changed files + imported files)
@@ -648,7 +649,8 @@ runs `--force-fresh` or when a rebase invalidates the tracked commit.
 - **Data transmission**: In non-dry-run mode:
   - **api backend**: this skill transmits the unified diff, changed-file
     metadata, full source file contents (in standard/deep mode), import-context
-    files (in deep mode), selected methodology registry text, the titles of open
+    files (in deep mode), selected methodology registry text (always including the
+    "Numerical conventions" section), `docs/input-contract.md`, the titles of open
     backlog issues, and prior review context (if present) to OpenAI via the Responses API.
   - **codex backend**: the compiled prompt (criteria + diff + previous review)
     is piped to `codex exec`'s stdin, and Codex itself reads additional repo

@@ -1424,7 +1424,9 @@ class TROPLocalMixin:
         treatment_group = np.array([int(unit_ever_treated[u]) for u in all_units], dtype=np.int64)
 
         # Extract unit-level survey design fields
-        first_rows = data.groupby(unit).first().loc[all_units]
+        # reset_index() brings the unit column back, since a survey field
+        # (such as the PSU) may name the unit column itself.
+        first_rows = data.groupby(unit).first().loc[all_units].reset_index()
 
         # Weights (unit-level)
         if survey_design.weights is not None:

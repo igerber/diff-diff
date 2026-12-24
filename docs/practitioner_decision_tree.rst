@@ -434,7 +434,7 @@ is "is this effect statistically real with so few treated units?" rather than
 .. tip::
 
    For a full walkthrough including diagnostics, inference, and a stakeholder
-   communication template, see `Tutorial 18: Geo-Experiment Analysis with SyntheticDiD
+   communication template, see `Geo-Experiments
    <tutorials/18_geo_experiments.ipynb>`_.
 
 
@@ -503,7 +503,7 @@ See :doc:`practitioner_getting_started` for an end-to-end example.
 .. tip::
 
    For a full walkthrough with brand funnel metrics and staggered rollouts, see
-   `Tutorial 17: Brand Awareness Survey
+   `Brand Awareness Surveys
    <tutorials/17_brand_awareness_survey.ipynb>`_. For the survey-design path
    through HAD (universal-rollout, continuous dose, stratified survey weights),
    see `Tutorial 22: Survey-Weighted HAD
@@ -609,7 +609,7 @@ Next Steps
 ----------
 
 - :doc:`practitioner_getting_started` - Walk through a complete analysis end-to-end
-- `Tutorial 17: Brand Awareness Survey <tutorials/17_brand_awareness_survey.ipynb>`_ -
+- `Brand Awareness Surveys <tutorials/17_brand_awareness_survey.ipynb>`_ -
   Full example with survey design, brand funnel metrics, and staggered rollouts
 - :doc:`quickstart` - Academic quickstart (if you already know DiD methodology)
 - :doc:`api/index` - Full API reference

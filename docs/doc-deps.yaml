@@ -1467,6 +1467,12 @@ sources:
         type: user_guide
       - path: diff_diff/guides/llms-full.txt
         type: user_guide
+      - path: diff_diff/guides/llms-practitioner.txt
+        type: user_guide
+        section: "Instructions for AI Agents; Step 8"
+      - path: docs/tutorials/36_project_ledger.ipynb
+        type: tutorial
+        note: "drift-locked at tests/test_t36_project_ledger_drift.py"
 
   diff_diff/_ledger_files.py:
     drift_risk: medium
@@ -1474,6 +1480,21 @@ sources:
       - path: docs/api/fit_ledger.rst
         type: api_reference
         note: "Project ledger: setting, lookup of the project, environment variables, file contents, limits"
+      - path: diff_diff/guides/llms-full.txt
+        type: user_guide
+        section: "FitLedger"
+      - path: docs/tutorials/36_project_ledger.ipynb
+        type: tutorial
+        note: "drift-locked at tests/test_t36_project_ledger_drift.py"
+
+  diff_diff/__main__.py:
+    drift_risk: low
+    docs:
+      - path: docs/api/fit_ledger.rst
+        type: api_reference
+        note: "Project ledger: From a terminal"
+      - path: diff_diff/guides/llms.txt
+        type: user_guide
       - path: diff_diff/guides/llms-full.txt
         type: user_guide
         section: "FitLedger"
@@ -1800,7 +1821,7 @@ sources:
     docs:
       - path: docs/input-contract.md
         type: design_spec
-        note: "the shared entry check enforces IC-01 to IC-03, IC-09 and IC-10 (later slices add clauses); a behavior change edits the clause in the same PR; missing_outcome='unobserved' marks the estimators that accept missing outcomes (IC-03); unit_time= declares the fit paths that take one row per unit and period (IC-09); labels= the time/cohort columns converted to int64 (IC-10); observed_rows()/take_rows() give the IC-03 estimation sample of CallawaySantAnna and DMLDiD without a survey design (units, or rows with panel=False, with no observed outcome leave it)"
+        note: "the shared entry check enforces IC-01 to IC-03, IC-09 and IC-10 (later slices add clauses); a behavior change edits the clause in the same PR; missing_outcome='unobserved' marks the estimators that accept missing outcomes (IC-03); unit_time= declares the fit paths that take one row per unit and period (IC-09); labels= the time/cohort columns converted to int64 (IC-10); unit_time=/key_columns= columns read into native storage (float16 as float64) by readable_keys() (IC-07), which refuses a Sparse unit column; observed_rows()/take_rows() give the IC-03 estimation sample of CallawaySantAnna and DMLDiD without a survey design (units, or rows with panel=False, with no observed outcome leave it)"
       - path: docs/methodology/REGISTRY.md
         section: "Numerical conventions, CallawaySantAnna, TROP, LPDiD, RegressionDiscontinuity, RDPlot, DurationDiD, DMLDiD, ChangesInChanges, ChainedDiD (outcome dtype and missing-outcome notes); EfficientDiD, StackedDiD, SpilloverDiD (duplicate unit-time notes, IC-09)"
         type: methodology

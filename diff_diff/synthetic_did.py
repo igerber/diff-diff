@@ -577,7 +577,7 @@ class SyntheticDiD(DifferenceInDifferences):
             )
             # Front-door FPC validation for implicit-PSU Rao-Wu (PR #355
             # R8 P1). When psu is None but fpc is set,
-            # ``generate_rao_wu_weights`` (bootstrap_utils.py L654-L655)
+            # ``generate_rao_wu_weights``
             # treats each unit as its own PSU and rejects
             # ``FPC < n_units`` per stratum mid-draw. ``_bootstrap_se``
             # catches that ``ValueError`` and keeps retrying, so the user
@@ -1610,7 +1610,7 @@ class SyntheticDiD(DifferenceInDifferences):
 
                 # Degenerate-retry under ANY survey path: if a draw zeros
                 # out the control or treated mass, retry. For Rao-Wu this
-                # is expected behavior (PSUs not drawn get weight 0). For
+                # is expected without an FPC (PSUs not drawn get weight 0). For
                 # pweight-only, zero-mass treated is reachable when at
                 # least one unit has zero survey weight AND the
                 # bootstrap resample happens to pick only zero-weight

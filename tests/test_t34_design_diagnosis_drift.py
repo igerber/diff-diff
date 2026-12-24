@@ -39,6 +39,7 @@ from diff_diff import (
     TwoWayFixedEffects,
     diagnose_design,
 )
+from diff_diff.design import _fmt_range, _rate_range, _size_bound
 from tests._tutorial_drift import assert_quotes_in_rendered, notebook_markdown
 
 NB = "docs/tutorials/34_design_diagnosis.ipynb"
@@ -219,6 +220,7 @@ def test_quotes_in_rendered_surface():
         NB,
         [
             "Size threshold with 200 replicates: 8.0%",
+            "cs                        7.0% (95% range 4.2-11.4%), limit 8.0%",
             "Status:                  match",
             "Checks:                  28 match, 0 deviate, 0 not checked",
             "Configuration:           fitted from the lock",
@@ -338,16 +340,21 @@ def diagnosis(history):
 def test_size_verdicts(diagnosis):
     """Section 3: classical SEs over-reject by a wide margin; the others pass."""
     size = {label: runs[0].rejection_rate for label, runs in diagnosis.power_results.items()}
-    threshold = 0.05 + 1.96 * np.sqrt(0.05 * 0.95 / N_SIMULATIONS)
+    threshold = max(1.5 * 0.05, 0.05 + 1.96 * np.sqrt(0.05 * 0.95 / N_SIMULATIONS))
     assert round(threshold, 3) == 0.080
+    assert _size_bound(0.05, N_SIMULATIONS) == pytest.approx(threshold)
     assert size["twfe_classical"] > 0.25  # prose: 32.5%
     assert diagnosis.size_controlled["twfe_classical"] is False
     assert np.isnan(diagnosis.mde["twfe_classical"])
     for label in ("twfe", "cs", "imp"):
         assert size[label] <= threshold
         assert diagnosis.size_controlled[label] is True
-    # "cs passes at 7.0%, which is closer to the threshold than twfe or imp"
+    # "cs passes at 7.0%, closer to the threshold than twfe or imp"
     assert size["cs"] > max(size["twfe"], size["imp"])
+    # "its range (4.2% to 11.4%) straddles the threshold"
+    low, high = _rate_range(size["cs"], N_SIMULATIONS)
+    assert _fmt_range(size["cs"], N_SIMULATIONS) == "4.2-11.4%"
+    assert low < threshold < high
 
 
 @pytest.mark.slow

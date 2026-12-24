@@ -1961,6 +1961,208 @@ class TestPreExistingFindings:
         assert status["diff_diff/c.py:30"] == "open"
 
 
+class TestApiContext:
+    """The api backend sends the input contract and the registry's library-wide
+    "Numerical conventions" section, which the criteria cite."""
+
+    REGISTRY = (
+        "# Registry\n\n"
+        "## Numerical conventions (all estimators)\nNC-BODY float64 range rule.\n\n"
+        "## SunAbraham\nSA-BODY interaction weights.\n\n"
+        "## TROP\nTROP-BODY.\n"
+    )
+
+    def _prompt(self, review_mod, **kwargs):
+        return review_mod.compile_prompt(
+            criteria_text="criteria",
+            registry_content="registry",
+            diff_text="diff",
+            changed_files_text="M\tdiff_diff/a.py",
+            branch_info="b",
+            previous_review=None,
+            **kwargs,
+        )
+
+    def test_compile_prompt_includes_the_contract_when_given(self, review_mod):
+        prompt = self._prompt(review_mod, input_contract_text="IC-01 CONTRACT-BODY")
+        assert "## Input Contract (Reference Material)" in prompt
+        assert "IC-01 CONTRACT-BODY" in prompt
+        # after the registry, before the backlog block
+        assert prompt.index("registry") < prompt.index("CONTRACT-BODY")
+        assert prompt.index("CONTRACT-BODY") < prompt.index("Backlog issues")
+        assert "## Input Contract" not in self._prompt(review_mod)
+
+    @pytest.fixture
+    def run_dry(self, review_mod, monkeypatch, tmp_path, capsys):
+        repo = tmp_path / "repo"
+        (repo / "docs").mkdir(parents=True)
+        (repo / "docs" / "input-contract.md").write_text("# Input contract\nCONTRACT-BODY IC-01\n")
+        (tmp_path / "criteria.md").write_text("criteria")
+        (tmp_path / "registry.md").write_text(self.REGISTRY)
+        (tmp_path / "diff.patch").write_text("diff --git a/x.py b/x.py\n+x = 1\n")
+        monkeypatch.setattr(review_mod, "_scan_sensitive_files", lambda root: [])
+
+        def run(backend, changed="M\tx.py\n", *extra):
+            (tmp_path / "files.txt").write_text(changed)
+            monkeypatch.setattr(review_mod, "_detect_backend", lambda requested: backend)
+            argv = ["openai_review.py", "--backend", backend, "--context", "minimal", "--dry-run"]
+            argv += ["--review-criteria", str(tmp_path / "criteria.md")]
+            argv += ["--registry", str(tmp_path / "registry.md")]
+            argv += ["--diff", str(tmp_path / "diff.patch")]
+            argv += ["--changed-files", str(tmp_path / "files.txt")]
+            argv += ["--output", str(tmp_path / "out" / "review.md")]
+            argv += ["--repo-root", str(repo), *extra]
+            monkeypatch.setattr(sys, "argv", argv)
+            with pytest.raises(SystemExit) as exc:
+                review_mod.main()
+            assert exc.value.code == 0
+            return capsys.readouterr()
+
+        return run, repo
+
+    def test_api_dry_run_sends_the_contract_and_codex_does_not(self, run_dry):
+        run, _ = run_dry
+        api = run("api").out
+        assert "## Input Contract (Reference Material)" in api and "CONTRACT-BODY" in api
+        codex = run("codex").out
+        assert "## Input Contract" not in codex and "CONTRACT-BODY" not in codex
+
+    def test_contract_outside_the_checkout_is_withheld(
+        self, run_dry, review_mod, monkeypatch, tmp_path, capsys
+    ):
+        run, repo = run_dry
+        outside = tmp_path / "outside.md"
+        outside.write_text("OUTSIDE-BODY")
+        contract = repo / "docs" / "input-contract.md"
+        contract.unlink()
+        contract.symlink_to(outside)
+        shown = run("api")
+        assert "OUTSIDE-BODY" not in shown.out
+        assert "Unavailable: the input contract could not be read" in shown.out
+        assert "outside the repository" in shown.err
+        # Nor is it sent.
+        sent = []
+        monkeypatch.setattr(
+            review_mod, "call_openai", lambda prompt, *a, **k: (sent.append(prompt), ("ok", {}))[1]
+        )
+        monkeypatch.setenv("OPENAI_API_KEY", "x")
+        argv = [a for a in sys.argv if a != "--dry-run"]
+        monkeypatch.setattr(sys, "argv", argv)
+        review_mod.main()
+        assert len(sent) == 1 and "OUTSIDE-BODY" not in sent[0]
+
+    @pytest.mark.parametrize("how", ["named", "linked"])
+    def test_contract_with_a_sensitive_name_is_withheld(self, run_dry, how):
+        run, repo = run_dry
+        if how == "named":
+            (repo / "docs" / "contract.env").write_text("HARMLESS-BODY")
+            shown = run("api", "M\tx.py\n", "--input-contract", "docs/contract.env")
+        else:
+            (repo / "docs" / "server.pem").write_text("HARMLESS-BODY")
+            contract = repo / "docs" / "input-contract.md"
+            contract.unlink()
+            contract.symlink_to(repo / "docs" / "server.pem")
+            shown = run("api")
+        assert "HARMLESS-BODY" not in shown.out
+        assert "Unavailable: the input contract could not be read" in shown.out
+        assert "sensitive" in shown.err
+
+    def test_contract_reached_through_a_link_is_withheld(self, run_dry, review_mod, monkeypatch):
+        run, repo = run_dry
+        # A harmless, untracked file inside the checkout, with no sensitive name.
+        (repo / "notes.md").write_text("LOCAL-BODY")
+        contract = repo / "docs" / "input-contract.md"
+        contract.unlink()
+        contract.symlink_to(repo / "notes.md")
+        shown = run("api")
+        assert "LOCAL-BODY" not in shown.out
+        assert "Unavailable: the input contract could not be read" in shown.out
+        assert "symbolic link" in shown.err
+        sent = []
+        monkeypatch.setattr(
+            review_mod, "call_openai", lambda prompt, *a, **k: (sent.append(prompt), ("ok", {}))[1]
+        )
+        monkeypatch.setenv("OPENAI_API_KEY", "x")
+        monkeypatch.setattr(sys, "argv", [a for a in sys.argv if a != "--dry-run"])
+        review_mod.main()
+        assert len(sent) == 1 and "LOCAL-BODY" not in sent[0]
+
+    def test_contract_through_a_linked_directory_is_withheld(self, run_dry):
+        run, repo = run_dry
+        (repo / "real").mkdir()
+        (repo / "real" / "input-contract.md").write_text("DIR-BODY")
+        (repo / "docs" / "input-contract.md").unlink()
+        (repo / "docs").rmdir()  # the fixture puts only the contract there
+        (repo / "docs").symlink_to(repo / "real", target_is_directory=True)
+        shown = run("api")
+        assert "DIR-BODY" not in shown.out
+        assert "symbolic link" in shown.err
+
+    def test_contract_through_a_link_and_dotdot_is_withheld(self, run_dry):
+        # docs/link -> repo/other, so docs/link/../docs/input-contract.md resolves
+        # to the real contract: the link must still be refused.
+        run, repo = run_dry
+        (repo / "other" / "docs").mkdir(parents=True)
+        (repo / "docs" / "link").symlink_to(repo / "other", target_is_directory=True)
+        shown = run("api", "M\tx.py\n", "--input-contract", "docs/link/../docs/input-contract.md")
+        assert "CONTRACT-BODY" not in shown.out
+        assert "symbolic link" in shown.err
+
+    def test_absolute_path_through_a_link_and_dotdot_is_withheld(self, run_dry):
+        run, repo = run_dry
+        (repo / "other" / "docs").mkdir(parents=True)
+        (repo / "docs" / "link").symlink_to(repo / "other", target_is_directory=True)
+        given = str(repo / "docs" / "link") + "/../docs/input-contract.md"
+        shown = run("api", "M\tx.py\n", "--input-contract", given)
+        assert "CONTRACT-BODY" not in shown.out
+        assert "symbolic link" in shown.err
+
+    @pytest.mark.parametrize("body", ["", "  \n\t\n"])
+    def test_empty_contract_is_withheld(self, run_dry, body):
+        run, repo = run_dry
+        (repo / "docs" / "input-contract.md").write_text(body)
+        shown = run("api")
+        assert "Unavailable: the input contract could not be read" in shown.out
+        assert "it is empty" in shown.err
+
+    def test_absolute_contract_path_inside_the_checkout_is_read(self, run_dry):
+        run, repo = run_dry
+        shown = run(
+            "api", "M\tx.py\n", "--input-contract", str(repo / "docs" / "input-contract.md")
+        )
+        assert "CONTRACT-BODY" in shown.out
+
+    def test_missing_contract_is_reported(self, run_dry):
+        run, repo = run_dry
+        (repo / "docs" / "input-contract.md").unlink()
+        shown = run("api")
+        assert "input contract not read" in shown.err
+        assert "## Input Contract (Reference Material)" in shown.out
+        assert "Unavailable: the input contract could not be read" in shown.out
+
+    def test_numerical_conventions_always_in_the_registry_content(self, run_dry):
+        run, _ = run_dry
+        # No estimator file changed: the section and the no-match note.
+        out = run("api").out
+        assert "NC-BODY" in out and "SA-BODY" not in out and "TROP-BODY" not in out
+        assert "No methodology-specific sections matched the changed files" in out
+        # An estimator file changed: the section next to the estimator's.
+        out = run("api", "M\tdiff_diff/sun_abraham.py\n").out
+        assert "NC-BODY" in out and "SA-BODY" in out and "TROP-BODY" not in out
+        assert "No methodology-specific sections matched" not in out
+        # Both backends get the registry section.
+        assert "NC-BODY" in run("codex").out
+
+    def test_undecodable_contract_is_withheld(self, run_dry):
+        run, repo = run_dry
+        (repo / "docs" / "input-contract.md").write_bytes(b"NOT-UTF8 \xff\xfe\x80 BODY\n")
+        shown = run("api")
+        assert "NOT-UTF8" not in shown.out
+        assert "Unavailable: the input contract could not be read" in shown.out
+        assert "input contract not read" in shown.err
+        assert "not UTF-8 text" in shown.err
+
+
 class TestValidateReviewState:
     def test_valid_state_returns_true(self, review_mod, tmp_path):
         path = str(tmp_path / "review-state.json")
@@ -2624,6 +2826,10 @@ class TestRustTestWorkflowPathFilter:
         ".claude/scripts/pr_review_watch.py",
         # The list of backlog issues (test_backlog.py).
         ".claude/scripts/backlog.py",
+        # Contributor PRs and claims (test_contrib_pr.py, test_claim_workflow.py).
+        ".claude/scripts/contrib_pr.py",
+        ".claude/commands/contrib-pr.md",
+        ".github/workflows/claim-issue.yml",
         ".claude/commands/address-ci-review.md",
         ".claude/commands/pre-merge-check.md",
         ".claude/commands/push-pr-update.md",
@@ -2741,6 +2947,29 @@ def _block_scalar(text, key):
     return textwrap.dedent(match.group(2))
 
 
+def test_ai_review_job_does_not_import_from_the_pr_checkout():
+    """The job runs inline Python inside the PR's tree with a token that can write to PRs."""
+    path = _SCRIPT_PATH.parent.parent.parent / ".github" / "workflows" / "ai_pr_review.yml"
+    if not path.exists():
+        pytest.skip("ai_pr_review.yml not found")
+    head = (
+        path.read_text(encoding="utf-8").split("\n  review:\n", 1)[1].split("\n    steps:\n", 1)[0]
+    )
+    assert re.search(r"^    env:\n(?:      .*\n)*      PYTHONSAFEPATH: '1'$", head, re.MULTILINE)
+
+
+def test_ai_review_job_keeps_its_token_out_of_the_checkout():
+    """The reviewer can read the checkout, and its answer is posted publicly."""
+    path = _SCRIPT_PATH.parent.parent.parent / ".github" / "workflows" / "ai_pr_review.yml"
+    if not path.exists():
+        pytest.skip("ai_pr_review.yml not found")
+    steps = re.split(r"^      - ", path.read_text(encoding="utf-8"), flags=re.MULTILINE)
+    checkouts = [step for step in steps if step.startswith("uses: actions/checkout@")]
+    assert len(checkouts) == 2
+    for step in checkouts:
+        assert re.search(r"^          persist-credentials: false$", step, re.MULTILINE)
+
+
 class TestCiWorkflowLabelEventGuard:
     """The expensive CI matrices — rust-test.yml, notebooks.yml,
     docs-tests.yml — are gated on the `ready-for-ci` label and list
@@ -2781,6 +3010,9 @@ class TestCiWorkflowLabelEventGuard:
             ),
             "python-tests": "needs.select.outputs.lane != 'none'",
             "python-fallback": "needs.select.outputs.lane != 'none'",
+            "fallback-balance": (
+                "needs.select.outputs.lane == 'full' && github.event_name != 'pull_request'"
+            ),
         },
     }
 
@@ -2968,7 +3200,10 @@ class TestCiWorkflowLabelEventGuard:
             text = (workflows_dir / wf_name).read_text()
             guards = self._job_if_guards(text)
             for job, expected_if in jobs.items():
-                assert "\n    needs: select\n" in _workflow_job(text, job), (wf_name, job)
+                needs = re.search(r"^    needs: (.*)$", _workflow_job(text, job), re.MULTILINE)
+                assert needs, (wf_name, job)
+                listed = needs.group(1).strip("[]").replace(" ", "").split(",")
+                assert "select" in listed, (wf_name, job)
                 assert self._norm(guards[job]) == self._norm(expected_if), (wf_name, job)
 
     def test_py39_job_runs_the_harness_suites(self, workflows_dir):
@@ -3074,17 +3309,46 @@ class TestReviewWorkflowConcurrency:
         assert group == (7 if in_pr_group else "run")
 
 
-class TestRustTestLanes:
-    """Which Python test jobs each event runs, from the real script in rust-test.yml."""
+_EVERY_TEST = "slow or not slow"
 
-    MAIN = {("ubuntu-24.04", "3.15")}
-    PR = (
-        {("ubuntu-24.04", v) for v in ("3.9", "3.10", "3.11", "3.13", "3.14", "3.15")}
-        | {("macos-latest", v) for v in ("3.11", "3.14", "3.15")}
-        | {("windows-latest", v) for v in ("3.11", "3.13", "3.14", "3.15")}
-        | {("ubuntu-24.04-arm", v) for v in ("3.11", "3.13", "3.14", "3.15")}
+
+def _entries(rows, markers, part=""):
+    return {(os_name, version, markers, part) for os_name, version in rows}
+
+
+class TestRustTestLanes:
+    """Which Python test jobs each event runs, from the real script in rust-test.yml.
+
+    An entry is (runner, Python version, marker expression, name suffix)."""
+
+    MAIN_ROWS = {("ubuntu-24.04", "3.15")}
+    PR_ROWS = (
+        MAIN_ROWS
+        | {("ubuntu-24.04", "3.9")}
+        | {
+            (o, v)
+            for o in ("macos-latest", "windows-latest", "ubuntu-24.04-arm")
+            for v in ("3.11", "3.15")
+        }
     )
-    FULL = PR | {("ubuntu-24.04", "3.12"), ("macos-latest", "3.13")}
+    FULL_ROWS = (
+        PR_ROWS
+        | {("ubuntu-24.04", v) for v in ("3.10", "3.11", "3.12", "3.13", "3.14")}
+        | {("macos-latest", v) for v in ("3.13", "3.14")}
+        | {(o, v) for o in ("windows-latest", "ubuntu-24.04-arm") for v in ("3.13", "3.14")}
+    )
+    MAIN = _entries(MAIN_ROWS, _EVERY_TEST)
+    PR = _entries(PR_ROWS, "not slow") | _entries(
+        {("ubuntu-24.04", "3.15"), ("macos-latest", "3.15")}, "slow", ", slow tests"
+    )
+    FULL = _entries(FULL_ROWS, _EVERY_TEST)
+    # One page: later pages of a comparison list only commits, not files.
+    COMPARE = [
+        "api",
+        "repos/owner/repo/compare/base0...head1",
+        "--jq",
+        "(.files | length), (.files[] | .filename, (.previous_filename // empty))",
+    ]
 
     @pytest.fixture
     def workflow(self):
@@ -3107,7 +3371,7 @@ class TestRustTestLanes:
         )
         gh.chmod(0o755)
 
-        def run(event, last="", gh_exit=0, attempt=1):
+        def run(event, prints="", gh_exit=0, attempt=1, input_lane=""):
             output, args = tmp_path / "output", tmp_path / "args"
             for path in (output, args):
                 path.write_text("")
@@ -3119,10 +3383,14 @@ class TestRustTestLanes:
                     "ATTEMPT": str(attempt),
                     "REPO": "owner/repo",
                     "SHA": "abc123",
+                    "INPUT_LANE": input_lane,
+                    "BASE": "base0",
+                    "HEAD": "head1",
                     "JOBS": _block_scalar(step, "JOBS"),
+                    "SLOW_JOBS": _block_scalar(step, "SLOW_JOBS"),
                     "GITHUB_OUTPUT": str(output),
                     "GH_ARGS": str(args),
-                    "GH_PRINTS": last,
+                    "GH_PRINTS": prints,
                     "GH_EXIT": str(gh_exit),
                 },
                 capture_output=True,
@@ -3130,24 +3398,78 @@ class TestRustTestLanes:
             )
             assert done.returncode == 0, done.stderr
             result = dict(line.split("=", 1) for line in output.read_text().splitlines())
-            jobs = [(row["os"], row["python-version"]) for row in json.loads(result["python"])]
+            jobs = [
+                (row["os"], row["python-version"], row["markers"], row["part"])
+                for row in json.loads(result["python"])
+            ]
             assert len(jobs) == len(set(jobs)), "a job is listed twice"
+            # Windows drops an empty value, and pytest would get a bare -m.
+            assert all(markers for _, _, markers, _ in jobs), "an empty marker expression"
             return result["lane"], set(jobs), args.read_text().splitlines(), done.stdout
 
         return run
 
     @pytest.mark.parametrize(
-        "event, lane, jobs",
+        "event, input_lane, lane, jobs",
         [
-            ("push", "main", MAIN),
-            ("pull_request", "pr", PR),
-            ("workflow_dispatch", "full", FULL),
+            ("push", "", "main", MAIN),
+            ("workflow_dispatch", "", "full", FULL),
+            ("workflow_dispatch", "full", "full", FULL),
+            ("workflow_dispatch", "pr", "pr", PR),
         ],
     )
-    def test_jobs_per_event(self, pick, event, lane, jobs):
-        got_lane, got_jobs, gh_args, _ = pick(event)
+    def test_jobs_per_event(self, pick, event, input_lane, lane, jobs):
+        got_lane, got_jobs, gh_args, _ = pick(event, input_lane=input_lane)
         assert (got_lane, got_jobs) == (lane, jobs)
-        assert gh_args == [], "only the nightly looks up an earlier run"
+        assert gh_args == [], "only PRs and the nightly call gh"
+
+    @staticmethod
+    def _listing(files):
+        """What the compare lookup prints: the number of files, then every path of each."""
+        return "\n".join([str(len(files)), *(path for names in files for path in names)])
+
+    @pytest.mark.parametrize(
+        "files, lane, named",
+        [
+            ([("diff_diff/estimators.py",), ("tests/test_estimators.py",)], "pr", None),
+            ([], "pr", None),
+            (
+                [
+                    ("docs/pyproject.toml",),
+                    ("rust-notes.md",),
+                    (".github/workflows/rust-test.yml.bak",),
+                ],
+                "pr",
+                None,
+            ),
+            ([("diff_diff/x.py",), ("rust/src/lib.rs",)], "full", "rust/src/lib.rs"),
+            ([("pyproject.toml",)], "full", "pyproject.toml"),
+            ([(".github/workflows/rust-test.yml",)], "full", ".github/workflows/rust-test.yml"),
+            # A rename lists the new path, then the old one.
+            ([("diff_diff/moved.rs", "rust/src/moved.rs")], "full", "rust/src/moved.rs"),
+        ],
+    )
+    def test_pr_lane_follows_the_changed_files(self, pick, files, lane, named):
+        got_lane, jobs, gh_args, stdout = pick("pull_request", self._listing(files))
+        assert (got_lane, jobs) == (lane, self.PR if lane == "pr" else self.FULL)
+        # The event's own commits, so the lane matches the commit under test.
+        assert gh_args == self.COMPARE
+        assert "::warning::" not in stdout
+        if named:
+            assert f"Full matrix: this PR changes {named}." in stdout
+
+    def test_pr_lookup_failure_runs_the_full_matrix(self, pick):
+        got_lane, jobs, _, stdout = pick("pull_request", "", gh_exit=1)
+        assert (got_lane, jobs) == ("full", self.FULL)
+        assert "::warning::Could not list the PR's files" in stdout
+
+    @pytest.mark.parametrize("count, lane", [(299, "pr"), (300, "full")])
+    def test_pr_with_too_many_files_runs_the_full_matrix(self, pick, count, lane):
+        # Renames, so the listing has twice as many paths as files: files are what count.
+        files = [(f"docs/new{i}.md", f"docs/old{i}.md") for i in range(count)]
+        got_lane, _, _, stdout = pick("pull_request", self._listing(files))
+        assert got_lane == lane
+        assert ("::warning::GitHub listed its maximum of 300" in stdout) == (lane == "full")
 
     @pytest.mark.parametrize(
         "last, gh_exit, lane",
@@ -3174,10 +3496,17 @@ class TestRustTestLanes:
     def test_nightly_rerun_by_hand_runs_the_tests(self, pick):
         assert pick("schedule", "success", attempt=2)[:2] == ("full", self.FULL)
 
+    @staticmethod
+    def _has_line(text, line):
+        return re.search(rf"^ +{re.escape(line)}(?:  #.*)?$", text, re.MULTILINE)
+
     def test_wiring(self, workflow):
         triggers = workflow.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
         assert re.search(r"^  schedule:\n    - cron: '", triggers, re.MULTILINE)
-        assert re.search(r"^  workflow_dispatch:$", triggers, re.MULTILINE)
+        dispatch = triggers.split("\n  workflow_dispatch:\n", 1)[1]
+        assert dispatch.startswith("    inputs:\n      lane:\n")
+        for line in ("type: choice", "options: [full, pr]", "default: full"):
+            assert self._has_line(dispatch, line), line
         select = _workflow_job(workflow, "select")
         for line in (
             "actions: read",
@@ -3190,12 +3519,73 @@ class TestRustTestLanes:
             "ATTEMPT: ${{ github.run_attempt }}",
             "REPO: ${{ github.repository }}",
             "SHA: ${{ github.sha }}",
+            "INPUT_LANE: ${{ inputs.lane }}",
+            "BASE: ${{ github.event.pull_request.base.sha }}",
+            "HEAD: ${{ github.event.pull_request.head.sha }}",
         ):
-            assert re.search(rf"^ +{re.escape(line)}(?:  #.*)?$", select, re.MULTILINE), line
-        matrix = _workflow_job(workflow, "python-tests").split("      matrix:\n", 1)[1]
+            assert self._has_line(select, line), line
+        tests = _workflow_job(workflow, "python-tests")
+        matrix = tests.split("      matrix:\n", 1)[1]
         assert matrix.startswith(
             "        include: ${{ fromJSON(needs.select.outputs.python) }}\n\n"
         )
+        # Without the suffix, a slow-tests job would share its name with its companion.
+        assert self._has_line(
+            tests,
+            "name: Python Tests (${{ matrix.os }}, py${{ matrix.python-version }}${{ matrix.part }})",
+        )
+        assert tests.count("MARKERS: ${{ matrix.markers }}\n") == 2
+        unix, windows = (
+            tests.split(f"- name: Run tests with Rust backend ({name})\n", 1)[1].split("- name:")[0]
+            for name in ("Unix", "Windows")
+        )
+        assert '-m "$MARKERS"' in unix and "-m $env:MARKERS" in windows
+        for step in (unix, windows):
+            # The step before runs that file in full; here it would run a second time.
+            assert "--ignore=tests/test_rust_backend.py" in step
+            assert "-m ''" not in step
+        # The Arrow tests need a job that runs on every PR (Linux 3.13 is nightly only).
+        arrow = tests.split("- name: Install pyarrow (one job)\n", 1)[1].split("- name:")[0]
+        assert self._has_line(
+            arrow,
+            "if: matrix.os == 'ubuntu-24.04' && matrix.python-version == '3.15' "
+            "&& matrix.markers != 'slow'",
+        )
+        for name in ("Unix", "Windows"):
+            step = tests.split(f"- name: Run Rust backend tests ({name})\n", 1)[1]
+            assert step.splitlines()[0].endswith(" && matrix.markers != 'slow'"), name
+        fallback = _workflow_job(workflow, "python-fallback")
+        for line in (
+            "name: Pure Python Fallback (${{ matrix.half }}/2)",
+            "half: [1, 2]",
+            "fail-fast: false",
+            "HALF: ${{ matrix.half }}",
+            "DIFF_DIFF_TEST_SHARD: ${{ matrix.half }}/2",
+            "if: needs.select.outputs.lane == 'full' && github.event_name != 'pull_request'",
+            "name: fallback-junit-${{ matrix.half }}",
+            "path: fallback-${{ matrix.half }}.xml",
+            "overwrite: true",
+            "retention-days: 35",
+            "continue-on-error: ${{ github.event_name != 'schedule' }}",
+        ):
+            assert self._has_line(fallback, line), line
+        assert '--junitxml="fallback-$HALF.xml"' in fallback
+        # Pinned to a commit; the exact SHA is Dependabot's to move.
+        pin = r"@[0-9a-f]{40} # v\d"
+        assert re.search(rf"uses: actions/upload-artifact{pin}", fallback)
+        balance = _workflow_job(workflow, "fallback-balance")
+        for line in (
+            "needs: [select, python-fallback]",
+            "continue-on-error: ${{ github.event_name != 'schedule' }}",
+            "pattern: fallback-junit-*",
+            "merge-multiple: true",
+            "path: junit",
+            "run: python tools/ci_fallback_balance.py junit/fallback-1.xml "
+            "junit/fallback-2.xml --max-share 0.60",
+        ):
+            assert self._has_line(balance, line), line
+        for action in ("- uses: actions/checkout", "uses: actions/download-artifact"):
+            assert re.search(rf"{re.escape(action)}{pin}", balance), action
 
     @pytest.mark.parametrize(
         "event, action, label, pr_labels, attempt, in_pr_group",

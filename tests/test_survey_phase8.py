@@ -1465,3 +1465,81 @@ class TestImputationPretrendsSurvey:
         # But pretrend_test() should reject replicate designs
         with pytest.raises(NotImplementedError, match="replicate"):
             est._pretrend_test()
+
+
+# ===========================================================================
+class TestRaoWuFPC:
+    """Rao-Wu weights with a finite population correction (Rao & Wu 1988)."""
+
+    @staticmethod
+    def _design(fpc_values, lonely_psu="remove"):
+        from diff_diff.survey import ResolvedSurveyDesign
+
+        # Stratum 0: 12 PSUs; stratum 1: 8 PSUs; 3 observations per PSU
+        strata = np.repeat([0] * 12 + [1] * 8, 3)
+        psu = np.repeat(np.arange(20), 3)
+        weights = 1.0 + np.arange(60) % 4 * 0.5
+        fpc = None if fpc_values is None else np.where(strata == 0, *fpc_values).astype(float)
+        return ResolvedSurveyDesign(
+            weights=weights,
+            weight_type="pweight",
+            strata=strata,
+            psu=psu,
+            fpc=fpc,
+            n_strata=2,
+            n_psu=20,
+            lonely_psu=lonely_psu,
+        )
+
+    def test_total_variance_matches_the_design_variance(self):
+        """Weighted total: half sampled in stratum 0, census in stratum 1."""
+        from diff_diff.bootstrap_utils import generate_rao_wu_weights_batch
+
+        design = self._design((24, 8))
+        y = np.random.default_rng(0).normal(size=60) + np.repeat(np.arange(20) % 5, 3)
+        draws = generate_rao_wu_weights_batch(4000, design, np.random.default_rng(1))
+        totals = draws @ y
+        expected = 0.0
+        for h, n_h, f_h in ((0, 12, 0.5), (1, 8, 1.0)):
+            in_h = design.strata == h
+            z = np.bincount(design.psu[in_h], weights=(design.weights * y)[in_h])
+            z = z[np.unique(design.psu[in_h])]
+            expected += (1 - f_h) * n_h / (n_h - 1) * np.sum((z - z.mean()) ** 2)
+        assert np.var(totals, ddof=1) == pytest.approx(expected, rel=0.10)
+
+    def test_census_stratum_keeps_its_weights_and_no_psu_gets_zero(self):
+        from diff_diff.bootstrap_utils import generate_rao_wu_weights_batch
+
+        design = self._design((24, 8))
+        draws = generate_rao_wu_weights_batch(4000, design, np.random.default_rng(2))
+        census = design.strata == 1
+        np.testing.assert_array_equal(draws[:, census], np.tile(design.weights[census], (4000, 1)))
+        assert (draws[:, ~census] > 0).all()
+        # Unbiased for every PSU: E[w*/w] = 1 - lambda + lambda * (n/m) * (m/n) = 1.
+        # (The mean across PSUs is 1 in every draw, so each PSU is checked alone.)
+        ratio = draws[:, ~census][:, ::3] / design.weights[~census][::3]
+        se = ratio.std(axis=0, ddof=1) / np.sqrt(ratio.shape[0])
+        assert (np.abs(ratio.mean(axis=0) - 1) < 4 * se).all()
+
+    def test_tiny_sampling_fraction_keeps_every_weight_positive(self):
+        """At f = 1e-17, 1 - f == 1.0, so only a cancellation-free offset is positive."""
+        from diff_diff.bootstrap_utils import generate_rao_wu_weights_batch
+
+        design = self._design((12e17, 8e17))
+        draws = generate_rao_wu_weights_batch(200, design, np.random.default_rng(3))
+        assert (draws > 0).all()
+
+    def test_without_fpc_the_weights_are_unchanged(self):
+        """No FPC: n_h - 1 PSUs drawn, weights scaled by (n_h / (n_h - 1)) * r_hi."""
+        from diff_diff.bootstrap_utils import generate_rao_wu_weights
+
+        design = self._design(None)
+        got = generate_rao_wu_weights(design, np.random.default_rng(4))
+        rng = np.random.default_rng(4)
+        expected = np.empty(60)
+        for h, n_h in ((0, 12), (1, 8)):
+            counts = np.bincount(rng.choice(n_h, size=n_h - 1, replace=True), minlength=n_h)
+            in_h = design.strata == h
+            local = design.psu[in_h] - design.psu[in_h].min()
+            expected[in_h] = design.weights[in_h] * (n_h / (n_h - 1)) * counts[local]
+        np.testing.assert_array_equal(got, expected)

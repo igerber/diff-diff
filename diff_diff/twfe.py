@@ -280,7 +280,13 @@ class TwoWayFixedEffects(DifferenceInDifferences):
         self._bootstrap_results = None
 
         # Input contract (docs/input-contract.md): one shared entry check.
-        data = _input_boundary.check_inputs(data, owner=type(self).__name__, outcome=outcome)
+        data = _input_boundary.check_inputs(
+            data,
+            owner=type(self).__name__,
+            outcome=outcome,
+            key_columns=(unit, time, post),
+            unit=unit,
+        )
 
         # --- Mode routing (rows M-010 / M-082; v4-design section 4.1) ---
         # The spec value set is mode-independent: event_study=False with

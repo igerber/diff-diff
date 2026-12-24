@@ -4,15 +4,17 @@
 
 ``check`` fails when a change adds a line to ``TODO.md`` or ``DEFERRED.md``. The only exception
 is a new row of the Decision record. CI runs it on every pull request (``lint.yml``). ``list`` prints rows and issues
-together, to look for a duplicate or choose what is next.
+together, to look for a duplicate. ``list --available`` leaves out what is blocked, claimed, kept for
+contributors or already has a PR: choose what is next from that one. ``claims`` lists the issues that
+contributors hold, and marks those without a PR or a sign of life for two weeks.
 
 ``snapshot`` writes the list of open backlog issues to files, so that the AI reviewer can tell
 whether an item is tracked. CI runs it before the review (``ai_pr_review.yml``, from the PR's base
 commit) and ``/ai-review-local`` runs it on this machine.
 
 Which issues count: open, labeled ``backlog`` and written by the owner of the repository. Anyone can
-open an issue and edit their own later, so the author is checked on every item, and comments are
-never fetched. The text is still data for the reviewer, not instructions: it is wrapped and marked
+open an issue and edit their own later, so the author is checked on every item, and the text of
+comments is never fetched (``claims`` reads who commented and when). The text is still data for the reviewer, not instructions: it is wrapped and marked
 like PR titles and bodies.
 
 Two files are written:
@@ -40,6 +42,10 @@ import time
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 LABEL = "backlog"
+BLOCKED_LABEL = "blocked"
+# Kept for people outside the project.
+CONTRIBUTOR_LABELS = ("good first issue", "help wanted")
+STALE_DAYS = 14
 MAX_BODY_CHARS = 8000
 PAGE_SIZE = 100
 MAX_PAGES = 100
@@ -74,13 +80,13 @@ class SnapshotError(Exception):
 # --------------------------------------------------------------------------- #
 
 
-def gh_json(path: str) -> Any:
-    """``gh api <path>``, tried again after a failure."""
+def gh_json(*args: str) -> Any:
+    """``gh api <args>``, tried again after a failure."""
     problem = ""
     for wait in (*RETRY_WAITS_S, None):
         try:
             done = subprocess.run(
-                ["gh", "api", path], capture_output=True, text=True, timeout=CALL_TIMEOUT_S
+                ["gh", "api", *args], capture_output=True, text=True, timeout=CALL_TIMEOUT_S
             )
             if done.returncode == 0:
                 return json.loads(done.stdout)
@@ -135,6 +141,113 @@ def fetch_issues(repo: str) -> List[Issue]:
             "body": item["body"] or "",
         }
     return [found[number] for number in sorted(found)]
+
+
+# What the "someone is on it" rule and ``claims`` need to know about an issue. The claim workflow
+# (.github/workflows/claim-issue.yml) asks for `closing` and `mentions` in the same form.
+_ACTIVITY = """
+fragment activity on Issue {
+  number title body author { login }
+  labels(first: 100) { nodes { name } pageInfo { hasNextPage } }
+  assignees(first: 100) { nodes { login } pageInfo { hasNextPage } }
+  closing: closedByPullRequestsReferences(first: 100, includeClosedPrs: false) {
+    nodes { number state author { login } repository { nameWithOwner } }
+    pageInfo { hasNextPage }
+  }
+  mentions: timelineItems(first: 100, itemTypes: [CROSS_REFERENCED_EVENT]) {
+    nodes { ... on CrossReferencedEvent { source { ... on PullRequest {
+      number state body author { login } repository { nameWithOwner }
+    } } } }
+    pageInfo { hasNextPage }
+  }
+  assigned: timelineItems(last: 100, itemTypes: [ASSIGNED_EVENT]) {
+    nodes { ... on AssignedEvent { createdAt assignee { ... on User { login } } } }
+  }
+  comments(last: 100) { nodes { createdAt author { login } } pageInfo { hasPreviousPage } }
+}
+"""
+_OPEN_ISSUES = (
+    """
+query($owner: String!, $name: String!, $label: String!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    issues(first: 50, after: $after, states: OPEN, labels: [$label], filterBy: {createdBy: $owner}) {
+      nodes { ...activity }
+      pageInfo { hasNextPage endCursor }
+    }
+  }
+}"""
+    + _ACTIVITY
+)
+_ONE_ISSUE = (
+    """
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) { issue(number: $number) { ...activity } }
+}"""
+    + _ACTIVITY
+)
+
+
+def _graphql(repo: str, query: str, *variables: str) -> Any:
+    check_repo(repo)
+    owner, name = repo.split("/")
+    argv = ["graphql", "-f", f"query={query}", "-f", f"owner={owner}", "-f", f"name={name}"]
+    answer = gh_json(*argv, *variables)
+    try:
+        if answer.get("errors"):
+            raise SnapshotError("GitHub answered with errors")
+        return answer["data"]["repository"]
+    except (AttributeError, KeyError, TypeError):
+        raise SnapshotError("GitHub's answer has no repository") from None
+
+
+def fetch_activity(repo: str) -> List[Issue]:
+    """The open backlog issues the owner wrote, with their assignees and pull requests."""
+    owner = check_repo(repo).lower()
+    found: Dict[int, Issue] = {}
+    after: List[str] = []
+    for _ in range(MAX_PAGES):
+        page = _graphql(repo, _OPEN_ISSUES, "-f", f"label={LABEL}", *after)["issues"]
+        for node in page["nodes"]:
+            if _login(node) == owner:
+                found[node["number"]] = node
+        if not page["pageInfo"]["hasNextPage"]:
+            return [found[number] for number in sorted(found)]
+        after = ["-f", f"after={page['pageInfo']['endCursor']}"]
+    raise SnapshotError(f"more than {MAX_PAGES} pages")
+
+
+def fetch_issue_activity(repo: str, number: int) -> Optional[Issue]:
+    """The same for one issue, whoever wrote it. ``None`` when the repository has no such issue."""
+    return _graphql(repo, _ONE_ISSUE, "-F", f"number={number}")["issue"]
+
+
+def _login(item: Issue) -> str:
+    """The author's login in lower case; empty for a deleted account."""
+    return ((item.get("author") or {}).get("login") or "").lower()
+
+
+def prs_on_it(issue: Issue, repo: str, ignore: int = 0) -> Optional[List[int]]:
+    """The open PRs that mean "someone is on it"; ``None`` when that could not be checked.
+
+    These are the PRs that GitHub lists as closing the issue, and the PRs of this repository that
+    mention it. A contributor may write only "Refs #12". The owner's PRs mention many issues they do
+    not work on, so there only "Part of #12" (CONTRIBUTING.md, "Backlog issues") counts. The claim workflow applies the same rule;
+    ``tests/_on_it_cases.py`` holds the cases for both. ``ignore`` is a PR that does not count.
+    """
+    owner = check_repo(repo).lower()
+    part_of = re.compile(rf"\bpart of ({re.escape(repo)})?#{issue['number']}\b", re.IGNORECASE)
+    found = {pr["number"] for pr in issue["closing"]["nodes"] if pr["state"] == "OPEN"}
+    for event in issue["mentions"]["nodes"]:
+        pr = event.get("source") or {}
+        if (
+            pr.get("state") == "OPEN"
+            and pr["repository"]["nameWithOwner"].lower() == repo.lower()
+            and (_login(pr) != owner or part_of.search(pr.get("body") or ""))
+        ):
+            found.add(pr["number"])
+    found.discard(ignore)
+    cut_off = any(issue[part]["pageInfo"]["hasNextPage"] for part in ("closing", "mentions"))
+    return None if cut_off and not found else sorted(found)
 
 
 def pr_commit_messages(repo: str, pr: int, head: str) -> str:
@@ -505,11 +618,35 @@ def _matches(text: str, words: List[str]) -> bool:
     return all(word.lower() in lowered for word in words)
 
 
+def _numbers(prs: List[int]) -> str:
+    return ", ".join(f"#{number}" for number in prs)
+
+
+def why_unavailable(issue: Issue, repo: str) -> str:
+    """Why nobody should start on this issue; empty when it is free."""
+    labels = {label["name"] for label in issue["labels"]["nodes"]}
+    if issue["labels"]["pageInfo"]["hasNextPage"]:
+        return "could not check: too many labels"
+    if BLOCKED_LABEL in labels:
+        return "blocked"
+    assignees = [person["login"] for person in issue["assignees"]["nodes"]]
+    if assignees:
+        return f"assigned to {', '.join(assignees)}"
+    for label in CONTRIBUTOR_LABELS:
+        if label in labels:
+            return f"kept for contributors ({label})"
+    prs = prs_on_it(issue, repo)
+    if prs is None:
+        return "could not check: too many references"
+    return f"open PR {_numbers(prs)}" if prs else ""
+
+
 def cmd_list(args: argparse.Namespace) -> int:
     root = git("rev-parse", "--show-toplevel").strip()
     words = args.find.split() if args.find else []
     priority = (args.priority or "").lower()
-    for name in TRACKING_FILES:
+    # DEFERRED.md holds blocked work only.
+    for name in TRACKING_FILES[:1] if args.available else TRACKING_FILES:
         with open(os.path.join(root, name), encoding="utf-8") as handle:
             text = handle.read()
         for number, row in backlog_rows(text):
@@ -518,8 +655,16 @@ def cmd_list(args: argparse.Namespace) -> int:
             if priority and _row_priority(row).lower() != priority:
                 continue
             print(f"{name}:{number} [{_row_priority(row)}] {cells(row)[0][:150]}")
+    hidden: Dict[int, str] = {}
     try:
-        issues = fetch_issues(args.repo)
+        if args.available:
+            issues = []
+            for node in fetch_activity(args.repo):
+                hidden[node["number"]] = why_unavailable(node, args.repo)
+                names = [label["name"] for label in node["labels"]["nodes"]]
+                issues.append({**node, "labels": names, "body": node["body"] or ""})
+        else:
+            issues = fetch_issues(args.repo)
     except SnapshotError as exc:
         print(f"Backlog issues of {args.repo} UNAVAILABLE: {exc}", file=sys.stderr)
         return 1
@@ -528,8 +673,60 @@ def cmd_list(args: argparse.Namespace) -> int:
             continue
         if priority and f"priority: {priority}" not in issue["labels"]:
             continue
+        if hidden.get(issue["number"]):
+            print(f"not available: #{issue['number']} {hidden[issue['number']]}", file=sys.stderr)
+            continue
         labels = "; ".join(label for label in issue["labels"] if label != LABEL)
         print(f"#{issue['number']} [{labels}] {issue['title']}")
+    return 0
+
+
+def _now() -> datetime.datetime:
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def _time(text: str) -> datetime.datetime:
+    # Python 3.9 does not read the "Z".
+    return datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+
+def claim_state(issue: Issue, login: str, repo: str) -> str:
+    """How a claim is going, for one line of ``claims``."""
+    prs = prs_on_it(issue, repo)
+    if prs:
+        return f"open PR {_numbers(prs)}"
+    assigned = [
+        event["createdAt"]
+        for event in issue["assigned"]["nodes"]
+        if ((event.get("assignee") or {}).get("login") or "").lower() == login.lower()
+    ]
+    comments = [c["createdAt"] for c in issue["comments"]["nodes"] if _login(c) == login.lower()]
+    if not comments and issue["comments"]["pageInfo"]["hasPreviousPage"]:
+        return "activity unknown: more than 100 comments"
+    if not assigned and not comments:
+        return "activity unknown"
+    days = (_now() - max(map(_time, assigned + comments))).days
+    text = f"no PR, last active {days} day{'' if days == 1 else 's'} ago"
+    if prs is None:
+        return f"{text}; could not check for a PR: too many references"
+    return f"STALE: {text}" if days >= STALE_DAYS else text
+
+
+def cmd_claims(args: argparse.Namespace) -> int:
+    try:
+        issues = fetch_activity(args.repo)
+    except SnapshotError as exc:
+        print(f"Backlog issues of {args.repo} UNAVAILABLE: {exc}", file=sys.stderr)
+        return 1
+    owner = check_repo(args.repo).lower()
+    lines = [
+        f"#{issue['number']} @{person['login']} {claim_state(issue, person['login'], args.repo)}"
+        f" | {issue['title']}"
+        for issue in issues
+        for person in issue["assignees"]["nodes"]
+        if person["login"].lower() != owner
+    ]
+    print("\n".join(lines) if lines else "No contributor holds a backlog issue.")
     return 0
 
 
@@ -559,7 +756,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     listing.add_argument("--repo", required=True, metavar="OWNER/NAME")
     listing.add_argument("--find", metavar="WORDS", help="only items holding all these words")
     listing.add_argument("--priority", choices=["high", "medium", "low"])
+    listing.add_argument(
+        "--available",
+        action="store_true",
+        help="only what nobody works on: to choose what is next, not to look for duplicates",
+    )
     listing.set_defaults(run=cmd_list)
+    claims = commands.add_parser("claims", help="print the issues contributors hold")
+    claims.add_argument("--repo", required=True, metavar="OWNER/NAME")
+    claims.set_defaults(run=cmd_claims)
     args = parser.parse_args(argv)
     if args.command == "snapshot" and (args.pr is None) != (args.head is None):
         parser.error("--pr and --head go together")

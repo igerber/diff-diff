@@ -1048,9 +1048,11 @@ class StackedDiD(BaseEstimator):
         if self.cluster == "unit":
             cluster_ids = stacked_df[unit].values
         else:  # unit_subexp
+            # Pairs by value, not by string: a unit ID stored as 0.0 in some rows
+            # and -0.0 in others is one unit (IC-07), but not one string.
             cluster_ids = (
-                stacked_df[unit].astype(str) + "_" + stacked_df["_sub_exp"].astype(str)
-            ).values
+                stacked_df.groupby([unit, "_sub_exp"], sort=True, dropna=False).ngroup().to_numpy()
+            )
 
         # WLS with weights=composed_weights. solve_ols internally bakes
         # sqrt(w) for the coefficient solve and back-transforms to compute

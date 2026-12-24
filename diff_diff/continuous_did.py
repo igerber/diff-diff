@@ -88,6 +88,7 @@ _ES_PAYLOAD_KEYS = (
     "w_control",
     "w_treated_arr",
     "control_variance_unidentified",
+    "treated_variance_unidentified",
 )
 
 #: Leverage at or above this marks a control the covariate outcome regression
@@ -173,6 +174,49 @@ def _control_design_info(
     return {"psu": psu, "known_zero": known_zero}
 
 
+# Rounding allowance, in ulps, when replicate ratios are compared for equality.
+_REP_RATIO_ULPS = 64
+
+
+def _shares_one_sampling_unit(design: Dict[str, Any], idx: np.ndarray) -> bool:
+    """Whether the units ``idx`` form a single sampling unit of the design.
+
+    True when they all lie in one PSU or, on a replicate-weight design, carry
+    the same replicate ratios on every contributing replicate column (each
+    replicate keeps or drops them together). Their scores, centered within
+    ``idx``, then cancel in every PSU or replicate total. ``design`` comes from
+    ``_control_design_info``; ``idx`` holds positive-weight units only. The
+    known-zero (certainty / census) exemption is the caller's.
+    """
+    if len(idx) == 0:
+        return False
+    if design["psu"] is not None and len(np.unique(design["psu"][idx])) == 1:
+        return True
+    rep = design.get("rep_weights")
+    active = design.get("rep_active")
+    if rep is None or active is None or not active.any():
+        return False
+    # The replicate ratios the variance code applies (w_r / w for combined
+    # weights), on the contributing columns and these units only, gathered in
+    # bounded column blocks with an early exit.
+    cols = np.flatnonzero(active)
+    w_idx = design["rep_full_weights"][idx][:, np.newaxis]
+    for start in range(0, len(cols), _REP_CHECK_BLOCK):
+        r = rep[np.ix_(idx, cols[start : start + _REP_CHECK_BLOCK])]
+        if design["rep_combined"]:
+            r = r / w_idx
+        # The test is for exact sharing: the only tolerance is the floating
+        # rounding of the ratio itself (64 ulps, ``np.spacing``, of the
+        # column's largest ratio).
+        # Any larger spread is a contrast the variance can weight, whatever the
+        # Fay factor or replicate scale. Symmetric in the units, so the answer
+        # does not depend on their order (input contract IC-07).
+        spread = np.max(r, axis=0) - np.min(r, axis=0)
+        if np.any(spread > _REP_RATIO_ULPS * np.spacing(np.max(np.abs(r), axis=0))):
+            return False
+    return True
+
+
 def _new_withhold(n_grid: int) -> Dict[str, Any]:
     """Empty accumulator of the targets whose inference is withheld."""
     return {
@@ -183,15 +227,25 @@ def _new_withhold(n_grid: int) -> Dict[str, Any]:
     }
 
 
-def _accumulate_withhold(withhold: Dict[str, Any], info: Dict[str, Any]) -> None:
-    """Fold one weighted cell's control-variance flag into the accumulator."""
-    if not info.get("control_variance_unidentified", False):
-        return
-    exposure = info["exposure"]
-    withhold["att"] = True
+def _fold_exposure(withhold: Dict[str, Any], exposure: Dict[str, Any]) -> None:
+    withhold["att"] = withhold["att"] or bool(exposure.get("att", True))
     withhold["acrt_glob"] = withhold["acrt_glob"] or bool(exposure["acrt_glob"])
     withhold["att_d"] |= exposure["att_d"]
     withhold["acrt_d"] |= exposure["acrt_d"]
+
+
+def _accumulate_withhold(withhold: Dict[str, Any], info: Dict[str, Any]) -> None:
+    """Fold one weighted cell's variance flags into the accumulator.
+
+    The control-side rule (Deviation #11) always exposes the overall ATT; the
+    treated-side rule (Note #15) carries its own exposure, set whenever a
+    whole cohort or a discrete dose level is flagged.
+    """
+    if info.get("control_variance_unidentified", False):
+        _fold_exposure(withhold, info["exposure"])
+    treated_exposure = info.get("treated_exposure")
+    if treated_exposure is not None:
+        _fold_exposure(withhold, treated_exposure)
 
 
 def _build_continuous_aggregation_kit(
@@ -540,13 +594,23 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             in a certainty or full-census stratum are exempt. See REGISTRY
             ContinuousDiD Deviation #11.
         UserWarning
+            Under a survey design, when two or more positive-weight treated
+            units of a ``(g, t)`` cell that a returned estimate uses all lie in
+            one PSU or replicate cluster (or, on a discrete dose, all those at
+            one dose level do). Point estimates are kept; inference is NaN for
+            every estimate the cell enters (overall ATT, ATT(d), ACRT(d),
+            overall ACRT, the event-study bins), or for a dose level only for
+            the ATT(d) and ACRT(d) that depend on it and the overall ACRT when
+            it does. Treated units in a certainty or full-census stratum are
+            exempt. See REGISTRY ContinuousDiD Note #15.
+        UserWarning
             When the dose-response regression fits a treated unit exactly: the
             only positive-weight unit of its cohort at a discrete dose level, or
             the only one that identifies part of the spline (for example one
             unit above the highest interior knot). The standard errors of
             ATT(d) and ACRT(d) at or near its dose, and of the overall ACRT,
             miss that unit's own sampling variance. Those still reported (the
-            control-side rule above can withhold them) are usually understated.
+            rules above can withhold them) are usually understated.
             See REGISTRY ContinuousDiD Note #14.
         """
         # Fit-time re-check: __init__ and set_params validate eagerly, so
@@ -1433,6 +1497,58 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                     stacklevel=2,
                 )
 
+            # The treated-side analog (Note #15): a whole cohort's treated units in
+            # one sampling unit (every target its cells enter), or one discrete
+            # dose level's (only the dose-curve targets that load on it, from
+            # post cells).
+            t_cells = []
+            t_levels: Dict[Any, List[float]] = {}
+            for g_c, t_c in sorted(gt_results):
+                cell_info = gt_bootstrap_info.get((g_c, t_c), {})
+                if cell_info.get("treated_variance_unidentified", False):
+                    e_c = t_c - g_c
+                    es_eligible = es_returnable and not (
+                        self.anticipation > 0 and e_c < -self.anticipation
+                    )
+                    if (g_c, t_c) in post_gt or es_eligible:
+                        t_cells.append((_native(g_c), _native(t_c)))
+                exp_c = cell_info.get("treated_exposure")
+                if (
+                    (g_c, t_c) in post_gt
+                    and cell_info.get("treated_levels")
+                    and exp_c is not None
+                    and (exp_c["acrt_glob"] or exp_c["att_d"].any() or exp_c["acrt_d"].any())
+                ):
+                    t_levels[_native(g_c)] = cell_info["treated_levels"]
+            t_parts = []
+            if t_cells:
+                t_parts.append(
+                    f"in (g, t) cell(s) {t_cells} every positive-weight treated unit "
+                    "lies in one PSU or replicate cluster; standard errors, "
+                    "t-statistics, p-values and confidence intervals are NaN for "
+                    "every estimate these cells enter: the overall ATT, ATT(d), "
+                    "ACRT(d) and the overall ACRT when a post-treatment cell is "
+                    "affected, and the event-study bins containing them"
+                )
+            if t_levels:
+                where = "; ".join(f"cohort {g_c}: dose {d}" for g_c, d in t_levels.items())
+                t_parts.append(
+                    "every positive-weight treated unit at a discrete dose level "
+                    f"lies in one PSU or replicate cluster ({where}); inference is NaN "
+                    "for ATT(d) and ACRT(d) at the doses that depend on that level, "
+                    "and for the overall ACRT when it does (a dose level alone does "
+                    "not withhold the overall ATT or the event-study bins)"
+                )
+            if t_parts:
+                warnings.warn(
+                    f"{type(self).__name__}: the treated-side variance is not "
+                    f"identified: {'; and '.join(t_parts)}. A shock shared by that "
+                    "PSU never reaches the variance, because the treated scores are "
+                    "centered within those units. Point estimates are kept.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+
             # Treated units the dose-response regression fits exactly (a cohort's
             # units, doses and weights are the same in all its cells).
             exact_doses: Dict[Any, List[float]] = {}
@@ -1704,8 +1820,19 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
 
         n_t = len(delta_y_treated)
         n_c = len(delta_y_control)
-        Xt = np.column_stack([np.ones(n_t), X_treated_raw])
-        Xc = np.column_stack([np.ones(n_c), X_control_raw])
+        # Center covariates at the control mean (as CallawaySantAnna does for
+        # the reg projection). With a full-rank control design the intercept
+        # absorbs the shift, so estimates and influence functions are
+        # unchanged (rank-deficient control designs: issue #1004), but a
+        # covariate whose mean is large relative to its spread no longer
+        # makes the control Gram matrix (inverted by _rank_guarded_inv) or
+        # the propensity design near-collinear with the intercept. Everything
+        # below, the dr propensity model included, uses these covariates.
+        xbar_c = X_control_raw.mean(axis=0)
+        X_treated_c = X_treated_raw - xbar_c
+        X_control_c = X_control_raw - xbar_c
+        Xt = np.column_stack([np.ones(n_t), X_treated_c])
+        Xc = np.column_stack([np.ones(n_c), X_control_c])
 
         # Outcome regression on controls (OLS) — shared by reg and dr.
         gamma, _, _ = solve_ols(
@@ -1740,10 +1867,10 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         dr_inf = None
         if self.estimation_method == "dr":
             D = np.concatenate([np.ones(n_t), np.zeros(n_c)])
-            X_raw_all = np.vstack([X_treated_raw, X_control_raw])
+            X_all_c = np.vstack([X_treated_c, X_control_c])
             try:
                 _, ps = solve_logit(
-                    X_raw_all,
+                    X_all_c,
                     D,
                     rank_deficient_action=self.rank_deficient_action,
                     epv_threshold=self.epv_threshold,
@@ -1912,27 +2039,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             design = precomp.get("control_design")
             flag = len(ctrl) <= 1
             if design is not None:
-                if design["psu"] is not None and len(np.unique(design["psu"][ctrl])) == 1:
-                    flag = True
-                rep = design.get("rep_weights")
-                active = design.get("rep_active")
-                if rep is not None and active is not None and active.any() and len(ctrl) > 0:
-                    # The replicate ratios the variance code applies
-                    # (w_r / w for combined weights), on the contributing
-                    # columns and this cell's positive-weight controls only,
-                    # gathered in bounded column blocks with an early exit.
-                    cols = np.flatnonzero(active)
-                    w_ctrl = design["rep_full_weights"][ctrl][:, np.newaxis]
-                    same = True
-                    for start in range(0, len(cols), _REP_CHECK_BLOCK):
-                        r = rep[np.ix_(ctrl, cols[start : start + _REP_CHECK_BLOCK])]
-                        if design["rep_combined"]:
-                            r = r / w_ctrl
-                        if not np.allclose(r, r[0], rtol=1e-9, atol=1e-12):
-                            same = False
-                            break
-                    if same:
-                        flag = True
+                flag = flag or _shares_one_sampling_unit(design, ctrl)
+                # The known-zero exemption also clears a single control.
                 if len(ctrl) > 0 and bool(np.all(design["known_zero"][ctrl])):
                     flag = False
         if not flag:
@@ -1952,6 +2060,104 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             "acrt_d": acrt_d_exp,
             "acrt_glob": acrt_glob_exp,
         }
+
+    def _treated_variance_rule(
+        self,
+        precomp: Dict[str, Any],
+        treated_indices: np.ndarray,
+        w_treated: Optional[np.ndarray],
+        is_reference_cell: bool,
+        Psi: np.ndarray,
+        Psi_eval: np.ndarray,
+        dPsi_eval: np.ndarray,
+        dPsi_treated: np.ndarray,
+        dpsi_bar: np.ndarray,
+    ) -> Tuple[bool, Optional[Dict[str, Any]], List[int]]:
+        """Flag a cell whose treated-side variance is not identified.
+
+        Under a survey design the treated scores are centered within the
+        cell's treated units (``att_glob``: ``delta_tilde_y - att``; the dose
+        regression: ``Psi_i r_i``, which sums to zero over the treated by the
+        normal equations, and on the saturated path within each dose level).
+        When every positive-weight treated unit of the cell - or, for a
+        discrete treatment, of one dose level - lies in one PSU or carries the
+        same replicate ratios, that sampling unit's score total is zero, so a
+        shock it shares never reaches the variance. Two or more such units are
+        needed: a single unit is Note #14's case (warned, SE kept). Units in
+        known-zero-variance strata (certainty / census) are exempt, and so is
+        the universal-base reference cell (Delta Y is identically 0). Without a
+        survey design every unit is its own PSU and nothing is flagged.
+
+        Returns ``(cohort_flag, exposure, levels)``; ``levels`` lists the
+        flagged levels that expose some target. The cohort rule exposes
+        every target. The level rule exposes only the targets that load on the
+        flagged levels' coefficients: ``ATT(d)`` and ``ACRT(d)`` rows with a
+        nonzero entry in those columns (fixed operator rows), and the overall
+        ACRT when ``dpsi_bar`` loads on them beyond a rounding residue (it is a
+        weighted average of the treated derivative rows and can cancel
+        exactly). The overall ATT and the event-study bins keep their SEs under
+        the level rule: their score is centered over the whole cell, so the
+        variance is identified, though understated when one PSU holds most of
+        the treated weight (issue #1015). See REGISTRY ContinuousDiD Note #15.
+        """
+        design = precomp.get("control_design")
+        if is_reference_cell or design is None or w_treated is None:
+            return False, None, []
+        pos = w_treated > 0
+        treated = treated_indices[pos]
+        known_zero = design["known_zero"]
+        n_grid = Psi_eval.shape[0]
+        if (
+            len(treated) >= 2
+            and not bool(np.all(known_zero[treated]))
+            and _shares_one_sampling_unit(design, treated)
+        ):
+            return (
+                True,
+                {
+                    "att": True,
+                    "att_d": np.ones(n_grid, dtype=bool),
+                    "acrt_d": np.ones(n_grid, dtype=bool),
+                    "acrt_glob": True,
+                },
+                [],
+            )
+        if self.treatment_type != "discrete":
+            return False, None, []
+        levels: List[int] = []
+        for j in range(Psi.shape[1]):
+            at_j = (Psi[:, j] == 1) & pos
+            units = treated_indices[at_j]
+            if (
+                len(units) >= 2
+                and not bool(np.all(known_zero[units]))
+                and _shares_one_sampling_unit(design, units)
+            ):
+                levels.append(j)
+        if not levels:
+            return False, None, []
+        abs_mean = np.average(np.abs(dPsi_treated), axis=0, weights=w_treated)
+        # Keep only levels that some returned target loads on, so the warning
+        # names the levels that withhold something.
+        levels = [
+            j
+            for j in levels
+            if np.any(Psi_eval[:, j] != 0)
+            or np.any(dPsi_eval[:, j] != 0)
+            or abs(dpsi_bar[j]) > 1e-10 * abs_mean[j]
+        ]
+        if not levels:
+            return False, None, []
+        return (
+            False,
+            {
+                "att": False,
+                "att_d": np.any(Psi_eval[:, levels] != 0, axis=1),
+                "acrt_d": np.any(dPsi_eval[:, levels] != 0, axis=1),
+                "acrt_glob": bool(np.any(np.abs(dpsi_bar[levels]) > 1e-10 * abs_mean[levels])),
+            },
+            levels,
+        )
 
     def _compute_dose_response_gt(
         self,
@@ -2280,7 +2486,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 "ContinuousDiD ACRT variance: the B-spline design Gram is "
                 f"rank-deficient ({n_dropped} redundant direction(s) dropped); "
                 "rank-reducing to a finite SE on the identified subspace "
-                "unless the cell's control-side variance is also unidentified. "
+                "unless the cell's control-side or treated-side variance is also "
+                "unidentified. "
                 "Analytical SEs reflect the reduced rank (NaN if rank 0).",
                 UserWarning,
                 stacklevel=2,
@@ -2350,9 +2557,28 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             dPsi_eval,
         )
 
+        treated_variance_unidentified, treated_exposure, flagged_levels = (
+            self._treated_variance_rule(
+                precomp,
+                treated_indices,
+                w_treated,
+                t == base_t,
+                Psi,
+                Psi_eval,
+                dPsi_eval,
+                dPsi_treated,
+                dpsi_bar,
+            )
+        )
+
         bootstrap_info = {
             "control_variance_unidentified": control_variance_unidentified,
             "exposure": exposure,
+            "treated_variance_unidentified": treated_variance_unidentified,
+            "treated_exposure": treated_exposure,
+            "treated_levels": (
+                [float(levels[j]) for j in flagged_levels] if levels is not None else []
+            ),
             "exact_fit_doses": exact_fit_doses,
             "single_treated_unit": n_eff == 1,
             "bread": bread,

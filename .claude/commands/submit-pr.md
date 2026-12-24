@@ -363,6 +363,9 @@ Fill in the template:
 ## Summary
 - <bullet point for each commit>
 
+## Linked issue
+- <`Fixes #N` if it fully resolves an issue, `Part of #N` if partly, or "N/A">
+
 ## Methodology references (required if estimator / math changes)
 - Method name(s): <from code analysis or "N/A - no methodology changes">
 - Paper / source link(s): <from docstrings or "N/A">
@@ -379,7 +382,7 @@ Fill in the template:
 - changelog.d/ fragment added (or N/A - no user-visible change): <Yes / N/A>
 ```
 
-The Changelog line mirrors `.github/pull_request_template.md` (this embedded
+The Linked issue and Changelog lines mirror `.github/pull_request_template.md` (this embedded
 copy is what `gh pr create` actually submits - GitHub never applies the
 template file on CLI-created PRs; keep the two in sync). While filling it in,
 check the branch diff: if it touches `diff_diff/` and contains no

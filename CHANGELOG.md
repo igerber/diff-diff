@@ -9,6 +9,249 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 <!-- entries live in changelog.d/*.md; compiled at release by .claude/scripts/changelog_compile.py -->
 
+## [4.2.1] - 2026-12-23
+
+### Behavioral Changes
+- **`diagnose_design` size check: a limit of `1.5 * alpha`**: the rejection-rate
+  limit of a no-effect run is now `max(1.5 * alpha, alpha + 1.96 *
+  sqrt(alpha * (1 - alpha) / R))`, computed for each check from its own count
+  `R` of independent replicates (overlapping placebo dates count as fewer).
+  The other conditions for a pass are unchanged. The second term alone shrank
+  toward `alpha`
+  as `R` grew, so a candidate whose true size was a little above `alpha` failed
+  more often the more replicates were run (at 500 replicates a true size of
+  6.4% failed 32% of the time; it now fails 16% of the time, and 2% at 2,000).
+  The floor binds from 292 independent scored replicates at `alpha = 0.05` (7.5%); below
+  that the limit is unchanged. The same formula applies to both checks of
+  declared treated units and to each planned row of `HonestDiD.power_by_M`.
+  The summaries print each no-effect rate over independent draws with its 95%
+  range, and a diagnosis stores the limits its verdicts used (one pickled by an
+  earlier version shows its verdicts without limits). A lock records its
+  verdict as before and prints the rate with its range.
+- **Declared treated units refuse `alpha` of 1/3 or more**: the placebo-date
+  bound is never below `1.5 * alpha`, so from 1/3 it would fail every rate.
+  `diagnose_design(treated_units=...)` refused `alpha >= 0.5` before; it now
+  also refuses `[1/3, 0.5)`. `HonestDiD.power_by_M` on a placebo event study of
+  declared units refused no `alpha` and withheld every row with a warning; it
+  now raises for `alpha >= 1/3`. `lock(data=...)` refuses to rerun a
+  declared-units diagnosis of an earlier version made at such an `alpha`,
+  instead of asking for more periods.
+- **Design stage reads time and cohort labels through the shared input
+  check**: `diagnose_design`, `lock(data=...)`, `DesignLock.fit` and
+  `DesignLock.reconcile` (cohort path) now apply the input contract's label
+  clauses the estimators apply (IC-10 to IC-13, IC-15, IC-19), with the shared
+  messages. An `object` column of whole-number cohorts, which
+  `CallawaySantAnna` fits, is accepted (it raised or deviated). A fractional
+  cohort or an infinite period, which the locked estimator refuses, is now
+  refused by `DesignLock.fit` under its own name and reported as a deviation by
+  `reconcile` (it matched). `diagnose_design` refuses a fractional calendar,
+  one spanning `2**53` or more, and a fractional or `bool` `first_treat`, and
+  raises `TypeError` (not `ValueError`) for a non-numeric calendar. A
+  run-end-encoded integer calendar, and a `float16` one of whole numbers, is
+  diagnosed, locked, fitted and reconciled on every lock path, the
+  treatment/post path of `DifferenceInDifferences` and `TwoWayFixedEffects`
+  included. A column name (a column role, or a column name the lock recorded
+  for its fingerprint, covariates included) that pandas and the lock's fingerprint resolve
+  to different columns (a `str` enum label beside a label that prints as the
+  name) is refused by `diagnose_design`, `lock(data=...)` and `DesignLock.fit`, and deviates in `reconcile`; both
+  reported `match` before, although the fit and the check read different
+  columns.
+- **`CallawaySantAnna(panel=False)` with a user's own
+  `SurveyDesign.subpopulation()` design**: on a zero-weight row, the outcome
+  and numeric covariate values (missing values included) are read as 0, since
+  the row carries no weight in any estimate. A missing value there no longer leaves a cell unestimated or
+  forces the unconditional fallback, and an extreme value no longer reaches the
+  propensity fit's rank check (where it could drop a covariate). The
+  propensity-trimming and near-separation warnings count only positive-weight
+  rows.
+- **Fit-level counts under a survey design**: `n_treated_units` and
+  `n_control_units` leave out units (rows) with no observed outcome, as
+  without a survey design, including inside a user's subpopulation.
+
+### Added
+- **`python -m diff_diff ledger on | off | status | show`: the project ledger from a
+  terminal.** `on` and `off` change the project's setting as `FitLedger.project_on()`
+  and `FitLedger.project_off()` do, `status` says which project is in use, how it was
+  found and whether it records, and `show` prints the summary and one line per fit
+  from every process. Each takes the project folder as an optional last argument.
+  The command itself records nothing and leaves `DIFF_DIFF_LEDGER` alone; it says on
+  stderr when that variable in the shell sends new processes elsewhere. Exit code 1
+  when there is no project ledger or `show` finds that the records do not verify.
+  When the reader of stdout goes away (`ledger show | head`), each command still does
+  its work and keeps its exit code.
+  `on` and `status` say what the project's ignore file tells git, and that files
+  already in git's index, committed or staged, stay there (`git ls-files --
+  ":(icase).diff-diff"` lists them, whatever the letter case).
+
+### Fixed
+- **`ContinuousDiD` covariate-adjusted results no longer change when a
+  covariate is shifted by a constant**: with `covariates` and
+  `estimation_method="reg"` or `"dr"`, a covariate whose mean was about `1e5`
+  times its standard deviation or more changed the standard errors without a
+  warning, and under `dr` it also raised false convergence and separation
+  warnings from the propensity model. At about `1e8` the point estimates moved
+  as well. Covariates are now centered at the control mean before fitting.
+  Other fits keep their point estimates, and their standard errors move only
+  by rounding, except in cells whose control design is rank-deficient and
+  whose treated covariates fall outside what the controls span (covariates
+  collinear among controls only, or a covariate constant among controls that
+  takes other values among treated units): those cells do not identify the
+  counterfactual, the rank rule may now drop a different column, and the
+  results can differ.
+- **`ContinuousDiD` survey standard errors when treated units share one PSU**: under a
+  `survey_design`, a treated cohort whose positive-weight units (two or more) all lie in one PSU
+  (or carry the same replicate-weight ratios) left that PSU's shocks out of the variance, so the analytical and
+  bootstrap SEs were finite and understated, with no warning (one cohort of 20 in one PSU:
+  overall-ATT mean SE 0.57 against a sampling SD of 1.54). Those SEs are now NaN, along with the
+  t-statistic, p-value and confidence interval, for every estimate the cohort's cells enter,
+  including the event-study bins; point estimates are kept and the fit warns once. On a discrete
+  dose the same applies to the units at one dose level, and only the `ATT(d)` and `ACRT(d)` that
+  depend on that level (and the overall ACRT when it does) lose their inference. Treated units in
+  certainty or full-census strata are exempt. The replicate-weight test for "one cluster", shared
+  with the control-side rule, now tests for exact sharing (ratios within 64 ulps of each other), so it depends neither on
+  unit order nor on the variance scale. See REGISTRY ContinuousDiD Note #15. The spline
+  analog, where one PSU supplies all the doses in a region of the curve, is tracked in #1011.
+  Fixes #981.
+- **`CallawaySantAnna` and `DMLDiD` with a survey design: units with no
+  observed outcome now leave the estimation domain instead of distorting the
+  fit**: those units (rows, with `panel=False`) stay in the design with zero
+  weight, so their strata and PSUs still count in the variance, while
+  estimates, cohort masses and counts follow the observed units. Before, they
+  still counted in the cohort masses and unit counts, and
+  `CallawaySantAnna(panel=False)` left every cell that held a missing outcome
+  unestimated. The fit warned that its aggregated results may be wrong. On a
+  panel with weights, strata and PSUs and every outcome of one treated unit
+  missing, the ATT moves from 121.62 to 122.39 (`CallawaySantAnna`) and from
+  -2.34 to -5.50 (`DMLDiD`), and `CallawaySantAnna(panel=False)` from 171.99
+  to 122.39. Each ATT now equals the ATT of the fit with that unit's rows
+  absent; the standard errors can differ slightly, since the variance keeps
+  the unit's strata and PSUs. An invalid
+  design value on such a unit is still refused.
+- **`CallawaySantAnna(panel=False, estimation_method="reg")` with covariates
+  understated the standard error** (#1021): the comparison regressions'
+  estimation effect was divided by the cell's row count twice. With that
+  division removed, the SE matches `DRDID::reg_did_rc`'s influence function on
+  well-conditioned comparison regressions; with two nearly collinear
+  covariates it can still differ (#1006). The gap was largest where
+  the comparison regressions carry the variance: on a 10-PSU example where they
+  carry all of it, the SE moves from 0.0017 to 0.67 (the value `dr` and `ipw`
+  report). The same fix applies to `allow_unbalanced_panel=True` on an
+  unbalanced panel with covariates. Point estimates are unchanged.
+- **`CallawaySantAnna(panel=False)` with a nullable covariate**: a `Float64` or
+  `Int64` covariate column, or an `object` column holding only real numbers and
+  missing values, no longer raises `TypeError` on the repeated-cross-section
+  route; it gives the same fit as a `float64` column.
+- **Project ledger notices on stderr** (`diff-diff: recording fits in ...`) print
+  control characters in a folder name as spaces, so a folder name can no longer
+  move or hide text on the terminal.
+
+- The `TROP` Rao-Wu survey bootstrap (both methods) no longer raises `KeyError` when a survey field names the unit column, such as `SurveyDesign(psu="unit")` with `unit="unit"`; it gives the fit of a separate column with the same labels.
+
+- A unit or time column stored as `float16` or in the non-native byte order (and the static `TwoWayFixedEffects` / `DifferenceInDifferences` `post` column in the non-native byte order) now give the same results as the plain column. Before, most estimators raised a pandas error on these storages. This covers the column passed as `unit=` (or `group=`) and `time=`/`post=` in every estimator, repeated cross-sections and `SyntheticControl(donor_pool=...)` included, plus `EfficientDiD.hausman_pretest`, panel `ChangesInChanges`, the `fixed_effects=`/`absorb=` columns of `DifferenceInDifferences`, and the `group=`/`partition=`/`post=` columns of the 2x2x2 `TripleDifference`. A column named only by `cluster=` or by a `SurveyDesign` field, and a Sparse column, are not covered. The shared input check reads these columns into native storage (`float16` as `float64`), with the values unchanged; results therefore report a `float16` time column's periods as `float64` (for example `DurationDiD`'s `periods`).
+- `StackedDiD(cluster="unit_subexp")` builds its clusters from the unit values rather than their text, so a unit whose ID is `0.0` in some rows and `-0.0` in others is one cluster, as it is one unit everywhere else in the fit.
+- **Design lock with a run-end-encoded covariate**: `DesignLock.fit` on a lock of
+  declared treated units raised an Arrow error when the analysis frame held a
+  run-end-encoded column other than the outcome (a covariate, say), and
+  `DesignLock.reconcile` reported `data_sha256` as deviating on unchanged data
+  (and `n_units`, `is_balanced` or the timing items when the unit, treatment or
+  post column was the encoded one).
+  `diagnose_design`, `lock(data=...)` and `fit` now decode every
+  run-end-encoded column that pyarrow can decode before taking rows, without
+  converting a value: a column of floats becomes the NumPy column of the same
+  type (a missing value becoming NaN), and a column of integers or booleans
+  with no missing value the NumPy column of the same type; any other column
+  (text, or integers or booleans with a missing value) keeps its plain Arrow
+  type. A fit on the encoded frame is then the fit on the frame with each
+  column stored as decoded: one that fails there, such as `CallawaySantAnna`
+  with a `bool` covariate next to a `float64` one or with an Arrow-backed
+  covariate among several (#1043), fails the same way.
+  `reconcile` decodes the columns it reads (the locked outcome, the analysis's
+  unit, calendar, cohort, treatment and post columns, the lock's calendar, and
+  the fingerprinted columns). A column pyarrow cannot decode (a nested
+  encoding, or a value type without a decoding kernel) is left as it is.
+
+- The Rao-Wu survey bootstrap with `SurveyDesign(fpc=...)` (`SunAbraham`, `TROP`, and the Rao-Wu part of `SyntheticDiD`'s bootstrap) gave standard errors that were too large, and grew with the sampling fraction instead of shrinking (a weighted mean at half the population sampled: 0.267 against 0.138). The rescaled weights now carry the `(1 - f_h)` factor of the design variance. Fits without `fpc` are unchanged. `SyntheticDiD`'s unit-pairs draw ignores `fpc` as before, but its seeded results with `fpc` still change, since both draws share one random stream. `TROP` still gives each treatment-arm pseudo-stratum the full stratum population (#1028). With an FPC, a PSU with positive base weight in a partially sampled stratum of two or more PSUs now keeps a positive weight in every draw, so `SunAbraham` FPC fits run the leave-one-out check that `cluster=` fits already use over the resampled PSUs: an estimate that cannot be computed without one of them (one treated PSU, say) gets NaN inference and a warning. The Registry describes how singleton strata are handled. With `weight_type="fweight"` and an `fpc`, `SunAbraham` no longer runs the survey bootstrap: it warns once and returns NaN bootstrap inference (before, nearly every draw was refused for fractional weights, with the same NaN result), because the draws would count the stored units rather than the units the frequency weights stand for.
+- `SunAbraham` replicate-weight fits no longer overwrite a column of the data named `_rep_wt` (a cohort column of that name gave NaN inference).
+
+- A unit column stored as a pandas Sparse column is now refused with a `TypeError` that explains why and what to do, in every estimator that uses the unit column (`DifferenceInDifferences` only with `vcov_type="conley"`). `event_study()` converts a Sparse unit column itself before it calls the estimator, as before; that conversion, also applied to a Sparse time or `first_treat` column, is exact only when the column's dtype holds every stored value and the fill value exactly (in a `float16` column a fill value of `2049` becomes `2048`), so rebuild such a column from the original values. Before, `LPDiD` could silently give a never-treated unit whose ID equals the column's fill value a treatment date (ATT 1.921 instead of 1.912 on one panel), because a lookup in a Sparse column returns the fill value instead of a missing value. Other Sparse columns, such as a time column, are read as before.
+
+### Documentation
+- REGISTRY `DesignDiagnosis` and `HonestDiD` notes state the new limit, the
+  95% range, the `alpha` refusal and the shared label check; the evidence
+  that the limit changes was rerun (`benchmarks/data/design_lock_rerun.json`
+  scenario S5, `placebo_dates_size_check.json`,
+  `sensitivity_planning_check.json`).
+- **Tutorial 36, Project Ledger**: one analysis split over three scripts with the
+  project ledger on, read back as one ledger, with what `verify()` shows after a
+  record is edited and what the ledger cannot show.
+- **The practitioner guide for AI agents** (`get_llm_guide("practitioner")`) says how
+  to tell that a process records to the project ledger, that turning it on is the
+  user's decision, to set `DIFF_DIFF_LEDGER_LABEL` for each agent, and, in Step 8, to
+  report every specification of the analysis that the ledger lists. It and
+  `llms.txt` tell agents to open `with FitLedger()` around the analysis unless they
+  know their process records: a project that is on does not record a process started
+  with `DIFF_DIFF_LEDGER=off`, or one that imported diff-diff while recording was off, until
+  it restarts or turns recording on itself.
+- **Methodology Registry corrections**: the `SpilloverDiD` notes cite Gardner (2022)
+  section 3.3 for the two-stage GMM variance (also in docstrings and `llms-full.txt`),
+  no longer claim that the first-stage correction raises SEs by a few percent (it can
+  raise or lower them), and
+  state the centering rule of the serial Conley x survey term instead of a wrong
+  size for the uncentered version. The `HeterogeneousAdoptionDiD` covariates note
+  no longer suggests pre-residualizing the outcome, and the `SyntheticDiD` placebo
+  note says that `fpc` is dropped from a copy of the survey design rather than kept
+  in the results.
+- **Brand Awareness Surveys tutorial rebuilt** (`17_brand_awareness_survey`):
+  a new simulated survey with fresh respondents every wave, campaign markets
+  drawn within each region, and awareness, consideration and purchase intent
+  that each have their own effect. Every estimate is compared with a stated
+  true effect, a cell repeats the survey 200 times to show how often each
+  fit's interval covers it, and the staggered extension uses the standard
+  event-study plot and HonestDiD with the matching target. New drift test.
+- **Geo-Experiments tutorial repaired** (`18_geo_experiments`): states the
+  estimand and assumptions, shows basic DiD missing the true effect on the
+  same panel, corrects the description of the time weights, plots the
+  synthetic control with the baseline the estimator uses, uses 999 placebo
+  draws and explains the p-value floor, and replaces the bootstrap cross-check
+  (whose weight solver does not converge on this panel) with the jackknife.
+  New drift test.
+- **Composition Drift & Calibration tutorial repaired**
+  (`26_composition_drift_calibration`): the standard event-study plot, an
+  estimand-and-assumptions section, corrected wording on what pre-treatment
+  coefficients can show and on how closely raking matches the margins, a
+  quick-reference snippet that runs (now checked by its drift test), and the
+  standard closing sections.
+
+### Internal
+- **Faster PR test runs**: a labeled PR now runs the oldest and newest Python on each OS
+  (Linux x64 3.9 and 3.15, Linux ARM, Windows and macOS 3.11 and 3.15). Its regular jobs
+  skip the slow-marked tests in their main test step, and two extra jobs (Linux x64 3.15
+  and macOS 3.15) run only those; `tests/test_rust_backend.py` still runs in full in every
+  regular job. A PR that changes `rust/`, `pyproject.toml` or the test workflow gets the full
+  matrix once its test run starts, as do the nightly and runs by hand;
+  `gh workflow run rust-test.yml -f lane=pr` runs the PR set by hand. GitHub's path filter
+  sees only the first 3,000 changed files, so a larger PR whose first 3,000 match none of
+  the workflow's paths starts no test run (#1027).
+  - The pure Python fallback runs in two halves side by side (`DIFF_DIFF_TEST_SHARD=k/n`
+    in `tests/conftest.py`). The nightly checks that neither half takes more than 60% of
+    the time (`tools/ci_fallback_balance.py`).
+  - The Rust jobs no longer run `tests/test_rust_backend.py` a second time in their main
+    test step.
+
+- One Linux CI job (Python 3.15) installs pyarrow, so the Arrow dtype tests of the input contract run in CI.
+- The PyMC-Marketing interop job drops its `arviz-stats<1.4` pin and requires `pymc-marketing>=1.6.1`, which no longer imports the function `arviz-stats` 1.4.0 removed.
+- **Contributing**: `CONTRIBUTING.md` now opens with a guide for outside contributors (setup, how to
+  claim an issue, what review looks like). Commenting `/claim` on a backlog issue assigns it to you, and
+  `/unclaim` releases it.
+- **Maintainer tooling**: a `/contrib-pr` command for pull requests from forks, and
+  `backlog.py list --available` / `backlog.py claims`, which keep automated sessions off work that a
+  contributor has taken.
+- **Local AI review, api backend**: the prompt now carries the input contract
+  (`docs/input-contract.md`) and the registry's "Numerical conventions" section, which the
+  review criteria cite; the codex backend already read both from the checkout. A contract
+  file outside the checkout, reached through a symbolic link, with a sensitive-looking name,
+  empty, or not readable as UTF-8 text is withheld, and the prompt says it is unavailable.
+
 ## [4.2.0] - 2026-12-22
 
 ### Behavioral Changes
@@ -9306,6 +9549,7 @@ for the full feature history leading to this release.
 [2.1.2]: https://github.com/igerber/diff-diff/compare/v2.1.1...v2.1.2
 [2.1.1]: https://github.com/igerber/diff-diff/compare/v2.1.0...v2.1.1
 [2.1.0]: https://github.com/igerber/diff-diff/compare/v2.0.3...v2.1.0
+[4.2.1]: https://github.com/igerber/diff-diff/compare/v4.2.0...v4.2.1
 [4.2.0]: https://github.com/igerber/diff-diff/compare/v4.1.0...v4.2.0
 [4.1.0]: https://github.com/igerber/diff-diff/compare/v4.0.0...v4.1.0
 [4.0.0]: https://github.com/igerber/diff-diff/compare/v3.13.0...v4.0.0
