@@ -358,26 +358,27 @@ Positioning and practitioner-foundation items that landed in the wave through v3
 - Survey-aware power analysis (`SurveyPowerConfig`).
 - Full dCDH estimator (reversible treatment) with survey support.
 - Runtime LLM guides (`get_llm_guide(...)`) bundled in the wheel.
+- `BusinessReport` and `DiagnosticReport` (experimental) -- plain-English summaries and a unified diagnostic runner.
+- `LPDiD` -- Local Projections DiD.
 
 ### Shipping Next
 
 The queued work, ordered by expected leverage:
 
-1. `BusinessReport` class -- plain-English summaries from any results object. Core uses only numpy / pandas / scipy; rich export (PowerPoint, HTML) via an optional `[reporting]` extra.
-2. `DiagnosticReport` with context-aware `practitioner_next_steps()` -- unified diagnostic runner that substitutes actual column names from fitted results.
-3. dCDH comprehensive tutorial (reversible treatment walkthrough; Favara-Imbs headline replication).
-4. BRFSS repeated-cross-section tutorial -- state-policy DiD with design-based SEs and HonestDiD sensitivity.
-5. Marketing Campaign Lift tutorial (CallawaySantAnna, staggered geo rollout).
-6. Pricing / Promotion Impact tutorial (ContinuousDiD dose-response).
-7. Two-phase sampling + multi-stage cluster R-cross-validation.
+1. Context-aware `practitioner_next_steps()` -- substitutes actual column names from fitted results.
+2. dCDH comprehensive tutorial (reversible treatment walkthrough; Favara-Imbs headline replication).
+3. BRFSS repeated-cross-section tutorial -- state-policy DiD with design-based SEs and HonestDiD sensitivity.
+4. Marketing Campaign Lift tutorial (CallawaySantAnna, staggered geo rollout).
+5. Pricing / Promotion Impact tutorial (ContinuousDiD dose-response).
+6. Two-phase sampling + multi-stage cluster R-cross-validation.
 
-**Why this order**: practitioner-ready output (items 1-2) unblocks every subsequent tutorial -- each tutorial can close with a stakeholder-ready report. Items 3-6 validate the new reporting surface across the personas identified in §3.
+**Why this order**: practitioner-ready output (item 1) comes first because every tutorial can then close with guidance a reader can run. Items 2-5 exercise the shipped reporting surface across the personas identified in §3.
 
 ### Under Consideration
 
 Candidates surfaced by 2025-26 methodology research and practitioner-ecosystem scanning. Each has a commit criterion in `ROADMAP.md`:
 
-- **New estimators** that cover use cases existing diff-diff estimators do not: DiD with no untreated group (inverse of SDiD's few-treated setup), distributional DiD for staggered timing, Local Projections DiD.
+- **New estimators** that cover use cases existing diff-diff estimators do not: DiD with no untreated group (inverse of SDiD's few-treated setup), distributional DiD for staggered timing.
 - **Inference options** for sparse-treatment designs (few treated units).
 - **Sensitivity extensions** complementing HonestDiD (confounder-based bounds).
 - **Identification audits** on triple-difference estimators.
@@ -390,8 +391,8 @@ Long-running program: position `DiagnosticReport` and `BusinessReport` as the ou
 ### Deferred
 
 - Product Launch Regional Rollout and Loyalty Program tutorials -- defer until practitioner demand signals warrant them.
-- Business data generator wrappers (`generate_campaign_data`, etc.) -- rethink after `BusinessReport` ships; the wrappers may be moot if the reporting surface makes generic DGP naming sufficient.
-- Integration guides (Databricks, Jupyter dashboards) and explicit export templates (PowerPoint, Confluence) -- defer until `BusinessReport` defines the common output shape.
+- Business data generator wrappers (`generate_campaign_data`, etc.) -- rethink now that `BusinessReport` has shipped; the wrappers may be moot if the reporting surface makes generic DGP naming sufficient.
+- Integration guides (Databricks, Jupyter dashboards) and explicit export templates (PowerPoint, Confluence) -- defer until a user asks for a format.
 
 ---
 
@@ -413,7 +414,7 @@ Long-running program: position `DiagnosticReport` and `BusinessReport` as the ou
 - GitHub issues or discussions mentioning business use cases (campaigns, surveys, geo-experiments)
 - Search console impressions for business-oriented queries ("python campaign lift", "python geo experiment", "python survey did")
 
-**Lagging indicators (measurable after BusinessReport / DiagnosticReport ship):**
+**Lagging indicators (measurable now that BusinessReport / DiagnosticReport have shipped):**
 - PyPI download trajectory (month-over-month growth rate, not absolute)
 - GitHub stars from non-academic profiles
 - External blog posts or talks using diff-diff for business analysis
@@ -426,6 +427,6 @@ Long-running program: position `DiagnosticReport` and `BusinessReport` as the ou
 
 We have the best DiD engine in Python. What we don't have is the business packaging. The methodology is sound, the survey support is unique, the diagnostic suite is unmatched. But a marketing data scientist looking at our docs sees academic econometrics, not their problem.
 
-The fix is mostly about **framing, examples, and a thin convenience layer** -- not rebuilding the core. The practitioner-foundation content (docs, positioning, lead tutorials) is now shipped. The convenience layer (`BusinessReport`, `DiagnosticReport`) is the next code-level step; platform integrations follow. The competitive window is open because no one else is targeting this intersection: comprehensive DiD + business data science + Python.
+The fix is mostly about **framing, examples, and a thin convenience layer** -- not rebuilding the core. The practitioner-foundation content (docs, positioning, lead tutorials) is now shipped, and so is the first version of the convenience layer (`BusinessReport`, `DiagnosticReport`); platform integrations follow. The competitive window is open because no one else is targeting this intersection: comprehensive DiD + business data science + Python.
 
 The survey use case is the sharpest wedge. No other tool in any language combines complex survey design with modern heterogeneity-robust DiD estimators. Lead with that, then broaden.

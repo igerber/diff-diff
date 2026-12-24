@@ -63,6 +63,7 @@ Quick Links
 - :doc:`troubleshooting` - Common issues and solutions
 - :doc:`r_comparison` - Coming from R?
 - :doc:`api/index` - Full API reference
+- `GitHub Discussions <https://github.com/igerber/diff-diff/discussions>`_ - Questions, ideas, and what others use diff-diff for
 
 Explore the Documentation
 -------------------------
@@ -88,7 +89,7 @@ Explore the Documentation
       :link: tutorials/index
       :link-type: doc
 
-      31 hands-on notebooks, from basic 2x2 DiD to survey-weighted and
+      More than 35 hands-on notebooks, from basic 2x2 DiD to survey-weighted and
       spillover-aware designs.
 
    .. grid-item-card:: User Guide

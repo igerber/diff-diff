@@ -2,6 +2,8 @@
 
 Forward-looking plan for diff-diff, organized as queued work, candidates under consideration, and longer-term directions. For what exists today, see the [README](README.md) estimator catalog and the [API reference on Read the Docs](https://diff-diff.readthedocs.io); for shipped history and release notes, see [CHANGELOG.md](CHANGELOG.md).
 
+Several items below wait for someone to say they need them. If that is you, tell us in [Discussions](https://github.com/igerber/diff-diff/discussions/categories/ideas): what you are estimating and what is missing is enough.
+
 ---
 
 ## Shipping Next
@@ -14,14 +16,14 @@ Queued work, ordered by expected leverage. Each item is its own PR. Ordering is 
 
 ### Practitioner tutorials
 
-- **dCDH comprehensive tutorial.** One notebook covering reversible treatment, dynamic event study, covariates, trends, HonestDiD on placebos, and survey. Favara-Imbs (2015) banking-deregulation replication as the headline application.
-- **BRFSS repeated-cross-section tutorial.** State-policy DiD replication using `CallawaySantAnna(panel=False)` with design-based SEs and HonestDiD sensitivity. Targets the highest-demand survey-DiD audience segment.
+- **dCDH comprehensive tutorial.** Goes beyond the existing marketing-pulse tutorial: one notebook covering reversible treatment, dynamic event study, covariates, trends, HonestDiD on placebos, and survey. Favara-Imbs (2015) banking-deregulation replication as the headline application.
+- **BRFSS repeated-cross-section tutorial.** State-policy DiD replication on real BRFSS data (the composition-drift tutorial uses simulated data of that shape) using `CallawaySantAnna(panel=False)` with design-based SEs and HonestDiD sensitivity. Targets the highest-demand survey-DiD audience segment.
 - **Marketing Campaign Lift tutorial** (CallawaySantAnna, staggered geo rollout).
 - **Pricing / Promotion Impact tutorial** (ContinuousDiD dose-response).
 
 ### Survey breadth and validation
 
-- **Two-phase sampling + multi-stage cluster R-validation tests.** Extend existing survey cross-validation to NHANES two-phase design and MICS/DHS/NCVS multi-stage cluster. Closes a practitioner-design gap and firms up the design-based variance claim.
+- **Two-phase sampling + multi-stage cluster R-validation tests.** Existing R cross-validation covers stratified designs with PSUs, including real NHANES data, and replicate weights. Extend it to two-phase sampling and to MICS/DHS/NCVS multi-stage cluster designs. Closes a practitioner-design gap and firms up the design-based variance claim.
 
 ---
 
@@ -32,8 +34,7 @@ Research-informed candidates. Each has a rationale, a tractability note, and a c
 ### Methodology extensions
 
 - **Distributional DiD for staggered timing** (Ciaccio, arXiv:2408.01208, 2024). New estimator extending Callaway-Li QTT to staggered adoption. `CallawaySantAnna` currently gives mean ATT only; this unlocks quantile effects. Tractability: medium. **Reviewed 2026-07** (`docs/methodology/papers/ciaccio-2024-review.md`); implementation deferred pending demand. **Commit when**: a health-econ or public-health user reports need for quantile effects in a repeated-cross-section design.
-- **Local Projections DiD** (Dube, Girardi, Jordà & Taylor, JAE 2025). New estimator with flexible impulse-response and robustness to dynamic misspecification; natural for anticipation-prone settings. Tractability: well-scoped. **Commit when**: a methodology review confirms the dynamic variant's variance derivation fits our SE helpers.
-- **Few-treated-units inference option** (Alvarez, Ferman & Wüthrich, arXiv:2504.19841, 2025). `inference=` option covering t(G-1) corrections, randomization inference, and Ferman-Pinto-style permutation tests. Current SE paths assume large-G asymptotics. Tractability: medium. **Commit when**: a user reports sparse-treatment pain.
+- **Few-treated-units inference option** (Alvarez, Ferman & Wüthrich, arXiv:2504.19841, 2025). `inference=` option covering randomization inference and Ferman-Pinto-style permutation tests. Shipped so far, each for particular estimators: t(G-1) reference distributions for clustered fits (`df_convention="cluster"`, G clusters), the cluster jackknife in `CallawaySantAnna`, exact small-sample t inference and, for regression-adjustment fits with a single adoption date, randomization inference in `LWDiD`, and placebo inference in `SyntheticControl` and `SyntheticDiD`. There is no common option for the other estimators. Tractability: medium. **Commit when**: a user reports sparse-treatment pain.
 - **Riesz-representation sensitivity** (Bach et al., arXiv:2510.09064, 2025). Confounder-based sensitivity bound complementing HonestDiD's trend-based bound. Tractability: medium. **Commit when**: HonestDiD users ask for confounder bounds.
 - **Compositional-change inference** (Sant'Anna & Xu, arXiv:2304.13925 v3, 2025). Corrects inference for rolling-panel repeated-cross-section designs (ACS, CPS) where sample composition changes across periods. Tractability: medium. **Commit when**: BRFSS tutorial or an applied user surfaces the issue.
 
@@ -41,8 +42,8 @@ Research-informed candidates. Each has a rationale, a tractability note, and a c
 
 Framed as what diff-diff offers, not which external tool plugs in:
 
-- **Standard post-estimation interface.** Expose `.predict()` and `.vcov()` in shapes that common post-estimation slope / contrast / hypothesis-test interfaces consume. Tractability: small Protocol addition plus compatibility shim. **Commit when**: a concrete contract with one of the existing results objects is defined.
-- **Publication-table export.** `result.to_table()` producing publication-quality HTML / PNG / LaTeX tables via an optional extra. Tractability: low. **Commit when**: `BusinessReport` ships so the formatter can piggyback on its summary pipeline.
+- **Standard post-estimation interface.** Expose out-of-sample prediction and coefficient covariances in shapes that common post-estimation slope / contrast / hypothesis-test interfaces consume. Today `DiDResults` carries `vcov` and `fitted_values`, and `predict()` on new data is not supported. Tractability: small Protocol addition plus compatibility shim. **Commit when**: a concrete contract with one of the existing results objects is defined.
+- **Publication-table export.** `result.to_table()` producing publication-quality HTML / PNG / LaTeX tables via an optional extra. Tractability: low. **Commit when**: a user names the format they need.
 - **Survey design object interop.** `SurveyDesign.from_design_object(...)` / `.to_design_object(...)` for accepting and emitting standard Python survey-design objects. Tractability: depends on upstream API stability. **Commit when**: a stable public design surface exists upstream.
 - **Pluggable regression engine for TWFE / event-study paths.** Opt-in `engine=` parameter allowing alternative backends. Tractability: contained change plus coefficient-parity CI. **Commit when**: profiling shows material wins on real practitioner panels.
 
@@ -61,7 +62,7 @@ Long-running program, framed as "building toward" rather than with discrete ship
 
 **Vision.** A practitioner hands an AI agent a business scenario. The agent, with diff-diff as its toolkit, interprets the scenario, selects the correct estimator and identification strategy, executes the analysis with correct diagnostics and sensitivity, and returns a business-ready report. Practitioners never see raw coefficients unless they want to.
 
-**Building blocks already in place.** Several agent-facing building blocks already ship - Baker et al. (2025) 8-step workflow enforcement, runtime LLM guides via `get_llm_guide(...)`, `profile_panel(...)` structural panel profiling, an "For AI agents" package-docstring entry block, and silent-operation warnings. See the README "For AI Agents" section and the bundled `llms*.txt` guides for the current surface.
+**Building blocks already in place.** Several agent-facing building blocks already ship - Baker et al. (2025) 8-step workflow enforcement, runtime LLM guides via `get_llm_guide(...)`, `profile_panel(...)` structural panel profiling, `BusinessReport` / `DiagnosticReport` with a machine-readable schema (experimental), `FitLedger` and the project ledger for recording which specifications were run, a "For AI agents" package-docstring entry block, and silent-operation warnings. See the README "For AI Agents" section and the bundled `llms*.txt` guides for the current surface.
 
 **Next blocks toward the vision.**
 
@@ -89,23 +90,17 @@ Machine-learning methods for discovering heterogeneous treatment effects in DiD 
 
 **References**: Athey & Wager (2019), *Annals of Statistics*; Kattenberg, Scheer & Thiel (2023), *CPB Discussion Paper*.
 
-### Matrix Completion Methods
-
-Unified framework encompassing synthetic control and regression approaches via low-rank matrix recovery.
-
-**Reference**: Athey et al. (2021), *Journal of the American Statistical Association*.
-
 ### Alternative Inference Methods
 
-- **Randomization inference**: exact p-values for small samples.
+- **Randomization inference beyond today's coverage**: `LWDiD` has it for regression-adjustment fits with a single adoption date, assuming treatment was assigned completely at random; `SyntheticControl` has placebo permutation tests; and `permutation_test` covers the basic 2x2 design. There is none for staggered adoption.
 - **Bayesian DiD**: priors on parallel-trends violations.
-- **Conformal inference**: prediction intervals with finite-sample guarantees.
+- **Conformal inference beyond synthetic control**: `SyntheticControl` offers conformal tests and intervals. No other estimator does.
 
 ---
 
 ## Contributing
 
-Interested in contributing? Under Consideration items with clear commit criteria are good candidates. See the [GitHub repository](https://github.com/igerber/diff-diff) for open issues.
+Interested in contributing? Under Consideration items with clear commit criteria are good candidates. See the [GitHub repository](https://github.com/igerber/diff-diff) for open issues, or start in [Discussions](https://github.com/igerber/diff-diff/discussions).
 
 Key references:
 

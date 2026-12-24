@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Question or idea
+    url: https://github.com/igerber/diff-diff/discussions
+    about: Ask how to use diff-diff, suggest a method, or tell us what you use it for.
