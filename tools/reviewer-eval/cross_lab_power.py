@@ -62,4 +62,4 @@ if __name__ == "__main__":
     for count, threshold, label in SETTINGS:
         for improvement in (0.0, 0.1, 0.2, 0.3):
             share = detection(count, threshold, improvement, generator)
-            print(f"{label}: improvement {improvement:.0%} detected {share:.1%}")
+            print(f"{label}: improvement {improvement:.0%} detected {share:.2%}")

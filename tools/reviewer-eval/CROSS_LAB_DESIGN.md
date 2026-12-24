@@ -144,19 +144,23 @@ cases, and adds newly written ones to refill it.
 - **False blockers:** every P0 or P1 finding on every case is checked, not only on clean ones as today.
   Calling a known defect P0 or P1 when the key says it does not warrant blocking is a false blocker,
   even though the defect counts as caught.
-- **Unlisted findings:** a P0 or P1 finding that is not in the key is checked by running code, first for
-  whether the defect is real and then for whether it warrants blocking. If either answer is no, it is a
-  false blocker, so a real but minor defect reported as P0 counts against the reviewer, as it does for
-  defects in the key. Real defects are also reported separately. No case is withdrawn after the reviews
-  have started: a clean case that turns out to have a real defect leaves the clean-case summary, but
-  every other finding on it still counts as usual.
+- **Unlisted findings:** a P0 or P1 finding that is not in the key is checked twice: is the defect real,
+  and does it warrant blocking? Code findings are checked by running code; findings about text or method
+  can be settled by the diff or a cited source. If either answer is no, it is a false blocker, so a real
+  but minor defect reported as P0 counts against the reviewer, as it does for defects in the key. Real
+  defects are also reported separately. No case is withdrawn after the reviews have started: a clean
+  case that turns out to have a real defect leaves the clean-case summary, but every other finding on it
+  still counts as usual.
 - **Disagreements** within the panel go to the maintainer, who sees the review without the model's name.
 - **Blinding:** model, lab and tool names are masked. Style can still give a model away, so each grader
   also guesses the lab. The verdict reports how often the guesses were right.
 - **Grader check:** before the campaign, each grader grades prepared good and bad reviews with known
-  answers. They include a P0 bug reported as P3, a P2 bug reported as P0, a false P0 next to a valid
-  catch, a real unlisted P2 reported as P0, and a real unlisted defect next to two false P1s. A grader that gets a clear example wrong is
-  not used.
+  answers. A grader that gets a clear example wrong is not used. The examples include:
+  - a P0 bug reported as P3, and a P2 bug reported as P0;
+  - a false P0 next to a valid catch;
+  - a real unlisted P2 reported as P0;
+  - a valid unlisted P1 that is proven by a cited source;
+  - a real unlisted defect next to two false P1s.
 
 ## 6. What is measured
 
@@ -212,17 +216,17 @@ says so. It also gives the number of P0 bugs in the scored set and how many of t
 
 The chance that the replacement test detects a real improvement in catch rate, from a simulation with
 assumed variation between bugs and models (one-sided paired t-test with one value per bug, two
-repeats). `cross_lab_power.py` holds the
-assumptions, the test and the seed, and prints these figures:
+repeats). `cross_lab_power.py` holds the assumptions, the test and the seed, and prints these figures:
 
 | Real improvement | 24 bugs, 2.5% threshold (full campaign) | 6 bugs, 5% threshold (pilot size) |
 |---|---|---|
-| none (false alarm) | 2.5% | 4.6% |
+| none (simulated false alarm rate) | 2.45% | 4.59% |
 | 10 points | 19% | 11% |
 | 20 points | 60% | 23% |
 | 30 points | 93% | 42% |
 
-So the full campaign finds large differences and will often miss small ones. Candidates are compared
+These are planning estimates for this test under the assumed variation. They suggest that the full
+campaign finds large differences and will often miss small ones. Candidates are compared
 with the control case by case, and the two repeats count as two measurements of one case, not as two
 cases. The simulation is rerun with the variation seen in the pilot, and also covers the
 second-reviewer test on its smaller set of bugs, before the rule is fixed.
@@ -272,8 +276,8 @@ No past run recorded token use, so these are planning figures. They assume 1.2M 
   reviews take about 75 minutes. The speed of the new runners is unknown, and a subscription's usage
   limits may spread them over several days.
 - One off-corpus review per arm replaces these figures with measured ones, with cache reads, cache
-  writes and reasoning tokens recorded separately. The updated estimate goes
-  to the maintainer before the pilot starts.
+  writes and reasoning tokens recorded separately. The updated estimate goes to the maintainer before
+  the pilot starts.
 
 ## 9. Data and accounts
 
@@ -292,9 +296,14 @@ Otherwise it works only on public ones.
 - **Google's data setting:** under the Antigravity terms, usage data is used to improve Google's products
   unless the user opts out. The opt-out is the "Enable Telemetry" setting, which is saved with the
   account. It is turned off and checked before any private case is sent.
-- **Google, second choice:** a paid Gemini API key with a limit of $75 for the pilot, if the subscription's
-  limits are too small. Google's API terms say that paid prompts and responses are not used to improve
-  its products. `agy` accepts such a key, and the telemetry setting stays off there too.
+- **Google, second choice:** a paid Gemini API key, if the subscription's limits are too small. `agy`
+  accepts one. Two things have to be settled first:
+  - *Privacy.* Google's API terms say that paid prompts and responses are not used to improve its
+    products. But with a key there is no signed-in account, so the telemetry setting may not apply to
+    what `agy` itself collects. Until that is confirmed, this route handles public cases only.
+  - *Spending.* The limit is $75 for the pilot. Google's own cap can be overshot, because billing lags.
+    So the key belongs to a separate project, and the harness sets aside a high estimate for every
+    review before starting it. It starts no review that the remaining budget cannot cover.
 - **What is sent:** the repository at a public commit, the case's change and the review prompt. Keys go
   only to the checkers and graders. Session transcripts, memory files and personal details go to
   nobody.
