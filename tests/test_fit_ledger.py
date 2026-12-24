@@ -4777,8 +4777,11 @@ class TestCoefficients:
     pytestmark = pytest.mark.usefixtures("mechanism")
 
     def test_keys_in_a_repeated_hour_keep_their_instants(self):
-        early = pd.Timestamp("2024-11-03 05:00", tz="UTC").tz_convert("America/New_York")
-        late = pd.Timestamp("2024-11-03 06:00", tz="UTC").tz_convert("America/New_York")
+        from zoneinfo import ZoneInfo  # pandas 1.5 resolves a zone name through pytz
+
+        zone = ZoneInfo("America/New_York")
+        early = pd.Timestamp("2024-11-03 05:00", tz="UTC").tz_convert(zone)
+        late = pd.Timestamp("2024-11-03 06:00", tz="UTC").tz_convert(zone)
         record = fit_ledger._coefficients(
             np.array([early, late], dtype=object), {"estimate": [1.0, 2.0]}
         )
