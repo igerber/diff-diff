@@ -1850,6 +1850,13 @@ def _aggregate_unit_weights(
     return w_unit
 
 
+_REPLICATE_WEIGHTS_MESSAGE = (
+    "Replicate-weight SurveyDesign is not supported on HAD. "
+    "Pass a SurveyDesign with weights/strata/psu/fpc (Taylor-series "
+    "linearization path)."
+)
+
+
 def _aggregate_unit_resolved_survey(
     data: pd.DataFrame,
     resolved: Any,  # ResolvedSurveyDesign
@@ -1889,11 +1896,7 @@ def _aggregate_unit_resolved_survey(
     from diff_diff.survey import ResolvedSurveyDesign
 
     if resolved.replicate_weights is not None:
-        raise NotImplementedError(
-            "Replicate-weight SurveyDesign is not supported on HAD. "
-            "Pass a SurveyDesign with weights/strata/psu/fpc (Taylor-series "
-            "linearization path)."
-        )
+        raise NotImplementedError(_REPLICATE_WEIGHTS_MESSAGE)
 
     n_rows = int(data.shape[0])
     if resolved.weights.shape[0] != n_rows:
@@ -1978,6 +1981,10 @@ def _resolve_unit_survey_domain(
         order, and ``in_domain`` flags the units of ``data_filtered``.
         ``in_domain`` is ``None`` when the filter dropped no unit.
     """
+    if survey.replicate_weights is not None:
+        # Before the weights are masked: resolve() would call the replicate
+        # columns of dropped units malformed.
+        raise NotImplementedError(_REPLICATE_WEIGHTS_MESSAGE)
     kept_rows = data[unit_col].isin(data_filtered[unit_col].unique()).to_numpy()
     if kept_rows.all():
         resolved = survey.resolve(data_filtered)
@@ -3140,8 +3147,9 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
             strata at zero weight, so the PSU and stratum counts,
             ``df_survey``, the FPC sampling fractions, the SEs and the
             simultaneous band follow the full design. Dropped units therefore
-            need valid strata, PSU and FPC values; their weights are set to
-            zero and not checked. With ``df_survey <= 0`` the p-values,
+            need valid strata, PSU and FPC values; their weights must
+            convert to numbers but are then set to zero without validation
+            (NaN or negative values pass). With ``df_survey <= 0`` the p-values,
             intervals and band are NaN or ``None``.
         cband : bool, default True
             Controls the multiplier-bootstrap simultaneous confidence band
@@ -4756,7 +4764,9 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
             )
             cband_crit_value = q
             cband_method_label = "multiplier_bootstrap"
-            cband_n_bootstrap_eff = n_bootstrap_eff
+            # No draws are made at zero survey df (see the helper).
+            no_df = df_infer is not None and df_infer <= 0
+            cband_n_bootstrap_eff = 0 if no_df else n_bootstrap_eff
 
         # ---- Build survey metadata + variance_formula + effective_dose_mean
         # (mirrors static-path branch). ----

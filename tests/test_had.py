@@ -31,6 +31,7 @@ Covers the 12 plan commit criteria:
 from __future__ import annotations
 
 import inspect
+import re
 import warnings
 from typing import Any, cast
 
@@ -5108,6 +5109,8 @@ class TestEventStudySurveyCband:
         assert np.all(np.isnan(result.p_value)) and np.all(np.isnan(result.conf_int_low))
         assert np.isnan(result.cband_crit_value)
         assert result.cband_low is None and result.cband_high is None
+        assert result.cband_n_bootstrap == 0
+        assert re.search(r"Bootstrap replicates:\s+0\n", result.summary())
         table = result.aggregate("event_study").to_dataframe()
         assert table[["cband_lower", "cband_upper", "conf_int_lower"]].isna().all().all()
         assert "Sup-t crit" in result.summary()
@@ -5917,6 +5920,13 @@ class TestStaggeredFilterDomainEstimation:
         result = self._fit(df, **kwargs)
         np.testing.assert_allclose(result.att, expected.att, rtol=1e-10)
         np.testing.assert_allclose(result.se, expected.se, rtol=1e-10)
+
+    def test_replicate_weights_refused_before_weights_are_masked(self):
+        """Positive replicate weights on dropped units are not malformed."""
+        df = _staggered_survey_panel().assign(r1=1.0, r2=2.0)
+        design = SurveyDesign(weights="w", replicate_weights=["r1", "r2"], replicate_method="BRR")
+        with pytest.raises(NotImplementedError, match="Replicate-weight SurveyDesign"):
+            self._fit(df, design)
 
     def test_dropped_units_need_valid_design_columns(self):
         df = _staggered_survey_panel()
