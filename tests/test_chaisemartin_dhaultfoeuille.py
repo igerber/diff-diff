@@ -13881,26 +13881,6 @@ class TestKnownLimitWarnings:
         assert hits == []
         assert results.event_study_effects[1]["effect"] == pytest.approx(2.0, abs=0.5)
 
-    def test_covariates(self):
-        data = _ms_panel({"000111": 20, "000000": 20}, noise=0.5)
-        data["x"] = data["period"] + 3.0 * data["treatment"]
-        data["outcome"] += data["x"]
-        results, hits = self._hits(data, "not identified", L_max=1, covariates=["x"])
-        assert len(hits) == 1
-        assert "wrong, even in sign" in hits[0] and "requested trends" not in hits[0]
-        assert abs(results.att - 2.0) > 1.0  # the limitation itself
-
-    @pytest.mark.parametrize("option", ["trends_linear", "trends_nonparam"])
-    def test_covariates_with_trends(self, option):
-        data = _ms_panel({"000111": 12, "000000": 12})
-        data["x"] = np.random.default_rng(1).normal(size=len(data))
-        data["state"] = data["group"] % 2
-        value = True if option == "trends_linear" else "state"
-        _, hits = self._hits(
-            data, "also ignore the requested trends", L_max=1, covariates=["x"], **{option: value}
-        )
-        assert len(hits) == 1
-
     @pytest.mark.parametrize("late, warns", [("0000001", True), ("0001111", False)])
     def test_cumulated_trend_effects(self, late, warns):
         data = _ms_panel({"0001111": 10, late: 10, "0000000": 20})
@@ -14080,3 +14060,180 @@ class TestHeterogeneityWithinCohorts:
             assert a["se"] > 0.01
             for key, factor in (("beta", scale), ("se", scale), ("t_stat", 1), ("p_value", 1)):
                 assert b[key] * factor == pytest.approx(a[key], rel=1e-6)
+
+
+def _ols_theta(data, covariates, set_col=None, differences=1):
+    """First-stage coefficients by least squares on explicit fixed effects.
+
+    Differences outcome and covariates once (twice under group-specific linear
+    trends) and regresses on period, or set-by-period, dummies over the cells
+    of groups that have not switched yet (all share one first-period
+    treatment)."""
+    d = data.sort_values(["group", "period"])
+    by_group = d.groupby("group")
+    first = d.assign(on=d["treatment"] != by_group["treatment"].transform("first"))
+    unswitched = ~first.groupby("group")["on"].cummax()
+    values = d[["outcome", *covariates]]
+    for _ in range(differences):
+        values = values.groupby(d["group"]).diff()
+    keep = unswitched & values.notna().all(axis=1)
+    cells = d["period"].astype(str)
+    if set_col is not None:
+        cells = cells + "/" + d[set_col].astype(str)
+    dummies = pd.get_dummies(cells[keep]).to_numpy(dtype=float)
+    design = np.column_stack([values.loc[keep, covariates].to_numpy(), dummies])
+    coef = np.linalg.lstsq(design, values.loc[keep, "outcome"].to_numpy(), rcond=None)[0]
+    return coef[: len(covariates)]
+
+
+class TestCovariateFirstStage:
+    """The covariate coefficients of DID^X: the trends they allow for, and
+    effects that would depend on a coefficient that is not identified."""
+
+    @staticmethod
+    def _trending_panel():
+        """Covariate and outcome trends that are related, by group and by
+        state set; the switchers' covariate falls by 3 at the switch."""
+        data = _ms_panel({"000111": 12, "000100": 8, "000011": 8, "000000": 16}, noise=0.3)
+        rng = np.random.default_rng(3)
+        data["state"] = data["group"] % 2
+        data["z"] = rng.normal(size=len(data))
+        slope = 4.0 * data["state"] + rng.normal(size=44)[data["group"]]
+        data["x"] = slope * data["period"] - 3.0 * data["treatment"] + rng.normal(size=len(data))
+        data["outcome"] += -3.0 * slope * data["period"] + data["x"] - 0.5 * data["z"]
+        data["pw"] = 1.0
+        return data
+
+    @pytest.mark.parametrize(
+        "est", [{}, {"by_path": 2}, {"n_bootstrap": 20, "seed": 1}, {"survey": True}]
+    )
+    @pytest.mark.parametrize(
+        "trends",
+        [
+            {},
+            {"trends_nonparam": "state"},
+            {"trends_linear": True},
+            {"trends_nonparam": "state", "trends_linear": True},
+        ],
+    )
+    def test_every_effect_uses_the_first_stage_of_its_trends(self, trends, est):
+        """A covariate fit equals the fit without covariates on the outcome
+        minus the covariates times the first-stage coefficients."""
+        from diff_diff import SurveyDesign
+
+        data = self._trending_panel()
+        theta = _ols_theta(
+            data,
+            ["x", "z"],
+            set_col=trends.get("trends_nonparam"),
+            differences=2 if "trends_linear" in trends else 1,
+        )
+        est = dict(est)
+        kwargs = dict(trends)
+        if est.pop("survey", False):
+            kwargs["survey_design"] = SurveyDesign(weights="pw")
+        fit, _ = _ms_fit(data, L_max=2, est_kwargs=est, covariates=["x", "z"], **kwargs)
+        adjusted = data.assign(outcome=data["outcome"] - data[["x", "z"]].to_numpy() @ theta)
+        reference, _ = _ms_fit(adjusted, L_max=2, est_kwargs=est, **kwargs)
+
+        np.testing.assert_allclose(fit.covariate_residuals["theta_hat"], theta, rtol=1e-9)
+        np.testing.assert_allclose([fit.att, fit.se], [reference.att, reference.se], rtol=1e-8)
+        assert fit.placebo_event_study and fit.event_study_effects
+        for name in ("event_study_effects", "placebo_event_study", "normalized_effects"):
+            a, b = getattr(fit, name), getattr(reference, name)
+            assert (a is None) == (b is None)
+            for horizon in a or {}:
+                for key in ("effect", "se"):
+                    np.testing.assert_allclose(
+                        a[horizon][key], b[horizon][key], rtol=1e-8, atol=1e-10, err_msg=name
+                    )
+        for name in ("linear_trends_effects", "path_cumulated_event_study"):
+            assert bool(getattr(fit, name)) == bool(getattr(reference, name))
+        for path, entry in (fit.path_effects or {}).items():
+            for horizon, row in entry["horizons"].items():
+                other = reference.path_effects[path]["horizons"][horizon]
+                assert row["effect"] == pytest.approx(other["effect"], rel=1e-8)
+
+    @pytest.mark.parametrize("trends", [{"trends_nonparam": "state"}, {"trends_linear": True}])
+    def test_effect_with_trends(self, trends):
+        """True effect 2; the first stage without the trends gives about -7."""
+        data = _ms_panel({"000111": 40, "000000": 40}, noise=0.25)
+        rng = np.random.default_rng(1)
+        data["state"] = data["group"] % 2
+        slope = 4.0 * data["state"]
+        if "trends_linear" in trends:
+            slope = 2.0 * rng.normal(size=80)[data["group"]]
+        data["x"] = slope * data["period"] - 3.0 * data["treatment"] + rng.normal(size=len(data))
+        data["outcome"] += -3.0 * slope * data["period"] + data["x"]
+        results, messages = _ms_fit(data, L_max=1, covariates=["x"], **trends)
+        assert results.att == pytest.approx(2.0, abs=0.35)
+        assert not any("requested trends" in m for m in messages)
+
+    @staticmethod
+    def _two_baselines():
+        """``x`` rises by 3 at the switch, and by 1 per period before it, for
+        the groups untreated in the first period; it varies for the others."""
+        data = _ms_panel({"000111": 20, "000000": 20, "111000": 15, "111111": 15}, noise=0.5)
+        low = data["group"] < 40
+        data["x"] = np.where(low, data["period"] + 3.0 * data["treatment"], data["x"])
+        data["outcome"] += data["x"]
+        return data
+
+    @pytest.mark.parametrize("n_bootstrap", [0, 20])
+    @pytest.mark.parametrize("trends_linear", [False, True])
+    def test_baseline_that_needs_an_unidentified_coefficient(self, trends_linear, n_bootstrap):
+        data = self._two_baselines()
+        kwargs = {
+            "L_max": 1,
+            "covariates": ["x"],
+            "trends_linear": trends_linear,
+            "est_kwargs": {"n_bootstrap": n_bootstrap, "seed": 1},
+        }
+        results, messages = _ms_fit(data, **kwargs)
+        hits = [m for m in messages if "depend on the coefficient of ['x']" in m]
+        assert len(hits) == 1 and "d=0.0" in hits[0]
+        other, _ = _ms_fit(data[data["group"] >= 40], **kwargs)
+        _assert_same_fit(results, other)
+
+        with pytest.raises(ValueError, match="cannot be estimated for any baseline"):
+            _ms_fit(data[data["group"] < 40], **kwargs)
+        with pytest.raises(ValueError, match="rank-deficient|Rank-deficient"):
+            _ms_fit(data, L_max=1, covariates=["x"], est_kwargs={"rank_deficient_action": "error"})
+
+    def test_only_the_estimated_horizons_count(self):
+        """``x`` moves alike for all groups until one period after the switch."""
+        data = _ms_panel({"000111": 20, "000000": 20}, noise=0.5)
+        late = data["treatment"] * (data["period"] >= 4)
+        data["x"] = data["period"] + 3.0 * late
+        plain, _ = _ms_fit(data, L_max=1)
+        results, _ = _ms_fit(data, L_max=1, covariates=["x"])
+        assert results.att == pytest.approx(plain.att, rel=1e-12)
+        with pytest.raises(ValueError, match="cannot be estimated for any baseline"):
+            _ms_fit(data, L_max=2, covariates=["x"])
+
+    @pytest.mark.parametrize("trends_linear", [False, True])
+    @pytest.mark.parametrize("kind", ["constant", "period", "proportional", "sum"])
+    def test_unidentified_coefficient_that_no_effect_needs(self, kind, trends_linear):
+        """The effects do not depend on the coefficient of a covariate that is
+        constant over time or common to all groups, nor on how two collinear
+        covariates share theirs."""
+        data = _ms_panel({"000111": 20, "001111": 20, "000000": 20})
+        data["x"] += 3.0 * data["treatment"]
+        data["y"] = np.random.default_rng(4).normal(size=len(data))
+        level = 1e6 + np.random.default_rng(5).normal(size=60)[data["group"]]
+        data["w"] = {
+            "constant": level,
+            "period": np.sqrt(data["period"]) * 1e3,
+            "proportional": 1e4 * data["x"],
+            "sum": data["x"] - 0.1 * data["y"] + level,
+        }[kind]
+        a, _ = _ms_fit(data, L_max=2, covariates=["x", "y"], trends_linear=trends_linear)
+        b, messages = _ms_fit(
+            data, L_max=2, covariates=["w", "x", "y"], trends_linear=trends_linear
+        )
+        assert any("dropped 1 collinear control" in m for m in messages)
+        assert not any("excluded" in m for m in messages)
+        for name in ("event_study_effects", "placebo_event_study"):
+            for horizon, row in getattr(a, name).items():
+                for key in ("effect", "se"):
+                    np.testing.assert_allclose(getattr(b, name)[horizon][key], row[key], rtol=1e-5)

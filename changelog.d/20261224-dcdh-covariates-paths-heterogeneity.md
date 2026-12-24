@@ -13,3 +13,12 @@
   little relative to its level is estimated correctly. Switchers without an observed
   comparison group at the horizon (for placebo lags, at the mirrored horizon) are left out of
   the regressions, as in R.
+- **`ChaisemartinDHaultfoeuille.fit(covariates=...)` no longer reports effects that depend on
+  a covariate coefficient the data cannot identify**: when a covariate moves alike for all
+  groups that have not switched yet but differently for switchers afterwards, the fit gave
+  the covariate an arbitrary coefficient. The groups with that first-period treatment are now
+  excluded with a warning, and `fit()` raises `ValueError` when none are left. Collinear or
+  time-constant covariates that do not affect the estimates still work.
+- **`ChaisemartinDHaultfoeuille.fit(covariates=...)` with `trends_nonparam` or `trends_linear`
+  estimates the covariate coefficients under those trends**, as R `DIDmultiplegtDYN` does.
+  Estimates from such fits change and could be far off before.

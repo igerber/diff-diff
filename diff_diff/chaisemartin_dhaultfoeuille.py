@@ -593,7 +593,9 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         residualization architecture coincides with R on single-
         baseline panels (every switcher shares the same ``D_{g,1}``)
         and per-path point estimates match exactly on the one-
-        observation-per-``(g, t)`` regime; on multi-observation-per-
+        observation-per-``(g, t)`` regime (except with
+        ``trends_linear``, where R's by_path leaves the first period
+        out of the first stage); on multi-observation-per-
         cell panels the existing DID^X cell-weighting deviation from
         R applies (see the DID^X covariate adjustment Note in
         the Methodology Registry, *ChaisemartinDHaultfoeuille* section; independent of ``by_path``). On multi-baseline switcher panels, point estimates can
@@ -1011,7 +1013,11 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             Column names for covariate adjustment via residualization-style
             ``DID^X`` (Web Appendix Section 1.2). Requires ``L_max >= 1``.
             One ``theta_hat`` per baseline treatment value, estimated by
-            OLS on not-yet-treated observations. NOT doubly-robust.
+            OLS on not-yet-treated observations, with the trends that
+            ``trends_linear`` / ``trends_nonparam`` allow for. A baseline
+            whose effects depend on a coefficient that these observations
+            do not identify is excluded with a warning (``ValueError``
+            when none is left). NOT doubly-robust.
         trends_linear : bool, optional
             If ``True``, estimate group-specific linear trends via
             ``DID^{fd}`` (Web Appendix Section 1.3, Lemma 6). Requires
@@ -1711,6 +1717,30 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             _obs_survey_info["periods"] = pd.Index(all_periods).to_numpy()
 
         # ------------------------------------------------------------------
+        # Step 7a: Requirements of the trend options, which the covariate
+        # first stage (Step 7b) and the control pools use. trends_nonparam
+        # restricts each switcher's controls to groups in the same state set.
+        # ------------------------------------------------------------------
+        if _is_trends_linear:
+            if L_max is None:
+                raise ValueError(
+                    "Group-specific linear trends (DID^{fd}) requires "
+                    "L_max >= 1. Set L_max to use the per-group "
+                    "DID_{g,l} path with trend adjustment."
+                )
+            if len(all_periods) < 3:
+                raise ValueError(
+                    "Group-specific linear trends (DID^{fd}) requires "
+                    "at least 3 time periods (F_g >= 3 in the paper). "
+                    f"Got {len(all_periods)} period(s)."
+                )
+        set_ids_arr: Optional[np.ndarray] = None
+        if trends_nonparam is not None:
+            set_ids_arr = _state_set_ids(
+                data, group, trends_nonparam, L_max, survey_weights, all_groups
+            )
+
+        # ------------------------------------------------------------------
         # Step 7b: Covariate residualization (DID^X)
         #
         # When controls are specified, residualize Y_mat by partialling
@@ -1751,6 +1781,12 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                     N_mat=N_mat,
                     baselines=baselines,
                     first_switch_idx=first_switch_idx_arr,
+                    switch_direction=switch_direction_arr,
+                    T_g=T_g_arr,
+                    L_max=L_max,
+                    names=controls,
+                    set_ids=set_ids_arr,
+                    trends_linear=_is_trends_linear,
                     rank_deficient_action=self.rank_deficient_action,
                 )
             )
@@ -1766,8 +1802,10 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                         "The covariate first stage cannot be estimated for any "
                         "baseline treatment value (failed: "
                         f"{sorted(_failed_baselines)}): each has too few "
-                        "observations before its groups first switch. Use fewer "
-                        "covariates or add groups."
+                        "observations before its groups first switch, or effects "
+                        "that depend on a covariate coefficient these "
+                        "observations do not identify (the warnings say which). "
+                        "Use fewer covariates or add groups."
                     )
                 all_groups = [g for g, keep in zip(all_groups, keep_g) if keep]
                 keep_t = (N_mat[keep_g] > 0).any(axis=0)
@@ -1785,6 +1823,8 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 first_switch_idx_arr = first_switch_idx_arr[keep_g]
                 switch_direction_arr = switch_direction_arr[keep_g]
                 T_g_arr = T_g_arr[keep_g]
+                if set_ids_arr is not None:
+                    set_ids_arr = set_ids_arr[keep_g]
                 if _obs_survey_info is not None:
                     _obs_survey_info["periods"] = pd.Index(all_periods).to_numpy()
 
@@ -1859,19 +1899,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 "their estimation uncertainty, so the covariate-adjusted "
                 "confidence intervals can be too narrow (95% intervals covered "
                 "0.68-0.71 in a simulation with covariates that shift after "
-                "adoption). The effects themselves can be wrong, even in sign, "
-                "when a covariate changes alike for all groups that have not "
-                "switched yet and differently for switchers afterwards: its "
-                "coefficient is then not identified, and the fit does not "
-                "check this."
-                + (
-                    " The coefficients also ignore the requested trends "
-                    "(trends_linear or trends_nonparam), so the effects can be "
-                    "wrong when covariate changes are related to those trends."
-                    if trends_linear or trends_nonparam is not None
-                    else ""
-                )
-                + " See the Methodology Registry, "
+                "adoption). See the Methodology Registry, "
                 "ChaisemartinDHaultfoeuille section, DID^X Note.",
                 UserWarning,
                 stacklevel=2,
@@ -1981,18 +2009,6 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         N_mat_orig = N_mat
 
         if _is_trends_linear:
-            if L_max is None:
-                raise ValueError(
-                    "Group-specific linear trends (DID^{fd}) requires "
-                    "L_max >= 1. Set L_max to use the per-group "
-                    "DID_{g,l} path with trend adjustment."
-                )
-            if len(all_periods) < 3:
-                raise ValueError(
-                    "Group-specific linear trends (DID^{fd}) requires "
-                    "at least 3 time periods (F_g >= 3 in the paper). "
-                    f"Got {len(all_periods)} period(s)."
-                )
             # Compute switch metadata on original N_mat if not done yet
             if not _switch_metadata_computed:
                 baselines, first_switch_idx_arr, switch_direction_arr, T_g_arr = (
@@ -2086,71 +2102,6 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                     )
             N_mat_orig = N_mat.copy()
             Y_mat, N_mat = _compute_first_differenced_matrix(Y_mat, N_mat)
-
-        # ------------------------------------------------------------------
-        # Step 7d: State-set trends validation (trends_nonparam)
-        #
-        # When trends_nonparam is set (a column name), restrict the
-        # control pool for each switcher to groups in the same set.
-        # ------------------------------------------------------------------
-        set_ids_arr: Optional[np.ndarray] = None
-
-        if trends_nonparam is not None:
-            if L_max is None:
-                raise ValueError(
-                    "State-set-specific trends (trends_nonparam) requires "
-                    "L_max >= 1. Set L_max to use the per-group "
-                    "DID_{g,l} path with state-set trends."
-                )
-            set_col = str(trends_nonparam)
-            if set_col not in data.columns:
-                raise ValueError(
-                    f"trends_nonparam column {set_col!r} not found in "
-                    f"data. Available columns: {list(data.columns)}"
-                )
-            # SurveyDesign.subpopulation() contract: scope NaN and
-            # time-invariance validation to positive-weight rows so
-            # excluded obs with missing set IDs do not abort the fit.
-            if survey_weights is not None:
-                pos_mask_tnp = np.asarray(survey_weights) > 0
-                data_tnp = data.loc[pos_mask_tnp]
-            else:
-                data_tnp = data
-            # Reject NaN/missing set assignments (effective sample only)
-            n_na_set = int(data_tnp[set_col].isna().sum())
-            if n_na_set > 0:
-                raise ValueError(
-                    f"trends_nonparam column {set_col!r} contains "
-                    f"{n_na_set} NaN/missing value(s). All groups must "
-                    f"have a valid set assignment."
-                )
-            # Aggregate set membership per group (must be time-invariant)
-            set_per_group = data_tnp.groupby(group)[set_col].nunique()
-            time_varying = set_per_group[set_per_group > 1]
-            if len(time_varying) > 0:
-                raise ValueError(
-                    f"trends_nonparam column {set_col!r} must be "
-                    f"time-invariant within each group. "
-                    f"{len(time_varying)} group(s) have varying values. "
-                    f"Examples: {time_varying.index.tolist()[:5]}"
-                )
-            # Set partition must be coarser than group (multiple groups
-            # per set). A group-level partition creates singleton sets
-            # with no within-set controls available.
-            set_map_check = data_tnp.groupby(group)[set_col].first()
-            n_sets = set_map_check.nunique()
-            n_groups_total = len(set_map_check)
-            if n_sets >= n_groups_total:
-                raise ValueError(
-                    f"trends_nonparam column {set_col!r} defines "
-                    f"{n_sets} distinct sets for {n_groups_total} "
-                    f"groups. The set partition must be coarser than "
-                    f"group (multiple groups per set) to provide "
-                    f"within-set controls."
-                )
-            # Extract set membership per group aligned with all_groups
-            set_map = data_tnp.groupby(group)[set_col].first()
-            set_ids_arr = np.array([set_map.loc[g] for g in all_groups], dtype=object)
 
         # ------------------------------------------------------------------
         # Step 8-9: Switching-cell counts and per-period DIDs (Theorem 3)
@@ -4891,6 +4842,72 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
 # =============================================================================
 
 
+def _state_set_ids(
+    data: pd.DataFrame,
+    group: str,
+    trends_nonparam: Any,
+    L_max: Optional[int],
+    survey_weights: Optional[np.ndarray],
+    all_groups: List[Any],
+) -> np.ndarray:
+    """Validate the ``trends_nonparam`` column and return each group's state set."""
+    if L_max is None:
+        raise ValueError(
+            "State-set-specific trends (trends_nonparam) requires "
+            "L_max >= 1. Set L_max to use the per-group "
+            "DID_{g,l} path with state-set trends."
+        )
+    set_col = str(trends_nonparam)
+    if set_col not in data.columns:
+        raise ValueError(
+            f"trends_nonparam column {set_col!r} not found in "
+            f"data. Available columns: {list(data.columns)}"
+        )
+    # SurveyDesign.subpopulation() contract: scope NaN and
+    # time-invariance validation to positive-weight rows so
+    # excluded obs with missing set IDs do not abort the fit.
+    if survey_weights is not None:
+        pos_mask_tnp = np.asarray(survey_weights) > 0
+        data_tnp = data.loc[pos_mask_tnp]
+    else:
+        data_tnp = data
+    # Reject NaN/missing set assignments (effective sample only)
+    n_na_set = int(data_tnp[set_col].isna().sum())
+    if n_na_set > 0:
+        raise ValueError(
+            f"trends_nonparam column {set_col!r} contains "
+            f"{n_na_set} NaN/missing value(s). All groups must "
+            f"have a valid set assignment."
+        )
+    # Aggregate set membership per group (must be time-invariant)
+    set_per_group = data_tnp.groupby(group)[set_col].nunique()
+    time_varying = set_per_group[set_per_group > 1]
+    if len(time_varying) > 0:
+        raise ValueError(
+            f"trends_nonparam column {set_col!r} must be "
+            f"time-invariant within each group. "
+            f"{len(time_varying)} group(s) have varying values. "
+            f"Examples: {time_varying.index.tolist()[:5]}"
+        )
+    # Set partition must be coarser than group (multiple groups
+    # per set). A group-level partition creates singleton sets
+    # with no within-set controls available.
+    set_map_check = data_tnp.groupby(group)[set_col].first()
+    n_sets = set_map_check.nunique()
+    n_groups_total = len(set_map_check)
+    if n_sets >= n_groups_total:
+        raise ValueError(
+            f"trends_nonparam column {set_col!r} defines "
+            f"{n_sets} distinct sets for {n_groups_total} "
+            f"groups. The set partition must be coarser than "
+            f"group (multiple groups per set) to provide "
+            f"within-set controls."
+        )
+    # Extract set membership per group aligned with all_groups
+    set_map = data_tnp.groupby(group)[set_col].first()
+    return np.array([set_map.loc[g] for g in all_groups], dtype=object)
+
+
 def _check_forward_compat_gates(
     L_max: Optional[int],
     controls: Optional[List[str]],
@@ -5275,6 +5292,12 @@ def _compute_covariate_residualization(
     N_mat: np.ndarray,
     baselines: np.ndarray,
     first_switch_idx: np.ndarray,
+    switch_direction: np.ndarray,
+    T_g: np.ndarray,
+    L_max: int,
+    names: List[str],
+    set_ids: Optional[np.ndarray] = None,
+    trends_linear: bool = False,
     rank_deficient_action: str = "warn",
 ) -> Tuple[np.ndarray, Dict[str, Any], set]:
     """Residualize outcomes by partialling out covariates per baseline treatment.
@@ -5283,12 +5306,19 @@ def _compute_covariate_residualization(
     D'Haultfoeuille (2024). For each baseline treatment value *d*, estimates
     ``theta_hat_d`` via OLS of first-differenced outcomes on first-differenced
     covariates with time FEs, restricted to not-yet-treated observations.
-    Then residualizes at levels: ``Y_tilde[g,t] = Y[g,t] - X[g,t] @ theta_hat_d``.
+    Then residualizes at levels: ``Y_tilde[g,t] = Y[g,t] - X[g,t] @ theta_hat_d``,
+    so all downstream DID computations (which use ``Y[g, out] - Y[g, ref]``)
+    produce the covariate-adjusted estimates.
 
-    The level-residualization is equivalent to difference-residualization by
-    the Frisch-Waugh-Lovell theorem, so all downstream DID computations
-    (which use ``Y[g, out] - Y[g, ref]``) automatically produce the correct
-    covariate-adjusted estimates.
+    The first stage carries the trends the effects allow for, as in R: with
+    ``set_ids`` the time FEs are set-by-period FEs, and with ``trends_linear``
+    outcome and covariates are differenced once more, which removes the
+    group-specific trends.
+
+    A coefficient that the not-yet-treated observations do not identify is
+    harmless when no effect depends on it (a constant covariate, or one of two
+    proportional covariates). Otherwise ``theta_hat_d`` "cannot be computed"
+    in the paper's terms, and the baseline fails.
 
     Parameters
     ----------
@@ -5298,10 +5328,16 @@ def _compute_covariate_residualization(
         Cell-level covariate means.
     N_mat : np.ndarray, shape (n_groups, n_periods)
         Observation counts per cell (>0 if observed).
-    baselines : np.ndarray, shape (n_groups,)
-        ``D_{g,1}`` baseline treatment values (float).
-    first_switch_idx : np.ndarray, shape (n_groups,)
-        Column index of first treatment change (-1 if never-switching).
+    baselines, first_switch_idx, switch_direction, T_g : np.ndarray
+        From ``_compute_group_switch_metadata()``.
+    L_max : int
+        Largest horizon whose effects are estimated.
+    names : list of str
+        Covariate names, for messages.
+    set_ids : np.ndarray, optional
+        State set per group under ``trends_nonparam``.
+    trends_linear : bool
+        Whether the effects allow for group-specific linear trends.
 
     Returns
     -------
@@ -5311,168 +5347,190 @@ def _compute_covariate_residualization(
         Keyed by baseline value (float). Each entry has ``theta_hat``
         (covariate coefficients), ``n_obs`` (OLS sample size), and
         ``r_squared`` (first-stage R-squared).
+    failed_baselines : set
+        Baseline values without an adjustment; their rows are NaN.
     """
-    from diff_diff.linalg import solve_ols
-
-    n_groups, n_periods = Y_mat.shape
-    n_covariates = X_cell.shape[2]
+    n_groups, n_periods, n_covariates = X_cell.shape
     Y_resid = Y_mat.copy()
     diagnostics: Dict[float, Dict[str, Any]] = {}
     failed_baselines: set = set()
 
-    # Pre-compute observation validity masks for first-differencing.
-    # both_observed[g, t] = True iff N_mat[g, t] > 0 AND N_mat[g, t-1] > 0
-    both_observed = np.zeros((n_groups, n_periods), dtype=bool)
-    both_observed[:, 1:] = (N_mat[:, 1:] > 0) & (N_mat[:, :-1] > 0)
+    Y_fs, X_fs, N_fs = Y_mat, X_cell, N_mat
+    if trends_linear:
+        Y_fs, N_fs = _compute_first_differenced_matrix(Y_mat, N_mat)
+        X_fs = np.full(X_cell.shape, np.nan)
+        X_fs[:, 1:] = np.diff(X_cell, axis=1)
 
-    # not_yet_switched[g, t] = True iff group g has not switched by period t
-    # (first_switch_idx[g] == -1 means never-switcher -> always True)
-    t_indices = np.arange(n_periods)[np.newaxis, :]  # (1, n_periods)
-    f_g_col = first_switch_idx[:, np.newaxis]  # (n_groups, 1)
-    not_yet_switched = (f_g_col == -1) | (f_g_col > t_indices)
+    # First differences, and the cells the first stage uses: both periods
+    # observed and the group not switched yet (-1 means never-switcher).
+    dY = np.full((n_groups, n_periods), np.nan)
+    dY[:, 1:] = np.diff(Y_fs, axis=1)
+    dX = np.full(X_cell.shape, np.nan)
+    dX[:, 1:] = np.diff(X_fs, axis=1)
+    both_observed = np.zeros((n_groups, n_periods), dtype=bool)
+    both_observed[:, 1:] = (N_fs[:, 1:] > 0) & (N_fs[:, :-1] > 0)
+    f_g_col = first_switch_idx[:, np.newaxis]
+    not_yet_switched = (f_g_col == -1) | (f_g_col > np.arange(n_periods))
+    in_sample = both_observed & not_yet_switched
+    in_sample &= np.isfinite(dY) & np.isfinite(dX).all(axis=2)
+
+    set_codes = np.zeros(n_groups, dtype=int) if set_ids is None else pd.factorize(set_ids)[0]
 
     for d_val in np.unique(baselines):
-        d_mask = baselines == d_val  # (n_groups,)
+        members = np.flatnonzero(baselines == d_val)
+        in_baseline = np.zeros(n_groups, dtype=bool)
+        in_baseline[members] = True
+        obs_g, obs_t = np.nonzero(in_sample & in_baseline[:, np.newaxis])
+        n_obs = len(obs_g)
 
-        # Valid OLS observations: baseline matches, not-yet-treated, both
-        # periods observed, t >= 1 (first-differencing needs t and t-1).
-        valid = d_mask[:, np.newaxis] & not_yet_switched & both_observed
-        valid_g, valid_t = np.where(valid)
+        # One fixed effect per period, or per state set and period.
+        fe_codes, fe_levels = pd.factorize(set_codes[obs_g] * n_periods + obs_t)
+        n_params = len(fe_levels) + n_covariates
 
-        n_obs = len(valid_g)
-        if n_obs == 0:
-            diagnostics[float(d_val)] = {
-                "theta_hat": np.full(n_covariates, np.nan),
-                "n_obs": 0,
-                "r_squared": np.nan,
-            }
-            # NaN out outcomes for failed strata so they're excluded
-            # from downstream DID computation (don't mix raw + adjusted).
-            group_indices = np.where(d_mask)[0]
-            Y_resid[group_indices, :] = np.nan
-            failed_baselines.add(float(d_val))
-            warnings.warn(
-                f"No not-yet-treated observations for baseline treatment "
-                f"d={d_val}. Cannot estimate covariate slope theta_hat. "
-                f"Groups with this baseline are excluded from the "
-                f"covariate-adjusted estimation.",
-                UserWarning,
-                stacklevel=3,
-            )
-            continue
-
-        # First-differenced outcomes and covariates
-        dY = Y_mat[valid_g, valid_t] - Y_mat[valid_g, valid_t - 1]  # (n_obs,)
-        dX = X_cell[valid_g, valid_t] - X_cell[valid_g, valid_t - 1]  # (n_obs, K)
-
-        # Check for non-finite values (NaN from missing covariates/outcomes)
-        finite_mask = np.isfinite(dY) & np.all(np.isfinite(dX), axis=1)
-        if not finite_mask.all():
-            dY = dY[finite_mask]
-            dX = dX[finite_mask]
-            n_obs = len(dY)
-            if n_obs == 0:
-                diagnostics[float(d_val)] = {
-                    "theta_hat": np.full(n_covariates, np.nan),
-                    "n_obs": 0,
-                    "r_squared": np.nan,
-                }
-                continue
-            valid_t_finite = valid_t[finite_mask]
-        else:
-            valid_t_finite = valid_t
-
-        # Build design: [intercept, dX, time_dummies (reference dropped)]
-        # The intercept is required when dropping one time dummy as
-        # reference category; without it the omitted period's FE is
-        # forced to zero, biasing theta_hat.
-        intercept = np.ones((n_obs, 1))
-        unique_t = np.unique(valid_t_finite)
-        n_time_fe = len(unique_t) - 1
-        if n_time_fe > 0:
-            time_dummies = np.zeros((n_obs, n_time_fe))
-            for i, t_val in enumerate(unique_t[1:]):
-                time_dummies[:, i] = (valid_t_finite == t_val).astype(float)
-            design = np.hstack([intercept, dX, time_dummies])
-        else:
-            design = np.hstack([intercept, dX])
-
-        # Small-sample guard: skip if fewer obs than parameters
-        n_params = design.shape[1]
+        # n_obs = 0, or fewer observations than parameters: no first stage.
+        # Failed strata are excluded from the DID computation (raw and
+        # adjusted outcomes must not mix).
         if n_obs < n_params:
             diagnostics[float(d_val)] = {
                 "theta_hat": np.full(n_covariates, np.nan),
                 "n_obs": n_obs,
                 "r_squared": np.nan,
             }
-            # NaN out outcomes for failed strata (don't mix raw + adjusted)
-            group_indices_fail = np.where(d_mask)[0]
-            Y_resid[group_indices_fail, :] = np.nan
+            Y_resid[members] = np.nan
             failed_baselines.add(float(d_val))
-            warnings.warn(
-                f"DID^X: baseline d={d_val} has {n_obs} not-yet-treated "
-                f"observations but {n_params} regressors. Groups with "
-                f"this baseline are excluded from covariate-adjusted "
-                f"estimation.",
-                UserWarning,
-                stacklevel=3,
-            )
+            if n_obs == 0:
+                message = (
+                    f"No not-yet-treated observations for baseline treatment "
+                    f"d={d_val}. Cannot estimate covariate slope theta_hat. "
+                    f"Groups with this baseline are excluded from the "
+                    f"covariate-adjusted estimation."
+                )
+            else:
+                message = (
+                    f"DID^X: baseline d={d_val} has {n_obs} not-yet-treated "
+                    f"observations but {n_params} regressors. Groups with "
+                    f"this baseline are excluded from covariate-adjusted "
+                    f"estimation."
+                )
+            warnings.warn(message, UserWarning, stacklevel=3)
             continue
 
-        # OLS: dY = [dX, time_FE] @ beta + epsilon
-        coefs, residuals, _vcov = solve_ols(
-            design,
-            dY,
-            return_vcov=True,
+        # Regress net of the fixed effects. A design that contains them lets
+        # the rank check drop a period in place of a covariate that moves
+        # alike for all groups, which would leave that covariate with an
+        # arbitrary coefficient.
+        dY_obs = dY[obs_g, obs_t]
+        dY_net = _net_of_cell_means(dY_obs, fe_codes)
+        X_members = np.where((N_mat[members] > 0)[:, :, np.newaxis], X_cell[members], 0.0)
+        rounding = _FE_SPAN_TOL * np.abs(X_members).max(axis=(0, 1))
+        dX_net = np.column_stack(
+            [_net_of_cell_means(dX[obs_g, obs_t, k], fe_codes) for k in range(n_covariates)]
+        )
+        dX_net[:, np.abs(dX_net).max(axis=0) <= rounding] = 0.0
+        theta_hat, residuals, _ = solve_ols(
+            dX_net,
+            dY_net,
+            return_vcov=False,
             rank_deficient_action=rank_deficient_action,
         )
 
-        # Extract covariate coefficients (indices 1..n_covariates;
-        # index 0 is the intercept)
-        theta_hat = coefs[1 : 1 + n_covariates]
-
-        # R-squared of first-stage regression
         ss_res = float(np.sum(residuals**2))
-        ss_tot = float(np.sum((dY - dY.mean()) ** 2))
-        r_squared = 1.0 - ss_res / ss_tot if ss_tot > 0 else np.nan
-
+        ss_tot = float(np.sum((dY_obs - dY_obs.mean()) ** 2))
         diagnostics[float(d_val)] = {
             "theta_hat": theta_hat.copy(),
             "n_obs": n_obs,
-            "r_squared": r_squared,
+            "r_squared": 1.0 - ss_res / ss_tot if ss_tot > 0 else np.nan,
         }
 
-        # Guard: if some control coefficients are NaN (rank-deficient
-        # OLS dropped collinear controls), residualize with only the
-        # finite subset. Replace NaN coefficients with 0 so einsum
-        # only uses the identified controls.
-        nan_mask = ~np.isfinite(theta_hat)
-        if nan_mask.any():
-            n_dropped = int(nan_mask.sum())
+        dropped = np.flatnonzero(~np.isfinite(theta_hat))
+        if len(dropped):
+            # A dropped covariate is a combination of the kept ones in the
+            # first-stage sample. The effects do not depend on its coefficient
+            # when that also holds for their covariate contrasts, which are
+            # the effects computed with the difference as the outcome.
+            kept = np.flatnonzero(np.isfinite(theta_hat))
+            needed = []
+            for k in dropped:
+                gap = X_cell[members, :, k]
+                if len(kept):
+                    scale = np.abs(dX_net[:, kept]).max(axis=0)
+                    combination = (
+                        np.linalg.lstsq(dX_net[:, kept] / scale, dX_net[:, k], rcond=None)[0]
+                        / scale
+                    )
+                    gap = gap - X_cell[members][:, :, kept] @ combination
+                N_gap = N_mat[members]
+                if trends_linear:
+                    gap, N_gap = _compute_first_differenced_matrix(gap, N_gap)
+                contrasts = _compute_multi_horizon_dids(
+                    D_mat=gap,
+                    Y_mat=gap,
+                    N_mat=N_gap,
+                    baselines=baselines[members],
+                    first_switch_idx=first_switch_idx[members],
+                    switch_direction=switch_direction[members],
+                    T_g=T_g[members],
+                    L_max=L_max,
+                    set_ids=None if set_ids is None else set_ids[members],
+                )
+                size = np.nanmax(np.abs(np.diff(X_members[:, :, k], axis=1)), initial=0.0)
+                largest = max(
+                    np.nanmax(np.abs(contrasts[h]["did_g_l"]), initial=0.0)
+                    for h in range(1, L_max + 1)
+                )
+                if largest > max(_CONTRAST_TOL * size, rounding[k]):
+                    needed.append(names[k])
+            if needed:
+                Y_resid[members] = np.nan
+                failed_baselines.add(float(d_val))
+                warnings.warn(
+                    f"DID^X: for baseline treatment d={d_val} the effects depend "
+                    f"on the coefficient of {needed}, which the groups that have "
+                    f"not switched yet do not identify: there it changes alike "
+                    f"for all groups (or in proportion to other covariates), but "
+                    f"differently for switchers after the switch. Groups with "
+                    f"this baseline are excluded from the covariate-adjusted "
+                    f"estimation. Remove the covariate, or use a smaller L_max "
+                    f"if only later horizons are concerned.",
+                    UserWarning,
+                    stacklevel=3,
+                )
+                continue
             warnings.warn(
                 f"DID^X: rank-deficient first-stage OLS for baseline "
-                f"d={d_val} dropped {n_dropped} collinear control(s). "
-                f"Residualization uses the {n_covariates - n_dropped} "
+                f"d={d_val} dropped {len(dropped)} collinear control(s). "
+                f"Residualization uses the {len(kept)} "
                 f"identified control(s).",
                 UserWarning,
                 stacklevel=3,
             )
             theta_hat = np.where(np.isfinite(theta_hat), theta_hat, 0.0)
 
-        # Residualize Y at levels for all groups with this baseline.
-        # Vectorized level residualization: Y_tilde[g, t] = Y[g, t] - X[g, t] @ theta_hat
-        group_indices = np.where(d_mask)[0]
-        if len(group_indices) > 0:
-            # X_sub: (n_d_groups, n_periods, n_covariates), theta: (n_covariates,)
-            X_sub = X_cell[group_indices]  # (n_d, T, K)
-            adjustment = np.einsum("gtk,k->gt", X_sub, theta_hat)  # (n_d, T)
-            # Mask: only adjust cells that are observed and have finite covariates
-            valid = (N_mat[group_indices] > 0) & np.all(np.isfinite(X_sub), axis=2)
-            Y_resid[group_indices] = np.where(
-                valid, Y_mat[group_indices] - adjustment, Y_mat[group_indices]
-            )
+        # Residualize Y at levels for all groups with this baseline, on cells
+        # that are observed and have finite covariates.
+        adjustment = X_cell[members] @ theta_hat
+        adjustable = (N_mat[members] > 0) & np.isfinite(X_cell[members]).all(axis=2)
+        Y_resid[members] = np.where(adjustable, Y_mat[members] - adjustment, Y_mat[members])
 
     return Y_resid, diagnostics, failed_baselines
+
+
+# A covariate difference net of the fixed effects counts as zero up to this
+# share of the covariate's largest value (rounding error).
+_FE_SPAN_TOL = 1e-10
+# An effect depends on a covariate without an identified coefficient when its
+# contrast in that covariate exceeds this share of the covariate's largest
+# period-to-period change.
+_CONTRAST_TOL = 1e-6
+
+
+def _net_of_cell_means(values: np.ndarray, codes: np.ndarray) -> np.ndarray:
+    """``values`` minus the mean of their cell. The second pass removes the
+    rounding error of the first."""
+    counts = np.bincount(codes)
+    for _ in range(2):
+        values = values - (np.bincount(codes, values) / counts)[codes]
+    return values
 
 
 def _compute_first_differenced_matrix(
