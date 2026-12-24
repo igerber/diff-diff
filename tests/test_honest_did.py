@@ -6,6 +6,8 @@ robust inference in difference-in-differences under violations
 of parallel trends.
 """
 
+import warnings
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -342,6 +344,48 @@ class TestHonestDiD:
 
         assert isinstance(results, HonestDiDResults)
         assert results.method == "combined"
+
+    def test_combined_is_the_intersection_of_the_two_bounds(self):
+        """combined intersects the separately computed bounds (not Delta^SDRM)."""
+        honest = HonestDiD(method="combined", M=1.0)
+        sig = np.eye(3) * 1e-6
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            lb, ub, _, _ = honest._compute_combined_bounds(
+                np.array([-2.0, -1.0]),
+                np.array([0.0]),
+                sig,
+                sig[2:, 2:],
+                np.array([1.0]),
+                2,
+                1,
+                1.0,
+                [-2, -1],
+                None,
+            )
+        # smoothness [-2, 0] intersected with relative magnitudes [-1, 1]
+        assert (lb, ub) == pytest.approx((-1.0, 0.0), abs=1e-6)
+        assert not any("do not overlap" in str(w.message) for w in caught)
+
+    def test_combined_warns_when_the_two_bounds_do_not_overlap(self):
+        """Disjoint sets fall back to the original estimate, with a warning."""
+        honest = HonestDiD(method="combined", M=0.25)
+        sig = np.array([[0.01, 0.005], [0.005, 0.01]])
+        with pytest.warns(UserWarning, match="do not overlap"):
+            lb, ub, ci_lb, ci_ub = honest._compute_combined_bounds(
+                np.array([-1.0]),
+                np.array([0.0]),
+                sig,
+                sig[1:, 1:],
+                np.array([1.0]),
+                1,
+                1,
+                0.25,
+                [-1],
+                None,
+            )
+        assert lb == ub == 0.0
+        assert ci_lb < 0.0 < ci_ub
 
     def test_fit_override_M(self, mock_event_study_results):
         """Test that M can be overridden in fit."""

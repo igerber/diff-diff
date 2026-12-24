@@ -464,7 +464,9 @@ def test_warning_filters_hide_only_the_explained_warnings():
             warnings.simplefilter("always")
             for node in calls:
                 kw = {k.arg: ast.literal_eval(k.value) for k in node.keywords if k.arg == "message"}
-                assert "message" in kw and any(k.arg == "category" for k in node.keywords)
+                category = [k.value for k in node.keywords if k.arg == "category"]
+                assert "message" in kw and len(category) == 1
+                assert getattr(category[0], "id", None) == "UserWarning"
                 warnings.filterwarnings(ast.literal_eval(node.args[0]), category=UserWarning, **kw)
             for msg in (_OMEGA_CLIP, _TRIM, _TREATED_SHARE):
                 warnings.warn(msg, UserWarning)

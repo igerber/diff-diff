@@ -2961,7 +2961,8 @@ class HonestDiD(BaseEstimator):
         - "combined": The intersection of the smoothness and relative-magnitudes
           bounds, computed separately at the same M. This is not the paper's
           Delta^SDRM, which bounds second differences relative to the largest
-          pre-period second difference.
+          pre-period second difference. When the two sets do not overlap, the
+          bounds fall back to the original estimate, with a warning.
     M : float, optional
         Restriction parameter. Interpretation depends on method:
         - smoothness: Max second difference
@@ -3388,9 +3389,21 @@ class HonestDiD(BaseEstimator):
         lb = max(lb_sd, lb_rm)
         ub = min(ub_sd, ub_rm)
 
-        # If bounds cross, use the original estimate
+        # If the two sets do not overlap, no violation satisfies both
+        # restrictions; the library reports the original estimate instead
+        # (a fallback, not point identification) and says so.
         if lb > ub:
             theta = np.dot(l_vec, beta_post)
+            warnings.warn(
+                "HonestDiD method='combined': the smoothness bounds "
+                f"[{lb_sd:.4g}, {ub_sd:.4g}] and the relative-magnitudes bounds "
+                f"[{lb_rm:.4g}, {ub_rm:.4g}] do not overlap, so no violation "
+                "satisfies both restrictions at this M. The reported bounds are "
+                f"the original estimate, {theta:.4g}, as a fallback; they do not "
+                "mean the effect is point identified.",
+                UserWarning,
+                stacklevel=3,
+            )
             lb = ub = theta
 
         # Compute FLCI on combined bounds
