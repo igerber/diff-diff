@@ -3398,8 +3398,9 @@ class HonestDiD(BaseEstimator):
             warnings.warn(
                 "HonestDiD method='combined': the smoothness bounds "
                 f"[{lb_sd:.4g}, {ub_sd:.4g}] and the relative-magnitudes bounds "
-                f"[{lb_rm:.4g}, {ub_rm:.4g}] do not overlap, so no violation "
-                "satisfies both restrictions at this M. The reported bounds are "
+                f"[{lb_rm:.4g}, {ub_rm:.4g}] do not overlap, so no violation path "
+                "that matches the estimated pre-treatment coefficients satisfies "
+                "both restrictions at this M. The reported bounds are "
                 f"the original estimate, {theta:.4g}, as a fallback; they do not "
                 "mean the effect is point identified.",
                 UserWarning,
