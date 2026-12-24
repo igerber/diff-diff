@@ -2204,9 +2204,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 parts.append(
                     "for an exactly fitted unit, neither the cell's other treated units nor "
                     f"its controls leave the {int(_MIN_ERROR_DF)} residual degrees of freedom "
-                    "needed to estimate its error variance, so inference is NaN for every "
-                    "dose target of the cell, and for the overall ATT when the unit is its "
-                    f"cohort's only treated unit ({where_w})"
+                    "needed to estimate its error variance, so inference is NaN for the "
+                    f"targets it enters, by cohort: {where_w}"
                 )
             if parts:
                 warnings.warn(

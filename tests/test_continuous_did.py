@@ -4870,6 +4870,32 @@ class TestExactFitVariance:
         np.testing.assert_array_equal(on.dose_response_att.se, off.dose_response_att.se)
         assert on.se == off.se or (np.isnan(on.se) and np.isnan(off.se))
 
+    def test_withheld_warning_names_only_the_targets_withheld(self):
+        """Periods 1, 2, 4: cohort 4's lone unit has only a pre-period cell,
+        and 20 controls leave 19 df. Only its event-study bin is withheld,
+        so the warning names the bins and not the overall ATT, which keeps
+        its SE."""
+        rng = np.random.default_rng(0)
+        rows, uid = [], 0
+        for g, n in ((2, 25), (4, 1), (0, 20)):
+            for _ in range(n):
+                d = 1.0 if g else 0.0
+                for t in (1, 2, 4):
+                    rows.append((uid, t, g, d, rng.normal() + (g > 0 and t >= g) * 2 * d))
+                uid += 1
+        df = pd.DataFrame(rows, columns=["unit", "period", "first_treat", "dose", "outcome"])
+        with warnings.catch_warnings(record=True) as rec:
+            warnings.simplefilter("always")
+            res = ContinuousDiD(treatment_type="discrete").fit(
+                df, "outcome", "unit", "period", "first_treat", "dose"
+            )
+        msgs = [str(w.message) for w in rec if "residual degrees of freedom" in str(w.message)]
+        assert len(msgs) == 1
+        assert "cohort 4: the event-study bins" in msgs[0]
+        assert "overall ATT" not in msgs[0]
+        assert np.isfinite(res.se)
+        assert np.isnan(_es(res).loc[-2, "se"])
+
     def test_universal_reference_bin_gets_no_term(self, monkeypatch):
         """Universal base, a cohort with one treated unit and 30 controls (a
         qualifying pool): the post bin gets the unit's term, the reference
