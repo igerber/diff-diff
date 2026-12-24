@@ -12787,39 +12787,45 @@ class TestByPathPredictHetPlacebo:
         assert len(s) > 0
 
     @pytest.mark.parametrize(
-        "x_het, identified", [([1.0, 1.0, 0.0, 0.0, 0.0], False), ([1.0, 0.0, 0.0, 0.0, 1.0], True)]
+        "x, case",
+        [
+            ([1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0], "aliased"),
+            ([1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0], "inference"),
+        ],
     )
-    def test_heterogeneity_needs_variation_within_a_cohort(self, x_het, identified):
-        """Switchers in cohorts {3, 3, 4, 5, 6}: only the first cohort can
-        identify the coefficient, by the difference between its two groups.
-        One residual degree of freedom would be left without the covariate and
-        none with it, so inference needs a sixth switcher."""
+    def test_heterogeneity_degrees_of_freedom(self, x, case):
+        """Switchers in cohorts {3, 3, 3, 4, 5, 6, 6}, all variation in ``x``
+        in the first cohort: the coefficient and residuals follow from hand
+        OLS, with 7 switchers - 4 cohorts - 1 covariate = 2 df."""
         from diff_diff.chaisemartin_dhaultfoeuille import _compute_heterogeneity_test
         from diff_diff.utils import safe_inference
 
-        first_switch = np.array([3, 3, 4, 5, 6, 6, -1])
-        x = np.array(x_het + [x_het[-1], 0.0])
-        Y = np.random.default_rng(202).normal(size=(7, 8))
+        first_switch = np.array([3, 3, 3, 4, 5, 6, 6, -1])
+        Y = np.random.default_rng(202).normal(size=(8, 8))
         result = _compute_heterogeneity_test(
             Y_mat=Y,
-            N_mat=np.ones((7, 8)),
-            baselines=np.zeros(7),
+            N_mat=np.ones((8, 8)),
+            baselines=np.zeros(8),
             first_switch_idx=first_switch,
             switch_direction=(first_switch > 0).astype(int),
-            X_het=x,
+            X_het=np.array(x + [0.0]),
             L_max=1,
         )[1]
-        assert result["n_obs"] == 6
-        if not identified:
+        assert result["n_obs"] == 7
+        if case == "aliased":
             assert_nan_inference({**result, "effect": result["beta"]})
             assert np.isnan(result["beta"])
             return
-        change = Y[np.arange(6), first_switch[:6]] - Y[np.arange(6), first_switch[:6] - 1]
-        assert result["beta"] == pytest.approx(change[0] - change[1], rel=1e-10)
-        # df = 6 switchers - 4 cohorts - 1 covariate
-        t, pv, ci = safe_inference(result["beta"], result["se"], df=1)
-        assert (result["t_stat"], result["p_value"]) == pytest.approx((t, pv), rel=1e-12)
-        assert result["conf_int"] == pytest.approx(ci, rel=1e-12)
+        change = Y[np.arange(7), first_switch[:7]] - Y[np.arange(7), first_switch[:7] - 1]
+        assert result["beta"] == pytest.approx(change[0] - change[1:3].mean(), rel=1e-10)
+        # Net of the cohort mean, x is (2, -1, -1) / 3 with squares summing to
+        # 2/3; the residuals of the cohort are (0, r, -r). HC1 factor 7 / 2.
+        r = (change[1] - change[2]) / 2
+        se = np.sqrt(7 / 2 * 2 * (r / 3) ** 2) / (2 / 3)
+        assert result["se"] == pytest.approx(se, rel=1e-10)
+        t, pv, ci = safe_inference(result["beta"], se, df=2)
+        assert (result["t_stat"], result["p_value"]) == pytest.approx((t, pv), rel=1e-9)
+        assert result["conf_int"] == pytest.approx(ci, rel=1e-9)
 
     def test_heterogeneity_underidentified_nan_fills(self):
         """Genuinely under-identified case (n_obs <= rank) NaN-fills.
@@ -14000,6 +14006,75 @@ class TestHeterogeneityWithinCohorts:
                 **kwargs,
             )
 
+    @staticmethod
+    def _saturated_panel(extra=0):
+        """Only the two (plus ``extra``) groups that switch in period 3 differ
+        in ``z``; the other cohorts say nothing about its coefficient."""
+        paths = {"000111": 2 + extra, "001111": 4, "000011": 3, "000000": 8}
+        data = _ms_panel(paths, noise=1.0, seed=5)
+        data["z"] = (data["group"] == 0).astype(float)
+        data["pw"] = 1.0 + 0.1 * (data["group"] % 7)
+        flips = np.random.default_rng(1).choice([0.5, 1.5], (17 + extra, 12))
+        for rep in range(12):
+            data[f"r{rep}"] = data["pw"] * flips[data["group"], rep]
+        return data
+
+    @pytest.mark.parametrize("design", [None, "taylor", "replicate"])
+    @pytest.mark.parametrize("action", ["warn", "silent", "error"])
+    def test_no_inference_without_residuals_in_the_varying_cohorts(self, design, action):
+        """Two switchers identify the coefficient and are fitted exactly: the
+        residual variation of the other cohorts is not evidence on it."""
+        from diff_diff import SurveyDesign
+
+        kwargs = {}
+        if design == "taylor":
+            kwargs["survey_design"] = SurveyDesign(weights="pw")
+        elif design == "replicate":
+            kwargs["survey_design"] = SurveyDesign(
+                weights="pw",
+                replicate_weights=[f"r{i}" for i in range(12)],
+                replicate_method="BRR",
+            )
+        est = {"by_path": 1, "rank_deficient_action": action}
+        for extra in (0, 1):
+            data = self._saturated_panel(extra)
+            results, messages = _ms_fit(data, L_max=1, est_kwargs=est, heterogeneity="z", **kwargs)
+            y = data.pivot(index="group", columns="period", values="outcome").to_numpy()
+            w = data.groupby("group")["pw"].first().to_numpy()
+            tables = [results.heterogeneity_effects, results.path_heterogeneity_effects[(0, 1)]]
+            for table in tables:
+                assert set(table) == ({1, -1} if design is None else {1})
+                for horizon, entry in table.items():
+                    change = y[:, 3 if horizon == 1 else 1] - y[:, 2]
+                    rest = np.arange(1, 2 + extra)
+                    other = np.average(change[rest], weights=w[rest] if design else None)
+                    assert entry["beta"] == pytest.approx(change[0] - other, rel=1e-9)
+                    if extra:
+                        assert entry["se"] > 0.01 and 0 < entry["p_value"] < 1
+                    else:
+                        assert_nan_inference({**entry, "effect": entry["beta"]})
+            hits = [m for m in messages if "too few switchers for a standard error" in m]
+            assert len(hits) == (0 if extra else 1)
+
+    @pytest.mark.parametrize("action", ["warn", "silent", "error"])
+    def test_action_applies_with_two_switchers(self, action):
+        data = _ms_panel({"001111": 2, "000000": 6})
+        data["z"] = 1.0
+        kwargs = {
+            "L_max": 1,
+            "heterogeneity": "z",
+            "est_kwargs": {"rank_deficient_action": action},
+        }
+        if action == "error":
+            with pytest.raises(ValueError, match="does not vary within switching cohorts"):
+                _ms_fit(data, **kwargs)
+            return
+        results, messages = _ms_fit(data, **kwargs)
+        assert np.isnan(results.heterogeneity_effects[1]["beta"])
+        assert results.heterogeneity_effects[1]["n_obs"] == 2
+        hits = [m for m in messages if "does not vary within switching cohorts" in m]
+        assert len(hits) == (action == "warn")
+
     def test_missing_covariate_raises(self):
         data = _ms_panel({"001111": 8, "000000": 8})
         data["z"] = np.where(data["group"] == 3, np.nan, data["group"] % 3)
@@ -14199,6 +14274,63 @@ class TestCovariateFirstStage:
             _ms_fit(data[data["group"] < 40], **kwargs)
         with pytest.raises(ValueError, match="rank-deficient|Rank-deficient"):
             _ms_fit(data, L_max=1, covariates=["x"], est_kwargs={"rank_deficient_action": "error"})
+
+    @pytest.mark.parametrize("ragged", [False, True])
+    @pytest.mark.parametrize(
+        "trends, added",
+        [
+            ({}, "none"),
+            ({}, "level"),
+            ({}, "period"),
+            ({"trends_linear": True}, "none"),
+            ({"trends_linear": True}, "level"),
+            ({"trends_linear": True}, "group slope"),
+            ({"trends_nonparam": "state"}, "none"),
+            ({"trends_nonparam": "state"}, "level"),
+            ({"trends_nonparam": "state"}, "set trend"),
+        ],
+    )
+    def test_check_does_not_depend_on_levels_or_common_trends(self, trends, added, ragged):
+        """``x`` rises by 3 at the switch. A large level or trend that the
+        fixed effects remove does not hide that, also when ten control groups
+        miss the last period."""
+        data = _ms_panel({"000111": 20, "000000": 20}, noise=0.5)
+        data["state"] = data["group"] % 2
+        size = {
+            "none": 0.0,
+            "level": 1.0,
+            "period": data["period"],
+            "group slope": data["group"] % 7 * data["period"],
+            "set trend": data["state"] * data["period"],
+        }[added]
+        data["x"] = 4e6 * size + data["period"] + 3.0 * data["treatment"]
+        data["outcome"] += data["period"] + 3.0 * data["treatment"]
+        if ragged:
+            data = data[(data["group"] < 30) | (data["period"] < data["period"].max())]
+        with pytest.warns(UserWarning, match="depend on the coefficient of"):
+            with pytest.raises(ValueError, match="cannot be estimated for any baseline"):
+                ChaisemartinDHaultfoeuille(twfe_diagnostic=False).fit(
+                    data,
+                    outcome="outcome",
+                    unit="group",
+                    time="period",
+                    treatment="treatment",
+                    L_max=1,
+                    covariates=["x"],
+                    **trends,
+                )
+
+    @pytest.mark.parametrize("action", ["warn", "silent"])
+    def test_silent_hides_harmless_collinearity_only(self, action):
+        est = {"rank_deficient_action": action}
+        data = self._two_baselines()
+        _, messages = _ms_fit(data, L_max=1, covariates=["x"], est_kwargs=est)
+        assert sum("depend on the coefficient of ['x']" in m for m in messages) == 1
+        data["x"] = np.random.default_rng(4).normal(size=len(data))
+        data["w"] = 2.0 * data["x"]
+        _, messages = _ms_fit(data, L_max=1, covariates=["x", "w"], est_kwargs=est)
+        hits = [m for m in messages if "collinear" in m or "ank-deficient" in m]
+        assert bool(hits) == (action == "warn")
 
     def test_only_the_estimated_horizons_count(self):
         """``x`` moves alike for all groups until one period after the switch."""

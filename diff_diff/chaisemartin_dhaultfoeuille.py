@@ -761,6 +761,8 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         decomposition diagnostic (``twfe_diagnostic=True``), the first
         stage of ``covariates`` (collinear covariates) and a
         ``heterogeneity`` covariate that does not vary within cohorts.
+        Results left out because of it (a baseline whose effects need the
+        coefficient) are always warned about.
 
     Attributes
     ----------
@@ -1049,7 +1051,10 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             (per-horizon inference only). Only differences between
             switchers of the same cohort (first-period treatment, date
             and direction of the first switch) identify the coefficient;
-            it is NaN, with a warning, where there are none. Switchers
+            it is NaN, with a warning, where there are none, and its
+            inference is NaN, with a warning, unless the cohorts in which
+            the covariate varies have at least two switchers more than
+            cohorts. Switchers
             without an observed comparison group at the horizon (for a
             placebo lag, at the mirrored horizon) are left out, as in R.
             Cannot be combined with
@@ -4133,6 +4138,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         # ------------------------------------------------------------------
         heterogeneity_effects: Optional[Dict[int, Dict[str, Any]]] = None
         _het_unidentified: List[str] = []
+        _het_saturated: List[str] = []
         if heterogeneity is not None:
             if L_max is None:
                 raise ValueError(
@@ -4226,6 +4232,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 obs_survey_info=_obs_survey_info,
                 replicate_n_valid_list=_replicate_n_valid_list,
                 unidentified=_het_unidentified,
+                saturated=_het_saturated,
             )
 
         # Per-path heterogeneity (mirrors R `did_multiplegt_dyn(...,
@@ -4268,6 +4275,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 obs_survey_info=_obs_survey_info,
                 replicate_n_valid_list=_replicate_n_valid_list,
                 unidentified=_het_unidentified,
+                saturated=_het_saturated,
             )
 
         twfe_weights_df = None
@@ -4674,6 +4682,16 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             if self.rank_deficient_action == "error":
                 raise ValueError(f"{_het_message}.")
             warnings.warn(f"{_het_message} and is NaN.", UserWarning, stacklevel=2)
+        if _het_saturated:
+            warnings.warn(
+                f"heterogeneity: too few switchers for a standard error for "
+                f"{_het_saturated[:5]}. The switching cohorts in which the "
+                f"covariate varies must together have at least two switchers "
+                f"more than cohorts. The coefficient is reported; its standard "
+                f"error and inference are NaN.",
+                UserWarning,
+                stacklevel=2,
+            )
 
         results = ChaisemartinDHaultfoeuilleResults(
             att=effective_overall_att,
@@ -5473,12 +5491,11 @@ def _compute_covariate_residualization(
                     L_max=L_max,
                     set_ids=None if set_ids is None else set_ids[members],
                 )
-                size = np.nanmax(np.abs(np.diff(X_members[:, :, k], axis=1)), initial=0.0)
                 largest = max(
                     np.nanmax(np.abs(contrasts[h]["did_g_l"]), initial=0.0)
                     for h in range(1, L_max + 1)
                 )
-                if largest > max(_CONTRAST_TOL * size, rounding[k]):
+                if largest > max(_CONTRAST_TOL * np.abs(dX_net[:, k]).max(), rounding[k]):
                     needed.append(names[k])
             if needed:
                 Y_resid[members] = np.nan
@@ -5496,14 +5513,15 @@ def _compute_covariate_residualization(
                     stacklevel=3,
                 )
                 continue
-            warnings.warn(
-                f"DID^X: rank-deficient first-stage OLS for baseline "
-                f"d={d_val} dropped {len(dropped)} collinear control(s). "
-                f"Residualization uses the {len(kept)} "
-                f"identified control(s).",
-                UserWarning,
-                stacklevel=3,
-            )
+            if rank_deficient_action == "warn":
+                warnings.warn(
+                    f"DID^X: rank-deficient first-stage OLS for baseline "
+                    f"d={d_val} dropped {len(dropped)} collinear control(s). "
+                    f"Residualization uses the {len(kept)} "
+                    f"identified control(s).",
+                    UserWarning,
+                    stacklevel=3,
+                )
             theta_hat = np.where(np.isfinite(theta_hat), theta_hat, 0.0)
 
         # Residualize Y at levels for all groups with this baseline, on cells
@@ -5520,7 +5538,8 @@ def _compute_covariate_residualization(
 _FE_SPAN_TOL = 1e-10
 # An effect depends on a covariate without an identified coefficient when its
 # contrast in that covariate exceeds this share of the covariate's largest
-# period-to-period change.
+# first-stage value: an observed change net of the fixed effects, so neither
+# the covariate's level nor a trend common to the groups enters.
 _CONTRAST_TOL = 1e-6
 
 
@@ -5593,7 +5612,8 @@ def _compute_heterogeneity_test(
     replicate_n_valid_list: Optional[List[int]] = None,
     path_groups: Optional[Set[int]] = None,
     unidentified: Optional[List[str]] = None,
-    unidentified_label: str = "",
+    saturated: Optional[List[str]] = None,
+    label: str = "",
 ) -> Dict[int, Dict[str, Any]]:
     """Test for heterogeneous treatment effects (Web Appendix Section 1.5).
 
@@ -5682,6 +5702,11 @@ def _compute_heterogeneity_test(
     unidentified : list[str], optional
         Receives a label for each horizon at which ``X_g`` does not vary
         within cohorts.
+    saturated : list[str], optional
+        Receives a label for each horizon at which the cohorts in which
+        ``X_g`` varies have no residual degree of freedom.
+    label : str
+        Prefix of these labels.
 
     Returns
     -------
@@ -5810,7 +5835,7 @@ def _compute_heterogeneity_test(
             cohort_keys.append((float(baselines[g]), int(f_g), int(switch_direction[g])))
 
         n_obs = len(eligible)
-        if n_obs < 3:
+        if n_obs == 0:
             results[l_h] = {
                 "beta": float("nan"),
                 "se": float("nan"),
@@ -5841,22 +5866,32 @@ def _compute_heterogeneity_test(
             cohort_means = np.bincount(cohort_idx, W_elig * x_net) / np.bincount(cohort_idx, W_elig)
             x_net = x_net - cohort_means[cohort_idx]
         x_spread = float(np.abs(x_net).max())
-        identified = x_spread > _MIN_HET_SPREAD
-        if not identified and n_obs > n_cohorts and unidentified is not None:
-            unidentified.append(f"{unidentified_label}horizon {l_h}")
+        nan_row = {
+            "beta": float("nan"),
+            "se": float("nan"),
+            "t_stat": float("nan"),
+            "p_value": float("nan"),
+            "conf_int": (float("nan"), float("nan")),
+            "n_obs": n_obs,
+        }
+        if x_spread <= _MIN_HET_SPREAD:
+            if unidentified is not None:
+                unidentified.append(f"{label}horizon {l_h}")
+            results[l_h] = nan_row
+            continue
 
-        # One coefficient per cohort plus X_g; inference needs a residual
-        # degree of freedom.
-        rank = n_cohorts + 1
-        if not identified or n_obs <= rank:
-            results[l_h] = {
-                "beta": float("nan"),
-                "se": float("nan"),
-                "t_stat": float("nan"),
-                "p_value": float("nan"),
-                "conf_int": (float("nan"), float("nan")),
-                "n_obs": n_obs,
-            }
+        # Only cohorts in which X_g varies carry information on its
+        # coefficient. When they have no residual degree of freedom (their
+        # rows less one mean each and the coefficient), the regression fits
+        # them exactly and the variance of the coefficient would be rounding
+        # error, however many other switchers there are. All rows have
+        # positive weight: cells without any are not in N_mat.
+        varies = np.bincount(cohort_idx, np.abs(x_net) > _MIN_HET_SPREAD) > 0
+        if varies[cohort_idx].sum() - varies.sum() - 1 <= 0:
+            if saturated is not None:
+                saturated.append(f"{label}horizon {l_h}")
+            wx = W_elig * x_net
+            results[l_h] = {**nan_row, "beta": float(wx @ dep_arr / (wx @ x_net)) / x_size}
             continue
 
         # Regress on x_net in units of its largest value; x_unit converts back.
@@ -5865,7 +5900,8 @@ def _compute_heterogeneity_test(
         cohort_dummies = (cohort_idx[:, None] == np.arange(1, n_cohorts)).astype(float)
         design = np.column_stack([np.ones(n_obs), x_net, cohort_dummies])
 
-        df_ols = n_obs - rank
+        # One coefficient per cohort plus X_g.
+        df_ols = n_obs - (n_cohorts + 1)
 
         if not use_survey:
             # Plain OLS path: standard inference per Lemma 7.
@@ -7832,6 +7868,7 @@ def _compute_path_heterogeneity_test(
     obs_survey_info: Optional[Dict[str, Any]] = None,
     replicate_n_valid_list: Optional[List[int]] = None,
     unidentified: Optional[List[str]] = None,
+    saturated: Optional[List[str]] = None,
 ) -> Optional[Dict[Tuple[int, ...], Dict[int, Dict[str, Any]]]]:
     """Per-path heterogeneity test (Web Appendix Section 1.5, Lemma 7).
 
@@ -7900,7 +7937,8 @@ def _compute_path_heterogeneity_test(
             replicate_n_valid_list=replicate_n_valid_list,
             path_groups=path_groups,
             unidentified=unidentified,
-            unidentified_label=f"path {path}, ",
+            saturated=saturated,
+            label=f"path {path}, ",
         )
     return out
 
