@@ -2500,6 +2500,27 @@ class TestNoDotRuntimeWarnings:
 
 
 class TestSolvePoisson:
+    @pytest.mark.parametrize("weighted", [False, True])
+    @pytest.mark.parametrize("scale", [1e-6, 1e-3, 1.0, 1e3])
+    def test_the_units_of_a_column_do_not_change_the_fit(self, scale, weighted):
+        """A cap on the coefficient step stopped the solver early for small columns."""
+        rng = np.random.default_rng(3)
+        z = np.exp(1.5 * rng.standard_normal(200))  # a few rows with a large value
+        y = rng.poisson(np.exp(0.2 + 0.1 * z)).astype(float)
+        weights = None
+        if weighted:
+            weights = rng.uniform(0.5, 2, 200)
+            weights[:5], z[:5] = 0.0, 1e4  # rows outside the fit do not limit its steps
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            beta, mu = solve_poisson(np.column_stack([np.ones(200), scale * z]), y, weights=weights)
+        w = np.ones(200) if weights is None else weights
+        used = w > 0
+        score = np.column_stack([np.ones(200), z])[used].T @ (w * (y - mu))[used]
+        np.testing.assert_allclose(score, 0, atol=1e-6)
+        reference = solve_poisson(np.column_stack([np.ones(200), z]), y, weights=weights)[0]
+        np.testing.assert_allclose(beta * [1, scale], reference, rtol=1e-7)
+
     def test_basic_convergence(self):
         """solve_poisson converges on simple count data."""
         rng = np.random.default_rng(42)

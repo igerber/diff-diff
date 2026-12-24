@@ -5155,6 +5155,58 @@ class TestCovariateLeavesCellUnidentified:
         with pytest.raises(ValueError, match="Fewer observations"):
             self._fit(d, "y", names, kind, vcov_type="classical", rank_deficient_action="error")
 
+    @pytest.mark.parametrize("vcov_type", ["classical", "hc2", "hc2_bm"])
+    def test_a_small_panel_with_redundant_time_varying_covariates(self, vcov_type):
+        # 42 columns on 40 rows: every column varies within units, but the rank is lower
+        d = pd.DataFrame([(u, t) for u in range(20) for t in (1, 2)], columns=["unit", "t"])
+        d["g"] = np.where(d["unit"] < 10, 2, 0)
+        cell, late = 1.0 * ((d["g"] > 0) & (d["t"] == 2)), 1.0 * (d["t"] == 2)
+        names = [f"z{j}" for j in range(5)]
+        for j, name in enumerate(names):
+            sign = np.where(d["unit"] % 2 == 0, 1.0, -1.0)
+            d[name] = d["t"] * sign * (d["unit"] % 10 // 2 == j)
+        # Five coordinates of opposite signs per arm: the residuals are +-0.05 (j - 2)
+        d["y"] = 2 * cell + 0.2 * late + 0.3 * d["z0"] + 0.1 * (d["unit"] % 10 // 2 - 2) * late
+        with pytest.warns(UserWarning, match="leaving out 10 covariate columns"):
+            res = WooldridgeDiD(vcov_type=vcov_type).fit(d, "y", "unit", "t", "g", xgvar=names)
+        np.testing.assert_allclose(res.att, 2.0, atol=1e-10)
+        if vcov_type == "classical":
+            np.testing.assert_allclose(res.se, 0.1, rtol=1e-8)
+
+        # The indicators of all five categories fit like four of them
+        rng = np.random.default_rng(2)
+        category = rng.permuted(np.tile(np.arange(5), (8, 1)), axis=1).ravel()
+        for j, name in enumerate(names):
+            d[name] = 1.0 * (category == j)
+        d["y"] = np.sin(d["unit"]) + 2 * cell + 0.1 * rng.normal(size=40)
+        full = self._fit(d, "y", names, "xgvar", vcov_type=vcov_type)
+        four = self._fit(d, "y", names[:4], "xgvar", vcov_type=vcov_type)
+        np.testing.assert_allclose([full.att, full.se], [four.att, four.se], rtol=1e-8)
+
+        # A tie with the treatment cell is still refused
+        d["z4"] = d["z3"] + cell
+        with pytest.raises(ValueError, match="not identified|Fewer observations"):
+            self._fit(d, "y", names, "xgvar", vcov_type=vcov_type)
+
+    def test_unequal_spread_within_cells_does_not_stop_the_poisson_solver(self):
+        # A slope of 460 per unit in period 1: 200 capped steps gave 1.81 for a true 2 (#1068)
+        rows = [
+            (100 * arm + i, t, 2 * arm, 1 if i % 2 else -1, arm == 0 and t == 2 and i < 40)
+            for arm in (0, 1)
+            for i in range(60)
+            for t in (1, 2)
+        ]
+        d = pd.DataFrame(rows, columns=["unit", "t", "g", "sign", "wide"])
+        d["x"] = d["sign"] * np.where(d["wide"], 1.0, 0.0015)
+        d["y"] = np.where(d["t"] == 1, np.where(d["sign"] < 0, 1.0, 4.0), 2.0 + d["g"])
+        for scale in (1, 1.25, 1e-3):
+            with warnings.catch_warnings():
+                warnings.simplefilter("error")
+                res = WooldridgeDiD(method="poisson").fit(
+                    d.assign(x=d["x"] * scale), "y", "unit", "t", "g", xtvar=["x"]
+                )
+            np.testing.assert_allclose(res.att, 2.0, rtol=1e-8)
+
     @pytest.mark.parametrize("value", [1.0, 40.0])
     @pytest.mark.parametrize("method", ["poisson", "logit"])
     def test_a_covariate_that_is_constant_within_a_cell(self, method, value):

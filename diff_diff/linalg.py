@@ -5652,6 +5652,12 @@ def solve_poisson(
         mean_y = float(np.mean(y))
         if mean_y > 0:
             beta[0] = np.log(mean_y)
+
+    def _loglik(index: np.ndarray) -> float:
+        index = np.clip(index, -500, 500)
+        terms = y * index - np.exp(index)
+        return float(np.sum(terms if weights is None else weights * terms))
+
     for _ in range(max_iter):
         eta = np.clip(X @ beta, -500, 500)
         mu = np.exp(eta)
@@ -5671,10 +5677,14 @@ def solve_poisson(
                 stacklevel=2,
             )
             break
-        # Damped step: cap the maximum coefficient change to avoid overshooting
-        max_step = np.max(np.abs(delta))
-        if max_step > 1.0:
-            delta = delta / max_step
+        # Newton can overshoot, so the step is halved until the likelihood does not
+        # fall. A cap on the coefficients would depend on the units of the columns: it
+        # stopped the solver early when a column is small and its coefficient large.
+        base = _loglik(X @ beta)
+        for _halving in range(60):
+            if _loglik(X @ (beta + delta)) >= base - 1e-12 * abs(base):
+                break
+            delta = delta / 2
         beta_new = beta + delta
         if np.max(np.abs(beta_new - beta)) < tol:
             beta = beta_new

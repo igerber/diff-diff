@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 import numpy as np
 import pandas as pd
+from scipy.linalg import qr
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
@@ -198,6 +199,25 @@ def _require_complete_cell_set(
     )
 
 
+def _spanned_columns(columns: np.ndarray, others: np.ndarray) -> np.ndarray:
+    """Positions in ``columns`` that ``others`` and the remaining columns span.
+
+    Only ties that hold to rounding count (1e-12 of the length of a column). A weaker
+    tie stays in, for the rank check of the solver and the check of the cells.
+    """
+    norms = np.linalg.norm(columns, axis=0)
+    unit = columns / np.where(norms > 0, norms, 1.0)
+    basis, sizes, _ = np.linalg.svd(others, full_matrices=False)
+    basis = basis[:, sizes > 1e-12 * sizes[0]]
+    for _ in range(2):  # the second pass removes what rounding left in the first
+        unit = unit - basis @ (basis.T @ unit)
+    r, pivot = qr(unit, mode="r", pivoting=True)
+    left = np.zeros(unit.shape[1])
+    diagonal = np.abs(np.diag(r))
+    left[: len(diagonal)] = diagonal
+    return np.sort(pivot[left <= 1e-12])
+
+
 def _require_cells_not_aliased(
     gt_keys: List[Tuple[Any, Any]],
     coefs: np.ndarray,
@@ -263,8 +283,7 @@ def _require_cells_not_aliased(
         error = entry * np.linalg.norm(root) + (demean_tol * largest * np.sqrt(X.shape[0]) / norms)
         return Z, error, entry
 
-    removed_columns, d_error, d_entry = _unit_columns(removed)
-    D = removed_columns
+    D, d_error, d_entry = _unit_columns(removed)
     kept_cols = np.flatnonzero(kept)
     K, k_error, k_entry = _unit_columns(kept_cols)
     Q, R = np.linalg.qr(K)
@@ -277,7 +296,7 @@ def _require_cells_not_aliased(
     if len(removed) > 1:
         mix = np.linalg.svd(np.linalg.qr(left_over, mode="r"))[2].T
         mix = np.hstack([np.eye(len(removed)), mix])
-        D, b, left_over = D @ mix, b @ mix, left_over @ mix
+        b, left_over = b @ mix, left_over @ mix
         d_error, d_entry = d_error @ np.abs(mix), d_entry[:, None] * np.abs(mix)
     else:
         mix, d_entry = np.eye(1), d_entry[:, None]
@@ -295,7 +314,7 @@ def _require_cells_not_aliased(
             in_d = np.flatnonzero(np.isin(removed, block))
             rows = np.flatnonzero((X[:, cell] != 0) & (root > 0))
             load = K[np.ix_(rows, in_k)] @ b[in_k]
-            load -= removed_columns[np.ix_(rows, in_d)] @ mix[in_d]
+            load -= D[np.ix_(rows, in_d)] @ mix[in_d]
             reach = np.linalg.norm(K[np.ix_(rows, in_k)] @ R_inv[in_k], axis=1)
             entry = k_entry[in_k] @ np.abs(b[in_k])
             entry += d_entry[in_d].sum(axis=0)
@@ -2394,19 +2413,23 @@ class WooldridgeDiD(BaseEstimator):
                 and sum(part.shape[1] for part in design_parts) > n_obs
             ):
                 # solve_ols refuses more columns than rows before it reduces the rank.
-                # In a small panel, leave out what the unit effects absorb: the raw and
-                # D_g × X terms of a covariate that is constant within each unit.
+                # In a small panel, leave out the covariate columns that the unit and
+                # time effects and the other covariate columns already span. No
+                # treatment cell takes part in that, so it cannot hide a tie with one.
                 n_cells = len(gt_keys)
-                by_unit = pd.DataFrame(X_design[:, n_cells:]).groupby(sample[unit].to_numpy())
-                fixed = (by_unit.min() == by_unit.max()).all().to_numpy()
-                varying = np.r_[np.ones(n_cells, dtype=bool), ~fixed]
+                spare = n_cells + _spanned_columns(
+                    X_design[:, n_cells:],
+                    np.hstack([intercept_col, unit_dummies, time_dummies]),
+                )
+                varying = ~np.isin(np.arange(X_design.shape[1]), spare)
                 X_design, raw_sizes = X_design[:, varying], raw_sizes[varying]
                 design_parts[1] = X_design
-                if fixed.any() and self.rank_deficient_action == "warn":
+                if len(spare) and self.rank_deficient_action == "warn":
                     gone = [name for name, keep in zip(col_names, varying) if not keep]
                     warnings.warn(
                         f"Rank-deficient design matrix: leaving out {len(gone)} covariate "
-                        f"columns that the unit fixed effects absorb ({', '.join(gone)}). "
+                        "columns that the fixed effects and the other covariate columns "
+                        f"already span ({', '.join(gone)}). "
                         "This does not change the effects.",
                         UserWarning,
                         stacklevel=3,
