@@ -713,13 +713,14 @@ def _results_record(value: Any) -> Dict[str, Any]:
 # what it was when that entry was recorded (_LINKED_DIGESTS); after any
 # change it is recorded by digest only.
 
-# id(object) -> (its weakref, a weakref to the object ``aggregate`` was called
-# on, the step, that object's links). The links are (weakref to a target, that
-# target's reference to the object), read as ``aggregate`` returned, so the
-# object may be collected before the result is passed on. Holds no object
-# alive. Written under _DERIVED_LOCK; read and forgotten without it.
+# id(object) -> (its weakref, the step, the links of the object ``aggregate``
+# was called on). The links are (weakref to a target, that target's reference
+# to that object), read as ``aggregate`` returned: they alone name the source,
+# so the object may be collected before the result is passed on, and a fit
+# recorded later never becomes the source. Holds no object alive. Written
+# under _DERIVED_LOCK; read and forgotten without it.
 _Links = Tuple[Tuple[Any, Dict[str, Any]], ...]
-_DERIVED: Dict[int, Tuple[Any, Any, Dict[str, Any], _Links]] = {}
+_DERIVED: Dict[int, Tuple[Any, Dict[str, Any], _Links]] = {}
 # id(result) -> (its weakref, {id(target): (weakref to the target, the
 # target's reference to the result, the result's content digest when that
 # entry was recorded)}), for results whose class changes them in place. The
@@ -738,10 +739,10 @@ def _held(table: Dict[int, Any], obj: Any) -> Any:
     return current
 
 
-def _derivation(obj: Any) -> Optional[Tuple[Any, Dict[str, Any], _Links]]:
-    """(source weakref, step, the source's links) of a derived object."""
+def _derivation(obj: Any) -> Optional[Tuple[Dict[str, Any], _Links]]:
+    """(step, the source's links) of a derived object."""
     current = _held(_DERIVED, obj)
-    return None if current is None else (current[1], current[2], current[3])
+    return None if current is None else (current[1], current[2])
 
 
 def _changes_in_place(obj: Any) -> bool:
@@ -852,9 +853,11 @@ def _derive(receiver: Any, result: Any, arguments: Dict[str, Any]) -> None:
                 if name in arguments
             },
         }
+        links = _source_links(receiver)
+        if not links:
+            return  # its source is recorded nowhere that records now
         try:
-            source = weakref.ref(receiver)
-            _keep(_DERIVED, result, source, step, _source_links(receiver))
+            _keep(_DERIVED, result, step, links)
         except TypeError:
             return  # cannot be followed without keeping it alive
     except Exception:  # noqa: BLE001
@@ -910,16 +913,13 @@ def _resolve_results(
     derivation = _derivation(value)
     if derivation is None:
         return None, None
-    # The entry the source was linked to when ``aggregate`` ran, so a later
-    # fit that records the source again does not change it; the live lookup
-    # only for a source this target linked after that.
-    link = next((dict(saved) for held, saved in derivation[2] if held() is target), None)
-    if link is None:
-        source = derivation[0]()
-        link = None if source is None else find(source)
+    # Only the entry the source was linked to when ``aggregate`` ran: a fit
+    # recorded later, even one that returns the source, is not where the
+    # result came from.
+    link = next((dict(saved) for held, saved in derivation[1] if held() is target), None)
     if link is None:
         return None, None
-    return None, dict(link, via=[copy.deepcopy(derivation[1])])
+    return None, dict(link, via=[copy.deepcopy(derivation[0])])
 
 
 def _argument_record(value: Any, targets: "Optional[_Targets]" = None) -> Any:
@@ -3271,8 +3271,10 @@ class FitLedger:
       ``aggregate`` step ``via`` which it was computed, with its ``type``,
       ``weights`` and ``balance_e``. The entry is named even when the result
       ``aggregate`` was called on is gone by then
-      (``fit(...).aggregate(...)``), if it was recorded in the ledger open in
-      that context or the project. An ``aggregate`` called while nothing
+      (``fit(...).aggregate(...)``). The source must already have been
+      recorded, in the ledger open in that context or the project, when
+      ``aggregate`` ran: a fit recorded later, even one that returns it, is
+      not named. An ``aggregate`` called while nothing
       records (no ledger open in that context, the project's recording off)
       is not traced: its result is recorded by digest only.
       ``WooldridgeDiDResults.aggregate`` changes the result itself: such a

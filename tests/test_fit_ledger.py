@@ -5133,6 +5133,19 @@ class TestDerivedResults:
                 "via": via,
             }
 
+    def test_source_recorded_after_aggregate_is_not_named(self, staggered):
+        with _quiet():
+            cs = dd.CallawaySantAnna().fit(staggered, **STAG)
+        with _quiet(), FitLedger() as ledger:
+            surface = cs.aggregate("event_study")
+            _PassesOn().fit(cs)  # links cs only now
+            _Uses().fit(surface)
+            del cs
+            gc.collect()
+            _Uses().fit(surface)
+        for seq in (1, 2):
+            assert set(_argument(ledger.entries[seq])) == {"results", "content_digest"}
+
     def test_source_in_another_ledger_is_not_named(self, staggered):
         with _quiet(), FitLedger():
             surface = dd.CallawaySantAnna().fit(staggered, **STAG).aggregate("event_study")

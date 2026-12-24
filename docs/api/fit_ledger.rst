@@ -278,8 +278,9 @@ Each entry holds:
   ``derived_from``: that entry, and under ``via`` the ``aggregate`` step with
   its ``type``, ``weights`` and ``balance_e``. The entry is named even when the
   result ``aggregate`` was called on is gone by then
-  (``fit(...).aggregate(...)``), if it was recorded in the ledger open in that
-  context. An ``aggregate`` called while nothing records (no ledger open in that
+  (``fit(...).aggregate(...)``). The source must already have been recorded in
+  the ledger open in that context when ``aggregate`` ran: a fit recorded later,
+  even one that returns it, is not named. An ``aggregate`` called while nothing records (no ledger open in that
   context, the project's recording off) is not traced: its result has only the
   digest. ``WooldridgeDiDResults.aggregate`` changes the result itself instead
   of returning a new one: such a result is named by the latest entry that

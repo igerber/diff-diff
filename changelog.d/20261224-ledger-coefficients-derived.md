@@ -16,7 +16,8 @@
   result computed by `results.aggregate(...)` and passed to a later fit is
   recorded with its digest and `derived_from`: the source entry (`$from_entry`,
   in a project also `run`) and the `aggregate` step with its `type`, `weights`
-  and `balance_e`, also when the source result is gone by then. `aggregate`
+  and `balance_e`, also when the source result is gone by then (the source
+  must have been recorded before `aggregate` ran). `aggregate`
   calls made while nothing records are not traced. Where `fit` is wrapped
   (Python 3.9-3.11), the shared `aggregate` method is wrapped too, with the
   same warning-attribution caveat. The record format is now schema 1.1;
