@@ -1035,7 +1035,8 @@ def _extract_event_study_results(
     # and target the wrong estimand on weighted event-study fits.
     #
     # Fail-closed contract (PR #456 R1 fix): if ANY post-treatment treated-unit
-    # coefficient is NaN (solve_ols dropped the column as rank-deficient),
+    # coefficient is NaN (solve_ols dropped the column as rank-deficient;
+    # columns without rows were removed before the fit),
     # the aggregate is structurally unidentified. Set att = NaN with a
     # warning rather than silently zeroing the dropped column's contribution
     # via np.nansum (which would change the point estimate without
@@ -3272,6 +3273,37 @@ class SpilloverDiD(BaseEstimator):
                 event_study_meta["weight_sum_per_col"] = indicator_fit.T @ survey_weights_fit
             else:
                 event_study_meta["weight_sum_per_col"] = None
+
+            # `_build_event_study_design` dropped the columns that are empty on
+            # the full panel. Excluding rows since then (units without an
+            # Omega_0 row, zero survey weight) can empty more of them. Such a
+            # column has no estimand on this sample, so drop it before the
+            # rank check: its cell stays in the rectangular output with
+            # coef=NaN and n_obs=0, and it does not count as an unidentified
+            # horizon of the scalar `att`.
+            has_support = event_study_meta["n_obs_per_col"] > 0
+            if not has_support.all():
+                warnings.warn(
+                    f"SpilloverDiD event-study: {int((~has_support).sum())} of "
+                    f"{len(has_support)} stage-2 design column(s) have no rows "
+                    "left in the estimation sample (units without an untreated-"
+                    "and-unexposed row and zero-weight rows are excluded) and "
+                    "were dropped before fitting: "
+                    f"{[n for n, s in zip(col_names_all, has_support) if not s]}. "
+                    "Their cells appear in the result with coef=NaN and n_obs=0, "
+                    "and the scalar `att` averages the post-treatment horizons "
+                    "that have rows.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+                X_2_fit = X_2_fit[:, has_support]
+                col_names_all = [n for n, s in zip(col_names_all, has_support) if s]
+                event_study_meta["kept_col_meta"] = [
+                    m for m, s in zip(event_study_meta["kept_col_meta"], has_support) if s
+                ]
+                for key in ("n_obs_per_col", "weight_sum_per_col"):
+                    if event_study_meta[key] is not None:
+                        event_study_meta[key] = event_study_meta[key][has_support]
 
         # Step 15: stage-2 OLS (or WLS under Wave E.1 survey path) —
         # coef + residuals only. Wave D computes the vcov below via the

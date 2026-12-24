@@ -6,7 +6,7 @@ Step 2+ surfaces are added incrementally as the implementation lands.
 
 import re
 import warnings
-from typing import Dict, Optional
+from typing import Any, Dict, List, Optional
 
 import numpy as np
 import pandas as pd
@@ -9289,3 +9289,167 @@ class TestSpilloverDiDNoTreatedInStage2:
                     survey_design=SurveyDesign(weights="w"),
                 )
         assert "positive-weight sample" in str(exc.value)
+
+
+class TestSpilloverDiDEventStudyEmptyHorizonsAfterFiltering:
+    """Horizons, leads and ring cells that lose every row after the design is built.
+
+    Excluding rows from stage 2 (a cohort without an Omega_0 row, or zero survey
+    weight) can empty columns of the event-study design. They must not reach the
+    rank check, void the scalar ``att`` or shift any other coefficient. The
+    reference is a fit whose panel never had those cells: the same effective
+    sample and the same survey design, so every number has to match.
+    """
+
+    @staticmethod
+    def _panel(first_period: int = 0) -> pd.DataFrame:
+        """Cohorts at 2 and 5 in separate areas, each with near controls; far controls."""
+        rng = np.random.default_rng(0)
+        lam = rng.normal(size=8)
+        rows: List[tuple] = []
+        # (area, n units, base latitude, first_treat, latitude spread, exposure onset)
+        blocks = [
+            ("two", 8, 0.0, 2, 0.05, np.inf),
+            ("two", 12, 0.3, 0, 0.3, 2),
+            ("five", 8, 10.0, 5, 0.05, np.inf),
+            ("five", 12, 10.3, 0, 0.3, 5),
+            ("far", 24, 30.0, 0, 2.0, np.inf),
+        ]
+        unit = 0
+        for area, n, base, ft, spread, exposed_from in blocks:
+            for _ in range(n):
+                lat, lon = base + rng.uniform(0, spread), rng.uniform(-0.1, 0.1)
+                mu = rng.normal()
+                for t in range(8):
+                    y = mu + lam[t] + rng.normal(0, 0.3)
+                    y += 3.0 * (ft > 0 and t >= ft) + 1.0 * (t >= exposed_from)
+                    rows.append((unit, t, lat, lon, ft, y, area))
+                unit += 1
+        df = pd.DataFrame(rows, columns=["unit", "time", "lat", "lon", "first_treat", "y", "area"])
+        df["w"] = 1.0 + 0.5 * (df["unit"] % 3)
+        df["psu"] = df["unit"] // 2
+        df["stratum"] = df["psu"] % 2
+        df["N_h"] = 100.0
+        df["cl"] = df["unit"] // 4
+        return df[df["time"] >= first_period].reset_index(drop=True)
+
+    @staticmethod
+    def _fit(df, survey_design=None, **kwargs):
+        params: Dict[str, Any] = dict(
+            rings=[0.0, 50.0, 100.0], conley_coords=("lat", "lon"), event_study=True
+        )
+        params.update(kwargs)
+        extra = {} if survey_design is None else {"survey_design": survey_design}
+        with warnings.catch_warnings(record=True) as rec:
+            warnings.simplefilter("always")
+            res = SpilloverDiD(**params).fit(
+                df, outcome="y", unit="unit", time="time", first_treat="first_treat", **extra
+            )
+        return res, [str(w.message) for w in rec]
+
+    @staticmethod
+    def _assert_matches(res, ref):
+        """Same headline and same cells; cells absent from ``ref`` are empty rows."""
+        for name in ("att", "se", "t_stat", "p_value"):
+            assert np.isfinite(getattr(ref, name))
+            np.testing.assert_allclose(getattr(res, name), getattr(ref, name), rtol=1e-8)
+        np.testing.assert_allclose(res.conf_int, ref.conf_int, rtol=1e-8)
+        assert res.inference_df == ref.inference_df
+        assert (res.n_obs, res.n_treated) == (ref.n_obs, ref.n_treated)
+        cols = ["coef", "se", "p_value", "ci_low", "ci_high", "n_obs"]
+        n_extra = 0
+        for name in ("att_dynamic", "spillover_effects"):
+            got, want = getattr(res, name), getattr(ref, name)
+            np.testing.assert_allclose(
+                got.loc[want.index, cols].to_numpy(dtype=float),
+                want[cols].to_numpy(dtype=float),
+                rtol=1e-8,
+                atol=1e-10,
+            )
+            extra = got.loc[~got.index.isin(want.index)]
+            assert (extra["n_obs"] == 0).all()
+            assert extra[["coef", "se"]].isna().all().all()
+            n_extra += len(extra)
+        assert n_extra > 0
+
+    ROUTES = {
+        "unit_cluster": {},
+        "hc1": {"cluster": False},
+        "cluster": {"cluster": "cl"},
+        "conley": {"vcov_type": "conley", "conley_cutoff_km": 100.0, "conley_lag_cutoff": 0},
+        "conley_lag": {"vcov_type": "conley", "conley_cutoff_km": 100.0, "conley_lag_cutoff": 2},
+    }
+
+    @pytest.mark.parametrize("route", list(ROUTES))
+    def test_baseline_treated_cohort_dropped(self, route):
+        """The panel starts at period 2: cohort 2 and its near controls have no
+        Omega_0 row, so horizons 3-5 (treated and rings) keep no row."""
+        df = self._panel(first_period=2)
+        res, messages = self._fit(df, **self.ROUTES[route])
+        # The dropped units are exactly area "two", so removing them beforehand
+        # leaves the same estimation sample.
+        ref, _ = self._fit(df[df["area"] != "two"], **self.ROUTES[route])
+        self._assert_matches(res, ref)
+        assert list(res.att_dynamic.index[res.att_dynamic["n_obs"] == 0]) == [3, 4, 5]
+        assert any("have no rows left in the estimation sample" in m for m in messages)
+        assert not any("scalar `att` is NaN" in m or "Rank-deficient" in m for m in messages)
+
+    @pytest.mark.parametrize("route", list(ROUTES))
+    @pytest.mark.parametrize(
+        "area, cohort, empty", [("two", 2, [3, 4, 5]), ("five", 5, [-5, -4, -3])]
+    )
+    def test_subpopulation_excludes_cohort(self, route, area, cohort, empty):
+        """Excluding cohort 2 empties horizons 3-5, excluding cohort 5 leads -5 to -3."""
+        design = SurveyDesign(weights="w", strata="stratum", psu="psu", fpc="N_h")
+
+        def fit_without_area(df):
+            sub, df_sub = design.subpopulation(df, df["area"] != area)
+            return self._fit(df_sub, survey_design=sub, **self.ROUTES[route])
+
+        df = self._panel()
+        res, _ = fit_without_area(df)
+        # Relabelled as never treated, the excluded cohort never creates its
+        # event times. Its rows keep zero weight and their place in the design.
+        relabelled = df.assign(first_treat=df["first_treat"].where(df["first_treat"] != cohort, 0))
+        ref, _ = fit_without_area(relabelled)
+        self._assert_matches(res, ref)
+        assert list(res.att_dynamic.index[res.att_dynamic["n_obs"] == 0]) == empty
+
+    def test_att_is_survey_share_weighted_over_populated_horizons(self):
+        """Hand calculation when only the treated units of cohort 2 are excluded."""
+        df = self._panel()
+        sub, df_sub = SurveyDesign(weights="w", strata="stratum", psu="psu").subpopulation(
+            df, df["first_treat"] != 2
+        )
+        res, _ = self._fit(df_sub, survey_design=sub)
+        # Every cohort-5 unit is present at horizons 0, 1 and 2: equal shares.
+        coefs = res.att_dynamic.loc[[0, 1, 2], "coef"]
+        np.testing.assert_allclose(res.att, coefs.mean(), rtol=1e-10)
+        assert abs(res.att - 3.0) < 4 * res.se
+        # The near controls of cohort 2 stay in the sample at exposure 3 to 5.
+        assert (res.spillover_effects.xs(4, level="k")["n_obs"] > 0).all()
+
+    def test_rank_deficient_action_error_accepts_empty_cells(self):
+        """An empty cell is not a collinear one: ``"error"`` must not raise."""
+        df = self._panel(first_period=2)
+        res, _ = self._fit(df, rank_deficient_action="error")
+        ref, _ = self._fit(df)
+        assert np.isfinite(res.att) and res.att == ref.att and res.se == ref.se
+
+    def test_nonfinite_populated_horizon_still_voids_att(self, monkeypatch):
+        """A populated horizon without a coefficient still gives ``att = NaN``."""
+        from diff_diff import spillover as spillover_mod
+
+        real_solve_ols = spillover_mod.solve_ols
+
+        def drop_horizon_one(*args, **kwargs):
+            coef, residuals, vcov = real_solve_ols(*args, **kwargs)
+            coef[kwargs["column_names"].index("D^k=+1")] = np.nan
+            return coef, residuals, vcov
+
+        monkeypatch.setattr(spillover_mod, "solve_ols", drop_horizon_one)
+        res, messages = self._fit(self._panel(first_period=2))
+        assert np.isnan(res.att) and np.isnan(res.se)
+        assert res.att_dynamic.loc[1, "n_obs"] == 8
+        assert np.isfinite(res.att_dynamic.loc[[0, 2], "coef"]).all()
+        assert any("scalar `att` is NaN" in m for m in messages)

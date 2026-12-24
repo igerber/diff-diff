@@ -290,11 +290,12 @@ horizon coefficients and target the wrong estimand. The *SpilloverDiD*
 section of the :doc:`Methodology Registry </methodology/REGISTRY>` gives
 the full survey-aggregation contract.
 
-Current limitation: if sample filtering (a dropped baseline-treated cohort, or
-a survey subpopulation that excludes a cohort) leaves a post-treatment horizon
-with no rows after the design is built, the fit currently returns
-``att = NaN`` with a warning by default (``rank_deficient_action="error"``
-raises instead), even when every horizon that has rows is estimated.
+Sample filtering (a dropped baseline-treated cohort, or a survey subpopulation
+that excludes a cohort) can leave an event time with no rows. The fit warns and
+leaves it out: its row stays in the output with ``coef = NaN`` and
+``n_obs = 0``, and ``att`` averages the post-treatment horizons that have rows.
+If the coefficient of a horizon that has rows is not identified, ``att`` is
+``NaN`` with a warning.
 
 Survey designs
 --------------
