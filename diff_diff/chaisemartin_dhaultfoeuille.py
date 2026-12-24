@@ -60,7 +60,14 @@ from diff_diff.chaisemartin_dhaultfoeuille_results import (
     DCDHBootstrapResults,
 )
 from diff_diff.linalg import solve_ols
-from diff_diff.utils import ClusterArg, safe_inference, validate_cluster, validate_n_bootstrap
+from diff_diff.utils import (
+    ClusterArg,
+    _covariate_matrix,
+    _covariate_values,
+    safe_inference,
+    validate_cluster,
+    validate_n_bootstrap,
+)
 
 __all__ = [
     "ChaisemartinDHaultfoeuille",
@@ -1383,8 +1390,8 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         # REGISTRY.md and returns a sorted cell DataFrame with columns
         # [group, time, y_gt, d_gt, n_gt].
         # ------------------------------------------------------------------
-        # Cell columns take names free against the group/time keys AND the
-        # covariates merged into the cell frame below (Step 4b).
+        # Cell columns take names free against the group/time keys and the
+        # covariates (whose cell means join the cell frame in Step 4b).
         cn = _cell_names([group, time, *(controls or [])])
         cell = _validate_and_aggregate_to_cells(
             data=data,
@@ -1461,19 +1468,34 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 survey_weights_eff = None
             data_controls = data_eff[controls].copy()
             for c in controls:
+                # Counted before the conversion to numbers, which reads a
+                # missing datetime (NaT) as a finite integer.
+                n_nan = int(data_controls[c].isna().sum())
                 try:
                     data_controls[c] = pd.to_numeric(data_controls[c])
                 except (ValueError, TypeError) as exc:
                     raise ValueError(
                         f"Could not coerce control column {c!r} to numeric: {exc}"
                     ) from exc
-                n_nan = int(data_controls[c].isna().sum())
+                # The values the cell means read: NumPy storage (complex
+                # included) as stored, any other storage as float64. NaN is
+                # counted there too, since an Arrow column can hold NaN as a
+                # value that pandas does not count as missing.
+                ctrl_vals = data_controls[c].to_numpy()
+                if ctrl_vals.dtype.kind not in "biufc":
+                    converted = _covariate_values(data_controls[c])
+                    ctrl_vals = (
+                        converted
+                        if converted is not None
+                        else data_controls[c].to_numpy(dtype=np.float64)
+                    )
+                n_nan = max(n_nan, int(np.isnan(ctrl_vals).sum()))
                 if n_nan > 0:
                     raise ValueError(
                         f"Control column {c!r} contains {n_nan} NaN value(s). "
                         "Drop or impute missing covariates before fitting."
                     )
-                n_inf = int(np.isinf(data_controls[c].to_numpy()).sum())
+                n_inf = int(np.isinf(ctrl_vals).sum())
                 if n_inf > 0:
                     raise ValueError(
                         f"Control column {c!r} contains {n_inf} Inf value(s). "
@@ -1483,24 +1505,30 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             # Build x_agg_input from the same effective-sample frame so rows
             # align with data_controls.
             x_agg_input = data_eff[[group, time]].copy()
-            x_agg_input[controls] = data_controls[controls].values
+            # The cell means live in working columns: a control can also be the
+            # group or time column, and its float64 values must not replace the
+            # merge key (float64 merges labels above 2**53).
+            x_cols = _unused_names([f"_x_{c}" for c in controls], [*cell.columns, *controls])
+            # float64 whatever each control's storage (bool next to float,
+            # nullable or Arrow-backed columns), so the cell means below are numeric.
+            x_agg_input[x_cols] = _covariate_matrix(data_controls[controls])
             if survey_weights_eff is not None:
                 # Survey-weighted covariate cell means: sum(w*x)/sum(w)
                 xw_col, *wx_cols = _unused_names(
-                    ["_w_"] + [f"_wx_{c}" for c in controls], [group, time, *controls]
+                    ["_w_"] + [f"_wx_{c}" for c in controls], x_agg_input
                 )
                 x_agg_input[xw_col] = survey_weights_eff
-                for c, wc in zip(controls, wx_cols):
-                    x_agg_input[wc] = survey_weights_eff * x_agg_input[c].values
+                for xc, wc in zip(x_cols, wx_cols):
+                    x_agg_input[wc] = survey_weights_eff * x_agg_input[xc].values
                 g_agg = x_agg_input.groupby([group, time], as_index=False).agg(
                     {**{wc: "sum" for wc in wx_cols}, xw_col: "sum"}
                 )
-                for c, wc in zip(controls, wx_cols):
+                for xc, wc in zip(x_cols, wx_cols):
                     w_safe = g_agg[xw_col].replace(0, 1)
-                    g_agg[c] = g_agg[wc] / w_safe
-                x_cell_agg = g_agg[[group, time] + controls]
+                    g_agg[xc] = g_agg[wc] / w_safe
+                x_cell_agg = g_agg[[group, time] + x_cols]
             else:
-                x_cell_agg = x_agg_input.groupby([group, time], as_index=False)[controls].mean()
+                x_cell_agg = x_agg_input.groupby([group, time], as_index=False)[x_cols].mean()
             cell = cell.merge(x_cell_agg, on=[group, time], how="left")
 
         # ------------------------------------------------------------------
@@ -1756,8 +1784,8 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         if controls is not None:
             # Pivot covariates to (n_groups, n_periods, n_covariates)
             X_pivots = []
-            for c in controls:
-                x_piv = cell.pivot(index=group, columns=time, values=c).reindex(
+            for xc in x_cols:
+                x_piv = cell.pivot(index=group, columns=time, values=xc).reindex(
                     index=all_groups, columns=all_periods
                 )
                 X_pivots.append(x_piv.to_numpy())

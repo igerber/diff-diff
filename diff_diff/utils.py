@@ -3,6 +3,7 @@ Utility functions for difference-in-differences estimation.
 """
 
 import inspect
+import numbers
 import os
 import warnings
 from dataclasses import dataclass, field
@@ -136,6 +137,106 @@ def validate_covariate_names(
             f"in `covariates`. Each covariate maps to one coefficient; duplicates "
             f"collapse to a single entry. Remove the duplicate(s)."
         )
+
+
+def _covariate_values(column: pd.Series) -> Optional[np.ndarray]:
+    """One covariate column as ``float64``, NaN where a value is missing.
+
+    The column's dtype decides. Numbers or booleans in any storage (NumPy,
+    nullable ``Float64``/``Int64``/``boolean``, Arrow-backed, Sparse) are
+    converted. An ``object`` column is converted when every non-missing value is
+    a real number or a boolean and not a boxed ``np.timedelta64``. Any other
+    dtype (text, datetime, timedelta, categorical, Arrow decimal) gives ``None``:
+    it is not read as a number, even when every value is missing, and a cast
+    would turn ``NaT`` into a finite number. An Arrow dictionary column is read
+    as the type of its values, and an Arrow ``null`` column, which has no other
+    type, as all missing.
+    """
+    dtype = column.dtype
+    kind = getattr(dtype, "kind", "O")
+    arrow_type = getattr(dtype, "pyarrow_dtype", None)
+    if arrow_type is not None:
+        import pyarrow as pa
+
+        if pa.types.is_null(arrow_type):
+            return np.full(len(column), np.nan, dtype=np.float64)
+        if pa.types.is_dictionary(arrow_type):
+            kind = pd.ArrowDtype(arrow_type.value_type).kind
+    if kind in "biuf":
+        if isinstance(dtype, np.dtype):
+            return column.to_numpy().astype(np.float64, copy=False)
+        # Nullable and Arrow columns: convert the non-null entries only, since
+        # pandas < 2 casts pd.NA before applying na_value and raises.
+        null = np.asarray(column.isna(), dtype=bool)
+        values = np.full(len(column), np.nan, dtype=np.float64)
+        values[~null] = column[~null].to_numpy(dtype=np.float64)
+        return values
+    if dtype != np.dtype(object):
+        return None
+    values = column.to_numpy()
+    missing = np.asarray(pd.isna(values), dtype=bool)
+    if not all(
+        isinstance(v, (numbers.Real, np.bool_)) and not isinstance(v, np.timedelta64)
+        for v in values[~missing]
+    ):
+        return None
+    return np.where(missing, np.nan, values).astype(np.float64)
+
+
+def _covariate_matrix(frame: pd.DataFrame) -> np.ndarray:
+    """Covariate columns as one ``float64`` matrix, NaN where a value is missing.
+
+    Each column is read by :func:`_covariate_values`, so a ``bool`` column next
+    to a ``float64`` one, or nullable and Arrow-backed columns, give one numeric
+    matrix (selecting such columns with ``.values`` gives an ``object`` one).
+    When a column does not hold numbers, the matrix is returned as pandas gives
+    it, so a fit that failed on such covariates still fails.
+    """
+    if all(isinstance(t, np.dtype) and t == np.float64 for t in frame.dtypes):
+        return frame.to_numpy()
+    columns = [_covariate_values(column) for _, column in frame.items()]
+    if any(values is None for values in columns):
+        return frame.to_numpy()
+    if not columns:
+        return np.empty((len(frame), 0))
+    return np.column_stack(columns)
+
+
+def _float_covariates(data: pd.DataFrame, covariates: Iterable[Any]) -> pd.DataFrame:
+    """``data`` with its covariate columns stored so that they read as numbers.
+
+    A covariate that :func:`_covariate_values` reads as numbers is replaced by its
+    ``float64`` values, so ``data[covariates].to_numpy()`` is numeric and code
+    that writes floats into the columns can. Left as they are: NumPy integer and
+    float columns, which already mix into a numeric matrix, columns that do not
+    hold numbers, and columns whose values ``float64`` cannot hold exactly (an
+    integer above ``2**53``), since a covariate can also be the cluster or
+    another label column of the fit and must keep its labels. Returns ``data``
+    itself when nothing changes, and a shallow copy otherwise.
+    """
+    out = data
+    for name in dict.fromkeys(covariates):
+        column = data[name]
+        if isinstance(column.dtype, np.dtype) and column.dtype.kind in "iuf":
+            continue
+        values = _covariate_values(column)
+        if values is None:
+            continue
+        if getattr(column.dtype, "kind", "O") not in "bf":  # integers, object, dictionary
+            observed = ~np.isnan(values)
+            given = column.to_numpy(dtype=object)[observed]
+            # Compared as Python numbers, which is exact: NumPy would round an
+            # integer scalar to float first (np.int64(2**53 + 1) == 2.0**53).
+            exact = all(
+                (v.item() if isinstance(v, np.generic) else v) == f
+                for v, f in zip(given, values[observed].tolist())
+            )
+            if not exact:
+                continue
+        if out is data:
+            out = data.copy(deep=False)
+        out[name] = values
+    return out
 
 
 def validate_design_term_names(
