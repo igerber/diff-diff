@@ -5,6 +5,7 @@ the package is installed via pip into a temp directory). They run locally
 where the repo checkout includes .claude/scripts/.
 """
 
+import fnmatch
 import importlib.util
 import json
 import os
@@ -2839,6 +2840,45 @@ class TestRustTestWorkflowPathFilter:
         "CLAUDE.md",
     )
 
+    class _PathFilter:
+        """A trigger's `paths:` list, read as GitHub does: the last matching pattern wins,
+        so a later `!pattern` excludes a path an earlier entry included."""
+
+        def __init__(self, patterns):
+            self.patterns = patterns
+
+        def __contains__(self, path):
+            included = False
+            for pattern in self.patterns:
+                negated = pattern.startswith("!")
+                if fnmatch.fnmatchcase(path, pattern.lstrip("!")):
+                    included = not negated
+            return included
+
+    @classmethod
+    def _filters(cls, text):
+        """The `push` and `pull_request` path filters of a workflow's text.
+
+        Each list is read from its own trigger, which must have a `paths:` key (a
+        `paths-ignore:` list or none at all fails); comments are not entries."""
+
+        def read(trigger):
+            rest = text.split(f"\n  {trigger}:\n", 1)[1]
+            block = "\n" + re.split(r"\n  \S", rest, maxsplit=1)[0]  # this trigger only
+            assert "\n    paths:\n" in block, f"{trigger} has no `paths:` list"
+            patterns = []
+            for line in block.split("\n    paths:\n", 1)[1].splitlines():
+                if not line.strip() or line.lstrip().startswith("#"):
+                    continue
+                entry = re.fullmatch(r"      - '([^']+)'", line)
+                if entry is None:
+                    break
+                patterns.append(entry.group(1))
+            assert patterns, f"no paths under {trigger}"
+            return cls._PathFilter(patterns)
+
+        return read("push"), read("pull_request")
+
     @pytest.fixture(scope="class")
     def workflow_paths(self):
         if _SCRIPT_PATH is None:
@@ -2848,27 +2888,44 @@ class TestRustTestWorkflowPathFilter:
         wf = repo_root / ".github" / "workflows" / "rust-test.yml"
         if not wf.exists():
             pytest.skip("rust-test.yml not found")
-        text = wf.read_text()
+        # Both `push.paths:` and `pull_request.paths:` must contain each REQUIRED_PATHS
+        # entry — a future edit that removes from one and not the other would still
+        # bypass tests on one of the two trigger paths.
+        return self._filters(wf.read_text())
 
-        # Extract the `push.paths:` and `pull_request.paths:` lists.
-        # Both must contain each REQUIRED_PATHS entry — a future edit that
-        # removes from one and not the other would still bypass tests on
-        # one of the two trigger paths. Only the list's own entries count:
-        # a comment naming a path, or an exclusion (`!path`), is not one.
-        def entries(trigger):
-            block = text.split(f"\n  {trigger}:\n", 1)[1].split("\n    paths:\n", 1)[1]
-            found = set()
-            for line in block.splitlines():
-                if not line.strip() or line.lstrip().startswith("#"):
-                    continue
-                entry = re.fullmatch(r"      - '([^']+)'", line)
-                if entry is None:
-                    break
-                found.add(entry.group(1))
-            assert found, f"no paths under {trigger}"
-            return found
+    _SAMPLE = (
+        "on:\n"
+        "  push:\n"
+        "    branches: [main]\n"
+        "    paths:\n"
+        "      - 'tests/**'\n"
+        "      # .claude/commands/bump-version.md\n"
+        "      - '.claude/commands/bump-version.md'\n"
+        "  pull_request:\n"
+        "    paths:\n"
+        "      - '.claude/commands/**'\n"
+        "  workflow_dispatch:\n"
+    )
 
-        return entries("push"), entries("pull_request")
+    def test_filter_reader_follows_github_rules(self):
+        path = ".claude/commands/bump-version.md"
+        push, pr = self._filters(self._SAMPLE)
+        assert path in push and path in pr
+        assert "tests/x.py" in push and "tests/x.py" not in pr
+        # A later exclusion wins, in either trigger.
+        push, pr = self._filters(
+            self._SAMPLE.replace("  pull_request:", f"      - '!{path}'\n  pull_request:").replace(
+                "  workflow_dispatch:", f"      - '!{path}'\n  workflow_dispatch:"
+            )
+        )
+        assert path not in push and path not in pr
+        # A comment is not an entry.
+        push, _ = self._filters(self._SAMPLE.replace(f"      - '{path}'\n", ""))
+        assert path not in push
+        # push must have its own `paths:`; `paths-ignore:` does not borrow pull_request's.
+        ignore = self._SAMPLE.replace("    branches: [main]\n    paths:", "    paths-ignore:")
+        with pytest.raises(AssertionError, match="push has no `paths:` list"):
+            self._filters(ignore)
 
     def test_rust_test_yml_push_filter_covers_ai_review_surfaces(self, workflow_paths):
         push_section, _ = workflow_paths
