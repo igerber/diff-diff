@@ -3430,9 +3430,22 @@ class TestSurveyDGPTreatmentAssignment:
         assert tracts[0] == 20
         assert set(tracts.index) == {0, *range(2, 32)}
 
-    def test_psu_mode_finds_the_rare_feasible_tie_choice(self):
+    def test_psu_mode_finds_the_rare_feasible_tie_choice(self, monkeypatch):
         # 34 cohorts tie for 17 PSUs (about 2 billion choices) and the first choice does not fit.
+        from scipy import optimize, sparse
+
         from diff_diff.prep import generate_survey_did_data
+
+        real_linprog = optimize.linprog
+        solved = []
+
+        def linprog(*args, **kwargs):
+            # Dense constraints would need gigabytes on designs with thousands of strata
+            assert sparse.issparse(kwargs["A_ub"]) and sparse.issparse(kwargs["A_eq"])
+            solved.append(True)
+            return real_linprog(*args, **kwargs)
+
+        monkeypatch.setattr(optimize, "linprog", linprog)
 
         listed = {g: 3 + 6 * j for j, g in enumerate(range(2, 18))}
         listed.update({g: 5 + 6 * j for j, g in enumerate(range(18, 36))})
@@ -3448,6 +3461,7 @@ class TestSurveyDGPTreatmentAssignment:
             treatment_assignment="psu",
             seed=34,
         )
+        assert solved == [True]
         tracts = df.drop_duplicates("psu")
         counts = pd.crosstab(tracts["stratum"], tracts["first_treat"])
         listed_shares = np.array([listed[g] for g in counts.columns[1:]])
