@@ -3083,6 +3083,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         mu_treated = Xt @ gamma
         Xt_if = Xt
         x_bar_treated = Xt.mean(axis=0)
+        y_anchor = 0.0
         if self.estimation_method == "reg" and self.treatment_type != "discrete" and outside.any():
             # Spline path: take the arbitrary shift out before it meets
             # Delta Y: the slopes Note #17 keeps do not move with it, but its
@@ -3097,10 +3098,11 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             )
             if shift_loads is not None and bool(np.all(shift_loads == shift_loads[0])):
                 # A shift common to every treated unit moves only the withheld
-                # level, so mu is free up to a constant. The projection sets
-                # its mean to zero, which would leave a large common trend in
-                # Delta Y - mu for the dose solve to round against the slopes.
-                mu_treated = mu_treated + np.mean(delta_y_treated - mu_treated)
+                # level, so Delta Y - mu is free up to a constant. Take the
+                # treated mean out of Delta Y before mu is subtracted: a large
+                # common trend then rounds neither mu's identified variation
+                # nor the slopes.
+                y_anchor = float(np.mean(delta_y_treated))
         or_resid_c = delta_y_control - Xc @ gamma  # per-control OR residual
 
         # OR-nuisance influence function: IF_gamma[k] = M_c^{-1} X_c[k] resid_c[k],
@@ -3170,6 +3172,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
 
         return {
             "mu_0_vec": mu_treated + eta_cont,  # per-treated counterfactual
+            "y_anchor": y_anchor,  # taken out of Delta Y first (Note #17 common shift)
             "Xt": Xt_if,  # (n_t, p) treated covariates incl. intercept (shift-free rows under Note #17)
             "IF_gamma": IF_gamma,  # (n_c, p)
             "x_bar_treated": x_bar_treated,  # (p,)
@@ -3901,7 +3904,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
 
         if cov_adj is not None:
             mu_0 = float(np.mean(delta_y_control))  # retained for metadata only
-            delta_tilde_y = delta_y_treated - cov_adj["mu_0_vec"]
+            delta_tilde_y = (delta_y_treated - cov_adj["y_anchor"]) - cov_adj["mu_0_vec"]
         elif w_control is not None:
             mu_0 = float(np.average(delta_y_control, weights=w_control))
             delta_tilde_y = delta_y_treated - mu_0

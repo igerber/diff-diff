@@ -6768,3 +6768,39 @@ class TestCovariateIdentification:
             rtol=1e-6,
         )
         assert np.isnan(res.dose_response_att.effects[0])
+
+    @pytest.mark.parametrize("n_boot", [0, 199])
+    def test_large_common_trend_keeps_the_identified_adjustment(self, n_boot):
+        # As above with a covariate z the controls identify, whose adjustment
+        # varies with dose. Outcome changes lie on a 2**-12 grid, so adding
+        # 2**40 to the treated ones is exact: slope and SE must not move, and
+        # equal those of the fit on z alone.
+        n = 512
+        g = 2.0**-12
+        rng = np.random.default_rng(0)
+        dose = np.repeat([0.0, 1.0, 2.0, 3.0], n)
+        u = np.tile([-1.0, 1.0], 2 * n)
+        z = np.where(dose == 0, u, (dose - 2) * 0.5 + 0.25 * u)
+        base = np.round(1.5 * z + dose + rng.normal(0, 0.8, 4 * n)) * g
+        got = []
+        for trend, cov in ((0.0, ["z"]), (0.0, ["x", "z"]), (2.0**40, ["x", "z"])):
+            dy = base + np.where(dose > 0, trend, 0.0)
+            unit = np.arange(4 * n)
+            df = pd.concat(
+                pd.DataFrame(
+                    {
+                        "unit": unit,
+                        "period": t,
+                        "first_treat": np.where(dose > 0, 2, 0),
+                        "dose": dose,
+                        "outcome": y,
+                        "x": (dose > 0).astype(float),
+                        "z": z,
+                    }
+                )
+                for t, y in ((1, np.zeros(4 * n)), (2, dy))
+            )
+            res = _cid_fit(df, cov, n_boot, degree=1, num_knots=1, dvals=np.array([1.5]))
+            got.append([res.dose_response_acrt.effects[0], res.dose_response_acrt.se[0]])
+        np.testing.assert_allclose(got[1], got[0], rtol=1e-9)
+        np.testing.assert_allclose(got[2], got[0], rtol=1e-9)
