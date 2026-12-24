@@ -227,6 +227,9 @@ it on 3.12-3.15.
 | By hand (`gh workflow run rust-test.yml --ref <branch>`) | all 19 | in every job | 2 halves, balance check (reports only) | 4 |
 | By hand with `-f lane=pr` | as a labeled PR | as a labeled PR | 2 halves | 4 |
 
+A run started by hand shows its lane in its title, such as `Rust Backend Tests (lane full)`;
+the release check in `/bump-version` reads it.
+
 - A labeled PR runs the oldest and newest Python on each OS. Over the 90 days before
   2026-12-22 that set would have missed 3 of 40 failed runs, all of them runner setup
   problems; when an OS broke, every Python version on it broke together. The versions in
@@ -243,9 +246,10 @@ it on 3.12-3.15.
   Any other PR can get it by hand: `gh workflow run rust-test.yml --ref <branch>`.
 - The fallback runs in two halves side by side. `tests/conftest.py` assigns each test to
   a half by a hash of its name (`DIFF_DIFF_TEST_SHARD=k/n`), so new tests spread over
-  both. The nightly's "Fallback balance" job fails when one half takes more than 60% of
-  the time, and lists the heaviest tests; a run by hand only reports the share. The fix
-  is a new `_SHARD_SALT` in `tests/conftest.py`, or shortening the heavy tests it lists.
+  both. The nightly's "Fallback balance" job fails when one half takes more than 65% of
+  the time (runner speed alone moves the share by several points between runs), and lists
+  the heaviest tests; a run by hand only reports the share. The fix is a new
+  `_SHARD_SALT` in `tests/conftest.py`, or shortening the heavy tests it lists.
   Marking a test slow takes it out of the fallback, which is the only job with the
   checkout's reference data (`benchmarks/data`), so do that only when another job still
   runs it.

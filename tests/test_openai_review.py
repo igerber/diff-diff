@@ -2834,8 +2834,58 @@ class TestRustTestWorkflowPathFilter:
         ".claude/commands/pre-merge-check.md",
         ".claude/commands/push-pr-update.md",
         ".claude/commands/submit-pr.md",
+        # The release check's lane title (TestRustTestLanes).
+        ".claude/commands/bump-version.md",
         "CLAUDE.md",
     )
+
+    class _PathFilter:
+        """A trigger's `paths:` list, read as GitHub does: the last matching pattern wins,
+        so a later `!pattern` excludes a path an earlier entry included."""
+
+        def __init__(self, patterns):
+            self.patterns = patterns
+
+        @staticmethod
+        def _regex(pattern):
+            # GitHub's globs: `**` crosses `/`, `*` and `?` stay within one segment.
+            parts = re.split(r"(\*\*|\*|\?)", pattern)
+            wild = {"**": ".*", "*": "[^/]*", "?": "[^/]"}
+            return "".join(wild.get(part, re.escape(part)) for part in parts)
+
+        def __contains__(self, path):
+            included = False
+            for pattern in self.patterns:
+                negated = pattern.startswith("!")
+                if re.fullmatch(self._regex(pattern.lstrip("!")), path):
+                    included = not negated
+            return included
+
+    @classmethod
+    def _filters(cls, text):
+        """The `push` and `pull_request` path filters of a workflow's text.
+
+        Each list is read from its own trigger, which must have a `paths:` key (a
+        `paths-ignore:` list or none at all fails); comments are not entries, and a
+        list line in any other form than `- 'pattern'` fails rather than ending the list."""
+
+        def read(trigger):
+            rest = text.split(f"\n  {trigger}:\n", 1)[1]
+            block = "\n" + re.split(r"\n  \S", rest, maxsplit=1)[0]  # this trigger only
+            assert "\n    paths:\n" in block, f"{trigger} has no `paths:` list"
+            patterns = []
+            for line in block.split("\n    paths:\n", 1)[1].splitlines():
+                if not line.strip() or line.lstrip().startswith("#"):
+                    continue
+                if not line.startswith("      "):
+                    break  # the next key: the list has ended
+                entry = re.fullmatch(r"      - '([^'#]+)'", line)
+                assert entry is not None, f"{trigger}.paths: unsupported line {line!r}"
+                patterns.append(entry.group(1))
+            assert patterns, f"no paths under {trigger}"
+            return cls._PathFilter(patterns)
+
+        return read("push"), read("pull_request")
 
     @pytest.fixture(scope="class")
     def workflow_paths(self):
@@ -2846,15 +2896,55 @@ class TestRustTestWorkflowPathFilter:
         wf = repo_root / ".github" / "workflows" / "rust-test.yml"
         if not wf.exists():
             pytest.skip("rust-test.yml not found")
-        text = wf.read_text()
+        # Both `push.paths:` and `pull_request.paths:` must contain each REQUIRED_PATHS
+        # entry — a future edit that removes from one and not the other would still
+        # bypass tests on one of the two trigger paths.
+        return self._filters(wf.read_text())
 
-        # Extract the `push.paths:` and `pull_request.paths:` lists.
-        # Both must contain each REQUIRED_PATHS entry — a future edit that
-        # removes from one and not the other would still bypass tests on
-        # one of the two trigger paths.
-        push_section = text.split("push:", 1)[1].split("pull_request:", 1)[0]
-        pr_section = text.split("pull_request:", 1)[1]
-        return push_section, pr_section
+    _SAMPLE = (
+        "on:\n"
+        "  push:\n"
+        "    branches: [main]\n"
+        "    paths:\n"
+        "      - 'tests/**'\n"
+        "      # .claude/commands/bump-version.md\n"
+        "      - '.claude/commands/bump-version.md'\n"
+        "  pull_request:\n"
+        "    paths:\n"
+        "      - '.claude/commands/**'\n"
+        "  workflow_dispatch:\n"
+    )
+
+    def test_filter_reader_follows_github_rules(self):
+        path = ".claude/commands/bump-version.md"
+        push, pr = self._filters(self._SAMPLE)
+        assert path in push and path in pr
+        assert "tests/x.py" in push and "tests/x.py" not in pr
+        # A later exclusion wins, in either trigger.
+        push, pr = self._filters(
+            self._SAMPLE.replace("  pull_request:", f"      - '!{path}'\n  pull_request:").replace(
+                "  workflow_dispatch:", f"      - '!{path}'\n  workflow_dispatch:"
+            )
+        )
+        assert path not in push and path not in pr
+        # A comment is not an entry.
+        push, _ = self._filters(self._SAMPLE.replace(f"      - '{path}'\n", ""))
+        assert path not in push
+        # push must have its own `paths:`; `paths-ignore:` does not borrow pull_request's.
+        ignore = self._SAMPLE.replace("    branches: [main]\n    paths:", "    paths-ignore:")
+        with pytest.raises(AssertionError, match="push has no `paths:` list"):
+            self._filters(ignore)
+        # `*` stays within one segment, as on GitHub; `**` crosses them.
+        push, pr = self._filters(
+            self._SAMPLE.replace(f"'{path}'", "'.claude/*'").replace(
+                "'.claude/commands/**'", "'.claude/**'"
+            )
+        )
+        assert path not in push and path in pr
+        # Any other list form fails instead of hiding the entries after it.
+        for odd in (f'      - "!{path}"', f"      - '!{path}'  # skip it"):
+            with pytest.raises(AssertionError, match="unsupported line"):
+                self._filters(self._SAMPLE.replace("  pull_request:", f"{odd}\n  pull_request:"))
 
     def test_rust_test_yml_push_filter_covers_ai_review_surfaces(self, workflow_paths):
         push_section, _ = workflow_paths
@@ -3581,11 +3671,32 @@ class TestRustTestLanes:
             "merge-multiple: true",
             "path: junit",
             "run: python tools/ci_fallback_balance.py junit/fallback-1.xml "
-            "junit/fallback-2.xml --max-share 0.60",
+            "junit/fallback-2.xml --max-share 0.65",
         ):
             assert self._has_line(balance, line), line
         for action in ("- uses: actions/checkout", "uses: actions/download-artifact"):
             assert re.search(rf"{re.escape(action)}{pin}", balance), action
+
+    RUN_NAME = (
+        "run-name: ${{ github.event_name == 'workflow_dispatch' && "
+        "format('Rust Backend Tests (lane {0})', inputs.lane) || ' ' }}"
+    )
+
+    def test_runs_by_hand_name_their_lane(self, workflow):
+        # A top-level key, so not _has_line (which wants indentation). Only whitespace keeps
+        # GitHub's usual title for the other events.
+        head = workflow.split("\non:\n", 1)[0]
+        assert re.search(rf"^{re.escape(self.RUN_NAME)}$", head, re.MULTILINE)
+
+    def test_release_check_reads_the_lane(self):
+        # /bump-version step 5 must reject a hand-started `lane=pr` run on the release branch.
+        assert _SCRIPT_PATH is not None
+        root = _SCRIPT_PATH.parent.parent.parent
+        steps = (root / ".claude" / "commands" / "bump-version.md").read_text(encoding="utf-8")
+        assert "gh workflow run rust-test.yml --ref release-check-SHORTSHA -f lane=full" in steps
+        assert "--json workflowName,displayTitle,headSha,status,conclusion" in steps
+        assert "the title `Rust Backend Tests (lane full)`" in steps
+        assert "format('Rust Backend Tests (lane {0})'" in self.RUN_NAME
 
     @pytest.mark.parametrize(
         "event, action, label, pr_labels, attempt, in_pr_group",

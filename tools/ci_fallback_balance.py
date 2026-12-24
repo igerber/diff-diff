@@ -5,7 +5,7 @@ The fallback in ``.github/workflows/rust-test.yml`` runs in two halves side by s
 split is for, so each half is measured by its JUnit ``<testsuite time>`` (elapsed). The
 5 slowest tests of each half are listed, because a few heavy tests decide the balance.
 
-    python tools/ci_fallback_balance.py fallback-1.xml fallback-2.xml --max-share 0.60
+    python tools/ci_fallback_balance.py fallback-1.xml fallback-2.xml --max-share 0.65
 
 Exit 0 when the larger half's share of the combined time is at most ``--max-share``,
 1 when it is above, or when a file is missing, unreadable or has no usable times.
@@ -99,7 +99,7 @@ def main(argv: list[str] | None = None) -> int:
         description="Check that the two fallback halves take about the same time."
     )
     parser.add_argument("reports", nargs=2, help="the JUnit files of the two halves")
-    parser.add_argument("--max-share", type=float, default=0.60)
+    parser.add_argument("--max-share", type=float, default=0.65)
     args = parser.parse_args(argv)
     if not 0.5 <= args.max_share <= 1:  # also false for NaN
         parser.error(f"--max-share must be between 0.5 and 1, not {args.max_share}")
@@ -115,7 +115,8 @@ def main(argv: list[str] | None = None) -> int:
     if summary:
         with open(summary, "a", encoding="utf-8") as handle:
             handle.write(text)
-    if share > args.max_share:
+    # The margin keeps float rounding from failing a split exactly at the limit.
+    if share > args.max_share + 1e-9:
         print(
             f"::error::Fallback balance: the larger half takes {share:.1%} of the time, "
             f"over the {args.max_share:.0%} limit. {FIX}"
