@@ -142,3 +142,10 @@ benchmarks/refresh_2026_07/results/refresh_results_smoke.json
 # not ignore manifests repo-wide); `npm ci --prefix .github/scripts` puts
 # node_modules next to them.
 node_modules/
+
+# Model-eval harness - tasks, answer keys, transcript excerpts and attempts stay local
+# (the repository is public)
+tools/model-eval/corpus/
+tools/model-eval/runs/
+tools/model-eval/staging/
+tools/model-eval/context/

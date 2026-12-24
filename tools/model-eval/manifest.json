@@ -1,0 +1,115 @@
+{
+ "frozen": "2026-12-23",
+ "tasks": [
+  {
+   "id": "code-1",
+   "kind": "code",
+   "title": "Declared-unit design locks",
+   "base_sha": "b698ff8083ed",
+   "rating_eligible": false,
+   "sha256": "4fbe03702c85efa1b1ebe976e50c1b4f54b9c5b344a2976b706ad5851b5d858e"
+  },
+  {
+   "id": "code-2",
+   "kind": "code",
+   "title": "FitLedger lifecycle",
+   "base_sha": "afa920be8b42",
+   "rating_eligible": false,
+   "sha256": "4edcde155c82791469763628981ccbb40e05f71a21a0145acfb8d611e054f7a9"
+  },
+  {
+   "id": "code-3",
+   "kind": "code",
+   "title": "TwoStageDiD bootstrap intervals",
+   "base_sha": "afa920be8b42",
+   "rating_eligible": false,
+   "sha256": "5152f3d6dcc4f029846daf9885b4928ad019928cdf9042a36624b0575cedd900"
+  },
+  {
+   "id": "methodology-1",
+   "kind": "methodology",
+   "title": "Chained DiD on incomplete panels",
+   "base_sha": "3718f2b72f94",
+   "rating_eligible": true,
+   "sha256": "25e7c2350a6485086341e5a1cabb967ddb12b47badcf8b8388728b35cb788b25"
+  },
+  {
+   "id": "methodology-2",
+   "kind": "methodology",
+   "title": "ContinuousDiD aggregate uncertainty",
+   "base_sha": "afa920be8b42",
+   "rating_eligible": true,
+   "sha256": "fe3da536dfb6e881883e081e16c1199e808ebd8a2a30c68e6326ee5afebb3a34"
+  },
+  {
+   "id": "methodology-3",
+   "kind": "methodology",
+   "title": "EfficientDiD Hausman comparison",
+   "base_sha": "3718f2b72f94",
+   "rating_eligible": true,
+   "sha256": "109c2d5330e685c531fa11c6c4264f44faa094d2f739a335ec0b70a81f0a551b"
+  },
+  {
+   "id": "planning-1",
+   "kind": "planning",
+   "title": "Event-study entry point",
+   "base_sha": "afa920be8b42",
+   "rating_eligible": true,
+   "sha256": "39c31244b50d8f339d56644a9be913e5597e19caeaa855528a19018978c9b37e"
+  },
+  {
+   "id": "planning-2",
+   "kind": "planning",
+   "title": "Main-branch CI coverage",
+   "base_sha": "afa920be8b42",
+   "rating_eligible": true,
+   "sha256": "48e38921f762e2c9664b06b41890ffc06285e7e420097ff1f41feebb66d3ead4"
+  },
+  {
+   "id": "planning-4",
+   "kind": "planning",
+   "title": "Stacked release fixes",
+   "base_sha": "02f6b73c77e5",
+   "rating_eligible": true,
+   "sha256": "aaf7309960f72dbc501dd3d950ea0b87d7f933f2eb32519310a150d026c5d09e"
+  },
+  {
+   "id": "communication-1",
+   "kind": "communication",
+   "title": "Contributor feedback on results APIs",
+   "base_sha": "3718f2b72f94",
+   "rating_eligible": true,
+   "sha256": "76f5beb17c767c85f34e0f9010b59e810c308704085c4dfe61591bfc8e588cd0"
+  },
+  {
+   "id": "communication-2",
+   "kind": "communication",
+   "title": "Choosing an Estimator docs link",
+   "base_sha": "3718f2b72f94",
+   "rating_eligible": true,
+   "sha256": "3763dd9cc06a2c263cc8d9faefbfbeb470313ce6d062404f257765334be570d9"
+  },
+  {
+   "id": "communication-3",
+   "kind": "communication",
+   "title": "Release 4.2 changelog copy",
+   "base_sha": "02f6b73c77e5",
+   "rating_eligible": true,
+   "sha256": "6afd0c4686f56300592317bf1af9e6ca7f8d13b70f903ac0921f2ed5f190fa41"
+  },
+  {
+   "id": "communication-4",
+   "kind": "communication",
+   "title": "SpilloverDiD results wording",
+   "base_sha": "b698ff8083ed",
+   "rating_eligible": true,
+   "sha256": "053422a583339646c411c65d50288120a9fa3de76a278f6a6b6eacc7e726e19c"
+  }
+ ],
+ "set_sha256": "b55bc521e837b660a20d21c3850650d276f37d9f06d7de9a7fb644ae8d123ec4",
+ "dropped": {
+  "code-4": "two tasks tried, blocking problems left",
+  "planning-3": "two tasks tried, blocking problems left"
+ },
+ "context_sha256": "cf29ab09ec079db751c72f89249adeefdb0e6d56048f10fee82403753d22bc6d"
+}
