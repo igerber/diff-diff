@@ -28,7 +28,7 @@ within a process so that a missing line shows):
 the call it belongs to), ``open`` / ``close`` / ``open_failed`` / ``read`` of a
 ledger, ``process``, ``exit``, ``capped`` and ``recorder_error``.
 
-Imports on Python 3.9; records on 3.12 and later.
+Imports on Python 3.11; records on 3.12 and later.
 """
 
 import atexit

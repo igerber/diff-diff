@@ -20,7 +20,7 @@ compile --version X.Y.Z --date YYYY-MM-DD [--allow-dirty]
     header's date is printed for RELEASE_DATE reuse); anything else is an
     error (exit 2 usage / exit 1 state).
 
-Stdlib-only, Python 3.9-compatible (annotations quoted), no dependence on
+Stdlib-only (annotations quoted, so an older system python3 can run it), no dependence on
 cwd: the repo root defaults to this file's grandparent directory and can be
 overridden with ``--root`` (used by the tmp-dir tests).
 """

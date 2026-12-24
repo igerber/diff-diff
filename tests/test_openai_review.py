@@ -2839,6 +2839,9 @@ class TestRustTestWorkflowPathFilter:
         ".claude/commands/submit-pr.md",
         # The release check's lane title (TestRustTestLanes).
         ".claude/commands/bump-version.md",
+        # Python support metadata (tests/test_command_contract.py).
+        ".github/workflows/build-wheels.yml",
+        ".claude/commands/worktree-new.md",
         "CLAUDE.md",
     )
 
@@ -3026,6 +3029,16 @@ class TestRustTestWorkflowPathFilter:
             )
 
 
+def _floor_python(repo_root):
+    """The library's Python floor, '3.N', from requires-python (`>=3.N`) in pyproject.toml."""
+    import tomllib
+
+    spec = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))
+    m = re.fullmatch(r">=\s*(3\.\d+)", spec["project"]["requires-python"].strip())
+    assert m, spec["project"]["requires-python"]
+    return m.group(1)
+
+
 def _workflow_job(text, job):
     """The lines of one top-level job, up to the next one (no PyYAML in the test deps)."""
     body = text.split("\njobs:\n", 1)[1]
@@ -3087,7 +3100,7 @@ class TestCiWorkflowLabelEventGuard:
         "rust-test.yml": ("select",),
         "notebooks.yml": ("execute-notebooks", "interop-notebooks"),
         "mmm-interop.yml": ("mmm-pymc-interop", "mmm-meridian-interop"),
-        "docs-tests.yml": ("doc-snippets", "sphinx-build", "docs-deps-py39-smoke"),
+        "docs-tests.yml": ("doc-snippets", "sphinx-build"),
         # release-build-check.yml is a single reusable-workflow caller job gated on
         # ready-for-ci (it build-tests the PyPI release path on PRs); lock its guard too.
         "release-build-check.yml": ("release-build",),
@@ -3299,13 +3312,20 @@ class TestCiWorkflowLabelEventGuard:
                 assert "select" in listed, (wf_name, job)
                 assert self._norm(guards[job]) == self._norm(expected_if), (wf_name, job)
 
-    def test_py39_job_runs_the_harness_suites(self, workflows_dir):
-        """Its condition must name the version as the job list writes it (a string)."""
-        step_if = self._named_step_if(
-            (workflows_dir / "rust-test.yml").read_text(),
-            "Run eval-harness suites in the checkout (py3.9 floor)",
-        )
-        assert step_if == "matrix.python-version == '3.9'"
+    @pytest.mark.parametrize(
+        "step",
+        [
+            "Run eval-harness suites in the checkout (Linux, floor Python)",
+            "Set up Node for the claim workflow's tests",
+            "Smoke test at the minimum numpy, pandas and scipy (Linux, floor Python)",
+        ],
+    )
+    def test_floor_job_runs_the_harness_suites(self, workflows_dir, step):
+        """Only the Linux x64 floor job: the other OSes run the floor too. The condition
+        must name the floor from requires-python as the job list writes it (a string)."""
+        floor = _floor_python(workflows_dir.parent.parent)
+        step_if = self._named_step_if((workflows_dir / "rust-test.yml").read_text(), step)
+        assert step_if == f"matrix.os == 'ubuntu-24.04' && matrix.python-version == '{floor}'"
 
     def test_ci_gate_locks_presence_based_contract(self, workflows_dir):
         """ci-gate.yml is the cheap one-step REQUIRED check: it must keep
@@ -3417,7 +3437,7 @@ class TestRustTestLanes:
     MAIN_ROWS = {("ubuntu-24.04", "3.15")}
     PR_ROWS = (
         MAIN_ROWS
-        | {("ubuntu-24.04", "3.9")}
+        | {("ubuntu-24.04", "3.11")}
         | {
             (o, v)
             for o in ("macos-latest", "windows-latest", "ubuntu-24.04-arm")
@@ -3426,7 +3446,7 @@ class TestRustTestLanes:
     )
     FULL_ROWS = (
         PR_ROWS
-        | {("ubuntu-24.04", v) for v in ("3.10", "3.11", "3.12", "3.13", "3.14")}
+        | {("ubuntu-24.04", v) for v in ("3.12", "3.13", "3.14")}
         | {("macos-latest", v) for v in ("3.13", "3.14")}
         | {(o, v) for o in ("windows-latest", "ubuntu-24.04-arm") for v in ("3.13", "3.14")}
     )
@@ -3442,6 +3462,14 @@ class TestRustTestLanes:
         "--jq",
         "(.files | length), (.files[] | .filename, (.previous_filename // empty))",
     ]
+
+    def test_floor_row_runs_on_prs_and_in_full_runs(self):
+        """The floor-only steps need a Linux x64 row at the floor in both lanes;
+        test_jobs_per_event ties these rows to the real job list."""
+        assert _SCRIPT_PATH is not None
+        floor = _floor_python(_SCRIPT_PATH.parent.parent.parent)
+        assert ("ubuntu-24.04", floor) in self.PR_ROWS
+        assert ("ubuntu-24.04", floor) in self.FULL_ROWS
 
     @pytest.fixture
     def workflow(self):

@@ -20,7 +20,7 @@ function is watched. On Python 3.12 and later its code object is enrolled with
 ``sys.monitoring`` (PEP 669), which adds no frame and changes no class; a user
 ``fit`` that a code object cannot identify on its own (decorated, or defined
 inside a function) is wrapped instead, and every one is wrapped when no tool id
-is free. On Python 3.9-3.11 each one is replaced by a thin wrapper. The last ledger to
+is free. On Python 3.11 each one is replaced by a thin wrapper. The last ledger to
 close restores the originals and releases the tool, so the default path (no
 ledger) is untouched. A call is recorded only when the ledger is active in the
 current context (a ``ContextVar``) and the caller is user code: fits that the library makes internally (bootstrap and
@@ -3379,7 +3379,7 @@ class FitLedger:
     monitoring is on, every exception that leaves a Python function costs
     about 0.1 microseconds more, in every thread.
 
-    Python 3.9-3.11, and wrapped classes: while a ledger is open anywhere in
+    Python 3.11, and wrapped classes: while a ledger is open anywhere in
     the process (any thread), a wrapped ``fit`` is called through extra
     frames of this module (two while the call is recorded or counted past
     the entry limit, one otherwise), and where every ``fit`` is wrapped, so

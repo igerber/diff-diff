@@ -3709,7 +3709,7 @@ error messages.
   `fit` runs (a missing required argument) leaves no entry.
 - On Python 3.12 and later the ledger watches `fit` through `sys.monitoring`:
   no class is changed and warnings inside `fit` are attributed as without a
-  ledger. On Python 3.9-3.11 each plain-function `fit`, and the `aggregate`
+  ledger. On Python 3.11 each plain-function `fit`, and the `aggregate`
   method the staggered results classes share, is wrapped while a ledger is
   open, and opening the first ledger warns that
   this is so. A wrapped `fit` is called through extra frames in

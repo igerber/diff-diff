@@ -25,8 +25,8 @@ openblas = ["ndarray/blas"]
 alloc-profile = []
 
 [dependencies]
-# PyO3 0.30 supports Python 3.9-3.15 (pyo3 and numpy must move together:
-# rust-numpy 0.N requires pyo3 ^0.N)
+# PyO3 0.30 supports Python up to 3.15; the project builds 3.11-3.15.
+# pyo3 and numpy must move together: rust-numpy 0.N requires pyo3 ^0.N.
 pyo3 = "0.30"
 numpy = "0.30"
 ndarray = { version = "0.17", features = ["rayon"] }

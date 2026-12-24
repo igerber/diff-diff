@@ -18,7 +18,7 @@ goes. A project ledger writes files in the project folder, and only there.
 (This is a statement about diff-diff's own code: to
 record an unusual argument the ledger may call its ``repr()``, which runs
 whatever that object's class defines. And where the ledger shows its opening
-notice (Python 3.9-3.11, see below), Python's default warning display reads the
+notice (Python 3.11, see below), Python's default warning display reads the
 source line the notice is attributed to, to print it with the notice: normally
 your ``with`` statement, or the code that called ``__enter__`` when something
 else opens the ledger, such as ``contextlib.ExitStack``. That read is done by
@@ -354,7 +354,7 @@ What is not recorded
   recorded as usual; one it captured when the class was defined
   (``partialmethod(DifferenceInDifferences.fit, ...)``) is recorded on
   Python 3.12 and later but not where ``fit`` is wrapped.
-- On Python 3.9-3.11 (and wherever the ledger falls back to wrapping, see
+- On Python 3.11 (and wherever the ledger falls back to wrapping, see
   below): a bound method saved before the block (``f = est.fit``; the result of
   a saved ``a = results.aggregate`` is not traced).
 - A fit started from code the ledger itself runs while recording a fit's
@@ -430,7 +430,7 @@ object, not when that is consumed. If tool ids 3 and 4 are both in use by
 other tools, every ``fit`` that is a plain function is wrapped and the notice
 below is shown.
 
-**Python 3.9-3.11.** While a ledger is open anywhere in the process, each
+**Python 3.11.** While a ledger is open anywhere in the process, each
 estimator's ``fit`` that is a plain function, and ``LinearRegression.fit``, is
 wrapped, in every thread, whether or not that thread records. So is the
 ``aggregate`` method that the staggered results classes share

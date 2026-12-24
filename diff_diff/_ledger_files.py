@@ -989,7 +989,7 @@ class Recorder:
         try:
             process = sys.modules.get("multiprocessing.process")
             if process is not None and process.parent_process() is not None:
-                # Python 3.9-3.12 skip atexit handlers in these children.
+                # Python 3.11-3.12 skip atexit handlers in these children.
                 from multiprocessing import util
 
                 util.Finalize(None, self.close, exitpriority=-100)

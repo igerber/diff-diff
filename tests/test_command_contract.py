@@ -182,7 +182,7 @@ def _venv_check_code():
 
 
 def test_worktree_new_venv_block_shape():
-    # A bare `python3 -m venv` picked up an activated 3.9 venv, and `"$WORKTREE_PATH[dev]"`
+    # A bare `python3 -m venv` picked up an activated older venv, and `"$WORKTREE_PATH[dev]"`
     # is an array subscript in zsh (expands to ""). Selection and install share one block
     # because VENV_PY does not survive between Bash calls.
     block = _venv_block()
@@ -192,34 +192,87 @@ def test_worktree_new_venv_block_shape():
     assert "pip install -e '.[dev]'" in block
 
 
+_REPO = _COMMANDS.parent.parent
+
+
+def _python_support():
+    """(floor, sorted classifier minor versions) from pyproject.toml's [project] table.
+    requires-python must be exactly `>=3.N`: any upper bound makes pip on a newer Python
+    fall back to the last release without one (#1019). Every version classifier must be
+    a Python 3 minor version."""
+    import tomllib
+
+    project = tomllib.loads((_REPO / "pyproject.toml").read_text())["project"]
+    spec = re.fullmatch(r">=\s*3\.(\d+)", project["requires-python"].strip())
+    assert spec, f"requires-python must be exactly '>=3.N', found {project['requires-python']!r}"
+    prefix = "Programming Language :: Python :: "
+    versions = [
+        c[len(prefix) :] for c in project["classifiers"] if c.startswith(prefix) and "." in c
+    ]
+    assert versions, "no Python version classifiers"
+    assert all(re.fullmatch(r"3\.\d+", v) for v in versions), versions
+    return int(spec.group(1)), sorted(int(v.split(".")[1]) for v in versions)
+
+
 def test_worktree_new_venv_range_matches_pyproject():
-    # The selector's upper bound and candidate list track requires-python's ceiling.
+    # The selector's range and candidate list run from requires-python's floor to the
+    # newest version classifier (requires-python has no upper bound).
     # Read the skill first: _read() skips outside a repo checkout (CI runs a copy of
     # tests/ from /tmp, where pyproject.toml is absent too).
     block = _venv_block()
     check = _venv_check_code()
-    pyproject = (_COMMANDS.parent.parent / "pyproject.toml").read_text()
-    m = re.search(r'^requires-python\s*=\s*"[^"]*<\s*3\.(\d+)"', pyproject, flags=re.M)
-    assert m, "requires-python has no <3.N ceiling"
-    ceiling = int(m.group(1))
-    assert f"< (3, {ceiling})" in check
+    floor, minors = _python_support()
+    newest = minors[-1]
+    assert f"(3, {floor}) <=" in check
+    assert f"< (3, {newest + 1})" in check
     loop = re.search(r"for CAND in ([^;]+);", block)
     assert loop, "candidate loop not found"
     cands = loop.group(1).split()
-    assert cands == ["python3"] + [f"python3.{v}" for v in range(ceiling - 1, 9, -1)]
+    assert cands == ["python3"] + [f"python3.{v}" for v in range(newest, floor - 1, -1)]
 
 
-@pytest.mark.parametrize(
-    "version, ok",
-    [((3, 9, 6), False), ((3, 10, 0), True), ((3, 15, 0), True), ((3, 16, 0), False)],
-)
-def test_worktree_new_venv_range_check(monkeypatch, version, ok):
+def test_python_support_metadata():
+    """requires-python is `>=3.N` with no upper bound, its floor is the oldest version
+    classifier, and every wheel list in build-wheels.yml builds exactly the classifier
+    versions."""
+    if not (_REPO / "pyproject.toml").exists() or not (_REPO / ".github").is_dir():
+        pytest.skip("not a repo checkout")
+    wheels = _REPO / ".github" / "workflows" / "build-wheels.yml"
+    # In a checkout a missing wheel workflow is lost release machinery, not a skip.
+    assert wheels.exists(), "build-wheels.yml is missing from a repo checkout"
+    floor, minors = _python_support()
+    assert floor == minors[0], (floor, minors)
+    assert minors == list(range(floor, minors[-1] + 1)), f"gap in classifiers: {minors}"
+    text = wheels.read_text()
+    loop = re.search(r"for pyver in ([\d ]+); do", text)
+    assert loop, "Linux wheel loop not found"
+    # Compare whole targets, so a wrong major version (411, '4.11') fails too.
+    assert sorted(loop.group(1).split()) == sorted(f"3{v}" for v in minors), loop.group(1)
+    matrices = re.findall(r"python-version: \[([^\]]+)\]", text)
+    assert len(matrices) == 2, f"expected the macOS and Windows matrices, found {matrices}"
+    for listed in matrices:
+        got = sorted(v.strip(" '\"") for v in listed.split(","))
+        assert got == sorted(f"3.{v}" for v in minors), (listed, minors)
+
+
+def test_worktree_new_venv_range_check(monkeypatch):
+    # Accepts the floor and the newest classifier, rejects one minor version outside each.
     import sys
 
-    monkeypatch.setattr(sys, "version_info", version)
-    with pytest.raises(SystemExit) as exc:
-        exec(_venv_check_code(), {})
-    assert (exc.value.code == 0) is ok
+    code = _venv_check_code()  # skips outside a repo checkout
+    floor, minors = _python_support()
+    newest = minors[-1]
+    cases = [
+        ((3, floor - 1, 12), False),
+        ((3, floor, 0), True),
+        ((3, newest, 0), True),
+        ((3, newest + 1, 0), False),
+    ]
+    for version, ok in cases:
+        monkeypatch.setattr(sys, "version_info", version)
+        with pytest.raises(SystemExit) as exc:
+            exec(code, {})
+        assert (exc.value.code == 0) is ok, version
 
 
 # A shell assignment that pastes a raw <placeholder> value into shell source — the

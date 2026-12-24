@@ -98,7 +98,7 @@ def mechanism(request, monkeypatch):
 
 @pytest.fixture
 def wrapper_only(monkeypatch):
-    """Force the wrapper mechanism (what Python 3.9-3.11 always use)."""
+    """Force the wrapper mechanism (what Python 3.11 always uses)."""
     monkeypatch.setattr(fit_ledger, "_PREFER_MONITORING", False)
 
 
@@ -1881,7 +1881,6 @@ class TestTransparency:
         gc.collect()
         assert [ref() for ref in refs] == [None] * 5
 
-    @pytest.mark.skipif(sys.version_info < (3, 10), reason="dataclass slots needs 3.10")
     def test_slotted_dataclass_subclass_is_restored(self, two_period):
         """@dataclass(slots=True) rebuilds the class with the wrapper copied in."""
         with FitLedger() as ledger:
@@ -1914,7 +1913,7 @@ class TestTransparency:
 class TestWarningAttribution:
     """Pins the documented effect of the wrapper on warning attribution.
 
-    Where the ledger wraps ``fit`` (Python 3.9-3.11, or no free
+    Where the ledger wraps ``fit`` (Python 3.11, or no free
     ``sys.monitoring`` tool id), while any ledger is open a warning whose
     ``stacklevel`` count crosses the ledger's frames (two in a recorded
     call) lands that many frames short: on ``fit_ledger.py`` when it ends
@@ -2552,7 +2551,6 @@ print("ok")
         assert seen["stale"] == [] and np.isfinite(seen["att"])
         assert not _wrapped(dd.DifferenceInDifferences)
 
-    @pytest.mark.skipif(sys.version_info < (3, 10), reason="matches dataclass slots")
     def test_class_rebuilt_after_close_drops_the_copied_wrapper(self, two_period):
         """@dataclass(slots=True) rebuilds after wrapping; a close can fall between."""
         with FitLedger():

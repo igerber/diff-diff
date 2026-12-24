@@ -88,9 +88,8 @@ IF/GMM estimators are tracked in
 
 `mypy diff_diff` is **enforced at zero errors** by the Lint CI workflow's Mypy job at the
 mypy version pinned in `.github/workflows/lint.yml` (every PR push, without a label; on fork PRs once a maintainer approves the run; pins synced with the `dev` extra via
-`TestLintWorkflowPinSync`). `[tool.mypy] python_version` targets `"3.10"` (mypy >= 2.2
-cannot target 3.9); the Python 3.9 library floor is covered by a dedicated runtime leg in
-the gated test matrix instead. Zero is reached with documented suppressions — tightening them
+`TestLintWorkflowPinSync`). `[tool.mypy] python_version` targets `"3.11"`, the library
+floor. Zero is reached with documented suppressions — tightening them
 is tracked in [TODO.md](../TODO.md) → Testing / docs:
 
 - Global `disable_error_code = ["arg-type", "return-value", "var-annotated", "assignment"]`
@@ -109,17 +108,18 @@ as `[misc]` unpack-arity errors).
 **Local `mypy` can fail for an environment reason that is NOT a code defect** (observed
 2026-08). `lint.yml` installs the runtime deps at exact pins precisely to freeze stub drift, but those pins live only in the workflow —
 they are not in the `dev` extra, so `pip install -e ".[dev]"` does not reproduce them and a
-local numpy drifts freely. With a newer numpy (2.5.1 seen locally), mypy targeting
-`python_version = "3.10"` aborts inside numpy's own `__init__.pyi`:
+local numpy drifts freely. With numpy 2.5.1 and the earlier `python_version = "3.10"`,
+mypy aborted inside numpy's own `__init__.pyi`:
 
 ```
 numpy/__init__.pyi:737: error: Type statement is only supported in Python 3.12 and greater  [syntax]
 Found 1 error in 1 file (errors prevented further checking)
 ```
 
-That is numpy 2.5's stubs using PEP 695 `type` statements. Note the trailing line: checking
-**stops**, so this masquerades as "one error" while actually verifying nothing. CI is
-unaffected (it installs the pins on a clean runner). To reproduce the real gate locally,
+Checking **stopped** there, so it looked like "one error" while verifying nothing. With
+numpy 2.5.5 and `python_version = "3.11"` (2026-12) mypy runs through but reports 7
+errors in 5 files that the pinned numpy does not produce. CI is unaffected (it installs the
+pins on a clean runner). To reproduce the real gate locally,
 build a throwaway venv at the workflow's pins rather than debugging the error:
 
 ```bash
@@ -177,8 +177,7 @@ python-dateutil 3.0 or later is installed: pandas' own conversion code raises
 `AttributeError` inside `get_dst_info` and returns naive timestamps, so a native
 `datetime64[ns, dateutil/...]` time column gives TWFE event studies NaN effects with a
 rank-deficiency warning. Observed with pandas 1.5.3 + python-dateutil 4.0.0 and pandas
-2.3.3 + python-dateutil 3.0.0 (what an unpinned Python 3.9 install picks, so the py3.9 CI
-lane hits it); pandas 3.1 with python-dateutil 3 or 4 works, as does python-dateutil
+2.3.3 + python-dateutil 3.0.0; pandas 3.1 with python-dateutil 3 or 4 works, as does python-dateutil
 2.9.0.post0 with older pandas. pandas itself is broken in those pairs, not this library, and
 the input contract leaves them out. The tests that use `dateutil/...` zones skip when a probe
 finds the installed pair broken; the pandas 1.5.3 test runs pin
@@ -198,7 +197,7 @@ short: on `diff_diff/fit_ledger.py` when the count ends there (most often
 `stacklevel=2` in a wrapped `fit` or `aggregate`), on a frame below the usual one when it
 passes them. The API page states the rule in full:
 
-- Python 3.9-3.11, which have no `sys.monitoring`. This lasts until the
+- Python 3.11, which has no `sys.monitoring`. This lasts until the
   library's minimum Python is 3.12.
 - Python 3.12 and later when `sys.monitoring` tool ids 3 and 4 are both held by
   other tools (ids 0-2 and 5 are reserved for debuggers, coverage, profilers and
@@ -222,15 +221,18 @@ it on 3.12-3.15.
 | Run | Python test jobs | Slow-marked tests | Fallback | Rust unit tests |
 |---|---|---|---|---|
 | Merge to main | Linux x64 3.15 | in that job | 2 halves | none |
-| PR labeled `ready-for-ci` | Linux x64 3.9 + 3.15, Linux ARM, Windows and macOS 3.11 + 3.15 | 2 extra jobs, Linux x64 3.15 and macOS 3.15 | 2 halves | 4 |
-| PR that changes `rust/`, `pyproject.toml` or `rust-test.yml` | all 19 | in every job | 2 halves | 4 |
-| Nightly | all 19 | in every job | 2 halves, balance check | 4 |
-| By hand (`gh workflow run rust-test.yml --ref <branch>`) | all 19 | in every job | 2 halves, balance check (reports only) | 4 |
+| PR labeled `ready-for-ci` | Linux x64 3.11 + 3.15, Linux ARM, Windows and macOS 3.11 + 3.15 | 2 extra jobs, Linux x64 3.15 and macOS 3.15 | 2 halves | 4 |
+| PR that changes `rust/`, `pyproject.toml` or `rust-test.yml` | all 17 | in every job | 2 halves | 4 |
+| Nightly | all 17 | in every job | 2 halves, balance check | 4 |
+| By hand (`gh workflow run rust-test.yml --ref <branch>`) | all 17 | in every job | 2 halves, balance check (reports only) | 4 |
 | By hand with `-f lane=pr` | as a labeled PR | as a labeled PR | 2 halves | 4 |
 
 A run started by hand shows its lane in its title, such as `Rust Backend Tests (lane full)`;
 the release check in `/bump-version` reads it.
 
+- Every job installs the latest numpy, pandas and scipy. The Linux x64 3.11 job then also
+  installs the minimums from `pyproject.toml` and runs `tools/min_deps_smoke.py` (Rust
+  backend loaded, a known-effect fit, no warning).
 - A labeled PR runs the oldest and newest Python on each OS. Over the 90 days before
   2026-12-22 that set would have missed 3 of 40 failed runs, all of them runner setup
   problems; when an OS broke, every Python version on it broke together. The versions in
@@ -284,11 +286,12 @@ Every workflow's Linux job uses `runs-on: ubuntu-24.04`, not `ubuntu-latest` (pi
   review job died in under a second and posted nothing. Upstream fixed this in
   codex-action v1.14 (pinned here since #900); the fix has not been exercised on a 26.04
   runner in this repository.
-- `actions/python-versions` ships Python 3.9 builds for Ubuntu 22.04 and 24.04 only, so the
-  3.9 floor leg of the test matrix (and the 3.9 wheel-test leg) cannot set up on 26.04.
+- `actions/python-versions` shipped Python 3.9 builds for Ubuntu 22.04 and 24.04 only, so
+  the 3.9 floor leg of the test matrix could not set up on 26.04. Resolved by the 3.11 floor
+  (4.3.0).
 
-Un-pin only after both are fixed upstream and verified on a throwaway branch; the Python
-3.9 gap is still open. The ARM
+Un-pin only after the codex-action fix is verified on a 26.04 runner on a throwaway
+branch. The ARM
 matrix entries already used the GitHub-hosted `ubuntu-24.04-arm` label and are unchanged.
 
 ## macOS wheel runner pinned to `macos-15`

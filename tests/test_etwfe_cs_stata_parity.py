@@ -429,9 +429,7 @@ _LADDER_RUNGS = [5, 10, 20, 40, 80, 200, 500]
 @pytest.fixture(scope="module")
 def ladder():
     """The golden's ladder block. Module-level: a class-scoped fixture
-    defined as an instance method is deprecated (PytestRemovedIn10Warning),
-    and the @staticmethod form breaks pytest COLLECTION on Python 3.9
-    (staticmethod has no __name__ there) — the library floor's CI leg."""
+    defined as an instance method is deprecated (PytestRemovedIn10Warning)."""
     return _golden()["ladder"]
 
 

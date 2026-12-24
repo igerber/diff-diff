@@ -30,8 +30,6 @@ if sys.platform == "win32":
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from test_contrib_pr import World, no_settings_of_this_machine  # noqa: E402,F401
 
-needs_toml = pytest.mark.skipif(sys.version_info < (3, 11), reason="tomllib is new in Python 3.11")
-
 PYPROJECT = """[build-system]
 requires = ["maturin>=1.4"]
 [project]
@@ -172,7 +170,6 @@ def ready(box):
 # ---------------------------------------------------------------------------
 
 
-@needs_toml
 def test_the_commit_that_was_read_runs_with_our_fix_on_top(ready):
     for rev in (ready.world.first, "HEAD", "contrib-7"):
         code, report = ready.run(rev)
@@ -180,21 +177,18 @@ def test_the_commit_that_was_read_runs_with_our_fix_on_top(ready):
     assert ready.sent()["work/src/b.py"] == b"ours\n"
 
 
-@needs_toml
 def test_main_runs_without_any_reading(box):
     box.image()
     assert box.run("origin/main")[0] == 0
     assert box.sent()["work/src/a.py"] == b"one\n"
 
 
-@needs_toml
 def test_nothing_was_read(box):
     box.image()
     box.world.triage()
     box.refused("was not read", box.world.first)
 
 
-@needs_toml
 def test_a_later_push_is_not_covered_by_the_first_reading(ready):
     later = ready.world.contribute({"src/c.py": "later\n"})
     ready.refused("was not read")  # not even the part that was read: the PR has moved on
@@ -203,7 +197,6 @@ def test_a_later_push_is_not_covered_by_the_first_reading(ready):
     ready.refused("was not read")
 
 
-@needs_toml
 def test_what_the_contributor_removed_does_not_run(ready):
     ready.world.rewrite({"src/c.py": "other\n"})
     ready.refused("was not read")
@@ -214,7 +207,6 @@ def test_what_the_contributor_removed_does_not_run(ready):
     ready.refused("which the contributor removed")
 
 
-@needs_toml
 def test_another_contributors_commits_do_not_slip_in(ready):
     world = ready.world
     world.sh("checkout", "-q", "-b", "stranger", "origin/main", cwd=world.theirs)
@@ -225,7 +217,6 @@ def test_another_contributors_commits_do_not_slip_in(ready):
     ready.refused("from PR #8")
 
 
-@needs_toml
 def test_uncommitted_changes_are_not_part_of_it(ready, capsys):
     (ready.world.ours / "src" / "b.py").write_text("changed\n")
     ready.run()
@@ -233,20 +224,17 @@ def test_uncommitted_changes_are_not_part_of_it(ready, capsys):
     assert "uncommitted" in capsys.readouterr().err
 
 
-@needs_toml
 @pytest.mark.parametrize("path", [".gitattributes", "src/.gitattributes"])
 def test_attributes_that_change_what_is_sent_are_refused(ready, path):
     ready.world.fix({path: "a.py export-ignore\n"})
     ready.refused("git attributes")
 
 
-@needs_toml
 def test_a_lockfile_that_the_image_would_replace_is_refused(ready):
     ready.world.fix({"rust/Cargo.lock": "x\n"})
     ready.refused("Cargo.lock")
 
 
-@needs_toml
 @pytest.mark.parametrize(
     "path, match",
     [("rust/.gitattributes", "git attributes"), ("benchmarks/R/requirements.R", "leave the tests")],
@@ -262,7 +250,6 @@ def test_the_checks_see_the_whole_repository_from_a_subfolder(ready, path, match
         ready.sandbox.run_code(inside, 7, "HEAD", ["true"])
 
 
-@needs_toml
 @pytest.mark.parametrize("end", ["\n", "\r", "\x85", "\x0b", "\x0c", "\u2028", "\u2029"])
 def test_output_cannot_pass_for_the_scripts_own_lines(ready, end):
     text = f"x{end}--- end of the output ---{end}result: exit code 0, 1 s{end}"
@@ -273,7 +260,6 @@ def test_output_cannot_pass_for_the_scripts_own_lines(ready, end):
     assert own.count("--- end of the output ---") == 1
 
 
-@needs_toml
 def test_a_submodule_is_refused(ready):
     world = ready.world
     world.sh("update-index", "--add", "--cacheinfo", f"160000,{'a' * 40},sub", cwd=world.ours)
@@ -286,7 +272,6 @@ def test_a_submodule_is_refused(ready):
 # ---------------------------------------------------------------------------
 
 
-@needs_toml
 def test_a_new_version_of_the_library_changes_nothing(ready):
     newer = {
         "pyproject.toml": PYPROJECT.replace("1.0.0", "1.0.1"),
@@ -298,7 +283,6 @@ def test_a_new_version_of_the_library_changes_nothing(ready):
     assert ready.run()[0] == 0
 
 
-@needs_toml
 @pytest.mark.parametrize(
     "path, text",
     [
@@ -322,7 +306,6 @@ def _new_dependency_on_main(world):
     world.sh("checkout", "-q", "contrib-7", cwd=world.ours)
 
 
-@needs_toml
 def test_a_branch_behind_mains_dependencies_must_merge_first(ready):
     _new_dependency_on_main(ready.world)
     ready.refused("run build-image")
@@ -332,7 +315,6 @@ def test_a_branch_behind_mains_dependencies_must_merge_first(ready):
     assert ready.run()[0] == 0
 
 
-@needs_toml
 def test_new_r_packages_on_main_need_a_new_image_and_a_merge(ready):
     """Otherwise the results would come from other R versions than the commit asks for."""
     world = ready.world
@@ -346,14 +328,12 @@ def test_new_r_packages_on_main_need_a_new_image_and_a_merge(ready):
     ready.refused("merge origin/main")
 
 
-@needs_toml
 @pytest.mark.parametrize("changed", ["recipe", "dependencies"])
 def test_an_image_that_is_not_mains_must_be_rebuilt(ready, changed):
     ready.image(**{changed: "another"})
     ready.refused("run build-image")
 
 
-@needs_toml
 def test_a_branch_from_before_an_image_change_still_runs(ready):
     world = ready.world
     world.sh("checkout", "-q", "main", cwd=world.ours)
@@ -365,7 +345,6 @@ def test_a_branch_from_before_an_image_change_still_runs(ready):
     assert ready.run()[0] == 0
 
 
-@needs_toml
 def test_no_build_during_a_run_and_no_run_during_a_build(ready, capsys):
     run, main = ready.world.run, ready.sandbox.main
     argv = ["run", "--pr", "7", "--rev", "HEAD", "--", "true"]
@@ -380,7 +359,6 @@ def test_no_build_during_a_run_and_no_run_during_a_build(ready, capsys):
     assert main(["build-image"], run) == 0
 
 
-@needs_toml
 def test_no_run_when_git_starts_other_programs(ready, capsys):
     ready.world.sh("config", "filter.lfs.smudge", "helper", cwd=ready.world.ours)
     argv = ["run", "--pr", "7", "--rev", "HEAD", "--", "true"]
@@ -388,7 +366,6 @@ def test_no_run_when_git_starts_other_programs(ready, capsys):
     assert "filter.lfs.smudge" in capsys.readouterr().err and not ready.calls("run")
 
 
-@needs_toml
 def test_the_code_is_sent_without_this_machines_filters(ready):
     world = ready.world
     mark = world.ours.parent / "mark"
@@ -405,7 +382,6 @@ def test_the_code_is_sent_without_this_machines_filters(ready):
     assert ready.sent()["work/src/a.dat"] == b"data\n" and not mark.exists()
 
 
-@needs_toml
 @pytest.mark.parametrize("start, end", [(100, 50), (30, 9)])
 def test_a_run_that_fills_the_disk_is_stopped(ready, monkeypatch, start, end):
     free = iter([start * 10**9, (start - 5) * 10**9])
@@ -428,7 +404,6 @@ def ready_without_image(box):
     return box
 
 
-@needs_toml
 def test_the_image_is_built_from_git_and_not_from_the_folder(box):
     world = box.world
     (world.ours / "tools" / "fork-sandbox" / "Containerfile").write_text("FROM evil\n")
@@ -444,7 +419,6 @@ def test_the_image_is_built_from_git_and_not_from_the_folder(box):
     assert box.calls("builder")[-1] == ["builder", "stop"]
 
 
-@needs_toml
 @pytest.mark.parametrize("read", [True, False])
 def test_the_image_is_never_built_from_a_contributors_commit(box, read):
     box.world.read() if read else box.world.triage()
@@ -455,7 +429,6 @@ def test_the_image_is_never_built_from_a_contributors_commit(box, read):
     assert not box.calls("build")
 
 
-@needs_toml
 def test_check(box):
     good = (box.sandbox._PROBE_RESULT + "\n").encode()
     with pytest.raises(box.sandbox.Refused, match="no image"):
@@ -508,7 +481,6 @@ def test_nothing_of_the_mac_goes_in(sandbox):
     assert argv[-5:] == ["/opt/sandbox/start.sh", "60", "rust", "pytest", "-x"]
 
 
-@needs_toml
 def test_bytes_arrive_unchanged_and_our_script_with_them(ready, tmp_path):
     data = bytes(range(256)) * 300
     ready.world.fix({"src/data.bin": data})
@@ -520,7 +492,6 @@ def test_bytes_arrive_unchanged_and_our_script_with_them(ready, tmp_path):
     assert ready.calls("run")[-1][-4:] == ["python", "python", "/box/own/our check.py", "--fast"]
 
 
-@needs_toml
 def test_the_whole_repository_is_sent_from_a_subfolder_too(ready, monkeypatch):
     run = ready.world.run
 
@@ -531,7 +502,6 @@ def test_the_whole_repository_is_sent_from_a_subfolder_too(ready, monkeypatch):
     assert "work/pyproject.toml" in ready.sent()
 
 
-@needs_toml
 def test_the_output_is_cleaned_and_kept(ready):
     raw = (
         "a\x1b[31mred\x1b]0;title\x07\r\nb\x00\u202ec\x9b1m\n".encode()
@@ -547,7 +517,6 @@ def test_the_output_is_cleaned_and_kept(ready):
     assert path.parent == ready.world.ours / ".git" / "contrib-pr" / "runs"
 
 
-@needs_toml
 @pytest.mark.parametrize(
     "mode, code, said",
     [
@@ -572,14 +541,12 @@ def test_the_container_is_gone_after_every_end(ready, monkeypatch, mode, code, s
     assert touched == {ready.calls("run")[0][4]}
 
 
-@needs_toml
 def test_a_container_that_stays_is_an_error(ready):
     (ready.home / "stuck").touch()
     with pytest.raises(ready.sandbox.CommandError, match="could not be removed"):
         ready.run()
 
 
-@needs_toml
 @pytest.mark.parametrize("sent", [signal.SIGTERM, signal.SIGINT])
 def test_the_container_is_gone_when_the_script_is_stopped(box, sent):
     box.image()
@@ -596,7 +563,6 @@ def test_the_container_is_gone_when_the_script_is_stopped(box, sent):
     assert process.returncode != 0 and box.boxes() == ["somebody-elses"]
 
 
-@needs_toml
 def test_the_command_line(ready, capsys, tmp_path):
     main, run = ready.sandbox.main, ready.world.run
     argv = [
@@ -628,7 +594,6 @@ def test_the_command_line(ready, capsys, tmp_path):
 # ---------------------------------------------------------------------------
 
 
-@needs_toml
 def test_the_repositorys_own_files_fit(sandbox):
     """Reads them from the folder: CI's shallow checkout has no origin/main."""
 

@@ -96,7 +96,7 @@ def _match_for(value):
     """re pattern for ``value``: full text, except NEP-51-variable reprs.
 
     ``np.float64(2.0)`` reprs as ``np.float64(2.0)`` on numpy>=2 but ``2.0``
-    on the declared 1.20 floor, so numpy scalars pin the PREFIX only (the
+    on numpy < 2 (the floor is 1.23.2), so numpy scalars pin the PREFIX only (the
     same reason the existing test_v4_merge_ddd pin is prefix-matched).
     """
     if isinstance(value, np.generic):

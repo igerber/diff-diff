@@ -149,7 +149,7 @@ def _assignments(body: Sequence[ast.stmt]) -> List[Tuple[ast.stmt, Optional[ast.
             continue
         elif isinstance(stmt, ast.Try):
             found += _assignments(stmt.body) + _assignments(stmt.orelse)
-        elif isinstance(stmt, getattr(ast, "Match", ())):  # Python 3.10+
+        elif isinstance(stmt, ast.Match):
             for case in stmt.cases:  # type: ignore[attr-defined]
                 found += _assignments(case.body)
         else:
@@ -174,7 +174,7 @@ def _defs(body: Sequence[ast.stmt]) -> Iterable[ast.stmt]:
             parts += [h.body for h in stmt.handlers]  # type: ignore[attr-defined]
             for part in parts:
                 yield from _defs(part)
-        elif isinstance(stmt, getattr(ast, "Match", ())):  # Python 3.10+
+        elif isinstance(stmt, ast.Match):
             for case in stmt.cases:  # type: ignore[attr-defined]
                 yield from _defs(case.body)
         else:
@@ -746,7 +746,6 @@ _FIXTURE_FILES = {
     ''',
 }
 
-# ``match`` needs Python 3.10+; the file is only written there.
 _MATCH_FILE = '''
     """Match fixture."""
 
@@ -767,8 +766,7 @@ def fixture_report(tmp_path, monkeypatch):
     pkg = tmp_path / name
     pkg.mkdir()
     files = dict(_FIXTURE_FILES)
-    if sys.version_info >= (3, 10):
-        files["public_match.py"] = _MATCH_FILE
+    files["public_match.py"] = _MATCH_FILE
     for fname, body in files.items():
         (pkg / fname).write_text(textwrap.dedent(body).lstrip(), encoding="utf-8")
     monkeypatch.syspath_prepend(str(tmp_path))
@@ -823,12 +821,9 @@ class TestScopeRules:
         "public.py line 181",  # starred target in a tuple assignment
         "public.py line 209",  # base whose public attribute is a descriptor
         "public.py line 225",  # private nested class exposed by a public alias
+        "public_match.py line 7",  # function defined in a match case
+        "public_match.py line 10",  # attribute docstring in a match case
     }
-    if sys.version_info >= (3, 10):
-        EXPECTED |= {
-            "public_match.py line 7",  # function defined in a match case
-            "public_match.py line 10",  # attribute docstring in a match case
-        }
 
     def test_exactly_the_published_text_fires(self, fixture_report):
         lines = {hit.split(":")[0] for hit in fixture_report.splitlines()}

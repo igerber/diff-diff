@@ -979,10 +979,9 @@ class RDPlot(BaseEstimator):
             probs_l = _r_seq_by(0.0, 1.0, 1 / J_star_l)
             probs_r = _r_seq_by(0.0, 1.0, 1 / J_star_r)
             # R type-7 quantile == numpy's default linear interpolation (the
-            # default has been type-7 in every numpy release; the explicit
-            # method="linear" kwarg only exists from numpy 1.22 and the
-            # library floor is 1.20, so the default is relied on and the
-            # type-7 convention is locked by a hand-computed test).
+            # default has been type-7 in every numpy release, so the default
+            # is relied on and the type-7 convention is locked by a
+            # hand-computed test).
             jumps_l = np.quantile(x_l, probs_l)
             jumps_r = np.quantile(x_r, probs_r)
 
