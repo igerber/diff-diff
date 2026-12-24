@@ -10,7 +10,7 @@ from typing import Dict, List, Optional
 
 import numpy as np
 import pandas as pd
-from scipy import optimize
+from scipy import optimize, sparse
 
 
 def generate_did_data(
@@ -1716,12 +1716,12 @@ def _assign_cohorts_by_psu(
         lower = base + ((remainder > cutoff) | ((remainder == cutoff) & unserved))
         upper = base + (remainder >= cutoff)
         n_s, n_k = floors.shape
-        per_stratum = np.kron(np.eye(n_s), np.ones(n_k))
-        per_group = np.kron(np.ones(n_s), np.eye(n_k))
+        per_stratum = sparse.kron(sparse.eye(n_s), np.ones((1, n_k)), format="csr")
+        per_group = sparse.kron(np.ones((1, n_s)), sparse.eye(n_k), format="csr")
         placed = floors.sum(axis=0)
         solution = optimize.linprog(
             rng.random(n_s * n_k),
-            A_ub=np.vstack([per_group, -per_group]),
+            A_ub=sparse.vstack([per_group, -per_group], format="csr"),
             b_ub=np.concatenate([upper - placed, placed - lower]),
             A_eq=per_stratum,
             b_eq=n_psu - floors.sum(axis=1),

@@ -3460,6 +3460,10 @@ class TestSurveyDGPTreatmentAssignment:
             extra = observed.to_numpy() - np.floor(shares * n_psu + 1e-9)
             assert observed.sum() == n_psu
             assert ((extra == 0) | (extra == 1)).all()
+        # Largest-remainder totals: never-treated has a whole quota, 17 of 34 cohorts round up
+        totals = counts.sum(axis=0).to_numpy()
+        assert totals[0] == 3
+        assert (totals[1:] - np.floor(shares[1:] * 891 + 1e-9)).sum() == 17
 
     def test_psu_mode_all_never_treated(self):
         from diff_diff.prep import generate_survey_did_data
