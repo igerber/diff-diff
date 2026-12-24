@@ -274,8 +274,8 @@ class TestNotebookSurface:
             # the breakdown value is about the sign
             "That is a robust *sign*.",
             '"not reached on this grid", not "no breakdown exists"',
-            "covers the true effect at least 95% of the time in large samples *provided the violation",
-            "is in* $\\Delta$ and the covariance of the event-study coefficients is estimated\nconsistently",
+            "large-sample conditions (the event-study coefficients are approximately jointly normal and",
+            "their covariance is estimated consistently), the interval covers the true effect at least",
             "relative magnitudes, the library reports a simpler interval at nominal 95% that can cover",
         ):
             assert needle in md, needle
