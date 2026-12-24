@@ -12790,7 +12790,7 @@ class TestByPathPredictHetPlacebo:
         "x, case",
         [
             ([1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0], "aliased"),
-            ([1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0], "inference"),
+            ([2.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0], "inference"),
         ],
     )
     def test_heterogeneity_degrees_of_freedom(self, x, case):
@@ -12817,11 +12817,11 @@ class TestByPathPredictHetPlacebo:
             assert np.isnan(result["beta"])
             return
         change = Y[np.arange(7), first_switch[:7]] - Y[np.arange(7), first_switch[:7] - 1]
-        assert result["beta"] == pytest.approx(change[0] - change[1:3].mean(), rel=1e-10)
-        # Net of the cohort mean, x is (2, -1, -1) / 3 with squares summing to
-        # 2/3; the residuals of the cohort are (0, r, -r). HC1 factor 7 / 2.
-        r = (change[1] - change[2]) / 2
-        se = np.sqrt(7 / 2 * 2 * (r / 3) ** 2) / (2 / 3)
+        assert result["beta"] == pytest.approx((change[0] - change[2]) / 2, rel=1e-10)
+        # Net of the cohort mean, x is (1, 0, -1) with squares summing to 2;
+        # the residuals of the cohort are (r, -2r, r). HC1 factor 7 / 2.
+        r = (change[0] - 2 * change[1] + change[2]) / 6
+        se = np.sqrt(7 / 2 * 2 * r**2) / 2
         assert result["se"] == pytest.approx(se, rel=1e-10)
         t, pv, ci = safe_inference(result["beta"], se, df=2)
         assert (result["t_stat"], result["p_value"]) == pytest.approx((t, pv), rel=1e-9)
@@ -14006,55 +14006,68 @@ class TestHeterogeneityWithinCohorts:
                 **kwargs,
             )
 
-    @staticmethod
-    def _saturated_panel(extra=0):
-        """Only the two (plus ``extra``) groups that switch in period 3 differ
-        in ``z``; the other cohorts say nothing about its coefficient."""
-        paths = {"000111": 2 + extra, "001111": 4, "000011": 3, "000000": 8}
-        data = _ms_panel(paths, noise=1.0, seed=5)
-        data["z"] = (data["group"] == 0).astype(float)
-        data["pw"] = 1.0 + 0.1 * (data["group"] % 7)
-        flips = np.random.default_rng(1).choice([0.5, 1.5], (17 + extra, 12))
-        for rep in range(12):
-            data[f"r{rep}"] = data["pw"] * flips[data["group"], rep]
-        return data
-
-    @pytest.mark.parametrize("design", [None, "taylor", "replicate"])
+    @pytest.mark.parametrize("design", [None, "taylor", "psu", "replicate"])
     @pytest.mark.parametrize("action", ["warn", "silent", "error"])
-    def test_no_inference_without_residuals_in_the_varying_cohorts(self, design, action):
-        """Two switchers identify the coefficient and are fitted exactly: the
-        residual variation of the other cohorts is not evidence on it."""
+    @pytest.mark.parametrize("z, inference", [([1, 0], 0), ([1, 0, 0], 0), ([1, 1, 0, 0], 1)])
+    def test_no_inference_from_a_switcher_fitted_exactly(self, z, inference, action, design):
+        """Only the groups that switch in period 3 differ in ``z``. When one
+        of them alone has its value, the regression fits it exactly, and the
+        residuals of the others are not evidence on its variance."""
         from diff_diff import SurveyDesign
 
-        kwargs = {}
-        if design == "taylor":
-            kwargs["survey_design"] = SurveyDesign(weights="pw")
-        elif design == "replicate":
-            kwargs["survey_design"] = SurveyDesign(
+        n = len(z)
+        data = _ms_panel({"000111": n, "001111": 4, "000011": 3, "000000": 8}, noise=1.0, seed=5)
+        n_groups = n + 15
+        data["z"] = np.array(z + [0.0] * 15)[data["group"]]
+        data["pw"] = 1.0 + 0.1 * (data["group"] % 7)
+        # Groups 1 and 2 share a PSU.
+        data["psu"] = data["group"].where(data["group"] != 2, 1)
+        flips = np.random.default_rng(1).choice([0.5, 1.5], (n_groups, 12))
+        for rep in range(12):
+            data[f"r{rep}"] = data["pw"] * flips[data["group"], rep]
+        survey = {
+            None: None,
+            "taylor": SurveyDesign(weights="pw"),
+            "psu": SurveyDesign(weights="pw", psu="psu"),
+            "replicate": SurveyDesign(
                 weights="pw",
                 replicate_weights=[f"r{i}" for i in range(12)],
                 replicate_method="BRR",
-            )
-        est = {"by_path": 1, "rank_deficient_action": action}
-        for extra in (0, 1):
-            data = self._saturated_panel(extra)
-            results, messages = _ms_fit(data, L_max=1, est_kwargs=est, heterogeneity="z", **kwargs)
-            y = data.pivot(index="group", columns="period", values="outcome").to_numpy()
-            w = data.groupby("group")["pw"].first().to_numpy()
-            tables = [results.heterogeneity_effects, results.path_heterogeneity_effects[(0, 1)]]
-            for table in tables:
-                assert set(table) == ({1, -1} if design is None else {1})
-                for horizon, entry in table.items():
-                    change = y[:, 3 if horizon == 1 else 1] - y[:, 2]
-                    rest = np.arange(1, 2 + extra)
-                    other = np.average(change[rest], weights=w[rest] if design else None)
-                    assert entry["beta"] == pytest.approx(change[0] - other, rel=1e-9)
-                    if extra:
-                        assert entry["se"] > 0.01 and 0 < entry["p_value"] < 1
-                    else:
-                        assert_nan_inference({**entry, "effect": entry["beta"]})
-            hits = [m for m in messages if "too few switchers for a standard error" in m]
-            assert len(hits) == (0 if extra else 1)
+            ),
+        }[design]
+        results, messages = _ms_fit(
+            data,
+            L_max=1,
+            est_kwargs={"by_path": 1, "rank_deficient_action": action},
+            heterogeneity="z",
+            survey_design=survey,
+        )
+        y = data.pivot(index="group", columns="period", values="outcome").to_numpy()[:n]
+        w = data.groupby("group")["pw"].first().to_numpy()[:n] if design else np.ones(n)
+        exposed = np.array(z) == 1
+        for table in (results.heterogeneity_effects, results.path_heterogeneity_effects[(0, 1)]):
+            assert set(table) == ({1, -1} if design is None else {1})
+            for horizon, entry in table.items():
+                change = y[:, 3 if horizon == 1 else 1] - y[:, 2]
+                beta = np.average(change[exposed], weights=w[exposed])
+                beta -= np.average(change[~exposed], weights=w[~exposed])
+                assert entry["beta"] == pytest.approx(beta, rel=1e-9)
+                if inference:
+                    assert entry["se"] > 0.01 and 0 < entry["p_value"] < 1
+                else:
+                    assert_nan_inference({**entry, "effect": entry["beta"]})
+        hits = [m for m in messages if "heterogeneity: no standard error for" in m]
+        assert len(hits) == 1 - inference
+
+    def test_level_of_the_covariate_does_not_matter(self):
+        data = _ms_panel({"001111": 9, "000111": 9, "000000": 9})
+        data["z"] = (data["group"] % 3).astype(float)
+        a, _ = _ms_fit(data, L_max=1, heterogeneity="z")
+        b, _ = _ms_fit(data.assign(z=data["z"] + 1e11), L_max=1, heterogeneity="z")
+        for horizon, row in a.heterogeneity_effects.items():
+            for key in ("beta", "se", "p_value"):
+                other = b.heterogeneity_effects[horizon][key]
+                assert other == pytest.approx(row[key], rel=1e-10)
 
     @pytest.mark.parametrize("action", ["warn", "silent", "error"])
     def test_action_applies_with_two_switchers(self, action):
@@ -14319,6 +14332,17 @@ class TestCovariateFirstStage:
                     covariates=["x"],
                     **trends,
                 )
+
+    def test_level_of_the_covariate_does_not_matter(self):
+        """An identified covariate is adjusted for at any level."""
+        data = _ms_panel({"000111": 20, "000000": 20}, noise=0.5)
+        data["x"] = data["group"] % 2 * data["period"] + 3.0 * data["treatment"]
+        data["outcome"] += data["x"]
+        a, _ = _ms_fit(data, L_max=2, covariates=["x"])
+        b, messages = _ms_fit(data.assign(x=data["x"] + 1e11), L_max=2, covariates=["x"])
+        _assert_same_fit(a, b)
+        assert a.event_study_effects[1]["effect"] == pytest.approx(2.0, abs=0.5)
+        assert not any("collinear" in m for m in messages)
 
     @pytest.mark.parametrize("action", ["warn", "silent"])
     def test_silent_hides_harmless_collinearity_only(self, action):

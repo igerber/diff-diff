@@ -12,9 +12,9 @@
   gives NaN with a warning (it could give a precise, wrong coefficient), and one that varies
   little relative to its level is estimated correctly. Switchers without an observed
   comparison group at the horizon (for placebo lags, at the mirrored horizon) are left out of
-  the regressions, as in R. When the cohorts in which the covariate varies have no residual
-  degree of freedom, the coefficient keeps its value but its standard error and inference are
-  NaN with a warning; the standard error was rounding error (p-values near zero).
+  the regressions, as in R. When one switcher alone identifies the coefficient (no other group
+  differs from its cohort), the coefficient keeps its value but its standard error and
+  inference are NaN with a warning; the standard error left out that switcher's variance.
 - **`ChaisemartinDHaultfoeuille(rank_deficient_action="silent")` no longer warns about a
   collinear covariate that no effect depends on.**
 - **`ChaisemartinDHaultfoeuille.fit(covariates=...)` no longer reports effects that depend on

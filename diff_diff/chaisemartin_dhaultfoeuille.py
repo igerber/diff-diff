@@ -1052,9 +1052,9 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             switchers of the same cohort (first-period treatment, date
             and direction of the first switch) identify the coefficient;
             it is NaN, with a warning, where there are none, and its
-            inference is NaN, with a warning, unless the cohorts in which
-            the covariate varies have at least two switchers more than
-            cohorts. Switchers
+            inference is NaN, with a warning, where one switcher alone
+            identifies it (no other group differs from its cohort).
+            Switchers
             without an observed comparison group at the horizon (for a
             placebo lag, at the mirrored horizon) are left out, as in R.
             Cannot be combined with
@@ -4684,10 +4684,11 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             warnings.warn(f"{_het_message} and is NaN.", UserWarning, stacklevel=2)
         if _het_saturated:
             warnings.warn(
-                f"heterogeneity: too few switchers for a standard error for "
-                f"{_het_saturated[:5]}. The switching cohorts in which the "
-                f"covariate varies must together have at least two switchers "
-                f"more than cohorts. The coefficient is reported; its standard "
+                f"heterogeneity: no standard error for {_het_saturated[:5]}. "
+                f"The covariate varies within one switching cohort only, and "
+                f"only one of its groups differs from the others, so the "
+                f"regression fits that group exactly and says nothing about "
+                f"its variance. The coefficient is reported; its standard "
                 f"error and inference are NaN.",
                 UserWarning,
                 stacklevel=2,
@@ -5373,6 +5374,11 @@ def _compute_covariate_residualization(
     diagnostics: Dict[float, Dict[str, Any]] = {}
     failed_baselines: set = set()
 
+    # Only differences of a covariate matter: take out its median, so that the
+    # checks below do not depend on its level.
+    observed = N_mat > 0
+    X_cell = X_cell - np.array([np.nanmedian(X_cell[observed, k]) for k in range(n_covariates)])
+
     Y_fs, X_fs, N_fs = Y_mat, X_cell, N_mat
     if trends_linear:
         Y_fs, N_fs = _compute_first_differenced_matrix(Y_mat, N_mat)
@@ -5492,7 +5498,7 @@ def _compute_covariate_residualization(
                     set_ids=None if set_ids is None else set_ids[members],
                 )
                 largest = max(
-                    np.nanmax(np.abs(contrasts[h]["did_g_l"]), initial=0.0)
+                    np.nan_to_num(np.abs(contrasts[h]["did_g_l"])).max()
                     for h in range(1, L_max + 1)
                 )
                 if largest > max(_CONTRAST_TOL * np.abs(dX_net[:, k]).max(), rounding[k]):
@@ -5534,7 +5540,7 @@ def _compute_covariate_residualization(
 
 
 # A covariate difference net of the fixed effects counts as zero up to this
-# share of the covariate's largest value (rounding error).
+# share of the covariate's largest deviation from its median (rounding error).
 _FE_SPAN_TOL = 1e-10
 # An effect depends on a covariate without an identified coefficient when its
 # contrast in that covariate exceeds this share of the covariate's largest
@@ -5626,7 +5632,7 @@ def _compute_heterogeneity_test(
     The sample at ``l`` holds the switchers with an observed comparison group
     (same first-period treatment, not switched yet) at ``F_g - 1 + |l|``, the
     paper's ``F_g - 1 + l <= T_g``; R applies it to placebo lags in the same
-    mirrored way. The coefficient is identified by differences in ``X_g``
+    mirrored way (the switcher itself need not be observed there). The coefficient is identified by differences in ``X_g``
     within cohorts only, and is NaN when there are none.
 
     Forward horizons ``l in 1..L_max`` use ``out_idx = F_g - 1 + l`` (post-
@@ -5703,8 +5709,8 @@ def _compute_heterogeneity_test(
         Receives a label for each horizon at which ``X_g`` does not vary
         within cohorts.
     saturated : list[str], optional
-        Receives a label for each horizon at which the cohorts in which
-        ``X_g`` varies have no residual degree of freedom.
+        Receives a label for each horizon at which one switcher alone
+        identifies the coefficient and is fitted exactly.
     label : str
         Prefix of these labels.
 
@@ -5859,6 +5865,8 @@ def _compute_heterogeneity_test(
         # residuals and variance, but a rank check on that design can drop a
         # cohort dummy in place of an X_g that hardly varies within cohorts,
         # and then return a difference between cohorts.
+        # The level of X_g does not matter: its median is taken out first.
+        x_arr = x_arr - np.median(x_arr)
         x_size = float(np.abs(x_arr).max())
         x_net = x_arr / x_size if x_size > 0 else x_arr
         # Twice: the second pass removes the rounding error of the first.
@@ -5880,14 +5888,16 @@ def _compute_heterogeneity_test(
             results[l_h] = nan_row
             continue
 
-        # Only cohorts in which X_g varies carry information on its
-        # coefficient. When they have no residual degree of freedom (their
-        # rows less one mean each and the coefficient), the regression fits
-        # them exactly and the variance of the coefficient would be rounding
-        # error, however many other switchers there are. All rows have
-        # positive weight: cells without any are not in N_mat.
-        varies = np.bincount(cohort_idx, np.abs(x_net) > _MIN_HET_SPREAD) > 0
-        if varies[cohort_idx].sum() - varies.sum() - 1 <= 0:
+        # A switcher that the regression fits exactly (leverage 1) adds
+        # nothing to the estimated variance, however noisy its outcome. Among
+        # switchers whose X_g differs from their cohort mean, that happens
+        # when the coefficient is not identified without this switcher: X_g
+        # varies in one cohort only, and is the same for all its other groups.
+        # Weights do not matter for this.
+        varying = np.unique(cohort_idx[np.abs(x_net) > _MIN_HET_SPREAD])
+        x_only = np.sort(x_net[cohort_idx == varying[0]])
+        others_spread = min(x_only[-1] - x_only[1], x_only[-2] - x_only[0])
+        if len(varying) == 1 and others_spread <= _MIN_HET_SPREAD:
             if saturated is not None:
                 saturated.append(f"{label}horizon {l_h}")
             wx = W_elig * x_net
@@ -6292,7 +6302,7 @@ def _compute_group_switch_metadata(
 _MIN_CONTROL_DF = 3
 _FEW_CONTROLS_SHARE = 0.2
 # Deviations of the heterogeneity covariate from its cohort means, relative to
-# its largest value, that count as rounding error.
+# its largest deviation from its median, that count as rounding error.
 _MIN_HET_SPREAD = 1e-10
 
 
@@ -6449,7 +6459,8 @@ def _has_control(
     pool = pd.factorize(baselines)[0]
     if set_ids is not None:
         sets, set_levels = pd.factorize(set_ids)
-        pool = pool * len(set_levels) + sets
+        # Number the observed pairs only.
+        pool = pd.factorize(pool * len(set_levels) + sets)[0]
     by_pool = np.zeros((pool.max() + 1, N_mat.shape[1]), dtype=bool)
     np.logical_or.at(by_pool, pool, unswitched)
     return by_pool[pool]
