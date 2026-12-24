@@ -183,7 +183,10 @@ def add_reruns(name, tasks, labels, count):
 
 
 def final(name):
-    folder, rule = campaign.folder_of(name), campaign.check(name, "campaign", reading=True)["rule"]
+    folder, record = campaign.folder_of(name), campaign.check(name, "campaign", reading=True)
+    rule = record["rule"]
+    if not (record.get("shared") and record.get("harness")):
+        print("WARNING: this run did not record its harness and grading versions; not verified.")
     labels = corpus.load(os.path.join(folder, "sealed", "arms.json"))["labels"]
     label = {arm: x for x, arm in labels.items()}
     base, high, medium = (label[a] for a in ("current", "candidate", "candidate-medium"))

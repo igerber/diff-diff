@@ -378,7 +378,7 @@ def test_checks_that_always_fail_need_a_ruling(monkeypatch):
 def test_a_run_stops_when_an_arm_changed_after_it_began(tmp_path, monkeypatch):
     now = {"cli": "1"}
     monkeypatch.setattr(campaign, "RUNS", str(tmp_path))
-    monkeypatch.setattr(campaign, "identity", lambda: now)
+    monkeypatch.setattr(campaign, "identity", lambda *a: now)
     folder = tmp_path / "x"
     (folder / "sealed").mkdir(parents=True)
     (folder / "run.json").write_text(json.dumps({"mode": "campaign", **now}))
@@ -390,7 +390,7 @@ def test_a_run_stops_when_an_arm_changed_after_it_began(tmp_path, monkeypatch):
         campaign.check("x")
     monkeypatch.undo()
     monkeypatch.setattr(campaign, "RUNS", str(tmp_path))
-    monkeypatch.setattr(campaign, "identity", lambda: {**now, "harness": "h", "shared": "s"})
+    monkeypatch.setattr(campaign, "identity", lambda *a: {**now, "harness": "h", "shared": "s"})
     with pytest.raises(SystemExit, match="harness, shared"):  # not recorded, so not known
         campaign.check("x")
     assert campaign.check("x", reading=True)["cli"] == "1"
@@ -483,10 +483,15 @@ def test_a_timeout_while_the_server_fails_is_a_fault(tmp_path, monkeypatch):
     result = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "o"}]}}
     done = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "h"}]}}
     failed = {**said, "error": "server_error"}
-    for records in ([start, said, failed, result], [start, said, {**retry, **helper}, said]):
+    for records in ([start, said, failed, result], [start, said, {**retry, **helper}, said],
+                    [start, said, {**failed, **helper}, done]):  # fmt: skip
         with pytest.raises(attempt.HarnessFailure):
             attempt.checked(records, None, "timeout", arm, str(tmp_path))
-    recovered = ([start, said], [start, retry, said], [start, said, {**failed, **helper}, done])
+    recovered = (
+        [start, said],
+        [start, retry, said],
+        [start, said, {**failed, **helper}, done, said],
+    )
     for records in recovered:  # the time is the model's own
         assert attempt.checked(records, None, "timeout", arm, str(tmp_path)) == {}
 
@@ -561,22 +566,24 @@ def test_gates_that_fail_together_are_simulated_too():
     assert together["STAY"] < apart["STAY"] - 0.05
 
 
-def test_a_failed_diagnostic_write_does_not_show_the_token(tmp_path, monkeypatch):
+@pytest.mark.parametrize("error", [OSError, KeyboardInterrupt])
+def test_a_failed_diagnostic_write_does_not_show_the_token(tmp_path, monkeypatch, error):
     import traceback
 
     def session(*args):
         raise attempt.HarnessFailure("claude failed", "refused dummy")
 
     def keep_failed(*args):
-        raise OSError("disk full")
+        raise error("while saving")
 
     monkeypatch.setattr(attempt, "LIVE", str(tmp_path / "live"))
     monkeypatch.setattr(attempt, "build", lambda *a: None)
     monkeypatch.setattr(attempt, "session", session)
     monkeypatch.setattr(attempt, "keep_failed", keep_failed)
-    with pytest.raises(attempt.HarnessFailure) as caught:
+    expected = attempt.HarnessFailure if error is OSError else error
+    with pytest.raises(expected) as caught:
         attempt.run_prompt("p", ("start",), {}, str(tmp_path / "out"), "dummy")
-    assert "refused dummy" not in "".join(traceback.format_exception(None, caught.value, None))
+    assert "refused dummy" not in "".join(traceback.format_exception(None, caught.value, caught.tb))
     assert os.listdir(tmp_path / "live") == []
 
 
@@ -597,6 +604,9 @@ def test_the_export_takes_only_the_published_main(tmp_path, monkeypatch):
     (tmp_path / "public" / "private.txt").write_text("private")
     git("add", "."), git("commit", "-qm", "two")
     monkeypatch.setattr(export, "PUBLIC", str(tmp_path / "public"))
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")  # a rule that sends the address elsewhere
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "url./nowhere.insteadOf")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", str(tmp_path / "public"))
     (tmp_path / "out").mkdir()
     export.export_history(str(tmp_path / "out"), lambda text: text)
     assert os.listdir(tmp_path / "out") == ["repo"]

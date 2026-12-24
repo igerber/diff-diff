@@ -72,18 +72,19 @@ def harness():
     code = [os.path.join(here, n) for n in ("attempt.py", "guard.py", "gh_stub.py")]
     for path in (*code, attempt.CLI):
         with open(path, "rb") as fh:
-            digest.update(fh.read())
+            for part in iter(lambda: fh.read(1 << 20), b""):  # Claude Code has 340 MB
+                digest.update(part)
     return digest.hexdigest()
 
 
-def identity():
+def identity(reading=False):
     """What must not change between the first attempt and the verdict."""
     folders = [os.path.join(attempt.TASKS, t) for t in sorted(os.listdir(attempt.TASKS))]
     keys = "".join(corpus.tree_hash(os.path.join(f, "key")) for f in folders)
     tasks = "".join(corpus.tree_hash(f, skip="key") for f in folders)
     return {
         "cli": attempt.CLI_VERSION,
-        "harness": harness(),
+        **({} if reading else {"harness": harness()}),
         "current": ARMS["current"],
         "context": corpus.tree_hash(attempt.CONTEXT),
         "shared": shared(),
@@ -119,9 +120,9 @@ def check(name, mode=None, reading=False):
     if mode and record["mode"] != mode:
         raise SystemExit(f"{name} is a {record['mode']} run, not a {mode} run")
     # An old run can still be read after the harness changed; it cannot go on.
-    now = identity()
+    now = identity(reading)
     if reading:
-        now = {k: v for k, v in now.items() if k in record and k not in ("harness", "shared")}
+        now = {k: v for k, v in now.items() if k in record and k != "shared"}
     changed = [k for k, v in now.items() if record.get(k) != v]
     sealed = corpus.load(os.path.join(folder_of(name), "sealed", "arms.json"))
     if any(sealed["settings"][label] != ARMS.get(arm) for label, arm in sealed["labels"].items()):

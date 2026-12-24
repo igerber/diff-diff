@@ -415,8 +415,10 @@ def waiting_for_server(records):
         elif record.get("type") in ("assistant", "result"):
             waiting.discard(who)
         for block in content_blocks(record):
-            if block.get("type") == "tool_result":  # this subagent is done
-                waiting.discard(block.get("tool_use_id"))
+            if block.get("type") == "tool_result" and block.get("tool_use_id") in waiting:
+                # This subagent ended on the error, so now the main session has to answer.
+                waiting.remove(block["tool_use_id"])
+                waiting.add(None)
     return bool(waiting)
 
 
@@ -519,7 +521,7 @@ def run_prompt(prompt, start, arm, target, token, gh_data=None, timeout=TIMEOUT_
     """
     base = os.path.join(LIVE, secrets.token_hex(3))
     os.makedirs(base, mode=0o700)
-    began = time.time()
+    began, failure = time.time(), None
     try:
         build(base, start[0], gh_data)
         if tweak:
@@ -553,15 +555,21 @@ def run_prompt(prompt, start, arm, target, token, gh_data=None, timeout=TIMEOUT_
         os.makedirs(os.path.dirname(target), exist_ok=True)
         os.rename(base, target)
     except BaseException as exc:
-        clean = without_secrets(str(exc), token)
-        with contextlib.suppress(OSError):  # its traceback would show the first error
+        failure = exc
+    if failure is None:
+        return fact
+    # Outside the ``except``: an error or Ctrl-C in here would otherwise show the first error too.
+    clean = without_secrets(str(failure), token)
+    try:
+        with contextlib.suppress(OSError):
             keep_failed(base, token)
+    finally:
         shutil.rmtree(base, ignore_errors=True)
-        if clean != str(exc):  # callers print and save this text
-            cause = getattr(exc, "cause", "harness error")
-            raise HarnessFailure(cause, clean.removeprefix(f"{cause}: ")) from None
-        raise
-    return fact
+    if clean == str(failure):
+        raise failure
+    cause = getattr(failure, "cause", "harness error")  # callers print and save this text
+    prefix = f"{cause}: "
+    raise HarnessFailure(cause, clean[len(prefix) :] if clean.startswith(prefix) else clean)
 
 
 def without_secrets(text, token):

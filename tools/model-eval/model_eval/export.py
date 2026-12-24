@@ -215,8 +215,11 @@ def export_history(target, redact):
     Rewriting changes every hash, so each commit gets a tag ``o-<first 12 of the real hash>``.
     """
     repo = os.path.join(target, "download")  # never a local ref, which may hold other work
+    # No settings of this computer, which could send the address elsewhere.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
     subprocess.run(["git", "clone", "-q", "--bare", "--single-branch", "--no-tags", "--branch",
-                    "main", PUBLIC, repo], check=True)  # fmt: skip
+                    "main", PUBLIC, repo], check=True, env=env, cwd="/")  # fmt: skip
     clone = os.path.join(target, "repo")
     marks = os.path.join(target, "marks")
     subprocess.run(["git", "init", "-q", "-b", "main", clone], check=True)
