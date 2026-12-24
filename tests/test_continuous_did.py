@@ -6743,3 +6743,28 @@ class TestCovariateIdentification:
             s2 = np.sum(r[peers] ** 2) / (peers.sum() * (1 - 1 / 32))
             ctrl = np.sum((dy[d == 0] - dy[d == 0].mean()) ** 2) / 100
             assert res.dose_response_att.se[0] == pytest.approx(np.sqrt(ctrl + s2), rel=1e-9)
+
+    @pytest.mark.parametrize("n_boot", [0, 199])
+    def test_kept_spline_slope_with_a_large_common_trend(self, n_boot):
+        # x = 1{dose > 0} moves every treated counterfactual alike. The common
+        # trend 1e13 must not reach the dose solve: slope and SE equal those of
+        # the fit without x, which differences the trend out.
+        rng = np.random.default_rng(0)
+        dose = np.repeat([0.0, 1.0, 2.0, 3.0], 32)
+        dy = 1e13 + 0.02 * dose + rng.normal(0, 0.01, 128)
+        rows = []
+        for i in range(128):
+            for t, y in ((1, 0.0), (2, dy[i])):
+                rows.append((i, t, 2 if dose[i] else 0, dose[i], y, float(dose[i] > 0)))
+        df = pd.DataFrame(rows, columns=["unit", "period", "first_treat", "dose", "outcome", "x"])
+        kw = dict(degree=1, num_knots=1, dvals=np.array([1.5]))
+        ref = _cid_fit(df, None, n_boot, **kw)
+        res = _cid_fit(df, ["x"], n_boot, **kw)
+        direct = dy[dose == 2].mean() - dy[dose == 1].mean()
+        assert ref.dose_response_acrt.effects[0] == pytest.approx(direct, abs=2e-3)
+        np.testing.assert_allclose(
+            [res.dose_response_acrt.effects[0], res.dose_response_acrt.se[0]],
+            [ref.dose_response_acrt.effects[0], ref.dose_response_acrt.se[0]],
+            rtol=1e-6,
+        )
+        assert np.isnan(res.dose_response_att.effects[0])

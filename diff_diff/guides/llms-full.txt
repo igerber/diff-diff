@@ -849,7 +849,7 @@ ContinuousDiD(
 ```
 
 Covariates give conditional parallel trends: each (g,t) cell's control counterfactual becomes a
-covariate-adjusted prediction. `reg`/`dr` share the ATT(d) *shape* and ACRT(d); `dr` (doubly-robust,
+covariate-adjusted prediction. In cells both keep, `reg`/`dr` share the ATT(d) *shape* and ACRT(d); `dr` (doubly-robust,
 default) differs only in the att/ATT(d) level and SE. `att`+SE match DRDID
 reg_did_panel/drdid_panel (except for a cohort's only treated unit, whose error adds a plug-in variance). `covariates=` + `survey_design=` is not yet supported.
 
@@ -863,7 +863,7 @@ curve); under `dr` the propensity model has no overlap there and the whole cell 
 A (g,t) cell whose control-side variance is not identified (a single positive-weight control, a
 control the covariate regression fits exactly, or every survey control in one PSU or replicate
 cluster) keeps its point
-estimates (unless the covariate rule below withholds them) but gives NaN SE/t/p/CI on the estimates its control side enters (overall ATT, ATT(d),
+estimates (unless the covariate rule above withholds them) but gives NaN SE/t/p/CI on the estimates its control side enters (overall ATT, ATT(d),
 event-study bins; ACRT with covariates or at the lowest discrete level), with one UserWarning.
 Under a survey design the treated side has the same rule: when two or more positive-weight treated
 units of a cell all lie in one PSU or replicate cluster, every estimate the cell enters gets NaN

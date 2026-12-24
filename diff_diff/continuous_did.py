@@ -3095,6 +3095,12 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 shift_loads,
                 None if span_cache is None else span_cache.setdefault((key, "projection"), {}),
             )
+            if shift_loads is not None and bool(np.all(shift_loads == shift_loads[0])):
+                # A shift common to every treated unit moves only the withheld
+                # level, so mu is free up to a constant. The projection sets
+                # its mean to zero, which would leave a large common trend in
+                # Delta Y - mu for the dose solve to round against the slopes.
+                mu_treated = mu_treated + np.mean(delta_y_treated - mu_treated)
         or_resid_c = delta_y_control - Xc @ gamma  # per-control OR residual
 
         # OR-nuisance influence function: IF_gamma[k] = M_c^{-1} X_c[k] resid_c[k],
