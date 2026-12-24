@@ -1282,7 +1282,8 @@ CI and extending covariate-adjusted R parity are tracked follow-ups in `DEFERRED
    the same M, and widens the intersection by a naive FLCI. It is a library construction, not
    the paper's Delta^SDRM (which bounds second differences relative to the largest pre-period
    second difference; tracked in #1055). A runtime UserWarning is emitted, and a second one
-   when the two sets do not overlap and the bounds fall back to the original estimate. Use
+   when both sets are finite and do not overlap and the bounds fall back to the original
+   estimate (the results summary does not yet flag that fallback; #1055). Use
    `method="smoothness"` or `method="relative_magnitude"` separately.
 4. **Note (deviation from R):** Python warns (doesn't error) when CallawaySantAnna results use
    `base_period != "universal"`. R's HonestDiD requires universal base period.

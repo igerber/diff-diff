@@ -2961,8 +2961,9 @@ class HonestDiD(BaseEstimator):
         - "combined": The intersection of the smoothness and relative-magnitudes
           bounds, computed separately at the same M. This is not the paper's
           Delta^SDRM, which bounds second differences relative to the largest
-          pre-period second difference. When the two sets do not overlap, the
-          bounds fall back to the original estimate, with a warning.
+          pre-period second difference. When both sets are finite and do not
+          overlap, the bounds fall back to the original estimate, with a
+          warning; ``summary()`` does not yet flag that fallback.
     M : float, optional
         Restriction parameter. Interpretation depends on method:
         - smoothness: Max second difference
