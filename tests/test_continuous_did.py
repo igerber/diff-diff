@@ -4627,6 +4627,24 @@ class TestExactFitVariance:
             den += len(grp) - 1.0
         return num / den
 
+    def test_withheld_cell_registers_no_units(self, monkeypatch):
+        """With no qualifying pool the cell flags its dose targets and keeps
+        no loadings and no units for bootstrap draws."""
+        seen = []
+        orig = ContinuousDiD._missing_error_terms
+
+        def spy(self, *a, **k):
+            out = orig(self, *a, **k)
+            seen.append(out)
+            return out
+
+        monkeypatch.setattr(ContinuousDiD, "_missing_error_terms", spy)
+        data = _ef_panel({2: [1.0, 1.0, 2.0]}, n_never=20)
+        res = _ef_fit(data, treatment_type="discrete", n_bootstrap=49, seed=1)
+        units, load, unid = seen[0]
+        assert unid[1:].all() and len(units) == 0 and load.shape[0] == 0
+        assert np.all(np.isnan(res.dose_response_att.se))
+
     def test_discrete_singleton_level_hand_calculation(self, monkeypatch):
         data = _ef_panel(self.DISC)
         kw = dict(treatment_type="discrete", dvals=np.array([1.0, 2.0, 3.0]))
@@ -5413,7 +5431,7 @@ class TestControlInfluenceDirections:
         tiny = data.assign(x1=data["x1"] * 2.0**-496, x2=data["x2"] * 2.0**-496)
         assert self._fit(tiny, degree=1).se == pytest.approx(res.se, rel=1e-6)
 
-    @pytest.mark.parametrize("n_boot", [0, 199])
+    @pytest.mark.parametrize("n_boot", [0, 999])
     def test_lone_unit_on_a_profile_two_controls_share(self, n_boot):
         """42 controls: 20 at (z, u) = (-1, 0), 20 at (1, 0), 2 at (0, 1), each
         split between outcome changes -1 and +1; one treated unit at (0, 1)
@@ -5439,8 +5457,11 @@ class TestControlInfluenceDirections:
             es = _es(res)
             assert es.loc[0, "se"] == pytest.approx(target, rel=1e-8)
         else:
-            # The reduced inverse gave about 0.16 on this route.
-            assert 0.8 * target < se < 1.2 * target
+            # Seeded draws: within 10% of the target here (eight seeds gave
+            # 0.94 to 1.03 of it), while the reduced control score, about
+            # 1.05 with the plug-in (0.84 of the target), falls outside.
+            assert 0.9 * target < se < 1.1 * target
+            assert 0.9 * target < _es(res).loc[0, "se"] < 1.1 * target
 
     def test_dr_keeps_one_rank(self):
         """dr keeps the rank-guarded control inverse, matching its DRDID score:

@@ -2971,18 +2971,6 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         if not in_e.any():
             return empty
 
-        # Loadings: the exact derivative of the fitted coefficients with
-        # respect to each unit's outcome change, on the directions the solve
-        # keeps (B's column i).
-        b = _coef_columns(op, np.flatnonzero(in_e)).T  # (|E|, kept)
-        n_grid = Psi_eval.shape[0]
-        load = np.zeros((int(in_e.sum()), n_cols))
-        if lone:
-            load[:, 0] = 1.0
-        load[:, 1] = b @ cell["dpsi_bar"][kept]
-        load[:, 2 : 2 + n_grid] = b @ Psi_eval[:, kept].T
-        load[:, 2 + n_grid :] = b @ dPsi_eval[:, kept].T
-
         # sigma: rule 1, the cell's other treated units, from the full fit;
         # rule 2, the controls' regression. Each needs _MIN_ERROR_DF residual
         # degrees of freedom.
@@ -3025,7 +3013,19 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             # not use the dose fit: it is withheld only for a lone unit.
             unidentified[0] = lone
             unidentified[1:] = True
-            return treated_indices[in_e], np.zeros_like(load), unidentified
+            return empty[0], empty[1], unidentified
+
+        # Loadings: the exact derivative of the fitted coefficients with
+        # respect to each unit's outcome change, on the directions the solve
+        # keeps (B's column i).
+        b = _coef_columns(op, np.flatnonzero(in_e)).T  # (|E|, kept)
+        n_grid = Psi_eval.shape[0]
+        load = np.zeros((int(in_e.sum()), n_cols))
+        if lone:
+            load[:, 0] = 1.0
+        load[:, 1] = b @ cell["dpsi_bar"][kept]
+        load[:, 2 : 2 + n_grid] = b @ Psi_eval[:, kept].T
+        load[:, 2 + n_grid :] = b @ dPsi_eval[:, kept].T
         # A unit's error SD: sigma under sampling or no weights; sigma / sqrt(w)
         # under precision weights, and per observation of a frequency weight.
         if weight_type in ("aweight", "fweight"):

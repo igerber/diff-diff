@@ -409,9 +409,9 @@ assumes homoskedastic errors, and intervals that rest on the unit assume its err
 cells as independent. A dose a rounding distance from a populated level is pooled with it (the
 solve drops that direction), and a frequency weight above 1 is several observations, so neither is
 fitted exactly. When neither pool leaves 20 residual degrees of freedom, every dose target of the cell (each
-ATT(d), ACRT(d) and overall ACRT) gets NaN inference, and the binarized ATT too for a lone unit; in a census or certainty stratum the design gives its error no sampling variance (under
-`lonely_psu="adjust"` with singleton strata, the grand-mean centering still gives it a small share)
-and nothing is added. Under PSU clustering or replicate weights no term is added, and those standard errors
+ATT(d), ACRT(d) and overall ACRT) gets NaN inference, and the binarized ATT too for a lone unit; a unit whose design factor is zero (a census or certainty stratum, under `remove` / `certainty` or
+with no singleton stratum) gets no term. Under `lonely_psu="adjust"` with singleton strata the
+grand-mean centering gives such a unit a small positive factor, and its term is added with it. Under PSU clustering or replicate weights no term is added, and those standard errors
 are usually understated. The fit warns in every case. See REGISTRY § ContinuousDiD Note #14.
 
 ### Cells whose treated-side variance is not identified (library rule)
