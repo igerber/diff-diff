@@ -768,7 +768,8 @@ def _keep(table: Dict[int, Any], obj: Any, *row: Any) -> None:
 
 def _source_links(receiver: Any) -> _Links:
     """The references to ``receiver`` of the ledger open in this context and
-    of the project recorder, each with a weakref to its target."""
+    of the project recorder while its recording is on, each with a weakref to
+    its target."""
     links: List[Tuple[Any, Dict[str, Any]]] = []
     ledger = _open_ledger()
     if ledger is not None:
@@ -776,7 +777,7 @@ def _source_links(receiver: Any) -> _Links:
         if seq is not None:
             links.append((weakref.ref(ledger), {_ledger_files.REFERENCE: seq}))
     recorder = _current_recorder()
-    if recorder is not None:
+    if recorder is not None and recorder.recording():  # nothing kept while it is off
         link = recorder.links.get(receiver)
         if link is not None:
             links.append((weakref.ref(recorder), dict(link)))

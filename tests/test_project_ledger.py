@@ -2466,6 +2466,21 @@ class TestCoefficientsAndDerived:
         record = FitLedger.from_project().entries[1]["arguments"]["args"][0]
         assert set(record) == {"results", "content_digest"}
 
+    def test_nothing_kept_for_the_project_while_off_under_a_ledger(
+        self, mechanism, project, staggered
+    ):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            cs = dd.CallawaySantAnna().fit(staggered, **STAG)
+            FitLedger.project_off()
+            with FitLedger() as ledger:
+                surface = cs.aggregate("event_study")
+            FitLedger.project_on()
+            _Any().fit(None, surface)
+        assert len(ledger) == 0
+        record = FitLedger.from_project().entries[1]["arguments"]["args"][0]
+        assert set(record) == {"results", "content_digest"}
+
     def test_a_collected_source_is_still_named(self, project, staggered):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
