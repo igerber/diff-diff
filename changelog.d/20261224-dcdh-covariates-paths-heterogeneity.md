@@ -23,8 +23,9 @@
   the covariate an arbitrary coefficient. The groups with that first-period treatment are now
   excluded with a warning, and `fit()` raises `ValueError` when none are left. Collinear or
   time-constant covariates that do not affect the estimates still work. The check has a
-  tolerance: a difference below about 1e-6 of the covariate's variation counts as zero, and
-  an effect that rests on one is still reported.
+  tolerance: a difference below about 1e-6 of the covariate's variation, or below the
+  rounding error of its stored values, counts as zero, and an effect that rests on one is
+  still reported (see the DID^X Note in the Methodology Registry).
 - **`ChaisemartinDHaultfoeuille.fit(covariates=...)` with `trends_nonparam` or `trends_linear`
   estimates the covariate coefficients under those trends**, as R `DIDmultiplegtDYN` does.
   Estimates from such fits change and could be far off before.
