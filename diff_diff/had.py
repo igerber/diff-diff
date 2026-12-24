@@ -1956,6 +1956,39 @@ def _aggregate_unit_resolved_survey(
     )
 
 
+def _resolve_unit_survey_domain(
+    data: pd.DataFrame,
+    data_filtered: pd.DataFrame,
+    survey: Any,  # SurveyDesign
+    unit_col: str,
+) -> Tuple[Any, Optional[np.ndarray]]:
+    """Resolve a survey design per unit, keeping units the staggered filter drops.
+
+    The last-cohort filter defines a domain of the sampled units, so the
+    design is resolved on ``data`` with the dropped units at zero weight
+    (``SurveyDesign.subpopulation``; REGISTRY *Subpopulation Analysis*).
+    PSU and stratum counts, ``df_survey`` and the FPC sampling fractions
+    then describe the full design.
+
+    Returns
+    -------
+    (resolved_unit, in_domain) : Tuple[ResolvedSurveyDesign, Optional[np.ndarray]]
+        ``resolved_unit`` has one row per unit of ``data``, in sorted unit
+        order, and ``in_domain`` flags the units of ``data_filtered``.
+        ``in_domain`` is ``None`` when the filter dropped no unit.
+    """
+    kept_rows = data[unit_col].isin(data_filtered[unit_col].unique()).to_numpy()
+    if kept_rows.all():
+        resolved = survey.resolve(data_filtered)
+        return _aggregate_unit_resolved_survey(data_filtered, resolved, unit_col), None
+    domain_design, domain_data = survey.subpopulation(data, kept_rows)
+    resolved = domain_design.resolve(domain_data)
+    resolved_unit = _aggregate_unit_resolved_survey(domain_data, resolved, unit_col)
+    unit_keys = data[unit_col].reset_index(drop=True)
+    in_domain = pd.Series(kept_rows).groupby(unit_keys).first().sort_index()
+    return resolved_unit, in_domain.to_numpy(dtype=bool)
+
+
 def _aggregate_multi_period_first_differences(
     data: pd.DataFrame,
     outcome_col: str,
@@ -3105,11 +3138,12 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
             HeterogeneousAdoptionDiD section, "Note (HAD survey-design API
             consolidation)", for the full dispatch matrix. On the
             event-study path with ``first_treat`` and several cohorts, the
-            design is resolved on the retained sample (last cohort plus
-            never-treated units), not as a domain of the full design: when
-            the filter drops whole PSUs or strata, the PSU and stratum
-            counts, ``df_survey``, the FPC sampling fractions and the SEs
-            can differ from their full-design values.
+            retained sample (last cohort plus never-treated units) is a
+            domain of the full design: dropped units keep their PSUs and
+            strata at zero weight, so the PSU and stratum counts,
+            ``df_survey``, the FPC sampling fractions, the SEs and the
+            simultaneous band follow the full design. Every unit in
+            ``data``, dropped or not, therefore needs valid design columns.
         cband : bool, default True
             Controls the multiplier-bootstrap simultaneous confidence band
             on the event-study path. When ``True`` (default) on a
@@ -4160,19 +4194,17 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
             data, outcome_col, dose_col, time_col, unit_col, first_treat_col
         )
 
-        # ---- Filter weights / resolve survey on the FILTERED frame.
-        # ``data_filtered`` preserves the original row index (via
-        # ``.loc[keep_mask].copy()`` in the validator), so the filtered
-        # weights array is ``weights[data_filtered.index]``. Survey
-        # resolution runs against ``data_filtered`` directly — the
-        # SurveyDesign reads its columns by name from the DataFrame. ----
+        # ---- Resolve the survey design. Units dropped by the staggered
+        # filter stay in it at zero weight (domain estimation), so the
+        # design arrays can be longer than the retained panel. ----
+        in_domain: Optional[np.ndarray] = None  # retained units of the full design
         weights_unit: Optional[np.ndarray] = None
         raw_weights_unit: Optional[np.ndarray] = None
         resolved_survey_unit: Any = None  # ResolvedSurveyDesign (G,) or None
         if survey is not None:
-            from diff_diff.survey import ResolvedSurveyDesign  # noqa: F401
-
-            resolved_survey_row = survey.resolve(data_filtered)
+            resolved_survey_unit, in_domain = _resolve_unit_survey_domain(
+                data, data_filtered, survey, unit_col
+            )
             # Capture RAW pre-normalization per-row weights for
             # compute_survey_metadata (matches PR #359 static-path
             # contract: sum_weights / weight_range surface the user-
@@ -4181,9 +4213,6 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
             if isinstance(weight_col_name, str):
                 raw_row_w = np.asarray(data_filtered[weight_col_name], dtype=np.float64)
                 raw_weights_unit = _aggregate_unit_weights(data_filtered, raw_row_w, unit_col)
-            resolved_survey_unit = _aggregate_unit_resolved_survey(
-                data_filtered, resolved_survey_row, unit_col
-            )
             weights_unit = np.asarray(resolved_survey_unit.weights, dtype=np.float64)
 
         # ---- Aggregate to per-horizon first differences ----
@@ -4257,6 +4286,20 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
             # to dropping e = -2).
             del dy_dict[-2]
 
+        # ---- Align the retained units with the full design. Dropped units
+        # have weight 0, so the filler dose and outcome values never enter
+        # the fit and their influence is 0. ----
+        n_dropped_cohort = 0
+        if in_domain is not None:
+            n_dropped_cohort = int((~in_domain).sum())
+            d_padded = np.full(in_domain.shape[0], float(d_arr.min()), dtype=np.float64)
+            d_padded[in_domain] = d_arr
+            d_arr = d_padded
+            for e, dy_e in dy_dict.items():
+                dy_padded = np.zeros(in_domain.shape[0], dtype=np.float64)
+                dy_padded[in_domain] = dy_e
+                dy_dict[e] = dy_padded
+
         # ---- Zero-weight subpopulation convention (mirrors static path).
         # Design decisions (auto-detect, d_lower, mass-point threshold)
         # run on the positive-weight subset; variance composition runs
@@ -4269,16 +4312,18 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
         if weights_unit is not None:
             positive_mask = weights_unit > 0.0
             if not bool(positive_mask.all()):
-                n_dropped = int((~positive_mask).sum())
-                warnings.warn(
-                    f"HAD event-study: {n_dropped} unit(s) have weight == 0 "
-                    f"and are excluded from design resolution (auto-detect, "
-                    f"d_lower, mass-point threshold). Retained in the survey "
-                    f"design for variance + SurveyMetadata (subpopulation "
-                    f"convention).",
-                    UserWarning,
-                    stacklevel=2,
-                )
+                # The staggered filter already warned about its own units.
+                n_dropped = int((~positive_mask).sum()) - n_dropped_cohort
+                if n_dropped > 0:
+                    warnings.warn(
+                        f"HAD event-study: {n_dropped} unit(s) have weight == 0 "
+                        f"and are excluded from design resolution (auto-detect, "
+                        f"d_lower, mass-point threshold). Retained in the survey "
+                        f"design for variance + SurveyMetadata (subpopulation "
+                        f"convention).",
+                        UserWarning,
+                        stacklevel=2,
+                    )
                 d_arr = d_arr[positive_mask]
                 dy_dict = {e: v[positive_mask] for e, v in dy_dict.items()}
                 weights_unit = weights_unit[positive_mask]
@@ -4722,6 +4767,8 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
         if weights_unit_full is not None:
             if resolved_survey_unit_full is not None:
                 assert raw_weights_unit_full is not None
+                # Design counts and df describe the full design, the weight
+                # summaries the units the staggered filter retained.
                 survey_metadata = compute_survey_metadata(
                     resolved_survey_unit_full, raw_weights_unit_full
                 )

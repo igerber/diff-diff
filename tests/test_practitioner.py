@@ -1289,22 +1289,19 @@ class TestHADDispatch:
             code = step_3_steps[0].get("code", "")
             assert "weights=" not in code and "Phase" not in code, code
 
-    def test_had_event_study_survey_guidance_names_cohort_exclusion_scope(
+    def test_had_event_study_survey_guidance_names_domain_estimation(
         self, mock_had_event_study_results
     ):
-        # The staggered filter keeps the last cohort and re-resolves the
-        # survey design on the kept rows (no domain estimation), so the
-        # event-study step-3 and step-6 guidance must say that dropping whole
-        # PSUs or strata loses the full design.
+        # The staggered filter keeps the last cohort as a domain of the full
+        # survey design. Pre-filtering the panel would lose the dropped PSUs,
+        # so the step-3 and step-6 guidance must say to pass the full panel.
         output = practitioner_next_steps(mock_had_event_study_results, verbose=False)
         for baker_step in (3, 6):
             steps = [s for s in output["next_steps"] if s["baker_step"] == baker_step]
             assert steps, baker_step
             text = " ".join(s.get("why", "") for s in steps)
-            assert "drops whole PSUs or strata" in text, (baker_step, text)
-            # No assurance that inference is valid when every PSU survives:
-            # a census FPC still leaves the bootstrap uncalibrated.
-            assert "keeps at least one retained unit" not in text, (baker_step, text)
+            assert "follow the full design" in text, (baker_step, text)
+            assert "rather than pre-filtering" in text, (baker_step, text)
 
     def test_had_step_3_pretest_assumption_labels_correct(self, mock_had_results):
         # Per docs/methodology/REGISTRY.md and diff_diff/had_pretests.py

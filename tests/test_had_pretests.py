@@ -6052,3 +6052,113 @@ class TestStuteZeroMultipliers:
                 seed=0,
             )
         assert 0.0 < r.p_value <= 1.0
+
+
+class TestStaggeredFilterDomainPretests:
+    """Units the last-cohort filter drops keep their PSUs in the Stute
+    multiplier draw (REGISTRY "Subpopulation Analysis")."""
+
+    COLS = ("y", "d", "time", "unit")
+    DESIGN = SurveyDesign(weights="w", strata="stratum", psu="psu", fpc="fpc")
+
+    @staticmethod
+    def _panel(fpc=40.0):
+        rng = np.random.default_rng(4)
+        rows = []
+        for unit in range(60):
+            first = (3, 4, 4, 0)[unit % 4]
+            dose = rng.uniform(0.0, 1.0) if first else 0.0
+            for t in range(1, 6):
+                on = first > 0 and t >= first
+                rows.append(
+                    {
+                        "unit": unit,
+                        "time": t,
+                        "y": rng.normal() + 2.0 * dose * on,
+                        "d": dose * on,
+                        "F": first,
+                        "w": 1.0 + 0.5 * (unit % 3),
+                        "stratum": unit // 20,
+                        "psu": unit,
+                        "fpc": fpc,
+                    }
+                )
+        return pd.DataFrame(rows)
+
+    def _reference_p(self, df, horizons, linear, seed, n_bootstrap):
+        """The bootstrap written out: full-design multipliers, retained units."""
+        from diff_diff.bootstrap_utils import generate_survey_multiplier_weights_batch
+
+        full = self.DESIGN.resolve(df[df["time"] == 1])
+        mults, _ = generate_survey_multiplier_weights_batch(
+            n_bootstrap, full, "mammen", np.random.default_rng(seed)
+        )
+        kept = (df[df["time"] == 1]["F"] != 3).to_numpy()
+        eta = mults[:, kept]
+        wide = df[df["F"] != 3].pivot(index="unit", columns="time", values="y")
+        w = df[(df["time"] == 1) & (df["F"] != 3)]["w"].to_numpy()
+        d = df[df["F"] != 3].groupby("unit")["d"].max().to_numpy()
+        X = np.column_stack([np.ones(len(d)), d]) if linear else np.ones((len(d), 1))
+        below = (d[:, None] <= d[None, :]).astype(float)  # [i, g]: d_i <= d_g
+
+        def fit(y):
+            return X @ np.linalg.solve(X.T @ (w[:, None] * X), X.T @ (w * y))
+
+        def cvm(resid):
+            return np.sum(w * ((w * resid) @ below) ** 2) / w.sum() ** 2
+
+        observed = 0.0
+        draws = np.zeros(n_bootstrap)
+        for t in horizons:
+            dy = (wide[t] - wide[3]).to_numpy()
+            fitted = fit(dy)
+            observed += cvm(dy - fitted)
+            for b in range(n_bootstrap):
+                y_b = fitted + (dy - fitted) * eta[b]
+                draws[b] += cvm(y_b - fit(y_b))
+        return (1 + np.sum(draws >= observed)) / (n_bootstrap + 1)
+
+    def test_p_values_use_full_design_multipliers(self):
+        df = self._panel()
+        kw = dict(first_treat="F", survey_design=self.DESIGN, n_bootstrap=199, seed=5)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            pre = joint_pretrends_test(df, *self.COLS, pre_periods=[1, 2], base_period=3, **kw)
+            hom = joint_homogeneity_test(df, *self.COLS, post_periods=[4, 5], base_period=3, **kw)
+            report = did_had_pretest_workflow(df, *self.COLS, **kw)
+        assert pre.n_obs == hom.n_obs == report.n_obs == 45
+        p_pre = self._reference_p(df, [1, 2], False, 5, 199)
+        p_hom = self._reference_p(df, [4, 5], True, 5, 199)
+        assert pre.p_value == pytest.approx(p_pre, abs=1e-12)
+        assert hom.p_value == pytest.approx(p_hom, abs=1e-12)
+        assert report.pretrends_joint.p_value == pre.p_value
+        assert report.homogeneity_joint.p_value == hom.p_value
+
+    def test_full_census_is_inconclusive(self):
+        """fpc = 20 is a census of each full stratum; the retained 15 of 20
+        PSUs are not a sample from it."""
+        with pytest.warns(UserWarning, match="every survey bootstrap multiplier is zero"):
+            report = did_had_pretest_workflow(
+                self._panel(fpc=20.0),
+                *self.COLS,
+                first_treat="F",
+                survey_design=self.DESIGN,
+                n_bootstrap=199,
+                seed=0,
+            )
+        assert np.isnan(report.pretrends_joint.p_value)
+        assert np.isnan(report.homogeneity_joint.p_value)
+        assert report.verdict.startswith("inconclusive")
+
+    def test_staggered_warning_is_not_repeated(self):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            did_had_pretest_workflow(
+                self._panel(),
+                *self.COLS,
+                first_treat="F",
+                survey_design=self.DESIGN,
+                n_bootstrap=199,
+                seed=0,
+            )
+        assert sum("Staggered-timing panel" in str(w.message) for w in caught) == 1

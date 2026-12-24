@@ -80,10 +80,10 @@ from scipy import stats
 from diff_diff.bootstrap_utils import generate_survey_multiplier_weights_batch
 from diff_diff.had import (
     _aggregate_first_difference,
-    _aggregate_unit_resolved_survey,
     _aggregate_unit_weights,
     _infer_aggregate_mode,
     _json_safe_scalar,
+    _resolve_unit_survey_domain,
     _validate_had_panel,
     _validate_had_panel_event_study,
 )
@@ -1190,10 +1190,12 @@ def _has_lonely_psu_adjust_singletons(resolved: Any) -> bool:
 
 def _draw_survey_multipliers(
     resolved: Any,
+    in_domain: Optional[np.ndarray] = None,
     *,
     n_bootstrap: int,
     rng: np.random.Generator,
     caller: str,
+    stacklevel: int = 3,
 ) -> "Optional[tuple[np.ndarray, np.ndarray]]":
     """Draw the PSU-level Mammen multipliers of the survey Stute bootstrap.
 
@@ -1204,6 +1206,11 @@ def _draw_survey_multipliers(
     stratum when unstratified), rescaled them by ``sqrt(n_h / (n_h - 1))``
     and applied the FPC factor, so callers must not center them again; see
     REGISTRY "Note (Stute stratified survey-bootstrap calibration)".
+
+    ``in_domain`` flags the tested units when ``resolved`` also holds units
+    outside the tested sample (dropped by the staggered filter). Those keep
+    their PSUs in the draw and its centering but get no entry in
+    ``psu_col_idx``.
 
     Returns ``None`` after a ``UserWarning`` when the design cannot
     calibrate the test, and the caller reports a NaN p-value. Either
@@ -1230,7 +1237,7 @@ def _draw_survey_multipliers(
             "calibrate the test (single-PSU unstratified or "
             "one-PSU-per-stratum design). Returning NaN result.",
             UserWarning,
-            stacklevel=3,
+            stacklevel=stacklevel,
         )
         return None
     psu_mults, psu_ids = generate_survey_multiplier_weights_batch(
@@ -1240,7 +1247,9 @@ def _draw_survey_multipliers(
         psu_col_idx = np.arange(psu_mults.shape[1])  # each unit is its own PSU
     else:
         psu_col_idx = np.searchsorted(psu_ids, np.asarray(resolved.psu))
-    if not psu_mults.any(axis=0)[psu_col_idx].any():
+    if in_domain is not None:
+        psu_col_idx = psu_col_idx[in_domain]
+    if not np.any(psu_mults != 0.0, axis=0)[psu_col_idx].any():
         warnings.warn(
             f"{caller}: every survey bootstrap multiplier is zero, so the "
             "design has no sampling variation to calibrate the test: each "
@@ -1248,7 +1257,7 @@ def _draw_survey_multipliers(
             "singleton under lonely_psu='remove' / 'certainty'. Returning "
             "NaN result.",
             UserWarning,
-            stacklevel=3,
+            stacklevel=stacklevel,
         )
         return None
     return psu_mults, psu_col_idx
@@ -1724,7 +1733,7 @@ def stute_test(
     CALLER's responsibility; the workflow
     (:func:`did_had_pretest_workflow`) enforces it via
     :func:`_aggregate_unit_weights` /
-    :func:`_aggregate_unit_resolved_survey` from ``had.py``. At ``w =
+    :func:`_resolve_unit_survey_domain` from ``had.py``. At ``w =
     ones(G)``, weighted helpers reduce bit-exactly to the unweighted
     versions but bootstrap p-values diverge by Monte-Carlo noise (different
     RNG consumption between batched ``generate_survey_multiplier_weights_batch``
@@ -2827,6 +2836,36 @@ def stute_joint_pretest(
         negative values, ``n_bootstrap < _MIN_N_BOOTSTRAP``, or invalid
         ``alpha``. ``G < _MIN_G_STUTE`` does NOT raise; see Returns.
     """
+    return _stute_joint_pretest_core(
+        residuals_by_horizon=residuals_by_horizon,
+        fitted_by_horizon=fitted_by_horizon,
+        doses=doses,
+        design_matrix=design_matrix,
+        alpha=alpha,
+        n_bootstrap=n_bootstrap,
+        seed=seed,
+        null_form=null_form,
+        survey_design=survey_design,
+    )
+
+
+def _stute_joint_pretest_core(
+    residuals_by_horizon: Dict[Any, np.ndarray],
+    fitted_by_horizon: Dict[Any, np.ndarray],
+    doses: np.ndarray,
+    design_matrix: np.ndarray,
+    *,
+    alpha: float = 0.05,
+    n_bootstrap: int = 999,
+    seed: Optional[int] = None,
+    null_form: str = "custom",
+    survey_design: Any = None,
+    domain: "Optional[tuple[Any, np.ndarray]]" = None,
+) -> StuteJointResult:
+    # Body of :func:`stute_joint_pretest`. ``survey_design`` carries the
+    # weights of the tested units; ``domain``, when given, is the
+    # ``(resolved_design, in_domain)`` pair the bootstrap multipliers come
+    # from, with one row per unit of the panel before the staggered filter.
     # Type guard: array-in helpers reject SurveyDesign (cannot resolve
     # column names without `data`).
     if survey_design is not None and isinstance(survey_design, SurveyDesign):
@@ -2960,7 +2999,7 @@ def stute_joint_pretest(
             f"{_MIN_G_STUTE} for the CvM statistic to be well-calibrated. "
             f"Returning NaN result.",
             UserWarning,
-            stacklevel=2,
+            stacklevel=3,
         )
         return StuteJointResult(
             cvm_stat_joint=float("nan"),
@@ -3012,7 +3051,7 @@ def stute_joint_pretest(
             "variation); the joint Stute CvM requires dose variation. "
             "Returning NaN result.",
             UserWarning,
-            stacklevel=2,
+            stacklevel=3,
         )
         return StuteJointResult(
             cvm_stat_joint=float("nan"),
@@ -3165,9 +3204,16 @@ def stute_joint_pretest(
         # convention) AND PSU clustering (Krieger-Pfeffermann 1997).
         # The one multiplier row is shared across horizons, so the
         # generator's centering and rescaling carry over to all of them.
-        resolved_for_boot = survey if survey is not None else make_pweight_design(w_arr)
+        # ``domain`` holds the full design and the mask of tested units when
+        # the staggered filter dropped units.
+        boot_design, in_domain = domain if domain is not None else (survey, None)
         drawn = _draw_survey_multipliers(
-            resolved_for_boot, n_bootstrap=n_bootstrap, rng=rng, caller="stute_joint_pretest"
+            boot_design,
+            in_domain,
+            n_bootstrap=n_bootstrap,
+            rng=rng,
+            caller="stute_joint_pretest",
+            stacklevel=4,
         )
         if drawn is None:
             return StuteJointResult(
@@ -3222,12 +3268,14 @@ def _resolve_pretest_unit_weights(
     weights: Optional[np.ndarray],
     survey: Any,
     caller_name: str,
-) -> "tuple[Optional[np.ndarray], Optional[Any]]":
+    *,
+    design_data: Optional[pd.DataFrame] = None,
+) -> "tuple[Optional[np.ndarray], Optional[Any], Optional[tuple[Any, np.ndarray]]]":
     """Resolve the per-row ``survey_design`` input to per-unit (G,) form.
 
     Used by ``joint_pretrends_test``, ``joint_homogeneity_test``, and
     ``did_had_pretest_workflow`` (data-in entry points). Reuses the HAD
-    helpers ``_aggregate_unit_weights`` and ``_aggregate_unit_resolved_survey``
+    helpers ``_aggregate_unit_weights`` and ``_resolve_unit_survey_domain``
     which enforce constant-within-unit invariant on weights and on every
     survey design column (strata, psu, fpc).
 
@@ -3241,15 +3289,19 @@ def _resolve_pretest_unit_weights(
 
     Returns
     -------
-    (weights_unit, resolved_unit) : Tuple[Optional[np.ndarray], Optional[ResolvedSurveyDesign]]
-        - If neither input supplied: ``(None, None)`` (unweighted path).
-        - If ``weights`` supplied (internal only): ``(weights_unit, None)``.
-        - If ``survey`` supplied: ``(None, resolved_unit)`` where
-          ``resolved_unit.weights`` is the per-unit weight vector and
-          strata/psu/fpc are also per-unit.
+    (weights_unit, resolved_unit, domain) : tuple
+        - If neither input supplied: ``(None, None, None)`` (unweighted path).
+        - If ``weights`` supplied (internal only): ``(weights_unit, None, None)``.
+        - If ``survey`` supplied: ``(None, resolved_unit, domain)`` where
+          ``resolved_unit.weights`` is the per-unit weight vector. ``domain``
+          is ``None`` unless ``design_data``, the panel before the staggered
+          filter, holds units that ``data`` does not. It is then
+          ``(resolved_design, in_domain)``: the design of all units of
+          ``design_data`` and the mask of the units in ``data``, and
+          ``resolved_unit`` carries the weights only.
     """
     if weights is None and survey is None:
-        return None, None
+        return None, None, None
     if weights is not None and survey is not None:
         raise ValueError(f"{caller_name}: internal error - weights and survey both set.")
     if weights is not None:
@@ -3281,7 +3333,7 @@ def _resolve_pretest_unit_weights(
         # identical statistic values; ensures Yatchew is scale-invariant
         # under uniform rescaling).
         weights_unit = weights_unit * (float(weights_unit.shape[0]) / float(np.sum(weights_unit)))
-        return weights_unit, None
+        return weights_unit, None, None
     # survey is not None
     if not hasattr(survey, "resolve"):
         # PR #376 R9 P3: error message names the canonical kwarg
@@ -3300,8 +3352,7 @@ def _resolve_pretest_unit_weights(
             "as a column on `data` and pass "
             "`survey_design=SurveyDesign(weights='col_name', ...)`."
         )
-    resolved_full = survey.resolve(data)
-    if getattr(resolved_full, "replicate_weights", None) is not None:
+    if getattr(survey, "replicate_weights", None) is not None:
         raise NotImplementedError(
             f"{caller_name}: replicate-weight survey designs (BRR/Fay/JK1/JKn/"
             "SDR) are not supported on HAD pretests."
@@ -3309,14 +3360,21 @@ def _resolve_pretest_unit_weights(
     # R1 P1: pweight-only guard. aweight/fweight slip through pweight-only
     # formulas silently otherwise (mirrors HeterogeneousAdoptionDiD.fit() at
     # had.py:3098+ and survey._resolve_pweight_only at survey.py:914).
-    if getattr(resolved_full, "weight_type", "pweight") != "pweight":
+    if getattr(survey, "weight_type", "pweight") != "pweight":
         raise ValueError(
             f"{caller_name}: HAD pretests require weight_type='pweight'. "
-            f"Got weight_type={resolved_full.weight_type!r}. aweight / "
+            f"Got weight_type={survey.weight_type!r}. aweight / "
             "fweight have different sandwich-variance semantics that are "
             "not derived for the pretest variance components."
         )
-    resolved_unit = _aggregate_unit_resolved_survey(data, resolved_full, unit_col)
+    resolved_unit, in_domain = _resolve_unit_survey_domain(
+        data if design_data is None else design_data, data, survey, unit_col
+    )
+    domain = None
+    if in_domain is not None:
+        domain = (resolved_unit, in_domain)
+        w_domain = np.asarray(resolved_unit.weights)[in_domain]
+        resolved_unit = make_pweight_design(w_domain * (len(w_domain) / float(w_domain.sum())))
     # R1 P0: strictly-positive weights at the per-unit level (mirrors the
     # weights= shortcut). Zero per-unit weights leave units in the dose-
     # variation check / CvM sum while contributing zero population mass,
@@ -3330,7 +3388,7 @@ def _resolve_pretest_unit_weights(
             "subpopulation-restricted designs. Pre-filter the panel to "
             "the positive-weight subpopulation before calling the workflow."
         )
-    return None, resolved_unit
+    return None, resolved_unit, domain
 
 
 def joint_pretrends_test(
@@ -3385,8 +3443,8 @@ def joint_pretrends_test(
         and proceeds on last cohort; solo cohort proceeds).
     alpha, n_bootstrap, seed : as in :func:`stute_test`.
     survey_design : SurveyDesign or None, keyword-only, default None
-        Survey design. Resolved on the filtered panel;
-        replicate-weight designs raise ``NotImplementedError``;
+        Survey design. Units dropped by the staggered filter keep their
+        PSUs and strata in it at zero weight; replicate-weight designs raise ``NotImplementedError``;
         ``weight_type`` must be ``"pweight"``. Forwarded to
         :func:`stute_joint_pretest` as a per-unit
         ``ResolvedSurveyDesign``; a design whose multipliers are all zero,
@@ -3420,6 +3478,43 @@ def joint_pretrends_test(
     -------
     StuteJointResult with ``null_form = "mean_independence"``.
     """
+    return _joint_pretrends_test_core(
+        data,
+        outcome=outcome,
+        dose=dose,
+        time=time,
+        unit=unit,
+        pre_periods=pre_periods,
+        base_period=base_period,
+        first_treat=first_treat,
+        alpha=alpha,
+        n_bootstrap=n_bootstrap,
+        seed=seed,
+        survey_design=survey_design,
+        trends_lin=trends_lin,
+    )
+
+
+def _joint_pretrends_test_core(
+    data: pd.DataFrame,
+    outcome: str,
+    dose: str,
+    time: str,
+    unit: str,
+    pre_periods: Any,
+    base_period: Any,
+    first_treat: Optional[str] = None,
+    *,
+    alpha: float = 0.05,
+    n_bootstrap: int = 999,
+    seed: Optional[int] = None,
+    survey_design: Any = None,
+    trends_lin: bool = False,
+    design_data: Optional[pd.DataFrame] = None,
+) -> StuteJointResult:
+    # Body of :func:`joint_pretrends_test`. ``design_data`` is the panel before the
+    # staggered filter; the workflow passes it with the already filtered
+    # ``data`` so that the survey design keeps the dropped units.
     # Body-local ``*_col`` names feed the private helpers; the public
     # parameters are the bare names.
     outcome_col = outcome
@@ -3593,7 +3688,7 @@ def joint_pretrends_test(
                     f"`did_had(trends_lin=TRUE)` reduces max placebo "
                     f"lag by 1 with the same effect.",
                     UserWarning,
-                    stacklevel=2,
+                    stacklevel=3,
                 )
                 pre_periods_effective = [
                     t for t in pre_periods_effective if t != base_minus_1_period
@@ -3685,8 +3780,13 @@ def joint_pretrends_test(
             delta = observed_rank[t] - base_rank_observed  # < 0 for pre-periods
             dy_by_horizon[label] = dy_by_horizon[label] - delta * slope
 
-    weights_unit, resolved_unit = _resolve_pretest_unit_weights(
-        data_filtered, unit_col, None, survey, "joint_pretrends_test"
+    weights_unit, resolved_unit, domain = _resolve_pretest_unit_weights(
+        data_filtered,
+        unit_col,
+        None,
+        survey,
+        "joint_pretrends_test",
+        design_data=data if design_data is None else design_data,
     )
     # Reorder per-unit weights to match d_arr/dy_by_horizon ordering.
     # _aggregate_for_joint_test sorts the wide pivot by index (unit_col),
@@ -3715,7 +3815,7 @@ def joint_pretrends_test(
         joint_survey_design = make_pweight_design(weights_unit)
     else:
         joint_survey_design = None
-    return stute_joint_pretest(
+    return _stute_joint_pretest_core(
         residuals_by_horizon=residuals_by_horizon,
         fitted_by_horizon=fitted_by_horizon,
         doses=d_arr,
@@ -3725,6 +3825,7 @@ def joint_pretrends_test(
         seed=seed,
         null_form="mean_independence",
         survey_design=joint_survey_design,
+        domain=domain,
     )
 
 
@@ -3798,6 +3899,43 @@ def joint_homogeneity_test(
     -------
     StuteJointResult with ``null_form = "linearity"``.
     """
+    return _joint_homogeneity_test_core(
+        data,
+        outcome=outcome,
+        dose=dose,
+        time=time,
+        unit=unit,
+        post_periods=post_periods,
+        base_period=base_period,
+        first_treat=first_treat,
+        alpha=alpha,
+        n_bootstrap=n_bootstrap,
+        seed=seed,
+        survey_design=survey_design,
+        trends_lin=trends_lin,
+    )
+
+
+def _joint_homogeneity_test_core(
+    data: pd.DataFrame,
+    outcome: str,
+    dose: str,
+    time: str,
+    unit: str,
+    post_periods: Any,
+    base_period: Any,
+    first_treat: Optional[str] = None,
+    *,
+    alpha: float = 0.05,
+    n_bootstrap: int = 999,
+    seed: Optional[int] = None,
+    survey_design: Any = None,
+    trends_lin: bool = False,
+    design_data: Optional[pd.DataFrame] = None,
+) -> StuteJointResult:
+    # Body of :func:`joint_homogeneity_test`. ``design_data`` is the panel before the
+    # staggered filter; the workflow passes it with the already filtered
+    # ``data`` so that the survey design keeps the dropped units.
     # Body-local ``*_col`` names feed the private helpers; the public
     # parameters are the bare names.
     outcome_col = outcome
@@ -4015,8 +4153,13 @@ def joint_homogeneity_test(
             dy_by_horizon[label] = dy_by_horizon[label] - delta * slope_h
 
     # Phase 4.5 C: aggregate survey design to per-unit; thread through.
-    weights_unit, resolved_unit = _resolve_pretest_unit_weights(
-        data_filtered, unit_col, None, survey, "joint_homogeneity_test"
+    weights_unit, resolved_unit, domain = _resolve_pretest_unit_weights(
+        data_filtered,
+        unit_col,
+        None,
+        survey,
+        "joint_homogeneity_test",
+        design_data=data if design_data is None else design_data,
     )
     w_eff = resolved_unit.weights if resolved_unit is not None else weights_unit
 
@@ -4040,7 +4183,7 @@ def joint_homogeneity_test(
         joint_survey_design = make_pweight_design(weights_unit)
     else:
         joint_survey_design = None
-    return stute_joint_pretest(
+    return _stute_joint_pretest_core(
         residuals_by_horizon=residuals_by_horizon,
         fitted_by_horizon=fitted_by_horizon,
         doses=d_arr,
@@ -4050,6 +4193,7 @@ def joint_homogeneity_test(
         seed=seed,
         null_form="linearity",
         survey_design=joint_survey_design,
+        domain=domain,
     )
 
 
@@ -4245,8 +4389,8 @@ def did_had_pretest_workflow(
         step is skipped under survey with a ``UserWarning`` (QUG is not
         run under survey designs; see :func:`qug_test`). Replicate-weight
         designs raise
-        ``NotImplementedError``. The Stute-family tests run on the design
-        resolved after any staggered filter (see
+        ``NotImplementedError``. Units dropped by the staggered filter stay
+        in the design at zero weight (see
         :meth:`HeterogeneousAdoptionDiD.fit`, ``survey_design``). When
         that design leaves no bootstrap variation (a census, see
         :func:`stute_test`), their p-values are NaN with a
@@ -4349,7 +4493,7 @@ def did_had_pretest_workflow(
     ``survey_design=``). Per-unit constant-within-unit invariant on weights /
     strata / psu / fpc is enforced by the workflow via
     :func:`diff_diff.had._aggregate_unit_weights` /
-    :func:`diff_diff.had._aggregate_unit_resolved_survey`.
+    :func:`diff_diff.had._resolve_unit_survey_domain`.
 
     References
     ----------
@@ -4387,11 +4531,11 @@ def did_had_pretest_workflow(
     # R6 P1 fix: do NOT call _resolve_pretest_unit_weights on the FULL panel
     # here -- on a multi-period (event-study) panel the panel may be staggered
     # and the cohort filter at _validate_multi_period_panel can drop units. If
-    # those dropped units have zero/invalid weights, eager full-panel resolution
-    # would abort an otherwise-valid event-study run. Defer resolution to the
+    # those dropped units have zero weights, the positive-weight check would
+    # abort an otherwise-valid event-study run. Defer resolution to the
     # per-mode branches: overall path resolves on the original data (no
-    # filtering); event-study path lets the joint wrappers handle resolution
-    # on data_filtered.
+    # filtering); event-study path lets the joint tests resolve the design
+    # as a domain, which checks the weights of the retained units only.
     # Internal variable naming: downstream code reads `survey` (Phase 4.5 C
     # convention). The bit-exact regression invariant is preserved because
     # we only bind names, not values.
@@ -4441,9 +4585,9 @@ def did_had_pretest_workflow(
         )
         qug_res = None if use_survey_path else qug_test(doses_at_F, alpha=alpha)
 
-        # `survey` carries column references resolved internally on
-        # data_filtered by the joint wrappers, so no row-level subsetting
-        # is needed when forwarding.
+        # `survey` carries column references. The joint tests resolve it on
+        # the unfiltered panel (``design_data``), where units dropped by the
+        # staggered filter keep their PSUs and strata at zero weight.
         joint_survey = survey if use_survey_path else None
 
         # Step 2: joint pre-trends on earlier pre-periods (those
@@ -4475,7 +4619,7 @@ def did_had_pretest_workflow(
             consumed_placebo_period = t_pre_list[-2]
             earlier_pre = [t for t in earlier_pre if t != consumed_placebo_period]
         if len(earlier_pre) >= 1:
-            pretrends_joint = joint_pretrends_test(
+            pretrends_joint = _joint_pretrends_test_core(
                 data_filtered,
                 outcome=outcome_col,
                 dose=dose_col,
@@ -4489,12 +4633,13 @@ def did_had_pretest_workflow(
                 seed=seed,
                 survey_design=joint_survey,
                 trends_lin=trends_lin,
+                design_data=data,
             )
         else:
             pretrends_joint = None
 
         # Step 3: joint homogeneity-linearity on post-periods.
-        homogeneity_joint = joint_homogeneity_test(
+        homogeneity_joint = _joint_homogeneity_test_core(
             data_filtered,
             outcome=outcome_col,
             dose=dose_col,
@@ -4508,6 +4653,7 @@ def did_had_pretest_workflow(
             seed=seed,
             survey_design=joint_survey,
             trends_lin=trends_lin,
+            design_data=data,
         )
 
         # Event-study `all_pass`. On the unweighted path, every implemented
@@ -4577,7 +4723,7 @@ def did_had_pretest_workflow(
 
     # R6 P1 fix: resolve weights/survey HERE (overall path operates on
     # the original data; no cohort filter to interact with).
-    weights_unit, resolved_unit = _resolve_pretest_unit_weights(
+    weights_unit, resolved_unit, _ = _resolve_pretest_unit_weights(
         data, unit_col, None, survey, "did_had_pretest_workflow"
     )
 
