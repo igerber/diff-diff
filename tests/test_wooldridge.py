@@ -5188,10 +5188,11 @@ class TestCovariateLeavesCellUnidentified:
         with pytest.raises(ValueError, match="not identified|Fewer observations"):
             self._fit(d, "y", names, "xgvar", vcov_type=vcov_type)
 
-    @pytest.mark.parametrize("code", [-9999.0, 9999.0])
-    @pytest.mark.parametrize("method", ["poisson", "logit"])
+    @pytest.mark.parametrize("code", [-9999.0, 9999.0, 1e8])
+    @pytest.mark.parametrize("method", ["poisson", "logit", "ols"])
     def test_a_missing_value_code_on_a_row_with_zero_weight(self, method, code):
-        # exp overflowed in the Poisson counterfactual of a row that has no weight
+        # exp overflowed in the Poisson counterfactual of a row that has no weight, and
+        # an extreme value made the rank checks drop columns
         rng = np.random.default_rng(0)
         d = pd.DataFrame([(u, t) for u in range(200) for t in (1, 2)], columns=["unit", "t"])
         d["g"] = np.where(d["unit"] < 100, 2, 0)
@@ -5199,7 +5200,8 @@ class TestCovariateLeavesCellUnidentified:
         cell = (d["g"] > 0) & (d["t"] == 2)
         index = 0.1 + 0.5 * d["x"] + (0.3 + 0.3 * d["x"]) * cell
         d["y"] = 1.0 * (rng.random(400) < 0.5) if method == "logit" else rng.poisson(np.exp(index))
-        d["w"] = np.where(d["unit"] == 5, 0.0, 1.0 + d["unit"] % 3)
+        d["w"] = 1.0 + d["unit"] % 3
+        d.loc[(d["unit"] == 5) & (d["t"] == 2), "w"] = 0.0
         fits = []
         for value in (0.0, code):
             d.loc[(d["unit"] == 5) & (d["t"] == 2), "x"] = value

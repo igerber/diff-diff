@@ -2053,7 +2053,12 @@ class WooldridgeDiD(BaseEstimator):
             X_shifted = X_cov
             X_level = X_cov
             if counted.any():
-                X_shifted = X_cov - np.sort(X_cov[counted], axis=0)[(counted.sum() - 1) // 2]
+                median = np.sort(X_cov[counted], axis=0)[(counted.sum() - 1) // 2]
+                # A row with zero weight does not enter the fit. Its covariate values,
+                # which can be a missing-value code, must not reach the rank checks or
+                # overflow a prediction either.
+                X_cov = np.where(counted[:, None], X_cov, median)
+                X_shifted = X_cov - median
                 # The units of a covariate are arbitrary too, but the rank checks and
                 # the stopping rules of the solvers use absolute sizes. A power of two
                 # changes no digit of the values.
@@ -3507,8 +3512,7 @@ class WooldridgeDiD(BaseEstimator):
                 if coef_pos < len(beta):
                     x_hat_j = X_full[cell_mask, coef_pos]
                     delta_total = delta_total + beta[coef_pos] * x_hat_j
-            # Clipped like eta_base: exp must stay finite on a row with zero weight
-            eta_0 = np.clip(eta_base - delta_total, -500, 500)
+            eta_0 = eta_base - delta_total
             mu_1 = np.exp(eta_base)
             mu_0 = np.exp(eta_0)
             att = _avg(mu_1 - mu_0, cell_mask)
