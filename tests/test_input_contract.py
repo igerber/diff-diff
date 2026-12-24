@@ -5048,7 +5048,7 @@ SEEDED = {(path, kind): keys for (path, kinds), keys in SEEDED.items() for kind 
 # so a fix must delete its entry, except those in PLATFORM_DEPENDENT. Only failures of at least 10 times the tolerance are
 # listed.
 # Any estimate or statistic, but no count, label or setting of the fit.
-_ANY = r"^(?!to_dict\.(n_|alpha|anticipation|seed)|.*\[(n|n_\w+|group|cohort|time|event_time)\]$)"
+_ANY = r"^(?!to_dict\.(n_|alpha|anticipation|seed)|.*\[(n|n_\w+|group|cohort|time|event_time|relative_period)\]$)"
 _TIES = "TODO.md, SyntheticControl at an exact-fit tie; REGISTRY.md, ties in W"
 _WITHIN = "TODO.md, within transformation on unbalanced panels"
 _ABSORBED_SE = "TODO.md, ImputationDiD and TwoStageDiD understate the analytical SE"
@@ -5242,6 +5242,26 @@ def test_invariance_baselines(path):
 @pytest.mark.parametrize("path, kind", _cases(ROW_ORDERS, INVARIANCE_PATHS))
 def test_ic08_row_order(path, kind):
     _check_unchanged(path, kind, ROW_ORDERS[kind](INVARIANCE_PATHS[path][2]), 1e-8)
+
+
+@pytest.mark.xfail(strict=True, raises=ResultMoved, reason="#1085")
+@pytest.mark.parametrize("timing", [{}, dict(first_treat="g")], ids=["common", "staggered"])
+def test_ic08_row_order_with_tied_matches(timing):
+    """With a binary covariate, equally close controls differ only in their row order."""
+    x = np.repeat([0, 0, 0, 1, 1], [10, 10, 10, 20, 20])
+    treated = np.repeat([1, 0, 0, 1, 0], [10, 10, 10, 20, 20])
+    change = np.repeat([15.0, 0.0, 12.0, 15.0, 0.0], [10, 10, 10, 20, 20])
+    units = pd.DataFrame(dict(unit=np.arange(70), x=x, g=2 * treated))
+    before = units.assign(time=1, y=0.0, d=0)
+    data = pd.concat([before, units.assign(time=2, y=change, d=treated)], ignore_index=True)
+    kw = dict(outcome="y", unit="unit", time="time", treatment="d", covariates=["x"], **timing)
+    ctor = dict(estimation_method="psm")
+    order = np.r_[0:10, 20:30, 10:20, 30:70]  # the two groups of tied controls, swapped
+    swapped = data.iloc[np.r_[order, order + 70]]
+    plain, moved = _fit("LWDiD", ctor, data, kw).att, _fit("LWDiD", ctor, swapped, kw).att
+    assert np.isfinite([plain, moved]).all()
+    if abs(plain - moved) > 1e-8:
+        raise ResultMoved(f"{plain} and {moved}")
 
 
 @pytest.mark.parametrize("path, kind", _cases(("ordered",) + PERMUTED, UNIT_LABEL_PATHS))
