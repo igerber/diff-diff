@@ -12,6 +12,7 @@ import re
 import warnings
 
 import numpy as np
+import pandas as pd
 import pytest
 
 import diff_diff.utils
@@ -110,6 +111,25 @@ class TestUnitsOfACovariate:
             np.testing.assert_allclose(
                 [res.se, *res.conf_int], [base.se, *base.conf_int], atol=1e-7, rtol=0
             )
+
+    @pytest.mark.parametrize("kind", ["twfe", "did_absorb"])
+    def test_replicate_refits_do_not_depend_on_the_units_of_a_covariate(self, kind):
+        """JK1 by cluster: every refit removes the fixed effects as precisely."""
+        separate = (56, 57, 58, 59)  # dropping one still leaves the covariate identified
+        d = ragged(60, separate=separate)
+        unscaled, d["x"] = d["x"].copy(), 1e-10 * d["x"]
+        reps = {f"r{c}": np.where(d["c"] == c, 0.0, 60 / 59) for c in range(60)}
+        d = pd.concat([d, pd.DataFrame(reps, index=d.index)], axis=1)
+        survey = SurveyDesign(
+            weights="w", replicate_weights=list(reps), replicate_method="JK1", mse=True
+        )
+        res, _ = _fit(kind, d, ["x"], survey)
+        att = first_difference_att(d, unscaled)
+        refits = [first_difference_att(d.assign(w=w), unscaled) for w in reps.values()]
+        se = np.sqrt(59 / 60 * np.sum((np.array(refits) - att) ** 2))
+        assert se > 1e-4
+        assert res.att == pytest.approx(att, abs=1e-8)
+        assert res.se == pytest.approx(se, rel=1e-6)
 
     def test_a_level_far_above_the_variation_is_still_absorbed(self):
         # The stated limit: outside SunAbraham draws the snap is relative to the

@@ -3705,9 +3705,10 @@ class TestMissingDraws:
         d = pd.DataFrame([(u, t) for u in range(26) for t in (1, 2)], columns=["unit", "t"])
         d = d.assign(g=2 * (d["unit"] < 10), x=rng.normal(size=52), y=rng.normal(size=52))
 
-        def fit(y="y", unit="unit", t="t", g="g", x="x"):
+        def fit(y="y", unit="unit", t="t", g="g", x="x", index=None):
             est = SunAbraham(n_bootstrap=n_bootstrap, seed=1)
             named = d.rename(columns={"y": y, "unit": unit, "t": t, "g": g, "x": x})
+            named = named.rename_axis(index=index)
             res = est.fit(named, y, unit=unit, time=t, first_treat=g, covariates=[x])
             return [res.att, res.se, *res.conf_int]
 
@@ -3719,6 +3720,9 @@ class TestMissingDraws:
         for name in ("_rel_time", "_never_treated"):  # the fit's own columns
             for key in ("y", "unit", "t", "g", "x"):
                 np.testing.assert_array_equal(fit(**{key: name}), base)
+            # An index level name is taken as well, also by the name tried second
+            np.testing.assert_array_equal(fit(index=name), base)
+            np.testing.assert_array_equal(fit(x=name, index=f"{name}_"), base)
 
     @pytest.mark.parametrize("name", ["_rel_time", "_never_treated"])
     @pytest.mark.parametrize("n_bootstrap", [0, 30])

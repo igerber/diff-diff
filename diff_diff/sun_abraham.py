@@ -817,8 +817,11 @@ def _require_both_arms(
 
 
 def _unused_name(name: str, df: pd.DataFrame) -> str:
-    """``name`` for a temporary column, changed if needed: never overwrite the data."""
-    while name in df.columns:
+    """``name`` for a temporary column, changed if needed: never overwrite the data.
+
+    Index level names are taken too: pandas refuses a name that is both.
+    """
+    while name in df.columns or name in df.index.names:
         name += "_"
     return name
 
