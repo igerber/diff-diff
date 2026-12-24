@@ -889,7 +889,8 @@ A treated unit that the dose-response regression fits exactly (the only unit of 
 dose level, or the only one that identifies part of the spline) has a zero residual; the SEs add a
 model-based variance for its error (pooled from the cell's other treated units, else its controls,
 each only with at least 20 residual df; homoskedastic errors, scaled by 1/sqrt(weight) under precision
-or frequency weights; with several post-treatment periods a bound over them), and so do the overall ATT
+or frequency weights; with several post-treatment periods a bound over them; intervals resting on that
+unit assume its error is close to normal), and so do the overall ATT
 and event-study SEs for a cohort's only treated unit, on the analytical and bootstrap routes. Where
 nothing estimates that variance every dose target of the cell (ATT(d), ACRT(d), overall ACRT)
 gets NaN inference; under PSU clustering or

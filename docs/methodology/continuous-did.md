@@ -403,7 +403,8 @@ divided by the square root of the unit's weight under precision or frequency wei
 unit's independent error (1 without a design). With several post-treatment cells the unit's terms
 are added in absolute value, a bound for any correlation of its errors across them. The analytical
 variance adds the squared terms; the multiplier bootstrap adds one normal draw per unit. The term
-assumes homoskedastic errors, and treats the unit's role as a not-yet-treated control in earlier
+assumes homoskedastic errors, and intervals that rest on the unit assume its error is close to normal
+(its estimate is one draw of that error, so no pool size fixes a skewed error), and treats the unit's role as a not-yet-treated control in earlier
 cells as independent. A dose a rounding distance from a populated level is pooled with it (the
 solve drops that direction), and a frequency weight above 1 is several observations, so neither is
 fitted exactly. When neither pool leaves 20 residual degrees of freedom, every dose target of the cell (each

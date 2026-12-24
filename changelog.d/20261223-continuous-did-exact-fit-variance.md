@@ -8,7 +8,8 @@
   0.43). The SEs now add a model-based plug-in variance for that unit's error, pooled from the
   cell's other treated units or else its controls, each only when it leaves at least 20 residual
   degrees of freedom (homoskedastic errors, scaled by the unit's weight under precision or
-  frequency weights; with several post-treatment periods, a bound over them): mean SE 0.73, coverage 0.98. Survey weights and
+  frequency weights; with several post-treatment periods, a bound over them; intervals resting on
+  that unit assume its error is close to normal): mean SE 0.73, coverage 0.98. Survey weights and
   strata (with FPC and lonely-PSU handling) enter through the unit's design factor. Where nothing
   estimates the variance, every dose target of the cell (each `ATT(d)`, `ACRT(d)` and the overall
   ACRT) gets NaN inference. Under PSU clustering or

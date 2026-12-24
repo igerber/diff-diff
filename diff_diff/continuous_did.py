@@ -2142,7 +2142,9 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                         f"{fits}. The standard errors add a model-based variance for that "
                         "unit's error, pooled from the cell's other treated units or from "
                         "its controls (homoskedastic errors; with several post-treatment "
-                        "periods, a bound over them)"
+                        "periods, a bound over them). Intervals that rest on that unit "
+                        "assume its error is close to normal: its estimate is one draw "
+                        "of that error"
                     )
                     if exempt_doses:
                         where_x = "; ".join(
@@ -2184,7 +2186,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                     parts.append(
                         "cohorts with a single treated unit in total have a zero "
                         "binarized-ATT score; a model-based variance for that unit's error "
-                        f"is added to the standard errors of {' and '.join(targets)}"
+                        f"is added to the standard errors of {' and '.join(targets)} "
+                        "(their intervals assume that error is close to normal)"
                     )
             if also_control and not no_term and (imputed or lone_overall or lone_event_study):
                 parts.append(
