@@ -2777,31 +2777,34 @@ class TestShareAndDoseMixVariance:
         res, messages = self._lone_level_fit(n_bootstrap, **kw)
         assert len(messages) == 1
         assert "(cohort 2: dose [2.0])" in messages[0] and "cohort 3" not in messages[0]
-        assert "usually understated" in messages[0] and "overall ATT" not in messages[0]
+        # Since #980 the unit's error enters through a plug-in variance (Note #14).
+        assert "model-based variance" in messages[0] and "overall ATT" not in messages[0]
         # The estimates and their standard errors are kept.
         assert np.all(np.isfinite(res.dose_response_att.effects))
         assert np.all(res.dose_response_att.se > 0)
 
     def test_single_unit_warning_scope(self):
         assert self._lone_level_fit(early=(38, 2))[1] == []
-        cohort = np.repeat([2, 3, 0], [1, 10, 20])
-        noise = np.random.default_rng(4).normal(size=(31, 3))
-        df = _share_panel(cohort, np.ones(31), np.ones(31), noise)
+        # 25 controls: at least 20 residual df for the lone unit's error scale.
+        cohort = np.repeat([2, 3, 0], [1, 10, 25])
+        noise = np.random.default_rng(4).normal(size=(36, 3))
+        df = _share_panel(cohort, np.ones(36), np.ones(36), noise)
         with pytest.warns(UserWarning, match=r"overall ATT \(cohort\(s\) \[2\]\).*event-study"):
             ContinuousDiD(treatment_type="discrete").fit(df, **_SHARE_KW)
 
     def test_single_unit_warning_with_withheld_inference(self):
-        """One treated unit and one control: the control side withholds the inference."""
+        """One treated unit and one control: the control side withholds the
+        inference, and nothing estimates the unit's error variance (Note #14)."""
         noise = np.random.default_rng(4).normal(size=(2, 2))
         df = _share_panel(np.array([2, 0]), np.ones(2), np.ones(2), noise, periods=(1, 2))
-        with pytest.warns(UserWarning, match="standard errors that is still reported"):
+        with pytest.warns(UserWarning, match="residual degrees of freedom needed to estimate"):
             res = ContinuousDiD(treatment_type="discrete").fit(df, **_SHARE_KW)
         assert np.isnan(res.se) and np.isnan(res.dose_response_att.se).all()
 
     def test_single_unit_warning_names_only_returned_targets(self):
         """Cohort 4 has no baseline for a post cell (no period 3), only a placebo cell."""
         for n_early in (10, 1):
-            cohort = np.repeat([2, 4, 0], [n_early, 1, 20])
+            cohort = np.repeat([2, 4, 0], [n_early, 1, 25])
             n = len(cohort)
             noise = np.random.default_rng(4).normal(size=(n, 3))
             df = _share_panel(cohort, np.ones(n), np.ones(n), noise, periods=(1, 2, 4))
@@ -2844,7 +2847,7 @@ class TestShareAndDoseMixVariance:
         df = _share_panel(cohort, dose, dose, noise, periods=(1, 2), w=np.full(146, 2.0))
         kw = dict(survey_design=SurveyDesign(weights="w")) if weighted else {}
         est = ContinuousDiD(dvals=np.array([1.5]), n_bootstrap=n_bootstrap, seed=1)
-        with pytest.warns(UserWarning, match=r"exactly \(cohort 2: dose \[1\.5\]\).*understated"):
+        with pytest.warns(UserWarning, match=r"exactly \(cohort 2: dose \[1\.5\]\).*model-based"):
             est.fit(df, **_SHARE_KW, **kw)
 
     # ---- CallawaySantAnna: the binarized event study is the same estimator ----

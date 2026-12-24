@@ -851,7 +851,7 @@ ContinuousDiD(
 Covariates give conditional parallel trends: each (g,t) cell's control counterfactual becomes a
 covariate-adjusted prediction. `reg`/`dr` share the ATT(d) *shape* and ACRT(d); `dr` (doubly-robust,
 default) differs only in the att/ATT(d) level and SE. `att`+SE match DRDID
-reg_did_panel/drdid_panel. `covariates=` + `survey_design=` is not yet supported.
+reg_did_panel/drdid_panel (except for a cohort's only treated unit, whose error adds a plug-in variance). `covariates=` + `survey_design=` is not yet supported.
 
 A (g,t) cell whose control-side variance is not identified (a single positive-weight control, a
 control the covariate regression fits exactly, or every survey control in one PSU or replicate
@@ -871,7 +871,7 @@ is the paper's backward finite difference on `{0, d_1, …, d_J}` (`ACRT(d_1) = 
 `D ∈ {0,1}` gives `ACRT = ATT`). It reuses the full inference stack (analytical / bootstrap /
 covariate / survey); without survey weights or covariates and with a single post-treatment (g,t) cell
 the analytical SE of `ATT(d_j)` is the per-level 2×2 DiD SE (NaN where the control-side variance is not
-identified, above); several cohorts add the sampling variability of the cohort shares. With survey weights the analytical SE is
+identified, above; a level held by a single unit adds the model-based variance of its error, below); several cohorts add the sampling variability of the cohort shares. With survey weights the analytical SE is
 the square root of the design-based variance of the survey-weighted influence function (Taylor
 linearization or replicate weights). Discrete multi-cohort fits need a shared dose
 support across cohorts (else `NotImplementedError`); an off-support `dvals` value raises `ValueError`.
@@ -886,9 +886,15 @@ every cohort's doses identify it. More
 generally, a target that a contributing cohort's few distinct doses do not identify under the spline
 (an ATT(d) between its doses, an ACRT(d), overall ACRT) is NaN with a UserWarning.
 A treated unit that the dose-response regression fits exactly (the only unit of its cohort at a discrete
-dose level, or the only one that identifies part of the spline) warns: the SEs of `ATT(d)` and `ACRT(d)`
-at or near its dose and of overall ACRT miss its own sampling variance, and those still reported (the
-rules above can withhold them) are usually understated.
+dose level, or the only one that identifies part of the spline) has a zero residual; the SEs add a
+model-based variance for its error (pooled from the cell's other treated units, else its controls,
+each only with at least 20 residual df; homoskedastic errors, scaled by 1/sqrt(weight) under precision
+or frequency weights; with several post-treatment periods a bound over them; intervals resting on that
+unit assume its error is close to normal), and so do the overall ATT
+and event-study SEs for a cohort's only treated unit, on the analytical and bootstrap routes. Where
+nothing estimates that variance every dose target of the cell (ATT(d), ACRT(d), overall ACRT)
+gets NaN inference; under PSU clustering or
+replicate weights no variance is imputed and those SEs are usually understated. The fit warns.
 
 **Alias:** none (`CDiD` was removed in 4.0 - use `ContinuousDiD`)
 

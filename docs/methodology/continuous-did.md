@@ -218,7 +218,8 @@ Delta Y_i = beta_0 + sum_{j=1}^{J} 1{D_i = d_j} * beta_j + epsilon_i
   this references the zero-dose baseline, `ACRT(d_1) = ATT(d_1)/d_1`, so a single positive dose
   (`J = 1`, e.g. binary `D in {0,1}`) gives `ACRT(d_1) = ATT(d_1)/d_1` and, for `d_1 = 1`, the
   documented binary identity `ACRT = ATT`. **reg vs dr:** the constant DR augmentation cancels in the
-  `j >= 2` adjacent differences (reg/dr share `ACRT(d_j)` point+SE there), but `ACRT(d_1)` references
+  `j >= 2` adjacent differences (reg/dr share `ACRT(d_j)` point+SE there, the SE unless a nearly
+  collinear covariate pair separates their control influence functions, REGISTRY Note #5), but `ACRT(d_1)` references
   the fixed baseline `ATT(0) = 0`, so reg and dr differ at `ACRT(d_1)` by `eta_cont/d_1` (the dr
   influence function carries the augmentation variance there). R `contdid` v0.1.0 does not implement
   the discrete path (§9, "Current limitations"), so there is no external R anchor — validated R-free
@@ -226,7 +227,8 @@ Delta Y_i = beta_0 + sum_{j=1}^{J} 1{D_i = d_j} * beta_j + epsilon_i
 - **Basis swap.** Estimation reuses the entire B-spline machinery by swapping the design /
   evaluation / derivative trio for an indicator / identity / finite-difference trio; the analytical
   SE of `ATT(d_j)` is the per-level 2×2 DiD SE on unweighted fits without covariates and with a
-  single post-treatment cell (except where the cell's control-side variance is not identified, §6);
+  single post-treatment cell (except where the cell's control-side variance is not identified, §6,
+  and at a level held by a single unit, which adds the plug-in variance of its error, §6);
   under `dr` a cell has one augmentation, estimated over all its treated units, so its SEs are not
   those of a separate DR 2×2 DiD at each level;
   with several cells the curve averages them and several cohorts add the cohort-share term (§6). With survey weights the analytical SE is the
@@ -388,6 +390,30 @@ cell's control side enters, it reports NaN inference and warns once. Those targe
 Controls in a certainty or full-census stratum are exempt, since their design variance is zero.
 The full rule is REGISTRY § ContinuousDiD Deviation #11.
 
+### Treated units the dose regression fits exactly (library rule)
+
+A treated unit at leverage 1 in a cell's dose-response regression - the only unit of its cohort
+at a discrete dose level, or the only one that identifies part of the spline (for example one unit
+above the highest interior knot) - has a zero residual, so the influence function carries none of
+its error. A cohort's only treated unit also has a zero binarized-ATT score. The library adds a
+separate plug-in term for each such unit: its exact loading on each target (the derivative of the
+target with respect to its outcome change) times an error SD pooled from the cell's other treated
+units, or, when they leave fewer than 20 effective residual degrees of freedom (fewer when a few units
+carry most of the sampling weight), from its controls (the SD is
+divided by the square root of the unit's weight under precision or frequency weights), times the factor the survey design gives one
+unit's independent error (1 without a design). With several post-treatment cells the unit's terms
+are added in absolute value, a bound for any correlation of its errors across them. The analytical
+variance adds the squared terms; the multiplier bootstrap adds one normal draw per unit. The term
+assumes homoskedastic errors, and intervals that rest on the unit assume its error is close to normal
+(its estimate is one draw of that error, so no pool size fixes a skewed error), and treats the unit's role as a not-yet-treated control in earlier
+cells as independent. A dose a rounding distance from a populated level is pooled with it (the
+solve drops that direction), and a frequency weight above 1 is several observations, so neither is
+fitted exactly. When neither pool leaves 20 residual degrees of freedom, every dose target of the cell (each
+ATT(d), ACRT(d) and overall ACRT) gets NaN inference, and the binarized ATT too for a lone unit; a unit whose design factor is zero (a census or certainty stratum, under `remove` / `certainty` or
+with no singleton stratum) gets no term. Under `lonely_psu="adjust"` with singleton strata the
+grand-mean centering gives such a unit a small positive factor, and its term is added with it. Under PSU clustering or replicate weights no term is added, and those standard errors
+are usually understated. The fit warns in every case. See REGISTRY § ContinuousDiD Note #14.
+
 ### Cells whose treated-side variance is not identified (library rule)
 
 Under a survey design the treated side has the same problem. The treated scores of a cell are
@@ -402,8 +428,8 @@ ACRT(d_{j+1}) and, unless its weight on that level cancels, ACRT^{glob}. The ove
 event study keep their standard errors, since their treated score is centered over the whole cell.
 The rule covers only full concentration: when one PSU holds most, but not all, of a cohort's or a
 level's treated weight, the standard errors that remain are finite but understated (issue #1015).
-Treated units in a certainty or full-census stratum are exempt, and a single treated unit keeps its
-SE, with a warning that it misses that unit's own variance (REGISTRY Note #14). The full rule is REGISTRY § ContinuousDiD Note #15; the spline analog,
+Treated units in a certainty or full-census stratum are exempt, and a single treated unit is the
+exact-fit case above (REGISTRY Note #14). The full rule is REGISTRY § ContinuousDiD Note #15; the spline analog,
 where the units that carry the curve at some doses all come from one PSU, is tracked in issue #1011.
 
 ### Doses outside a cohort's dose range (library rule)
@@ -585,7 +611,7 @@ can be meaningfully aggregated.
    the unconditional control mean with a covariate-adjusted counterfactual (`reg`:
    `ΔY_i − X_i'γ̂`; `dr`: additionally minus the DRDID augmentation `η̄_cont`); the B-spline dose
    layer is unchanged. On the single-cell validation panels, scalar `att` + SE match
-   `DRDID::reg_did_panel` / `drdid_panel` (they need not where a control is fitted exactly, so the control-side variance is not identified - §6). `ipw`
+   `DRDID::reg_did_panel` / `drdid_panel` (they need not where a control is fitted exactly, so the control-side variance is not identified, or for a cohort's only treated unit, whose error adds a plug-in variance - §6). `ipw`
    is not offered on the dose curve (its covariate adjustment is a scalar level shift → `ACRT(d)`
    unchanged), and `covariates=` + `survey_design=` is deferred. See REGISTRY § ContinuousDiD
    Note #5.
