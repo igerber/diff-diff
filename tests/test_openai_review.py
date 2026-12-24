@@ -2839,6 +2839,9 @@ class TestRustTestWorkflowPathFilter:
         ".claude/commands/submit-pr.md",
         # The release check's lane title (TestRustTestLanes).
         ".claude/commands/bump-version.md",
+        # Python support metadata (tests/test_command_contract.py).
+        ".github/workflows/build-wheels.yml",
+        ".claude/commands/worktree-new.md",
         "CLAUDE.md",
     )
 
@@ -3087,7 +3090,7 @@ class TestCiWorkflowLabelEventGuard:
         "rust-test.yml": ("select",),
         "notebooks.yml": ("execute-notebooks", "interop-notebooks"),
         "mmm-interop.yml": ("mmm-pymc-interop", "mmm-meridian-interop"),
-        "docs-tests.yml": ("doc-snippets", "sphinx-build", "docs-deps-py39-smoke"),
+        "docs-tests.yml": ("doc-snippets", "sphinx-build"),
         # release-build-check.yml is a single reusable-workflow caller job gated on
         # ready-for-ci (it build-tests the PyPI release path on PRs); lock its guard too.
         "release-build-check.yml": ("release-build",),
@@ -3299,13 +3302,19 @@ class TestCiWorkflowLabelEventGuard:
                 assert "select" in listed, (wf_name, job)
                 assert self._norm(guards[job]) == self._norm(expected_if), (wf_name, job)
 
-    def test_py39_job_runs_the_harness_suites(self, workflows_dir):
-        """Its condition must name the version as the job list writes it (a string)."""
-        step_if = self._named_step_if(
-            (workflows_dir / "rust-test.yml").read_text(),
-            "Run eval-harness suites in the checkout (py3.9 floor)",
-        )
-        assert step_if == "matrix.python-version == '3.9'"
+    @pytest.mark.parametrize(
+        "step",
+        [
+            "Run eval-harness suites in the checkout (Linux, floor Python)",
+            "Set up Node for the claim workflow's tests",
+            "Smoke test at the minimum numpy, pandas and scipy (Linux, floor Python)",
+        ],
+    )
+    def test_floor_job_runs_the_harness_suites(self, workflows_dir, step):
+        """Only the Linux x64 floor job: the other OSes run 3.11 too. The condition must
+        name the version as the job list writes it (a string)."""
+        step_if = self._named_step_if((workflows_dir / "rust-test.yml").read_text(), step)
+        assert step_if == "matrix.os == 'ubuntu-24.04' && matrix.python-version == '3.11'"
 
     def test_ci_gate_locks_presence_based_contract(self, workflows_dir):
         """ci-gate.yml is the cheap one-step REQUIRED check: it must keep
@@ -3417,7 +3426,7 @@ class TestRustTestLanes:
     MAIN_ROWS = {("ubuntu-24.04", "3.15")}
     PR_ROWS = (
         MAIN_ROWS
-        | {("ubuntu-24.04", "3.9")}
+        | {("ubuntu-24.04", "3.11")}
         | {
             (o, v)
             for o in ("macos-latest", "windows-latest", "ubuntu-24.04-arm")
@@ -3426,7 +3435,7 @@ class TestRustTestLanes:
     )
     FULL_ROWS = (
         PR_ROWS
-        | {("ubuntu-24.04", v) for v in ("3.10", "3.11", "3.12", "3.13", "3.14")}
+        | {("ubuntu-24.04", v) for v in ("3.12", "3.13", "3.14")}
         | {("macos-latest", v) for v in ("3.13", "3.14")}
         | {(o, v) for o in ("windows-latest", "ubuntu-24.04-arm") for v in ("3.13", "3.14")}
     )

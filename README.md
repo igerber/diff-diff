@@ -155,9 +155,9 @@ No other Python or R DiD package offers design-based variance estimation for mod
 
 ## Requirements
 
-- Python 3.9 - 3.15
-- numpy >= 1.20
-- pandas >= 1.3
+- Python 3.11 - 3.15
+- numpy >= 1.23.2
+- pandas >= 2.2.2
 - scipy >= 1.10
 
 ## Development

@@ -228,13 +228,18 @@ jobs:
           # against what users actually see on diff-diff.readthedocs.io.
           python-version: '3.11'
 
+      - name: Run changelog-fragment check on the floor Python
+        # This job's Python is the library floor; the compiler is stdlib-only and its
+        # behavioral tests run in the doc-snippets job on a newer Python.
+        run: python .claude/scripts/changelog_compile.py check
+
       - name: Install docs dependencies
         # Keep in sync with pyproject.toml [project.optional-dependencies.docs]
         # and .readthedocs.yaml post_install. Skips the maturin/Rust build:
         # docs/conf.py imports diff_diff via sys.path from checked-out source.
         # ipython provides the 'ipython3' Pygments lexer that nbsphinx uses
         # for notebook code cells; without it -W fires highlighting_failure.
-        run: pip install "numpy>=1.20.0" "pandas>=1.3.0" "scipy>=1.10" "sphinx>=6.0" "pydata-sphinx-theme>=0.16.1" "sphinxext-opengraph>=0.9" "sphinx-sitemap>=2.5" "nbsphinx>=0.9" "myst-parser>=2.0" "sphinx-design>=0.6.1" "matplotlib>=3.5" "ipython>=8.0"
+        run: pip install "numpy>=1.23.2" "pandas>=2.2.2" "scipy>=1.10" "sphinx>=6.0" "pydata-sphinx-theme>=0.16.1" "sphinxext-opengraph>=0.9" "sphinx-sitemap>=2.5" "nbsphinx>=0.9" "myst-parser>=2.0" "sphinx-design>=0.6.1" "matplotlib>=3.5" "ipython>=8.0"
 
       - name: Build docs with warnings as errors
         # SPHINXOPTS="-W" turns every Sphinx warning into a build failure.
@@ -277,46 +282,3 @@ jobs:
         run: |
           npm ci --prefix .github/scripts --ignore-scripts
           node .github/scripts/search_excerpt_smoke.mjs
-
-  docs-deps-py39-smoke:
-    name: Validate docs deps install on Python 3.9 (floor compat)
-    # Skip unrelated label churn: a non-ready-for-ci label add/remove won't run this job.
-    if: >-
-      github.event_name != 'pull_request'
-      || (contains(github.event.pull_request.labels.*.name, 'ready-for-ci')
-      && (github.event.action != 'labeled' && github.event.action != 'unlabeled'
-      || github.event.label.name == 'ready-for-ci'))
-    runs-on: ubuntu-24.04
-
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Set up Python 3.9
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          # 3.9 is the project's declared floor (pyproject.toml requires-python
-          # >=3.9). The sphinx-build job above runs on 3.11; this job verifies
-          # the docs dependency set actually installs on the floor Python so
-          # we catch drift like pydata-sphinx-theme>=0.17.1 (which requires
-          # Python>=3.10) before it lands.
-          python-version: '3.9'
-
-      - name: Run changelog-fragment check on the floor Python
-        # The compiler promises 3.9 compatibility but its behavioral tests
-        # run in the 3.15 doc-snippets job; this stdlib-only invocation is
-        # the floor's continuous syntax + behavior smoke for the script.
-        run: python .claude/scripts/changelog_compile.py check
-
-      - name: Install docs dependencies
-        # Same pip install line as sphinx-build above. Just installs - does
-        # not run a Sphinx build (sphinx-build covers full rendering on 3.11).
-        # Failure here means the docs floor declared in pyproject.toml /
-        # .readthedocs.yaml / above is not installable on Python 3.9.
-        run: pip install "numpy>=1.20.0" "pandas>=1.3.0" "scipy>=1.10" "sphinx>=6.0" "pydata-sphinx-theme>=0.16.1" "sphinxext-opengraph>=0.9" "sphinx-sitemap>=2.5" "nbsphinx>=0.9" "myst-parser>=2.0" "sphinx-design>=0.6.1" "matplotlib>=3.5" "ipython>=8.0"
-
-      - name: Confirm pydata-sphinx-theme version
-        # Surface the resolved version in the log for future debugging.
-        # Avoid `pip show ... | head -3`: `head` closes the pipe after 3
-        # lines and `pip show` exits non-zero under bash -o pipefail
-        # (GitHub Actions default), failing the step despite a clean install.
-        run: python -c "import importlib.metadata as m; print('pydata-sphinx-theme', m.version('pydata-sphinx-theme'))"

@@ -15,7 +15,7 @@ This guide walks through the entire analysis - from data to a stakeholder-ready 
 What You'll Need
 ----------------
 
-- Python 3.9+
+- Python 3.11 - 3.15
 - diff-diff installed (``pip install diff-diff``)
 - About 15 minutes
 

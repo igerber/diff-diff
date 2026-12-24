@@ -20,9 +20,9 @@ pip install diff-diff matplotlib jupyter
 jupyter notebook
 ```
 
-Every notebook is self-contained (data is simulated or loaded by the library)
-and runs on Python 3.9+. Three need an extra package that is not a diff-diff
-dependency: `26_composition_drift_calibration` (`balance`),
+Every notebook is self-contained (data is simulated or loaded by the library).
+Those that need only diff-diff run on Python 3.11-3.15. Three need an extra package
+that is not a diff-diff dependency: `26_composition_drift_calibration` (`balance`),
 `29_mmm_calibration_pymc` (`pymc-marketing`) and `30_mmm_calibration_meridian`
 (`google-meridian`); each notebook states its exact install line, and the two
 MMM notebooks need Python 3.12 and separate environments.

@@ -86,7 +86,7 @@ HEIGHT = 337.5  # mm
 
 # Version label for the footer wordmark -- derived from pyproject.toml so the
 # carousel can never drift from the release it advertises. Parsed with a
-# regex (not tomllib, which is Python 3.11+; the project supports >=3.9).
+# regex.
 _PYPROJECT = Path(__file__).parent.parent / "pyproject.toml"
 _m = re.search(r'^version\s*=\s*"([^"]+)"', _PYPROJECT.read_text(encoding="utf-8"), re.MULTILINE)
 if _m is None:

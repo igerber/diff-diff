@@ -53,8 +53,16 @@ before you write code.
 
 ## Development setup
 
-You need Python 3.10 or newer (the library itself supports 3.9) and a
-[Rust toolchain](https://rustup.rs), because the install compiles the Rust backend.
+You need a Python version listed in the `pyproject.toml` classifiers (currently 3.11-3.15)
+and a [Rust toolchain](https://rustup.rs), because the install compiles the Rust backend.
+
+Supported Python versions: a version is dropped in the first minor release after its
+upstream end of life. `requires-python` in `pyproject.toml` has a floor and no upper bound
+(a cap makes pip on a newer Python fall back to an old release). A new Python is added to
+the classifiers, to the wheel lists in `.github/workflows/build-wheels.yml`, to the venv
+range and candidate list in `.claude/commands/worktree-new.md` (all three kept in step by
+`tests/test_command_contract.py`), and to the test lanes in `.github/workflows/rust-test.yml` (with the expected rows in
+`TestRustTestLanes`, `tests/test_openai_review.py`).
 
 ```bash
 git clone https://github.com/<you>/diff-diff.git
@@ -93,9 +101,7 @@ mypy diff_diff
   (all three; the sync is enforced by `TestLintWorkflowPinSync`). `mypy
   diff_diff` is enforced at zero errors by the Lint workflow's Mypy job.
   A version bump is a deliberate PR updating both surfaces together.
-  Refresh with `pip install -e ".[dev]"`. The pinned tools require
-  Python >= 3.10 (dev tooling only; the library itself still supports
-  Python 3.9). If `mypy` stops with an error inside numpy's own files, your numpy
+  Refresh with `pip install -e ".[dev]"` (Python 3.11-3.15). If `mypy` stops with an error inside numpy's own files, your numpy
   is newer than CI's: see "Type Annotations" in `docs/dev-status.md`.
 - `[tool.ruff.lint] select = ["E", "F", "I", "W"]` is deliberately explicit and
   is **load-bearing**, not a restatement of ruff's defaults. Ruff 0.16.0 expanded

@@ -21,7 +21,7 @@ scope), so a stale PDF can ship an overclaim that the script no longer makes.
 Carousel generation additionally requires `fpdf2` and `Pillow`, which are
 intentionally NOT part of the library's install or dev extras; `matplotlib`
 is already available through the dev/docs extras but is not a runtime
-install dependency. Python >= 3.9.
+install dependency. Python 3.11-3.15.
 
 ```bash
 python -m pip install fpdf2 Pillow

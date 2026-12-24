@@ -686,7 +686,8 @@ def _now() -> datetime.datetime:
 
 
 def _time(text: str) -> datetime.datetime:
-    # Python 3.9 does not read the "Z".
+    # fromisoformat reads the "Z" from Python 3.11; the replace keeps an older
+    # system python3 (macOS ships 3.9) working.
     return datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
 
 

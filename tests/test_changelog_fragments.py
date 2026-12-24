@@ -14,7 +14,7 @@ Three contracts:
    (path filters alone would go silently dead if the step were deleted).
 
 Skipped when the script is absent (installed distribution). The module must
-IMPORT cleanly on the Python 3.9 CI leg, so annotations stay 3.9-safe.
+IMPORT cleanly on the library's floor Python (3.11).
 """
 
 import importlib.util
@@ -990,11 +990,7 @@ class TestWorkflowPins:
     def test_doc_snippets_step_invokes_guard(self, docs_tests_text):
         jobs = docs_tests_text[docs_tests_text.index("\njobs:") :]
         doc_snippets = jobs[jobs.index("doc-snippets:") :]
-        nxt = [
-            doc_snippets.index(j)
-            for j in ("sphinx-build:", "docs-deps-py39-smoke:")
-            if j in doc_snippets
-        ]
+        nxt = [doc_snippets.index(j) for j in ("sphinx-build:",) if j in doc_snippets]
         block = doc_snippets[: min(nxt)] if nxt else doc_snippets
         assert "pytest tests/test_changelog_fragments.py" in block, (
             "docs-tests.yml doc-snippets job no longer runs the changelog "

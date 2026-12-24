@@ -5,15 +5,15 @@ Scope, stated plainly: this scans the import statements of every
 them; it downloads on an explicit ``load_*`` call) and the direct
 ``[dependencies]`` of ``rust/Cargo.toml`` for networking crates. It does not
 see transitive crates in ``Cargo.lock``, Rust ``std::net``, or URLs a user
-passes to pandas readers. The Cargo check parses the manifest as TOML
-(``tomllib``, or ``tomli`` when installed) and is skipped on Python 3.9-3.10
-without ``tomli``; the other CI legs run it. The behavioral guarantees for the fit ledger are
+passes to pandas readers. The Cargo check parses the manifest with
+``tomllib``. The behavioral guarantees for the fit ledger are
 ``tests/test_fit_ledger.py::TestNoIOInProcess`` (recording and export, on both
 mechanisms) and ``tests/test_fit_ledger.py::TestNoIO`` (a first open in a fresh
 process, audited, on both mechanisms).
 """
 
 import ast
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -67,19 +67,9 @@ def test_scan_sees_the_datasets_module():
     assert set(_imported_roots(tree)) & NETWORK_MODULES, "scan would miss a real import"
 
 
-def _toml_module():
-    """tomllib (Python 3.11+) or tomli; skips the calling test when neither exists."""
-    try:
-        import tomllib
-
-        return tomllib
-    except ImportError:
-        return pytest.importorskip("tomli", reason="no TOML parser on this Python")
-
-
 def _toml_dependencies(text):
     """Crate names of every direct dependency (an alias resolves to its package)."""
-    manifest = _toml_module().loads(text)
+    manifest = tomllib.loads(text)
     tables = [manifest.get("dependencies", {}), manifest.get("build-dependencies", {})]
     for target in manifest.get("target", {}).values():
         tables.append(target.get("dependencies", {}))

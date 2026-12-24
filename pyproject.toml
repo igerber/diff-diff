@@ -8,7 +8,10 @@ version = "4.2.1"
 description = "Difference-in-Differences causal inference with sklearn-like API. Callaway-Sant'Anna, Synthetic DiD, Honest DiD, event studies, parallel trends."
 readme = "README.md"
 license = "MIT"
-requires-python = ">=3.9,<3.16"
+# No upper bound: the classifiers and the wheel matrix (build-wheels.yml) list the
+# supported versions. A cap makes pip on a newer Python fall back to the last
+# uncapped release, 2.3.1 (#1019).
+requires-python = ">=3.11"
 authors = [
     {name = "diff-diff contributors"}
 ]
@@ -34,8 +37,6 @@ classifiers = [
     "Intended Audience :: Science/Research",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.9",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -46,8 +47,12 @@ classifiers = [
     "Topic :: Scientific/Engineering",
 ]
 dependencies = [
-    "numpy>=1.20.0",
-    "pandas>=1.3.0",
+    # The first numpy release with Python 3.11 wheels.
+    "numpy>=1.23.2",
+    # The first pandas release built for numpy 2. Older releases fail at import when
+    # numpy 2 is installed, and some (pandas 1.5.3, for one) do not cap numpy, so pip
+    # could pair them (#1076).
+    "pandas>=2.2.2",
     # scipy>=1.10 required for scipy.stats.multivariate_normal.cdf(..., lower_limit=...)
     # — used by diff_diff.pretrends._compute_nis_acceptance_prob for the
     # rectangular box probability in Roth (2022) NIS pretest power. The
@@ -64,8 +69,6 @@ dev = [
     "scikit-learn",
     # Lint/format/type tools are pinned exactly so local results match the
     # Lint CI workflow (.github/workflows/lint.yml) — update both together.
-    # NOTE: black/mypy require Python >= 3.10 (dev tooling only; the library
-    # floor stays 3.9).
     "black==26.10.1",
     "ruff==0.17.8",
     "mypy==2.5.0",
@@ -84,8 +87,7 @@ docs = [
     "sphinx-sitemap>=2.5",
     "nbsphinx>=0.9",
     "myst-parser>=2.0",
-    # sphinx-design floor stays at 0.6.1: 0.7.0 requires Python >=3.11 and
-    # the docs dep set must still resolve on the 3.9 CI smoke job.
+    # 0.6.1 still resolves; 0.7.0 (Python >= 3.11) is also allowed since the 3.11 floor.
     "sphinx-design>=0.6.1",
     "matplotlib>=3.5",
     # ipython provides the 'ipython3' Pygments lexer used by nbsphinx for
@@ -127,11 +129,11 @@ markers = [
 ]
 [tool.black]
 line-length = 100
-target-version = ["py39"]
+target-version = ["py311"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py39"
+target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "W"]
@@ -154,11 +156,8 @@ ignore = ["E501"]
 "tests/test_t19_marketing_pulse_drift.py" = ["E741"]
 
 [tool.mypy]
-# mypy >= 2.2 cannot target Python 3.9 (python_version must be >= 3.10), so
-# static checking runs against 3.10 even though the library floor stays 3.9.
-# The floor is guarded at runtime instead: the gated test matrix carries a
-# dedicated Python 3.9 leg (.github/workflows/rust-test.yml).
-python_version = "3.10"
+# Checks against the library floor.
+python_version = "3.11"
 warn_return_any = false
 warn_unused_configs = true
 ignore_missing_imports = true

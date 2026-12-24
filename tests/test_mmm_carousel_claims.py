@@ -363,8 +363,7 @@ class TestGuardrailPhrases:
         # Round-1 review: an import scan alone would miss a framework added
         # to the install requirements without being imported. Scan every
         # quoted requirement string in pyproject.toml for the forbidden
-        # distributions (regex, not tomllib - the test must run on the 3.9
-        # CI floor).
+        # distributions.
         repo = Path(__file__).resolve().parents[1]
         path = repo / "pyproject.toml"
         if not path.exists():

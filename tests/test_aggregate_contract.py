@@ -89,8 +89,8 @@ def _unexpected(old: str) -> str:
 #: so only BLAS summation-order noise separates it from the oracle.
 ANALYTIC_TOL = dict(rtol=1e-12, atol=1e-13)
 #: Confidence-interval bounds additionally cross scipy's ``t.ppf``: its
-#: quantile inverter moved between scipy 1.13 (the Python 3.9 CI leg) and
-#: 1.14+, shifting the two-sided critical value by up to 3.4e-11 relative for
+#: quantile inverter moved between scipy 1.13 and 1.14+ (the dependency
+#: floor is 1.10), shifting the two-sided critical value by up to 3.4e-11 relative for
 #: df in the 100-130 range (the survey arms), while ``t.sf`` (p-values) agrees
 #: to 1e-15. att/se/t_stat/p_value keep the arithmetic tolerance; CI bounds use
 #: at least this rtol.

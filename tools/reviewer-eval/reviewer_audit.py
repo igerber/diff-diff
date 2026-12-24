@@ -28,7 +28,7 @@ shared with DECISION_RULE.md and every test): ``covered``, ``no_commands``,
 ``codex_home_isolated == True`` and ``session_other_events == 0``; the audit
 is VACUOUS when no artifact is covered or no_commands.
 
-Python 3.9 compatible (runs on the CI floor leg).
+Runs on the library's floor Python (the CI floor leg runs its tests).
 """
 
 from __future__ import annotations

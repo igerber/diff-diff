@@ -214,9 +214,10 @@ poisons every worktree spun off it.
 
 Note to user: dependency installation may take a moment on a fresh venv.
 
-The venv needs a Python in `>=3.10,<3.16`: the pinned dev tools need 3.10 (the
-library floor stays 3.9), and `requires-python` in `pyproject.toml` excludes 3.16.
-A bare `python3` can resolve to something outside that range, e.g. an activated 3.9
+The venv needs a Python in `>=3.11,<3.16`: 3.11 is the library floor
+(`requires-python` in `pyproject.toml`), and 3.15 is the newest version classifier there.
+`requires-python` has no upper bound, so the classifiers set the top of the range.
+A bare `python3` can resolve to something outside that range, e.g. an activated older
 venv from the main checkout. So the block uses the first candidate in range.
 
 Run it as ONE Bash call: shell variables do not survive between Bash calls, so a
@@ -224,14 +225,14 @@ separate install call would run with `VENV_PY` empty.
 
 ```bash
 VENV_PY=""
-for CAND in python3 python3.15 python3.14 python3.13 python3.12 python3.11 python3.10; do
+for CAND in python3 python3.15 python3.14 python3.13 python3.12 python3.11; do
   CAND_PATH="$(command -v "$CAND" 2>/dev/null)" || continue
-  if "$CAND_PATH" -c 'import sys; sys.exit(0 if (3, 10) <= sys.version_info[:2] < (3, 16) else 1)' 2>/dev/null; then
+  if "$CAND_PATH" -c 'import sys; sys.exit(0 if (3, 11) <= sys.version_info[:2] < (3, 16) else 1)' 2>/dev/null; then
     VENV_PY="$CAND_PATH"; break
   fi
 done
 if [ -z "$VENV_PY" ]; then
-  echo "No Python >=3.10,<3.16 found on PATH; venv not created."
+  echo "No Python >=3.11,<3.16 found on PATH; venv not created."
   exit 1
 fi
 echo "venv interpreter: $VENV_PY ($("$VENV_PY" --version 2>&1))"

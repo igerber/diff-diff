@@ -22,7 +22,7 @@ is the model; this module has a UNIQUE basename because both harness roots sit o
   per-gate cell lists with coverage class and hits - informational only,
   never a contest; without it the outcome is PROVISIONAL.
 
-Python 3.9 compatible.
+Runs on the library's floor Python.
 """
 
 from __future__ import annotations
