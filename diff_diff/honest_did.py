@@ -18,6 +18,7 @@ https://github.com/asheshrambachan/HonestDiD - R package implementation
 """
 
 import contextlib
+import contextvars
 import warnings
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterator, List, Literal, Optional, Tuple, Union
@@ -38,6 +39,12 @@ _SMALL_SMOOTHNESS = "HonestDiD smoothness interval at M=0: only"
 #: Opening words of the warning for a ``method="combined"`` fit whose two sets
 #: do not overlap (the bounds fall back to the original estimate).
 _COMBINED_FALLBACK = "HonestDiD method='combined' at M="
+
+#: False while an internal fit runs (see ``HonestDiD._quiet_combined_fallback``).
+#: A context variable, so overlapping calls in other threads or tasks keep warning.
+_WARN_COMBINED_FALLBACK: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "_WARN_COMBINED_FALLBACK", default=True
+)
 
 # =============================================================================
 # Delta Restriction Classes
@@ -3342,15 +3349,15 @@ class HonestDiD(BaseEstimator):
 
         The estimate read in ``sensitivity_analysis`` and the breakdown searches
         fit at M values the user did not request; the requested ones still warn.
-        A flag on the instance, not a warning filter, so other warnings keep
-        their usual once-per-location delivery.
+        A context variable, not a warning filter, so other warnings keep their
+        usual once-per-location delivery, and calls in other threads or tasks
+        are unaffected.
         """
-        previous = getattr(self, "_warn_combined_fallback", True)
-        self._warn_combined_fallback = False
+        token = _WARN_COMBINED_FALLBACK.set(False)
         try:
             yield
         finally:
-            self._warn_combined_fallback = previous
+            _WARN_COMBINED_FALLBACK.reset(token)
 
     def _compute_combined_bounds(
         self,
@@ -3416,7 +3423,7 @@ class HonestDiD(BaseEstimator):
         # (a fallback, not point identification) and says so.
         if lb > ub:
             theta = np.dot(l_vec, beta_post)
-            if getattr(self, "_warn_combined_fallback", True):
+            if _WARN_COMBINED_FALLBACK.get():
                 warnings.warn(
                     f"{_COMBINED_FALLBACK}{M:.4g}: the smoothness bounds "
                     f"[{lb_sd:.4g}, {ub_sd:.4g}] and the relative-magnitudes bounds "

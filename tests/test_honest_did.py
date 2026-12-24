@@ -6,6 +6,7 @@ robust inference in difference-in-differences under violations
 of parallel trends.
 """
 
+import threading
 import warnings
 
 import numpy as np
@@ -410,6 +411,31 @@ class TestHonestDiD:
             honest.breakdown_value(es)
         with pytest.warns(UserWarning, match="at M=0.25: the smoothness bounds"):
             honest.fit(es, M=0.25)
+
+    def test_combined_quiet_fits_do_not_silence_other_threads(self):
+        """An internal search in one thread leaves another thread's fit warning."""
+        rows = {0: (-1.0, 0.1, -10.0, 0.0, (-1.2, -0.8)), 2: (0.5, 0.1, 5.0, 0.0, (0.3, 0.7))}
+        es = calendar_surface(rows, reference=1, post_periods=[2], vcov=np.diag([0.01, 0.01]))
+        honest = HonestDiD(method="combined")
+        entered, release, seen = threading.Event(), threading.Event(), []
+
+        def search():
+            with honest._quiet_combined_fallback():
+                entered.set()
+                release.wait(5)
+
+        worker = threading.Thread(target=search)
+        worker.start()
+        entered.wait(5)
+        try:
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                honest.fit(es, M=0.25)
+            seen = [str(w.message) for w in caught]
+        finally:
+            release.set()
+            worker.join(5)
+        assert any("at M=0.25: the smoothness bounds" in m for m in seen)
 
     def test_fit_override_M(self, mock_event_study_results):
         """Test that M can be overridden in fit."""
