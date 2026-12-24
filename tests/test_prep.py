@@ -3337,6 +3337,25 @@ class TestSurveyDGPTreatmentAssignment:
                 n_units=20, n_strata=1, psu_per_stratum=1, treatment_assignment="psu", seed=1
             )
 
+    def test_psu_mode_rounding_tie_favors_group_without_psu(self):
+        # Quotas 0.6 / 3.8 / 7.6: the last PSU is a tie between never-treated, which
+        # would otherwise get none, and cohort 5.
+        from diff_diff.prep import generate_survey_did_data
+
+        for seed in range(50):
+            df = generate_survey_did_data(
+                n_units=12,
+                cohort_periods=[3, 5, 5],
+                never_treated_frac=0.05,
+                n_strata=3,
+                psu_per_stratum=6,
+                strata_sizes=[3, 3, 6],
+                treatment_assignment="psu",
+                seed=seed,
+            )
+            tracts = df.drop_duplicates("psu")["first_treat"]
+            assert tracts.value_counts().to_dict() == {0: 1, 3: 4, 5: 7}
+
     def test_psu_mode_incompatible_rounding_raises(self):
         # Three cohorts each need an extra PSU in both strata; the first has two slots left.
         from diff_diff.prep import generate_survey_did_data

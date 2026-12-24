@@ -106,6 +106,11 @@ def nhanes():
     # 7 = refused, 9 = don't know: neither insured nor uninsured
     assert frame["HIQ011"].isin([1, 2, 7, 9]).all()
     assert (~frame["HIQ011"].isin([1, 2])).sum() == 5
+    # The extract is the interview sample: it keeps the 115 respondents without an exam,
+    # whose exam weight is zero (about 5e-79 in the CDC transport files).
+    no_exam = frame["WTMEC2YR"] < 1
+    assert no_exam.sum() == 115
+    assert (frame.loc[no_exam, "WTINT2YR"] > 0).all()
     return frame[frame["HIQ011"].isin([1, 2])].reset_index(drop=True)
 
 
@@ -326,6 +331,7 @@ def test_notebook_nhanes_load_cell(tmp_path, monkeypatch):
             "RIDAGEYR": [20.0, 30.0, 20.0, 30.0, 20.0, 26.0, 30.0],
             "RIAGENDR": 1.0,
             "INDFMPIR": 1.0,
+            "WTMEC2YR": [0.0] + [100.0] * 6,  # an interview-only respondent is kept
         }
     )
     hiq = pd.DataFrame({"SEQN": range(1, 8), "HIQ011": [1.0, 2.0, 7.0, 9.0, np.nan, 1.0, 1.0]})
@@ -367,6 +373,7 @@ def test_quotes_in_prose():
             "DEFFs of 3.7 and 4.4",
             "from 0.067 (unweighted) to 0.087 (weighted)",
             "[-0.002, 0.176]",
+            "the 115 people who skipped the examination",
             "31 = 62 PSUs - 31 strata",
             "4.8 percentage points with a 95% interval of [-0.084, 0.180]",
             "from 6.7 to 8.7 percentage points",

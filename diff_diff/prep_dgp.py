@@ -1675,10 +1675,12 @@ def _assign_cohorts_by_psu(
     n_psu = np.array([len(p) for p in psus_by_stratum])
     n_total = int(n_psu.sum())
 
-    # Largest-remainder totals over the whole design, ties broken at random
+    # Largest-remainder totals over the whole design, ties broken in
+    # favor of a group that would otherwise get no PSU, then at random
     targets = _floor(shares * n_total)
     remainder = np.round(shares * n_total - targets, 9)
-    order = np.lexsort((rng.random(len(labels)), -remainder))
+    served = (targets > 0) | (shares == 0)
+    order = np.lexsort((rng.random(len(labels)), served, -remainder))
     targets[order[: n_total - int(targets.sum())]] += 1
 
     empty = (shares > 0) & (targets == 0)
