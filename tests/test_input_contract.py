@@ -10,11 +10,14 @@ Every exported estimator whose ``fit`` takes an outcome column calls
 
 Clauses covered so far: IC-01 (numeric outcomes are converted to ``float64``
 exactly), IC-02 (non-numeric outcomes are refused), IC-03 (non-finite outcomes),
+IC-07 (unit labels), IC-08 (row order),
 IC-09 (duplicate unit-time rows), IC-10 (integer label widths), and IC-11 to IC-15
-and IC-19 (the values time and cohort labels may take).
+and IC-19 (the values time and cohort labels may take). The last section also checks the
+convention on the units and level of a covariate (REGISTRY.md, "Numerical conventions").
 """
 
 import collections
+import functools
 import inspect
 import re
 import warnings
@@ -4722,3 +4725,655 @@ def test_stacked_did_counts_a_signed_zero_unit_id_as_one_cluster(dtype, vcov_typ
     assert got.n_clusters == expected.n_clusters
     assert got.att == pytest.approx(expected.att, rel=1e-12)
     assert got.se == pytest.approx(expected.se, rel=1e-12)
+
+
+# --------------------------------------------------------------------------- #
+# IC-07, IC-08 and the covariate convention of REGISTRY.md: a fit gives the same
+# results whatever the unit labels, the row order, and the units and level of a
+# covariate. Every path of KEY_PATHS is enrolled, so a new estimator is too.
+# --------------------------------------------------------------------------- #
+
+_WITHIN_UNIT = {  # unit effects would absorb a covariate that is constant in a unit
+    "ChaisemartinDHaultfoeuille",
+    "DifferenceInDifferences",
+    "ImputationDiD",
+    "LPDiD",
+    "SunAbraham",
+    "SyntheticDiD",
+    "TwoStageDiD",
+    "TwoWayFixedEffects",
+}
+_METHODS = {
+    "CallawaySantAnna": ("reg", "ipw", "dr"),
+    "LWDiD": ("reg", "ipw", "dr", "psm"),
+    "TripleDifference": ("reg", "ipw", "dr"),
+}
+_NO_COVARIATES = {"HeterogeneousAdoptionDiD", "SpilloverDiD"}
+_NO_SURVEY = {"SyntheticControl"}
+_NO_CLUSTER = {("ChaisemartinDHaultfoeuille", "default"), ("TripleDifference", "staggered")}
+
+
+def _unit_column(data, kw):
+    return kw.get("unit") or ("unit" if "unit" in data else None)
+
+
+def _with_unit_columns(data, kw):
+    """Add covariates ``cx`` (fixed in a unit) and ``cv`` (not), and a survey design."""
+    rng = np.random.default_rng(5)
+    unit = _unit_column(data, kw)
+    codes = np.arange(len(data)) if unit is None else pd.factorize(data[unit], sort=True)[0]
+    n = codes.max() + 1
+    cx = rng.normal(size=n)[codes]
+    cv = cx + rng.normal(size=len(data))
+    return data.assign(
+        cx=(cx - cx.mean()) / cx.std(),
+        cv=(cv - cv.mean()) / cv.std(),
+        sw=rng.choice([1.0, 1.5, 2.0], size=n)[codes],
+        psu=codes // 3,
+        stratum=(codes // 3) % 2,
+    )
+
+
+def _survey():
+    return diff_diff.SurveyDesign(weights="sw", strata="stratum", psu="psu")
+
+
+def _tied_donors(data):
+    """Two donors with the same pre-periods, which the permuted labels put in reverse."""
+    donors = np.sort(
+        data.loc[data.groupby("unit")["treatment"].transform("max") == 0, "unit"].unique()
+    )
+    rank = dict(zip(np.sort(data["unit"].unique()), _permutation(data["unit"].nunique())))
+    before = data[data["period"] < data.loc[data["treatment"] == 1, "period"].min()]
+    paths = before.pivot(index="period", columns="unit", values="outcome")
+    treated = data.loc[data["treatment"] == 1, "unit"].iloc[0]
+    # The donor closest to the treated unit, so that the fit gives it weight.
+    first = paths[donors].sub(paths[treated], axis=0).abs().sum().idxmin()
+    later = [d for d in donors if (d > first) == (rank[d] < rank[first]) and d != first]
+    out = data.copy()
+    pre = out["period"] < out.loc[out["treatment"] == 1, "period"].min()
+    row = out.set_index(["unit", "period"])["outcome"]
+    mask = (out["unit"] == later[0]) & pre
+    out.loc[mask, "outcome"] = [row[(first, t)] for t in out.loc[mask, "period"]]
+    return out
+
+
+def _permutation(n):
+    return np.random.default_rng(1).permutation(n)
+
+
+def _invariance_paths():
+    """(path id, name, ctor, data, kw, covariate or None)."""
+    out = []
+
+    def add(name, label, ctor, data, kw, covariate=None):
+        out.append((f"{name}-{label}", name, ctor, data, kw, covariate))
+
+    for entry in KEY_PATHS:
+        name, label, ctor, data, kw = entry.values
+        if name == "SyntheticDiD":  # the recipe's placebo SE is 0
+            ctor = dict(variance_method="jackknife")
+        add(name, label, ctor, data, kw)
+        cls = getattr(diff_diff, name)
+        fit_args = inspect.signature(cls.fit).parameters
+        ctor_args = inspect.signature(cls.__init__).parameters
+        wide = _with_unit_columns(data, kw)
+        unit = _unit_column(data, kw)
+        recipe = (name, label) in {(e.values[0], e.values[1]) for e in ENTRIES}
+        if "formula" in kw:
+            if name == "DifferenceInDifferences":
+                add(name, "formula+cov", ctor, wide, dict(formula=kw["formula"] + " + cv"), "cv")
+            continue
+        if recipe and "survey_design" in fit_args and name not in _NO_SURVEY:
+            add(name, f"{label}+survey", ctor, wide, dict(kw, survey_design=_survey()))
+        if recipe and "cluster" in ctor_args and unit and (name, label) not in _NO_CLUSTER:
+            add(name, f"{label}+cluster", dict(ctor, cluster=unit), data, kw)
+        if name in _NO_COVARIATES or not (recipe or label == "rcs"):
+            continue
+        if name == "WooldridgeDiD":
+            for arg, x in (("exovar", "cx"), ("xtvar", "cv"), ("xgvar", "cx")):
+                add(name, f"{label}+{arg}", ctor, wide, {**kw, arg: [x]}, x)
+            binary = wide.assign(outcome=(wide["outcome"] > wide["outcome"].median()).astype(int))
+            exo = dict(kw, exovar=["cx"])
+            add(name, "logit+exovar", dict(ctor, method="logit"), binary, exo, "cx")
+            add(name, "poisson+exovar", dict(ctor, method="poisson"), wide, exo, "cx")
+        elif "covariates" in fit_args:
+            if name == "ChainedDiD":
+                wide = _with_unit_columns(_staggered_panel(n_units=150), kw)
+            x = "cv" if name in _WITHIN_UNIT else "cx"
+            cov_kw = dict(kw, covariates=[x])
+            if name == "ChaisemartinDHaultfoeuille":
+                cov_kw["L_max"] = 1
+            if name == "StackedDiD":
+                ctor = dict(ctor, balance="entropy")
+            for method in _METHODS.get(name, (None,)):
+                chosen = ctor if method is None else dict(ctor, estimation_method=method)
+                add(
+                    name, f"{label}+cov" + (f"-{method}" if method else ""), chosen, wide, cov_kw, x
+                )
+
+    # Paths the recipes do not reach.
+    seeded = dict(n_bootstrap=49, seed=0)
+    _, _, panel, sa_kw = RECIPES["CallawaySantAnna"][0]
+    wide = _with_unit_columns(panel, sa_kw)
+    add("CallawaySantAnna", "bootstrap", seeded, panel, sa_kw)
+    add("SunAbraham", "bootstrap", seeded, panel, sa_kw)
+    add("DurationDiD", "bootstrap", seeded, *RECIPES["DurationDiD"][0][2:])
+    _, _, block, sdid_kw = RECIPES["SyntheticDiD"][0]
+    add("SyntheticDiD", "bootstrap", dict(seeded, variance_method="bootstrap"), block, sdid_kw)
+    cs_survey = dict(sa_kw, covariates=["cx"], survey_design=_survey())
+    add("CallawaySantAnna", "survey+cov", dict(estimation_method="reg"), wide, cs_survey, "cx")
+    coarse = dict(RECIPES["DMLDiD"][0][1], cluster="psu")
+    add("DMLDiD", "coarse-cluster", coarse, wide, RECIPES["DMLDiD"][0][3])
+
+    kept = wide.sample(frac=0.7, random_state=0).sort_index().reset_index(drop=True)
+    for arg, x in (("exovar", "cx"), ("xtvar", "cv")):
+        add("WooldridgeDiD", f"unbalanced+{arg}", {}, kept, {**sa_kw, arg: [x]}, x)
+    _, _, _, tw_kw = RECIPES["TwoWayFixedEffects"][0]
+    kept = _with_unit_columns(block, tw_kw).sample(frac=0.7, random_state=0).sort_index()
+    kept = kept.reset_index(drop=True)
+    add("TwoWayFixedEffects", "unbalanced+cov", {}, kept, dict(tw_kw, covariates=["cv"]), "cv")
+
+    did_kw = dict(outcome="outcome", treatment="grp", post="post")
+    did = _with_unit_columns(block, dict(unit="unit"))
+    add("DifferenceInDifferences", "fixed_effects", {}, block, dict(did_kw, fixed_effects=["unit"]))
+    add("DifferenceInDifferences", "absorb", {}, block, dict(did_kw, absorb=["unit"]))
+    absorbed = dict(did_kw, absorb=["unit"], covariates=["cv"])
+    add("DifferenceInDifferences", "absorb+cov", {}, did, absorbed, "cv")
+
+    two = diff_diff.generate_did_data(n_units=40, n_periods=4, seed=4)
+    two = _with_unit_columns(two[two["period"].isin([1, 3])], dict(unit="unit"))
+    cic_kw = dict(outcome="outcome", treatment="treated", time="post", unit="unit")
+    for method in ("cic", "qdid"):
+        ctor = dict(panel=True, method=method, n_bootstrap=49, seed=7)
+        add("ChangesInChanges", f"panel-{method}", ctor, two, cic_kw)
+        cov_kw = dict(cic_kw, covariates=["cx"])
+        ctor = dict(ctor, n_bootstrap=0)  # a covariate bootstrap takes seconds
+        add("ChangesInChanges", f"panel-{method}+cov", ctor, two, cov_kw, "cx")
+    rng = np.random.default_rng(0)
+    where = dict(lat=rng.uniform(40, 45, 30), lon=rng.uniform(-80, -75, 30))
+    conley = diff_diff.generate_did_data(n_units=30, n_periods=4, seed=5)
+    conley = conley.merge(pd.DataFrame(dict(where, unit=range(30))), on="unit")
+    ctor = dict(
+        vcov_type="conley",
+        conley_coords=("lat", "lon"),
+        conley_cutoff_km=300.0,
+        conley_lag_cutoff=1,
+    )
+    kw = dict(outcome="outcome", treatment="treated", post="post", unit="unit")
+    conley = conley[conley["period"].isin([1, 2])]
+    add("DifferenceInDifferences", "conley", ctor, conley, kw)
+
+    _, sc_ctor, sc, sc_kw = RECIPES["SyntheticControl"][0]
+    add("SyntheticControl", "tied-donors", sc_ctor, _tied_donors(sc), sc_kw)
+    names = [f"p{i}" for i in range(sc["unit"].nunique() + 5)]
+    codes = pd.factorize(sc["unit"], sort=True)[0]
+    extra = pd.DataFrame(rng.normal(size=(codes.max() + 1, len(names)))[codes], columns=names)
+    ctor = dict(v_method="custom", custom_v=[1.0] * len(names))
+    predictors = pd.concat([sc.reset_index(drop=True), extra], axis=1)
+    add("SyntheticControl", "predictors", ctor, predictors, dict(sc_kw, predictors=names), "p0")
+    _, _, rd, rd_kw = RECIPES["RDPlot"][0]
+    add("RDPlot", "tied-running", {}, rd.assign(x=rd["x"].round(3)), rd_kw)
+    return {path[0]: path[1:] for path in out}
+
+
+INVARIANCE_PATHS = _invariance_paths()
+
+
+def _relabel(data, unit, kind):
+    """(data with new unit labels, new label -> old label)."""
+    ids = np.sort(data[unit].unique())
+    rank = np.arange(len(ids)) if kind == "ordered" else _permutation(len(ids))
+    new = {
+        "ordered": lambda k: f"id_{k:05d}",
+        "string": lambda k: f"id_{k:05d}",
+        "integer": lambda k: int(7 * k - 50),
+        "float": lambda k: 0.5 * k + 0.25,
+    }[kind]
+    labels = {old: new(k) for old, k in zip(ids, rank)}
+    return data.assign(**{unit: data[unit].map(labels)}), {v: k for k, v in labels.items()}
+
+
+_TIME_COLUMNS = ("time", "period", "post")
+
+
+def _extract_tables(result, original=None):
+    """Like ``_extract``, with unit labels mapped back by ``original`` and unit tables sorted."""
+    back = (lambda label: label) if original is None else (lambda label: original.get(label, label))
+
+    def plain(obj):
+        if isinstance(obj, pd.DataFrame):
+            units = [c for c in obj.columns if c in ("unit", "treated_unit", "group_unit")]
+            obj = obj.assign(**{c: obj[c].map(back) for c in units})
+            order = units + [c for c in _TIME_COLUMNS if c in obj]
+            return obj.sort_values(order).reset_index(drop=True) if units else obj
+        if isinstance(obj, dict):
+            return {k: back(v) if k == "treated_unit" else plain(v) for k, v in obj.items()}
+        return obj
+
+    out = {}
+    if hasattr(result, "to_dict"):
+        _flatten(plain(result.to_dict()), "to_dict", out)
+    if hasattr(result, "to_dataframe"):
+        for level in (None, *CS_LEVELS, "gt"):
+            try:
+                table = result.to_dataframe(**({} if level is None else {"level": level}))
+            except (ValueError, TypeError, KeyError):
+                continue
+            _flatten(plain(table), f"to_dataframe({level})", out)
+    for attr in sorted(dir(result)):
+        if attr.startswith("get_") and attr.endswith("_df"):
+            try:
+                _flatten(plain(getattr(result, attr)()), attr, out)
+            except (ValueError, TypeError, NotImplementedError):
+                pass
+    for attr in ("coef", "vars_poly", "vars_bins", "J", "event_study_vcov"):
+        if hasattr(result, attr):
+            _flatten(plain(getattr(result, attr)), attr, out)
+    if type(result).__name__ == "WooldridgeDiDResults":
+        table = result.aggregate("event_study").to_dataframe(level="event_study")
+        _flatten(table, "aggregate(event_study)", out)
+    return out
+
+
+@functools.lru_cache(maxsize=None)
+def _baseline(path):
+    name, ctor, data, kw, _ = INVARIANCE_PATHS[path]
+    return _extract_tables(_fit(name, ctor, data, kw))
+
+
+def _gaps(got, expected):
+    """key -> difference relative to the output's size (at least 1).
+
+    Infinite for an output that is missing, has another shape, or is NaN or infinite in
+    other places.
+    """
+    assert expected
+    out = {key: np.inf for key in got.keys() ^ expected.keys()}
+    for key in got.keys() & expected.keys():
+        have, want = got[key], expected[key]
+        if have.shape != want.shape:
+            out[key] = np.inf
+            continue
+        ok = np.isfinite(want)
+        if not np.array_equal(np.where(ok, 0, want), np.where(np.isfinite(have), 0, have), True):
+            out[key] = np.inf
+        elif ok.any():
+            scale = max(1.0, np.abs(want[ok]).max())
+            out[key] = np.abs(have[ok] - want[ok]).max() / scale
+    return out
+
+
+ROW_ORDERS = {
+    "rows": lambda d: d.sample(frac=1, random_state=1),
+    "rows-reindexed": lambda d: d.sample(frac=1, random_state=1).reset_index(drop=True),
+}
+SMALL_CHANGES = {
+    "plus-1e3": lambda x: x + 1e3,
+    "negated": lambda x: -x,
+    "times-1e6": lambda x: x * 1e6,
+    "times-1e-6": lambda x: x * 1e-6,
+}
+LARGE_LEVEL = {"plus-1e7": lambda x: x + 1e7}
+COVARIATE_CHANGES = {**SMALL_CHANGES, **LARGE_LEVEL}
+PERMUTED = ("string", "integer", "float")
+
+INFERENCE = r"[.\[]se|t_stat|p_value|conf_|band_|crit|vcov|statistic|n_bootstrap_valid|n_draws"
+
+# Seeded draws follow the unit order or the row order. (path, transforms) -> the outputs
+# that move with them; every other output is compared.
+_FOLDS = r"^(?!to_dict\.n_(obs|control_units|treated_units)$|.*\[(group|time|event_time|n)\]$)"
+SEEDED = {
+    ("CallawaySantAnna-bootstrap", PERMUTED): INFERENCE,
+    ("ChangesInChanges-panel-cic", PERMUTED): INFERENCE,
+    ("ChangesInChanges-panel-qdid", PERMUTED): INFERENCE,
+    ("DMLDiD-default", PERMUTED): _FOLDS,
+    ("DMLDiD-default+cluster", PERMUTED): _FOLDS,
+    ("DMLDiD-default+cov", PERMUTED): _FOLDS,
+    ("DMLDiD-default+survey", tuple(ROW_ORDERS)): _FOLDS,  # PSUs hold several units
+    ("DMLDiD-coarse-cluster", tuple(ROW_ORDERS)): _FOLDS,
+    ("DMLDiD-rcs", tuple(ROW_ORDERS)): _FOLDS,
+    ("DMLDiD-rcs+cov", tuple(ROW_ORDERS)): _FOLDS,
+    ("DMLDiD-rcs-cluster", tuple(ROW_ORDERS)): _FOLDS,
+    ("DurationDiD-bootstrap", PERMUTED): INFERENCE,
+    ("SunAbraham-bootstrap", tuple(ROW_ORDERS)): INFERENCE,
+    ("SyntheticDiD-bootstrap", PERMUTED): INFERENCE,
+    ("TROP-default", PERMUTED): INFERENCE,
+    ("TROP-default+survey", PERMUTED): INFERENCE,
+}
+SEEDED = {(path, kind): keys for (path, kinds), keys in SEEDED.items() for kind in kinds}
+
+# Changes that do not leave the results alone today: (path, transform) -> (where it is
+# tracked, the outputs that move, the error if the fit raises). Each is a strict xfail,
+# so a fix must delete its entry, except those in PLATFORM_DEPENDENT. Only failures of at least 10 times the tolerance are
+# listed.
+# Any estimate or statistic, but no count, label or setting of the fit.
+_ANY = r"^(?!to_dict\.(n_|alpha|anticipation|seed|pscore_trim)|.*\[(n|n_\w+|group|cohort|time|event_time|relative_period)\]$)"
+_TIES = "TODO.md, SyntheticControl at an exact-fit tie; REGISTRY.md, ties in W"
+_WITHIN = "TODO.md, within transformation on unbalanced panels"
+_ABSORBED_SE = "TODO.md, ImputationDiD and TwoStageDiD understate the analytical SE"
+_CS_METHODS = [f"CallawaySantAnna-{p}+cov-{m}" for p in ("default", "rcs") for m in ("ipw", "dr")]
+KNOWN_FAILURES = {
+    **{("SyntheticControl-tied-donors", kind): (_TIES, _ANY, None) for kind in PERMUTED},
+    **{("RDPlot-tied-running", k): ("#1067", r"rdplot_(?!x|y)|^J", None) for k in ROW_ORDERS},
+    **{
+        (f"ChangesInChanges-panel-{method}+cov", kind): ("#1066", _ANY, None)
+        for method in ("cic", "qdid")
+        for kind in ("plus-1e3", "times-1e6", "times-1e-6", "plus-1e7")
+    },
+    ("StackedDiD-default+cov", "times-1e6"): ("#1065", _ANY, "Covariate balancing failed"),
+    ("StackedDiD-default+cov", "times-1e-6"): ("#1065", _ANY, None),
+    ("WooldridgeDiD-poisson+exovar", "times-1e-6"): ("#1068", _ANY, None),
+    ("WooldridgeDiD-poisson+exovar", "plus-1e7"): ("#1068", _ANY, None),
+    ("WooldridgeDiD-logit+exovar", "plus-1e7"): ("#1068", _ANY, None),
+    ("WooldridgeDiD-unbalanced+exovar", "times-1e-6"): (_WITHIN, _ANY, None),
+    ("WooldridgeDiD-unbalanced+xtvar", "times-1e-6"): (_WITHIN, _ANY, None),
+    ("TwoWayFixedEffects-unbalanced+cov", "times-1e-6"): (_WITHIN, _ANY, None),
+    ("ImputationDiD-default+cov", "plus-1e7"): (_ABSORBED_SE, INFERENCE, None),
+    ("TwoStageDiD-default+cov", "plus-1e7"): (_ABSORBED_SE, INFERENCE, None),
+    ("DMLDiD-default+cov", "plus-1e7"): ("#1064", _ANY, "Could not estimate any group-time"),
+    ("DMLDiD-rcs+cov", "plus-1e7"): (
+        "#1064",
+        # It loses cells, so the event study's own rows and counts move too.
+        _ANY + r"|^to_dataframe\(event_study\)\[(n|event_time)\]$",
+        None,
+    ),
+    **{(path, "plus-1e7"): ("#1003, #1064", _ANY, None) for path in _CS_METHODS},
+    **{
+        (path, "plus-1e7"): ("#1064", _ANY, None)
+        for path in (
+            "CallawaySantAnna-default+cov-reg",
+            "CallawaySantAnna-rcs+cov-reg",
+            "CallawaySantAnna-survey+cov",
+            "ChangesInChanges-columns+cov",
+            "DifferenceInDifferences-columns+cov",
+            "DifferenceInDifferences-formula+cov",
+            "LPDiD-default+cov",
+            "LWDiD-default+cov-reg",
+            "LWDiD-default+cov-ipw",
+            "LWDiD-default+cov-dr",
+            "LWDiD-default+cov-psm",
+            "RDPlot-default+cov",
+            "RegressionDiscontinuity-default+cov",
+            "SyntheticDiD-default+cov",
+            "TripleDifference-2x2x2+cov-reg",
+            "TripleDifference-2x2x2+cov-ipw",
+            "TripleDifference-2x2x2+cov-dr",
+            "TripleDifference-staggered+cov-reg",
+            "TripleDifference-staggered+cov-ipw",
+            "TripleDifference-staggered+cov-dr",
+        )
+    },
+}
+
+# Known failures that rounding decides, so they happen on some platforms only: whether the
+# entropy solver ends within its absolute tolerance, and whether the rank check of the
+# propensity model drops the intercept, which changes the matches. These may pass; every
+# other known failure must fail.
+PLATFORM_DEPENDENT = {
+    ("StackedDiD-default+cov", "times-1e6"),
+    ("LWDiD-default+cov-psm", "plus-1e7"),
+}
+
+# The known failures that also drop outputs, resize them or turn finite ones into NaN, and
+# the outputs concerned. Anywhere else that is a new failure.
+RESHAPED = {
+    **{("RDPlot-tied-running", kind): r"\[rdplot_(?!x|y)" for kind in ROW_ORDERS},
+    **{(path, "plus-1e7"): r"\[epv\]$" for path in _CS_METHODS},
+    ("TripleDifference-staggered+cov-ipw", "plus-1e7"): r"\[epv\]$",
+    ("TripleDifference-staggered+cov-dr", "plus-1e7"): r"\[epv\]$",
+    # Some cells can no longer be estimated, so their rows and diagnostics are missing.
+    ("DMLDiD-rcs+cov", "plus-1e7"): r"cross_fit_diagnostics|^to_dataframe",
+}
+
+# Outputs that describe the covariate itself, so they follow its units and level.
+_COVARIATE_OUTPUTS = re.compile(r"covariate_coefficients|^to_dict\.params|^coef\[")
+
+
+class ResultMoved(Exception):
+    """A known failure happened as KNOWN_FAILURES describes it."""
+
+
+def _cases(kinds, paths):
+    out = []
+    for path in paths:
+        for kind in kinds:
+            known = KNOWN_FAILURES.get((path, kind))
+            strict = (path, kind) not in PLATFORM_DEPENDENT
+            mark = known and pytest.mark.xfail(strict=strict, raises=ResultMoved, reason=known[0])
+            out.append(pytest.param(path, kind, id=f"{path}-{kind}", marks=mark or ()))
+    return out
+
+
+def _check_unchanged(path, kind, data, tol, original=None):
+    """Refit ``path`` on the transformed ``data`` and compare with the plain fit."""
+    name, ctor, _, kw, covariate = INVARIANCE_PATHS[path]
+    expected = _baseline(path)
+    _, moves, error = KNOWN_FAILURES.get((path, kind), (None, None, None))
+    try:
+        result = _fit(name, ctor, data, kw)
+    except ValueError as exc:
+        if error and error in str(exc):
+            raise ResultMoved(str(exc)) from exc
+        raise
+    if error:  # the known failure is the error, so a fit that succeeds must be right
+        assert (path, kind) in PLATFORM_DEPENDENT, f"{path}, {kind}: no longer raises {error!r}"
+        moves = None
+    got = _extract_tables(result, original)
+    missing = expected.keys() - got.keys()  # a cell can lose its diagnostics, a table no column
+    assert all("cross_fit_diagnostics" in key for key in missing), f"{path}, {kind}: {missing}"
+    gaps = _gaps(got, expected)
+    if name == "SyntheticControl":  # an iterative search picks its predictor weights
+        tol = max(tol, 1e-6)
+    elif "method" in ctor and name == "WooldridgeDiD":  # iterative logit and Poisson fits
+        tol = max(tol, 1e-7)
+    moved = {key: gap for key, gap in gaps.items() if gap > tol}
+    if kind in COVARIATE_CHANGES:
+        moved = {key: gap for key, gap in moved.items() if not _COVARIATE_OUTPUTS.search(key)}
+    reshaped = {key for key, gap in moved.items() if np.isinf(gap)}
+    allowed = RESHAPED.get((path, kind), r"(?!)")  # by default, none
+    assert all(re.search(allowed, key) for key in reshaped), f"{path}, {kind}: {reshaped}"
+    seeded = SEEDED.get((path, kind))
+    if seeded is not None:
+        assert moved, "the draws no longer follow this change: delete its SEEDED entry"
+        moved = {key: gap for key, gap in moved.items() if not re.search(seeded, key)}
+    unexpected = {k: gap for k, gap in moved.items() if moves is None or not re.search(moves, k)}
+    assert not unexpected, f"{path}, {kind}: {unexpected}"
+    if moved:
+        raise ResultMoved(f"{path}, {kind}: {moved}")
+
+
+UNIT_LABEL_PATHS = [p for p, v in INVARIANCE_PATHS.items() if _unit_column(v[2], v[3])]
+COVARIATE_PATHS = [p for p, v in INVARIANCE_PATHS.items() if v[4]]
+
+
+def test_invariance_lists_name_real_cases():
+    kinds = set(ROW_ORDERS) | set(PERMUTED) | set(COVARIATE_CHANGES)
+    listed = set(SEEDED) | set(KNOWN_FAILURES)
+    assert set(RESHAPED) | PLATFORM_DEPENDENT <= set(KNOWN_FAILURES)
+    assert {path for path, _ in listed} <= set(INVARIANCE_PATHS)
+    assert {kind for _, kind in listed} <= kinds
+    assert {name for name, *_ in INVARIANCE_PATHS.values()} == DOCUMENTED
+
+
+# Paths with no standard error: no analytical one, or a bootstrap that is off here.
+NO_SE = {
+    "BaconDecomposition-default",
+    "BaconDecomposition-default+survey",
+    "ChangesInChanges-columns",
+    "ChangesInChanges-columns+cov",
+    "ChangesInChanges-formula",
+    "ChangesInChanges-panel-cic+cov",
+    "ChangesInChanges-panel-qdid+cov",
+    "DurationDiD-default",
+    "LWDiD-default+cov-psm",
+    "RDPlot-default",
+    "RDPlot-default+cov",
+    "RDPlot-tied-running",
+    "SyntheticControl-default",
+    "SyntheticControl-predictors",
+    "SyntheticControl-tied-donors",
+}
+
+
+@pytest.mark.parametrize("path", INVARIANCE_PATHS)
+def test_invariance_baselines(path):
+    """The plain fits are worth comparing: finite, with a real SE and a covariate that acts."""
+    name, ctor, data, kw, covariate = INVARIANCE_PATHS[path]
+    base = _baseline(path)
+    if name not in ("BaconDecomposition", "RDPlot"):
+        effects = [v for k, v in base.items() if re.search(r"[.\[](att|effect)(\[\d+\])?\]?$", k)]
+        assert effects and np.isfinite(np.concatenate(effects)).any()
+    if "to_dict.att" in base:
+        assert np.isfinite(base["to_dict.att"]).all()
+    ses = [v for k, v in base.items() if re.search(r"[.\[]se(\[\d+\])?\]?$", k)]
+    ses = np.concatenate(ses) if ses else np.array([])
+    if path not in NO_SE:
+        assert (ses > 0).any()
+        if "to_dict.se" in base:
+            assert base["to_dict.se"] > 1e-6
+    else:
+        assert not np.isfinite(base.get("to_dict.se", np.nan)).any()
+    if covariate:
+        bent = data.assign(**{covariate: data[covariate] ** 2})  # not a shift or a rescale
+        gaps = _gaps(_extract_tables(_fit(name, ctor, bent, kw)), base)
+        assert max(v for k, v in gaps.items() if not _COVARIATE_OUTPUTS.search(k)) > 1e-4
+
+
+@pytest.mark.parametrize("path, kind", _cases(ROW_ORDERS, INVARIANCE_PATHS))
+def test_ic08_row_order(path, kind):
+    _check_unchanged(path, kind, ROW_ORDERS[kind](INVARIANCE_PATHS[path][2]), 1e-8)
+
+
+@pytest.mark.xfail(strict=True, raises=ResultMoved, reason="#1085")
+@pytest.mark.parametrize("timing", [{}, dict(first_treat="g")], ids=["common", "staggered"])
+@pytest.mark.parametrize("replace", [True, False], ids=["tied", "without-replacement"])
+def test_ic08_row_order_of_matching(replace, timing):
+    """Matching depends on row order with tied scores, and without replacement in any case."""
+    if replace:  # one binary covariate: controls with the same score and other outcomes
+        size, treated = [10, 10, 10, 20, 20], [1, 0, 0, 1, 0]
+        x, change = np.repeat([0.0, 0.0, 0.0, 1.0, 1.0], size), [15.0, 0.0, 12.0, 15.0, 0.0]
+        order = np.r_[0:10, 20:30, 10:20, 30:70]  # swaps two groups of tied controls
+    else:  # distinct scores: two treated groups compete for the first group of controls
+        size, treated = [10] * 5, [1, 1, 0, 0, 0]
+        x = np.repeat([0.0, 1.0, 0.9, -1.0, 2.5], size) + 1e-3 * np.arange(50)
+        change = [15.0, 15.0, 0.0, 0.0, 12.0]
+        order = np.r_[10:20, 0:10, 20:50]  # swaps the two treated groups
+    n, treated = len(x), np.repeat(treated, size)
+    units = pd.DataFrame(dict(unit=np.arange(n), x=x, g=2 * treated))
+    before = units.assign(time=1, y=0.0, d=0)
+    after = units.assign(time=2, y=np.repeat(change, size), d=treated)
+    data = pd.concat([before, after], ignore_index=True)
+    kw = dict(outcome="y", unit="unit", time="time", treatment="d", covariates=["x"], **timing)
+    ctor = dict(estimation_method="psm", with_replacement=replace)
+    swapped = data.iloc[np.r_[order, order + n]]
+    plain, moved = _fit("LWDiD", ctor, data, kw).att, _fit("LWDiD", ctor, swapped, kw).att
+    assert np.isfinite([plain, moved]).all()
+    if abs(plain - moved) > 1e-8:
+        raise ResultMoved(f"{plain} and {moved}")
+
+
+@pytest.mark.parametrize("path, kind", _cases(("ordered",) + PERMUTED, UNIT_LABEL_PATHS))
+def test_ic07_unit_labels(path, kind):
+    """``ordered`` keeps the order of the units, so seeded draws must not move either."""
+    _, _, data, kw, _ = INVARIANCE_PATHS[path]
+    relabelled, original = _relabel(data, _unit_column(data, kw), kind)
+    _check_unchanged(path, kind, relabelled, 1e-8, original)
+
+
+def _check_covariate(path, kind, tol):
+    _, _, data, _, x = INVARIANCE_PATHS[path]
+    _check_unchanged(path, kind, data.assign(**{x: COVARIATE_CHANGES[kind](data[x])}), tol)
+
+
+@pytest.mark.parametrize("path, kind", _cases(SMALL_CHANGES, COVARIATE_PATHS))
+def test_covariate_shift_and_rescale(path, kind):
+    _check_covariate(path, kind, 1e-7 if kind == "plus-1e3" else 1e-8)
+
+
+@pytest.mark.parametrize("path, kind", _cases(LARGE_LEVEL, COVARIATE_PATHS))
+def test_covariate_large_level(path, kind):
+    _check_covariate(path, kind, 1e-6)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=ResultMoved,
+    reason="TODO.md, CallawaySantAnna: an ATT that depends on how the covariates are written",
+)
+@pytest.mark.parametrize("shift", [0.0, 2.0])
+def test_callaway_santanna_reports_no_effect_where_the_comparison_has_no_support(shift):
+    """Every comparison unit has one covariate value, so the effect is not identified.
+
+    The fit should refuse and say so, or give NaN in every field. Today it gives a number
+    that ``shift`` changes.
+    """
+    rng = np.random.default_rng(0)
+    unit, time = np.repeat(np.arange(80), 2), np.tile([1, 2], 80)
+    treated = unit < 40
+    x = np.where(treated, rng.normal(size=80)[unit], 1.0)
+    y = x * time + 2.0 * (treated & (time == 2)) + rng.normal(size=160)
+    data = pd.DataFrame(dict(unit=unit, time=time, outcome=y, x=x + shift, first_treat=2 * treated))
+    kw = dict(RECIPES["CallawaySantAnna"][0][3], covariates=["x"])
+    try:
+        result = _fit("CallawaySantAnna", dict(estimation_method="reg"), data, kw)
+    except ValueError as exc:
+        if re.search("identif|support", str(exc)):
+            return
+        raise
+    if np.isfinite(result.att):
+        raise ResultMoved(f"an effect that is not identified: {result.att}")
+    assert np.isnan(result.att) and np.isnan(result.se)
+    assert_nan_inference(
+        dict(
+            se=result.se,
+            t_stat=result.t_stat,
+            p_value=result.p_value,
+            conf_int=result.conf_int,
+        )
+    )
+
+
+def test_wooldridge_undemeaned_covariates_depend_on_the_level():
+    """The linear fit with ``demean_covariates=False`` has its effects at ``x = 0``: no defect."""
+    name, _, data, kw, x = INVARIANCE_PATHS["WooldridgeDiD-default+exovar"]
+    ctor = dict(demean_covariates=False)
+    shifted = data.assign(**{x: data[x] + 1.0})
+    plain, moved = _fit(name, ctor, data, kw), _fit(name, ctor, shifted, kw)
+    assert abs(moved.att - plain.att) > 1.0
+
+
+@pytest.mark.parametrize("method", ["logit", "poisson"])
+def test_wooldridge_nonlinear_effects_do_not_depend_on_the_level_undemeaned(method):
+    """These average predictions over the treated units' own covariates."""
+    name, _, data, kw, x = INVARIANCE_PATHS[f"WooldridgeDiD-{method}+exovar"]
+    ctor = dict(method=method, demean_covariates=False)
+    shifted = data.assign(**{x: data[x] + 1.0})
+    plain, moved = _fit(name, ctor, data, kw), _fit(name, ctor, shifted, kw)
+    assert moved.att == pytest.approx(plain.att, rel=1e-6)
+    assert moved.se == pytest.approx(plain.se, rel=1e-6)
+
+
+def _refused(name, ctor=None, label=0, **extra):
+    _, recipe_ctor, data, kw = RECIPES[name][label]
+    data = _with_unit_columns(data, kw)
+    return name, dict(recipe_ctor, **(ctor or {})), data, dict(kw, **extra)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        pytest.param(_refused("HeterogeneousAdoptionDiD", covariates=["cx"]), id="HAD-cov"),
+        pytest.param(_refused("SpilloverDiD", covariates=["cv"]), id="SpilloverDiD-cov"),
+        pytest.param(_refused("SyntheticControl", survey_design=_survey()), id="SC-survey"),
+        pytest.param(_refused("TripleDifference", dict(cluster="unit"), 1), id="DDD-cluster"),
+        pytest.param(
+            _refused("ChaisemartinDHaultfoeuille", dict(cluster="group")), id="dCDH-cluster"
+        ),
+    ],
+)
+def test_paths_left_out_because_the_estimator_refuses_them(case):
+    """If one of these starts to work, enroll it above."""
+    with pytest.raises((NotImplementedError, ValueError)) as info:
+        _fit(*case)
+    assert re.search("covariate|survey|cluster", str(info.value))
