@@ -3395,6 +3395,22 @@ class TestSurveyDGPTreatmentAssignment:
                 seed=1,
             )
 
+    def test_psu_mode_many_tied_groups_raises_promptly(self):
+        # 40 equal cohorts on 20 PSUs: about 10^11 ways to break the tie, none of them valid.
+        from diff_diff.prep import generate_survey_did_data
+
+        with pytest.raises(ValueError, match="cannot give every group a PSU"):
+            generate_survey_did_data(
+                n_units=20,
+                n_periods=41,
+                n_strata=2,
+                psu_per_stratum=10,
+                cohort_periods=list(range(2, 42)),
+                never_treated_frac=0.0,
+                treatment_assignment="psu",
+                seed=1,
+            )
+
     def test_psu_mode_all_never_treated(self):
         from diff_diff.prep import generate_survey_did_data
 

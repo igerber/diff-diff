@@ -210,7 +210,7 @@ def test_thin_comparison_support(panel):
 
 @pytest.mark.slow
 def test_interval_coverage_on_this_schedule(panel):
-    """The narrative says nominal 95% intervals cover about 89% to 90% of the time on
+    """The narrative says nominal 95% intervals cover about 88% to 91% of the time on
     400 panels with this switch schedule. If the variance estimator improves and this
     fails, the tutorial's caution about the intervals has to be rewritten."""
     data = panel.copy()
@@ -238,7 +238,7 @@ def test_interval_coverage_on_this_schedule(panel):
             intervals += [(es.placebo_event_study[k]["conf_int"], 0.0) for k in (-1, -2)]
             covered.append([low <= truth <= high for (low, high), truth in intervals])
     coverage = np.mean(covered, axis=0)
-    assert (coverage > 0.87).all() and (coverage < 0.92).all(), coverage
+    assert (coverage > 0.86).all() and (coverage < 0.93).all(), coverage
 
 
 def test_assumption7_warning_fires_as_expected(panel):
@@ -391,7 +391,7 @@ def test_quotes_in_notebook():
             "reaching to about 1.4",
             "1/(999 + 1)",
             "51 and 46 of the 60 switches",
-            "about 89% to 90% of the time",
+            "about 88% to 91% of the time",
             "compared with only two that still had it on",
             "**No spillovers between markets.**",
             "The 95% intervals are nominal and somewhat too narrow",

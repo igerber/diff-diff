@@ -6,7 +6,7 @@ and validating DiD estimators, including basic 2x2 DiD, staggered adoption,
 factor model data, triple difference, and event study designs.
 """
 
-from itertools import combinations
+from itertools import product
 from typing import Dict, List, Optional
 
 import numpy as np
@@ -1687,22 +1687,29 @@ def _assign_cohorts_by_psu(
     sure = [k for k in order if remainder[k] > cutoff]
     tied = [k for k in order if remainder[k] == cutoff]
 
+    # Tied groups with equal shares are interchangeable, so a choice is how many of each
+    # share get the extra PSU. A group that would otherwise get none has to be among them.
+    n_tied = n_extra - len(sure)
+    blocks = [[k for k in tied if shares[k] == s] for s in dict.fromkeys(shares[tied])]
+    first_targets = base.copy()
+    first_targets[sure + tied[:n_tied]] += 1
+    first_choice = tuple(sum(k in tied[:n_tied] for k in block) for block in blocks)
+    choices = []
+    if not ((shares > 0) & (first_targets == 0)).any():
+        choices = [
+            c
+            for c in product(
+                *[range(len(block) + 1) if served[block[0]] else [len(block)] for block in blocks]
+            )
+            if sum(c) == n_tied and c != first_choice
+        ]
+        choices = [first_choice] + [choices[k] for k in rng.permutation(len(choices))]
+
     floors = _floor(np.outer(n_psu, shares))
     counts = None
-    first_targets = None
-    tried = set()
-    for picked in combinations(tied, n_extra - len(sure)):
-        # Groups with equal shares are interchangeable, so one choice settles the others
-        signature = tuple(sorted(shares[list(picked)]))
-        if signature in tried:
-            continue
-        tried.add(signature)
+    for choice in choices:
         targets = base.copy()
-        targets[sure + list(picked)] += 1
-        if first_targets is None:
-            first_targets = targets
-        if ((shares > 0) & (targets == 0)).any():
-            continue
+        targets[sure + [k for block, n in zip(blocks, choice) for k in block[:n]]] += 1
         # At most one PSU above the floor per group and stratum, largest deficits first
         trial = floors.copy()
         deficit = targets - trial.sum(axis=0)
@@ -1717,7 +1724,6 @@ def _assign_cohorts_by_psu(
             break
 
     if counts is None:
-        assert first_targets is not None  # combinations() yields at least one choice
         if ((shares > 0) & (first_targets == 0)).any():
             share_text = ", ".join(
                 f"{'never-treated' if g == 0 else f'cohort {g}'}: share {s:.3f} -> {n} PSUs"
