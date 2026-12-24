@@ -107,12 +107,15 @@ pilot cases are written before the decision to go on.
 
 1. A test fails with the bug and passes without it. For a bug in text, the key quotes the source that
    proves it wrong.
-2. The key names the file, the symbol, the defect and the lowest acceptable severity, and says whether
-   the case changes an estimator or inference.
+2. The key names the file, the symbol, the defect, the lowest acceptable severity and whether the defect
+   warrants blocking (P0 or P1), and says whether the case changes an estimator or inference.
 3. A model from each of the other two labs, given the key, tries to show that the case is wrong,
    ambiguous, or given away by its wording. Every objection is tested by running code where possible.
 4. For a clean change, the same two models look for real defects. A confirmed one disqualifies it.
-5. The maintainer settles what is still disputed. A case that fails twice goes back to its author's
+5. The same two models search the exact prompt and both versions of the files for text that gives the
+   answer away, such as a `TODO.md` row or a comment that describes the defect. The text is removed
+   before any arm sees the case, or the case is rejected.
+6. The maintainer settles what is still disputed. A case that fails twice goes back to its author's
    lab for a replacement of the same type.
 
 ### What stays private
@@ -128,13 +131,15 @@ cases, and adds newly written ones to refill it.
 
 - **Panel:** one grader per lab, and all three grade every review. Giving each arm a different panel
   would let a strict or lenient grader decide the winner. As a check against graders favoring their own
-  lab, the scores are also computed without each reviewer's own-lab grader. If that changes the
-  outcome, the maintainer decides.
+  lab, every comparison is also computed three more times, each time without one lab's grader for all
+  arms. If that changes the outcome, the maintainer decides.
 - A session that wrote or checked a case does not grade it.
 - **Catches:** caught, partial or missed, as in `GRADING_RUBRIC.md`, plus the severity the review gave.
   A catch counts only at or above the key's lowest acceptable severity. The current rubric and verdict
   code ignore this, so a P0 bug reported as P3 counts as caught today.
-- **False blockers:** every P0 or P1 finding on every case, not only on clean ones as today.
+- **False blockers:** every P0 or P1 finding on every case is checked, not only on clean ones as today.
+  Calling a known defect P0 or P1 when the key says it does not warrant blocking is a false blocker,
+  even though the defect counts as caught.
 - **Unlisted findings:** a P0 or P1 finding that is not in the key is verified by running code before it
   counts as false. Real ones are reported separately, and a clean case with a real defect is
   withdrawn for every arm.
@@ -142,18 +147,21 @@ cases, and adds newly written ones to refill it.
 - **Blinding:** model, lab and tool names are masked. Style can still give a model away, so each grader
   also guesses the lab. The verdict reports how often the guesses were right.
 - **Grader check:** before the campaign, each grader grades prepared good and bad reviews with known
-  answers, including a P0 bug reported as P3 and a false P0 next to a valid catch. A grader that gets a
+  answers, including a P0 bug reported as P3, a P2 bug reported as P0, and a false P0 next to a valid catch. A grader that gets a
   clear example wrong is not used.
 
 ## 6. What is measured
 
 1. **Catch rate** on known bugs, averaged over two repeats.
-2. **False blockers:** wrong P0 or P1 findings per review.
+2. **False blockers:** wrong P0 or P1 findings per review, and for a second reviewer per *pair* of
+   reviews.
 3. **Value as a second reviewer:** bugs caught by the control or the candidate, compared with bugs
    caught by *two runs of the control*. Any second run finds something extra, so comparing with one
    run would overstate the benefit. Only cases that change an estimator or inference count
    here, for extra catches and for false blockers, unless the maintainer chooses a wider scope before
-   the cases are written.
+   the cases are written. The two pairs are built the same way for every case: the control's first and
+   second run, against the control's first run and the candidate's first run. The findings of a pair
+   are merged, and one that both reviews raise counts once, for catches and for false blockers.
 4. **Home advantage:** catch rate by author lab and candidate lab. If a candidate's lead comes only
    from cases written by its own lab, it does not count as a lead.
 5. **Cost and time** per review.
@@ -189,17 +197,21 @@ cases contain a bug.
 
 The campaign makes exactly two tests, whatever the number of finalists: the replacement finalist's catch
 rate against the control, and the second-reviewer finalist's extra catches against two runs of the
-control. Each can trigger only its own action, and each uses a 2.5% threshold, so the chance of
-any wrong change is at most 5%.
+control. Each can trigger only its own action, and each uses a 2.5% threshold. The chance of wrongly
+finding a better catch rate in either test is therefore at most 5%, if both tests are valid. That
+covers catch rates only. The other conditions of the decision rule (false blockers, missed P0 bugs,
+home advantage, cost) are observed results on few cases, without an error guarantee, and the verdict
+says so. It also gives the number of P0 bugs in the scored set.
 
 The chance that the replacement test detects a real improvement in catch rate, from a simulation with
-assumed variation between bugs and models (one-sided, two repeats):
+assumed variation between bugs and models (one-sided, two repeats). `cross_lab_power.py` holds the
+assumptions, the test and the seed, and prints these figures:
 
 | Real improvement | 24 bugs, 2.5% threshold (full campaign) | 6 bugs, 5% threshold (pilot size) |
 |---|---|---|
 | 10 points | 21% | 15% |
-| 20 points | 64% | 31% |
-| 30 points | 94% | 53% |
+| 20 points | 63% | 31% |
+| 30 points | 95% | 53% |
 
 So the full campaign finds large differences and will often miss small ones. Candidates are compared
 with the control case by case, and the two repeats count as two measurements of one case, not as two
@@ -208,13 +220,14 @@ second-reviewer test on its smaller set of bugs, before the rule is fixed.
 
 ### Decision rule (shape)
 
-The numbers are set after the pilot and registered on a frozen commit before the full campaign. If
-both tests pass, the maintainer chooses.
+The numbers, the exact tests and the merging rules are set after the pilot and registered on a frozen
+commit before the full campaign. If both tests pass, the maintainer chooses.
 
 - **Replace** the control if the candidate's catch rate is reliably higher, it raises no more false
   blockers, it does not miss more P0 bugs, and the lead holds on cases written by other labs.
 - **Add** the candidate as a second reviewer if the pair catches clearly more than two runs of the
-  control, at an acceptable cost in false blockers, time and money.
+  control, at an acceptable cost in time and money, and the pair raises no more false blockers than two
+  runs of the control, or only slightly more, by a margin registered in advance.
 - **Keep** the control otherwise.
 
 The rule in `DECISION_RULE.md` rejects a candidate for one regression on any bug. That suits
