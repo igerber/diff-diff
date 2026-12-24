@@ -6122,6 +6122,58 @@ class TestStuteUnperturbedSingletons:
                 seed=0,
             )
 
+    def test_adjusted_singleton_variance_by_enumeration(self):
+        """REGISTRY example: a stratum of two PSUs plus an adjusted singleton,
+        scores (0, 0, 1), variance 4/9 over the Mammen law."""
+        import itertools
+
+        from diff_diff.bootstrap_utils import _center_survey_multipliers
+
+        unit = _survey_panel(2, (2, 1)).query("time == 1")
+        resolved = self._design("adjust").resolve(unit)
+        root5 = np.sqrt(5.0)
+        atoms = {
+            (1 - root5) / 2: (root5 + 1) / (2 * root5),
+            (1 + root5) / 2: (root5 - 1) / (2 * root5),
+        }
+        raw = np.array(list(itertools.product(atoms, repeat=3)))
+        prob = np.array([np.prod([atoms[v] for v in row]) for row in raw])
+        draws = _center_survey_multipliers(raw, resolved, np.arange(3)) @ np.array([0.0, 0.0, 1.0])
+        assert prob @ draws == pytest.approx(0.0, abs=1e-12)
+        assert prob @ draws**2 == pytest.approx(4 / 9, rel=1e-12)
+
+    def test_zero_survey_df_is_inconclusive(self):
+        """One PSU in every stratum: no Stute p-value, as in the fit."""
+        df = _survey_panel(4, (1,) * 30)
+        with pytest.warns(UserWarning, match="df_survey=0"):
+            report = did_had_pretest_workflow(
+                df, *self.COLS, survey_design=self._design("adjust"), n_bootstrap=199, seed=0
+            )
+        assert np.isnan(report.pretrends_joint.p_value)
+        assert np.isnan(report.homogeneity_joint.p_value)
+        assert report.all_pass is False and report.verdict.startswith("inconclusive")
+
+    def test_degenerate_domain_returns_before_drawing(self, monkeypatch):
+        import diff_diff.had_pretests as module
+
+        def fail(*args, **kwargs):
+            raise AssertionError("multipliers were drawn")
+
+        monkeypatch.setattr(module, "generate_survey_multiplier_weights_batch", fail)
+        unit = _survey_panel(2, (10, 1, 1)).query("time == 1")
+        resolved = self._design("remove").resolve(unit)
+        first, singletons = np.arange(12) == 0, np.arange(12) >= 10
+        for in_domain in (first, singletons):
+            with pytest.warns(UserWarning, match=self.ALL):
+                drawn = module._draw_survey_multipliers(
+                    resolved,
+                    in_domain,
+                    n_bootstrap=199,
+                    rng=np.random.default_rng(0),
+                    caller="stute_test",
+                )
+            assert drawn is None
+
     @pytest.mark.parametrize("lonely_psu", ["remove", "certainty"])
     def test_only_singletons_tested_returns_nan(self, lonely_psu):
         """The staggered filter leaves only units of singleton strata while

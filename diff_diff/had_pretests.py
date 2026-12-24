@@ -1263,16 +1263,19 @@ def _draw_survey_multipliers(
             stacklevel=stacklevel,
         )
         return None
-    psu_mults, psu_ids = generate_survey_multiplier_weights_batch(
-        n_bootstrap, _without_fpc(resolved), weight_type="mammen", rng=rng
-    )
-    if resolved.psu is None:
-        psu_col_idx = np.arange(psu_mults.shape[1])  # each unit is its own PSU
+    design = _without_fpc(resolved)
+    if design.psu is None:
+        psu_col_idx = np.arange(len(design.weights))  # each unit is its own PSU
+        psu_ids = psu_col_idx
     else:
-        psu_col_idx = np.searchsorted(psu_ids, np.asarray(resolved.psu))
+        psu_ids, psu_col_idx = np.unique(design.psu, return_inverse=True)
+    psu_varies = np.ones(len(psu_ids), dtype=bool)
+    if design.strata is not None and design.lonely_psu != "adjust":
+        for _, cols in _stratum_groups(_psu_strata(design, psu_ids)):
+            psu_varies[cols] = len(cols) > 1
     if in_domain is not None:
         psu_col_idx = psu_col_idx[in_domain]
-    is_perturbed = np.any(psu_mults != 0.0, axis=0)[psu_col_idx]
+    is_perturbed = psu_varies[psu_col_idx]
     if not is_perturbed.any() or np.all(psu_col_idx == psu_col_idx[0]):
         warnings.warn(
             f"{caller}: all tested units share one survey bootstrap "
@@ -1289,6 +1292,9 @@ def _draw_survey_multipliers(
             warnings.warn(f"{caller}: {note}", UserWarning, stacklevel=stacklevel)
         else:
             notes.append(note)
+    psu_mults, _ = generate_survey_multiplier_weights_batch(
+        n_bootstrap, design, weight_type="mammen", rng=rng
+    )
     return psu_mults, psu_col_idx
 
 
