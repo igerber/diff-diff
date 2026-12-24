@@ -4784,9 +4784,11 @@ def _tied_donors(data):
         data.loc[data.groupby("unit")["treatment"].transform("max") == 0, "unit"].unique()
     )
     rank = dict(zip(np.sort(data["unit"].unique()), _permutation(data["unit"].nunique())))
-    fit = RECIPES["SyntheticControl"][0]
-    weights = _fit("SyntheticControl", *fit[1:]).get_weights_df()
-    first = weights.loc[weights["weight"].idxmax(), "unit"]
+    before = data[data["period"] < data.loc[data["treatment"] == 1, "period"].min()]
+    paths = before.pivot(index="period", columns="unit", values="outcome")
+    treated = data.loc[data["treatment"] == 1, "unit"].iloc[0]
+    # The donor closest to the treated unit, so that the fit gives it weight.
+    first = paths[donors].sub(paths[treated], axis=0).abs().sum().idxmin()
     later = [d for d in donors if (d > first) == (rank[d] < rank[first]) and d != first]
     out = data.copy()
     pre = out["period"] < out.loc[out["treatment"] == 1, "period"].min()
@@ -5045,7 +5047,8 @@ SEEDED = {(path, kind): keys for (path, kinds), keys in SEEDED.items() for kind 
 # tracked, the outputs that move, the error if the fit raises). Each is a strict xfail,
 # so a fix must delete its entry. Only failures of at least 10 times the tolerance are
 # listed.
-_ANY = ""
+# Any estimate or statistic, but no count, label or setting of the fit.
+_ANY = r"^(?!to_dict\.(n_|alpha|anticipation|seed)|.*\[(n|n_\w+|group|cohort|time|event_time)\]$)"
 _TIES = "TODO.md, SyntheticControl at an exact-fit tie; REGISTRY.md, ties in W"
 _WITHIN = "TODO.md, within transformation on unbalanced panels"
 _ABSORBED_SE = "TODO.md, ImputationDiD and TwoStageDiD understate the analytical SE"
@@ -5069,6 +5072,7 @@ KNOWN_FAILURES = {
     ("ImputationDiD-default+cov", "plus-1e7"): (_ABSORBED_SE, INFERENCE, None),
     ("TwoStageDiD-default+cov", "plus-1e7"): (_ABSORBED_SE, INFERENCE, None),
     ("DMLDiD-default+cov", "plus-1e7"): ("#1064", _ANY, "Could not estimate any group-time"),
+    ("DMLDiD-rcs+cov", "plus-1e7"): ("#1064", "", None),  # loses cells, so counts move too
     **{(path, "plus-1e7"): ("#1003, #1064", _ANY, None) for path in _CS_METHODS},
     **{
         (path, "plus-1e7"): ("#1064", _ANY, None)
@@ -5077,7 +5081,6 @@ KNOWN_FAILURES = {
             "CallawaySantAnna-rcs+cov-reg",
             "CallawaySantAnna-survey+cov",
             "ChangesInChanges-columns+cov",
-            "DMLDiD-rcs+cov",
             "DifferenceInDifferences-columns+cov",
             "DifferenceInDifferences-formula+cov",
             "LPDiD-default+cov",
@@ -5250,7 +5253,7 @@ def test_covariate_large_level(path, kind):
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=ResultMoved,
     reason="TODO.md, CallawaySantAnna: an ATT that depends on how the covariates are written",
 )
 @pytest.mark.parametrize("shift", [0.0, 2.0])
@@ -5273,7 +5276,8 @@ def test_callaway_santanna_reports_no_effect_where_the_comparison_has_no_support
         if re.search("identif|support", str(exc)):
             return
         raise
-    assert np.isnan(result.att)
+    if np.isfinite(result.att):
+        raise ResultMoved(f"an effect that is not identified: {result.att}")
     assert_nan_inference(
         dict(
             se=result.se,
@@ -5285,12 +5289,23 @@ def test_callaway_santanna_reports_no_effect_where_the_comparison_has_no_support
 
 
 def test_wooldridge_undemeaned_covariates_depend_on_the_level():
-    """``demean_covariates=False`` evaluates the effects at ``x = 0``: not a defect."""
+    """The linear fit with ``demean_covariates=False`` has its effects at ``x = 0``: no defect."""
     name, _, data, kw, x = INVARIANCE_PATHS["WooldridgeDiD-default+exovar"]
     ctor = dict(demean_covariates=False)
     shifted = data.assign(**{x: data[x] + 1.0})
     plain, moved = _fit(name, ctor, data, kw), _fit(name, ctor, shifted, kw)
     assert abs(moved.att - plain.att) > 1.0
+
+
+@pytest.mark.parametrize("method", ["logit", "poisson"])
+def test_wooldridge_nonlinear_effects_do_not_depend_on_the_level_undemeaned(method):
+    """These average predictions over the treated units' own covariates."""
+    name, _, data, kw, x = INVARIANCE_PATHS[f"WooldridgeDiD-{method}+exovar"]
+    ctor = dict(method=method, demean_covariates=False)
+    shifted = data.assign(**{x: data[x] + 1.0})
+    plain, moved = _fit(name, ctor, data, kw), _fit(name, ctor, shifted, kw)
+    assert moved.att == pytest.approx(plain.att, rel=1e-6)
+    assert moved.se == pytest.approx(plain.se, rel=1e-6)
 
 
 def _refused(name, ctor=None, label=0, **extra):

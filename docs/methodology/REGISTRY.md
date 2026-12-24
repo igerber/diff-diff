@@ -80,8 +80,9 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
   or in a logit or Poisson model with an intercept, and the effect is identified,
   multiplying the covariate by a nonzero constant or adding a constant to it should leave
   effects and their standard errors unchanged, up to floating-point rounding. Excluded:
-  `WooldridgeDiD(demean_covariates=False)`, which evaluates the effects at a covariate
-  value of 0; penalized or user-supplied `DMLDiD` learners; and `SyntheticControl`
+  the linear `WooldridgeDiD(demean_covariates=False)`, whose cell coefficients are the
+  effects at a covariate value of 0 (the logit and Poisson fits average predictions over
+  the treated units' own covariates, so the convention applies to them); penalized or user-supplied `DMLDiD` learners; and `SyntheticControl`
   predictors when the donor weights are not unique, or with `standardize="none"`, where a
   predictor's units set its weight in the match. `tests/test_input_contract.py` checks
   every estimator that takes covariates on a covariate of standard deviation 1, with a
@@ -103,9 +104,11 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
     refuse a valid fit when the standard deviation is `1e3` or more, and balances less or
     not at all when it is `1e-6` or less (#1065). `WooldridgeDiD(method="poisson")` can
     stop short of the solution at a standard deviation of about `1e-3` or a level of about
-    `1e3` (#1068, which also covers both nonlinear links at a level of about `1e7`). On unbalanced panels the standard errors of
-    `TwoWayFixedEffects` and `WooldridgeDiD` move slightly at a standard deviation of
-    `1e-6` (`TODO.md`).
+    `1e3` (#1068, which also covers both nonlinear links at a level of about `1e7`). On unbalanced panels the within
+    transformation of `TwoWayFixedEffects` and `WooldridgeDiD` stops at an absolute
+    tolerance. At a standard deviation of about `1e-6` the results usually move slightly,
+    but when the fixed effects and the treatment nearly absorb the covariate, the effect
+    can be wrong with no warning: 3.35 instead of 0.23 in the example in `TODO.md`.
 - **Convention: range of the inputs.** Keep the inputs (outcomes, covariates, weights,
   survey scales such as `replicate_scale` and `replicate_rscales`) and the quantities a
   method forms from them (ratios of weights, such as a replicate weight to its
