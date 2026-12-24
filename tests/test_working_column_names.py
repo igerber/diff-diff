@@ -1901,6 +1901,37 @@ def test_placebo_wrappers_absent_outcome_named_like_the_post_column(name):
         recipe.run(recipe.data, dict(recipe.roles, outcome="_placebo_post"))
 
 
+@pytest.mark.parametrize("role", ["outcome", "treatment", "post", "unit", "cluster"])
+def test_leave_one_out_absent_column_raises_a_named_error(role):
+    data = PANEL.assign(grp=(PANEL["first_treat"] > 0).astype(int), late=PANEL["time"] >= 4)
+    data["late"] = data["late"].astype(int)
+    kw = dict(outcome="outcome", treatment="grp", post="late", unit="unit")
+    kw[role] = "_absent"
+    with pytest.raises(ValueError, match=f"{role} column '_absent' not found in data"):
+        diff_diff.leave_one_out_test(data, **kw)
+
+
+@pytest.mark.parametrize("weights", ["pweight", "aweight"])
+def test_aggregate_survey_design_follows_the_renamed_weight_column(weights):
+    """With a grouping column named like the weight column, the returned design points at
+    the renamed weights and resolves to the weights of the ordinary run."""
+
+    def run(time):
+        table, design = diff_diff.aggregate_survey(
+            PANEL.rename(columns={"time": time}),
+            by=["first_treat", time],
+            outcomes="outcome",
+            survey_design=SurveyDesign(weights="w", psu="psu"),
+            second_stage_weights=weights,
+        )
+        return design.weights, design.resolve(table).weights
+
+    base_name, base = run("time")
+    name, resolved = run("outcome_weight")
+    assert (base_name, name) == ("outcome_weight", "outcome_weight_")
+    np.testing.assert_array_equal(resolved, base)
+
+
 @pytest.mark.parametrize("field", ["psu", "strata", "fpc", "replicate_weights"])
 def test_subpopulation_absent_design_field_named_like_the_generated_weights(field):
     data = _extra(PANEL, "_subpop_weight")

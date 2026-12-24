@@ -846,6 +846,10 @@ def leave_one_out_test(
     PlaceboTestResults
         Results with leave_one_out_effects dict mapping unit -> ATT estimate.
     """
+    _require_placebo_columns(
+        data, estimator_kwargs, outcome=outcome, treatment=treatment, post=post, unit=unit
+    )
+
     # Fit original model
     did = DifferenceInDifferences(**estimator_kwargs)
     time = post  # body-local name; the public parameter is post
