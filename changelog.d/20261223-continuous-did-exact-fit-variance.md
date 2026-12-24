@@ -20,6 +20,7 @@
   outcome regression, so for a pair of covariates the regression kept (singular-value ratio between
   about `1e-7` and `1e-5`) the SE was that of a reduced regression, with no warning (0.1768 against
   0.2210 on the issue's panel). The influence function now uses the directions the outcome
-  regression kept, for every target under `reg` and for the dose-curve targets under `dr`; the
-  `dr` binarized ATT and `CallawaySantAnna` are unchanged. See REGISTRY ContinuousDiD Note #5.
+  regression kept. This fixes `reg`; under `dr` the shared DRDID score still uses the stricter
+  cutoff, so `dr` SEs are only partly corrected, and `CallawaySantAnna` is unchanged. See REGISTRY
+  ContinuousDiD Note #5.
   Part of #1006.
