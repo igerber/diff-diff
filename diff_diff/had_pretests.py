@@ -1188,6 +1188,72 @@ def _has_lonely_psu_adjust_singletons(resolved: Any) -> bool:
     return False
 
 
+def _draw_survey_multipliers(
+    resolved: Any,
+    *,
+    n_bootstrap: int,
+    rng: np.random.Generator,
+    caller: str,
+) -> "Optional[tuple[np.ndarray, np.ndarray]]":
+    """Draw the PSU-level Mammen multipliers of the survey Stute bootstrap.
+
+    Returns ``(psu_mults, psu_col_idx)``: the ``(B, n_psu)`` multiplier
+    matrix and, for each unit, the column of its PSU, so a unit's
+    multipliers are ``psu_mults[:, psu_col_idx]``. The generator has
+    already centered the multipliers within each stratum (one implicit
+    stratum when unstratified), rescaled them by ``sqrt(n_h / (n_h - 1))``
+    and applied the FPC factor, so callers must not center them again; see
+    REGISTRY "Note (Stute stratified survey-bootstrap calibration)".
+
+    Returns ``None`` after a ``UserWarning`` when the design cannot
+    calibrate the test, and the caller reports a NaN p-value. Either
+    ``df_survey <= 0`` or every multiplier is zero (each stratum is a
+    census, or a singleton under ``lonely_psu="remove"`` /
+    ``"certainty"``). Every bootstrap statistic would then be 0, and the
+    p-value ``1/(B+1)`` for any positive observed statistic.
+    """
+    if _has_lonely_psu_adjust_singletons(resolved):
+        raise NotImplementedError(
+            f"{caller}: SurveyDesign(lonely_psu='adjust') with singleton "
+            "strata is not yet supported on the multiplier bootstrap: the "
+            "Stute CvM calibration has not been validated against the "
+            "singleton-variance rule (singleton PSU scores centered at the "
+            "grand mean). Use lonely_psu='remove' (drops singleton "
+            "contributions) or 'certainty' (zero-variance singletons), or "
+            "pre-process the panel to remove singleton strata."
+        )
+    df_survey = resolved.df_survey
+    if df_survey is None or df_survey <= 0:
+        warnings.warn(
+            f"{caller}: survey design is variance-unidentified "
+            f"(df_survey={df_survey}); the multiplier bootstrap cannot "
+            "calibrate the test (single-PSU unstratified or "
+            "one-PSU-per-stratum design). Returning NaN result.",
+            UserWarning,
+            stacklevel=3,
+        )
+        return None
+    psu_mults, psu_ids = generate_survey_multiplier_weights_batch(
+        n_bootstrap, resolved, weight_type="mammen", rng=rng
+    )
+    if resolved.psu is None:
+        psu_col_idx = np.arange(psu_mults.shape[1])  # each unit is its own PSU
+    else:
+        psu_col_idx = np.searchsorted(psu_ids, np.asarray(resolved.psu))
+    if not psu_mults.any(axis=0)[psu_col_idx].any():
+        warnings.warn(
+            f"{caller}: every survey bootstrap multiplier is zero, so the "
+            "design has no sampling variation to calibrate the test: each "
+            "stratum is a census (fpc equal to its sampled PSU count) or a "
+            "singleton under lonely_psu='remove' / 'certainty'. Returning "
+            "NaN result.",
+            UserWarning,
+            stacklevel=3,
+        )
+        return None
+    return psu_mults, psu_col_idx
+
+
 def _cvm_statistic_weighted(
     eps_sorted: np.ndarray, d_sorted: np.ndarray, w_sorted: np.ndarray
 ) -> float:
@@ -1593,12 +1659,11 @@ def stute_test(
         :func:`diff_diff.bootstrap_utils.generate_survey_multiplier_weights_batch`,
         broadcast to per-unit residual perturbation, with weighted CvM
         recompute. Replicate-weight designs raise ``NotImplementedError``.
-        When the design has positive ``df_survey`` and is a census (``fpc``
-        equal to the sampled PSU count in every stratum), every
-        multiplier is zero, so any positive statistic gets the smallest
-        attainable p-value: the p-value is not calibrated and ``reject``
-        is unreliable. (A design with ``df_survey <= 0`` is not this
-        case.)
+        Designs that cannot calibrate the bootstrap give a NaN p-value
+        with a ``UserWarning``: ``df_survey <= 0``, or every multiplier
+        zero (each stratum is a census, i.e. ``fpc`` equals its sampled
+        PSU count, or a singleton under ``lonely_psu="remove"`` /
+        ``"certainty"``).
 
     Returns
     -------
@@ -1897,49 +1962,10 @@ def stute_test(
         # CvM recompute. make_pweight_design routes the pweight-only entry
         # through the same synthetic-ResolvedSurveyDesign kernel.
         resolved_for_boot = survey if survey is not None else make_pweight_design(w_arr)
-        # Stratified designs are supported via the standard stratified
-        # clustered wild-bootstrap correction on the PSU multipliers
-        # (within-stratum demean + sqrt(n_h/(n_h-1)) Bessel rescale),
-        # which generate_survey_multiplier_weights_batch applies to every
-        # design before the per-obs broadcast eta_obs =
-        # psu_mults[b, psu_col_idx] below. See REGISTRY
-        # § "Note (Stute stratified survey-bootstrap calibration)".
-        # Reject lonely_psu='adjust' singleton-strata designs: the Stute
-        # CvM calibration has not been validated against the generator's
-        # singleton grand-mean rule (tracked in TODO.md).
-        if _has_lonely_psu_adjust_singletons(resolved_for_boot):
-            raise NotImplementedError(
-                "stute_test: SurveyDesign(lonely_psu='adjust') with "
-                "singleton strata is not yet supported on the multiplier "
-                "bootstrap: the Stute CvM calibration has not been "
-                "validated against the singleton-variance rule (singleton "
-                "PSU scores centered at the grand mean). "
-                "Use lonely_psu='remove' (drops singleton contributions) "
-                "or 'certainty' (zero-variance singletons), or pre-"
-                "process the panel to remove singleton strata."
-            )
-        # R3 P0: variance-unidentified survey-design guard. When
-        # n_psu - n_strata <= 0 (e.g. unstratified single-PSU, or one PSU
-        # per stratum under lonely_psu='remove'/'certainty'),
-        # generate_survey_multiplier_weights_batch returns an all-zero
-        # multiplier matrix. Without this guard, the code below would
-        # treat zero perturbations as a valid bootstrap law and emit
-        # p_value = 1/(B+1) for any positive observed CvM (spurious
-        # rejection). Mirrors compute_survey_vcov's df_survey-driven
-        # NaN treatment elsewhere in the package. The lonely_psu='adjust'
-        # singleton case (which has nonzero multipliers but a separate
-        # refusal) is already rejected above, so this branch
-        # only catches genuinely degenerate designs.
-        df_survey = resolved_for_boot.df_survey
-        if df_survey is None or df_survey <= 0:
-            warnings.warn(
-                f"stute_test: survey design is variance-unidentified "
-                f"(df_survey={df_survey}); the multiplier bootstrap "
-                "cannot calibrate the test (single-PSU unstratified or "
-                "one-PSU-per-stratum design). Returning NaN result.",
-                UserWarning,
-                stacklevel=2,
-            )
+        drawn = _draw_survey_multipliers(
+            resolved_for_boot, n_bootstrap=n_bootstrap, rng=rng, caller="stute_test"
+        )
+        if drawn is None:
             return StuteTestResults(
                 cvm_stat=float(S),
                 p_value=float("nan"),
@@ -1949,21 +1975,7 @@ def stute_test(
                 n_obs=G,
                 seed=seed,
             )
-        psu_mults, psu_ids = generate_survey_multiplier_weights_batch(
-            n_bootstrap, resolved_for_boot, weight_type="mammen", rng=rng
-        )
-        # psu_mults are already centered within each stratum (one implicit
-        # stratum when unstratified) and rescaled by sqrt(n_h/(n_h-1)) by
-        # the generator; do not center them again.
-        # Build per-obs PSU-column index. When psu is None (trivial path),
-        # each obs is its own PSU and psu_ids = arange(G) - so psu_col_idx
-        # is just arange(G).
-        if resolved_for_boot.psu is None:
-            psu_col_idx = np.arange(G)
-        else:
-            psu_to_col = {int(p): c for c, p in enumerate(psu_ids)}
-            psu_arr = np.asarray(resolved_for_boot.psu)
-            psu_col_idx = np.array([psu_to_col[int(psu_arr[g])] for g in range(G)])
+        psu_mults, psu_col_idx = drawn
 
         for b in range(n_bootstrap):
             eta_obs = psu_mults[b, psu_col_idx]  # (G,)
@@ -2787,13 +2799,10 @@ def stute_joint_pretest(
         (preserves both vector-valued empirical-process unit-level
         dependence + PSU clustering). Replicate-weight designs raise
         ``NotImplementedError``; non-pweight weight types are rejected.
-        Variance-unidentified designs (``df_survey <= 0``) return NaN
-        with a ``UserWarning`` instead of calibrating against an
-        all-zero multiplier matrix. A census design with positive
-        ``df_survey`` (``fpc`` equal to the sampled PSU count in every
-        stratum) also zeroes every multiplier but is not caught by that
-        guard: its p-value is not calibrated and ``reject`` is
-        unreliable.
+        Designs with ``df_survey <= 0`` or only zero multipliers (census
+        strata, or singletons under ``lonely_psu="remove"`` /
+        ``"certainty"``) return NaN with a ``UserWarning``, as in
+        :func:`stute_test`.
 
     Returns
     -------
@@ -3154,43 +3163,13 @@ def stute_joint_pretest(
         # broadcasts the SAME multipliers, preserving both the
         # vector-valued empirical-process unit-level dependence (paper
         # convention) AND PSU clustering (Krieger-Pfeffermann 1997).
+        # The one multiplier row is shared across horizons, so the
+        # generator's centering and rescaling carry over to all of them.
         resolved_for_boot = survey if survey is not None else make_pweight_design(w_arr)
-        # Stratified designs are supported via the standard stratified
-        # clustered wild-bootstrap correction on the PSU multipliers
-        # (within-stratum demean + sqrt(n_h/(n_h-1)) Bessel rescale),
-        # which generate_survey_multiplier_weights_batch applies before the
-        # per-obs broadcast eta_obs = psu_mults[b, psu_col_idx] below. The
-        # joint variant shares the SAME multiplier row across horizons
-        # within each replicate, so the correction applies once and
-        # inherits across horizons (preserving cross-horizon
-        # empirical-process dependence per Hlávka & Huškova 2020 § 3). See
-        # REGISTRY § "Note (Stute stratified survey-bootstrap calibration)".
-        # Reject lonely_psu='adjust' singleton-strata designs (same
-        # refusal as stute_test / HAD sup-t; tracked in TODO.md).
-        if _has_lonely_psu_adjust_singletons(resolved_for_boot):
-            raise NotImplementedError(
-                "stute_joint_pretest: SurveyDesign(lonely_psu='adjust') "
-                "with singleton strata is not yet supported on the "
-                "multiplier bootstrap: the Stute CvM calibration has not "
-                "been validated against the singleton-variance rule "
-                "(singleton PSU scores centered at the grand mean). Use "
-                "lonely_psu='remove' (drops singleton "
-                "contributions) or 'certainty' (zero-variance "
-                "singletons), or pre-process the panel to remove "
-                "singleton strata."
-            )
-        # R3 P0: variance-unidentified survey-design guard (mirrors
-        # stute_test single-horizon).
-        df_survey = resolved_for_boot.df_survey
-        if df_survey is None or df_survey <= 0:
-            warnings.warn(
-                f"stute_joint_pretest: survey design is variance-"
-                f"unidentified (df_survey={df_survey}); the multiplier "
-                "bootstrap cannot calibrate the joint test. Returning "
-                "NaN result.",
-                UserWarning,
-                stacklevel=2,
-            )
+        drawn = _draw_survey_multipliers(
+            resolved_for_boot, n_bootstrap=n_bootstrap, rng=rng, caller="stute_joint_pretest"
+        )
+        if drawn is None:
             return StuteJointResult(
                 cvm_stat_joint=S_joint,
                 p_value=float("nan"),
@@ -3205,18 +3184,7 @@ def stute_joint_pretest(
                 null_form=str(null_form),
                 exact_linear_short_circuited=False,
             )
-        psu_mults, psu_ids = generate_survey_multiplier_weights_batch(
-            n_bootstrap, resolved_for_boot, weight_type="mammen", rng=rng
-        )
-        # psu_mults arrive centered and Bessel-rescaled from the generator;
-        # the same rows are shared across all horizons in each replicate,
-        # preserving the joint Stute's cross-horizon dependence.
-        if resolved_for_boot.psu is None:
-            psu_col_idx = np.arange(G)
-        else:
-            psu_to_col = {int(p): c for c, p in enumerate(psu_ids)}
-            psu_arr = np.asarray(resolved_for_boot.psu)
-            psu_col_idx = np.array([psu_to_col[int(psu_arr[g])] for g in range(G)])
+        psu_mults, psu_col_idx = drawn
         w_sorted = w_arr[idx]
 
         for b in range(n_bootstrap):
@@ -3421,8 +3389,8 @@ def joint_pretrends_test(
         replicate-weight designs raise ``NotImplementedError``;
         ``weight_type`` must be ``"pweight"``. Forwarded to
         :func:`stute_joint_pretest` as a per-unit
-        ``ResolvedSurveyDesign``; when that filtered design is a census
-        with positive ``df_survey``, the p-value is not calibrated (see
+        ``ResolvedSurveyDesign``; a design whose multipliers are all zero,
+        such as a census, gives a NaN p-value with a ``UserWarning`` (see
         :func:`stute_joint_pretest`).
     trends_lin : bool, default False, keyword-only
         When ``True``, applies paper Eq 17 / Eq 18 linear-trend
@@ -4280,10 +4248,11 @@ def did_had_pretest_workflow(
         ``NotImplementedError``. The Stute-family tests run on the design
         resolved after any staggered filter (see
         :meth:`HeterogeneousAdoptionDiD.fit`, ``survey_design``). When
-        that design has positive ``df_survey`` and is a census (``fpc``
-        equal to the sampled PSU count in every stratum), their p-values
-        are not calibrated (see :func:`stute_test`), so their rejections
-        and ``all_pass`` are unreliable.
+        that design leaves no bootstrap variation (a census, see
+        :func:`stute_test`), their p-values are NaN with a
+        ``UserWarning``: a multi-period verdict is then inconclusive, and
+        a two-period verdict rests on the Yatchew test, which uses the
+        weights but not the strata, PSUs or FPC.
     trends_lin : bool, default False, keyword-only
         Forwards into :func:`joint_pretrends_test` and
         :func:`joint_homogeneity_test` on the event-study dispatch

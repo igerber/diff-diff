@@ -5924,3 +5924,131 @@ class TestStuteBootstrapHoistedInvariants:
 
         assert r_batched.p_value == r_literal.p_value
         assert r_batched.cvm_stat_joint == r_literal.cvm_stat_joint
+
+
+def _survey_panel(n_periods, stratum_sizes, fpc=None, seed=0):
+    """Common-adoption panel with single-unit PSUs. ``fpc`` maps stratum ->
+    population count (default: a census of every stratum)."""
+    rng = np.random.default_rng(seed)
+    first = n_periods - 1 if n_periods > 2 else 1
+    rows = []
+    unit = 0
+    for h, n_h in enumerate(stratum_sizes):
+        for _ in range(n_h):
+            dose = rng.uniform(0.0, 1.0)
+            for t in range(n_periods):
+                on = t >= first
+                rows.append(
+                    {
+                        "unit": unit,
+                        "time": t,
+                        "y": rng.normal() + 2.0 * dose * on,
+                        "d": dose * on,
+                        "w": 1.0,
+                        "stratum": h,
+                        "psu": unit,
+                        "fpc": float(n_h if fpc is None else fpc[h]),
+                    }
+                )
+            unit += 1
+    return pd.DataFrame(rows)
+
+
+class TestStuteZeroMultipliers:
+    """A census design (alone or with ``remove`` / ``certainty`` singletons)
+    zeroes every multiplier while ``df_survey > 0``; the Stute tests must
+    return NaN with a warning, not p = 1/(B+1)."""
+
+    MATCH = "every survey bootstrap multiplier is zero"
+    DESIGNS = [
+        ((10, 10, 10), "remove"),
+        ((10, 10, 10), "adjust"),
+        ((10, 10, 10, 1), "remove"),
+        ((10, 10, 10, 1), "certainty"),
+    ]
+
+    @staticmethod
+    def _design(lonely_psu):
+        return SurveyDesign(
+            weights="w", strata="stratum", psu="psu", fpc="fpc", lonely_psu=lonely_psu
+        )
+
+    @pytest.mark.parametrize("sizes, lonely_psu", DESIGNS)
+    def test_array_in_tests_return_nan(self, sizes, lonely_psu):
+        unit = _survey_panel(2, sizes).query("time == 1")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            resolved = self._design(lonely_psu).resolve(unit)
+        assert resolved.df_survey > 0
+        d = unit["d"].to_numpy()
+        dy = unit["y"].to_numpy()
+        with pytest.warns(UserWarning, match=f"stute_test: {self.MATCH}"):
+            r = stute_test(d, dy, survey_design=resolved, n_bootstrap=199, seed=0)
+        assert np.isnan(r.p_value) and r.reject is False
+        assert r.cvm_stat > 0.0
+
+        with pytest.warns(UserWarning, match=f"stute_joint_pretest: {self.MATCH}"):
+            joint = stute_joint_pretest(
+                residuals_by_horizon={"0": dy - dy.mean()},
+                fitted_by_horizon={"0": np.full(len(dy), dy.mean())},
+                doses=d,
+                design_matrix=np.ones((len(dy), 1)),
+                n_bootstrap=199,
+                seed=0,
+                survey_design=resolved,
+            )
+        assert np.isnan(joint.p_value) and joint.reject is False
+        assert joint.cvm_stat_joint > 0.0
+
+    @pytest.mark.parametrize("sizes, lonely_psu", DESIGNS)
+    def test_wrappers_and_event_study_workflow(self, sizes, lonely_psu):
+        df = _survey_panel(4, sizes)
+        cols = ("y", "d", "time", "unit")
+        kw = dict(survey_design=self._design(lonely_psu), n_bootstrap=199, seed=0)
+        with pytest.warns(UserWarning, match=self.MATCH):
+            pre = joint_pretrends_test(df, *cols, pre_periods=[0, 1], base_period=2, **kw)
+        with pytest.warns(UserWarning, match=self.MATCH):
+            hom = joint_homogeneity_test(df, *cols, post_periods=[3], base_period=2, **kw)
+        with pytest.warns(UserWarning, match=self.MATCH):
+            report = did_had_pretest_workflow(df, *cols, **kw)
+        for r in (pre, hom, report.pretrends_joint, report.homogeneity_joint):
+            assert np.isnan(r.p_value) and r.reject is False
+        assert report.all_pass is False
+        assert report.verdict.startswith("inconclusive - joint pre-trends NaN; joint linearity NaN")
+        assert "rejected" not in report.verdict
+        assert "inconclusive" in report.summary()
+        assert np.isnan(report.to_dict()["homogeneity_joint"]["p_value"])
+        assert report.to_dataframe()["reject"].tolist() == [False, False, False]
+
+    def test_two_period_workflow_rests_on_yatchew(self):
+        df = _survey_panel(2, (30, 30, 30))
+        with pytest.warns(UserWarning, match=self.MATCH):
+            report = did_had_pretest_workflow(
+                df,
+                "y",
+                "d",
+                "time",
+                "unit",
+                survey_design=self._design("remove"),
+                n_bootstrap=199,
+                seed=0,
+            )
+        assert np.isnan(report.stute.p_value)
+        assert np.isfinite(report.yatchew.p_value) and not report.yatchew.reject
+        assert "Stute NaN" in report.verdict and "rejected" not in report.verdict
+
+    def test_one_sampled_stratum_still_calibrates(self):
+        """Only an all-zero draw is withheld: one non-census stratum leaves a
+        usable bootstrap law."""
+        unit = _survey_panel(2, (10, 10, 10), fpc=(10, 10, 100)).query("time == 1")
+        resolved = self._design("remove").resolve(unit)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            r = stute_test(
+                unit["d"].to_numpy(),
+                unit["y"].to_numpy(),
+                survey_design=resolved,
+                n_bootstrap=199,
+                seed=0,
+            )
+        assert 0.0 < r.p_value <= 1.0
