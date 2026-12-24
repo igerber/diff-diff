@@ -5211,6 +5211,39 @@ class TestCovariateLeavesCellUnidentified:
             fits.append([res.att, res.se])
         np.testing.assert_allclose(fits[1], fits[0], rtol=1e-8)
 
+    def test_poisson_counterfactual_of_a_row_with_a_tiny_fitted_mean(self):
+        # A row with a fitted index near -690: the index was clipped at -500 before the
+        # treatment block was removed, which gave an untreated index near 190
+        d = pd.DataFrame([(u, t) for u in range(80) for t in (1, 2)], columns=["unit", "t"])
+        d["g"] = np.where(d["unit"] < 40, 2, 0)
+        d["x"] = np.where(d["unit"] % 2 == 0, 0.0, 0.001)
+        d.loc[d["unit"].isin([5, 45]), "x"] = 0.3
+        cell = (d["g"] > 0) & (d["t"] == 2)
+        d["y"] = np.where(cell, np.select([d["x"] == 0, d["x"] < 0.1], [20.0, 2.0], 0.0), 3.0)
+        res = WooldridgeDiD(method="poisson").fit(d, "y", "unit", "t", "g", xtvar=["x"])
+        np.testing.assert_allclose(res.att, d.loc[cell, "y"].mean() - 3.0, rtol=1e-6)
+        assert 0 < res.se < 10
+
+    def test_poisson_predicts_only_for_rows_with_weight(self):
+        # The covariate is near 0 before and near 1 after the treatment, so the untreated
+        # prediction overflows at the median that stands in for a row without weight
+        rng = np.random.default_rng(0)
+        d = pd.DataFrame([(u, t) for u in range(200) for t in (1, 2)], columns=["unit", "t"])
+        d["g"] = np.where(d["unit"] < 100, 2, 0)
+        late = d["t"] == 2
+        near = 0.002 * rng.uniform(-1, 1, size=400)
+        d["x"] = near + late
+        cell = (d["g"] > 0) & late
+        untreated = np.exp(1 - 900 * near * late)
+        d["y"] = np.where(cell, 3.0, untreated)
+        d["w"] = 1.0
+        d.loc[(d["unit"] == 5) & late, "w"] = 0.0
+        res = WooldridgeDiD(method="poisson").fit(
+            d, "y", "unit", "t", "g", xtvar=["x"], survey_design=SurveyDesign(weights="w")
+        )
+        np.testing.assert_allclose(res.att, 3 - untreated[cell & (d["w"] > 0)].mean(), rtol=1e-6)
+        assert np.isfinite(res.se)
+
     def test_unequal_spread_within_cells_does_not_stop_the_poisson_solver(self):
         # A slope of 460 per unit in period 1: 200 capped steps gave 1.81 for a true 2 (#1068)
         rows = [

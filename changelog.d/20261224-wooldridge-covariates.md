@@ -7,6 +7,7 @@
   - `exovar` and `xgvar` in OLS fits on unbalanced panels: the covariates were centred at the mean of the cohort over all periods. A cell effect is now the average over the observations of that cell.
   - Fits with a covariate whose level is more than about 1e10 times its variation: the terms that adjust for it were dropped as absorbed by the fixed effects, with a warning by default. They are now kept.
   - Poisson fits with a covariate in small units or with a large level: the solver stopped early, with a warning (an ATT of 0.87 for a true 2 at `x * 0.001`). Logit fits lost covariate terms at a level of about 1e7. Neither the units nor the level now change the fit: the solver halves a step until the likelihood does not fall, instead of limiting the change of a coefficient. (#1068)
+  - Poisson fits where a treated observation has a fitted mean below about 1e-217: the untreated prediction was built from a capped index, so the ATT could be enormous (-2.7e80 for a true 7.95), without a warning.
   - OLS fits with `vcov_type="classical"`, `"hc2"` or `"hc2_bm"` on small panels no longer raise "Fewer observations than parameters" when enough covariate terms are redundant, given the unit and time effects and the other covariate terms: those are left out, with a warning by default.
   - Unweighted OLS fits on balanced panels with a time-constant `exovar` or `xgvar` covariate, and all fits without covariates, are unchanged.
   - `exovar`, `xtvar` and `xgvar` now give a covariate the same terms, and one named under two of them enters once.

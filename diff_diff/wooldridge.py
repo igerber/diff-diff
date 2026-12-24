@@ -3504,7 +3504,12 @@ class WooldridgeDiD(BaseEstimator):
             delta = beta_int[idx]
             if np.isnan(delta):
                 continue
-            eta_base = np.clip(X_full[cell_mask] @ beta, -500, 500)
+            # Predict only for rows that carry weight, and from the index itself: one
+            # that is clipped would shift the counterfactual index by the same amount.
+            cell_size = int(cell_mask.sum())
+            if survey_weights is not None:
+                cell_mask = cell_mask & (survey_weights > 0)
+            eta_base = X_full[cell_mask] @ beta
             # Counterfactual: zero the FULL treatment block (W2023 Eq. 3.15)
             delta_total = np.full(cell_mask.sum(), float(delta))
             for j in range(n_cov_interact):
@@ -3542,7 +3547,7 @@ class WooldridgeDiD(BaseEstimator):
                 "p_value": p_value,
                 "conf_int": conf_int,
             }
-            gt_weights[(g, t)] = int(cell_mask.sum())
+            gt_weights[(g, t)] = cell_size
             gt_grads[(g, t)] = grad[kept_beta] if np.any(nan_mask) else grad
 
         gt_keys_ordered = [k for k in gt_keys if k in gt_effects]
