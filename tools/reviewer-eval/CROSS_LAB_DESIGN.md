@@ -90,6 +90,10 @@ inference. That is where a second reviewer would run (section 12), so 6 of 6 pil
 of 24 scored bugs count toward that question. The same goes for the clean change of each lab in the
 pilot and at least 3 of its 4 in the full campaign, so false blockers are measured there too.
 
+At least 2 of the 8 bugs of each lab in the full campaign are P0, and at least one of those changes an
+estimator or inference. With fewer than 6 P0 bugs in the scored set, the campaign cannot replace the
+control.
+
 Pilot cases are never scored in the full campaign, because they help choose the finalists. Only the 9
 pilot cases are written before the decision to go on.
 
@@ -132,7 +136,8 @@ cases, and adds newly written ones to refill it.
 - **Panel:** one grader per lab, and all three grade every review. Giving each arm a different panel
   would let a strict or lenient grader decide the winner. As a check against graders favoring their own
   lab, every comparison is also computed three more times, each time without one lab's grader for all
-  arms. If that changes the outcome, the maintainer decides.
+  arms. If that changes a passed test, the maintainer decides. It can never turn a failed test into a
+  pass.
 - A session that wrote or checked a case does not grade it.
 - **Catches:** caught, partial or missed, as in `GRADING_RUBRIC.md`, plus the severity the review gave.
   A catch counts only at or above the key's lowest acceptable severity. The current rubric and verdict
@@ -141,13 +146,14 @@ cases, and adds newly written ones to refill it.
   Calling a known defect P0 or P1 when the key says it does not warrant blocking is a false blocker,
   even though the defect counts as caught.
 - **Unlisted findings:** a P0 or P1 finding that is not in the key is verified by running code before it
-  counts as false. Real ones are reported separately, and a clean case with a real defect is
-  withdrawn for every arm.
+  counts as false. Real ones are reported separately. No case is
+  withdrawn after the reviews have started: a clean case that turns out to have a real defect leaves the
+  clean-case summary, but every other finding on it still counts as usual.
 - **Disagreements** within the panel go to the maintainer, who sees the review without the model's name.
 - **Blinding:** model, lab and tool names are masked. Style can still give a model away, so each grader
   also guesses the lab. The verdict reports how often the guesses were right.
 - **Grader check:** before the campaign, each grader grades prepared good and bad reviews with known
-  answers, including a P0 bug reported as P3, a P2 bug reported as P0, and a false P0 next to a valid catch. A grader that gets a
+  answers, including a P0 bug reported as P3, a P2 bug reported as P0, a false P0 next to a valid catch, and a real unlisted defect next to two false P1s. A grader that gets a
   clear example wrong is not used.
 
 ## 6. What is measured
@@ -201,17 +207,19 @@ control. Each can trigger only its own action, and each uses a 2.5% threshold. T
 finding a better catch rate in either test is therefore at most 5%, if both tests are valid. That
 covers catch rates only. The other conditions of the decision rule (false blockers, missed P0 bugs,
 home advantage, cost) are observed results on few cases, without an error guarantee, and the verdict
-says so. It also gives the number of P0 bugs in the scored set.
+says so.
 
 The chance that the replacement test detects a real improvement in catch rate, from a simulation with
-assumed variation between bugs and models (one-sided, two repeats). `cross_lab_power.py` holds the
+assumed variation between bugs and models (one-sided paired t-test with one value per bug, two
+repeats). `cross_lab_power.py` holds the
 assumptions, the test and the seed, and prints these figures:
 
 | Real improvement | 24 bugs, 2.5% threshold (full campaign) | 6 bugs, 5% threshold (pilot size) |
 |---|---|---|
-| 10 points | 21% | 15% |
-| 20 points | 63% | 31% |
-| 30 points | 95% | 53% |
+| none (false alarm) | 2.5% | 5% |
+| 10 points | 19% | 11% |
+| 20 points | 60% | 23% |
+| 30 points | 93% | 42% |
 
 So the full campaign finds large differences and will often miss small ones. Candidates are compared
 with the control case by case, and the two repeats count as two measurements of one case, not as two
@@ -265,7 +273,8 @@ No past run recorded token use, so these are planning figures. They assume 1.2M 
 Authors, checkers and graders see private cases before any candidate does, so this applies to every
 provider and every role. Before the first private case is written, a table records for each of them the
 account type, whether the data may be used to improve models, how long it is kept, and what may be sent.
-A role with an unsettled entry works only on public cases.
+A role handles private cases only if its account is confirmed not to use the data to improve models.
+Otherwise it works only on public ones.
 
 - **OpenAI and Anthropic:** on subscriptions, use of data for model improvement is an account setting. A
   clean local home folder does not change it, so the maintainer checks it in each account.

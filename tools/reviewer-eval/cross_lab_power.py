@@ -3,13 +3,14 @@
 Each bug has a difficulty shared by both reviewers and a separate deviation per reviewer, all normal
 on the logit scale. The candidate's logits are shifted so that its mean catch rate is higher by the
 stated improvement. Each reviewer reviews each bug ``REPEATS`` times. The test is one-sided on the
-mean of the per-bug differences in catch rate, against its standard error. The spreads are
+mean of the per-bug differences in catch rate: a paired t-test with one value per bug. The spreads are
 assumptions, to be replaced by the values seen in the pilot.
 """
 
 from __future__ import annotations
 
 import numpy as np
+from scipy import stats
 
 SEED = 1
 RUNS = 20_000
@@ -17,10 +18,10 @@ REPEATS = 2
 MEAN_LOGIT = 0.2  # mean catch rate of the control: about 54%
 BUG_SPREAD = 1.5  # shared difficulty of a bug
 REVIEWER_SPREAD = 0.7  # deviation of one reviewer on one bug
-# (bugs, critical value, label)
+# (bugs, threshold, label)
 SETTINGS = (
-    (24, 1.960, "full campaign, 2.5% threshold"),
-    (6, 1.645, "pilot size, 5% threshold"),
+    (24, 0.025, "full campaign, 2.5% threshold"),
+    (6, 0.05, "pilot size, 5% threshold"),
 )
 
 
@@ -41,7 +42,8 @@ def shift_for(gain, rng):
     return low
 
 
-def detection(bugs, critical, gain, rng):
+def detection(bugs, threshold, gain, rng):
+    critical = stats.t.ppf(1 - threshold, bugs - 1)
     shape = (RUNS, bugs)
     difficulty = rng.normal(MEAN_LOGIT, BUG_SPREAD, shape)
     shift = shift_for(gain, rng)
@@ -59,4 +61,4 @@ if __name__ == "__main__":
     for count, threshold, label in SETTINGS:
         for improvement in (0.0, 0.1, 0.2, 0.3):
             share = detection(count, threshold, improvement, generator)
-            print(f"{label}: improvement {improvement:.0%} detected {share:.0%}")
+            print(f"{label}: improvement {improvement:.0%} detected {share:.1%}")
