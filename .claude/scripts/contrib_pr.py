@@ -15,7 +15,9 @@ Run it from the maintainer's own checkout, by absolute path, also when the curre
 contributor's worktree.
 
 State: ``<git common dir>/contrib-pr/``, shared by all worktrees: the saved diffs, and
-``pr-<N>.json`` with ``{"read": [<commits read, oldest first>]}``.
+``pr-<N>.json`` with ``{"read": [...], "seen": [...]}``, oldest first. *Seen* are the PR heads that
+triage fetched, read or not: ``contributor_prs`` tells by them whose code a commit holds, for the
+local review (``openai_review.py``) and the sandbox (``fork_sandbox.py``).
 """
 
 from __future__ import annotations
@@ -26,10 +28,11 @@ import json
 import os
 import re
 import shlex
+import subprocess
 import sys
 import unicodedata
 import urllib.parse
-from typing import Any, Dict, List, NamedTuple, Optional, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -52,19 +55,24 @@ from pr_review_watch import (  # noqa: E402
 
 FETCH_TIMEOUT_S = 300
 MAX_ISSUES = 10
+MAIN_REF = "refs/remotes/origin/main"
+
+_FULL_SHA = re.compile(r"[0-9a-f]{40}")
 
 _FORK_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+")
 _BRANCH_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._/-]*")
-# Files that an agent or CI obeys. In any folder: agents also read them from subfolders.
+# Files that an agent, CI or git obeys. In any folder: agents also read them from subfolders. Git
+# attributes choose which of this machine's filters run on a checkout, Git LFS for example; a hook of
+# pre-commit, if installed, runs what its file names.
 _AGENT_FILE = re.compile(
-    r"(^|/)(\.claude|\.codex|\.github)(/|$)|(^|/)(\.mcp\.json|CLAUDE(\.local)?\.md|AGENTS(\.override)?\.md)$",
+    r"(^|/)(\.claude|\.codex|\.agents|\.github)(/|$)|(^|/)(\.mcp\.json|CLAUDE(\.local)?\.md|AGENTS(\.override)?\.md|\.gitattributes|\.pre-commit-config\.yaml)$",
     re.IGNORECASE,
 )
 # Files that run, or change what runs, on install, build or test. A Python file at the top can also
 # take the place of a module of the same name for anything that runs there.
 _READ_CLOSELY = re.compile(
     r"(^|/)(pyproject\.toml|setup\.(py|cfg)|Cargo\.(toml|lock)|build\.rs|conftest\.py|pytest\.ini"
-    r"|tox\.ini|Makefile|\.gitattributes|\.gitmodules)$|(^|/)\.cargo/|\.pth$|^[^/]+\.py$",
+    r"|tox\.ini|Makefile|\.gitmodules)$|(^|/)\.cargo/|\.pth$|^[^/]+\.py$",
     re.IGNORECASE,
 )
 
@@ -94,21 +102,136 @@ def state_dir(run: Runner) -> str:
     return os.path.join(common, "contrib-pr")
 
 
-def load_read(folder: str, number: int) -> List[str]:
+def _load(folder: str, number: int) -> Dict[str, List[str]]:
     try:
         with open(os.path.join(folder, f"pr-{number}.json"), encoding="utf-8") as handle:
-            return list(json.load(handle)["read"])
+            data = json.load(handle)
+        found = {"read": list(data["read"]), "seen": list(data.get("seen", []))}
+        if not all(_FULL_SHA.fullmatch(sha) for shas in found.values() for sha in shas):
+            raise ValueError("not a commit id")
+        return found
     except FileNotFoundError:
-        return []
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        raise CommandError(f"the record of read commits is unreadable: {exc}") from None
+        return {"read": [], "seen": []}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise CommandError(f"the record of PR #{number} is unreadable: {exc}") from None
 
 
-def save_read(folder: str, number: int, read: List[str]) -> None:
+def load_read(folder: str, number: int) -> List[str]:
+    return _load(folder, number)["read"]
+
+
+def _add(folder: str, number: int, name: str, sha: str, last: bool = False) -> None:
+    """Add ``sha`` to a list of the record; with ``last``, also when it is there but not at the end.
+
+    Locked from reading to writing: another session can work on the same PR.
+    """
+    import fcntl  # not on Windows, where others import this file
+
+    os.makedirs(folder, exist_ok=True)
     path = os.path.join(folder, f"pr-{number}.json")
-    with open(f"{path}.tmp", "w", encoding="utf-8") as handle:
-        json.dump({"read": read}, handle)
-    os.replace(f"{path}.tmp", path)
+    with open(os.path.join(folder, "lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)  # closing the file releases it
+        record = _load(folder, number)
+        if sha in (record[name][-1:] if last else record[name]):
+            return
+        record[name].append(sha)
+        with open(f"{path}.tmp", "w", encoding="utf-8") as handle:
+            json.dump(record, handle)
+        os.replace(f"{path}.tmp", path)
+
+
+def save_read(folder: str, number: int, sha: str) -> None:
+    _add(folder, number, "read", sha, last=True)
+
+
+def save_seen(folder: str, number: int, sha: str) -> None:
+    _add(folder, number, "seen", sha)
+
+
+def _commits(run: Runner, include: List[str], exclude: List[str]) -> Set[str]:
+    argv = ["git", "rev-list", *include, "--not", *exclude, "--"]
+    return set(_out(run, argv, FETCH_TIMEOUT_S).split())
+
+
+def _owners(run: Runner, commits: Set[str], main_ref: str) -> Dict[int, Set[str]]:
+    """Which of ``commits`` came with which contributor's PR, by the heads on record."""
+    folder = state_dir(run)
+    found = {}
+    names = os.listdir(folder) if commits and os.path.isdir(folder) else []
+    numbers = [int(m.group(1)) for m in (re.fullmatch(r"pr-(\d+)\.json", n) for n in names) if m]
+    for number in sorted(numbers):
+        heads = {sha for shas in _load(folder, number).values() for sha in shas}
+        # A head that is not in the object store cannot be in any commit's history.
+        known = [
+            sha
+            for sha in sorted(heads)
+            if run(["git", "cat-file", "-e", f"{sha}^{{commit}}"], FETCH_TIMEOUT_S).returncode == 0
+        ]
+        shared = commits & _commits(run, known, [main_ref]) if known else set()
+        if shared:
+            found[number] = shared
+    return found
+
+
+def contributor_prs(run: Runner, commit: str, main_ref: str = MAIN_REF) -> List[int]:
+    """The PRs whose commits ``commit`` holds and ``main`` does not. Read or not makes no difference.
+
+    By commits, not by the branch's settings: a push with ``-u`` or a rename changes those.
+    """
+    if not os.path.isdir(state_dir(run)):
+        return []
+    return sorted(_owners(run, _commits(run, [commit], [main_ref]), main_ref))
+
+
+def _strangers(run: Runner, include: str, exclude: List[str]) -> List[str]:
+    """Commits that were not made with this repository's ``user.email``.
+
+    For a contributor's commits that were fetched without triage, so nothing is on record about them. A
+    committer's address can be faked: the record is what holds against that.
+    """
+    ours = run(["git", "config", "--get", "user.email"], FETCH_TIMEOUT_S).stdout.strip().lower()
+    argv = ["git", "log", "--format=%H %ce", include, "--not", *exclude, "--"]
+    found = (line.partition(" ") for line in _out(run, argv, FETCH_TIMEOUT_S).splitlines())
+    return [sha for sha, _, email in found if not ours or email.strip().lower() != ours]
+
+
+def foreign(run: Runner, commit: str, main_ref: str = MAIN_REF) -> str:
+    """Whose code ``commit`` holds that is neither on ``main`` nor ours; empty when there is none."""
+    numbers = contributor_prs(run, commit, main_ref)
+    if numbers:
+        return "PR " + ", ".join(f"#{number}" for number in numbers)
+    others = _strangers(run, commit, [main_ref])
+    return f"{others[0]} is not committed by you" if others else ""
+
+
+def merge_base(run: Runner, main_ref: str, commit: str) -> str:
+    """The commit that a PR's diff starts from.
+
+    With more than one, a diff from either can hide that the branch undoes something on ``main``.
+    """
+    found = _out(run, ["git", "merge-base", "--all", main_ref, commit]).split()
+    if len(found) != 1:
+        raise Refused("it has more than one starting point on main: ask for a rebase onto main")
+    return found[0]
+
+
+def require_read(
+    run: Runner, number: int, pr: Dict[str, Any], commit: str, main_ref: str, name: str = "HEAD"
+) -> str:
+    """The PR's head, when ``commit`` holds that, all of it was read, and nothing else is foreign."""
+    read = load_read(state_dir(run), number)
+    head = pr["head"]["sha"]
+    if not read or read[-1] != head:
+        raise Refused(f"the PR's head {head} was not read: run triage")
+    if not is_ancestor(run, head, commit):
+        raise Refused(f"{name} does not contain the PR's head")
+    # After a force-push, a branch that still holds the old commits would bring them back.
+    for owner, shas in _owners(run, _commits(run, [commit], [head, main_ref]), main_ref).items():
+        what = "which the contributor removed" if owner == number else f"which is from PR #{owner}"
+        raise Refused(f"{name} contains {min(shas)}, {what}: start a new branch")
+    for sha in _strangers(run, commit, [head, main_ref]):
+        raise Refused(f"{name} contains {sha}, which was not read and is not committed by you")
+    return head
 
 
 def diff_path(folder: str, number: int, sha: str, since: str = "") -> str:
@@ -119,6 +242,73 @@ def diff_path(folder: str, number: int, sha: str, since: str = "") -> str:
 # ---------------------------------------------------------------------------
 # GitHub and git
 # ---------------------------------------------------------------------------
+
+
+def refuse_helpers(run: Runner) -> None:
+    """Stop when git is set up to start other programs, which some of the steps would let it do.
+
+    ``quiet_git`` covers this script, the sandbox and the pushes. The local review, ``premerge_scan.py`` and
+    ``pr_review_watch.py`` use ordinary git in the contributor's worktree. They need the same first.
+    """
+    kinds = r"^(filter|hook)\.|^diff\.external$|^diff\..*\.(command|textconv)$|^merge\..*\.driver$"
+    listed = run(["git", "config", "--name-only", "-z", "--get-regexp", kinds], FETCH_TIMEOUT_S)
+    if listed.returncode not in (0, 1):  # 1: there is none
+        raise CommandError("git's settings could not be listed")
+    found = {_plain(key) for key in listed.stdout.split("\0") if key}
+    found |= {"GIT_EXTERNAL_DIFF"} & set(os.environ)
+    # A yes or no is git's own file watcher; anything else is a program that `git status` starts.
+    watcher = run(["git", "config", "--get", "core.fsmonitor"], FETCH_TIMEOUT_S)
+    if watcher.returncode not in (0, 1):
+        raise CommandError("git's settings could not be listed")
+    if watcher.stdout.strip().lower() not in (
+        "",
+        "true",
+        "false",
+        "yes",
+        "no",
+        "on",
+        "off",
+        "1",
+        "0",
+    ):
+        found.add("core.fsmonitor")
+    if found:
+        raise Refused(
+            f"git here starts other programs by itself: {', '.join(sorted(found))}. The local review, the "
+            "pattern scan and the mirror watcher would let them work on a contributor's files. Before "
+            "anything else, make those three use contrib_pr.quiet_git, then drop this check"
+        )
+
+
+def quiet_git(run: Runner, target: Sequence[str] = ()) -> List[str]:
+    """``git`` with options that keep it from starting other programs of this machine on their files.
+
+    Hooks could run the contributor's code; filters, such as Git LFS, could fetch what it names.
+    ``target`` is a ``-C FOLDER`` of the command: that worktree can have settings of its own.
+    """
+    common = _out(
+        run, ["git", *target, "rev-parse", "--path-format=absolute", "--git-common-dir"]
+    ).strip()
+    attributes = os.path.join(common, "info", "attributes")
+    if os.path.lexists(attributes):  # no option turns this file off
+        raise Refused(f"{attributes} changes how git treats files: move it away first")
+    argv = ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.attributesFile=/dev/null"]
+    argv += ["-c", "core.fsmonitor=false"]
+    # Both can also be defined in git's configuration, where only their own names turn them off.
+    names = ["git", *target, "config", "--name-only", "-z", "--get-regexp", r"^(filter|hook)\."]
+    listed = run(names, FETCH_TIMEOUT_S)
+    if listed.returncode not in (0, 1):  # 1: there is none
+        raise CommandError("git's filters and hooks could not be listed")
+    off = {
+        "filter": ("smudge=", "clean=", "process=", "required=false"),
+        "hook": ("enabled=false",),
+    }
+    for name in sorted({key.rpartition(".")[0] for key in listed.stdout.split("\0") if "." in key}):
+        if "=" in name:
+            raise Refused(f"git's {_plain(name)} cannot be turned off: its name has a `=`")
+        for setting in off[name.split(".", 1)[0]] if "." in name else ():
+            argv += ["-c", f"{name}.{setting}"]
+    return argv
 
 
 def fetch_pr(run: Runner, number: int) -> Dict[str, Any]:
@@ -204,7 +394,7 @@ def flags(pr: Dict[str, Any], files: List[Change], binary: List[str], diff: str,
     for change in files:
         name = _plain(change.path)
         if _AGENT_FILE.search(change.path):
-            stop.append(f"changes what agents or CI obey: {name}")
+            stop.append(f"changes what agents, CI or git obey: {name}")
         elif _READ_CLOSELY.search(change.path):
             closely.append(f"runs on install, build or test: {name}")
         if change.mode == "120000":
@@ -333,11 +523,11 @@ def triage(run: Runner, number: int) -> str:
         raise Refused("this PR comes from this repository, not from a fork")
     origin_address(run, repo)
     sha = pr["head"]["sha"]
+    folder = state_dir(run)
+    save_seen(folder, number, sha)  # before the fetch: from then on the commit can be used here
     fetch_head(run, number, sha, main)
 
-    folder = state_dir(run)
-    os.makedirs(folder, exist_ok=True)
-    base = _out(run, ["git", "merge-base", f"refs/remotes/origin/{main}", sha]).strip()
+    base = merge_base(run, f"refs/remotes/origin/{main}", sha)
     path = diff_path(folder, number, sha)
     diff = save_diff(run, path, base, sha)
     files, binary = changes(run, base, sha)
@@ -415,16 +605,14 @@ def mark_read(run: Runner, number: int, sha: str, unseen_inspected: bool = False
     except FileNotFoundError:
         raise Refused("triage has not saved a diff of this commit: it was not read") from None
     main = fetch_repo(run)["default_branch"]
-    base = _out(run, ["git", "merge-base", f"refs/remotes/origin/{main}", sha]).strip()
+    base = merge_base(run, f"refs/remotes/origin/{main}", sha)
     files, binary = changes(run, base, sha)
     if any(_AGENT_FILE.search(change.path) for change in files):
-        raise Refused("it changes what agents or CI obey, so it must not be checked out here")
+        raise Refused("it changes what agents, CI or git obey, so it must not be checked out here")
     unseen = not_shown(files, binary, diff)
     if unseen and not unseen_inspected:
         raise Refused(f"not shown in the diff: {'; '.join(unseen)}")
-    read = load_read(folder, number)
-    if read[-1:] != [sha]:
-        save_read(folder, number, [*read, sha])
+    save_read(folder, number, sha)
     return f"marked as read: {sha}"
 
 
@@ -455,26 +643,18 @@ def outgoing(run: Runner, number: int) -> str:
     if not _FORK_NAME.fullmatch(name) or not _BRANCH_NAME.fullmatch(branch) or ".." in branch:
         raise Refused("unusual repository or branch name: the maintainer must push by hand")
 
-    read = load_read(state_dir(run), number)
-    if not read or read[-1] != pr["head"]["sha"]:
-        raise Refused(f"the PR's head {pr['head']['sha']} was not read: run triage")
-    if _out(run, ["git", "status", "--porcelain"]).strip():
-        raise Refused("the working tree has uncommitted or untracked files")
     head = _out(run, ["git", "rev-parse", "HEAD"]).strip()
-    if head == read[-1]:
+    published = f"refs/remotes/origin/{repo['default_branch']}"
+    theirs = require_read(run, number, pr, head, published)
+    if _out(run, [*quiet_git(run), "status", "--porcelain"]).strip():
+        raise Refused("the working tree has uncommitted or untracked files")
+    if head == theirs:
         raise Refused("there is nothing to push")
-    if not is_ancestor(run, read[-1], head):
-        raise Refused("HEAD does not contain the PR's head")
-    # After a force-push, a branch that still holds the old commits would bring them back.
-    for old in read[:-1]:
-        if not is_ancestor(run, old, read[-1]) and is_ancestor(run, old, head):
-            raise Refused(f"HEAD contains {old}, which the contributor removed: start a new branch")
     if last_reviewed_commit(run) != head:
         raise Refused("local review has not seen this commit")
 
-    published = f"refs/remotes/origin/{repo['default_branch']}"
-    ours = [head, "--not", read[-1], published]
-    hits = scan_for_secrets(run, head, [read[-1], published])
+    ours = [head, "--not", theirs, published]
+    hits = scan_for_secrets(run, head, [theirs, published])
     # A subject that may hold a credential must not get into the output.
     form = "%h (subject not shown)" if "(a commit message)" in hits else "%h %an: %s"
     log = _out(run, ["git", "log", f"--format={form}", *ours, "--"])
@@ -485,8 +665,13 @@ def outgoing(run: Runner, number: int) -> str:
     # HEAD contains the leased commit, so the lease rewrites nothing. It makes git refuse when the
     # branch moved, was rewound or was deleted since it was read.
     # This branch only, whatever `push.followTags` and `push.recurseSubmodules` say.
-    argv = ["git", "push", "--no-follow-tags", "--recurse-submodules=no"]
-    argv += [f"--force-with-lease={ref}:{read[-1]}"]
+    argv = [
+        *quiet_git(run),
+        "push",
+        "--no-follow-tags",
+        "--recurse-submodules=no",
+    ]
+    argv += [f"--force-with-lease={ref}:{theirs}"]
     address = origin_address(run, repo, name)
     refuse_rewritten(run, address)
     argv += [address, f"{head}:{ref}"]
@@ -494,7 +679,18 @@ def outgoing(run: Runner, number: int) -> str:
 
 
 def main(argv: Optional[List[str]] = None, run: Runner = run_command) -> int:
-    parser = argparse.ArgumentParser(description="Facts about a contributor's pull request.")
+    words = sys.argv[1:] if argv is None else argv
+    if words[:1] == ["git"]:
+        try:
+            target = words[1:3] if words[1:2] == ["-C"] else []
+            return subprocess.run([*quiet_git(run, target), *words[1:]]).returncode
+        except (Refused, CommandError) as exc:
+            print(f"git: {exc}", file=sys.stderr)
+            return 1
+    parser = argparse.ArgumentParser(
+        description="Facts about a contributor's pull request.",
+        epilog="`git ARGUMENTS` runs git without this machine's hooks and filters.",
+    )
     commands = parser.add_subparsers(dest="command", required=True)
     for name, text in (
         ("triage", "save the PR's diff and print the facts about it"),
@@ -510,8 +706,9 @@ def main(argv: Optional[List[str]] = None, run: Runner = run_command) -> int:
                 action="store_true",
                 help="what the diff does not show was inspected on its own",
             )
-    args = parser.parse_args(argv)
+    args = parser.parse_args(words)
     try:
+        refuse_helpers(run)
         if args.command == "triage":
             print(triage(run, args.pr))
         elif args.command == "mark-read":

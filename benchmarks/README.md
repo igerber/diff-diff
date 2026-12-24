@@ -35,6 +35,9 @@ brew install r
 Rscript R/requirements.R
 ```
 
+The script pins the versions that the reference values depend on, `synthdid` and `twfeweights` by commit.
+Set `CRAN_REPO` to install from another CRAN address, for example a dated snapshot.
+
 Required R packages:
 - `did` - Callaway & Sant'Anna (2021)
 - `synthdid` - Synthetic DiD (Arkhangelsky et al. 2021)

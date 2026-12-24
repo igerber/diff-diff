@@ -7,6 +7,7 @@ copy of ``tests/`` alone).
 
 import importlib.util
 import json
+import os
 import pathlib
 import shlex
 import subprocess
@@ -27,6 +28,14 @@ BRANCH = "fix/thing"
 CREATED = "2026-12-20T00:00:00Z"
 
 
+@pytest.fixture(autouse=True)
+def no_settings_of_this_machine(monkeypatch):
+    """CI's runners have Git LFS, which the scripts refuse."""
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.delenv("GIT_EXTERNAL_DIFF", raising=False)
+
+
 @pytest.fixture(scope="module")
 def mod():
     spec = importlib.util.spec_from_file_location("contrib_pr", _SCRIPT)
@@ -38,7 +47,7 @@ def mod():
 class World:
     """The project, a fork with an open PR, and the maintainer's clone on ``main``."""
 
-    def __init__(self, mod, root):
+    def __init__(self, mod, root, files=None):
         self.mod = mod
         self.base, self.fork = root / "base.git", root / "fork.git"
         self.theirs, self.ours = root / "theirs", root / "ours"
@@ -48,8 +57,13 @@ class World:
         self.argvs = []
         self.sh("init", "-q", "--bare", "-b", "main", str(self.base), cwd=root)
         self.sh("clone", "-q", str(self.base), str(self.ours), cwd=root)
+        self.sh("config", "user.email", "t@example.test", cwd=self.ours)
         self.sh("checkout", "-q", "-b", "main", cwd=self.ours)
-        self.commit(self.ours, {"src/a.py": "one\n", ".gitignore": ".claude/reviews/\n"}, "start")
+        self.commit(
+            self.ours,
+            {"src/a.py": "one\n", ".gitignore": ".claude/reviews/\n", **(files or {})},
+            "start",
+        )
         self.sh("push", "-q", "origin", "main", cwd=self.ours)
         self.sh("clone", "-q", "--bare", str(self.base), str(self.fork), cwd=root)
         self.sh("clone", "-q", str(self.fork), str(self.theirs), cwd=root)
@@ -57,11 +71,12 @@ class World:
         self.first = self.contribute({"src/a.py": "two\n"}, "their fix")
 
     def sh(self, *args, cwd):
+        who = "helper" if cwd == self.theirs else "t"
         ident = [
             "-c",
             "user.name=t",
             "-c",
-            "user.email=t@example.test",
+            f"user.email={who}@example.test",
             "-c",
             "commit.gpgsign=false",
         ]
@@ -151,7 +166,7 @@ class World:
         self.argvs.append(argv)
         if argv[0] == "gh":
             return self._gh(argv)
-        assert "push" not in argv[1:2], "the script must not push"
+        assert "push" not in argv, "the script must not push"
         if argv[:3] == ["git", "remote", "get-url"]:
             return self.mod_result(0, BASE_URL + "\n", "")
         if argv[1] == "ls-remote" and self.moved:
@@ -191,7 +206,7 @@ class World:
     def push(self, text):
         """Run the printed command, with the local fork in place of its address."""
         argv = shlex.split(text.splitlines()[-1])
-        assert argv[:2] == ["git", "push"] and argv[-2] == FORK_URL
+        assert argv[:3] == ["git", "-c", "core.hooksPath=/dev/null"] and argv[-2] == FORK_URL
         argv[-2] = str(self.fork)
         return subprocess.run(argv, cwd=self.ours, capture_output=True, text=True).returncode
 
@@ -333,6 +348,10 @@ def test_a_broken_record_is_an_error_not_an_empty_one(world):
         "diff_diff/CLAUDE.md",
         "docs/.claude/commands/x.md",
         "docs/agents.md",
+        ".gitattributes",
+        "docs/.gitattributes",
+        ".agents/skills/x/SKILL.md",
+        ".pre-commit-config.yaml",
     ],
 )
 def test_agent_files_stop_at_any_depth(world, path):
@@ -688,6 +707,281 @@ def test_commits_the_contributor_removed_do_not_come_back(world):
     head = world.sh("rev-parse", "HEAD", cwd=world.ours)
     world.review(head)
     assert world.push(world.outgoing()) == 0 and world.fork_head() == head
+
+
+def test_a_commit_between_two_pushes_that_was_removed_does_not_come_back(world):
+    """The branch holds a commit of the old history, but not the old head itself."""
+    between = world.first
+    world.contribute({"src/c.py": "more\n"})
+    world.read()
+    world.rewrite({"src/d.py": "other\n"})
+    world.read()
+    world.worktree()
+    world.sh("merge", "-q", "--no-edit", between, cwd=world.ours)
+    world.review(world.sh("rev-parse", "HEAD", cwd=world.ours))
+    _refused(world, "which the contributor removed")
+
+
+def _whose(world, commit="HEAD"):
+    return world.mod.contributor_prs(world.run, commit)
+
+
+def test_a_fetched_commit_counts_as_the_contributors_before_it_is_read(world):
+    assert _whose(world) == []
+    world.triage()
+    assert _whose(world) == [] and _whose(world, world.first) == [7]
+    world.worktree()
+    assert _whose(world) == [7]
+
+
+def test_neither_a_push_nor_a_rename_hides_whose_commits_they_are(world):
+    world.read()
+    world.worktree()
+    world.sh("push", "-q", "-u", "origin", "contrib-7", cwd=world.ours)
+    world.sh("branch", "-m", "innocent", cwd=world.ours)
+    assert _whose(world) == [7]
+
+
+def test_a_rewritten_head_still_belongs_to_the_contributor(world):
+    world.read()
+    new = world.rewrite({"src/c.py": "other\n"})
+    world.triage()
+    assert _whose(world, new) == [7] and _whose(world, world.first) == [7]
+
+
+def test_merged_commits_are_ours(world):
+    world.read()
+    world.sh("push", "-q", "origin", f"{world.first}:refs/heads/main", cwd=world.ours)
+    world.triage()
+    assert _whose(world, world.first) == []
+
+
+def test_commits_fetched_without_triage_are_foreign_too(world):
+    world.sh("fetch", "-q", "origin", "refs/pull/7/head", cwd=world.ours)
+    world.sh("checkout", "-q", "-b", "by-hand", "FETCH_HEAD", cwd=world.ours)
+    world.fix()
+    assert _whose(world) == []
+    assert world.mod.foreign(world.run, "HEAD") == f"{world.first} is not committed by you"
+    world.triage()
+    assert world.mod.foreign(world.run, "HEAD") == "PR #7"
+    world.sh("checkout", "-q", "-b", "ours", "origin/main", cwd=world.ours)
+    world.fix({"src/n.py": "n\n"})
+    assert world.mod.foreign(world.run, "HEAD") == ""
+    world.sh("config", "user.email", "", cwd=world.ours)
+    assert "not committed by you" in world.mod.foreign(world.run, "HEAD")
+
+
+def test_somebody_elses_commit_on_top_of_the_read_one_is_refused(world):
+    world.read()
+    world.worktree()
+    world.sh("checkout", "-q", "-b", "stranger", "origin/main", cwd=world.theirs)
+    world.commit(world.theirs, {"src/z.py": "z\n"}, "unknown")
+    world.sh("fetch", "-q", str(world.theirs), "stranger", cwd=world.ours)
+    world.sh("merge", "-q", "--no-edit", "FETCH_HEAD", cwd=world.ours)
+    world.review(world.sh("rev-parse", "HEAD", cwd=world.ours))
+    _refused(world, "not read and is not committed by you")
+
+
+@pytest.fixture
+def traps(world, monkeypatch):
+    """Hooks and a filter on this machine that leave a mark, and a file of the PR that they match."""
+    ours, marks = world.ours, world.ours.parent / "marks"
+    marks.mkdir()
+    world.commit(ours, {".gitattributes": "*.dat filter=lfs.x\n"}, "attributes on main")
+    world.sh("push", "-q", "origin", "main", cwd=ours)
+    world.sh("pull", "-q", "--no-rebase", str(world.base), "main", cwd=world.theirs)
+    world.contribute({"src/a.dat": "data\n"})
+    for name in ("post-checkout", "pre-commit", "post-merge", "pre-merge-commit", "pre-push"):
+        hook = ours / ".git" / "hooks" / name
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text(f"#!/bin/sh\ntouch '{marks}/{name}'\n")
+        hook.chmod(0o755)
+    for way in ("smudge", "clean"):
+        world.sh("config", f"filter.lfs.x.{way}", f"touch '{marks}/{way}'; cat", cwd=ours)
+    world.sh("config", "filter.lfs.x.required", "true", cwd=ours)
+    # Known to git since 2.54; older versions ignore it.
+    world.sh("config", "hook.by.name.command", f"touch '{marks}/configured'", cwd=ours)
+    for event in ("pre-commit", "post-checkout", "pre-push"):
+        world.sh("config", "--add", "hook.by.name.event", event, cwd=ours)
+    for key, value in (("user.name", "t"), ("commit.gpgsign", "false")):
+        world.sh("config", key, value, cwd=ours)
+    monkeypatch.chdir(ours)
+    return marks
+
+
+def test_git_in_a_contributors_worktree_starts_no_other_program(world, traps):
+    head = world.pull()["head"]["sha"]
+    world.read()
+    tree = world.ours.parent / "tree"
+
+    def git(*argv):
+        assert world.mod.main(["git", *argv], world.run) == 0
+
+    for path in traps.iterdir():
+        path.unlink()
+    git("worktree", "add", "-q", "-b", "c", "--", str(tree), head)
+    assert not list(traps.iterdir())
+    world.commit(world.ours, {"src/new.py": "n\n"}, "main moves")
+    for path in traps.iterdir():  # from the line before, which is ordinary git
+        path.unlink()
+    git("-C", str(tree), "merge", "-q", "--no-edit", "main")
+    (tree / "src" / "b.dat").write_text("more\n")
+    git("-C", str(tree), "add", "-A")
+    git("-C", str(tree), "commit", "-q", "-m", "ours")
+    assert (tree / "src" / "a.dat").read_text() == "data\n"
+    assert not list(traps.iterdir())
+    # The traps do work: the same with ordinary git.
+    world.sh("worktree", "add", "-q", "-b", "d", str(tree) + "2", "c", cwd=world.ours)
+    assert {path.name for path in traps.iterdir()} >= {"post-checkout", "smudge"}
+
+
+def test_settings_of_the_target_worktree_alone_are_turned_off_too(world, traps):
+    ours, tree = world.ours, world.ours.parent / "tree"
+    world.read()
+    world.sh("config", "extensions.worktreeConfig", "true", cwd=ours)
+    world.sh("worktree", "add", "-q", "-b", "c", str(tree), "origin/main", cwd=ours)
+    for way in ("smudge", "clean"):
+        world.sh("config", "--unset", f"filter.lfs.x.{way}", cwd=ours)
+        world.sh("config", "--worktree", f"filter.lfs.x.{way}", f"touch '{traps}/{way}'", cwd=tree)
+    for path in traps.iterdir():
+        path.unlink()
+    head = world.pull()["head"]["sha"]
+    argv = ["git", "-C", str(tree), "merge", "-q", "--no-edit", head]
+    assert world.mod.main(argv, world.run) == 0
+    assert (tree / "src" / "a.dat").read_text() == "data\n" and not list(traps.iterdir())
+
+
+def test_the_worktrees_own_settings_stop_hook_files(world, traps, monkeypatch):
+    """The `git config` lines of step 4 as written, in a new clone, then ordinary git commands."""
+    guide = pathlib.Path(world.mod.__file__).parent.parent / "commands" / "contrib-pr.md"
+    step = guide.read_text().split("### 4. Worktree")[1].split("### 5.")[0]
+    lines = [x.strip().replace(" &&", "") for x in step.splitlines() if " config " in x[:30]]
+    tree = world.ours.parent / "tree"
+    world.sh("config", "--remove-section", "hook.by.name", cwd=world.ours)
+    world.sh("worktree", "add", "-q", "-b", "contrib-7", str(tree), "origin/main", cwd=world.ours)
+    monkeypatch.setenv("WT", str(tree))
+    monkeypatch.setenv("PR", "7")
+    subprocess.run(["bash", "-ec", "\n".join(lines)], cwd=world.ours, check=True)
+    assert len(lines) == 6
+    # With this setting, git would take the main checkout for the new worktree.
+    world.sh("config", "core.worktree", str(world.ours), cwd=world.ours)
+    stopped = subprocess.run(["bash", "-ec", "\n".join(lines)], cwd=world.ours)
+    assert stopped.returncode != 0
+    world.sh("config", "--unset", "core.worktree", cwd=world.ours)
+    for path in traps.iterdir():
+        path.unlink()
+    world.commit(tree, {"src/n.py": "n\n"}, "ours")
+    world.sh("push", "-q", str(world.fork), "HEAD:refs/heads/c", cwd=tree)
+    assert not {path.name for path in traps.iterdir()} & {"pre-commit", "pre-push"}
+
+
+def test_the_push_starts_no_other_program_either(world, traps):
+    world.read()
+    world.worktree()
+    for path in traps.iterdir():
+        path.unlink()
+    assert world.push(world.outgoing()) == 0
+    assert not list(traps.iterdir())
+
+
+def test_attributes_that_cannot_be_turned_off_are_refused(world, traps, capsys):
+    info = world.ours / ".git" / "info" / "attributes"
+    info.parent.mkdir(exist_ok=True)
+    info.write_text("* filter=x\n")
+    assert world.mod.main(["git", "status"], world.run) == 1
+    info.unlink()
+    world.sh("config", "filter.a=b.smudge", "cat", cwd=world.ours)
+    assert world.mod.main(["git", "status"], world.run) == 1
+    assert "move it away" in (err := capsys.readouterr().err) and "cannot be turned off" in err
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "filter.lfs.smudge",
+        "hook.x.command",
+        "diff.external",
+        "diff.x.y.textconv",
+        "merge.x.driver",
+        "core.fsmonitor",
+    ],
+)
+def test_a_helper_program_set_up_later_stops_everything(world, key, capsys):
+    """Nobody has to remember it: the other scripts would let it work on the contributor's files."""
+    main = world.mod.main
+    assert main(["triage", "--pr", "7"], world.run) == 0
+    world.sh("config", key, "helper", cwd=world.ours)
+    before = len(world.argvs)
+    for argv in (["triage"], ["mark-read", "--sha", world.first], ["outgoing"]):
+        assert main([*argv, "--pr", "7"], world.run) == 1
+        assert f"starts other programs by itself: {key}." in capsys.readouterr().err
+    assert not [argv for argv in world.argvs[before:] if "fetch" in argv]
+
+
+def test_gits_own_file_watcher_is_no_helper(world):
+    world.sh("config", "core.fsmonitor", "true", cwd=world.ours)
+    assert world.mod.main(["triage", "--pr", "7"], world.run) == 0
+
+
+def test_a_diff_helper_in_the_environment_stops_too(world, monkeypatch, capsys):
+    monkeypatch.setenv("GIT_EXTERNAL_DIFF", "helper")
+    assert world.mod.main(["triage", "--pr", "7"], world.run) == 1
+    assert "GIT_EXTERNAL_DIFF" in capsys.readouterr().err
+
+
+def test_the_exit_code_of_git_is_kept(world, monkeypatch):
+    monkeypatch.chdir(world.ours)
+    assert world.mod.main(["git", "rev-parse", "-q", "--verify", "nothing"], world.run) == 1
+
+
+def test_two_starting_points_on_main_are_refused(world):
+    """A diff from one of them would not show that the PR undoes what the other one brought."""
+    ours, theirs = world.ours, world.theirs
+    start = world.sh("rev-parse", "main", cwd=ours)
+    side = world.commit(ours, {"src/m.py": "m\n"}, "on main")
+    world.sh("checkout", "-q", "-b", "feature", start, cwd=ours)
+    feature = world.commit(ours, {"src/tool.py": "new\n"}, "feature")
+    world.sh("checkout", "-q", "main", cwd=ours)
+    world.sh("merge", "-q", "--no-ff", "--no-edit", "feature", cwd=ours)
+    world.sh("push", "-q", "origin", "main", cwd=ours)
+    world.sh("fetch", "-q", str(ours), "main", cwd=theirs)
+    argv = ["commit-tree", "-p", side, "-p", feature, "-m", "x", f"{side}^{{tree}}"]
+    world.sh("reset", "-q", "--hard", world.sh(*argv, cwd=theirs), cwd=theirs)
+    world.publish()
+    with pytest.raises(world.mod.Refused, match="more than one starting point"):
+        world.triage()
+
+
+@pytest.mark.parametrize("text", ["{", "[]", '{"read": ["--all"]}', '{"read": [], "seen": 3}'])
+def test_an_unreadable_record_is_an_error_for_whose_commits(world, text):
+    world.triage()
+    (world.ours / ".git" / "contrib-pr" / "pr-8.json").write_text(text)
+    with pytest.raises(world.mod.CommandError, match="unreadable"):
+        _whose(world, world.first)
+
+
+def test_two_sessions_do_not_lose_each_others_entries(world):
+    """Each process adds its own commits; without a lock most of them would go missing."""
+    folder = world.ours / ".git" / "contrib-pr"
+    code = (
+        "import sys; sys.path.insert(0, sys.argv[1]); import contrib_pr as c\n"
+        "for i in range(40): getattr(c, sys.argv[3])(sys.argv[2], 7, sys.argv[4] * 38 + f'{i:02d}')"
+    )
+    scripts = str(pathlib.Path(world.mod.__file__).parent)
+    who = [("save_seen", "a"), ("save_seen", "b"), ("save_read", "c")]
+    argvs = [[sys.executable, "-c", code, scripts, str(folder), *one] for one in who]
+    running = [subprocess.Popen(argv) for argv in argvs]
+    assert [process.wait(timeout=60) for process in running] == [0, 0, 0]
+    record = json.loads((folder / "pr-7.json").read_text())
+    assert (len(record["seen"]), len(record["read"])) == (80, 40)
+
+
+def test_a_record_of_the_first_version_is_still_read(world):
+    world.read()
+    path = world.ours / ".git" / "contrib-pr" / "pr-7.json"
+    path.write_text(json.dumps({"read": [world.first]}))
+    assert _whose(world, world.first) == [7]
+    assert "yes, this commit" in _line(world.triage(), "read before")
 
 
 def test_a_possible_secret_is_shown_for_the_maintainer(world):

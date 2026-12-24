@@ -9,8 +9,11 @@ base-referencing git command runs before the base is validated. They scan **fenc
 sentence) are never mistaken for executable lines.
 """
 
+import os
 import pathlib
 import re
+import subprocess
+import sys
 
 import pytest
 
@@ -357,7 +360,7 @@ def test_review_watch_script_present_in_checkout():
 @pytest.mark.parametrize("name", ["submit-pr.md", "push-pr-update.md", "address-ci-review.md"])
 def test_pushing_commands_start_the_watcher(name):
     assert re.search(
-        r'^\s*python3 \.claude/scripts/pr_review_watch\.py watch --pr "\$PR" --sha "\$SHA"$',
+        r'^\s*python3 (?:-I )?\.claude/scripts/pr_review_watch\.py watch --pr "\$PR" --sha "\$SHA"$',
         _bash_text(name),
         re.MULTILINE,
     ), f"{name} does not start the review watcher for the pushed commit"
@@ -379,11 +382,13 @@ def test_address_ci_review_never_labels_or_merges():
 
 def test_contrib_pr_leaves_the_maintainers_actions_alone():
     """No GitHub merge, edit, comment, review or label, no run approval, and no push of its own:
-    the push command comes from `contrib_pr.py outgoing`, which leases the commit that was read."""
+    the push command comes from `contrib_pr.py outgoing`, which leases the commit that was read.
+    The one exception goes to this repository: the mirror, whose push has a yes before it."""
     text = _read("contrib-pr.md")
     assert not re.search(r"gh (pr|issue) (merge|edit|comment|review|close)|-label\b", text)
     assert not re.search(r"--force|--amend|/approve|gh api -X|gh run", text)
-    assert "git push" not in text
+    mirror = "python3 -I <script> git push origin contrib-<PR>"
+    assert text.count(mirror) == 1 and "git push" not in text.replace(mirror, "")
     assert "outgoing --pr" in _bash_text("contrib-pr.md")
 
 
@@ -400,7 +405,10 @@ def test_contrib_pr_setup_stops_at_the_first_failure():
     block = text[text.index("git worktree add") :].split("```")[0].strip()
     lines = block.splitlines()
     assert all(line.endswith("&&") for line in lines[:-1])
-    assert lines[-1].strip() == 'git -C "$WT" merge --no-edit origin/main'
+    settings = "\n".join(lines)
+    for name in ("core.hooksPath", "core.attributesFile"):
+        assert f'git -C "$WT" config --worktree {name} /dev/null &&' in settings
+    assert lines[-1].strip() == 'python3 -I <script> git -C "$WT" merge --no-edit origin/main'
 
 
 def test_address_ci_review_states_the_scripts_cap():
@@ -426,9 +434,51 @@ def test_local_review_uses_no_shared_temp_files():
 def test_local_review_passes_refs_as_data():
     """A branch name inside the source of a `python3 -c` program could be executed."""
     bash = _bash_text("ai-review-local.md")
-    program = re.search(r'python3 -c "(.*?)\n" (.*)', bash, re.DOTALL)
+    program = re.search(r'python3 -I -c "(.*?)\n" (.*)', bash, re.DOTALL)
     assert program and "$" not in program.group(1)
     assert program.group(2).startswith('"$branch_name" "$comparison_ref"')
+
+
+def test_local_review_loads_no_module_from_the_checkout():
+    """`python3 -c` puts the current folder first, where a contributor's `json.py` could lie."""
+    for name in ("contrib-pr.md", "ai-review-local.md", "address-ci-review.md"):
+        # Everything that runs in a contributor's worktree. `python -m pytest` runs in the sandbox.
+        assert not re.search(r"python3 (?!-I )", _read(name)), name
+
+
+@pytest.mark.parametrize(
+    "script",
+    ["backlog", "changelog_compile", "contrib_pr", "fork_sandbox", "openai_review"]
+    + ["pr_review_watch", "premerge_scan"],
+)
+def test_the_scripts_start_without_the_callers_module_path(script, tmp_path):
+    _read("contrib-pr.md")  # skips where only tests/ was copied
+    if script == "fork_sandbox" and sys.platform == "win32":
+        pytest.skip("for macOS only")
+    (tmp_path / "json.py").write_text("raise SystemExit('loaded from the wrong place')")
+    argv = [sys.executable, "-I", str(_COMMANDS.parent / "scripts" / f"{script}.py"), "--help"]
+    env = {**os.environ, "PYTHONPATH": "."}
+    done = subprocess.run(argv, cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+
+
+def test_contributor_code_runs_only_in_the_sandbox():
+    text = _read("contrib-pr.md")
+    commands = re.sub(r"\\\n", " ", _bash_text("contrib-pr.md")).splitlines()
+    runs = re.compile(r"\b(pip|uv|maturin|cargo|pytest|ruff|black|mypy|Rscript)\b|\.venv")
+    for line in commands:
+        assert not runs.search(line) or re.match(r"\s*python3 -I <sandbox> run ", line), line
+    assert text.index("<sandbox> check`") < text.index("git worktree add")
+    assert "steps 5 and 6, with" not in text  # the environment of /worktree-new
+    # Git that writes files or commits there: without this machine's hooks and filters.
+    writes = re.compile(
+        r"\bgit (-C \S+ )?(worktree add|merge|cherry-pick|commit|checkout|reset|add) "
+    )
+    for found in writes.finditer(text):
+        assert text[: found.start()].endswith("<script> "), found.group()
+    review = _read("address-ci-review.md")
+    assert "<script> git" in review
+    assert "fork_sandbox.py run" in review and "not the mirror's" in review
 
 
 def test_local_review_compares_with_the_remote_the_pr_goes_to():

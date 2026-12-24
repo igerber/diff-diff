@@ -16,7 +16,7 @@ You get here in one of two ways:
 - **By hand**, for example after a session was closed. Look once:
   ```bash
   PR="$(gh pr view --json number --jq .number)"
-  python3 .claude/scripts/pr_review_watch.py watch --once --pr "$PR"
+  python3 -I .claude/scripts/pr_review_watch.py watch --once --pr "$PR"
   ```
   If the user gave a PR number, use that number for `PR`; step 1 checks that it belongs to the
   current branch.
@@ -73,6 +73,10 @@ step 6. If nothing would need changing, go to step 9.
 Nothing is taken on trust. A claimed wrong result or crash is run. Reading the code is enough only
 for findings about text or structure.
 
+**In a contributor's worktree** (a `contrib-<N>` branch, mirrors included) nothing is run on this machine. Run it
+with `fork_sandbox.py run`, as `/contrib-pr` "The scripts" describes, here and in step 5. `--pr` takes the number
+of the **contributor's** PR, not the mirror's. Commits and merges go through its `<script> git`.
+
 ### 4. Sort the findings
 
 **Fix.** The finding is real, belongs to this PR, and has one sensible fix. A P2 or P3 must also be
@@ -88,7 +92,7 @@ left. List the others in the report.
 Rule 3 of CONTRIBUTING.md "AI review: what blocks a merge" comes first: a defect this PR causes,
 worsens, relies on or documents as handled is never "clearly pre-existing". A confirmed finding that
 is not fixed needs a backlog issue or an existing `TODO.md` row. Look with
-`python3 .claude/scripts/backlog.py list --repo igerber/diff-diff --find "<words>"`. Only when it
+`python3 -I .claude/scripts/backlog.py list --repo igerber/diff-diff --find "<words>"`. Only when it
 exits 0 and shows nothing that still tracks the work after this PR merges (an issue this PR closes
 does not), file the issue (exit 1 means the issues could not be read: report the
 finding as "tracking not checked" and file nothing) as CONTRIBUTING.md "Backlog issues" says, and list it in the report. Filing
@@ -108,7 +112,9 @@ that this PR does not close the issue (a closing keyword, or a link in its Devel
 Make the fixes, then run before committing:
 - the tests for the touched areas, and the linters
 - `premerge_scan.py` as in `/pre-merge-check` Section 2.1
-- `python3 .claude/scripts/changelog_compile.py check`
+- `python3 -I .claude/scripts/changelog_compile.py check`
+- in a contributor's worktree, the sandbox tests a commit: commit first, then run the tests and linters,
+  and fix a failure in a further commit
 - for changes in `diff_diff/`, the documentation impact check in `/push-pr-update` Section 3.
   Update the docs and changelog fragment the fix made stale.
 
@@ -141,7 +147,7 @@ the same rules, commit, and run it again.
 
 ```bash
 PR=123; SHA=0000000000000000000000000000000000000000
-python3 .claude/scripts/pr_review_watch.py push --pr "$PR" --expect-remote "$SHA"
+python3 -I .claude/scripts/pr_review_watch.py push --pr "$PR" --expect-remote "$SHA"
 ```
 
 This is the only way to push from here. Do not use `git push` or `/push-pr-update`. Flags, each for
@@ -164,7 +170,7 @@ printed, report, and end the turn. Do not poll.
 
 ```bash
 PR=123; SHA=0000000000000000000000000000000000000000
-python3 .claude/scripts/pr_review_watch.py watch --pr "$PR" --sha "$SHA"
+python3 -I .claude/scripts/pr_review_watch.py watch --pr "$PR" --sha "$SHA"
 ```
 
 ### 9. Nothing needed changing

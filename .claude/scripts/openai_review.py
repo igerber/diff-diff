@@ -44,6 +44,7 @@ import argparse
 import ast
 import datetime
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -1825,6 +1826,62 @@ def call_codex(
             pass
 
 
+def _load_sibling(name: str):
+    """A module next to this file. By path and only when needed: others load this file by path."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), f"{name}.py")
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _registry_leaves_repo(registry: str, folder: str) -> bool:
+    """Whether a link takes the registry of the checkout around ``folder`` to another place.
+
+    A relative path always means the checkout's own file. An absolute one may lie outside on purpose.
+    """
+    root = os.path.realpath(folder)
+    while not os.path.exists(os.path.join(root, ".git")) and os.path.dirname(root) != root:
+        root = os.path.dirname(root)
+    if os.path.dirname(root) == root:  # no repository
+        root = os.path.realpath(folder)
+    if os.path.realpath(registry).startswith(root + os.sep):
+        return False
+    # Compared as places, not as text: the checkout itself can be reached through a link.
+    parents, current = [], os.path.abspath(registry)
+    while os.path.dirname(current) != current:
+        current = os.path.dirname(current)
+        parents.append(os.path.realpath(current))
+    return not os.path.isabs(registry) or root in parents
+
+
+def _contributor_code(repo_root: str, sha: "str | None" = None) -> str:
+    """Whose code is checked out in ``repo_root``; empty when it is ours. An error stops the review.
+
+    ``sha`` is the commit that the diff was made from: codex reads the checkout, so it must be that one.
+    """
+    contrib_pr = _load_sibling("contrib_pr")
+
+    def run(argv, timeout):
+        return contrib_pr.run_command(["git", "-C", repo_root, *argv[1:]], timeout)
+
+    try:
+        head = contrib_pr._out(run, ["git", "rev-parse", "HEAD"]).strip()
+        if sha and sha != head:
+            raise RuntimeError(f"the checkout is at {head}, but the diff was made from {sha}")
+        # In a fork, `origin` is the fork, whose main lags behind or is missing. A clone with PRs on
+        # record is the maintainer's: there, no other remote may say what is on main.
+        main_ref = contrib_pr.MAIN_REF
+        if not os.path.isdir(contrib_pr.state_dir(run)):
+            upstream = run(["git", "remote", "get-url", "upstream"], contrib_pr.FETCH_TIMEOUT_S)
+            if upstream.returncode == 0:
+                main_ref = "refs/remotes/upstream/main"
+        return contrib_pr.foreign(run, head, main_ref)
+    except contrib_pr.CommandError as exc:
+        raise RuntimeError(f"cannot tell whether this is a contributor's code: {exc}") from None
+
+
 def estimate_tokens(text: str) -> int:
     """Rough token estimate (~4 chars per token). May vary +/- 50% for code."""
     return len(text) // 4
@@ -2278,6 +2335,9 @@ def main() -> None:
 
     # Read input files
     criteria_text = _read_file(args.review_criteria, "review criteria")
+    if _registry_leaves_repo(args.registry, args.repo_root or os.getcwd()):
+        print("Error: the methodology registry is a link out of the repository.", file=sys.stderr)
+        sys.exit(1)
     registry_text = _read_file(args.registry, "methodology registry")
     diff_text = _read_file(args.diff, "diff")
     changed_files_text = _read_file(args.changed_files, "changed files")
@@ -2592,7 +2652,14 @@ def main() -> None:
         _print_sensitive_notice(codex_repo_root, _scan_sensitive_files(codex_repo_root))
         # 0 means "no timeout" on both backends: proc.wait(timeout=0) would
         # kill codex at once, so 0 (and an omitted flag) map to None here.
-        review_content, usage = call_codex(
+        ask = call_codex
+        foreign = _contributor_code(codex_repo_root, args.commit_sha)
+        if foreign:
+            print(
+                f"Code of a contributor ({foreign}): codex reads only this worktree.", file=sys.stderr
+            )
+            ask = _load_sibling("codex_limited").review
+        review_content, usage = ask(
             prompt=prompt,
             model=args.model,
             repo_root=codex_repo_root,
