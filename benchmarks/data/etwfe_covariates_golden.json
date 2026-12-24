@@ -1,0 +1,354 @@
+{
+  "meta": {
+    "etwfe": "0.6.2",
+    "r": "R version 4.5.2 (2025-10-31)"
+  },
+  "cells": [
+    {
+      "balanced": true,
+      "covariate": "x",
+      "weighted": false,
+      "g": 3,
+      "t": 3,
+      "att": 2.97221207119817
+    },
+    {
+      "balanced": true,
+      "covariate": "x",
+      "weighted": false,
+      "g": 3,
+      "t": 4,
+      "att": 2.90145496709864
+    },
+    {
+      "balanced": true,
+      "covariate": "x",
+      "weighted": false,
+      "g": 3,
+      "t": 5,
+      "att": 2.94772632308531
+    },
+    {
+      "balanced": true,
+      "covariate": "x",
+      "weighted": false,
+      "g": 4,
+      "t": 4,
+      "att": 2.87908671548747
+    },
+    {
+      "balanced": true,
+      "covariate": "x",
+      "weighted": false,
+      "g": 4,
+      "t": 5,
+      "att": 2.91872680547612
+    },
+    {
+      "balanced": true,
+      "covariate": "x",
+      "weighted": true,
+      "g": 3,
+      "t": 3,
+      "att": 3.24902363421801
+    },
+    {
+      "balanced": true,
+      "covariate": "x",
+      "weighted": true,
+      "g": 3,
+      "t": 4,
+      "att": 3.2076893925643
+    },
+    {
+      "balanced": true,
+      "covariate": "x",
+      "weighted": true,
+      "g": 3,
+      "t": 5,
+      "att": 3.40553879997514
+    },
+    {
+      "balanced": true,
+      "covariate": "x",
+      "weighted": true,
+      "g": 4,
+      "t": 4,
+      "att": 3.13669366747193
+    },
+    {
+      "balanced": true,
+      "covariate": "x",
+      "weighted": true,
+      "g": 4,
+      "t": 5,
+      "att": 3.32747452823351
+    },
+    {
+      "balanced": true,
+      "covariate": "z",
+      "weighted": false,
+      "g": 3,
+      "t": 3,
+      "att": 3.64063299041362
+    },
+    {
+      "balanced": true,
+      "covariate": "z",
+      "weighted": false,
+      "g": 3,
+      "t": 4,
+      "att": 4.01703463986825
+    },
+    {
+      "balanced": true,
+      "covariate": "z",
+      "weighted": false,
+      "g": 3,
+      "t": 5,
+      "att": 4.3540519404008
+    },
+    {
+      "balanced": true,
+      "covariate": "z",
+      "weighted": false,
+      "g": 4,
+      "t": 4,
+      "att": 4.04923073848549
+    },
+    {
+      "balanced": true,
+      "covariate": "z",
+      "weighted": false,
+      "g": 4,
+      "t": 5,
+      "att": 4.39080476072696
+    },
+    {
+      "balanced": true,
+      "covariate": "z",
+      "weighted": true,
+      "g": 3,
+      "t": 3,
+      "att": 3.9416954715208
+    },
+    {
+      "balanced": true,
+      "covariate": "z",
+      "weighted": true,
+      "g": 3,
+      "t": 4,
+      "att": 4.34490488329787
+    },
+    {
+      "balanced": true,
+      "covariate": "z",
+      "weighted": true,
+      "g": 3,
+      "t": 5,
+      "att": 4.95767446128217
+    },
+    {
+      "balanced": true,
+      "covariate": "z",
+      "weighted": true,
+      "g": 4,
+      "t": 4,
+      "att": 4.2979559012893
+    },
+    {
+      "balanced": true,
+      "covariate": "z",
+      "weighted": true,
+      "g": 4,
+      "t": 5,
+      "att": 4.85562562714613
+    },
+    {
+      "balanced": false,
+      "covariate": "x",
+      "weighted": false,
+      "g": 3,
+      "t": 3,
+      "att": 2.92321010574376
+    },
+    {
+      "balanced": false,
+      "covariate": "x",
+      "weighted": false,
+      "g": 3,
+      "t": 4,
+      "att": 2.86540118406394
+    },
+    {
+      "balanced": false,
+      "covariate": "x",
+      "weighted": false,
+      "g": 3,
+      "t": 5,
+      "att": 2.75409719264743
+    },
+    {
+      "balanced": false,
+      "covariate": "x",
+      "weighted": false,
+      "g": 4,
+      "t": 4,
+      "att": 2.80697022181043
+    },
+    {
+      "balanced": false,
+      "covariate": "x",
+      "weighted": false,
+      "g": 4,
+      "t": 5,
+      "att": 2.79304996786106
+    },
+    {
+      "balanced": false,
+      "covariate": "x",
+      "weighted": true,
+      "g": 3,
+      "t": 3,
+      "att": 3.21101609638187
+    },
+    {
+      "balanced": false,
+      "covariate": "x",
+      "weighted": true,
+      "g": 3,
+      "t": 4,
+      "att": 3.15898051427027
+    },
+    {
+      "balanced": false,
+      "covariate": "x",
+      "weighted": true,
+      "g": 3,
+      "t": 5,
+      "att": 3.09179538861497
+    },
+    {
+      "balanced": false,
+      "covariate": "x",
+      "weighted": true,
+      "g": 4,
+      "t": 4,
+      "att": 3.04035747347528
+    },
+    {
+      "balanced": false,
+      "covariate": "x",
+      "weighted": true,
+      "g": 4,
+      "t": 5,
+      "att": 3.06889514482413
+    },
+    {
+      "balanced": false,
+      "covariate": "z",
+      "weighted": false,
+      "g": 3,
+      "t": 3,
+      "att": 3.64063299041369
+    },
+    {
+      "balanced": false,
+      "covariate": "z",
+      "weighted": false,
+      "g": 3,
+      "t": 4,
+      "att": 4.0170346398684
+    },
+    {
+      "balanced": false,
+      "covariate": "z",
+      "weighted": false,
+      "g": 3,
+      "t": 5,
+      "att": 3.88732941354051
+    },
+    {
+      "balanced": false,
+      "covariate": "z",
+      "weighted": false,
+      "g": 4,
+      "t": 4,
+      "att": 4.04923073848561
+    },
+    {
+      "balanced": false,
+      "covariate": "z",
+      "weighted": false,
+      "g": 4,
+      "t": 5,
+      "att": 4.13847275060532
+    },
+    {
+      "balanced": false,
+      "covariate": "z",
+      "weighted": true,
+      "g": 3,
+      "t": 3,
+      "att": 3.94169547152079
+    },
+    {
+      "balanced": false,
+      "covariate": "z",
+      "weighted": true,
+      "g": 3,
+      "t": 4,
+      "att": 4.34490488329786
+    },
+    {
+      "balanced": false,
+      "covariate": "z",
+      "weighted": true,
+      "g": 3,
+      "t": 5,
+      "att": 4.46225584840233
+    },
+    {
+      "balanced": false,
+      "covariate": "z",
+      "weighted": true,
+      "g": 4,
+      "t": 4,
+      "att": 4.2979559012893
+    },
+    {
+      "balanced": false,
+      "covariate": "z",
+      "weighted": true,
+      "g": 4,
+      "t": 5,
+      "att": 4.60848911033151
+    }
+  ],
+  "overall": [
+    {
+      "balanced": true,
+      "covariate": "x",
+      "att": 2.92384137646914,
+      "se": 0.119111971336025
+    },
+    {
+      "balanced": true,
+      "covariate": "z",
+      "att": 4.09035101397902,
+      "se": 0.199576367934161
+    },
+    {
+      "balanced": false,
+      "covariate": "x",
+      "att": 2.83555888143082,
+      "se": 0.121127835374452
+    },
+    {
+      "balanced": false,
+      "covariate": "z",
+      "att": 3.93974910588765,
+      "se": 0.220604884019249
+    }
+  ]
+}

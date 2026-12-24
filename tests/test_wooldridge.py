@@ -1,18 +1,21 @@
 """Tests for WooldridgeDiD estimator and WooldridgeDiDResults."""
 
+import json
 import pickle
 import warnings
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
 
+from diff_diff import SurveyDesign
 from diff_diff.results_base import EVENT_STUDY_SCHEMA
 from diff_diff.wooldridge import (
     WooldridgeDiD,
     _build_interaction_matrix,
+    _center_within_cells,
     _filter_sample,
-    _prepare_covariates,
     _suggest_nonlinear_method,
 )
 from diff_diff.wooldridge_results import WooldridgeDiDResults
@@ -255,81 +258,49 @@ class TestDataPrep:
         # All values should be 0 or 1
         assert set(np.unique(X_int)).issubset({0, 1})
 
-    def test_prepare_covariates_exovar(self):
-        df = _make_panel()
-        X_cov = _prepare_covariates(
-            df,
-            exovar=["x1"],
-            xtvar=None,
-            xgvar=None,
-            cohort="cohort",
-            time="time",
-            demean_covariates=True,
-            groups=[3],
-        )
-        assert X_cov.shape[0] == len(df)
-        assert X_cov.shape[1] == 1  # just x1
+    def test_center_within_cells(self):
+        X = np.array([[1.0], [3.0], [10.0], [20.0], [5.0]])
+        g = np.array([0.0, -0.0, 3.0, 3.0, 3.0])  # 0.0 and -0.0 are one cohort
+        t = np.array([1, 1, 1, 1, 2])
+        plain = _center_within_cells(X, g, t)
+        np.testing.assert_allclose(plain[:, 0], [-1, 1, -5, 5, 0])
+        # Weighted means; the zero-weight row does not count, nor does its value
+        w = np.array([1.0, 3.0, 0.0, 2.0, 0.0])
+        X[2] = np.inf
+        weighted = _center_within_cells(X, g, t, w)
+        np.testing.assert_allclose(weighted[[0, 1, 3], 0], [-1.5, 0.5, 0.0])
+        assert weighted[4, 0] == 5.0  # a cell without weight is left as it is
 
     @pytest.mark.parametrize("dtype", ["float64", "Float64", "object"])
-    def test_xtvar_groups_signed_zero_by_value(self, dtype):
+    def test_centring_groups_signed_zero_by_value(self, dtype):
         # The sign of zero in either key must not split a cohort-period cell.
-        data = pd.DataFrame(
-            {
-                "cohort": pd.Series([0.0, -0.0, 3.0, 3.0, 3.0, 3.0], dtype=dtype),
-                "time": pd.Series([1.0, 1.0, -0.0, 0.0, 1.0, 1.0], dtype=dtype),
-                "x": [2, 6, 10, 16, 20, 30],
-            }
-        )
-        result = _prepare_covariates(
-            data,
-            exovar=None,
-            xtvar=["x"],
-            xgvar=None,
-            cohort="cohort",
-            time="time",
-            demean_covariates=True,
-            groups=[3],
-        )
-        np.testing.assert_array_equal(result[:, 0], [-2, 2, -3, 3, -5, 5])
+        cohort = pd.Series([0.0, -0.0, 3.0, 3.0, 3.0, 3.0], dtype=dtype)
+        time = pd.Series([1.0, 1.0, -0.0, 0.0, 1.0, 1.0], dtype=dtype)
+        X = np.array([[2.0], [6.0], [10.0], [16.0], [20.0], [30.0]])
+        for weights in (None, np.ones(6)):
+            result = _center_within_cells(X, cohort.to_numpy(), time.to_numpy(), weights)
+            np.testing.assert_array_equal(result[:, 0], [-2, 2, -3, 3, -5, 5])
 
-    @pytest.mark.parametrize("key", ["cohort", "time"])
-    def test_xtvar_may_be_a_label_column(self, key):
+    def test_centring_a_label_column(self):
         # A label column is constant within its cells, so it centers to zero.
         df = _make_panel()
-        result = _prepare_covariates(
-            df,
-            exovar=None,
-            xtvar=[key, "x1"],
-            xgvar=None,
-            cohort="cohort",
-            time="time",
-            demean_covariates=True,
-            groups=sorted(g for g in df["cohort"].unique() if g > 0),
-        )
+        X = df[["cohort", "time", "x1"]].to_numpy(dtype=float)
+        result = _center_within_cells(X, df["cohort"].to_numpy(), df["time"].to_numpy())
         means = df["x1"].groupby([df["cohort"], df["time"]]).transform("mean")
-        np.testing.assert_array_equal(result[:, 0], 0.0)
-        np.testing.assert_allclose(result[:, 1], df["x1"] - means, atol=1e-12)
+        np.testing.assert_array_equal(result[:, :2], 0.0)
+        np.testing.assert_allclose(result[:, 2], df["x1"] - means, atol=1e-12)
 
-    def test_xtvar_object_column_beside_a_float_column(self):
-        # pandas 1.x leaves object columns out of a grouped mean over a mixed frame.
+    @pytest.mark.parametrize("kind", ["exovar", "xtvar", "xgvar"])
+    def test_object_column_beside_a_float_column(self, kind):
         df = _make_panel()
         df["x2"] = df["x1"] ** 2
         mixed = df.assign(x2=df["x2"].astype(object))
         want, got = (
-            _prepare_covariates(
-                d,
-                exovar=None,
-                xtvar=["x1", "x2"],
-                xgvar=None,
-                cohort="cohort",
-                time="time",
-                demean_covariates=True,
-                groups=[3],
-            )
+            WooldridgeDiD().fit(d, "y", "unit", "time", "cohort", **{kind: ["x1", "x2"]})
             for d in (df, mixed)
         )
-        assert np.isfinite(want).all()
-        np.testing.assert_array_equal(got, want)
+        assert np.isfinite(want.att) and np.isfinite(want.se)
+        assert (got.att, got.se) == (want.att, want.se)
 
     @pytest.mark.parametrize("method", ["ols", "logit", "poisson"])
     def test_fit_ignores_the_sign_of_zero_labels(self, method):
@@ -354,31 +325,6 @@ class TestDataPrep:
         assert np.isfinite(plain.att) and np.isfinite(plain.se)
         assert mixed.att == pytest.approx(plain.att, rel=1e-10)
         assert mixed.se == pytest.approx(plain.se, rel=1e-10)
-
-    def test_prepare_covariates_xtvar_demeaned(self):
-        df = _make_panel()
-        X_raw = _prepare_covariates(
-            df,
-            exovar=None,
-            xtvar=["x1"],
-            xgvar=None,
-            cohort="cohort",
-            time="time",
-            demean_covariates=False,
-            groups=[3],
-        )
-        X_dem = _prepare_covariates(
-            df,
-            exovar=None,
-            xtvar=["x1"],
-            xgvar=None,
-            cohort="cohort",
-            time="time",
-            demean_covariates=True,
-            groups=[3],
-        )
-        # Demeaned version should differ from raw
-        assert not np.allclose(X_raw, X_dem)
 
 
 class TestWooldridgeDiDFitOLS:
@@ -4356,35 +4302,31 @@ class TestComparisonSupportFiltering:
         agg = res.aggregate(type="simple", weights="cohort_share")
         assert np.isfinite(agg.att)
 
-    def test_cells_derived_groups_did_not_leak_into_the_design(self):
-        """`results.groups` is cells-derived; the DESIGN keeps present cohorts.
+    def test_the_last_cohort_is_the_covariate_baseline(self):
+        """Without never-treated units the last cohort is the covariate baseline.
 
-        This is the regression guard for the most dangerous defect review found:
-        routing the covariate blocks through a cells-derived list would drop
-        `D_{G_max} x X` and silently apply the Section 5.4 covariate
-        normalization this release defers -- measured at 8/8 ATTs moving, max
-        0.0648, on a dropped column with R^2 = 0.5551 against the rest of the
-        design (i.e. real information, not a spanned duplicate).
-
-        Detected here by the presence of the rank deficiency itself: if the
-        list had leaked, `D8_x_x` would be gone and this would fit cleanly.
-        Baseline control matters -- with no covariates the two lists agree
-        exactly, so a covariate-free test proves nothing.
+        W2025 Section 5.4 drops `D_{G_max} x X`: it repeats the raw covariate, so
+        the design has full rank and the effects do not depend on the choice.
         """
         rng = np.random.default_rng(11)
         df = self._all_treated(n_per=60, seed=11)
         df["x"] = rng.standard_normal(len(df))
 
-        with pytest.raises(ValueError, match="rank-deficient"):
-            WooldridgeDiD(control_group="not_yet_treated", rank_deficient_action="error").fit(
-                df, outcome="y", unit="unit", time="time", first_treat="cohort", exovar=["x"]
+        fits = {
+            kind: WooldridgeDiD(control_group="not_yet_treated", rank_deficient_action="error").fit(
+                df, outcome="y", unit="unit", time="time", first_treat="cohort", **{kind: ["x"]}
             )
-
-        # xtvar is full rank under the default demeaning and must stay that way.
-        res = WooldridgeDiD(control_group="not_yet_treated").fit(
-            df, outcome="y", unit="unit", time="time", first_treat="cohort", xtvar=["x"]
+            for kind in ("exovar", "xtvar", "xgvar")
+        }
+        # Same effects as with the last cohort relabelled as never treated
+        last = df["cohort"].max()
+        kept = df[df["time"] < last].copy()
+        kept["cohort"] = kept["cohort"].where(kept["cohort"] < last, 0)
+        relabelled = WooldridgeDiD(control_group="not_yet_treated").fit(
+            kept, outcome="y", unit="unit", time="time", first_treat="cohort", xtvar=["x"]
         )
-        assert np.isfinite(res.att)
+        for fit in fits.values():
+            assert fit.att == pytest.approx(relabelled.att, abs=1e-10)
 
     def test_bootstrap_runs_on_a_filtered_fit(self):
         """Bootstrap consumes the FILTERED sample's residuals and cluster ids.
@@ -4891,3 +4833,603 @@ class TestWooldridgeDfConvention:
             est.set_params(df_convention="normal", nonexistent_param=1)
         assert est.get_params() == before
         assert WooldridgeDiD(df_convention="residual").get_params()["df_convention"] == "residual"
+
+
+COVARIATES_GOLDEN = (
+    Path(__file__).parent.parent / "benchmarks" / "data" / "etwfe_covariates_golden.json"
+)
+
+
+class TestCovariateDesign:
+    """Raw covariates in the regression; only the treatment interactions are
+    centred, at the (survey-weighted) mean of the cell (W2025 Eqs. 5.3, 10.2-10.3).
+    """
+
+    KINDS = [("exovar", "z"), ("xtvar", "x"), ("xgvar", "z")]
+    DESIGN = SurveyDesign(weights="w")
+
+    @staticmethod
+    def _panel(balanced=True):
+        """The panel of benchmarks/R/generate_etwfe_covariates_golden.R."""
+        d = pd.DataFrame([(u, t) for u in range(120) for t in range(1, 6)], columns=["unit", "t"])
+        u, t = d["unit"], d["t"]
+        d["g"] = np.array([0, 3, 4])[u % 3]
+        d["z"] = np.sin(1.7 * u)
+        post = (d["g"] > 0) & (t >= d["g"])
+        d["x"] = np.cos(2.3 * u + 1.1 * t) + 0.5 * d["z"] + 0.2 * t * (d["g"] > 0) + 0.8 * post
+        d["w"] = np.exp(0.5 * d["z"] + 0.4 * d["z"] * (t == 5))
+        d["y"] = (
+            np.cos(u)
+            + 0.3 * t
+            + d["x"]
+            + 0.2 * t * d["z"]
+            + post * (2 + 0.5 * d["x"] + d["z"])
+            + 0.1 * np.sin(5.1 * u + 3.7 * t)
+        )
+        return d if balanced else d[~((t == 5) & (d["z"] > 0.3) & (u % 4 != 0))]
+
+    def _fit(self, d, weighted=False, outcome="y", **kw):
+        params = {k: kw.pop(k) for k in ("method", "control_group") if k in kw}
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return WooldridgeDiD(**params).fit(
+                d, outcome, "unit", "t", "g", survey_design=self.DESIGN if weighted else None, **kw
+            )
+
+    @staticmethod
+    def _cells(fit):
+        return {
+            (int(g), int(t)): v["att"] for (g, t), v in fit.group_time_effects.items() if t >= g
+        }
+
+    @pytest.mark.skipif(not COVARIATES_GOLDEN.is_file(), reason="etwfe reference values missing")
+    @pytest.mark.parametrize("weighted", [False, True])
+    @pytest.mark.parametrize("balanced", [True, False])
+    @pytest.mark.parametrize("kind, x", KINDS)
+    def test_matches_etwfe(self, kind, x, balanced, weighted):
+        golden = json.loads(COVARIATES_GOLDEN.read_text())
+        case = dict(balanced=balanced, covariate=x)
+        fit = self._fit(self._panel(balanced), weighted, **{kind: [x]})
+        expected = {
+            (c["g"], c["t"]): c["att"]
+            for c in golden["cells"]
+            if case.items() <= c.items() and c["weighted"] == weighted
+        }
+        cells = self._cells(fit)
+        assert cells.keys() == expected.keys() and len(expected) == 5
+        for cell in expected:
+            assert cells[cell] == pytest.approx(expected[cell], abs=1e-7)
+        if not weighted:
+            (overall,) = [c for c in golden["overall"] if case.items() <= c.items()]
+            assert fit.att == pytest.approx(overall["att"], abs=1e-7)
+            assert fit.se == pytest.approx(overall["se"], rel=1e-5)
+
+    @pytest.mark.parametrize("control_group", ["not_yet_treated", "never_treated"])
+    @pytest.mark.parametrize("path", ["last periods", "trend", "one early period"])
+    @pytest.mark.parametrize("kind", ["exovar", "xtvar", "xgvar"])
+    def test_a_covariate_that_moves_differently_between_cohorts(self, kind, path, control_group):
+        """The path of the covariate is given: it is the same with and without the
+        treatment (W2025 Eq. 10.1). With ``xtvar`` the ATTs were 2.87 and 3.03 for a
+        true 2, because the centred covariate stood in for the raw one."""
+        rng = np.random.default_rng(1)
+        d = pd.DataFrame([(u, t) for u in range(200) for t in range(1, 6)], columns=["unit", "t"])
+        d["g"] = np.where(d["unit"] < 100, 4, 0)
+        treated, t = d["g"] > 0, d["t"]
+        moves = {"last periods": t >= 4, "trend": 0.2 * t, "one early period": t == 2}[path]
+        d["x"] = rng.normal(size=len(d)) + treated * moves + 1.0 * (t == 1)
+        d["y"] = rng.normal(size=200)[d["unit"]] + 0.3 * t + d["x"] + 2 * (treated & (t >= 4))
+        cells = self._cells(self._fit(d, control_group=control_group, **{kind: ["x"]}))
+        assert cells == pytest.approx({(4, 4): 2.0, (4, 5): 2.0}, abs=1e-8)
+
+    @pytest.mark.parametrize("weighted", [False, True])
+    @pytest.mark.parametrize("kind, x", KINDS)
+    @pytest.mark.parametrize("method", ["poisson", "logit"])
+    def test_nonlinear_fits_recover_the_effect(self, method, kind, x, weighted):
+        """An outcome equal to its mean is fitted exactly, so the effects are known."""
+        d = self._panel()
+        post = (d["g"] > 0) & (d["t"] >= d["g"])
+        index = -0.4 + 0.1 * d["t"] + 0.2 * (d["g"] == 3) + 0.6 * d[x]
+        mean = np.exp if method == "poisson" else lambda v: 1 / (1 + np.exp(-v))
+        d["m"] = mean(index + 0.4 * post)
+        effect = d["m"] - mean(index)
+        cells = self._cells(self._fit(d, weighted, "m", method=method, **{kind: [x]}))
+        assert len(cells) == 5
+        for (g, t), att in cells.items():
+            s = (d["g"] == g) & (d["t"] == t)
+            weights = d.loc[s, "w"] if weighted else None
+            assert att == pytest.approx(np.average(effect[s], weights=weights), abs=1e-6)
+
+    @pytest.mark.parametrize("kind, x", KINDS)
+    @pytest.mark.parametrize("method", ["ols", "poisson", "logit"])
+    def test_integer_weights_equal_repeated_units(self, method, kind, x):
+        d = self._panel()
+        rng = np.random.default_rng(2)
+        d["w"] = np.clip(np.round(2 * np.exp(0.8 * d["z"])), 1, 8)  # related to the effect
+        if method == "poisson":
+            d["y"] = rng.poisson(np.exp(0.2 + 0.2 * d["x"]))
+        elif method == "logit":
+            d["y"] = 1.0 * (rng.random(len(d)) < 1 / (1 + np.exp(-0.3 * d["x"])))
+        many = d.loc[d.index.repeat(d["w"].astype(int))].copy()
+        copy = many.groupby(["unit", "t"]).cumcount()
+        many = many.assign(unit=many["unit"] * 100 + copy, w=1.0).reset_index(drop=True)
+        weighted = self._cells(self._fit(d, True, method=method, **{kind: [x]}))
+        repeated = self._cells(self._fit(many, True, method=method, **{kind: [x]}))
+        assert weighted == pytest.approx(repeated, abs=1e-8)
+
+    @pytest.mark.parametrize("kind, x", KINDS)
+    def test_rows_with_zero_weight_do_not_move_the_cells(self, kind, x):
+        d = self._panel()
+        out = (d["unit"] % 6 == 1) & (d["t"] == 5)  # half of cohort 3 in one period
+        d.loc[out, "w"] = 0.0
+        moved = d.copy()
+        moved.loc[out, x] += 10.0
+        before = self._cells(self._fit(d, True, **{kind: [x]}))
+        after = self._cells(self._fit(moved, True, **{kind: [x]}))
+        assert after == pytest.approx(before, abs=1e-8)
+
+    @pytest.mark.parametrize("kind, x", KINDS)
+    def test_weighted_standard_errors_equal_a_dummy_regression(self, kind, x):
+        """Weighted least squares with explicit dummies and the linearized variance
+        over units, on an unbalanced panel that has rows with zero weight."""
+        d = self._panel(balanced=False).reset_index(drop=True)
+        d.loc[(d["unit"] % 6 == 1) & (d["t"] == 5), "w"] = 0.0
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            fit = WooldridgeDiD().fit(
+                d,
+                "y",
+                "unit",
+                "t",
+                "g",
+                survey_design=SurveyDesign(weights="w", psu="unit"),
+                **{kind: [x]},
+            )
+
+        cov, w = d[x].to_numpy(), d["w"].to_numpy()
+        pairs = [(3, 3), (3, 4), (3, 5), (4, 4), (4, 5)]
+        inside = [((d["g"] == g) & (d["t"] == t)).to_numpy() for g, t in pairs]
+        cols = [1.0 * c for c in inside]
+        cols += [c * (cov - np.average(cov[c], weights=w[c])) for c in inside]
+        cols += [cov] + [cov * (d["g"] == g) for g in (3, 4)]
+        cols += [cov * (d["t"] == t) for t in range(2, 6)]
+        cols += [1.0 * (d["t"] == t) for t in range(2, 6)]
+        cols += [1.0 * (d["unit"] == u) for u in range(120)]
+        X = np.column_stack(cols)
+        bread = np.linalg.pinv(X.T @ (w[:, None] * X), rcond=1e-11, hermitian=True)
+        beta = bread @ X.T @ (w * d["y"].to_numpy())
+        scores = X * (w * (d["y"].to_numpy() - X @ beta))[:, None]
+        totals = pd.DataFrame(scores).groupby(d["unit"]).sum().to_numpy()
+        totals = totals - totals.mean(axis=0)
+        n = len(totals)
+        V = n / (n - 1) * bread @ totals.T @ totals @ bread
+        for k, (g, t) in enumerate(pairs):
+            cell = fit.group_time_effects[(g, t)]
+            assert cell["att"] == pytest.approx(beta[k], abs=1e-8)
+            assert cell["se"] == pytest.approx(np.sqrt(V[k, k]), rel=1e-6)
+        rows = np.array([c.sum() for c in inside])  # cells are averaged by rows
+        share = rows / rows.sum()
+        assert fit.se == pytest.approx(np.sqrt(share @ V[:5, :5] @ share), rel=1e-6)
+
+    def test_a_covariate_named_twice_enters_once(self):
+        d = self._panel()
+        once = self._fit(d, xtvar=["x"])
+        twice = self._fit(d, xtvar=["x"], xgvar=["x"])
+        assert (twice.att, twice.se) == (once.att, once.se)
+
+
+class TestCovariateLeavesCellUnidentified:
+    """A kept cell whose effect depends on which tied column was removed is refused.
+
+    Before the check, the first panel gave ATT = 2.0 or 0.5 depending on the units
+    of the covariate, for a true effect of 2.
+    """
+
+    METHODS = [("ols", "y"), ("poisson", "count"), ("logit", "share")]
+    REFUSED = r"not identified: \({}, {}\).*jointly collinear"
+
+    @staticmethod
+    def _panel(x_period_1=0.5, x_treated_mean=0.0):
+        """40 treated (period 2) and 40 never-treated units; x = +-4 in period 2."""
+        d = pd.DataFrame([(u, t) for u in range(80) for t in (1, 2)], columns=["unit", "t"])
+        d["g"] = np.where(d["unit"] < 40, 2, 0)
+        treated, late = d["g"] > 0, d["t"] == 2
+        sign = np.where(d["unit"] % 2 == 0, 4.0, -4.0)
+        d["x"] = np.where(late, sign + x_treated_mean * treated, x_period_1 * treated)
+        d["w"] = 1.0 + d["unit"] % 3
+        noise = 0.05 * np.where(d["unit"] % 4 < 2, 1.0, -1.0) * late
+        d["y"] = 3 * d["x"] + 2 * (treated & late) + noise
+        index = -0.2 + 0.3 * d["x"] + 0.5 * (treated & late)
+        d["count"], d["share"] = np.exp(index), 1 / (1 + np.exp(-index))
+        return d
+
+    @staticmethod
+    def _fit(d, y, covariates, kind="xtvar", survey_design=None, **config):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return WooldridgeDiD(**config).fit(
+                d, y, "unit", "t", "g", survey_design=survey_design, **{kind: covariates}
+            )
+
+    @pytest.mark.parametrize("scale", [1.0, 0.1, 0.01, -1.0])
+    @pytest.mark.parametrize("kind", ["exovar", "xtvar", "xgvar"])
+    @pytest.mark.parametrize("method, y", METHODS)
+    def test_refused_in_any_units(self, method, y, kind, scale):
+        d = self._panel()
+        d["x"] *= scale
+        for action in ("silent", "warn"):
+            with pytest.raises(ValueError, match=self.REFUSED.format(2, 2)):
+                self._fit(d, y, ["x"], kind, method=method, rank_deficient_action=action)
+
+    @pytest.mark.parametrize("method, y", METHODS)
+    def test_refused_with_weights_and_a_large_level(self, method, y):
+        d = self._panel()
+        d["x"] += 1000.0
+        design = SurveyDesign(weights="w")
+        with pytest.raises(ValueError, match=self.REFUSED.format(2, 2)):
+            self._fit(d, y, ["x"], survey_design=design, method=method)
+
+    @pytest.mark.parametrize("level", [2.0**36, 2.0**44])
+    @pytest.mark.parametrize("vcov_type", ["hc1", "hc2"])
+    @pytest.mark.parametrize("method, y", METHODS)
+    def test_refused_at_a_very_large_level(self, method, y, vcov_type, level):
+        # The covariate terms were dropped as absorbed, which hid the tie (OLS ATT 0.5)
+        if method != "ols" and vcov_type != "hc1":
+            pytest.skip("OLS only")
+        d = self._panel()
+        d["x"] += level
+        with pytest.raises(ValueError, match=self.REFUSED.format(2, 2)):
+            self._fit(
+                d, y, ["x"], method=method, vcov_type=vcov_type, rank_deficient_action="silent"
+            )
+
+    @pytest.mark.parametrize("method, y", METHODS)
+    def test_refused_when_the_tie_combines_removed_columns(self, method, y):
+        # x3 - x2 is a multiple of the cell, but x1, x2 and x3 are so close that x2 and
+        # x3 are both removed, and neither is an exact combination of the kept columns
+        d = pd.DataFrame([(u, t) for u in range(64) for t in (1, 2)], columns=["unit", "t"])
+        d["g"] = np.where(d["unit"] < 32, 2, 0)
+        cell = 1.0 * ((d["g"] > 0) & (d["t"] == 2))
+        bit = [np.where((d["unit"] // 2**k) % 2 == 0, 1.0, -1.0) for k in range(3)]
+        d["x1"] = np.where(d["t"] == 1, bit[0], bit[1])
+        d["x2"] = d["x1"] + 2.0**-25 * bit[2]
+        d["x3"] = d["x2"] + 2.0**-29 * cell
+        index = 0.1 + 0.2 * d["x1"] + 0.1 * bit[2] + 0.5 * cell
+        d["y"], d["count"], d["share"] = index, np.exp(index), 1 / (1 + np.exp(-index))
+        with pytest.raises(ValueError, match=self.REFUSED.format(2, 2)):
+            self._fit(d, y, ["x1", "x2", "x3"], method=method, rank_deficient_action="silent")
+
+    @pytest.mark.parametrize("scale, level", [(1e-3, 0), (1e-6, 0), (1e6, 0), (1, 1e3), (1, 1e7)])
+    @pytest.mark.parametrize("kind", ["exovar", "xtvar", "xgvar"])
+    @pytest.mark.parametrize("method", ["poisson", "logit"])
+    @pytest.mark.parametrize("demean", [True, False])
+    def test_units_and_level_do_not_change_a_nonlinear_fit(
+        self, demean, method, kind, scale, level
+    ):
+        # The Poisson solver stopped early (0.87 for a true effect of 2 at x * 0.001) (#1068)
+        d = pd.DataFrame([(u, t) for u in range(120) for t in (1, 2)], columns=["unit", "t"])
+        d["g"] = np.where(d["unit"] < 60, 2, 0)
+        d["x"] = np.where((d["unit"] < 40) | (d["unit"] >= 100), 1.0, -1.0)
+        treated, late = d["g"] > 0, d["t"] == 2
+        d["y"] = np.select([treated & late, ~treated & ~late & (d["x"] < 0)], [4.0, 1.0], 2.0)
+        d.loc[~treated & ~late & (d["x"] > 0), "y"] = 4.0
+        expected = 2.0
+        if method == "logit":
+            d["y"] /= 5
+            expected = self._fit(d, "y", ["x"], kind, method=method).att
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")  # in particular no non-convergence
+            res = WooldridgeDiD(method=method, demean_covariates=demean).fit(
+                d.assign(x=d["x"] * scale + level), "y", "unit", "t", "g", **{kind: ["x"]}
+            )
+        np.testing.assert_allclose(res.att, expected, rtol=1e-6)
+
+    @pytest.mark.parametrize("kind", ["exovar", "xtvar", "xgvar"])
+    def test_a_small_panel_with_full_dummies(self, kind):
+        # 42 columns on 40 rows, of rank 32: the fit raised before reducing the rank
+        rng = np.random.default_rng(0)
+        d = pd.DataFrame([(u, t) for u in range(20) for t in (1, 2)], columns=["unit", "t"])
+        d["g"] = np.where(d["unit"] < 10, 2, 0)
+        names = [f"z{j}" for j in range(5)]
+        Z = rng.normal(size=(20, 5))
+        d[names] = Z[d["unit"]]
+        cell = 1.0 * ((d["g"] > 0) & (d["t"] == 2)).to_numpy()
+        late = 1.0 * (d["t"] == 2).to_numpy()
+        d["y"] = np.sin(d["unit"]) + 2 * cell + 0.3 * d["z0"] * late + 0.1 * rng.normal(size=40)
+        res = self._fit(d, "y", names, kind, vcov_type="classical")
+
+        X = d[names].to_numpy()
+        centred = X - Z[:10].mean(axis=0)
+        units = pd.get_dummies(d["unit"]).to_numpy(dtype=float)
+        design = np.column_stack([cell, cell[:, None] * centred, late, late[:, None] * X, units])
+        inverse = np.linalg.pinv(design.T @ design)
+        beta = inverse @ design.T @ d["y"].to_numpy()
+        rss = ((d["y"].to_numpy() - design @ beta) ** 2).sum()
+        rank = np.linalg.matrix_rank(design)
+        assert rank == 32
+        se = np.sqrt(rss / (40 - rank) * inverse[0, 0])
+        np.testing.assert_allclose([res.att, res.se], [beta[0], se], rtol=1e-8)
+
+        # The columns left out follow rank_deficient_action
+        with pytest.warns(UserWarning, match="leaving out 10 covariate columns"):
+            WooldridgeDiD(vcov_type="classical").fit(d, "y", "unit", "t", "g", **{kind: names})
+        with pytest.raises(ValueError, match="Fewer observations"):
+            self._fit(d, "y", names, kind, vcov_type="classical", rank_deficient_action="error")
+
+    @pytest.mark.parametrize("vcov_type", ["classical", "hc2", "hc2_bm"])
+    def test_a_small_panel_with_redundant_time_varying_covariates(self, vcov_type):
+        # 42 columns on 40 rows: every column varies within units, but the rank is lower
+        d = pd.DataFrame([(u, t) for u in range(20) for t in (1, 2)], columns=["unit", "t"])
+        d["g"] = np.where(d["unit"] < 10, 2, 0)
+        cell, late = 1.0 * ((d["g"] > 0) & (d["t"] == 2)), 1.0 * (d["t"] == 2)
+        names = [f"z{j}" for j in range(5)]
+        for j, name in enumerate(names):
+            sign = np.where(d["unit"] % 2 == 0, 1.0, -1.0)
+            d[name] = d["t"] * sign * (d["unit"] % 10 // 2 == j)
+        # Five coordinates of opposite signs per arm: the residuals are +-0.05 (j - 2)
+        d["y"] = 2 * cell + 0.2 * late + 0.3 * d["z0"] + 0.1 * (d["unit"] % 10 // 2 - 2) * late
+        with pytest.warns(UserWarning, match="leaving out 10 covariate columns"):
+            res = WooldridgeDiD(vcov_type=vcov_type).fit(d, "y", "unit", "t", "g", xgvar=names)
+        np.testing.assert_allclose(res.att, 2.0, atol=1e-10)
+        if vcov_type == "classical":
+            np.testing.assert_allclose(res.se, 0.1, rtol=1e-8)
+
+        # The indicators of all five categories fit like four of them
+        rng = np.random.default_rng(2)
+        category = rng.permuted(np.tile(np.arange(5), (8, 1)), axis=1).ravel()
+        for j, name in enumerate(names):
+            d[name] = 1.0 * (category == j)
+        d["y"] = np.sin(d["unit"]) + 2 * cell + 0.1 * rng.normal(size=40)
+        full = self._fit(d, "y", names, "xgvar", vcov_type=vcov_type)
+        four = self._fit(d, "y", names[:4], "xgvar", vcov_type=vcov_type)
+        np.testing.assert_allclose([full.att, full.se], [four.att, four.se], rtol=1e-8)
+
+        # A tie with the treatment cell is still refused
+        d["z4"] = d["z3"] + cell
+        with pytest.raises(ValueError, match="not identified|Fewer observations"):
+            self._fit(d, "y", names, "xgvar", vcov_type=vcov_type)
+
+    @pytest.mark.parametrize("code", [-9999.0, 9999.0, 1e8])
+    @pytest.mark.parametrize("method", ["poisson", "logit", "ols"])
+    def test_a_missing_value_code_on_a_row_with_zero_weight(self, method, code):
+        # exp overflowed in the Poisson counterfactual of a row that has no weight, and
+        # an extreme value made the rank checks drop columns
+        rng = np.random.default_rng(0)
+        d = pd.DataFrame([(u, t) for u in range(200) for t in (1, 2)], columns=["unit", "t"])
+        d["g"] = np.where(d["unit"] < 100, 2, 0)
+        d["x"] = rng.normal(size=400)
+        cell = (d["g"] > 0) & (d["t"] == 2)
+        index = 0.1 + 0.5 * d["x"] + (0.3 + 0.3 * d["x"]) * cell
+        d["y"] = 1.0 * (rng.random(400) < 0.5) if method == "logit" else rng.poisson(np.exp(index))
+        d["w"] = 1.0 + d["unit"] % 3
+        d.loc[(d["unit"] == 5) & (d["t"] == 2), "w"] = 0.0
+        fits = []
+        for value in (0.0, code):
+            d.loc[(d["unit"] == 5) & (d["t"] == 2), "x"] = value
+            res = WooldridgeDiD(method=method).fit(
+                d, "y", "unit", "t", "g", xtvar=["x"], survey_design=SurveyDesign(weights="w")
+            )
+            fits.append([res.att, res.se])
+        np.testing.assert_allclose(fits[1], fits[0], rtol=1e-8)
+
+    def test_poisson_counterfactual_of_a_row_with_a_tiny_fitted_mean(self):
+        # A row with a fitted index near -690: the index was clipped at -500 before the
+        # treatment block was removed, which gave an untreated index near 190
+        d = pd.DataFrame([(u, t) for u in range(80) for t in (1, 2)], columns=["unit", "t"])
+        d["g"] = np.where(d["unit"] < 40, 2, 0)
+        d["x"] = np.where(d["unit"] % 2 == 0, 0.0, 0.001)
+        d.loc[d["unit"].isin([5, 45]), "x"] = 0.3
+        cell = (d["g"] > 0) & (d["t"] == 2)
+        d["y"] = np.where(cell, np.select([d["x"] == 0, d["x"] < 0.1], [20.0, 2.0], 0.0), 3.0)
+        res = WooldridgeDiD(method="poisson").fit(d, "y", "unit", "t", "g", xtvar=["x"])
+        np.testing.assert_allclose(res.att, d.loc[cell, "y"].mean() - 3.0, rtol=1e-6)
+        assert 0 < res.se < 10
+
+    def test_poisson_predicts_only_for_rows_with_weight(self):
+        # The covariate is near 0 before and near 1 after the treatment, so the untreated
+        # prediction overflows at the median that stands in for a row without weight
+        rng = np.random.default_rng(0)
+        d = pd.DataFrame([(u, t) for u in range(200) for t in (1, 2)], columns=["unit", "t"])
+        d["g"] = np.where(d["unit"] < 100, 2, 0)
+        late = d["t"] == 2
+        near = 0.002 * rng.uniform(-1, 1, size=400)
+        d["x"] = near + late
+        cell = (d["g"] > 0) & late
+        untreated = np.exp(1 - 900 * near * late)
+        d["y"] = np.where(cell, 3.0, untreated)
+        d["w"] = 1.0
+        d.loc[(d["unit"] == 5) & late, "w"] = 0.0
+        res = WooldridgeDiD(method="poisson").fit(
+            d, "y", "unit", "t", "g", xtvar=["x"], survey_design=SurveyDesign(weights="w")
+        )
+        np.testing.assert_allclose(res.att, 3 - untreated[cell & (d["w"] > 0)].mean(), rtol=1e-6)
+        assert np.isfinite(res.se)
+
+    def test_unequal_spread_within_cells_does_not_stop_the_poisson_solver(self):
+        # A slope of 460 per unit in period 1: 200 capped steps gave 1.81 for a true 2 (#1068)
+        rows = [
+            (100 * arm + i, t, 2 * arm, 1 if i % 2 else -1, arm == 0 and t == 2 and i < 40)
+            for arm in (0, 1)
+            for i in range(60)
+            for t in (1, 2)
+        ]
+        d = pd.DataFrame(rows, columns=["unit", "t", "g", "sign", "wide"])
+        d["x"] = d["sign"] * np.where(d["wide"], 1.0, 0.0015)
+        d["y"] = np.where(d["t"] == 1, np.where(d["sign"] < 0, 1.0, 4.0), 2.0 + d["g"])
+        for scale in (1, 1.25, 1e-3):
+            with warnings.catch_warnings():
+                warnings.simplefilter("error")
+                res = WooldridgeDiD(method="poisson").fit(
+                    d.assign(x=d["x"] * scale), "y", "unit", "t", "g", xtvar=["x"]
+                )
+            np.testing.assert_allclose(res.att, 2.0, rtol=1e-8)
+
+    @pytest.mark.parametrize("value", [1.0, 40.0])
+    @pytest.mark.parametrize("method", ["poisson", "logit"])
+    def test_a_covariate_that_is_constant_within_a_cell(self, method, value):
+        # Uncentred, its cell interaction is a multiple of the cell indicator, which was
+        # then the column to go
+        rng = np.random.default_rng(3)
+        d = pd.DataFrame([(u, t) for u in range(300) for t in (1, 2, 3)], columns=["unit", "t"])
+        d["g"] = np.where(d["unit"] < 100, 3, 0)
+        d["x"] = np.round(rng.normal(size=len(d)), 2)
+        cell = (d["g"] > 0) & (d["t"] == 3)
+        d.loc[cell | ((d["unit"] >= 200) & (d["t"] == 3)), "x"] = value
+        index = 0.1 + 0.3 * d["x"].clip(upper=2) + 0.4 * cell
+        d["y"] = np.exp(index) if method == "poisson" else 1 / (1 + np.exp(-index))
+        d["y"] *= 1 - 0.1 * rng.random(len(d))
+        fits = [
+            self._fit(d, "y", ["x"], method=method, demean_covariates=demean)
+            for demean in (True, False)
+        ]
+        assert np.isfinite([fits[0].att, fits[0].se]).all()
+        assert (fits[0].att, fits[0].se) == (fits[1].att, fits[1].se)
+
+    @pytest.mark.parametrize("vcov_type", ["hc1", "hc2"])
+    def test_refused_with_large_values_outside_the_tied_columns(self, vcov_type):
+        # Four control rows do not enter the treated-only columns that are tied, so
+        # their size does not blur the tie (ATT 0.5 before)
+        d = self._panel()
+        d["y"] -= 3 * d["x"] * (d["g"] == 0)
+        d.loc[(d["unit"] >= 76) & (d["t"] == 2), "x"] *= 2.0**42
+        with pytest.raises(ValueError, match=self.REFUSED.format(2, 2)):
+            self._fit(d, "y", ["x"], vcov_type=vcov_type, rank_deficient_action="silent")
+
+    @pytest.mark.parametrize("level", [2.0**35, -(2.0**40)])
+    @pytest.mark.parametrize("weighted", [True, False])
+    @pytest.mark.parametrize("method", ["ols", "poisson", "logit"])
+    def test_the_level_of_a_covariate_does_not_change_the_fit(self, method, weighted, level):
+        rng = np.random.default_rng(0)
+        d = pd.DataFrame([(u, t) for u in range(200) for t in range(1, 6)], columns=["unit", "t"])
+        d["g"] = np.select([d["unit"] < 60, d["unit"] < 120], [3, 4], 0)
+        treated = (d["g"] > 0) & (d["t"] >= d["g"])
+        # Quarter steps, so that the shifted values are exact
+        d["x"] = np.round(4 * rng.normal(size=len(d)) + 2 * treated) / 4
+        index = 0.2 * d["t"] + 0.5 * treated + 0.3 * d["x"]
+        d["y"] = index + 0.2 * rng.normal(size=len(d))
+        if method != "ols":
+            d["y"] = np.exp(index) if method == "poisson" else 1 / (1 + np.exp(-index))
+            d["y"] *= 1 - 0.1 * rng.random(len(d))
+        d["w"] = 1.0 + d["unit"] % 3
+        design = SurveyDesign(weights="w") if weighted else None
+        config = dict(method=method, survey_design=design)
+        base = self._fit(d, "y", ["x"], **config)
+        moved = self._fit(d.assign(x=d["x"] + level), "y", ["x"], **config)
+        np.testing.assert_allclose([moved.att, moved.se], [base.att, base.se], rtol=1e-6)
+
+    def test_the_level_does_not_matter_with_unequal_weights(self):
+        # Few treated units with a small weight each: their covariate terms were
+        # dropped as absorbed at this level (ATT 3.04 instead of 2.02)
+        rng = np.random.default_rng(1)
+        d = pd.DataFrame([(u, t) for u in range(100) for t in range(1, 5)], columns=["unit", "t"])
+        d["g"] = np.where(d["unit"] < 10, 3, 0)
+        treated = (d["g"] > 0) & (d["t"] >= 3)
+        d["x"] = np.round(64 * (0.05 * rng.normal(size=len(d)) + 0.5 * treated)) / 64
+        d["y"] = np.sin(d["unit"]) + 0.2 * d["t"] + 2 * treated + 2 * d["x"]
+        d["y"] += 0.01 * rng.normal(size=len(d))
+        d["w"] = np.where(d["unit"] < 10, 0.01, 1.0)
+        design = SurveyDesign(weights="w")
+        base = self._fit(d, "y", ["x"], survey_design=design)
+        moved = self._fit(d.assign(x=d["x"] + 2.0**40), "y", ["x"], survey_design=design)
+        np.testing.assert_allclose([moved.att, moved.se], [base.att, base.se], rtol=1e-9)
+
+    def test_uncentred_covariates_keep_the_effect_at_zero(self):
+        # demean_covariates=False: a cell coefficient is the effect at x = 0, so a
+        # shift of x by c moves it by c times the slope of the cell interaction
+        d = self._panel()
+        d["x"] = np.cos(1.3 * d["unit"] + 2.1 * d["t"])
+        d["y"] += 0.7 * d["x"] * ((d["g"] > 0) & (d["t"] == 2))
+        at = [
+            self._fit(d.assign(x=d["x"] + c), "y", ["x"], demean_covariates=False).att
+            for c in (0.0, 1.0, 3.0)
+        ]
+        slope = at[0] - at[1]
+        assert abs(slope) > 0.5
+        np.testing.assert_allclose(at[0] - at[2], 3 * slope, rtol=1e-8)
+
+    def test_a_unit_constant_covariate_with_a_large_level_is_still_absorbed(self):
+        d = self._panel()
+        d["x"] = 1e11 + np.sin(d["unit"])
+        with pytest.warns(UserWarning, match="collinear with the absorbed fixed effects"):
+            res = WooldridgeDiD().fit(d, "y", "unit", "t", "g", exovar=["x"])
+        ref = self._fit(d.assign(x=np.sin(d["unit"])), "y", ["x"], "exovar")
+        np.testing.assert_allclose([res.att, res.se], [ref.att, ref.se], rtol=1e-4)
+
+    @pytest.mark.parametrize("scale", [1.0, 0.01, 1e-6])
+    @pytest.mark.parametrize("weighted", [True, False])
+    def test_refused_when_demeaning_iterates(self, weighted, scale):
+        # Weights that change over time, or missing rows: the first pass alone left
+        # the tie inexact (ATT 1.252 with SE 3476 at 0.01 * x in the weighted case)
+        d = self._panel()
+        d["w"] = 10 ** np.random.default_rng(163).uniform(-1, 1, len(d))
+        d["x"] *= scale
+        design = SurveyDesign(weights="w") if weighted else None
+        if not weighted:
+            d = d[np.random.default_rng(3).random(len(d)) > 0.3]
+        with pytest.raises(ValueError, match=self.REFUSED.format(2, 2)):
+            self._fit(d, "y", ["x"], survey_design=design)
+
+    @pytest.mark.parametrize("column", ["unit", "t", "y"])
+    @pytest.mark.parametrize("name", ["_y", "_y_demeaned", "y_demeaned", "_x0", "_unit", "_time"])
+    def test_column_names_do_not_change_the_fit(self, column, name):
+        d = self._panel()
+        d["x"] = np.cos(1.3 * d["unit"] + 2.1 * d["t"])
+        names = {"y": "y", "unit": "unit", "t": "t", column: name}
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            res = WooldridgeDiD().fit(
+                d.rename(columns={column: name}),
+                names["y"],
+                names["unit"],
+                names["t"],
+                "g",
+                xtvar=["x"],
+            )
+        base = self._fit(d, "y", ["x"])
+        assert (res.att, res.se) == (base.att, base.se)
+
+    def test_refused_with_full_dummies(self):
+        with pytest.raises(ValueError, match=self.REFUSED.format(2, 2)):
+            self._fit(self._panel(), "y", ["x"], vcov_type="hc2")
+
+    @pytest.mark.parametrize("method, y", METHODS)
+    def test_a_covariate_that_varies_only_by_period(self, method, y):
+        d = self._panel()
+        d["g"] = np.where(d["unit"] < 40, 3, 4)
+        d = pd.concat([d.assign(t=d["t"] + k) for k in (0, 2)], ignore_index=True)
+        d["x"] = 1.0 * (d["t"] >= 3)
+        # Either check may report it: which tied column goes is up to the pivoting
+        with pytest.raises(ValueError, match=r"not identified.*: \(3, 3\)"):
+            self._fit(d, y, ["x"], method=method)
+
+    def test_a_common_trend_with_never_treated_controls(self):
+        rng = np.random.default_rng(0)
+        d = pd.DataFrame([(u, t) for u in range(60) for t in range(1, 6)], columns=["unit", "t"])
+        d["g"] = np.where(d["unit"] < 30, 4, 0)
+        d["age"] = rng.integers(20, 60, size=60)[d["unit"]] + d["t"]
+        d["y"] = 0.1 * d["age"] + 2.0 * ((d["g"] > 0) & (d["t"] >= 4)) + rng.normal(size=300) / 50
+        with pytest.raises(ValueError, match="not identified"):
+            self._fit(d, "y", ["age"], control_group="never_treated")
+        # The default comparison group has no pre-treatment cells to span a trend
+        assert self._fit(d, "y", ["age"]).att == pytest.approx(2.0, abs=0.02)
+
+    @pytest.mark.parametrize("method, y", METHODS)
+    def test_a_tie_that_misses_the_effects_is_accepted(self, method, y):
+        d = self._panel()
+        d["x"] = np.cos(1.3 * d["unit"] + 2.1 * d["t"])
+        d["twin"] = 1.0 - 3.0 * d["x"]  # every column of the twin is redundant
+        one = self._fit(d, y, ["x"], method=method)
+        both = self._fit(d, y, ["x", "twin"], method=method)
+        assert both.att == pytest.approx(one.att, abs=1e-7)
+        assert both.se == pytest.approx(one.se, rel=1e-5)
+
+    def test_nonlinear_needs_every_observation_of_the_cell(self):
+        # x is zero in period 1 and has mean zero in the treated cell, so D_g x X
+        # repeats the cell x covariate term. The OLS cell coefficient does not
+        # involve that tie; the logit and Poisson counterfactuals do.
+        d = self._panel(x_period_1=0.0)
+        for scale in (1.0, 0.1, 10.0):
+            res = self._fit(d.assign(x=scale * d["x"]), "y", ["x"])
+            assert res.att == pytest.approx(2.0, abs=1e-8)
+        for method, y in self.METHODS[1:]:
+            with pytest.raises(ValueError, match=self.REFUSED.format(2, 2)):
+                self._fit(d, y, ["x"], method=method)

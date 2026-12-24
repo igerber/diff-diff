@@ -555,9 +555,7 @@ d_i · fq̄_i, ..., d_i · fT̄_i, f2̄_i, ..., fT̄_i                 (10.6)
 
 *Shipped `WooldridgeDiD` covariate categories:*
 
-- `exovar`: time-invariant, added without demeaning (paper Eq. 5.2 `x_i`).
-- `xtvar`: time-varying, demeaned within cohort×period cells when `demean_covariates=True` (paper Eq. 10.2).
-- `xgvar`: covariates interacted with each cohort indicator.
+`exovar`, `xtvar` and `xgvar` all give a covariate the full Eq. 5.3 basis: raw `x`, `D_g × x`, `f_t × x` and the cell × covariate terms. Only the last are centred, at the cohort×period means of Eqs. 10.2-10.3, when `demean_covariates=True`.
 
 ### Control Groups
 
@@ -734,7 +732,7 @@ For nonlinear extensions (logit, Poisson, fractional outcomes, ASF counterfactua
 
 6. **Treatment exit / non-absorbing treatment.** The 2025 paper assumes absorbing treatment throughout. The 2023 paper Section 7.2 sketches an extension to treatment exit with a `D_{gh}` cohort definition, which is also not currently supported in `WooldridgeDiD`. No conflict between papers.
 
-7. **Time-varying covariate strict exogeneity.** Section 10.1 requires strict exogeneity of `{x_it : t = 1, ..., T}` for the TWFE estimator under fixed-`T` asymptotics. The shipped library's `xtvar` accepts time-varying covariates without verifying strict exogeneity; this is a user-responsibility assumption. Consider adding a documentation note in REGISTRY about this requirement.
+7. **Time-varying covariate strict exogeneity.** Section 10.1 requires strict exogeneity of `{x_it : t = 1, ..., T}` for the TWFE estimator under fixed-`T` asymptotics. The shipped library's `xtvar` accepts time-varying covariates without verifying strict exogeneity; this is a user-responsibility assumption. REGISTRY states the requirement (*Assumptions for time-varying covariates*).
 
 8. **Application reference in current REGISTRY.** The REGISTRY currently lists Nagengast-Rios-Avila-Yotov (2026) "European single market and intra-EU trade" as an application reference. This is an external application by one of the package authors (Rios-Avila) — not from the 2025 paper itself. The 2025 paper's empirical application is the Walmart-on-county-retail-employment study (Section 9). Both references are valid and serve different purposes (Walmart = original empirical illustration; Nagengast et al. = published empirical application of `jwdid`).
 
@@ -742,7 +740,7 @@ For nonlinear extensions (logit, Poisson, fractional outcomes, ASF counterfactua
 
 10. **Heterogeneous-trends interpretation when pre-trends bleed into post-treatment.** The paper warns (Eq. 6.7 commentary): "If the violation of PT carries into the treated periods, including the pre-treatment indicators can actually exacerbate the bias compared with not including them." This is a methodological caveat about both leads-and-lags and the heterogeneous-trends Section 8 specification, not currently surfaced in REGISTRY.
 
-11. **All-cohort-treated mechanics.** Section 5.4 explains that when all units are eventually treated and the last cohort `T` serves as control, "all variables in regression (5.3) (or its TWFE version) involving `dT_i` get dropped." That sentence governs four regressor families: the cells `dT·f_t`, the cell x covariate block `dT·f_t·ẋ`, the cohort trend `dT·t`, and the cohort x covariate block `D_T × X`. The shipped library applies it to the first three: comparison-support filtering removes the periods at which no unit is untreated, so cohort `T` receives no cells and no trend column, and `control_group="not_yet_treated"` on an all-eventually-treated panel ESTIMATES (verified against Stata `jwdid` on the `mpdta` panel with never-treated counties dropped: identical cell set, identical `N` = 764 of 955, ATTs agreeing to ~1e-15). The `D_{G_max} × X` covariate normalization is NOT applied — the remaining open work, which surfaces only when covariates are supplied.
+11. **All-cohort-treated mechanics.** Section 5.4 explains that when all units are eventually treated and the last cohort `T` serves as control, "all variables in regression (5.3) (or its TWFE version) involving `dT_i` get dropped." That sentence governs four regressor families: the cells `dT·f_t`, the cell x covariate block `dT·f_t·ẋ`, the cohort trend `dT·t`, and the cohort x covariate block `D_T × X`. The shipped library applies it to all four: comparison-support filtering removes the periods at which no unit is untreated, so cohort `T` receives no cells and no trend column, and `control_group="not_yet_treated"` on an all-eventually-treated panel ESTIMATES (verified against Stata `jwdid` on the `mpdta` panel with never-treated counties dropped: identical cell set, identical `N` = 764 of 955, ATTs agreeing to ~1e-15). With covariates, `D_{G_max} × X` is left out as well, because it would repeat the raw covariate.
 
 12. **Cohort centering for `dg_i · x_i` interactions.** The paper notes (p. 2560) that centering `dg_i · x_i` around `x̄_g` makes the `dg_i` coefficient an "average selection effect" estimate. This is currently not exposed as a user-facing parameter in the shipped library; the existing implementation does NOT center the `dg_i · x_i` interactions by default (the cohort-centering applies only to the `w_it · dg_i · fs_t · ẍ_ig` treatment-interaction term per Eq. 5.2). This is an interpretive nuance, not a numerical issue for ATT estimates.
 
