@@ -87,7 +87,7 @@ IF/GMM estimators are tracked in
 ## Type Annotations
 
 `mypy diff_diff` is **enforced at zero errors** by the Lint CI workflow's Mypy job at the
-pinned `mypy==2.3.0` (every PR push, without a label; on fork PRs once a maintainer approves the run; pins synced with the `dev` extra via
+mypy version pinned in `.github/workflows/lint.yml` (every PR push, without a label; on fork PRs once a maintainer approves the run; pins synced with the `dev` extra via
 `TestLintWorkflowPinSync`). `[tool.mypy] python_version` targets `"3.10"` (mypy >= 2.2
 cannot target 3.9); the Python 3.9 library floor is covered by a dedicated runtime leg in
 the gated test matrix instead. Zero is reached with documented suppressions — tightening them
@@ -107,8 +107,7 @@ the bootstrap mixin classes; keep stubs in sync with implementations (stub drift
 as `[misc]` unpack-arity errors).
 
 **Local `mypy` can fail for an environment reason that is NOT a code defect** (observed
-2026-08). `lint.yml` installs the runtime deps at exact pins (`numpy==2.4.5 pandas==3.0.3
-scipy==1.17.1`) precisely to freeze stub drift, but those pins live only in the workflow —
+2026-08). `lint.yml` installs the runtime deps at exact pins precisely to freeze stub drift, but those pins live only in the workflow —
 they are not in the `dev` extra, so `pip install -e ".[dev]"` does not reproduce them and a
 local numpy drifts freely. With a newer numpy (2.5.1 seen locally), mypy targeting
 `python_version = "3.10"` aborts inside numpy's own `__init__.pyi`:
@@ -125,7 +124,8 @@ build a throwaway venv at the workflow's pins rather than debugging the error:
 
 ```bash
 python3 -m venv /tmp/mypyenv
-/tmp/mypyenv/bin/pip install mypy==2.3.0 numpy==2.4.5 pandas==3.0.3 scipy==1.17.1
+# the exact pins from lint.yml's "Install mypy + runtime deps" step
+/tmp/mypyenv/bin/pip install $(sed -n 's/^ *run: pip install \(mypy==.*\)$/\1/p' .github/workflows/lint.yml)
 /tmp/mypyenv/bin/mypy diff_diff
 ```
 

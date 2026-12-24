@@ -120,9 +120,6 @@ KNOWN_VIOLATIONS: Dict[str, FrozenSet[str]] = {
     "16_survey_did": frozenset({EM_DASH, MATPLOTLIB_GUARD, DRIFT_TEST}),
     "19_dcdh_marketing_pulse": frozenset({EXECUTED}),
     "23_spillover_tva": frozenset({EXECUTED, EM_DASH}),
-    "25_synthetic_control_policy": frozenset({EM_DASH}),
-    "32_dml_did": frozenset({REMOVED_NAME, EM_DASH}),
-    "33_bad_controls": frozenset({BLANKET_WARNING_FILTER}),
 }
 
 

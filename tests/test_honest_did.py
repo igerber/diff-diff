@@ -6,6 +6,9 @@ robust inference in difference-in-differences under violations
 of parallel trends.
 """
 
+import threading
+import warnings
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -342,6 +345,97 @@ class TestHonestDiD:
 
         assert isinstance(results, HonestDiDResults)
         assert results.method == "combined"
+
+    def test_combined_is_the_intersection_of_the_two_bounds(self):
+        """combined intersects the separately computed bounds (not Delta^SDRM)."""
+        honest = HonestDiD(method="combined", M=1.0)
+        sig = np.eye(3) * 1e-6
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            lb, ub, _, _ = honest._compute_combined_bounds(
+                np.array([-2.0, -1.0]),
+                np.array([0.0]),
+                sig,
+                sig[2:, 2:],
+                np.array([1.0]),
+                2,
+                1,
+                1.0,
+                [-2, -1],
+                None,
+            )
+        # smoothness [-2, 0] intersected with relative magnitudes [-1, 1]
+        assert (lb, ub) == pytest.approx((-1.0, 0.0), abs=1e-6)
+        assert not any("do not overlap" in str(w.message) for w in caught)
+
+    def test_combined_warns_when_the_two_bounds_do_not_overlap(self):
+        """Disjoint sets fall back to the original estimate, with a warning."""
+        honest = HonestDiD(method="combined", M=0.25)
+        sig = np.array([[0.01, 0.005], [0.005, 0.01]])
+        with pytest.warns(UserWarning, match="do not overlap"):
+            lb, ub, ci_lb, ci_ub = honest._compute_combined_bounds(
+                np.array([-1.0]),
+                np.array([0.0]),
+                sig,
+                sig[1:, 1:],
+                np.array([1.0]),
+                1,
+                1,
+                0.25,
+                [-1],
+                None,
+            )
+        assert lb == ub == 0.0
+        assert ci_lb < 0.0 < ci_ub
+
+    @pytest.mark.parametrize("grid, n_fallback", [([1.0, 2.0], 0), ([0.25, 1.0, 2.0], 1)])
+    def test_combined_sensitivity_warns_only_for_requested_M(self, grid, n_fallback):
+        """Internal fits (the M=0 estimate read, the breakdown search) stay quiet."""
+        rows = {0: (-1.0, 0.1, -10.0, 0.0, (-1.2, -0.8)), 2: (0.5, 0.1, 5.0, 0.0, (0.3, 0.7))}
+        es = calendar_surface(rows, reference=1, post_periods=[2], vcov=np.diag([0.01, 0.01]))
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            HonestDiD(method="combined").sensitivity_analysis(es, M_grid=grid)
+        fallback = [str(w.message) for w in caught if "do not overlap" in str(w.message)]
+        assert len(fallback) == n_fallback
+        assert all(m.startswith("HonestDiD method='combined' at M=0.25:") for m in fallback)
+
+    def test_combined_fallback_warning_returns_after_internal_fits(self):
+        """The quiet internal fits leave later fits of the same instance warning."""
+        rows = {0: (-1.0, 0.1, -10.0, 0.0, (-1.2, -0.8)), 2: (0.5, 0.1, 5.0, 0.0, (0.3, 0.7))}
+        es = calendar_surface(rows, reference=1, post_periods=[2], vcov=np.diag([0.01, 0.01]))
+        honest = HonestDiD(method="combined")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            honest.sensitivity_analysis(es, M_grid=[1.0, 2.0])
+            honest.breakdown_value(es)
+        with pytest.warns(UserWarning, match="at M=0.25: the smoothness bounds"):
+            honest.fit(es, M=0.25)
+
+    def test_combined_quiet_fits_do_not_silence_other_threads(self):
+        """An internal search in one thread leaves another thread's fit warning."""
+        rows = {0: (-1.0, 0.1, -10.0, 0.0, (-1.2, -0.8)), 2: (0.5, 0.1, 5.0, 0.0, (0.3, 0.7))}
+        es = calendar_surface(rows, reference=1, post_periods=[2], vcov=np.diag([0.01, 0.01]))
+        honest = HonestDiD(method="combined")
+        entered, release, seen = threading.Event(), threading.Event(), []
+
+        def search():
+            with honest._quiet_combined_fallback():
+                entered.set()
+                release.wait(5)
+
+        worker = threading.Thread(target=search)
+        worker.start()
+        entered.wait(5)
+        try:
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                honest.fit(es, M=0.25)
+            seen = [str(w.message) for w in caught]
+        finally:
+            release.set()
+            worker.join(5)
+        assert any("at M=0.25: the smoothness bounds" in m for m in seen)
 
     def test_fit_override_M(self, mock_event_study_results):
         """Test that M can be overridden in fit."""

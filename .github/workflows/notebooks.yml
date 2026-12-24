@@ -81,7 +81,7 @@ jobs:
             --tb=short
           # Per-cell limit 900s, not 600s: runner speed varies by up to ~1.75x,
           # and a cell of 18_geo_experiments went past 600s on slow runners
-          # (#1051, which tracks cutting that cell's work).
+          # (#1051; that cell now runs 499 placebo draws instead of 999).
           # Excluded notebooks (too slow for pure-Python CI without Rust backend):
           #   06_power_analysis — SyntheticDiD simulate_power Monte Carlo (>600s)
           #   10_trop — LOOCV grid search (>600s)

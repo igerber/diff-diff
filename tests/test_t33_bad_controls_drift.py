@@ -20,6 +20,7 @@ outputs verbatim). Three layers here:
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import warnings
@@ -42,11 +43,11 @@ ALL_CODE_CELL_HASHES = [
     "9e484fe6603ca81c",
     "65244e784d2b85f8",
     "b44219f7b25a0eae",
-    "dae3beed78d843ae",
+    "39afaaef193f18a4",
     "9b2c8d153cfa8488",
-    "a6d67e8cfd91946a",
+    "5aaeb13305573bc1",
     "0c8cf0d2120a3941",
-    "2c6701475db185fe",
+    "d84bf14c7e09eefc",
     "9ee221cd97948c35",
 ]
 
@@ -432,3 +433,47 @@ class TestRederivation:
             np.testing.assert_allclose([row["att"], row["se"]], EVENT_STUDY[e], atol=ATOL)
             if e < 0:
                 assert abs(row["att"] / row["se"]) < 2  # narrative guard
+
+
+# Messages as the library words them (the omega-clip and trim warnings the
+# notebook explains, and the treated-share warning it must leave visible).
+_OMEGA_CLIP = (
+    "DMLDiD cell (g=3, t=2): 61 of 2000 nested odds-projection predictions "
+    "(omega_hat) fell outside [0, 99] and were clipped"
+)
+_TRIM = "Propensity scores for 1 of 1505 observations (0.1%) were outside [0.01, 0.99]"
+_TREATED_SHARE = (
+    "DMLDiD cell (g=3, t=2): empirical treated share p_hat=0.0040 "
+    "(8 treated / 1992 control) is extreme"
+)
+
+
+def test_warning_filters_hide_only_the_explained_warnings():
+    """Each cell's own filters hide its explained warnings and nothing else."""
+    checked = 0
+    for cell in _load_nb()["cells"]:
+        src = "".join(cell["source"])
+        if cell["cell_type"] != "code" or "filterwarnings" not in src:
+            continue
+        calls = [
+            node
+            for node in ast.walk(ast.parse(src))
+            if isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "filterwarnings"
+        ]
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            for node in calls:
+                kw = {k.arg: ast.literal_eval(k.value) for k in node.keywords if k.arg == "message"}
+                category = [k.value for k in node.keywords if k.arg == "category"]
+                assert "message" in kw and len(category) == 1
+                assert getattr(category[0], "id", None) == "UserWarning"
+                warnings.filterwarnings(ast.literal_eval(node.args[0]), category=UserWarning, **kw)
+            for msg in (_OMEGA_CLIP, _TRIM, _TREATED_SHARE):
+                warnings.warn(msg, UserWarning)
+        shown = {str(w.message) for w in caught}
+        assert _TREATED_SHARE in shown
+        assert _TRIM not in shown
+        # the DMLDiD cells also hide the omega-clip warning
+        assert (_OMEGA_CLIP in shown) == ("DMLDiD(" not in src)
+        checked += 1
+    assert checked == 3
