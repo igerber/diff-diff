@@ -15,12 +15,11 @@
   ACRT) gets NaN inference. Under PSU clustering or
   replicate weights no variance is imputed and the fit warns as before. Fits without such a unit
   are unchanged, bootstrap draws included. See REGISTRY ContinuousDiD Note #14. Part of #980.
-- **`ContinuousDiD` covariate SEs with nearly collinear covariates**:
+- **`ContinuousDiD` covariate SEs with nearly collinear covariates** (`estimation_method="reg"`):
   the influence function inverted the control Gram matrix with a stricter rank cutoff than the
   outcome regression, so for a pair of covariates the regression kept (singular-value ratio between
   about `1e-7` and `1e-5`) the SE was that of a reduced regression, with no warning (0.1768 against
   0.2210 on the issue's panel). The influence function now uses the directions the outcome
-  regression kept. This fixes `reg`; under `dr` the shared DRDID score still uses the stricter
-  cutoff, so `dr` SEs are only partly corrected, and `CallawaySantAnna` is unchanged. See REGISTRY
-  ContinuousDiD Note #5.
+  regression kept. `dr`, whose shared DRDID score still uses the stricter cutoff, and
+  `CallawaySantAnna` are unchanged. See REGISTRY ContinuousDiD Note #5.
   Part of #1006.

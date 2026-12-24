@@ -2508,8 +2508,15 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         # With X_kept / col_norm = U S V' (truncated), X_c M_c^+ = n_c U S^{-1} V'
         # / col_norm, formed without the inverse itself (which overflows for
         # covariates of tiny magnitude).
+        # Under dr the shared DRDID score still inverts with _rank_guarded_inv,
+        # and mixing the two ranks in one influence function can be worse than
+        # either, so dr keeps that inverse here too (its rank gap stays open
+        # in #1006).
         IF_gamma = np.zeros((n_c, Xc.shape[1]))
-        if n_c:
+        if self.estimation_method == "dr":
+            Mc_inv, _, _ = _rank_guarded_inv((Xc.T @ Xc) / n_c)
+            IF_gamma = Xc @ Mc_inv
+        elif n_c:
             u_c, sv_c, v_c = _truncated_svd(control_design_norm)
             IF_gamma[:, kept_cols] = (
                 n_c * ((u_c / sv_c[np.newaxis, :]) @ v_c.T) / col_norm[np.newaxis, :]

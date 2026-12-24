@@ -5392,9 +5392,10 @@ class TestControlInfluenceDirections:
     too (issue #1006)."""
 
     def _fit(self, data, **kw):
+        kw.setdefault("estimation_method", "reg")
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            return ContinuousDiD(estimation_method="reg", **kw).fit(
+            return ContinuousDiD(**kw).fit(
                 data, "outcome", "unit", "period", "first_treat", "dose", covariates=["x1", "x2"]
             )
 
@@ -5440,3 +5441,36 @@ class TestControlInfluenceDirections:
         else:
             # The reduced inverse gave about 0.16 on this route.
             assert 0.8 * target < se < 1.2 * target
+
+    def test_dr_keeps_one_rank(self):
+        """dr keeps the rank-guarded control inverse, matching its DRDID score:
+        a dose-curve score mixing the solve's rank with DRDID's moved ATT(1)
+        away from the exactly recoded design (0.095 against 0.067)."""
+        profiles = [(-1, -1), (-1, 1), (1, -1), (1, 1)]
+        rows, uid = [], 0
+        for (z, u), n in zip(profiles, (18, 18, 4, 4)):
+            a = 1.0 if z == -1 else 0.1
+            for k in range(n):
+                rows += [
+                    (uid, 1, 0, 0.0, 0.0, z, u),
+                    (uid, 2, 0, 0.0, a if k % 2 == 0 else -a, z, u),
+                ]
+                uid += 1
+        for (z, u), n, frac in zip(profiles, (2, 10, 38, 2), (0.0, 0.8, 0.3, 1.0)):
+            for k in range(n):
+                d = 1.0 if k < round(n * frac) else 2.0
+                rows += [(uid, 1, 2, d, 0.0, z, u), (uid, 2, 2, d, 0.11 * d - 0.03, z, u)]
+                uid += 1
+        data = pd.DataFrame(
+            rows, columns=["unit", "period", "first_treat", "dose", "outcome", "z", "u"]
+        )
+        data["x1"] = data["z"]
+        data["x2"] = data["z"] + 2**-16 * data["u"]
+        near = self._fit(data, treatment_type="discrete", estimation_method="dr")
+        recoded = self._fit(
+            data.assign(x1=data["z"], x2=data["u"]),
+            treatment_type="discrete",
+            estimation_method="dr",
+        )
+        se_near, se_rec = near.dose_response_att.se[0], recoded.dose_response_att.se[0]
+        assert abs(se_near / se_rec - 1) < 0.01
