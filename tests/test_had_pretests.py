@@ -5993,7 +5993,7 @@ class TestStuteUnperturbedSingletons:
 
     COLS = ("y", "d", "time", "unit")
     SOME = "tested unit\\(s\\) are in single-PSU strata"
-    ALL = "share one survey bootstrap multiplier"
+    ALL = "share one survey bootstrap multiplier|every bootstrap statistic is zero"
 
     @staticmethod
     def _design(lonely_psu):
@@ -6151,6 +6151,44 @@ class TestStuteUnperturbedSingletons:
             )
         assert np.isnan(report.pretrends_joint.p_value)
         assert np.isnan(report.homogeneity_joint.p_value)
+        assert report.all_pass is False and report.verdict.startswith("inconclusive")
+
+    @pytest.mark.parametrize("case", ["matched_pair", "equal_totals"])
+    def test_residuals_that_cancel_within_strata(self, case):
+        """PSUs of a stratum that contribute alike: centering leaves no
+        reference distribution, though every PSU has residuals of its own."""
+        if case == "matched_pair":  # a pair with residuals, ten exact PSUs
+            d = np.r_[np.tile([1.0, 2.0, 3.0], 2), np.arange(4.0, 14.0)]
+            r = np.r_[np.tile([1.0, -2.0, 1.0], 2), np.zeros(10)]
+            psu, stratum = np.r_[np.repeat([0, 1], 3), np.arange(2, 12)], np.repeat([0, 1], [6, 10])
+        else:  # 12 PSUs with different units but the same total at each dose
+            d = np.tile(np.repeat([1.0, 2.0, 3.0], 2), 12)
+            r = np.concatenate([[1 + a, 1 - a, -2 - a, -2 + a, 1 + a, 1 - a] for a in range(12)])
+            psu, stratum = np.repeat(np.arange(12), 6), np.zeros(72, dtype=int)
+        n = len(d)
+        unit = pd.DataFrame({"d": d, "w": 1.0, "stratum": stratum, "psu": psu})
+        design = self._design("adjust")
+        resolved = design.resolve(unit)
+        X = np.column_stack([np.ones(n), d])
+        kw = dict(n_bootstrap=199, seed=0)
+        single, _, warned = self._run(
+            lambda: stute_test(d, 2 * d + r, survey_design=resolved, **kw)
+        )
+        assert np.isnan(single.p_value) and not single.reject and single.cvm_stat > 0
+        assert len(warned) == 1 and "every bootstrap statistic is zero" in warned[0]
+        joint, _, warned = self._run(
+            lambda: stute_joint_pretest({"a": r}, {"a": 2 * d}, d, X, survey_design=resolved, **kw)
+        )
+        assert np.isnan(joint.p_value) and not joint.reject and len(warned) == 1
+        rows = [
+            unit.assign(unit=np.arange(n), time=t, y=y, d=d * (t == 3))
+            for t, y in enumerate((r, r, 0.0 * d, 2.0 * d + r))
+        ]
+        report, _, _ = self._run(
+            lambda: did_had_pretest_workflow(
+                pd.concat(rows, ignore_index=True), *self.COLS, survey_design=design, **kw
+            )
+        )
         assert report.all_pass is False and report.verdict.startswith("inconclusive")
 
     @pytest.mark.parametrize("amplitude", [1.0, 100.0])

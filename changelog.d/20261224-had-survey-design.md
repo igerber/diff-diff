@@ -16,7 +16,8 @@
   Every unit in the panel now needs valid strata, PSU and FPC values.
 - **HAD Stute pretests return NaN when one bootstrap multiplier drives the test**: the p-value would not
   depend on the data. This is the case when all tested units with non-zero residuals are in one PSU, or
-  in singleton strata under `lonely_psu="remove"` or `"certainty"`. The tests warn
+  in singleton strata under `lonely_psu="remove"` or `"certainty"`. They also return NaN when every
+  bootstrap statistic is zero because the PSUs of each stratum contribute alike. The tests warn
   and the multi-period workflow verdict is inconclusive.
 - **HAD accepts categorical unit columns on pandas 2**: units dropped by the staggered filter, or
   without a positive dose, stayed as empty categories and valid panels were rejected.

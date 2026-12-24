@@ -1214,6 +1214,29 @@ def _weak_calibration_note(psu_col_idx: np.ndarray, is_perturbed: np.ndarray) ->
     return None
 
 
+def _bootstrap_p_value(
+    bootstrap_S: np.ndarray, S: float, caller: str, *, stacklevel: int = 3
+) -> float:
+    """Share of bootstrap statistics at or above ``S``, counting ``S`` itself.
+
+    NaN with a ``UserWarning`` when every bootstrap statistic is zero up to
+    rounding although ``S`` is not (same tolerance as the exact-linear-fit
+    check). Centering the multipliers within strata does this when the PSUs of
+    each stratum contribute alike to the refitted residual process, and there
+    is then no reference distribution.
+    """
+    if bootstrap_S.max() <= _EXACT_LINEAR_RELATIVE_TOL * S:
+        warnings.warn(
+            f"{caller}: every bootstrap statistic is zero, because the residuals "
+            "of the PSUs in each stratum cancel, so there is no reference "
+            "distribution. Returning NaN result.",
+            UserWarning,
+            stacklevel=stacklevel,
+        )
+        return float("nan")
+    return float((1.0 + float(np.sum(bootstrap_S >= S))) / (len(bootstrap_S) + 1.0))
+
+
 def _draw_survey_multipliers(
     resolved: Any,
     horizons: "List[tuple[np.ndarray, np.ndarray]]",
@@ -2047,7 +2070,7 @@ def stute_test(
             _, _, eps_b = _fit_weighted_ols_intercept_slope(d_arr, dy_b, w_arr)
             bootstrap_S[b] = _cvm_statistic_weighted(eps_b[idx], d_sorted, w_arr[idx])
 
-    p_value = float((1.0 + float(np.sum(bootstrap_S >= S))) / (n_bootstrap + 1.0))
+    p_value = _bootstrap_p_value(bootstrap_S, S, "stute_test")
     reject = p_value <= alpha
 
     return StuteTestResults(
@@ -3299,7 +3322,7 @@ def _stute_joint_pretest_core(
                 S_b += _cvm_statistic_weighted(eps_b[idx], d_sorted, w_sorted)
             bootstrap_S[b] = S_b
 
-    p_value = float((1.0 + np.sum(bootstrap_S >= S_joint)) / (n_bootstrap + 1))
+    p_value = _bootstrap_p_value(bootstrap_S, S_joint, "stute_joint_pretest", stacklevel=4)
     reject = bool(p_value <= alpha)
 
     return StuteJointResult(
