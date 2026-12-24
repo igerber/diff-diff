@@ -812,7 +812,8 @@ class Recorder:
         text = f"recording fits in {self.project.root} (off: {VARIABLE}=off)"
         if self._wrapped_notice:
             text += (
-                "; warnings raised inside fit() can point to diff_diff/fit_ledger.py "
+                "; warnings raised inside fit() or aggregate() can point to "
+                "diff_diff/fit_ledger.py "
                 "instead of your code"
             )
         say(text)
@@ -1225,6 +1226,8 @@ def _references(run: Any) -> List[Tuple[str, Any]]:
         arguments = line.get("arguments")
         for value in arguments.values() if isinstance(arguments, dict) else ():
             for item in value if isinstance(value, list) else [value]:
+                if isinstance(item, dict) and isinstance(item.get("derived_from"), dict):
+                    item = item["derived_from"]  # a result computed from that entry's
                 if isinstance(item, dict) and REFERENCE in item:
                     found.append((str(item["run"]), item[REFERENCE]))
     return found

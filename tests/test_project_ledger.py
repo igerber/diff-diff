@@ -2407,3 +2407,256 @@ class TestLimit:
 
         gc.collect()
         assert len(links) == 1 and fit_ledger._RECORDER.links.get(held)["$from_entry"] == 0
+
+
+# ---------------------------------------------------------------------------
+# Per-coefficient results and results derived by aggregate()
+# ---------------------------------------------------------------------------
+
+STAG = dict(outcome="outcome", unit="unit", time="period", first_treat="first_treat")
+
+
+@pytest.fixture(scope="module")
+def staggered():
+    return dd.generate_staggered_data(n_units=40, n_periods=6, seed=3)
+
+
+class TestCoefficientsAndDerived:
+    def test_coefficients_round_trip(self, project):
+        ev = dd.generate_event_study_data(n_units=40, n_pre=3, n_post=3, seed=2)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            res = dd.TwoWayFixedEffects().fit(
+                ev,
+                outcome="outcome",
+                treatment="treated",
+                unit="unit",
+                time="period",
+                event_study=True,
+                post_periods=sorted(ev.loc[ev["post"] == 1, "period"].unique()),
+            )
+        ledger = FitLedger.from_project()
+        assert ledger.verify() is None
+        coefficients = ledger.to_dataframe()["coefficients"][0]
+        assert coefficients["key"] == [int(e) for e in res.event_time]
+        np.testing.assert_array_equal(np.array(coefficients["se"], dtype=float), res.se)
+        assert np.isnan(coefficients["se"]).any()  # the reference row
+
+    def test_derived_from_names_the_run(self, project, staggered):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            cs = dd.CallawaySantAnna().fit(staggered, **STAG)
+            _Any().fit(None, cs.aggregate(type="event_study", balance_e=np.int64(1)))
+        ledger = FitLedger.from_project()
+        assert ledger.verify() is None
+        first, second = ledger.entries
+        derived = second["arguments"]["args"][0]["derived_from"]
+        assert derived["$from_entry"] == first["seq"] and derived["run"] == first["run"]
+        assert derived["via"][0]["arguments"]["balance_e"] == 1
+
+    def test_nothing_kept_while_recording_is_off(self, project, staggered):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            cs = dd.CallawaySantAnna().fit(staggered, **STAG)
+            FitLedger.project_off()
+            surface = cs.aggregate("event_study")
+            FitLedger.project_on()
+            _Any().fit(None, surface)
+        assert fit_ledger._derivation(surface) is None
+        record = FitLedger.from_project().entries[1]["arguments"]["args"][0]
+        assert set(record) == {"results", "content_digest"}
+
+    def test_nothing_kept_for_the_project_while_off_under_a_ledger(
+        self, mechanism, project, staggered
+    ):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            cs = dd.CallawaySantAnna().fit(staggered, **STAG)
+            FitLedger.project_off()
+            with FitLedger() as ledger:
+                surface = cs.aggregate("event_study")
+            FitLedger.project_on()
+            _Any().fit(None, surface)
+        assert len(ledger) == 0
+        record = FitLedger.from_project().entries[1]["arguments"]["args"][0]
+        assert set(record) == {"results", "content_digest"}
+
+    def test_a_collected_source_is_still_named(self, project, staggered):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            _Any().fit(None, dd.CallawaySantAnna().fit(staggered, **STAG).aggregate("event_study"))
+        first, second = FitLedger.from_project().entries
+        derived = second["arguments"]["args"][0]["derived_from"]
+        assert (derived["$from_entry"], derived["run"]) == (first["seq"], first["run"])
+
+    def test_source_recorded_after_aggregate_is_not_named(self, mechanism, project, staggered):
+        class PassesOn(dd.DifferenceInDifferences):
+            def fit(self, results):
+                return results
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            FitLedger.project_off()
+            cs = dd.CallawaySantAnna().fit(staggered, **STAG)
+            FitLedger.project_on()
+            surface = cs.aggregate("event_study")
+            PassesOn().fit(cs)
+            _Any().fit(None, surface)
+        _passed, used = FitLedger.from_project().entries
+        assert set(used["arguments"]["args"][0]) == {"results", "content_digest"}
+
+    def test_source_recorded_again_keeps_the_first_entry(self, mechanism, project, staggered):
+        class PassesOn(dd.DifferenceInDifferences):
+            def fit(self, results):
+                return results
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            cs = dd.CallawaySantAnna().fit(staggered, **STAG)
+            surface = cs.aggregate("event_study")
+            PassesOn().fit(cs)
+            _Any().fit(None, surface)
+        first, _passed, used = FitLedger.from_project().entries
+        derived = used["arguments"]["args"][0]["derived_from"]
+        assert (derived["$from_entry"], derived["run"]) == (first["seq"], first["run"])
+
+    def test_wooldridge_named_by_the_entry_its_content_matches(self, mechanism, project, staggered):
+        class PassesOn(dd.DifferenceInDifferences):
+            def fit(self, results):
+                return results
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            res = dd.WooldridgeDiD().fit(staggered, **STAG)
+            res.aggregate("simple", weights="cohort_share")
+            PassesOn().fit(res)
+            _Any().fit(None, res)
+            res.aggregate("simple", weights="cell")
+            _Any().fit(None, res)
+        entries = FitLedger.from_project().entries
+        assert len(entries) == 4
+        passed, named, changed = (e["arguments"] for e in entries[1:])
+        assert set(passed["results"]) == {"results", "content_digest"}
+        assert (named["args"][0]["$from_entry"], named["args"][0]["run"]) == (
+            entries[1]["seq"],
+            entries[1]["run"],
+        )
+        assert set(changed["args"][0]) == {"results", "content_digest"}
+
+    def test_a_link_published_meanwhile_keeps_its_own_digest(
+        self, mechanism, project, staggered, monkeypatch
+    ):
+        class PassesOn(dd.DifferenceInDifferences):
+            def fit(self, results):
+                return results
+
+        real = fit_ledger._note_linked
+        calls = []
+
+        def note(target, digests, link, find):
+            calls.append(link)
+            if len(calls) == 2:  # the first pass-through, linked but not noted yet
+
+                def other():
+                    res.aggregate("simple", weights="cohort_share")
+                    PassesOn().fit(res)
+
+                thread = threading.Thread(target=other)
+                thread.start()
+                thread.join()
+            return real(target, digests, link, find)
+
+        monkeypatch.setattr(fit_ledger, "_note_linked", note)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            res = dd.WooldridgeDiD().fit(staggered, **STAG)
+            PassesOn().fit(res)
+            _Any().fit(None, res)
+            res.aggregate("simple", weights="cell")
+            _Any().fit(None, res)
+        entries = FitLedger.from_project().entries
+        assert len(entries) == 5 and len(calls) == 3
+        named = entries[3]["arguments"]["args"][0]
+        assert (named["$from_entry"], named["run"]) == (entries[2]["seq"], entries[2]["run"])
+        assert set(entries[4]["arguments"]["args"][0]) == {"results", "content_digest"}
+
+    def test_changed_wooldridge_leaves_the_digest(self, mechanism, project, staggered):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            res = dd.WooldridgeDiD().fit(staggered, **STAG)
+            _Any().fit(None, res)
+            FitLedger.project_off()
+            res.aggregate("simple", weights="cohort_share")
+            FitLedger.project_on()
+            _Any().fit(None, res)
+        first, second, third = FitLedger.from_project().entries
+        named = second["arguments"]["args"][0]
+        assert (named["$from_entry"], named["run"]) == (first["seq"], first["run"])
+        assert set(third["arguments"]["args"][0]) == {"results", "content_digest"}
+
+    def test_another_project_never_names_this_one(self, project, staggered):
+        other = project.parent / "other"
+        other.mkdir()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            cs = dd.CallawaySantAnna().fit(staggered, **STAG)
+            surface = cs.aggregate("event_study")
+            FitLedger.project_on(other)
+            _Any().fit(None, surface)
+        fit_ledger._stop_project()
+        record = FitLedger.from_project(other).entries[0]["arguments"]["args"][0]
+        assert set(record) == {"results", "content_digest"}
+
+    @needs_fork
+    def test_fork_while_another_thread_derives(self, scripts):
+        """The fork hook replaces the lock of the derived-results registry; the
+        child's entry names the parent's file, and a missing parent file is
+        found through that nested reference alone."""
+        body = """
+        import threading
+        from diff_diff import fit_ledger
+        panel = dd.generate_staggered_data(n_units=40, n_periods=6, seed=3)
+        cs = dd.CallawaySantAnna().fit(
+            panel, outcome="outcome", unit="unit", time="period", first_treat="first_treat"
+        )
+        held, done = threading.Event(), threading.Event()
+        def hold():
+            with fit_ledger._DERIVED_LOCK:
+                held.set()
+                done.wait()
+        thread = threading.Thread(target=hold)
+        thread.start()
+        held.wait()
+        child = os.fork()
+        if child == 0:
+            dd.HonestDiD().fit(cs.aggregate("event_study"))
+            fit_ledger._RECORDER.close()
+            os._exit(0)
+        _, status = os.waitpid(child, 0)
+        done.set()
+        thread.join()
+        assert status == 0
+        """
+        run(write_script(scripts, "a.py", body), python=("-W", "ignore"))
+        ledger = FitLedger.from_project()
+        assert (len(ledger), ledger.verify()) == (2, None)
+        (parent,) = [path for path in files(scripts) if lines(path)[0]["parent"] is None]
+        by_class = {entry["class_name"]: entry for entry in ledger.entries}
+        fit_entry, honest = by_class["CallawaySantAnna"], by_class["HonestDiD"]
+        derived = honest["arguments"]["results"]["derived_from"]
+        assert (derived["$from_entry"], derived["run"]) == (fit_entry["seq"], fit_entry["run"])
+        name = parent.stem.rpartition("-")[2]
+        # Only the nested reference names entry 0 of the parent's run: keep the
+        # parent's start line (the child's parent check passes) and forget
+        # what each file saw.
+        unseen = json.loads(ledger.to_json())["runs"]
+        for run_record in unseen:
+            run_record["lines"][0]["seen"] = []
+        cut = [
+            {**r, "lines": r["lines"][: 1 if r["file"] == parent.name else None]} for r in unseen
+        ]
+        assert _ledger_files.missing_files(cut) == [
+            f"the file of run {name} has no entry {fit_entry['seq']}, which another fit used"
+        ]
+        parent.unlink()
+        assert FitLedger.from_project().verify() == f"the file of run {name} is missing"

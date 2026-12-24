@@ -222,8 +222,25 @@ class TestRecordsUserFits:
                 post_periods=post,
             )
         entry = ledger.entries[0]
-        assert entry["result"] == {"vector": True, "n": len(res.att)}
+        assert {k: entry["result"][k] for k in ("vector", "n")} == {
+            "vector": True,
+            "n": len(res.att),
+        }
+        coefficients = _from_json(entry["result"]["coefficients"])
+        assert coefficients["key"] == [int(e) for e in res.event_time]
+        for name, column in (
+            ("estimate", res.att),
+            ("se", res.se),
+            ("p_value", res.p_value),
+            ("conf_int_lower", res.conf_int_lower),
+            ("conf_int_upper", res.conf_int_upper),
+        ):
+            np.testing.assert_array_equal(np.array(coefficients[name], dtype=float), column)
+        assert np.isnan(coefficients["se"][list(res.is_reference).index(True)])
         assert entry["arguments"]["post_periods"] == [int(p) for p in post]
+        restored = FitLedger.from_json(ledger.to_json())
+        assert restored.verify() is None
+        assert restored.entries[0]["result"] == entry["result"]
 
     def test_diagnostics(self, staggered, cs_event_study):
         with _quiet(), FitLedger() as ledger:
@@ -292,7 +309,19 @@ def test_lpdid_event_only_records_its_event_study_size(staggered):
         event_only = dd.LPDiD(pre_window=2, post_window=2).fit(panel, only_event=True, **kwargs)
         pooled = dd.LPDiD(pre_window=2, post_window=2).fit(panel, **kwargs)
     first, second = (e["result"] for e in ledger.entries)
-    assert first == {"vector": True, "n": len(event_only.event_study)}
+    table = event_only.event_study
+    assert {k: first[k] for k in ("vector", "n")} == {"vector": True, "n": len(table)}
+    coefficients = _from_json(first["coefficients"])
+    assert coefficients["key"] == table["horizon"].tolist()
+    for name, column in (
+        ("estimate", "coefficient"),
+        ("se", "se"),
+        ("p_value", "p_value"),
+        ("conf_int_lower", "conf_low"),
+        ("conf_int_upper", "conf_high"),
+    ):
+        np.testing.assert_array_equal(np.array(coefficients[name], dtype=float), table[column])
+    assert "coefficients" not in second
     assert second["att"] == pytest.approx(float(pooled.att))
     assert ledger.to_dataframe()["n_coefficients"].iloc[0] == len(event_only.event_study)
 
@@ -3407,6 +3436,7 @@ def _idle():
     assert fit_ledger._MON_TOOL is None
     assert fit_ledger._MON_OPEN == 0 and fit_ledger._IN_FLIGHT == 0
     assert fit_ledger._STACKS == {} and fit_ledger._CODES == {}
+    assert fit_ledger._AGGREGATE_CODES == {}
     assert fit_ledger._INSTALL_COUNT == 0
 
 
@@ -4233,7 +4263,15 @@ class TestLinearRegression:
         assert entry["params"]["vcov_type"] == "hc2"
         assert entry["arguments"]["df_adjustment"] == 1
         assert entry["arguments"]["X"]["array"]["shape"] == [40, 2]
-        assert entry["result"] == {"vector": True, "n": 3}
+        assert entry["result"] == {
+            "vector": True,
+            "n": 3,
+            "coefficients": {
+                "key": [0, 1, 2],
+                "estimate": fitted.coefficients_.tolist(),
+                "se": [fitted.get_se(i) for i in range(3)],
+            },
+        }
         assert "recorder_error" not in entry
         assert ledger.to_dataframe()["n_coefficients"].tolist() == [3]
         assert FitLedger.from_json(ledger.to_json()).verify() is None
@@ -4684,3 +4722,553 @@ class TestExtraClose:
             first.__exit__(None, None, None)
             dd.DifferenceInDifferences().fit(two_period, **DID)
         assert len(second) == 1
+
+
+# ---------------------------------------------------------------------------
+# Per-coefficient results (vector results)
+# ---------------------------------------------------------------------------
+
+
+class _Returns(dd.DifferenceInDifferences):
+    """A user estimator whose fit returns ``_Returns.value``."""
+
+    value = None
+
+    def fit(self, data=None):
+        return _Returns.value
+
+
+class _Uses(dd.DifferenceInDifferences):
+    """A user estimator that takes an earlier result and returns nothing."""
+
+    def fit(self, results):
+        return None
+
+
+class _PassesOn(dd.DifferenceInDifferences):
+    """A user estimator whose fit returns the result it is given."""
+
+    def fit(self, results):
+        return results
+
+
+def _surface(event_time, **overrides):
+    n = len(event_time)
+    columns = dict(
+        event_time=np.asarray(event_time),
+        att=np.arange(n, dtype=float),
+        se=np.full(n, 0.5),
+        t_stat=np.full(n, 2.0),
+        p_value=np.full(n, 0.05),
+        conf_int_lower=np.arange(n, dtype=float) - 1,
+        conf_int_upper=np.arange(n, dtype=float) + 1,
+        is_reference=np.zeros(n, dtype=bool),
+        n=np.full(n, np.nan),
+    )
+    columns.update(overrides)
+    return dd.EventStudyResults(**columns)
+
+
+def _coefficients_of(entry):
+    return _from_json(entry["result"]["coefficients"])
+
+
+class TestCoefficients:
+    pytestmark = pytest.mark.usefixtures("mechanism")
+
+    def test_keys_in_a_repeated_hour_keep_their_instants(self):
+        from zoneinfo import ZoneInfo  # pandas 1.5 resolves a zone name through pytz
+
+        zone = ZoneInfo("America/New_York")
+        early = pd.Timestamp("2024-11-03 05:00", tz="UTC").tz_convert(zone)
+        late = pd.Timestamp("2024-11-03 06:00", tz="UTC").tz_convert(zone)
+        record = fit_ledger._coefficients(
+            np.array([early, late], dtype=object), {"estimate": [1.0, 2.0]}
+        )
+        first, second = (pd.Timestamp(key["$value"][1]) for key in record["key"])
+        assert first == early and second == late  # the same instants
+
+    def test_event_study_helper_adds_the_surface(self, staggered):
+        with _quiet(), FitLedger() as ledger:
+            surface = dd.event_study(staggered, **STAG, estimator="CallawaySantAnna")
+        (entry,) = ledger.entries
+        assert isinstance(entry["result"]["att"], float)  # the scalar headline stays
+        coefficients = _coefficients_of(entry)
+        assert coefficients["key"] == [int(e) for e in surface.event_time]
+        np.testing.assert_array_equal(np.array(coefficients["estimate"], dtype=float), surface.att)
+        np.testing.assert_array_equal(np.array(coefficients["se"], dtype=float), surface.se)
+        np.testing.assert_array_equal(
+            np.array(coefficients["conf_int_upper"], dtype=float), surface.conf_int_upper
+        )
+        assert "recorder_error" not in entry
+
+    def test_heterogeneous_adoption_event_study(self):
+        rng = np.random.default_rng(29)
+        rows = []
+        for i in range(150):
+            dose = rng.uniform(0.1, 2.0)
+            for t in range(5):
+                d_it = dose if t >= 2 else 0.0
+                rows.append((i, t, d_it, 1.2 * d_it + rng.normal(), 2))
+        panel = pd.DataFrame(rows, columns=["unit", "period", "dose", "outcome", "ft"])
+        with _quiet(), FitLedger() as ledger:
+            res = dd.HeterogeneousAdoptionDiD().fit(
+                panel, outcome="outcome", dose="dose", time="period", unit="unit", first_treat="ft"
+            )
+        coefficients = _coefficients_of(ledger.entries[0])
+        assert coefficients["key"] == [int(e) for e in res.event_times]
+        for name, column in (
+            ("estimate", res.att),
+            ("se", res.se),
+            ("p_value", res.p_value),
+            ("conf_int_lower", res.conf_int_low),
+            ("conf_int_upper", res.conf_int_high),
+        ):
+            np.testing.assert_array_equal(np.array(coefficients[name], dtype=float), column)
+
+    def test_rank_deficient_regression_keeps_nan(self):
+        rng = np.random.default_rng(0)
+        x = rng.normal(size=60)
+        X = np.column_stack([x, 2 * x, rng.normal(size=60)])
+        y = X[:, 0] + rng.normal(size=60)
+        with _quiet(), FitLedger() as ledger:
+            fitted = dd.LinearRegression().fit(X, y)
+        coefficients = _coefficients_of(ledger.entries[0])
+        dropped = [i for i, c in enumerate(fitted.coefficients_) if np.isnan(c)]
+        assert dropped
+        for i in dropped:
+            assert np.isnan(coefficients["estimate"][i]) and np.isnan(coefficients["se"][i])
+        assert set(coefficients) == {"key", "estimate", "se"}
+
+    def test_regression_keeps_the_first_200(self):
+        rng = np.random.default_rng(1)
+        X = rng.normal(size=(400, 250))
+        y = X[:, 0] + rng.normal(size=400)
+        with _quiet(), FitLedger() as ledger:
+            fitted = dd.LinearRegression(include_intercept=False).fit(X, y)
+        result = ledger.entries[0]["result"]
+        assert result["n"] == 250
+        coefficients = _from_json(result["coefficients"])
+        assert coefficients["key"] == list(range(200))
+        np.testing.assert_array_equal(coefficients["estimate"], fitted.coefficients_[:200])
+
+    def test_event_study_is_not_cut(self):
+        _Returns.value = _surface(np.arange(-150, 150))
+        with FitLedger() as ledger:
+            _Returns().fit()
+        assert len(_coefficients_of(ledger.entries[0])["key"]) == 300
+
+    def test_zero_rows(self):
+        _Returns.value = _surface(np.array([], dtype=int))
+        with FitLedger() as ledger:
+            _Returns().fit()
+        result = ledger.entries[0]["result"]
+        assert result["n"] == 0
+        assert result["coefficients"] == {
+            "key": [],
+            "estimate": [],
+            "se": [],
+            "p_value": [],
+            "conf_int_lower": [],
+            "conf_int_upper": [],
+        }
+
+    def test_keys(self):
+        stamps = pd.to_datetime(["2020-01-01", "2020-02-01"])
+
+        class Label:
+            def __str__(self):
+                return "label"
+
+        expected = {"$value": ["Timestamp", "2020-01-01 00:00:00"]}
+        for keys, first in (
+            (np.array([3, 4]), 3),
+            (np.array(list(stamps), dtype=object), expected),
+            (stamps.values.astype("datetime64[ns]"), expected),
+            (np.array([Label(), Label()], dtype=object), "label"),
+        ):
+            _Returns.value = _surface(keys)
+            with FitLedger() as ledger:
+                _Returns().fit()
+            restored = FitLedger.from_json(ledger.to_json())
+            assert restored.entries[0]["result"]["coefficients"]["key"][0] == first
+            assert "recorder_error" not in restored.entries[0]
+
+    def test_a_failure_is_a_recorder_error(self, monkeypatch, staggered):
+        def broken(result):
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(fit_ledger, "_coefficient_record", broken)
+        _Returns.value = _surface(np.arange(3))
+        with _quiet(), FitLedger() as ledger:
+            _Returns().fit()
+            dd.event_study(staggered, **STAG, estimator="CallawaySantAnna")
+        for entry in ledger.entries:
+            assert "coefficients" not in entry["result"]
+            assert "result.coefficients: RuntimeError" in entry["recorder_error"]
+        assert ledger.entries[0]["result"]["n"] == 3
+        assert isinstance(ledger.entries[1]["result"]["att"], float)
+
+    def test_dataframe_column(self, two_period):
+        _Returns.value = _surface(np.arange(2), se=np.array([np.nan, 0.5]))
+        with _quiet(), FitLedger() as ledger:
+            _Returns().fit()
+            dd.DifferenceInDifferences().fit(two_period, **DID)
+        frame = FitLedger.from_json(ledger.to_json()).to_dataframe()
+        first, second = frame["coefficients"]
+        assert first["key"] == [0, 1] and np.isnan(first["se"][0])
+        assert second is None
+        assert list(frame.columns).index("coefficients") == (
+            list(frame.columns).index("result_fields") + 1
+        )
+
+
+# ---------------------------------------------------------------------------
+# Results derived by aggregate()
+# ---------------------------------------------------------------------------
+
+
+_ES_DEFAULTS = {"type": "event_study", "weights": None, "balance_e": None}
+
+
+def _argument(entry, name="results"):
+    return entry["arguments"][name]
+
+
+class _OwnAggregate:
+    """A class the install failure test adds to the watched classes."""
+
+    def aggregate(self, type):  # noqa: A002
+        return self
+
+
+class TestDerivedResults:
+    pytestmark = pytest.mark.usefixtures("mechanism")
+
+    def test_aggregate_links_to_the_fit(self, staggered):
+        with _quiet(), FitLedger() as ledger:
+            cs = dd.CallawaySantAnna().fit(staggered, **STAG)
+            dd.HonestDiD().fit(cs.aggregate("event_study"))
+        record = _argument(ledger.entries[1])
+        assert record["results"] == "EventStudyResults" and "content_digest" in record
+        assert record["derived_from"] == {
+            "$from_entry": 0,
+            "via": [
+                {
+                    "method": "aggregate",
+                    "arguments": {"type": "event_study", "weights": None, "balance_e": None},
+                }
+            ],
+        }
+        assert FitLedger.from_json(ledger.to_json()).verify() is None
+
+    def test_balance_e_is_encoded(self, staggered):
+        with _quiet(), FitLedger() as ledger:
+            cs = dd.CallawaySantAnna().fit(staggered, **STAG)
+            _Uses().fit(cs.aggregate(type="event_study", balance_e=np.int64(1)))
+        (step,) = _argument(ledger.entries[1])["derived_from"]["via"]
+        assert step["arguments"]["balance_e"] == 1
+        assert type(step["arguments"]["balance_e"]) is int
+
+    def test_event_study_surface_stays_a_plain_reference(self, staggered):
+        with _quiet(), FitLedger() as ledger:
+            surface = dd.event_study(staggered, **STAG, estimator="CallawaySantAnna")
+            dd.HonestDiD().fit(surface)
+        assert _argument(ledger.entries[1]) == {"$from_entry": 0}
+
+    def test_wooldridge_named_while_unchanged(self, staggered):
+        with _quiet(), FitLedger() as ledger:
+            res = dd.WooldridgeDiD().fit(staggered, **STAG)
+            _Uses().fit(res)
+            boot = dd.WooldridgeDiD(n_bootstrap=19, seed=3).fit(staggered, **STAG)
+            # A bootstrapped fit's default simple aggregation returns it unchanged.
+            thread = threading.Thread(target=boot.aggregate, args=("simple",))
+            thread.start()
+            thread.join()
+            _Uses().fit(boot)
+        assert _argument(ledger.entries[1]) == {"$from_entry": 0}
+        assert _argument(ledger.entries[3]) == {"$from_entry": 2}
+
+    def test_changed_wooldridge_leaves_the_digest(self, staggered):
+        with _quiet(), FitLedger() as ledger:
+            res = dd.WooldridgeDiD().fit(staggered, **STAG)
+            res.aggregate("event_study")
+            _Uses().fit(res)
+            other = dd.WooldridgeDiD().fit(staggered, **STAG)
+            # In another thread, which has no ledger.
+            thread = threading.Thread(
+                target=other.aggregate, args=("simple",), kwargs={"weights": "cohort_share"}
+            )
+            thread.start()
+            thread.join()
+            _Uses().fit(other)
+            third = dd.WooldridgeDiD().fit(staggered, **STAG)
+            done = []
+
+            def tracer(frame, event, arg):  # where no monitoring event fires
+                if not done:
+                    done.append(third.aggregate("group"))
+                return None
+
+            sys.settrace(tracer)
+            try:
+                (lambda: None)()
+            finally:
+                sys.settrace(None)
+            assert done
+            _Uses().fit(third)
+        assert len(ledger) == 6
+        for seq in (1, 3, 5):
+            assert set(_argument(ledger.entries[seq])) == {"results", "content_digest"}
+        assert FitLedger.from_json(ledger.to_json()).verify() is None
+
+    def test_wooldridge_named_by_the_entry_its_content_matches(self, staggered):
+        with _quiet(), FitLedger() as ledger:
+            res = dd.WooldridgeDiD().fit(staggered, **STAG)
+            res.aggregate("simple", weights="cohort_share")
+            _PassesOn().fit(res)  # links res to entry 1 as it is now
+            _Uses().fit(res)
+            res.aggregate("simple", weights="cell")  # back to the fit's own state
+            _Uses().fit(res)
+        assert len(ledger) == 4
+        assert set(_argument(ledger.entries[1])) == {"results", "content_digest"}
+        assert _argument(ledger.entries[2]) == {"$from_entry": 1}
+        assert set(_argument(ledger.entries[3])) == {"results", "content_digest"}
+        assert FitLedger.from_json(ledger.to_json()).verify() is None
+
+    def test_a_digest_noted_for_another_entry_is_not_used(self, staggered, monkeypatch):
+        real = fit_ledger._note_linked
+        calls = []
+
+        def note(target, digests, link, find):
+            calls.append(target)
+            if len(calls) > 1:
+                raise RuntimeError("boom")
+            return real(target, digests, link, find)
+
+        monkeypatch.setattr(fit_ledger, "_note_linked", note)
+        with _quiet(), FitLedger() as ledger:
+            res = dd.WooldridgeDiD().fit(staggered, **STAG)
+            res.aggregate("simple", weights="cohort_share")
+            _PassesOn().fit(res)  # linked to entry 1; its digest is not noted
+            res.aggregate("simple", weights="cell")  # the content entry 0 recorded
+            _Uses().fit(res)
+        assert ledger._recorder_errors == 1
+        assert set(_argument(ledger.entries[2])) == {"results", "content_digest"}
+
+    def test_a_link_published_meanwhile_keeps_its_own_digest(self, staggered, monkeypatch):
+        real = fit_ledger._note_linked
+        calls = []
+
+        def note(target, digests, link, find):
+            calls.append(link)
+            if len(calls) == 2:  # the first pass-through, linked but not noted yet
+                context = contextvars.copy_context()
+
+                def other():
+                    res.aggregate("simple", weights="cohort_share")
+                    _PassesOn().fit(res)
+
+                thread = threading.Thread(target=context.run, args=(other,))
+                thread.start()
+                thread.join()
+            return real(target, digests, link, find)
+
+        monkeypatch.setattr(fit_ledger, "_note_linked", note)
+        with _quiet(), FitLedger() as ledger:
+            res = dd.WooldridgeDiD().fit(staggered, **STAG)
+            _PassesOn().fit(res)
+            _Uses().fit(res)  # the content entry 2 recorded
+            res.aggregate("simple", weights="cell")  # the content entries 0 and 1 recorded
+            _Uses().fit(res)
+        assert len(ledger) == 5 and len(calls) == 3
+        assert _argument(ledger.entries[3]) == {"$from_entry": 2}
+        assert set(_argument(ledger.entries[4])) == {"results", "content_digest"}
+
+    def test_a_collected_ledger_leaves_no_mark(self, staggered):
+        with _quiet():
+            res = dd.WooldridgeDiD().fit(staggered, **STAG)
+        for _ in range(3):
+            with _quiet(), FitLedger():
+                _PassesOn().fit(res)
+        gc.collect()
+        assert fit_ledger._held(fit_ledger._LINKED_DIGESTS, res)[1] == {}
+
+    def test_wooldridge_aggregate_is_not_watched(self, staggered):
+        from diff_diff.wooldridge_results import WooldridgeDiDResults
+
+        original = WooldridgeDiDResults.__dict__["aggregate"]
+        with _quiet(), FitLedger():
+            assert WooldridgeDiDResults.__dict__["aggregate"] is original
+            assert id(original.__code__) not in fit_ledger._AGGREGATE_CODES
+
+    def test_source_collected_still_named(self, staggered):
+        via = [{"method": "aggregate", "arguments": _ES_DEFAULTS}]
+        with _quiet(), FitLedger() as ledger:
+            cs = dd.CallawaySantAnna().fit(staggered, **STAG)
+            surface = cs.aggregate("event_study")
+            del cs
+            gc.collect()
+            dd.HonestDiD().fit(surface)
+            # The source is a temporary here: gone before HonestDiD records.
+            dd.HonestDiD().fit(
+                dd.CallawaySantAnna().fit(staggered, **STAG).aggregate("event_study")
+            )
+        assert _argument(ledger.entries[1])["derived_from"] == {"$from_entry": 0, "via": via}
+        assert _argument(ledger.entries[3])["derived_from"] == {"$from_entry": 2, "via": via}
+
+    def test_source_recorded_again_keeps_the_first_entry(self, staggered):
+        via = [{"method": "aggregate", "arguments": _ES_DEFAULTS}]
+        with _quiet(), FitLedger() as ledger:
+            cs = dd.CallawaySantAnna().fit(staggered, **STAG)
+            surface = cs.aggregate("event_study")
+            _PassesOn().fit(cs)  # links cs to entry 1 as well
+            _Uses().fit(surface)
+            del cs
+            gc.collect()
+            _Uses().fit(surface)
+        for seq in (2, 3):
+            assert _argument(ledger.entries[seq])["derived_from"] == {
+                "$from_entry": 0,
+                "via": via,
+            }
+
+    def test_source_recorded_after_aggregate_is_not_named(self, staggered):
+        with _quiet():
+            cs = dd.CallawaySantAnna().fit(staggered, **STAG)
+        with _quiet(), FitLedger() as ledger:
+            surface = cs.aggregate("event_study")
+            _PassesOn().fit(cs)  # links cs only now
+            _Uses().fit(surface)
+            del cs
+            gc.collect()
+            _Uses().fit(surface)
+        for seq in (1, 2):
+            assert set(_argument(ledger.entries[seq])) == {"results", "content_digest"}
+
+    def test_source_in_another_ledger_is_not_named(self, staggered):
+        with _quiet(), FitLedger():
+            surface = dd.CallawaySantAnna().fit(staggered, **STAG).aggregate("event_study")
+        with _quiet(), FitLedger() as ledger:
+            dd.HonestDiD().fit(surface)
+        assert set(_argument(ledger.entries[0])) == {"results", "content_digest"}
+
+    def test_unlinked_receiver_leaves_the_digest(self, staggered):
+        with _quiet():
+            cs = dd.CallawaySantAnna().fit(staggered, **STAG)
+        with _quiet(), FitLedger() as ledger:
+            dd.HonestDiD().fit(cs.aggregate("event_study"))
+        assert set(_argument(ledger.entries[0])) == {"results", "content_digest"}
+
+    def test_nothing_kept_without_a_ledger(self, staggered):
+        with _quiet():
+            cs = dd.CallawaySantAnna().fit(staggered, **STAG)
+            surface = cs.aggregate("event_study")
+        assert fit_ledger._derivation(surface) is None
+
+    def test_a_failure_is_counted_and_aggregate_returns(self, staggered, monkeypatch):
+        with _quiet(), FitLedger() as ledger:
+            cs = dd.CallawaySantAnna().fit(staggered, **STAG)
+
+            def broken(value, depth=0):
+                raise RuntimeError("boom")
+
+            monkeypatch.setattr(fit_ledger, "_value_record", broken)
+            surface = cs.aggregate("event_study")
+            monkeypatch.undo()
+        assert isinstance(surface, dd.EventStudyResults)
+        assert fit_ledger._derivation(surface) is None
+        assert ledger._recorder_errors == 1
+
+    def test_restored_after_close(self):
+        from diff_diff.aggregation import AggregationMixin
+
+        original = AggregationMixin.__dict__["aggregate"]
+        with FitLedger():
+            pass
+        assert AggregationMixin.__dict__["aggregate"] is original
+        assert fit_ledger._AGG_INSTALLED == {} and fit_ledger._AGG_LIVE == set()
+
+
+class TestDerivedMechanisms:
+    def test_wrapper_install_failure_restores_everything(self, wrapper_only, monkeypatch):
+        from diff_diff.aggregation import AggregationMixin
+
+        original = AggregationMixin.__dict__["aggregate"]
+        own = _OwnAggregate.__dict__["aggregate"]
+        fit_original = dd.DifferenceInDifferences.__dict__["fit"]
+        real = fit_ledger._patch_aggregate
+
+        def patch(cls):
+            if cls is _OwnAggregate:
+                assert AggregationMixin.__dict__["aggregate"] is not original
+                raise RuntimeError("patch failed")
+            return real(cls)
+
+        monkeypatch.setattr(
+            fit_ledger, "_aggregate_classes", lambda: [AggregationMixin, _OwnAggregate]
+        )
+        monkeypatch.setattr(fit_ledger, "_patch_aggregate", patch)
+        with pytest.raises(RuntimeError, match="patch failed"):
+            with _quiet(), FitLedger():
+                pass
+        assert AggregationMixin.__dict__["aggregate"] is original
+        assert _OwnAggregate.__dict__["aggregate"] is own
+        assert dd.DifferenceInDifferences.__dict__["fit"] is fit_original
+        assert fit_ledger._AGG_INSTALLED == {} and not fit_ledger._PATCHED
+
+    @needs_monitoring
+    def test_saved_wrapper_under_monitoring(self, monkeypatch, staggered):
+        from diff_diff.aggregation import AggregationMixin
+
+        original = AggregationMixin.__dict__["aggregate"]
+        monkeypatch.setattr(fit_ledger, "_PREFER_MONITORING", False)
+        with _quiet(), FitLedger():
+            saved = AggregationMixin.__dict__["aggregate"]  # the wrapper
+        monkeypatch.setattr(fit_ledger, "_PREFER_MONITORING", True)
+        assert saved is not original
+        with _quiet(), FitLedger() as ledger:
+            cs = dd.CallawaySantAnna().fit(staggered, **STAG)
+            _Uses().fit(saved(cs, "event_study"))
+        assert _argument(ledger.entries[1])["derived_from"] == {
+            "$from_entry": 0,
+            "via": [{"method": "aggregate", "arguments": _ES_DEFAULTS}],
+        }
+
+    @needs_monitoring
+    def test_monitoring_teardown_clears_aggregate_codes(self, monitoring_only):
+        with FitLedger():
+            codes = list(fit_ledger._AGGREGATE_CODES.values())
+            tool = fit_ledger._MON_TOOL
+            assert len(codes) == 1
+        _idle()
+        assert all(sys.monitoring.get_local_events(tool, code) == 0 for code in codes)
+
+    @needs_monitoring
+    def test_failed_setup_after_aggregate_enrolled(self, monitoring_only, monkeypatch):
+        from diff_diff.aggregation import AggregationMixin
+
+        real = fit_ledger._enroll_aggregate
+
+        def enroll(cls, newly):
+            real(cls, newly)
+            assert newly  # its code is enrolled
+            raise RuntimeError("scan failed")
+
+        monkeypatch.setattr(fit_ledger, "_enroll_aggregate", enroll)
+        with pytest.raises(RuntimeError, match="scan failed"):
+            with FitLedger():
+                pass
+        tool = fit_ledger._TOOL_IDS[0]
+        code = AggregationMixin.__dict__["aggregate"].__code__
+        assert sys.monitoring.get_local_events(tool, code) == 0
+        _idle()
+
+
+def test_schema_version_1_1_and_1_0_exports_load(two_period):
+    with FitLedger() as ledger:
+        dd.DifferenceInDifferences().fit(two_period, **DID)
+    export = json.loads(ledger.to_json())
+    assert export["header"]["schema_version"] == "1.1"
+    export["header"]["schema_version"] = "1.0"
+    assert len(FitLedger.from_json(json.dumps(export))) == 1

@@ -159,6 +159,9 @@ only by you (on Windows, with the folder's permissions). Each has the entries
 described below plus the process's start time, Python and diff-diff versions,
 script name (relative to the project), label and Claude Code session ID if there
 is one. Data columns, arrays and category names are saved as digests only. The
+estimates are saved as values, with their event-time labels: for a calendar-time
+event study these are the values of your time column as they are (dates, periods
+or strings). Apart from such labels and the settings below, the
 files never hold data rows, the command line, absolute paths, your user name, or
 the message of a failed fit (its type only).
 **Settings are saved as you give them**: column names, and a setting that names a
@@ -224,8 +227,12 @@ leave out any pandas index, which ``fit`` ignores. ``data`` holds one fingerprin
 of ``X`` and ``y`` together and the number of rows; ``to_dataframe`` and
 ``summary`` use it, and show no dataset when ``X`` or ``y`` is not recordable.
 Two specifications with different columns in ``X`` therefore count as two
-datasets. Its ``result`` is the number of coefficients. ``fit`` returns the
-object it was called on, so after a refit ``entry_for`` finds the latest entry.
+datasets. Its ``result`` is the number of coefficients and, under
+``coefficients``, the estimate and standard error of the first 200, keyed by
+position (the intercept first when there is one). Its p-values and intervals are
+not recorded: they depend on settings resolved when inference runs. ``fit``
+returns the object it was called on, so after a refit ``entry_for`` finds the
+latest entry.
 
 The ledger reads settings and arguments before ``fit`` does. An object that gives
 a different value each time it is read (a ``__float__`` that counts its calls,
@@ -264,8 +271,24 @@ Each entry holds:
   (a weight vector, a selector) as a digest of its values and index in order
   (for ``LinearRegression``, of its values only). A results
   object fitted earlier in the same ledger is recorded as a reference to that
-  entry; one from elsewhere as its class and a digest of its full state (its
-  fields and attributes, tables and arrays included). A value it cannot record,
+  entry (``{"$from_entry": 3}``); one from elsewhere as its class and a digest
+  of its full state (its fields and attributes, tables and arrays included).
+  A result computed by ``aggregate()`` from one fitted in the same ledger (for
+  example ``CallawaySantAnnaResults.aggregate("event_study")``) also has
+  ``derived_from``: that entry, and under ``via`` the ``aggregate`` step with
+  its ``type``, ``weights`` and ``balance_e``. The entry is named even when the
+  result ``aggregate`` was called on is gone by then
+  (``fit(...).aggregate(...)``). The source must already have been recorded in
+  the ledger open in that context when ``aggregate`` ran: a fit recorded later,
+  even one that returns it, is not named. An ``aggregate`` called while nothing records (no ledger open in that
+  context, the project's recording off) is not traced: its result has only the
+  digest. ``WooldridgeDiDResults.aggregate`` changes the result itself instead
+  of returning a new one: such a result is named by the latest entry that
+  recorded it (its fit, or a fit that returned it) while its content is as that
+  entry recorded it, and has only the digest once anything changed it. A
+  result that another thread changes while a fit that takes or returns it is
+  being recorded is out of contract (see the input contract, IC-18).
+  A value it cannot record,
   such as a one-shot iterator (a generator passed as ``covariates``), is
   stored as ``["<not recordable>", type name]`` and counts as a recorder
   error, so two calls that differ only there never look complete and equal. The
@@ -275,9 +298,16 @@ Each entry holds:
   appear, and a list, tuple, set or dict with more than 200 values as its length
   and a digest;
 - ``result``: for scalar results, ``att``, ``se``, ``t_stat``, ``p_value`` and
-  ``conf_int``; for event-study style results, only the number of
-  coefficients; for ``event_study``, the record of the estimator's own results,
-  not of the returned table; for diagnostics, their scalar fields under ``fields`` (for
+  ``conf_int``; for event-study style results, the number of coefficients
+  (``n``) and ``coefficients``: lists ``key`` (the event time), ``estimate``,
+  ``se``, ``p_value``, ``conf_int_lower`` and ``conf_int_upper``, one value per
+  coefficient, every row kept (for a result of another class whose ``att`` is an
+  array: ``key`` by position, ``estimate``, and ``se`` when it has one value per
+  estimate); for ``event_study``, the record of the
+  estimator's own results plus the ``coefficients`` of the returned table. A
+  direct ``CallawaySantAnna``, ``SunAbraham`` or ``ImputationDiD`` fit keeps its
+  scalar headline; the coefficients of an ``aggregate("event_study")`` table are
+  not recorded. For diagnostics, their scalar fields under ``fields`` (for
   example the bounds and robust interval of ``HonestDiD``, ``power`` and
   ``mdv`` of ``PreTrendsPower``, ``twfe_estimate`` of
   ``BaconDecomposition``).
@@ -325,7 +355,8 @@ What is not recorded
   (``partialmethod(DifferenceInDifferences.fit, ...)``) is recorded on
   Python 3.12 and later but not where ``fit`` is wrapped.
 - On Python 3.9-3.11 (and wherever the ledger falls back to wrapping, see
-  below): a bound method saved before the block (``f = est.fit``).
+  below): a bound method saved before the block (``f = est.fit``; the result of
+  a saved ``a = results.aggregate`` is not traced).
 - A fit started from code the ledger itself runs while recording a fit's
   arguments (an object's ``get_params()`` or ``repr()``): it is part of the
   fit being recorded.
@@ -401,11 +432,14 @@ below is shown.
 
 **Python 3.9-3.11.** While a ledger is open anywhere in the process, each
 estimator's ``fit`` that is a plain function, and ``LinearRegression.fit``, is
-wrapped, in every thread, whether or not that thread records.
+wrapped, in every thread, whether or not that thread records. So is the
+``aggregate`` method that the staggered results classes share
+(``CallawaySantAnnaResults.aggregate`` and the like).
 
 **Wrapped fit methods.** A wrapped ``fit`` is called through extra frames in
 ``diff_diff/fit_ledger.py``, directly above it: two while the call is being
-recorded or counted past the entry limit, one otherwise. A warning's ``stacklevel`` counts frames up from
+recorded or counted past the entry limit, one otherwise. A wrapped ``aggregate``
+is called through one. A warning's ``stacklevel`` counts frames up from
 where it is raised, so a count that crosses them lands that many frames short
 of where it lands without a ledger:
 
@@ -413,7 +447,9 @@ of where it lands without a ledger:
   ``diff_diff/fit_ledger.py`` instead of your code. Most often that is
   ``stacklevel=2`` in a wrapped ``fit`` itself, a library ``fit`` that your
   subclass's ``fit`` calls (``super().fit(...)``) included where library
-  classes are wrapped too;
+  classes are wrapped too, or a warning that ``aggregate()`` raises for its
+  caller (``stacklevel=2`` inside it, or a helper's larger count, such as the
+  cluster-jackknife caveats of ``CallawaySantAnnaResults.aggregate``);
 - a count that passes them names a frame below the one it names without a
   ledger: in a recorded call, ``stacklevel=4`` in ``fit`` names the line that
   called ``fit``, not that line's caller's caller.
@@ -446,7 +482,10 @@ the last ledger closes, the original methods are restored and attribution is
 back to normal, except for a ``fit`` method saved inside the block
 (``f = est.fit``): it keeps the wrapper, and calling it after the last ledger
 closes issues a ``UserWarning`` saying so (look the method up again to call the
-original). That warning never stops the fit, even when warnings are errors.
+original). That warning never stops the fit, even when warnings are errors. An
+``aggregate`` method saved inside the block (``a = results.aggregate``) also
+keeps its wrapper, and its extra frame, after the last ledger closes, without
+that warning; look it up again to call the original.
 After the first ledger has closed, defining an estimator subclass runs one
 check that removes a recording wrapper copied into the new class (as
 ``@dataclass(slots=True)`` does when it rebuilds a class). If your code relies on module-scoped warning filters, open the

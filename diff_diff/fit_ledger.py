@@ -29,7 +29,10 @@ replicates, sensitivity grids, placebo helpers, report diagnostics) are not
 specifications and are not recorded. A few library functions that are plain
 aliases for one user fit (``compute_honest_did``, ``compute_pretrends_power``,
 ``compute_mdv``), ``event_study`` and ``DesignLock.fit`` record explicitly
-through :class:`_user_fit`.
+through :class:`_user_fit`. The shared ``aggregate`` method is watched
+the same way (enrolled for PY_RETURN only, or wrapped), so a result computed by
+``aggregate()`` and passed to a later fit names the entry it came from
+(``_derive``, ``_resolve_results``).
 
 :class:`~diff_diff.linalg.LinearRegression` is not a ``BaseEstimator`` but its
 ``fit`` is watched too (see ``_watched_classes``). It takes the rows themselves
@@ -66,12 +69,12 @@ from diff_diff._ledger_files import canonical as _canonical
 from diff_diff._ledger_files import entry_digest as _entry_digest
 from diff_diff._ledger_files import sha256 as _sha256
 from diff_diff.linalg import LinearRegression
-from diff_diff.results_base import BaseResults, Diagnostic
+from diff_diff.results_base import BaseResults, Diagnostic, EventStudyResults
 from diff_diff.survey import ResolvedSurveyDesign, SurveyDesign
 
 __all__ = ["FitLedger"]
 
-_SCHEMA_VERSION = "1.0"
+_SCHEMA_VERSION = "1.1"
 
 if sys.version_info >= (3, 14):
     import annotationlib
@@ -695,26 +698,277 @@ def _results_record(value: Any) -> Dict[str, Any]:
     return record
 
 
+# ---------------------------------------------------------------------------
+# Results derived by aggregate()
+# ---------------------------------------------------------------------------
+#
+# The shared ``aggregate`` (see _aggregate_classes) returns a new object and
+# leaves the fit's result as it was. When it returns while a fit here would be
+# recorded, it notes where its result came from, so a fit that is passed that
+# result names the entry of the fit it was computed from. The lookup happens
+# when that fit is recorded, for each target on its own.
+#
+# ``WooldridgeDiDResults.aggregate`` instead changes the result itself and
+# returns it. Such a result is named by an entry only while its content is
+# what it was when that entry was recorded (_LINKED_DIGESTS); after any
+# change it is recorded by digest only.
+
+# id(object) -> (its weakref, the step, the links of the object ``aggregate``
+# was called on). The links are (weakref to a target, that target's reference
+# to that object), read as ``aggregate`` returned: they alone name the source,
+# so the object may be collected before the result is passed on, and a fit
+# recorded later never becomes the source. Holds no object alive. Written
+# under _DERIVED_LOCK; read and forgotten without it.
+_Links = Tuple[Tuple[Any, Dict[str, Any]], ...]
+_DERIVED: Dict[int, Tuple[Any, Dict[str, Any], _Links]] = {}
+# id(result) -> (its weakref, {id(target): (weakref to the target, the
+# target's reference to the result, the result's content digest when that
+# entry was recorded)}), for results whose class changes them in place. The
+# same rules; the inner dicts are written under _DERIVED_LOCK.
+_LINKED_DIGESTS: Dict[int, Tuple[Any, Dict[int, Tuple[Any, Dict[str, Any], Optional[str]]]]] = {}
+_DERIVED_LOCK = threading.Lock()
+# The arguments of the watched aggregate method that a step records.
+_AGGREGATE_ARGUMENTS = ("type", "weights", "balance_e")
+
+
+def _held(table: Dict[int, Any], obj: Any) -> Any:
+    """``obj``'s row of ``table`` (rows start with a weakref), or None."""
+    current = table.get(id(obj))
+    if current is None or current[0]() is not obj:
+        return None
+    return current
+
+
+def _derivation(obj: Any) -> Optional[Tuple[Dict[str, Any], _Links]]:
+    """(step, the source's links) of a derived object."""
+    current = _held(_DERIVED, obj)
+    return None if current is None else (current[1], current[2])
+
+
+def _changes_in_place(obj: Any) -> bool:
+    from diff_diff.wooldridge_results import WooldridgeDiDResults
+
+    return isinstance(obj, WooldridgeDiDResults)
+
+
+def _keep(table: Dict[int, Any], obj: Any, *row: Any) -> None:
+    """Store ``(weakref to obj, *row)`` under ``id(obj)``, forgotten with
+    ``obj``. Raises TypeError for an object that has no weak references."""
+    key = id(obj)
+
+    def forget(reference: Any) -> None:
+        current = table.get(key)
+        if current is not None and current[0] is reference:
+            table.pop(key, None)
+
+    entry = (weakref.ref(obj, forget),) + row
+    with _DERIVED_LOCK:
+        table[key] = entry
+
+
+def _source_links(receiver: Any) -> _Links:
+    """The references to ``receiver`` of the ledger open in this context and
+    of the project recorder while its recording is on, each with a weakref to
+    its target."""
+    links: List[Tuple[Any, Dict[str, Any]]] = []
+    ledger = _open_ledger()
+    if ledger is not None:
+        seq = ledger._seq_for(receiver)
+        if seq is not None:
+            links.append((weakref.ref(ledger), {_ledger_files.REFERENCE: seq}))
+    recorder = _current_recorder()
+    if recorder is not None and recorder.recording():  # nothing kept while it is off
+        link = recorder.links.get(receiver)
+        if link is not None:
+            links.append((weakref.ref(recorder), dict(link)))
+    return tuple(links)
+
+
+def _in_place_digests(results: List[Any]) -> List[Tuple[Any, Optional[str]]]:
+    """(result, its content digest or None) for each result whose class
+    changes it in place. Never raises."""
+    found: List[Tuple[Any, Optional[str]]] = []
+    for result in results:
+        try:
+            if not _changes_in_place(result):
+                continue
+            digest = _results_record(result).get("content_digest")
+            found.append((result, digest if isinstance(digest, str) else None))
+        except Exception:  # noqa: BLE001
+            found.append((result, None))
+    return found
+
+
+def _note_linked(
+    target: Any,
+    digests: List[Tuple[Any, Optional[str]]],
+    link: Dict[str, Any],
+    find: Callable[[Any], Optional[Dict[str, Any]]],
+) -> None:
+    """Keep, for each result in ``digests`` that ``target`` (a ledger or a
+    recorder) just linked as ``link``, the digest with that reference, so it
+    is compared only for that entry. Kept only while ``find`` still gives
+    ``link``: a link another fit published since is not given this digest.
+    A result that cannot be weakly referenced is skipped."""
+    target_key = id(target)
+    for result, digest in digests:
+        key = id(result)
+
+        def forget(reference: Any, key: int = key) -> None:
+            current = _LINKED_DIGESTS.get(key)
+            if current is not None and current[0] is reference:
+                _LINKED_DIGESTS.pop(key, None)
+
+        try:
+            with _DERIVED_LOCK:
+                if find(result) != link:
+                    continue
+                current = _held(_LINKED_DIGESTS, result)
+                if current is None:
+                    current = (weakref.ref(result, forget), {})
+                    _LINKED_DIGESTS[key] = current
+                marks = current[1]
+
+                def drop(reference: Any, marks: Dict[int, Any] = marks) -> None:
+                    mark = marks.get(target_key)
+                    if mark is not None and mark[0] is reference:
+                        marks.pop(target_key, None)
+
+                marks[target_key] = (weakref.ref(target, drop), dict(link), digest)
+        except TypeError:
+            continue
+
+
+def _derive(receiver: Any, result: Any, arguments: Dict[str, Any]) -> None:
+    """Note that ``result`` is ``receiver.aggregate(**arguments)``, when a
+    fit that starts now would be recorded. A failure counts a recorder error
+    in the open ledger and the project. Never raises."""
+    try:
+        if result is receiver or not _recording_now():
+            return
+        step = {
+            "method": "aggregate",
+            "arguments": {
+                name: _value_record(arguments[name])
+                for name in _AGGREGATE_ARGUMENTS
+                if name in arguments
+            },
+        }
+        links = _source_links(receiver)
+        if not links:
+            return  # its source is recorded nowhere that records now
+        try:
+            _keep(_DERIVED, result, step, links)
+        except TypeError:
+            return  # cannot be followed without keeping it alive
+    except Exception:  # noqa: BLE001
+        for count in (_count_ledger_error, _count_project_error):
+            try:
+                count()
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def _count_ledger_error() -> None:
+    ledger = _open_ledger()
+    if ledger is not None:
+        ledger._count_recorder_error()
+
+
+def _count_project_error() -> None:
+    recorder = _current_recorder()
+    if recorder is not None:
+        recorder.count_error()
+
+
+def _resolve_results(
+    value: Any,
+    find: Callable[[Any], Optional[Dict[str, Any]]],
+    target: Any,
+    digest: Callable[[], Optional[str]],
+) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    """(link, derived_from) of a results argument for one target.
+
+    ``find`` gives the reference of ``target`` (a ledger or a recorder) to an
+    object it recorded, or None. The link is that reference to ``value``
+    itself: for a result its class changes in place, only while its content
+    (``digest`` gives it now) is what it was when that entry was recorded.
+    ``derived_from`` names the entry ``value`` was computed from and the
+    ``aggregate`` step ``via`` which; each call returns new dicts.
+    """
+    own = find(value)
+    if own is not None:
+        if not _changes_in_place(value):
+            return own, None
+        linked = _held(_LINKED_DIGESTS, value)
+        mark = None if linked is None else linked[1].get(id(target))
+        if (
+            mark is None
+            or mark[0]() is not target
+            or mark[1] != own
+            or mark[2] is None
+            or digest() != mark[2]
+        ):
+            return None, None
+        return own, None
+    derivation = _derivation(value)
+    if derivation is None:
+        return None, None
+    # Only the entry the source was linked to when ``aggregate`` ran: a fit
+    # recorded later, even one that returns the source, is not where the
+    # result came from.
+    link = next((dict(saved) for held, saved in derivation[1] if held() is target), None)
+    if link is None:
+        return None, None
+    return None, dict(link, via=[copy.deepcopy(derivation[0])])
+
+
 def _argument_record(value: Any, targets: "Optional[_Targets]" = None) -> Any:
     if isinstance(value, pd.DataFrame):
         return _frame_record(value)
     if isinstance(value, pd.Series):
         return _series_record(value)
     if _is_results(value):
-        ledger = targets.ledger if targets is not None else None
-        recorder = targets.recorder if targets is not None else None
-        seq = ledger._seq_for(value) if ledger is not None else None
-        in_ledger = {_ledger_files.REFERENCE: seq} if seq is not None else None
-        in_project = recorder.links.get(value) if recorder is not None else None
-        # The digest reads the whole object: only for a target that needs it.
-        if (
-            targets is None
-            or (ledger is not None and in_ledger is None)
-            or (recorder is not None and in_project is None)
-        ):
+        if targets is None:
             record = _results_record(value)
-            in_ledger = in_ledger or record
-            in_project = in_project or record
+            return _Reference(record, record)
+        ledger, recorder = targets.ledger, targets.recorder
+        held: List[Dict[str, Any]] = []
+
+        def whole() -> Dict[str, Any]:
+            # The digest reads the whole object: once, and only when needed.
+            if not held:
+                held.append(_results_record(value))
+            return held[0]
+
+        def digest() -> Optional[str]:
+            found = whole().get("content_digest")
+            return found if isinstance(found, str) else None
+
+        in_ledger: Any = None
+        in_project: Any = None
+        ledger_from = project_from = None
+        if ledger is not None:
+
+            def in_this_ledger(obj: Any) -> Optional[Dict[str, Any]]:
+                seq = ledger._seq_for(obj)
+                return None if seq is None else {_ledger_files.REFERENCE: seq}
+
+            in_ledger, ledger_from = _resolve_results(value, in_this_ledger, ledger, digest)
+        if recorder is not None:
+            in_project, project_from = _resolve_results(value, recorder.links.get, recorder, digest)
+        if (ledger is not None and in_ledger is None) or (
+            recorder is not None and in_project is None
+        ):
+            record = whole()
+            if in_ledger is None:
+                in_ledger = (
+                    record if ledger_from is None else dict(record, derived_from=ledger_from)
+                )
+            if in_project is None:
+                in_project = (
+                    record if project_from is None else dict(record, derived_from=project_from)
+                )
         return _Reference(in_ledger, in_project)
     if isinstance(value, np.ndarray):
         return _array_record(value)
@@ -924,6 +1178,138 @@ def _result_record(result: Any) -> Optional[Dict[str, Any]]:
     return {"vector": True, "n": n}
 
 
+def _key_json(key: Any) -> Any:
+    try:
+        return _to_json(key)
+    except (_Unrecordable, RecursionError, TypeError, ValueError):
+        return str(key)
+
+
+def _number_column(values: Any, n: int) -> Optional[List[Any]]:
+    """``values`` as JSON numbers (NaN and inf tagged), or None when they are
+    not ``n`` numbers."""
+    try:
+        column = np.asarray(values, dtype=float)
+    except (TypeError, ValueError):
+        return None
+    if column.ndim != 1 or len(column) != n:
+        return None
+    return [_to_json(value) for value in column.tolist()]
+
+
+def _coefficients(keys: Any, columns: Dict[str, Any]) -> Dict[str, Any]:
+    """The columnar ``coefficients`` record: ``key`` and each number column
+    that holds one number per key."""
+    try:
+        if isinstance(keys, np.ndarray) and keys.dtype.kind in "mM":
+            labels = pd.Index(keys).tolist()  # a datetime64 stays a date, not an integer
+        else:
+            # Element by element: pandas < 2 gives the repeated hour of a
+            # daylight-saving fall-back the earlier hour's instant when it
+            # iterates an aware datetime index.
+            labels = list(keys)
+    except Exception:  # noqa: BLE001
+        labels = list(keys)
+    record: Dict[str, Any] = {"key": [_key_json(label) for label in labels]}
+    for name, values in columns.items():
+        if values is None:
+            continue
+        column = _number_column(values, len(labels))
+        if column is not None:
+            record[name] = column
+    return record
+
+
+def _coefficient_record(result: Any) -> Optional[Dict[str, Any]]:
+    """Per-coefficient estimates of a vector result, or None for any other.
+
+    An event study keeps every row. ``LinearRegression`` keeps the estimate
+    and standard error of its first ``_MAX_VALUES`` coefficients, keyed by
+    position (its p-values and intervals depend on settings resolved at
+    inference, which can warn).
+    """
+    if isinstance(result, LinearRegression):
+        coefficients = result.coefficients_
+        if coefficients is None:
+            return None
+        n = min(len(coefficients), _MAX_VALUES)
+        se: Optional[List[float]] = None
+        vcov = result.vcov_
+        if vcov is not None:
+            diagonal = np.diag(np.asarray(vcov, dtype=float))
+            # As get_se: a NaN variance (a dropped column) stays NaN.
+            se = [math.sqrt(max(float(v), 0.0)) for v in diagonal[:n]]
+        return _coefficients(range(n), {"estimate": coefficients[:n], "se": se})
+    if isinstance(result, EventStudyResults):
+        return _coefficients(
+            result.event_time,
+            {
+                "estimate": result.att,
+                "se": result.se,
+                "p_value": result.p_value,
+                "conf_int_lower": result.conf_int_lower,
+                "conf_int_upper": result.conf_int_upper,
+            },
+        )
+    att = getattr(result, "att", None)
+    if att is None:
+        return None
+    event_times = getattr(result, "event_times", None)
+    if event_times is not None and hasattr(result, "conf_int_low"):
+        # HeterogeneousAdoptionDiDEventStudyResults
+        return _coefficients(
+            event_times,
+            {
+                "estimate": att,
+                "se": getattr(result, "se", None),
+                "p_value": getattr(result, "p_value", None),
+                "conf_int_lower": getattr(result, "conf_int_low", None),
+                "conf_int_upper": getattr(result, "conf_int_high", None),
+            },
+        )
+    if _scalar(att):
+        table = getattr(result, "event_study", None)
+        if math.isfinite(float(att)) or not isinstance(table, pd.DataFrame) or len(table) == 0:
+            return None
+        # No pooled estimate (LPDiD with only_event=True): its event-study table.
+        return _coefficients(
+            table["horizon"] if "horizon" in table else range(len(table)),
+            {
+                name: table[column] if column in table else None
+                for name, column in (
+                    ("estimate", "coefficient"),
+                    ("se", "se"),
+                    ("p_value", "p_value"),
+                    ("conf_int_lower", "conf_low"),
+                    ("conf_int_upper", "conf_high"),
+                )
+            },
+        )
+    try:
+        n = len(att)
+    except TypeError:
+        return None
+    se_values = getattr(result, "se", None)
+    try:
+        if se_values is None or _scalar(se_values) or len(se_values) != n:
+            se_values = None
+    except TypeError:
+        se_values = None
+    return _coefficients(range(n), {"estimate": att, "se": se_values})
+
+
+def _add_coefficients(record: Dict[str, Any], result: Any, notes: List[_Note]) -> None:
+    """Add ``result``'s coefficients to its result ``record``; a failure is
+    a recorder error and leaves the record as it was. Never raises."""
+    try:
+        coefficients = _coefficient_record(result)
+    except Exception as exc:  # noqa: BLE001
+        notes.append(_note(exc, "result.coefficients: "))
+        return
+    if coefficients is not None:
+        record["coefficients"] = coefficients
+
+
 def _kind(result: Any) -> str:
     if isinstance(result, (BaseResults, LinearRegression)):
         return "estimator"
@@ -981,9 +1367,18 @@ class _Targets:
 
     def append(self, draft: "_Draft", results: List[Any]) -> None:
         """Give each target its own copy of the entry. Never raises."""
+        digests = _in_place_digests(results)
         if self.ledger is not None:
             try:
-                self.ledger._append(draft.for_ledger(), results)
+                ledger = self.ledger
+                seq = ledger._append(draft.for_ledger(), results)
+                if digests and seq is not None:
+
+                    def in_ledger(obj: Any) -> Optional[Dict[str, Any]]:
+                        found = ledger._seq_for(obj)
+                        return None if found is None else {_ledger_files.REFERENCE: found}
+
+                    _note_linked(ledger, digests, {_ledger_files.REFERENCE: seq}, in_ledger)
             except Exception:  # noqa: BLE001
                 self.ledger._note_recorder_error()
         if self.recorder is not None:
@@ -998,6 +1393,14 @@ class _Targets:
                 if written is not None:
                     for result in results:
                         self.recorder.links.add(result, *written)
+                    if digests:
+                        run, number = written
+                        _note_linked(
+                            self.recorder,
+                            digests,
+                            {_ledger_files.REFERENCE: number, "run": run},
+                            self.recorder.links.get,
+                        )
             except Exception:  # noqa: BLE001
                 self.recorder.count_error()
 
@@ -1235,6 +1638,8 @@ class _Pending:
                 self.recorder_errors.append(_note(exc))
             if record is not None:
                 entry["result"] = record
+                if record.get("vector"):
+                    _add_coefficients(record, result, self.recorder_errors)
         return _Draft(entry, self.recorder_errors, error)
 
 
@@ -1491,15 +1896,70 @@ def _make_wrapper(original: Callable[..., Any]) -> Callable[..., Any]:
     return fit
 
 
+def _aggregate_classes() -> List[type]:
+    """Classes whose own ``aggregate`` is watched (see ``_derive``): the
+    shared one, which returns a new object. Subclasses inherit it; one that
+    defines its own is not watched."""
+    from diff_diff.aggregation import AggregationMixin
+
+    return [AggregationMixin]
+
+
+def _derive_call(
+    original: Callable[..., Any], args: Tuple[Any, ...], kwargs: Dict[str, Any], result: Any
+) -> None:
+    """``_derive`` for a wrapped ``aggregate`` call, bound with its defaults
+    filled in, as the monitoring path reads them. Never raises."""
+    try:
+        signature = _signature(original)
+        bound = _bind(signature, args, kwargs)
+        bound.apply_defaults()
+        call = _split_receiver(signature, bound)
+    except Exception:  # noqa: BLE001
+        call = None
+    if call is None:
+        for count in (_count_ledger_error, _count_project_error):
+            try:
+                count()
+            except Exception:  # noqa: BLE001
+                pass
+        return
+    _derive(call[0], result, call[1])
+
+
+def _make_aggregate_wrapper(original: Callable[..., Any]) -> Callable[..., Any]:
+    @functools.wraps(original)
+    def aggregate(*args: Any, **kwargs: Any) -> Any:
+        # A saved wrapper no longer installed derives nothing: on the
+        # monitoring path the original's own return does.
+        result = original(*args, **kwargs)
+        if aggregate in _AGG_LIVE or (_PATCHED and _MECHANISM == "wrapper"):
+            _derive_call(original, args, kwargs, result)
+        return result
+
+    return aggregate
+
+
+def _patch_aggregate(cls: type) -> Optional[Tuple[Callable[..., Any], Callable[..., Any]]]:
+    """Wrap ``cls``'s own plain-function ``aggregate``; None when there is none."""
+    original = cls.__dict__.get("aggregate")
+    if not inspect.isfunction(original):
+        return None
+    wrapper = _make_aggregate_wrapper(original)
+    setattr(cls, "aggregate", wrapper)
+    return original, wrapper
+
+
 # ---------------------------------------------------------------------------
 # Installing the wrappers while any ledger is open
 # ---------------------------------------------------------------------------
 
 _ATTRIBUTION_WARNING = (
     "FitLedger is open: until the last open ledger closes, each diff-diff "
-    "estimator's fit() is called through extra frames of the ledger (in "
-    "every thread). A warning whose stacklevel counts up to one of them "
-    "(most often stacklevel=2 inside fit()) is attributed to "
+    "estimator's fit() and results aggregate() is called through extra frames "
+    "of the ledger (in every thread). A warning whose stacklevel counts up to "
+    "one of them (most often stacklevel=2 inside fit() or aggregate()) is "
+    "attributed to "
     "diff_diff/fit_ledger.py instead of your code: warning filters limited to "
     "a module (filterwarnings(..., module=...)) do not match it and an "
     "'error' filter of that kind will not stop the fit. One that counts past "
@@ -1537,6 +1997,9 @@ _INSTALL_COUNT = 0
 # True from the start of installation until removal (guarded by the lock).
 _PATCHED = False
 _INSTALLED: Dict[type, Tuple[Callable[..., Any], Callable[..., Any]]] = {}
+# The same for wrapped ``aggregate`` methods, and the wrappers in place.
+_AGG_INSTALLED: Dict[type, Tuple[Callable[..., Any], Callable[..., Any]]] = {}
+_AGG_LIVE: "set[Callable[..., Any]]" = set()
 
 
 def _all_subclasses(root: type) -> List[type]:
@@ -1712,6 +2175,7 @@ def _patch_all() -> None:
     """
     global _PATCHED
     patched: Dict[type, Tuple[Callable[..., Any], Callable[..., Any]]] = {}
+    aggregates: Dict[type, Tuple[Callable[..., Any], Callable[..., Any]]] = {}
     _PATCHED = True
     _base._SUBCLASS_HOOK = _on_new_subclass
     try:
@@ -1719,13 +2183,21 @@ def _patch_all() -> None:
             pair = _patch(cls)
             if pair is not None:
                 patched[cls] = pair
+        for cls in _aggregate_classes():
+            pair = _patch_aggregate(cls)
+            if pair is not None:
+                aggregates[cls] = pair
     except BaseException:
         _PATCHED = False
         for cls, (original, _wrapper) in patched.items():
             setattr(cls, "fit", original)
+        for cls, (original, _wrapper) in aggregates.items():
+            setattr(cls, "aggregate", original)
         raise
     _INSTALLED.update(patched)
     _LIVE.update(wrapper for _original, wrapper in patched.values())
+    _AGG_INSTALLED.update(aggregates)
+    _AGG_LIVE.update(wrapper for _original, wrapper in aggregates.values())
 
 
 def _remove(counted: bool) -> None:
@@ -1750,8 +2222,13 @@ def _remove(counted: bool) -> None:
                     # replacement made while the ledger was open survives.
                     if cls.__dict__.get("fit") is wrapper:
                         setattr(cls, "fit", original)
+                for cls, (original, wrapper) in _AGG_INSTALLED.items():
+                    if cls.__dict__.get("aggregate") is wrapper:
+                        setattr(cls, "aggregate", original)
                 _INSTALLED.clear()
                 _LIVE.clear()
+                _AGG_INSTALLED.clear()
+                _AGG_LIVE.clear()
             with _MON_LOCK:
                 _sweep_stale(None, deferred)
                 _teardown_if_idle()
@@ -1799,6 +2276,8 @@ _IN_FLIGHT = 0
 # Enrolled code objects by id, held so ids are not reused (code objects
 # compare by content, so membership is checked by identity).
 _CODES: Dict[int, Any] = {}
+# Enrolled ``aggregate`` code objects (PY_RETURN only), the same way.
+_AGGREGATE_CODES: Dict[int, Any] = {}
 # Per-thread stacks of the monitored fits in progress.
 _STACKS: Dict[int, List["_Entry"]] = {}
 
@@ -1826,8 +2305,9 @@ def _monitoring_wanted() -> bool:
     return sys.version_info >= (3, 12) and _monitoring is not None and _PREFER_MONITORING
 
 
-def _monitorable(cls: type, function: Any) -> bool:
-    """Whether ``cls``'s own ``fit`` can be recorded through its code object.
+def _monitorable(cls: type, function: Any, name: str = "fit") -> bool:
+    """Whether ``cls``'s own ``fit`` (or method ``name``) can be recorded
+    through its code object.
 
     The code object must belong to this function alone, so the ``def`` must
     sit in a class body at module level (``co_qualname`` without
@@ -1841,7 +2321,7 @@ def _monitorable(cls: type, function: Any) -> bool:
         if not inspect.isfunction(function) or hasattr(function, "__wrapped__"):
             return False
         code = function.__code__
-        if code.co_name != "fit" or code.co_flags & _NOT_PLAIN or code.co_argcount < 1:
+        if code.co_name != name or code.co_flags & _NOT_PLAIN or code.co_argcount < 1:
             return False
         if not set(code.co_freevars) <= {"__class__"}:
             return False
@@ -1874,6 +2354,26 @@ def _enroll(
     return _patch(cls)
 
 
+def _enroll_aggregate(
+    cls: type, newly: List[Any]
+) -> Optional[Tuple[Callable[..., Any], Callable[..., Any]]]:
+    """Watch ``cls``'s own ``aggregate`` on the monitoring path (caller holds
+    ``_INSTALL_LOCK``): enrol its code for PY_RETURN (appended to ``newly``),
+    or wrap one that cannot be told apart by its code and return the pair."""
+    function = cls.__dict__.get("aggregate")
+    if not inspect.isfunction(function):
+        return None
+    if _monitorable(cls, function, "aggregate"):
+        code = function.__code__
+        with _MON_LOCK:
+            if _MON_TOOL is not None and _AGGREGATE_CODES.get(id(code)) is not code:
+                _monitoring.set_local_events(_MON_TOOL, code, _monitoring.events.PY_RETURN)
+                _AGGREGATE_CODES[id(code)] = code
+                newly.append(code)
+        return None
+    return _patch_aggregate(cls)
+
+
 def _setup_monitoring(deferred: List[Any]) -> bool:
     """Start monitoring at a first open (caller holds ``_INSTALL_LOCK``).
 
@@ -1902,6 +2402,7 @@ def _setup_monitoring(deferred: List[Any]) -> bool:
         tool = _MON_TOOL
     newly: List[Any] = []
     patched: Dict[type, Tuple[Callable[..., Any], Callable[..., Any]]] = {}
+    aggregates: Dict[type, Tuple[Callable[..., Any], Callable[..., Any]]] = {}
     try:
         _MECHANISM = "monitoring"
         if fresh:
@@ -1915,14 +2416,19 @@ def _setup_monitoring(deferred: List[Any]) -> bool:
             pair = _enroll(cls, newly)
             if pair is not None:
                 patched[cls] = pair
+        for cls in _aggregate_classes():
+            pair = _enroll_aggregate(cls, newly)
+            if pair is not None:
+                aggregates[cls] = pair
     except BaseException:
         _PATCHED = False
         _MECHANISM = None
-        for cls, (original, _wrapper) in patched.items():
-            try:
-                setattr(cls, "fit", original)
-            except Exception:  # noqa: BLE001
-                pass
+        for name, pairs in (("fit", patched), ("aggregate", aggregates)):
+            for cls, (original, _wrapper) in pairs.items():
+                try:
+                    setattr(cls, name, original)
+                except Exception:  # noqa: BLE001
+                    pass
         with _MON_LOCK:
             for code in newly:
                 try:
@@ -1930,11 +2436,14 @@ def _setup_monitoring(deferred: List[Any]) -> bool:
                 except Exception:  # noqa: BLE001
                     pass
                 _CODES.pop(id(code), None)
+                _AGGREGATE_CODES.pop(id(code), None)
             _MON_OPEN = max(_MON_OPEN - 1, 0)
             _teardown_if_idle()
         raise
     _INSTALLED.update(patched)
     _LIVE.update(wrapper for _original, wrapper in patched.values())
+    _AGG_INSTALLED.update(aggregates)
+    _AGG_LIVE.update(wrapper for _original, wrapper in aggregates.values())
     return True
 
 
@@ -1950,7 +2459,7 @@ def _teardown_if_idle() -> None:
     tool = _MON_TOOL
     try:
         events = _monitoring.events
-        for code in list(_CODES.values()):
+        for code in list(_CODES.values()) + list(_AGGREGATE_CODES.values()):
             try:
                 _monitoring.set_local_events(tool, code, 0)
             except Exception:  # noqa: BLE001
@@ -1970,6 +2479,7 @@ def _teardown_if_idle() -> None:
             pass
     finally:
         _CODES.clear()
+        _AGGREGATE_CODES.clear()
         _STACKS.clear()
         _MON_TOOL = None
 
@@ -2275,8 +2785,33 @@ def _end(code: Any, result: Any, error: Optional[BaseException]) -> None:
 
 
 def _on_return(code: Any, offset: int, value: Any) -> Any:
+    if _AGGREGATE_CODES.get(id(code)) is code:
+        _aggregate_returned(code, value)
+        return None
     _end(code, value, None)
     return None
+
+
+def _aggregate_returned(code: Any, value: Any) -> None:
+    """A watched ``aggregate`` returned ``value``: ``_derive`` with its
+    receiver and arguments, read from its frame. Never raises."""
+    frame: Any = None
+    try:
+        # _aggregate_returned <- _on_return <- the aggregate's frame.
+        frame = sys._getframe(2)
+        local = frame.f_locals
+        receiver = local[code.co_varnames[0]]
+        arguments = {name: local[name] for name in _AGGREGATE_ARGUMENTS if name in local}
+    except Exception:  # noqa: BLE001
+        for count in (_count_ledger_error, _count_project_error):
+            try:
+                count()
+            except Exception:  # noqa: BLE001
+                pass
+        return
+    finally:
+        frame = None
+    _derive(receiver, value, arguments)
 
 
 def _on_unwind(code: Any, offset: int, exception: BaseException) -> Any:
@@ -2393,6 +2928,8 @@ class _user_fit:
             targets, draft, results = self.held
             if exc is not None and draft.body["status"] == "ok":
                 draft.fail(exc)
+            elif exc is None:
+                self._add_linked_coefficients(draft)
             targets.append(draft, results + (self._links if exc is None else []))
         elif isinstance(exc, Exception) and not self.consumed:
             # The helper failed before any fit. (A fit that ran and is not
@@ -2404,6 +2941,18 @@ class _user_fit:
                 except Exception:  # noqa: BLE001
                     before_fit.note_error()
         return None
+
+    def _add_linked_coefficients(self, draft: _Draft) -> None:
+        """An ``event_study()`` entry holds its inner fit's result, a scalar
+        for most estimators: add the coefficients of the event study it
+        returned (linked). Never raises."""
+        record = draft.body.get("result")
+        if not isinstance(record, dict) or "coefficients" in record:
+            return
+        for obj in self._links:
+            if isinstance(obj, EventStudyResults):
+                _add_coefficients(record, obj, draft.notes)
+                return
 
     def _failed_draft(self, targets: _Targets, exc: Exception) -> _Draft:
         body = {
@@ -2593,9 +3142,11 @@ def _after_fork() -> None:
     in the forking thread goes on.
     """
     global _MON_LOCK, _INSTALL_LOCK, _PROJECT_LOCK, _NOTICE_OWNER, _IN_FLIGHT, _RECORDER
+    global _DERIVED_LOCK
     _MON_LOCK = threading.RLock()
     _INSTALL_LOCK = threading.RLock()
     _PROJECT_LOCK = threading.Lock()
+    _DERIVED_LOCK = threading.Lock()
     current = threading.get_ident()
     if _NOTICE_OWNER != current:
         _NOTICE_OWNER = None
@@ -2663,9 +3214,12 @@ class FitLedger:
     that your code calls inside the block adds one entry: the class, its
     parameters, a fingerprint of the data, the other arguments, the
     headline estimate (``att``, ``se``, ``t_stat``, ``p_value``,
-    ``conf_int``; for event-study style results only the number of
-    coefficients; for diagnostics their scalar fields), and whether the
-    call succeeded. Entries are
+    ``conf_int``; for event-study results the number of coefficients and,
+    under ``coefficients``, each one's estimate, standard error, p-value and
+    interval, keyed by event time (for another result whose ``att`` is an
+    array, the estimates and a matching standard error, keyed by position);
+    for diagnostics their scalar
+    fields), and whether the call succeeded. Entries are
     hash-chained.
 
     Nothing is recorded unless you open a ledger or turn recording on for a
@@ -2699,13 +3253,38 @@ class FitLedger:
       ``BaconDecomposition.fit``; ``compute_honest_did``,
       ``compute_pretrends_power`` and ``compute_mdv`` (one entry each);
       ``event_study`` (one entry for the estimator it fits, linked from the
-      returned table, with the arguments you passed to ``event_study``); and
+      returned table, with the arguments you passed to ``event_study`` and
+      the coefficients of that table); and
       ``DesignLock.fit`` (one entry for the locked estimator, linked from
       both the reconciliation and its ``results``).
     - ``LinearRegression.fit()``. Its arrays (``X``, ``y``, weights, cluster
       ids) are recorded as digests, never as values, and its result as the
-      number of coefficients. It returns the object it was called on, so
-      after a refit :meth:`entry_for` finds the latest entry.
+      number of coefficients and the estimate and standard error of the
+      first 200, keyed by position. Its p-values and intervals are not
+      recorded: they depend on settings resolved when inference runs. It
+      returns the object it was called on, so after a refit
+      :meth:`entry_for` finds the latest entry.
+    - Where a result passed to a fit came from. A result recorded earlier is
+      named by its entry (``{"$from_entry": seq}``, in a project with its
+      ``run``). One computed from it by ``aggregate()`` (such as
+      ``CallawaySantAnnaResults.aggregate("event_study")``) is recorded with
+      its content digest and, under ``derived_from``, that entry and the
+      ``aggregate`` step ``via`` which it was computed, with its ``type``,
+      ``weights`` and ``balance_e``. The entry is named even when the result
+      ``aggregate`` was called on is gone by then
+      (``fit(...).aggregate(...)``). The source must already have been
+      recorded, in the ledger open in that context or the project, when
+      ``aggregate`` ran: a fit recorded later, even one that returns it, is
+      not named. An ``aggregate`` called while nothing
+      records (no ledger open in that context, the project's recording off)
+      is not traced: its result is recorded by digest only.
+      ``WooldridgeDiDResults.aggregate`` changes the result itself: such a
+      result is named by the latest entry that recorded it (its fit, or a
+      fit that returned it) while its content is as that entry recorded it,
+      and by digest only once anything has changed it. The coefficients of a table from
+      ``aggregate()`` are recorded only where a fit returns it
+      (``event_study``): a direct ``CallawaySantAnna``, ``SunAbraham`` or
+      ``ImputationDiD`` fit keeps its scalar headline.
     - Failed calls, with ``status="error"``. The original exception is
       re-raised unchanged.
 
@@ -2734,7 +3313,8 @@ class FitLedger:
       class was defined (``partialmethod(DifferenceInDifferences.fit, ...)``)
       is recorded where ``fit`` is monitored, not where it is wrapped.
     - Where ``fit`` is wrapped (see below): a bound method captured before
-      the block (``f = est.fit``).
+      the block (``f = est.fit``; for ``a = results.aggregate``, the result
+      is not traced).
     - A fit started from code the ledger runs while recording a fit's
       arguments (``get_params()``, ``repr()``): it is part of that fit.
     - Where ``fit`` is monitored: a fit started from a debugger or trace
@@ -2802,7 +3382,9 @@ class FitLedger:
     Python 3.9-3.11, and wrapped classes: while a ledger is open anywhere in
     the process (any thread), a wrapped ``fit`` is called through extra
     frames of this module (two while the call is recorded or counted past
-    the entry limit, one otherwise). A
+    the entry limit, one otherwise), and where every ``fit`` is wrapped, so
+    is the ``aggregate`` method that the staggered results classes share
+    (one extra frame). A
     warning's ``stacklevel`` counts frames up from where it is raised, so a
     count that crosses them lands that many frames short: one that ends on
     them is attributed to this module, not to your code (warning filters
@@ -2811,7 +3393,10 @@ class FitLedger:
     it names without a ledger. Most often
     that is ``stacklevel=2`` in a wrapped ``fit`` itself (a library ``fit``
     called through ``super().fit(...)`` included, where library classes are
-    wrapped too). A count that stays below every wrapper frame, such as the
+    wrapped too), or a warning that ``aggregate()`` raises for its caller
+    (``stacklevel=2`` inside it, or a helper's larger count, such as the
+    cluster-jackknife caveats of ``CallawaySantAnnaResults.aggregate``). A
+    count that stays below every wrapper frame, such as the
     default ``stacklevel=1``, is unaffected. Where
     every plain-function ``fit`` is wrapped, opening the first ledger warns
     once that this is so; a class wrapped on its own gets no notice. A
@@ -2998,11 +3583,13 @@ class FitLedger:
 
     # -- recording ----------------------------------------------------------
 
-    def _append(self, entry: Dict[str, Any], links: List[Any]) -> None:
+    def _append(self, entry: Dict[str, Any], links: List[Any]) -> Optional[int]:
+        """Append ``entry`` linked to ``links``; its seq, or None if the
+        ledger takes no entries."""
         with self._lock:
             if self._closed or self._read_only:
-                return
-            entry["seq"] = len(self._entries)
+                return None
+            seq = entry["seq"] = len(self._entries)
             entry["prev_digest"] = self._entries[-1]["digest"] if self._entries else ""
             entry["digest"] = _entry_digest(entry)
             self._entries.append(entry)
@@ -3017,6 +3604,7 @@ class FitLedger:
                 self._recorder_errors += 1
         if "recorder_error" in entry:
             self._warn_once()
+        return seq
 
     def _note_recorder_error(self) -> None:
         """Count and warn: for a failure in the call being recorded."""
@@ -3195,7 +3783,10 @@ class FitLedger:
         rows in order.
 
         ``result_fields`` holds a diagnostic's recorded scalar fields as a
-        dict (None for estimators).
+        dict (None for estimators). ``coefficients`` holds a vector result's
+        per-coefficient columns as a dict of lists (``key``, ``estimate``,
+        and where recorded ``se``, ``p_value``, ``conf_int_lower``,
+        ``conf_int_upper``), else None.
 
         For a project, rows are in time order, ``seq`` counts within a
         ``run`` (one file), and ``process``, ``script``, ``label`` and
@@ -3234,6 +3825,7 @@ class FitLedger:
                     "conf_int_upper": ci[1],
                     "n_coefficients": result.get("n") if result.get("vector") else None,
                     "result_fields": result.get("fields"),
+                    "coefficients": result.get("coefficients"),
                     "data_fingerprint": fingerprint,
                     "n_rows": n_rows,
                     "error": decoded.get("error"),
@@ -3248,7 +3840,7 @@ class FitLedger:
         columns = [
             "seq", "recorded_at", "class_name", "source", "status", "kind", "att", "se",
             "t_stat", "p_value", "conf_int_lower", "conf_int_upper", "n_coefficients",
-            "result_fields",
+            "result_fields", "coefficients",
             "data_fingerprint", "n_rows", "error", "recorder_error",
             "process", "run", "script", "label", "session",
         ]  # fmt: skip

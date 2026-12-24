@@ -3651,21 +3651,37 @@ afterwards, `DIFF_DIFF_LEDGER=<project folder>` records to that project from
 elsewhere, and `DIFF_DIFF_LEDGER_LABEL` names the agent (set one per agent). A
 `multiprocessing` forkserver keeps the environment it started with: after a later
 switch or opt-out, start workers with `multiprocessing.get_context("spawn")`. Files are in
-`.diff-diff/records`, ignored by git. They hold settings as given and data as
-digests, never rows, command lines, absolute paths or error messages.
+`.diff-diff/records`, ignored by git. They hold settings as given, estimates
+and their event-time labels as values (for a calendar-time event study, the time
+column's values as they are, strings included), and data as digests. Apart from
+such settings and labels, they never hold rows, command lines, absolute paths or
+error messages.
 
 - Records one entry per `fit()` your code calls on a diff-diff estimator or
   diagnostic class: `class_name`, `source`, `kind`, `status` (`error` with the
   message for a failed call; the exception is re-raised), `params`,
   `arguments` (DataFrames as fingerprint + shape + column names; results
-  fitted earlier in the ledger as `{"$from_entry": seq}`), and `result`
-  (scalar quintet, `{"vector": true, "n": ...}` for event-study results, or
-  `{"fields": {...}}` with a diagnostic's scalar fields).
+  fitted earlier in the ledger as `{"$from_entry": seq}`; a result computed
+  from one by `aggregate()` as its class and digest plus `derived_from`:
+  `{"$from_entry": seq, "via": [{"method": "aggregate", "arguments": {...}}]}`,
+  with `run` in a project), and `result` (scalar quintet; for event-study
+  results `{"vector": true, "n": ..., "coefficients": {...}}` with lists `key`
+  (event time), `estimate`, `se`, `p_value`, `conf_int_lower`,
+  `conf_int_upper`, or for another result whose `att` is an array `key` by
+  position, `estimate` and a matching `se`; or `{"fields": {...}}` with a
+  diagnostic's scalar fields). An `aggregate()` called while nothing records
+  is not traced. A `WooldridgeDiDResults`, which its `aggregate()` changes in
+  place, is named by the latest entry that recorded it only while its content
+  is as that entry recorded it; otherwise by digest.
 - `compute_honest_did`, `compute_pretrends_power`, `compute_mdv`,
   `event_study` and `DesignLock.fit` record one entry each (`source` names the
-  function). For `event_study`, `arguments` are the ones passed to it.
+  function). For `event_study`, `arguments` are the ones passed to it, and
+  `result` adds the `coefficients` of the returned table; a direct
+  `CallawaySantAnna` / `SunAbraham` / `ImputationDiD` fit keeps its scalar
+  headline.
 - `LinearRegression.fit()` is recorded with its arrays as digests and its
-  result as the number of coefficients, not the estimates.
+  result as the number of coefficients plus the estimate and SE of the first
+  200 (keyed by position); its p-values and intervals are not recorded.
 - Not recorded: bootstrap/jackknife refits, `diagnose_design` and
   `simulate_power` replicates, `HonestDiD.sensitivity_analysis` /
   `power_by_M`, `PreTrendsPower.power_at` / `sensitivity_to_honest_did`,
@@ -3683,15 +3699,17 @@ digests, never rows, command lines, absolute paths or error messages.
   `fit` runs (a missing required argument) leaves no entry.
 - On Python 3.12 and later the ledger watches `fit` through `sys.monitoring`:
   no class is changed and warnings inside `fit` are attributed as without a
-  ledger. On Python 3.9-3.11 each plain-function `fit` is wrapped while a
-  ledger is open, and opening the first ledger warns that this is so. A
-  wrapped `fit` is called through extra frames in `diff_diff/fit_ledger.py`
-  (two while the call is recorded, one otherwise), so a warning whose
-  `stacklevel` count crosses them lands that many frames short: on
-  `diff_diff/fit_ledger.py` when the count ends there (most often
-  `stacklevel=2` in a wrapped `fit`, a library `fit` called through
-  `super().fit(...)` included), on a frame below the usual one when it
-  passes them. A count that stays inside the wrapped `fit` (the default
+  ledger. On Python 3.9-3.11 each plain-function `fit`, and the `aggregate`
+  method the staggered results classes share, is wrapped while a ledger is
+  open, and opening the first ledger warns that
+  this is so. A wrapped `fit` is called through extra frames in
+  `diff_diff/fit_ledger.py` (two while the call is recorded, one otherwise;
+  one for `aggregate`), so a warning whose `stacklevel` count crosses them
+  lands that many frames short: on `diff_diff/fit_ledger.py` when the count
+  ends there (most often `stacklevel=2` in a wrapped `fit` or `aggregate`, a
+  library `fit` called through `super().fit(...)` included), on a frame below
+  the usual one when it passes them. A count that stays inside the wrapped
+  `fit` (the default
   `stacklevel=1`) is unaffected. On
   3.12 and later the same holds for a
   user subclass whose `fit` is decorated (it has `__wrapped__`, or the

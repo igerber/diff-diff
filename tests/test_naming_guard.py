@@ -1361,6 +1361,11 @@ CONSUMER_ALLOWLIST = {
     # PR 3c). Dated phase-closure records in the paper-review doc describe
     # the API as-shipped at closure time (the released-record convention) and
     # are not regenerated for a deprecation sweep.
+    ("aggregate", "diff_diff/fit_ledger.py"): (
+        "reads the results classes' post-fit aggregate() METHOD from the class "
+        "dict (cls.__dict__.get('aggregate')) to watch it for FitLedger; not a "
+        "reader of the removed did_had_pretest_workflow(aggregate=) param"
+    ),
     ("aggregate", "diff_diff/guides/llms-autonomous.txt"): (
         "canonical post-fit results.aggregate() vocabulary; the HAD "
         "mode-kwarg teachings were migrated to panel-shape wording with "
