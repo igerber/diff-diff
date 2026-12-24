@@ -1013,7 +1013,8 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         trends_linear : bool, optional
             If ``True``, estimate group-specific linear trends via
             ``DID^{fd}`` (Web Appendix Section 1.3, Lemma 6). Requires
-            ``L_max >= 1`` and at least 3 time periods.
+            ``L_max >= 1`` and at least 3 time periods. A value other
+            than a (NumPy) bool or ``None`` raises ``ValueError``.
         trends_nonparam : str, optional
             Column name for state-set membership. Restricts the control
             pool to groups in the same set (Web Appendix Section 1.4).
@@ -1158,6 +1159,9 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         # ------------------------------------------------------------------
         # Aggregation is a post-fit step (results.aggregate('event_study') /
         # results.aggregate('simple')); fit() takes no aggregation keyword.
+        if trends_linear is not None and not isinstance(trends_linear, (bool, np.bool_)):
+            raise ValueError(f"trends_linear must be True, False or None; got {trends_linear!r}.")
+        _is_trends_linear = bool(trends_linear)
         _check_forward_compat_gates(
             L_max=L_max,
             controls=controls,
@@ -1962,15 +1966,6 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         # IMPORTANT: _compute_group_switch_metadata uses the ORIGINAL
         # N_mat (treatment path metadata), not N_mat_fd.
         # ------------------------------------------------------------------
-        _is_trends_linear = trends_linear is True
-        if trends_linear is not None and not isinstance(trends_linear, bool):
-            warnings.warn(
-                f"trends_linear={trends_linear!r} is ignored: only the Python "
-                f"value True turns group-specific linear trends on. This fit has "
-                f"no linear trends.",
-                UserWarning,
-                stacklevel=2,
-            )
         linear_trends_effects: Optional[Dict[int, Dict[str, Any]]] = None
         # N_mat_orig preserves observation counts for switch-metadata and
         # cohort-identification code that must NOT see the first-differenced

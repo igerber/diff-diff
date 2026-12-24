@@ -14054,13 +14054,6 @@ class TestKnownLimitWarnings:
         if warns:
             assert "horizon(s) [2, 3]" in hits[0]
 
-    @pytest.mark.parametrize("value, warns", [(np.True_, True), (True, False), (None, False)])
-    def test_trends_linear_flag(self, value, warns):
-        data = _ms_panel({"000111": 12, "000000": 12})
-        results, hits = self._hits(data, "is ignored", L_max=1, trends_linear=value)
-        assert len(hits) == warns
-        assert bool(results.trends_linear) == (value is True)
-
 
 class TestPathsNeedComparisonGroups:
     """``by_path`` and ``paths_of_interest`` use only switchers with an observed
@@ -14117,3 +14110,20 @@ class TestPathsNeedComparisonGroups:
         assert list(results.path_effects) == [(0, 1, 1)]
         hits = [m for m in messages if "with comparison groups at every horizon" in m]
         assert len(hits) == 1 and "(1, 0, 0)" in hits[0]
+
+
+class TestTrendsLinearFlag:
+    @pytest.mark.parametrize("value", [np.True_, np.False_])
+    def test_numpy_bool(self, value):
+        data = _ms_panel({"000111": 12, "000000": 12})
+        a, _ = _ms_fit(data, L_max=1, trends_linear=value)
+        b, _ = _ms_fit(data, L_max=1, trends_linear=bool(value))
+        off, _ = _ms_fit(data, L_max=1)
+        assert a.trends_linear is b.trends_linear is bool(value)
+        _assert_same_fit(a, b)
+        assert (a.event_study_effects == off.event_study_effects) == (not value)
+
+    @pytest.mark.parametrize("value", [1, 0, 1.0, "True", "", [True]])
+    def test_other_values_raise(self, value):
+        with pytest.raises(ValueError, match="trends_linear must be True, False or None"):
+            _ms_fit(_ms_panel({"000111": 3, "000000": 3}), L_max=1, trends_linear=value)
