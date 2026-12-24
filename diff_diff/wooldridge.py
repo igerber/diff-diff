@@ -2054,9 +2054,9 @@ class WooldridgeDiD(BaseEstimator):
             X_level = X_cov
             if counted.any():
                 X_shifted = X_cov - np.sort(X_cov[counted], axis=0)[(counted.sum() - 1) // 2]
-                # The units of a covariate are arbitrary too, but the Poisson solver
-                # limits the size of a coefficient's step, so in small units it stops
-                # early. A power of two changes no digit of the values.
+                # The units of a covariate are arbitrary too, but the rank checks and
+                # the stopping rules of the solvers use absolute sizes. A power of two
+                # changes no digit of the values.
                 spread = X_shifted[counted].std(axis=0)
                 usable = np.isfinite(spread) & (spread > 0)
                 scale = 2.0 ** np.round(np.log2(np.where(usable, spread, 1.0)))
@@ -3507,7 +3507,8 @@ class WooldridgeDiD(BaseEstimator):
                 if coef_pos < len(beta):
                     x_hat_j = X_full[cell_mask, coef_pos]
                     delta_total = delta_total + beta[coef_pos] * x_hat_j
-            eta_0 = eta_base - delta_total
+            # Clipped like eta_base: exp must stay finite on a row with zero weight
+            eta_0 = np.clip(eta_base - delta_total, -500, 500)
             mu_1 = np.exp(eta_base)
             mu_0 = np.exp(eta_0)
             att = _avg(mu_1 - mu_0, cell_mask)

@@ -5188,6 +5188,27 @@ class TestCovariateLeavesCellUnidentified:
         with pytest.raises(ValueError, match="not identified|Fewer observations"):
             self._fit(d, "y", names, "xgvar", vcov_type=vcov_type)
 
+    @pytest.mark.parametrize("code", [-9999.0, 9999.0])
+    @pytest.mark.parametrize("method", ["poisson", "logit"])
+    def test_a_missing_value_code_on_a_row_with_zero_weight(self, method, code):
+        # exp overflowed in the Poisson counterfactual of a row that has no weight
+        rng = np.random.default_rng(0)
+        d = pd.DataFrame([(u, t) for u in range(200) for t in (1, 2)], columns=["unit", "t"])
+        d["g"] = np.where(d["unit"] < 100, 2, 0)
+        d["x"] = rng.normal(size=400)
+        cell = (d["g"] > 0) & (d["t"] == 2)
+        index = 0.1 + 0.5 * d["x"] + (0.3 + 0.3 * d["x"]) * cell
+        d["y"] = 1.0 * (rng.random(400) < 0.5) if method == "logit" else rng.poisson(np.exp(index))
+        d["w"] = np.where(d["unit"] == 5, 0.0, 1.0 + d["unit"] % 3)
+        fits = []
+        for value in (0.0, code):
+            d.loc[(d["unit"] == 5) & (d["t"] == 2), "x"] = value
+            res = WooldridgeDiD(method=method).fit(
+                d, "y", "unit", "t", "g", xtvar=["x"], survey_design=SurveyDesign(weights="w")
+            )
+            fits.append([res.att, res.se])
+        np.testing.assert_allclose(fits[1], fits[0], rtol=1e-8)
+
     def test_unequal_spread_within_cells_does_not_stop_the_poisson_solver(self):
         # A slope of 460 per unit in period 1: 200 capped steps gave 1.81 for a true 2 (#1068)
         rows = [
