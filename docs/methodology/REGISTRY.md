@@ -102,10 +102,10 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
     identify the covariate's effect (`TODO.md`).
   - Units: `StackedDiD(balance="entropy")`, whose balancing tolerance is absolute, can
     refuse a valid fit when the standard deviation is `1e3` or more, and balances less or
-    not at all when it is `1e-6` or less (#1065). On unbalanced panels the within
-    transformation of `TwoWayFixedEffects` stops at an absolute tolerance. At a standard deviation of about `1e-6` the results usually move slightly,
-    but when the fixed effects and the treatment nearly absorb the covariate, the effect
-    can be wrong with no warning: 3.35 instead of 0.23 in the example in `TODO.md`.
+    not at all when it is `1e-6` or less (#1065). On unbalanced panels, a covariate that
+    the fixed effects or another regressor almost absorb can still give results that depend
+    on its units (limits in the rescaled-pass Note under "Absorbed Fixed Effects with
+    Survey Weights").
 - **Convention: range of the inputs.** Keep the inputs (outcomes, covariates, weights,
   survey scales such as `replicate_scale` and `replicate_rscales`) and the quantities a
   method forms from them (ratios of weights, such as a replicate weight to its
@@ -2447,16 +2447,22 @@ where weights ŵ_{g,e} = n_{g,e} / Σ_g n_{g,e} (sample share of cohort g at eve
   fixed effects only are kept, whatever `rank_deficient_action` is: that setting governs
   the full sample. A covariate tied to the treatment by less than
   about one part in a million can still pass as rounding. A draw treats a covariate as
-  absorbed by the fixed effects when less than 1e-13 of it is left. The limit is lower
-  than in the full sample (1e-10), so that draws rarely lose a covariate that the full
-  sample keeps. It can still happen, without a warning, when the covariate hardly varies
-  in the draw for its level: the draw then estimates the effect without it. Subtracting a
-  constant from such a covariate avoids this.
+  absorbed by the fixed effects when what is left of it is at most the larger of 1e-13
+  of its weighted norm after subtracting its weighted mean and 16 machine epsilons of
+  its raw weighted norm (norms over the rows with positive weight). The cohort-by-event-time
+  indicators of a draw keep 1e-13 of their raw norm, and the full sample uses 1e-10 of
+  the raw norm for every column. The limit is lower than in the full sample so that
+  draws rarely lose a covariate that the full sample keeps, and subtracting the mean
+  keeps a large level from making real variation look like rounding (a covariate at a
+  level of 2**40 that moves by 1/32 was dropped in the draws before: SE 1.876 instead of
+  0.001747). The floor is a limit: variation below 16 machine epsilons of the raw norm
+  counts as rounding, and the covariate is dropped in that draw, without a warning; the
+  draw then estimates the effect without it (at a level of 2**40, a covariate that moves
+  by 1/512 without the one cluster that moves it more). Remove a large level from a
+  covariate before fitting.
 - **Note (precision of the fixed-effect removal):** a fit with covariates repeats the
-  iterative within transformation on columns scaled to size 1, to 1e-12 (fits without
-  covariates stop at 1e-8, in the units of each column). Otherwise, on unbalanced panels,
-  the error left by the iteration can hide that a covariate is collinear with the
-  treatment, or move the effect when it nearly is, depending on the covariate's units.
+  iterative within transformation on columns rescaled to size 1, to 1e-12; see the
+  rescaled-pass Note under "Absorbed Fixed Effects with Survey Weights".
 
 *Edge cases:*
 - Single cohort: reduces to standard event study
@@ -2574,7 +2580,7 @@ Observation weights `v_it`:
 
 **Note (pretrends lead FE-span guard, 2026-07):** the Test-1 lead model (`_compute_lead_coefficients`) routes its lead indicators + covariates through `snap_absorbed_regressors` after the within-transform (same two-stage snap + LSMR confirmation as the `absorb=` estimators; see "Absorbed Fixed Effects"). Lead indicators are the most plausible FE-spanned regressors: when a lead's calendar period contains only that cohort's rows on Omega_0 (e.g. never-treated units unobserved there), the lead collapses to a calendar-time dummy in the span of the absorbed time FE — it now snaps to exact zero and reports a deterministic NaN coefficient with a cause-specific warning (label `lead[h]`), instead of relying on the raw rank check alone (which the truncated-MAP-iterate exposure can defeat in slow-convergence regimes). Identified leads are unchanged (snap is a no-op; suite bit-stable).
 
-**Note (covariates absorbed on Omega_0):** Step 1 routes its covariates through the same guard. A covariate that unit and time effects fully explain on `Omega_0` (a fixed unit trait, a unit level plus a common trend) has no identified coefficient. It is dropped with a warning, or raises under `rank_deficient_action="error"`, and results equal a fit without it. If the covariate changes for treated observations, the imputation is not adjusted for that change: the untreated observations carry no information on its effect. TwoStageDiD's Stage 1 does the same. Replicate-weight refits use the covariates the full-sample fit kept; one that only a replicate loses follows `rank_deficient_action`, so `"error"` discards that replicate, with a warning. An estimate for which a discarded replicate has no treated observation to average has a NaN SE all the same (note on replicate weights and linkage). Limits: the guard's tolerances are relative (1e-10 of the covariate's size) but the demeaning stops at an absolute 1e-10, so a covariate with values below about 1e-8 can escape it, and one whose variation is below 1e-10 of its size is dropped as absorbed. Rescale the first kind. Subtracting the mean helps the second when a common offset makes the covariate large, not when the unit levels themselves are that far apart.
+**Note (covariates absorbed on Omega_0):** Step 1 routes its covariates through the same guard. A covariate that unit and time effects fully explain on `Omega_0` (a fixed unit trait, a unit level plus a common trend) has no identified coefficient. It is dropped with a warning, or raises under `rank_deficient_action="error"`, and results equal a fit without it. If the covariate changes for treated observations, the imputation is not adjusted for that change: the untreated observations carry no information on its effect. TwoStageDiD's Stage 1 does the same. Replicate-weight refits use the covariates the full-sample fit kept; one that only a replicate loses follows `rank_deficient_action`, so `"error"` discards that replicate, with a warning. An estimate for which a discarded replicate has no treated observation to average has a NaN SE all the same (note on replicate weights and linkage). Limits: the guard's tolerance is relative (1e-10 of the covariate's size), so a covariate whose variation is below 1e-10 of its size is dropped as absorbed. Subtracting the mean helps when a common offset makes the covariate large, not when the unit levels themselves are that far apart. (The demeaning of a fit with covariates is precise to each column's size: see the rescaled-pass Note under "Absorbed Fixed Effects with Survey Weights".)
 
 **Note on v_it derivation:** The paper's Supplementary Proposition A3 gives the explicit `v_it^*` formula; it is not in the reviewed main-article PDF, so the projection is validated *empirically* against R `didimputation` (`tests/test_methodology_imputation.py::TestImputationDiDParityR`, SEs match to ~1e-10; the covariate branch — first stage `y ~ x | unit + time` on the untreated sample — is anchored separately by `TestImputationDiDCovariateParityR` on a time-varying-X panel, SEs ~2e-10). **Deviation note (superseded closed form):** the FE-only path previously used a closed form `-(w_i./n_{0,i} + w_.t/n_{0,t} - w../N_0)`, which is exact only for a *balanced* untreated set; because `Omega_0` is generically unbalanced in staggered designs (treated observations are removed), that form biased the SE (~27% on the parity panel) and was replaced by the exact projection above during the ImputationDiD methodology validation. The fixed-effect part of `A_0' A_0` has full rank by construction; a matrix that is still singular (collinear covariates) routes to a sparse LSMR least-squares fallback with a `UserWarning` (no dense materialization; see the sparse-variance-solver Note below).
 
@@ -8699,7 +8705,8 @@ unequal selection probabilities).
   returned slightly-off residuals). `tol=1e-8` via `within_transform`
   (TwoWayFixedEffects, SunAbraham, BaconDecomposition, WooldridgeDiD) and `tol=1e-10`
   for the DiD `absorb=` path (and the TWFE event-study within spec, which runs the
-  same core). Balanced panels converge in ~2
+  same core). Fits with covariates add a second pass on columns rescaled to size 1,
+  to 1e-12 (Note on the rescaled pass below). Balanced panels converge in ~2
   iterations. Worst-case trade-off, accepted deliberately: an input that cannot
   converge at all now burns the full 10,000 iterations before warning
   (correctness-over-latency). Silent return of the current iterate was classified
@@ -8767,12 +8774,53 @@ unequal selection probabilities).
   `rank_deficient_action="warn"`; `"silent"` and `"error"` defer to the rank
   machinery per that parameter's existing contract. These guarantees hold for a
   column the two stages detect: where the demeaning stops at an absolute
-  tolerance, a spanned column with very small values can keep a relative norm
-  above 1e-3 and pass unsnapped, with no warning or error (see the ImputationDiD
-  note on covariates absorbed on Omega_0). Rescaling such a column avoids this.
+  tolerance (a fit without the rescaled pass below), a spanned column with very
+  small values can keep a relative norm above 1e-3 and pass unsnapped, with no
+  warning or error. Rescaling such a column avoids this.
   Identified coefficients are
   consequently stable in the demeaning tolerance (verified to ~1e-14 across
   tol=1e-8..1e-12, previously ~1e-5 swings).
+- **Note:** (rescaled pass for fits with covariates) The alternating projections stop when
+  the last step is below an absolute tolerance, so with one pass the result depends on a
+  covariate's units and level. Fits with covariates therefore repeat the projections on
+  the first-pass residuals rescaled to size 1 (each column divided by its largest absolute
+  value over the rows with positive weight), until the last iteration moves them by less
+  than 1e-12, and rebuild each column as the first-pass residual plus its size times the
+  change made by the second pass (`demean_by_groups(..., rescaled_pass=True)`). This runs
+  in TwoWayFixedEffects (static within path and its replicate refits), the DiD `absorb=`
+  path with two or more absorbed dimensions (and its replicate refits), SunAbraham
+  (within-transform path, including bootstrap draws and replicate refits), the untreated
+  first stage of ImputationDiD and TwoStageDiD, and ImputationDiD's pretrends lead model
+  when it has covariates. When the second pass runs, only it warns on non-convergence;
+  with no positive weight it is skipped. WooldridgeDiD (OLS path) repeats the projections
+  in the same way in its own code, where either pass can warn (its Note on the
+  identification of the cells with covariates). Fits without covariates run one pass. What
+  it buys: a result that depends far less on a covariate's units (an identified covariate
+  scaled by 1e-12 to 1e6, or shifted by 1e6, gives the same estimate to 1e-8 on the slowly
+  converging panels tested; TWFE gave 3.3506 instead of -0.0124 at `x*1e-6` and
+  `DiD(absorb=)` 3.897 at `x*1e-9` before). Ties: on the unbalanced panels tested, a
+  covariate exactly tied to the treatment and the fixed effects is now caught by the rank
+  check (TWFE gave 2.4572 with an SE above 1,000 and no warning before). The fit then
+  either refuses ("cannot be identified") or drops one of the tied columns with the usual
+  warning; pivoting decides which, and rounding can tip the choice. In ImputationDiD and
+  TwoStageDiD a covariate absorbed on `Omega_0` at a tiny scale is now dropped with the
+  absorbed-covariate warning instead of escaping the guard. Stated limits, not changed
+  here: the stop rule bounds the last step, not the distance to the limit, so on slowly
+  converging panels a tie can still pass, and a covariate that differs from the fixed
+  effects or another regressor only in a tiny part of its size can still give a result
+  that depends on its units without a warning (a covariate within about 2e-9 of the period
+  effect gave SE 0.00003, and 0.029 when scaled by 2**-32); a pass that runs out of
+  iterations warns, and the estimate can then be wrong and depend on the covariate's units
+  (weights of 1,000 on the units seen once and 1 on the others gave 2.48 at `x` and 3.66
+  at `x*1e-6`, for a true -0.0124); with very uneven weights (ratios near 1e13) a tie can
+  still pass with only an ill-conditioning warning; snaps outside SunAbraham's bootstrap
+  draws keep the raw-norm rule, so a covariate whose level is more than about 1e10 times
+  its variation is still dropped as absorbed (not in WooldridgeDiD, which measures
+  covariates from their median); and ImputationDiD and TwoStageDiD keep their open items
+  on covariates with a large level (the analytical SE with such covariates, tracked in
+  `TODO.md`, and an identified covariate with a large level dropped as absorbed, tracked
+  in issue #1046). Cost: demeaning takes 26-54% longer on 2.4-5M-row unbalanced panels
+  with covariates.
 
 ### Survey Degrees of Freedom
 

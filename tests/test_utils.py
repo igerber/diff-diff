@@ -1817,8 +1817,8 @@ class TestSnapAbsorbedRegressors:
 
         df = pd.DataFrame({"a": [3.0, 4.0], "b": [0, 0]})
         norms = pre_demean_norms(df, ["a", "b"])
-        assert norms["a"] == pytest.approx(5.0)
-        assert norms["b"] == 0.0
+        assert norms["a"].raw == pytest.approx(5.0)
+        assert norms["b"].raw == 0.0
 
 
 class TestReviewFollowupsAbsorbedFE:
@@ -1919,7 +1919,7 @@ class TestJointSpanSnapConfirmation:
         df, _ = self._unbalanced_panel()
         pre = pre_demean_norms(df, ["xspan"])
         out, _ = demean_by_groups(df, ["y", "xspan"], ["unit", "period"], suffix="_dm", tol=1e-8)
-        rel = np.linalg.norm(out["xspan_dm"].values) / pre["xspan"]
+        rel = np.linalg.norm(out["xspan_dm"].values) / pre["xspan"].raw
         assert rel > 1e-10  # the fixture is honest: fast path alone misses it
         with pytest.warns(UserWarning, match="collinear with the absorbed"):
             snapped = snap_absorbed_regressors(
@@ -1956,6 +1956,156 @@ class TestJointSpanSnapConfirmation:
             )
         assert snapped == []
         np.testing.assert_array_equal(out["xnear_dm"].values, before)
+
+
+class TestCenteredFloorSnap:
+    """``centered_floor``: the snap rule of SunAbraham's bootstrap draws.
+
+    A column in ``centered_floor`` is snapped when its demeaned (weighted) norm is
+    at most ``max(rel_tol * centered, 16 * eps * raw)``: a large level does not
+    make real variation look like rounding, and what rounding a large level
+    leaves behind still counts as absorbed.
+    """
+
+    def test_pre_demean_norms_returns_the_centered_and_the_raw_norm(self):
+        from diff_diff.utils import pre_demean_norms
+
+        df = pd.DataFrame({"a": [1.0, 3.0, 5.0, 100.0], "c": [7.0] * 4, "z": [0.0] * 4})
+        w = np.array([1.0, 2.0, 1.0, 0.0])
+        norms = pre_demean_norms(df, ["a", "c", "z"], weights=w, centered=["a", "c", "z"])
+        sw = np.sqrt(w)
+        mean = (1.0 * 1 + 3.0 * 2 + 5.0 * 1) / 4  # rows with weight only
+        assert norms["a"].raw == pytest.approx(np.linalg.norm(sw * df["a"]))
+        assert norms["a"].centered == pytest.approx(np.linalg.norm(sw * (df["a"] - mean)))
+        # A constant column keeps its raw norm as the centered one
+        assert norms["c"].centered == norms["c"].raw == pytest.approx(7.0 * 2)
+        assert norms["z"] == (0.0, 0.0)
+        unweighted = pre_demean_norms(df, ["a"], centered=["a"])["a"]
+        assert unweighted.centered == pytest.approx(np.linalg.norm(df["a"] - df["a"].mean()))
+        nothing = pre_demean_norms(df, ["a"], weights=np.zeros(4), centered=["a"])["a"]
+        assert nothing == (0.0, 0.0)
+        # A column that is not asked for keeps the raw norm
+        other = pre_demean_norms(df, ["a"], weights=w)["a"]
+        assert other.centered == other.raw == norms["a"].raw
+
+    @staticmethod
+    def _two_period_panel():
+        rows = [(c, 2 * c + j, t, j) for c in range(60) for j in (0, 1) for t in (1, 2)]
+        d = pd.DataFrame(rows, columns=["c", "unit", "t", "j"])
+        post = 1.0 * (d["t"] == 2)
+        z = ((d["c"] < 20) + 2.0 * d["j"] - 1) / 32
+        return d, post * z
+
+    def test_a_large_level_does_not_hide_identified_variation(self):
+        from diff_diff.utils import pre_demean_norms, snap_absorbed_regressors
+
+        d, moves = self._two_period_panel()
+        d["x"] = 2.0**40 + moves
+        pre = pre_demean_norms(d, ["x"], centered=["x"])
+        snapped = {}
+        for floor in ((), ("x",)):
+            out, _ = demean_by_groups(d, ["x"], ["unit", "t"], suffix="_dm")
+            before = out["x_dm"].to_numpy().copy()
+            snapped[floor] = snap_absorbed_regressors(
+                out,
+                ["x"],
+                pre,
+                absorbed_desc="unit and time FEs",
+                group_vars=["unit", "t"],
+                suffix="_dm",
+                rel_tol=1e-13,
+                rank_deficient_action="silent",
+                centered_floor=floor,
+            )
+        # The raw-norm rule loses it; the rule with the floor keeps it untouched
+        assert snapped[()] == ["x"]
+        assert snapped[("x",)] == []
+        np.testing.assert_array_equal(out["x_dm"].to_numpy(), before)
+        assert np.abs(before).max() > 1e-3
+
+    @pytest.mark.parametrize("weighted", [False, True])
+    @pytest.mark.parametrize("order", [["unit", "period"], ["period", "unit"]])
+    @pytest.mark.parametrize("level", [0.0, 2.0**20, 2.0**30, 2.0**40, 2.0**50])
+    def test_a_column_inside_the_fixed_effects_is_snapped_at_any_level(
+        self, level, order, weighted
+    ):
+        from diff_diff.utils import pre_demean_norms, snap_absorbed_regressors
+
+        rng = np.random.default_rng(31)
+        rows = [(u, t) for u in range(40) for t in range(6) if rng.random() > 0.3]
+        df = pd.DataFrame(rows, columns=["unit", "period"])
+        a, b = rng.normal(size=40), rng.normal(size=6)
+        # Stored at the level, the column is rounded: removing a mean alone would
+        # leave that rounding, far above rel_tol of the centered norm.
+        df["xs"] = level + a[df["unit"]] + b[df["period"]]
+        w = 1.0 + rng.integers(0, 3, size=len(df)) if weighted else None
+        pre = pre_demean_norms(df, ["xs"], weights=w, centered=["xs"])
+        out, _ = demean_by_groups(
+            df, ["xs"], order, suffix="_dm", weights=w, tol=1e-8, rescaled_pass=True
+        )
+        snapped = snap_absorbed_regressors(
+            out,
+            ["xs"],
+            pre,
+            absorbed_desc="unit and period FEs",
+            group_vars=order,
+            suffix="_dm",
+            rel_tol=1e-13,
+            rank_deficient_action="silent",
+            weights=w,
+            centered_floor=["xs"],
+        )
+        assert snapped == ["xs"]
+
+    def test_the_warning_names_both_parts_of_the_rule(self):
+        from diff_diff.utils import pre_demean_norms, snap_absorbed_regressors
+
+        df = pd.DataFrame({"g": [0, 0, 1, 1], "h": [0, 1, 0, 1], "xs": [5.0, 5.0, 6.0, 6.0]})
+        pre = pre_demean_norms(df, ["xs"], centered=["xs"])
+        out, _ = demean_by_groups(df, ["xs"], ["g", "h"], suffix="_dm")
+        with pytest.warns(UserWarning, match="16 machine epsilons") as record:
+            snap_absorbed_regressors(
+                out,
+                ["xs"],
+                pre,
+                absorbed_desc="test FEs",
+                group_vars=["g", "h"],
+                suffix="_dm",
+                centered_floor=["xs"],
+            )
+        assert "minus its mean" in str(record[0].message)
+
+    def test_sun_abraham_applies_the_floor_to_covariates_in_draws_only(self, monkeypatch):
+        import diff_diff.sun_abraham as sa_module
+        from diff_diff import SunAbraham
+
+        rng = np.random.default_rng(2)
+        d = pd.DataFrame([(u, t) for u in range(30) for t in range(1, 5)], columns=["u", "t"])
+        d["g"] = np.where(d["u"] < 10, 3, 0)
+        d["x"] = rng.normal(size=len(d))
+        d["y"] = rng.normal(size=len(d)) + d["x"]
+        calls = []
+        original = sa_module.snap_absorbed_regressors
+
+        def spy(*args, **kwargs):
+            calls.append((kwargs["rel_tol"], kwargs["centered_floor"], list(args[1])))
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(sa_module, "snap_absorbed_regressors", spy)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            SunAbraham(n_bootstrap=5, seed=1).fit(d, "y", "u", "t", "g", covariates=["x"])
+        full, *draws = calls
+        assert full[0] == 1e-10 and tuple(full[1]) == ()
+        assert len(draws) == 5
+        for rel_tol, floor, regressors in draws:
+            # The cohort-by-event-time indicators keep the raw-norm rule
+            assert rel_tol == 1e-13 and list(floor) == ["x"] and len(regressors) > 1
+        calls.clear()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            SunAbraham(n_bootstrap=5, seed=1).fit(d, "y", "u", "t", "g")
+        assert len(calls) == 6 and all(tuple(floor) == () for _, floor, _ in calls)
 
 
 # =============================================================================

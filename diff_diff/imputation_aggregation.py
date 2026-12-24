@@ -380,6 +380,9 @@ class _ImputationAggregationMixin:
                 weights=w_0,
                 max_iter=10_000,
                 tol=1e-10,
+                # Precise to each column's size when there are covariates
+                # (REGISTRY "Absorbed Fixed Effects with Survey Weights").
+                rescaled_pass=bool(covariates),
             )
             # A covariate that unit and time effects fully explain on Omega_0
             # demeans to rounding noise, not exact zero. Unsnapped, the solver
@@ -1505,6 +1508,9 @@ class _ImputationAggregationMixin:
             weights=survey_weights_0,
             max_iter=10_000,
             tol=1e-10,
+            # Precise to each column's size when covariates are demeaned
+            # (REGISTRY "Absorbed Fixed Effects with Survey Weights").
+            rescaled_pass=bool(covariates),
         )
         # FE-spanned regressors demean to numerical junk, not exact zero;
         # snap them so rank handling drops them deterministically (NaN

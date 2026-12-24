@@ -6,7 +6,19 @@ import inspect
 import os
 import warnings
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterable, List, Literal, Optional, Tuple, Union
+from typing import (
+    Any,
+    Collection,
+    Dict,
+    Iterable,
+    List,
+    Literal,
+    Mapping,
+    NamedTuple,
+    Optional,
+    Tuple,
+    Union,
+)
 
 import numpy as np
 import pandas as pd
@@ -3434,6 +3446,33 @@ def _demean_map_rust(
     return demeaned, iters_all
 
 
+# Stopping tolerance of the rescaled second pass of demean_by_groups. Its
+# columns have size 1, so this is relative to each column's size.
+_RESCALED_TOL = 1e-12
+
+
+def _run_map(
+    x_cols: List[np.ndarray],
+    codes_list: List[np.ndarray],
+    n_groups_list: List[int],
+    weights: Optional[np.ndarray],
+    tol: float,
+    max_iter: int,
+) -> Tuple[List[np.ndarray], List[int]]:
+    """One MAP dispatch: the Rust kernel when available, else the numpy engine.
+
+    The Rust kernel has the same sweep order, accumulation order and
+    convergence criterion (rayon-parallel across columns); its None means
+    "use the canonical numpy engine".
+    """
+    result = None
+    if HAS_RUST_BACKEND and _rust_demean_map is not None:
+        result = _demean_map_rust(x_cols, codes_list, n_groups_list, weights, tol, max_iter)
+    if result is None:
+        result = _demean_map_numpy(x_cols, codes_list, n_groups_list, weights, tol, max_iter)
+    return result
+
+
 def absorbed_fe_rank(
     data: pd.DataFrame,
     group_vars: List[str],
@@ -3700,6 +3739,8 @@ def demean_by_groups(
     weights: Optional[np.ndarray] = None,
     max_iter: int = 10_000,
     tol: float = 1e-10,
+    *,
+    rescaled_pass: bool = False,
 ) -> Tuple[pd.DataFrame, int]:
     """N-way within transformation via the method of alternating projections (MAP).
 
@@ -3743,6 +3784,22 @@ def demean_by_groups(
         call listing any variable that fails to converge.
     tol : float, default 1e-10
         Convergence tolerance on the max absolute change across the iterate.
+    rescaled_pass : bool, default False
+        Keyword-only. For ``len(group_vars) >= 2``, repeat the projections on
+        the first-pass residuals rescaled to size 1 (each column divided by
+        its max absolute value over the positive-weight rows), to a tolerance
+        of 1e-12, and rebuild each column as the first-pass residual plus its
+        size times the change made by the second pass. ``tol`` is absolute,
+        so with one pass the result depends on a column's units and level: a
+        small covariate stops far from the projection, which can hide that it
+        is tied to the treatment or move the estimate. The second pass makes
+        the stop relative to each column's size; it still bounds the last
+        step, not the distance to the projection. Zero-weight rows enter the
+        second pass as 0, so they are never divided and are demeaned with the
+        group means of the positive-weight rows, as with one pass. When the
+        second pass runs, only it warns on non-convergence. Without positive
+        weights it is skipped. A single grouping variable is exact in one pass
+        and ignores this flag.
 
     Returns
     -------
@@ -3831,24 +3888,61 @@ def demean_by_groups(
     n_effects = sum(n_g - 1 for n_g in n_groups_list)
 
     x_cols = [data[var].values for var in variables]
-    result = None
-    if HAS_RUST_BACKEND and _rust_demean_map is not None:
-        # Rust kernel: identical sweep order, accumulation order, and
-        # convergence criterion (rayon-parallel across columns). None means
-        # "use the canonical numpy engine".
-        result = _demean_map_rust(x_cols, codes_list, n_groups_list, weights, tol, max_iter)
-    if result is None:
-        result = _demean_map_numpy(x_cols, codes_list, n_groups_list, weights, tol, max_iter)
-    demeaned_values, _iters = result
-    non_converged_vars = [v for v, it in zip(variables, _iters) if it < 0]
+    demeaned_values, _iters = _run_map(x_cols, codes_list, n_groups_list, weights, tol, max_iter)
 
-    if non_converged_vars:
-        warn_if_not_converged(
-            False,
-            f"demean_by_groups alternating projection (variables: {non_converged_vars})",
-            max_iter,
-            tol,
-        )
+    # Second pass on columns of size 1 (see ``rescaled_pass``). Skipped when no
+    # row has positive weight: the first pass then warns as without it.
+    seen = None if weights is None else np.asarray(weights, dtype=np.float64) > 0
+    if rescaled_pass and demeaned_values and (seen is None or bool(seen.any())):
+        # In blocks of columns, updated in place, so that the scaled and refined
+        # copies of only one block are held at a time. Columns are independent:
+        # the block width changes no value. Both engines return fresh float64
+        # arrays, so the update cannot reach the caller's data.
+        width = _resolve_demean_chunk_cols() or max(8, os.cpu_count() or 1)
+        iters_2: List[int] = []
+        for start in range(0, len(demeaned_values), width):
+            block = demeaned_values[start : start + width]
+            scales: List[float] = []
+            scaled: List[np.ndarray] = []
+            for v in block:
+                on_seen = v if seen is None else v[seen]
+                size = float(np.max(np.abs(on_seen))) if on_seen.size else 0.0
+                size = size if size > 0 and np.isfinite(size) else 1.0
+                if seen is None:
+                    z = v / size
+                else:
+                    # Zero-weight rows are never divided: a large value there
+                    # cannot overflow, and they do not move the group means.
+                    z = np.zeros_like(v)
+                    z[seen] = v[seen] / size
+                scales.append(size)
+                scaled.append(z)
+            refined, iters_block = _run_map(
+                scaled, codes_list, n_groups_list, weights, _RESCALED_TOL, max_iter
+            )
+            iters_2.extend(iters_block)
+            # The projection is linear: the first-pass residual plus what the
+            # second pass removed, in the column's units, for every row.
+            for v, size, r, z in zip(block, scales, refined, scaled):
+                v += size * (r - z)
+        non_converged_2 = [v for v, it in zip(variables, iters_2) if it < 0]
+        if non_converged_2:
+            warn_if_not_converged(
+                False,
+                "demean_by_groups alternating projection, rescaled pass "
+                f"(variables: {non_converged_2})",
+                max_iter,
+                _RESCALED_TOL,
+            )
+    else:
+        non_converged_vars = [v for v, it in zip(variables, _iters) if it < 0]
+        if non_converged_vars:
+            warn_if_not_converged(
+                False,
+                f"demean_by_groups alternating projection (variables: {non_converged_vars})",
+                max_iter,
+                tol,
+            )
 
     if inplace:
         for col, vals in zip(target_cols, demeaned_values):
@@ -4104,11 +4198,20 @@ def _iterative_fe_solve(
     return unit_fe_arr, time_fe_arr
 
 
+class _PreNorm(NamedTuple):
+    """Norms of a regressor before demeaning (:func:`pre_demean_norms`)."""
+
+    centered: float
+    raw: float
+
+
 def pre_demean_norms(
     data: pd.DataFrame,
     regressors: List[str],
     weights: Optional[np.ndarray] = None,
-) -> Dict[str, float]:
+    *,
+    centered: Collection[str] = (),
+) -> Dict[str, _PreNorm]:
     """L2 norms of regressor columns BEFORE demeaning, for
     :func:`snap_absorbed_regressors` (capture before an in-place demean
     overwrites the source values).
@@ -4118,12 +4221,39 @@ def pre_demean_norms(
     decision is made on the sample the solver actually sees (zero-weight
     domain rows, which the weighted demean leaves inert by design, must not
     mask a regressor that is FE-spanned on the positive-weight sample).
+
+    Each value is a ``_PreNorm(centered, raw)``: ``raw`` is the norm above;
+    ``centered`` is the same norm of ``x`` minus its (weighted) mean over the
+    positive-weight rows. It is computed only for the columns named in
+    ``centered`` (those that will be in ``centered_floor``); for the others, and
+    for a column constant on those rows, ``centered = raw``. With no positive
+    weight both are 0.
     """
     sw = None if weights is None else np.sqrt(np.asarray(weights, dtype=np.float64))
-    out: Dict[str, float] = {}
+    pos = w_pos = None
+    if weights is not None and centered:
+        pos = np.asarray(weights, dtype=np.float64) > 0
+        w_pos = np.asarray(weights, dtype=np.float64)[pos]
+    out: Dict[str, _PreNorm] = {}
     for v in regressors:
         x = data[v].to_numpy(dtype=np.float64)
-        out[v] = float(np.linalg.norm(x if sw is None else sw * x))
+        raw = float(np.linalg.norm(x if sw is None else sw * x))
+        if v not in centered:
+            out[v] = _PreNorm(centered=raw, raw=raw)
+            continue
+        on_pos = x if pos is None else x[pos]
+        if on_pos.size == 0:
+            out[v] = _PreNorm(centered=0.0, raw=raw)
+            continue
+        if np.ptp(on_pos) == 0:
+            out[v] = _PreNorm(centered=raw, raw=raw)
+            continue
+        if w_pos is None:
+            mean = float(np.mean(x))
+        else:
+            mean = float(np.sum(w_pos * on_pos) / np.sum(w_pos))
+        dev = x - mean
+        out[v] = _PreNorm(centered=float(np.linalg.norm(dev if sw is None else sw * dev)), raw=raw)
     return out
 
 
@@ -4166,7 +4296,7 @@ def _fe_span_residual_norm(
 def snap_absorbed_regressors(
     demeaned: pd.DataFrame,
     regressors: List[str],
-    pre_norms: Dict[str, float],
+    pre_norms: Mapping[str, Union[_PreNorm, float]],
     absorbed_desc: str,
     group_vars: List[str],
     rank_deficient_action: str = "warn",
@@ -4176,6 +4306,8 @@ def snap_absorbed_regressors(
     weights: Optional[np.ndarray] = None,
     screen_tol: float = 1e-3,
     stacklevel: int = 3,
+    *,
+    centered_floor: Collection[str] = (),
 ) -> List[str]:
     """Zero out regressors that were absorbed (spanned) by the fixed effects.
 
@@ -4211,8 +4343,9 @@ def snap_absorbed_regressors(
     regressors : list of str
         SOURCE names of the regressors (never the outcome — an outcome spanned
         by the FEs is a zero-residual-variance situation, not a collinearity).
-    pre_norms : dict
-        Pre-demean L2 norm per source name (:func:`pre_demean_norms`).
+    pre_norms : mapping
+        Pre-demean norms per source name (:func:`pre_demean_norms`). A bare
+        float is taken as both the centered and the raw norm.
     absorbed_desc : str
         Human description of the absorbed dimensions, for the warning.
     group_vars : list of str
@@ -4240,6 +4373,18 @@ def snap_absorbed_regressors(
         residual exceeds this are outside the guard — but at that point the
         demeaning of every other column is equally unconverged and the
         non-convergence warning contract applies.
+    centered_floor : collection of str, default ()
+        Keyword-only. Source names judged against the CENTERED norm with a
+        rounding floor. For these columns the (weighted) demeaned norm is
+        snapped when it is ``<= max(rel_tol * centered, 16 * eps * raw)``,
+        where ``centered`` is the weighted norm of the column minus its
+        weighted mean and ``raw`` the weighted norm of the column itself
+        (:func:`pre_demean_norms`), and the stage-2 screen uses
+        ``screen_tol * centered``. A large level then does not make real
+        variation look like rounding, while variation within 16 machine
+        epsilons of the raw norm (what rounding a large level leaves behind)
+        still counts as absorbed. Every other column keeps the rule above,
+        relative to ``raw``.
 
     Returns
     -------
@@ -4249,19 +4394,32 @@ def snap_absorbed_regressors(
     sw = None if weights is None else np.sqrt(np.asarray(weights, dtype=np.float64))
     snapped: List[str] = []
     span_cache: Optional[Tuple[List[np.ndarray], List[int]]] = None
+    floored = set(centered_floor)
+    eps = float(np.finfo(np.float64).eps)
     for var in regressors:
-        pre = pre_norms.get(var, 0.0)
+        norms = pre_norms.get(var, 0.0)
+        if isinstance(norms, _PreNorm):
+            raw, centered = norms.raw, norms.centered
+        else:
+            raw = centered = float(norms)
+        pre = raw
         if pre <= 0.0:
             continue  # all-zero input column: rank handling covers it as-is
+        if var in floored:
+            threshold = max(rel_tol * centered, 16 * eps * raw)
+            screen = screen_tol * centered
+        else:
+            threshold = rel_tol * pre
+            screen = screen_tol * pre
         col = f"{var}{suffix}" if suffix else var
         vals = demeaned[col].to_numpy(dtype=np.float64)
         eff = vals if sw is None else sw * vals
         eff_norm = float(np.linalg.norm(eff))
-        if eff_norm <= rel_tol * pre:
+        if eff_norm <= threshold:
             demeaned[col] = np.zeros(len(vals), dtype=np.float64)
             snapped.append(var)
             continue
-        if eff_norm <= screen_tol * pre:
+        if eff_norm <= screen:
             # Stage 2: MAP truncation may mask an exactly-spanned column;
             # confirm with an exact projection on the FE incidence.
             if span_cache is None:
@@ -4273,15 +4431,27 @@ def snap_absorbed_regressors(
                     sizes_l.append(len(uniques_g))
                 span_cache = (codes_l, sizes_l)
             resid = _fe_span_residual_norm(eff, span_cache[0], span_cache[1], sw)
-            if resid <= rel_tol * pre:
+            if resid <= threshold:
                 demeaned[col] = np.zeros(len(vals), dtype=np.float64)
                 snapped.append(var)
     if snapped and rank_deficient_action == "warn":
         shown = [display_names.get(v, v) if display_names else v for v in snapped]
+        rules = []
+        if any(v not in floored for v in snapped):
+            rules.append(f"relative projection residual <= {rel_tol:g}")
+        if any(v in floored for v in snapped):
+            shown_floored = [
+                display_names.get(v, v) if display_names else v for v in snapped if v in floored
+            ]
+            rules.append(
+                f"for {shown_floored}: projection residual <= the larger of {rel_tol:g} "
+                "of the norm of the column minus its mean and 16 machine epsilons of "
+                "the norm of the column"
+            )
         warnings.warn(
             f"Regressor(s) {shown} are collinear with the absorbed fixed "
             f"effects ({absorbed_desc}): their within-transformed values are "
-            f"numerically zero (relative projection residual <= {rel_tol:g}), "
+            f"numerically zero ({'; '.join(rules)}), "
             "so their coefficients are not identified and will be reported "
             "as NaN.",
             UserWarning,
@@ -4300,6 +4470,8 @@ def within_transform(
     weights: Optional[np.ndarray] = None,
     max_iter: int = 10_000,
     tol: float = 1e-8,
+    *,
+    rescaled_pass: bool = False,
 ) -> pd.DataFrame:
     """
     Apply two-way within transformation to remove unit and time fixed effects.
@@ -4350,6 +4522,14 @@ def within_transform(
         matches ``fixest``'s ``fixef.iter`` / ``pyfixest``'s ``fixef_maxiter``.
     tol : float, default 1e-8
         Convergence tolerance on the max absolute change across the iterate.
+    rescaled_pass : bool, default False
+        Keyword-only. Repeat the projections on columns rescaled to size 1,
+        until the last iteration moves them by less than 1e-12. The stop is then
+        relative to each column's size instead of absolute, so a column's units
+        do not decide when it stops. It bounds the last step, not the distance
+        to the projection: when ``max_iter`` runs out first, a ``UserWarning``
+        is emitted and the result can be far from the projection, by an amount
+        that depends on the units. See :func:`demean_by_groups`.
 
     Returns
     -------
@@ -4384,4 +4564,5 @@ def within_transform(
         weights=weights,
         max_iter=max_iter,
         tol=tol,
+        rescaled_pass=rescaled_pass,
     )[0]

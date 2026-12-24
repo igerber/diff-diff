@@ -1353,19 +1353,22 @@ class SunAbraham(BaseEstimator):
 
         # Create working copy
         df = data.copy()
+        # Names of the fit's own columns, changed if the data uses them
+        nt_col = _unused_name("_never_treated", df)
+        rel_col = _unused_name("_rel_time", df)
 
         # Ensure numeric types
         df[time] = pd.to_numeric(df[time])
         df[first_treat] = pd.to_numeric(df[first_treat])
 
         # Never-treated indicator (must precede treatment_groups to exclude np.inf)
-        df["_never_treated"] = (df[first_treat] == 0) | (df[first_treat] == np.inf)
+        df[nt_col] = (df[first_treat] == 0) | (df[first_treat] == np.inf)
         # Normalize np.inf → 0 so all downstream `> 0` checks exclude never-treated
         df.loc[df[first_treat] == np.inf, first_treat] = 0
 
         # Checked here, ahead of the reference selection below, so that a panel
         # with no comparison group reports THAT rather than a cohort diagnosis.
-        if not bool(df["_never_treated"].any()):
+        if not bool(df[nt_col].any()):
             raise ValueError("No never-treated units found. Check 'first_treat' column.")
 
         # Per-cohort reference period. A cohort that can be normalized at
@@ -1379,7 +1382,7 @@ class SunAbraham(BaseEstimator):
         rel_times_by_cohort = _observed_relative_times(df, first_treat, time, survey_weights)
         # Calendar periods with a never-treated observation: a cohort's
         # reference is preferred at a period that has one.
-        _nt_rows = df["_never_treated"].values.astype(bool)
+        _nt_rows = df[nt_col].values.astype(bool)
         if survey_weights is not None:
             _nt_rows = _nt_rows & (np.asarray(survey_weights) > 0)
         _comparison_periods = set(df.loc[_nt_rows, time].unique())
@@ -1447,12 +1450,10 @@ class SunAbraham(BaseEstimator):
         treatment_groups = sorted([g for g in df[first_treat].unique() if g > 0])
 
         # Get unique units
-        unit_info = (
-            df.groupby(unit).agg({first_treat: "first", "_never_treated": "first"}).reset_index()
-        )
+        unit_info = df.groupby(unit).agg({first_treat: "first", nt_col: "first"}).reset_index()
 
         n_treated_units = int((unit_info[first_treat] > 0).sum())
-        n_control_units = int((unit_info["_never_treated"]).sum())
+        n_control_units = int((unit_info[nt_col]).sum())
 
         if n_control_units == 0:
             raise ValueError("No never-treated units found. Check 'first_treat' column.")
@@ -1461,7 +1462,7 @@ class SunAbraham(BaseEstimator):
             raise ValueError("No treated units found. Check 'first_treat' column.")
 
         # Compute relative time for each observation (vectorized)
-        df["_rel_time"] = np.where(df[first_treat] > 0, df[time] - df[first_treat], np.nan)
+        df[rel_col] = np.where(df[first_treat] > 0, df[time] - df[first_treat], np.nan)
 
         # Reference period: last pre-treatment period (typically -1). This is
         # the builder's default and is never an estimated relative period (a
@@ -1530,7 +1531,7 @@ class SunAbraham(BaseEstimator):
         # Filter data based on control_group setting
         if self.control_group == "never_treated":
             # Only keep never-treated as controls
-            df_reg = df[df["_never_treated"] | (df[first_treat] > 0)].copy()
+            df_reg = df[df[nt_col] | (df[first_treat] > 0)].copy()
         else:
             # Keep all units (not_yet_treated will be handled by the regression)
             df_reg = df.copy()
@@ -1598,6 +1599,7 @@ class SunAbraham(BaseEstimator):
             resolved_survey=None if _uses_replicate_sa else resolved_survey,
             vcov_type=self.vcov_type,
             enforce_rank_action=True,
+            rel_col=rel_col,
         )
 
         if _unidentified_cells and self.rank_deficient_action != "silent":
@@ -1644,6 +1646,7 @@ class SunAbraham(BaseEstimator):
                     survey_weight_type=survey_weight_type,
                     resolved_survey=None,
                     vcov_type=self.vcov_type,
+                    rel_col=rel_col,
                 )
                 # Create temp weight column for IW aggregation with w_r
                 # Use full w_r (including zeros) for correct mass computation
@@ -1659,6 +1662,7 @@ class SunAbraham(BaseEstimator):
                     vcov_r,
                     cim_r,
                     survey_weight_col=_wt_col,
+                    rel_col=rel_col,
                 )
                 att_r, _ = self._compute_overall_att(
                     df,
@@ -1669,6 +1673,7 @@ class SunAbraham(BaseEstimator):
                     vcov_r,
                     cim_r,
                     survey_weight_col=_wt_col,
+                    rel_col=rel_col,
                 )
                 results = [att_r]
                 for e in _sa_rel_periods:
@@ -1726,6 +1731,7 @@ class SunAbraham(BaseEstimator):
             coef_index_map,
             survey_weight_col=survey_weight_col,
             fallback_df=_sa_fallback_df,
+            rel_col=rel_col,
         )
 
         # Per-row df PROVENANCE (spec section 5, row M-092): the df each
@@ -1805,6 +1811,7 @@ class SunAbraham(BaseEstimator):
             coef_index_map,
             survey_weight_col=survey_weight_col,
             return_overall_weights=True,
+            rel_col=rel_col,
         )
 
         # Bell-McCaffrey contrast-DOF for analytical hc2_bm aggregated
@@ -1996,6 +2003,7 @@ class SunAbraham(BaseEstimator):
                     survey_weight_type=survey_weight_type,
                     resolved_survey=None,
                     vcov_type=self.vcov_type,
+                    rel_col=rel_col,
                 )
                 return np.array([ce_r.get(k, np.nan) for k in _keys_ordered])
 
@@ -2041,6 +2049,7 @@ class SunAbraham(BaseEstimator):
                     for g, share in shares.items()
                     if share > 0 and np.isfinite(cohort_effects.get((g, e), np.nan))
                 ],
+                rel_col=rel_col,
             )
 
             # Update results with bootstrap inference
@@ -2161,11 +2170,11 @@ class SunAbraham(BaseEstimator):
             self.results_,
             SUPPORT_ATTR,
             support_from_rows(
-                df_reg["_rel_time"].to_numpy(),
+                df_reg[rel_col].to_numpy(),
                 df_reg[time].to_numpy(),
                 df_reg[first_treat].to_numpy(),
                 _used,
-                pd.MultiIndex.from_arrays([df_reg[first_treat], df_reg["_rel_time"]]).isin(_cells),
+                pd.MultiIndex.from_arrays([df_reg[first_treat], df_reg[rel_col]]).isin(_cells),
                 df_reg[first_treat].isin([0, np.inf]).to_numpy(),
                 np.ones(len(df_reg), dtype=bool),
                 _codes,
@@ -2193,6 +2202,8 @@ class SunAbraham(BaseEstimator):
         vcov_type: str = "hc1",
         enforce_rank_action: bool = False,
         nan_if_confounded: bool = False,
+        *,
+        rel_col: str = "_rel_time",
     ) -> Tuple[
         Dict[Tuple[Any, int], float],
         Dict[Tuple[Any, int], float],
@@ -2249,6 +2260,9 @@ class SunAbraham(BaseEstimator):
         ``nan_if_confounded`` is True for the bootstrap draws: a cell is NaN when
         the rows cannot separate it from a covariate. ``rank_deficient_action`` does
         not apply there: every other redundant covariate is left out.
+
+        ``rel_col`` names the relative-time column of ``df`` (``fit`` changes it
+        when the data has a column called ``_rel_time``).
         """
         rank_action = "silent" if nan_if_confounded else self.rank_deficient_action
         df = df.copy()
@@ -2308,7 +2322,7 @@ class SunAbraham(BaseEstimator):
                     continue
                 col_name = _unused_name(f"_D_{g}_{e}", df)
                 # Indicator: unit is in cohort g AND at relative time e
-                indicator = ((df[first_treat] == g) & (df["_rel_time"] == e)).astype(float)
+                indicator = ((df[first_treat] == g) & (df[rel_col] == e)).astype(float)
 
                 # Only include a cell that is OBSERVED in this frame: at least
                 # one row, with positive weight when the fit is weighted. A
@@ -2426,29 +2440,30 @@ class SunAbraham(BaseEstimator):
             if covariates:
                 variables_to_demean.extend(covariates)
             _sa_regressors = variables_to_demean[1:]  # everything except outcome
-            _pre_norms = pre_demean_norms(df, _sa_regressors, weights=survey_weights)
+            # In a draw a covariate is judged after removing its mean, so a large
+            # level does not hide its variation; what is within 16 machine epsilons
+            # of its raw size is rounding (REGISTRY SunAbraham).
+            _floored = (covariates or ()) if nan_if_confounded else ()
+            _pre_norms = pre_demean_norms(
+                df, _sa_regressors, weights=survey_weights, centered=_floored
+            )
 
             suffix = "_dm"
             while any(f"{v}{suffix}" in df.columns for v in variables_to_demean):
                 suffix += "_"  # never overwrite a column of the data, such as the unit
+            # With covariates, on unbalanced panels the error left by an absolute
+            # tolerance can hide that a covariate is tied to the treatment, or move
+            # the effect when it nearly is: the projections are repeated on columns
+            # of size 1, whatever their units (REGISTRY "Absorbed Fixed Effects").
             df_demeaned = _within_transform_util(
-                df, variables_to_demean, unit, time, suffix=suffix, weights=survey_weights
+                df,
+                variables_to_demean,
+                unit,
+                time,
+                suffix=suffix,
+                weights=survey_weights,
+                rescaled_pass=bool(covariates),
             )
-            if covariates:
-                # On unbalanced panels the error left here can hide that a covariate is
-                # tied to the treatment, or move the effect when it nearly is. The
-                # tolerance is absolute, so repeat on columns of size 1, whatever their
-                # units.
-                seen = slice(None) if obs_weights is None else obs_weights > 0
-                columns = [f"{v}{suffix}" for v in variables_to_demean]
-                size = np.abs(df_demeaned[columns].to_numpy()[seen]).max(axis=0)
-                size = np.where(size > 0, size, 1.0)
-                scaled = df_demeaned[columns] / size
-                again = pd.concat([df_demeaned[[unit, time]], scaled], axis=1)
-                again = _within_transform_util(
-                    again, columns, unit, time, suffix="", weights=survey_weights, tol=1e-12
-                )
-                df_demeaned[columns] = again[columns].to_numpy() * size
             # Snap FE-spanned regressors (e.g. a unit-constant covariate) to
             # exact zero so rank handling drops them deterministically.
             snap_absorbed_regressors(
@@ -2463,6 +2478,7 @@ class SunAbraham(BaseEstimator):
                 # Lower in a draw, which should not lose a covariate that the full
                 # sample keeps. Rounding alone leaves about 1e-16 of the covariate.
                 rel_tol=1e-13 if nan_if_confounded else 1e-10,
+                centered_floor=_floored,
             )
 
             X_cols = [f"{col}{suffix}" for col in interaction_cols]
@@ -2639,6 +2655,8 @@ class SunAbraham(BaseEstimator):
         coef_index_map: Dict[Tuple[Any, int], int],
         survey_weight_col: Optional[str] = None,
         fallback_df: Optional[float] = None,
+        *,
+        rel_col: str = "_rel_time",
     ) -> Tuple[Dict[int, Dict[str, Any]], Dict[int, Dict[Any, float]]]:
         """
         Compute interaction-weighted event study effects.
@@ -2673,10 +2691,10 @@ class SunAbraham(BaseEstimator):
         treated_mask = df[first_treat] > 0
         if survey_weight_col is not None and survey_weight_col in df.columns:
             event_time_counts = (
-                df[treated_mask].groupby([first_treat, "_rel_time"])[survey_weight_col].sum()
+                df[treated_mask].groupby([first_treat, rel_col])[survey_weight_col].sum()
             )
         else:
-            event_time_counts = df[treated_mask].groupby([first_treat, "_rel_time"]).size()
+            event_time_counts = df[treated_mask].groupby([first_treat, rel_col]).size()
 
         for e in rel_periods:
             # Get cohorts that have observations at this relative time
@@ -2756,6 +2774,8 @@ class SunAbraham(BaseEstimator):
         coef_index_map: Dict[Tuple[Any, int], int],
         survey_weight_col: Optional[str] = None,
         return_overall_weights: Literal[False] = False,
+        *,
+        rel_col: str = "_rel_time",
     ) -> Tuple[float, float]: ...
 
     @overload
@@ -2771,6 +2791,7 @@ class SunAbraham(BaseEstimator):
         survey_weight_col: Optional[str] = None,
         *,
         return_overall_weights: Literal[True],
+        rel_col: str = "_rel_time",
     ) -> Tuple[float, float, Optional[Dict[Tuple[Any, int], float]]]: ...
 
     def _compute_overall_att(
@@ -2784,6 +2805,8 @@ class SunAbraham(BaseEstimator):
         coef_index_map: Dict[Tuple[Any, int], int],
         survey_weight_col: Optional[str] = None,
         return_overall_weights: bool = False,
+        *,
+        rel_col: str = "_rel_time",
     ) -> Union[
         Tuple[float, float],
         Tuple[float, float, Optional[Dict[Tuple[Any, int], float]]],
@@ -2814,7 +2837,7 @@ class SunAbraham(BaseEstimator):
         post_estimates = []
 
         for e, eff in post_effects:
-            mask = (df["_rel_time"] == e) & (df[first_treat] > 0)
+            mask = (df[rel_col] == e) & (df[first_treat] > 0)
             if survey_weight_col is not None and survey_weight_col in df.columns:
                 # No floor for survey weights — valid masses can be < 1
                 n_at_e = df.loc[mask, survey_weight_col].sum()
@@ -2894,6 +2917,7 @@ class SunAbraham(BaseEstimator):
         cluster_var: Optional[str],
         survey_weight_type: str,
         keep_cells: bool,
+        rel_col: str = "_rel_time",
     ) -> _Draw:
         """Re-estimate on one bootstrap draw.
 
@@ -2919,6 +2943,7 @@ class SunAbraham(BaseEstimator):
             resolved_survey=None,  # the draw carries its own weights
             vcov_type=self.vcov_type,
             nan_if_confounded=True,
+            rel_col=rel_col,
         )
         event_study, cohort_weights = self._compute_iw_effects(
             df_b,
@@ -2931,6 +2956,7 @@ class SunAbraham(BaseEstimator):
             vcov,
             coef_map,
             survey_weight_col=weight_col,
+            rel_col=rel_col,
         )
         overall, _ = self._compute_overall_att(
             df_b,
@@ -2941,6 +2967,7 @@ class SunAbraham(BaseEstimator):
             vcov,
             coef_map,
             survey_weight_col=weight_col,
+            rel_col=rel_col,
         )
         return _Draw(
             {e: row["effect"] for e, row in event_study.items()},
@@ -3067,6 +3094,8 @@ class SunAbraham(BaseEstimator):
         named_cluster: Optional[str] = None,
         cells: Sequence[Tuple[Any, int]] = (),
         psu_label: Optional[str] = None,
+        *,
+        rel_col: str = "_rel_time",
     ) -> SABootstrapResults:
         """
         Run bootstrap for inference.
@@ -3138,6 +3167,7 @@ class SunAbraham(BaseEstimator):
                 named_cluster=named_cluster,
                 cells=cells,
                 psu_label=psu_label,
+                rel_col=rel_col,
             )
 
         # --- Pairs bootstrap (non-survey or weights-only survey) ---
@@ -3175,6 +3205,7 @@ class SunAbraham(BaseEstimator):
                 cluster_var=cluster_var,
                 survey_weight_type=survey_weight_type,
                 keep_cells=named_cluster is not None,
+                rel_col=rel_col,
             )
 
         estimates: List[_Draw] = []
@@ -3221,6 +3252,8 @@ class SunAbraham(BaseEstimator):
         named_cluster: Optional[str] = None,
         cells: Sequence[Tuple[Any, int]] = (),
         psu_label: Optional[str] = None,
+        *,
+        rel_col: str = "_rel_time",
     ) -> SABootstrapResults:
         """
         Run Rao-Wu rescaled bootstrap for survey-aware inference.
@@ -3341,6 +3374,7 @@ class SunAbraham(BaseEstimator):
                 cluster_var=cluster_var,
                 survey_weight_type=survey_weight_type,
                 keep_cells=check_label is not None,
+                rel_col=rel_col,
             )
 
         estimates: List[_Draw] = []

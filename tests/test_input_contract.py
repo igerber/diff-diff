@@ -5050,7 +5050,6 @@ SEEDED = {(path, kind): keys for (path, kinds), keys in SEEDED.items() for kind 
 # Any estimate or statistic, but no count, label or setting of the fit.
 _ANY = r"^(?!to_dict\.(n_|alpha|anticipation|seed|pscore_trim)|.*\[(n|n_\w+|group|cohort|time|event_time|relative_period)\]$)"
 _TIES = "TODO.md, SyntheticControl at an exact-fit tie; REGISTRY.md, ties in W"
-_WITHIN = "TODO.md, within transformation on unbalanced panels"
 _ABSORBED_SE = "TODO.md, ImputationDiD and TwoStageDiD understate the analytical SE"
 _CS_METHODS = [f"CallawaySantAnna-{p}+cov-{m}" for p in ("default", "rcs") for m in ("ipw", "dr")]
 KNOWN_FAILURES = {
@@ -5063,7 +5062,6 @@ KNOWN_FAILURES = {
     },
     ("StackedDiD-default+cov", "times-1e6"): ("#1065", _ANY, "Covariate balancing failed"),
     ("StackedDiD-default+cov", "times-1e-6"): ("#1065", _ANY, None),
-    ("TwoWayFixedEffects-unbalanced+cov", "times-1e-6"): (_WITHIN, _ANY, None),
     ("ImputationDiD-default+cov", "plus-1e7"): (_ABSORBED_SE, INFERENCE, None),
     ("TwoStageDiD-default+cov", "plus-1e7"): (_ABSORBED_SE, INFERENCE, None),
     ("DMLDiD-default+cov", "plus-1e7"): ("#1064", _ANY, "Could not estimate any group-time"),
