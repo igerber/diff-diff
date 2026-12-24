@@ -608,92 +608,36 @@ def _float(x: Fraction) -> float:
         return float("nan")
 
 
-def _shift_free_treated(
-    Xt_raw: np.ndarray,
-    xbar_c: np.ndarray,
-    gamma: np.ndarray,
-    loads: np.ndarray,
-    cache: Optional[Dict[str, Any]] = None,
-) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Treated counterfactuals with the arbitrary shift taken out exactly (Note #17).
+def _centered_treated(
+    Xt_raw: np.ndarray, xbar_c: np.ndarray, gamma: np.ndarray
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Treated counterfactuals and covariate rows about their treated mean (Note #17).
 
-    The control regression leaves ``mu = X_t gamma`` free to move by ``L a``.
-    Each column of the treated design ``X_t`` (centered at the control mean)
-    is projected off the columns of ``L`` by exact least squares, so
-    ``mu* = (I - P_L) X_t gamma`` is the valid counterfactual (``mu - L a``)
-    of smallest norm: never larger than ``mu``, and free of the arbitrary
-    part, whose size depends only on how the covariates are written. All of
-    it is exact arithmetic on the floats as given (``gamma`` and the control
-    mean included), rounded once. Returns ``mu*``, the projected rows (for
-    the covariate term of the influence function) and their mean. The
-    projection does not depend on ``gamma``; ``cache`` (a dict) keeps it for
-    cells that share their covariate rows.
+    For a shift common to every treated unit: ``(X_i - Xbar_t)' gamma`` and
+    ``X_i - Xbar_t`` are free of it, whatever its size. Exact arithmetic on
+    the floats as given (``gamma`` and the control mean included), rounded
+    once.
     """
-    if cache is not None and "proj" in cache:
-        Lb, coef, cols, exps, rows, mean = cache["proj"]
-        return _shift_free_mu(Lb, coef, cols, exps, gamma), rows, mean
-    n_t, q = loads.shape
-    p = len(gamma)
-    piv, _ = _exact_rref([[int(loads[i, k]) for k in range(q)] for i in range(n_t)], q)
-    Lb = [[int(loads[i, k]) for k in piv] for i in range(n_t)]
-    r = len(piv)
     cols, exps = _exact_centered_design(Xt_raw, xbar_c)
-    zero = Fraction(0)
-    gram = [
-        [Fraction(sum(Lb[i][a] * Lb[i][b] for i in range(n_t))) for b in range(r)] for a in range(r)
-    ]
-    rhs = [
-        [
-            Fraction(sum(Lb[i][a] * cols[k][i] for i in range(n_t))) * Fraction(2) ** exps[k]
-            for k in range(p)
-        ]
-        for a in range(r)
-    ]
-    # gram @ coef = rhs, exactly (Lb has full column rank).
-    aug = [gram[a] + rhs[a] for a in range(r)]
-    for c in range(r):
-        pr = next(a for a in range(c, r) if aug[a][c] != 0)
-        aug[c], aug[pr] = aug[pr], aug[c]
-        lead = aug[c][c]
-        aug[c] = [v / lead for v in aug[c]]
-        for a in range(r):
-            if a != c and aug[a][c] != 0:
-                f = aug[a][c]
-                aug[a] = [v - f * w for v, w in zip(aug[a], aug[c])]
-    coef = [row[r:] for row in aug]  # (r, p)
-    two = [Fraction(2) ** e for e in exps]
-    rows = np.empty((n_t, p))
-    sums = [zero] * p
-    for k in range(p):
-        for i in range(n_t):
-            v = cols[k][i] * two[k] - sum((Lb[i][a] * coef[a][k] for a in range(r)), zero)
-            rows[i, k] = float(v)
-            sums[k] += v
-    mean = np.array([float(v / n_t) for v in sums])
-    if cache is not None:
-        cache["proj"] = (Lb, coef, cols, exps, rows, mean)
-    return _shift_free_mu(Lb, coef, cols, exps, gamma), rows, mean
+    n_t = len(cols[0])
 
+    def centered(v: List[int], e: int) -> np.ndarray:
+        total = sum(v)
+        return np.array([_to_float(n_t * x - total, n_t, e) for x in v])
 
-def _shift_free_mu(
-    Lb: List[List[int]],
-    coef: List[List[Fraction]],
-    cols: List[List[int]],
-    exps: List[int],
-    gamma: np.ndarray,
-) -> np.ndarray:
-    """``(X_t - L_b coef) gamma`` exactly, rounded once (``_shift_free_treated``)."""
-    zero = Fraction(0)
     V, E = _exact_dots(cols, exps, gamma)
-    g = [Fraction(float(v)) for v in gamma]
-    cg = [sum((row[k] * g[k] for k in range(len(g))), zero) for row in coef]
-    two_E = Fraction(2) ** E
-    return np.array(
-        [
-            float(V[i] * two_E - sum((lb * c for lb, c in zip(Lb[i], cg)), zero))
-            for i in range(len(Lb))
-        ]
-    )
+    return centered(V, E), np.column_stack([centered(c, e) for c, e in zip(cols, exps)])
+
+
+def _exact_mean_contrast(
+    delta_y: np.ndarray, Xt_raw: np.ndarray, xbar_c: np.ndarray, gamma: np.ndarray
+) -> Tuple[float, float]:
+    """``mean(Delta Y - X_t gamma)`` and ``mean(X_t gamma)``, exactly, rounded once."""
+    V, E = _exact_dots(*_exact_centered_design(Xt_raw, xbar_c), gamma)
+    n_t = len(V)
+    mu_bar = Fraction(sum(V), n_t) * Fraction(2) ** E
+    y_bar = sum((Fraction(float(y)) for y in delta_y), Fraction(0)) / n_t
+    return _float(y_bar - mu_bar), _float(mu_bar)
 
 
 def _exact_level_fit(
@@ -3084,25 +3028,32 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         Xt_if = Xt
         x_bar_treated = Xt.mean(axis=0)
         y_anchor = 0.0
-        if self.estimation_method == "reg" and self.treatment_type != "discrete" and outside.any():
-            # Spline path: take the arbitrary shift out before it meets
-            # Delta Y: the slopes Note #17 keeps do not move with it, but its
-            # rounding would reach them. (The saturated path forms its kept
+        exact_att: Optional[float] = None
+        if (
+            self.estimation_method == "reg"
+            and self.treatment_type != "discrete"
+            and shift_loads is not None
+            and outside.any()
+        ):
+            # Spline path (Note #17): keep the arbitrary shift, of any size,
+            # from rounding what is kept. (The saturated path forms its kept
             # targets from exact level means instead, _exact_level_fit.)
-            mu_treated, Xt_if, x_bar_treated = _shift_free_treated(
-                X_treated_raw,
-                xbar_c,
-                gamma,
-                shift_loads,
-                None if span_cache is None else span_cache.setdefault((key, "projection"), {}),
-            )
-            if shift_loads is not None and bool(np.all(shift_loads == shift_loads[0])):
-                # A shift common to every treated unit moves only the withheld
-                # level, so Delta Y - mu is free up to a constant. Take the
-                # treated mean out of Delta Y before mu is subtracted: a large
-                # common trend then rounds neither mu's identified variation
-                # nor the slopes.
+            if bool(np.all(shift_loads == shift_loads[0])):
+                # Common to every treated unit: only the slopes are kept, and
+                # they are blind to a constant. Center mu, its covariate rows
+                # and Delta Y at their treated means, so that neither the
+                # shift nor a large common trend rounds the slopes.
+                mu_treated, Xt_if = _centered_treated(X_treated_raw, xbar_c, gamma)
+                x_bar_treated = np.zeros_like(x_bar_treated)
                 y_anchor = float(np.mean(delta_y_treated))
+            else:
+                # Any other shift withholds the curve and all inference; only
+                # the overall ATT's estimate can be kept. Form it exactly, and
+                # carry the mean counterfactual through the withheld curve.
+                exact_att, mu_bar = _exact_mean_contrast(
+                    delta_y_treated, X_treated_raw, xbar_c, gamma
+                )
+                mu_treated = np.full(n_t, mu_bar)
         or_resid_c = delta_y_control - Xc @ gamma  # per-control OR residual
 
         # OR-nuisance influence function: IF_gamma[k] = M_c^{-1} X_c[k] resid_c[k],
@@ -3172,6 +3123,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
 
         return {
             "mu_0_vec": mu_treated + eta_cont,  # per-treated counterfactual
+            "exact_att": exact_att,  # overall ATT, spline path, shift not common (Note #17)
             "y_anchor": y_anchor,  # taken out of Delta Y first (Note #17 common shift)
             "Xt": Xt_if,  # (n_t, p) treated covariates incl. intercept (shift-free rows under Note #17)
             "IF_gamma": IF_gamma,  # (n_c, p)
@@ -4048,7 +4000,11 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         # (reg: mean_T(dY - X'gamma); dr: additionally minus the augmentation
         # eta_cont, already folded into delta_tilde_y via mu_0_vec).
         if cov_adj is not None:
-            att_glob = float(np.mean(delta_tilde_y))
+            att_glob = (
+                cov_adj["exact_att"]
+                if cov_adj["exact_att"] is not None
+                else float(np.mean(delta_tilde_y))
+            )
         elif w_treated is not None:
             att_glob = float(np.average(delta_y_treated, weights=w_treated) - mu_0)
         else:

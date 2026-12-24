@@ -6430,6 +6430,38 @@ class TestCovariateIdentification:
         assert np.isnan(res.overall_acrt) and np.isnan(res.overall_acrt_se)
         assert np.isfinite(res.att) and np.isnan(res.se)
 
+    @pytest.mark.parametrize("scale", [2.0**-55, 2.0**-50, 1.0])
+    @pytest.mark.parametrize("n_boot", [0, 49])
+    def test_kept_spline_att_survives_a_large_balanced_shift(self, n_boot, scale):
+        """x = 0 for every control, z = +/-scale with outcome changes +/-1;
+        treated x = +/-1 balanced at doses 1 (z = 0, change 0.5) and 2 (z = x,
+        change 0). The shifts sum to zero, so the overall ATT estimate is
+        kept: 0.25 whatever the size (1 / scale) of the cancelling
+        counterfactuals."""
+        s_t, s_c = np.tile([1.0, -1.0], 20), np.tile([1.0, -1.0], 20)
+        doses = [1.0] * 20 + [2.0] * 20
+        z_t = np.where(np.array(doses) == 2.0, s_t, 0.0)
+        data = _cid_panel(
+            [
+                (2, doses, {"x": s_t, "z": z_t}),
+                (0, [0.0] * 40, {"x": np.zeros(40), "z": s_c * scale}),
+            ],
+            cov_names=("x", "z"),
+        )
+        change = np.concatenate([np.where(np.array(doses) == 1.0, 0.5, 0.0), s_c])
+        unit_order = data["unit"].drop_duplicates().to_numpy()
+        by_unit = dict(zip(unit_order, change))
+        data["outcome"] = np.where(data["period"] == 2, data["unit"].map(by_unit), 0.0)
+        res = _cid_fit(data, ["x", "z"], n_boot, degree=1)
+        np.testing.assert_allclose(res.att, 0.25, rtol=1e-12)
+        _nan_inf(res.se, res.t_stat, res.p_value, res.conf_int)
+        np.testing.assert_allclose(res.group_time_effects[(2, 2)]["att_glob"], 0.25, rtol=1e-12)
+        es = res.aggregate("event_study").to_dataframe().set_index("event_time")
+        np.testing.assert_allclose(es.loc[0, "att"], 0.25, rtol=1e-12)
+        assert np.isnan(es.loc[0, "se"])
+        assert np.all(np.isnan(res.dose_response_att.effects))
+        assert np.isnan(res.overall_acrt)
+
     @pytest.mark.parametrize("n_boot", [0, 49])
     def test_discrete_counts_and_gaps_cancel_exactly(self, n_boot):
         """Doses 1, 4, 9 with counts 20, 30, 50 and x = 1 only at dose 4: the

@@ -857,8 +857,9 @@ When a covariate is collinear among the controls only (constant among them, or a
 has) and treated units' covariates leave the controls' span (found exactly), their counterfactual
 depends on how the covariates are written. Under `reg` the targets it moves are NaN with NaN inference
 and those whose influence function only it moves keep the estimate with NaN inference (a shift common to
-all treated units withholds levels and keeps slopes; on the spline path any other shift withholds the
-curve); under `dr` the propensity model has no overlap there and the whole cell is withheld. One UserWarning names the cells and covariates (REGISTRY ContinuousDiD, Note 17).
+all treated units withholds levels and keeps slopes, except the lowest dose's ACRT(d) and the overall
+ACRT with discrete doses, measured from the fixed zero-dose baseline; on the spline path any other
+shift withholds the curve); under `dr` the propensity model has no overlap there and the whole cell is withheld. One UserWarning names the cells and covariates (REGISTRY ContinuousDiD, Note 17).
 
 A (g,t) cell whose control-side variance is not identified (a single positive-weight control, a
 control the covariate regression fits exactly, or every survey control in one PSU or replicate

@@ -8,8 +8,9 @@
   arithmetic on the covariates as given), and the targets their counterfactual moves are withheld
   by fixed rules decided from the exact shifts, dose levels and counts: a withheld estimate is NaN
   with NaN inference, and a target whose influence function only moves keeps its estimate with NaN
-  inference (a shift common to every treated unit withholds the levels and keeps the slopes; on the
-  spline path any other shift withholds the curve). Kept targets do not depend on which
+  inference (a shift common to every treated unit withholds the levels and keeps the slopes, except
+  the lowest dose's `ACRT(d)` and the overall ACRT on the discrete path, which are measured from the
+  fixed zero-dose baseline; on the spline path any other shift withholds the curve). Kept targets do not depend on which
   counterfactual the solver picked: on the discrete path they are formed exactly from level means,
   and on the spline path the arbitrary part of the counterfactual is taken out exactly. Under `estimation_method="dr"` the propensity
   model has no overlap there, so the cell is withheld whole and the propensity model is not fitted.
