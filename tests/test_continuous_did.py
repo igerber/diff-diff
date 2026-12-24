@@ -4538,3 +4538,776 @@ def test_near_singular_spline_warns_the_se_can_understate(n_boot):
         ContinuousDiD(n_bootstrap=n_boot, seed=1).fit(
             df, "outcome", "unit", "period", "first_treat", "dose"
         )
+
+
+# ---------------------------------------------------------------------------
+# Exact-fit plug-in variance (REGISTRY ContinuousDiD Note #14, issue #980)
+# ---------------------------------------------------------------------------
+
+
+def _ef_off(monkeypatch):
+    """Patch the exact-fit term away (the rule-off reference)."""
+
+    def _empty(self, precomp, cell):
+        k = 2 + 2 * cell["Psi_eval"].shape[0]
+        return np.zeros(0, dtype=int), np.zeros((0, k)), np.zeros(k, dtype=bool)
+
+    monkeypatch.setattr(ContinuousDiD, "_missing_error_terms", _empty)
+
+
+def _ef_panel(spec, periods=(1, 2), n_never=30, seed=0, effect=None, noise=1.0, x=False):
+    """Panel from ``{cohort: [doses]}``; outcome a_i + 0.5 t + 1{t>=g} effect(d) + e."""
+    effect = effect or (lambda d: 2.0 * d)
+    rng = np.random.default_rng(seed)
+    rows, uid = [], 0
+    groups = list(spec.items()) + [(0, [0.0] * n_never)]
+    for g, doses in groups:
+        for d in doses:
+            a = rng.normal()
+            xi = rng.normal()
+            for t in periods:
+                y = a + 0.5 * t + (effect(d) if g and t >= g else 0.0) + noise * rng.normal()
+                if x:
+                    y += 0.5 * xi * t
+                rows.append((uid, t, g, float(d), y, xi))
+            uid += 1
+    return pd.DataFrame(rows, columns=["unit", "period", "first_treat", "dose", "outcome", "x"])
+
+
+def _ef_fit(data, monkeypatch=None, off=False, **kw):
+    if off:
+        _ef_off(monkeypatch)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        survey_design = kw.pop("survey_design", None)
+        covariates = kw.pop("covariates", None)
+        fit_kw = {}
+        if covariates is not None:
+            fit_kw["covariates"] = covariates
+        return ContinuousDiD(**kw).fit(
+            data,
+            "outcome",
+            "unit",
+            "period",
+            "first_treat",
+            "dose",
+            survey_design=survey_design,
+            **fit_kw,
+        )
+
+
+def _assert_curve_nan_inference(curve):
+    for _, row in curve.to_dataframe().iterrows():
+        assert_nan_inference(
+            {
+                "se": row["se"],
+                "t_stat": row["t_stat"],
+                "p_value": row["p_value"],
+                "conf_int": (row["conf_int_lower"], row["conf_int_upper"]),
+            }
+        )
+
+
+class TestExactFitVariance:
+    """A treated unit the dose regression fits exactly gets a plug-in variance."""
+
+    DISC = {2: [1.0] * 12 + [3.0] * 12 + [2.0]}  # 22 peer residual df
+
+    def _sigma2_peers(self, data, g, t, base):
+        """Rule 1 by hand on a saturated fit: peer residuals around level means."""
+        w = data.pivot(index="unit", columns="period", values="outcome")
+        meta = data.groupby("unit")[["first_treat", "dose"]].first()
+        dy = (w[t] - w[base])[meta["first_treat"] == g]
+        dose = meta.loc[dy.index, "dose"]
+        num = den = 0.0
+        for lvl, grp in dy.groupby(dose):
+            if len(grp) < 2:
+                continue
+            num += float(np.sum((grp - grp.mean()) ** 2))
+            den += len(grp) - 1.0
+        return num / den
+
+    def test_discrete_singleton_level_hand_calculation(self, monkeypatch):
+        data = _ef_panel(self.DISC)
+        kw = dict(treatment_type="discrete", dvals=np.array([1.0, 2.0, 3.0]))
+        on = _ef_fit(data, **kw)
+        off = _ef_fit(data, monkeypatch, off=True, **kw)
+        s2 = self._sigma2_peers(data, 2, 2, 1)
+        # Saturated, unweighted: the singleton's ATT(2) loading is 1.
+        np.testing.assert_allclose(
+            on.dose_response_att.se[1] ** 2, off.dose_response_att.se[1] ** 2 + s2, rtol=1e-10
+        )
+        # Other levels carry no load from the singleton.
+        np.testing.assert_allclose(
+            on.dose_response_att.se[[0, 2]], off.dose_response_att.se[[0, 2]]
+        )
+        # ACRT(2) = (ATT(2) - ATT(1)) / 1 and ACRT(3) = (ATT(3) - ATT(2)) / 1.
+        for j in (1, 2):
+            np.testing.assert_allclose(
+                on.dose_response_acrt.se[j] ** 2,
+                off.dose_response_acrt.se[j] ** 2 + s2,
+                rtol=1e-10,
+            )
+        assert on.overall_acrt_se > off.overall_acrt_se
+        np.testing.assert_allclose(on.se, off.se)  # the binarized ATT has peers
+
+    def test_weighted_sigma_uses_the_oblique_hat(self, monkeypatch):
+        """Unequal weights: sigma^2 = sum r^2 / sum m_jj with m_jj = 1 - 2 w_j /
+        W_l + sum_l w^2 / W_l^2 on a saturated level (not 1 - w_j / W_l)."""
+        from diff_diff import SurveyDesign
+
+        data = _ef_panel(self.DISC, seed=3)
+        rng = np.random.default_rng(9)
+        uw = pd.Series(rng.uniform(0.5, 2.0, data["unit"].nunique()))
+        data["w"] = data["unit"].map(uw)
+        kw = dict(treatment_type="discrete", dvals=np.array([2.0]))
+        sd = SurveyDesign(weights="w")
+        on = _ef_fit(data, survey_design=sd, **kw)
+        off = _ef_fit(data, monkeypatch, off=True, survey_design=sd, **kw)
+        wide = data.pivot(index="unit", columns="period", values="outcome")
+        meta = data.groupby("unit")[["first_treat", "dose", "w"]].first()
+        tr = meta[meta["first_treat"] == 2]
+        dy = (wide[2] - wide[1]).loc[tr.index]
+        # Survey weights are normalized to mean 1 over the panel; m_jj is scale-free.
+        num = den = 0.0
+        for lvl, grp in tr.groupby("dose"):
+            if len(grp) < 2:
+                continue
+            w = grp["w"].to_numpy()
+            r = dy.loc[grp.index].to_numpy()
+            r = r - np.average(r, weights=w)
+            W = w.sum()
+            m = 1 - 2 * w / W + np.sum(w**2) / W**2
+            num += float(np.sum(r**2))
+            den += float(np.sum(m))
+        np.testing.assert_allclose(
+            on.dose_response_att.se[0] ** 2,
+            off.dose_response_att.se[0] ** 2 + num / den,
+            rtol=1e-9,
+        )
+
+    def test_sign_free(self, monkeypatch):
+        data = _ef_panel(self.DISC, periods=(1, 2, 3, 4))
+        kw = dict(treatment_type="discrete", dvals=np.array([1.0, 2.0, 3.0]))
+        on = _ef_fit(data, **kw)
+        orig = ContinuousDiD._missing_error_terms
+
+        def negated(self, precomp, cell):
+            u, a, f = orig(self, precomp, cell)
+            return u, -a, f
+
+        monkeypatch.setattr(ContinuousDiD, "_missing_error_terms", negated)
+        neg = _ef_fit(data, **kw)
+        np.testing.assert_allclose(neg.dose_response_att.se, on.dose_response_att.se, rtol=1e-12)
+        np.testing.assert_allclose(neg.dose_response_acrt.se, on.dose_response_acrt.se, rtol=1e-12)
+        np.testing.assert_allclose(neg.overall_acrt_se, on.overall_acrt_se, rtol=1e-12)
+
+    def test_several_post_cells_use_the_bound(self, monkeypatch):
+        """Three post cells: M = sum_c cw_c |a_c|, larger than sqrt(sum (cw a)^2)."""
+        data = _ef_panel(self.DISC, periods=(1, 2, 3, 4))
+        kw = dict(treatment_type="discrete", dvals=np.array([2.0]))
+        on = _ef_fit(data, **kw)
+        off = _ef_fit(data, monkeypatch, off=True, **kw)
+        # One cohort, three post cells with cell weight 1/3 each.
+        s = [np.sqrt(self._sigma2_peers(data, 2, t, 1)) for t in (2, 3, 4)]
+        bound = (sum(s) / 3) ** 2
+        separate = sum((x / 3) ** 2 for x in s)
+        extra = on.dose_response_att.se[0] ** 2 - off.dose_response_att.se[0] ** 2
+        np.testing.assert_allclose(extra, bound, rtol=1e-10)
+        assert extra > separate * 1.5
+
+    @pytest.mark.parametrize("n_boot", [0, 199])
+    def test_spline_lone_high_dose(self, monkeypatch, n_boot):
+        """Doses {1, 2, 3} plus one unit at 4 (leverage 1 at the top of a cubic)."""
+        spec = {2: [1.0] * 14 + [2.0] * 14 + [3.0] * 13 + [4.0]}
+        data = _ef_panel(spec, n_never=60, effect=lambda d: 1 + d**2 / 2, noise=0.3)
+        kw = dict(dvals=np.array([2.0, 3.0, 4.0]), n_bootstrap=n_boot, seed=4)
+        on = _ef_fit(data, **kw)
+        off = _ef_fit(data, monkeypatch, off=True, **kw)
+        assert on.dose_response_att.se[2] > 2 * off.dose_response_att.se[2]
+
+    def test_bootstrap_unchanged_without_exact_units(self, monkeypatch):
+        spec = {2: list(np.linspace(1.0, 3.0, 40))}
+        data = _ef_panel(spec, periods=(1, 2, 3))
+        kw = dict(dvals=np.array([1.5, 2.5]), n_bootstrap=49, seed=7)
+        on = _ef_fit(data, **kw)
+        off = _ef_fit(data, monkeypatch, off=True, **kw)
+        np.testing.assert_array_equal(on.dose_response_att.se, off.dose_response_att.se)
+        np.testing.assert_array_equal(on.dose_response_acrt.se, off.dose_response_acrt.se)
+        assert on.se == off.se and on.overall_acrt_se == off.overall_acrt_se
+
+    def _lone_panel(self, seed=1):
+        # Discrete, one shared level: cohort 2 (40 units) and cohort 3 (one unit).
+        return _ef_panel({2: [1.0] * 40, 3: [1.0]}, periods=(1, 2, 3), n_never=30, seed=seed)
+
+    def _sigma2_controls(self, data, t, base):
+        wide = data.pivot(index="unit", columns="period", values="outcome")
+        meta = data.groupby("unit")["first_treat"].first()
+        dy = (wide[t] - wide[base])[meta == 0]
+        return float(np.var(dy, ddof=1))
+
+    def test_lone_unit_overall_att_and_event_study(self, monkeypatch):
+        data = self._lone_panel()
+        kw = dict(treatment_type="discrete")
+        on = _ef_fit(data, **kw)
+        s2 = self._sigma2_controls(data, 3, 2)
+        es_on = on.aggregate("event_study").to_dataframe()
+        _ef_off(monkeypatch)
+        off = _ef_fit(data, **kw)
+        es_off = off.aggregate("event_study").to_dataframe()
+        # Cohort 3 is 1 of 41 treated units with one post cell: cell weight 1/41.
+        np.testing.assert_allclose(on.se**2, off.se**2 + s2 / 41**2, rtol=1e-10)
+        # Bin e=0 averages cells (2,2) and (3,3) by treated count: weight 1/41.
+        col = [c for c in es_on.columns if c.lower() in ("se", "std_error", "std. err.")][0]
+        rel = [c for c in es_on.columns if "rel" in c.lower() or c.lower() in ("e", "event_time")][
+            0
+        ]
+        se_on = float(es_on.loc[es_on[rel] == 0, col].iloc[0])
+        se_off = float(es_off.loc[es_off[rel] == 0, col].iloc[0])
+        np.testing.assert_allclose(se_on**2, se_off**2 + s2 / 41**2, rtol=1e-10)
+
+    def test_old_payload_without_keys_aggregates_as_before(self, monkeypatch):
+        data = self._lone_panel()
+        on = _ef_fit(data, treatment_type="discrete")
+        for info in on._aggregation_kit.bookkeeping["gt_es_payload"].values():
+            for k in ("missing_error_es_units", "missing_error_es_load"):
+                info.pop(k, None)
+            info.pop("missing_error_es_unidentified", None)
+        es_old = on.aggregate("event_study").to_dataframe()
+        _ef_off(monkeypatch)
+        off = _ef_fit(data, treatment_type="discrete")
+        es_off = off.aggregate("event_study").to_dataframe()
+        pd.testing.assert_frame_equal(es_old, es_off)
+
+    def test_lone_unit_bootstrap_event_study_bin(self, monkeypatch):
+        """Bin e=-2 holds only the lone cohort's pre-period cell (t=2, base 1):
+        its bootstrap SE adds the unit's error, drawn from a Z column."""
+        data = _ef_panel({2: [1.0] * 40, 4: [1.0]}, periods=(1, 2, 3, 4), n_never=30, seed=2)
+        kw = dict(treatment_type="discrete", n_bootstrap=199, seed=11)
+        on = _ef_fit(data, **kw)
+        off = _ef_fit(data, monkeypatch, off=True, **kw)
+        assert on.event_study_effects[-2]["se"] > 1.2 * off.event_study_effects[-2]["se"]
+
+    def test_rule3_withholds_zero_sum_acrt(self):
+        """Cohort A: one unit at each of d1, d2; cohort B: 10 at each; one
+        never-treated control. Neither peers nor controls estimate sigma for
+        cohort A, so ACRT(d2) (a zero-sum row the control rule leaves alone)
+        is NaN on both routes."""
+        data = _ef_panel({2: [1.0, 2.0], 3: [1.0] * 10 + [2.0] * 10}, periods=(1, 2, 3), n_never=1)
+        for n_boot in (0, 49):
+            res = _ef_fit(
+                data, treatment_type="discrete", dvals=np.array([1.0, 2.0]), n_bootstrap=n_boot
+            )
+            c = res.dose_response_acrt
+            assert_nan_inference(
+                {
+                    "se": c.se[1],
+                    "t_stat": c.effects[1] / c.se[1],
+                    "p_value": c.p_value[1] if c.p_value is not None else np.nan,
+                    "conf_int": (c.conf_int_lower[1], c.conf_int_upper[1]),
+                }
+            )
+
+    def test_rule3_flag_withholds_the_event_study_bin(self):
+        """A lone unit with one control: nothing estimates its error variance.
+        The control rule also withholds that bin, so its flag is cleared to
+        isolate the exact-fit flag."""
+        data = _ef_panel({2: [1.0] * 10, 3: [1.0]}, periods=(1, 2, 3), n_never=1)
+        res = _ef_fit(data, treatment_type="discrete")
+        payload = res._aggregation_kit.bookkeeping["gt_es_payload"]
+        assert payload[(3, 3)]["missing_error_es_unidentified"]
+        for info in payload.values():
+            info["control_variance_unidentified"] = False
+        es = res.aggregate("event_study").to_dataframe().set_index("event_time")
+        assert np.isnan(es.loc[0, "se"]) and np.isnan(es.loc[0, "p_value"])
+        for info in payload.values():
+            info["missing_error_es_unidentified"] = False
+        es = res.aggregate("event_study").to_dataframe().set_index("event_time")
+        assert np.isfinite(es.loc[0, "se"])
+
+    def test_control_fallback_uses_the_kept_rank(self, monkeypatch):
+        """A constant covariate is dropped, so the outcome regression keeps
+        rank 1 and sigma^2 is the controls' sample variance of Delta Y."""
+        data = self._lone_panel().assign(c=1.0)
+        kw = dict(treatment_type="discrete", estimation_method="reg", covariates=["c"])
+        on = _ef_fit(data, **kw)
+        off = _ef_fit(data, monkeypatch, off=True, **kw)
+        s2 = self._sigma2_controls(data, 3, 2)
+        np.testing.assert_allclose(on.se**2, off.se**2 + s2 / 41**2, rtol=1e-8)
+
+    def test_strata_fpc_scales_the_term(self, monkeypatch):
+        """The added variance carries the lone unit's 1 - f_h (here 0.75)."""
+        from diff_diff import SurveyDesign
+
+        data = self._lone_panel().assign(w=1.0)
+        data["stratum"] = data["unit"] % 2
+        n_h = data.groupby("stratum")["unit"].nunique()
+        data["pop"] = data["stratum"].map(4 * n_h)
+        added = []
+        for fpc in (None, "pop"):
+            sd = SurveyDesign(weights="w", strata="stratum", fpc=fpc)
+            kw = dict(treatment_type="discrete", survey_design=sd)
+            on = _ef_fit(data, **kw)
+            with monkeypatch.context() as m:
+                off = _ef_fit(data, m, off=True, **kw)
+            added.append(on.se**2 - off.se**2)
+        assert added[0] > 0
+        np.testing.assert_allclose(added[1], 0.75 * added[0], rtol=1e-8)
+
+    def test_reference_cell_and_census_add_nothing(self, monkeypatch):
+        from diff_diff import SurveyDesign
+
+        data = _ef_panel({2: [1.0]}, periods=(1, 2), n_never=1)
+        data["w"] = 1.0
+        data["fpc"] = 2.0
+        sd = SurveyDesign(weights="w", fpc="fpc")
+        on = _ef_fit(data, treatment_type="discrete", survey_design=sd)
+        off = _ef_fit(data, monkeypatch, off=True, treatment_type="discrete", survey_design=sd)
+        np.testing.assert_array_equal(on.dose_response_att.se, off.dose_response_att.se)
+        assert on.se == off.se or (np.isnan(on.se) and np.isnan(off.se))
+
+    @pytest.mark.parametrize("lonely", ["certainty", "remove"])
+    def test_mixed_certainty_warning_names_the_exempt_dose(self, monkeypatch, lonely):
+        """Singletons at doses 2 and 4; the dose-2 unit alone in a certainty
+        stratum: only dose 4 gets the term, and the warning says so."""
+        from diff_diff import SurveyDesign
+
+        data = _ef_panel({2: [1.0] * 12 + [3.0] * 12 + [2.0, 4.0]}, n_never=30)
+        meta = data.groupby("unit")[["first_treat", "dose"]].first()
+        lone2 = meta.index[(meta["first_treat"] == 2) & (meta["dose"] == 2.0)][0]
+        data["w"] = 1.0
+        data["stratum"] = np.where(data["unit"] == lone2, 1, 0)
+        sd = SurveyDesign(weights="w", strata="stratum", lonely_psu=lonely)
+        kw = dict(treatment_type="discrete", dvals=np.array([1.0, 2.0, 3.0, 4.0]))
+        with pytest.warns(UserWarning, match="fits a treated unit exactly") as caught:
+            ContinuousDiD(**kw).fit(
+                data, "outcome", "unit", "period", "first_treat", "dose", survey_design=sd
+            )
+        msg = next(
+            str(w.message) for w in caught if "fits a treated unit exactly" in str(w.message)
+        )
+        assert "model-based variance" in msg
+        assert "the design removes: cohort 2: dose [2.0]" in msg
+        on = _ef_fit(data, survey_design=sd, **kw)
+        off = _ef_fit(data, monkeypatch, off=True, survey_design=sd, **kw)
+        np.testing.assert_array_equal(on.dose_response_att.se[1], off.dose_response_att.se[1])
+        assert on.dose_response_att.se[3] > off.dose_response_att.se[3]
+
+    @pytest.mark.parametrize("n_boot", [0, 49])
+    def test_rule3_in_a_narrow_cohort_withholds_the_aggregate_curve(self, n_boot):
+        """Doses 1, 1.0002, 1.0004, 1.0006 (6, 6, 6, 1) beside a cohort over
+        [1, 3]: no pool qualifies in cohort 2's cell, so the aggregate dose
+        targets have NaN inference (the singleton's loading on ATT(1.0006)
+        is 1)."""
+        data = _ef_panel(
+            {
+                2: [1.0] * 6 + [1.0002] * 6 + [1.0004] * 6 + [1.0006],
+                3: list(np.linspace(1.0, 3.0, 30)),
+            },
+            periods=(1, 2, 3),
+            n_never=20,
+        )
+        dv = np.array([1.0, 1.0002, 1.0004, 1.0006])
+        res = _ef_fit(data, dvals=dv, n_bootstrap=n_boot, seed=1)
+        _assert_curve_nan_inference(res.dose_response_att)
+
+    @pytest.mark.parametrize("n_boot", [0, 49])
+    def test_rule3_tiny_weight_level_withholds_the_cell(self, n_boot):
+        """A dose-1 singleton beside 12 dose-2 units at weight 1e-22: no pool
+        qualifies, so ATT(2) and ACRT(2) (which the singleton moves by -1)
+        have NaN inference."""
+        from diff_diff import SurveyDesign
+
+        data = _ef_panel({2: [1.0] + [2.0] * 12}, n_never=20, seed=3)
+        data["w"] = np.where((data["first_treat"] == 2) & (data["dose"] == 2.0), 1e-22, 1.0)
+        res = _ef_fit(
+            data,
+            treatment_type="discrete",
+            dvals=np.array([2.0]),
+            survey_design=SurveyDesign(weights="w"),
+            n_bootstrap=n_boot,
+            seed=1,
+        )
+        _assert_curve_nan_inference(res.dose_response_acrt)
+        _assert_curve_nan_inference(res.dose_response_att)
+
+    @pytest.mark.parametrize("n_boot", [0, 49])
+    @pytest.mark.parametrize("lonely", ["certainty", "adjust"])
+    def test_rule3_census_units_do_not_mask_a_singleton(self, n_boot, lonely):
+        """A small sampled singleton beside a census stratum: overall ACRT is
+        withheld, also when a zero-weight unit in its own stratum makes
+        lonely_psu="adjust" give the census peers a design factor."""
+        from diff_diff import SurveyDesign
+
+        data = _ef_panel({2: [1.0] * 12 + [2.0]}, n_never=21, seed=3)
+        data["outcome"] *= 1e12
+        never_units = np.sort(data.loc[data["first_treat"] == 0, "unit"].unique())
+        single = (data["first_treat"] == 2) & (data["dose"] == 2.0)
+        ctrl = data["unit"] == never_units[0]
+        extra = data["unit"] == never_units[-1]
+        small = single | ctrl
+        data["stratum"] = np.where(small, 1, np.where(extra, 3, 2))
+        data["w"] = np.where(small, 1e-12, np.where(extra, 0.0, 1.0))
+        data["fpc"] = np.where(small, 100.0, np.where(extra, 1.0, 31.0))
+        if lonely == "certainty":
+            data = data[~extra]
+        sd = SurveyDesign(weights="w", strata="stratum", fpc="fpc", lonely_psu=lonely)
+        with pytest.warns(UserWarning, match="overall ACRT"):
+            res = ContinuousDiD(
+                treatment_type="discrete", dvals=np.array([2.0]), n_bootstrap=n_boot, seed=1
+            ).fit(
+                data,
+                "outcome",
+                "unit",
+                "period",
+                "first_treat",
+                "dose",
+                survey_design=sd,
+            )
+        assert np.isfinite(res.overall_acrt)
+        assert_nan_inference(
+            {
+                "se": res.overall_acrt_se,
+                "t_stat": res.overall_acrt_t_stat,
+                "p_value": res.overall_acrt_p_value,
+                "conf_int": res.overall_acrt_conf_int,
+            }
+        )
+
+    @pytest.mark.parametrize("n_boot", [0, 49])
+    @pytest.mark.parametrize("n_never, finite", [(22, True), (21, False)])
+    @pytest.mark.parametrize("reverse", [False, True])
+    def test_control_pool_at_and_below_20_df(self, n_boot, n_never, finite, reverse):
+        """reg with one covariate: 22 controls leave exactly 20 residual df
+        (qualifies), 21 leave 19 (withheld)."""
+        data = _ef_panel({2: [1.0, 1.0, 2.0]}, n_never=n_never, x=True, seed=3)
+        if reverse:  # relabelling the units cannot decide the cutoff (IC-07)
+            data["unit"] = data["unit"].max() - data["unit"]
+        res = _ef_fit(
+            data,
+            covariates=["x"],
+            estimation_method="reg",
+            treatment_type="discrete",
+            dvals=np.array([1.0, 2.0]),
+            n_bootstrap=n_boot,
+            seed=1,
+        )
+        assert np.isfinite(res.dose_response_att.se[1]) == finite
+
+    def test_pool_at_exactly_20_df_qualifies(self):
+        """A projection's trace ratio rounds near its rank: 20 qualifies."""
+        from diff_diff.continuous_did import _enough_df
+
+        assert _enough_df(19.999999999999993) and _enough_df(20.0)
+        assert not _enough_df(19.99)
+
+    def test_census_warning_claims_no_imputation(self):
+        """A census (fpc = population) gives the exactly fitted unit's error no
+        sampling variance: no term is added, and the warning says so."""
+        from diff_diff import SurveyDesign
+
+        data = _ef_panel(self.DISC)
+        data["w"] = 1.0
+        data["fpc"] = float(data["unit"].nunique())
+        with pytest.warns(UserWarning, match="fits a treated unit exactly") as caught:
+            ContinuousDiD(treatment_type="discrete", dvals=np.array([1.0, 2.0, 3.0])).fit(
+                data,
+                "outcome",
+                "unit",
+                "period",
+                "first_treat",
+                "dose",
+                survey_design=SurveyDesign(weights="w", fpc="fpc"),
+            )
+        msg = next(
+            str(w.message) for w in caught if "fits a treated unit exactly" in str(w.message)
+        )
+        assert "census or certainty stratum" in msg
+        assert "model-based variance" not in msg
+
+    def test_solver_truncated_direction_is_not_exact(self, monkeypatch):
+        """A dose 2e-7 from a populated level: the solve drops the near-duplicate
+        spline direction, so the unit is pooled with its neighbours, not fitted
+        exactly - no term (its true loading is about 1/26, not 1)."""
+        data = _ef_panel({2: [1.0] * 30 + [1.5] * 25 + [3.0] * 30 + [1.5000002]}, n_never=60)
+        kw = dict(dvals=np.array([1.5000002]))
+        on = _ef_fit(data, **kw)
+        off = _ef_fit(data, monkeypatch, off=True, **kw)
+        np.testing.assert_array_equal(on.dose_response_att.se, off.dose_response_att.se)
+
+    def test_too_few_peer_df_uses_the_controls(self, monkeypatch):
+        """Two peers leave 1 residual df (< 20): sigma comes from the controls."""
+        data = _ef_panel({2: [1.0, 1.0, 2.0]}, n_never=60, seed=2)
+        kw = dict(treatment_type="discrete", dvals=np.array([1.0, 2.0]))
+        on = _ef_fit(data, **kw)
+        off = _ef_fit(data, monkeypatch, off=True, **kw)
+        wide = data.pivot(index="unit", columns="period", values="outcome")
+        meta = data.groupby("unit")[["first_treat"]].first()
+        dy_c = (wide[2] - wide[1]).loc[meta.index[meta["first_treat"] == 0]]
+        s2 = float(np.sum((dy_c - dy_c.mean()) ** 2)) / (len(dy_c) - 1)
+        np.testing.assert_allclose(
+            on.dose_response_att.se[1] ** 2, off.dose_response_att.se[1] ** 2 + s2, rtol=1e-10
+        )
+
+    def test_too_few_df_anywhere_withholds(self):
+        """Two peers and 15 controls: neither pool reaches 20 df, so the
+        cell's dose targets are withheld; the binarized ATT is kept."""
+        data = _ef_panel({2: [1.0, 1.0, 2.0]}, n_never=15, seed=2)
+        res = _ef_fit(data, treatment_type="discrete", dvals=np.array([1.0, 2.0]))
+        _assert_curve_nan_inference(res.dose_response_att)
+        assert np.isfinite(res.se)
+
+    def test_aweight_singleton_scales_by_its_precision(self, monkeypatch):
+        """Precision weights: Var(e_i) = sigma^2 / w_i, sigma^2 from whitened
+        peer residuals sum w r^2 / sum (1 - h)."""
+        from diff_diff import SurveyDesign
+
+        data = _ef_panel(self.DISC, seed=5)
+        rng = np.random.default_rng(11)
+        uw = pd.Series(rng.uniform(0.5, 2.0, data["unit"].nunique()))
+        data["w"] = data["unit"].map(uw)
+        meta = data.groupby("unit")[["first_treat", "dose", "w"]].first()
+        lone = meta.index[(meta["first_treat"] == 2) & (meta["dose"] == 2.0)][0]
+        data.loc[data["unit"] == lone, "w"] = 0.05
+        sd = SurveyDesign(weights="w", weight_type="aweight")
+        kw = dict(treatment_type="discrete", dvals=np.array([2.0]), survey_design=sd)
+        on = _ef_fit(data, **kw)
+        off = _ef_fit(data, monkeypatch, off=True, **kw)
+        # Hand calculation on the normalised (mean-1) weights the fit uses.
+        meta = data.groupby("unit")[["first_treat", "dose", "w"]].first()
+        w_norm = meta["w"] / meta["w"].mean()
+        wide = data.pivot(index="unit", columns="period", values="outcome")
+        dy = wide[2] - wide[1]
+        num = den = 0.0
+        for d in (1.0, 3.0):
+            idx = meta.index[(meta["first_treat"] == 2) & (meta["dose"] == d)]
+            wl, yl = w_norm.loc[idx], dy.loc[idx]
+            r = yl - np.average(yl, weights=wl)
+            num += float(np.sum(wl * r**2))
+            den += float(np.sum(1.0 - wl / wl.sum()))
+        expected = (num / den) / float(w_norm.loc[lone])
+        np.testing.assert_allclose(
+            on.dose_response_att.se[0] ** 2 - off.dose_response_att.se[0] ** 2,
+            expected,
+            rtol=1e-8,
+        )
+
+    def test_fweight_unit_above_one_is_not_exact(self, monkeypatch):
+        """A frequency weight of 10 is ten observations, none fitted exactly: no
+        term, and the compact fit tracks the expanded data."""
+        from diff_diff import SurveyDesign
+
+        compact = _ef_panel({2: [1.0] * 20 + [2.0]}, n_never=100, seed=1)
+        meta = compact.groupby("unit")[["first_treat", "dose"]].first()
+        lone = meta.index[meta["dose"] == 2.0][0]
+        compact["w"] = np.where(compact["unit"] == lone, 10.0, 1.0)
+        sd = SurveyDesign(weights="w", weight_type="fweight")
+        kw = dict(treatment_type="discrete", dvals=np.array([2.0]), survey_design=sd)
+        on = _ef_fit(compact, **kw)
+        off = _ef_fit(compact, monkeypatch, off=True, **kw)
+        np.testing.assert_array_equal(on.dose_response_att.se, off.dose_response_att.se)
+        rows = compact[compact["unit"] == lone]
+        copies = [rows.assign(unit=10_000 + k, w=1.0) for k in range(10)]
+        expanded = pd.concat([compact[compact["unit"] != lone]] + copies, ignore_index=True)
+        exp = _ef_fit(expanded, **kw)
+        np.testing.assert_allclose(on.dose_response_att.se, exp.dose_response_att.se, rtol=2e-3)
+
+    @pytest.mark.parametrize("n_boot", [0, 99])
+    def test_unequal_weights_screen_by_effective_df(self, monkeypatch, n_boot):
+        """13 dose-1 peers, one at sampling weight 100: the pool's expectation
+        factor exceeds 20 but its effective df do not, so sigma comes from
+        the 200 controls."""
+        from diff_diff import SurveyDesign
+        from diff_diff.continuous_did import _error_pool
+
+        data = _ef_panel({2: [1.0] * 13 + [2.0]}, n_never=200, seed=6)
+        meta = data.groupby("unit")[["first_treat", "dose"]].first()
+        heavy = meta.index[(meta["first_treat"] == 2) & (meta["dose"] == 1.0)][0]
+        data["w"] = np.where(data["unit"] == heavy, 100.0, 1.0)
+        sd = SurveyDesign(weights="w")
+        kw = dict(
+            treatment_type="discrete",
+            dvals=np.array([1.0, 2.0]),
+            survey_design=sd,
+            n_bootstrap=n_boot,
+            seed=2,
+        )
+        on = _ef_fit(data, **kw)
+        off = _ef_fit(data, monkeypatch, off=True, **kw)
+        # The peer pool alone: expectation factor above 20, effective df below.
+        w_pe = np.where(np.arange(13) == 0, 100.0, 1.0)
+        basis = (np.sqrt(w_pe) / np.linalg.norm(np.sqrt(w_pe)))[:, np.newaxis]
+        _, den, df = _error_pool(basis, np.ones(13), w_pe, w_pe, np.ones(13, bool), "pweight")
+        assert den > 20 > df
+        wide = data.pivot(index="unit", columns="period", values="outcome")
+        dy_c = (wide[2] - wide[1]).loc[meta.index[meta["first_treat"] == 0]]
+        s2 = float(np.sum((dy_c - dy_c.mean()) ** 2)) / (len(dy_c) - 1)
+        if n_boot == 0:
+            np.testing.assert_allclose(
+                on.dose_response_att.se[1] ** 2,
+                off.dose_response_att.se[1] ** 2 + s2,
+                rtol=1e-10,
+            )
+        else:
+            assert on.dose_response_att.se[1] > off.dose_response_att.se[1]
+
+    def test_satterthwaite_df_equal_weights(self):
+        """Equal weights: the effective df equal the residual df."""
+        from diff_diff.continuous_did import _error_pool
+
+        rng = np.random.default_rng(0)
+        X = np.column_stack([np.ones(30), rng.normal(size=30)])
+        basis = np.linalg.qr(X)[0]
+        w = np.ones(30)
+        _, den, df = _error_pool(basis, rng.normal(size=30), w, w, np.ones(30, bool), None)
+        np.testing.assert_allclose([den, df], [28.0, 28.0], rtol=1e-10)
+
+    def test_covariate_fallback_uses_the_solved_rank(self, monkeypatch):
+        """Covariates x and x + 1.5e-7 z: the solve keeps one of the two
+        directions, so 22 controls leave 20 residual df for the control pool
+        (a basis of every finite coefficient would count 19 and withhold)."""
+        import diff_diff.continuous_did as cdid
+
+        data = _ef_panel({2: [1.0, 1.0, 2.0]}, n_never=22, x=True, seed=4)
+        rng = np.random.default_rng(8)
+        z = pd.Series(np.sign(rng.normal(size=data["unit"].nunique())))
+        data["x2"] = data["x"] + 1.5e-7 * data["unit"].map(z)
+        pools = []
+        orig = cdid._error_pool
+
+        def spy(basis, resid, fit_w, w, rows, weight_type):
+            out = orig(basis, resid, fit_w, w, rows, weight_type)
+            pools.append((len(resid), out[2]))
+            return out
+
+        monkeypatch.setattr(cdid, "_error_pool", spy)
+        res = _ef_fit(
+            data, covariates=["x", "x2"], treatment_type="discrete", dvals=np.array([1.0, 2.0])
+        )
+        control_df = [df for n, df in pools if n == 22]
+        assert control_df and np.allclose(control_df, 20.0)
+        assert np.isfinite(res.dose_response_att.se[1])
+
+    @pytest.mark.parametrize("n_boot", [0, 49])
+    def test_rule3_withholds_every_dose_target(self, n_boot):
+        """Default cubic on four doses (6, 6, 6, 1 units), 20 controls: no
+        pool reaches 20 df, so every ATT(d), ACRT(d) and overall ACRT has NaN
+        inference; the binarized ATT keeps its interval (19 treated units)."""
+        data = _ef_panel({2: [0.7] * 6 + [1.4] * 6 + [2.1] * 6 + [2.8]}, periods=(1, 2), n_never=20)
+        res = _ef_fit(data, dvals=np.array([0.7, 1.4, 2.1, 2.8]), n_bootstrap=n_boot, seed=1)
+        for curve in (res.dose_response_att, res.dose_response_acrt):
+            _assert_curve_nan_inference(curve)
+        assert np.isfinite(res.dose_response_att.effects).all()
+        assert np.isfinite(res.overall_acrt)
+        assert_nan_inference(
+            {
+                "se": res.overall_acrt_se,
+                "t_stat": res.overall_acrt_t_stat,
+                "p_value": res.overall_acrt_p_value,
+                "conf_int": res.overall_acrt_conf_int,
+            }
+        )
+        assert np.isfinite([res.se, res.p_value, *res.conf_int]).all()
+
+    @pytest.mark.parametrize("method", ["reg", "dr"])
+    def test_covariates(self, monkeypatch, method):
+        data = _ef_panel(self.DISC, n_never=40, x=True)
+        kw = dict(
+            treatment_type="discrete",
+            dvals=np.array([2.0]),
+            covariates=["x"],
+            estimation_method=method,
+        )
+        on = _ef_fit(data, **kw)
+        off = _ef_fit(data, monkeypatch, off=True, **kw)
+        assert on.dose_response_att.se[0] > 1.5 * off.dose_response_att.se[0]
+
+    def test_psu_design_adds_no_term(self, monkeypatch):
+        from diff_diff import SurveyDesign
+
+        data = _ef_panel(self.DISC, n_never=30)
+        data["w"] = 1.0
+        data["psu"] = data["unit"]
+        sd = SurveyDesign(weights="w", psu="psu")
+        kw = dict(treatment_type="discrete", dvals=np.array([2.0]), survey_design=sd)
+        on = _ef_fit(data, **kw)
+        off = _ef_fit(data, monkeypatch, off=True, **kw)
+        np.testing.assert_array_equal(on.dose_response_att.se, off.dose_response_att.se)
+
+
+def _ef_messages(data, **kw):
+    survey_design = kw.pop("survey_design", None)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        ContinuousDiD(**kw).fit(
+            data, "outcome", "unit", "period", "first_treat", "dose", survey_design=survey_design
+        )
+    return [str(w.message) for w in caught if "fits a treated unit exactly" in str(w.message)]
+
+
+class TestExactFitWarning:
+    def test_not_yet_treated_names_the_control_role(self):
+        """Cohort 3's singleton at dose 3 is a not-yet-treated control in (2, 2)."""
+        spec = {2: [1.0] * 10 + [2.0] * 10 + [3.0] * 10, 3: [1.0] * 10 + [2.0] * 10 + [3.0]}
+        data_nt = _ef_panel(spec, periods=(1, 2, 3))
+        msgs = _ef_messages(data_nt, treatment_type="discrete", control_group="not_yet_treated")
+        assert len(msgs) == 1 and "control role is not included" in msgs[0]
+        msgs_nt = _ef_messages(data_nt, treatment_type="discrete")
+        assert len(msgs_nt) == 1 and "control role" not in msgs_nt[0]
+
+    def test_psu_design_keeps_the_understated_text(self):
+        from diff_diff import SurveyDesign
+
+        data = _ef_panel(TestExactFitVariance.DISC)
+        data["w"] = 1.0
+        data["psu"] = data["unit"]
+        msgs = _ef_messages(
+            data, treatment_type="discrete", survey_design=SurveyDesign(weights="w", psu="psu")
+        )
+        assert len(msgs) == 1 and "No variance is imputed" in msgs[0]
+        assert "usually understated" in msgs[0]
+
+
+class TestMissingErrorFactor:
+    """The design factor c_i^2 of the exact-fit term (Note #14)."""
+
+    @staticmethod
+    def _resolve(**cols):
+        from diff_diff import SurveyDesign
+
+        n = len(next(iter(cols.values())))
+        df = pd.DataFrame({"w": np.ones(n), **cols})
+        kw = {k: k for k in cols if k in ("strata", "fpc", "psu")}
+        lonely = cols.pop("lonely", None)
+        sd = SurveyDesign(weights="w", **kw, **({"lonely_psu": lonely} if lonely else {}))
+        return sd.resolve(df)
+
+    def test_weights_only_and_fpc(self):
+        from diff_diff.continuous_did import _missing_error_factor
+
+        np.testing.assert_allclose(_missing_error_factor(self._resolve(x=[0, 1, 2])), 1.0)
+        f = _missing_error_factor(self._resolve(strata=[0, 0, 1, 1], fpc=[4.0, 4.0, 2.0, 2.0]))
+        np.testing.assert_allclose(f, [0.5, 0.5, 0.0, 0.0])
+
+    @pytest.mark.parametrize(
+        "lonely,expected",
+        [
+            ("remove", [0.0, 1.0, 1.0]),
+            ("certainty", [0.0, 1.0, 1.0]),
+            ("adjust", [4 / 9, 10 / 9, 10 / 9]),
+        ],
+    )
+    def test_singleton_strata(self, lonely, expected):
+        from diff_diff import SurveyDesign
+        from diff_diff.continuous_did import _missing_error_factor
+
+        df = pd.DataFrame({"w": np.ones(3), "strata": [0, 1, 1]})
+        r = SurveyDesign(weights="w", strata="strata", lonely_psu=lonely).resolve(df)
+        np.testing.assert_allclose(_missing_error_factor(r), expected)
+
+    def test_psu_and_replicate_add_none(self):
+        from diff_diff import SurveyDesign
+        from diff_diff.continuous_did import _missing_error_factor
+
+        df = pd.DataFrame({"w": np.ones(4), "psu": [0, 0, 1, 1]})
+        assert _missing_error_factor(SurveyDesign(weights="w", psu="psu").resolve(df)) is None

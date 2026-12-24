@@ -11,7 +11,9 @@ This module implements the methodology from Callaway, Goodman-Bacon & Sant'Anna 
 3. **Uses B-spline smoothing**: Flexible nonparametric estimation of dose-response functions
 4. **Supports multiplier bootstrap**: Standard errors and CIs from the same influence function
    as the analytical route (NaN where a cell's control-side or treated-side variance is not
-   identified, e.g. a single control unit, or a treated cohort in one survey PSU). Under a
+   identified, e.g. a single control unit, or a treated cohort in one survey PSU). A treated
+   unit that the dose regression fits exactly (the only one at its dose level) adds a
+   model-based variance for its error, except under PSU clustering or replicate weights. Under a
    survey design, when one PSU holds most but not all of a cohort's treated weight, the
    standard errors that are reported (the overall ATT and the event-study bins in particular)
    can be understated; the fit gives no warning specific to this, and leaving the concentrated

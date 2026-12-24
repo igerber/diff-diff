@@ -148,18 +148,32 @@ def _cohort_share_influence(
     return out
 
 
+def _missing_error_units(gt_payload: Dict[Tuple, Dict]) -> np.ndarray:
+    """Sorted units with an exact-fit plug-in term in any cell (Note #14)."""
+    units: set = set()
+    for info in gt_payload.values():
+        if info:
+            units.update(int(u) for u in info.get("missing_error_es_units", ()))
+            units.update(int(u) for u in info.get("missing_error_units", ()))
+    return np.array(sorted(units), dtype=int)
+
+
 def _event_study_influence(
     e_val: int,
     gt_summary: Dict[Tuple, Dict],
     gt_payload: Dict[Tuple, Dict],
     unit_cohorts: np.ndarray,
     unit_survey_weights: Optional[np.ndarray],
-) -> Optional[Tuple[np.ndarray, bool]]:
+) -> Optional[Tuple[np.ndarray, bool, np.ndarray, np.ndarray]]:
     """Per-unit influence of one event-study bin, and whether to withhold its SE.
 
     The cells of relative period ``e_val`` are averaged by cohort mass, as in
     ``_aggregate_event_study``; the estimated shares add
     ``_cohort_share_influence``. None when the bin has no cell with mass.
+    Also returns the bin's exact-fit plug-in term (REGISTRY ContinuousDiD
+    Note #14): ``m_bin`` for the units ``units_bin`` (a unit is in one cell
+    of a bin). ``.get`` keeps payloads pickled without the keys aggregating
+    as before.
     """
     masses: Dict[Tuple, float] = {}
     for gt, summary in gt_summary.items():
@@ -182,6 +196,8 @@ def _event_study_influence(
     }
     psi = _cohort_share_influence(theta, members, len(unit_cohorts), unit_survey_weights)[:, 0]
     withheld = False
+    m_parts: List[np.ndarray] = []
+    u_parts: List[np.ndarray] = []
     for gt, mass in masses.items():
         info = gt_payload.get(gt)
         if not info:
@@ -194,10 +210,17 @@ def _event_study_influence(
             withheld
             or bool(info.get("control_variance_unidentified", False))
             or bool(info.get("treated_variance_unidentified", False))
+            or bool(info.get("missing_error_es_unidentified", False))
         )
         idx, if_cell = _att_glob_influence(info)
         psi[idx] += mass / total * if_cell
-    return psi, withheld
+        me_units = info.get("missing_error_es_units")
+        if me_units is not None and len(me_units):
+            u_parts.append(np.asarray(me_units, dtype=int))
+            m_parts.append(mass / total * np.asarray(info["missing_error_es_load"]))
+    units_bin = np.concatenate(u_parts) if u_parts else np.zeros(0, dtype=int)
+    m_bin = np.concatenate(m_parts) if m_parts else np.zeros(0)
+    return psi, withheld, m_bin, units_bin
 
 
 class _ContinuousDiDAggregationMixin:
@@ -302,7 +325,7 @@ class _ContinuousDiDAggregationMixin:
             )
             if influence is None:
                 continue
-            if_es, bin_withheld = influence
+            if_es, bin_withheld, m_bin, _ = influence
 
             # Compute SE: design-based variance of the once-weighted IF
             # (TSL or replicate), or sqrt(sum(IF^2)) without a survey design
@@ -326,9 +349,13 @@ class _ContinuousDiDAggregationMixin:
                     variance = compute_survey_if_variance(
                         _pad_to_design(if_es, unit_resolved_es), unit_resolved_es
                     )
-                    es_se = float(np.sqrt(max(variance, 0.0))) if np.isfinite(variance) else np.nan
+                    es_se = (
+                        float(np.sqrt(max(variance, 0.0) + np.sum(m_bin**2)))
+                        if np.isfinite(variance)
+                        else np.nan
+                    )
             else:
-                es_se = float(np.sqrt(np.sum(if_es**2)))
+                es_se = float(np.sqrt(np.sum(if_es**2) + np.sum(m_bin**2)))
 
             if bin_withheld:
                 es_se = np.nan
