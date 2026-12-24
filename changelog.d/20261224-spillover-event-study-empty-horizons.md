@@ -8,3 +8,9 @@
   and `att` averages the post-treatment horizons that have rows. Per-horizon estimates and
   standard errors are unchanged. A horizon with rows but no finite coefficient still gives
   `att = NaN` with a warning.
+
+### Documentation
+- **`SpilloverDiD` survey x Conley variance**: the Methodology Registry's reduction formulas now
+  state the centering set and the survey multiplier of each term (`G_t/(G_t-1)` per period for the
+  spatial term, the panel-wide `G/(G-1)` for the serial term) and the single-PSU rules. The
+  computed standard errors are unchanged.

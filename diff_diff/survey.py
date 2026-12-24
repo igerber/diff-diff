@@ -2100,10 +2100,12 @@ def _compute_stratified_conley_meat_from_psu_scores(
     - bandwidth -> 0 (Bartlett: ``K(d/tiny) = 0`` for ``d > 0`` and
       ``K(0) = 1`` on the diagonal so K is the identity matrix): the
       within-stratum sandwich ``sum_{j,k} K_jk c_j c_k' = sum_j c_j c_j'
-      = centered.T @ centered``, which is precisely Binder's formula at
+      = centered.T @ centered``, which with the factor above is Binder's formula at
       :func:`_compute_stratified_meat_from_psu_scores`.
-    - Single stratum (H = 1, FPC = inf): reduces to ordinary Conley
-      sandwich on PSU totals via :func:`diff_diff.conley._compute_conley_meat`.
+    - Single stratum (H = 1, FPC = inf, G >= 2 PSUs): reduces to
+      ``G/(G-1)`` times the Conley sandwich
+      (:func:`diff_diff.conley._compute_conley_meat`) on PSU totals
+      centered on their mean.
 
     No reference software combines all three ingredients (Conley
     spatial-HAC + Binder TSL + Gardner GMM correction) on a two-stage
