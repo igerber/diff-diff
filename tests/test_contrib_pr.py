@@ -270,6 +270,22 @@ def test_new_commits_since_the_last_reading(world):
     assert "+later" in diff and "+two" not in diff
 
 
+def test_the_comment_for_the_ci_review_names_a_commit_that_was_read(world):
+    assert "CI REVIEW" not in world.triage()
+    world.read()
+    line = _line(world.triage(), "CI REVIEW: ")
+    assert line.endswith(f": /ai-review {world.first}")
+    world.contribute({"src/c.py": "later\n"})
+    assert "CI REVIEW" not in world.triage()
+
+
+def test_no_comment_for_the_ci_review_of_a_pr_that_stops(world):
+    world.read()
+    world.over = {"base": {"ref": "release"}}
+    text = world.triage()
+    assert "STOP" in text and "read before: yes, this commit" in text and "CI REVIEW" not in text
+
+
 def test_rewritten_history_asks_for_a_full_reading(world):
     world.read()
     world.rewrite({"src/a.py": "other\n"})
@@ -379,8 +395,8 @@ def test_what_the_diff_does_not_show_is_flagged(world):
     (world.theirs / "link").symlink_to("/etc/passwd")
     world.contribute({"data.bin": b"\0\1\2", "src/c.py": "x = 1  # \u202e hidden\n"})
     text = world.triage()
-    for reason in ("not shown in the diff: binary file data.bin", "a symbolic link: link"):
-        assert f"read closely: {reason}" in text
+    assert "read closely: not shown in the diff: binary file data.bin" in text
+    assert "STOP: a symbolic link: link" in text
     assert "read closely: invisible formatting characters" in text
 
 

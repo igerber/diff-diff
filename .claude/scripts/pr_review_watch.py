@@ -21,6 +21,9 @@ another checkout can serve a branch that does not have it yet.
 All ``gh`` and ``git`` calls are argv lists with a time limit. PR titles, branch names and
 review text are only ever data.
 
+On a PR from a fork a push starts no review: the maintainer's comment ``/ai-review <commit>`` does.
+``watch`` then follows the run of that comment, and nothing may be pushed unattended.
+
 State: ``<git common dir>/ci-review-watch/pr-<N>.json`` with ``{"autonomous_shas": [...]}``.
 The common dir is shared by all worktrees, so removing one does not reset the count.
 """
@@ -45,6 +48,7 @@ REVIEW_AUTHOR = "github-actions[bot]"
 
 POLL_S = 60
 GRACE_S = 120
+NO_RUN_S = 10 * 60
 DEADLINE_S = 45 * 60
 MAX_CONSECUTIVE_FAILURES = 10
 CALL_TIMEOUT_S = 60
@@ -75,7 +79,6 @@ _REVIEW_HEADERS = (
         r"\*\*Head SHA:\*\* `([0-9a-f]{40})`"
     ),
 )
-_MIRROR = re.compile(r"(?<![a-z0-9])mirror(?![a-z0-9])", re.IGNORECASE)
 
 _PR_FIELDS = (
     "number,state,title,createdAt,headRefOid,headRefName,baseRefName,isCrossRepository,labels,"
@@ -201,6 +204,55 @@ def fetch_run(run: Runner, pr: Dict[str, Any], sha: str) -> Optional[Dict[str, A
     return newest
 
 
+def fetch_fork_request(
+    run: Runner, pr: Dict[str, Any], comments: List[Dict[str, Any]]
+) -> Tuple[Optional[int], str, Optional[Dict[str, Any]]]:
+    """The newest ``/ai-review`` comment of a maintainer: its ID, its text, and the run it started.
+
+    Such a run belongs to the default branch and names no PR; the workflow's ``run-name`` puts the
+    PR, the comment's ID and its text into the title. That is the text as posted, so it counts more
+    than the comment, which can be edited later. The run of any other comment is skipped and has the
+    PR's title, which the contributor writes, so skipped runs do not count.
+    """
+    # GitHub's `startsWith` ignores case, so `/AI-Review` starts a run too, which then refuses.
+    asked = [
+        c
+        for c in comments
+        if (c["body"] or "").lower().startswith("/ai-review")
+        and c["author_association"] in ("OWNER", "MEMBER", "COLLABORATOR")
+    ]
+    newest = max(asked, key=lambda c: c["id"], default=None)
+    since = newest["created_at"] if newest else pr["createdAt"]
+    path = (
+        f"repos/{{owner}}/{{repo}}/actions/workflows/{WORKFLOW_FILE}/runs"
+        f"?event=issue_comment&per_page=100&created=%3E%3D{since}"
+    )
+    title = re.compile(rf"AI review of #{pr['number']}, comment (\d+): (.*)", re.DOTALL)
+    found = (newest["id"], newest["body"], None) if newest else (None, "", None)
+    for page in _json(run, ["gh", "api", "--paginate", "--slurp", path]):
+        for r in page["workflow_runs"]:
+            match = title.fullmatch(r["display_title"])
+            if match and r["conclusion"] != "skipped" and int(match[1]) >= (found[0] or 0):
+                found = (int(match[1]), match[2], r)
+    return found
+
+
+def find_fork_review(
+    comments: List[Dict[str, Any]], sha: str, review_run: Dict[str, Any]
+) -> Optional[Dict[str, Any]]:
+    """The review of ``sha`` that this run posted, in its latest attempt."""
+    start = (
+        f"<!-- ai-pr-review:codex:rerun:{review_run['id']} -->\n"
+        f"<!-- ai-pr-review:head:{sha} -->\n"
+        f"<!-- ai-pr-review:attempt:{review_run['run_attempt']} -->\n"
+    )
+    for comment in comments:
+        by_bot = (comment["user"] or {}).get("login") == REVIEW_AUTHOR
+        if by_bot and (comment["body"] or "").startswith(start):
+            return comment
+    return None
+
+
 def _pr_numbers(review_run: Dict[str, Any]) -> List[int]:
     """The open PRs GitHub links a run to; empty when it does not say."""
     return [p["number"] for p in review_run["pull_requests"]]
@@ -272,8 +324,6 @@ def ineligible_reason(
         return "the PR comes from a fork"
     if any(label["name"] == FREEZE_LABEL for label in pr["labels"]):
         return f"the PR is labelled {FREEZE_LABEL}"
-    if _MIRROR.search(pr["title"]) or _MIRROR.search(pr["headRefName"]):
-        return "the PR mirrors a contributor's PR"
     if pr["baseRefName"] != default_branch:
         return f"the PR does not target {default_branch}, which local review compares against"
     if autonomous is None:
@@ -306,6 +356,51 @@ class Watcher:
         self.sleep = sleep
         self.started = clock()
         self.succeeded_at: Optional[float] = None
+        self.ended: Optional[Tuple[int, int]] = None
+        self.request_id: Optional[int] = None
+        self.requested_at = self.started
+        self.hint = ""
+
+    def check_fork(
+        self, pr: Dict[str, Any]
+    ) -> Tuple[Optional[str], Dict[str, Any], Optional[Dict[str, Any]]]:
+        """:meth:`check` for a PR from a fork, whose review a comment starts."""
+        sha = self.sha or ""
+        default_branch = fetch_repo(self.run)["default_branch"]
+        if pr["baseRefName"] != default_branch:
+            # An older review compared the commit with the default branch.
+            self.hint = (
+                f"the PR targets {pr['baseRefName']}; CI reviews it only for {default_branch}"
+            )
+            return "review_failed", pr, None
+        comments = fetch_comments(self.run, self.number)
+        request_id, text, review_run = fetch_fork_request(self.run, pr, comments)
+        exact = text.strip() == f"/ai-review {sha}"
+        if exact and request_id != self.request_id:
+            if self.request_id is not None:
+                self.requested_at = self.clock()  # a newer comment: its run needs time to show up
+            self.request_id = request_id
+        if review_run is None or not exact:
+            if self.clock() - self.requested_at < NO_RUN_S:
+                return None, pr, None
+            what = "the newest `/ai-review` comment is not exactly"
+            if exact:
+                what = "GitHub lists no run for the comment"
+            self.hint = f"{what} `/ai-review {sha}`"
+            return "review_failed", pr, None
+        review = find_fork_review(comments, sha, review_run)
+        if review is not None:
+            return "review", pr, review
+        self.hint = f"see {review_run['html_url']}"
+        if review_run["conclusion"] in ("success", "cancelled"):
+            # The comment, or the run that replaces this one, can take a moment to show up.
+            this_try = (review_run["id"], review_run["run_attempt"])
+            if self.succeeded_at is None or self.ended != this_try:
+                self.succeeded_at, self.ended = self.clock(), this_try
+            waited = self.clock() - self.succeeded_at >= GRACE_S
+            return ("review_failed" if waited else None), pr, None
+        self.succeeded_at = None
+        return ("review_failed" if review_run["conclusion"] else None), pr, None
 
     def check(self) -> Tuple[Optional[str], Dict[str, Any], Optional[Dict[str, Any]]]:
         """One look at GitHub: ``(outcome or None, pr, review comment or None)``."""
@@ -314,13 +409,13 @@ class Watcher:
             self.sha = pr["headRefOid"]
         if pr["state"] != "OPEN":
             return "pr_closed", pr, None
-        if pr["isCrossRepository"]:
-            return "not_reviewed", pr, None
 
         past_grace = self.clock() - self.started >= GRACE_S
         if pr["headRefOid"] != self.sha:
             # GitHub can lag a push, so a different head is believed only after a while.
             return ("superseded" if past_grace else None), pr, None
+        if pr["isCrossRepository"]:
+            return self.check_fork(pr)
 
         review_run = fetch_run(self.run, pr, self.sha)
         # If the same commit is reviewed again, such as after a reopen, wait for the new review.
@@ -362,6 +457,8 @@ class Watcher:
         if review is not None:
             lines.append(f"review file: {self.save_review(review['body'])}")
             lines.append(f"review url: {review['html_url']}")
+        elif outcome == "review_failed" and self.hint:
+            lines.append(f"reason: {self.hint}")
         return "\n".join(lines)
 
     def save_review(self, body: str) -> str:

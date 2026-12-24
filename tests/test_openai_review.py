@@ -3316,7 +3316,7 @@ class TestCiWorkflowLabelEventGuard:
         "step",
         [
             "Run eval-harness suites in the checkout (Linux, floor Python)",
-            "Set up Node for the claim workflow's tests",
+            "Set up Node for the workflow script tests",
             "Smoke test at the minimum numpy, pandas and scipy (Linux, floor Python)",
         ],
     )
@@ -3383,6 +3383,7 @@ class TestReviewWorkflowConcurrency:
         "event, comment, author, in_pr_group",
         [
             ("pull_request", "", "", True),
+            ("pull_request from a fork", "", "", False),
             ("issue_comment", "/ai-review please", "OWNER", True),
             ("issue_comment", "/ai-review", "MEMBER", True),
             ("pull_request_review_comment", "/ai-review", "COLLABORATOR", True),
@@ -3402,7 +3403,10 @@ class TestReviewWorkflowConcurrency:
         # Evaluate the workflow expression with the event's values in place of its names.
         expr = re.search(r"ai-pr-review-\$\{\{(.*?)\}\}", block, re.DOTALL).group(1)
         on_issue = event == "issue_comment"
+        event, _, fork = event.partition(" from a ")
         values = {
+            "github.event.pull_request.head.repo.full_name": "them/repo" if fork else "me/repo",
+            "github.repository": "me/repo",
             "github.event.pull_request.number": None if on_issue else 7,
             "github.event.issue.number": 7 if on_issue else None,
             "github.event.comment.body": comment,
@@ -4038,22 +4042,26 @@ class TestWorkflowCodexActionContract:
     # --- final-message output wiring (post-comment ref must match Codex id) ---
 
     def test_final_message_output_wired_to_codex_step(self, workflow_text):
-        """The post-comment step maps ``CODEX_FINAL_MESSAGE`` to
-        ``steps.<id>.outputs.final-message`` and the JS reads that env var; the
+        """The review job's output ``final_message`` is ``steps.<id>.outputs.final-message``, the
+        post job maps it to ``CODEX_FINAL_MESSAGE``, and the JS reads that env var; the
         ``<id>`` must be the actual ``id:`` of the Codex step, or the reference
         resolves to empty and every review posts a blank comment (silently)."""
         codex = self._require_block(workflow_text, self.RUN_CODEX_STEP)
         post = self._require_block(workflow_text, self.POST_COMMENT_STEP)
         actual = re.search(r"^\s*id:\s*(\w+)\s*$", codex, re.MULTILINE)
         ref = re.search(
-            r"^\s*CODEX_FINAL_MESSAGE:\s*\$\{\{\s*"
-            r"steps\.(\w+)\.outputs\.final-message\s*\}\}\s*$",
-            post,
+            r"^      final_message:\s*\$\{\{\s*" r"steps\.(\w+)\.outputs\.final-message\s*\}\}\s*$",
+            workflow_text,
             re.MULTILINE,
         )
+        assert re.search(
+            r"^\s*CODEX_FINAL_MESSAGE: \$\{\{ needs\.review\.outputs\.final_message \}\}$",
+            post,
+            re.MULTILINE,
+        ), "the post job must read the review job's final_message output"
         assert actual, "the Run Codex step must declare an `id:` to expose outputs"
         assert ref, (
-            "the post-comment step must map CODEX_FINAL_MESSAGE to "
+            "the review job must output final_message from "
             "steps.<codex-step>.outputs.final-message"
         )
         assert ref.group(1) == actual.group(1), (
@@ -4963,17 +4971,10 @@ class TestSensitiveFileNotice:
         assert "and 15 more" in err
 
 
-class TestWorkflowForkSkip:
-    """The AI review workflow must skip PRs from forks to avoid the
-    untrusted-checkout pattern that CodeQL flagged as alerts #11 and #12.
-    Two-layer skip:
-      1. Workflow-level `if:` gates `pull_request` events on
-         `head.repo.full_name == github.repository`
-      2. The resolve-pr step sets `is_fork` output (via API fetch);
-         all 7 post-resolve steps gate on `is_fork == 'false'`.
-
-    These contract tests pin both layers — without them, a future workflow
-    refactor could drop the gate and re-introduce the CodeQL alerts."""
+class TestWorkflowForkRules:
+    """What makes it acceptable to review a PR from a fork in a job that holds the OpenAI key
+    (CodeQL alerts #11, #12, #14; the workflow's comment above the resolve step). The scripts
+    themselves run in tests/test_fork_review_workflow.py."""
 
     @pytest.fixture
     def workflow_text(self):
@@ -4982,88 +4983,88 @@ class TestWorkflowForkSkip:
         wf = repo_root / ".github" / "workflows" / "ai_pr_review.yml"
         if not wf.exists():
             pytest.skip("workflow not found")
-        return wf.read_text()
+        return wf.read_text(encoding="utf-8")
 
-    def test_workflow_pull_request_if_block_excludes_fork_prs(self, workflow_text):
-        """Layer 1: the workflow `if:` block for `pull_request` events must
-        require head.repo.full_name == github.repository so fork PRs never
-        start a workflow run."""
-        assert (
-            "github.event.pull_request.head.repo.full_name == github.repository" in workflow_text
-        ), (
-            "workflow `if:` for pull_request events must check that the PR "
-            "head is from the same repo (not a fork) — required to clear "
-            "CodeQL alerts #11/#12 (untrusted checkout)."
+    @staticmethod
+    def _jobs(workflow_text):
+        """``{job name: text without comment lines}``."""
+        text = re.sub(r"^ *#.*\n", "", workflow_text, flags=re.MULTILINE)
+        parts = re.split(r"^  (\w+):\n", text.split("\njobs:\n", 1)[1], flags=re.MULTILINE)
+        return dict(zip(parts[1::2], parts[2::2]))
+
+    @staticmethod
+    def _steps(job):
+        return re.split(r"^      - ", job.split("    steps:\n", 1)[1], flags=re.MULTILINE)[1:]
+
+    @staticmethod
+    def _permissions(job):
+        block = re.search(r"^    permissions:\n((?:      .*\n)+)", job, re.MULTILINE).group(1)
+        return dict(
+            line.split(": ")
+            for line in block.replace(" ", "").replace(":", ": ").split("\n")
+            if line
         )
 
-    def test_workflow_resolve_pr_step_sets_is_fork_output(self, workflow_text):
-        """Layer 2: the resolve-pr github-script step must set the `is_fork`
-        output that subsequent steps gate on. Comment-triggered events
-        (`issue_comment`, `pull_request_review_comment`) can't be gated at
-        the workflow `if:` level (event payload doesn't include head-repo
-        info), so the gate happens at the step level via this output."""
-        assert 'core.setOutput("is_fork"' in workflow_text, (
-            "resolve-pr step must set `is_fork` output so post-resolve steps "
-            "can gate on `steps.pr.outputs.is_fork == 'false'`."
+    def test_a_push_to_a_fork_starts_no_review(self, workflow_text):
+        triggers = workflow_text.split("\non:\n", 1)[1].split("\npermissions:")[0]
+        events = re.findall(r"^  (\w+):", triggers, re.MULTILINE)
+        assert events == ["pull_request", "issue_comment", "pull_request_review_comment"]
+        condition = self._jobs(workflow_text)["review"].split("    steps:\n")[0]
+        assert re.search(
+            r"github\.event_name == 'pull_request' &&\s+"
+            r"github\.event\.pull_request\.head\.repo\.full_name == github\.repository\s+\)",
+            condition,
         )
 
-    def test_workflow_post_resolve_steps_gated_on_is_fork(self, workflow_text):
-        """Every step in the `review` job that runs AFTER the `resolve-pr`
-        step must include `steps.pr.outputs.is_fork == 'false'` in its
-        `if:` clause.
+    def test_the_job_that_reads_the_pr_cannot_write(self, workflow_text):
+        assert "\npermissions: {}\n" in workflow_text
+        jobs = self._jobs(workflow_text)
+        assert list(jobs) == ["review", "post"]
+        assert self._permissions(jobs["review"]) == {
+            "contents": "read",
+            "issues": "read",
+            "pull-requests": "read",
+        }
+        assert self._permissions(jobs["post"]) == {"issues": "write", "pull-requests": "write"}
 
-        Per CodeQL alerts #11/#12, no step that could touch untrusted PR
-        contents (or run while OPENAI_API_KEY is in scope) may execute
-        on a fork PR. The resolve-pr step itself only API-fetches PR
-        metadata via GITHUB_TOKEN — safe to run before the gate is
-        computed. Every step after must be gated.
+    def test_the_job_that_writes_never_sees_the_pr(self, workflow_text):
+        post = self._jobs(workflow_text)["post"]
+        assert "    needs: review\n" in post
+        assert "secrets." not in post and "steps." not in post
+        (step,) = self._steps(post)
+        assert "uses: actions/github-script@" in step
 
-        The earlier (PR #427 R0) version of this test counted the string
-        `is_fork == 'false'` globally with `>= 7`, which had two false-
-        negative modes:
-          (a) a real gate could be removed — string count drops 8→7,
-              still passes
-          (b) a new ungated post-resolve step could be added — gate
-              count stays at 7, total step count grows, passes
+    def test_order_of_the_steps(self, workflow_text):
+        steps = self._steps(self._jobs(workflow_text)["review"])
 
-        This rewrite (R1, addressing the reviewer's P3) anchors on:
-          - `^        if:` at 8-space indent (the step-property indent
-            level for the review job's nested `if:` keys), excluding
-            the JS doc comment inside the resolve-pr step's `script: |`
-            block which would not match this anchor
-          - `^      - (name|uses):` at 6-space indent (step-list-item
-            indent), counting every step in the job
+        def position(text):
+            (found,) = [i for i, step in enumerate(steps) if text in step]
+            return found
 
-        Then asserts `gated_steps == total_steps - 1` (resolve-pr is the
-        only legitimately ungated step). Catches both failure modes
-        above."""
-        import re
+        order = [
+            position("name: Resolve PR number + metadata"),
+            position("state == 'open'"),
+            position("name: Pre-fetch base SHA"),
+            position("name: Refuse files of a fork that steer the review"),
+            position("name: Build review prompt"),
+            position("name: Run Codex"),
+        ]
+        assert order == sorted(order) and order[0] == 0 and order[-1] == len(steps) - 1
+        assert "if: steps.pr.outputs.is_fork == 'true'\n" in steps[order[3]]
+        assert [i for i, step in enumerate(steps) if "secrets." in step] == [order[-1]]
 
-        # `if:` lines at step-property indent (8 spaces) containing the
-        # gate. Allows combined conditions like
-        # `if: steps.pr.outputs.state == 'open' && steps.pr.outputs.is_fork == 'false'`.
-        gate_re = re.compile(r"^        if:.*is_fork == 'false'", re.MULTILINE)
-        gates = gate_re.findall(workflow_text)
+    def test_nothing_runs_after_a_refusal(self, workflow_text):
+        """A refusal is a failed step. By default everything after it is skipped."""
+        jobs = "".join(self._jobs(workflow_text).values())
+        assert not re.search(r"continue-on-error|\b(always|failure|cancelled)\s*\(", jobs)
 
-        # All step starts in the review job (`      - name:` or
-        # `      - uses:` at 6-space indent).
-        step_start_re = re.compile(r"^      - (?:name|uses):", re.MULTILINE)
-        steps = step_start_re.findall(workflow_text)
-
-        # The resolve-pr step is the only ungated step (it sets the
-        # output that all subsequent steps gate on).
-        expected_gates = len(steps) - 1
-        assert len(gates) == expected_gates, (
-            f"Fork-skip gate invariant violated: found {len(gates)} "
-            f"gated step(s) but {len(steps)} total step(s) in the "
-            f"`review` job — expected exactly {expected_gates} gates "
-            f"(every step except resolve-pr must include "
-            f"`is_fork == 'false'` in its `if:`). Either a gate was "
-            f"removed or a new post-resolve step was added without one. "
-            f"Per CodeQL alerts #11/#12, every post-resolve step must "
-            f"be gated to prevent untrusted-checkout execution on fork "
-            f"PRs."
+    def test_the_extra_line_for_forks_is_not_inside_the_prs_text(self, workflow_text):
+        build = workflow_text.split("- name: Build review prompt", 1)[1]
+        line = build.index("This PR comes from an outside contributor.")
+        assert build.rindex('if [ "$IS_FORK" = "true" ]; then', 0, line) > build.index(
+            '> "$PROMPT"'
         )
+        assert line < build.index("<pr-title untrusted")
 
 
 class TestWorkflowDoesNotExecutePRHeadCode:
@@ -5079,8 +5080,8 @@ class TestWorkflowDoesNotExecutePRHeadCode:
       regex with shell-tokenization
     - Python file execution against PR-head paths (any first non-flag
       positional after `python`/`python3`/`python2`)
-    - Allowlisted /tmp python execution paired with EXACT BASE_SHA
-      staging command (`git show "${BASE_SHA}":<src> > <tmp>`),
+    - Allowlisted /tmp python execution paired with EXACT TOOLS_SHA
+      staging command (`git show "${TOOLS_SHA}":<src> > <tmp>`),
       ordering check (staging before exec), and overwrite check (no
       cp/mv/tee/ln/redirect to the path between staging and exec)
     - bash/sh -c (and compound flags -lc/-ec/-exc) recursively
@@ -5142,8 +5143,8 @@ class TestWorkflowDoesNotExecutePRHeadCode:
     )
 
     # Explicit allowlist mapping `/tmp/<file>.py` paths to their
-    # trusted BASE_SHA source paths. Each entry MUST have a
-    # corresponding `git show "${BASE_SHA}":<source> > <tmp-path>`
+    # trusted TOOLS_SHA source paths. Each entry MUST have a
+    # corresponding `git show "${TOOLS_SHA}":<source> > <tmp-path>`
     # staging command in the same workflow run; the staging-existence
     # test below verifies this AS AN EXACT COMMAND, not as independent
     # substrings. Adding to this list requires both adding the
@@ -5153,7 +5154,7 @@ class TestWorkflowDoesNotExecutePRHeadCode:
     # `python3 /tmp/<anything>.py` pass even if a future edit
     # `cp`-staged a PR-head file to /tmp first.
     # R3 fix for PR #436: prior allowlist was a tuple with
-    # independent BASE_SHA + redirect substring checks; both
+    # independent TOOLS_SHA + redirect substring checks; both
     # appeared throughout the workflow, so CI passed even if
     # staging was rewritten to `cp diff_diff/foo.py /tmp/...`.
     # The mapping below pairs each tmp path with its exact base
@@ -5355,7 +5356,7 @@ class TestWorkflowDoesNotExecutePRHeadCode:
           'ln_dest':           target is the link path (destination)
           'redirect_write':    target is the path after `>` or `>>`
           'git_show_redirect': target is (base_source, dest_path) tuple
-                               for `git show "${BASE_SHA}":<src> > <dest>`
+                               for `git show "${TOOLS_SHA}":<src> > <dest>`
 
         Returns [] for empty/comment/unparseable lines.
 
@@ -5566,14 +5567,14 @@ class TestWorkflowDoesNotExecutePRHeadCode:
                 if len(positional) >= 2:
                     seg_actions.append(("ln_dest", positional[-1]))
 
-            # git show staging: `git show "${BASE_SHA}":<src> > <dest>`
+            # git show staging: `git show "${TOOLS_SHA}":<src> > <dest>`
             elif cmd == "git" and len(tokens) >= 3 and tokens[1] == "show":
                 target_arg = tokens[2]
                 base_source = None
-                if target_arg.startswith("${BASE_SHA}:"):
-                    base_source = target_arg[len("${BASE_SHA}:") :]
-                elif target_arg.startswith("$BASE_SHA:"):
-                    base_source = target_arg[len("$BASE_SHA:") :]
+                if target_arg.startswith("${TOOLS_SHA}:"):
+                    base_source = target_arg[len("${TOOLS_SHA}:") :]
+                elif target_arg.startswith("$TOOLS_SHA:"):
+                    base_source = target_arg[len("$TOOLS_SHA:") :]
                 if base_source is not None:
                     for i, t in enumerate(tokens):
                         if t in (">", ">>"):
@@ -5648,7 +5649,7 @@ class TestWorkflowDoesNotExecutePRHeadCode:
         assert not violations, (
             "CodeQL #14 dismissal invalidated by python execution. "
             "Either: (a) use a path in ALLOWED_TMP_PYTHON_EXECUTIONS "
-            "after staging from BASE_SHA; (b) for `-c` payloads, add "
+            "after staging from TOOLS_SHA; (b) for `-c` payloads, add "
             "to ALLOWED_PYTHON_C_PAYLOADS with explicit review of "
             "why the payload is safe (no exec/eval/open of "
             "non-/tmp paths); (c) refactor to a base-staged `/tmp` "
@@ -5659,7 +5660,7 @@ class TestWorkflowDoesNotExecutePRHeadCode:
 
     def test_workflow_allowlisted_tmp_python_executions_have_base_sha_staging(self, workflow_text):
         """Each entry in ALLOWED_TMP_PYTHON_EXECUTIONS must correspond
-        to a `git show "${BASE_SHA}":<source> > <tmp-path>` staging
+        to a `git show "${TOOLS_SHA}":<source> > <tmp-path>` staging
         command IN THE BUILD-PROMPT STEP'S BODY, AND the python
         execution of <tmp-path> must come AFTER the staging line, AND
         no intervening write (cp/mv/tee/ln/redirect) may overwrite
@@ -5729,7 +5730,7 @@ class TestWorkflowDoesNotExecutePRHeadCode:
                 f"ALLOWED_TMP_PYTHON_EXECUTIONS[{tmp_path!r}] = "
                 f"{base_source!r}: expected a staging command in the "
                 f"`{self.BUILD_PROMPT_STEP_NAME}` step:\n  "
-                f'git show "${{BASE_SHA}}":{base_source} > {tmp_path}\n'
+                f'git show "${{TOOLS_SHA}}":{base_source} > {tmp_path}\n'
                 f"No line in the step body classifies as "
                 f"`git_show_redirect` with src={base_source!r} and "
                 f"dest={tmp_path!r}."
@@ -5744,7 +5745,7 @@ class TestWorkflowDoesNotExecutePRHeadCode:
                 prior_stagings = [s for s in staging_indices if s < py_idx]
                 assert prior_stagings, (
                     f"python execution at body line {py_idx} has NO "
-                    f"prior BASE_SHA staging command for {tmp_path!r}. "
+                    f"prior TOOLS_SHA staging command for {tmp_path!r}. "
                     f"Staging must precede execution so the executed "
                     f"file content is BASE-anchored."
                 )
@@ -5753,7 +5754,7 @@ class TestWorkflowDoesNotExecutePRHeadCode:
                 if intervening:
                     snippets = [body_lines[w].strip() for w in intervening]
                     raise AssertionError(
-                        f"{tmp_path!r} is overwritten between BASE_SHA "
+                        f"{tmp_path!r} is overwritten between TOOLS_SHA "
                         f"staging (body line {latest_staging}) and "
                         f"python execution (line {py_idx}) by:\n"
                         + "\n".join(snippets)
@@ -5765,7 +5766,7 @@ class TestWorkflowDoesNotExecutePRHeadCode:
     def test_workflow_backlog_script_runs_before_any_checkout(self, workflow_text):
         """The step has the GitHub token. It stays clear of CodeQL's untrusted-checkout
         rule (alert #16) because it runs before the checkouts, with a script that the
-        API returns for BASE_SHA."""
+        API returns for TOOLS_SHA."""
         first_checkout = workflow_text.index("- uses: actions/checkout@")
         for tmp_path, step_name in self.PRE_CHECKOUT_PYTHON_EXECUTIONS.items():
             block = self._extract_step_block(workflow_text, step_name)
@@ -5773,7 +5774,7 @@ class TestWorkflowDoesNotExecutePRHeadCode:
             start = workflow_text.index(block)
             assert start + len(block) <= first_checkout, f"`{step_name}` must precede checkout"
             fetch = (
-                'gh api "repos/${REPO}/contents/.claude/scripts/backlog.py?ref=${BASE_SHA}" '
+                'gh api "repos/${REPO}/contents/.claude/scripts/backlog.py?ref=${TOOLS_SHA}" '
                 f'-H "Accept: application/vnd.github.raw+json" > {tmp_path}; then'
             )
             run = f"python3 {tmp_path} "
@@ -6152,9 +6153,9 @@ class TestWorkflowDoesNotExecutePRHeadCode:
         ]
 
     def test_classify_git_show_redirect(self):
-        """The BASE_SHA staging command must produce a
+        """The TOOLS_SHA staging command must produce a
         git_show_redirect action with (source, dest) tuple, matched
-        regardless of leading `if`, quotes around the BASE_SHA target,
+        regardless of leading `if`, quotes around the TOOLS_SHA target,
         or trailing `2>/dev/null` style stderr redirects."""
         cls = self._classify_shell_line
 
@@ -6163,24 +6164,26 @@ class TestWorkflowDoesNotExecutePRHeadCode:
 
         # Real workflow form
         assert staging(
-            'if git show "${BASE_SHA}":tools/notebook_md_extract.py > /tmp/notebook_md_extract.py 2>/dev/null; then'
+            'if git show "${TOOLS_SHA}":tools/notebook_md_extract.py > /tmp/notebook_md_extract.py 2>/dev/null; then'
         ) == [("tools/notebook_md_extract.py", "/tmp/notebook_md_extract.py")]
         # Bare form (no `if`)
-        assert staging('git show "${BASE_SHA}":tools/foo.py > /tmp/foo.py') == [
+        assert staging('git show "${TOOLS_SHA}":tools/foo.py > /tmp/foo.py') == [
             ("tools/foo.py", "/tmp/foo.py")
         ]
-        # Without curly braces ($BASE_SHA)
-        assert staging('git show "$BASE_SHA":tools/foo.py > /tmp/foo.py') == [
+        # Without curly braces ($TOOLS_SHA)
+        assert staging('git show "$TOOLS_SHA":tools/foo.py > /tmp/foo.py') == [
             ("tools/foo.py", "/tmp/foo.py")
         ]
         # Echo of literal staging command: NOT classified as git_show
         # (cmd is `echo`, not `git`)
-        assert staging("echo 'git show \"${BASE_SHA}\":tools/foo.py > /tmp/foo.py'") == []
+        # The base commit of a fork's PR may be old: not a source for scripts.
+        assert staging('git show "${BASE_SHA}":tools/foo.py > /tmp/foo.py') == []
+        assert staging("echo 'git show \"${TOOLS_SHA}\":tools/foo.py > /tmp/foo.py'") == []
 
         # Same line should also produce a redirect_write — but the
         # classifier de-duplicates so a git_show_redirect line does
         # NOT also produce a generic redirect_write for the same dest.
-        actions = cls('git show "${BASE_SHA}":tools/foo.py > /tmp/foo.py')
+        actions = cls('git show "${TOOLS_SHA}":tools/foo.py > /tmp/foo.py')
         redirect_writes = [tgt for a, tgt in actions if a == "redirect_write"]
         assert redirect_writes == [], (
             "git_show_redirect should suppress the generic "

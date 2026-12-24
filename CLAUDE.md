@@ -256,7 +256,8 @@ When adding new functionality, the source of truth is:
 - Submit with `/submit-pr`.
 - After a push to an open PR, `.claude/scripts/pr_review_watch.py watch` waits for the CI AI review in
   the background and wakes the session. `/address-ci-review` then handles it and holds the rules: what
-  is fixed without asking, what goes to the user, and the cap of 4 autonomous pushes.
+  is fixed without asking, what goes to the user, and the cap of 4 autonomous pushes. On a PR from a
+  fork, the maintainer's comment `/ai-review <commit>` starts the review, not a push (`/contrib-pr` step 6).
 
 ## Plan Review Before Approval
 

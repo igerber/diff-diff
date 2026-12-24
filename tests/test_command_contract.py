@@ -428,6 +428,13 @@ def test_address_ci_review_pushes_only_through_the_script():
     assert not re.search(r"\bgit push\b", bash)
 
 
+def test_address_ci_review_sends_forks_away_before_it_runs_a_script():
+    text = _read("address-ci-review.md")
+    assert text.index(
+        "it could be the contributor's copy. Go to `/contrib-pr` step 6"
+    ) < text.index("```bash")
+
+
 def test_address_ci_review_never_labels_or_merges():
     text = _read("address-ci-review.md")
     assert not re.search(r"gh pr (merge|edit)|--add-label|--remove-label", text)
@@ -435,13 +442,11 @@ def test_address_ci_review_never_labels_or_merges():
 
 def test_contrib_pr_leaves_the_maintainers_actions_alone():
     """No GitHub merge, edit, comment, review or label, no run approval, and no push of its own:
-    the push command comes from `contrib_pr.py outgoing`, which leases the commit that was read.
-    The one exception goes to this repository: the mirror, whose push has a yes before it."""
+    the push command comes from `contrib_pr.py outgoing`, which leases the commit that was read."""
     text = _read("contrib-pr.md")
     assert not re.search(r"gh (pr|issue) (merge|edit|comment|review|close)|-label\b", text)
     assert not re.search(r"--force|--amend|/approve|gh api -X|gh run", text)
-    mirror = "python3 -I <script> git push origin contrib-<PR>"
-    assert text.count(mirror) == 1 and "git push" not in text.replace(mirror, "")
+    assert "git push" not in text
     assert "outgoing --pr" in _bash_text("contrib-pr.md")
 
 
@@ -531,7 +536,25 @@ def test_contributor_code_runs_only_in_the_sandbox():
         assert text[: found.start()].endswith("<script> "), found.group()
     review = _read("address-ci-review.md")
     assert "<script> git" in review
-    assert "fork_sandbox.py run" in review and "not the mirror's" in review
+    assert "fork_sandbox.py run" in review
+
+
+def test_ci_review_of_a_fork_is_the_maintainers_to_start():
+    text = _read("contrib-pr.md")
+    step = text[text.index("### 6.") : text.index("### 7.")]
+    assert (
+        step.index("`CI REVIEW:`")
+        < step.index("say that it is posted")
+        < step.index("<watch> watch")
+    )
+    assert 'python3 -I <watch> watch --pr "$PR" --sha "$SHA"' in step
+    assert "Without an overall assessment it is" in step
+    # Our own push is marked as read, but not a newer one of the contributor.
+    assert "exactly the commit that the push command named" in step
+    assert "comment that starts CI's AI review" in text[: text.index("## The scripts")]
+    # Steps 1 and 2 there would stop a fork PR: the redirect comes first.
+    review = _read("address-ci-review.md")
+    assert review.index("**A PR from a fork**") < review.index("### 1. ")
 
 
 def test_local_review_compares_with_the_remote_the_pr_goes_to():

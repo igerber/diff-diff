@@ -44,7 +44,9 @@ before you write code.
   also wait for the label `ready-for-ci`, which a maintainer adds after the review. `CI Gate` is red
   until then. None of this needs anything from you.
 - The review covers correctness first: we reproduce the bug and check the fix on our own. AI tools help
-  with the review; a maintainer decides ([what blocks a merge](#ai-review-what-blocks-a-merge)).
+  with the review; a maintainer decides ([what blocks a merge](#ai-review-what-blocks-a-merge)). An
+  automated review may appear as a comment on your pull request. You do not need to act on it: a
+  maintainer will tell you what matters.
 - **Maintainers may push commits to your branch** to finish small things, instead of asking you for
   another round. Run `git pull` before you continue. Your commits stay yours, and it is your pull
   request that gets merged.

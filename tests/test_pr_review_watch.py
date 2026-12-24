@@ -105,10 +105,14 @@ def _comment(
     return {
         "id": cid,
         "user": {"login": login},
+        "author_association": "NONE",
         "updated_at": updated,
         "body": "\n".join([*lines, text]),
         "html_url": f"https://example.test/{cid}",
     }
+
+
+SINCE = "2026-12-19T10:00:00Z"  # of the comment that asks for a fork's review
 
 
 class GitHub:
@@ -156,8 +160,13 @@ class GitHub:
             assert "--paginate" in argv
             data = self.comments
         else:
-            assert f"event=pull_request&head_sha={SHA}&" in argv[-1]
+            fork = self.pr["isCrossRepository"]
+            query = "event=issue_comment" if fork else f"event=pull_request&head_sha={SHA}"
+            assert f"runs?{query}&" in argv[-1]
             data = {"workflow_runs": self.runs}
+            if fork:
+                assert "--slurp" in argv and argv[-1].endswith(f"&created=%3E%3D{SINCE}")
+                data = [{"workflow_runs": self.runs[:1]}, {"workflow_runs": self.runs[1:]}]
         return self.mod.Result(0, json.dumps(data), "")
 
 
@@ -358,9 +367,190 @@ def test_closed_pr(github, capsys, state):
     assert out["eligible"] == f"no (the PR is {state.lower()})"
 
 
-def test_fork_pr(github, capsys):
-    _, out = _watch(github(pr=_pr(isCrossRepository=True)), capsys)
-    assert out["outcome"] == "not_reviewed"
+# A PR from a fork: the maintainer's comment starts the review -----------------------
+
+
+FORK = _pr(isCrossRepository=True)
+
+
+def _fork_run(run_id=1, conclusion=None, sha=SHA, title=None, request=100, attempt=1):
+    return {
+        "id": run_id,
+        "run_attempt": attempt,
+        "conclusion": conclusion,
+        "display_title": title or f"AI review of #7, comment {request}: /ai-review {sha}",
+        "html_url": f"https://example.test/run/{run_id}",
+    }
+
+
+def _fork_comment(run_id=1, attempt=1):
+    lines = [f"codex:rerun:{run_id}", f"head:{SHA}", f"attempt:{attempt}"]
+    body = "\n".join(f"<!-- ai-pr-review:{line} -->" for line in lines) + "\n\nfindings"
+    url = f"https://example.test/{run_id}/{attempt}"
+    return {**_comment(SHA), "body": body, "html_url": url}
+
+
+def _request(cid=100, body=f"/ai-review {SHA}", by="OWNER"):
+    return {
+        "id": cid,
+        "user": {"login": "maintainer"},
+        "author_association": by,
+        "body": body,
+        "created_at": SINCE,
+        "updated_at": SINCE,
+    }
+
+
+def test_fork_review(github, capsys):
+    gh = github(pr=FORK, comments=[_request()])
+    gh.at(120, runs=[_fork_run()])
+    gh.at(300, runs=[_fork_run(1, "success")], comments=[_request(), _fork_comment(1)])
+    _, out = _watch(gh, capsys)
+    assert out["outcome"] == "review" and gh.now == 300
+    assert out["eligible"] == "no (the PR comes from a fork)"
+    assert pathlib.Path(out["review file"]).exists()
+
+
+def test_fork_review_on_a_conflicting_pr(github, capsys):
+    gh = github(
+        pr=_pr(isCrossRepository=True, mergeable="CONFLICTING"),
+        runs=[_fork_run()],
+        comments=[_request()],
+    )
+    gh.at(300, runs=[_fork_run(1, "success")], comments=[_request(), _fork_comment(1)])
+    _, out = _watch(gh, capsys)
+    assert out["outcome"] == "review" and out["mergeable"] == "CONFLICTING"
+
+
+@pytest.mark.parametrize("old", ["success", "failure", "cancelled"])
+def test_fork_second_review_of_a_commit_is_not_the_first(github, capsys, old):
+    """The new run may show up late; until then the first one is not an answer."""
+    first = _fork_run(1, old, request=100)
+    comments = [_request(100), _fork_comment(1), _request(101)]
+    _, out = _watch(github(pr=FORK, runs=[first], comments=comments), capsys, once=True)
+    assert out["outcome"] == "pending"
+    gh = github(pr=FORK, runs=[first], comments=comments)
+    gh.at(300, runs=[_fork_run(2, request=101), first])
+    done = [_fork_run(2, "success", request=101), first]
+    gh.at(480, runs=done, comments=[*comments, _fork_comment(2)])
+    _, out = _watch(gh, capsys)
+    assert out["review url"].endswith("/2/1") and gh.now == 480
+
+
+def test_fork_review_that_was_done_before_the_watch(github, capsys):
+    comments = [_request(), _fork_comment(1)]
+    gh = github(pr=FORK, runs=[_fork_run(1, "success")], comments=comments)
+    _, out = _watch(gh, capsys)
+    assert out["outcome"] == "review" and gh.now == 0
+
+
+@pytest.mark.parametrize(
+    "request_",
+    [_request(by="CONTRIBUTOR"), _request(body=f"/ai-review {OTHER}"), _request(body="/ai-review")],
+)
+def test_fork_comment_that_starts_nothing(github, capsys, request_):
+    gh = github(pr=FORK, comments=[request_])
+    _, out = _watch(gh, capsys)
+    assert (out["outcome"], gh.now) == ("review_failed", 600)
+    assert "is not exactly" in out["reason"]
+
+
+@pytest.mark.parametrize("newer", [f"/ai-review {SHA[:8]}", f"/AI-Review {SHA}"])
+def test_fork_newest_comment_decides(github, capsys, newer):
+    """A newer, mistyped comment cancels the review of the older one."""
+    comments = [_request(100), _fork_comment(1), _request(101, body=newer)]
+    refused = _fork_run(2, "failure", title=f"AI review of #7, comment 101: {newer}")
+    for runs in ([_fork_run(1, "success")], [refused, _fork_run(1, "success")]):
+        _, out = _watch(github(pr=FORK, runs=runs, comments=comments), capsys)
+        assert out["outcome"] == "review_failed" and "is not exactly" in out["reason"]
+
+
+@pytest.mark.parametrize("edited", ["thanks, done", f"/ai-review {SHA}\n\nThanks!"])
+def test_fork_comment_edited_after_it_started_the_review(github, capsys, edited):
+    """The run keeps the text as posted, so neither its own review nor an older one is mixed up."""
+    comments = [_request(100), _fork_comment(1), _request(101, body=edited)]
+    runs = [_fork_run(2, request=101), _fork_run(1, "success")]
+    gh = github(pr=FORK, runs=runs, comments=comments)
+    done = [_fork_run(2, "success", request=101), _fork_run(1, "success")]
+    gh.at(300, runs=done, comments=[*comments, _fork_comment(2)])
+    _, out = _watch(gh, capsys)
+    assert out["review url"].endswith("/2/1") and gh.now == 300
+
+
+def test_fork_retargeted_after_the_review(github, capsys):
+    pr = _pr(isCrossRepository=True, baseRefName="release")
+    comments = [_request(), _fork_comment(1)]
+    _, out = _watch(github(pr=pr, runs=[_fork_run(1, "success")], comments=comments), capsys)
+    assert out["outcome"] == "review_failed" and "targets release" in out["reason"]
+
+
+def test_fork_run_repeated_by_hand_on_github(github, capsys):
+    """Both attempts have the same run ID, and here also the same times."""
+    comments = [_request(), _fork_comment(1, 1)]
+    gh = github(pr=FORK, runs=[_fork_run(attempt=2)], comments=comments)
+    done = [_fork_run(1, "success", attempt=2)]
+    gh.at(300, runs=done, comments=[*comments, _fork_comment(1, 2)])
+    _, out = _watch(gh, capsys)
+    assert out["review url"].endswith("/1/2") and gh.now == 300
+
+
+def test_fork_failure_is_reported_at_once(github, capsys):
+    gh = github(pr=FORK, runs=[_fork_run()], comments=[_request()])
+    gh.at(60, runs=[_fork_run(1, "failure")])
+    _, out = _watch(gh, capsys)
+    assert (out["outcome"], gh.now) == ("review_failed", 60)
+    assert out["reason"] == "see https://example.test/run/1"
+
+
+@pytest.mark.parametrize("conclusion", ["success", "cancelled"])
+def test_fork_run_that_ends_without_a_review(github, capsys, conclusion):
+    gh = github(pr=FORK, runs=[_fork_run()], comments=[_request()])
+    gh.at(60, runs=[_fork_run(1, conclusion)])
+    _, out = _watch(gh, capsys)
+    assert (out["outcome"], gh.now) == ("review_failed", 180)
+
+
+def test_fork_run_replaced_by_a_newer_comment(github, capsys):
+    """The wait for the comment starts anew with the new run."""
+    old = _fork_run(1, "cancelled", request=100)
+    gh = github(pr=FORK, runs=[old], comments=[_request(100)])
+    gh.at(60, comments=[_request(100), _request(101)])
+    done = [_fork_run(2, "success", request=101), old]
+    gh.at(180, runs=done)
+    gh.at(240, comments=[_request(100), _request(101), _fork_comment(2)])
+    _, out = _watch(gh, capsys)
+    assert out["outcome"] == "review" and gh.now == 240
+
+
+def test_fork_newer_comment_late_in_the_watch(github, capsys):
+    """Its run gets the full time to show up, however long the watch has been going."""
+    gh = github(pr=FORK, runs=[_fork_run(1)], comments=[_request(100)])
+    gh.at(660, comments=[_request(100), _request(101)])
+    done = [_fork_run(2, "success", request=101), _fork_run(1, "cancelled")]
+    gh.at(720, runs=done, comments=[_request(100), _request(101), _fork_comment(2)])
+    _, out = _watch(gh, capsys)
+    assert out["outcome"] == "review" and gh.now == 720
+
+
+def test_fork_without_a_run_for_the_commit(github, capsys):
+    others = [
+        _fork_run(5, "failure", sha=OTHER),
+        _fork_run(6, "failure", title="AI review of #7: /ai-review"),
+        # An ordinary comment on a PR that the contributor titled like a review run.
+        _fork_run(7, "skipped"),
+    ]
+    gh = github(pr=FORK, runs=others, comments=[_request()])
+    _, out = _watch(gh, capsys)
+    assert (out["outcome"], gh.now) == ("review_failed", 600)
+    assert f"/ai-review {SHA}" in out["reason"]
+    _, out = _watch(github(pr=FORK, runs=others, comments=[_request()]), capsys, once=True)
+    assert out["outcome"] == "pending"
+
+
+def test_fork_pushed_to_after_the_comment(github, capsys):
+    gh = github(pr=_pr(isCrossRepository=True, headRefOid=OTHER), runs=[_fork_run(1, "failure")])
+    _, out = _watch(gh, capsys)
+    assert out["outcome"] == "superseded"
 
 
 def test_deadline(github, capsys):
@@ -416,9 +606,6 @@ def test_watching_never_changes_the_count(github, capsys, mod, tmp_path):
         ({"state": "MERGED"}, [], "merged"),
         ({"isCrossRepository": True}, [], "fork"),
         ({"labels": [{"name": "docs"}, {"name": "ready-for-ci"}]}, [], "ready-for-ci"),
-        ({"title": "[Mirror] fix x"}, [], "mirror"),
-        ({"title": "mirror(#812): port"}, [], "mirror"),
-        ({"headRefName": "fix/x-mirror"}, [], "mirror"),
         ({"baseRefName": "develop"}, [], "target main"),
         ({}, None, "unreadable"),
         ({}, ["1", "2", "3", "4"], "cap reached"),
@@ -429,7 +616,7 @@ def test_ineligible(mod, over, autonomous, text):
 
 
 def test_eligible(mod):
-    labelled = _pr(labels=[{"name": "docs"}], title="Mirrored plots")
+    labelled = _pr(labels=[{"name": "docs"}])
     assert mod.ineligible_reason(labelled, "main", ["1", "2", "3"]) is None
 
 
@@ -1057,17 +1244,18 @@ def test_the_workflow_writes_the_header_the_watcher_reads(mod):
 
     def template(pattern):
         raw = re.search(pattern, text).group(1)
-        raw = raw.replace("${process.env.HEAD_SHA}", SHA).replace("${rerunLine}", "{rerun}")
+        raw = raw.replace("${process.env.HEAD_SHA}", SHA).replace("${topLine}", "{rerun}")
         return raw.replace("\\n", "\n").replace("\\`", "`")
 
     header = template(r"const header = `(.*)`;")
     rerun = template(r"\? `(\U0001f501.*)`\n")
     hidden = template(r"const headMarker = `(.*)`;")
-    body_template = "`${isRerun ? rerunMarker : marker}\\n${headMarker}\\n\\n${header}${msg}`"
-    assert f"const body = {body_template}" in text
+    attempt = "<!-- ai-pr-review:attempt:1 -->"
+    markers = "${isRerun ? rerunMarker : marker}\\n${headMarker}\\n${attemptMarker}"
+    assert f"const body = `{markers}\\n\\n${{header}}${{msg}}`" in text
     for marker, line in (("auto", ""), ("rerun:1", rerun)):
         visible = header.replace("{rerun}", line)
         assert f"**Head SHA:** `{SHA}`" in visible
-        body = f"<!-- ai-pr-review:codex:{marker} -->\n{hidden}\n\n{visible}Findings"
+        body = f"<!-- ai-pr-review:codex:{marker} -->\n{hidden}\n{attempt}\n\n{visible}Findings"
         comment = dict(_comment(SHA), body=body)
         assert mod.find_review([comment], SHA) is comment
