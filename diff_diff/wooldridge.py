@@ -797,7 +797,10 @@ def _prepare_covariates(
         if demean_covariates:
             # Group by value: equal labels such as 0.0 and -0.0 can print differently.
             values = data[xtvar]
-            means = values.groupby([data[cohort], data[time]], sort=False).transform("mean")
+            # Arrays as keys: a covariate that is itself the cohort or time column
+            # would otherwise count as a key and get no mean.
+            keys = [data[cohort].to_numpy(), data[time].to_numpy()]
+            means = values.groupby(keys, sort=False).transform("mean")
             parts.append((values - means).values.astype(float))
         else:
             parts.append(data[xtvar].values.astype(float))

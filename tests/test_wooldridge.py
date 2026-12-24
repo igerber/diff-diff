@@ -292,6 +292,48 @@ class TestDataPrep:
         )
         np.testing.assert_array_equal(result[:, 0], [-2, 2, -3, 3, -5, 5])
 
+    @pytest.mark.parametrize("key", ["cohort", "time"])
+    def test_xtvar_may_be_a_label_column(self, key):
+        # A label column is constant within its cells, so it centers to zero.
+        df = _make_panel()
+        result = _prepare_covariates(
+            df,
+            exovar=None,
+            xtvar=[key, "x1"],
+            xgvar=None,
+            cohort="cohort",
+            time="time",
+            demean_covariates=True,
+            groups=sorted(g for g in df["cohort"].unique() if g > 0),
+        )
+        means = df["x1"].groupby([df["cohort"], df["time"]]).transform("mean")
+        np.testing.assert_array_equal(result[:, 0], 0.0)
+        np.testing.assert_allclose(result[:, 1], df["x1"] - means, atol=1e-12)
+
+    @pytest.mark.parametrize("method", ["ols", "logit", "poisson"])
+    def test_fit_ignores_the_sign_of_zero_labels(self, method):
+        df = _make_panel().astype({"cohort": float, "time": float})
+        df["time"] -= df["time"].min()
+        df.loc[df["cohort"] > 0, "cohort"] -= 1.0
+        if method == "logit":
+            df["y"] = (df["y"] > df["y"].median()).astype(float)
+        elif method == "poisson":
+            df["y"] = np.exp(df["y"] / 10)
+        signed = df.copy()
+        even = signed["unit"] % 2 == 0
+        for col in ("cohort", "time"):
+            signed.loc[even & (signed[col] == 0), col] = -0.0
+
+        def fit(data):
+            return WooldridgeDiD(method=method).fit(
+                data, "y", "unit", "time", "cohort", xtvar=["x1"]
+            )
+
+        plain, mixed = fit(df), fit(signed)
+        assert np.isfinite(plain.att) and np.isfinite(plain.se)
+        assert mixed.att == pytest.approx(plain.att, rel=1e-10)
+        assert mixed.se == pytest.approx(plain.se, rel=1e-10)
+
     def test_prepare_covariates_xtvar_demeaned(self):
         df = _make_panel()
         X_raw = _prepare_covariates(
