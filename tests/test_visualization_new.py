@@ -521,7 +521,7 @@ class TestPlotDoseResponse:
         assert list(segs[0].x) == [2.0, 2.0, None]
         assert list(segs[0].y)[:2] == pytest.approx([0.5, 1.0])
         # Legend toggles hide the isolated pieces with their line and band.
-        assert marks[0].legendgroup == "effect" and segs[0].legendgroup == "ci"
+        assert marks[0].legendgroup == "effect" and segs[0].legendgroup == "interval"
         groups = {tr.name: tr.legendgroup for tr in fig.data if tr.showlegend is not False}
         assert groups.get("Effect") == "effect"
         assert groups.get("CI") == segs[0].legendgroup
