@@ -2038,7 +2038,9 @@ class SpilloverDiD(BaseEstimator):
                     "where units in (rings[-1], d_bar] are neither in any "
                     "ring nor in the far-away control group."
                 )
-            self._effective_d_bar = float(self.d_bar)
+            # An accepted d_bar can differ from the edge by rounding. Exposure,
+            # leads, rings and the spillover clock must share one cutoff.
+            self._effective_d_bar = float(rings_arr[-1])
 
         # 3. Exactly ONE of treatment / first_treat must be supplied.
         if treatment is None and first_treat is None:

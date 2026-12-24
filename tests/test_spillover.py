@@ -9504,6 +9504,25 @@ class TestSpilloverDiDEventStudyExposedFutureAdopters:
             df, **{"rings": [0.0, 100.0], **kwargs}
         )
 
+    @pytest.mark.parametrize("offset", [-5e-4, 5e-4])
+    def test_accepted_d_bar_near_the_outer_edge_uses_the_edge(self, offset):
+        """Exposure, leads and rings share the outer ring edge as their one cutoff."""
+        df = self._panel(6.0, 2.0)
+        # Put cohort 5 and the never-treated units of the ring between the edge
+        # and d_bar on a line, in the units of the euclidean metric.
+        near = df["lat"].between(0.29, 0.36)
+        df["lon"] = 0.0
+        df["lat"] = np.where(near, 100.0 + offset / 2, df["lat"].round(0) * 1000.0)
+        kwargs = {"conley_metric": "euclidean", "event_study": True}
+        explicit, _ = self._fit(df, d_bar=100.0 + offset, **kwargs)
+        default, _ = self._fit(df, **kwargs)
+        assert explicit.d_bar == 100.0
+        pd.testing.assert_frame_equal(explicit.att_dynamic, default.att_dynamic)
+        pd.testing.assert_frame_equal(explicit.spillover_effects, default.spillover_effects)
+        # Inside the edge the rows are exposed, so lead -3 keeps only the
+        # unexposed cohort-5 units; outside it, all 30 units count.
+        assert default.att_dynamic.loc[-3, "n_obs"] == (15 if offset < 0 else 30)
+
     def test_heterogeneous_spillovers_within_ring(self):
         """Spillover 6 on 15 future adopters and 2 on 15 never-treated units: average 4."""
         from diff_diff import DiagnosticReport

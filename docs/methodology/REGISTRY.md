@@ -8136,6 +8136,8 @@ att = sum_{k >= 0} (share_k / sum_{k >= 0} share_k) * tau_k
 ```
 The standard error comes from **linear-combination inference** on the post-treatment block of the stage-2 vcov: `Var(att) = w' V_subset w` where `w` is the share-weight row vector and `V_subset` is the sub-vcov of post-treatment `tau_k` rows. This properly accounts for cross-event-time covariance and does NOT require a separate fit. CallawaySantAnna's `aggregate_method="simple"` and TwoStageDiD's analogous aggregate-from-event-study path use the same share-weighting convention.
 
+- **Note:** The SE of the event-study scalar `att` is **conditional on the observed horizon shares**: `w' V_subset w` treats `w` as fixed, with and without `survey_design=`. When cohort sizes are themselves sampled and effects differ across horizons, it leaves out the variability of the shares, so its interval can under-cover the population average effect. The static fit gives the same point estimate, and its SE includes the spread of effects across horizons. Use the static fit when the target is a population average effect.
+
 **Note (Wave E.1 — survey-weighted share definition):** when `survey_design=` is supplied, the per-horizon shares `share_k` are **survey-weight totals** rather than raw observation counts:
 ```
 share_k = sum_{i: K_direct_i = k AND treated_i = 1} w_i

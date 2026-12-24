@@ -2097,7 +2097,7 @@ def _compute_stratified_conley_meat_from_psu_scores(
     -----
     Reduction semantics (load-bearing for tests):
 
-    - bandwidth -> 0 (Bartlett: ``K(d/tiny) = 0`` for ``d > 0`` and
+    - bandwidth -> 0 with distinct PSU centroids (Bartlett: ``K(d/tiny) = 0`` for ``d > 0`` and
       ``K(0) = 1`` on the diagonal so K is the identity matrix): the
       within-stratum sandwich ``sum_{j,k} K_jk c_j c_k' = sum_j c_j c_j'
       = centered.T @ centered``, which with the factor above is Binder's formula at
