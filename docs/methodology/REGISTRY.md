@@ -2458,8 +2458,11 @@ where weights ŵ_{g,e} = n_{g,e} / Σ_g n_{g,e} (sample share of cohort g at eve
   0.001747). The floor is a limit: variation below 16 machine epsilons of the raw norm
   counts as rounding, and the covariate is dropped in that draw, without a warning; the
   draw then estimates the effect without it (at a level of 2**40, a covariate that moves
-  by 1/512 without the one cluster that moves it more). Remove a large level from a
-  covariate before fitting.
+  by 1/512 without the one cluster that moves it more). This rule applies to fits that
+  demean iteratively. With `vcov_type` `"classical"`, `"hc2"` or `"hc2_bm"` the full sample
+  and the draws regress on explicit unit and time dummies and the covariate as given, and a
+  large level can still make the rank check drop the covariate (on the panel above, at a
+  level of 2**32). Remove a large level from a covariate before fitting.
 - **Note (precision of the fixed-effect removal):** a fit with covariates repeats the
   iterative within transformation on columns rescaled to size 1, to 1e-12; see the
   rescaled-pass Note under "Absorbed Fixed Effects with Survey Weights".
