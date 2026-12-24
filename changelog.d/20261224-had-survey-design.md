@@ -18,6 +18,8 @@
   would not depend on the data. This is the case when the staggered filter leaves only units of one
   PSU, or only units of singleton strata under `lonely_psu="remove"` or `"certainty"`. The tests warn
   and the multi-period workflow verdict is inconclusive.
+- **HAD accepts categorical unit columns on pandas 2**: units dropped by the staggered filter, or
+  without a positive dose, stayed as empty categories and valid panels were rejected.
 
 ### Added
 - **`lonely_psu="adjust"` with singleton strata on the HAD simultaneous band and Stute pretests**,

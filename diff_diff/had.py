@@ -65,7 +65,7 @@ References
 from __future__ import annotations
 
 import warnings
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, ClassVar, Dict, List, Literal, Optional, Tuple, Union, overload
 
 import numpy as np
@@ -1132,7 +1132,7 @@ def _validate_had_panel(
         )
 
     # Balanced-panel check: every unit appears exactly once per period.
-    counts = data.groupby([unit_col, time_col]).size()
+    counts = data.groupby([unit_col, time_col], observed=True).size()
     if (counts != 1).any():
         n_bad = int((counts != 1).sum())
         raise ValueError(
@@ -1140,7 +1140,7 @@ def _validate_had_panel(
             f"observation. HAD requires a balanced two-period panel "
             f"(each unit observed exactly once at each period)."
         )
-    unit_counts = data.groupby(unit_col)[time_col].nunique()
+    unit_counts = data.groupby(unit_col, observed=True)[time_col].nunique()
     incomplete = unit_counts[unit_counts != 2]
     if len(incomplete) > 0:
         raise ValueError(
@@ -1250,7 +1250,9 @@ def _validate_had_panel(
         # first_treat value across its rows. Uses dropna=False so a unit
         # with [value, NaN] counts as 2 unique values (caught above by
         # the NaN check anyway, but this is belt-and-suspenders).
-        ft_per_unit_nunique = data.groupby(unit_col)[first_treat_col].nunique(dropna=False)
+        ft_per_unit_nunique = data.groupby(unit_col, observed=True)[first_treat_col].nunique(
+            dropna=False
+        )
         if (ft_per_unit_nunique > 1).any():
             n_bad = int((ft_per_unit_nunique > 1).sum())
             raise ValueError(
@@ -1407,7 +1409,9 @@ def _validate_had_panel_event_study(
                 f"before calling fit()."
             )
         # Within-unit constancy check.
-        ft_per_unit_nunique = data.groupby(unit_col)[first_treat_col].nunique(dropna=False)
+        ft_per_unit_nunique = data.groupby(unit_col, observed=True)[first_treat_col].nunique(
+            dropna=False
+        )
         if (ft_per_unit_nunique > 1).any():
             n_bad = int((ft_per_unit_nunique > 1).sum())
             raise ValueError(
@@ -1425,8 +1429,8 @@ def _validate_had_panel_event_study(
         #     D > 0 must equal F_g
         df_for_check = data.sort_values([unit_col, time_col])
         pos_rows = df_for_check.loc[df_for_check[dose_col] > 0]
-        actual_first_pos = pos_rows.groupby(unit_col)[time_col].first()
-        declared_ft = df_for_check.groupby(unit_col)[first_treat_col].first()
+        actual_first_pos = pos_rows.groupby(unit_col, observed=True)[time_col].first()
+        declared_ft = df_for_check.groupby(unit_col, observed=True)[first_treat_col].first()
         n_mismatch = 0
         example_mismatch: Optional[Tuple[Any, Any, Any]] = None
         for u, declared in declared_ft.items():
@@ -1555,7 +1559,7 @@ def _validate_had_panel_event_study(
             f"observation. HAD requires a balanced panel (each unit "
             f"observed exactly once at each period)."
         )
-    unit_counts = data_filtered.groupby(unit_col)[time_col].nunique()
+    unit_counts = data_filtered.groupby(unit_col, observed=True)[time_col].nunique()
     incomplete = unit_counts[unit_counts != len(periods_list)]
     if len(incomplete) > 0:
         raise ValueError(
@@ -1648,7 +1652,9 @@ def _validate_had_panel_event_study(
         df_sorted = data_filtered.sort_values([unit_col, time_col])
         # For each unit, the first period at which dose > 0.
         pos_mask_global = df_sorted[dose_col] > 0
-        first_pos_per_unit = df_sorted.loc[pos_mask_global].groupby(unit_col)[time_col].first()
+        first_pos_per_unit = (
+            df_sorted.loc[pos_mask_global].groupby(unit_col, observed=True)[time_col].first()
+        )
         cohort_labels = list(first_pos_per_unit.unique())
         if len(cohort_labels) > 1:
             # Sort chronologically via the validated time-column order.
@@ -1675,7 +1681,7 @@ def _validate_had_panel_event_study(
     # for genuinely time-varying post-treatment doses.
     if len(t_post_list) > 1:
         post_data = data_filtered.loc[post_mask]
-        dose_spread_per_unit = post_data.groupby(unit_col)[dose_col].agg(
+        dose_spread_per_unit = post_data.groupby(unit_col, observed=True)[dose_col].agg(
             lambda x: float(x.max() - x.min())
         )
         abs_max_dose = float(np.max(np.abs(post_doses))) if post_doses.size else 0.0
@@ -1762,7 +1768,7 @@ def _aggregate_first_difference(
         # Cluster must be unit-constant. `nunique(dropna=False)` counts NaN
         # as a distinct value so rows like [value, NaN] register as 2
         # uniques (also caught by the row-level NaN check above).
-        cluster_per_unit = df.groupby(unit_col)[cluster_col].nunique(dropna=False)
+        cluster_per_unit = df.groupby(unit_col, observed=True)[cluster_col].nunique(dropna=False)
         if (cluster_per_unit > 1).any():
             n_bad = int((cluster_per_unit > 1).sum())
             raise ValueError(
@@ -1771,7 +1777,9 @@ def _aggregate_first_difference(
                 f"(e.g., cluster_col=unit_col, or a coarser grouping "
                 f"where each unit belongs to a single cluster)."
             )
-        cluster_arr = df.groupby(unit_col)[cluster_col].first().sort_index().to_numpy()
+        cluster_arr = (
+            df.groupby(unit_col, observed=True)[cluster_col].first().sort_index().to_numpy()
+        )
 
     return d_arr, dy_arr, cluster_arr, unit_ids
 
@@ -1825,9 +1833,8 @@ def _aggregate_unit_weights(
     if np.sum(w) <= 0:
         raise ValueError("weights sum to zero — no observations have positive weight.")
 
-    df = data.reset_index(drop=True).copy()
-    df["_w_tmp__"] = w
-    w_per_unit = df.groupby(unit_col)["_w_tmp__"].agg(lambda s: (float(s.min()), float(s.max())))
+    by_unit = pd.Series(w).groupby(data[unit_col].reset_index(drop=True), observed=True)
+    w_per_unit = by_unit.agg(lambda s: (float(s.min()), float(s.max())))
     varying = w_per_unit.apply(lambda t: not np.isclose(t[0], t[1], rtol=1e-12, atol=0.0))
     if bool(varying.any()):
         n_bad = int(varying.sum())
@@ -1839,7 +1846,7 @@ def _aggregate_unit_weights(
             f"vary within unit would require an obs-level estimator not "
             f"available on this path."
         )
-    w_unit = df.groupby(unit_col)["_w_tmp__"].first().sort_index().to_numpy(dtype=np.float64)
+    w_unit = by_unit.first().sort_index().to_numpy(dtype=np.float64)
     return w_unit
 
 
@@ -1896,6 +1903,8 @@ def _aggregate_unit_resolved_survey(
             f"have been resolved against the same DataFrame passed to fit()."
         )
 
+    unit_keys = data[unit_col].reset_index(drop=True)
+
     def _collapse(arr: Optional[np.ndarray], name: str) -> Optional[np.ndarray]:
         if arr is None:
             return None
@@ -1903,15 +1912,9 @@ def _aggregate_unit_resolved_survey(
             raise ValueError(
                 f"ResolvedSurveyDesign.{name} length does not match " f"data rows ({n_rows})."
             )
-        df = data.reset_index(drop=True).copy()
-        # Use a stable per-row column so we can take first() per unit and
-        # verify constancy. For numeric designs, use np.isclose; for
-        # object/string (rare), require equality.
-        df["_tmp__"] = arr
-        unit_min = df.groupby(unit_col)["_tmp__"].min()
-        unit_max = df.groupby(unit_col)["_tmp__"].max()
+        by_unit = pd.Series(arr).groupby(unit_keys, observed=True)
         # nunique=1 is the robust check across dtypes.
-        nunique = df.groupby(unit_col)["_tmp__"].nunique(dropna=False)
+        nunique = by_unit.nunique(dropna=False)
         if (nunique > 1).any():
             n_bad = int((nunique > 1).sum())
             raise ValueError(
@@ -1921,9 +1924,7 @@ def _aggregate_unit_resolved_survey(
                 f"panel uses unit-varying design columns, aggregate them "
                 f"to unit-level before calling fit()."
             )
-        # The unit-level min and max coincide by the nunique check; take min.
-        _ = unit_max  # referenced for symmetry of intent; min suffices
-        return unit_min.sort_index().to_numpy(dtype=arr.dtype)
+        return by_unit.first().sort_index().to_numpy(dtype=arr.dtype)
 
     w_unit = _collapse(resolved.weights, "weights")
     assert w_unit is not None  # resolved.weights is non-Optional
@@ -1965,8 +1966,8 @@ def _resolve_unit_survey_domain(
     """Resolve a survey design per unit, keeping units the staggered filter drops.
 
     The last-cohort filter defines a domain of the sampled units, so the
-    design is resolved on ``data`` with the dropped units at zero weight
-    (``SurveyDesign.subpopulation``; REGISTRY *Subpopulation Analysis*).
+    design is resolved on ``data`` with the dropped units at zero weight, as
+    ``SurveyDesign.subpopulation`` does (REGISTRY *Subpopulation Analysis*).
     PSU and stratum counts, ``df_survey`` and the FPC sampling fractions
     then describe the full design.
 
@@ -1981,11 +1982,20 @@ def _resolve_unit_survey_domain(
     if kept_rows.all():
         resolved = survey.resolve(data_filtered)
         return _aggregate_unit_resolved_survey(data_filtered, resolved, unit_col), None
-    domain_design, domain_data = survey.subpopulation(data, kept_rows)
+    if survey.weights is not None and survey.weights not in data.columns:
+        raise ValueError(f"Weight column '{survey.weights}' not found in data")
+    # Unlike subpopulation(), take a weight name that no design, key or data
+    # column uses.
+    name = "_domain_weight"
+    while name in data.columns or name in (survey.strata, survey.psu, survey.fpc):
+        name += "_"
+    base = 1.0 if survey.weights is None else data[survey.weights].to_numpy(dtype=np.float64)
+    domain_data = data.assign(**{name: np.where(kept_rows, base, 0.0)})
+    domain_design = replace(survey, weights=name)
     resolved = domain_design.resolve(domain_data)
     resolved_unit = _aggregate_unit_resolved_survey(domain_data, resolved, unit_col)
     unit_keys = data[unit_col].reset_index(drop=True)
-    in_domain = pd.Series(kept_rows).groupby(unit_keys).first().sort_index()
+    in_domain = pd.Series(kept_rows).groupby(unit_keys, observed=True).first().sort_index()
     return resolved_unit, in_domain.to_numpy(dtype=bool)
 
 
@@ -2111,14 +2121,16 @@ def _aggregate_multi_period_first_differences(
                 f"value(s) at the row level. Silent row dropping is "
                 f"disabled; drop or impute cluster ids before calling fit()."
             )
-        cluster_per_unit = df.groupby(unit_col)[cluster_col].nunique(dropna=False)
+        cluster_per_unit = df.groupby(unit_col, observed=True)[cluster_col].nunique(dropna=False)
         if (cluster_per_unit > 1).any():
             n_bad = int((cluster_per_unit > 1).sum())
             raise ValueError(
                 f"cluster column {cluster_col!r} is not constant within "
                 f"unit for {n_bad} unit(s). Cluster must be unit-level."
             )
-        cluster_arr = df.groupby(unit_col)[cluster_col].first().sort_index().to_numpy()
+        cluster_arr = (
+            df.groupby(unit_col, observed=True)[cluster_col].first().sort_index().to_numpy()
+        )
 
     return d_at_F, dy_dict, cluster_arr, unit_ids, t_anchor
 

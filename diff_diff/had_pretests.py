@@ -2638,7 +2638,7 @@ def _aggregate_for_joint_test(
             f"for every (unit, period)."
         )
 
-    counts = subset.groupby(unit_col).size()
+    counts = subset.groupby(unit_col, observed=True).size()
     n_needed = len(needed_periods)
     if (counts != n_needed).any():
         n_bad = int((counts != n_needed).sum())
@@ -2666,7 +2666,7 @@ def _aggregate_for_joint_test(
     # the CvM sort to arbitrary ties. Paper HAD convention: dose is
     # fixed per unit once treated; pre-period zero-dose is enforced by
     # the upstream validator.
-    d_per_unit = data.groupby(unit_col)[dose_col].max().sort_index()
+    d_per_unit = data.groupby(unit_col, observed=True)[dose_col].max().sort_index()
     # Align dose with the subset's unit ordering (pivot sort_index uses
     # natural unit_col order; groupby/sort_index on the full data gives
     # the same order).

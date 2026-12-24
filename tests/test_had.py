@@ -5828,14 +5828,36 @@ class TestStaggeredFilterDomainEstimation:
         assert np.all(np.isnan(result.se)) and np.all(np.isnan(result.p_value))
         assert np.isnan(result.cband_crit_value)
 
-    def test_categorical_units_align(self):
-        """Unit order follows the categories, not the label sort."""
+    @pytest.mark.parametrize("role", ["psu", "stratum", "fpc", "w", "unit"])
+    @pytest.mark.parametrize("name", ["_subpop_weight", "_domain_weight"])
+    def test_columns_named_like_generated_weights(self, role, name):
+        """Renaming a design or key column changes nothing."""
         df = _staggered_survey_panel()
         expected = self._fit(df)
+        roles = {"weights": "w", "strata": "stratum", "psu": "psu", "fpc": "fpc"}
+        design = SurveyDesign(**{k: name if v == role else v for k, v in roles.items()})
+        cols = [name if c == role else c for c in self.COLS]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            result = HeterogeneousAdoptionDiD(seed=3, n_bootstrap=199).fit(
+                df.rename(columns={role: name}), *cols, first_treat="F", survey_design=design
+            )
+        np.testing.assert_array_equal(result.att, expected.att)
+        np.testing.assert_array_equal(result.se, expected.se)
+        assert result.cband_crit_value == expected.cband_crit_value
+        assert result.survey_metadata.n_psu == expected.survey_metadata.n_psu
+
+    @pytest.mark.parametrize("never_treated", [True, False])
+    def test_categorical_units_align(self, never_treated):
+        """Unit order follows the categories, not the label sort. The filter
+        leaves unused categories, which pandas 2 keeps by default."""
+        df = _staggered_survey_panel(mass_point=not never_treated)
+        kwargs = {} if never_treated else {"design": "mass_point", "vcov_type": "hc1"}
+        expected = self._fit(df, **kwargs)
         labels = df["unit"].map(lambda u: f"u{(u * 37) % 95:02d}")
         order = labels.drop_duplicates().tolist()
         df["unit"] = pd.Categorical(labels, categories=order)
-        result = self._fit(df)
+        result = self._fit(df, **kwargs)
         np.testing.assert_allclose(result.att, expected.att, rtol=1e-10)
         np.testing.assert_allclose(result.se, expected.se, rtol=1e-10)
 

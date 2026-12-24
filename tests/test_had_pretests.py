@@ -6180,6 +6180,53 @@ class TestStaggeredFilterDomainPretests:
             assert p_value == getattr(without, name).p_value
         assert with_fpc.verdict == without.verdict
 
+    @pytest.mark.parametrize("role", ["psu", "stratum", "fpc", "w", "unit"])
+    @pytest.mark.parametrize("name", ["_subpop_weight", "_domain_weight"])
+    def test_columns_named_like_generated_weights(self, role, name):
+        """Renaming a design or key column changes nothing."""
+        df = self._panel()
+        roles = {"weights": "w", "strata": "stratum", "psu": "psu", "fpc": "fpc"}
+
+        def run(data, new):
+            design = SurveyDesign(**{k: new.get(v, v) for k, v in roles.items()})
+            cols = [new.get(c, c) for c in self.COLS]
+            kw = dict(first_treat="F", survey_design=design, n_bootstrap=199, seed=0)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", UserWarning)
+                report = did_had_pretest_workflow(data, *cols, **kw)
+                return (
+                    joint_pretrends_test(
+                        data, *cols, pre_periods=[1, 2], base_period=3, **kw
+                    ).p_value,
+                    joint_homogeneity_test(
+                        data, *cols, post_periods=[4, 5], base_period=3, **kw
+                    ).p_value,
+                    report.pretrends_joint.p_value,
+                    report.homogeneity_joint.p_value,
+                )
+
+        expected = run(df, {})
+        assert np.all(np.isfinite(expected))
+        assert run(df.rename(columns={role: name}), {role: name}) == expected
+
+    @pytest.mark.parametrize("never_treated", [True, False])
+    @pytest.mark.parametrize("survey", [True, False])
+    def test_categorical_units(self, never_treated, survey):
+        """The filter leaves unused categories, which pandas 2 keeps by default."""
+        df = self._panel()
+        if not never_treated:
+            df = df[df["F"] > 0]
+        labels = df["unit"].map("u{:02d}".format)
+        as_category = df.assign(unit=pd.Categorical(labels))
+        kw = dict(first_treat="F", n_bootstrap=199, seed=0)
+        kw["survey_design"] = self.DESIGN if survey else None
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            a, b = (did_had_pretest_workflow(x, *self.COLS, **kw) for x in (df, as_category))
+        assert a.pretrends_joint.p_value == b.pretrends_joint.p_value
+        assert a.homogeneity_joint.p_value == b.homogeneity_joint.p_value
+        assert a.n_obs == b.n_obs
+
     @pytest.mark.parametrize("case", ["singleton, adjust", "one PSU of a larger stratum"])
     def test_one_tested_psu_is_inconclusive(self, case):
         """Every bootstrap statistic is a multiple of the observed one, so the
