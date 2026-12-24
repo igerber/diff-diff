@@ -346,9 +346,9 @@ def test_pretests_under_the_survey_design(report):
     assert report.homogeneity_joint.horizon_labels == ["5", "6", "7", "8"]
     # Effects differ fourfold between strata and the linearity test does not see it.
     assert not report.homogeneity_joint.reject
-    assert report.pretrends_joint.p_value == pytest.approx(0.564, abs=0.15)
-    assert report.homogeneity_joint.p_value == pytest.approx(0.615, abs=0.15)
-    assert_quotes_in_rendered(NB, [report.verdict, "0.5640", "0.6150"], surface="output")
+    assert report.pretrends_joint.p_value == pytest.approx(0.662, abs=0.15)
+    assert report.homogeneity_joint.p_value == pytest.approx(0.730, abs=0.15)
+    assert_quotes_in_rendered(NB, [report.verdict, "0.6620", "0.7300"], surface="output")
 
 
 def test_two_period_workflow_also_skips_the_lowest_dose_test(two_period):

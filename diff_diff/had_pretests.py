@@ -70,14 +70,20 @@ full algorithm narrative, invariants, and deviation notes.
 from __future__ import annotations
 
 import warnings
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Dict, Literal, Optional
 
 import numpy as np
 import pandas as pd
 from scipy import stats
 
-from diff_diff.bootstrap_utils import generate_survey_multiplier_weights_batch
+from diff_diff.bootstrap_utils import (
+    _psu_strata,
+    _stratified_fpc_fractions,
+    _stratum_groups,
+    _unstratified_fpc_fraction,
+    generate_survey_multiplier_weights_batch,
+)
 from diff_diff.had import (
     _aggregate_first_difference,
     _aggregate_unit_weights,
@@ -1160,6 +1166,25 @@ def _cvm_statistic(
     return float(np.sum(cumsum_tie_safe * cumsum_tie_safe) / (G * G))
 
 
+def _without_fpc(resolved: Any) -> Any:
+    """Copy of a resolved design without its FPC, after checking the FPC.
+
+    The Stute nulls are about the process that generated the outcomes, so
+    the bootstrap must not remove the finite population's own chance
+    departure from them; see REGISTRY "Note (Stute pretests ignore the
+    FPC)". An FPC below the PSU count is still an error.
+    """
+    if resolved.fpc is None:
+        return resolved
+    n_units = len(resolved.weights)
+    psu_ids = np.arange(n_units) if resolved.psu is None else np.unique(resolved.psu)
+    if resolved.strata is None:
+        _unstratified_fpc_fraction(resolved, len(psu_ids))
+    else:
+        _stratified_fpc_fractions(resolved, _stratum_groups(_psu_strata(resolved, psu_ids)))
+    return replace(resolved, fpc=None)
+
+
 def _draw_survey_multipliers(
     resolved: Any,
     in_domain: Optional[np.ndarray] = None,
@@ -1175,9 +1200,10 @@ def _draw_survey_multipliers(
     matrix and, for each unit, the column of its PSU, so a unit's
     multipliers are ``psu_mults[:, psu_col_idx]``. The generator has
     already centered the multipliers within each stratum (one implicit
-    stratum when unstratified), rescaled them by ``sqrt(n_h / (n_h - 1))``
-    and applied the FPC factor, so callers must not center them again; see
-    REGISTRY "Note (Stute stratified survey-bootstrap calibration)".
+    stratum when unstratified) and rescaled them by
+    ``sqrt(n_h / (n_h - 1))``, so callers must not center them again; see
+    REGISTRY "Note (Stute stratified survey-bootstrap calibration)". The
+    design's FPC is not applied (:func:`_without_fpc`).
 
     ``in_domain`` flags the tested units when ``resolved`` also holds units
     outside the tested sample (dropped by the staggered filter). Those keep
@@ -1186,10 +1212,10 @@ def _draw_survey_multipliers(
 
     Returns ``None`` after a ``UserWarning`` when the design cannot
     calibrate the test, and the caller reports a NaN p-value. Either
-    ``df_survey <= 0`` or every multiplier is zero (each stratum is a
-    census, or a singleton under ``lonely_psu="remove"`` /
-    ``"certainty"``). Every bootstrap statistic would then be 0, and the
-    p-value ``1/(B+1)`` for any positive observed statistic.
+    ``df_survey <= 0`` or every tested unit is in a singleton stratum under
+    ``lonely_psu="remove"`` / ``"certainty"``, which zeroes its multipliers.
+    Every bootstrap statistic would then be 0, and the p-value ``1/(B+1)``
+    for any positive observed statistic.
     """
     df_survey = resolved.df_survey
     if df_survey is None or df_survey <= 0:
@@ -1203,7 +1229,7 @@ def _draw_survey_multipliers(
         )
         return None
     psu_mults, psu_ids = generate_survey_multiplier_weights_batch(
-        n_bootstrap, resolved, weight_type="mammen", rng=rng
+        n_bootstrap, _without_fpc(resolved), weight_type="mammen", rng=rng
     )
     if resolved.psu is None:
         psu_col_idx = np.arange(psu_mults.shape[1])  # each unit is its own PSU
@@ -1211,13 +1237,13 @@ def _draw_survey_multipliers(
         psu_col_idx = np.searchsorted(psu_ids, np.asarray(resolved.psu))
     if in_domain is not None:
         psu_col_idx = psu_col_idx[in_domain]
-    if not np.any(psu_mults != 0.0, axis=0)[psu_col_idx].any():
+    is_perturbed = np.any(psu_mults != 0.0, axis=0)[psu_col_idx]
+    if not is_perturbed.any():
         warnings.warn(
             f"{caller}: every survey bootstrap multiplier is zero, so the "
-            "design has no sampling variation to calibrate the test: each "
-            "stratum is a census (fpc equal to its sampled PSU count) or a "
-            "singleton under lonely_psu='remove' / 'certainty'. Returning "
-            "NaN result.",
+            "design has no sampling variation to calibrate the test: every "
+            "tested unit is in a single-PSU stratum under "
+            "lonely_psu='remove' / 'certainty'. Returning NaN result.",
             UserWarning,
             stacklevel=stacklevel,
         )
@@ -1632,9 +1658,11 @@ def stute_test(
         recompute. Replicate-weight designs raise ``NotImplementedError``.
         Designs that cannot calibrate the bootstrap give a NaN p-value
         with a ``UserWarning``: ``df_survey <= 0``, or every multiplier
-        zero (each stratum is a census, i.e. ``fpc`` equals its sampled
-        PSU count, or a singleton under ``lonely_psu="remove"`` /
-        ``"certainty"``).
+        zero (every tested unit in a singleton stratum under
+        ``lonely_psu="remove"`` / ``"certainty"``).
+        ``fpc`` is
+        validated but does not enter the bootstrap: the null is about the
+        process that generated the outcomes, not the finite population.
 
     Returns
     -------
@@ -2770,10 +2798,8 @@ def stute_joint_pretest(
         (preserves both vector-valued empirical-process unit-level
         dependence + PSU clustering). Replicate-weight designs raise
         ``NotImplementedError``; non-pweight weight types are rejected.
-        Designs with ``df_survey <= 0`` or only zero multipliers (census
-        strata, or singletons under ``lonely_psu="remove"`` /
-        ``"certainty"``) return NaN with a ``UserWarning``, as in
-        :func:`stute_test`.
+        ``fpc``, singleton strata and designs that cannot calibrate the
+        bootstrap are handled as in :func:`stute_test`.
 
     Returns
     -------
@@ -3409,9 +3435,8 @@ def joint_pretrends_test(
         PSUs and strata in it at zero weight; replicate-weight designs raise ``NotImplementedError``;
         ``weight_type`` must be ``"pweight"``. Forwarded to
         :func:`stute_joint_pretest` as a per-unit
-        ``ResolvedSurveyDesign``; a design whose multipliers are all zero,
-        such as a census, gives a NaN p-value with a ``UserWarning`` (see
-        :func:`stute_joint_pretest`).
+        ``ResolvedSurveyDesign``; see :func:`stute_test` for the treatment
+        of ``fpc`` and singleton strata.
     trends_lin : bool, default False, keyword-only
         When ``True``, applies paper Eq 17 / Eq 18 linear-trend
         detrending: per-group slope estimated as ``Y[g, base] -
@@ -4354,8 +4379,8 @@ def did_had_pretest_workflow(
         ``NotImplementedError``. Units dropped by the staggered filter stay
         in the design at zero weight (see
         :meth:`HeterogeneousAdoptionDiD.fit`, ``survey_design``). When
-        that design leaves no bootstrap variation (a census, see
-        :func:`stute_test`), their p-values are NaN with a
+        that design leaves the tested units no bootstrap variation (see
+        :func:`stute_test`), the Stute p-values are NaN with a
         ``UserWarning``: a multi-period verdict is then inconclusive, and
         a two-period verdict rests on the Yatchew test, which uses the
         weights but not the strata, PSUs or FPC.

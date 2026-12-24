@@ -1,3 +1,11 @@
+### Behavioral Changes
+- **HAD Stute pretests ignore `fpc`**: `stute_test`, `stute_joint_pretest`, `joint_pretrends_test`,
+  `joint_homogeneity_test` and `did_had_pretest_workflow` no longer shrink the bootstrap by the finite
+  population correction, so their p-values change for designs with `fpc` and equal the p-values
+  without it. The null is about the process that generated the outcomes; with the correction the tests
+  rejected a true null 34% to 51% of the time at the 5% level with half of the PSUs sampled, and
+  automatically under a census. The estimator's own inference still uses `fpc`.
+
 ### Fixed
 - **`HeterogeneousAdoptionDiD` keeps the full survey design on staggered panels**: the event-study
   filter (last cohort plus never-treated) removed earlier-cohort units before the survey design was
@@ -6,11 +14,9 @@
   Point estimates are unchanged; survey SEs, bands and p-values change on staggered panels (3 strata
   of 30 PSUs with 10 earlier-cohort units each, `fpc=60`: first-horizon SE 0.86 before, 0.74 now).
   Every unit in the panel now needs valid design columns.
-- **HAD Stute pretests no longer reject automatically under a census design**: when every bootstrap
-  multiplier is zero (`fpc` equal to the PSU count in each stratum, alone or with singleton strata
-  under `lonely_psu="remove"` or `"certainty"`), `stute_test`, `stute_joint_pretest`, the joint
-  wrappers and `did_had_pretest_workflow` reported `p = 1/(B+1)` without a warning. They now warn and
-  return a NaN p-value.
+- **HAD Stute pretests without bootstrap variation return NaN**: when the staggered filter leaves only
+  units of singleton strata under `lonely_psu="remove"` or `"certainty"`, the tests reported
+  `p = 1/(B+1)` without a warning. They now warn and return a NaN p-value.
 
 ### Added
 - **`lonely_psu="adjust"` with singleton strata on the HAD simultaneous band and Stute pretests**,
@@ -18,5 +24,4 @@
   `"certainty"` they reject a true null too often when singletons are common.
 
 ### Documentation
-- Size study of the HAD Stute pretests under survey designs (Methodology Registry), including the
-  hypothesis they test when the design has an `fpc`.
+- Size study of the HAD Stute pretests under survey designs (Methodology Registry).
