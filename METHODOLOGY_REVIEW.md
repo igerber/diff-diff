@@ -1278,10 +1278,11 @@ CI and extending covariate-adjusted R parity are tracked follow-ups in `DEFERRED
    reparameterization, slope weights with sum(w)=sum_j j*l_j constraint (Eq. 17), bias LP in
    fd-space, folded normal (or folded non-central t for survey df). Nelder-Mead optimizer vs
    R's custom solver may produce numerical differences at tolerance level.
-3. **Note:** `method="combined"` (Delta^SDRM) uses naive FLCI on the intersection of SD and RM
-   bounds. The paper proves FLCI is not consistent for Delta^SDRM (Proposition 4.2). A runtime
-   UserWarning is emitted. Use `method="smoothness"` or `method="relative_magnitude"` separately
-   for paper-supported inference.
+3. **Note:** `method="combined"` intersects the SD and RM bounds, each computed separately at
+   the same M, and widens the intersection by a naive FLCI. It is a library construction, not
+   the paper's Delta^SDRM (which bounds second differences relative to the largest pre-period
+   second difference; tracked in #1055). A runtime UserWarning is emitted. Use
+   `method="smoothness"` or `method="relative_magnitude"` separately.
 4. **Note (deviation from R):** Python warns (doesn't error) when CallawaySantAnna results use
    `base_period != "universal"`. R's HonestDiD requires universal base period.
 

@@ -277,7 +277,7 @@ class HonestDiDResults(Diagnostic):
         method_names = {
             "smoothness": "Smoothness (Delta^SD)",
             "relative_magnitude": "Relative Magnitudes (Delta^RM)",
-            "combined": "Combined (Delta^SDRM)",
+            "combined": "Combined (Delta^SD and Delta^RM bounds intersected)",
         }
         method_display = method_names.get(self.method, self.method)
 
@@ -2958,7 +2958,10 @@ class HonestDiD(BaseEstimator):
         Type of restriction on trend violations:
         - "smoothness": Bounds on second differences of trend violations (Delta^SD)
         - "relative_magnitude": Post first differences <= M * max pre first difference (Delta^RM)
-        - "combined": Both restrictions (Delta^SDRM)
+        - "combined": The intersection of the smoothness and relative-magnitudes
+          bounds, computed separately at the same M. This is not the paper's
+          Delta^SDRM, which bounds second differences relative to the largest
+          pre-period second difference.
     M : float, optional
         Restriction parameter. Interpretation depends on method:
         - smoothness: Max second difference
@@ -3344,11 +3347,12 @@ class HonestDiD(BaseEstimator):
         import warnings
 
         warnings.warn(
-            "HonestDiD method='combined' (Delta^SDRM) uses naive FLCI on the "
-            "intersection of Delta^SD and Delta^RM bounds. The paper proves "
-            "FLCI is NOT consistent for Delta^SDRM (Proposition 4.2). "
-            "Consider using method='smoothness' or method='relative_magnitude' "
-            "separately for paper-supported inference.",
+            "HonestDiD method='combined' intersects the smoothness and "
+            "relative-magnitudes bounds, each computed separately at the same M, "
+            "and widens the intersection by a naive FLCI. This is a library "
+            "construction, not the paper's Delta^SDRM restriction, and its "
+            "interval has no coverage guarantee. Consider method='smoothness' "
+            "or method='relative_magnitude' separately.",
             UserWarning,
             stacklevel=3,
         )
@@ -3577,8 +3581,8 @@ class HonestDiD(BaseEstimator):
         TypeError
             If ``results`` is not a design diagnosis or a placebo event study.
         ValueError
-            If ``method="combined"`` (its interval is not supported by the
-            paper, so no planned number is reported for it), if an argument is
+            If ``method="combined"`` (a library construction the paper does
+            not study, so no planned number is reported for it), if an argument is
             invalid, if the placebo event study does not carry its draws, if
             this analysis could not be computed on any draw, or, with
             declared treated units, if the candidate failed the random-units
@@ -3639,9 +3643,10 @@ class HonestDiD(BaseEstimator):
                 )
         if self.method == "combined":
             raise ValueError(
-                "power_by_M does not plan method='combined': the library's "
-                "interval for it is not supported by the paper (Rambachan & Roth "
-                "2023, Proposition 4.2). Plan method='smoothness' or "
+                "power_by_M does not plan method='combined': it intersects the "
+                "smoothness and relative-magnitudes bounds, a library construction "
+                "that Rambachan & Roth (2023) do not study, so its interval has no "
+                "coverage guarantee. Plan method='smoothness' or "
                 "method='relative_magnitude'."
             )
         if M_grid is None:
