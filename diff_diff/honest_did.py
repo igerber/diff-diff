@@ -2968,6 +2968,7 @@ class HonestDiD(BaseEstimator):
     ----------
     method : {"smoothness", "relative_magnitude", "combined"}
         Type of restriction on trend violations:
+
         - "smoothness": Bounds on second differences of trend violations (Delta^SD)
         - "relative_magnitude": Post first differences <= M * max pre first difference (Delta^RM)
         - "combined": The intersection of the smoothness and relative-magnitudes
