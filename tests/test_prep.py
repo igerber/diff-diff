@@ -2960,6 +2960,428 @@ class TestSurveyDGPResearchGrade:
             assert x1_treated > x1_control, f"panel={panel_mode}: treated x1 not shifted"
 
 
+# Captured from generate_survey_did_data before the treatment_assignment parameter was
+# added. first_treat and stratum are run lengths over the units of period 1; each float
+# column is its sum, then the values at rows n//5, n//2 and n-1.
+_SEQUENTIAL_GOLDEN = {
+    "default": {
+        "kwargs": {"seed": 11},
+        "first_treat": [(0, 60), (3, 70), (5, 70)],
+        "stratum": [(0, 40), (1, 40), (2, 40), (3, 40), (4, 40)],
+        "floats": {
+            "outcome": [
+                4869.882184759825,
+                -2.6290811586930105,
+                0.930863797461158,
+                2.692426565539158,
+            ],
+            "weight": [2400.0, 1.75, 1.0, 2.0],
+            "true_effect": [1400.0, 0.0, 0.0, 2.0],
+            "fpc": [320000.0, 200.0, 200.0, 200.0],
+        },
+    },
+    "tutorial16": {
+        "kwargs": {
+            "n_units": 200,
+            "n_periods": 8,
+            "cohort_periods": [3, 5],
+            "never_treated_frac": 0.3,
+            "treatment_effect": 2.0,
+            "n_strata": 5,
+            "psu_per_stratum": 8,
+            "fpc_per_stratum": 200.0,
+            "weight_variation": "moderate",
+            "psu_re_sd": 2.0,
+            "heterogeneous_te_by_strata": True,
+            "return_true_population_att": True,
+            "seed": 42,
+        },
+        "first_treat": [(0, 60), (3, 70), (5, 70)],
+        "stratum": [(0, 40), (1, 40), (2, 40), (3, 40), (4, 40)],
+        "floats": {
+            "outcome": [
+                5304.840430971255,
+                1.6941539593881183,
+                2.8128281138040405,
+                7.265901556136772,
+            ],
+            "weight": [2400.0, 1.75, 1.0, 2.0],
+            "true_effect": [1668.700576850888, 0.0, 0.0, 3.414213562373095],
+            "fpc": [320000.0, 200.0, 200.0, 200.0],
+        },
+        "truth": {
+            "population_att": 2.4971362086071363,
+            "deff_kish": 1.0555555555555556,
+            "base_stratum_effects": {
+                0: 0.5857864376269051,
+                1: 1.2928932188134525,
+                2: 2.0,
+                3: 2.7071067811865475,
+                4: 3.414213562373095,
+            },
+            "icc_realized": 0.7346644967125244,
+            "conditional_pt_active": False,
+        },
+    },
+    "cross_section": {
+        "kwargs": {"n_units": 60, "panel": False, "seed": 12},
+        "first_treat": [(0, 18), (3, 21), (5, 21)],
+        "stratum": [(0, 12), (1, 12), (2, 12), (3, 12), (4, 12)],
+        "floats": {
+            "outcome": [1584.6038627926573, 1.629751316021924, 2.28167776016134, 5.923301391090074],
+            "weight": [720.0, 1.75, 1.0, 2.0],
+            "true_effect": [420.0, 0.0, 0.0, 2.0],
+            "fpc": [96000.0, 200.0, 200.0, 200.0],
+        },
+    },
+    "replicate": {
+        "kwargs": {
+            "n_units": 60,
+            "psu_per_stratum": 3,
+            "include_replicate_weights": True,
+            "seed": 13,
+        },
+        "first_treat": [(0, 18), (3, 21), (5, 21)],
+        "stratum": [(0, 12), (1, 12), (2, 12), (3, 12), (4, 12)],
+        "floats": {
+            "outcome": [1912.441409106442, 1.2435669767633593, 5.115458482973405, 8.91474658697155],
+            "weight": [720.0, 1.75, 1.0, 2.0],
+            "true_effect": [420.0, 0.0, 0.0, 2.0],
+            "fpc": [96000.0, 200.0, 200.0, 200.0],
+            "rep_0": [737.1428571428571, 1.875, 0.0, 2.142857142857143],
+        },
+    },
+    "informative": {
+        "kwargs": {"n_units": 60, "informative_sampling": True, "add_covariates": True, "seed": 14},
+        "first_treat": [(0, 18), (3, 21), (5, 21)],
+        "stratum": [(0, 12), (1, 12), (2, 12), (3, 12), (4, 12)],
+        "floats": {
+            "outcome": [
+                1544.8381578256135,
+                4.991207746752803,
+                4.359447914569871,
+                4.452041505520945,
+            ],
+            "weight": [720.0, 2.6923076923076925, 1.3846153846153846, 1.5384615384615385],
+            "true_effect": [420.0, 0.0, 0.0, 2.0],
+            "fpc": [96000.0, 200.0, 200.0, 200.0],
+            "x1": [
+                30.521034406315973,
+                1.4362290884936928,
+                0.27384253762787847,
+                -0.04292756905533294,
+            ],
+            "x2": [264.0, 1.0, 1.0, 1.0],
+        },
+    },
+    "conditional_pt": {
+        "kwargs": {
+            "n_units": 60,
+            "add_covariates": True,
+            "conditional_pt": 0.5,
+            "return_true_population_att": True,
+            "seed": 15,
+        },
+        "first_treat": [(0, 18), (3, 21), (5, 21)],
+        "stratum": [(0, 12), (1, 12), (2, 12), (3, 12), (4, 12)],
+        "floats": {
+            "outcome": [1976.175529937654, 2.330973289019718, 0.817261260371764, 6.886074178267954],
+            "weight": [720.0, 1.75, 1.0, 2.0],
+            "true_effect": [420.0, 0.0, 0.0, 2.0],
+            "fpc": [96000.0, 200.0, 200.0, 200.0],
+            "x1": [
+                342.54602035646565,
+                0.047507749206894045,
+                0.6780112332129817,
+                1.7187828380497756,
+            ],
+            "x2": [208.0, 0.0, 1.0, 0.0],
+        },
+        "truth": {
+            "population_att": 2.0,
+            "deff_kish": 1.0555555555555556,
+            "base_stratum_effects": {0: 2.0, 1: 2.0, 2: 2.0, 3: 2.0, 4: 2.0},
+            "icc_realized": 0.8636360933209265,
+            "conditional_pt_active": True,
+        },
+    },
+    "icc": {
+        "kwargs": {"n_units": 60, "icc": 0.3, "weight_cv": 0.5, "seed": 16},
+        "first_treat": [(0, 18), (3, 21), (5, 21)],
+        "stratum": [(0, 12), (1, 12), (2, 12), (3, 12), (4, 12)],
+        "floats": {
+            "outcome": [
+                1543.018900716348,
+                1.9432150620294901,
+                4.259593824909704,
+                7.846163268411711,
+            ],
+            "weight": [
+                479.9999999999999,
+                1.1551139959942924,
+                0.6652139957145727,
+                0.5360584296267453,
+            ],
+            "true_effect": [420.0, 0.0, 0.0, 2.0],
+            "fpc": [96000.0, 200.0, 200.0, 200.0],
+        },
+    },
+    "strata_sizes": {
+        "kwargs": {
+            "n_units": 30,
+            "strata_sizes": [3, 5, 6, 7, 9],
+            "cohort_periods": [4, 6, 7],
+            "seed": 17,
+        },
+        "first_treat": [(0, 9), (4, 7), (6, 7), (7, 7)],
+        "stratum": [(0, 3), (1, 5), (2, 6), (3, 7), (4, 9)],
+        "floats": {
+            "outcome": [
+                739.3065455167324,
+                -3.894038944882199,
+                6.638326694612806,
+                11.634510207484222,
+            ],
+            "weight": [388.0, 1.75, 1.0, 2.0],
+            "true_effect": [140.0, 0.0, 0.0, 2.0],
+            "fpc": [48000.0, 200.0, 200.0, 200.0],
+        },
+    },
+}
+
+
+class TestSurveyDGPTreatmentAssignment:
+    """treatment_assignment: "sequential" is unchanged, "psu" randomizes by PSU."""
+
+    TUTORIAL_16 = dict(
+        n_units=200,
+        n_periods=8,
+        cohort_periods=[3, 5],
+        never_treated_frac=0.3,
+        n_strata=5,
+        psu_per_stratum=8,
+        treatment_assignment="psu",
+    )
+
+    @staticmethod
+    def _psu_table(df):
+        """PSU counts, stratum by cohort; also asserts one cohort per PSU."""
+        psus = df[["stratum", "psu", "first_treat"]].drop_duplicates()
+        assert psus["psu"].is_unique
+        return pd.crosstab(psus["stratum"], psus["first_treat"])
+
+    @staticmethod
+    def _assign(psus_per_stratum, cohorts, never_treated_frac, seed):
+        """PSU counts, stratum by group (never-treated first), one unit per PSU."""
+        from diff_diff.prep_dgp import _assign_cohorts_by_psu
+
+        stratum = np.repeat(np.arange(len(psus_per_stratum)), psus_per_stratum)
+        cohort = _assign_cohorts_by_psu(
+            stratum,
+            np.arange(len(stratum)),
+            cohorts,
+            never_treated_frac,
+            np.random.default_rng(seed),
+        )
+        return np.array(
+            [
+                [int(np.sum((stratum == s) & (cohort == g))) for g in [0, *cohorts]]
+                for s in range(len(psus_per_stratum))
+            ]
+        )
+
+    @pytest.mark.parametrize("name", list(_SEQUENTIAL_GOLDEN))
+    def test_sequential_unchanged(self, name):
+        from diff_diff.prep import generate_survey_did_data
+
+        gold = _SEQUENTIAL_GOLDEN[name]
+        kwargs = gold["kwargs"]
+        df = generate_survey_did_data(**kwargs)
+        explicit = generate_survey_did_data(**kwargs, treatment_assignment="sequential")
+        pd.testing.assert_frame_equal(df, explicit)
+
+        expected = ["unit", "period", "outcome", "first_treat", "treated", "true_effect"]
+        expected += ["stratum", "psu", "fpc", "weight"]
+        if kwargs.get("add_covariates"):
+            expected += ["x1", "x2"]
+        if kwargs.get("include_replicate_weights"):
+            expected += [f"rep_{r}" for r in range(df["psu"].nunique())]
+        assert list(df.columns) == expected
+
+        def expand(runs):
+            return [value for value, length in runs for _ in range(length)]
+
+        first = df[df["period"] == 1]
+        assert first["first_treat"].tolist() == expand(gold["first_treat"])
+        assert first["stratum"].tolist() == expand(gold["stratum"])
+        per_stratum = kwargs.get("psu_per_stratum", 8)
+        psu = [s * per_stratum + j % per_stratum for s, n in gold["stratum"] for j in range(n)]
+        assert first["psu"].tolist() == psu
+
+        rows = [len(df) // 5, len(df) // 2, len(df) - 1]
+        for col, values in gold["floats"].items():
+            got = [df[col].sum(), *df[col].iloc[rows]]
+            np.testing.assert_allclose(got, values, rtol=1e-10, atol=1e-12, err_msg=col)
+
+        if "truth" in gold:
+            truth = df.attrs["dgp_truth"]
+            assert truth.keys() == gold["truth"].keys()
+            for key in ("population_att", "deff_kish", "icc_realized"):
+                np.testing.assert_allclose(truth[key], gold["truth"][key], rtol=1e-10)
+            np.testing.assert_allclose(
+                list(truth["base_stratum_effects"].values()),
+                list(gold["truth"]["base_stratum_effects"].values()),
+                rtol=1e-10,
+            )
+            assert truth["conditional_pt_active"] is gold["truth"]["conditional_pt_active"]
+
+    def test_psu_assignment_tutorial_design(self):
+        from diff_diff.prep import generate_survey_did_data
+
+        df = generate_survey_did_data(**self.TUTORIAL_16, seed=42)
+        table = self._psu_table(df)
+        assert table.sum().to_dict() == {0: 12, 3: 14, 5: 14}
+        assert (table > 0).all().all()
+        pd.testing.assert_frame_equal(df, generate_survey_did_data(**self.TUTORIAL_16, seed=42))
+        other = generate_survey_did_data(**self.TUTORIAL_16, seed=43)
+        assert (df["first_treat"] != other["first_treat"]).any()
+
+    @pytest.mark.parametrize(
+        "psus,never,totals",
+        [([8] * 5, 0.3, [12, 14, 14]), ([7] * 10, 0.25, None)],
+    )
+    def test_psu_counts_within_one_of_proportional(self, psus, never, totals):
+        shares = np.array([never, (1 - never) / 2, (1 - never) / 2])
+        floor = np.floor(np.outer(psus, shares) + 1e-9)
+        for seed in range(200):
+            counts = self._assign(psus, [3, 5], never, seed)
+            assert ((counts == floor) | (counts == floor + 1)).all()
+            assert (np.abs(counts.sum(axis=0) - shares * sum(psus)) < 1).all()
+            if totals is not None:
+                assert counts.sum(axis=0).tolist() == totals
+
+    def test_psu_whole_number_share_not_lost_to_float_error(self):
+        # 0.29 * 100 is 28.999999999999996 in floating point
+        for seed in range(200):
+            assert self._assign([100, 1], [3], 0.29, seed)[0, 0] >= 29
+
+    def test_psu_rounding_is_global_not_per_stratum(self):
+        # Rounding 0.3 * 2 in each stratum alone would give no never-treated PSU
+        from diff_diff.prep import generate_survey_did_data
+
+        df = generate_survey_did_data(psu_per_stratum=2, treatment_assignment="psu", seed=1)
+        assert self._psu_table(df)[0].sum() == 3
+
+    def test_psu_mode_with_other_options(self):
+        from diff_diff.prep import generate_survey_did_data
+
+        base = generate_survey_did_data(**self.TUTORIAL_16, seed=7)
+        cohorts = base.loc[base["period"] == 1, "first_treat"].tolist()
+        options = [
+            dict(panel=False),
+            dict(include_replicate_weights=True),
+            dict(heterogeneous_te_by_strata=True),
+            dict(informative_sampling=True, add_covariates=True, conditional_pt=0.5),
+        ]
+        for extra in options:
+            df = generate_survey_did_data(**self.TUTORIAL_16, **extra, seed=7)
+            for _, wave in df.groupby("period"):
+                assert wave["first_treat"].tolist() == cohorts, extra
+            assert np.isfinite(df["outcome"]).all()
+            self._psu_table(df)
+
+    def test_psu_conditional_pt_shift_follows_assigned_cohorts(self):
+        # The x1 mean shift must use the cohorts that were actually assigned
+        from diff_diff.prep import generate_survey_did_data
+
+        kwargs = dict(self.TUTORIAL_16, n_units=4000, add_covariates=True)
+        for informative in (False, True):
+            df = generate_survey_did_data(
+                **kwargs, conditional_pt=0.5, informative_sampling=informative, seed=3
+            )
+            first = df[df["period"] == 1]
+            means = first.groupby(first["first_treat"] > 0)["x1"].mean()
+            assert means[False] == pytest.approx(0.0, abs=0.15)
+            assert means[True] == pytest.approx(1.0, abs=0.15)
+
+    def test_psu_mode_only_counts_populated_psus(self):
+        from diff_diff.prep import generate_survey_did_data
+
+        df = generate_survey_did_data(
+            n_units=43, strata_sizes=[3, 10, 10, 10, 10], treatment_assignment="psu", seed=5
+        )
+        table = self._psu_table(df)
+        assert table.sum(axis=1).tolist() == [3, 8, 8, 8, 8]
+        # 35 populated PSUs: 10.5 / 12.25 / 12.25
+        assert table.sum().tolist() == [11, 12, 12]
+
+    def test_psu_mode_repeated_cohort_gets_larger_share(self):
+        from diff_diff.prep import generate_survey_did_data
+
+        df = generate_survey_did_data(
+            cohort_periods=[3, 3, 5], never_treated_frac=0.25, treatment_assignment="psu", seed=5
+        )
+        assert self._psu_table(df).sum().to_dict() == {0: 10, 3: 20, 5: 10}
+
+    def test_invalid_treatment_assignment(self):
+        from diff_diff.prep import generate_survey_did_data
+
+        with pytest.raises(ValueError, match="treatment_assignment must be one of"):
+            generate_survey_did_data(treatment_assignment="random", seed=1)
+
+    def test_psu_mode_too_few_psus_raises(self):
+        from diff_diff.prep import generate_survey_did_data
+
+        with pytest.raises(ValueError, match="cannot give every group a PSU"):
+            generate_survey_did_data(
+                n_units=20, n_strata=1, psu_per_stratum=1, treatment_assignment="psu", seed=1
+            )
+
+    def test_psu_mode_incompatible_rounding_raises(self):
+        # Three cohorts each need an extra PSU in both strata; the first has two slots left.
+        from diff_diff.prep import generate_survey_did_data
+
+        with pytest.raises(ValueError, match="could not spread the cohorts over the strata"):
+            generate_survey_did_data(
+                n_units=43,
+                cohort_periods=[3, 3, 4, 4, 5, 5, 5, 6, 6],
+                never_treated_frac=0.2,
+                n_strata=2,
+                psu_per_stratum=28,
+                strata_sizes=[15, 28],
+                treatment_assignment="psu",
+                seed=1,
+            )
+
+    def test_psu_mode_all_never_treated(self):
+        from diff_diff.prep import generate_survey_did_data
+
+        df = generate_survey_did_data(never_treated_frac=1.0, treatment_assignment="psu", seed=1)
+        assert (df["first_treat"] == 0).all()
+        assert (df["treated"] == 0).all()
+
+    def test_psu_mode_conditional_pt_uses_realized_groups(self):
+        from diff_diff.prep import generate_survey_did_data
+
+        # int(3 * 0.3) = 0 never-treated units, but one of the 3 PSUs is never-treated
+        kwargs = dict(
+            n_units=3, n_strata=1, psu_per_stratum=3, add_covariates=True, conditional_pt=0.5
+        )
+        with pytest.raises(ValueError, match="conditional_pt requires at least one"):
+            generate_survey_did_data(**kwargs, seed=1)
+        df = generate_survey_did_data(**kwargs, treatment_assignment="psu", seed=1)
+        assert sorted(df.loc[df["period"] == 1, "first_treat"]) == [0, 3, 5]
+
+        with pytest.raises(ValueError, match="conditional_pt requires at least one"):
+            generate_survey_did_data(
+                never_treated_frac=0.0,
+                add_covariates=True,
+                conditional_pt=0.5,
+                treatment_assignment="psu",
+                seed=1,
+            )
+
+
 class TestAggregateSurvey:
     """Tests for aggregate_survey function."""
 

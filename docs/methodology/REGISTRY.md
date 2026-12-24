@@ -1112,6 +1112,7 @@ double-weight).
 - **Note (input contract IC-03, missing outcomes):** a missing outcome (`NaN`, or a missing value in a nullable column) is accepted and treated as unobserved, and every fit with one warns at entry, naming the column, the count and the route. Without a survey design, units with no observed outcome in any period (with `panel=False`, rows whose outcome is missing) leave the estimation sample at entry, so cohorts, controls, cohort masses, the WIF, universal-base reference cells, jackknife deletion units and the counts follow the observed units: the fit equals the same fit with those rows absent, except that the input's time axis is kept (see the Deviation from R below). A unit observed in some periods keeps its rows, and on the default panel route it is left out of each ATT(g,t) cell that needs a missing outcome. With `allow_unbalanced_panel=True`, when the rows with an observed outcome form an unbalanced panel every missing-outcome row is dropped before the repeated-cross-section route (as R does, so a period with no observed outcome leaves the grid there); otherwise the default panel handling applies. `n_obs` counts rows with an observed outcome on every fit. With a survey design, units (rows, with `panel=False`) with no observed outcome stay in the design with zero weight, outside the estimation domain, as with `SurveyDesign.subpopulation()`: dropping them could delete a PSU and change the SE. Cohort masses, weights and the fit-level counts (`n_treated_units`, `n_control_units`) follow the observed units, while their strata and PSUs stay in the variance, so `survey_metadata` includes them in `n_psu`, `df_survey`, `design_effect` and `weight_range` (without a PSU column, each unit or row is its own PSU); `sum_weights` is the observed units'. An invalid design value on such a unit (a missing or negative weight, a replicate-weight error, a weight that varies within the unit) is still refused. When every PSU, period and cohort keeps an observed unit, the fit equals the fit with those rows absent in ATT, analytical SE, cell estimates and `df_survey` (a seeded bootstrap gives the same draws only when the order in which PSUs first appear is unchanged); with a weights-only design, ATT, SE and cells are equal and `df_survey` counts the unobserved units. The time axis and the cohort list stay the input's: a cohort with no observed unit keeps its cells, which are not estimated (without a survey design it leaves the fit). With `panel=False`, per-cell counts and the unweighted `agg_weight` still include the zero-weight rows (aggregation uses the survey masses), and on a zero-weight row, including a user's own `subpopulation()` exclusion, every value of the outcome and of a numeric covariate column (missing values included) is read as 0: such a row carries no weight in any estimate, so a missing value there no longer leaves a cell unestimated or forces the unconditional fallback, an extreme value cannot reach the propensity fit's full-matrix rank check, and the propensity-trimming and near-separation warnings count only positive-weight rows. `attgt_weights()` refuses such a fit (its balanced-panel check reads the missing outcomes), as it does any subpopulation fit with missing outcomes. An infinite outcome is refused with `ValueError` at entry.
 - **Deviation from R:** R `did` drops rows with a missing outcome before it builds the time grid, so a period with no observed outcome leaves the grid and the base periods of the remaining cells can move. Here such a period stays on the grid: the cells whose `t` or base period it is are not estimated (`NaN`, with the non-estimable warning) and no other cell's base period moves. Under `base_period="universal"`, a cohort none of whose own units has an observed outcome at its universal base raises `ValueError` (DMLDiD too, every route, with or without a survey design; under a survey design only outcomes with a positive weight count as observed, and a cohort with no positive-weight row, outside the domain, is not checked): none of the cohort's effects can be measured, and its zero reference cell (the R-parity reference described below) would enter the event study with the cohort's full weight at a base with no data, diluting any other cohort's cell at that event time. The check is per cohort, so it also covers a base period that other cohorts observe. A delete-one jackknife refit does not refuse; it leaves such a cohort out (see the cluster-jackknife deleted-cell rules). The `allow_unbalanced_panel=True` route otherwise keeps R's behavior.
 - **Note:** The universal-base refusal is a library rule that applies whether the cohort's outcomes at its base are missing (IC-03) or its rows there are absent, on every route, including `panel=False` with fully observed data and the `allow_unbalanced_panel=True` route, where R `did` materializes the reference cell and estimates the cohort's other cells against a base with no data. For units, R's default (`allow_unbalanced_panel=FALSE`) balances the panel, dropping every unit with any missing observation; here only units with no observed outcome leave, and a partly observed unit stays and is skipped per cell.
+- **Note:** Repeated cross-sections (`panel=False`, and unbalanced panels routed there by `allow_unbalanced_panel=True`) assume that the joint distribution of treatment groups and covariates `(G, X)` is the same in every period: Sant'Anna & Zhao (2020), Assumption 1(b), "the joint distribution of (D, X) being invariant to T". It rules out changes in the composition of the sampled population and does not restrict outcomes. Both routes warn at fit; the fit does not test the assumption, although group and covariate composition can be compared across periods.
 
 *Variance families (`vcov_type`, IF-based):*
 - `hc1` (default) — per-unit IF variance per Callaway & Sant'Anna (2021) when `cluster=None`; cluster-robust CR1 Liang-Zeger on the IF when `cluster=X` is set (synthesizes `SurveyDesign(psu=X)` internally, threading through the same PSU machinery as explicit survey designs). When `survey_design=SurveyDesign(psu=Y)` is provided, the explicit PSU takes precedence; if `cluster=X` is also set with a different partition, emits a `UserWarning` (PSU wins).
@@ -9234,14 +9235,16 @@ Domain estimation preserving full design structure.
   A former TODO proposed counting only positive-weight PSUs to force SE
   invariance; that was waived (DEFERRED.md § "Decision record — won't-fix / waived") because it would
   break this documented R parity.
-- **Deviation from R:** `subpopulation()` preserves all strata in df
-  computation even when a stratum has no positive-weight observations,
-  while R's `subset()` drops empty strata from `survey::degf()`. For
-  example, subsetting a 3-stratum design to one stratum gives df=n-3
-  in diff-diff vs df=n-1 in R. Both ATT and SE match; only df (and
-  therefore t-based CI width) differs. The diff-diff approach is
-  conservative (more strata → lower df → wider CI) and preserves the
-  full design structure per Lumley (2004) Section 3.4.
+- **Deviation from R:** `subpopulation()` computes df = n_PSU - n_strata over
+  every PSU and stratum of the design, including those with no positive-weight
+  observations, while R's `survey::degf()` after `subset()` counts only PSUs and
+  strata with positive weight. For example, restricting a design with 5 strata
+  of 8 PSUs to two whole strata gives df = 40 - 5 = 35 in diff-diff vs
+  16 - 2 = 14 in R. Both ATT and SE match; only df (and therefore the t-based
+  p-value and CI) differs. When the domain empties whole PSUs or strata the
+  diff-diff df is the same or larger, so its CI is the same or narrower than
+  R's. The choice preserves the full design structure per Lumley (2004)
+  Section 3.4.
 - **Note:** For replicate-weight designs, `subpopulation()` zeros out both
   full-sample and replicate weight columns for excluded observations,
   preserving all replicate metadata.
@@ -9307,6 +9310,17 @@ The 8-step workflow in `diff_diff/guides/llms-practitioner.txt` is adapted from 
   calibration is approximate. The x1 mean shift creates a mixture distribution
   with marginal Var(x1) = 1 + p_treated * (1 - p_treated) > 1, slightly
   inflating non-PSU variance and causing realized ICC to undershoot the target.
+- **Note:** `treatment_assignment` sets how cohorts are assigned. The default
+  `"sequential"` gives contiguous unit blocks to never-treated and to each entry
+  of `cohort_periods`; strata are contiguous blocks too, so cohort and stratum
+  are strongly associated. `"psu"` assigns whole PSUs at random within strata,
+  so `first_treat` is constant within a PSU. Shares are realized at the PSU
+  level by controlled rounding: totals over the populated PSUs are rounded by
+  largest remainder, and each stratum's count per group is the floor of its
+  proportional share or one more. A group with a positive share that would get
+  no PSU raises `ValueError`, and so does a design where the rounded totals and
+  the per-stratum rule cannot both hold. With `conditional_pt != 0`, `"psu"` mode checks for
+  ever-treated and never-treated units after assignment, on the realized counts.
 
 ---
 
