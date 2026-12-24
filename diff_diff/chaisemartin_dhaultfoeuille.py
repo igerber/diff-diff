@@ -539,7 +539,8 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
 
         Requires ``L_max >= 1`` (the path window depends on ``L_max``).
         A path with a period that ``drop_larger_lower`` removes is left
-        out. Compatible with non-binary integer-coded
+        out, and so are groups without an observed comparison group at
+        some horizon of the path, as in R. Compatible with non-binary integer-coded
         treatment (D in Z); path tuples become integer-state tuples
         like ``(0, 2, 2, 2)``. D values must be integer-valued
         (``D == round(D)``); a ``ValueError`` is raised at fit-time on
@@ -611,8 +612,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         (mirroring the global ``linear_trends_effects`` cumulation;
         inner dict keyed by horizon directly, no ``"horizons"`` wrapper).
         SE on the cumulated layer is the sum of the per-horizon
-        component SEs (NaN-consistent; can be too small when the later
-        horizons cover fewer switchers), matching
+        component SEs (NaN-consistent), matching
         the global ``linear_trends_effects`` SE convention. Path
         enumeration runs on the post-first-differenced ``N_mat_fd``:
         switchers with ``F_g==2`` fail the window-eligibility check
@@ -721,8 +721,9 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
           validated at fit-time).
         - Empty list raises ``ValueError``.
         - Duplicate paths are deduplicated with a ``UserWarning``.
-        - A path with zero observed groups in the panel emits a
-          ``UserWarning`` and is omitted from ``path_effects``.
+        - A path with zero observed groups in the panel that have
+          comparison groups at every horizon emits a ``UserWarning``
+          and is omitted from ``path_effects``.
 
         Compatible with non-binary integer treatment (paths can
         contain integer states like ``(0, 2, 2)``).
@@ -3779,6 +3780,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             path_cumulated_event_study = _compute_path_cumulated_event_study(
                 D_mat=D_mat,
                 N_mat=N_mat,
+                baselines=baselines,
                 first_switch_idx=first_switch_idx_arr,
                 switch_direction=switch_direction_arr,
                 L_max=L_max,
@@ -3788,6 +3790,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 path_effects=path_effects,
                 alpha=self.alpha,
                 df_inference=_inference_df(_df_s_bp_cum, resolved_survey),
+                set_ids=set_ids_arr,
             )
 
         # Phase 3: propagate bootstrap results to per-path placebos
@@ -4709,20 +4712,6 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                     UserWarning,
                     stacklevel=2,
                 )
-        _uneven_paths = [
-            path
-            for path, entry in (path_effects or {}).items()
-            if any(h["n_obs"] < entry["n_groups"] for h in entry["horizons"].values())
-        ]
-        if _uneven_paths:
-            warnings.warn(
-                f"Path(s) {_uneven_paths[:5]} include groups without controls at "
-                f"some horizon. Those effects are NaN or cover only part of the "
-                f"path's groups, so horizons are not comparable. by_path also "
-                f"counts these groups when it ranks paths; R does not.",
-                UserWarning,
-                stacklevel=2,
-            )
         if _het_limits["alias"]:
             warnings.warn(
                 f"heterogeneity: the covariate hardly varies within switching "
@@ -6412,14 +6401,20 @@ def _did_m_few_controls(
 
 
 def _has_control(
-    baselines: np.ndarray, first_switch_idx: np.ndarray, N_mat: np.ndarray
+    baselines: np.ndarray,
+    first_switch_idx: np.ndarray,
+    N_mat: np.ndarray,
+    set_ids: Optional[np.ndarray] = None,
 ) -> np.ndarray:
-    """``[g, t]`` is True when a group with ``g``'s first-period treatment is
-    observed at ``t`` and has not switched yet."""
+    """``[g, t]`` is True when a group with ``g``'s first-period treatment (and
+    state set) is observed at ``t`` and has not switched yet."""
     switch = np.asarray(first_switch_idx)[:, None]
     unswitched = ((switch < 0) | (np.arange(N_mat.shape[1]) < switch)) & (N_mat > 0)
-    pool, levels = pd.factorize(baselines)
-    by_pool = np.zeros((len(levels), N_mat.shape[1]), dtype=bool)
+    pool = pd.factorize(baselines)[0]
+    if set_ids is not None:
+        sets, set_levels = pd.factorize(set_ids)
+        pool = pool * len(set_levels) + sets
+    by_pool = np.zeros((pool.max() + 1, N_mat.shape[1]), dtype=bool)
     np.logical_or.at(by_pool, pool, unswitched)
     return by_pool[pool]
 
@@ -7057,6 +7052,8 @@ def _enumerate_treatment_paths(
     D_mat: np.ndarray,
     first_switch_idx: np.ndarray,
     N_mat: np.ndarray,
+    baselines: np.ndarray,
+    set_ids: Optional[np.ndarray],
     L_max: int,
     by_path: Optional[int],
     paths_of_interest: Optional[List[Tuple[int, ...]]] = None,
@@ -7073,8 +7070,10 @@ def _enumerate_treatment_paths(
     For each switcher group ``g``, the path is the treatment tuple
     ``(D_{g, F_g-1}, D_{g, F_g}, ..., D_{g, F_g-1+L_max})`` — length
     ``L_max + 1``, matching R's ``did_multiplegt_dyn`` window convention.
-    Groups whose window falls outside the panel or whose window contains
-    unobserved cells are skipped (they contribute to no path bucket).
+    Groups whose window falls outside the panel, contains unobserved cells or
+    includes a period without an observed comparison group (same first-period
+    treatment and state set, not switched yet) are skipped: they contribute
+    to no path bucket, as in R.
 
     Paths are ranked by group frequency; ties are broken lexicographically
     on the path tuple for deterministic ordering. If ``by_path`` exceeds
@@ -7096,6 +7095,10 @@ def _enumerate_treatment_paths(
         Index of first switch per group; ``-1`` for never-switching groups.
     N_mat : np.ndarray of shape (n_groups, n_periods)
         Cell-count matrix (zero where the cell is unobserved).
+    baselines : np.ndarray of shape (n_groups,)
+        First-period treatment per group.
+    set_ids : np.ndarray of shape (n_groups,) or None
+        State set per group under ``trends_nonparam``.
     L_max : int
         Event-study horizon; window length is ``L_max + 1``.
     by_path : int or None
@@ -7119,6 +7122,7 @@ def _enumerate_treatment_paths(
         Count of switcher groups per selected path.
     """
     n_groups, n_periods = D_mat.shape
+    has_control = _has_control(baselines, first_switch_idx, N_mat, set_ids)
     path_of_group: Dict[int, Tuple[int, ...]] = {}
     for g in range(n_groups):
         f_g = int(first_switch_idx[g])
@@ -7129,7 +7133,7 @@ def _enumerate_treatment_paths(
         if start < 0 or stop > n_periods:
             continue
         window_counts = N_mat[g, start:stop]
-        if np.any(window_counts <= 0):
+        if np.any(window_counts <= 0) or not has_control[g, start:stop].all():
             continue
         window = D_mat[g, start:stop]
         if np.any(np.isnan(window)):
@@ -7163,8 +7167,8 @@ def _enumerate_treatment_paths(
                 removed = drop_larger_lower and min(p) < p[0] < max(p)
                 warnings.warn(
                     f"paths_of_interest path {p!r} has zero observed "
-                    f"groups in the panel; this path will be omitted "
-                    f"from path_effects."
+                    f"groups in the panel with comparison groups at every "
+                    f"horizon; this path will be omitted from path_effects."
                     + (
                         " This path goes both above and below its starting "
                         "treatment, so even if the data contain it, it is "
@@ -7273,6 +7277,8 @@ def _compute_path_effects(
         D_mat=D_mat,
         first_switch_idx=first_switch_idx,
         N_mat=N_mat,
+        baselines=baselines,
+        set_ids=set_ids,
         L_max=L_max,
         by_path=by_path,
         paths_of_interest=paths_of_interest,
@@ -7288,7 +7294,8 @@ def _compute_path_effects(
             warnings.warn(
                 "paths_of_interest was requested but every "
                 "user-specified path was either unobserved in the "
-                "panel or had a window outside the L_max+1 "
+                "panel, without comparison groups at some horizon, "
+                "or had a window outside the L_max+1 "
                 "convention (per-path 'zero observed groups' "
                 "UserWarnings already issued). results.path_effects "
                 "is populated as an empty dict to signal 'requested "
@@ -7300,11 +7307,13 @@ def _compute_path_effects(
             warnings.warn(
                 f"by_path={by_path} was requested but no observed "
                 f"treatment path has a complete window [F_g-1, "
-                f"F_g-1+L_max={L_max}] within the panel. "
+                f"F_g-1+L_max={L_max}] within the panel and comparison "
+                f"groups at every horizon. "
                 f"results.path_effects is populated as an empty dict "
                 f"to signal 'requested but empty'. Extend the panel "
                 f"so switchers have L_max+1 consecutive observed "
-                f"cells starting at F_g-1, or reduce L_max.",
+                f"cells starting at F_g-1 and controls that have not "
+                f"switched, or reduce L_max.",
                 UserWarning,
                 stacklevel=2,
             )
@@ -7467,6 +7476,7 @@ def _compute_path_effects(
 def _compute_path_cumulated_event_study(
     D_mat: np.ndarray,
     N_mat: np.ndarray,
+    baselines: np.ndarray,
     first_switch_idx: np.ndarray,
     switch_direction: np.ndarray,
     L_max: int,
@@ -7476,6 +7486,7 @@ def _compute_path_cumulated_event_study(
     alpha: float,
     df_inference: Optional[int] = None,
     paths_of_interest: Optional[List[Tuple[int, ...]]] = None,
+    set_ids: Optional[np.ndarray] = None,
 ) -> Dict[Tuple[int, ...], Dict[int, Dict[str, Any]]]:
     """
     Per-path cumulated level effects under ``trends_linear=True``.
@@ -7485,8 +7496,8 @@ def _compute_path_cumulated_event_study(
     path, accumulate per-group running sums of ``DID^{fd}_{g, l'}`` over
     ``l' = 1..l``, then average over the path's switchers eligible at
     horizon ``l``. SE is the sum of the per-horizon
-    component SEs (an upper bound only when every component covers this
-    horizon's switchers) from ``path_effects[path]["horizons"][l']["se"]``,
+    component SEs (an upper bound: every horizon of a path covers the
+    same switchers) from ``path_effects[path]["horizons"][l']["se"]``,
     NaN-consistent: if any component SE is non-finite the cumulated SE is
     NaN). Inference (t-stat, p-value, CI) via ``safe_inference``.
 
@@ -7507,6 +7518,8 @@ def _compute_path_cumulated_event_study(
             D_mat=D_mat,
             first_switch_idx=first_switch_idx,
             N_mat=N_mat,
+            baselines=baselines,
+            set_ids=set_ids,
             L_max=L_max,
             by_path=by_path,
             paths_of_interest=paths_of_interest,
@@ -7667,6 +7680,8 @@ def _compute_path_placebos(
             D_mat=D_mat,
             first_switch_idx=first_switch_idx,
             N_mat=N_mat,
+            baselines=baselines,
+            set_ids=set_ids,
             L_max=L_max,
             by_path=by_path,
             paths_of_interest=paths_of_interest,
@@ -7860,6 +7875,8 @@ def _compute_path_heterogeneity_test(
             D_mat=D_mat,
             first_switch_idx=first_switch_idx,
             N_mat=N_mat,
+            baselines=baselines,
+            set_ids=None,  # heterogeneity is not available with trends_nonparam
             L_max=L_max,
             by_path=by_path,
             paths_of_interest=paths_of_interest,
@@ -7947,6 +7964,8 @@ def _collect_path_bootstrap_inputs(
             D_mat=D_mat,
             first_switch_idx=first_switch_idx,
             N_mat=N_mat,
+            baselines=baselines,
+            set_ids=set_ids,
             L_max=L_max,
             by_path=by_path,
             paths_of_interest=paths_of_interest,
@@ -8072,6 +8091,8 @@ def _collect_path_placebo_bootstrap_inputs(
             D_mat=D_mat,
             first_switch_idx=first_switch_idx,
             N_mat=N_mat,
+            baselines=baselines,
+            set_ids=set_ids,
             L_max=L_max,
             by_path=by_path,
             paths_of_interest=paths_of_interest,

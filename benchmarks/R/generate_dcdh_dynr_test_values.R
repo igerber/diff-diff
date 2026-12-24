@@ -1452,6 +1452,46 @@ for (name in names(multi_switch_specs)) {
 }
 
 # ---------------------------------------------------------------------------
+# Paths and comparison groups. In `path_without_controls` the most common path
+# has no comparison group; in `path_partial_controls` the never-treated groups
+# leave the panel, so late switchers have none at horizon 2; in
+# `path_state_set_controls` late switchers have none in their own state set.
+# ---------------------------------------------------------------------------
+fit_panel <- function(panel, ...) did_multiplegt_dyn(
+  df = panel, outcome = "outcome", group = "group", time = "period",
+  treatment = "treatment", ci_level = 95, graph_off = TRUE, ...
+)
+export_panel <- function(panel) lapply(as.list(panel), as.numeric)
+
+cat("  Scenario: path_without_controls\n")
+panel <- multi_switch_panel(c("1110000", "0011111", "0000000"), c(12, 8, 16), 11L)
+scenarios$path_without_controls <- list(
+  data = export_panel(panel),
+  params = list(effects = 2, by_path = 1),
+  results = extract_dcdh_by_path(fit_panel(panel, effects = 2, by_path = 1), 2)
+)
+
+cat("  Scenario: path_partial_controls\n")
+panel <- multi_switch_panel(c("0011111", "0000111", "0000000"), c(8, 8, 8), 12L)
+panel <- panel[panel$group < 16 | panel$period < 5, ]
+scenarios$path_partial_controls <- list(
+  data = export_panel(panel),
+  params = list(effects = 2, by_path = 1),
+  results = extract_dcdh_by_path(fit_panel(panel, effects = 2, by_path = 1), 2)
+)
+
+cat("  Scenario: path_state_set_controls\n")
+panel <- multi_switch_panel(
+  c("0011111", "0001111", "0000100", "0000000"), c(10, 4, 6, 8), 13L)
+panel$state <- as.numeric(panel$group >= 14)
+scenarios$path_state_set_controls <- list(
+  data = export_panel(panel),
+  params = list(effects = 2, by_path = 1, trends_nonparam = "state"),
+  results = extract_dcdh_by_path(
+    fit_panel(panel, effects = 2, by_path = 1, trends_nonparam = "state"), 2)
+)
+
+# ---------------------------------------------------------------------------
 # Write output
 # ---------------------------------------------------------------------------
 dir.create(dirname(output_path), showWarnings = FALSE, recursive = TRUE)

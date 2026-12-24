@@ -11844,6 +11844,13 @@ class TestByPathHeterogeneity:
                     d = 1  # baseline=1 — treated pre-window
                 y = 0.5 * t + effect * d + rng.normal(0, 0.5)
                 rows.append({"group": g, "period": t, "treatment": d, "outcome": y, "het_x": het_x})
+        # Never-switching groups at each baseline: a path needs comparison
+        # groups at every horizon.
+        for g in range(2 * n_per_baseline, 2 * n_per_baseline + 20):
+            d = g % 2
+            for t in range(n_periods):
+                y = 0.5 * t + 5.0 * d + rng.normal(0, 0.5)
+                rows.append({"group": g, "period": t, "treatment": d, "outcome": y, "het_x": 0})
         return pd.DataFrame(rows)
 
     def test_per_path_heterogeneity_no_multi_baseline_warning(self):
@@ -14039,15 +14046,6 @@ class TestKnownLimitWarnings:
         assert results.heterogeneity_effects[1]["n_obs"] == 16
         assert results.event_study_effects[1]["n_obs"] == 8
 
-    def test_path_without_controls(self):
-        data = _ms_panel({"1110000": 12, "0011111": 8, "0000000": 16})
-        results, hits = self._hits(data, "without controls at", est={"by_path": 1}, L_max=2)
-        assert len(hits) == 1 and "(1, 0, 0)" in hits[0]
-        assert np.isnan(results.path_effects[(1, 0, 0)]["horizons"][1]["effect"])
-        data = _ms_panel({"0011111": 8, "0000000": 16})
-        _, hits = self._hits(data, "without controls at", est={"by_path": 1}, L_max=2)
-        assert hits == []
-
     @pytest.mark.parametrize("late, warns", [("0000001", True), ("0001111", False)])
     def test_cumulated_trend_effects(self, late, warns):
         data = _ms_panel({"0001111": 10, late: 10, "0000000": 20})
@@ -14062,3 +14060,60 @@ class TestKnownLimitWarnings:
         results, hits = self._hits(data, "is ignored", L_max=1, trends_linear=value)
         assert len(hits) == warns
         assert bool(results.trends_linear) == (value is True)
+
+
+class TestPathsNeedComparisonGroups:
+    """``by_path`` and ``paths_of_interest`` use only switchers with an observed
+    comparison group at every horizon of the window, as R does."""
+
+    @staticmethod
+    def _all_path_surfaces(results, path):
+        assert list(results.path_effects) == [path]
+        for name in (
+            "path_placebo_event_study",
+            "path_heterogeneity_effects",
+            "path_cumulated_event_study",
+        ):
+            surface = getattr(results, name)
+            assert not surface or list(surface) == [path], name
+
+    @pytest.mark.parametrize("n_bootstrap", [0, 20])
+    @pytest.mark.parametrize(
+        "option", [{}, {"heterogeneity": "z"}, {"trends_linear": True}, {"covariates": ["x"]}]
+    )
+    def test_most_common_path_has_no_controls(self, option, n_bootstrap):
+        data = _ms_panel({"1110000": 12, "0001111": 8, "0000000": 16})
+        data["z"] = data["group"] % 3
+        est = {"by_path": 1, "n_bootstrap": n_bootstrap, "seed": 1}
+        results, _ = _ms_fit(data, L_max=2, est_kwargs=est, **option)
+        self._all_path_surfaces(results, (0, 1, 1))
+        # Only the 0001111 groups have controls, so the path is the whole fit.
+        for horizon in (1, 2):
+            entry = results.path_effects[(0, 1, 1)]["horizons"][horizon]
+            assert entry["n_obs"] == 8
+            assert entry["effect"] == pytest.approx(
+                results.event_study_effects[horizon]["effect"], rel=1e-12
+            )
+
+    def test_groups_without_controls_leave_the_path(self):
+        """The controls leave the panel before the late cohort's horizon 2."""
+        data = _ms_panel({"0011111": 8, "0000111": 9, "0000000": 8})
+        data = data[(data["group"] < 17) | (data["period"] < 5)]
+        results, _ = _ms_fit(data, L_max=2, est_kwargs={"by_path": 1})
+        entry = results.path_effects[(0, 1, 1)]
+        assert entry["n_groups"] == 8
+        y = data.pivot(index="group", columns="period", values="outcome").to_numpy()
+        for horizon in (1, 2):
+            change = y[:, 1 + horizon] - y[:, 1]
+            # 0000111 groups switch in period 4, after both outcome periods.
+            expected = change[:8].mean() - change[8:].mean()
+            assert entry["horizons"][horizon]["n_obs"] == 8
+            assert entry["horizons"][horizon]["effect"] == pytest.approx(expected, rel=1e-12)
+
+    def test_requested_path_without_controls_is_omitted(self):
+        data = _ms_panel({"1110000": 12, "0011111": 8, "0000000": 16})
+        est = {"paths_of_interest": [(1, 0, 0), (0, 1, 1)]}
+        results, messages = _ms_fit(data, L_max=2, est_kwargs=est)
+        assert list(results.path_effects) == [(0, 1, 1)]
+        hits = [m for m in messages if "with comparison groups at every horizon" in m]
+        assert len(hits) == 1 and "(1, 0, 0)" in hits[0]

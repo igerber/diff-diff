@@ -1848,3 +1848,45 @@ class TestDCDHDynRParityHeterogeneityWithPlacebo:
         assert py_h["conf_int"][1] == pytest.approx(
             r_h["ci_hi"], rel=self.INFERENCE_RTOL
         ), f"h={h} ci_hi: py={py_h['conf_int'][1]:.6f} vs r={r_h['ci_hi']:.6f}"
+
+
+def _assert_path_effects_match(results, r_by_path):
+    """Same paths in the same order, switcher counts and point estimates."""
+    paths = [tuple(int(x) for x in entry["path"].split(",")) for entry in r_by_path]
+    assert list(results.path_effects) == paths
+    for path, entry in zip(paths, r_by_path):
+        for horizon, r in entry["horizons"].items():
+            py = results.path_effects[path]["horizons"][int(horizon)]
+            assert py["n_obs"] == r["n_switchers"]
+            assert py["effect"] == pytest.approx(r["effect"], rel=1e-7, abs=1e-8)
+
+
+class TestDCDHDynRParityPathsNeedControls:
+    """R ranks and estimates paths over switchers that have an observed
+    comparison group at every horizon."""
+
+    SE_RTOL = 0.10  # the multi-horizon SE envelope of the by_path scenarios
+
+    @pytest.mark.parametrize(
+        "name", ["path_without_controls", "path_partial_controls", "path_state_set_controls"]
+    )
+    def test_paths(self, golden_values, name):
+        scenario = golden_values[name]
+        params = scenario["params"]
+        est = ChaisemartinDHaultfoeuille(by_path=params["by_path"], twfe_diagnostic=False)
+        with pytest.warns(UserWarning):  # switchers without controls
+            results = est.fit(
+                pd.DataFrame(scenario["data"]),
+                outcome="outcome",
+                unit="group",
+                time="period",
+                treatment="treatment",
+                L_max=params["effects"],
+                trends_nonparam=params.get("trends_nonparam"),
+            )
+        r_by_path = scenario["results"]["by_path"]
+        _assert_path_effects_match(results, r_by_path)
+        (path,) = results.path_effects
+        for horizon, r in r_by_path[0]["horizons"].items():
+            se = results.path_effects[path]["horizons"][int(horizon)]["se"]
+            assert se == pytest.approx(r["se"], rel=self.SE_RTOL)
