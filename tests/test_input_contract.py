@@ -5048,7 +5048,7 @@ SEEDED = {(path, kind): keys for (path, kinds), keys in SEEDED.items() for kind 
 # so a fix must delete its entry, except those in PLATFORM_DEPENDENT. Only failures of at least 10 times the tolerance are
 # listed.
 # Any estimate or statistic, but no count, label or setting of the fit.
-_ANY = r"^(?!to_dict\.(n_|alpha|anticipation|seed)|.*\[(n|n_\w+|group|cohort|time|event_time|relative_period)\]$)"
+_ANY = r"^(?!to_dict\.(n_|alpha|anticipation|seed|pscore_trim)|.*\[(n|n_\w+|group|cohort|time|event_time|relative_period)\]$)"
 _TIES = "TODO.md, SyntheticControl at an exact-fit tie; REGISTRY.md, ties in W"
 _WITHIN = "TODO.md, within transformation on unbalanced panels"
 _ABSORBED_SE = "TODO.md, ImputationDiD and TwoStageDiD understate the analytical SE"
@@ -5074,7 +5074,8 @@ KNOWN_FAILURES = {
     ("DMLDiD-default+cov", "plus-1e7"): ("#1064", _ANY, "Could not estimate any group-time"),
     ("DMLDiD-rcs+cov", "plus-1e7"): (
         "#1064",
-        r"^(?!to_dict\.(n_obs|n_folds)$)",  # loses cells, so the counts by cell move too
+        # It loses cells, so the event study's own rows and counts move too.
+        _ANY + r"|^to_dataframe\(event_study\)\[(n|event_time)\]$",
         None,
     ),
     **{(path, "plus-1e7"): ("#1003, #1064", _ANY, None) for path in _CS_METHODS},
@@ -5246,18 +5247,26 @@ def test_ic08_row_order(path, kind):
 
 @pytest.mark.xfail(strict=True, raises=ResultMoved, reason="#1085")
 @pytest.mark.parametrize("timing", [{}, dict(first_treat="g")], ids=["common", "staggered"])
-def test_ic08_row_order_with_tied_matches(timing):
-    """With a binary covariate, equally close controls differ only in their row order."""
-    x = np.repeat([0, 0, 0, 1, 1], [10, 10, 10, 20, 20])
-    treated = np.repeat([1, 0, 0, 1, 0], [10, 10, 10, 20, 20])
-    change = np.repeat([15.0, 0.0, 12.0, 15.0, 0.0], [10, 10, 10, 20, 20])
-    units = pd.DataFrame(dict(unit=np.arange(70), x=x, g=2 * treated))
+@pytest.mark.parametrize("replace", [True, False], ids=["tied", "without-replacement"])
+def test_ic08_row_order_of_matching(replace, timing):
+    """Matching depends on row order with tied scores, and without replacement in any case."""
+    if replace:  # one binary covariate: controls with the same score and other outcomes
+        size, treated = [10, 10, 10, 20, 20], [1, 0, 0, 1, 0]
+        x, change = np.repeat([0.0, 0.0, 0.0, 1.0, 1.0], size), [15.0, 0.0, 12.0, 15.0, 0.0]
+        order = np.r_[0:10, 20:30, 10:20, 30:70]  # swaps two groups of tied controls
+    else:  # distinct scores: two treated groups compete for the first group of controls
+        size, treated = [10] * 5, [1, 1, 0, 0, 0]
+        x = np.repeat([0.0, 1.0, 0.9, -1.0, 2.5], size) + 1e-3 * np.arange(50)
+        change = [15.0, 15.0, 0.0, 0.0, 12.0]
+        order = np.r_[10:20, 0:10, 20:50]  # swaps the two treated groups
+    n, treated = len(x), np.repeat(treated, size)
+    units = pd.DataFrame(dict(unit=np.arange(n), x=x, g=2 * treated))
     before = units.assign(time=1, y=0.0, d=0)
-    data = pd.concat([before, units.assign(time=2, y=change, d=treated)], ignore_index=True)
+    after = units.assign(time=2, y=np.repeat(change, size), d=treated)
+    data = pd.concat([before, after], ignore_index=True)
     kw = dict(outcome="y", unit="unit", time="time", treatment="d", covariates=["x"], **timing)
-    ctor = dict(estimation_method="psm")
-    order = np.r_[0:10, 20:30, 10:20, 30:70]  # the two groups of tied controls, swapped
-    swapped = data.iloc[np.r_[order, order + 70]]
+    ctor = dict(estimation_method="psm", with_replacement=replace)
+    swapped = data.iloc[np.r_[order, order + n]]
     plain, moved = _fit("LWDiD", ctor, data, kw).att, _fit("LWDiD", ctor, swapped, kw).att
     assert np.isfinite([plain, moved]).all()
     if abs(plain - moved) > 1e-8:
