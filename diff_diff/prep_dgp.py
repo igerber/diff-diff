@@ -6,6 +6,7 @@ and validating DiD estimators, including basic 2x2 DiD, staggered adoption,
 factor model data, triple difference, and event study designs.
 """
 
+from itertools import combinations
 from typing import Dict, List, Optional
 
 import numpy as np
@@ -1675,35 +1676,58 @@ def _assign_cohorts_by_psu(
     n_psu = np.array([len(p) for p in psus_by_stratum])
     n_total = int(n_psu.sum())
 
-    # Largest-remainder totals over the whole design, ties broken in
-    # favor of a group that would otherwise get no PSU, then at random
-    targets = _floor(shares * n_total)
-    remainder = np.round(shares * n_total - targets, 9)
-    served = (targets > 0) | (shares == 0)
+    # Largest-remainder totals over the whole design. Tied remainders are tried in random
+    # order, groups that would otherwise get no PSU first, until the strata can hold them.
+    base = _floor(shares * n_total)
+    remainder = np.round(shares * n_total - base, 9)
+    served = (base > 0) | (shares == 0)
     order = np.lexsort((rng.random(len(labels)), served, -remainder))
-    targets[order[: n_total - int(targets.sum())]] += 1
+    n_extra = n_total - int(base.sum())
+    cutoff = remainder[order[n_extra - 1]] if n_extra else np.inf
+    sure = [k for k in order if remainder[k] > cutoff]
+    tied = [k for k in order if remainder[k] == cutoff]
 
-    empty = (shares > 0) & (targets == 0)
-    if empty.any():
-        share_text = ", ".join(
-            f"{'never-treated' if g == 0 else f'cohort {g}'}: share {s:.3f} -> {n} PSUs"
-            for g, s, n in zip(labels, shares, targets)
-        )
-        raise ValueError(
-            f"treatment_assignment='psu' cannot give every group a PSU: {n_total} "
-            f"populated PSUs in total ({share_text}). Use more PSUs (n_strata, "
-            "psu_per_stratum, n_units) or fewer groups."
-        )
+    floors = _floor(np.outer(n_psu, shares))
+    counts = None
+    first_targets = None
+    tried = set()
+    for picked in combinations(tied, n_extra - len(sure)):
+        # Groups with equal shares are interchangeable, so one choice settles the others
+        signature = tuple(sorted(shares[list(picked)]))
+        if signature in tried:
+            continue
+        tried.add(signature)
+        targets = base.copy()
+        targets[sure + list(picked)] += 1
+        if first_targets is None:
+            first_targets = targets
+        if ((shares > 0) & (targets == 0)).any():
+            continue
+        # At most one PSU above the floor per group and stratum, largest deficits first
+        trial = floors.copy()
+        deficit = targets - trial.sum(axis=0)
+        open_slots = n_psu - trial.sum(axis=1)
+        for s in np.lexsort((rng.random(len(strata)), -open_slots)):
+            ranked = np.lexsort((rng.random(len(labels)), -deficit))
+            picks = [k for k in ranked if deficit[k] > 0][: open_slots[s]]
+            trial[s, picks] += 1
+            deficit[picks] -= 1
+        if (deficit == 0).all() and (trial.sum(axis=1) == n_psu).all():
+            counts = trial
+            break
 
-    counts = _floor(np.outer(n_psu, shares))
-    deficit = targets - counts.sum(axis=0)
-    open_slots = n_psu - counts.sum(axis=1)
-    for s in np.lexsort((rng.random(len(strata)), -open_slots)):
-        ranked = np.lexsort((rng.random(len(labels)), -deficit))
-        picks = [k for k in ranked if deficit[k] > 0][: open_slots[s]]
-        counts[s, picks] += 1
-        deficit[picks] -= 1
-    if (deficit != 0).any() or (counts.sum(axis=1) != n_psu).any():
+    if counts is None:
+        assert first_targets is not None  # combinations() yields at least one choice
+        if ((shares > 0) & (first_targets == 0)).any():
+            share_text = ", ".join(
+                f"{'never-treated' if g == 0 else f'cohort {g}'}: share {s:.3f} -> {n} PSUs"
+                for g, s, n in zip(labels, shares, first_targets)
+            )
+            raise ValueError(
+                f"treatment_assignment='psu' cannot give every group a PSU: {n_total} "
+                f"populated PSUs in total ({share_text}). Use more PSUs (n_strata, "
+                "psu_per_stratum, n_units) or fewer groups."
+            )
         raise ValueError(
             "treatment_assignment='psu' could not spread the cohorts over the strata "
             f"(PSUs per stratum: {n_psu.tolist()}, group shares: {shares.tolist()}). "

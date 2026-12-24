@@ -198,6 +198,49 @@ def test_simultaneous_band_is_wider(event_study_results):
     assert post["n"].tolist() == [51, 46]
 
 
+def test_thin_comparison_support(panel):
+    """The narrative says the four markets that switch off in week 6 are compared with
+    only two that still have the promo on."""
+    wide = panel.pivot(index="market_id", columns="week", values="promo_on")
+    start = wide[0]
+    switch = wide.ne(start, axis=0).idxmax(axis=1)
+    assert ((start == 1) & (switch == 6)).sum() == 4
+    assert ((start == 1) & (switch > 6)).sum() == 2
+
+
+@pytest.mark.slow
+def test_interval_coverage_on_this_schedule(panel):
+    """The narrative says nominal 95% intervals cover about 89% to 90% of the time on
+    400 panels with this switch schedule. If the variance estimator improves and this
+    fails, the tutorial's caution about the intervals has to be rewritten."""
+    data = panel.copy()
+    market = data["market_id"].astype("category").cat.codes.to_numpy()
+    fit = dict(outcome="sessions", unit="market_id", time="week", treatment="promo_on")
+    covered = []
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        for s in range(400):
+            rng = np.random.default_rng(1000 + s)
+            effect = rng.normal(TREATMENT_EFFECT, EFFECT_SD, len(data))
+            data["sessions"] = (
+                110.0
+                + rng.normal(0, 8.0, N_GROUPS)[market]
+                + 0.5 * data["week"]
+                + data["promo_on"] * effect
+                + rng.normal(0, 2.0, len(data))
+            )
+            headline = DCDH(twfe_diagnostic=False, placebo=False).fit(data, **fit)
+            es = DCDH(twfe_diagnostic=False, placebo=True, n_bootstrap=499, seed=s).fit(
+                data, **fit, L_max=2
+            )
+            intervals = [(headline.conf_int, TREATMENT_EFFECT)]
+            intervals += [(es.event_study_effects[k]["conf_int"], TREATMENT_EFFECT) for k in (1, 2)]
+            intervals += [(es.placebo_event_study[k]["conf_int"], 0.0) for k in (-1, -2)]
+            covered.append([low <= truth <= high for (low, high), truth in intervals])
+    coverage = np.mean(covered, axis=0)
+    assert (coverage > 0.87).all() and (coverage < 0.92).all(), coverage
+
+
 def test_assumption7_warning_fires_as_expected(panel):
     """The notebook surfaces and explains the A7 warning. If the library
     stops firing it, the markdown explanation goes stale and we should
@@ -348,6 +391,10 @@ def test_quotes_in_notebook():
             "reaching to about 1.4",
             "1/(999 + 1)",
             "51 and 46 of the 60 switches",
+            "about 89% to 90% of the time",
+            "compared with only two that still had it on",
+            "**No spillovers between markets.**",
+            "The 95% intervals are nominal and somewhat too narrow",
             "12.05 with a 95% interval of [11.33, 12.78]",
         ],
         surface="markdown",

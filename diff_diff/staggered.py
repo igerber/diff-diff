@@ -2626,7 +2626,8 @@ class CallawaySantAnna(
                 "estimator assumes the joint population distribution of "
                 "treatment groups and covariates (G, X) is the same in every "
                 "period, which the fit does not test; standard errors "
-                "cluster the per-observation influence function by unit.",
+                "cluster the per-observation influence function by unit, or by "
+                "the `cluster` column when one is given.",
                 UserWarning,
                 stacklevel=2,
             )

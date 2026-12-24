@@ -3356,6 +3356,29 @@ class TestSurveyDGPTreatmentAssignment:
             tracts = df.drop_duplicates("psu")["first_treat"]
             assert tracts.value_counts().to_dict() == {0: 1, 3: 4, 5: 7}
 
+    def test_psu_mode_rounding_tie_uses_a_feasible_choice(self):
+        # Quotas tie on the last PSUs, and not every way to break the tie fits both strata.
+        from diff_diff.prep import generate_survey_did_data
+
+        for seed in range(50):
+            df = generate_survey_did_data(
+                n_units=20,
+                cohort_periods=[3] * 2 + [4] * 7 + [5] * 7 + [6] * 7,
+                never_treated_frac=0.08,
+                n_strata=2,
+                psu_per_stratum=13,
+                strata_sizes=[7, 13],
+                treatment_assignment="psu",
+                seed=seed,
+            )
+            tracts = df.drop_duplicates("psu")
+            counts = pd.crosstab(tracts["stratum"], tracts["first_treat"]).to_numpy()
+            shares = np.array([0.08, 0.08, 0.28, 0.28, 0.28])
+            for observed, n_psu in [(counts[0], 7), (counts[1], 13), (counts.sum(axis=0), 20)]:
+                extra = observed - np.floor(shares * n_psu)
+                assert observed.sum() == n_psu
+                assert ((extra == 0) | (extra == 1)).all()
+
     def test_psu_mode_incompatible_rounding_raises(self):
         # Three cohorts each need an extra PSU in both strata; the first has two slots left.
         from diff_diff.prep import generate_survey_did_data
