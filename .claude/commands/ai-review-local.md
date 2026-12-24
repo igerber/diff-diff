@@ -37,12 +37,19 @@ Notes:
   (`rg`, `grep`, `git diff`) inside Codex's agentic loop — the "read-only" name
   refers to filesystem writes and network access, not shell exec. This is what
   enables the agentic audits.
+- **A contributor's code**: when the checked-out commit holds commits of a PR from a fork (`contrib_pr.py triage`
+  records them), or commits outside `main` that were not made with your `user.email`, codex runs with a narrower profile instead (`.claude/scripts/codex_limited.py`): it can read
+  only the worktree, the shared git folder and the system's tools, and has no web search, MCP servers, plugins
+  or connectors. Before each such review, reading the login file and the home folder, writing, and the environment are tried
+  with the same limits. If one does not hold, or if the script cannot
+  tell whose code it is, the review does not start. Report that; do not work around it.
 - Long Codex runs (3-15 min) can be cancelled with CTRL-C; the partial output is
   cleaned up automatically.
 - `--context` and `--token-budget` are ignored under the codex backend (Codex
   chooses what to load on its own); the script warns if you pass them.
 - **Surface area (informational, non-blocking)**: under the codex backend,
-  Codex reads any file under the repo root via `--cd`. This is intrinsic to
+  Codex reads any file under the repo root via `--cd`, and its commands can read other files too
+  (except on a contributor's code, see above). This is intrinsic to
   using `codex` as an agentic reviewer — the same surface anyone running
   `codex` directly already accepts via `codex login`. Before invoking codex
   the script does a quick recursive filename scan for obvious secret-bearing
@@ -106,7 +113,7 @@ Step 5 invokes the chosen backend:
   OpenAI iteratively under a read-only sandbox. The script prints a stderr
   notice if obvious sensitive-filename patterns are present in the repo
   (informational; codex still runs). The api backend's secret scan
-  doesn't apply — Codex's read surface is the whole repo, intrinsic to using
+  doesn't apply — Codex's read surface is at least the whole repo, intrinsic to using
   it as an agentic reviewer.
 
 ## Instructions
@@ -242,7 +249,7 @@ GH_REPO="$base_repo" gh pr view --json state,title,body,closingIssuesReferences 
     | .title, "--", .body, "--", (.closingIssuesReferences[] | "Fixes \(.url)")' \
     > "$review_dir/pr-text.txt" 2> "$review_dir/pr-error.txt" \
     || grep -q "no pull requests found" "$review_dir/pr-error.txt" || rm -f "$review_dir/pr-text.txt"
-python3 .claude/scripts/backlog.py snapshot --repo "$base_repo" \
+python3 -I .claude/scripts/backlog.py snapshot --repo "$base_repo" \
     --full .claude/reviews/backlog-issues.md --block "$review_dir/backlog-block.md" \
     --closing-text "$review_dir/closing-text.txt" --closing-text "$review_dir/pr-text.txt"
 ```
@@ -279,7 +286,7 @@ head_sha="$(cat "$review_dir/head.txt")"
 if [ -f .claude/reviews/review-state.json ]; then
     # Use the script's validate_review_state() for comprehensive validation
     # Returns: last_reviewed_commit and is_valid flag
-    validation_result=$(python3 -c "
+    validation_result=$(python3 -I -c "
 import importlib.util, sys
 spec = importlib.util.spec_from_file_location('openai_review', '.claude/scripts/openai_review.py')
 mod = importlib.util.module_from_spec(spec)
@@ -348,7 +355,7 @@ Build and run the command. Include optional arguments only when their conditions
 
 ```bash
 review_dir="$(git rev-parse --git-path ai-review)"
-python3 .claude/scripts/openai_review.py \
+python3 -I .claude/scripts/openai_review.py \
     --review-criteria .github/codex/prompts/pr_review.md \
     --registry docs/methodology/REGISTRY.md \
     --diff "$review_dir/diff.patch" \
@@ -436,7 +443,7 @@ ruled non-blocking (input the contract does not guarantee, a small discrepancy t
 needs a constructed input, or pre-existing) and tracked. Findings under the
 "Pre-existing defects" heading keep their severity but start out in the non-blocking
 group. Each is still verified first; one that is confirmed needs its `TODO.md` row or backlog issue.
-For a finding marked "tracking not checked", look the item up with `python3 .claude/scripts/backlog.py
+For a finding marked "tracking not checked", look the item up with `python3 -I .claude/scripts/backlog.py
 list --repo igerber/diff-diff --find "<words>"`, and check that this change does not close the issue
 (a closing keyword, or a link in the open PR's Development sidebar).
 

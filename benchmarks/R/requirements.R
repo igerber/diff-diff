@@ -4,6 +4,10 @@
 # Run this script to install all required R packages:
 #   Rscript benchmarks/R/requirements.R
 
+# CRAN_REPO can name a dated snapshot (tools/fork-sandbox/Containerfile does).
+cran_repo <- Sys.getenv("CRAN_REPO", "https://cloud.r-project.org/")
+options(repos = c(CRAN = cran_repo))  # for the dependencies that install_github() adds
+
 required_packages <- c(
   # Core DiD packages
   "did",           # Callaway-Sant'Anna (2021) staggered DiD
@@ -28,17 +32,10 @@ required_packages <- c(
   "data.table"     # Fast data manipulation
 )
 
-# synthdid must be installed from GitHub
-github_packages <- list(
-  synthdid = "synth-inference/synthdid",
-  # TWFE weight diagnostics parity goldens (not on CRAN)
-  twfeweights = "bcallaway11/twfeweights"
-)
-
 install_if_missing <- function(pkg) {
   if (!requireNamespace(pkg, quietly = TRUE)) {
     message(sprintf("Installing %s...", pkg))
-    install.packages(pkg, repos = "https://cloud.r-project.org/", quiet = TRUE)
+    install.packages(pkg, repos = cran_repo, quiet = TRUE)
   } else {
     message(sprintf("%s is already installed.", pkg))
   }
@@ -60,12 +57,12 @@ install_pinned_version <- function(pkg, version) {
   }
   message(sprintf("Installing %s == %s (pinned for HAD R-parity)...", pkg, version))
   if (!requireNamespace("remotes", quietly = TRUE)) {
-    install.packages("remotes", repos = "https://cloud.r-project.org/", quiet = TRUE)
+    install.packages("remotes", repos = cran_repo, quiet = TRUE)
   }
   remotes::install_version(
     pkg,
     version = version,
-    repos = "https://cloud.r-project.org/",
+    repos = cran_repo,
     quiet = TRUE,
     upgrade = "never"
   )
@@ -88,18 +85,6 @@ pinned_versions <- list(
   ptetools = "1.0.0"
 )
 
-install_github_if_missing <- function(pkg, repo) {
-  if (!requireNamespace(pkg, quietly = TRUE)) {
-    message(sprintf("Installing %s from GitHub...", pkg))
-    if (!requireNamespace("remotes", quietly = TRUE)) {
-      install.packages("remotes", repos = "https://cloud.r-project.org/", quiet = TRUE)
-    }
-    remotes::install_github(repo, quiet = TRUE)
-  } else {
-    message(sprintf("%s is already installed.", pkg))
-  }
-}
-
 # Commit-pinned GitHub package. `badcontrols` (Caetano, Callaway, Payne &
 # Sant'Anna 2026) has no tags or releases and HEAD also reports 1.0.0, so a
 # version check alone cannot detect drift: install from the pinned commit and
@@ -117,7 +102,7 @@ install_github_pinned <- function(pkg, repo, ref, version) {
   }
   message(sprintf("Installing %s == %s from %s@%s ...", pkg, version, repo, substr(ref, 1, 8)))
   if (!requireNamespace("remotes", quietly = TRUE)) {
-    install.packages("remotes", repos = "https://cloud.r-project.org/", quiet = TRUE)
+    install.packages("remotes", repos = cran_repo, quiet = TRUE)
   }
   remotes::install_github(paste0(repo, "@", ref), upgrade = "never", quiet = TRUE)
 }
@@ -135,14 +120,18 @@ for (pkg in names(pinned_versions)) {
   install_pinned_version(pkg, pinned_versions[[pkg]])
 }
 
-# Install GitHub packages
-message("\nInstalling GitHub packages...")
-for (pkg in names(github_packages)) {
-  install_github_if_missing(pkg, github_packages[[pkg]])
-}
-
 # Commit-pinned GitHub packages (after the CRAN pins so ptetools is at 1.0.0).
 message("\nInstalling commit-pinned GitHub packages...")
+install_github_pinned(
+  "synthdid", "synth-inference/synthdid",
+  ref = "70c1ce3eac58e28c30b67435ca377bb48baa9b8a", version = "0.0.9"
+)
+# TWFE weight diagnostics parity goldens. The last commit of 0.9.0, the version that
+# generate_twfeweights_golden.R requires; 1.0.0 has another API.
+install_github_pinned(
+  "twfeweights", "bcallaway11/twfeweights",
+  ref = "8ea4724856869e7255494b668f32380747f8e19d", version = "0.9.0"
+)
 install_github_pinned(
   "badcontrols", "hugosantanna/badcontrols",
   ref = "651ccc925776125bb9233d76867c862107ea0ba5", version = "1.0.0"
@@ -150,7 +139,7 @@ install_github_pinned(
 
 # Verify installation
 message("\nVerifying installation...")
-all_packages <- c(required_packages, names(github_packages), "badcontrols")
+all_packages <- c(required_packages, "synthdid", "twfeweights", "badcontrols")
 installed <- sapply(all_packages, requireNamespace, quietly = TRUE)
 
 if (all(installed)) {

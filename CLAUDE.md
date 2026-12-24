@@ -235,7 +235,8 @@ When adding new functionality, the source of truth is:
   the label is present; on fork PRs each run, Lint included, also waits for the maintainer's
   approval.
 - PRs from forks go through `/contrib-pr <N>`: triage, reading the diff before running any of it, tier,
-  review, and pushing our fixes to the contributor's branch.
+  review, and pushing our fixes to the contributor's branch. Their code runs only in the sandbox
+  (`.claude/scripts/fork_sandbox.py`), never directly on the maintainer's machine.
 - Choose backlog work with `python3 .claude/scripts/backlog.py list --repo igerber/diff-diff --available`:
   it leaves out what a contributor has claimed or already has an open PR. Plain `list` is for the
   duplicate check.

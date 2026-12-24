@@ -2828,6 +2828,9 @@ class TestRustTestWorkflowPathFilter:
         ".claude/scripts/backlog.py",
         # Contributor PRs and claims (test_contrib_pr.py, test_claim_workflow.py).
         ".claude/scripts/contrib_pr.py",
+        # The sandbox for their code (test_fork_sandbox.py, test_codex_limited.py).
+        ".claude/scripts/fork_sandbox.py",
+        ".claude/scripts/codex_limited.py",
         ".claude/commands/contrib-pr.md",
         ".github/workflows/claim-issue.yml",
         ".claude/commands/address-ci-review.md",
@@ -4711,6 +4714,8 @@ class TestMainTimeoutForwarding:
 
         monkeypatch.setattr(review_mod, "call_codex", _fake_call_codex)
         monkeypatch.setattr(review_mod, "_detect_backend", lambda requested: "codex")
+        # No repository here; tests/test_codex_limited.py covers whose code it is.
+        monkeypatch.setattr(review_mod, "_contributor_code", lambda *a: "")
         monkeypatch.setattr(review_mod, "_scan_sensitive_files", lambda root: [])
         monkeypatch.setattr(review_mod, "_print_sensitive_notice", lambda *a, **k: None)
         monkeypatch.setattr(_sys, "argv", argv)

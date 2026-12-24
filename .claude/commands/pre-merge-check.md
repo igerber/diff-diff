@@ -59,7 +59,7 @@ scan exit 3/4 must never be masked by a passing changelog check):
 
 ```bash
 SCRATCH="$(git rev-parse --git-path premerge-scan)"; mkdir -p "$SCRATCH"
-python3 .claude/scripts/premerge_scan.py --scratch "$SCRATCH"
+python3 -I .claude/scripts/premerge_scan.py --scratch "$SCRATCH"
 ```
 
 Handle the scan's exit per the rules below BEFORE moving on. Then,

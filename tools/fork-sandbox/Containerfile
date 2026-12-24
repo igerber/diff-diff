@@ -1,0 +1,41 @@
+# The image in which a contributor's code is built and tested: Python, Rust and R, with everything
+# they need to work offline. Built by `.claude/scripts/fork_sandbox.py build-image`, which prepares the
+# context from `origin/main`: python.txt and Cargo.toml come from pyproject.toml, lint.yml and rust/.
+FROM ghcr.io/astral-sh/uv:0.14.0 AS uv
+
+FROM rocker/r-ver:4.5.2@sha256:fd4ccdd3a4a6f7ef805e2daeee2a0fe3bf126bc231f36351223baecf5a595a4c
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential ca-certificates cmake curl gfortran git pkg-config util-linux \
+        libcurl4-openssl-dev libglpk-dev libgmp-dev libgsl-dev libmpfr-dev libopenblas-dev \
+        libssl-dev libuv1-dev libxml2-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+# A dated snapshot, so that a rebuild gives the same packages. It must offer (or archive) every
+# version that requirements.R pins.
+ENV CRAN_REPO=https://packagemanager.posit.co/cran/__linux__/noble/2026-12-21 MAKEFLAGS=-j8
+COPY requirements.R /opt/sandbox/requirements.R
+RUN Rscript -e 'options(repos = c(CRAN = Sys.getenv("CRAN_REPO"))); source("/opt/sandbox/requirements.R")'
+# Needed by the live comparisons in tests/test_methodology_continuous_did.py, and not in requirements.R.
+RUN Rscript -e 'remotes::install_version("contdid", version = "0.1.0", repos = Sys.getenv("CRAN_REPO"), upgrade = "never"); stopifnot(packageVersion("contdid") == "0.1.0")'
+
+COPY --from=uv /uv /usr/local/bin/uv
+ENV UV_PYTHON_INSTALL_DIR=/opt/python
+COPY python.txt /opt/sandbox/python.txt
+# maturin as in rust-test.yml.
+RUN uv venv --python 3.14 /opt/venv \
+    && uv pip install --python /opt/venv/bin/python -r /opt/sandbox/python.txt maturin==1.16.0
+
+ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo
+RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.100.1 --no-modify-path
+# The repository has no Cargo.lock. Cargo wants a source file before it writes one.
+COPY Cargo.toml /opt/sandbox/rust/Cargo.toml
+RUN mkdir /opt/sandbox/rust/src && touch /opt/sandbox/rust/src/lib.rs && cd /opt/sandbox/rust \
+    && /opt/cargo/bin/cargo generate-lockfile && /opt/cargo/bin/cargo fetch --locked \
+    && chown -R 1000:1000 /opt/cargo
+
+RUN { uv pip freeze --python /opt/venv/bin/python; /opt/cargo/bin/cargo --version; \
+      Rscript -e 'p <- installed.packages()[, c("Package", "Version")]; cat(paste(p[, 1], p[, 2]), sep = "\n")'; \
+    } > /opt/sandbox/versions.txt
+COPY start.sh /opt/sandbox/start.sh
+WORKDIR /
