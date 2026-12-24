@@ -1110,7 +1110,7 @@ class TestTROPRustBackend:
         ctrl_idx, trt_idx = self._stratified_indices(
             n_control=5, n_treated=1, n_bootstrap=n_bootstrap, seed=42
         )
-        estimates, se = bootstrap_trop_variance(
+        estimates, n_nonconverged = bootstrap_trop_variance(
             Y,
             D,
             control_mask,
@@ -1125,9 +1125,10 @@ class TestTROPRustBackend:
             trt_idx,
         )
 
-        # Should return array of bootstrap estimates and SE
+        # Bootstrap estimates, and how many of the 2 fits per draw did not converge
         assert len(estimates) <= n_bootstrap  # Some may fail
-        assert se >= 0.0  # SE should be non-negative
+        assert isinstance(n_nonconverged, int)
+        assert 0 <= n_nonconverged <= 2 * n_bootstrap
 
     def test_bootstrap_reproducibility(self):
         """Test bootstrap is reproducible with same seed."""
@@ -1153,7 +1154,7 @@ class TestTROPRustBackend:
         ctrl_idx_b, trt_idx_b = self._stratified_indices(
             n_control=5, n_treated=1, n_bootstrap=20, seed=42
         )
-        est1, se1 = bootstrap_trop_variance(
+        est1, count1 = bootstrap_trop_variance(
             Y,
             D,
             control_mask,
@@ -1167,7 +1168,7 @@ class TestTROPRustBackend:
             ctrl_idx_a,
             trt_idx_a,
         )
-        est2, se2 = bootstrap_trop_variance(
+        est2, count2 = bootstrap_trop_variance(
             Y,
             D,
             control_mask,
@@ -1183,7 +1184,7 @@ class TestTROPRustBackend:
         )
 
         np.testing.assert_array_almost_equal(est1, est2)
-        assert abs(se1 - se2) < 1e-10
+        assert count1 == count2
 
     def test_bootstrap_rejects_negative_index(self):
         """Rust local bootstrap must raise PyValueError on a negative index."""
@@ -1458,7 +1459,7 @@ class TestTROPGlobalRustBackend:
         ctrl_idx, trt_idx = self._global_stratified_indices(
             n_control=n_units - n_treated, n_treated=n_treated, n_bootstrap=50, seed=42
         )
-        estimates, se = bootstrap_trop_variance_global(
+        estimates, n_nonconverged = bootstrap_trop_variance_global(
             Y,
             D,
             0.5,
@@ -1473,8 +1474,8 @@ class TestTROPGlobalRustBackend:
 
         assert isinstance(estimates, np.ndarray)
         assert len(estimates) > 0
-        assert isinstance(se, float)
-        assert se >= 0
+        assert isinstance(n_nonconverged, int)
+        assert 0 <= n_nonconverged <= 50
 
     def test_bootstrap_trop_variance_global_reproducible(self):
         """Test bootstrap_trop_variance_global is reproducible."""
@@ -1495,7 +1496,7 @@ class TestTROPGlobalRustBackend:
         ctrl_b, trt_b = self._global_stratified_indices(
             n_control=n_units - n_treated, n_treated=n_treated, n_bootstrap=50, seed=42
         )
-        est1, se1 = bootstrap_trop_variance_global(
+        est1, count1 = bootstrap_trop_variance_global(
             Y,
             D,
             0.5,
@@ -1507,7 +1508,7 @@ class TestTROPGlobalRustBackend:
             ctrl_a,
             trt_a,
         )
-        est2, se2 = bootstrap_trop_variance_global(
+        est2, count2 = bootstrap_trop_variance_global(
             Y,
             D,
             0.5,
@@ -1521,7 +1522,7 @@ class TestTROPGlobalRustBackend:
         )
 
         np.testing.assert_array_almost_equal(est1, est2)
-        np.testing.assert_almost_equal(se1, se2)
+        assert count1 == count2
 
     def test_bootstrap_global_rejects_negative_index(self):
         """Rust global bootstrap must raise PyValueError on a negative index."""
@@ -2649,10 +2650,8 @@ class TestTROPRustEdgeCaseParity:
         guard. Previously a ~6% ATT divergence on two near-parallel
         control units because the Rust inner solver used iterative block
         coordinate descent while the Python fallback used SVD-based
-        minimum-norm least squares. Fixed by porting the Rust inner
-        solver to an SVD-based WLS path (numpy-compatible
-        rcond = eps*max(n,k)) that mirrors Python's
-        `np.linalg.lstsq(rcond=None)` step-for-step. This test asserts
+        minimum-norm least squares. Both now solve the normal equations by
+        the same elimination. This test asserts
         the backends now agree at atol=1e-6 on rank-deficient Y.
         """
         import sys
@@ -2771,9 +2770,8 @@ class TestTROPRustEdgeCaseParity:
         asserted at ``atol=1e-5`` which is ~100x the observed gap and
         comfortable across CI runner variance.
 
-        Follow-up to tighten to ``atol=1e-14``: unify Rust
-        ``estimate_model`` to use ``solve_wls_svd`` (the same SVD path
-        used by global-method since PR #348). Tracked in ``DEFERRED.md``.
+        Follow-up to tighten to ``atol=1e-14``: a direct solve in place of
+        ``estimate_model``'s alternation. Recorded in ``DEFERRED.md``.
         """
         import sys
         from unittest.mock import patch
