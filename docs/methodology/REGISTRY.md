@@ -5668,7 +5668,45 @@ Tuning-parameter-free test of `H_0: d̲ = 0` versus `H_1: d̲ > 0`. Shipped in `
 
     Applying the correction to the multipliers (rather than to a PSU influence tensor) is what the Stute bootstrap requires: it *refits* OLS and recomputes the *nonlinear* CvM functional inside the per-draw loop, so there is no precomputed PSU influence tensor to scale. For linear consumers such as HAD sup-t (`perturbations = psu_weights @ Psi_psu`) centering the multipliers and centering the tensor are the same up to floating-point reassociation.
 
-    Scope of the theory: Djogbenou, MacKinnon & Nielsen (2019, Section 3) establish the cluster wild bootstrap (which also refits the regression in each draw) for studentized linear-regression contrasts with independent cluster multipliers. It does not cover what is specific here: survey weights, multipliers that are dependent within a stratum after centering, and a statistic that integrates the squared residual process (CvM) rather than a studentized contrast. The Krieger-Pfeffermann (1997) survey-weighted multiplier bootstrap is an analogy, not a result for this test. The stratified survey Stute test is therefore a library synthesis whose calibration rests on Monte Carlo evidence: the single-horizon `stute_test` simulation under "Validated via" below (4 strata x 6 PSUs, survey weights, no FPC, B = 199, 200 panels) rejected 10/200 linear-null panels (5%) and 182/200 quadratic-alternative panels (91%) at the 5% level. The joint Stute variants, other PSU counts and FPC designs have no size study yet (tracked in TODO.md). For the multi-horizon joint Stute (`stute_joint_pretest`), the same `psu_mults[b, :]` row is shared across horizons within each replicate, preserving cross-horizon empirical-process dependence (Hlávka-Hušková 2020 §3 condition) and PSU clustering. The multiplier correction itself does not depend on the statistic (it fixes the covariance of the perturbations), but whether a given nonlinear statistic is then correctly calibrated is a separate question, open here as noted above.
+    Scope of the theory: Djogbenou, MacKinnon & Nielsen (2019, Section 3) establish the cluster wild bootstrap (which also refits the regression in each draw) for studentized linear-regression contrasts with independent cluster multipliers. It does not cover what is specific here: survey weights, multipliers that are dependent within a stratum after centering, and a statistic that integrates the squared residual process (CvM) rather than a studentized contrast. The Krieger-Pfeffermann (1997) survey-weighted multiplier bootstrap is an analogy, not a result for this test. The stratified survey Stute test is therefore a library synthesis whose calibration rests on Monte Carlo evidence: the single-horizon `stute_test` simulation under "Validated via" below (4 strata x 6 PSUs, survey weights, no FPC, B = 199, 200 panels) rejected 10/200 linear-null panels (5%) and 182/200 quadratic-alternative panels (91%) at the 5% level. The size study below extends it to the joint tests, other PSU counts, singleton strata and FPC designs. For the multi-horizon joint Stute (`stute_joint_pretest`), the same `psu_mults[b, :]` row is shared across horizons within each replicate, preserving cross-horizon empirical-process dependence (Hlávka-Hušková 2020 §3 condition) and PSU clustering. The multiplier correction itself does not depend on the statistic (it fixes the covariance of the perturbations), but whether a given nonlinear statistic is then correctly calibrated is a separate question, which only the simulations address.
+
+    **Size study.** Rejection rates at the 5% level under a linear (post) and mean-zero (pre) null: 2,000 panels per row, B = 199, survey weights uniform on [0.7, 1.5], doses uniform on [0, 1], normal noise (Monte Carlo SE about 0.005 at 5%). `stute_test` uses one post period, `joint_pretrends_test` three pre-periods and `joint_homogeneity_test` two post periods; both wrappers run `stute_joint_pretest`. "Clustered" rows have several units per PSU and a PSU shock with intraclass correlation 0.5.
+
+    | Design | `stute_test` | `joint_pretrends_test` | `joint_homogeneity_test` |
+    |---|---|---|---|
+    | 2 strata x 6 PSUs | 0.077 | 0.048 | 0.062 |
+    | 10 x 2 | 0.056 | 0.042 | 0.041 |
+    | 25 x 2 | 0.041 | 0.043 | 0.036 |
+    | 4 x 6 | 0.047 | 0.049 | 0.059 |
+    | 4 x 25 | 0.058 | 0.057 | 0.053 |
+    | 4 x 2, clustered, 4 units | 0.064 | 0.040 | 0.031 |
+    | 4 x 3, clustered, 4 units | 0.060 | 0.053 | 0.043 |
+    | 4 x 6, clustered, 5 units | 0.058 | 0.049 | 0.051 |
+    | 4 x 6, clustered, 5 units, similar doses in a PSU | 0.069 | 0.052 | 0.060 |
+    | 4 x 25, clustered, 5 units, similar doses in a PSU | 0.050 | 0.052 | 0.053 |
+    | 4 x 6 + 1 singleton, `adjust` / `remove` | 0.051 / 0.057 | 0.048 / 0.057 | 0.058 / 0.064 |
+    | 4 x 6 + 3 singletons, `adjust` / `remove` | 0.057 / 0.097 | 0.057 / 0.090 | 0.050 / 0.093 |
+    | 4 x 6 + 3 singletons, clustered, 5 units, `adjust` / `remove` | 0.065 / 0.087 | 0.050 / 0.082 | 0.050 / 0.084 |
+    | 4 x 25 + 3 singletons, `adjust` / `remove` | 0.062 / 0.066 | 0.053 / 0.060 | 0.053 / 0.060 |
+    | 1 x 8 + 4 singletons, `adjust` / `remove` | 0.070 / 0.272 | 0.063 / 0.253 | 0.081 / 0.362 |
+    | 2 x 5 + 10 singletons, `adjust` / `remove` | 0.061 / 0.377 | 0.061 / 0.377 | 0.051 / 0.471 |
+    | 2 x 5 + 20 singletons, `adjust` / `remove` | 0.055 / 0.606 | 0.051 / 0.655 | 0.052 / 0.764 |
+    | FPC, finite-population null, 4 x 6, f = 0.1 | 0.069 | 0.053 | 0.067 |
+    | FPC, finite-population null, 4 x 6, f = 0.5 | 0.089 | 0.073 | 0.090 |
+    | FPC, finite-population null, 4 x 25, f = 0.1 | 0.055 | 0.053 | 0.052 |
+    | FPC, finite-population null, 4 x 25, f = 0.5 | 0.065 | 0.064 | 0.066 |
+    | FPC, finite-population null, 4 x 18, f = 0.9 | 0.082 | 0.066 | 0.079 |
+    | FPC, superpopulation null, 4 x 6, f = 0.1 | 0.091 | 0.074 | 0.087 |
+    | FPC, superpopulation null, 4 x 6, f = 0.5 | 0.352 | 0.389 | 0.512 |
+    | FPC, superpopulation null, 4 x 6, f = 0.9 | 0.990 | 0.994 | 1.000 |
+    | FPC, superpopulation null, 4 x 25, f = 0.1 | 0.080 | 0.075 | 0.081 |
+    | FPC, superpopulation null, 4 x 25, f = 0.5 | 0.338 | 0.397 | 0.482 |
+    | FPC, superpopulation null, 4 x 25, f = 0.9 | 0.995 | 1.000 | 1.000 |
+    | FPC, superpopulation null, 4 x 25, f = 0.5, 0.5, 0.1, 0.1 | 0.165 | 0.191 | 0.217 |
+
+    Reading: without an FPC, and with singletons under `adjust`, size is 3% to 8% in every design tried. Under a quadratic alternative (coefficient 10) `adjust` rejects 82% (`stute_test`) and 95% (`joint_homogeneity_test`) of panels with 4 x 6 + 3 singletons.
+
+    **Note (null hypothesis under an FPC):** the FPC shrinks the multipliers by `sqrt(1 - f_h)`, so the bootstrap describes sampling from the finite population only. The tests are then calibrated for the hypothesis that the residual process of the finite population itself is zero (simulated by giving every population dose two units with opposite noise). If linearity or parallel pre-trends is instead a statement about the process that generated the population, the finite population departs from it by chance, by an amount the FPC removes from the bootstrap but not from the statistic, and the tests over-reject: about 8% at f = 0.1, 34% to 51% at f = 0.5 and nearly always at f = 0.9. For that hypothesis omit `fpc` from the design passed to the pretests.
 
     **Non-strata calibration improvement.** When `strata=None`, the correction is applied uniformly with a single implicit stratum (`n_h = n_psu`): demean across all PSUs, multiply by `sqrt(n_psu / (n_psu - 1))`. This matches the HAD sup-t convention and every other survey multiplier bootstrap. The pre-PR Phase 4.5 C non-strata path applied no centering or rescaling — multipliers were raw iid draws. The perturbations on non-strata designs (pweight-only, PSU-only, FPC-only) are therefore `sqrt(n_psu / (n_psu - 1)) * (w - mean(w))` per draw, centered and rescaled, rather than the raw draws `w` of the pre-PR path; how far a p-value moves depends on how many bootstrap CvM draws cross the observed statistic, not on a fixed factor. Two complementary regressions cover any revert of the helper or its wiring: (1) the helper bit-parity regression at `tests/test_bootstrap_utils.py::TestApplyStratumCentering::test_bit_parity_vs_pre_refactor_inline_block` (locked at `atol=1e-14`) catches any change to the helper's algebra; (2) `tests/test_had_pretests.py::TestStuteStratifiedSurveyBootstrap::test_stute_p_values_pinned` pins both Stute entry points on a stratified design to p-values captured before the correction moved into the generator, so a dropped or doubled correction fails. End-to-end Stute non-strata fit is exercised as a finite + range smoke (`tests/test_had_pretests.py::TestStuteStratifiedSurveyBootstrap::test_calibration_shift_non_strata_end_to_end_smoke`); a heavier worktree-based pre/post baseline comparison was considered and intentionally skipped as redundant with the helper-level bit-parity lock and the p-value pins.
 

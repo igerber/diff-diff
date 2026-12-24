@@ -6203,3 +6203,86 @@ class TestStuteAdjustSingletons:
         assert np.all(rejections["adjust"] / 400 <= 0.095)  # 0.055 + 3.5 MC SEs
         assert np.all(rejections["adjust"] / 400 >= 0.015)
         assert np.all(rejections["remove"] / 400 > 0.25)
+
+
+@pytest.mark.slow
+class TestStuteSurveySizeStudy:
+    """Null rejection rates of the three survey Stute entry points at 5%.
+
+    A small rerun of the study in REGISTRY "Note (Stute stratified
+    survey-bootstrap calibration)" (2,000 panels per design there)."""
+
+    N_PANELS = 300
+
+    @staticmethod
+    def _superpopulation(rng, n_h, units_per_psu):
+        """Four strata of ``n_h`` PSUs with a PSU shock (ICC 0.5 when a PSU
+        holds several units). No FPC."""
+        n_psu = 4 * n_h
+        psu = np.repeat(np.arange(n_psu), units_per_psu)
+        G = len(psu)
+        rho = 0.5 if units_per_psu > 1 else 0.0
+        noise = np.sqrt(rho) * rng.normal(size=(n_psu, 5))[psu]
+        noise += np.sqrt(1.0 - rho) * rng.normal(size=(G, 5))
+        return pd.DataFrame(
+            {"d": rng.uniform(0.0, 1.0, G), "w": rng.uniform(0.7, 1.5, G), "psu": psu}
+        ).assign(stratum=psu // n_h, **{f"e{t}": noise[:, t] for t in range(5)})
+
+    @staticmethod
+    def _finite_population(rng, n_h, fraction):
+        """SRS within four finite strata whose own residual process is zero:
+        every population dose is held by two units with opposite noise."""
+        frames = []
+        half = round(n_h / fraction) // 2
+        for h in range(4):
+            noise = rng.normal(size=(half, 5))
+            population = pd.DataFrame(
+                {"d": np.tile(rng.uniform(0.0, 1.0, half), 2)}
+                | {"w": np.tile(rng.uniform(0.7, 1.5, half), 2)}
+            ).assign(**{f"e{t}": np.r_[noise[:, t], -noise[:, t]] for t in range(5)})
+            sample = population.iloc[rng.choice(2 * half, n_h, replace=False)]
+            frames.append(sample.assign(stratum=h, fpc=float(2 * half)))
+        out = pd.concat(frames, ignore_index=True)
+        return out.assign(psu=np.arange(len(out)))
+
+    def _rates(self, draw, fpc):
+        design = SurveyDesign(weights="w", strata="stratum", psu="psu", fpc="fpc" if fpc else None)
+        kw = dict(survey_design=design, n_bootstrap=199)
+        cols = ("y", "dose", "time", "unit")
+        rejections = np.zeros(3)
+        for sim in range(self.N_PANELS):
+            units = draw(np.random.default_rng(sim))
+            units["unit"] = np.arange(len(units))
+            # Base period 3 has y = 0, so each y_t is a first difference.
+            outcome = {t: units[f"e{t}"] for t in range(3)} | {3: 0.0}
+            outcome |= {t: 2.0 * units["d"] + units[f"e{t - 1}"] for t in (4, 5)}
+            panel = pd.concat(
+                [units.assign(time=t, y=y, dose=units["d"] * (t > 3)) for t, y in outcome.items()],
+                ignore_index=True,
+            )
+            single = stute_test(
+                units["d"].to_numpy(),
+                outcome[4].to_numpy(),
+                survey_design=design.resolve(units),
+                n_bootstrap=199,
+                seed=sim,
+            )
+            pre = joint_pretrends_test(
+                panel, *cols, pre_periods=[0, 1, 2], base_period=3, seed=sim, **kw
+            )
+            hom = joint_homogeneity_test(
+                panel, *cols, post_periods=[4, 5], base_period=3, seed=sim, **kw
+            )
+            rejections += [r.p_value <= 0.05 for r in (single, pre, hom)]
+        return rejections / self.N_PANELS
+
+    @pytest.mark.filterwarnings("ignore::UserWarning")
+    @pytest.mark.parametrize("n_h, units_per_psu", [(3, 4), (25, 1)])
+    def test_size_without_fpc(self, n_h, units_per_psu):
+        rates = self._rates(lambda rng: self._superpopulation(rng, n_h, units_per_psu), fpc=False)
+        assert np.all((rates >= 0.01) & (rates <= 0.11)), rates
+
+    @pytest.mark.filterwarnings("ignore::UserWarning")
+    def test_size_with_fpc_for_a_finite_population_null(self):
+        rates = self._rates(lambda rng: self._finite_population(rng, 25, 0.5), fpc=True)
+        assert np.all((rates >= 0.01) & (rates <= 0.11)), rates
