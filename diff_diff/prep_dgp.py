@@ -6,8 +6,8 @@ and validating DiD estimators, including basic 2x2 DiD, staggered adoption,
 factor model data, triple difference, and event study designs.
 """
 
-from itertools import product
-from typing import Dict, List, Optional
+from itertools import chain, islice, product
+from typing import Dict, Iterable, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -1694,16 +1694,16 @@ def _assign_cohorts_by_psu(
     first_targets = base.copy()
     first_targets[sure + tied[:n_tied]] += 1
     first_choice = tuple(sum(k in tied[:n_tied] for k in block) for block in blocks)
-    choices = []
+    choices: Iterable[Tuple[int, ...]] = ()
     if not ((shares > 0) & (first_targets == 0)).any():
-        choices = [
-            c
-            for c in product(
-                *[range(len(block) + 1) if served[block[0]] else [len(block)] for block in blocks]
-            )
-            if sum(c) == n_tied and c != first_choice
-        ]
-        choices = [first_choice] + [choices[k] for k in rng.permutation(len(choices))]
+        # The first choice nearly always fits; the search for another one is bounded
+        others = product(
+            *[range(len(b) + 1) if served[b[0]] else range(len(b), len(b) + 1) for b in blocks]
+        )
+        choices = chain(
+            [first_choice],
+            (c for c in islice(others, 100_000) if sum(c) == n_tied and c != first_choice),
+        )
 
     floors = _floor(np.outer(n_psu, shares))
     counts = None
@@ -1923,8 +1923,8 @@ def generate_survey_did_data(
           Totals are rounded across the whole design, and each stratum's count
           is the floor of its proportional share or one more. Raises
           ``ValueError`` if a group with a positive share would get no PSU,
-          or if no allocation meets both rules, which can happen with few
-          strata of unequal size.
+          or if no allocation is found that meets both rules, which can
+          happen with few strata of unequal size.
 
     Returns
     -------

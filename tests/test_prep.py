@@ -3411,6 +3411,25 @@ class TestSurveyDGPTreatmentAssignment:
                 seed=1,
             )
 
+    def test_psu_mode_many_distinct_ties_use_first_choice(self):
+        # 30 distinct shares tie for 15 PSUs (about 155 million choices); the first one fits.
+        from diff_diff.prep import generate_survey_did_data
+
+        df = generate_survey_did_data(
+            n_units=500,
+            n_periods=31,
+            n_strata=10,
+            psu_per_stratum=50,
+            cohort_periods=[g for g in range(2, 32) for _ in range(2 * g - 1)],
+            never_treated_frac=0.04,
+            treatment_assignment="psu",
+            seed=1,
+        )
+        tracts = df.drop_duplicates("psu")["first_treat"].value_counts()
+        assert tracts.sum() == 500
+        assert tracts[0] == 20
+        assert set(tracts.index) == {0, *range(2, 32)}
+
     def test_psu_mode_all_never_treated(self):
         from diff_diff.prep import generate_survey_did_data
 
