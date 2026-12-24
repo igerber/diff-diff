@@ -6,11 +6,11 @@ and validating DiD estimators, including basic 2x2 DiD, staggered adoption,
 factor model data, triple difference, and event study designs.
 """
 
-from itertools import chain, islice, product
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import Dict, List, Optional
 
 import numpy as np
 import pandas as pd
+from scipy import optimize
 
 
 def generate_did_data(
@@ -1676,69 +1676,65 @@ def _assign_cohorts_by_psu(
     n_psu = np.array([len(p) for p in psus_by_stratum])
     n_total = int(n_psu.sum())
 
-    # Largest-remainder totals over the whole design. Tied remainders are tried in random
-    # order, groups that would otherwise get no PSU first, until the strata can hold them.
+    # Largest-remainder totals over the whole design. Ties go to groups that would
+    # otherwise get no PSU, then at random.
     base = _floor(shares * n_total)
     remainder = np.round(shares * n_total - base, 9)
-    served = (base > 0) | (shares == 0)
-    order = np.lexsort((rng.random(len(labels)), served, -remainder))
+    unserved = (shares > 0) & (base == 0)
+    order = np.lexsort((rng.random(len(labels)), ~unserved, -remainder))
     n_extra = n_total - int(base.sum())
-    cutoff = remainder[order[n_extra - 1]] if n_extra else np.inf
-    sure = [k for k in order if remainder[k] > cutoff]
-    tied = [k for k in order if remainder[k] == cutoff]
-
-    # Tied groups with equal shares are interchangeable, so a choice is how many of each
-    # share get the extra PSU. A group that would otherwise get none has to be among them.
-    n_tied = n_extra - len(sure)
-    blocks = [[k for k in tied if shares[k] == s] for s in dict.fromkeys(shares[tied])]
-    first_targets = base.copy()
-    first_targets[sure + tied[:n_tied]] += 1
-    first_choice = tuple(sum(k in tied[:n_tied] for k in block) for block in blocks)
-    choices: Iterable[Tuple[int, ...]] = ()
-    if not ((shares > 0) & (first_targets == 0)).any():
-        # The first choice nearly always fits; the search for another one is bounded
-        others = product(
-            *[range(len(b) + 1) if served[b[0]] else range(len(b), len(b) + 1) for b in blocks]
+    targets = base.copy()
+    targets[order[:n_extra]] += 1
+    empty = (shares > 0) & (targets == 0)
+    if empty.any():
+        share_text = ", ".join(
+            f"{'never-treated' if g == 0 else f'cohort {g}'}: share {s:.3f} -> {n} PSUs"
+            for g, s, n in zip(labels, shares, targets)
         )
-        choices = chain(
-            [first_choice],
-            (c for c in islice(others, 100_000) if sum(c) == n_tied and c != first_choice),
-        )
-
-    floors = _floor(np.outer(n_psu, shares))
-    counts = None
-    for choice in choices:
-        targets = base.copy()
-        targets[sure + [k for block, n in zip(blocks, choice) for k in block[:n]]] += 1
-        # At most one PSU above the floor per group and stratum, largest deficits first
-        trial = floors.copy()
-        deficit = targets - trial.sum(axis=0)
-        open_slots = n_psu - trial.sum(axis=1)
-        for s in np.lexsort((rng.random(len(strata)), -open_slots)):
-            ranked = np.lexsort((rng.random(len(labels)), -deficit))
-            picks = [k for k in ranked if deficit[k] > 0][: open_slots[s]]
-            trial[s, picks] += 1
-            deficit[picks] -= 1
-        if (deficit == 0).all() and (trial.sum(axis=1) == n_psu).all():
-            counts = trial
-            break
-
-    if counts is None:
-        if ((shares > 0) & (first_targets == 0)).any():
-            share_text = ", ".join(
-                f"{'never-treated' if g == 0 else f'cohort {g}'}: share {s:.3f} -> {n} PSUs"
-                for g, s, n in zip(labels, shares, first_targets)
-            )
-            raise ValueError(
-                f"treatment_assignment='psu' cannot give every group a PSU: {n_total} "
-                f"populated PSUs in total ({share_text}). Use more PSUs (n_strata, "
-                "psu_per_stratum, n_units) or fewer groups."
-            )
         raise ValueError(
-            "treatment_assignment='psu' could not spread the cohorts over the strata "
-            f"(PSUs per stratum: {n_psu.tolist()}, group shares: {shares.tolist()}). "
-            "Change n_strata, psu_per_stratum, or the group shares."
+            f"treatment_assignment='psu' cannot give every group a PSU: {n_total} "
+            f"populated PSUs in total ({share_text}). Use more PSUs (n_strata, "
+            "psu_per_stratum, n_units) or fewer groups."
         )
+
+    # At most one PSU above the floor per group and stratum, largest deficits first
+    floors = _floor(np.outer(n_psu, shares))
+    counts = floors.copy()
+    deficit = targets - counts.sum(axis=0)
+    open_slots = n_psu - counts.sum(axis=1)
+    for s in np.lexsort((rng.random(len(strata)), -open_slots)):
+        ranked = np.lexsort((rng.random(len(labels)), -deficit))
+        picks = [k for k in ranked if deficit[k] > 0][: open_slots[s]]
+        counts[s, picks] += 1
+        deficit[picks] -= 1
+
+    if (deficit != 0).any() or (counts.sum(axis=1) != n_psu).any():
+        # The strata cannot hold these totals; look for another way to break the ties. This
+        # is a transportation problem, so a vertex of the linear program is a whole-number
+        # allocation. Random costs pick one of the vertices.
+        cutoff = remainder[order[n_extra - 1]] if n_extra else np.inf
+        lower = base + ((remainder > cutoff) | ((remainder == cutoff) & unserved))
+        upper = base + (remainder >= cutoff)
+        n_s, n_k = floors.shape
+        per_stratum = np.kron(np.eye(n_s), np.ones(n_k))
+        per_group = np.kron(np.ones(n_s), np.eye(n_k))
+        placed = floors.sum(axis=0)
+        solution = optimize.linprog(
+            rng.random(n_s * n_k),
+            A_ub=np.vstack([per_group, -per_group]),
+            b_ub=np.concatenate([upper - placed, placed - lower]),
+            A_eq=per_stratum,
+            b_eq=n_psu - floors.sum(axis=1),
+            bounds=(0, 1),
+            method="highs-ds",
+        )
+        if solution.status != 0:
+            raise ValueError(
+                "treatment_assignment='psu' could not spread the cohorts over the strata "
+                f"(PSUs per stratum: {n_psu.tolist()}, group shares: {shares.tolist()}). "
+                "Change n_strata, psu_per_stratum, or the group shares."
+            )
+        counts = floors + np.rint(solution.x).astype(int).reshape(n_s, n_k)
 
     # PSU ids are unique across strata
     psus = np.concatenate(psus_by_stratum)
@@ -1923,7 +1919,7 @@ def generate_survey_did_data(
           Totals are rounded across the whole design, and each stratum's count
           is the floor of its proportional share or one more. Raises
           ``ValueError`` if a group with a positive share would get no PSU,
-          or if no allocation is found that meets both rules, which can
+          or if no allocation meets both rules, which can
           happen with few strata of unequal size.
 
     Returns

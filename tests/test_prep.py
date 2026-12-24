@@ -3430,6 +3430,37 @@ class TestSurveyDGPTreatmentAssignment:
         assert tracts[0] == 20
         assert set(tracts.index) == {0, *range(2, 32)}
 
+    def test_psu_mode_finds_the_rare_feasible_tie_choice(self):
+        # 34 cohorts tie for 17 PSUs (about 2 billion choices) and the first choice does not fit.
+        from diff_diff.prep import generate_survey_did_data
+
+        listed = {g: 3 + 6 * j for j, g in enumerate(range(2, 18))}
+        listed.update({g: 5 + 6 * j for j, g in enumerate(range(18, 36))})
+        df = generate_survey_did_data(
+            n_units=891,
+            n_periods=35,
+            n_strata=2,
+            psu_per_stratum=594,
+            strata_sizes=[297, 594],
+            fpc_per_stratum=1000,
+            cohort_periods=[g for g, m in listed.items() for _ in range(m)],
+            never_treated_frac=3 / 891,
+            treatment_assignment="psu",
+            seed=34,
+        )
+        tracts = df.drop_duplicates("psu")
+        counts = pd.crosstab(tracts["stratum"], tracts["first_treat"])
+        listed_shares = np.array([listed[g] for g in counts.columns[1:]])
+        shares = np.r_[3 / 891, (1 - 3 / 891) * listed_shares / listed_shares.sum()]
+        for observed, n_psu in [
+            (counts.loc[0], 297),
+            (counts.loc[1], 594),
+            (counts.sum(axis=0), 891),
+        ]:
+            extra = observed.to_numpy() - np.floor(shares * n_psu + 1e-9)
+            assert observed.sum() == n_psu
+            assert ((extra == 0) | (extra == 1)).all()
+
     def test_psu_mode_all_never_treated(self):
         from diff_diff.prep import generate_survey_did_data
 
