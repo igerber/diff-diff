@@ -1225,10 +1225,10 @@ def _draw_survey_multipliers(
 
     Returns ``None`` after a ``UserWarning`` when the design cannot
     calibrate the test, and the caller reports a NaN p-value. Either
-    ``df_survey <= 0`` or every tested unit is in a singleton stratum under
-    ``lonely_psu="remove"`` / ``"certainty"``, which zeroes its multipliers.
-    Every bootstrap statistic would then be 0, and the p-value ``1/(B+1)``
-    for any positive observed statistic. When only some tested units have
+    ``df_survey <= 0``, or all tested units share one multiplier ``v``: they
+    are in one PSU, or all in singleton strata under ``lonely_psu="remove"``
+    / ``"certainty"`` (``v = 0``). Every bootstrap statistic is then ``v**2``
+    times the observed one, so the p-value does not depend on the data. When only some tested units have
     zero multipliers, a ``UserWarning`` says so; a caller that runs several
     tests passes the list ``unperturbed`` to collect the unit count and
     warns once itself.
@@ -1254,11 +1254,11 @@ def _draw_survey_multipliers(
     if in_domain is not None:
         psu_col_idx = psu_col_idx[in_domain]
     is_perturbed = np.any(psu_mults != 0.0, axis=0)[psu_col_idx]
-    if not is_perturbed.any():
+    if not is_perturbed.any() or np.all(psu_col_idx == psu_col_idx[0]):
         warnings.warn(
-            f"{caller}: every survey bootstrap multiplier is zero, so the "
-            "design has no sampling variation to calibrate the test: every "
-            "tested unit is in a single-PSU stratum under "
+            f"{caller}: all tested units share one survey bootstrap "
+            "multiplier, so the p-value would not depend on the data: the "
+            "units are in one PSU, or all in single-PSU strata under "
             "lonely_psu='remove' / 'certainty'. Returning NaN result.",
             UserWarning,
             stacklevel=stacklevel,
@@ -1679,12 +1679,13 @@ def stute_test(
         broadcast to per-unit residual perturbation, with weighted CvM
         recompute. Replicate-weight designs raise ``NotImplementedError``.
         Designs that cannot calibrate the bootstrap give a NaN p-value
-        with a ``UserWarning``: ``df_survey <= 0``, or every multiplier
-        zero (every tested unit in a singleton stratum under
-        ``lonely_psu="remove"`` / ``"certainty"``). When only some units
-        are in such strata, a ``UserWarning`` says that the test can
+        with a ``UserWarning``: ``df_survey <= 0``, or one multiplier
+        shared by all tested units (all in one PSU, or all in singleton
+        strata under ``lonely_psu="remove"`` / ``"certainty"``). When only
+        some units are in such strata, a ``UserWarning`` says that the test can
         over-reject and points to ``lonely_psu="adjust"``. ``fpc`` is
-        validated but does not enter the bootstrap: the null is about the
+        checked against the PSU count when the bootstrap runs but does not
+        enter it: the null is about the
         process that generated the outcomes, not the finite population.
 
     Returns

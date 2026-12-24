@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import re
 import warnings
@@ -5992,7 +5993,7 @@ class TestStuteUnperturbedSingletons:
 
     COLS = ("y", "d", "time", "unit")
     SOME = "tested unit\\(s\\) are in single-PSU strata"
-    ALL = "every survey bootstrap multiplier is zero"
+    ALL = "all tested units share one survey bootstrap multiplier"
 
     @staticmethod
     def _design(lonely_psu):
@@ -6178,6 +6179,54 @@ class TestStaggeredFilterDomainPretests:
             assert np.isfinite(p_value)
             assert p_value == getattr(without, name).p_value
         assert with_fpc.verdict == without.verdict
+
+    @pytest.mark.parametrize("case", ["singleton, adjust", "one PSU of a larger stratum"])
+    def test_one_tested_psu_is_inconclusive(self, case):
+        """Every bootstrap statistic is a multiple of the observed one, so the
+        p-value used to ignore the data."""
+        df = self._panel()
+        early = df["F"] == 3
+        df["psu"] = np.where(early, df["unit"], 1000)
+        if case == "singleton, adjust":
+            df["stratum"] = np.where(early, df["stratum"], 99)
+        else:
+            df["stratum"] = 0
+        design = SurveyDesign(weights="w", strata="stratum", psu="psu", lonely_psu="adjust")
+        kw = dict(first_treat="F", survey_design=design, n_bootstrap=199, seed=0)
+        for cubic in (0.0, 1e4):
+            data = df.assign(y=df["y"] + cubic * df["d"] ** 3)
+            with pytest.warns(UserWarning, match="all tested units share one survey bootstrap"):
+                pre = joint_pretrends_test(
+                    data, *self.COLS, pre_periods=[1, 2], base_period=3, **kw
+                )
+            with pytest.warns(UserWarning, match="all tested units share one survey bootstrap"):
+                hom = joint_homogeneity_test(
+                    data, *self.COLS, post_periods=[4, 5], base_period=3, **kw
+                )
+            with pytest.warns(UserWarning, match="all tested units share one survey bootstrap"):
+                report = did_had_pretest_workflow(data, *self.COLS, **kw)
+            for joint in (pre, hom, report.pretrends_joint, report.homogeneity_joint):
+                assert np.isnan(joint.p_value) and joint.reject is False
+                assert joint.cvm_stat_joint > 0.0
+            assert report.all_pass is False
+            assert report.verdict.startswith("inconclusive")
+
+    def test_one_tested_psu_in_array_in_tests(self):
+        """Arrays cut from a larger design keep its PSU count, so ``df_survey``
+        stays positive."""
+        unit = _survey_panel(2, (30,)).query("time == 1")
+        resolved = SurveyDesign(weights="w", psu="psu").resolve(unit)
+        resolved = dataclasses.replace(resolved, psu=np.zeros(30, dtype=int))
+        assert resolved.df_survey > 0
+        d, dy = unit["d"].to_numpy(), unit["y"].to_numpy()
+        kw = dict(survey_design=resolved, n_bootstrap=199, seed=0)
+        with pytest.warns(UserWarning, match="all tested units share one survey bootstrap"):
+            single = stute_test(d, dy, **kw)
+        with pytest.warns(UserWarning, match="all tested units share one survey bootstrap"):
+            joint = stute_joint_pretest(
+                {"0": dy - dy.mean()}, {"0": np.full(30, dy.mean())}, d, np.ones((30, 1)), **kw
+            )
+        assert np.isnan(single.p_value) and np.isnan(joint.p_value)
 
     def test_staggered_warning_is_not_repeated(self):
         with warnings.catch_warnings(record=True) as caught:

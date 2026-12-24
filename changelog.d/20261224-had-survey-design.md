@@ -14,9 +14,10 @@
   Point estimates are unchanged; survey SEs, bands and p-values change on staggered panels (3 strata
   of 30 PSUs with 10 earlier-cohort units each, `fpc=60`: first-horizon SE 0.86 before, 0.74 now).
   Every unit in the panel now needs valid design columns.
-- **HAD Stute pretests without bootstrap variation return NaN**: when the staggered filter leaves only
-  units of singleton strata under `lonely_psu="remove"` or `"certainty"`, the tests reported
-  `p = 1/(B+1)` without a warning. They now warn and return a NaN p-value.
+- **HAD Stute pretests return NaN when all tested units share one bootstrap multiplier**: their p-value
+  would not depend on the data. This is the case when the staggered filter leaves only units of one
+  PSU, or only units of singleton strata under `lonely_psu="remove"` or `"certainty"`. The tests warn
+  and the multi-period workflow verdict is inconclusive.
 
 ### Added
 - **`lonely_psu="adjust"` with singleton strata on the HAD simultaneous band and Stute pretests**,
