@@ -3236,14 +3236,19 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         zero = tuple(Fraction(0) for _ in range(q))
         means, uniform, counts = [], [], []
         for lv in range(len(levels)):
-            members = [rows[i] for i in np.flatnonzero(unit_level == lv)]
+            idx = np.flatnonzero(unit_level == lv)
+            members = [rows[i] for i in idx]
             counts.append(len(members))
             means.append(
                 tuple(Fraction(sum(r[c] for r in members), len(members)) for c in range(q))
             )
             uniform.append(len(set(members)) == 1)
-            if not uniform[-1]:
-                moved[unit_level == lv] = True
+            # A unit's residual moves by its own loading minus its level's
+            # mean loading: only units off that mean leave the plug-in's
+            # peer pool (Note #14).
+            for i in idx:
+                if tuple(Fraction(x) for x in rows[i]) != means[-1]:
+                    moved[i] = True
         prev = [zero] + means[:-1]
         exact_levels = [Fraction(float(x)) for x in levels]
         gaps = [exact_levels[0] - Fraction(float(cell["deriv_base"]))] + [

@@ -459,8 +459,8 @@ decided from those exact shifts and the dose levels and counts:
 A withheld estimate is NaN with NaN inference. Under `dr` the propensity model has no overlap
 there, so such a cell is withheld whole and the propensity model is not fitted. Aggregates,
 event-study bins and `group_time_effects` follow the cells; one warning names the cells and
-covariates. Nearly collinear covariates (controls of exact full rank that are numerically rank
-deficient) are not covered yet (issue #1004). See REGISTRY ContinuousDiD Note #17 and
+covariates. Nearly collinear covariates (a control design numerically rank deficient beyond its
+exact rank, whether or not it is also exactly rank deficient) are not covered yet (issue #1004). See REGISTRY ContinuousDiD Note #17 and
 `benchmarks/python/cdid_covariate_identification_repro.py`.
 
 ### Doses outside a cohort's dose range (library rule)

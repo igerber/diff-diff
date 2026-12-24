@@ -6715,3 +6715,31 @@ class TestCovariateIdentification:
         eff, inf = _curve_row(res.dose_response_acrt, 0)
         assert np.isfinite(eff) and np.isfinite(inf[0])
         assert np.isnan(res.overall_acrt_se)
+
+    @pytest.mark.parametrize("n_boot", [0, 199])
+    def test_peer_pool_keeps_units_on_their_level_mean_loading(self, n_boot):
+        # One treated unit at dose 1 (fitted exactly); 32 at dose 2 with
+        # x = [0] * 30 + [-1, 1]; controls at x = 0. Only the two units off the
+        # level's mean loading leave the plug-in pool: the 30 others pool the
+        # dose-1 error, and ATT(1) keeps inference while ATT(2) does not.
+        rng = np.random.default_rng(0)
+        units = [(1.0, 0.0)] + [(2.0, v) for v in [0.0] * 30 + [-1.0, 1.0]] + [(0.0, 0.0)] * 10
+        dy = np.array([2 * d + rng.normal() for d, _ in units])
+        rows = []
+        for i, (d, x) in enumerate(units):
+            for t, y in ((1, 0.0), (2, dy[i])):
+                rows.append((i, t, 2 if d else 0, d, y, x))
+        df = pd.DataFrame(rows, columns=["unit", "period", "first_treat", "dose", "outcome", "x"])
+        res = _cid_fit(df, ["x"], n_boot, treatment_type="discrete")
+        assert np.isfinite(res.dose_response_att.se[0]) and np.isfinite(
+            res.dose_response_acrt.se[0]
+        )
+        assert np.isnan(res.dose_response_att.se[1])
+        if n_boot == 0:
+            d = np.array([u[0] for u in units])
+            x = np.array([u[1] for u in units])
+            r = dy[d == 2] - dy[d == 2].mean()
+            peers = x[d == 2] == 0
+            s2 = np.sum(r[peers] ** 2) / (peers.sum() * (1 - 1 / 32))
+            ctrl = np.sum((dy[d == 0] - dy[d == 0].mean()) ** 2) / 100
+            assert res.dose_response_att.se[0] == pytest.approx(np.sqrt(ctrl + s2), rel=1e-9)
