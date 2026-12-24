@@ -4870,6 +4870,18 @@ class TestExactFitVariance:
         np.testing.assert_array_equal(on.dose_response_att.se, off.dose_response_att.se)
         assert on.se == off.se or (np.isnan(on.se) and np.isnan(off.se))
 
+    def test_universal_reference_bin_gets_no_term(self, monkeypatch):
+        """Universal base, a cohort with one treated unit and 30 controls (a
+        qualifying pool): the post bin gets the unit's term, the reference
+        bin (e = -1) stays at SE 0 with NaN inference."""
+        data = _ef_panel({3: [2.0]}, periods=(1, 2, 3), n_never=30)
+        kw = dict(treatment_type="discrete", base_period="universal")
+        es = _es(_ef_fit(data, **kw))
+        es0 = _es(_ef_fit(data, monkeypatch, off=True, **kw))
+        assert es.loc[-1, "se"] == 0.0 and es0.loc[-1, "se"] == 0.0
+        assert np.isnan(es.loc[-1, "p_value"]) and np.isnan(es.loc[-1, "conf_int_lower"])
+        assert es.loc[0, "se"] > es0.loc[0, "se"]
+
     @pytest.mark.parametrize("lonely", ["certainty", "remove"])
     def test_mixed_certainty_warning_names_the_exempt_dose(self, monkeypatch, lonely):
         """Singletons at doses 2 and 4; the dose-2 unit alone in a certainty
