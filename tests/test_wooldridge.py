@@ -310,6 +310,27 @@ class TestDataPrep:
         np.testing.assert_array_equal(result[:, 0], 0.0)
         np.testing.assert_allclose(result[:, 1], df["x1"] - means, atol=1e-12)
 
+    def test_xtvar_object_column_beside_a_float_column(self):
+        # pandas 1.x leaves object columns out of a grouped mean over a mixed frame.
+        df = _make_panel()
+        df["x2"] = df["x1"] ** 2
+        mixed = df.assign(x2=df["x2"].astype(object))
+        want, got = (
+            _prepare_covariates(
+                d,
+                exovar=None,
+                xtvar=["x1", "x2"],
+                xgvar=None,
+                cohort="cohort",
+                time="time",
+                demean_covariates=True,
+                groups=[3],
+            )
+            for d in (df, mixed)
+        )
+        assert np.isfinite(want).all()
+        np.testing.assert_array_equal(got, want)
+
     @pytest.mark.parametrize("method", ["ols", "logit", "poisson"])
     def test_fit_ignores_the_sign_of_zero_labels(self, method):
         df = _make_panel().astype({"cohort": float, "time": float})
