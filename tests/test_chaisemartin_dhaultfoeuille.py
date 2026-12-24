@@ -14088,6 +14088,15 @@ class TestHeterogeneityWithinCohorts:
         hits = [m for m in messages if "does not vary within switching cohorts" in m]
         assert len(hits) == (action == "warn")
 
+    def test_rounding_of_a_large_level_is_not_variation(self):
+        """The groups of a cohort differ in the last bit of ``z`` only."""
+        data = _ms_panel({"001111": 9, "000111": 9, "000000": 9})
+        z = 1e9 + 0.1 * (data["group"] // 9)
+        data["z"] = np.where(data["group"] % 2, np.nextafter(z, np.inf), z)
+        results, messages = _ms_fit(data, L_max=1, heterogeneity="z")
+        assert np.isnan(results.heterogeneity_effects[1]["beta"])
+        assert any("does not vary within switching cohorts" in m for m in messages)
+
     def test_missing_covariate_raises(self):
         data = _ms_panel({"001111": 8, "000000": 8})
         data["z"] = np.where(data["group"] == 3, np.nan, data["group"] % 3)
@@ -14343,6 +14352,18 @@ class TestCovariateFirstStage:
         _assert_same_fit(a, b)
         assert a.event_study_effects[1]["effect"] == pytest.approx(2.0, abs=0.5)
         assert not any("collinear" in m for m in messages)
+
+    @pytest.mark.parametrize("trends", [{}, {"trends_linear": True}, {"trends_nonparam": "state"}])
+    @pytest.mark.parametrize("level", [0.0, 1e6, 1e7, 1e9, 1e11])
+    def test_rounding_of_a_large_level_is_not_variation(self, level, trends):
+        """``x`` changes alike for all groups before the switch, up to the
+        rounding of its stored values, and by 3 more at the switch."""
+        data = _ms_panel({"000111": 20, "000000": 20}, noise=0.5)
+        data["state"] = data["group"] % 2
+        own = np.random.default_rng(6).normal(size=40)[data["group"]]
+        data["x"] = own + 0.1 * data["period"] + 3.0 * data["treatment"] + level
+        with pytest.raises(ValueError, match="cannot be estimated for any baseline"):
+            _ms_fit(data, L_max=1, covariates=["x"], **trends)
 
     @pytest.mark.parametrize("action", ["warn", "silent"])
     def test_silent_hides_harmless_collinearity_only(self, action):

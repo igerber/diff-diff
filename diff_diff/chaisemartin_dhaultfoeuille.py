@@ -5377,6 +5377,7 @@ def _compute_covariate_residualization(
     # Only differences of a covariate matter: take out its median, so that the
     # checks below do not depend on its level.
     observed = N_mat > 0
+    X_raw = X_cell
     X_cell = X_cell - np.array([np.nanmedian(X_cell[observed, k]) for k in range(n_covariates)])
 
     Y_fs, X_fs, N_fs = Y_mat, X_cell, N_mat
@@ -5445,8 +5446,10 @@ def _compute_covariate_residualization(
         # arbitrary coefficient.
         dY_obs = dY[obs_g, obs_t]
         dY_net = _net_of_cell_means(dY_obs, fe_codes)
-        X_members = np.where((N_mat[members] > 0)[:, :, np.newaxis], X_cell[members], 0.0)
-        rounding = _FE_SPAN_TOL * np.abs(X_members).max(axis=(0, 1))
+        cells = in_baseline[:, np.newaxis] & observed
+        rounding = np.array(
+            [_rounding_cutoff(X_raw[cells, k], X_cell[cells, k]) for k in range(n_covariates)]
+        )
         dX_net = np.column_stack(
             [_net_of_cell_means(dX[obs_g, obs_t, k], fe_codes) for k in range(n_covariates)]
         )
@@ -5539,14 +5542,24 @@ def _compute_covariate_residualization(
     return Y_resid, diagnostics, failed_baselines
 
 
-# A covariate difference net of the fixed effects counts as zero up to this
-# share of the covariate's largest deviation from its median (rounding error).
-_FE_SPAN_TOL = 1e-10
 # An effect depends on a covariate without an identified coefficient when its
 # contrast in that covariate exceeds this share of the covariate's largest
 # first-stage value: an observed change net of the fixed effects, so neither
 # the covariate's level nor a trend common to the groups enters.
 _CONTRAST_TOL = 1e-6
+
+
+def _rounding_cutoff(raw: np.ndarray, centered: np.ndarray) -> float:
+    """Differences of a covariate up to this size count as rounding error.
+
+    ``raw`` are its values as stored, ``centered`` the same net of a constant.
+    """
+    # A stored value is off by up to eps / 2 of its size. The longest chain,
+    # under linear trends, takes a difference of differences (four values: 2
+    # eps) and subtracts a mean of such terms (another 2 eps); a horizon's
+    # contrast is the same chain. Doubled for averaging rows into cells.
+    stored = 8 * np.finfo(float).eps * np.abs(raw).max()
+    return float(max(stored, 1e-10 * np.abs(centered).max()))
 
 
 def _net_of_cell_means(values: np.ndarray, codes: np.ndarray) -> np.ndarray:
@@ -5866,9 +5879,11 @@ def _compute_heterogeneity_test(
         # cohort dummy in place of an X_g that hardly varies within cohorts,
         # and then return a difference between cohorts.
         # The level of X_g does not matter: its median is taken out first.
+        x_raw = x_arr
         x_arr = x_arr - np.median(x_arr)
-        x_size = float(np.abs(x_arr).max())
-        x_net = x_arr / x_size if x_size > 0 else x_arr
+        x_size = float(np.abs(x_arr).max()) or 1.0
+        x_cutoff = _rounding_cutoff(x_raw, x_arr) / x_size
+        x_net = x_arr / x_size
         # Twice: the second pass removes the rounding error of the first.
         for _ in range(2):
             cohort_means = np.bincount(cohort_idx, W_elig * x_net) / np.bincount(cohort_idx, W_elig)
@@ -5882,7 +5897,7 @@ def _compute_heterogeneity_test(
             "conf_int": (float("nan"), float("nan")),
             "n_obs": n_obs,
         }
-        if x_spread <= _MIN_HET_SPREAD:
+        if x_spread <= x_cutoff:
             if unidentified is not None:
                 unidentified.append(f"{label}horizon {l_h}")
             results[l_h] = nan_row
@@ -5894,10 +5909,10 @@ def _compute_heterogeneity_test(
         # when the coefficient is not identified without this switcher: X_g
         # varies in one cohort only, and is the same for all its other groups.
         # Weights do not matter for this.
-        varying = np.unique(cohort_idx[np.abs(x_net) > _MIN_HET_SPREAD])
+        varying = np.unique(cohort_idx[np.abs(x_net) > x_cutoff])
         x_only = np.sort(x_net[cohort_idx == varying[0]])
         others_spread = min(x_only[-1] - x_only[1], x_only[-2] - x_only[0])
-        if len(varying) == 1 and others_spread <= _MIN_HET_SPREAD:
+        if len(varying) == 1 and others_spread <= x_cutoff:
             if saturated is not None:
                 saturated.append(f"{label}horizon {l_h}")
             wx = W_elig * x_net
@@ -6301,9 +6316,6 @@ def _compute_group_switch_metadata(
 # groups with fewer than _MIN_CONTROL_DF degrees of freedom, or any has none.
 _MIN_CONTROL_DF = 3
 _FEW_CONTROLS_SHARE = 0.2
-# Deviations of the heterogeneity covariate from its cohort means, relative to
-# its largest deviation from its median, that count as rounding error.
-_MIN_HET_SPREAD = 1e-10
 
 
 def _switch_cohort_code(
