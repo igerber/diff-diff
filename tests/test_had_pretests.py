@@ -6050,6 +6050,66 @@ class TestStuteUnperturbedSingletons:
             if hasattr(result, "p_value"):
                 assert np.isfinite(result.p_value), name
 
+    FEW = r"tested units are in only (\d+) PSUs"
+
+    @pytest.mark.parametrize("n_psu, n_warnings", [(9, 1), (10, 0)])
+    def test_few_tested_psus_warn_once(self, n_psu, n_warnings):
+        """Counts the PSUs of the tested units, not those of the design."""
+        design = SurveyDesign(weights="w", strata="stratum", psu="psu")
+        kw = dict(survey_design=design, n_bootstrap=199, seed=0)
+        short = _survey_panel(2, (30, 30)).assign(psu=lambda x: x["unit"] % n_psu, stratum=0)
+        # Staggered: the 30 units of stratum 1 adopt early, one PSU each.
+        long = _survey_panel(5, (30, 30))
+        early = long["stratum"] == 1
+        dose = long.groupby("unit")["d"].transform("max")
+        long.loc[early & (long["time"] == 3), "d"] = dose
+        long["F"] = np.where(early, 3, 4)
+        long["psu"] = np.where(early, long["unit"], long["unit"] % n_psu)
+        staggered = dict(first_treat="F", **kw)
+        unit = short.query("time == 1")
+        d, dy = unit["d"].to_numpy(), unit["y"].to_numpy()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            resolved = design.resolve(unit)
+        calls = [
+            lambda: stute_test(d, dy, survey_design=resolved, n_bootstrap=199, seed=0),
+            lambda: joint_pretrends_test(
+                long[~early], *self.COLS, pre_periods=[0, 1, 2], base_period=3, **kw
+            ),
+            lambda: joint_homogeneity_test(
+                long[~early], *self.COLS, post_periods=[4], base_period=3, **kw
+            ),
+            lambda: did_had_pretest_workflow(short, *self.COLS, **kw),
+            lambda: did_had_pretest_workflow(long, *self.COLS, **staggered),
+        ]
+        for i, call in enumerate(calls):
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                call()
+            few = self._messages(caught, self.FEW)
+            assert len(few) == n_warnings, (i, few)
+            assert all("only 9 PSUs" in message for message in few)
+
+    @pytest.mark.parametrize("sizes", [(2, 2, 1), (2, 1)])
+    def test_singleton_warning_replaces_few_psu_warning(self, sizes):
+        unit = _survey_panel(2, sizes).query("time == 1")
+        unit = pd.concat([unit] * 8, ignore_index=True)
+        rng = np.random.default_rng(0)
+        resolved = self._design("certainty").resolve(unit)
+        d = rng.uniform(size=len(unit))
+        _, some, _ = self._run(
+            lambda: stute_test(
+                d, rng.normal(size=len(unit)), survey_design=resolved, n_bootstrap=199, seed=0
+            )
+        )
+        assert len(some) == 1
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            stute_test(
+                d, rng.normal(size=len(unit)), survey_design=resolved, n_bootstrap=199, seed=0
+            )
+        assert not self._messages(caught, self.FEW)
+
     def test_no_warning_without_singletons(self):
         unit = _survey_panel(2, (10, 10)).query("time == 1")
         with warnings.catch_warnings():

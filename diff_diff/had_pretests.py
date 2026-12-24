@@ -121,6 +121,10 @@ _MIN_G_STUTE = 10
 _MIN_G_YATCHEW = 3
 _MIN_N_BOOTSTRAP = 99
 _STUTE_LARGE_G_THRESHOLD = 100_000
+# Survey Stute tests warn when the tested units are in fewer PSUs than this.
+# Library choice from the table in REGISTRY "Note (Stute pretests with few
+# tested PSUs)": below it, size at a nominal 5% ranges from 0% to 26%.
+_FEW_TESTED_PSUS = 10
 
 
 # Scale-invariant tolerance for detecting a numerically exact linear OLS fit.
@@ -1185,16 +1189,29 @@ def _without_fpc(resolved: Any) -> Any:
     return replace(resolved, fpc=None)
 
 
-def _warn_unperturbed_singletons(caller: str, count: int, stacklevel: int) -> None:
-    """Warn that ``count`` tested units have no bootstrap variation."""
-    warnings.warn(
-        f"{caller}: {count} tested unit(s) are in single-PSU strata, whose "
-        "bootstrap multipliers are zero under lonely_psu='remove' / "
-        "'certainty'. Their residuals enter the Stute statistic but are never "
-        "perturbed, so the test can over-reject. Use lonely_psu='adjust'.",
-        UserWarning,
-        stacklevel=stacklevel + 1,
-    )
+def _weak_calibration_note(psu_col_idx: np.ndarray, is_perturbed: np.ndarray) -> Optional[str]:
+    """What makes a survey Stute p-value unreliable, or ``None``.
+
+    Both arguments have one entry per tested unit: its PSU's column and
+    whether that PSU's multipliers vary.
+    """
+    n_unperturbed = int((~is_perturbed).sum())
+    if n_unperturbed > 0:
+        return (
+            f"{n_unperturbed} tested unit(s) are in single-PSU strata, whose "
+            "bootstrap multipliers are zero under lonely_psu='remove' / "
+            "'certainty'. Their residuals enter the Stute statistic but are never "
+            "perturbed, so the test can over-reject. Use lonely_psu='adjust'."
+        )
+    n_tested_psus = len(np.unique(psu_col_idx))
+    if n_tested_psus < _FEW_TESTED_PSUS:
+        return (
+            f"the tested units are in only {n_tested_psus} PSUs. With fewer than "
+            f"{_FEW_TESTED_PSUS}, the survey Stute test can reject a true null too "
+            "often or hardly ever reject, depending on the design, so a pass or a "
+            "rejection is weak evidence."
+        )
+    return None
 
 
 def _draw_survey_multipliers(
@@ -1205,7 +1222,7 @@ def _draw_survey_multipliers(
     rng: np.random.Generator,
     caller: str,
     stacklevel: int = 3,
-    unperturbed: Optional[List[int]] = None,
+    notes: Optional[List[str]] = None,
 ) -> "Optional[tuple[np.ndarray, np.ndarray]]":
     """Draw the PSU-level Mammen multipliers of the survey Stute bootstrap.
 
@@ -1228,10 +1245,12 @@ def _draw_survey_multipliers(
     ``df_survey <= 0``, or all tested units share one multiplier ``v``: they
     are in one PSU, or all in singleton strata under ``lonely_psu="remove"``
     / ``"certainty"`` (``v = 0``). Every bootstrap statistic is then ``v**2``
-    times the observed one, so the p-value does not depend on the data. When only some tested units have
-    zero multipliers, a ``UserWarning`` says so; a caller that runs several
-    tests passes the list ``unperturbed`` to collect the unit count and
-    warns once itself.
+    times the observed one, so the p-value does not depend on the data.
+
+    A ``UserWarning`` also flags weak calibration
+    (:func:`_weak_calibration_note`): some tested units with zero
+    multipliers, or few tested PSUs. A caller that runs several tests passes
+    the list ``notes`` to collect these messages and warns once itself.
     """
     df_survey = resolved.df_survey
     if df_survey is None or df_survey <= 0:
@@ -1264,12 +1283,12 @@ def _draw_survey_multipliers(
             stacklevel=stacklevel,
         )
         return None
-    n_unperturbed = int((~is_perturbed).sum())
-    if n_unperturbed > 0:
-        if unperturbed is None:
-            _warn_unperturbed_singletons(caller, n_unperturbed, stacklevel)
+    note = _weak_calibration_note(psu_col_idx, is_perturbed)
+    if note is not None:
+        if notes is None:
+            warnings.warn(f"{caller}: {note}", UserWarning, stacklevel=stacklevel)
         else:
-            unperturbed.append(n_unperturbed)
+            notes.append(note)
     return psu_mults, psu_col_idx
 
 
@@ -1683,7 +1702,9 @@ def stute_test(
         shared by all tested units (all in one PSU, or all in singleton
         strata under ``lonely_psu="remove"`` / ``"certainty"``). When only
         some units are in such strata, a ``UserWarning`` says that the test can
-        over-reject and points to ``lonely_psu="adjust"``. ``fpc`` is
+        over-reject and points to ``lonely_psu="adjust"``. Otherwise, a
+        ``UserWarning`` flags tested units in fewer than 10 PSUs: the test
+        can then reject too often or hardly ever. ``fpc`` is
         checked against the PSU count when the bootstrap runs but does not
         enter it: the null is about the
         process that generated the outcomes, not the finite population.
@@ -2873,7 +2894,7 @@ def _stute_joint_pretest_core(
     null_form: str = "custom",
     survey_design: Any = None,
     domain: "Optional[tuple[Any, np.ndarray]]" = None,
-    unperturbed: Optional[List[int]] = None,
+    notes: Optional[List[str]] = None,
 ) -> StuteJointResult:
     # Body of :func:`stute_joint_pretest`. ``survey_design`` carries the
     # weights of the tested units; ``domain``, when given, is the
@@ -3227,7 +3248,7 @@ def _stute_joint_pretest_core(
             rng=rng,
             caller="stute_joint_pretest",
             stacklevel=4,
-            unperturbed=unperturbed,
+            notes=notes,
         )
         if drawn is None:
             return StuteJointResult(
@@ -3524,7 +3545,7 @@ def _joint_pretrends_test_core(
     survey_design: Any = None,
     trends_lin: bool = False,
     design_data: Optional[pd.DataFrame] = None,
-    unperturbed: Optional[List[int]] = None,
+    notes: Optional[List[str]] = None,
 ) -> StuteJointResult:
     # Body of :func:`joint_pretrends_test`. ``design_data`` is the panel before the
     # staggered filter; the workflow passes it with the already filtered
@@ -3840,7 +3861,7 @@ def _joint_pretrends_test_core(
         null_form="mean_independence",
         survey_design=joint_survey_design,
         domain=domain,
-        unperturbed=unperturbed,
+        notes=notes,
     )
 
 
@@ -3947,7 +3968,7 @@ def _joint_homogeneity_test_core(
     survey_design: Any = None,
     trends_lin: bool = False,
     design_data: Optional[pd.DataFrame] = None,
-    unperturbed: Optional[List[int]] = None,
+    notes: Optional[List[str]] = None,
 ) -> StuteJointResult:
     # Body of :func:`joint_homogeneity_test`. ``design_data`` is the panel before the
     # staggered filter; the workflow passes it with the already filtered
@@ -4210,7 +4231,7 @@ def _joint_homogeneity_test_core(
         null_form="linearity",
         survey_design=joint_survey_design,
         domain=domain,
-        unperturbed=unperturbed,
+        notes=notes,
     )
 
 
@@ -4413,7 +4434,8 @@ def did_had_pretest_workflow(
         :func:`stute_test`), the Stute p-values are NaN with a
         ``UserWarning``: a multi-period verdict is then inconclusive, and
         a two-period verdict rests on the Yatchew test, which uses the
-        weights but not the strata, PSUs or FPC.
+        weights but not the strata, PSUs or FPC. Singleton strata and
+        fewer than 10 tested PSUs draw one ``UserWarning`` per call.
     trends_lin : bool, default False, keyword-only
         Forwards into :func:`joint_pretrends_test` and
         :func:`joint_homogeneity_test` on the event-study dispatch
@@ -4606,7 +4628,7 @@ def did_had_pretest_workflow(
         # the unfiltered panel (``design_data``), where units dropped by the
         # staggered filter keep their PSUs and strata at zero weight.
         joint_survey = survey if use_survey_path else None
-        unperturbed: List[int] = []  # filled by the joint tests; warned once below
+        notes: List[str] = []  # filled by the joint tests; warned once below
 
         # Step 2: joint pre-trends on earlier pre-periods (those
         # strictly before base_period). If only the base pre-period is
@@ -4652,7 +4674,7 @@ def did_had_pretest_workflow(
                 survey_design=joint_survey,
                 trends_lin=trends_lin,
                 design_data=data,
-                unperturbed=unperturbed,
+                notes=notes,
             )
         else:
             pretrends_joint = None
@@ -4673,10 +4695,11 @@ def did_had_pretest_workflow(
             survey_design=joint_survey,
             trends_lin=trends_lin,
             design_data=data,
-            unperturbed=unperturbed,
+            notes=notes,
         )
-        if unperturbed:
-            _warn_unperturbed_singletons("did_had_pretest_workflow", max(unperturbed), stacklevel=2)
+        if notes:
+            # Both joint tests use the same tested units, so the notes agree.
+            warnings.warn(f"did_had_pretest_workflow: {notes[0]}", UserWarning, stacklevel=2)
 
         # Event-study `all_pass`. On the unweighted path, every implemented
         # step must be conclusive AND none reject (Phase 3 convention). On
