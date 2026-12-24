@@ -1019,7 +1019,9 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             ``trends_linear`` / ``trends_nonparam`` allow for. A baseline
             whose effects depend on a coefficient that these observations
             do not identify is excluded with a warning (``ValueError``
-            when none is left). NOT doubly-robust.
+            when none is left). A difference below about 1e-6 of the
+            covariate's variation counts as zero in this check, so an
+            effect that rests on one is still reported. NOT doubly-robust.
         trends_linear : bool, optional
             If ``True``, estimate group-specific linear trends via
             ``DID^{fd}`` (Web Appendix Section 1.3, Lemma 6). Requires
