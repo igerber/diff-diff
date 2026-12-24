@@ -191,7 +191,7 @@ def test_placebo_quotes_in_the_notebook():
     assert_quotes_in_rendered(
         NB,
         [
-            "None of the 499 placebo estimates is as\nlarge as the actual one",
+            "None of the 499 placebo estimates is as\nlarge in absolute value as the actual one",
             "floor of 1/(499 + 1) = 0.002",
             "The p-value, 0.0020",
         ],
