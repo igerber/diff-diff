@@ -5495,3 +5495,1223 @@ class TestControlInfluenceDirections:
         )
         se_near, se_rec = near.dose_response_att.se[0], recoded.dose_response_att.se[0]
         assert abs(se_near / se_rec - 1) < 0.01
+
+
+# Golden values for TestCovariateIdentification, captured from the tree before
+# the covariate identification guard (REGISTRY ContinuousDiD Note #17). Order:
+# ATT(d), SE ATT(d), ACRT(d), SE ACRT(d) at dvals [1.2, 1.8, 2.4]; overall ATT,
+# its SE, overall ACRT, its SE.
+_COVID_ANALYTICAL = {
+    None: [
+        2.1939912777552992,
+        3.4554229457502785,
+        4.615246937072434,
+        0.3416452004009287,
+        0.2612420755980955,
+        0.2896209971945402,
+        2.7198009236764964,
+        1.75134217620219,
+        2.381108668100419,
+        1.469959639469268,
+        0.4896585962040835,
+        0.3972963477666665,
+        3.9120856659755727,
+        0.2511981195822505,
+        2.5615474191538676,
+        0.4351713343343089,
+    ],
+    "reg": [
+        2.205197335496984,
+        3.436794470498701,
+        4.574272511075985,
+        0.29786472126677943,
+        0.246046569320854,
+        0.26500869571337,
+        2.6225143431747115,
+        1.7285193765734215,
+        2.3087840284266057,
+        1.2629499916299611,
+        0.46440905293129126,
+        0.39720065486301237,
+        3.8804273301317163,
+        0.23423296527704074,
+        2.4756633194976496,
+        0.39599260462302194,
+    ],
+    "dr": [
+        2.208274194169263,
+        3.4398713291709795,
+        4.577349369748263,
+        0.29903048157244705,
+        0.24540186913759948,
+        0.26468463465336106,
+        2.6225143431747133,
+        1.7285193765734204,
+        2.3087840284266052,
+        1.2629499916299614,
+        0.4644090529312912,
+        0.3972006548630123,
+        3.8835041888039963,
+        0.23404701917900422,
+        2.4756633194976496,
+        0.39599260462302205,
+    ],
+}
+_COVID_BOOTSTRAP = {
+    "numpy": {
+        None: [
+            2.1939912777552992,
+            3.4554229457502785,
+            4.615246937072434,
+            0.40182293955570714,
+            0.2764677392671189,
+            0.2986990744431459,
+            2.7198009236764964,
+            1.75134217620219,
+            2.381108668100419,
+            1.5483621653196165,
+            0.4574618040324881,
+            0.36746430836845684,
+            3.9120856659755727,
+            0.27429550287014226,
+            2.5615474191538676,
+            0.48698245142137236,
+        ],
+        "reg": [
+            2.205197335496984,
+            3.436794470498701,
+            4.574272511075985,
+            0.3534150357092678,
+            0.2510683476987036,
+            0.2737095487881166,
+            2.6225143431747115,
+            1.7285193765734215,
+            2.3087840284266057,
+            1.2818027895572544,
+            0.42070261240823853,
+            0.34233582022533404,
+            3.8804273301317163,
+            0.2602493829626445,
+            2.4756633194976496,
+            0.42237047302275155,
+        ],
+        "dr": [
+            2.208274194169263,
+            3.4398713291709795,
+            4.577349369748263,
+            0.3537081038197169,
+            0.2497918430434254,
+            0.27211478149380164,
+            2.6225143431747133,
+            1.7285193765734204,
+            2.3087840284266052,
+            1.2818027895572544,
+            0.42070261240823853,
+            0.34233582022533415,
+            3.8835041888039963,
+            0.25921478899916545,
+            2.4756633194976496,
+            0.42237047302275177,
+        ],
+    },
+    "rust": {
+        None: [
+            2.193991277755292,
+            3.4554229457502688,
+            4.615246937072434,
+            0.3603858299869449,
+            0.23431801809082373,
+            0.2424173376719836,
+            2.719800923676478,
+            1.751342176202198,
+            2.38110866810044,
+            1.4682767773471932,
+            0.4407233712506692,
+            0.3708670200975546,
+            3.9120856659755727,
+            0.24537254846505357,
+            2.5615474191538743,
+            0.44203694167495144,
+        ],
+        "reg": [
+            2.205197335496977,
+            3.4367944704986906,
+            4.574272511075984,
+            0.3038705566479128,
+            0.20508548130589246,
+            0.21311360901821866,
+            2.6225143431746916,
+            1.7285193765734292,
+            2.3087840284266266,
+            1.2515612230182647,
+            0.4043190266621588,
+            0.3620640560768468,
+            3.8804273301317163,
+            0.22484318583217552,
+            2.4756633194976563,
+            0.3977063087148828,
+        ],
+        "dr": [
+            2.208274194169257,
+            3.43987132917097,
+            4.577349369748264,
+            0.3042047309348666,
+            0.20345521178563492,
+            0.21223207106521813,
+            2.6225143431746916,
+            1.7285193765734288,
+            2.308784028426626,
+            1.2515612230182647,
+            0.4043190266621587,
+            0.36206405607684666,
+            3.8835041888039963,
+            0.2242643671387889,
+            2.475663319497656,
+            0.3977063087148828,
+        ],
+    },
+}
+
+
+def _covid_golden_panel():
+    return _ef_panel(
+        {2: list(np.linspace(1.0, 3.0, 40)), 3: list(np.linspace(1.0, 3.0, 40))},
+        periods=(1, 2, 3),
+        n_never=40,
+        x=True,
+        seed=7,
+    )
+
+
+def _covid_golden_fit(method, n_boot):
+    kw = dict(n_bootstrap=n_boot, seed=1, dvals=np.array([1.2, 1.8, 2.4]))
+    fit_kw = {}
+    if method is not None:
+        kw["estimation_method"] = method
+        fit_kw["covariates"] = ["x"]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r = ContinuousDiD(**kw).fit(
+            _covid_golden_panel(), "outcome", "unit", "period", "first_treat", "dose", **fit_kw
+        )
+    return np.array(
+        [
+            *r.dose_response_att.effects,
+            *r.dose_response_att.se,
+            *r.dose_response_acrt.effects,
+            *r.dose_response_acrt.se,
+            r.att,
+            r.se,
+            r.overall_acrt,
+            r.overall_acrt_se,
+        ]
+    )
+
+
+def _cid_panel(groups, periods=(1, 2), seed=0, cov_names=("x",)):
+    """Panel from ``[(cohort, doses, {name: values})]``, cohort 0 = never
+    treated; outcome a_i + 0.5 t + 1{t>=g} 2 d + 0.5 t sum(covariates) + e."""
+    rng = np.random.default_rng(seed)
+    rows, uid = [], 0
+    for g, doses, covs in groups:
+        for k, d in enumerate(doses):
+            a = rng.normal()
+            cv = [float(covs[n][k]) for n in cov_names]
+            for t in periods:
+                y = a + 0.5 * t + (2.0 * d if g and t >= g else 0.0) + 0.5 * t * sum(cv)
+                rows.append((uid, t, g, float(d), y + rng.normal(), *cv))
+            uid += 1
+    return pd.DataFrame(
+        rows, columns=["unit", "period", "first_treat", "dose", "outcome", *cov_names]
+    )
+
+
+def _cid_fit(data, covariates, n_boot=0, record=None, **kw):
+    kw.setdefault("seed", 1)
+    kw.setdefault("estimation_method", "reg")
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        res = ContinuousDiD(n_bootstrap=n_boot, **kw).fit(
+            data, "outcome", "unit", "period", "first_treat", "dose", covariates=covariates
+        )
+    if record is not None:
+        record.extend(str(w.message) for w in caught)
+    return res
+
+
+def _note17(messages):
+    return [m for m in messages if "Note #17" in m]
+
+
+def _nan_inf(se, t, p, ci):
+    assert_nan_inference({"se": se, "t_stat": t, "p_value": p, "conf_int": ci})
+
+
+def _curve_row(curve, k):
+    row = curve.to_dataframe().iloc[k]
+    return row["effect"], (
+        row["se"],
+        row["t_stat"],
+        row["p_value"],
+        (row["conf_int_lower"], row["conf_int_upper"]),
+    )
+
+
+def _per_target_panel(z_scale=1.0, z_shift=0.0, seed=0, extra=None):
+    """Discrete doses 1, 2, 3 (15, 12, 8 units); z = 1 at every dose-2 unit
+    and 0 elsewhere (no control has z = 1); x ~ N(0, 1) for every unit."""
+    rng = np.random.default_rng(seed + 100)
+    doses = [1.0] * 15 + [2.0] * 12 + [3.0] * 8
+    z_t = np.array([1.0 if d == 2.0 else 0.0 for d in doses])
+    n_c = 40
+    covs_t = {"z": z_t * z_scale + z_shift, "x": rng.normal(size=len(doses))}
+    covs_c = {"z": np.zeros(n_c) * z_scale + z_shift, "x": rng.normal(size=n_c)}
+    names = ("z", "x")
+    if extra is not None:
+        names = names + (extra,)
+        covs_t[extra] = 2.0 * covs_t["x"]
+        covs_c[extra] = 2.0 * covs_c["x"]
+    return _cid_panel([(2, doses, covs_t), (0, [0.0] * n_c, covs_c)], seed=seed, cov_names=names)
+
+
+def _repro_1004_panel():
+    """Issue #1004: 40 treated with x ~ N(0, 1), 40 controls at x = 1."""
+    rng = np.random.default_rng(0)
+    x = np.concatenate([rng.normal(size=40), np.ones(40)])
+    d = np.concatenate([rng.uniform(0.5, 2.0, size=40), np.zeros(40)])
+    noise = rng.normal(size=(80, 2))
+    rows = []
+    for i in range(80):
+        g = 2 if i < 40 else 0
+        for k, t in enumerate((1, 2)):
+            y = x[i] * t + 2 * d[i] * (g == 2 and t == 2) + noise[i, k]
+            rows.append((i, t, g, d[i], y, x[i]))
+    return pd.DataFrame(rows, columns=["unit", "period", "first_treat", "dose", "outcome", "x"])
+
+
+class TestCovariateIdentification:
+    """Covariate-adjusted targets the controls cannot identify (REGISTRY
+    ContinuousDiD Note #17, issue #1004)."""
+
+    @pytest.mark.parametrize("method", [None, "reg", "dr"])
+    def test_full_rank_fits_match_goldens(self, method):
+        np.testing.assert_allclose(
+            _covid_golden_fit(method, 0), _COVID_ANALYTICAL[method], rtol=1e-12, atol=1e-14
+        )
+
+    @pytest.mark.parametrize("method", [None, "reg", "dr"])
+    def test_full_rank_bootstrap_matches_goldens(self, method):
+        from diff_diff.bootstrap_chunking import effective_weight_backend
+
+        np.testing.assert_allclose(
+            _covid_golden_fit(method, 49),
+            _COVID_BOOTSTRAP[effective_weight_backend()][method],
+            rtol=1e-12,
+            atol=1e-14,
+        )
+
+    @pytest.mark.parametrize("n_boot", [0, 49])
+    @pytest.mark.parametrize("method", ["reg", "dr"])
+    def test_issue_1004_withholds_every_target(self, method, n_boot):
+        msgs: list = []
+        res = _cid_fit(_repro_1004_panel(), ["x"], n_boot, msgs, degree=1, estimation_method=method)
+        assert np.isnan(res.att) and np.isnan(res.overall_acrt)
+        _nan_inf(res.se, res.t_stat, res.p_value, res.conf_int)
+        for curve in (res.dose_response_att, res.dose_response_acrt):
+            assert np.isnan(curve.effects).all()
+            for k in range(len(curve.effects)):
+                _nan_inf(*_curve_row(curve, k)[1])
+        (msg,) = _note17(msgs)
+        assert "(2, 2)" in msg and "(x)" in msg
+        es = res.to_dataframe(level="event_study")
+        post = es[es["event_time"] == 0].iloc[0]
+        assert np.isnan(post["att"]) and np.isnan(post["se"])
+
+    @pytest.mark.parametrize("method", ["reg", "dr"])
+    def test_issue_1004_rewritings_agree(self, method):
+        base = _repro_1004_panel()
+        for tf in (lambda x: x + 2.0, lambda x: 3.0 * x):
+            data = base.assign(x=tf(base["x"]))
+            res = _cid_fit(data, ["x"], degree=1, estimation_method=method)
+            assert np.isnan(res.att)
+
+    @pytest.mark.parametrize("n_boot", [0, 49])
+    def test_balanced_scores_keep_the_estimate_withhold_inference(self, n_boot):
+        """Controls at x = 0, treated split evenly at x = +-1: the shifts sum
+        to zero, so the overall ATT is identified, but its per-unit score
+        is not."""
+        doses = list(np.linspace(1.0, 3.0, 30))
+        x_t = np.tile([1.0, -1.0], 15)
+        data = _cid_panel([(2, doses, {"x": x_t}), (0, [0.0] * 40, {"x": np.zeros(40)})], seed=3)
+        res = _cid_fit(data, ["x"], n_boot)
+        assert np.isfinite(res.att)
+        _nan_inf(res.se, res.t_stat, res.p_value, res.conf_int)
+        es = res.to_dataframe(level="event_study")
+        post = es[es["event_time"] == 0].iloc[0]
+        assert np.isfinite(post["att"]) and np.isnan(post["se"])
+
+    @pytest.mark.parametrize("n_boot", [0, 49])
+    def test_per_target_discrete_reg(self, n_boot):
+        msgs: list = []
+        res = _cid_fit(
+            _per_target_panel(),
+            ["z", "x"],
+            n_boot,
+            msgs,
+            treatment_type="discrete",
+            dvals=np.array([1.0, 2.0, 3.0]),
+        )
+        att, acrt = res.dose_response_att, res.dose_response_acrt
+        for curve, k in ((att, 1), (acrt, 1), (acrt, 2)):
+            eff, inf = _curve_row(curve, k)
+            assert np.isnan(eff)
+            _nan_inf(*inf)
+        assert np.isnan(res.att) and np.isnan(res.overall_acrt)
+        for curve, k in ((att, 0), (att, 2), (acrt, 0)):
+            eff, inf = _curve_row(curve, k)
+            assert np.isfinite(eff) and np.isfinite(inf[0])
+        (msg,) = _note17(msgs)
+        assert "(z)" in msg
+
+    @pytest.mark.parametrize(
+        "variant",
+        [dict(z_scale=1e-9), dict(z_scale=1e3), dict(z_shift=5.0), "reorder"],
+    )
+    def test_per_target_kept_values_do_not_depend_on_how_z_is_written(self, variant):
+        kw = dict(treatment_type="discrete", dvals=np.array([1.0, 2.0, 3.0]))
+        ref = _cid_fit(_per_target_panel(), ["z", "x"], **kw)
+        if variant == "reorder":
+            alt = _cid_fit(_per_target_panel(), ["x", "z"], **kw)
+        else:
+            alt = _cid_fit(_per_target_panel(**variant), ["z", "x"], **kw)
+        for name in ("dose_response_att", "dose_response_acrt"):
+            a, b = getattr(ref, name), getattr(alt, name)
+            np.testing.assert_array_equal(np.isnan(a.effects), np.isnan(b.effects))
+            keep = np.isfinite(a.effects)
+            np.testing.assert_allclose(b.effects[keep], a.effects[keep], rtol=1e-8)
+            np.testing.assert_allclose(b.se[keep], a.se[keep], rtol=1e-8)
+
+    def test_per_target_dr_withholds_the_cell_without_a_logit(self, monkeypatch):
+        import diff_diff.continuous_did as cdmod
+
+        calls = []
+        real = cdmod.solve_logit
+        monkeypatch.setattr(cdmod, "solve_logit", lambda *a, **k: calls.append(1) or real(*a, **k))
+        msgs: list = []
+        res = _cid_fit(
+            _per_target_panel(),
+            ["z", "x"],
+            0,
+            msgs,
+            estimation_method="dr",
+            treatment_type="discrete",
+            dvals=np.array([1.0, 2.0, 3.0]),
+        )
+        assert not calls
+        assert np.isnan(res.dose_response_att.effects).all()
+        assert np.isnan(res.dose_response_acrt.effects).all()
+        assert np.isnan(res.att) and np.isnan(res.overall_acrt)
+        (msg,) = _note17(msgs)
+        assert "no overlap" in msg
+
+    @pytest.mark.parametrize("n_boot", [0, 49])
+    def test_constant_shift_keeps_slopes(self, n_boot):
+        """Controls at x = 2, treated at x = 4: the shift is the same for
+        every treated unit, so levels are withheld and slopes are kept,
+        equal to the fit without x."""
+        doses = list(np.linspace(1.0, 3.0, 30))
+        data = _cid_panel(
+            [(2, doses, {"x": np.full(30, 4.0)}), (0, [0.0] * 40, {"x": np.full(40, 2.0)})],
+            seed=5,
+        )
+        res = _cid_fit(data, ["x"], n_boot)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            plain = ContinuousDiD(n_bootstrap=n_boot, seed=1).fit(
+                data, "outcome", "unit", "period", "first_treat", "dose"
+            )
+        assert np.isnan(res.att) and np.isnan(res.dose_response_att.effects).all()
+        np.testing.assert_allclose(
+            res.dose_response_acrt.effects, plain.dose_response_acrt.effects, rtol=1e-8
+        )
+        np.testing.assert_allclose(
+            res.dose_response_acrt.se, plain.dose_response_acrt.se, rtol=1e-8
+        )
+        np.testing.assert_allclose(res.overall_acrt_se, plain.overall_acrt_se, rtol=1e-8)
+
+    def test_identified_duplicate_beside_an_unidentified_covariate(self):
+        kw = dict(treatment_type="discrete", dvals=np.array([1.0, 2.0, 3.0]))
+        msgs: list = []
+        ref = _cid_fit(_per_target_panel(), ["z", "x"], **kw)
+        alt = _cid_fit(_per_target_panel(extra="x2"), ["z", "x", "x2"], record=msgs, **kw)
+        for name in ("dose_response_att", "dose_response_acrt"):
+            a, b = getattr(ref, name), getattr(alt, name)
+            np.testing.assert_array_equal(np.isnan(a.effects), np.isnan(b.effects))
+            np.testing.assert_array_equal(np.isnan(a.se), np.isnan(b.se))
+            keep = np.isfinite(a.effects)
+            np.testing.assert_allclose(b.effects[keep], a.effects[keep], rtol=1e-8)
+        (msg,) = _note17(msgs)
+        assert "(z)" in msg
+
+    def test_exact_fit_peer_pool_excludes_moved_units(self, monkeypatch):
+        """A dose-1 singleton (fitted exactly) and a dummy on a third of the
+        dose-2 level: the shift moves every dose-2 residual (the level mean
+        moves too), so the rule-1 pool keeps only the 30 dose-3 units."""
+        import diff_diff.continuous_did as cdmod
+
+        doses = [1.0] + [2.0] * 30 + [3.0] * 30
+        z_t = np.array([1.0 if (d == 2.0 and k % 3 == 0) else 0.0 for k, d in enumerate(doses)])
+        data = _cid_panel(
+            [(2, doses, {"z": z_t}), (0, [0.0] * 40, {"z": np.zeros(40)})], cov_names=("z",)
+        )
+        pools = []
+        real = cdmod._error_pool
+
+        def spy(basis, resid, w_fit, w_pool, peers, weight_type):
+            pools.append(int(np.sum(peers)))
+            return real(basis, resid, w_fit, w_pool, peers, weight_type)
+
+        monkeypatch.setattr(cdmod, "_error_pool", spy)
+        _cid_fit(data, ["z"], treatment_type="discrete", dvals=np.array([1.0, 2.0, 3.0]))
+        assert pools and pools[0] == 30
+
+    def test_multi_cohort_withholds_only_what_cohort_2_touches(self):
+        """w = 1 for cohort 2's units only: cohort 3's cells are identified."""
+        rng = np.random.default_rng(4)
+        d2, d3 = list(np.linspace(1.0, 3.0, 30)), list(np.linspace(1.0, 3.0, 30))
+        data = _cid_panel(
+            [
+                (2, d2, {"w": np.ones(30), "x": rng.normal(size=30)}),
+                (3, d3, {"w": np.zeros(30), "x": rng.normal(size=30)}),
+                (0, [0.0] * 40, {"w": np.zeros(40), "x": rng.normal(size=40)}),
+            ],
+            periods=(1, 2, 3),
+            cov_names=("w", "x"),
+        )
+        msgs: list = []
+        res = _cid_fit(data, ["w", "x"], record=msgs)
+        assert np.isnan(res.att)
+        for (g, t), cell in res.group_time_effects.items():
+            if g == 3:
+                assert np.isfinite(cell["att_glob"]) and np.isfinite(cell["att_d"]).all()
+            elif t >= g:
+                assert np.isnan(cell["att_glob"])
+        es = res.to_dataframe(level="event_study").set_index("event_time")
+        assert np.isfinite(es.loc[-1, "att"]) and np.isfinite(es.loc[-1, "se"])
+        assert np.isnan(es.loc[0, "att"])
+        assert len(_note17(msgs)) == 1
+
+    def test_pre_period_cell_withholds_only_its_bin(self):
+        """Cohort 3: z separates treated from controls only at period 1, the
+        base of the placebo cell (3, 2)."""
+        rng = np.random.default_rng(6)
+        doses = list(np.linspace(1.0, 3.0, 30))
+        data = _cid_panel(
+            [(3, doses, {"z": np.zeros(30)}), (0, [0.0] * 40, {"z": np.zeros(40)})],
+            periods=(1, 2, 3),
+            cov_names=("z",),
+        )
+        treated = data["first_treat"] == 3
+        data["z"] = rng.normal(size=len(data))
+        data.loc[(data["period"] == 1) & treated, "z"] = 1.0
+        data.loc[(data["period"] == 1) & ~treated, "z"] = 0.0
+        msgs: list = []
+        res = _cid_fit(data, ["z"], record=msgs)
+        (msg,) = _note17(msgs)
+        assert "pre-period cell(s) (3, 2): event-study bin withheld" in msg
+        assert "cohort 3:" not in msg
+        es = res.to_dataframe(level="event_study").set_index("event_time")
+        assert np.isnan(es.loc[-1, "se"])
+        assert np.isfinite(es.loc[0, "att"]) and np.isfinite(es.loc[0, "se"])
+        assert np.isfinite(res.att) and np.isfinite(res.se)
+
+    @pytest.mark.parametrize("n_boot", [0, 49])
+    @pytest.mark.parametrize("method", ["reg", "dr"])
+    def test_universal_reference_cell_is_left_alone(self, method, n_boot, monkeypatch):
+        import diff_diff.continuous_did as cdmod
+
+        calls = []
+        real = cdmod.solve_logit
+        monkeypatch.setattr(cdmod, "solve_logit", lambda *a, **k: calls.append(1) or real(*a, **k))
+        doses = list(np.linspace(1.0, 3.0, 30))
+        data = _cid_panel(
+            [(3, doses, {"z": np.ones(30)}), (0, [0.0] * 40, {"z": np.zeros(40)})],
+            periods=(1, 2, 3),
+            cov_names=("z",),
+        )
+        res = _cid_fit(data, ["z"], n_boot, base_period="universal", estimation_method=method)
+        ref = res.group_time_effects[(3, 2)]
+        assert ref["att_glob"] == 0.0
+        assert np.isfinite(np.asarray(ref["beta_hat"], dtype=float)).any()
+        assert np.isnan(res.att)
+        if method == "dr":
+            assert len(calls) == 1  # the reference cell's logit only
+
+    def test_beta_hat_withheld_when_no_target_moves(self):
+        """Doses 1-4 (10 each), dvals [1]; the shift by dose is [0, 1, -1, 0]:
+        no reported estimate moves, but the coefficients do."""
+        doses = [1.0] * 10 + [2.0] * 10 + [3.0] * 10 + [4.0] * 10
+        z_t = np.array([{1.0: 0.0, 2.0: 1.0, 3.0: -1.0, 4.0: 0.0}[d] for d in doses])
+        data = _cid_panel(
+            [(2, doses, {"z": z_t}), (0, [0.0] * 40, {"z": np.zeros(40)})], cov_names=("z",)
+        )
+        res = _cid_fit(data, ["z"], treatment_type="discrete", dvals=np.array([1.0]))
+        assert np.isfinite(res.att) and np.isfinite(res.overall_acrt)
+        assert np.isfinite(res.dose_response_att.effects).all()
+        assert np.isnan(res.se)
+        assert np.isnan(np.asarray(res.group_time_effects[(2, 2)]["beta_hat"], dtype=float)).all()
+
+    def test_silent_rank_action_still_warns(self):
+        msgs: list = []
+        _cid_fit(_repro_1004_panel(), ["x"], record=msgs, degree=1, rank_deficient_action="silent")
+        assert len(_note17(msgs)) == 1
+
+    def test_identified_duplicate_matches_the_goldens(self):
+        data = _covid_golden_panel()
+        data["x2"] = 2.0 * data["x"]
+        msgs: list = []
+        res = _cid_fit(data, ["x", "x2"], record=msgs, dvals=np.array([1.2, 1.8, 2.4]))
+        assert not _note17(msgs)
+        got = np.array(
+            [
+                *res.dose_response_att.effects,
+                *res.dose_response_att.se,
+                *res.dose_response_acrt.effects,
+                *res.dose_response_acrt.se,
+                res.att,
+                res.se,
+                res.overall_acrt,
+                res.overall_acrt_se,
+            ]
+        )
+        np.testing.assert_allclose(got, _COVID_ANALYTICAL["reg"], rtol=1e-8)
+
+    def test_near_identified_covariate_is_not_flagged(self):
+        data = _covid_golden_panel()
+        rng = np.random.default_rng(2)
+        data["x2"] = data["x"] + 1e-12 * rng.normal(size=len(data))
+        msgs: list = []
+        res = _cid_fit(data, ["x", "x2"], record=msgs)
+        assert not _note17(msgs)
+        assert np.isfinite(res.att) and np.isfinite(res.se)
+
+    def test_old_kit_aggregates_as_before(self, monkeypatch):
+        """A kit written before covariate_es_unidentified existed (an unguarded
+        fit's) aggregates to the same event study without the key."""
+        import diff_diff.continuous_did as cdmod
+
+        doses = list(np.linspace(1.0, 3.0, 30))
+        data = _cid_panel(
+            [(2, doses, {"x": np.tile([1.0, -1.0], 15)}), (0, [0.0] * 40, {"x": np.zeros(40)})],
+            seed=3,
+        )
+        monkeypatch.setattr(cdmod.ContinuousDiD, "_covariate_guard", False)
+        off = _cid_fit(data, ["x"])
+        before = off.aggregate("event_study").to_dataframe()
+        assert np.isfinite(before["att"]).all()
+        for payload in off._aggregation_kit.bookkeeping["gt_es_payload"].values():
+            assert payload.pop("covariate_es_unidentified") is False
+        pd.testing.assert_frame_equal(off.aggregate("event_study").to_dataframe(), before)
+
+    def test_pre_period_inference_only_warning(self):
+        """Alternating z = +-1 for the treated at period 1: the placebo bin's
+        estimate is identified and its inference is not."""
+        rng = np.random.default_rng(6)
+        doses = list(np.linspace(1.0, 3.0, 30))
+        data = _cid_panel(
+            [(3, doses, {"z": np.zeros(30)}), (0, [0.0] * 40, {"z": np.zeros(40)})],
+            periods=(1, 2, 3),
+            cov_names=("z",),
+        )
+        treated = data["first_treat"] == 3
+        data["z"] = rng.normal(size=len(data))
+        p1 = data["period"] == 1
+        data.loc[p1 & treated, "z"] = np.tile([1.0, -1.0], 15)
+        data.loc[p1 & ~treated, "z"] = 0.0
+        msgs: list = []
+        res = _cid_fit(data, ["z"], record=msgs)
+        (msg,) = _note17(msgs)
+        assert "(3, 2): event-study bin inference withheld" in msg
+        es = res.to_dataframe(level="event_study").set_index("event_time")
+        assert np.isfinite(es.loc[-1, "att"]) and np.isnan(es.loc[-1, "se"])
+
+    def test_anticipation_excluded_pre_cell_names_no_bin(self):
+        """anticipation=1, cohort 5, unsupported covariate at period 2: the
+        flagged pre-period cell has e < -1, outside the event study, so the warning names no bin and the
+        reported bins stay finite."""
+        rng = np.random.default_rng(8)
+        doses = list(np.linspace(1.0, 3.0, 30))
+        data = _cid_panel(
+            [(5, doses, {"z": np.zeros(30)}), (0, [0.0] * 40, {"z": np.zeros(40)})],
+            periods=(1, 2, 3, 4, 5, 6),
+            cov_names=("z",),
+        )
+        data["z"] = rng.normal(size=len(data))
+        treated = data["first_treat"] == 5
+        p2 = data["period"] == 2
+        data.loc[p2 & treated, "z"] = 1.0
+        data.loc[p2 & ~treated, "z"] = 0.0
+        msgs: list = []
+        res = _cid_fit(data, ["z"], record=msgs, anticipation=1)
+        (msg,) = _note17(msgs)
+        assert ": group_time_effects only" in msg
+        assert "event-study bin" not in msg
+        es = res.to_dataframe(level="event_study").set_index("event_time")
+        assert -3 not in es.index
+        assert np.all(np.isfinite(es["se"]))
+
+    @pytest.mark.parametrize(
+        "scales,order",
+        [
+            ((2.0**-27, 1.0, 2.0**27, 1.0), "abcd"),
+            ((2.0**10, 2.0**-10, 1.0, 4.0), "dcba"),
+            ((0.25, 2.0**27, 2.0**-27, 2.0**10), "badc"),
+            ((2.0**27, 2.0**27, 2.0**-10, 2.0**-27), "cadb"),
+        ],
+    )
+    def test_masks_invariant_to_column_scale_and_order(self, scales, order):
+        """The intercept-only panel under extreme per-column rescalings that
+        float64 carries out exactly (powers of two) and reorderings: the same
+        estimates and inference are withheld. (A rescaling that rounds
+        changes the data the exact test sees, Note #17.)"""
+        M = 2e12
+        signs = [(1, 1), (1, -1), (-1, 1), (-1, -1), (0, 0)] * 12
+        u = np.array([a for a, _ in signs], dtype=float)
+        v = np.array([b for _, b in signs], dtype=float)
+        prof = {1.0: (M, -M, 0, 0), 2.0: (0, 0, 3, -1), 3.0: (M, M, 0, 0), 4.0: (0, 0, 0, 0)}
+        doses = [d for d in (1.0, 2.0, 3.0, 4.0) for _ in range(20)]
+        cols = {k: np.array([prof[d][i] for d in doses], dtype=float) for i, k in enumerate("abcd")}
+        data = _cid_panel(
+            [
+                (2, doses, cols),
+                (0, [0.0] * 60, {"a": 10 * u, "b": 10 * v, "c": u + v, "d": 3 * (u + v)}),
+            ],
+            cov_names=("a", "b", "c", "d"),
+        )
+        kw = dict(
+            treatment_type="discrete",
+            dvals=np.array([1.0, 2.0, 3.0, 4.0]),
+            rank_deficient_action="silent",
+        )
+
+        def pattern(res):
+            return np.isnan(
+                np.r_[
+                    res.att,
+                    res.se,
+                    res.overall_acrt,
+                    res.overall_acrt_se,
+                    res.dose_response_att.effects,
+                    res.dose_response_att.se,
+                    res.dose_response_acrt.effects,
+                    res.dose_response_acrt.se,
+                ]
+            )
+
+        ref = pattern(_cid_fit(data, list("abcd"), **kw))
+        alt = data.copy()
+        for c, k in zip("abcd", scales):
+            alt[c] = k * alt[c]
+        np.testing.assert_array_equal(pattern(_cid_fit(alt, list(order), **kw)), ref)
+        # ATT(1) and ATT(4) are identified; ATT(2) and ATT(3) are not.
+        np.testing.assert_array_equal(ref[4:8], [False, True, True, False])
+
+    @pytest.mark.parametrize("method", ["reg", "dr"])
+    def test_shared_decimal_constant_is_not_flagged(self, method):
+        """x = 0.1 for every unit: a covariate constant among the controls that
+        the treated units share is in the controls' span, so nothing is
+        flagged (exactly, whatever the float centering leaves)."""
+        doses = list(np.linspace(1.0, 3.0, 40))
+        data = _cid_panel(
+            [(2, doses, {"x": np.full(40, 0.1)}), (0, [0.0] * 30, {"x": np.full(30, 0.1)})],
+            cov_names=("x",),
+        )
+        msgs: list = []
+        res = _cid_fit(data, ["x"], record=msgs, estimation_method=method)
+        assert not _note17(msgs)
+        assert np.isfinite(res.att) and np.isfinite(res.se)
+
+    @pytest.mark.parametrize("n_boot", [0, 49])
+    @pytest.mark.parametrize("shift", [0.0, 2.0**46])
+    @pytest.mark.parametrize("method", ["reg", "dr"])
+    def test_joint_departure_inside_marginal_ranges(self, method, shift, n_boot):
+        """Controls a = +-1 with c = 2a; treated a = 0 with c = 0 at dose 1
+        and c = +-1 at dose 2: every value is inside the controls' marginal
+        ranges, every dose-2 profile is off their joint dependency, so
+        ACRT(2) is withheld under any constant added to c."""
+        doses = [1.0] * 20 + [2.0] * 20
+        a_c = np.tile([1.0, -1.0], 32)
+        c_t = np.r_[np.zeros(20), np.ones(14), -np.ones(6)]
+        data = _cid_panel(
+            [
+                (2, doses, {"a": np.zeros(40), "c": c_t + shift}),
+                (0, [0.0] * 64, {"a": a_c, "c": 2 * a_c + shift}),
+            ],
+            cov_names=("a", "c"),
+        )
+        msgs: list = []
+        res = _cid_fit(
+            data,
+            ["a", "c"],
+            n_boot,
+            msgs,
+            estimation_method=method,
+            treatment_type="discrete",
+            dvals=np.array([1.0, 2.0]),
+            rank_deficient_action="silent",
+        )
+        eff, inf = _curve_row(res.dose_response_acrt, 1)
+        assert np.isnan(eff)
+        _nan_inf(*inf)
+        assert len(_note17(msgs)) == 1
+
+    @pytest.mark.parametrize("n_boot", [0, 49])
+    @pytest.mark.parametrize("method", ["reg", "dr"])
+    @pytest.mark.parametrize("c2", [0.0, 2.0**-46])
+    @pytest.mark.parametrize("path", ["discrete", "linear", "recoded"])
+    def test_dependency_with_a_rounding_sized_coefficient(
+        self, path, c2, method, n_boot, monkeypatch
+    ):
+        """Controls c = 2a + d b with d = 2**-46 (an exact dependency whose
+        coefficient is at rounding scale); treated (0, 0, 0) at dose 1 and
+        (0, 1, c2) at dose 2. With c2 = 0 the dose-2 profile is off the
+        dependency and ACRT(2) is withheld; with c2 = d it matches eight
+        controls exactly and nothing is flagged. On the saturated and the
+        linear-spline paths, and after the exact recoding c -> (c - 2a)/d;
+        the overall ATT, the event-study bin and the dr logit follow."""
+        import diff_diff.continuous_did as cdmod
+
+        logit_calls: list = []
+        real = cdmod.solve_logit
+        monkeypatch.setattr(
+            cdmod, "solve_logit", lambda *a, **k: logit_calls.append(1) or real(*a, **k)
+        )
+        d = 2.0**-46
+        prof = [(1, 1), (1, -1), (-1, 1), (-1, -1), (0, 1), (0, -1)]
+        a_c = np.r_[np.repeat([p[0] for p in prof], 8), np.zeros(16)].astype(float)
+        b_c = np.r_[np.repeat([p[1] for p in prof], 8), np.zeros(16)].astype(float)
+        doses = [1.0] * 20 + [2.0] * 20
+        treated = {
+            "a": np.zeros(40),
+            "b": np.r_[np.zeros(20), np.ones(20)],
+            "c": np.r_[np.zeros(20), np.full(20, c2)],
+        }
+        data = _cid_panel(
+            [(2, doses, treated), (0, [0.0] * 64, {"a": a_c, "b": b_c, "c": 2 * a_c + d * b_c})],
+            cov_names=("a", "b", "c"),
+        )
+        if path == "recoded":
+            data["c"] = (data["c"] - 2 * data["a"]) / d
+        kw = (
+            dict(treatment_type="discrete", dvals=np.array([1.0, 2.0]))
+            if path != "linear"
+            else dict(degree=1, num_knots=0, dvals=np.array([1.5, 2.0]))
+        )
+        msgs: list = []
+        res = _cid_fit(
+            data,
+            ["a", "b", "c"],
+            n_boot,
+            msgs,
+            estimation_method=method,
+            rank_deficient_action="silent",
+            **kw,
+        )
+        eff, inf = _curve_row(res.dose_response_acrt, 1)
+        es = res.to_dataframe(level="event_study").set_index("event_time")
+        if c2 == 0.0:
+            assert np.isnan(eff)
+            _nan_inf(*inf)
+            assert np.isnan(res.att) and np.isnan(res.se)
+            assert np.isnan(es.loc[0, "att"])
+            row = es.loc[0]
+            _nan_inf(
+                row["se"],
+                row["t_stat"],
+                row["p_value"],
+                (row["conf_int_lower"], row["conf_int_upper"]),
+            )
+            assert len(_note17(msgs)) == 1
+            if method == "dr":
+                assert not logit_calls
+        else:
+            assert np.isfinite(eff) and np.isfinite(inf[0])
+            assert np.isfinite(res.att) and np.isfinite(res.se)
+            assert not _note17(msgs)
+            if method == "dr":
+                assert logit_calls
+            # c is exactly redundant here: the fit equals the one without it.
+            ref = _cid_fit(
+                data,
+                ["a", "b"],
+                n_boot,
+                estimation_method=method,
+                rank_deficient_action="silent",
+                **kw,
+            )
+            es_ref = ref.to_dataframe(level="event_study").set_index("event_time")
+            for col in ("att", "se"):
+                np.testing.assert_allclose(es.loc[0, col], es_ref.loc[0, col], rtol=1e-6)
+
+    @pytest.mark.parametrize("n_boot", [0, 49])
+    def test_extreme_magnitudes_keep_the_outside_unit(self, n_boot):
+        """Controls x = 0; treated x = 0, 1e-220, 1e120 at doses 1-3: the exact
+        test flags the dose-2 unit beside a 1e120 one, so ATT(2) and ACRT(2)
+        are withheld."""
+        doses = [dd for dd in (1.0, 2.0, 3.0) for _ in range(20)]
+        x_t = np.array([{1.0: 0.0, 2.0: 1e-220, 3.0: 1e120}[dd] for dd in doses])
+        data = _cid_panel(
+            [(2, doses, {"x": x_t}), (0, [0.0] * 40, {"x": np.zeros(40)})],
+            cov_names=("x",),
+        )
+        res = _cid_fit(
+            data,
+            ["x"],
+            n_boot,
+            treatment_type="discrete",
+            dvals=np.array([2.0]),
+            rank_deficient_action="silent",
+        )
+        for curve in (res.dose_response_att, res.dose_response_acrt):
+            eff, inf = _curve_row(curve, 0)
+            assert np.isnan(eff)
+            _nan_inf(*inf)
+
+    @staticmethod
+    def _two_cov_panel(prof, counts, n_c, dose3_first=False, seed=2):
+        rng = np.random.default_rng(seed)
+        doses = [dd for dd in prof for _ in range(counts[dd])]
+        if dose3_first:
+            doses = sorted(doses, reverse=True)
+        tr = {k: np.array([prof[dd][i] for dd in doses]) for i, k in enumerate("xz")}
+        data = _cid_panel(
+            [(2, doses, tr), (0, [0.0] * n_c, {"x": np.zeros(n_c), "z": np.zeros(n_c)})],
+            cov_names=("x", "z"),
+        )
+        post = (data["period"] == 2).astype(float)
+        data["outcome"] = rng.normal(0, 0.1, len(data)) + post * (
+            2 * data["dose"] + 0.5 + 5.5 * data["x"] + 0.5 * data["z"]
+        )
+        return data
+
+    @pytest.mark.parametrize("n_boot", [0, 49])
+    def test_discrete_common_shift(self, n_boot):
+        """200 dose-1 and 800 dose-2 treated units at x = 1, controls at x = 0:
+        the common shift cancels in ACRT(2) (estimate, SE and interval equal
+        the fit without x) and moves every ATT(d), ACRT(1) (measured from the
+        fixed baseline) and the overall ACRT."""
+        prof = {1.0: (1.0, 0.0), 2.0: (1.0, 0.0)}
+        data = self._two_cov_panel(prof, {1.0: 200, 2.0: 800}, 200)
+        kw = dict(treatment_type="discrete", dvals=np.array([1.0, 2.0]))
+        res = _cid_fit(data, ["x"], n_boot, **kw)
+        ref = _cid_fit(data, None, n_boot, **kw)
+        got = res.dose_response_acrt.to_dataframe().iloc[1]
+        want = ref.dose_response_acrt.to_dataframe().iloc[1]
+        for col in ("effect", "se", "conf_int_lower", "conf_int_upper"):
+            np.testing.assert_allclose(got[col], want[col], rtol=1e-8)
+        assert np.all(np.isnan(res.dose_response_att.effects))
+        assert np.isnan(_curve_row(res.dose_response_acrt, 0)[0])
+        assert np.isnan(res.overall_acrt) and np.isnan(res.att)
+
+    @pytest.mark.parametrize("n_boot", [0, 49])
+    def test_spline_shift_not_common_withholds_the_curve(self, n_boot):
+        """degree=1, doses 1, 2, 3 balanced, opposite unsupported values only
+        at dose 2: a shift that is not common to every treated unit moves the
+        spline curve, so every ATT(d), ACRT(d) and the overall ACRT are NaN
+        (conservative: no cancellation is credited on the spline path); the
+        shifts sum to zero, so the overall ATT estimate is kept with NaN
+        inference."""
+        doses = [1.0] * 10 + [2.0] * 10 + [3.0] * 10
+        z_t = np.array([0.0] * 10 + [1.0, -1.0] * 5 + [0.0] * 10)
+        data = _cid_panel([(2, doses, {"x": z_t}), (0, [0.0] * 40, {"x": np.zeros(40)})])
+        res = _cid_fit(data, ["x"], n_boot, degree=1)
+        assert np.all(np.isnan(res.dose_response_att.effects))
+        assert np.all(np.isnan(res.dose_response_acrt.effects))
+        assert np.isnan(res.overall_acrt) and np.isnan(res.overall_acrt_se)
+        assert np.isfinite(res.att) and np.isnan(res.se)
+
+    @pytest.mark.parametrize("n_boot", [0, 49])
+    def test_discrete_counts_and_gaps_cancel_exactly(self, n_boot):
+        """Doses 1, 4, 9 with counts 20, 30, 50 and x = 1 only at dose 4: the
+        shift enters the overall ACRT as 30/3 - 50/5 = 0 (exact counts and dose
+        gaps), so its estimate is kept (equal to the fit without x) with NaN
+        inference (its dose-mix term moves); ATT(4), ACRT(4) and ACRT(9) are
+        withheld; ATT(1), ATT(9) and ACRT(1) are kept."""
+        doses = [1.0] * 20 + [4.0] * 30 + [9.0] * 50
+        x_t = np.array([1.0 if dd == 4.0 else 0.0 for dd in doses])
+        data = _cid_panel([(2, doses, {"x": x_t}), (0, [0.0] * 40, {"x": np.zeros(40)})])
+        kw = dict(treatment_type="discrete")
+        res = _cid_fit(data, ["x"], n_boot, **kw)
+        ref = _cid_fit(data, None, n_boot, **kw)
+        np.testing.assert_allclose(res.overall_acrt, ref.overall_acrt, rtol=1e-10)
+        assert np.isnan(res.overall_acrt_se)
+        att, acrt = res.dose_response_att.effects, res.dose_response_acrt.effects
+        assert np.isnan(att[1]) and np.isnan(acrt[1]) and np.isnan(acrt[2])
+        np.testing.assert_allclose(
+            [att[0], att[2], acrt[0]],
+            [
+                ref.dose_response_att.effects[0],
+                ref.dose_response_att.effects[2],
+                ref.dose_response_acrt.effects[0],
+            ],
+            rtol=1e-10,
+        )
+
+    @staticmethod
+    def _tiny_common_shift_panel(recode):
+        """Controls' covariates at 2**-58 with z = 2x among them; every treated
+        unit at (x, z) = (1, 0), so the shift is common to all treated units
+        and of size about 2**58. ``recode`` writes x as x - z/2 (exact)."""
+        rng = np.random.default_rng(0)
+        rows = []
+        for i in range(120):
+            treated = i >= 80
+            d = 0.0 if not treated else (1.0 if i < 100 else 2.0)
+            u = 1.0 if i % 2 == 0 else -1.0
+            x, z = (1.0, 0.0) if treated else (2.0**-58 * u, 2.0**-57 * u)
+            if recode:
+                x = x - z / 2
+            e = rng.normal(size=2)
+            for t in (1, 2):
+                y = e[t - 1] + (2 * d if (treated and t == 2) else 0.0)
+                rows.append((i, t, 2 if treated else 0, d, y, x, z))
+        return pd.DataFrame(
+            rows, columns=["unit", "period", "first_treat", "dose", "outcome", "x", "z"]
+        )
+
+    @pytest.mark.parametrize("n_boot", [0, 199])
+    @pytest.mark.parametrize("kw", [{"treatment_type": "discrete"}, {"degree": 1, "num_knots": 0}])
+    def test_kept_slope_does_not_carry_a_large_common_shift(self, kw, n_boot):
+        # The arbitrary shift is taken out exactly before it meets Delta Y, so
+        # the kept slope is the same under an exact recoding and equals the
+        # fit without covariates (the treated counterfactual is common).
+        fits = [
+            _cid_fit(self._tiny_common_shift_panel(rec), ["x", "z"], n_boot, **kw)
+            for rec in (False, True)
+        ]
+        plain = _cid_fit(self._tiny_common_shift_panel(False), None, n_boot, **kw)
+        for res in fits:
+            assert np.isnan(res.dose_response_att.effects).all()
+            np.testing.assert_allclose(
+                [res.dose_response_acrt.effects[-1], res.dose_response_acrt.se[-1]],
+                [plain.dose_response_acrt.effects[-1], plain.dose_response_acrt.se[-1]],
+                rtol=1e-9,
+            )
+
+    def test_retained_slope_se_is_that_of_the_fitted_regression(self):
+        # Near-collinear x2 = x1 + 2**-17 u next to a dummy no control has:
+        # the dummy's shift is common and cancels in ACRT(2); its SE uses the
+        # directions the control solve kept, as with u entered directly.
+        rng = np.random.default_rng(0)
+        n_c = 32
+        x1 = rng.normal(size=n_c + 64)
+        u = np.r_[np.repeat([-1.0, 1.0], 32), rng.choice([-1.0, 1.0], n_c)]
+        g = np.r_[np.full(64, 2), np.zeros(n_c)]
+        d = np.r_[np.repeat([1.0, 2.0], 32), np.zeros(n_c)]
+        rows = []
+        for i in range(64 + n_c):
+            for t in (1, 2):
+                y = rng.normal() + (t == 2) * (2 * d[i] + x1[i] + 50 * u[i])
+                rows.append((i, t, g[i], d[i], y, x1[i], x1[i] + 2.0**-17 * u[i], u[i], g[i] > 0))
+        df = pd.DataFrame(
+            rows,
+            columns=["unit", "period", "first_treat", "dose", "outcome", "x1", "x2", "u", "dm"],
+        )
+        df["dm"] = df["dm"].astype(float)
+        near = _cid_fit(df, ["x1", "x2", "dm"], treatment_type="discrete")
+        exact = _cid_fit(df, ["x1", "u", "dm"], treatment_type="discrete")
+        assert np.isfinite(near.dose_response_acrt.se[1])
+        np.testing.assert_allclose(
+            near.dose_response_acrt.se[1], exact.dose_response_acrt.se[1], rtol=1e-6
+        )
+
+    @staticmethod
+    def _parallel_reference_panel(recode):
+        """Controls at (x, z) = (0, 0); treated profiles (1, 1), (2, 2 + 2**-50),
+        (0, 1), (0, 1) at doses 3, 4, 1, 2 (listed in that order), with a large
+        common trend. Two treated rows are nearly parallel: a counterfactual
+        built on them as references carries a term of order 2**50."""
+        rng = np.random.default_rng(0)
+        prof = {1: (0.0, 1.0), 2: (0.0, 1.0), 3: (1.0, 1.0), 4: (2.0, 2.0 + 2.0**-50)}
+        units = [(d, prof[d]) for d in (3, 4, 1, 2) for _ in range(32)] + [(0, (0.0, 0.0))] * 32
+        rows = []
+        for i, (d, (x, z)) in enumerate(units):
+            if recode:
+                z = z - x
+            e = rng.normal(size=2)
+            for t in (1, 2):
+                y = 0.05 * e[t - 1] + 5 * t + (t == 2) * (0.7 * d * d + 3 * x)
+                rows.append((i, t, 2 if d else 0, float(d), y, x, z))
+        return pd.DataFrame(
+            rows, columns=["unit", "period", "first_treat", "dose", "outcome", "x", "z"]
+        )
+
+    @pytest.mark.parametrize("n_boot", [0, 199])
+    def test_kept_slope_with_nearly_parallel_treated_rows(self, n_boot):
+        # ACRT(2) contrasts doses 1 and 2, which share one profile: it equals
+        # the direct contrast of mean outcome changes, before and after the
+        # exact recoding z -> z - x, on both inference routes.
+        fits = [
+            _cid_fit(
+                self._parallel_reference_panel(rec), ["x", "z"], n_boot, treatment_type="discrete"
+            )
+            for rec in (False, True)
+        ]
+        df = self._parallel_reference_panel(False)
+        dy = (
+            df[df.period == 2].set_index("unit").outcome
+            - df[df.period == 1].set_index("unit").outcome
+        )
+        dose = df[df.period == 1].set_index("unit").dose
+        direct = dy[dose == 2].mean() - dy[dose == 1].mean()
+        for res in fits:
+            assert res.dose_response_acrt.effects[1] == pytest.approx(direct, rel=1e-9)
+            assert np.isfinite(res.dose_response_acrt.se[1])
+        assert fits[0].dose_response_acrt.se[1] == pytest.approx(
+            fits[1].dose_response_acrt.se[1], rel=1e-9
+        )
+
+    @pytest.mark.parametrize("n_boot", [0, 199])
+    def test_common_shift_keeps_identified_spline_slope_with_a_dropped_column(self, n_boot):
+        # Quadratic spline on two doses: the solver drops a basis column, the
+        # midpoint slope is identified (the secant) and the overall ACRT keeps
+        # its estimate with NaN inference (Deviation #16). A covariate that
+        # shifts every treated unit alike changes none of it.
+        rng = np.random.default_rng(0)
+        units = [(d, 1.0) for d in (1.0, 3.0) for _ in range(40)] + [(0.0, 0.0)] * 40
+        rows = []
+        for i, (d, x) in enumerate(units):
+            e = rng.normal(size=2)
+            for t in (1, 2):
+                rows.append((i, t, 2 if d else 0, d, e[t - 1] + (t == 2) * (0.5 * d * d + x), x))
+        df = pd.DataFrame(rows, columns=["unit", "period", "first_treat", "dose", "outcome", "x"])
+        kw = dict(degree=2, num_knots=0, dvals=np.array([1.0, 2.0, 3.0]))
+        msgs: list = []
+        cov = _cid_fit(df, ["x"], n_boot, msgs, **kw)
+        plain = _cid_fit(df, None, n_boot, **kw)
+        assert len(_note17(msgs)) == 1
+        mid = [cov.dose_response_acrt.effects[1], cov.dose_response_acrt.se[1]]
+        assert np.isfinite(mid).all()
+        np.testing.assert_allclose(
+            mid, [plain.dose_response_acrt.effects[1], plain.dose_response_acrt.se[1]], rtol=1e-9
+        )
+        assert cov.overall_acrt == pytest.approx(plain.overall_acrt, rel=1e-9)
+        assert np.isnan(cov.overall_acrt_se) and np.isnan(plain.overall_acrt_se)
+        assert cov.group_time_effects[(2, 2)]["acrt_d"][1] == pytest.approx(mid[0], rel=1e-12)
+
+    def test_cells_sharing_their_covariates_run_one_exact_check(self, monkeypatch):
+        import diff_diff.continuous_did as cdmod
+
+        calls = []
+        real = cdmod._exact_outside_span
+
+        def spy(*a, **k):
+            calls.append(1)
+            return real(*a, **k)
+
+        monkeypatch.setattr(cdmod, "_exact_outside_span", spy)
+        doses = list(np.linspace(1.0, 3.0, 30))
+        data = _cid_panel(
+            [(2, doses, {"x": np.tile([1.0, -1.0], 15)}), (0, [0.0] * 40, {"x": np.zeros(40)})],
+            periods=(1, 2, 3, 4),
+            seed=3,
+        )
+        res = _cid_fit(data, ["x"])
+        assert len(res.group_time_effects) >= 3
+        assert len(calls) == 1
+
+    @pytest.mark.parametrize("n_boot", [0, 199])
+    def test_kept_slope_beside_a_far_extrapolated_level(self, n_boot):
+        # Controls' z spread 2**-52 and dose-3 units at z = 1: dose 3's
+        # counterfactual is huge (identified). ACRT(2) contrasts doses 1 and 2,
+        # which share their covariates, and equals the direct contrast whether
+        # dose 3 sits at z = 1 or z = 0.
+        rng = np.random.default_rng(0)
+        dose = np.repeat([0.0, 1.0, 2.0, 3.0], 32)
+        u = np.tile([-1.0, 1.0], 64)
+        dy = 0.7 * dose**2 + rng.normal(0, 0.05, 128) + u * (dose == 0)
+        fits = []
+        for z3 in (1.0, 0.0):
+            z = np.where(dose == 0, u * 2.0**-52, np.where(dose == 3, z3, 0.0))
+            rows = []
+            for i in range(128):
+                for t, y in ((1, 0.0), (2, dy[i])):
+                    rows.append((i, t, 2 if dose[i] else 0, dose[i], y, float(dose[i] > 0), z[i]))
+            df = pd.DataFrame(
+                rows, columns=["unit", "period", "first_treat", "dose", "outcome", "x", "z"]
+            )
+            fits.append(_cid_fit(df, ["x", "z"], n_boot, treatment_type="discrete"))
+        # Without covariates the control mean is common to doses 1 and 2, so
+        # ACRT(2) and both SEs (same multiplier draws) are the direct ones.
+        plain = _cid_fit(df, None, n_boot, treatment_type="discrete")
+        direct = dy[dose == 2].mean() - dy[dose == 1].mean()
+        assert plain.dose_response_acrt.effects[1] == pytest.approx(direct, rel=1e-9)
+        for res in fits:
+            np.testing.assert_allclose(
+                [res.dose_response_acrt.effects[1], res.dose_response_acrt.se[1]],
+                [direct, plain.dose_response_acrt.se[1]],
+                rtol=1e-9,
+            )
+        if n_boot == 0:
+            # The direct SE: the two within-dose residual scores.
+            sd = [dy[dose == d].std() for d in (1.0, 2.0)]
+            assert fits[0].dose_response_acrt.se[1] == pytest.approx(
+                np.sqrt(sum(v**2 / 32 for v in sd)), rel=1e-9
+            )
+
+    @pytest.mark.parametrize("n_boot", [0, 199])
+    @pytest.mark.parametrize(
+        "levels,counts", [([0, 1, 2, 3], [32] * 4), ([0, 1, 4, 13], [32, 32, 32, 96])]
+    )
+    def test_overall_acrt_inference_ignores_a_zero_loading_level(self, levels, counts, n_boot):
+        # x = u only at the middle treated level, whose loading in the overall
+        # ACRT is zero; controls' z spread 2**-52 and z = x among treated. The
+        # overall ACRT and its SE equal the fit that leaves x out (the recoded
+        # z - x is in the controls' span), before and after the exact recoding.
+        rng = np.random.default_rng(4)
+        dose = np.repeat(levels, counts).astype(float)
+        n = len(dose)
+        u = np.tile([-1.0, 1.0], n // 2)
+        x = np.where(dose == levels[2], u, 0.0)
+        z = np.where(dose == 0, u * 2.0**-52, x)
+        dy = 2 * dose + rng.normal(0, 0.05, n) + u * (dose == 0)
+        rows = []
+        for i in range(n):
+            for t, y in ((1, 0.0), (2, dy[i])):
+                rows.append((i, t, 2 if dose[i] else 0, dose[i], y, x[i], z[i], z[i] - x[i]))
+        df = pd.DataFrame(
+            rows, columns=["unit", "period", "first_treat", "dose", "outcome", "x", "z", "zr"]
+        )
+        ref = _cid_fit(df, ["zr"], n_boot, treatment_type="discrete")
+        for cov in (["x", "z"], ["x", "zr"]):
+            res = _cid_fit(df, cov, n_boot, treatment_type="discrete")
+            np.testing.assert_allclose(
+                [res.overall_acrt, res.overall_acrt_se],
+                [ref.overall_acrt, ref.overall_acrt_se],
+                rtol=1e-7,
+            )
+
+    @pytest.mark.parametrize("n_boot", [0, 49])
+    def test_withheld_score_beyond_float_range_does_not_abort(self, n_boot):
+        # Doses h, 2h, 1 (h = 2**-28) and x = 1 only at h, z = 2**480 there:
+        # the dose-h level's arbitrary counterfactual makes the overall ACRT's
+        # dose-mix score exceed float range. That score is withheld; the fit
+        # finishes and keeps the identified ACRT(1).
+        rng = np.random.default_rng(3)
+        h = 2.0**-28
+        dose = np.repeat([0.0, h, 2 * h, 1.0], 32)
+        u = np.tile([-1.0, 1.0], 64)
+        x = (dose == h).astype(float)
+        z = np.where(dose == h, 2.0**480, np.where(dose == 0, u * 2.0**-150, 0.0))
+        dy = np.where(dose == 0, u * 2.0**380, 2 * dose + rng.normal(0, 0.05, 128))
+        rows = []
+        for i in range(128):
+            for t, y in ((1, 0.0), (2, dy[i])):
+                rows.append((i, t, 2 if dose[i] else 0, dose[i], y, x[i], z[i]))
+        df = pd.DataFrame(
+            rows, columns=["unit", "period", "first_treat", "dose", "outcome", "x", "z"]
+        )
+        res = _cid_fit(df, ["x", "z"], n_boot, treatment_type="discrete", dvals=np.array([1.0]))
+        eff, inf = _curve_row(res.dose_response_acrt, 0)
+        assert np.isfinite(eff) and np.isfinite(inf[0])
+        assert np.isnan(res.overall_acrt_se)

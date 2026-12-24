@@ -380,7 +380,7 @@ the control-side variance is not identified, and both would report an SE that le
 happens with a single positive-weight control, with a control the covariate outcome regression
 fits exactly (leverage 1), or, under a survey design, when every control lies in one PSU (on a
 replicate-weight design, when every control carries the same replicate-weight ratios). The
-library keeps the point estimates. For each target that carries weight on such a cell and that the
+library keeps the point estimates (unless the covariate identification rule below withholds them). For each target that carries weight on such a cell and that the
 cell's control side enters, it reports NaN inference and warns once. Those targets are:
 
 - the overall ATT, ATT(d) and the event-study bins, always;
@@ -431,6 +431,37 @@ level's treated weight, the standard errors that remain are finite but understat
 Treated units in a certainty or full-census stratum are exempt, and a single treated unit is the
 exact-fit case above (REGISTRY Note #14). The full rule is REGISTRY § ContinuousDiD Note #15; the spline analog,
 where the units that carry the curve at some doses all come from one PSU, is tracked in issue #1011.
+
+### Covariate-adjusted targets the controls do not identify (library rule)
+
+With `covariates=`, each cell's treated counterfactual comes from the controls' outcome
+regression. When a covariate is collinear among the controls only - constant among them while
+treated units take other values, or a category no control has - that regression's coefficients are
+not unique, and treated units whose covariates leave the span of the controls' covariates get a
+counterfactual that depends on how the covariates are written: in issue #1004's example the overall
+ATT was 1.57 against a true 2.47, the same under `x`, `x + 2` and `3x`.
+
+The library finds those units exactly (integer arithmetic on the covariates as given: a profile
+some control shares, or one on the controls' dependency, is kept; any departure from it is
+flagged) together with the shifts their counterfactual can take, and withholds by fixed rules
+decided from those exact shifts and the dose levels and counts:
+
+- a shift common to every treated unit moves the levels (ATT(d), the overall ATT); on the spline
+  path it leaves every slope, and on the discrete path every slope but the lowest level's (measured
+  from the fixed baseline);
+- on the spline path any other shift withholds the whole curve and the overall ACRT;
+- on the discrete path a level's ATT is withheld when its mean shift is nonzero, its ACRT when that
+  mean differs from the level below, and the overall ACRT when the shifts do not cancel in it
+  exactly; a level whose units do not share one shift withholds the inference of what it enters;
+- the overall ATT keeps its estimate when the shifts sum to zero, with its inference withheld
+  unless the shift is common.
+
+A withheld estimate is NaN with NaN inference. Under `dr` the propensity model has no overlap
+there, so such a cell is withheld whole and the propensity model is not fitted. Aggregates,
+event-study bins and `group_time_effects` follow the cells; one warning names the cells and
+covariates. Nearly collinear covariates (controls of exact full rank that are numerically rank
+deficient) are not covered yet (issue #1004). See REGISTRY ContinuousDiD Note #17 and
+`benchmarks/python/cdid_covariate_identification_repro.py`.
 
 ### Doses outside a cohort's dose range (library rule)
 
