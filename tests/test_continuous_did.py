@@ -4905,7 +4905,8 @@ class TestExactFitVariance:
         es = _es(_ef_fit(data, **kw))
         es0 = _es(_ef_fit(data, monkeypatch, off=True, **kw))
         assert es.loc[-1, "se"] == 0.0 and es0.loc[-1, "se"] == 0.0
-        assert np.isnan(es.loc[-1, "p_value"]) and np.isnan(es.loc[-1, "conf_int_lower"])
+        for col in ("t_stat", "p_value", "conf_int_lower", "conf_int_upper"):
+            assert np.isnan(es.loc[-1, col]), col
         assert es.loc[0, "se"] > es0.loc[0, "se"]
 
     @pytest.mark.parametrize("lonely", ["certainty", "remove"])
@@ -5402,10 +5403,14 @@ class TestControlInfluenceDirections:
         treated = [
             (doses[k], -1 if k % 2 == 0 else 1, 1 if k < 28 else -1, 0.38) for k in range(32)
         ]
-        res = self._fit(_near_collinear_panel(treated), degree=1)
+        data = _near_collinear_panel(treated)
+        res = self._fit(data, degree=1)
         assert res.att == pytest.approx(0.38, abs=1e-9)
         # Full-design score (the issue's table); the reduced inverse gave 0.1768.
         assert res.se == pytest.approx(0.2210, abs=5e-5)
+        # Covariates of tiny magnitude: the score is formed without the inverse.
+        tiny = data.assign(x1=data["x1"] * 2.0**-496, x2=data["x2"] * 2.0**-496)
+        assert self._fit(tiny, degree=1).se == pytest.approx(res.se, rel=1e-6)
 
     @pytest.mark.parametrize("n_boot", [0, 199])
     def test_lone_unit_on_a_profile_two_controls_share(self, n_boot):

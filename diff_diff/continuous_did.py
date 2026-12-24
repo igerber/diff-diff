@@ -2505,12 +2505,16 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         # with M_c inverted on the directions the outcome solve kept (its
         # columns and gelsd's cutoff on the unit-norm design), so the variance
         # is that of the regression the point estimate used (issue #1006).
-        Mc_inv = np.zeros((Xc.shape[1], Xc.shape[1]))
+        # With X_kept / col_norm = U S V' (truncated), X_c M_c^+ = n_c U S^{-1} V'
+        # / col_norm, formed without the inverse itself (which overflows for
+        # covariates of tiny magnitude).
+        IF_gamma = np.zeros((n_c, Xc.shape[1]))
         if n_c:
-            _, sv_c, v_c = _truncated_svd(control_design_norm)
-            v_s = (v_c / sv_c[np.newaxis, :]) / col_norm[:, np.newaxis]
-            Mc_inv[np.ix_(kept_cols, kept_cols)] = n_c * (v_s @ v_s.T)
-        IF_gamma = (Xc @ Mc_inv) * or_resid_c[:, np.newaxis]  # (n_c, p), Mc_inv symmetric
+            u_c, sv_c, v_c = _truncated_svd(control_design_norm)
+            IF_gamma[:, kept_cols] = (
+                n_c * ((u_c / sv_c[np.newaxis, :]) @ v_c.T) / col_norm[np.newaxis, :]
+            )
+        IF_gamma *= or_resid_c[:, np.newaxis]  # (n_c, p)
         x_bar_treated = Xt.mean(axis=0)
         n_total = n_t + n_c
 
