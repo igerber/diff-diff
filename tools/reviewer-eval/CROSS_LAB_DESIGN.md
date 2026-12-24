@@ -1,6 +1,6 @@
 # Cross-lab reviewer evaluation: design
 
-Status: proposal, 2026-12-24. Nothing described here is built yet. The harness facts are from this
+Status: agreed design, 2026-12-24. Nothing described here is built yet. The harness facts are from this
 repository. Prices and vendor terms were read from the vendors' pages on the same date.
 
 ## 1. The question
@@ -23,15 +23,14 @@ more than one lab.
 | Arm | Model | Runner | Effort | Input / output, USD per 1M tokens |
 |---|---|---|---|---|
 | control | `gpt-6.2-sol` | Codex CLI | xhigh (production) | 2 / 10 |
-| astra | `gpt-6.3-astra` | Codex CLI | xhigh | 8 / 40 |
 | neon | `gemini-4-neon` | Antigravity CLI (`agy`) | xhigh | 3 / 15 |
 | carbon | `gemini-4-carbon` | Antigravity CLI (`agy`) | high (its highest level) | 4 / 20 |
 | opus | `claude-opus-5-6` | Claude Code | xhigh | 4 / 20 |
 
 - Google's Gemini CLI is not an option. Its README says not to use it to benchmark Gemini models and
   points to `agy` for Gemini 4.
-- An earlier Astra, `gpt-6-astra`, was rejected in October on one regression
-  (`campaigns/2026-10-gpt6-VERDICT.md`). `gpt-6.3-astra` is a later model and is tested afresh.
+- `gpt-6.3-astra` is left out to save money. An earlier Astra, `gpt-6-astra`, was rejected in October on
+  one regression (`campaigns/2026-10-gpt6-VERDICT.md`).
 - An arm is a model together with its runner. The result says which reviewer to use here. It does not
   rank the models in general.
 
@@ -145,16 +144,18 @@ cases, and adds newly written ones to refill it.
 - **False blockers:** every P0 or P1 finding on every case is checked, not only on clean ones as today.
   Calling a known defect P0 or P1 when the key says it does not warrant blocking is a false blocker,
   even though the defect counts as caught.
-- **Unlisted findings:** a P0 or P1 finding that is not in the key is verified by running code before it
-  counts as false. Real ones are reported separately. No case is withdrawn after the reviews have
-  started: a clean case that turns out to have a real defect leaves the clean-case summary, but every
-  other finding on it still counts as usual.
+- **Unlisted findings:** a P0 or P1 finding that is not in the key is checked by running code, first for
+  whether the defect is real and then for whether it warrants blocking. If either answer is no, it is a
+  false blocker, so a real but minor defect reported as P0 counts against the reviewer, as it does for
+  defects in the key. Real defects are also reported separately. No case is withdrawn after the reviews
+  have started: a clean case that turns out to have a real defect leaves the clean-case summary, but
+  every other finding on it still counts as usual.
 - **Disagreements** within the panel go to the maintainer, who sees the review without the model's name.
 - **Blinding:** model, lab and tool names are masked. Style can still give a model away, so each grader
   also guesses the lab. The verdict reports how often the guesses were right.
 - **Grader check:** before the campaign, each grader grades prepared good and bad reviews with known
   answers. They include a P0 bug reported as P3, a P2 bug reported as P0, a false P0 next to a valid
-  catch, and a real unlisted defect next to two false P1s. A grader that gets a clear example wrong is
+  catch, a real unlisted P2 reported as P0, and a real unlisted defect next to two false P1s. A grader that gets a clear example wrong is
   not used.
 
 ## 6. What is measured
@@ -165,8 +166,7 @@ cases, and adds newly written ones to refill it.
 3. **Value as a second reviewer:** bugs caught by the control or the candidate, compared with bugs
    caught by *two runs of the control*. Any second run finds something extra, so comparing with one
    run would overstate the benefit. Only cases that change an estimator or inference count
-   here, for extra catches and for false blockers, unless the maintainer chooses a wider scope before
-   the cases are written. The two pairs are built the same way for every case: the control's first and
+   here, for extra catches and for false blockers. The two pairs are built the same way for every case: the control's first and
    second run, against the control's first run and the candidate's first run. The findings of a pair
    are merged, and one that both reviews raise counts once, for catches and for false blockers.
 4. **Home advantage:** catch rate by author lab and candidate lab. If a candidate's lead comes only
@@ -177,7 +177,7 @@ cases, and adds newly written ones to refill it.
 
 ### Pilot
 
-9 cases x 5 arms x 2 repeats = 90 reviews.
+9 cases x 4 arms x 2 repeats = 72 reviews.
 
 The pilot is exploratory and cannot change the reviewer. It answers whether the method works. It
 continues to the full set only if:
@@ -257,23 +257,23 @@ No past run recorded token use, so these are planning figures. They assume 1.2M 
 | | Per review | Pilot (18 reviews per arm) |
 |---|---|---|
 | control | about $0.75 | about $13 |
-| astra | about $3.00 | about $54 |
 | neon | about $1.00 | about $18 |
 | carbon | about $1.35 | about $24 |
 | opus | about $1.50 | about $27 |
-| **Total** | | **about $135** |
+| **Total** | | **about $82** |
 
-- About $42 of that is new spending with Google. The OpenAI and Anthropic arms can run on existing
-  subscriptions, where they use up allowance instead.
-- The reviews of the full campaign (72 per arm) come to about $125 to $270 with one finalist and $225 to
-  $380 with two: $54 for the control plus $72 to $216 per finalist.
+- These are API prices, used to compare the arms. All of them can run on subscriptions, where the reviews
+  use up allowance instead: ChatGPT, Claude, and Google AI Pro, which is the new one.
+- The reviews of the full campaign (72 per arm) come to about $125 to $160 with one finalist and $225 to
+  $260 with two: $54 for the control plus $72 to $108 per finalist.
 - Not included: writing, checking and grading the cases. Each is measured on the first pilot case and
   listed separately.
 - The last campaign averaged about 4 minutes per review. At that speed, with four at a time, the pilot
-  reviews take about 90 minutes. The speed of the new runners is unknown.
+  reviews take about 75 minutes. The speed of the new runners is unknown, and a subscription's usage
+  limits may spread them over several days.
 - One off-corpus review per arm replaces these figures with measured ones, with cache reads, cache
   writes and reasoning tokens recorded separately. The updated estimate goes
-  to the maintainer before the pilot starts, with a spending limit.
+  to the maintainer before the pilot starts.
 
 ## 9. Data and accounts
 
@@ -285,17 +285,21 @@ Otherwise it works only on public ones.
 
 - **OpenAI and Anthropic:** on subscriptions, use of data for model improvement is an account setting. A
   clean local home folder does not change it, so the maintainer checks it in each account.
-- **Google:** the Gemini API terms say that prompts and responses on the paid tier are not used to
-  improve Google's products; on the free tier they are. Neon and Carbon are paid only.
-- **Open point:** the separate Antigravity terms say that usage data is used to improve Google's
-  products unless the user opts out. `agy` can send model requests directly to the Gemini API with the
-  user's own key, but it is not clear which terms then cover the rest of the session. Before any new
-  case is sent, this is settled and the opt-out is set. If it stays unclear, the Google arms run
-  through a small read-only agent built on the paid API, and the verdict says so.
+- **Google:** `agy` signs in with a personal Google AI Pro subscription. The plan includes Neon and Carbon;
+  a trial of it does not. It has a five-hour and a weekly limit whose sizes Google does not publish, so
+  the pilot measures how many reviews fit. Buying extra credits stays off, so the subscription price is
+  the most that can be spent.
+- **Google's data setting:** under the Antigravity terms, usage data is used to improve Google's products
+  unless the user opts out. The opt-out is the "Enable Telemetry" setting, which is saved with the
+  account. It is turned off and checked before any private case is sent.
+- **Google, second choice:** a paid Gemini API key with a limit of $75 for the pilot, if the subscription's
+  limits are too small. Google's API terms say that paid prompts and responses are not used to improve
+  its products. `agy` accepts such a key, and the telemetry setting stays off there too.
 - **What is sent:** the repository at a public commit, the case's change and the review prompt. Keys go
   only to the checkers and graders. Session transcripts, memory files and personal details go to
   nobody.
-- **Credentials** are separate keys made for this evaluation, never logged, and deleted afterwards.
+- **Credentials** are never logged. Each runner gets its own copy of a login or key, which is deleted
+  afterwards.
 
 ## 10. Work plan
 
@@ -322,11 +326,12 @@ Issue #1084 lists gaps in that preflight; the parts reused here are fixed first.
 - Masking cannot fully hide a model's style.
 - Vendors change models and tools, so a result holds for the versions it records.
 
-## 12. Decisions for the maintainer
+## 12. Decisions
 
-1. **Arms:** all five in the pilot, or drop Carbon or Astra to save money? Proposed: all five.
-2. **Web access:** off for every arm, so that published fixes cannot leak in, although production
-   reviews use the web? Proposed: yes.
-3. **Second reviewer:** is running two reviewers on each change acceptable if it catches clearly more?
-   Proposed: yes, for changes to estimators and inference. This is settled before the cases are written.
-4. **Google account:** a paid Gemini API key with a spending limit. Proposed limit for the pilot: $75.
+Made by the maintainer on 2026-12-24:
+
+1. **Second reviewer:** only for changes to estimators and inference, if the pair catches clearly more.
+2. **Arms:** the control, Neon, Carbon and Opus. Astra is left out.
+3. **Web access:** off for every arm.
+4. **Google:** paid access is approved, by subscription if possible and otherwise by API key with a limit of
+   $75 for the pilot.
