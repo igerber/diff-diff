@@ -21,7 +21,7 @@
 ### Added
 - **`lonely_psu="adjust"` with singleton strata on the HAD simultaneous band and Stute pretests**,
   which raised `NotImplementedError`. Prefer it for the Stute tests: under `"remove"` and
-  `"certainty"` they reject a true null too often when singletons are common.
+  `"certainty"` they reject a true null too often when singletons are common, and now warn.
 
 ### Documentation
 - Size study of the HAD Stute pretests under survey designs (Methodology Registry).

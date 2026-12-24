@@ -6008,6 +6008,59 @@ class TestStuteUnperturbedSingletons:
             result = call()
         return result, self._messages(caught, self.SOME), self._messages(caught, self.ALL)
 
+    @pytest.mark.parametrize(
+        "lonely_psu, n_warnings", [("remove", 1), ("certainty", 1), ("adjust", 0)]
+    )
+    def test_every_entry_point_warns_once(self, lonely_psu, n_warnings):
+        design = self._design(lonely_psu)
+        kw = dict(n_bootstrap=199, seed=0)
+        short = _survey_panel(2, (10, 10, 1, 1))
+        long = _survey_panel(4, (10, 10, 1, 1))
+        unit = short.query("time == 1")
+        d, dy = unit["d"].to_numpy(), unit["y"].to_numpy()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            resolved = design.resolve(unit)
+        residuals, fitted = {"0": dy - dy.mean()}, {"0": np.full(22, dy.mean())}
+        calls = {
+            "stute_test": lambda: stute_test(d, dy, survey_design=resolved, **kw),
+            "stute_joint_pretest": lambda: stute_joint_pretest(
+                residuals, fitted, d, np.ones((22, 1)), survey_design=resolved, **kw
+            ),
+            "joint_pretrends_test": lambda: joint_pretrends_test(
+                long, *self.COLS, pre_periods=[0, 1], base_period=2, survey_design=design, **kw
+            ),
+            "joint_homogeneity_test": lambda: joint_homogeneity_test(
+                long, *self.COLS, post_periods=[3], base_period=2, survey_design=design, **kw
+            ),
+            "two-period workflow": lambda: did_had_pretest_workflow(
+                short, *self.COLS, survey_design=design, **kw
+            ),
+            "event-study workflow": lambda: did_had_pretest_workflow(
+                long, *self.COLS, survey_design=design, **kw
+            ),
+        }
+        for name, call in calls.items():
+            result, some, every = self._run(call)
+            assert len(some) == n_warnings, (name, some)
+            assert not every, name
+            for message in some:
+                assert "2 tested unit(s)" in message and "lonely_psu='adjust'" in message
+            if hasattr(result, "p_value"):
+                assert np.isfinite(result.p_value), name
+
+    def test_no_warning_without_singletons(self):
+        unit = _survey_panel(2, (10, 10)).query("time == 1")
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            stute_test(
+                unit["d"].to_numpy(),
+                unit["y"].to_numpy(),
+                survey_design=self._design("remove").resolve(unit),
+                n_bootstrap=199,
+                seed=0,
+            )
+
     @pytest.mark.parametrize("lonely_psu", ["remove", "certainty"])
     def test_only_singletons_tested_returns_nan(self, lonely_psu):
         """The staggered filter leaves only units of singleton strata while
@@ -6230,6 +6283,7 @@ class TestStuteAdjustSingletons:
         return [stute_test(d, frame["e0"].to_numpy(), **kw).p_value, joint.p_value]
 
     @pytest.mark.slow
+    @pytest.mark.filterwarnings("ignore:.*single-PSU strata:UserWarning")
     def test_mc_size_with_many_singletons(self):
         """Two strata of 5 PSUs plus 10 singletons, 400 null panels at 5%.
         ``adjust`` holds its size (0.05-0.06 in 2,000 panels); ``remove``

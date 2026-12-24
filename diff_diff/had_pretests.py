@@ -71,7 +71,7 @@ from __future__ import annotations
 
 import warnings
 from dataclasses import dataclass, replace
-from typing import Any, Dict, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 import numpy as np
 import pandas as pd
@@ -1185,6 +1185,18 @@ def _without_fpc(resolved: Any) -> Any:
     return replace(resolved, fpc=None)
 
 
+def _warn_unperturbed_singletons(caller: str, count: int, stacklevel: int) -> None:
+    """Warn that ``count`` tested units have no bootstrap variation."""
+    warnings.warn(
+        f"{caller}: {count} tested unit(s) are in single-PSU strata, whose "
+        "bootstrap multipliers are zero under lonely_psu='remove' / "
+        "'certainty'. Their residuals enter the Stute statistic but are never "
+        "perturbed, so the test can over-reject. Use lonely_psu='adjust'.",
+        UserWarning,
+        stacklevel=stacklevel + 1,
+    )
+
+
 def _draw_survey_multipliers(
     resolved: Any,
     in_domain: Optional[np.ndarray] = None,
@@ -1193,6 +1205,7 @@ def _draw_survey_multipliers(
     rng: np.random.Generator,
     caller: str,
     stacklevel: int = 3,
+    unperturbed: Optional[List[int]] = None,
 ) -> "Optional[tuple[np.ndarray, np.ndarray]]":
     """Draw the PSU-level Mammen multipliers of the survey Stute bootstrap.
 
@@ -1215,7 +1228,10 @@ def _draw_survey_multipliers(
     ``df_survey <= 0`` or every tested unit is in a singleton stratum under
     ``lonely_psu="remove"`` / ``"certainty"``, which zeroes its multipliers.
     Every bootstrap statistic would then be 0, and the p-value ``1/(B+1)``
-    for any positive observed statistic.
+    for any positive observed statistic. When only some tested units have
+    zero multipliers, a ``UserWarning`` says so; a caller that runs several
+    tests passes the list ``unperturbed`` to collect the unit count and
+    warns once itself.
     """
     df_survey = resolved.df_survey
     if df_survey is None or df_survey <= 0:
@@ -1248,6 +1264,12 @@ def _draw_survey_multipliers(
             stacklevel=stacklevel,
         )
         return None
+    n_unperturbed = int((~is_perturbed).sum())
+    if n_unperturbed > 0:
+        if unperturbed is None:
+            _warn_unperturbed_singletons(caller, n_unperturbed, stacklevel)
+        else:
+            unperturbed.append(n_unperturbed)
     return psu_mults, psu_col_idx
 
 
@@ -1659,8 +1681,9 @@ def stute_test(
         Designs that cannot calibrate the bootstrap give a NaN p-value
         with a ``UserWarning``: ``df_survey <= 0``, or every multiplier
         zero (every tested unit in a singleton stratum under
-        ``lonely_psu="remove"`` / ``"certainty"``).
-        ``fpc`` is
+        ``lonely_psu="remove"`` / ``"certainty"``). When only some units
+        are in such strata, a ``UserWarning`` says that the test can
+        over-reject and points to ``lonely_psu="adjust"``. ``fpc`` is
         validated but does not enter the bootstrap: the null is about the
         process that generated the outcomes, not the finite population.
 
@@ -2849,6 +2872,7 @@ def _stute_joint_pretest_core(
     null_form: str = "custom",
     survey_design: Any = None,
     domain: "Optional[tuple[Any, np.ndarray]]" = None,
+    unperturbed: Optional[List[int]] = None,
 ) -> StuteJointResult:
     # Body of :func:`stute_joint_pretest`. ``survey_design`` carries the
     # weights of the tested units; ``domain``, when given, is the
@@ -3202,6 +3226,7 @@ def _stute_joint_pretest_core(
             rng=rng,
             caller="stute_joint_pretest",
             stacklevel=4,
+            unperturbed=unperturbed,
         )
         if drawn is None:
             return StuteJointResult(
@@ -3498,6 +3523,7 @@ def _joint_pretrends_test_core(
     survey_design: Any = None,
     trends_lin: bool = False,
     design_data: Optional[pd.DataFrame] = None,
+    unperturbed: Optional[List[int]] = None,
 ) -> StuteJointResult:
     # Body of :func:`joint_pretrends_test`. ``design_data`` is the panel before the
     # staggered filter; the workflow passes it with the already filtered
@@ -3813,6 +3839,7 @@ def _joint_pretrends_test_core(
         null_form="mean_independence",
         survey_design=joint_survey_design,
         domain=domain,
+        unperturbed=unperturbed,
     )
 
 
@@ -3919,6 +3946,7 @@ def _joint_homogeneity_test_core(
     survey_design: Any = None,
     trends_lin: bool = False,
     design_data: Optional[pd.DataFrame] = None,
+    unperturbed: Optional[List[int]] = None,
 ) -> StuteJointResult:
     # Body of :func:`joint_homogeneity_test`. ``design_data`` is the panel before the
     # staggered filter; the workflow passes it with the already filtered
@@ -4181,6 +4209,7 @@ def _joint_homogeneity_test_core(
         null_form="linearity",
         survey_design=joint_survey_design,
         domain=domain,
+        unperturbed=unperturbed,
     )
 
 
@@ -4576,6 +4605,7 @@ def did_had_pretest_workflow(
         # the unfiltered panel (``design_data``), where units dropped by the
         # staggered filter keep their PSUs and strata at zero weight.
         joint_survey = survey if use_survey_path else None
+        unperturbed: List[int] = []  # filled by the joint tests; warned once below
 
         # Step 2: joint pre-trends on earlier pre-periods (those
         # strictly before base_period). If only the base pre-period is
@@ -4621,6 +4651,7 @@ def did_had_pretest_workflow(
                 survey_design=joint_survey,
                 trends_lin=trends_lin,
                 design_data=data,
+                unperturbed=unperturbed,
             )
         else:
             pretrends_joint = None
@@ -4641,7 +4672,10 @@ def did_had_pretest_workflow(
             survey_design=joint_survey,
             trends_lin=trends_lin,
             design_data=data,
+            unperturbed=unperturbed,
         )
+        if unperturbed:
+            _warn_unperturbed_singletons("did_had_pretest_workflow", max(unperturbed), stacklevel=2)
 
         # Event-study `all_pass`. On the unweighted path, every implemented
         # step must be conclusive AND none reject (Phase 3 convention). On
