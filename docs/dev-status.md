@@ -192,9 +192,10 @@ attribution and no warning is shown. (A process that records to a project prints
 line on stderr on every version.) Two cases fall back to wrapping `fit` and
 show the opening notice. There, a wrapped `fit` is called through extra frames
 in `diff_diff/fit_ledger.py` (two while the call is recorded or counted past the entry limit, one otherwise),
+and the shared `aggregate` method of the staggered results is wrapped too (one frame),
 so a warning whose `stacklevel` count crosses them lands that many frames
 short: on `diff_diff/fit_ledger.py` when the count ends there (most often
-`stacklevel=2` in a wrapped `fit`), on a frame below the usual one when it
+`stacklevel=2` in a wrapped `fit` or `aggregate`), on a frame below the usual one when it
 passes them. The API page states the rule in full:
 
 - Python 3.9-3.11, which have no `sys.monitoring`. This lasts until the
