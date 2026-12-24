@@ -2327,37 +2327,6 @@ def _sup_t_multiplier_bootstrap(
             with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
                 perturbations[_cs : _cs + _w_block.shape[0]] = _w_block @ Psi_cl
     elif use_survey_bootstrap:
-        # lonely_psu="adjust" with singleton strata is refused. The shared
-        # multiplier generator now implements the Taylor grand-mean rule for
-        # singletons, but this sup-t path has not been validated against it;
-        # lifting the refusal is tracked in TODO.md. "remove" / "certainty"
-        # (singleton multipliers zero) are supported.
-        _lonely = getattr(resolved_survey, "lonely_psu", "remove")
-        if _lonely == "adjust":
-            strata_arr = resolved_survey.strata
-            psu_arr = resolved_survey.psu
-            _has_singleton = False
-            if strata_arr is not None:
-                for h in np.unique(strata_arr):
-                    mask_h = np.asarray(strata_arr) == h
-                    if psu_arr is not None:
-                        n_psu_h = int(np.unique(np.asarray(psu_arr)[mask_h]).shape[0])
-                    else:
-                        n_psu_h = int(mask_h.sum())
-                    if n_psu_h < 2:
-                        _has_singleton = True
-                        break
-            if _has_singleton:
-                raise NotImplementedError(
-                    "HeterogeneousAdoptionDiD event-study sup-t bootstrap "
-                    "does not yet support SurveyDesign(lonely_psu='adjust') "
-                    "with singleton strata: this simultaneous band has not "
-                    "yet been validated against the singleton-variance rule "
-                    "(singleton PSU scores centered at the grand mean). Use "
-                    "lonely_psu='remove' (drops singleton "
-                    "contributions; matches the 'remove' analytical target) "
-                    "or pass cband=False to skip the simultaneous band."
-                )
         # PSU-level multiplier weights, generated one draw-block at a time so the
         # (n_bootstrap, n_psu) matrix is never materialized in full (n_psu ==
         # n_units when each unit is its own PSU). Unstratified designs tile the
@@ -2373,7 +2342,8 @@ def _sup_t_multiplier_bootstrap(
         # sqrt(n_h / (n_h - 1)), so Var_xi(xi @ Psi_psu) matches the
         # analytical Binder-TSL variance
         #   V = sum_h (1 - f_h) (n_h / (n_h - 1)) sum_j (psi_hj - psi_h_bar)²
-        # exactly, without centering Psi itself.
+        # exactly, without centering Psi itself. lonely_psu="adjust" adds the
+        # singleton term sum_s (psi_s - psi_grand_mean)² to both.
         n_psu = len(psu_ids)
         psu_id_to_col = {int(p): c for c, p in enumerate(psu_ids)}
         Psi_psu = np.zeros((n_psu, n_horizons), dtype=np.float64)

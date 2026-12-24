@@ -5093,44 +5093,88 @@ class TestEventStudySurveyCband:
             with pytest.raises(NotImplementedError, match="cluster"):
                 est.fit(panel, "outcome", "dose", "period", "unit", survey_design=sd)
 
-    def test_lonely_psu_adjust_with_singletons_rejected_on_cband(self):
-        """The sup-t bootstrap rejects lonely_psu='adjust' when there are
-        singleton strata: the band has not been validated against the
-        generator's singleton grand-mean rule (lifting it is tracked)."""
+    @pytest.mark.parametrize("with_fpc", [False, True])
+    def test_lonely_psu_adjust_sup_t_matches_exact_enumeration(self, with_fpc):
+        """Two sampled strata plus three singletons under ``adjust``: every
+        Rademacher sign vector is enumerated, so the covariance of the
+        perturbations and the sup-t quantile are exact."""
+        import itertools
+
+        from diff_diff.bootstrap_utils import _center_survey_multipliers
         from diff_diff.had import _sup_t_multiplier_bootstrap
         from diff_diff.survey import ResolvedSurveyDesign
 
         rng = np.random.default_rng(0)
-        G = 80
-        # 3 strata, two with multiple PSUs, one singleton.
-        strata = np.array([1] * 30 + [2] * 30 + [3] * 20)
-        # PSUs: 10 in stratum 1, 10 in stratum 2, 1 in stratum 3 (singleton).
-        psu = np.concatenate(
-            [np.arange(10).repeat(3), (10 + np.arange(10)).repeat(3), np.full(20, 20)]
-        )
-        adjust_resolved = ResolvedSurveyDesign(
-            weights=np.ones(G),
+        sizes = [4, 3, 1, 1, 1]
+        n_psu, units_per_psu = sum(sizes), 3
+        psu_stratum = np.repeat(np.arange(5), sizes)
+        psu = np.repeat(np.arange(n_psu), units_per_psu)
+        population = np.array([8.0, 30.0, 5.0, 1.0, 9.0])
+        psi = rng.normal(size=(len(psu), 3))
+        psi[:, 1] += psi[:, 0]
+        resolved = ResolvedSurveyDesign(
+            weights=np.ones(len(psu)),
             weight_type="pweight",
-            strata=strata,
+            strata=psu_stratum[psu],
             psu=psu,
-            fpc=None,
-            n_strata=3,
-            n_psu=21,
+            fpc=population[psu_stratum[psu]] if with_fpc else None,
+            n_strata=5,
+            n_psu=n_psu,
             lonely_psu="adjust",
-            combined_weights=True,
-            mse=False,
         )
-        psi = rng.standard_normal((G, 2))
-        with pytest.raises(NotImplementedError, match="lonely_psu='adjust'"):
-            _sup_t_multiplier_bootstrap(
-                psi,
-                np.zeros(2),
-                np.array([1.0, 1.0]),
-                adjust_resolved,
-                n_bootstrap=200,
-                alpha=0.05,
-                seed=0,
+
+        # Taylor covariance written out: singletons center at the grand mean.
+        z = np.array([psi[psu == j].sum(axis=0) for j in range(n_psu)])
+        cov = np.zeros((3, 3))
+        for h, n_h in enumerate(sizes):
+            z_h = z[psu_stratum == h]
+            if n_h == 1:
+                dev, factor = z_h - z.mean(axis=0), 1.0
+            else:
+                f_h = n_h / population[h] if with_fpc else 0.0
+                dev, factor = z_h - z_h.mean(axis=0), (1.0 - f_h) * n_h / (n_h - 1)
+            cov += factor * dev.T @ dev
+        se = np.sqrt(np.diag(cov))
+
+        signs = np.array(list(itertools.product([-1.0, 1.0], repeat=n_psu)))
+        exact = _center_survey_multipliers(signs, resolved, np.arange(n_psu)) @ z
+        np.testing.assert_allclose(exact.mean(axis=0), 0.0, atol=1e-12)
+        np.testing.assert_allclose(exact.T @ exact / len(exact), cov, atol=1e-12)
+        exact_sup = np.abs(exact / se).max(axis=1)
+
+        q, low, high, n_valid = _sup_t_multiplier_bootstrap(
+            psi, np.zeros(3), se, resolved, n_bootstrap=100_000, alpha=0.05, seed=1
+        )
+        assert n_valid == 100_000
+        # The exact law is discrete, so bound the quantile by its neighbors.
+        assert np.quantile(exact_sup, 0.945) <= q <= np.quantile(exact_sup, 0.955)
+        np.testing.assert_allclose(high, q * se)
+        np.testing.assert_allclose(low, -q * se)
+
+    def test_lonely_psu_adjust_event_study_fit(self):
+        """End to end: the band is reported, and the SEs carry the singleton
+        term that ``remove`` drops."""
+        df = _staggered_survey_panel()
+        df = df[df["F"] != 3].copy()
+        singles = df["unit"].isin(df["unit"].unique()[-3:])
+        df.loc[singles, "stratum"] = 10 + df.loc[singles, "unit"]
+        fits = {}
+        for lonely_psu in ("adjust", "remove"):
+            design = SurveyDesign(
+                weights="w", strata="stratum", psu="psu", fpc="fpc", lonely_psu=lonely_psu
             )
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", UserWarning)
+                fits[lonely_psu] = HeterogeneousAdoptionDiD(seed=0, n_bootstrap=999).fit(
+                    df, "y", "d", "time", "unit", first_treat="F", survey_design=design
+                )
+        adjust, remove = fits["adjust"], fits["remove"]
+        np.testing.assert_allclose(adjust.att, remove.att, rtol=1e-12)
+        assert np.all(adjust.se > remove.se)
+        assert 1.96 < adjust.cband_crit_value < 3.0
+        np.testing.assert_allclose(
+            adjust.cband_high - adjust.att, adjust.cband_crit_value * adjust.se, rtol=1e-10
+        )
 
     def test_stratified_h1_sup_t_matches_analytical(self):
         """Review R2 P1 coverage: stratum-centered H=1 bootstrap variance

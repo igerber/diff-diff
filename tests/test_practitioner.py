@@ -1258,10 +1258,9 @@ class TestHADDispatch:
         self, mock_had_results, mock_had_event_study_results
     ):
         # Strata, PSU and FPC are supported on the HAD pretest workflow
-        # (tutorial 22 runs strata=). The designs that still raise are
-        # replicate weights and lonely_psu='adjust' with singleton strata
-        # (NotImplementedError), and a non-pweight weight_type
-        # (ValueError). Both HAD handlers' Step-3 text must state this
+        # (tutorial 22 runs strata=). Replicate weights raise
+        # NotImplementedError and a non-pweight weight_type raises
+        # ValueError; singleton strata need lonely_psu='adjust'. Both HAD handlers' Step-3 text must state this
         # scope and name only survey_design= as the workflow argument.
         for fixture in (mock_had_results, mock_had_event_study_results):
             output = practitioner_next_steps(fixture, verbose=False)
@@ -1275,8 +1274,8 @@ class TestHADDispatch:
             )
             assert "stratified" not in text and "deferred" not in text, raw
             assert "replicate" in text and "lonely_psu='adjust'" in text, (
-                "Step-3 text must name each design that still raises "
-                "(replicate weights, lonely_psu='adjust' singleton strata)."
+                "Step-3 text must name the design that still raises "
+                "(replicate weights) and the singleton-strata advice."
             )
             assert "zero or varies within a retained unit" in text, raw
             assert "notimplementederror" in text and "valueerror" in text, (

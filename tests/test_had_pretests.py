@@ -4209,69 +4209,6 @@ class TestPhase45CR1Regressions:
                 seed=0,
             )
 
-    # --- R5 P1: lonely_psu='adjust' singleton-strata rejection ------------
-
-    def _make_singleton_strata_resolved(self, G=30, lonely_psu="adjust"):
-        """Resolved survey design with one PSU per stratum (singleton strata).
-        Under lonely_psu='adjust' the Stute multiplier bootstrap refuses
-        these designs (its calibration has not been validated against the
-        generator's singleton grand-mean rule)."""
-        from diff_diff.survey import ResolvedSurveyDesign
-
-        # G strata, each with exactly 1 PSU (each unit is its own stratum +
-        # PSU). Tests the worst-case singleton-pooling regime.
-        strata = np.arange(G, dtype=np.int64)
-        psu = np.arange(G, dtype=np.int64)
-        return ResolvedSurveyDesign(
-            weights=np.ones(G),
-            weight_type="pweight",
-            strata=strata,
-            psu=psu,
-            fpc=None,
-            n_strata=G,
-            n_psu=G,
-            lonely_psu=lonely_psu,
-        )
-
-    def test_stute_test_lonely_psu_adjust_singleton_still_raises(self):
-        """Stratified designs (``SurveyDesign(strata=...)``) are now
-        supported via the stratified clustered wild-bootstrap correction
-        (within-stratum demean + ``sqrt(n_h/(n_h-1))`` on PSU
-        multipliers; see REGISTRY § "Note (Stute stratified survey-
-        bootstrap calibration)"). But the ``lonely_psu='adjust'`` +
-        singleton-strata subcase remains rejected — the Stute CvM
-        calibration has not been validated against the generator's
-        singleton grand-mean rule (same refusal as the HAD sup-t
-        bootstrap). This test verifies the preserved gate."""
-        d, dy = _linear_dgp(G=30)
-        resolved = self._make_singleton_strata_resolved(G=30, lonely_psu="adjust")
-        with pytest.raises(NotImplementedError, match="lonely_psu='adjust'"):
-            stute_test(d, dy, survey_design=resolved, n_bootstrap=199, seed=0)
-
-    def test_stute_joint_pretest_lonely_psu_adjust_singleton_still_raises(self):
-        """``lonely_psu='adjust'`` + singleton-strata stays rejected on
-        the joint Stute path after stratified-design support lands
-        (mirrors the single-horizon ``stute_test`` regression above)."""
-        G = 20
-        residuals_by_horizon = {
-            "0": np.random.default_rng(0).normal(size=G),
-            "1": np.random.default_rng(1).normal(size=G),
-        }
-        fitted_by_horizon = {"0": np.zeros(G), "1": np.zeros(G)}
-        doses = np.linspace(0.1, 1.0, G)
-        design_matrix = np.column_stack([np.ones(G), doses])
-        resolved = self._make_singleton_strata_resolved(G=G, lonely_psu="adjust")
-        with pytest.raises(NotImplementedError, match="lonely_psu='adjust'"):
-            stute_joint_pretest(
-                residuals_by_horizon=residuals_by_horizon,
-                fitted_by_horizon=fitted_by_horizon,
-                doses=doses,
-                design_matrix=design_matrix,
-                n_bootstrap=199,
-                seed=0,
-                survey_design=resolved,
-            )
-
     # --- R6 P1: positive non-trivial PSU/strata survey coverage -----------
 
     def _make_event_study_panel_with_psu_strata(
@@ -6162,3 +6099,107 @@ class TestStaggeredFilterDomainPretests:
                 seed=0,
             )
         assert sum("Staggered-timing panel" in str(w.message) for w in caught) == 1
+
+
+class TestStuteAdjustSingletons:
+    """``lonely_psu="adjust"`` with singleton strata on the Stute tests."""
+
+    @staticmethod
+    def _unit_frame(rng, sizes):
+        stratum = np.repeat(np.arange(len(sizes)), sizes)
+        G = len(stratum)
+        return pd.DataFrame(
+            {
+                "d": rng.uniform(0.0, 1.0, G),
+                "e0": rng.normal(size=G),
+                "e1": rng.normal(size=G),
+                "w": rng.uniform(0.7, 1.5, G),
+                "stratum": stratum,
+                "psu": np.arange(G),
+            }
+        )
+
+    @staticmethod
+    def _p_values(frame, seed, lonely_psu, n_bootstrap=199):
+        design = SurveyDesign(weights="w", strata="stratum", psu="psu", lonely_psu=lonely_psu)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            resolved = design.resolve(frame)
+        d = frame["d"].to_numpy()
+        kw = dict(survey_design=resolved, n_bootstrap=n_bootstrap, seed=seed)
+        single = stute_test(d, 2.0 * d + frame["e0"].to_numpy(), **kw)
+        w = frame["w"].to_numpy()
+        means = {k: np.average(frame[k], weights=w) for k in ("e0", "e1")}
+        joint = stute_joint_pretest(
+            residuals_by_horizon={k: frame[k].to_numpy() - m for k, m in means.items()},
+            fitted_by_horizon={k: np.full(len(d), m) for k, m in means.items()},
+            doses=d,
+            design_matrix=np.ones((len(d), 1)),
+            **kw,
+        )
+        return single.p_value, joint.p_value
+
+    def test_singletons_are_perturbed(self):
+        """The p-value is the written-out bootstrap with each singleton's
+        multiplier included; ``remove`` zeroes them and gives another one."""
+        from diff_diff.bootstrap_utils import generate_survey_multiplier_weights_batch
+
+        frame = self._unit_frame(np.random.default_rng(2), [6, 6, 1, 1, 1, 1])
+        p_adjust, _ = self._p_values(frame, 7, "adjust")
+        p_remove, _ = self._p_values(frame, 7, "remove")
+        assert p_adjust != p_remove
+
+        resolved = SurveyDesign(
+            weights="w", strata="stratum", psu="psu", lonely_psu="adjust"
+        ).resolve(frame)
+        eta, _ = generate_survey_multiplier_weights_batch(
+            199, resolved, "mammen", np.random.default_rng(7)
+        )
+        assert np.all(eta[:, -4:].std(axis=0) > 0.5)
+        d, w = frame["d"].to_numpy(), frame["w"].to_numpy()
+        X = np.column_stack([np.ones(len(d)), d])
+        below = (d[:, None] <= d[None, :]).astype(float)
+
+        def resid(y):
+            return y - X @ np.linalg.solve(X.T @ (w[:, None] * X), X.T @ (w * y))
+
+        def cvm(r):
+            return np.sum(w * ((w * r) @ below) ** 2) / w.sum() ** 2
+
+        dy = 2.0 * d + frame["e0"].to_numpy()
+        r = resid(dy)
+        draws = np.array([cvm(resid(dy - r + r * row)) for row in eta])
+        assert p_adjust == pytest.approx((1 + np.sum(draws >= cvm(r))) / 200, abs=1e-12)
+
+    def test_every_stratum_singleton_returns_nan(self):
+        """``df_survey = 0`` stays unidentified under ``adjust``."""
+        frame = self._unit_frame(np.random.default_rng(0), [1] * 20)
+        with pytest.warns(UserWarning, match="variance-unidentified"):
+            p_values = self._p_values_with_warnings(frame)
+        assert np.all(np.isnan(p_values))
+
+    @staticmethod
+    def _p_values_with_warnings(frame):
+        resolved = SurveyDesign(
+            weights="w", strata="stratum", psu="psu", lonely_psu="adjust"
+        ).resolve(frame)
+        d = frame["d"].to_numpy()
+        kw = dict(survey_design=resolved, n_bootstrap=199, seed=0)
+        joint = stute_joint_pretest(
+            {"0": frame["e0"].to_numpy()}, {"0": np.zeros(20)}, d, np.ones((20, 1)), **kw
+        )
+        return [stute_test(d, frame["e0"].to_numpy(), **kw).p_value, joint.p_value]
+
+    @pytest.mark.slow
+    def test_mc_size_with_many_singletons(self):
+        """Two strata of 5 PSUs plus 10 singletons, 400 null panels at 5%.
+        ``adjust`` holds its size (0.05-0.06 in 2,000 panels); ``remove``
+        leaves the singletons unperturbed (0.38)."""
+        rejections = {"adjust": np.zeros(2), "remove": np.zeros(2)}
+        for sim in range(400):
+            frame = self._unit_frame(np.random.default_rng(sim), [5, 5] + [1] * 10)
+            for lonely_psu, count in rejections.items():
+                count += np.array(self._p_values(frame, sim, lonely_psu)) <= 0.05
+        assert np.all(rejections["adjust"] / 400 <= 0.095)  # 0.055 + 3.5 MC SEs
+        assert np.all(rejections["adjust"] / 400 >= 0.015)
+        assert np.all(rejections["remove"] / 400 > 0.25)

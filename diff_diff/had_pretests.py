@@ -1160,34 +1160,6 @@ def _cvm_statistic(
     return float(np.sum(cumsum_tie_safe * cumsum_tie_safe) / (G * G))
 
 
-def _has_lonely_psu_adjust_singletons(resolved: Any) -> bool:
-    """Detect singleton strata under ``lonely_psu='adjust'``.
-
-    Returns ``True`` iff (a) the resolved design uses
-    ``lonely_psu='adjust'`` AND (b) at least one stratum has fewer than
-    2 PSUs. Those designs are refused on the Stute multiplier bootstrap:
-    the shared generator now implements the singleton grand-mean rule,
-    but the Stute CvM calibration has not been validated against it
-    (lifting the refusal is tracked in TODO.md; mirrors the lonely-PSU
-    refusal on HeterogeneousAdoptionDiD's sup-t bootstrap).
-    """
-    if getattr(resolved, "lonely_psu", "remove") != "adjust":
-        return False
-    strata_arr = resolved.strata
-    if strata_arr is None:
-        return False
-    psu_arr = resolved.psu
-    for h in np.unique(strata_arr):
-        mask_h = np.asarray(strata_arr) == h
-        if psu_arr is not None:
-            n_psu_h = int(np.unique(np.asarray(psu_arr)[mask_h]).shape[0])
-        else:
-            n_psu_h = int(mask_h.sum())
-        if n_psu_h < 2:
-            return True
-    return False
-
-
 def _draw_survey_multipliers(
     resolved: Any,
     in_domain: Optional[np.ndarray] = None,
@@ -1219,16 +1191,6 @@ def _draw_survey_multipliers(
     ``"certainty"``). Every bootstrap statistic would then be 0, and the
     p-value ``1/(B+1)`` for any positive observed statistic.
     """
-    if _has_lonely_psu_adjust_singletons(resolved):
-        raise NotImplementedError(
-            f"{caller}: SurveyDesign(lonely_psu='adjust') with singleton "
-            "strata is not yet supported on the multiplier bootstrap: the "
-            "Stute CvM calibration has not been validated against the "
-            "singleton-variance rule (singleton PSU scores centered at the "
-            "grand mean). Use lonely_psu='remove' (drops singleton "
-            "contributions) or 'certainty' (zero-variance singletons), or "
-            "pre-process the panel to remove singleton strata."
-        )
     df_survey = resolved.df_survey
     if df_survey is None or df_survey <= 0:
         warnings.warn(
