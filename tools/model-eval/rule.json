@@ -1,0 +1,12 @@
+{
+ "status": "final",
+ "excess": {
+  "correctness": 5,
+  "rules": 5,
+  "scope": 5
+ },
+ "reruns": 3,
+ "rerun_margin": 3,
+ "rating_lead": 6,
+ "pairs": 12
+}

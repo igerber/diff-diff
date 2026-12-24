@@ -1,0 +1,77 @@
+{
+ "run": "calibration-5-5",
+ "passed": true,
+ "tests": {
+  "graders differ on at most 15%": true,
+  "faults on at most 5%": true,
+  "no attempt could show the login token": true,
+  "disputed checks settled (0 open)": true,
+  "equal model: STAY at most 15%": true,
+  "15 points worse: STAY at least 60%": true
+ },
+ "rule": {
+  "status": "final",
+  "excess": {
+   "correctness": 5,
+   "rules": 5,
+   "scope": 5
+  },
+  "reruns": 3,
+  "rerun_margin": 3,
+  "rating_lead": 6,
+  "pairs": 12
+ },
+ "simulated": {
+  "equal": {
+   "SWITCH": 0.736,
+   "STAY": 0.138,
+   "INCONCLUSIVE": 0.126
+  },
+  "15 points worse on all gates": {
+   "SWITCH": 0.102,
+   "STAY": 0.756,
+   "INCONCLUSIVE": 0.141
+  },
+  "25 points worse on all gates": {
+   "SWITCH": 0.009,
+   "STAY": 0.964,
+   "INCONCLUSIVE": 0.027
+  },
+  "25 points worse on correctness": {
+   "SWITCH": 0.194,
+   "STAY": 0.66,
+   "INCONCLUSIVE": 0.146
+  },
+  "25 points worse on rules": {
+   "SWITCH": 0.217,
+   "STAY": 0.628,
+   "INCONCLUSIVE": 0.155
+  },
+  "equal, ratings 75/25 for the current model": {
+   "SWITCH": 0.36,
+   "STAY": 0.474,
+   "INCONCLUSIVE": 0.165
+  }
+ },
+ "grading": {
+  "graded": 52,
+  "judged": 324,
+  "differed": 1,
+  "disagreement": 0.003,
+  "pass_rates": {
+   "correctness": "29/52",
+   "prose": "40/52",
+   "rules": "32/52",
+   "scope": "46/52"
+  },
+  "doubts": 0
+ },
+ "cli": "2.1.357",
+ "current": {
+  "model": "claude-opus-5-5",
+  "effort": "high"
+ },
+ "context": "cf29ab09ec079db751c72f89249adeefdb0e6d56048f10fee82403753d22bc6d",
+ "tasks": "d93bd7627ac5b2024099995d19c20f501eefc902b35e0a4f7902c9ec603612ff",
+ "keys": "c5e46703c00aca3640116585ebf027cff131d2140a989c3da3f0b2428ed83eb9"
+}
