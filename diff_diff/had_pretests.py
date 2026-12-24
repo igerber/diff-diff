@@ -1216,6 +1216,7 @@ def _weak_calibration_note(psu_col_idx: np.ndarray, is_perturbed: np.ndarray) ->
 
 def _draw_survey_multipliers(
     resolved: Any,
+    horizons: "List[tuple[np.ndarray, np.ndarray]]",
     in_domain: Optional[np.ndarray] = None,
     *,
     n_bootstrap: int,
@@ -1235,17 +1236,21 @@ def _draw_survey_multipliers(
     REGISTRY "Note (Stute stratified survey-bootstrap calibration)". The
     design's FPC is not applied (:func:`_without_fpc`).
 
-    ``in_domain`` flags the tested units when ``resolved`` also holds units
+    ``horizons`` holds ``(residuals, outcome)`` of the tested units for each
+    tested horizon. ``in_domain`` flags the tested units when ``resolved`` also holds units
     outside the tested sample (dropped by the staggered filter). Those keep
     their PSUs in the draw and its centering but get no entry in
     ``psu_col_idx``.
 
     Returns ``None`` after a ``UserWarning`` when the design cannot
     calibrate the test, and the caller reports a NaN p-value. Either
-    ``df_survey <= 0``, or all tested units share one multiplier ``v``: they
-    are in one PSU, or all in singleton strata under ``lonely_psu="remove"``
-    / ``"certainty"`` (``v = 0``). Every bootstrap statistic is then ``v**2``
-    times the observed one, so the p-value does not depend on the data.
+    ``df_survey <= 0``, or the tested units with non-zero residuals share one
+    multiplier ``v``: they are in one PSU, or all in singleton strata under
+    ``lonely_psu="remove"`` / ``"certainty"`` (``v = 0``). Every bootstrap
+    statistic is then ``v**2`` times the observed one, so the p-value does
+    not depend on the data. A PSU's residuals count as zero when they pass
+    the exact-linear-fit check (``_EXACT_LINEAR_RELATIVE_TOL``) at every
+    horizon.
 
     A ``UserWarning`` also flags weak calibration
     (:func:`_weak_calibration_note`): some tested units with zero
@@ -1276,11 +1281,16 @@ def _draw_survey_multipliers(
     if in_domain is not None:
         psu_col_idx = psu_col_idx[in_domain]
     is_perturbed = psu_varies[psu_col_idx]
-    if not is_perturbed.any() or np.all(psu_col_idx == psu_col_idx[0]):
+    has_residual = np.zeros(len(psu_ids), dtype=bool)
+    for eps, dy in horizons:
+        ssr = np.bincount(psu_col_idx, weights=eps * eps, minlength=len(psu_ids))
+        tss = float(np.sum((dy - dy.mean()) ** 2))
+        has_residual |= ssr > _EXACT_LINEAR_RELATIVE_TOL * tss
+    if has_residual.sum() <= 1 or not psu_varies[has_residual].any():
         warnings.warn(
-            f"{caller}: all tested units share one survey bootstrap "
-            "multiplier, so the p-value would not depend on the data: the "
-            "units are in one PSU, or all in single-PSU strata under "
+            f"{caller}: the tested units with non-zero residuals share one "
+            "survey bootstrap multiplier, so the p-value would not depend on "
+            "the data: they are in one PSU, or all in single-PSU strata under "
             "lonely_psu='remove' / 'certainty'. Returning NaN result.",
             UserWarning,
             stacklevel=stacklevel,
@@ -1705,8 +1715,8 @@ def stute_test(
         recompute. Replicate-weight designs raise ``NotImplementedError``.
         Designs that cannot calibrate the bootstrap give a NaN p-value
         with a ``UserWarning``: ``df_survey <= 0``, or one multiplier
-        shared by all tested units (all in one PSU, or all in singleton
-        strata under ``lonely_psu="remove"`` / ``"certainty"``). When only
+        shared by all tested units with non-zero residuals (all in one PSU,
+        or all in singleton strata under ``lonely_psu="remove"`` / ``"certainty"``). When only
         some units are in such strata, a ``UserWarning`` says that the test can
         over-reject and points to ``lonely_psu="adjust"``. Otherwise, a
         ``UserWarning`` flags tested units in fewer than 10 PSUs: the test
@@ -2013,7 +2023,11 @@ def stute_test(
         # through the same synthetic-ResolvedSurveyDesign kernel.
         resolved_for_boot = survey if survey is not None else make_pweight_design(w_arr)
         drawn = _draw_survey_multipliers(
-            resolved_for_boot, n_bootstrap=n_bootstrap, rng=rng, caller="stute_test"
+            resolved_for_boot,
+            [(eps, dy_arr)],
+            n_bootstrap=n_bootstrap,
+            rng=rng,
+            caller="stute_test",
         )
         if drawn is None:
             return StuteTestResults(
@@ -3249,6 +3263,7 @@ def _stute_joint_pretest_core(
         boot_design, in_domain = domain if domain is not None else (survey, None)
         drawn = _draw_survey_multipliers(
             boot_design,
+            [(residuals_arrays[k], fitted_arrays[k] + residuals_arrays[k]) for k in horizon_labels],
             in_domain,
             n_bootstrap=n_bootstrap,
             rng=rng,

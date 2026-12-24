@@ -5993,7 +5993,7 @@ class TestStuteUnperturbedSingletons:
 
     COLS = ("y", "d", "time", "unit")
     SOME = "tested unit\\(s\\) are in single-PSU strata"
-    ALL = "all tested units share one survey bootstrap multiplier"
+    ALL = "share one survey bootstrap multiplier"
 
     @staticmethod
     def _design(lonely_psu):
@@ -6153,6 +6153,51 @@ class TestStuteUnperturbedSingletons:
         assert np.isnan(report.homogeneity_joint.p_value)
         assert report.all_pass is False and report.verdict.startswith("inconclusive")
 
+    @pytest.mark.parametrize("amplitude", [1.0, 100.0])
+    def test_residuals_in_one_psu_only(self, amplitude):
+        """Ten PSUs fit the line exactly; the residuals A * (1, -2, 1) sit in
+        one adjusted singleton, so every draw is a multiple of the statistic."""
+        d = np.arange(1.0, 14.0)
+        r = amplitude * np.array([1.0, -2.0, 1.0] + [0.0] * 10)
+        unit = pd.DataFrame(
+            {"d": d, "w": 1.0, "stratum": [0] * 3 + [1] * 10, "psu": [0] * 3 + list(range(1, 11))}
+        )
+        design = self._design("adjust")
+        resolved = design.resolve(unit)
+        X = np.column_stack([np.ones(13), d])
+        rows = [
+            unit.assign(unit=np.arange(13), time=t, y=y, d=d * (t == 3))
+            for t, y in enumerate((r, r, 0.0 * d, 2.0 * d + r))
+        ]
+        panel = pd.concat(rows, ignore_index=True)
+        kw = dict(n_bootstrap=199, seed=0)
+        single, _, warned = self._run(
+            lambda: stute_test(d, 2 * d + r, survey_design=resolved, **kw)
+        )
+        assert np.isnan(single.p_value) and not single.reject and len(warned) == 1
+        # A second horizon with an exact fit adds nothing.
+        joint, _, warned = self._run(
+            lambda: stute_joint_pretest(
+                {"a": r, "b": 0 * d}, {"a": 2 * d, "b": d}, d, X, survey_design=resolved, **kw
+            )
+        )
+        assert np.isnan(joint.p_value) and not joint.reject and len(warned) == 1
+        report, _, warned = self._run(
+            lambda: did_had_pretest_workflow(panel, *self.COLS, survey_design=design, **kw)
+        )
+        assert len(warned) == 2
+        assert np.isnan(report.pretrends_joint.p_value)
+        assert np.isnan(report.homogeneity_joint.p_value)
+        assert report.all_pass is False and report.verdict.startswith("inconclusive")
+        # Residuals in a second PSU at another horizon make the test usable.
+        other = np.r_[np.zeros(3), amplitude * np.array([1.0, -2.0, 1.0]), np.zeros(7)]
+        joint, _, warned = self._run(
+            lambda: stute_joint_pretest(
+                {"a": r, "b": other}, {"a": 2 * d, "b": d}, d, X, survey_design=resolved, **kw
+            )
+        )
+        assert np.isfinite(joint.p_value) and not warned
+
     def test_degenerate_domain_returns_before_drawing(self, monkeypatch):
         import diff_diff.had_pretests as module
 
@@ -6167,6 +6212,7 @@ class TestStuteUnperturbedSingletons:
             with pytest.warns(UserWarning, match=self.ALL):
                 drawn = module._draw_survey_multipliers(
                     resolved,
+                    [(np.ones(in_domain.sum()), np.arange(float(in_domain.sum())))],
                     in_domain,
                     n_bootstrap=199,
                     rng=np.random.default_rng(0),
@@ -6321,6 +6367,23 @@ class TestStaggeredFilterDomainPretests:
         assert np.all(np.isfinite(expected))
         assert run(df.rename(columns={role: name}), {role: name}) == expected
 
+    def test_replicate_weights_refused(self):
+        df = self._panel().assign(r1=1.0, r2=2.0)
+        design = SurveyDesign(weights="w", replicate_weights=["r1", "r2"], replicate_method="BRR")
+        kw = dict(first_treat="F", survey_design=design, n_bootstrap=199, seed=0)
+        calls = [
+            lambda: joint_pretrends_test(df, *self.COLS, pre_periods=[1, 2], base_period=3, **kw),
+            lambda: joint_homogeneity_test(
+                df, *self.COLS, post_periods=[4, 5], base_period=3, **kw
+            ),
+            lambda: did_had_pretest_workflow(df, *self.COLS, **kw),
+        ]
+        for call in calls:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", UserWarning)
+                with pytest.raises(NotImplementedError, match="replicate-weight"):
+                    call()
+
     @pytest.mark.parametrize("never_treated", [True, False])
     @pytest.mark.parametrize("survey", [True, False])
     def test_categorical_units(self, never_treated, survey):
@@ -6354,15 +6417,15 @@ class TestStaggeredFilterDomainPretests:
         kw = dict(first_treat="F", survey_design=design, n_bootstrap=199, seed=0)
         for cubic in (0.0, 1e4):
             data = df.assign(y=df["y"] + cubic * df["d"] ** 3)
-            with pytest.warns(UserWarning, match="all tested units share one survey bootstrap"):
+            with pytest.warns(UserWarning, match="share one survey bootstrap"):
                 pre = joint_pretrends_test(
                     data, *self.COLS, pre_periods=[1, 2], base_period=3, **kw
                 )
-            with pytest.warns(UserWarning, match="all tested units share one survey bootstrap"):
+            with pytest.warns(UserWarning, match="share one survey bootstrap"):
                 hom = joint_homogeneity_test(
                     data, *self.COLS, post_periods=[4, 5], base_period=3, **kw
                 )
-            with pytest.warns(UserWarning, match="all tested units share one survey bootstrap"):
+            with pytest.warns(UserWarning, match="share one survey bootstrap"):
                 report = did_had_pretest_workflow(data, *self.COLS, **kw)
             for joint in (pre, hom, report.pretrends_joint, report.homogeneity_joint):
                 assert np.isnan(joint.p_value) and joint.reject is False
@@ -6379,9 +6442,9 @@ class TestStaggeredFilterDomainPretests:
         assert resolved.df_survey > 0
         d, dy = unit["d"].to_numpy(), unit["y"].to_numpy()
         kw = dict(survey_design=resolved, n_bootstrap=199, seed=0)
-        with pytest.warns(UserWarning, match="all tested units share one survey bootstrap"):
+        with pytest.warns(UserWarning, match="share one survey bootstrap"):
             single = stute_test(d, dy, **kw)
-        with pytest.warns(UserWarning, match="all tested units share one survey bootstrap"):
+        with pytest.warns(UserWarning, match="share one survey bootstrap"):
             joint = stute_joint_pretest(
                 {"0": dy - dy.mean()}, {"0": np.full(30, dy.mean())}, d, np.ones((30, 1)), **kw
             )

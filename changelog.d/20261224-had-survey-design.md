@@ -14,9 +14,9 @@
   Point estimates are unchanged; survey SEs, bands and p-values change on staggered panels (3 strata
   of 30 PSUs with 10 earlier-cohort units each, `fpc=60`: first-horizon SE 0.86 before, 0.74 now).
   Every unit in the panel now needs valid strata, PSU and FPC values.
-- **HAD Stute pretests return NaN when all tested units share one bootstrap multiplier**: their p-value
-  would not depend on the data. This is the case when the staggered filter leaves only units of one
-  PSU, or only units of singleton strata under `lonely_psu="remove"` or `"certainty"`. The tests warn
+- **HAD Stute pretests return NaN when one bootstrap multiplier drives the test**: the p-value would not
+  depend on the data. This is the case when all tested units with non-zero residuals are in one PSU, or
+  in singleton strata under `lonely_psu="remove"` or `"certainty"`. The tests warn
   and the multi-period workflow verdict is inconclusive.
 - **HAD accepts categorical unit columns on pandas 2**: units dropped by the staggered filter, or
   without a positive dose, stayed as empty categories and valid panels were rejected.
