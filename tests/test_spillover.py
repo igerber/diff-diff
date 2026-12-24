@@ -3168,9 +3168,11 @@ class TestBuildEventStudyDesignHelper:
         # D^k=+0 has 2 rows contributing (A at t=2 and B at t=4 both have K_direct=0).
         d0_idx = names.index("D^k=+0")
         assert n_obs[d0_idx] == 2
-        # D^k=-2 has 2 rows (A at t=0 and B at t=2 both have K_direct=-2).
+        # D^k=-2 has 1 row (A at t=0). B at t=2 also has K_direct=-2, but it is
+        # already in A's ring, so it contributes to the ring column only.
         dm2_idx = names.index("D^k=-2")
-        assert n_obs[dm2_idx] == 2
+        assert n_obs[dm2_idx] == 1
+        assert n_obs[names.index("_spillover_[0, 50)^k=+0")] == 1
 
     def test_ref_period_must_be_int(self):
         D_it, ring_masks, ring_labels, K_direct, K_spill = self._hand_built_panel()
@@ -9453,3 +9455,161 @@ class TestSpilloverDiDEventStudyEmptyHorizonsAfterFiltering:
         assert res.att_dynamic.loc[1, "n_obs"] == 8
         assert np.isfinite(res.att_dynamic.loc[[0, 2], "coef"]).all()
         assert any("scalar `att` is NaN" in m for m in messages)
+
+
+class TestSpilloverDiDEventStudyExposedFutureAdopters:
+    """Leads use only unexposed rows; an exposed future adopter counts as a ring row.
+
+    Cohort 5 sits inside the ring of cohort 2, so its rows at periods 2 to 4 are
+    both pre-adoption and exposed. Untreated trends are common throughout.
+    """
+
+    RING = "[0, 100]"
+    ROUTES = TestSpilloverDiDEventStudyEmptyHorizonsAfterFiltering.ROUTES
+
+    @staticmethod
+    def _panel(spill_future, spill_never, unexposed_cohort_onset=5) -> pd.DataFrame:
+        rng = np.random.default_rng(0)
+        lam = rng.normal(size=8)
+        rows: List[tuple] = []
+        # (first_treat, base latitude, spillover from period 2 on, n units)
+        blocks = [
+            (2, 0.0, 0.0, 15),
+            (5, 0.3, spill_future, 15),
+            (0, 0.3, spill_never, 15),
+            (0, 30.0, 0.0, 45),
+            (unexposed_cohort_onset, 60.0, 0.0, 15),
+        ]
+        unit = 0
+        for ft, base, spill, n in blocks:
+            for _ in range(n if ft is not None else 0):
+                lat, lon = base + rng.uniform(0, 0.05), rng.uniform(-0.05, 0.05)
+                mu = rng.normal()
+                for t in range(8):
+                    treated = ft > 0 and t >= ft
+                    y = mu + lam[t] + rng.normal(0, 0.3)
+                    y += 3.0 if treated else spill * (t >= 2)
+                    rows.append((unit, t, lat, lon, ft, y))
+                unit += 1
+        df = pd.DataFrame(rows, columns=["unit", "time", "lat", "lon", "first_treat", "y"])
+        df["w"] = 1.0 + 0.5 * (df["unit"] % 3)
+        df["psu"] = df["unit"] // 2
+        df["stratum"] = df["psu"] % 2
+        df["cl"] = df["unit"] // 4
+        return df
+
+    @staticmethod
+    def _fit(df, **kwargs):
+        return TestSpilloverDiDEventStudyEmptyHorizonsAfterFiltering._fit(
+            df, **{"rings": [0.0, 100.0], **kwargs}
+        )
+
+    def test_heterogeneous_spillovers_within_ring(self):
+        """Spillover 6 on 15 future adopters and 2 on 15 never-treated units: average 4."""
+        from diff_diff import DiagnosticReport
+
+        res, messages = self._fit(self._panel(6.0, 2.0, unexposed_cohort_onset=None))
+        ring = res.spillover_effects.loc[self.RING]
+        np.testing.assert_allclose(ring.loc[[0, 1, 2], "coef"], 4.0, atol=0.2)
+        np.testing.assert_allclose(ring.loc[[3, 4, 5], "coef"], 2.0, atol=0.2)
+        assert list(ring.loc[0:5, "n_obs"]) == [30, 30, 30, 15, 15, 15]
+        # Only cohort 2 at period 0 is an unexposed row at k = -2. Every row at
+        # k = -3 is exposed, so that lead is empty and the warning names it.
+        leads = res.att_dynamic
+        assert leads.loc[-2, "n_obs"] == 15 and abs(leads.loc[-2, "coef"]) < 0.2
+        assert leads.loc[-3, "n_obs"] == 0 and np.isnan(leads.loc[-3, "coef"])
+        assert any("Lead(s) [-3] are empty" in m for m in messages)
+
+        pt = DiagnosticReport(res).to_dict()["parallel_trends"]
+        assert pt["verdict"] == "no_detected_violation"
+        # The empty lead is not part of the tested family.
+        assert [p["period"] for p in pt["per_period"]] == [-5, -4, -2]
+        assert pt["n_pre_periods"] == 3
+
+    @pytest.mark.parametrize("survey", [False, True])
+    @pytest.mark.parametrize("route", list(ROUTES))
+    @pytest.mark.parametrize("options", [{}, {"horizon_max": 2}, {"anticipation": 1}])
+    def test_ring_average_equals_static_fit(self, options, route, survey):
+        """The share-weighted ring and post-treatment averages are the static coefficients."""
+        df = self._panel(6.0, 2.0)
+        kwargs: Dict[str, Any] = {**self.ROUTES[route], **options}
+        if survey:
+            kwargs["survey_design"] = SurveyDesign(weights="w", strata="stratum", psu="psu")
+        res, _ = self._fit(df, **kwargs)
+        kwargs.pop("horizon_max", None)
+        static, _ = self._fit(df, event_study=False, **kwargs)
+
+        # Exposed untreated rows by exposure time, from the design itself.
+        shift, cap = options.get("anticipation", 0), options.get("horizon_max", 99)
+        near = df[(df["lat"] > 0.2) & (df["lat"] < 1.0)]
+        adopted = (near["first_treat"] == 5) & (near["time"] >= 5 - shift)
+        exposed = near[(near["time"] >= 2 - shift) & ~adopted]
+        weight = exposed["w"] if survey else pd.Series(1.0, index=exposed.index)
+        share = weight.groupby((exposed["time"] - 2 + shift).clip(upper=cap)).sum()
+        ring = res.spillover_effects.loc[self.RING, "coef"]
+        average = (ring.loc[share.index] * share).sum() / share.sum()
+        np.testing.assert_allclose(average, static.spillover_effects["coef"].iloc[0], rtol=1e-10)
+        np.testing.assert_allclose(res.att, static.att, rtol=1e-10)
+
+    def test_binned_lead_counts(self):
+        """Endpoint bins pool the unexposed rows only; the reference bin is unaffected."""
+        df = self._panel(6.0, 2.0)
+        two, _ = self._fit(df, horizon_max=2)
+        # k <= -2: cohort 2 at period 0 (15), exposed cohort 5 at periods 0-1
+        # (30), unexposed cohort 5 at periods 0-3 (60).
+        assert two.att_dynamic.loc[-2, "n_obs"] == 105
+        assert abs(two.att_dynamic.loc[-2, "coef"]) < 0.1
+        one, _ = self._fit(df, horizon_max=1)
+        assert list(one.att_dynamic.index) == [-1, 0, 1]
+        assert bool(one.att_dynamic.loc[-1, "is_reference"])
+        # With every lead in the reference bin, exposed rows enter the ring only.
+        np.testing.assert_allclose(
+            one.spillover_effects.loc[(self.RING, 0), "coef"],
+            two.spillover_effects.loc[(self.RING, 0), "coef"],
+            rtol=1e-10,
+        )
+
+    def test_no_estimated_lead_skips_parallel_trends(self):
+        """Exposed future adopters without an unexposed row leave no lead to test."""
+        from diff_diff import DiagnosticReport, HonestDiD, PreTrendsPower, plot_event_study
+
+        df = self._panel(6.0, 2.0, unexposed_cohort_onset=3)
+        res, _ = self._fit(df[df["time"] >= 2])
+        leads = res.att_dynamic.loc[:-2]
+        assert len(leads) > 0 and (leads["n_obs"] == 0).all() and leads["coef"].isna().all()
+        assert np.isfinite(res.att)
+        pt = DiagnosticReport(res).to_dict()["parallel_trends"]
+        assert pt["status"] == "skipped" and "verdict" not in pt
+        assert "already exposed" in pt["reason"]
+        for consumer in (HonestDiD(), PreTrendsPower()):
+            with pytest.raises(TypeError):
+                consumer.fit(res)
+        pytest.importorskip("matplotlib").use("Agg")
+        ax = plot_event_study(res, show=False)
+        labels = {t.get_text() for t in ax.get_xticklabels()}
+        assert "0" in labels and not labels & {"-3", "-2"}
+
+    def test_unexposed_adopters_unchanged(self):
+        """No future adopter is exposed: numbers from before the lead rule."""
+        df = TestSpilloverDiDEventStudyEmptyHorizonsAfterFiltering._panel()
+        res, _ = TestSpilloverDiDEventStudyEmptyHorizonsAfterFiltering._fit(df)
+        leads, rings = res.att_dynamic, res.spillover_effects
+        got = [res.att, res.se, *leads.loc[-5:-2, "coef"], *leads.loc[-5:-2, "se"]]
+        got += [*rings.xs(0, level="k")["coef"], *rings.xs(0, level="k")["se"]]
+        want = [
+            3.06149265676,
+            0.0824012512082,
+            0.0189270379624,
+            -0.0179877211003,
+            -0.0118747526841,
+            0.031091670578,
+            0.115678333044,
+            0.0561184810826,
+            0.0980112171225,
+            0.0448642678875,
+            0.927011350042,
+            1.02541502506,
+            0.0885834397736,
+            0.125303113104,
+        ]
+        np.testing.assert_allclose(got, want, rtol=1e-7)

@@ -690,7 +690,9 @@ def _build_event_study_design(
     - **Treated-unit event time**: ``D^k_{it} := 1{K_direct_{it} = k AND row is ever-treated}``
       for each ``k ∈ event_time_grid \\ {ref_period}``. NaN entries in
       ``K_direct_binned`` (never-treated rows) cause the indicator to evaluate
-      False, naturally yielding zero contribution.
+      False, naturally yielding zero contribution. Leads (``k < 0``) use only
+      unexposed rows: a not-yet-treated row inside a ring contributes to that
+      ring's column alone, so no row has more than one non-zero column.
     - **Spillover**: ``Ring^k_{it,j} := (1 - D_it) * ring_masks[:, j] * 1{K_spill_{it} = k}``
       for each ring ``j`` and each ``k ∈ event_time_grid \\ {ref_period}``.
 
@@ -752,6 +754,10 @@ def _build_event_study_design(
     K_direct_f = np.asarray(K_direct_binned, dtype=np.float64)
     K_spill_f = np.asarray(K_spill_binned, dtype=np.float64)
 
+    # An exposed not-yet-treated row measures a spillover, not a placebo.
+    unexposed = ~ring_masks.astype(bool).any(axis=1)
+    leads_all_exposed: List[int] = []
+
     def _signed(k: int) -> str:
         return f"{k:+d}"
 
@@ -763,7 +769,12 @@ def _build_event_study_design(
 
     for k in k_grid:
         # Treated-unit event-time dummy: D_i (implicit via NaN-on-never-treated) * 1{K_direct = k}.
-        col = (K_direct_f == float(k)).astype(np.float64)
+        in_bin = K_direct_f == float(k)
+        if k < 0:
+            if in_bin.any() and not (in_bin & unexposed).any():
+                leads_all_exposed.append(k)
+            in_bin = in_bin & unexposed
+        col = in_bin.astype(np.float64)
         candidate_cols.append(("direct", None, k, col))
         rectangular_grid.append(("direct", None, k))
 
@@ -806,7 +817,16 @@ def _build_event_study_design(
             "Empty (series, ring, event_time) cells appear in the result "
             "with coef=NaN and n_obs=0 (rectangular schema). To shrink the "
             "emitted grid, reduce horizon_max or use horizon_max=None for "
-            "auto-detection.",
+            "auto-detection."
+            + (
+                f" Lead(s) {leads_all_exposed} are empty because every "
+                "not-yet-treated row at that event time is already exposed to "
+                "an earlier cohort's spillover; those rows enter the ring "
+                "coefficients, and the pre-trend check does not cover these "
+                "leads."
+                if leads_all_exposed
+                else ""
+            ),
             UserWarning,
             stacklevel=2,
         )
@@ -1839,6 +1859,8 @@ class SpilloverDiD(BaseEstimator):
         If ``True``, emit per-event-time × ring coefficients (Butts Table
         2 staggered specification). The result's ``spillover_effects``
         DataFrame uses a ``MultiIndex`` over ``(ring, event_time)``.
+        Leads use only untreated, unexposed rows; a future adopter already
+        exposed to an earlier cohort enters the ring coefficients instead.
     horizon_max : int, optional
         Maximum absolute event-study horizon. Used only when
         ``event_study=True``. Event-times outside ``[-horizon_max,
@@ -3287,7 +3309,8 @@ class SpilloverDiD(BaseEstimator):
                     f"SpilloverDiD event-study: {int((~has_support).sum())} of "
                     f"{len(has_support)} stage-2 design column(s) have no rows "
                     "left in the estimation sample (units without an untreated-"
-                    "and-unexposed row and zero-weight rows are excluded) and "
+                    "and-unexposed row and zero-weight rows are excluded, and "
+                    "leads use only unexposed rows) and "
                     "were dropped before fitting: "
                     f"{[n for n, s in zip(col_names_all, has_support) if not s]}. "
                     "Their cells appear in the result with coef=NaN and n_obs=0, "

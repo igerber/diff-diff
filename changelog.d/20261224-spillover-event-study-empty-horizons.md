@@ -1,3 +1,14 @@
+### Behavioral Changes
+- **`SpilloverDiD(event_study=True)`: leads use only untreated, unexposed rows**: a future adopter
+  already exposed to an earlier cohort's spillover entered both a lead and a ring coefficient.
+  When spillovers differed within a ring, the lead absorbed part of the difference, the ring
+  coefficient missed the ring's average and the parallel-trends check rejected under common
+  trends. Such rows now enter only the ring coefficients. Lead and ring estimates change for every
+  fit that has exposed future adopters in an estimated lead bin, even when spillovers are equal.
+  Post-treatment horizon estimates and `att` do not change; their standard errors can change
+  slightly through the parameter count when a lead becomes empty. A lead whose rows are all
+  exposed is reported with `coef=NaN` and `n_obs=0`, with a warning.
+
 ### Fixed
 - **`SpilloverDiD(event_study=True)`: horizons emptied by sample filtering no longer turn `att` into NaN**:
   when a baseline-treated cohort was dropped, or `SurveyDesign.subpopulation()` excluded a cohort,

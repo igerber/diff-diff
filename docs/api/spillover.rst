@@ -239,13 +239,15 @@ estimable lead ``k < 0`` enters the parallel-trends test and only ``k >= 0``
 enters heterogeneity, whatever the ``anticipation`` value; the event-study
 plot shades the same pre-periods.
 
-Current limitation: a future adopter that already receives spillover from an
-earlier cohort enters both a lead and a ring coefficient in the same row,
-whenever that row falls in an estimated (non-reference) lead bin. When
-spillovers differ within a ring (say, larger on exposed future adopters than on
-exposed never-treated units), the lead absorbs part of the difference, the ring
-coefficient no longer equals the ring's average spillover, and the
-parallel-trends test can reject even under common untreated trends.
+Leads (``k < 0``) use only untreated, unexposed rows. A future adopter that
+already receives spillover from an earlier cohort enters the ring coefficients
+instead, so the average of a ring's coefficients over event time, weighted by
+``n_obs`` (by survey-weight totals under ``survey_design=``), equals the ring's
+coefficient in the fit with ``event_study=False``. A lead whose rows are all
+exposed has no estimate: its row has ``coef = NaN`` and ``n_obs = 0``, the fit
+warns, and the parallel-trends check does not cover it. Butts does not discuss
+rows that are both a lead and exposed; see the
+:doc:`Methodology Registry </methodology/REGISTRY>` for the reasoning.
 
 Treated-unit event time is measured from the anticipation-adjusted onset
 ``g - anticipation`` (``g`` the first treatment period), and the reference
