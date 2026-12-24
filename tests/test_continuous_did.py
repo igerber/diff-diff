@@ -4854,15 +4854,19 @@ class TestExactFitVariance:
         assert added[0] > 0
         np.testing.assert_allclose(added[1], 0.75 * added[0], rtol=1e-8)
 
-    def test_reference_cell_and_census_add_nothing(self, monkeypatch):
+    @pytest.mark.parametrize("base_period", ["varying", "universal"])
+    def test_reference_cell_and_census_add_nothing(self, monkeypatch, base_period):
+        """A census (every unit sampled) adds no term, in the post cell and,
+        under the universal base, in the reference cell."""
         from diff_diff import SurveyDesign
 
-        data = _ef_panel({2: [1.0]}, periods=(1, 2), n_never=1)
+        data = _ef_panel({3: [1.0]}, periods=(1, 2, 3), n_never=1)
         data["w"] = 1.0
         data["fpc"] = 2.0
         sd = SurveyDesign(weights="w", fpc="fpc")
-        on = _ef_fit(data, treatment_type="discrete", survey_design=sd)
-        off = _ef_fit(data, monkeypatch, off=True, treatment_type="discrete", survey_design=sd)
+        kw = dict(treatment_type="discrete", survey_design=sd, base_period=base_period)
+        on = _ef_fit(data, **kw)
+        off = _ef_fit(data, monkeypatch, off=True, **kw)
         np.testing.assert_array_equal(on.dose_response_att.se, off.dose_response_att.se)
         assert on.se == off.se or (np.isnan(on.se) and np.isnan(off.se))
 
@@ -5311,3 +5315,8 @@ class TestMissingErrorFactor:
 
         df = pd.DataFrame({"w": np.ones(4), "psu": [0, 0, 1, 1]})
         assert _missing_error_factor(SurveyDesign(weights="w", psu="psu").resolve(df)) is None
+        reps = [f"r{k}" for k in range(4)]
+        for k, col in enumerate(reps):
+            df[col] = np.where(np.arange(4) == k, 0.0, 4.0 / 3.0)
+        rep = SurveyDesign(weights="w", replicate_weights=reps, replicate_method="JK1")
+        assert _missing_error_factor(rep.resolve(df)) is None
