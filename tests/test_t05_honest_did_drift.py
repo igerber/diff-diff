@@ -276,6 +276,7 @@ class TestNotebookSurface:
             '"not reached on this grid", not "no breakdown exists"',
             "covers the true effect at least 95% of the time (in large samples) *provided the",
             "interval at nominal 95% that can cover less often even when the violation is in",
+            "coefficients. When it supplies only standard errors, the library warns and assumes the",
         ):
             assert needle in md, needle
 
