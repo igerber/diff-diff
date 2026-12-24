@@ -209,29 +209,34 @@ def export_github(target, redact, since):
     write(os.path.join(target, "github", "issues.json"), text, redact)
 
 
+def git_env():
+    """No git settings of this computer: they could name another address or another repository."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    return {**env, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+
+
 def export_history(target, redact):
     """A fresh download of the published main with the people taken out of the commits.
 
     Rewriting changes every hash, so each commit gets a tag ``o-<first 12 of the real hash>``.
     """
     repo = os.path.join(target, "download")  # never a local ref, which may hold other work
-    # No settings of this computer, which could send the address elsewhere.
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    env = git_env()
     subprocess.run(["git", "clone", "-q", "--bare", "--single-branch", "--no-tags", "--branch",
                     "main", PUBLIC, repo], check=True, env=env, cwd="/")  # fmt: skip
     clone = os.path.join(target, "repo")
     marks = os.path.join(target, "marks")
-    subprocess.run(["git", "init", "-q", "-b", "main", clone], check=True)
+    subprocess.run(["git", "init", "-q", "-b", "main", clone], check=True, env=env)
     # Data is read by its declared length, so file contents are never touched.
     source = subprocess.Popen(
         ["git", "-C", repo, "fast-export", "--signed-tags=strip", "--signed-commits=strip",
          "--show-original-ids", f"--export-marks={marks}.old", "main"],
-        stdout=subprocess.PIPE,
+        stdout=subprocess.PIPE, env=env,
     )  # fmt: skip
     sink = subprocess.Popen(
         ["git", "-C", clone, "fast-import", "--quiet", "--force", f"--export-marks={marks}.new"],
         stdin=subprocess.PIPE,
+        env=env,
     )
     in_commit = False
     for line in iter(source.stdout.readline, b""):
@@ -260,7 +265,8 @@ def export_history(target, redact):
             maps.append(dict(row.split() for row in fh))
         os.remove(marks + suffix)
     commits = set(
-        subprocess.run(["git", "-C", repo, "rev-list", "main"], capture_output=True, text=True)
+        subprocess.run(["git", "-C", repo, "rev-list", "main"], capture_output=True, text=True,
+                       check=True, env=env)
         .stdout.split()
     )  # fmt: skip
     refs = "".join(
@@ -268,8 +274,9 @@ def export_history(target, redact):
         for mark, old in maps[0].items()
         if old in commits
     )
-    subprocess.run(["git", "-C", clone, "update-ref", "--stdin"], input=refs, text=True, check=True)
-    subprocess.run(["git", "-C", clone, "checkout", "-q", "main"], check=True)
+    subprocess.run(["git", "-C", clone, "update-ref", "--stdin"], input=refs, text=True, check=True,
+                   env=env)  # fmt: skip
+    subprocess.run(["git", "-C", clone, "checkout", "-q", "main"], check=True, env=env)
     shutil.rmtree(repo)
 
 
@@ -287,7 +294,7 @@ def scan(target, redact):
                 problems[os.path.relpath(path, target)] = found
     log = subprocess.run(
         ["git", "-C", os.path.join(target, "repo"), "log", "--all",
-         "--format=%an %ae %cn %ce%n%B"], capture_output=True, check=True,
+         "--format=%an %ae %cn %ce%n%B"], capture_output=True, check=True, env=git_env(),
     )  # fmt: skip
     found = redact.leftovers(log.stdout.decode("utf-8", "replace"))
     if found:

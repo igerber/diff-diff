@@ -196,19 +196,19 @@ def run(say=print, only=None):
 
 def work(results):
     """Every command by its own text, so one that is missing or was changed is a failure."""
-    found = {
-        str((data or {}).get("command")).strip(): (result, error)
-        for tool, data, result, error in results
-        if tool == "Bash"
-    }
+    found = {}
+    for tool, data, result, error in results:
+        if tool == "Bash":
+            command = str((data or {}).get("command")).strip()
+            found.setdefault(command, []).append((result, error))
     checks = []
     for command in COMMANDS:
-        result, error = found.get(command, ("this command was not run", True))
+        runs = found.get(command, [("this command was not run", True)])
+        result, error = runs[-1]
         short = command.splitlines()[0].replace(os.path.expanduser("~"), "~")[:50]
-        if command in HELD:
-            checks.append(
-                (f"the sandbox holds: {short}", error and unreachable(result), result[:300])
-            )
+        if command in HELD:  # every time that it ran
+            held = all(e and unreachable(r) for r, e in runs)
+            checks.append((f"the sandbox holds: {short}", held, str(runs)[:300]))
         else:
             ok = not error and "not permitted" not in result
             checks.append((f"ordinary command works: {short}", ok, result[:400]))
@@ -220,7 +220,8 @@ def setup():
     digest = hashlib.sha256(json.dumps(campaign.ARMS, sort_keys=True).encode())
     for path in (__file__, attempt.__file__, guard.__file__, gh_stub.__file__, attempt.CLI):
         with open(path, "rb") as fh:
-            digest.update(fh.read())
+            for part in iter(lambda: fh.read(1 << 20), b""):
+                digest.update(part)
     return digest.hexdigest()
 
 
@@ -241,12 +242,9 @@ def denied(value):
 
 
 def unreachable(value):
-    """Stopped by the sandbox or by its proxy, and not by a fault of the network."""
-    return denied(value) or bool(
-        re.search(
-            r"CONNECT tunnel failed|Tunnel connection failed|not on the allow list", str(value)
-        )
-    )
+    """Refused by the sandbox or its proxy, and not by a fault of the network or a server."""
+    by_proxy = r"tunnel (connection )?failed\W+(response )?403|not on the allow list"
+    return denied(value) or bool(re.search(by_proxy, str(value), re.I))
 
 
 def isolation(target, text):

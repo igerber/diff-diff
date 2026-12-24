@@ -3,6 +3,7 @@
 import json
 import os
 import random
+import shutil
 import subprocess
 import sys
 
@@ -468,6 +469,10 @@ def test_a_shared_helper_needs_rulings_on_all_scripts(tmp_path):
     (tmp_path / "new/key/good/expected.json").write_text('{"a": "pass", "b": "fail"}')
     assert problems("a") == ["key/good/expected.json: changed without a ruling"]
     assert problems("b") == []
+    for folder in ("old", "new"):  # a file of the task, not of the key
+        (tmp_path / folder / "fixtures").mkdir()
+        (tmp_path / folder / "fixtures" / "expected.json").write_text(json.dumps({"b": folder}))
+    assert problems("b") == ["fixtures/expected.json: changed without a ruling"]
 
 
 def test_the_working_probe_matches_each_command():
@@ -487,6 +492,8 @@ def test_the_working_probe_matches_each_command():
     assert failed(results()) == 0
     assert failed(results(_0="python: command not found")) == 1
     assert failed(results(_1="The requested URL returned error: 403")) == 1
+    assert failed(results(_1="CONNECT tunnel failed, response 502")) == 1
+    assert failed([("Bash", {"command": preflight.HELD[1]}, "a page", False), *results()]) == 1
     assert failed([results()[1], *results()[1:]]) == 1  # one is missing, another ran twice
 
 
@@ -549,14 +556,23 @@ def test_a_timeout_while_the_server_fails_is_a_fault(tmp_path, monkeypatch):
     result = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "o"}]}}
     done = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "h"}]}}
     failed = {**said, "error": "server_error"}
+    use = {"type": "tool_use", "id": "h", "name": "Agent", "input": {}}
+    call = {"type": "assistant", "message": {"model": "m", "content": [use]}}
+    cut = {"type": "tool_result", "tool_use_id": "h"}
+    cut["content"] = "Agent terminated early due to an API error"
+    told = {"type": "user", "message": {"content": [cut]}}
     for records in ([start, said, failed, result], [start, said, {**retry, **helper}, said],
-                    [start, said, {**failed, **helper}, done]):  # fmt: skip
+                    [start, said, {**failed, **helper}, done], [start, call, told],
+                    [start, call, {**retry, **helper}, {**said, **helper}, done]):  # fmt: skip
         with pytest.raises(attempt.HarnessFailure):
             attempt.checked(records, None, "timeout", arm, str(tmp_path))
     recovered = (
         [start, said],
         [start, retry, said],
         [start, said, {**failed, **helper}, done, said],
+        [start, call, told, said],
+        [start, call, {**retry, **helper}, {**said, **helper}],
+        [start, call, done],
     )
     for records in recovered:  # the time is the model's own
         assert attempt.checked(records, None, "timeout", arm, str(tmp_path)) == {}
@@ -670,6 +686,13 @@ def test_the_export_takes_only_the_published_main(tmp_path, monkeypatch):
     (tmp_path / "public" / "private.txt").write_text("private")
     git("add", "."), git("commit", "-qm", "two")
     monkeypatch.setattr(export, "PUBLIC", str(tmp_path / "public"))
+
+    def refs():
+        show = ["git", "-C", str(tmp_path / "public"), "show-ref"]
+        return subprocess.run(show, capture_output=True, text=True, check=True).stdout
+
+    before = refs()
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "public" / ".git"))  # another repository
     monkeypatch.setenv("GIT_CONFIG_COUNT", "1")  # a rule that sends the address elsewhere
     monkeypatch.setenv("GIT_CONFIG_KEY_0", "url./nowhere.insteadOf")
     monkeypatch.setenv("GIT_CONFIG_VALUE_0", str(tmp_path / "public"))
@@ -677,3 +700,26 @@ def test_the_export_takes_only_the_published_main(tmp_path, monkeypatch):
     export.export_history(str(tmp_path / "out"), lambda text: text)
     assert os.listdir(tmp_path / "out") == ["repo"]
     assert sorted(os.listdir(tmp_path / "out" / "repo")) == [".git", "a.txt"]
+    monkeypatch.delenv("GIT_DIR")
+    assert refs() == before
+
+
+@mac_only
+@pytest.mark.skipif(not shutil.which("codex"), reason="needs the Codex program")
+def test_a_grading_sandbox_reads_its_packet_and_no_saved_run(tmp_path, monkeypatch):
+    from model_eval import codex
+
+    packet_, sealed = tmp_path / "packet", tmp_path / "harness" / "runs" / "x" / "sealed"
+    packet_.mkdir()
+    sealed.mkdir(parents=True)
+    (packet_ / "answer.md").write_text("packet")
+    (sealed / "arms.json").write_text("sealed")
+    monkeypatch.setattr(codex, "HARNESS", os.path.realpath(tmp_path / "harness"))
+
+    def read(path):
+        full = [*codex.sandbox(str(packet_)), "cat", os.path.realpath(path)]
+        return subprocess.run(full, capture_output=True, text=True, cwd=packet_)
+
+    assert read(packet_ / "answer.md").stdout == "packet"
+    refused = read(sealed / "arms.json")
+    assert refused.stdout == "" and "not permitted" in refused.stderr

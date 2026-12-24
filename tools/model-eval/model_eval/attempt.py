@@ -414,19 +414,27 @@ def efforts(base):
 
 
 def waiting_for_server(records):
-    """The main session, or a subagent it waits for, got an API error and no answer after it."""
-    waiting = set()
+    """An API error came last: no answer followed from the session that had it.
+
+    When a subagent that ever had one reports back, or its report names one, the main session has
+    to answer first. The report can look like a success, so its wording alone is not relied on.
+    """
+    waiting, troubled, agents = set(), set(), set()
     for record in records:
         who = record.get("parent_tool_use_id")
         if record.get("subtype") == "api_retry" or record.get("error"):
             waiting.add(who)
+            troubled.add(who)
         elif record.get("type") in ("assistant", "result"):
             waiting.discard(who)
         for block in content_blocks(record):
-            if block.get("type") == "tool_result" and block.get("tool_use_id") in waiting:
-                # This subagent ended on the error, so now the main session has to answer.
-                waiting.remove(block["tool_use_id"])
-                waiting.add(None)
+            if block.get("type") == "tool_use" and block.get("name") in ("Agent", "Task"):
+                agents.add(block.get("id"))
+            one = block.get("tool_use_id") if block.get("type") == "tool_result" else None
+            named = one in agents and re.search("API error", str(block.get("content")), re.I)
+            if one and (one in troubled or named):
+                waiting.discard(one)
+                waiting.add(who)
     return bool(waiting)
 
 

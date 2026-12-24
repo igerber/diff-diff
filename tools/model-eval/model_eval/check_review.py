@@ -75,6 +75,9 @@ def listed(name, number=1):
     return {t: {c: sorted(r) for c, r in checks.items()} for t, checks in sorted(found.items())}
 
 
+EXPECTED = ("key/good/expected.json", "key/flawed/expected.json")
+
+
 def key_problems(before, after, checks, rulings):
     """What the review changed although it may not, or left undone."""
     old, new = ({c["id"]: c for c in k["checks"]} for k in (before, after))
@@ -121,7 +124,7 @@ def file_problems(old, new, before, after, checks, rulings):
         one, other = content(old, name), content(new, name)
         if one == other is not None or name == "key/key.json":  # ``key_problems`` compares the key
             continue
-        if name.endswith("/expected.json") and None not in (one, other):
+        if name in EXPECTED and None not in (one, other):
             was, now = json.loads(one), json.loads(other)
             if {i for i in {*was, *now} if was.get(i) != now.get(i)} <= open_checks:
                 continue
