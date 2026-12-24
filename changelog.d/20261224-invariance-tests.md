@@ -3,9 +3,9 @@
   changing a covariate's units or adding a constant to it should not change effects or
   standard errors, and lists where this does not hold today, among them covariates with a
   level of about `1e7` standard deviations in most estimators (#1064),
-  `StackedDiD(balance="entropy")` (#1065), `ChangesInChanges` in small cells (#1066) and
-  `WooldridgeDiD(method="poisson")` (#1068). For most of them, centering and rescaling the
-  covariates before the fit avoids the problem.
+  `StackedDiD(balance="entropy")` (#1065) and `ChangesInChanges` in small cells (#1066).
+  For most of them, centering and rescaling the covariates before the fit avoids the
+  problem.
 - **Input contract, unit labels and row order (IC-07, IC-08)**: the page now names the
   exceptions: seeded draws and `DMLDiD` folds, `SyntheticControl` when its donor weights are
   not unique, the default bin count of `RDPlot` with tied running values (#1067),

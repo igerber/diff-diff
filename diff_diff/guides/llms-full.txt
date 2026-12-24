@@ -1492,7 +1492,7 @@ WooldridgeDiD(
     method: str = "ols",                    # "ols", "logit", or "poisson"
     control_group: str = "not_yet_treated", # "not_yet_treated" or "never_treated"
     anticipation: int = 0,                  # Number of anticipation periods (non-negative integer; bool rejected)
-    demean_covariates: bool = True,         # Demean covariates within cohort*period cells
+    demean_covariates: bool = True,         # Centre covariates in the treatment interactions at cohort*period means
     alpha: float = 0.05,
     cluster: str | None | False = None,  # Defaults to unit-level clustering; False = plain HC / QMLE sandwich (rejected with n_bootstrap > 0 and hc2_bm)
     n_bootstrap: int = 0,
@@ -1547,12 +1547,22 @@ the last cohort becomes the reference (W2025 Section 5.4). The fit warns naming
 the dropped periods, the observation count and the cause, and separately names
 any cohort left with no estimated cells; `results.groups` excludes those
 cohorts. Stata `jwdid` performs the same reduction silently, reporting only a
-smaller `N`. SOME covariate specifications on such a panel are still
-rank-deficient -- `exovar`, `xgvar`, and `xtvar` with
-`demean_covariates=False` -- because `D_{G_max} x X` is not normalized;
-`rank_deficient_action="error"` raises on those and coefficients are
-unaffected either way. Default `xtvar` (`demean_covariates=True`) is FULL
-RANK and fits cleanly.
+smaller `N`. In OLS fits a time-constant covariate leaves redundant columns,
+on such a panel as on any other: `rank_deficient_action="error"` raises on
+those, and the effects are unaffected either way. Avoid a covariate
+that varies only by period: the fit refuses it when the pre-treatment periods of a
+cohort do not pin down its slope, and otherwise the effects rest on that slope
+extrapolated from them.
+
+**A covariate can make a cell unidentified.** If the covariate terms are
+collinear with a treatment cell, the fit raises under every `rank_deficient_action`
+and for all three methods. The message names the cells, except with `"error"`, where
+the general rank-deficiency error can come first. Usual causes: a covariate that
+varies only by period, when the pre-treatment periods of a cohort do not pin down
+its own slope; one that is constant within each cohort in some period;
+and, in OLS fits with `control_group="never_treated"`, one with a common time
+trend such as age. The check can miss a tie that is too weak to tell from rounding,
+or one in an OLS fit that warns that the within-transformation did not converge.
 
 **Survey designs refuse row-dropping paths.** `survey_design=` combined with
 either comparison-support period filtering (`unsupported_period_action="drop"`)
@@ -1575,9 +1585,9 @@ etwfe.fit(
     unit: str,
     time: str,
     first_treat: str,               # First treatment period (0 or inf = never treated)
-    exovar: list[str] | None = None,  # Time-invariant covariates (no interaction/demeaning)
-    xtvar: list[str] | None = None,   # Time-varying covariates (demeaned within cohort*period)
-    xgvar: list[str] | None = None,   # Covariates interacted with each cohort indicator
+    exovar: list[str] | None = None,  # Time-invariant covariates
+    xtvar: list[str] | None = None,   # Time-varying covariates
+    xgvar: list[str] | None = None,   # Covariates whose slope differs by cohort (all three types get the same terms)
 ) -> WooldridgeDiDResults
 ```
 

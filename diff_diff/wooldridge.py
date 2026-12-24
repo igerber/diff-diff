@@ -198,6 +198,126 @@ def _require_complete_cell_set(
     )
 
 
+def _require_cells_not_aliased(
+    gt_keys: List[Tuple[Any, Any]],
+    coefs: np.ndarray,
+    X: np.ndarray,
+    coef_offset: int,
+    raw_sizes: np.ndarray,
+    weights: Optional[np.ndarray],
+    demean_tol: float = 0.0,
+    n_cov_interact: int = 0,
+) -> None:
+    """Every treatment cell that was KEPT must still have one possible effect.
+
+    Rank reduction removes one column of each exact tie. When a covariate column
+    is the one removed, every cell keeps a finite coefficient, but if the tie
+    also runs through a cell, that coefficient depends on which column went.
+    Measured on a balanced two-period panel with a true effect of 2: ``ATT = 2.0``
+    or ``0.5``, both with SE 0.011, depending on the covariate's units.
+    ``_require_complete_cell_set`` cannot see this, because no cell is missing.
+
+    Each removed column ``d`` (or combination of removed columns) equals ``K b`` for
+    the kept columns ``K``, so ``(b, -1)`` spans the null space of the design, and a
+    linear combination of the coefficients is estimable only if it is zero along
+    every such vector.
+
+    - OLS (``n_cov_interact = 0``): the effect is the cell coefficient.
+    - Logit and Poisson: the counterfactual removes the cell coefficient plus the
+      cell's covariate interactions from the index of each observation, so that
+      sum has to be estimable for every observation of the cell.
+
+    "Zero" is judged against the error of that number, not a fixed cutoff: a
+    covariate with a large level loads weakly on a cell, and the tie is no less
+    exact. An error of norm ``e`` in ``d - K b`` moves a combination ``c'b`` by at
+    most ``e`` times the norm of ``c'`` times the pseudo-inverse of ``K``. ``e``
+    adds up the residual found and the rounding of each column: 16 machine
+    epsilons of ``raw_sizes`` (the largest absolute value of the covariate behind
+    each column after ``coef_offset``, as it enters the design, over the rows of
+    the column with positive weight, before any demeaning) and ``demean_tol`` of the column's own size. A column that is only
+    the rounding left by demeaning a constant therefore never counts. Not gated
+    on ``rank_deficient_action``, as in ``_require_complete_cell_set``.
+    """
+    kept = ~np.isnan(coefs)
+    n_cells = len(gt_keys)
+    cells = np.arange(coef_offset, coef_offset + n_cells)
+    if kept.all() or not kept[cells].all():
+        return  # nothing removed, or _require_complete_cell_set reports it
+    eps = np.finfo(float).eps
+    root = np.ones(X.shape[0]) if weights is None else np.sqrt(weights)
+    raw = np.ones(X.shape[1])
+    raw[coef_offset : coef_offset + len(raw_sizes)] = raw_sizes
+
+    removed = np.flatnonzero(~kept)
+    removed = removed[np.any(X[:, removed] * root[:, None] != 0, axis=0)]
+    if len(removed) == 0:
+        return
+
+    def _unit_columns(which: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Columns scaled to unit length, the error of each, and of one entry."""
+        Z = X[:, which] * root[:, None]
+        largest = np.maximum(Z.max(axis=0), -Z.min(axis=0))
+        norms = np.linalg.norm(Z, axis=0)
+        Z /= norms
+        entry = 16 * eps * raw[which] / norms
+        error = entry * np.linalg.norm(root) + (demean_tol * largest * np.sqrt(X.shape[0]) / norms)
+        return Z, error, entry
+
+    removed_columns, d_error, d_entry = _unit_columns(removed)
+    D = removed_columns
+    kept_cols = np.flatnonzero(kept)
+    K, k_error, k_entry = _unit_columns(kept_cols)
+    Q, R = np.linalg.qr(K)
+    R_inv = np.linalg.solve(R, np.eye(R.shape[0]))
+    b = R_inv @ (Q.T @ D)
+    # A tie can also run through several removed columns at once: each is then only
+    # nearly a combination of the kept ones, and what is left over cancels between
+    # them. The right singular vectors of what is left over are those combinations.
+    left_over = D - K @ b
+    if len(removed) > 1:
+        mix = np.linalg.svd(np.linalg.qr(left_over, mode="r"))[2].T
+        mix = np.hstack([np.eye(len(removed)), mix])
+        D, b, left_over = D @ mix, b @ mix, left_over @ mix
+        d_error, d_entry = d_error @ np.abs(mix), d_entry[:, None] * np.abs(mix)
+    else:
+        mix, d_entry = np.eye(1), d_entry[:, None]
+    error = np.linalg.norm(left_over, axis=0) + d_error + k_error @ np.abs(b)
+
+    aliased = []
+    for idx, cell in enumerate(cells):
+        if n_cov_interact == 0:
+            row = np.searchsorted(kept_cols, cell)
+            bad = np.abs(b[row]) > np.linalg.norm(R_inv[row]) * error
+        else:
+            first = coef_offset + n_cells + idx * n_cov_interact
+            block = np.r_[cell, first : first + n_cov_interact]
+            in_k = np.flatnonzero(np.isin(kept_cols, block))
+            in_d = np.flatnonzero(np.isin(removed, block))
+            rows = np.flatnonzero((X[:, cell] != 0) & (root > 0))
+            load = K[np.ix_(rows, in_k)] @ b[in_k]
+            load -= removed_columns[np.ix_(rows, in_d)] @ mix[in_d]
+            reach = np.linalg.norm(K[np.ix_(rows, in_k)] @ R_inv[in_k], axis=1)
+            entry = k_entry[in_k] @ np.abs(b[in_k])
+            entry += d_entry[in_d].sum(axis=0)
+            bad = np.abs(load) > reach[:, None] * error + root[rows][:, None] * entry
+        if bad.any():
+            aliased.append(gt_keys[idx])
+    if not aliased:
+        return
+    shown = ", ".join(f"({g}, {t})" for g, t in aliased[:8])
+    more = f" (+{len(aliased) - 8} more)" if len(aliased) > 8 else ""
+    raise ValueError(
+        f"{len(aliased)} requested cohort-time cell(s) are not identified: "
+        f"{shown}{more}. The covariates and their interactions with cohort, "
+        "period and treatment cell are jointly collinear with these cells, so "
+        "their ATT(g, t) would depend on which covariate column rank reduction "
+        "removes. Remove or replace a covariate. The usual causes are a covariate "
+        "that varies only by period, one that is constant within each cohort in "
+        "some period, and, with control_group='never_treated', one with a common "
+        "time trend, such as age."
+    )
+
+
 def _require_estimable_overall_att(
     overall: Dict,
     gt_effects: Dict,
@@ -639,10 +759,8 @@ def _cells_derived_groups(gt_effects: Dict) -> List[Any]:
     (``set(results.groups) == {g for (g, t) in group_time_effects}``).
 
     Use for ``results.groups`` and ``_n_g_per_cohort`` ONLY. The design-side
-    readers of ``groups`` -- the covariate blocks (``_prepare_covariates``,
-    ``D_g × X``) and the cohort-trend block -- require the PRESENT list: a
-    cells-derived list there drops ``D_{G_max} × X``, silently applying a
-    normalization this release deliberately defers, and shifts every ATT.
+    readers of ``groups`` -- the covariate block (``D_g × X``) and the cohort-trend block -- require the PRESENT list and leave
+    out the last cohort themselves when there are no never-treated rows.
     """
     return sorted({g for (g, _t) in gt_effects})
 
@@ -774,46 +892,28 @@ def _build_interaction_matrix(
     )
 
 
-def _prepare_covariates(
-    data: pd.DataFrame,
-    exovar: Optional[List[str]],
-    xtvar: Optional[List[str]],
-    xgvar: Optional[List[str]],
-    cohort: str,
-    time: str,
-    demean_covariates: bool,
-    groups: List[Any],
-) -> Optional[np.ndarray]:
-    """Build covariate matrix following jwdid covariate type conventions.
+def _center_within_cells(
+    X: np.ndarray,
+    cohort_vals: np.ndarray,
+    time_vals: np.ndarray,
+    weights: Optional[np.ndarray] = None,
+) -> np.ndarray:
+    """``X`` minus its cohort-by-period means (W2025 Eqs. 10.2-10.3).
 
-    Returns None if no covariates, else (n, k) array.
+    With ``weights`` the means are weighted ones over the rows with a positive
+    weight, so a zero-weight row cannot move them. A cell without any positive
+    weight is left as it is: it does not enter the weighted regression.
     """
-    parts = []
-
-    if exovar:
-        parts.append(data[exovar].values.astype(float))
-
-    if xtvar:
-        if demean_covariates:
-            # Group by value: equal labels such as 0.0 and -0.0 can print differently.
-            values = data[xtvar].astype(float)
-            # Arrays as keys: a covariate that is itself the cohort or time column
-            # would otherwise count as a key and get no mean.
-            keys = [data[cohort].to_numpy(), data[time].to_numpy()]
-            means = values.groupby(keys, sort=False).transform("mean")
-            parts.append((values - means).to_numpy())
-        else:
-            parts.append(data[xtvar].values.astype(float))
-
-    if xgvar:
-        for g in groups:
-            g_indicator = (data[cohort] == g).values.astype(float)
-            for col in xgvar:
-                parts.append((g_indicator * data[col].values).reshape(-1, 1))
-
-    if not parts:
-        return None
-    return np.hstack([p if p.ndim == 2 else p.reshape(-1, 1) for p in parts])
+    X = X.astype(float)
+    keys = [cohort_vals, time_vals]
+    if weights is None:
+        return X - pd.DataFrame(X).groupby(keys).transform("mean").to_numpy()
+    counted = weights > 0
+    w = np.where(counted, weights, 0.0)
+    total = pd.Series(w).groupby(keys).transform("sum").to_numpy()
+    weighted = pd.DataFrame(np.where(counted[:, None], X, 0.0) * w[:, None])
+    summed = weighted.groupby(keys).transform("sum").to_numpy()
+    return X - summed / np.where(total > 0, total, 1.0)[:, None]
 
 
 class WooldridgeDiD(BaseEstimator):
@@ -866,9 +966,14 @@ class WooldridgeDiD(BaseEstimator):
         (anticipation effects).  0 means no anticipation.  Must be a
         non-negative integer; ``bool`` is rejected.
     demean_covariates : bool
-        If True (jwdid default), ``xtvar`` covariates are demeaned within each
-        cohort×period cell before entering the regression.  Set to False to
-        replicate jwdid's ``xasis`` option.
+        If True (jwdid default), the covariates in the treatment interactions
+        are centred at their mean in each cohort×period cell (the survey-weighted
+        mean with ``survey_design``), so that an OLS cell coefficient is the average
+        effect in the cell. The covariates themselves enter the regression as they
+        are. With False the interactions of an OLS fit use the raw covariates too:
+        a cell coefficient is then the effect at a covariate value of 0. Logit and
+        Poisson effects are averages over the observations of the cell and do not
+        depend on this setting.
     alpha : float
         Significance level for confidence intervals.
     cluster : str, None or False
@@ -1134,10 +1239,15 @@ class WooldridgeDiD(BaseEstimator):
         unit : unit identifier column
         time : time period column
         first_treat : first treatment period column (0 or inf = never treated)
-        exovar : time-invariant covariates added without interaction/demeaning
-        xtvar : time-varying covariates (demeaned within cohort×period cells
-                when ``demean_covariates=True``)
-        xgvar : covariates interacted with each cohort indicator
+        exovar : time-invariant covariates
+        xtvar : time-varying covariates
+        xgvar : covariates whose slope differs by cohort. All three types get the
+                same terms: the covariate and its interactions with the cohorts,
+                the periods and the treatment cells. A covariate that varies over
+                time, under any of the three, must not be affected by the treatment
+                (W2025 Eq. 10.1), and in OLS fits must be strictly exogenous given
+                the unit effects; otherwise the effects have no causal
+                interpretation.
         survey_design : SurveyDesign, optional
             Survey design specification for complex survey data.  Supports
             stratified, clustered, and weighted designs via Taylor Series
@@ -1603,7 +1713,7 @@ class WooldridgeDiD(BaseEstimator):
 
             # `groups` is fixed pre-filter and otherwise refreshed only inside
             # the unidentified-cohort branch. A cohort can lose EVERY row here,
-            # which would leave `_prepare_covariates` emitting an all-zero
+            # which would leave the covariate block with an all-zero
             # D{g}_x_{cov} column for a cohort no longer present.
             groups = sorted(g for g in sample[cohort].unique() if g > 0)
             _post_filter_groups = list(groups)
@@ -1904,66 +2014,85 @@ class WooldridgeDiD(BaseEstimator):
             )
 
         # 3. Covariates
-        X_cov = _prepare_covariates(
-            sample,
-            exovar=exovar,
-            xtvar=xtvar,
-            xgvar=xgvar,
-            cohort=cohort,
-            time=time,
-            demean_covariates=self.demean_covariates,
-            groups=groups,
-        )
+        # The three covariate types get the same terms (W2025 Eq. 5.3): raw X,
+        # D_g × X, f_t × X and the cell × centred X interactions. A covariate named
+        # under two types enters once.
+        cov_names_list = list(dict.fromkeys([*(exovar or []), *(xtvar or []), *(xgvar or [])]))
+        X_cov = sample[cov_names_list].to_numpy(dtype=float) if cov_names_list else None
+        raw_sizes: Optional[np.ndarray] = None
 
         all_regressors = int_col_names.copy()
         if X_cov is not None:
+            counted = np.ones(len(sample), dtype=bool)
+            if survey_design is not None and survey_design.weights is not None:
+                counted = sample[survey_design.weights].to_numpy(dtype=float) > 0
+            # A common shift of a covariate moves the raw, D_g × X and f_t × X terms
+            # only by constants that the cohort (or unit) and period effects absorb.
+            # So these terms use the covariate minus its median: a level about 1e10
+            # times the variation would otherwise make them look absorbed. The lower
+            # median is a value of the data, which keeps integer covariates exact.
+            X_shifted = X_cov
+            X_level = X_cov
+            if counted.any():
+                X_shifted = X_cov - np.sort(X_cov[counted], axis=0)[(counted.sum() - 1) // 2]
+                # The units of a covariate are arbitrary too, but the Poisson solver
+                # limits the size of a coefficient's step, so in small units it stops
+                # early. A power of two changes no digit of the values.
+                spread = X_shifted[counted].std(axis=0)
+                usable = np.isfinite(spread) & (spread > 0)
+                scale = 2.0 ** np.round(np.log2(np.where(usable, spread, 1.0)))
+                X_shifted, X_level = X_shifted / scale, X_cov / scale
             # Build treatment × demeaned-covariate interactions (W2025 Eq. 5.3)
             # For each (g,t) cell indicator and each covariate, create the
             # moderating interaction: X_int[:, i] * x_hat[:, j]
             # This allows treatment effects to vary with covariates within cells.
-            cov_names_list = list(exovar or []) + list(xtvar or []) + list(xgvar or [])
-            # Compute cohort-demeaned covariates for interaction terms
-            X_cov_demeaned = X_cov.copy()
-            if self.demean_covariates:
-                cohort_vals = sample[cohort].values
-                for j in range(X_cov.shape[1]):
-                    for g in groups:
-                        mask = cohort_vals == g
-                        if mask.any():
-                            X_cov_demeaned[mask, j] -= X_cov[mask, j].mean()
+            # Only these terms are centred, at the (survey-weighted) mean of the
+            # cell, so that a cell coefficient is the average effect in the cell.
+            # Centring the raw block too would push differences between cohorts in
+            # the path of a covariate into the ATTs.
+            X_cov_demeaned = X_level
+            # Uncentred, an OLS cell coefficient is the effect at x = 0. A logit or Poisson
+            # effect averages over the observations of the cell, so centring does not
+            # change it and only keeps the cell terms apart.
+            centre_cells = self.demean_covariates or self.method != "ols"
+            if centre_cells:
+                cov_weights = None
+                if survey_design is not None and survey_design.weights is not None:
+                    cov_weights = sample[survey_design.weights].to_numpy(dtype=float)
+                X_cov_demeaned = _center_within_cells(
+                    X_shifted, sample[cohort].to_numpy(), sample[time].to_numpy(), cov_weights
+                )
 
             interact_cols = []
             interact_names = []
             for i, gt_name in enumerate(int_col_names):
-                for j in range(X_cov_demeaned.shape[1]):
+                for j, col in enumerate(cov_names_list):
                     interact_cols.append(X_int[:, i] * X_cov_demeaned[:, j])
-                    cov_label = cov_names_list[j] if j < len(cov_names_list) else f"cov{j}"
-                    interact_names.append(f"{gt_name}_x_{cov_label}")
+                    interact_names.append(f"{gt_name}_x_{col}")
 
             # Cohort × covariate interactions (W2025 Eq. 5.3: D_g × X)
-            # exovar/xtvar get automatic D_g × X; xgvar already has D_g × X
-            cov_cols_for_dg = list(exovar or []) + list(xtvar or [])
+            # Without a never-treated group the last cohort is the baseline
+            # (W2025 Section 5.4): its D_g × X would repeat the raw covariate.
             cohort_cov_cols = []
             cohort_cov_names = []
-            if cov_cols_for_dg:
-                cohort_vals_arr = sample[cohort].values
-                for g in groups:
-                    g_ind = (cohort_vals_arr == g).astype(float)
-                    for col in cov_cols_for_dg:
-                        cohort_cov_cols.append(g_ind * sample[col].values.astype(float))
-                        cohort_cov_names.append(f"D{g}_x_{col}")
+            cohort_vals_arr = sample[cohort].values
+            has_never_treated = bool((~sample[cohort].isin(groups)).any())
+            for g in groups if has_never_treated else groups[:-1]:
+                g_ind = (cohort_vals_arr == g).astype(float)
+                for j, col in enumerate(cov_names_list):
+                    cohort_cov_cols.append(g_ind * X_shifted[:, j])
+                    cohort_cov_names.append(f"D{g}_x_{col}")
 
             # Time × covariate interactions (W2025 Eq. 5.3: f_t × X)
             # All covariates get f_t × X, drop first time for identification
-            all_cov_cols = list(exovar or []) + list(xtvar or []) + list(xgvar or [])
             times_sorted = sorted(sample[time].unique())
             time_cov_cols = []
             time_cov_names = []
             time_vals_arr = sample[time].values
             for t in times_sorted[1:]:  # drop first
                 t_ind = (time_vals_arr == t).astype(float)
-                for col in all_cov_cols:
-                    time_cov_cols.append(t_ind * sample[col].values.astype(float))
+                for j, col in enumerate(cov_names_list):
+                    time_cov_cols.append(t_ind * X_shifted[:, j])
                     time_cov_names.append(f"ft{t}_x_{col}")
 
             # Assemble: [cell_indicators, cell×cov, D_g×X, f_t×X, raw_cov]
@@ -1977,10 +2106,22 @@ class WooldridgeDiD(BaseEstimator):
             if time_cov_cols:
                 blocks.append(np.column_stack(time_cov_cols))
                 all_regressors.extend(time_cov_names)
-            blocks.append(X_cov)
+            blocks.append(X_shifted)
             for i in range(X_cov.shape[1]):
                 all_regressors.append(f"_cov_{i}")
             X_design = np.hstack(blocks)
+
+            # Largest covariate value behind each column, over the rows that carry
+            # weight and enter the column. A centred cell column is as exact as the
+            # values it was centred from. See _require_cells_not_aliased.
+            n_cells = X_int.shape[1]
+            cell_source = X_shifted if centre_cells else X_level
+            raw_sizes = np.abs(X_design[counted]).max(axis=0, initial=0.0)
+            raw_sizes[:n_cells] = 1.0
+            for i in range(n_cells):
+                inside = cell_source[counted & (X_int[:, i] != 0)]
+                first = n_cells + i * X_cov.shape[1]
+                raw_sizes[first : first + X_cov.shape[1]] = np.abs(inside).max(axis=0, initial=0.0)
         else:
             X_design = X_int
 
@@ -2011,6 +2152,7 @@ class WooldridgeDiD(BaseEstimator):
                 int_col_names,
                 groups,
                 survey_design=survey_design,
+                raw_sizes=raw_sizes,
             )
         elif self.method == "logit":
             n_cov_interact = X_cov.shape[1] if X_cov is not None else 0
@@ -2027,6 +2169,7 @@ class WooldridgeDiD(BaseEstimator):
                 groups,
                 n_cov_interact=n_cov_interact,
                 survey_design=survey_design,
+                raw_sizes=raw_sizes,
             )
         else:  # poisson
             n_cov_interact = X_cov.shape[1] if X_cov is not None else 0
@@ -2043,6 +2186,7 @@ class WooldridgeDiD(BaseEstimator):
                 groups,
                 n_cov_interact=n_cov_interact,
                 survey_design=survey_design,
+                raw_sizes=raw_sizes,
             )
 
         # Units a RETAINED, ESTIMATED cohort lost to comparison-support
@@ -2089,6 +2233,7 @@ class WooldridgeDiD(BaseEstimator):
         int_col_names: List[str],
         groups: List[Any],
         survey_design=None,
+        raw_sizes: Optional[np.ndarray] = None,
     ) -> WooldridgeDiDResults:
         """OLS path: within-transform FE, solve_ols, cluster SE.
 
@@ -2243,15 +2388,39 @@ class WooldridgeDiD(BaseEstimator):
                     cohort_trend_col_names.append(f"trend_g{g}")
                 if trend_cols:
                     design_parts.append(np.hstack(trend_cols))
+            if (
+                raw_sizes is not None
+                and self.rank_deficient_action != "error"
+                and sum(part.shape[1] for part in design_parts) > n_obs
+            ):
+                # solve_ols refuses more columns than rows before it reduces the rank.
+                # In a small panel, leave out what the unit effects absorb: the raw and
+                # D_g × X terms of a covariate that is constant within each unit.
+                n_cells = len(gt_keys)
+                by_unit = pd.DataFrame(X_design[:, n_cells:]).groupby(sample[unit].to_numpy())
+                fixed = (by_unit.min() == by_unit.max()).all().to_numpy()
+                varying = np.r_[np.ones(n_cells, dtype=bool), ~fixed]
+                X_design, raw_sizes = X_design[:, varying], raw_sizes[varying]
+                design_parts[1] = X_design
+                if fixed.any() and self.rank_deficient_action == "warn":
+                    gone = [name for name, keep in zip(col_names, varying) if not keep]
+                    warnings.warn(
+                        f"Rank-deficient design matrix: leaving out {len(gone)} covariate "
+                        f"columns that the unit fixed effects absorb ({', '.join(gone)}). "
+                        "This does not change the effects.",
+                        UserWarning,
+                        stacklevel=3,
+                    )
             X = np.hstack(design_parts)
             y = sample[outcome].values.astype(float)
             coef_offset = 1
         else:
             # Within-transform path (hc1 default; preserves prior bit-equal
             # behavior). 4. Within-transform: absorb unit + time FE
-            all_vars = [outcome] + [f"_x{i}" for i in range(X_design.shape[1])]
-            tmp = sample[[unit, time]].copy()
-            tmp[outcome] = sample[outcome].values
+            # Internal names only, so that no column of the user can collide with them
+            all_vars = ["_y"] + [f"_x{i}" for i in range(X_design.shape[1])]
+            tmp = sample[[unit, time]].set_axis(["_unit", "_time"], axis=1)
+            tmp["_y"] = sample[outcome].values
             for i in range(X_design.shape[1]):
                 tmp[f"_x{i}"] = X_design[:, i]
 
@@ -2270,11 +2439,36 @@ class WooldridgeDiD(BaseEstimator):
             transformed = within_transform(
                 tmp,
                 all_vars,
-                unit=unit,
-                time=time,
+                unit="_unit",
+                time="_time",
                 suffix="_demeaned",
                 weights=wt_weights,
             )
+            if raw_sizes is not None:
+                # With covariates, repeat the step on columns of size 1, as SunAbraham
+                # does: on unbalanced panels, or with weights that change over time,
+                # the error left by the first pass can hide that a covariate is tied to
+                # a treatment cell, and it matters more the smaller the covariate is.
+                counted = wt_weights > 0
+                rescaled: Dict[str, float] = {}
+                for name in [f"{v}_demeaned" for v in all_vars]:
+                    values = transformed[name].to_numpy()
+                    size = np.abs(values[counted]).max(initial=0.0)
+                    size = size if size > 0 and np.isfinite(size) else 1.0
+                    transformed[name] = values / size
+                    rescaled[name] = size
+                within_transform(
+                    transformed,
+                    list(rescaled),
+                    unit="_unit",
+                    time="_time",
+                    inplace=True,
+                    suffix="",
+                    weights=wt_weights,
+                    tol=1e-12,
+                )
+                for name, size in rescaled.items():
+                    transformed[name] = transformed[name].to_numpy() * size
             # Snap FE-spanned design columns (e.g. a unit-constant covariate)
             # to exact zero so rank handling drops them deterministically.
             snap_absorbed_regressors(
@@ -2282,14 +2476,14 @@ class WooldridgeDiD(BaseEstimator):
                 _w_regressors,
                 _pre_norms,
                 absorbed_desc=f"unit '{unit}' and time '{time}' fixed effects",
-                group_vars=[unit, time],
+                group_vars=["_unit", "_time"],
                 rank_deficient_action=self.rank_deficient_action,
                 suffix="_demeaned",
                 display_names=dict(zip(_w_regressors, col_names)),
                 weights=wt_weights,
             )
 
-            y = transformed[f"{outcome}_demeaned"].values
+            y = transformed["_y_demeaned"].values
             X_cols = [f"_x{i}_demeaned" for i in range(X_design.shape[1])]
             X = transformed[X_cols].values
             coef_offset = 0
@@ -2359,6 +2553,16 @@ class WooldridgeDiD(BaseEstimator):
             conley_unit=_cl_unit,
             conley_lag_cutoff=self.conley_lag_cutoff,
         )
+        if raw_sizes is not None:
+            _require_cells_not_aliased(
+                gt_keys,
+                coefs,
+                X,
+                coef_offset,
+                raw_sizes,
+                survey_weights,
+                demean_tol=0.0 if use_full_dummy else 1e-12,
+            )
 
         # 4.0 (M-080): the unclustered hc1 within-transform lane (cluster=False)
         # carries the absorbed-FE full-K rescale, so its SE equals the explicit
@@ -2844,6 +3048,7 @@ class WooldridgeDiD(BaseEstimator):
         groups: List[Any],
         n_cov_interact: int = 0,
         survey_design=None,
+        raw_sizes: Optional[np.ndarray] = None,
     ) -> WooldridgeDiDResults:
         """Logit path: cohort + time additive FEs + solve_logit + ASF ATT.
 
@@ -2889,6 +3094,17 @@ class WooldridgeDiD(BaseEstimator):
             rank_deficient_action=self.rank_deficient_action,
             weights=survey_weights,
         )
+        X_with_intercept = np.column_stack([np.ones(len(y)), X_full])
+        if raw_sizes is not None:
+            _require_cells_not_aliased(
+                gt_keys,
+                beta,
+                X_with_intercept,
+                1,
+                raw_sizes,
+                survey_weights,
+                n_cov_interact=n_cov_interact,
+            )
         # solve_logit prepends intercept — beta[0] is intercept, beta[1:] are X_full cols
         beta_int_cols = beta[1 : n_int + 1]  # treatment interaction coefficients
 
@@ -2900,7 +3116,6 @@ class WooldridgeDiD(BaseEstimator):
 
         # QMLE sandwich vcov
         resids = y - probs
-        X_with_intercept = np.column_stack([np.ones(len(y)), X_full])
 
         if _has_survey:
             # X_tilde trick: transform design matrix so compute_survey_vcov
@@ -3111,6 +3326,7 @@ class WooldridgeDiD(BaseEstimator):
         groups: List[Any],
         n_cov_interact: int = 0,
         survey_design=None,
+        raw_sizes: Optional[np.ndarray] = None,
     ) -> WooldridgeDiDResults:
         """Poisson path: cohort + time additive FEs + solve_poisson + ASF ATT.
 
@@ -3159,6 +3375,17 @@ class WooldridgeDiD(BaseEstimator):
             rank_deficient_action=self.rank_deficient_action,
             weights=survey_weights,
         )
+
+        if raw_sizes is not None:
+            _require_cells_not_aliased(
+                gt_keys,
+                beta,
+                X_full,
+                1,
+                raw_sizes,
+                survey_weights,
+                n_cov_interact=n_cov_interact,
+            )
 
         # Handle rank-deficient designs: compute vcov on reduced design.
         # Preserve raw interaction coefficients BEFORE zeroing NaN so the
