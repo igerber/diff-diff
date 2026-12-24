@@ -2474,6 +2474,21 @@ class TestCoefficientsAndDerived:
         derived = second["arguments"]["args"][0]["derived_from"]
         assert (derived["$from_entry"], derived["run"]) == (first["seq"], first["run"])
 
+    def test_source_recorded_again_keeps_the_first_entry(self, mechanism, project, staggered):
+        class PassesOn(dd.DifferenceInDifferences):
+            def fit(self, results):
+                return results
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            cs = dd.CallawaySantAnna().fit(staggered, **STAG)
+            surface = cs.aggregate("event_study")
+            PassesOn().fit(cs)
+            _Any().fit(None, surface)
+        first, _passed, used = FitLedger.from_project().entries
+        derived = used["arguments"]["args"][0]["derived_from"]
+        assert (derived["$from_entry"], derived["run"]) == (first["seq"], first["run"])
+
     def test_wooldridge_named_by_the_entry_its_content_matches(self, mechanism, project, staggered):
         class PassesOn(dd.DifferenceInDifferences):
             def fit(self, results):

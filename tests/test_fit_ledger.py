@@ -4776,6 +4776,15 @@ def _coefficients_of(entry):
 class TestCoefficients:
     pytestmark = pytest.mark.usefixtures("mechanism")
 
+    def test_keys_in_a_repeated_hour_keep_their_instants(self):
+        early = pd.Timestamp("2024-11-03 05:00", tz="UTC").tz_convert("America/New_York")
+        late = pd.Timestamp("2024-11-03 06:00", tz="UTC").tz_convert("America/New_York")
+        record = fit_ledger._coefficients(
+            np.array([early, late], dtype=object), {"estimate": [1.0, 2.0]}
+        )
+        first, second = (pd.Timestamp(key["$value"][1]) for key in record["key"])
+        assert first == early and second == late  # the same instants
+
     def test_event_study_helper_adds_the_surface(self, staggered):
         with _quiet(), FitLedger() as ledger:
             surface = dd.event_study(staggered, **STAG, estimator="CallawaySantAnna")
@@ -5104,6 +5113,22 @@ class TestDerivedResults:
             )
         assert _argument(ledger.entries[1])["derived_from"] == {"$from_entry": 0, "via": via}
         assert _argument(ledger.entries[3])["derived_from"] == {"$from_entry": 2, "via": via}
+
+    def test_source_recorded_again_keeps_the_first_entry(self, staggered):
+        via = [{"method": "aggregate", "arguments": _ES_DEFAULTS}]
+        with _quiet(), FitLedger() as ledger:
+            cs = dd.CallawaySantAnna().fit(staggered, **STAG)
+            surface = cs.aggregate("event_study")
+            _PassesOn().fit(cs)  # links cs to entry 1 as well
+            _Uses().fit(surface)
+            del cs
+            gc.collect()
+            _Uses().fit(surface)
+        for seq in (2, 3):
+            assert _argument(ledger.entries[seq])["derived_from"] == {
+                "$from_entry": 0,
+                "via": via,
+            }
 
     def test_source_in_another_ledger_is_not_named(self, staggered):
         with _quiet(), FitLedger():

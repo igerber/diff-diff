@@ -910,10 +910,13 @@ def _resolve_results(
     derivation = _derivation(value)
     if derivation is None:
         return None, None
-    source = derivation[0]()
-    link = None if source is None else find(source)
+    # The entry the source was linked to when ``aggregate`` ran, so a later
+    # fit that records the source again does not change it; the live lookup
+    # only for a source this target linked after that.
+    link = next((dict(saved) for held, saved in derivation[2] if held() is target), None)
     if link is None:
-        link = next((dict(saved) for held, saved in derivation[2] if held() is target), None)
+        source = derivation[0]()
+        link = None if source is None else find(source)
     if link is None:
         return None, None
     return None, dict(link, via=[copy.deepcopy(derivation[1])])
@@ -1197,7 +1200,13 @@ def _coefficients(keys: Any, columns: Dict[str, Any]) -> Dict[str, Any]:
     """The columnar ``coefficients`` record: ``key`` and each number column
     that holds one number per key."""
     try:
-        labels = pd.Index(keys).tolist()  # element by element: a datetime64 stays a date
+        if isinstance(keys, np.ndarray) and keys.dtype.kind in "mM":
+            labels = pd.Index(keys).tolist()  # a datetime64 stays a date, not an integer
+        else:
+            # Element by element: pandas < 2 gives the repeated hour of a
+            # daylight-saving fall-back the earlier hour's instant when it
+            # iterates an aware datetime index.
+            labels = list(keys)
     except Exception:  # noqa: BLE001
         labels = list(keys)
     record: Dict[str, Any] = {"key": [_key_json(label) for label in labels]}

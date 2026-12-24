@@ -481,7 +481,10 @@ the last ledger closes, the original methods are restored and attribution is
 back to normal, except for a ``fit`` method saved inside the block
 (``f = est.fit``): it keeps the wrapper, and calling it after the last ledger
 closes issues a ``UserWarning`` saying so (look the method up again to call the
-original). That warning never stops the fit, even when warnings are errors.
+original). That warning never stops the fit, even when warnings are errors. An
+``aggregate`` method saved inside the block (``a = results.aggregate``) also
+keeps its wrapper, and its extra frame, after the last ledger closes, without
+that warning; look it up again to call the original.
 After the first ledger has closed, defining an estimator subclass runs one
 check that removes a recording wrapper copied into the new class (as
 ``@dataclass(slots=True)`` does when it rebuilds a class). If your code relies on module-scoped warning filters, open the
