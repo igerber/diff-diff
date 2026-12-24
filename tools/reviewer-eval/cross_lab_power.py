@@ -3,7 +3,8 @@
 Each bug has a difficulty shared by both reviewers and a separate deviation per reviewer, all normal
 on the logit scale. The candidate's logits are shifted so that its mean catch rate is higher by the
 stated improvement. Each reviewer reviews each bug ``REPEATS`` times. The test is one-sided on the
-mean of the per-bug differences in catch rate: a paired t-test with one value per bug. The spreads are
+mean of the per-bug differences in catch rate: a paired t-test with one value per bug. It
+is a stand-in for planning, not the test the campaign will register. The spreads are
 assumptions, to be replaced by the values seen in the pilot.
 """
 

@@ -146,15 +146,16 @@ cases, and adds newly written ones to refill it.
   Calling a known defect P0 or P1 when the key says it does not warrant blocking is a false blocker,
   even though the defect counts as caught.
 - **Unlisted findings:** a P0 or P1 finding that is not in the key is verified by running code before it
-  counts as false. Real ones are reported separately. No case is
-  withdrawn after the reviews have started: a clean case that turns out to have a real defect leaves the
-  clean-case summary, but every other finding on it still counts as usual.
+  counts as false. Real ones are reported separately. No case is withdrawn after the reviews have
+  started: a clean case that turns out to have a real defect leaves the clean-case summary, but every
+  other finding on it still counts as usual.
 - **Disagreements** within the panel go to the maintainer, who sees the review without the model's name.
 - **Blinding:** model, lab and tool names are masked. Style can still give a model away, so each grader
   also guesses the lab. The verdict reports how often the guesses were right.
 - **Grader check:** before the campaign, each grader grades prepared good and bad reviews with known
-  answers, including a P0 bug reported as P3, a P2 bug reported as P0, a false P0 next to a valid catch, and a real unlisted defect next to two false P1s. A grader that gets a
-  clear example wrong is not used.
+  answers. They include a P0 bug reported as P3, a P2 bug reported as P0, a false P0 next to a valid
+  catch, and a real unlisted defect next to two false P1s. A grader that gets a clear example wrong is
+  not used.
 
 ## 6. What is measured
 
@@ -207,7 +208,7 @@ control. Each can trigger only its own action, and each uses a 2.5% threshold. T
 finding a better catch rate in either test is therefore at most 5%, if both tests are valid. That
 covers catch rates only. The other conditions of the decision rule (false blockers, missed P0 bugs,
 home advantage, cost) are observed results on few cases, without an error guarantee, and the verdict
-says so.
+says so. It also gives the number of P0 bugs in the scored set and how many of them each arm missed.
 
 The chance that the replacement test detects a real improvement in catch rate, from a simulation with
 assumed variation between bugs and models (one-sided paired t-test with one value per bug, two
@@ -216,7 +217,7 @@ assumptions, the test and the seed, and prints these figures:
 
 | Real improvement | 24 bugs, 2.5% threshold (full campaign) | 6 bugs, 5% threshold (pilot size) |
 |---|---|---|
-| none (false alarm) | 2.5% | 5% |
+| none (false alarm) | 2.5% | 4.6% |
 | 10 points | 19% | 11% |
 | 20 points | 60% | 23% |
 | 30 points | 93% | 42% |
@@ -225,6 +226,12 @@ So the full campaign finds large differences and will often miss small ones. Can
 with the control case by case, and the two repeats count as two measurements of one case, not as two
 cases. The simulation is rerun with the variation seen in the pilot, and also covers the
 second-reviewer test on its smaller set of bugs, before the rule is fixed.
+
+The t-test here is a stand-in for planning, not the campaign's test. With 24 bugs its false alarm rate is
+only close to the threshold, and it can be about twice as high when one reviewer wins often by a little
+and loses rarely by a lot. So each test that is registered must first be shown to keep its threshold at
+the campaign's sample size, for both kinds of comparison and for uneven differences like that one. A
+test that does not is replaced or given a stricter threshold.
 
 ### Decision rule (shape)
 
@@ -302,7 +309,8 @@ Otherwise it works only on public ones.
 
 Reused: the run matrix, result store, resume, sealed blinding and campaign ledger here and in
 `tools/eval_core`; the sandbox, Claude runner, outside-write block and preflight pattern in
-`tools/model-eval`. Its clones keep the history up to the base commit, so they are not reused. Issue #1084 lists gaps in that preflight; the parts reused here are fixed first.
+`tools/model-eval`. Its clones keep the history up to the base commit, so they are not reused.
+Issue #1084 lists gaps in that preflight; the parts reused here are fixed first.
 
 ## 11. Known limits
 
