@@ -201,6 +201,8 @@ See [`CITATION.cff`](https://github.com/igerber/diff-diff/blob/main/CITATION.cff
 
 ## Contributing
 
+Questions, ideas, or a project to show: [GitHub Discussions](https://github.com/igerber/diff-diff/discussions). For a bug or a wrong number, [open an issue](https://github.com/igerber/diff-diff/issues/new/choose).
+
 Bug fixes, docs and tests are welcome - see [Contributing a fix](https://github.com/igerber/diff-diff/blob/main/CONTRIBUTING.md#contributing-a-fix) for how to claim an issue and what review looks like.
 
 ## License
