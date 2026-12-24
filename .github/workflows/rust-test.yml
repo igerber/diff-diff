@@ -58,6 +58,8 @@ on:
       - '.claude/commands/pre-merge-check.md'
       - '.claude/commands/push-pr-update.md'
       - '.claude/commands/submit-pr.md'
+      # The release check's lane title (TestRustTestLanes reads /bump-version step 5).
+      - '.claude/commands/bump-version.md'
       - 'CLAUDE.md'
   pull_request:
     branches: [main]
@@ -106,6 +108,8 @@ on:
       - '.claude/commands/pre-merge-check.md'
       - '.claude/commands/push-pr-update.md'
       - '.claude/commands/submit-pr.md'
+      # The release check's lane title (TestRustTestLanes reads /bump-version step 5).
+      - '.claude/commands/bump-version.md'
       - 'CLAUDE.md'
 
   # Nightly full run. GitHub starts this repository's scheduled runs hours late (median 5),

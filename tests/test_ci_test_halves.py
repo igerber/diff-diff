@@ -128,6 +128,8 @@ class TestBalanceCheck:
             (50, 50, (), 0),
             (65, 35, (), 0),
             (66, 34, (), 1),
+            # Exactly 65%, which float division puts a hair above 0.65.
+            (666.965, 359.135, (), 0),
             # Any other limit is compared the same way.
             (60, 40, ("--max-share", "0.60"), 0),
             (61, 39, ("--max-share", "0.60"), 1),

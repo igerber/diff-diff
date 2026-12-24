@@ -115,7 +115,8 @@ def main(argv: list[str] | None = None) -> int:
     if summary:
         with open(summary, "a", encoding="utf-8") as handle:
             handle.write(text)
-    if share > args.max_share:
+    # The margin keeps float rounding from failing a split exactly at the limit.
+    if share > args.max_share + 1e-9:
         print(
             f"::error::Fallback balance: the larger half takes {share:.1%} of the time, "
             f"over the {args.max_share:.0%} limit. {FIX}"

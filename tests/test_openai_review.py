@@ -2834,6 +2834,8 @@ class TestRustTestWorkflowPathFilter:
         ".claude/commands/pre-merge-check.md",
         ".claude/commands/push-pr-update.md",
         ".claude/commands/submit-pr.md",
+        # The release check's lane title (TestRustTestLanes).
+        ".claude/commands/bump-version.md",
         "CLAUDE.md",
     )
 
