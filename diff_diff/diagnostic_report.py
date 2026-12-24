@@ -1059,10 +1059,13 @@ class DiagnosticReport:
                     if name == "SpilloverDiDResults" and getattr(r, "event_study_effects", None):
                         return (
                             "This event-study fit estimates no leads: every "
-                            "pre-period falls in the omitted reference bin "
-                            "(event time -1). Re-fit with horizon_max >= 2 "
-                            "or None, on a panel with periods before the "
-                            "reference period."
+                            "pre-period row falls in the omitted reference bin "
+                            "(event time -1), was excluded from the estimation "
+                            "sample, or is already exposed to an earlier "
+                            "cohort's spillover (leads use only unexposed rows). "
+                            "If the reference bin holds them all, re-fit with "
+                            "horizon_max >= 2 or None, on a panel with periods "
+                            "before the reference period."
                         )
                     if name == "SpilloverDiDResults":
                         return (

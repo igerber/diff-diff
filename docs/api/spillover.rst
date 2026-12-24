@@ -239,13 +239,15 @@ estimable lead ``k < 0`` enters the parallel-trends test and only ``k >= 0``
 enters heterogeneity, whatever the ``anticipation`` value; the event-study
 plot shades the same pre-periods.
 
-Current limitation: a future adopter that already receives spillover from an
-earlier cohort enters both a lead and a ring coefficient in the same row,
-whenever that row falls in an estimated (non-reference) lead bin. When
-spillovers differ within a ring (say, larger on exposed future adopters than on
-exposed never-treated units), the lead absorbs part of the difference, the ring
-coefficient no longer equals the ring's average spillover, and the
-parallel-trends test can reject even under common untreated trends.
+Leads (``k < 0``) use only untreated, unexposed rows. A future adopter that
+already receives spillover from an earlier cohort enters the ring coefficients
+instead, so the average of a ring's coefficients over event time, weighted by
+``n_obs`` (by survey-weight totals under ``survey_design=``), equals the ring's
+coefficient in the fit with ``event_study=False``. A lead whose rows are all
+exposed has no estimate: its row has ``coef = NaN`` and ``n_obs = 0``, the fit
+warns, and the parallel-trends check does not cover it. Butts does not discuss
+rows that are both a lead and exposed; see the
+:doc:`Methodology Registry </methodology/REGISTRY>` for the reasoning.
 
 Treated-unit event time is measured from the anticipation-adjusted onset
 ``g - anticipation`` (``g`` the first treatment period), and the reference
@@ -290,11 +292,12 @@ horizon coefficients and target the wrong estimand. The *SpilloverDiD*
 section of the :doc:`Methodology Registry </methodology/REGISTRY>` gives
 the full survey-aggregation contract.
 
-Current limitation: if sample filtering (a dropped baseline-treated cohort, or
-a survey subpopulation that excludes a cohort) leaves a post-treatment horizon
-with no rows after the design is built, the fit currently returns
-``att = NaN`` with a warning by default (``rank_deficient_action="error"``
-raises instead), even when every horizon that has rows is estimated.
+Sample filtering (a dropped baseline-treated cohort, or a survey subpopulation
+that excludes a cohort) can leave an event time with no rows. The fit warns and
+leaves it out: its row stays in the output with ``coef = NaN`` and
+``n_obs = 0``, and ``att`` averages the post-treatment horizons that have rows.
+If the coefficient of a horizon that has rows is not identified, ``att`` is
+``NaN`` with a warning.
 
 Survey designs
 --------------

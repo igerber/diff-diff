@@ -738,13 +738,16 @@ def _compute_stratified_conley_meat(
       the serial helper short-circuits to zero meat (no cross-period
       pairs possible).
     - ``H = 1`` stratum, ``FPC = inf``: spatial term reduces to ``sum_t``
-      plain Conley sandwich on per-period PSU totals; serial term (if
-      ``conley_lag_cutoff > 0``) reduces to plain Newey-West Bartlett HAC
-      on PSU totals.
+      ``G_t/(G_t-1)`` times the Conley sandwich on PSU totals centered on
+      the mean of the ``G_t >= 2`` PSUs present in period ``t`` (a period
+      with one PSU adds zero); serial term (if ``conley_lag_cutoff > 0``)
+      reduces to ``G/(G-1)`` times Newey-West Bartlett HAC on the same
+      centered totals, with ``G`` the PSU count over the panel.
     - Bandwidth -> 0 (``K = I``): spatial reduces to ``sum_t`` per-period
-      within-stratum HC sandwich on PSU totals (NOT Wave E.1 Binder,
-      which is over time-collapsed PSU totals); serial term unchanged
-      (separable form).
+      within-stratum HC sandwich on centered PSU totals, with the factor
+      ``(1 - f_h) * n_h/(n_h-1)`` at the period's PSU count (NOT Wave E.1
+      Binder, which is over time-collapsed PSU totals); serial term
+      unchanged (separable form).
     - ``conley_lag_cutoff = 0`` or ``None``: bit-identical to shipped
       Wave E.2 (no serial helper call; spatial-only meat).
     """

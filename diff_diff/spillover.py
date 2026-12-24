@@ -691,7 +691,9 @@ def _build_event_study_design(
     - **Treated-unit event time**: ``D^k_{it} := 1{K_direct_{it} = k AND row is ever-treated}``
       for each ``k ∈ event_time_grid \\ {ref_period}``. NaN entries in
       ``K_direct_binned`` (never-treated rows) cause the indicator to evaluate
-      False, naturally yielding zero contribution.
+      False, naturally yielding zero contribution. Leads (``k < 0``) use only
+      unexposed rows: a not-yet-treated row inside a ring contributes to that
+      ring's column alone, so no row has more than one non-zero column.
     - **Spillover**: ``Ring^k_{it,j} := (1 - D_it) * ring_masks[:, j] * 1{K_spill_{it} = k}``
       for each ring ``j`` and each ``k ∈ event_time_grid \\ {ref_period}``.
 
@@ -753,6 +755,10 @@ def _build_event_study_design(
     K_direct_f = np.asarray(K_direct_binned, dtype=np.float64)
     K_spill_f = np.asarray(K_spill_binned, dtype=np.float64)
 
+    # An exposed not-yet-treated row measures a spillover, not a placebo.
+    unexposed = ~ring_masks.astype(bool).any(axis=1)
+    leads_all_exposed: List[int] = []
+
     def _signed(k: int) -> str:
         return f"{k:+d}"
 
@@ -764,7 +770,12 @@ def _build_event_study_design(
 
     for k in k_grid:
         # Treated-unit event-time dummy: D_i (implicit via NaN-on-never-treated) * 1{K_direct = k}.
-        col = (K_direct_f == float(k)).astype(np.float64)
+        in_bin = K_direct_f == float(k)
+        if k < 0:
+            if in_bin.any() and not (in_bin & unexposed).any():
+                leads_all_exposed.append(k)
+            in_bin = in_bin & unexposed
+        col = in_bin.astype(np.float64)
         candidate_cols.append(("direct", None, k, col))
         rectangular_grid.append(("direct", None, k))
 
@@ -807,7 +818,16 @@ def _build_event_study_design(
             "Empty (series, ring, event_time) cells appear in the result "
             "with coef=NaN and n_obs=0 (rectangular schema). To shrink the "
             "emitted grid, reduce horizon_max or use horizon_max=None for "
-            "auto-detection.",
+            "auto-detection."
+            + (
+                f" Lead(s) {leads_all_exposed} are empty because every "
+                "not-yet-treated row at that event time is already exposed to "
+                "an earlier cohort's spillover; those rows enter the ring "
+                "coefficients, and the pre-trend check does not cover these "
+                "leads."
+                if leads_all_exposed
+                else ""
+            ),
             UserWarning,
             stacklevel=2,
         )
@@ -1036,7 +1056,8 @@ def _extract_event_study_results(
     # and target the wrong estimand on weighted event-study fits.
     #
     # Fail-closed contract (PR #456 R1 fix): if ANY post-treatment treated-unit
-    # coefficient is NaN (solve_ols dropped the column as rank-deficient),
+    # coefficient is NaN (solve_ols dropped the column as rank-deficient;
+    # columns without rows were removed before the fit),
     # the aggregate is structurally unidentified. Set att = NaN with a
     # warning rather than silently zeroing the dropped column's contribution
     # via np.nansum (which would change the point estimate without
@@ -1841,6 +1862,8 @@ class SpilloverDiD(BaseEstimator):
         If ``True``, emit per-event-time × ring coefficients (Butts Table
         2 staggered specification). The result's ``spillover_effects``
         DataFrame uses a ``MultiIndex`` over ``(ring, event_time)``.
+        Leads use only untreated, unexposed rows; a future adopter already
+        exposed to an earlier cohort enters the ring coefficients instead.
     horizon_max : int, optional
         Maximum absolute event-study horizon. Used only when
         ``event_study=True``. Event-times outside ``[-horizon_max,
@@ -2018,7 +2041,9 @@ class SpilloverDiD(BaseEstimator):
                     "where units in (rings[-1], d_bar] are neither in any "
                     "ring nor in the far-away control group."
                 )
-            self._effective_d_bar = float(self.d_bar)
+            # An accepted d_bar can differ from the edge by rounding. Exposure,
+            # leads, rings and the spillover clock must share one cutoff.
+            self._effective_d_bar = float(rings_arr[-1])
 
         # 3. Exactly ONE of treatment / first_treat must be supplied.
         if treatment is None and first_treat is None:
@@ -3275,6 +3300,38 @@ class SpilloverDiD(BaseEstimator):
                 event_study_meta["weight_sum_per_col"] = indicator_fit.T @ survey_weights_fit
             else:
                 event_study_meta["weight_sum_per_col"] = None
+
+            # `_build_event_study_design` dropped the columns that are empty on
+            # the full panel. Excluding rows since then (units without an
+            # Omega_0 row, zero survey weight) can empty more of them. Such a
+            # column has no estimand on this sample, so drop it before the
+            # rank check: its cell stays in the rectangular output with
+            # coef=NaN and n_obs=0, and it does not count as an unidentified
+            # horizon of the scalar `att`.
+            has_support = event_study_meta["n_obs_per_col"] > 0
+            if not has_support.all():
+                warnings.warn(
+                    f"SpilloverDiD event-study: {int((~has_support).sum())} of "
+                    f"{len(has_support)} stage-2 design column(s) have no rows "
+                    "left in the estimation sample (units without an untreated-"
+                    "and-unexposed row and zero-weight rows are excluded, and "
+                    "leads use only unexposed rows) and "
+                    "were dropped before fitting: "
+                    f"{[n for n, s in zip(col_names_all, has_support) if not s]}. "
+                    "Their cells appear in the result with coef=NaN and n_obs=0, "
+                    "and the scalar `att` averages the post-treatment horizons "
+                    "that have rows.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+                X_2_fit = X_2_fit[:, has_support]
+                col_names_all = [n for n, s in zip(col_names_all, has_support) if s]
+                event_study_meta["kept_col_meta"] = [
+                    m for m, s in zip(event_study_meta["kept_col_meta"], has_support) if s
+                ]
+                for key in ("n_obs_per_col", "weight_sum_per_col"):
+                    if event_study_meta[key] is not None:
+                        event_study_meta[key] = event_study_meta[key][has_support]
 
         # Step 15: stage-2 OLS (or WLS under Wave E.1 survey path) —
         # coef + residuals only. Wave D computes the vcov below via the
