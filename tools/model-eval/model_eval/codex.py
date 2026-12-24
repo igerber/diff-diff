@@ -13,6 +13,8 @@ sys.path[:0] = [os.path.join(os.path.dirname(HARNESS), d) for d in ("", "reviewe
 from adapters import codex_reviewer  # noqa: E402
 
 HOMES = os.path.join(HARNESS, "runs", "codex-homes")  # with a copy of the login
+# Raw transcripts of running and failed attempts; they name the model.
+ATTEMPTS = ("/Users/Shared/dde", "/Users/Shared/diff-diff-eval/faults")
 GRADING = "/Users/Shared/diff-diff-eval/grading"
 MODEL, EFFORT = "gpt-6.2-sol", "xhigh"
 
@@ -69,6 +71,7 @@ def profile(only, fixed=()):
     ``fixed``: folders in ``only`` that can be read and not changed.
     """
     rules = f'":root"="read", "{os.path.expanduser("~")}"="none", "{GRADING}"="none", "{HOMES}"="none", '
+    rules += "".join(f'"{path}"="none", ' for path in ATTEMPTS)
     rules += f'"{only}"="write", ":tmpdir"="write"'
     rules += "".join(f', "{only}/{name}"="read"' for name in fixed)
     return ["-c", "permissions.one.network.enabled=false",

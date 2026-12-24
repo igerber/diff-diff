@@ -97,7 +97,7 @@ def main(folder, ids=None, parallel=5):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("folder", help="authoring folder: an export with plan/public.json and env/")
+    parser.add_argument("folder", help="staging folder with sources/, env/ and plan/")
     parser.add_argument("ids", nargs="*", help="only these tasks")
     args = parser.parse_args()
     main(args.folder, args.ids)

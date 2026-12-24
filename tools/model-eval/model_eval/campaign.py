@@ -53,10 +53,13 @@ def ordered(tasks, labels, repeats, rng, number=1):
 
 
 def shared():
-    """The grading instructions that every task uses."""
-    digest = hashlib.sha256()
-    for name in ("RUBRIC.md", "GRADING.md"):
-        with open(os.path.join(os.path.dirname(attempt.TASKS), name), "rb") as fh:
+    """What the grades of every task depend on: instructions, prompt, grader and its code."""
+    digest = hashlib.sha256(f"{codex.MODEL} {codex.EFFORT}".encode())
+    corpus_folder, here = os.path.dirname(attempt.TASKS), os.path.dirname(os.path.abspath(__file__))
+    paths = [os.path.join(corpus_folder, n) for n in ("RUBRIC.md", "GRADING.md")]
+    paths += [os.path.join(here, n) for n in ("grade.py", "packet.py", "codex.py")]
+    for path in (*paths, os.path.join(os.path.dirname(here), "prompts", "grade.md")):
+        with open(path, "rb") as fh:
             digest.update(fh.read())
     return digest.hexdigest()
 
@@ -76,8 +79,8 @@ def identity():
     }
 
 
-def create(name, mode, arms, rule, k=2, seed=None):
-    """``arms``: names in ARMS; a calibration names the same arm twice."""
+def create(name, mode, arms, rule, k=2, seed=None, setup=None):
+    """``arms``: names in ARMS; a calibration names the same arm twice. ``setup``: preflight's hash."""
     folder = folder_of(name) + ".part"  # renamed when it is whole
     shutil.rmtree(folder, ignore_errors=True)
     os.makedirs(os.path.join(folder, "sealed"))
@@ -87,7 +90,7 @@ def create(name, mode, arms, rule, k=2, seed=None):
     names = dict(zip(rng.sample(labels, len(labels)), arms))
     settings = {label: ARMS[arm] for label, arm in names.items()}
     write(folder, "sealed/arms.json", {"labels": names, "settings": settings, "seed": seed})
-    write(folder, "run.json", {"mode": mode, "rule": rule, **identity()})
+    write(folder, "run.json", {"mode": mode, "rule": rule, "setup": setup, **identity()})
     plan = ordered(sorted(os.listdir(attempt.TASKS)), labels, range(k), rng)
     write(folder, "plan.json", plan)
     os.rename(folder, folder_of(name))

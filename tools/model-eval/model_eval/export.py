@@ -14,6 +14,7 @@ import re
 import shutil
 import socket
 import subprocess
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 HOME = os.path.expanduser("~")
@@ -289,22 +290,26 @@ def scan(target, redact):
 
 
 def export(target, since="2026-11-01", skip="diff-diff-model-eval"):
+    """Fills ``target``, which must not exist yet. It appears only when it is whole and clean."""
     target = os.path.abspath(target)
-    if os.path.exists(target):
-        shutil.rmtree(target)
-    os.makedirs(target, mode=0o700)
-    redact = Redactor()
-    with ThreadPoolExecutor() as pool:
-        steps = [
-            pool.submit(export_history, target, redact),
-            pool.submit(export_github, target, redact, since),
-            pool.submit(export_memory, target, redact),
-            pool.submit(export_transcripts, target, redact, skip),
-        ]
-    for step in steps:
-        step.result()
-    problems = scan(target, redact)
-    if problems:
-        shutil.rmtree(target)
-        raise RuntimeError(f"export deleted, identifiers left in: {problems}")
+    if os.path.lexists(target):
+        raise SystemExit(f"{target} exists already; name a new folder")
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    part = tempfile.mkdtemp(prefix=".export-", dir=os.path.dirname(target))
+    try:
+        redact = Redactor()
+        with ThreadPoolExecutor() as pool:
+            steps = [
+                pool.submit(export_history, part, redact),
+                pool.submit(export_github, part, redact, since),
+                pool.submit(export_memory, part, redact),
+                pool.submit(export_transcripts, part, redact, skip),
+            ]
+        for step in steps:
+            step.result()
+        if problems := scan(part, redact):
+            raise RuntimeError(f"nothing exported, identifiers left in: {problems}")
+        os.rename(part, target)
+    finally:
+        shutil.rmtree(part, ignore_errors=True)
     return dict(redact.counts)

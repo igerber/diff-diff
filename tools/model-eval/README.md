@@ -41,8 +41,8 @@ estimate before you start the rest.
 
 ## Tasks
 
-Codex writes the tasks, their keys and the grades, not Claude. Make a staging folder with
-`model_eval.export.export(FOLDER)` and add `env/` and Codex's plan (`plan/public.json`,
+Codex writes the tasks, their keys and the grades, not Claude. Make a staging folder
+with `model_eval.export.export("FOLDER/sources")` and add `env/` and Codex's plan (`plan/public.json`,
 `plan/sealed.json`, from `prompts/author_plan.md`). Then, in this folder:
 
 - `python3 -m model_eval.author FOLDER [TASK ...]` writes the tasks from the redacted sources.

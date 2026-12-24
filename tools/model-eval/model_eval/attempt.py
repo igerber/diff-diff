@@ -10,6 +10,7 @@ import difflib
 import functools
 import json
 import os
+import re
 import secrets
 import shutil
 import signal
@@ -417,6 +418,14 @@ def checked(records, exit_code, end, arm, base):
         raise HarnessFailure("login refused", "the session lost its login")
     if end == "timeout" and (limited or "rate_limit" in errors):
         raise HarnessFailure("usage limit", "the session waited for a usage limit")
+    turns = [r for r in main if r.get("type") in ("assistant", "user", "result")
+             or r.get("subtype") == "api_retry"]  # fmt: skip
+    if (
+        end == "timeout"
+        and turns
+        and (turns[-1].get("error") or turns[-1].get("subtype") == "api_retry")
+    ):
+        raise HarnessFailure("claude failed", "the session ended waiting for the server")
     started = any(r.get("subtype") == "init" and r.get("model") == arm["model"] for r in main)
     if (
         end == "timeout"
@@ -534,10 +543,19 @@ def run_prompt(prompt, start, arm, target, token, gh_data=None, timeout=TIMEOUT_
         without_token(base, token)
         os.makedirs(os.path.dirname(target), exist_ok=True)
         os.rename(base, target)
-    except BaseException:
+    except BaseException as exc:
         keep_failed(base, token)
+        clean = without_secrets(str(exc), token)
+        if clean != str(exc):  # callers print and save this text
+            cause = getattr(exc, "cause", "harness error")
+            raise HarnessFailure(cause, clean.removeprefix(f"{cause}: ")) from None
         raise
     return fact
+
+
+def without_secrets(text, token):
+    """Also a token that was cut off in the middle."""
+    return re.sub(r"sk-ant-[\w-]*", "<token>", text.replace(token, "<token>"))
 
 
 def keep_failed(base, token):
@@ -547,7 +565,7 @@ def keep_failed(base, token):
         path = os.path.join(base, name)
         if os.path.exists(path):
             with open(path, encoding="utf-8", errors="replace") as fh:
-                text = fh.read().replace(token, "<token>")
+                text = without_secrets(fh.read(), token)
             os.makedirs(kept, exist_ok=True)
             with open(os.path.join(kept, name), "w", encoding="utf-8") as fh:
                 fh.write(text)

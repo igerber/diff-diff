@@ -96,6 +96,9 @@ def grade(name, item, fact, work, redact):
         campaign.write(folder, "command-results.json", done)
         return folder
 
+    if not wanted:  # scripts decided everything
+        return {"id": item["id"], "ended": fact["end"], "checks": done, "gate": gate,
+                "judged": 0, "differed": [], "doubts": [], "detail": []}  # fmt: skip
     with ThreadPoolExecutor(2) as pool:
         grades = list(pool.map(lambda n: one_grader(folder_for(n), wanted, n), (1, 2)))
     (first, doubts1), (second, doubts2) = grades

@@ -457,3 +457,80 @@ def test_every_grading_sandbox_closes_the_login_folder(monkeypatch):
     monkeypatch.setattr(codex, "HOMES", "/Volumes/x/homes")
     assert '"/Volumes/x/homes"="none"' in " ".join(codex.sandbox("/tmp"))
     assert '"/Volumes/x/homes" = "none"' in codex.config_toml("/tmp")
+
+
+def test_a_timeout_while_the_server_fails_is_a_fault(tmp_path, monkeypatch):
+    arm = {"model": "m", "effort": "high"}
+    start = {"type": "system", "subtype": "init", "model": "m"}
+    said = {"type": "assistant", "message": {"model": "m", "content": []}}
+    retry = {"type": "system", "subtype": "api_retry"}
+    monkeypatch.setattr(attempt, "check_transcript", lambda *a: {})
+    monkeypatch.setattr(attempt, "efforts", lambda base: {"high"})
+    for records in ([start, said, {**said, "error": "server_error"}], [start, said, retry]):
+        with pytest.raises(attempt.HarnessFailure) as caught:
+            attempt.checked(records, None, "timeout", arm, str(tmp_path))
+        assert caught.value.cause == "claude failed"
+    for records in ([start, said], [start, retry, said]):  # it recovered, so the time is its own
+        assert attempt.checked(records, None, "timeout", arm, str(tmp_path)) == {}
+
+
+@pytest.mark.parametrize(
+    "text", ["refused sk-ant-oat01-dummy-A_b", "cut sk-ant-oa", "refused dummy"]
+)
+def test_a_fault_does_not_name_the_token(tmp_path, monkeypatch, text):
+    def session(base, *rest):
+        with open(os.path.join(base, "stderr.txt"), "w") as fh:
+            fh.write(text)
+        raise attempt.HarnessFailure("claude failed", text)
+
+    monkeypatch.setattr(attempt, "ROOT", str(tmp_path))
+    monkeypatch.setattr(attempt, "LIVE", str(tmp_path / "live"))
+    monkeypatch.setattr(attempt, "build", lambda *a: None)
+    monkeypatch.setattr(attempt, "session", session)
+    with pytest.raises(attempt.HarnessFailure) as caught:
+        attempt.run_prompt("p", ("start",), {}, str(tmp_path / "out"), "dummy")
+    assert caught.value.cause == "claude failed"
+    kept = [p.read_text() for p in (tmp_path / "faults").rglob("stderr.txt")]
+    for shown in (str(caught.value), repr(caught.value), *kept):
+        assert "<token>" in shown and "dummy" not in shown and "sk-ant" not in shown
+    assert len(kept) == 1
+
+
+def test_an_export_never_replaces_a_folder(tmp_path, monkeypatch):
+    from model_eval import export
+
+    (tmp_path / "old").mkdir()
+    (tmp_path / "old" / "plan.json").write_text("work")
+    with pytest.raises(SystemExit, match="exists"):
+        export.export(tmp_path / "old")
+    assert (tmp_path / "old" / "plan.json").read_text() == "work"
+
+    for step in ("history", "github", "memory", "transcripts"):
+        monkeypatch.setattr(export, f"export_{step}", lambda *a: None)
+    monkeypatch.setattr(export, "Redactor", lambda: type("R", (), {"counts": {}})())
+    monkeypatch.setattr(export, "scan", lambda *a: {"x": ["name"]})
+    with pytest.raises(RuntimeError):
+        export.export(tmp_path / "new" / "sources")
+    assert os.listdir(tmp_path / "new") == []
+    monkeypatch.setattr(export, "scan", lambda *a: {})
+    export.export(tmp_path / "new" / "sources")
+    assert os.listdir(tmp_path / "new") == ["sources"]
+
+
+def test_scripts_alone_need_no_grader(tmp_path, monkeypatch):
+    (tmp_path / "t" / "key").mkdir(parents=True)
+    (tmp_path / "t" / "key" / "key.json").write_text('{"checks": [{"id": "a", "gate": "rules"}]}')
+    monkeypatch.setattr(attempt, "TASKS", str(tmp_path))
+    monkeypatch.setattr(grade, "scripts", lambda *a: {"a": "pass"})
+    monkeypatch.setattr(grade, "one_grader", lambda *a: pytest.fail("a grader was started"))
+    fact = {"end": "message", "refused": False}
+    one = grade.grade("run", {"id": "1", "task": "t"}, fact, str(tmp_path / "w"), None)
+    assert (one["checks"], one["judged"], one["differed"]) == ({"a": "pass"}, 0, [])
+
+
+def test_graders_cannot_read_transcripts():
+    from model_eval import codex
+
+    rules = " ".join(codex.sandbox("/tmp"))
+    for path in (attempt.LIVE, os.path.join(attempt.ROOT, "faults")):
+        assert f'"{path}"="none"' in rules

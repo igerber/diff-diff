@@ -240,9 +240,12 @@ def main():
             if problems := (may_start() if mode == "campaign" else frozen_problems()):
                 raise SystemExit("; ".join(problems))
             arms = ["current", "current"] if mode == "calibrate" else list(campaign.ARMS)
-            plan = campaign.create(args.name, mode, arms, corpus.load(RULE))
+            plan = campaign.create(
+                args.name, mode, arms, corpus.load(RULE), setup=preflight.setup()
+            )
             print(f"{len(plan)} attempts planned")
-        campaign.check(args.name, mode)
+        if (campaign.check(args.name, mode).get("setup") or preflight.setup()) != preflight.setup():
+            raise SystemExit("the harness, the arms or Claude Code changed since this run began")
         if problems := preflight_problems():  # also when a run goes on
             raise SystemExit("; ".join(problems))
         print(
