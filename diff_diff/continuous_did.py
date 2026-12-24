@@ -2466,7 +2466,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         # absorbs the shift, so estimates and influence functions are
         # unchanged (rank-deficient control designs: issue #1004), but a
         # covariate whose mean is large relative to its spread no longer
-        # makes the control Gram matrix (inverted by _rank_guarded_inv) or
+        # makes the control design (and the variance inverse built on it) or
         # the propensity design near-collinear with the intercept. Everything
         # below, the dr propensity model included, uses these covariates.
         xbar_c = X_control_raw.mean(axis=0)
@@ -2501,9 +2501,15 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         mu_treated = Xt @ gamma
         or_resid_c = delta_y_control - Xc @ gamma  # per-control OR residual
 
-        # OR-nuisance influence function: IF_gamma[k] = M_c^{-1} X_c[k] resid_c[k]
-        Mc = (Xc.T @ Xc) / n_c
-        Mc_inv, _, _ = _rank_guarded_inv(Mc)
+        # OR-nuisance influence function: IF_gamma[k] = M_c^{-1} X_c[k] resid_c[k],
+        # with M_c inverted on the directions the outcome solve kept (its
+        # columns and gelsd's cutoff on the unit-norm design), so the variance
+        # is that of the regression the point estimate used (issue #1006).
+        Mc_inv = np.zeros((Xc.shape[1], Xc.shape[1]))
+        if n_c:
+            _, sv_c, v_c = _truncated_svd(control_design_norm)
+            v_s = (v_c / sv_c[np.newaxis, :]) / col_norm[:, np.newaxis]
+            Mc_inv[np.ix_(kept_cols, kept_cols)] = n_c * (v_s @ v_s.T)
         IF_gamma = (Xc @ Mc_inv) * or_resid_c[:, np.newaxis]  # (n_c, p), Mc_inv symmetric
         x_bar_treated = Xt.mean(axis=0)
         n_total = n_t + n_c

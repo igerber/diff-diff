@@ -5358,3 +5358,80 @@ class TestMissingErrorFactor:
             df[col] = np.where(np.arange(4) == k, 0.0, 4.0 / 3.0)
         rep = SurveyDesign(weights="w", replicate_weights=reps, replicate_method="JK1")
         assert _missing_error_factor(rep.resolve(df)) is None
+
+
+# ---------------------------------------------------------------------------
+# Control influence function on the outcome solve's directions (issue #1006)
+# ---------------------------------------------------------------------------
+
+
+def _near_collinear_panel(treated):
+    """Controls on x1 = z, x2 = z + 2**-17 u; ``treated`` lists (dose, z, u, dy)."""
+    rows, uid = [], 0
+    for z in (-1, 1):
+        for u in (-1, 1):
+            for k in range(8):
+                dy = 1.0 if k < 4 else -1.0
+                rows += [(uid, 1, 0, 0.0, 0.0, z, z + 2**-17 * u)]
+                rows += [(uid, 2, 0, 0.0, dy, z, z + 2**-17 * u)]
+                uid += 1
+    for dose, z, u, dy in treated:
+        rows += [(uid, 1, 2, dose, 0.0, z, z + 2**-17 * u)]
+        rows += [(uid, 2, 2, dose, dy, z, z + 2**-17 * u)]
+        uid += 1
+    return pd.DataFrame(
+        rows, columns=["unit", "period", "first_treat", "dose", "outcome", "x1", "x2"]
+    )
+
+
+class TestControlInfluenceDirections:
+    """The control influence function inverts the control Gram on the
+    directions the outcome solve kept, so a nearly collinear pair the solve
+    keeps (singular-value ratio between 1e-7 and 1e-5) is in the variance
+    too (issue #1006)."""
+
+    def _fit(self, data, **kw):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return ContinuousDiD(estimation_method="reg", **kw).fit(
+                data, "outcome", "unit", "period", "first_treat", "dose", covariates=["x1", "x2"]
+            )
+
+    def test_issue_1006_panel_matches_the_full_design(self):
+        doses = np.linspace(0.5, 2.0, 32)
+        treated = [
+            (doses[k], -1 if k % 2 == 0 else 1, 1 if k < 28 else -1, 0.38) for k in range(32)
+        ]
+        res = self._fit(_near_collinear_panel(treated), degree=1)
+        assert res.att == pytest.approx(0.38, abs=1e-9)
+        # Full-design score (the issue's table); the reduced inverse gave 0.1768.
+        assert res.se == pytest.approx(0.2210, abs=5e-5)
+
+    @pytest.mark.parametrize("n_boot", [0, 199])
+    def test_lone_unit_on_a_profile_two_controls_share(self, n_boot):
+        """42 controls: 20 at (z, u) = (-1, 0), 20 at (1, 0), 2 at (0, 1), each
+        split between outcome changes -1 and +1; one treated unit at (0, 1)
+        with change 2.2. The counterfactual is the two matching controls'
+        mean (variance 1/2) and the exact-fit term pools the 39 control df
+        (42/39): SE = sqrt(42/39 + 1/2)."""
+        rows, uid = [], 0
+        for (z, u), n in (((-1, 0), 20), ((1, 0), 20), ((0, 1), 2)):
+            for k in range(n):
+                dy = -1.0 if k % 2 == 0 else 1.0
+                x2 = z + 2**-17 * u
+                rows += [(uid, 1, 0, 0.0, 0.0, z, x2), (uid, 2, 0, 0.0, dy, z, x2)]
+                uid += 1
+        rows += [(uid, 1, 2, 1.0, 0.0, 0, 2**-17), (uid, 2, 2, 1.0, 2.2, 0, 2**-17)]
+        data = pd.DataFrame(
+            rows, columns=["unit", "period", "first_treat", "dose", "outcome", "x1", "x2"]
+        )
+        res = self._fit(data, treatment_type="discrete", n_bootstrap=n_boot, seed=1)
+        target = np.sqrt(42 / 39 + 0.5)
+        se = res.dose_response_att.se[0]
+        if n_boot == 0:
+            assert se == pytest.approx(target, rel=1e-8)
+            es = _es(res)
+            assert es.loc[0, "se"] == pytest.approx(target, rel=1e-8)
+        else:
+            # The reduced inverse gave about 0.16 on this route.
+            assert 0.8 * target < se < 1.2 * target
