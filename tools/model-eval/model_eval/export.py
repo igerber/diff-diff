@@ -42,6 +42,9 @@ EMAIL = r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}"
 SAFE_EMAIL = re.compile(r"(@example\.|\.invalid$|^noreply@|^git@github\.com$|@v?\d)", re.I)
 
 
+PUBLIC = "https://github.com/igerber/diff-diff.git"
+
+
 def git_identity():
     """The names and numeric account ids git and GitHub know the user by."""
     out = subprocess.run(
@@ -206,22 +209,21 @@ def export_github(target, redact, since):
     write(os.path.join(target, "github", "issues.json"), text, redact)
 
 
-def export_history(target, redact, repo="."):
-    """A copy of the published main with the people taken out of the commits.
+def export_history(target, redact):
+    """A fresh download of the published main with the people taken out of the commits.
 
     Rewriting changes every hash, so each commit gets a tag ``o-<first 12 of the real hash>``.
     """
-    url = subprocess.run(["git", "-C", repo, "remote", "get-url", "origin"], capture_output=True,
-                         text=True, check=True).stdout.strip()  # fmt: skip
-    if not re.search(r"github\.com[:/]igerber/diff-diff(\.git)?$", url):
-        raise RuntimeError("origin is not the public repository")
+    repo = os.path.join(target, "download")  # never a local ref, which may hold other work
+    subprocess.run(["git", "clone", "-q", "--bare", "--single-branch", "--no-tags", "--branch",
+                    "main", PUBLIC, repo], check=True)  # fmt: skip
     clone = os.path.join(target, "repo")
     marks = os.path.join(target, "marks")
     subprocess.run(["git", "init", "-q", "-b", "main", clone], check=True)
     # Data is read by its declared length, so file contents are never touched.
     source = subprocess.Popen(
         ["git", "-C", repo, "fast-export", "--signed-tags=strip", "--signed-commits=strip",
-         "--show-original-ids", f"--export-marks={marks}.old", "origin/main"],
+         "--show-original-ids", f"--export-marks={marks}.old", "main"],
         stdout=subprocess.PIPE,
     )  # fmt: skip
     sink = subprocess.Popen(
@@ -255,7 +257,7 @@ def export_history(target, redact, repo="."):
             maps.append(dict(row.split() for row in fh))
         os.remove(marks + suffix)
     commits = set(
-        subprocess.run(["git", "-C", repo, "rev-list", "origin/main"], capture_output=True, text=True)
+        subprocess.run(["git", "-C", repo, "rev-list", "main"], capture_output=True, text=True)
         .stdout.split()
     )  # fmt: skip
     refs = "".join(
@@ -265,6 +267,7 @@ def export_history(target, redact, repo="."):
     )
     subprocess.run(["git", "-C", clone, "update-ref", "--stdin"], input=refs, text=True, check=True)
     subprocess.run(["git", "-C", clone, "checkout", "-q", "main"], check=True)
+    shutil.rmtree(repo)
 
 
 def scan(target, redact):

@@ -324,8 +324,6 @@ Code version or the tasks changed.
 - **A file could be swapped between the harness's check and its read.** Links out of an attempt's folder
   are refused, but a hostile process that outlives the session and hits that instant is not guarded
   against.
-- **Exported history is not scanned for private files.** The export takes `origin/main` and only when
-  `origin` is the public repository. A leftover `origin/main` from another remote would get through.
 - **Installing changed checks survives one interruption, not two** at the worst moments. The tasks as they
   were are then in `check-review/corpus-before`.
 - **The list of settled disagreements is written by hand** (`reviewed.json`). `noise` checks that each

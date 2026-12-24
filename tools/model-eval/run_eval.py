@@ -55,8 +55,14 @@ def outcomes(name, labels):
     both = {t for t in {p["task"] for p in plan}
             if {p["label"] for p in plan if p["round"] == 2 and p["task"] == t} == set(labels)}  # fmt: skip
     plan = {p["id"]: p for p in plan if p["round"] == 1 or p["task"] in both}
+    # As recorded when the run began; ``check`` compares that with today.
+    shared = corpus.load(os.path.join(campaign.folder_of(name), "run.json")).get("shared")
     versions = {t: grade.key_version(t) for t in {p["task"] for p in plan.values()}}
-    grades = {i: g for i, g in grade.load(name).items() if i in plan and grade.current(g, versions)}
+    grades = {
+        i: g
+        for i, g in grade.load(name).items()
+        if i in plan and grade.current(g, versions, shared)
+    }
     if len(grades) < len(plan):
         raise SystemExit(f"{len(plan) - len(grades)} attempts are not graded yet")
     return [{**plan[i], "gates": grade.gates(g)} for i, g in grades.items()]
@@ -155,7 +161,7 @@ def may_start():
     if not record.get("passed"):
         problems.append("calibration.json does not show a pass")
     elif {k: record.get(k) for k in now} != now or record["rule"] != corpus.load(RULE):
-        problems.append("Claude Code, the tasks or the rule changed after `noise`")
+        problems.append("Claude Code, the harness, the tasks or the rule changed after `noise`")
     if corpus.load(RULE)["status"] != "final":
         problems.append("rule.json is not final")
     if not committed("rule.json", "DECISION_RULE.md", "manifest.json", "calibration.json"):
@@ -177,7 +183,7 @@ def add_reruns(name, tasks, labels, count):
 
 
 def final(name):
-    folder, rule = campaign.folder_of(name), campaign.check(name, "campaign")["rule"]
+    folder, rule = campaign.folder_of(name), campaign.check(name, "campaign", reading=True)["rule"]
     labels = corpus.load(os.path.join(folder, "sealed", "arms.json"))["labels"]
     label = {arm: x for x, arm in labels.items()}
     base, high, medium = (label[a] for a in ("current", "candidate", "candidate-medium"))
@@ -245,12 +251,9 @@ def main():
             if problems := (may_start() if mode == "campaign" else frozen_problems()):
                 raise SystemExit("; ".join(problems))
             arms = ["current", "current"] if mode == "calibrate" else list(campaign.ARMS)
-            plan = campaign.create(
-                args.name, mode, arms, corpus.load(RULE), setup=preflight.setup()
-            )
+            plan = campaign.create(args.name, mode, arms, corpus.load(RULE))
             print(f"{len(plan)} attempts planned")
-        if (campaign.check(args.name, mode).get("setup") or preflight.setup()) != preflight.setup():
-            raise SystemExit("the harness, the arms or Claude Code changed since this run began")
+        campaign.check(args.name, mode)
         if problems := preflight_problems():  # also when a run goes on
             raise SystemExit("; ".join(problems))
         print(

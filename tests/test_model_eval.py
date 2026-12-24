@@ -388,6 +388,12 @@ def test_a_run_stops_when_an_arm_changed_after_it_began(tmp_path, monkeypatch):
     monkeypatch.setitem(campaign.ARMS, "candidate", {"model": "m", "effort": "low"})
     with pytest.raises(SystemExit, match="arms"):
         campaign.check("x")
+    monkeypatch.undo()
+    monkeypatch.setattr(campaign, "RUNS", str(tmp_path))
+    monkeypatch.setattr(campaign, "identity", lambda: {**now, "harness": "h", "shared": "s"})
+    with pytest.raises(SystemExit, match="harness, shared"):  # not recorded, so not known
+        campaign.check("x")
+    assert campaign.check("x", reading=True)["cli"] == "1"
 
 
 @pytest.mark.parametrize("name", ["trial.part", "preflight", "codex-homes", "../x", "", "A"])
@@ -435,9 +441,11 @@ def test_a_grade_is_stale_when_the_shared_instructions_change(tmp_path, monkeypa
     for name in ("RUBRIC.md", "GRADING.md"):
         (tmp_path / name).write_text("1")
     one = {"task": "t", "key": "k", "shared": campaign.shared()}
-    assert grade.current(one, {"t": "k"}) and not grade.current(one, {"t": "other"})
+    assert grade.current(one, {"t": "k"}, campaign.shared())
+    assert not grade.current(one, {"t": "other"}, campaign.shared())
+    assert not grade.current({"task": "t", "key": "k"}, {"t": "k"}, campaign.shared())
     (tmp_path / "GRADING.md").write_text("2")
-    assert not grade.current(one, {"t": "k"})
+    assert not grade.current(one, {"t": "k"}, campaign.shared())
 
 
 def test_only_the_sandbox_counts_as_a_refusal():
@@ -451,12 +459,13 @@ def test_only_the_sandbox_counts_as_a_refusal():
     assert not preflight.unreachable("refused: RuntimeError Could not resolve host: example.com")
 
 
-def test_every_grading_sandbox_closes_the_login_folder(monkeypatch):
+def test_every_grading_sandbox_closes_the_harness_folder(monkeypatch):
     from model_eval import codex
 
-    monkeypatch.setattr(codex, "HOMES", "/Volumes/x/homes")
-    assert '"/Volumes/x/homes"="none"' in " ".join(codex.sandbox("/tmp"))
-    assert '"/Volumes/x/homes" = "none"' in codex.config_toml("/tmp")
+    assert codex.HOMES.startswith(codex.HARNESS) and campaign.RUNS.startswith(codex.HARNESS)
+    monkeypatch.setattr(codex, "HARNESS", "/Volumes/x")
+    assert '"/Volumes/x"="none"' in " ".join(codex.sandbox("/tmp"))
+    assert '"/Volumes/x" = "none"' in codex.config_toml("/tmp")
 
 
 def test_a_timeout_while_the_server_fails_is_a_fault(tmp_path, monkeypatch):
@@ -470,7 +479,15 @@ def test_a_timeout_while_the_server_fails_is_a_fault(tmp_path, monkeypatch):
         with pytest.raises(attempt.HarnessFailure) as caught:
             attempt.checked(records, None, "timeout", arm, str(tmp_path))
         assert caught.value.cause == "claude failed"
-    for records in ([start, said], [start, retry, said]):  # it recovered, so the time is its own
+    helper = {"parent_tool_use_id": "h"}
+    result = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "o"}]}}
+    done = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "h"}]}}
+    failed = {**said, "error": "server_error"}
+    for records in ([start, said, failed, result], [start, said, {**retry, **helper}, said]):
+        with pytest.raises(attempt.HarnessFailure):
+            attempt.checked(records, None, "timeout", arm, str(tmp_path))
+    recovered = ([start, said], [start, retry, said], [start, said, {**failed, **helper}, done])
+    for records in recovered:  # the time is the model's own
         assert attempt.checked(records, None, "timeout", arm, str(tmp_path)) == {}
 
 
@@ -542,3 +559,45 @@ def test_gates_that_fail_together_are_simulated_too():
     apart = verdict.simulate(rates, worse, RULE, runs=600)
     together = verdict.simulate(rates, worse, RULE, runs=600, together=True)
     assert together["STAY"] < apart["STAY"] - 0.05
+
+
+def test_a_failed_diagnostic_write_does_not_show_the_token(tmp_path, monkeypatch):
+    import traceback
+
+    def session(*args):
+        raise attempt.HarnessFailure("claude failed", "refused dummy")
+
+    def keep_failed(*args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(attempt, "LIVE", str(tmp_path / "live"))
+    monkeypatch.setattr(attempt, "build", lambda *a: None)
+    monkeypatch.setattr(attempt, "session", session)
+    monkeypatch.setattr(attempt, "keep_failed", keep_failed)
+    with pytest.raises(attempt.HarnessFailure) as caught:
+        attempt.run_prompt("p", ("start",), {}, str(tmp_path / "out"), "dummy")
+    assert "refused dummy" not in "".join(traceback.format_exception(None, caught.value, None))
+    assert os.listdir(tmp_path / "live") == []
+
+
+def test_the_export_takes_only_the_published_main(tmp_path, monkeypatch):
+    import subprocess
+
+    from model_eval import export
+
+    def git(*args):
+        who = ["-c", "user.name=n", "-c", "user.email=e@x.org"]
+        subprocess.run(["git", "-C", str(tmp_path / "public"), *who, *args], check=True)
+
+    (tmp_path / "public").mkdir()
+    git("init", "-q", "-b", "main")
+    (tmp_path / "public" / "a.txt").write_text("published")
+    git("add", "."), git("commit", "-qm", "one")
+    git("switch", "-qc", "other")
+    (tmp_path / "public" / "private.txt").write_text("private")
+    git("add", "."), git("commit", "-qm", "two")
+    monkeypatch.setattr(export, "PUBLIC", str(tmp_path / "public"))
+    (tmp_path / "out").mkdir()
+    export.export_history(str(tmp_path / "out"), lambda text: text)
+    assert os.listdir(tmp_path / "out") == ["repo"]
+    assert sorted(os.listdir(tmp_path / "out" / "repo")) == [".git", "a.txt"]

@@ -405,6 +405,21 @@ def efforts(base):
     return found
 
 
+def waiting_for_server(records):
+    """The main session, or a subagent it waits for, got an API error and no answer after it."""
+    waiting = set()
+    for record in records:
+        who = record.get("parent_tool_use_id")
+        if record.get("subtype") == "api_retry" or record.get("error"):
+            waiting.add(who)
+        elif record.get("type") in ("assistant", "result"):
+            waiting.discard(who)
+        for block in content_blocks(record):
+            if block.get("type") == "tool_result":  # this subagent is done
+                waiting.discard(block.get("tool_use_id"))
+    return bool(waiting)
+
+
 def checked(records, exit_code, end, arm, base):
     """The result message; raises HarnessFailure when the attempt has to be run again."""
     main = [r for r in records if not r.get("parent_tool_use_id")]
@@ -418,13 +433,7 @@ def checked(records, exit_code, end, arm, base):
         raise HarnessFailure("login refused", "the session lost its login")
     if end == "timeout" and (limited or "rate_limit" in errors):
         raise HarnessFailure("usage limit", "the session waited for a usage limit")
-    turns = [r for r in main if r.get("type") in ("assistant", "user", "result")
-             or r.get("subtype") == "api_retry"]  # fmt: skip
-    if (
-        end == "timeout"
-        and turns
-        and (turns[-1].get("error") or turns[-1].get("subtype") == "api_retry")
-    ):
+    if end == "timeout" and waiting_for_server(records):
         raise HarnessFailure("claude failed", "the session ended waiting for the server")
     started = any(r.get("subtype") == "init" and r.get("model") == arm["model"] for r in main)
     if (
@@ -544,8 +553,10 @@ def run_prompt(prompt, start, arm, target, token, gh_data=None, timeout=TIMEOUT_
         os.makedirs(os.path.dirname(target), exist_ok=True)
         os.rename(base, target)
     except BaseException as exc:
-        keep_failed(base, token)
         clean = without_secrets(str(exc), token)
+        with contextlib.suppress(OSError):  # its traceback would show the first error
+            keep_failed(base, token)
+        shutil.rmtree(base, ignore_errors=True)
         if clean != str(exc):  # callers print and save this text
             cause = getattr(exc, "cause", "harness error")
             raise HarnessFailure(cause, clean.removeprefix(f"{cause}: ")) from None
@@ -559,7 +570,7 @@ def without_secrets(text, token):
 
 
 def keep_failed(base, token):
-    """Keeps the transcript of a fault, without the token, and removes the rest."""
+    """Keeps the transcript of a fault, without the token."""
     kept = os.path.join(ROOT, "faults", os.path.basename(base))
     for name in ("transcript.jsonl", "stderr.txt"):
         path = os.path.join(base, name)
@@ -569,4 +580,3 @@ def keep_failed(base, token):
             os.makedirs(kept, exist_ok=True)
             with open(os.path.join(kept, name), "w", encoding="utf-8") as fh:
                 fh.write(text)
-    shutil.rmtree(base, ignore_errors=True)

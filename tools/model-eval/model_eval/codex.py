@@ -20,7 +20,7 @@ MODEL, EFFORT = "gpt-6.2-sol", "xhigh"
 
 
 def config_toml(folder):
-    """Shell commands may write in ``folder`` only, read no other home file, and use no network."""
+    """Shell commands may write in ``folder`` only, read nothing else of the home and harness folders, and use no network."""
     home = os.path.expanduser("~")
     return f"""default_permissions = "contained"
 approval_policy = "never"
@@ -29,7 +29,7 @@ apps = false
 [permissions.contained.filesystem]
 ":root" = "read"
 "{home}" = "none"
-"{HOMES}" = "none"
+"{HARNESS}" = "none"
 "{folder}" = "write"
 "{folder}/sources" = "read"
 "{folder}/plan" = "read"
@@ -66,11 +66,12 @@ def argv(resume=None, effort=EFFORT, only=None):
 
 
 def profile(only, fixed=()):
-    """Settings of the permission profile ``one``: write in ``only``, no network, no home.
+    """Settings of the permission profile ``one``: write in ``only``, no network, no home folder,
+    and nothing of the harness: keys, saved runs with their arms, the login.
 
     ``fixed``: folders in ``only`` that can be read and not changed.
     """
-    rules = f'":root"="read", "{os.path.expanduser("~")}"="none", "{GRADING}"="none", "{HOMES}"="none", '
+    rules = f'":root"="read", "{os.path.expanduser("~")}"="none", "{GRADING}"="none", "{HARNESS}"="none", '
     rules += "".join(f'"{path}"="none", ' for path in ATTEMPTS)
     rules += f'"{only}"="write", ":tmpdir"="write"'
     rules += "".join(f', "{only}/{name}"="read"' for name in fixed)

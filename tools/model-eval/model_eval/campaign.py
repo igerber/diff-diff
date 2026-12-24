@@ -5,6 +5,7 @@ and the verdict's last line use it. Everything printed or graded names labels at
 """
 
 import collections
+import functools
 import hashlib
 import json
 import os
@@ -64,6 +65,17 @@ def shared():
     return digest.hexdigest()
 
 
+@functools.lru_cache(None)
+def harness():
+    """What an attempt runs with: the code that starts it and Claude Code itself."""
+    digest, here = hashlib.sha256(), os.path.dirname(os.path.abspath(__file__))
+    code = [os.path.join(here, n) for n in ("attempt.py", "guard.py", "gh_stub.py")]
+    for path in (*code, attempt.CLI):
+        with open(path, "rb") as fh:
+            digest.update(fh.read())
+    return digest.hexdigest()
+
+
 def identity():
     """What must not change between the first attempt and the verdict."""
     folders = [os.path.join(attempt.TASKS, t) for t in sorted(os.listdir(attempt.TASKS))]
@@ -71,6 +83,7 @@ def identity():
     tasks = "".join(corpus.tree_hash(f, skip="key") for f in folders)
     return {
         "cli": attempt.CLI_VERSION,
+        "harness": harness(),
         "current": ARMS["current"],
         "context": corpus.tree_hash(attempt.CONTEXT),
         "shared": shared(),
@@ -79,8 +92,8 @@ def identity():
     }
 
 
-def create(name, mode, arms, rule, k=2, seed=None, setup=None):
-    """``arms``: names in ARMS; a calibration names the same arm twice. ``setup``: preflight's hash."""
+def create(name, mode, arms, rule, k=2, seed=None):
+    """``arms``: names in ARMS; a calibration names the same arm twice."""
     folder = folder_of(name) + ".part"  # renamed when it is whole
     shutil.rmtree(folder, ignore_errors=True)
     os.makedirs(os.path.join(folder, "sealed"))
@@ -90,19 +103,26 @@ def create(name, mode, arms, rule, k=2, seed=None, setup=None):
     names = dict(zip(rng.sample(labels, len(labels)), arms))
     settings = {label: ARMS[arm] for label, arm in names.items()}
     write(folder, "sealed/arms.json", {"labels": names, "settings": settings, "seed": seed})
-    write(folder, "run.json", {"mode": mode, "rule": rule, "setup": setup, **identity()})
+    write(folder, "run.json", {"mode": mode, "rule": rule, **identity()})
     plan = ordered(sorted(os.listdir(attempt.TASKS)), labels, range(k), rng)
     write(folder, "plan.json", plan)
     os.rename(folder, folder_of(name))
     return plan
 
 
-def check(name, mode=None):
-    """The run's record; stops when it is another kind of run or its inputs changed."""
+def check(name, mode=None, reading=False):
+    """The run's record; stops when it is another kind of run or its inputs changed.
+
+    ``reading``: a finished run may lack what was not recorded yet when it was made.
+    """
     record = corpus.load(os.path.join(folder_of(name), "run.json"))
     if mode and record["mode"] != mode:
         raise SystemExit(f"{name} is a {record['mode']} run, not a {mode} run")
-    changed = [k for k, v in identity().items() if record.get(k, v) != v]
+    # An old run can still be read after the harness changed; it cannot go on.
+    now = identity()
+    if reading:
+        now = {k: v for k, v in now.items() if k in record and k not in ("harness", "shared")}
+    changed = [k for k, v in now.items() if record.get(k) != v]
     sealed = corpus.load(os.path.join(folder_of(name), "sealed", "arms.json"))
     if any(sealed["settings"][label] != ARMS.get(arm) for label, arm in sealed["labels"].items()):
         changed.append("arms")  # the isolation check covers ARMS, not what an older run saved

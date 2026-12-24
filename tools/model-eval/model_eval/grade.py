@@ -122,10 +122,9 @@ def key_version(task_id):
     return corpus.tree_hash(os.path.join(attempt.TASKS, task_id, "key"))[:16]
 
 
-def current(one, versions):
-    """The grade was made with the checks and the shared instructions as they are now."""
-    now = campaign.shared()
-    return one.get("key") == versions[one["task"]] and one.get("shared", now) == now
+def current(one, versions, shared):
+    """The grade was made with these versions of the checks and the shared instructions."""
+    return one.get("key") == versions[one["task"]] and one.get("shared") == shared
 
 
 def execute(name, parallel=4, say=print):
@@ -137,7 +136,7 @@ def execute(name, parallel=4, say=print):
     versions, old = {p["task"]: key_version(p["task"]) for p in plan}, load(name)
     # A grade made with an earlier version of the task's checks is made again.
     todo = [p for p in plan if p["id"] in facts
-            and (p["id"] not in old or not current(old[p["id"]], versions))]  # fmt: skip
+            and (p["id"] not in old or not current(old[p["id"]], versions, campaign.shared()))]  # fmt: skip
     work = os.path.join(codex.GRADING, name)
     os.makedirs(work, exist_ok=True)
     redact, failed = export.Redactor(), []
