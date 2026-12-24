@@ -3,10 +3,10 @@
 Prints ids, stages and counts only. What is wrong with a task stays in ``status/``.
 """
 
+import argparse
 import json
 import os
 import shutil
-import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
@@ -96,4 +96,8 @@ def main(folder, ids=None, parallel=5):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1], sys.argv[2:])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("folder", help="authoring folder: an export with plan/public.json and env/")
+    parser.add_argument("ids", nargs="*", help="only these tasks")
+    args = parser.parse_args()
+    main(args.folder, args.ids)

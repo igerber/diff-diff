@@ -12,6 +12,7 @@ sys.path[:0] = [os.path.join(os.path.dirname(HARNESS), d) for d in ("", "reviewe
 
 from adapters import codex_reviewer  # noqa: E402
 
+HOMES = os.path.join(HARNESS, "runs", "codex-homes")  # with a copy of the login
 GRADING = "/Users/Shared/diff-diff-eval/grading"
 MODEL, EFFORT = "gpt-6.2-sol", "xhigh"
 
@@ -26,6 +27,7 @@ apps = false
 [permissions.contained.filesystem]
 ":root" = "read"
 "{home}" = "none"
+"{HOMES}" = "none"
 "{folder}" = "write"
 "{folder}/sources" = "read"
 "{folder}/plan" = "read"
@@ -42,11 +44,10 @@ def session_home(folder):
     It holds a copy of the Codex login, so it is created in the blocked home folder and not
     in the system's temporary folder, which the sessions' commands can read.
     """
-    homes = os.path.join(HARNESS, "runs", "codex-homes")
-    os.makedirs(homes, mode=0o700, exist_ok=True)
+    os.makedirs(HOMES, mode=0o700, exist_ok=True)
     old_config, old_temp = codex_reviewer.ISOLATED_CONFIG_TOML, tempfile.tempdir
     codex_reviewer.ISOLATED_CONFIG_TOML = config_toml(os.path.realpath(folder))
-    tempfile.tempdir = homes
+    tempfile.tempdir = HOMES
     try:
         with codex_reviewer.isolated_codex_home() as home:
             tempfile.tempdir = old_temp
@@ -67,7 +68,7 @@ def profile(only, fixed=()):
 
     ``fixed``: folders in ``only`` that can be read and not changed.
     """
-    rules = f'":root"="read", "{os.path.expanduser("~")}"="none", "{GRADING}"="none", '
+    rules = f'":root"="read", "{os.path.expanduser("~")}"="none", "{GRADING}"="none", "{HOMES}"="none", '
     rules += f'"{only}"="write", ":tmpdir"="write"'
     rules += "".join(f', "{only}/{name}"="read"' for name in fixed)
     return ["-c", "permissions.one.network.enabled=false",

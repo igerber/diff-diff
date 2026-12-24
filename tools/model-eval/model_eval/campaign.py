@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import random
+import re
 import secrets
 import shutil
 import threading
@@ -29,7 +30,13 @@ RETRIES = 3
 _lock = threading.Lock()
 
 
+RESERVED = ("preflight", "codex-homes")
+
+
 def folder_of(name):
+    """The folder of a run; a name can be neither a folder the harness uses nor another run's."""
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", name) or name in RESERVED:
+        raise SystemExit(f"{name}: a run's name has small letters, digits and hyphens only")
     return os.path.join(RUNS, name)
 
 
@@ -45,6 +52,15 @@ def ordered(tasks, labels, repeats, rng, number=1):
     return plan
 
 
+def shared():
+    """The grading instructions that every task uses."""
+    digest = hashlib.sha256()
+    for name in ("RUBRIC.md", "GRADING.md"):
+        with open(os.path.join(os.path.dirname(attempt.TASKS), name), "rb") as fh:
+            digest.update(fh.read())
+    return digest.hexdigest()
+
+
 def identity():
     """What must not change between the first attempt and the verdict."""
     folders = [os.path.join(attempt.TASKS, t) for t in sorted(os.listdir(attempt.TASKS))]
@@ -54,6 +70,7 @@ def identity():
         "cli": attempt.CLI_VERSION,
         "current": ARMS["current"],
         "context": corpus.tree_hash(attempt.CONTEXT),
+        "shared": shared(),
         "tasks": hashlib.sha256(tasks.encode()).hexdigest(),
         "keys": hashlib.sha256(keys.encode()).hexdigest(),
     }
@@ -82,7 +99,7 @@ def check(name, mode=None):
     record = corpus.load(os.path.join(folder_of(name), "run.json"))
     if mode and record["mode"] != mode:
         raise SystemExit(f"{name} is a {record['mode']} run, not a {mode} run")
-    changed = [k for k, v in identity().items() if record[k] != v]
+    changed = [k for k, v in identity().items() if record.get(k, v) != v]
     sealed = corpus.load(os.path.join(folder_of(name), "sealed", "arms.json"))
     if any(sealed["settings"][label] != ARMS.get(arm) for label, arm in sealed["labels"].items()):
         changed.append("arms")  # the isolation check covers ARMS, not what an older run saved

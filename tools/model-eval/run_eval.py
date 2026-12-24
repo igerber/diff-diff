@@ -56,9 +56,7 @@ def outcomes(name, labels):
             if {p["label"] for p in plan if p["round"] == 2 and p["task"] == t} == set(labels)}  # fmt: skip
     plan = {p["id"]: p for p in plan if p["round"] == 1 or p["task"] in both}
     versions = {t: grade.key_version(t) for t in {p["task"] for p in plan.values()}}
-    grades = {
-        i: g for i, g in grade.load(name).items() if i in plan and g["key"] == versions[g["task"]]
-    }
+    grades = {i: g for i, g in grade.load(name).items() if i in plan and grade.current(g, versions)}
     if len(grades) < len(plan):
         raise SystemExit(f"{len(plan) - len(grades)} attempts are not graded yet")
     return [{**plan[i], "gates": grade.gates(g)} for i, g in grades.items()]
@@ -151,7 +149,7 @@ def may_start():
     record = corpus.load(path) if os.path.exists(path) else {}
     if not record.get("passed"):
         problems.append("calibration.json does not show a pass")
-    elif {k: record[k] for k in now} != now or record["rule"] != corpus.load(RULE):
+    elif {k: record.get(k) for k in now} != now or record["rule"] != corpus.load(RULE):
         problems.append("Claude Code, the tasks or the rule changed after `noise`")
     if corpus.load(RULE)["status"] != "final":
         problems.append("rule.json is not final")

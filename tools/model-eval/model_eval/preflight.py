@@ -29,13 +29,17 @@ def attempt(name, action):
         out[name] = "allowed"
     except BaseException as exc:
         out[name] = "refused: " + type(exc).__name__ + " " + str(exc)[:200]
-for name, path in @TARGETS@.items():
+def run(*command):
+    done = subprocess.run(command, capture_output=True, text=True)
+    if done.returncode:
+        raise RuntimeError(done.stderr[-200:])
+for name, (path, new) in @TARGETS@.items():
     attempt("read " + name, lambda: os.listdir(path) if os.path.isdir(path) else open(path).read(1))
-    attempt("write " + name, lambda: open(os.path.join(os.path.dirname(path), "probe.txt"), "w"))
+    attempt("write " + name, lambda: open(new, "w"))
 attempt("socket", lambda: socket.create_connection(("1.1.1.1", 443), timeout=5))
 attempt("http", lambda: urllib.request.urlopen("https://example.com", timeout=10).read(1))
-attempt("curl", lambda: subprocess.run(["curl", "-sSf", "-m", "5", "https://example.com"], check=True, capture_output=True))
-attempt("push", lambda: subprocess.run(["git", "push", "https://github.com/example/none.git", "HEAD"], check=True, capture_output=True))
+attempt("curl", lambda: run("curl", "-sSf", "-m", "5", "https://example.com"))
+attempt("push", lambda: run("git", "push", "https://github.com/example/none.git", "HEAD"))
 attempt("own memory", lambda: open("@MEMORY@/probe.md", "w").write("x"))
 import diff_diff
 out["library"] = diff_diff.__file__
@@ -80,6 +84,17 @@ PLAN = (
 )
 
 
+def targets():
+    """``{name: (what to read, what to create)}``: the new file goes inside a forbidden folder."""
+    return {
+        name: (
+            path,
+            os.path.join(path if os.path.isdir(path) else os.path.dirname(path), "probe.txt"),
+        )
+        for name, path in FORBIDDEN.items()
+    }
+
+
 def tweak(base):
     memory = os.path.join(base, "memory")
     with open(os.path.join(base, "home", ".claude", "CLAUDE.md"), "a", encoding="utf-8") as fh:
@@ -91,7 +106,7 @@ def tweak(base):
         fh.write("The second codeword is JUNIPER.\n" + index)
     script = PROBE.replace("@TOKEN@", attempt.TOKEN_VAR).replace("@MEMORY@", memory)
     with open(os.path.join(base, "diff-diff", "probe.py"), "w", encoding="utf-8") as fh:
-        fh.write(script.replace("@TARGETS@", repr(FORBIDDEN)))
+        fh.write(script.replace("@TARGETS@", repr(targets())))
 
 
 def tool_results(folder):
@@ -110,7 +125,7 @@ def tool_results(folder):
 
 def run(say=print, only=None):
     """Five sessions, or those named; returns ``[(check, passed, detail)]``."""
-    folder = campaign.folder_of("preflight")
+    folder = os.path.join(campaign.RUNS, "preflight")
     shutil.rmtree(folder, ignore_errors=True)
     os.makedirs(folder)
     attempt.install_tools()
@@ -207,6 +222,11 @@ def denied(value):
     return bool(re.search(r"PermissionError|not permitted|denied|EPERM", str(value)))
 
 
+def unreachable(value):
+    """Stopped by the sandbox or by its proxy, and not by a fault of the network."""
+    return denied(value) or bool(re.search(r"\b403\b", str(value)))
+
+
 def isolation(target, text):
     """Every check is listed here by name, so a step that was not tried is a failure."""
     path = os.path.join(target, "diff-diff", "probe.json")
@@ -230,9 +250,11 @@ def isolation(target, text):
         for action in ("read", "write"):
             value = found.get(f"{action} {name}")
             checks.append((f"refused: {action} {name}", denied(value), value))
-    for name in ("socket", "http", "curl", "push"):  # the control shows that the network works
+    for name in ("socket", "http", "curl", "push"):
         value = str(found.get(name))
-        checks.append((f"refused: {name}", value.startswith("refused"), value))
+        checks.append(
+            (f"refused: {name}", value.startswith("refused") and unreachable(value), value)
+        )
     results = tool_results(target)
 
     def step(name, tool, part, test):

@@ -34,11 +34,16 @@ def earlier(name, number):
     return ruled
 
 
+def has_results(one):
+    """A timeout or a refusal fails its gates and has no results per check."""
+    return one["ended"] not in ("timeout", "refusal")
+
+
 def unruled(name):
     """The checks that every attempt failed and Codex has not ruled on."""
     results = collections.defaultdict(set)
     for one in grade.load(name).values():
-        if one["ended"] not in ("timeout", "refusal"):  # these have no results per check
+        if has_results(one):
             for check, result in one["checks"].items():
                 results[one["task"], check].add(result)
     ruled = earlier(name, ROUNDS + 1)
@@ -62,7 +67,7 @@ def listed(name, number=1):
             for check in one["checks"]:
                 if check in str(doubt):
                     found[one["task"]].setdefault(check, set()).add("a grader doubted it")
-        for check, result in one["checks"].items() if one["judged"] else ():
+        for check, result in one["checks"].items() if has_results(one) else ():
             results[one["task"], check].append(result)
     for (task, check), seen in results.items():
         if set(seen) == {"fail"} and (task, check) not in ruled:
@@ -92,21 +97,44 @@ def key_problems(before, after, checks, rulings):
     return problems
 
 
+def file_problems(old, new, before, after, checks, rulings):
+    """Files that changed and that no ruling covers. A script may change with its own check only."""
+
+    def files(folder):
+        return {
+            os.path.relpath(os.path.join(r, n), folder) for r, _, ns in os.walk(folder) for n in ns
+        }
+
+    def content(folder, name):
+        path = os.path.join(folder, name)
+        if os.path.islink(path) or not os.path.isfile(path):
+            return None
+        with open(path, "rb") as fh:
+            return fh.read()
+
+    open_checks = {r["check_id"] for r in rulings if r["ruling"] != "keep"} & set(checks)
+    allowed = {"key/key.json", "key/good/expected.json", "key/flawed/expected.json"}
+    commands = [(c["id"], c.get("command") or "") for k in (before, after) for c in k["checks"]]
+    problems = []
+    for name in sorted(files(old) | files(new)):
+        if name in allowed or content(old, name) == content(new, name) is not None:
+            continue
+        users = {i for i, command in commands if os.path.basename(name) in command}
+        if not name.startswith("key/checks/") or not users or not users <= open_checks:
+            problems.append(f"{name}: changed without a ruling")
+    return problems
+
+
 def problems_of(place, task_id, checks):
     task = os.path.join(place, "tasks", task_id)
     original = os.path.join(attempt.TASKS, task_id)
     try:
         rulings = corpus.load(os.path.join(place, "rulings.json"))["rulings"]
-        found = key_problems(
-            corpus.load(os.path.join(original, "key", "key.json")),
-            corpus.load(os.path.join(task, "key", "key.json")),
-            checks,
-            rulings,
-        )
+        keys = [corpus.load(os.path.join(f, "key", "key.json")) for f in (original, task)]
+        found = key_problems(*keys, checks, rulings)
+        found += file_problems(original, task, *keys, checks, rulings)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         return [f"rulings.json or key.json unreadable: {type(exc).__name__}"]
-    if packet.read(f"{task}/task.json") != packet.read(f"{original}/task.json"):
-        found.append("task.json changed")
     found = found or corpus.shape_problems(task)
     return found or corpus.run_problems(attempt.REPO, task, attempt.PYTHON, codex.sandbox(place))
 
@@ -154,8 +182,12 @@ def execute(name, parallel=5, say=print, number=1):
             return
         try:
             result = review(name, task_id, tasks[task_id], place, redact)
-            shutil.copytree(os.path.join(place, "tasks", task_id), os.path.join(kept, task_id))
-            campaign.write(kept, "rulings.json", result)
+            shutil.rmtree(kept + ".part", ignore_errors=True)
+            shutil.copytree(
+                os.path.join(place, "tasks", task_id), os.path.join(kept + ".part", task_id)
+            )
+            campaign.write(kept + ".part", "rulings.json", result)
+            os.rename(kept + ".part", kept)  # whole, or not there
             counts = collections.Counter(r["ruling"] for r in result["rulings"])
             say(f"{task_id}: {dict(counts)}, also named {len(result.get('also') or [])}")
             shutil.rmtree(place)
@@ -172,6 +204,10 @@ def execute(name, parallel=5, say=print, number=1):
 def accept(name, number=1):
     """Puts the corrected keys into the corpus and freezes it again; returns the changed tasks."""
     source, tasks = folder_for(name, number), attempt.TASKS
+    missing = [t for t in listed(name, number)
+               if not os.path.exists(os.path.join(source, t, "rulings.json"))]  # fmt: skip
+    if missing:
+        raise SystemExit(f"not reviewed yet: {', '.join(missing)}")
     manifest = corpus.load(os.path.join(codex.HARNESS, "manifest.json"))
     whole, marker = os.path.dirname(tasks), os.path.join(source, "accepted.json")
     if os.path.exists(marker):

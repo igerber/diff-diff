@@ -119,6 +119,12 @@ def key_version(task_id):
     return corpus.tree_hash(os.path.join(attempt.TASKS, task_id, "key"))[:16]
 
 
+def current(one, versions):
+    """The grade was made with the checks and the shared instructions as they are now."""
+    now = campaign.shared()
+    return one.get("key") == versions[one["task"]] and one.get("shared", now) == now
+
+
 def execute(name, parallel=4, say=print):
     """Grades what is not graded yet; returns counts."""
     folder = campaign.folder_of(name)
@@ -128,7 +134,7 @@ def execute(name, parallel=4, say=print):
     versions, old = {p["task"]: key_version(p["task"]) for p in plan}, load(name)
     # A grade made with an earlier version of the task's checks is made again.
     todo = [p for p in plan if p["id"] in facts
-            and (p["id"] not in old or old[p["id"]].get("key") != versions[p["task"]])]  # fmt: skip
+            and (p["id"] not in old or not current(old[p["id"]], versions))]  # fmt: skip
     work = os.path.join(codex.GRADING, name)
     os.makedirs(work, exist_ok=True)
     redact, failed = export.Redactor(), []
@@ -139,7 +145,12 @@ def execute(name, parallel=4, say=print):
             campaign.write(
                 grades,
                 f"{item['id']}.json",
-                {**result, "task": item["task"], "key": versions[item["task"]]},
+                {
+                    **result,
+                    "task": item["task"],
+                    "key": versions[item["task"]],
+                    "shared": campaign.shared(),
+                },
             )
             say(
                 f"graded {item['task']}: {result['judged']} judged, {len(result['differed'])} differed"
@@ -180,7 +191,7 @@ def summary(name):
     total = collections.Counter(k for g in grades for k in gates(g))
     return {
         "graded": len(grades), "judged": judged, "differed": differed,
-        "disagreement": round(differed / judged, 3) if judged else None,
+        "disagreement": round(differed / judged, 3) if judged else 0.0,
         "pass_rates": {k: f"{passed[k]}/{total[k]}" for k in sorted(total)},
         "doubts": sum(bool(g["doubts"]) for g in grades),
     }  # fmt: skip

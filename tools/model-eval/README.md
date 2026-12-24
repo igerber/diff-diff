@@ -41,6 +41,9 @@ estimate before you start the rest.
 
 ## Tasks
 
-`python3 -m model_eval.author` has Codex write tasks from redacted sources, and
-`python3 -m model_eval.repair` has it review and repair them. Claude does not write tasks,
-keys or grades.
+Codex writes the tasks, their keys and the grades, not Claude. Make a staging folder with
+`model_eval.export.export(FOLDER)` and add `env/` and Codex's plan (`plan/public.json`,
+`plan/sealed.json`, from `prompts/author_plan.md`). Then, in this folder:
+
+- `python3 -m model_eval.author FOLDER [TASK ...]` writes the tasks from the redacted sources.
+- `python3 -m model_eval.repair FOLDER [TASK ...]` reviews and repairs them.

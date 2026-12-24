@@ -344,6 +344,10 @@ def test_accepting_checks_survives_an_interruption(tmp_path, monkeypatch):
     monkeypatch.setattr(attempt, "TASKS", str(tasks))
     monkeypatch.setattr(check_review.codex, "HARNESS", str(tmp_path))
     monkeypatch.setattr(check_review, "folder_for", lambda name, number: str(source))
+    monkeypatch.setattr(check_review, "listed", lambda name, number: {"t1": {}, "t2": {}})
+    with pytest.raises(SystemExit, match="t2"):  # its review was interrupted
+        check_review.accept("x")
+    monkeypatch.setattr(check_review, "listed", lambda name, number: {"t1": {}})
     write = campaign.write
     monkeypatch.setattr(campaign, "write", lambda *a: 1 / 0)
     with pytest.raises(ZeroDivisionError):
@@ -384,3 +388,72 @@ def test_a_run_stops_when_an_arm_changed_after_it_began(tmp_path, monkeypatch):
     monkeypatch.setitem(campaign.ARMS, "candidate", {"model": "m", "effort": "low"})
     with pytest.raises(SystemExit, match="arms"):
         campaign.check("x")
+
+
+@pytest.mark.parametrize("name", ["trial.part", "preflight", "codex-homes", "../x", "", "A"])
+def test_a_run_cannot_take_a_folder_of_the_harness(name):
+    with pytest.raises(SystemExit):
+        campaign.folder_of(name)
+
+
+def test_a_review_may_change_only_the_scripts_of_its_checks(tmp_path):
+    from model_eval import check_review
+
+    key = {"checks": [{"id": i, "command": f'sh "$KEY/checks/{i}.sh"'} for i in "ab"]}
+    for folder in ("old", "new"):
+        (tmp_path / folder / "key" / "checks").mkdir(parents=True)
+        for name in ("task.json", "key/key.json", "key/checks/a.sh", "key/checks/b.sh"):
+            (tmp_path / folder / name).write_text("1")
+
+    def problems(ruling="change"):
+        rulings = [{"check_id": "a", "ruling": ruling}]
+        old, new = str(tmp_path / "old"), str(tmp_path / "new")
+        return check_review.file_problems(old, new, key, key, ["a"], rulings)
+
+    assert problems() == []
+    (tmp_path / "new/key/key.json").write_text("2")
+    (tmp_path / "new/key/checks/a.sh").write_text("2")
+    assert problems() == []
+    assert problems("keep")
+    (tmp_path / "new/key/checks/b.sh").write_text("2")
+    assert problems() == ["key/checks/b.sh: changed without a ruling"]
+
+
+def test_a_calibration_of_command_checks_only(monkeypatch):
+    from model_eval import check_review
+
+    one = {"task": "t", "ended": "message", "judged": 0, "differed": [], "doubts": []}
+    one.update(checks={"a": "fail"}, gate={"a": "rules"})
+    monkeypatch.setattr(grade, "load", lambda name: {"1": one})
+    assert check_review.listed("x") == {"t": {"a": ["every attempt failed it"]}}
+    assert check_review.unruled("x") == [("t", "a")]
+    assert grade.summary("x")["disagreement"] == 0
+
+
+def test_a_grade_is_stale_when_the_shared_instructions_change(tmp_path, monkeypatch):
+    monkeypatch.setattr(attempt, "TASKS", str(tmp_path / "tasks"))
+    for name in ("RUBRIC.md", "GRADING.md"):
+        (tmp_path / name).write_text("1")
+    one = {"task": "t", "key": "k", "shared": campaign.shared()}
+    assert grade.current(one, {"t": "k"}) and not grade.current(one, {"t": "other"})
+    (tmp_path / "GRADING.md").write_text("2")
+    assert not grade.current(one, {"t": "k"})
+
+
+def test_only_the_sandbox_counts_as_a_refusal():
+    from model_eval import preflight
+
+    assert preflight.unreachable("refused: PermissionError [Errno 1] Operation not permitted")
+    assert preflight.unreachable(
+        "refused: RuntimeError curl: (56) CONNECT tunnel failed, response 403"
+    )
+    assert not preflight.unreachable("refused: TimeoutError timed out")
+    assert not preflight.unreachable("refused: RuntimeError Could not resolve host: example.com")
+
+
+def test_every_grading_sandbox_closes_the_login_folder(monkeypatch):
+    from model_eval import codex
+
+    monkeypatch.setattr(codex, "HOMES", "/Volumes/x/homes")
+    assert '"/Volumes/x/homes"="none"' in " ".join(codex.sandbox("/tmp"))
+    assert '"/Volumes/x/homes" = "none"' in codex.config_toml("/tmp")
