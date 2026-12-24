@@ -462,6 +462,218 @@ class TestPlotDoseResponse:
         labels_ci = label_of(plot_dose_response(data=df_ci, show=False))
         assert "CI" in labels_ci and "95% CI" not in labels_ci
 
+    @staticmethod
+    def _lone_dose_frame():
+        # Cohort dose ranges that touch at one point leave a single supported
+        # grid dose (REGISTRY ContinuousDiD Deviation #16); the rest is NaN.
+        return pd.DataFrame(
+            {
+                "dose": [1.0, 2.0, 3.0, 4.0],
+                "effect": [np.nan, 0.7, np.nan, np.nan],
+                "conf_int_lower": [np.nan, 0.5, np.nan, np.nan],
+                "conf_int_upper": [np.nan, 1.0, np.nan, np.nan],
+            }
+        )
+
+    @staticmethod
+    def _mpl_marks_and_segments(ax):
+        from matplotlib.collections import LineCollection
+
+        marks = [ln for ln in ax.lines if ln.get_marker() == "o"]
+        segs = [
+            seg for c in ax.collections if isinstance(c, LineCollection) for seg in c.get_segments()
+        ]
+        return marks, segs
+
+    @staticmethod
+    def _plotly_marks_and_segments(fig):
+        marks = [tr for tr in fig.data if tr.mode == "markers"]
+        segs = [tr for tr in fig.data if tr.mode == "lines" and tr.x is not None and None in tr.x]
+        return marks, segs
+
+    def test_lone_finite_dose_is_marked_with_its_ci_mpl(self):
+        from diff_diff import plot_dose_response
+
+        ax = plot_dose_response(data=self._lone_dose_frame(), show=False)
+        marks, segs = self._mpl_marks_and_segments(ax)
+        assert len(marks) == 1
+        np.testing.assert_allclose(marks[0].get_xdata(), [2.0])
+        np.testing.assert_allclose(marks[0].get_ydata(), [0.7])
+        assert any(np.allclose(seg, [[2.0, 0.5], [2.0, 1.0]]) for seg in segs)
+
+    def test_connected_points_get_no_markers_mpl(self):
+        from diff_diff import plot_dose_response
+
+        df = self._lone_dose_frame()
+        df.loc[2, ["effect", "conf_int_lower", "conf_int_upper"]] = [0.8, 0.6, 1.0]
+        ax = plot_dose_response(data=df, show=False)
+        assert not self._mpl_marks_and_segments(ax)[0]
+
+    def test_lone_finite_dose_is_marked_with_its_ci_plotly(self):
+        pytest.importorskip("plotly")
+        from diff_diff import plot_dose_response
+
+        fig = plot_dose_response(data=self._lone_dose_frame(), backend="plotly", show=False)
+        marks, segs = self._plotly_marks_and_segments(fig)
+        assert len(marks) == 1
+        assert list(marks[0].x) == [2.0] and list(marks[0].y) == pytest.approx([0.7])
+        assert len(segs) == 1
+        assert list(segs[0].x) == [2.0, 2.0, None]
+        assert list(segs[0].y)[:2] == pytest.approx([0.5, 1.0])
+        # Legend toggles hide the isolated pieces with their line and band.
+        assert marks[0].legendgroup == "effect" and segs[0].legendgroup == "interval"
+        groups = {tr.name: tr.legendgroup for tr in fig.data if tr.showlegend is not False}
+        assert groups.get("Effect") == "effect"
+        assert groups.get("CI") == segs[0].legendgroup
+
+    @pytest.mark.parametrize("as_object", [False, True, "decimal"])
+    @pytest.mark.parametrize("order", [[0, 1, 2], [0, 2, 1]])
+    @pytest.mark.parametrize("backend", ["matplotlib", "plotly"])
+    def test_interval_next_to_a_missing_one_gets_a_bar(self, backend, order, as_object):
+        """All effects finite, inference missing at dose 2 only: the intervals
+        at doses 1 and 3 are shown as bars, though the effect line is whole."""
+        if backend == "plotly":
+            pytest.importorskip("plotly")
+        from diff_diff import plot_dose_response
+
+        df = pd.DataFrame(
+            {
+                "dose": [1.0, 2.0, 3.0],
+                "effect": [0.7, 0.8, 0.9],
+                "conf_int_lower": [0.5, np.nan, 0.7],
+                "conf_int_upper": [0.9, np.nan, 1.1],
+            }
+        ).iloc[order]
+        if as_object == "decimal":
+            from decimal import Decimal
+
+            df["dose"] = [Decimal(str(v)) for v in df["dose"]]
+        elif as_object:
+            df["dose"] = df["dose"].astype(object)
+        out = plot_dose_response(data=df, backend=backend, show=False)
+        if backend == "plotly":
+            marks, segs = self._plotly_marks_and_segments(out)
+            assert not marks
+            assert len(segs) == 1 and list(segs[0].x) == [1.0, 1.0, None, 3.0, 3.0, None]
+            # No band polygon spans the missing dose 2 (input order [1, 3, 2]).
+            (band,) = [tr for tr in out.data if tr.fill == "toself"]
+            polys, cur = [], []
+            for x in list(band.x) + [None]:
+                if x is None:
+                    polys.append(cur)
+                    cur = []
+                else:
+                    cur.append(x)
+            assert all(not (1.0 in poly and 3.0 in poly) for poly in polys)
+        else:
+            marks, segs = self._mpl_marks_and_segments(out)
+            assert not marks
+            assert any(np.allclose(seg, [[1.0, 0.5], [1.0, 0.9]]) for seg in segs)
+            assert any(np.allclose(seg, [[3.0, 0.7], [3.0, 1.1]]) for seg in segs)
+
+    def test_plotly_band_does_not_bridge_a_missing_interval(self):
+        pytest.importorskip("plotly")
+        from diff_diff import plot_dose_response
+
+        df = pd.DataFrame(
+            {
+                "dose": [1.0, 1.5, 2.0, 3.0, 3.5],
+                "effect": [0.7, 0.8, np.nan, 0.9, 1.0],
+                "conf_int_lower": [0.5, 0.6, np.nan, 0.7, 0.8],
+                "conf_int_upper": [0.9, 1.0, np.nan, 1.1, 1.2],
+            }
+        )
+        fig = plot_dose_response(data=df, backend="plotly", show=False)
+        band = [tr for tr in fig.data if tr.fill == "toself"]
+        assert len(band) == 1
+        xs = list(band[0].x)
+        assert xs == [1.0, 1.5, 1.5, 1.0, None, 3.0, 3.5, 3.5, 3.0]
+
+    @pytest.mark.parametrize("backend", ["matplotlib", "plotly"])
+    def test_missing_interval_gets_a_marker_but_no_bar(self, backend):
+        """Two isolated points, only the first with a finite interval: no
+        zero-width bar may appear at the second."""
+        if backend == "plotly":
+            pytest.importorskip("plotly")
+        from diff_diff import plot_dose_response
+
+        df = pd.DataFrame(
+            {
+                "dose": [1.0, 2.0, 3.0],
+                "effect": [0.7, np.nan, 0.9],
+                "conf_int_lower": [0.5, np.nan, np.nan],
+                "conf_int_upper": [1.0, np.nan, np.nan],
+            }
+        )
+        out = plot_dose_response(data=df, backend=backend, show=False)
+        if backend == "plotly":
+            marks, segs = self._plotly_marks_and_segments(out)
+            assert list(marks[0].x) == [1.0, 3.0]
+            assert len(segs) == 1 and list(segs[0].x) == [1.0, 1.0, None]
+        else:
+            marks, segs = self._mpl_marks_and_segments(out)
+            np.testing.assert_allclose(marks[0].get_xdata(), [1.0, 3.0])
+            bars = [seg for seg in segs if np.allclose(seg[:, 0], seg[0, 0])]
+            assert len(bars) == 1 and np.allclose(bars[0], [[1.0, 0.5], [1.0, 1.0]])
+
+    @pytest.mark.parametrize("backend", ["matplotlib", "plotly"])
+    def test_interval_excluding_the_estimate_is_drawn(self, backend):
+        """A percentile interval need not contain its estimate."""
+        if backend == "plotly":
+            pytest.importorskip("plotly")
+        from diff_diff import plot_dose_response
+
+        df = self._lone_dose_frame()
+        df.loc[1, ["conf_int_lower", "conf_int_upper"]] = [0.8, 1.0]
+        out = plot_dose_response(data=df, backend=backend, show=False)
+        if backend == "plotly":
+            assert list(self._plotly_marks_and_segments(out)[1][0].y)[:2] == pytest.approx(
+                [0.8, 1.0]
+            )
+        else:
+            segs = self._mpl_marks_and_segments(out)[1]
+            assert any(np.allclose(seg, [[2.0, 0.8], [2.0, 1.0]]) for seg in segs)
+
+    @pytest.mark.parametrize("backend", ["matplotlib", "plotly"])
+    def test_touching_ranges_fit_shows_the_supported_dose(self, backend):
+        """Two cohorts whose dose ranges touch at 2.5: the default grid is all
+        copies of that dose, which must still show as a marker and interval."""
+        if backend == "plotly":
+            pytest.importorskip("plotly")
+        from diff_diff import ContinuousDiD, plot_dose_response
+
+        rng = np.random.default_rng(3)
+        rows = []
+        uid = 0
+        for g, doses in ((2, [1.0, 1.5, 2.0, 2.5, 2.5]), (3, [2.5, 2.5, 3.0, 3.5, 4.0])):
+            for d in doses * 4:
+                for t in (1, 2, 3):
+                    rows.append((uid, t, g, d, rng.normal() + (2 * d if t >= g else 0)))
+                uid += 1
+        for _ in range(30):
+            for t in (1, 2, 3):
+                rows.append((uid, t, 0, 0.0, rng.normal()))
+            uid += 1
+        data = pd.DataFrame(rows, columns=["unit", "period", "first_treat", "dose", "y"])
+        import warnings
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            res = ContinuousDiD(degree=1, num_knots=0).fit(
+                data, "y", "unit", "period", "first_treat", "dose"
+            )
+        att = res.dose_response_att
+        finite = np.isfinite(att.effects)
+        assert finite.any() and np.unique(np.asarray(att.dose_grid)[finite]).size == 1
+        out = plot_dose_response(res, backend=backend, show=False)
+        if backend == "plotly":
+            marks, segs = self._plotly_marks_and_segments(out)
+            assert len(marks) == 1 and len(segs) == 1
+        else:
+            marks, segs = self._mpl_marks_and_segments(out)
+            assert len(marks) == 1
+            assert any(np.allclose(seg[:, 0], 2.5) and seg[1, 1] > seg[0, 1] for seg in segs)
+
     def test_results_numpy_scalar_alpha_labels_level(self, continuous_results):
         # np.float32 is a real numeric fit alpha (not a float subclass) -
         # the level is knowable and must be labeled.

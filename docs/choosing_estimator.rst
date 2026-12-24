@@ -380,6 +380,11 @@ Use :class:`~diff_diff.ContinuousDiD` when:
    Under standard PT only the binarized ATT\ :sup:`loc` is identified.
    Data must include an untreated group (D = 0), a balanced panel, and
    time-invariant dose (each unit's dose is fixed across periods).
+   With several adoption cohorts, the spline dose curves are not reported at
+   doses outside a contributing cohort's dose range (its lowest to highest
+   modelled dose, among positive-weight units under a survey design), and
+   ACRT is not reported when a contributing cohort has a single dose; see the
+   API reference for how the default grid is chosen.
 
 .. code-block:: python
 

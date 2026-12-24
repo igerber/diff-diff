@@ -174,12 +174,11 @@ class TestEdgeCasesMethodology:
             results.att,
             atol=1e-10,
         )
-        # ACRT(d) should be zero everywhere (no dose variation → zero derivative)
-        np.testing.assert_allclose(
-            results.dose_response_acrt.effects,
-            0.0,
-            atol=1e-10,
-        )
+        # The slope is not identified with one dose: ACRT(d) and overall ACRT
+        # are withheld (REGISTRY ContinuousDiD Deviation #16), not reported as 0.
+        assert np.all(np.isnan(results.dose_response_acrt.effects))
+        assert np.all(np.isnan(results.dose_response_acrt.se))
+        assert np.isnan(results.overall_acrt) and np.isnan(results.overall_acrt_se)
 
         # Verify bootstrap path produces finite ATT SE for rank-deficient
         # cells — regression test for P1 bootstrap fix.  Use data with

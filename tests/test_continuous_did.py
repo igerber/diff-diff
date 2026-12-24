@@ -2,6 +2,7 @@
 Unit and integration tests for ContinuousDiD estimator.
 """
 
+import contextlib
 import warnings
 from decimal import Decimal
 from fractions import Fraction
@@ -2361,7 +2362,9 @@ class TestLowestDoseAPI:
             )
 
     def test_continuous_one_dose_above_warns(self):
-        """Exactly one modelled dose above d_L: warn + valid ATT level, ACRT=0 (M3)."""
+        """Exactly one modelled dose above d_L: warn + valid ATT level; the slope
+        is not identified, so ACRT(d) and overall ACRT are withheld (M3;
+        REGISTRY ContinuousDiD Deviation #16)."""
         rng = np.random.default_rng(4)
         rows, uid = [], 0
         for d in [1.0] * 40 + [2.0] * 40:  # mass point at 1, one dose above
@@ -2372,7 +2375,7 @@ class TestLowestDoseAPI:
             uid += 1
         df = pd.DataFrame(rows, columns=["unit", "period", "outcome", "first_treat", "dose"])
         est = ContinuousDiD(control_group="lowest_dose", treatment_type="continuous", degree=2)
-        with pytest.warns(UserWarning):
+        with pytest.warns(UserWarning, match="single dose"):
             res = est.fit(
                 df,
                 outcome="outcome",
@@ -2382,7 +2385,8 @@ class TestLowestDoseAPI:
                 dose="dose",
             )
         assert np.all(np.isfinite(res.dose_response_att.se))
-        assert np.allclose(res.dose_response_acrt.effects, 0.0)
+        assert np.all(np.isnan(res.dose_response_acrt.effects))
+        assert np.isnan(res.overall_acrt) and np.isnan(res.overall_acrt_se)
 
     def test_threshold_boundary_no_phantom_level(self):
         """A unit at d_L + 5e-10 clusters into the control group (no phantom level)."""
@@ -3699,3 +3703,838 @@ class TestTreatedVarianceSimulation:
         assert s["n_nan"] == 0
         assert 0.85 <= s["ratio"] <= 1.15
         assert 0.90 <= s["coverage"] <= 0.98
+
+
+# ---------------------------------------------------------------------------
+# Dose support across cohorts (#982, REGISTRY ContinuousDiD Deviation #16)
+# ---------------------------------------------------------------------------
+
+
+def _ds_panel(ranges, n_per=40, n_never=40, seed=0, periods=(1, 2, 3), extra_cohorts=None):
+    """Staggered panel; cohort g draws doses U(ranges[g])."""
+    rng = np.random.default_rng(seed)
+    rows = []
+    uid = 0
+    cohorts = dict(ranges)
+    if extra_cohorts:
+        cohorts.update(extra_cohorts)
+    for g, (lo, hi) in cohorts.items():
+        for _ in range(n_per):
+            d = rng.uniform(lo, hi)
+            a = rng.normal()
+            for t in periods:
+                eff = (1.0 + d**1.5) if t >= g else 0.0
+                rows.append((uid, t, g, d, a + 0.5 * t + eff + rng.normal(0, 0.3)))
+            uid += 1
+    for _ in range(n_never):
+        a = rng.normal()
+        for t in periods:
+            rows.append((uid, t, 0, 0.0, a + 0.5 * t + rng.normal(0, 0.3)))
+        uid += 1
+    df = pd.DataFrame(rows, columns=["unit", "period", "first_treat", "dose", "outcome"])
+    df["w"] = 1.0
+    return df
+
+
+def _ds_fit(data, rule_off=False, monkeypatch=None, survey_design=None, **kw):
+    params = dict(degree=1, num_knots=0)
+    params.update(kw)
+    est = ContinuousDiD(**params)
+    with contextlib.ExitStack() as stack:
+        if rule_off:
+            # Scoped to this fit: the caller's own patches stay in place.
+            m = stack.enter_context(monkeypatch.context())
+            m.setattr(
+                ContinuousDiD,
+                "_dose_support",
+                lambda self, precomp, cw, dvals, ld: (
+                    np.zeros(len(dvals), dtype=bool),
+                    {"cohorts": {}, "common": None},
+                ),
+            )
+            m.setattr(ContinuousDiD, "_clip_default_grid", lambda self, precomp, grid, *a: grid)
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            res = est.fit(
+                data,
+                "outcome",
+                "unit",
+                "period",
+                "first_treat",
+                "dose",
+                survey_design=survey_design,
+            )
+    msgs = [str(x.message) for x in w if "not identified at doses outside" in str(x.message)]
+    return res, msgs
+
+
+def _curve_nan(curve, j):
+    assert np.isnan(curve.effects[j]) and np.isnan(curve.se[j])
+    assert np.isnan(curve.conf_int_lower[j]) and np.isnan(curve.conf_int_upper[j])
+    row = curve.to_dataframe().iloc[j]
+    assert_nan_inference(
+        {
+            "se": row["se"],
+            "t_stat": row["t_stat"],
+            "p_value": row["p_value"],
+            "conf_int": (row["conf_int_lower"], row["conf_int_upper"]),
+        }
+    )
+
+
+def _curve_equal(a, b, j_a, j_b):
+    for f in ("effects", "se", "conf_int_lower", "conf_int_upper"):
+        np.testing.assert_allclose(getattr(a, f)[j_a], getattr(b, f)[j_b], rtol=1e-12, atol=1e-12)
+
+
+class TestDoseSupport:
+    """ATT(d)/ACRT(d) are withheld at doses outside a contributing cohort's
+    own dose range; the default grid stops at the cohorts' common range."""
+
+    DISJOINT = {2: (1.0, 2.4), 3: (2.6, 4.0)}
+    OVERLAP = {2: (1.0, 3.0), 3: (2.0, 4.0)}
+
+    @staticmethod
+    def _single_dose_panel(seed=0, n_per=40):
+        """Cohort 2: every unit at dose 1.5. Cohort 3: doses U(1, 2)."""
+        rng = np.random.default_rng(seed)
+        rows = []
+        uid = 0
+        for g, doses in ((2, np.full(n_per, 1.5)), (3, rng.uniform(1.0, 2.0, n_per))):
+            for d in doses:
+                a = rng.normal()
+                for t in (1, 2, 3):
+                    rows.append((uid, t, g, d, a + 0.5 * t + (t >= g) * 2.0 * d + rng.normal()))
+                uid += 1
+        for _ in range(n_per):
+            a = rng.normal()
+            for t in (1, 2, 3):
+                rows.append((uid, t, 0, 0.0, a + 0.5 * t + rng.normal()))
+            uid += 1
+        df = pd.DataFrame(rows, columns=["unit", "period", "first_treat", "dose", "outcome"])
+        df["w"] = 1.0
+        return df
+
+    @staticmethod
+    def _single_msgs(dvals, data, **kw):
+        params = dict(degree=1, num_knots=0)
+        params.update(kw)
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            survey_design = params.pop("survey_design", None)
+            res = ContinuousDiD(dvals=dvals, **params).fit(
+                data,
+                "outcome",
+                "unit",
+                "period",
+                "first_treat",
+                "dose",
+                survey_design=survey_design,
+            )
+        return res, [str(x.message) for x in w if "single dose" in str(x.message)]
+
+    @pytest.mark.parametrize("n_boot", [0, 49])
+    def test_single_dose_cohort_slope_withheld(self, n_boot):
+        """A contributing cohort with one dose has no identified slope: the
+        aggregate ACRT(d) and overall ACRT are NaN with NaN inference; ATT(d)
+        at the shared dose is kept (CGBS Assumption 2-MP; Deviation #16)."""
+        data = self._single_dose_panel()
+        res, msgs = self._single_msgs(np.array([1.5]), data, n_bootstrap=n_boot, seed=5)
+        assert len(msgs) == 1 and "cohort 2 (dose 1.5)" in msgs[0]
+        _curve_nan(res.dose_response_acrt, 0)
+        assert_nan_inference(
+            {
+                "se": res.overall_acrt_se,
+                "t_stat": res.overall_acrt_t_stat,
+                "p_value": res.overall_acrt_p_value,
+                "conf_int": res.overall_acrt_conf_int,
+            }
+        )
+        assert np.isnan(res.overall_acrt)
+        assert np.isfinite(res.dose_response_att.effects[0])
+        assert np.isfinite(res.dose_response_att.se[0])
+        assert np.isfinite(res.att) and np.isfinite(res.se)
+
+    def test_single_dose_message_prints_the_exact_dose(self):
+        """A dose of 1.5001 prints as 1.5001, not 1.5 (which would be withheld)."""
+        data = self._single_dose_panel()
+        data.loc[data["dose"] == 1.5, "dose"] = 1.5001
+        _, msgs = self._single_msgs(np.array([1.5001]), data)
+        assert len(msgs) == 1 and "cohort 2 (dose 1.5001)" in msgs[0]
+
+    def test_single_dose_by_survey_weights(self):
+        """Positive survey weights that leave cohort 2 one distinct dose
+        trigger the same rule; with all weights positive it does not."""
+        from diff_diff import SurveyDesign
+
+        data = _ds_panel({2: (1.0, 2.0), 3: (1.0, 2.0)})
+        c2 = data.loc[data["first_treat"] == 2, "unit"].unique()
+        # Five cohort-2 units share dose 1.5 (enough to estimate the cells).
+        data.loc[data["unit"].isin(c2[:5]), "dose"] = 1.5
+        sd = SurveyDesign(weights="w")
+        res0, msgs0 = self._single_msgs(np.array([1.5]), data, survey_design=sd)
+        assert msgs0 == [] and np.isfinite(res0.overall_acrt)
+        data.loc[data["unit"].isin(c2[5:]), "w"] = 0.0
+        res, msgs = self._single_msgs(np.array([1.5]), data, survey_design=sd)
+        assert len(msgs) == 1 and "cohort 2" in msgs[0]
+        assert np.isnan(res.overall_acrt) and np.isnan(res.overall_acrt_se)
+        _curve_nan(res.dose_response_acrt, 0)
+
+    @pytest.mark.parametrize("n_boot", [0, 49])
+    def test_offset_doses_same_decision(self, n_boot):
+        """A large common offset with a tiny spread (doses 100.25 + 1e-7 d)
+        keeps disjoint ranges disjoint and distinct doses distinct: the
+        endpoint slack is a few ulps, not relative to the dose level."""
+
+        def recode(d):
+            return 100.25 + 1e-7 * d
+
+        data = _ds_panel({2: (1.0, 2.4), 3: (2.6, 4.0)})
+        pos = data["dose"] > 0
+        data.loc[pos, "dose"] = recode(data.loc[pos, "dose"])
+        dvals = recode(np.array([1.5, 3.3]))
+        res, msgs = _ds_fit(data, dvals=dvals, n_bootstrap=n_boot, seed=3)
+        assert len(msgs) == 1
+        for j in range(2):
+            _curve_nan(res.dose_response_att, j)
+            _curve_nan(res.dose_response_acrt, j)
+        res_d, msgs_d = _ds_fit(data, n_bootstrap=n_boot, seed=3)
+        assert len(msgs_d) == 1
+        assert np.all(np.isnan(res_d.dose_response_att.effects))
+        # A narrow cohort with many distinct doses keeps its slope.
+        one = _ds_panel({2: (1.0, 2.0)}, n_per=60)
+        pos1 = one["dose"] > 0
+        one.loc[pos1, "dose"] = recode(one.loc[pos1, "dose"])
+        res1, _ = self._single_msgs(recode(np.array([1.5])), one, n_bootstrap=n_boot, seed=3)
+        assert np.isfinite(res1.overall_acrt) and np.isfinite(res1.overall_acrt_se)
+        assert np.isfinite(res1.dose_response_acrt.effects[0])
+
+    @pytest.mark.parametrize("n_boot", [0, 49])
+    def test_endpoint_slack_is_local(self, n_boot):
+        """The slack at each endpoint comes from that endpoint alone: a cohort
+        range [4, 1e16] (ulp of 1e16 is 2) does not reach down to dose 2, so
+        against a cohort on [1, 3] every grid point is withheld."""
+        rng = np.random.default_rng(0)
+        rows, uid = [], 0
+        cohorts = ((2, np.r_[4.0, rng.uniform(4, 10, 58), 1e16]), (3, rng.uniform(1, 3, 60)))
+        for g, doses in cohorts:
+            for d in doses:
+                a = rng.normal()
+                for t in (1, 2, 3):
+                    rows.append((uid, t, g, d, a + 0.5 * t + (t >= g) * 2.0 + rng.normal()))
+                uid += 1
+        for _ in range(60):
+            a = rng.normal()
+            for t in (1, 2, 3):
+                rows.append((uid, t, 0, 0.0, a + 0.5 * t + rng.normal()))
+            uid += 1
+        data = pd.DataFrame(rows, columns=["unit", "period", "first_treat", "dose", "outcome"])
+        res, msgs = _ds_fit(data, dvals=np.array([2.0]), n_bootstrap=n_boot, seed=1)
+        assert len(msgs) == 1
+        _curve_nan(res.dose_response_att, 0)
+        _curve_nan(res.dose_response_acrt, 0)
+        res_d, msgs_d = _ds_fit(data, n_bootstrap=n_boot, seed=1)
+        assert len(msgs_d) == 1
+        assert np.all(np.isnan(res_d.dose_response_att.effects))
+        assert np.all(np.isnan(res_d.dose_response_att.se))
+        assert np.all(np.isnan(res_d.dose_response_acrt.se))
+
+    @pytest.mark.parametrize("n_boot", [0, 49])
+    def test_ulp_gap_between_ranges_is_not_bridged(self, n_boot):
+        """Ranges that end at 1.0 and start six ulps above it do not overlap:
+        the default grid stays the pooled grid (no empty grid), a dose in the
+        gap is withheld, and the overall ATT is still reported."""
+        u = np.spacing(1.0)
+        rng = np.random.default_rng(2)
+        rows, uid = [], 0
+        cohorts = (
+            (2, np.r_[rng.uniform(0.5, 1.0, 98), 1.0]),
+            (3, np.r_[1.0 + 6 * u, rng.uniform(1.0 + 6 * u, 1.5, 99)]),
+        )
+        for g, doses in cohorts:
+            for d in doses:
+                a = rng.normal()
+                for t in (1, 2, 3):
+                    rows.append((uid, t, g, d, a + 0.5 * t + (t >= g) * 2.0 * d + rng.normal()))
+                uid += 1
+        for _ in range(60):
+            a = rng.normal()
+            for t in (1, 2, 3):
+                rows.append((uid, t, 0, 0.0, a + 0.5 * t + rng.normal()))
+            uid += 1
+        data = pd.DataFrame(rows, columns=["unit", "period", "first_treat", "dose", "outcome"])
+        res_d, msgs_d = _ds_fit(data, n_bootstrap=n_boot, seed=1)
+        assert len(msgs_d) == 1 and "do not overlap" in msgs_d[0]
+        assert len(res_d.dose_response_att.dose_grid) == 90
+        for curve in (res_d.dose_response_att, res_d.dose_response_acrt):
+            assert np.all(np.isnan(curve.effects)) and np.all(np.isnan(curve.se))
+        assert np.isfinite(res_d.att) and np.isfinite(res_d.se)
+        res, msgs = _ds_fit(data, dvals=np.array([1.0 + 3 * u]), n_bootstrap=n_boot, seed=1)
+        assert len(msgs) == 1
+        _curve_nan(res.dose_response_att, 0)
+        _curve_nan(res.dose_response_acrt, 0)
+
+    def test_cohort_without_base_period_does_not_bound_default_grid(self):
+        """Periods 2-4: cohort 2 has no base period, so it never contributes and
+        must not bound the default grid; cohort 3 alone sets it."""
+        rng = np.random.default_rng(0)
+        rows, uid = [], 0
+        for g, doses in ((2, rng.uniform(3, 4, 100)), (3, rng.uniform(1, 2, 6))):
+            for d in doses:
+                a = rng.normal()
+                for t in (2, 3, 4):
+                    rows.append((uid, t, g, d, a + 0.5 * t + (t >= g) * 2 * d + rng.normal()))
+                uid += 1
+        for _ in range(40):
+            a = rng.normal()
+            for t in (2, 3, 4):
+                rows.append((uid, t, 0, 0.0, a + 0.5 * t + rng.normal()))
+            uid += 1
+        data = pd.DataFrame(rows, columns=["unit", "period", "first_treat", "dose", "outcome"])
+        res, msgs = _ds_fit(data)
+        c3 = data.loc[data["first_treat"] == 3, "dose"]
+        grid = res.dose_response_att.dose_grid
+        assert msgs == []
+        assert grid.min() >= c3.min() and grid.max() <= c3.max()
+        assert np.all(np.isfinite(res.dose_response_att.effects))
+
+    def test_printed_common_range_can_be_passed_back(self):
+        """The warning prints endpoints at full precision when 4 digits would
+        change them, so the printed common range is supported as dvals."""
+        import re
+
+        data = _ds_panel({2: (1.0, 2.0), 3: (1.5, 2.5)})
+        pos = data["dose"] > 0
+        data.loc[pos, "dose"] = 101.25 + 1e-7 * data.loc[pos, "dose"]
+        _, msgs = _ds_fit(data, dvals=np.array([101.25 + 1e-7 * 3.0]))
+        assert len(msgs) == 1
+        lo, hi = (float(v) for v in re.search(r"range \(\[([^,]+), ([^\]]+)\]\)", msgs[0]).groups())
+        res, msgs2 = _ds_fit(data, dvals=np.array([lo, hi]))
+        assert msgs2 == []
+        assert np.all(np.isfinite(res.dose_response_att.effects))
+
+    @pytest.mark.parametrize("n_boot", [0, 49])
+    def test_rescaled_doses_same_decision(self, n_boot, monkeypatch):
+        """The range check does not depend on the dose units: doses near 1e-10
+        get the same withholding as the original scale (the endpoint slack is
+        relative, not an absolute 1e-9 that would cover the whole range)."""
+        scale = 1e-10
+        data = _ds_panel({2: (1.0, 2.4), 3: (2.6, 4.0)})
+        data["dose"] = data["dose"] * scale
+        dvals = np.array([1.5, 3.5]) * scale
+        res, msgs = _ds_fit(data, dvals=dvals, n_bootstrap=n_boot, seed=3)
+        assert len(msgs) == 1
+        for j in range(2):
+            _curve_nan(res.dose_response_att, j)
+            _curve_nan(res.dose_response_acrt, j)
+        off, _ = _ds_fit(
+            data, rule_off=True, monkeypatch=monkeypatch, dvals=dvals, n_bootstrap=n_boot, seed=3
+        )
+        assert np.all(np.isfinite(off.dose_response_att.effects))
+        # Default grid: disjoint ranges keep the pooled grid, all withheld.
+        res_d, msgs_d = _ds_fit(data, n_bootstrap=n_boot, seed=3)
+        assert len(msgs_d) == 1
+        assert np.all(np.isnan(res_d.dose_response_att.effects))
+        assert np.all(np.isnan(res_d.dose_response_att.se))
+
+    def test_disjoint_explicit_dvals_withheld(self, monkeypatch):
+        data = _ds_panel(self.DISJOINT)
+        res, msgs = _ds_fit(data, dvals=np.array([1.5, 3.5]))
+        assert len(msgs) == 1
+        assert "cohort 2" in msgs[0] and "cohort 3" in msgs[0]
+        assert "do not overlap" in msgs[0]
+        for curve in (res.dose_response_att, res.dose_response_acrt):
+            _curve_nan(curve, 0)
+            _curve_nan(curve, 1)
+        off, off_msgs = _ds_fit(
+            data, rule_off=True, monkeypatch=monkeypatch, dvals=np.array([1.5, 3.5])
+        )
+        assert off_msgs == []
+        assert np.all(np.isfinite(off.dose_response_att.effects))
+        for f in ("att", "se", "overall_acrt", "overall_acrt_se"):
+            assert getattr(res, f) == getattr(off, f)
+        pd.testing.assert_frame_equal(_es(res), _es(off))
+
+    def test_overlap_explicit_dvals(self, monkeypatch):
+        data = _ds_panel(self.OVERLAP)
+        dvals = np.array([1.5, 2.5, 3.5])
+        res, msgs = _ds_fit(data, dvals=dvals)
+        assert len(msgs) == 1 and "Choose dvals inside every cohort's dose range" in msgs[0]
+        off, _ = _ds_fit(data, rule_off=True, monkeypatch=monkeypatch, dvals=dvals)
+        for curve, ocurve in (
+            (res.dose_response_att, off.dose_response_att),
+            (res.dose_response_acrt, off.dose_response_acrt),
+        ):
+            _curve_nan(curve, 0)
+            _curve_nan(curve, 2)
+            assert np.isfinite(curve.se[1]) and curve.se[1] > 0
+            _curve_equal(curve, ocurve, 1, 1)
+
+    def test_default_grid_clipped_to_common_range(self, monkeypatch):
+        data = _ds_panel(self.OVERLAP)
+        res, msgs = _ds_fit(data)
+        assert msgs == []
+        assert np.all(np.isfinite(res.dose_response_att.effects))
+        assert np.all(np.isfinite(res.dose_response_att.se))
+        t = data[data.first_treat > 0].drop_duplicates("unit")
+        lo = max(t[t.first_treat == g].dose.min() for g in (2, 3))
+        hi = min(t[t.first_treat == g].dose.max() for g in (2, 3))
+        grid = res.dose_grid
+        assert grid.min() >= lo - 1e-9 and grid.max() <= hi + 1e-9
+        off, _ = _ds_fit(data, rule_off=True, monkeypatch=monkeypatch)
+        pooled = off.dose_grid
+        assert len(grid) < len(pooled)
+        idx = np.searchsorted(pooled, grid)
+        np.testing.assert_array_equal(pooled[idx], grid)
+        for j, k in enumerate(idx):
+            _curve_equal(res.dose_response_att, off.dose_response_att, j, k)
+
+    def test_default_grid_disjoint_all_withheld(self):
+        data = _ds_panel(self.DISJOINT)
+        res, msgs = _ds_fit(data)
+        assert len(msgs) == 1 and "do not overlap" in msgs[0]
+        assert len(res.dose_grid) == 90
+        assert np.all(np.isnan(res.dose_response_att.effects))
+        assert np.all(np.isnan(res.dose_response_att.se))
+        assert np.isfinite(res.att) and np.isfinite(res.se)
+
+    def test_narrow_overlap_falls_back_to_in_overlap_grid(self, monkeypatch):
+        data = _ds_panel({2: (1.0, 2.4), 3: (2.6, 4.0)}, n_per=150)
+        # Common range [2.5, 2.5001], between two pooled quantiles (the cohort
+        # sizes are chosen so that no quantile falls inside; asserted below).
+        u2 = data[data.first_treat == 2].unit.unique()
+        u3 = data[data.first_treat == 3].unit.unique()
+        data.loc[data.unit == u2[0], "dose"] = 2.5001
+        data.loc[data.unit == u3[0], "dose"] = 2.5
+        data = data[~data.unit.isin(u2[1:3])]
+        off, _ = _ds_fit(data, rule_off=True, monkeypatch=monkeypatch)
+        pooled = off.dose_grid
+        assert not np.any((pooled >= 2.5 - 1e-9) & (pooled <= 2.5001 + 1e-9))
+        res, msgs = _ds_fit(data)
+        assert msgs == []
+        grid = res.dose_grid
+        assert grid.size == 90
+        assert grid.min() >= 2.5 - 1e-9 and grid.max() <= 2.5001 + 1e-9
+        assert np.all(np.isfinite(res.dose_response_att.effects))
+        assert np.all(np.isfinite(res.dose_response_att.se))
+
+    @pytest.mark.parametrize("ranges", [{2: (1.0, 4.0), 3: (1.0, 4.0)}, {2: (1.0, 4.0)}])
+    def test_shared_range_and_single_cohort_unchanged(self, ranges, monkeypatch):
+        data = _ds_panel(ranges)
+        # Identical draws share exact endpoints only by construction: pin them.
+        for g in ranges:
+            u = data[data.first_treat == g].unit.unique()
+            data.loc[data.unit == u[0], "dose"] = 1.0
+            data.loc[data.unit == u[1], "dose"] = 4.0
+        res, msgs = _ds_fit(data)
+        off, _ = _ds_fit(data, rule_off=True, monkeypatch=monkeypatch)
+        assert msgs == []
+        np.testing.assert_array_equal(res.dose_grid, off.dose_grid)
+        for f in ("effects", "se", "conf_int_lower", "conf_int_upper"):
+            np.testing.assert_array_equal(
+                getattr(res.dose_response_att, f), getattr(off.dose_response_att, f)
+            )
+            np.testing.assert_array_equal(
+                getattr(res.dose_response_acrt, f), getattr(off.dose_response_acrt, f)
+            )
+
+    def test_bootstrap_route(self, ci_params, monkeypatch):
+        data = _ds_panel(self.OVERLAP)
+        dvals = np.array([1.5, 2.5, 3.5])
+        nb = ci_params.bootstrap(99)
+        res, msgs = _ds_fit(data, dvals=dvals, n_bootstrap=nb, seed=7)
+        off, _ = _ds_fit(
+            data, rule_off=True, monkeypatch=monkeypatch, dvals=dvals, n_bootstrap=nb, seed=7
+        )
+        assert len(msgs) == 1
+        for curve, ocurve in (
+            (res.dose_response_att, off.dose_response_att),
+            (res.dose_response_acrt, off.dose_response_acrt),
+        ):
+            for j in (0, 2):
+                _curve_nan(curve, j)
+                assert np.isnan(curve.p_value[j])
+            _curve_equal(curve, ocurve, 1, 1)
+            assert curve.p_value[1] == ocurve.p_value[1]
+        assert res.se == off.se
+
+    def test_replicate_route_masked_columns_leave_df(self, monkeypatch):
+        import diff_diff.survey as survey_mod
+        from diff_diff import SurveyDesign
+
+        data = _ds_panel(self.OVERLAP)
+        units = np.sort(data["unit"].unique())
+        rep_cols = []
+        n_rep = 8
+        for r in range(n_rep):
+            col = f"rep_{r}"
+            data[col] = np.where(data["unit"].isin(units[r::n_rep]), 0.0, n_rep / (n_rep - 1))
+            rep_cols.append(col)
+        sd = SurveyDesign(weights="w", replicate_weights=rep_cols, replicate_method="JK1")
+        dvals = np.array([1.5, 2.5, 3.5])
+
+        # Record the influence columns of the out-of-range doses (1.5, 3.5) on a
+        # rule-off fit: the analytical route visits att, acrt, then att_d[j],
+        # acrt_d[j] for each dose j.
+        real = survey_mod.compute_replicate_if_variance
+        seen = []
+
+        def record(psi, resolved):
+            seen.append(np.array(psi, copy=True))
+            return real(psi, resolved)
+
+        monkeypatch.setattr(survey_mod, "compute_replicate_if_variance", record)
+        _ds_fit(data, rule_off=True, monkeypatch=monkeypatch, survey_design=sd, dvals=dvals)
+        monkeypatch.setattr(survey_mod, "compute_replicate_if_variance", record)
+        # Only the ATT(d) columns: with degree=1 and no interior knots ACRT(d)
+        # is constant, so its columns match those of the supported dose.
+        masked_cols = [seen[2], seen[6]]
+
+        # Those columns lose four replicates: entered into the shared df, they
+        # would lower it.
+        def lossy(psi, resolved):
+            v, nv = real(psi, resolved)
+            if any(p.shape == np.shape(psi) and np.array_equal(p, psi) for p in masked_cols):
+                return v, nv - 4
+            return v, nv
+
+        monkeypatch.setattr(survey_mod, "compute_replicate_if_variance", lossy)
+        res, msgs = _ds_fit(data, survey_design=sd, dvals=dvals)
+        ref, ref_msgs = _ds_fit(data, survey_design=sd, dvals=np.array([2.5]))
+        monkeypatch.setattr(survey_mod, "compute_replicate_if_variance", lossy)
+        off, _ = _ds_fit(
+            data, rule_off=True, monkeypatch=monkeypatch, survey_design=sd, dvals=dvals
+        )
+        assert len(msgs) == 1 and ref_msgs == []
+        assert off.dose_response_att.df_survey < ref.dose_response_att.df_survey
+        _curve_nan(res.dose_response_att, 0)
+        _curve_nan(res.dose_response_att, 2)
+        _curve_equal(res.dose_response_att, ref.dose_response_att, 1, 0)
+        _curve_equal(res.dose_response_acrt, ref.dose_response_acrt, 1, 0)
+        assert res.dose_response_att.df_survey == ref.dose_response_att.df_survey
+        for f in ("se", "p_value", "conf_int", "overall_acrt_se", "overall_acrt_p_value"):
+            assert getattr(res, f) == getattr(ref, f)
+
+    def test_endpoints_are_in_range(self):
+        data = _ds_panel(self.OVERLAP)
+        t = data[data.first_treat > 0].drop_duplicates("unit")
+        lo = t[t.first_treat == 3].dose.min()
+        hi = t[t.first_treat == 2].dose.max()
+        res, msgs = _ds_fit(data, dvals=np.array([lo, hi]))
+        assert msgs == []
+        assert np.all(np.isfinite(res.dose_response_att.se))
+
+    def test_single_cohort_explicit_dose_beyond_range(self):
+        data = _ds_panel({2: (1.0, 3.0)})
+        res, msgs = _ds_fit(data, dvals=np.array([2.0, 3.5]))
+        assert len(msgs) == 1 and "cohort 2" in msgs[0]
+        assert np.isfinite(res.dose_response_att.effects[0])
+        _curve_nan(res.dose_response_att, 1)
+
+    def test_survey_zero_weight_units_do_not_extend_range(self, monkeypatch):
+        from diff_diff import SurveyDesign
+
+        data = _ds_panel({2: (1.0, 3.0)})
+        u = data[data.first_treat == 2].unit.unique()
+        # Five treated units with doses above the positive-weight range, weight 0.
+        for k, uu in enumerate(u[:5]):
+            data.loc[data.unit == uu, "dose"] = 3.5 + 0.1 * k
+            data.loc[data.unit == uu, "w"] = 0.0
+        sd = SurveyDesign(weights="w")
+        pos_max = data[(data.first_treat == 2) & (data.w > 0)].dose.max()
+        res, msgs = _ds_fit(data, survey_design=sd, dvals=np.array([2.0, 3.6]))
+        assert len(msgs) == 1
+        _curve_nan(res.dose_response_att, 1)
+        # Default grid stops at the positive-weight range.
+        res_d, msgs_d = _ds_fit(data, survey_design=sd)
+        assert msgs_d == []
+        assert res_d.dose_grid.max() <= pos_max + 1e-9
+        off, _ = _ds_fit(data, rule_off=True, monkeypatch=monkeypatch, survey_design=sd)
+        assert off.dose_grid.max() > pos_max
+        # With the same units at positive weight the grid is today's.
+        data["w"] = 1.0
+        res_p, _ = _ds_fit(data, survey_design=sd)
+        off_p, _ = _ds_fit(data, rule_off=True, monkeypatch=monkeypatch, survey_design=sd)
+        np.testing.assert_array_equal(res_p.dose_grid, off_p.dose_grid)
+
+    def test_nan_dose_does_not_disable_mask(self):
+        from diff_diff.continuous_did import _cohort_dose_ranges
+
+        precomp = {
+            "dose_vector": np.array([1.0, np.nan, 2.0, 3.0, 4.0, 0.0]),
+            "unit_cohorts": np.array([2, 2, 2, 3, 3, 0]),
+        }
+        ranges = _cohort_dose_ranges(precomp, [2, 3], None)
+        assert ranges == {2: (1.0, 2.0), 3: (3.0, 4.0)}
+
+    def test_lowest_dose_reference_excluded_from_range(self):
+        rng = np.random.default_rng(3)
+        rows = []
+        for i in range(120):
+            d = 0.5 if i < 40 else rng.uniform(1.0, 3.0)
+            a = rng.normal()
+            for t in (1, 2):
+                eff = d**1.5 if t == 2 else 0.0
+                rows.append((i, t, 2, d, a + 0.5 * t + eff + rng.normal(0, 0.3)))
+        df = pd.DataFrame(rows, columns=["unit", "period", "first_treat", "dose", "outcome"])
+        res, msgs = _ds_fit(df, control_group="lowest_dose", dvals=np.array([0.8, 2.0]))
+        assert len(msgs) == 1
+        _curve_nan(res.dose_response_att, 0)
+        assert np.isfinite(res.dose_response_att.effects[1])
+
+    @pytest.mark.parametrize("n_bootstrap", [0, 49])
+    def test_lowest_dose_boundary_uses_the_fit_predicate(self, n_bootstrap):
+        # Modelled units at d_L + 1e-9: the fit admits them (d - d_L > tol),
+        # so the range must too, or the cohort drops out of the support check.
+        rng = np.random.default_rng(1)
+        rows = []
+        for i in range(60):
+            d = 1.0 if i < 30 else 1.0 + 1e-9
+            a = rng.normal()
+            for t in (1, 2):
+                eff = 3.0 if (t == 2 and i >= 30) else 0.0
+                rows.append((i, t, 2, d, a + 0.5 * t + eff + rng.normal(0, 0.3)))
+        df = pd.DataFrame(rows, columns=["unit", "period", "first_treat", "dose", "outcome"])
+        res, msgs = _ds_fit(
+            df,
+            control_group="lowest_dose",
+            dvals=np.array([100.0]),
+            n_bootstrap=n_bootstrap,
+            seed=1,
+        )
+        assert len(msgs) == 1
+        _curve_nan(res.dose_response_att, 0)
+        _curve_nan(res.dose_response_acrt, 0)
+        # The modelled dose itself stays supported: on the default grid and
+        # passed explicitly (the dvals check uses the same comparison).
+        for kw in ({}, {"dvals": np.array([1.0 + 1e-9])}):
+            fit, fit_msgs = _ds_fit(
+                df, control_group="lowest_dose", n_bootstrap=n_bootstrap, seed=1, **kw
+            )
+            assert fit_msgs == []
+            assert np.all(np.isfinite(fit.dose_response_att.effects))
+            assert np.all(np.isfinite(fit.dose_response_att.se))
+
+    def test_cohort_without_post_cell_does_not_clip_or_mask(self):
+        # Cohort 5 is first treated after the panel ends: placebo cells only.
+        data = _ds_panel({2: (1.0, 3.0)}, extra_cohorts={5: (3.5, 4.0)})
+        res, msgs = _ds_fit(data, dvals=np.array([2.0]))
+        assert msgs == []
+        assert np.isfinite(res.dose_response_att.effects[0])
+
+    def test_discrete_shared_levels_unchanged(self):
+        rng = np.random.default_rng(5)
+        rows = []
+        uid = 0
+        for g in (2, 3):
+            for _ in range(60):
+                d = float(rng.choice([1.0, 2.0, 3.0]))
+                a = rng.normal()
+                for t in (1, 2, 3):
+                    eff = d if t >= g else 0.0
+                    rows.append((uid, t, g, d, a + eff + rng.normal(0, 0.3)))
+                uid += 1
+        for _ in range(40):
+            a = rng.normal()
+            for t in (1, 2, 3):
+                rows.append((uid, t, 0, 0.0, a + rng.normal(0, 0.3)))
+            uid += 1
+        df = pd.DataFrame(rows, columns=["unit", "period", "first_treat", "dose", "outcome"])
+        res, msgs = _ds_fit(df, treatment_type="discrete")
+        assert msgs == []
+        assert np.all(np.isfinite(res.dose_response_att.effects))
+
+
+def _two_dose_panel(n_wide=200, survey_zero=False, seed=0):
+    """Cohort 2: four units each at doses 1.2 and 2.5 (two distinct doses);
+    cohort 3: n_wide doses spread over [2.5, 4.2]. Their ranges touch at 2.5."""
+    rng = np.random.default_rng(seed)
+    rows, uid = [], 0
+    spec = [(2, [1.2] * 4 + [2.5] * 4), (3, list(np.linspace(2.5, 4.2, n_wide)))]
+    for g, doses in spec:
+        for d in doses:
+            a = rng.normal()
+            for t in (1, 2, 3):
+                rows.append((uid, t, g, d, a + (2 * d if t >= g else 0.0) + rng.normal()))
+            uid += 1
+    for _ in range(60):
+        a = rng.normal()
+        for t in (1, 2, 3):
+            rows.append((uid, t, 0, 0.0, a + rng.normal()))
+        uid += 1
+    df = pd.DataFrame(rows, columns=["unit", "period", "first_treat", "dose", "outcome"])
+    df["w"] = 1.0
+    return df
+
+
+class TestSplineIdentification:
+    """Spline targets a contributing cohort's doses do not identify are
+    withheld (REGISTRY ContinuousDiD Deviation #16)."""
+
+    @staticmethod
+    def _fit(data, **kw):
+        survey_design = kw.pop("survey_design", None)
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            res = ContinuousDiD(**kw).fit(
+                data,
+                "outcome",
+                "unit",
+                "period",
+                "first_treat",
+                "dose",
+                survey_design=survey_design,
+            )
+        return res, [
+            str(x.message) for x in w if "do not identify the dose-response" in str(x.message)
+        ]
+
+    @pytest.mark.parametrize("n_boot", [0, 49])
+    def test_touching_ranges_cubic_withholds_the_slope(self, n_boot):
+        """Default cubic: cohort 2's two doses leave the slope at 2.5 to the
+        solver's column choice; ATT(2.5) is identified and kept."""
+        res, msgs = self._fit(_two_dose_panel(), n_bootstrap=n_boot, seed=3)
+        grid = np.asarray(res.dose_response_att.dose_grid)
+        assert np.all(grid == 2.5)
+        assert len(msgs) == 1
+        assert "cohort 2 (2 distinct doses)" in msgs[0] and "degree 3" in msgs[0]
+        assert "ACRT(d)" in msgs[0] and "overall ACRT" in msgs[0]
+        for j in range(len(grid)):
+            _curve_nan(res.dose_response_acrt, j)
+        assert np.isnan(res.overall_acrt)
+        assert_nan_inference(
+            {
+                "se": res.overall_acrt_se,
+                "t_stat": res.overall_acrt_t_stat,
+                "p_value": res.overall_acrt_p_value,
+                "conf_int": res.overall_acrt_conf_int,
+            }
+        )
+        assert np.all(np.isfinite(res.dose_response_att.effects))
+        assert np.all(np.isfinite(res.dose_response_att.se))
+        assert np.isfinite(res.att) and np.isfinite(res.se)
+        # The cohort's own cells: NaN where its doses do not identify the curve.
+        for (g, t), cell in res.group_time_effects.items():
+            if g == 2 and t >= 2:
+                assert np.isnan(cell["acrt_d"]).all() and np.isnan(cell["acrt_glob"])
+                assert np.isfinite(cell["att_d"]).all()
+            if g == 3 and t >= 3:
+                assert np.isfinite(cell["acrt_glob"])
+
+    def test_level_between_two_doses_is_withheld(self):
+        """Cubic with doses {1, 3} only: ATT(2) is not identified, ATT(1) and
+        ATT(3) are; a cohort spread over [1, 3] identifies everything."""
+        data = _two_dose_panel()
+        data.loc[data["dose"] == 1.2, "dose"] = 1.0
+        data.loc[data["dose"] == 2.5, "dose"] = 3.0
+        wide = data["first_treat"] == 3
+        units = data.loc[wide, "unit"].unique()
+        doses = dict(zip(units, np.linspace(1.0, 3.0, len(units))))
+        data.loc[wide, "dose"] = data.loc[wide, "unit"].map(doses)
+        res, msgs = self._fit(data, dvals=np.array([1.0, 2.0, 3.0]))
+        assert len(msgs) == 1 and "ATT(d) at 1 grid dose(s) in [2, 2]" in msgs[0]
+        _curve_nan(res.dose_response_att, 1)
+        assert np.isfinite(res.dose_response_att.effects[[0, 2]]).all()
+        assert np.isfinite(res.dose_response_att.se[[0, 2]]).all()
+
+    def test_enough_doses_change_nothing(self, monkeypatch):
+        """Four distinct doses identify the cubic: no warning, and the fit
+        equals the fit with the rule switched off."""
+        import diff_diff.continuous_did as cdid
+
+        data = _two_dose_panel()
+        c2 = data["first_treat"] == 2
+        units = data.loc[c2, "unit"].unique()
+        doses = dict(zip(units, [1.2, 1.2, 1.6, 1.6, 2.0, 2.0, 2.5, 2.5]))
+        data.loc[c2, "dose"] = data.loc[c2, "unit"].map(doses)
+        res, msgs = self._fit(data)
+        assert msgs == []
+        monkeypatch.setattr(
+            cdid, "_outside_row_space", lambda design, rows: np.zeros(len(rows), dtype=bool)
+        )
+        off, _ = self._fit(data)
+        np.testing.assert_array_equal(res.dose_response_acrt.se, off.dose_response_acrt.se)
+        assert res.overall_acrt == off.overall_acrt
+
+    def test_by_survey_weights(self):
+        """Zero weights that leave cohort 2 two distinct positive-weight doses
+        trigger the rule; with all weights positive it does not."""
+        from diff_diff import SurveyDesign
+
+        data = _two_dose_panel()
+        c2 = data["first_treat"] == 2
+        units = data.loc[c2, "unit"].unique()
+        doses = dict(zip(units, [1.2, 1.2, 1.2, 1.6, 2.0, 2.5, 2.5, 2.5]))
+        data.loc[c2, "dose"] = data.loc[c2, "unit"].map(doses)
+        sd = SurveyDesign(weights="w")
+        res0, msgs0 = self._fit(data, survey_design=sd)
+        assert msgs0 == [] and np.isfinite(res0.overall_acrt)
+        data.loc[data["dose"].isin([1.6, 2.0]) & c2, "w"] = 0.0
+        res, msgs = self._fit(data, survey_design=sd)
+        assert len(msgs) == 1 and "cohort 2 (2 distinct doses)" in msgs[0]
+        assert np.isnan(res.overall_acrt) and np.isnan(res.overall_acrt_se)
+
+    @pytest.mark.parametrize("n_boot", [0, 49])
+    def test_dose_mix_withholds_overall_acrt_inference(self, n_boot):
+        """Quadratic on two balanced doses: the average slope is identified,
+        the slope at each dose is not. Overall ACRT keeps its estimate, and
+        its inference (which uses each unit's slope) is NaN; a zero-weight
+        unit's dose no longer moves the SE."""
+        from diff_diff import SurveyDesign
+
+        def panel(zero_dose):
+            rng = np.random.default_rng(0)
+            rows, uid = [], 0
+            spec = [(2, 1.2, 1.0)] * 40 + [(2, 3.2, 1.0)] * 40 + [(2, zero_dose, 0.0)]
+            for g, d, w in spec + [(0, 0.0, 1.0)] * 40:
+                a = rng.normal()
+                for t in (1, 2):
+                    y = a + (d if g and t >= 2 else 0.0) + rng.normal()
+                    rows.append((uid, t, g, d, y, w))
+                uid += 1
+            return pd.DataFrame(
+                rows, columns=["unit", "period", "first_treat", "dose", "outcome", "w"]
+            )
+
+        sd = SurveyDesign(weights="w")
+        fits = [
+            self._fit(panel(z), degree=2, n_bootstrap=n_boot, seed=1, survey_design=sd)
+            for z in (3.3, 9.2)
+        ]
+        for res, msgs in fits:
+            assert np.isfinite(res.overall_acrt)
+            assert_nan_inference(
+                {
+                    "se": res.overall_acrt_se,
+                    "t_stat": res.overall_acrt_t_stat,
+                    "p_value": res.overall_acrt_p_value,
+                    "conf_int": res.overall_acrt_conf_int,
+                }
+            )
+            assert len(msgs) == 1 and "standard error uses the slope" in msgs[0]
+        assert fits[0][0].overall_acrt == pytest.approx(fits[1][0].overall_acrt, rel=1e-12)
+
+
+@pytest.mark.parametrize("n_boot", [0, 49])
+def test_near_singular_spline_warns_the_se_can_understate(n_boot):
+    """Cohort 2's 12 doses over [5, 5.2] make its cubic design near-singular:
+    the variance inverse drops a direction the point fit keeps, and the
+    warning says the SE can understate the uncertainty (issue #1044)."""
+    rng = np.random.default_rng(0)
+    rows, uid = [], 0
+    spec = [
+        (2, list(np.linspace(5.0, 5.2, 12))),
+        (3, [1.2, 3.2, 4.9, 5.1] + list(np.linspace(6.0, 9.2, 156))),
+        (0, [0.0] * 40),
+    ]
+    for g, doses in spec:
+        for d in doses:
+            a = rng.normal()
+            for t in (1, 2, 3):
+                rows.append((uid, t, g, d, a + (2 * d if g and t >= g else 0.0) + rng.normal()))
+            uid += 1
+    df = pd.DataFrame(rows, columns=["unit", "period", "first_treat", "dose", "outcome"])
+    with pytest.warns(UserWarning, match="can understate the uncertainty"):
+        ContinuousDiD(n_bootstrap=n_boot, seed=1).fit(
+            df, "outcome", "unit", "period", "first_treat", "dose"
+        )

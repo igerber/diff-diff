@@ -227,6 +227,183 @@ def _new_withhold(n_grid: int) -> Dict[str, Any]:
     }
 
 
+def _modelled_dose_mask(dose: np.ndarray, lowest_dose: Optional[float]) -> np.ndarray:
+    """Treated doses the dose regression models: finite and above 0, or above
+    ``d_L`` by more than ``SATURATED_TOL`` under ``control_group="lowest_dose"``
+    (the same comparison the fit uses to select its treated units)."""
+    with np.errstate(invalid="ignore"):
+        if lowest_dose is None:
+            return np.isfinite(dose) & (dose > 0)
+        return np.isfinite(dose) & (dose - lowest_dose > SATURATED_TOL)
+
+
+def _cohort_dose_ranges(
+    precomp: Dict[str, Any], cohorts: List[Any], lowest_dose: Optional[float]
+) -> Dict[Any, Tuple[float, float]]:
+    """Each cohort's range of modelled doses (REGISTRY ContinuousDiD Deviation #16).
+
+    Units of the cohort with a finite dose above 0 (above ``d_L`` under
+    ``control_group="lowest_dose"``) and, with a survey design, positive
+    weight. Cohorts with no such unit are left out.
+    """
+    dose = precomp["dose_vector"]
+    cohort_of = precomp["unit_cohorts"]
+    usw = precomp.get("unit_survey_weights")
+    keep = _modelled_dose_mask(dose, lowest_dose)
+    if usw is not None:
+        keep &= usw > 0
+    ranges: Dict[Any, Tuple[float, float]] = {}
+    for g in cohorts:
+        d = dose[keep & (cohort_of == g)]
+        if d.size:
+            ranges[g] = (float(d.min()), float(d.max()))
+    return ranges
+
+
+# Dose ranges are compared exactly (Deviation #16): the overlap of the cohort
+# ranges and the support mask use the observed endpoints, so no gap between
+# ranges, however narrow, is bridged. The only slack is for grid points the fit
+# computes itself: a default-grid quantile within a few ulps of the common
+# range (each endpoint's own ulps) is rounding, and is snapped onto it.
+_RANGE_ULPS = 4
+
+
+def _widened(lo: float, hi: float) -> Tuple[float, float]:
+    """A dose range widened by ``_RANGE_ULPS`` ulps at each endpoint."""
+    return (
+        float(lo - _RANGE_ULPS * np.spacing(abs(lo))),
+        float(hi + _RANGE_ULPS * np.spacing(abs(hi))),
+    )
+
+
+def _common_range(ranges: Dict[Any, Tuple[float, float]]) -> Optional[Tuple[float, float]]:
+    """Intersection of the cohort ranges, or None when they do not overlap."""
+    lo = max(r[0] for r in ranges.values())
+    hi = min(r[1] for r in ranges.values())
+    return (lo, hi) if lo <= hi else None
+
+
+def _single_dose_message(single: Dict[Any, float]) -> str:
+    """Warning text for contributing cohorts with a single distinct dose."""
+    parts = ", ".join(f"cohort {g} (dose {_fmt_dose(d)})" for g, d in sorted(single.items()))
+    return (
+        "ContinuousDiD: ACRT(d) and overall ACRT are not identified: "
+        f"{parts} received a single dose, so the slope of its dose-response "
+        "curve is not identified (CGBS Assumption 2-MP); they are NaN, with NaN "
+        "inference. ATT(d) at doses inside every cohort's range is kept unless "
+        "another cohort's doses do not identify the spline there."
+    )
+
+
+# Relative cutoffs for a spline target the treated doses do not identify: the
+# solver's (gelsd) rank cutoff on the column-normalised design, and the share of
+# a target row left outside the design's row space.
+_SPLINE_RANK_COND = 1e-7
+_ROW_SPACE_TOL = 1e-6
+
+
+def _outside_row_space(design: np.ndarray, rows: np.ndarray) -> np.ndarray:
+    """Rows ``c`` whose value ``c' beta`` the design does not identify.
+
+    ``c' beta`` is the same for every least-squares solution only when ``c``
+    lies in the row space of ``design``; otherwise it depends on which
+    columns the rank rule drops. Measured on the column-normalised design
+    (rank at the solver's cutoff), so the answer does not depend on the
+    basis scaling or on the column the solver drops. REGISTRY ContinuousDiD
+    Deviation #16.
+    """
+    col_norm = np.linalg.norm(design, axis=0)
+    col_norm[col_norm == 0] = 1.0
+    _, sv, vt = np.linalg.svd(design / col_norm, full_matrices=False)
+    keep = sv > _SPLINE_RANK_COND * sv[0] if sv.size and sv[0] > 0 else np.zeros(0, bool)
+    v = vt[keep].T
+    u = rows / col_norm
+    resid = u - (u @ v) @ v.T
+    size = np.linalg.norm(u, axis=1)
+    return np.linalg.norm(resid, axis=1) > _ROW_SPACE_TOL * np.where(size > 0, size, np.inf)
+
+
+def _spline_unidentified_message(
+    cohorts: Dict[Any, int],
+    att_d: np.ndarray,
+    acrt_d: np.ndarray,
+    acrt_glob: bool,
+    acrt_glob_inf: bool,
+    dvals: np.ndarray,
+    degree: int,
+    num_knots: int,
+) -> str:
+    """Warning text for targets a contributing cohort's doses do not identify."""
+    who = ", ".join(f"cohort {g} ({n} distinct doses)" for g, n in sorted(cohorts.items()))
+    parts = []
+    for name, m in (("ATT(d)", att_d), ("ACRT(d)", acrt_d)):
+        if m.any():
+            sel = dvals[m]
+            parts.append(
+                f"{name} at {int(m.sum())} grid dose(s) in "
+                f"[{_fmt_dose(sel.min())}, {_fmt_dose(sel.max())}]"
+            )
+    if acrt_glob:
+        parts.append("overall ACRT")
+    lead = (
+        f"ContinuousDiD: the doses of {who} do not identify the dose-response spline "
+        f"(degree {degree}, {num_knots} interior knot(s)) at every target: its fitted "
+        "curve there depends on which basis columns the solver drops. "
+    )
+    body = f"{'; '.join(parts)} are NaN, with NaN inference. " if parts else ""
+    if acrt_glob_inf:
+        body += (
+            "The overall ACRT is identified, but its standard error uses the slope at "
+            "each treated dose, which is not: its inference is NaN. "
+        )
+    return (
+        lead
+        + body
+        + ("A lower degree or fewer knots identifies them (REGISTRY ContinuousDiD Deviation #16).")
+    )
+
+
+def _fmt_dose(x: float) -> str:
+    """A dose for a message: 4 significant digits unless that changes its value."""
+    short = f"{x:.4g}"
+    return short if float(short) == float(x) else repr(float(x))
+
+
+def _dose_support_message(mask: np.ndarray, info: Dict[str, Any]) -> str:
+    """Warning text for doses outside a contributing cohort's range.
+
+    Endpoints print at full precision when 4 digits would change them, so a
+    printed range can be passed back as ``dvals``.
+    """
+    parts = []
+    for g, (lo, hi, n_out, d_min, d_max) in info["cohorts"].items():
+        if lo is None:
+            parts.append(f"cohort {g} (no modelled dose)")
+            continue
+        parts.append(
+            f"cohort {g} (doses {_fmt_dose(lo)} to {_fmt_dose(hi)}): {n_out} dose(s) in "
+            f"[{_fmt_dose(d_min)}, {_fmt_dose(d_max)}]"
+        )
+    common = info["common"]
+    if any(v[0] is None for v in info["cohorts"].values()):
+        remedy = "A contributing cohort has no modelled dose, so no dose is identified for it."
+    elif common is not None:
+        remedy = (
+            "Choose dvals inside every cohort's dose range "
+            f"([{_fmt_dose(common[0])}, {_fmt_dose(common[1])}])."
+        )
+    else:
+        remedy = (
+            "The cohorts' dose ranges do not overlap, so no dose is identified for "
+            "every cohort; estimate each cohort separately."
+        )
+    return (
+        "ContinuousDiD: ATT(d) and ACRT(d) are not identified at doses outside a "
+        "contributing cohort's dose range (CGBS Assumption 2-MP); they are NaN at "
+        f"{int(mask.sum())} of {mask.size} grid doses: " + "; ".join(parts) + ". " + remedy
+    )
+
+
 def _fold_exposure(withhold: Dict[str, Any], exposure: Dict[str, Any]) -> None:
     withhold["att"] = withhold["att"] or bool(exposure.get("att", True))
     withhold["acrt_glob"] = withhold["acrt_glob"] or bool(exposure["acrt_glob"])
@@ -352,7 +529,17 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
     num_knots : int, default=0
         Number of interior knots for the B-spline basis.
     dvals : array-like, optional
-        Custom dose evaluation grid. If None, uses quantile-based default.
+        Custom dose evaluation grid. If None, uses the quantile-based default
+        (10th to 99th percentile of the treated doses), restricted on the
+        spline path to the doses inside the dose range of every cohort that can
+        contribute (one with a post-treatment period and its base period in
+        the panel); when those ranges do not overlap, the pooled grid is kept.
+        A grid dose, or an explicit value, outside the range of a cohort that
+        actually contributes a fitted post-treatment cell
+        returns NaN for ATT(d), ACRT(d) and their inference, with a
+        ``UserWarning`` (REGISTRY ContinuousDiD Deviation #16); the
+        ``ValueError`` for ``dvals <= d_L`` under ``lowest_dose`` and for
+        off-level values on the discrete path still applies.
     control_group : str, default="never_treated"
         ``"never_treated"``, ``"not_yet_treated"``, or ``"lowest_dose"``.
         ``"lowest_dose"`` implements Remark 3.1 (CGBS 2024) for settings with no
@@ -421,7 +608,9 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         or replicate weights).
         Multi-cohort fits must share the same dose support across cohorts (else
         ``NotImplementedError``); an off-support ``dvals`` value raises
-        ``ValueError``.
+        ``ValueError``. On the default spline path cohorts may differ in dose
+        range; ATT(d) and ACRT(d) are reported only at doses inside every
+        contributing cohort's range (see ``dvals``).
 
     Examples
     --------
@@ -612,6 +801,28 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             miss that unit's own sampling variance. Those still reported (the
             rules above can withhold them) are usually understated.
             See REGISTRY ContinuousDiD Note #14.
+        UserWarning
+            On the spline path, when a dose grid value lies outside the dose
+            range of a cohort that contributes to the aggregate: the cohort's
+            curve there would be extrapolated, so ATT(d), ACRT(d) and their
+            inference are NaN at that dose. The overall ATT, overall ACRT and
+            the event study are unaffected (on replicate-weight designs a
+            withheld dose no longer lowers the survey df they use). The default grid is already
+            restricted to the common range, so this comes from explicit
+            ``dvals`` or from cohort ranges that do not overlap. See REGISTRY
+            ContinuousDiD Deviation #16.
+        UserWarning
+            On the spline path, when a contributing cohort has a single
+            distinct dose: its slope is not identified, so ACRT(d) and
+            overall ACRT are NaN with NaN inference (Deviation #16).
+        UserWarning
+            On the spline path, when a contributing cohort's positive-weight
+            treated doses are too few distinct values for the spline (degree
+            and knots) to identify a target - an ATT(d) between its doses, an
+            ACRT(d), or the overall ACRT - so the fitted value there depends on
+            which basis columns the solver drops. Those targets are NaN with
+            NaN inference, as are the cohort's own entries in
+            ``group_time_effects`` (Deviation #16).
         """
         # Fit-time re-check: __init__ and set_params validate eagerly, so
         # this only catches DIRECT attribute mutation (est.anticipation = ...)
@@ -1005,7 +1216,9 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         if lowest_dose is not None:
             modelled_doses = all_treated_doses[all_treated_doses - lowest_dose > SATURATED_TOL]
             if self.dvals is not None:
-                bad = self.dvals[self.dvals <= lowest_dose + SATURATED_TOL]
+                # The comparison that selects the modelled doses (above), so a
+                # modelled dose is never refused at the rounding boundary.
+                bad = self.dvals[self.dvals - lowest_dose <= SATURATED_TOL]
                 if bad.size:
                     raise ValueError(
                         f"control_group='lowest_dose': dvals contain {int(bad.size)} "
@@ -1101,7 +1314,13 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         elif self.dvals is not None:
             dvals = self.dvals
         else:
-            dvals = default_dose_grid(modelled_doses)
+            dvals = self._clip_default_grid(
+                precomp,
+                default_dose_grid(modelled_doses),
+                treatment_groups,
+                time_periods,
+                lowest_dose,
+            )
 
         # Build B-spline knots from the modelled treated doses (excludes the d_L
         # reference group under lowest_dose; unused on the discrete branch, but
@@ -1300,6 +1519,90 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 overall_att += w * r["att_glob"]
                 overall_acrt += w * r["acrt_glob"]
 
+            # A grid dose outside a contributing cohort's own dose range rests
+            # on extrapolation: withhold it (REGISTRY ContinuousDiD Deviation #16).
+            # A contributing cohort with a single dose has no identified slope:
+            # withhold ACRT(d) and overall ACRT (same Deviation).
+            dose_unsupported: Optional[Dict[str, Any]] = None
+            if self.treatment_type != "discrete":
+                out_mask, dose_offenders = self._dose_support(
+                    precomp, cell_weights, dvals, lowest_dose
+                )
+                single = dose_offenders.get("single_dose", {})
+                if out_mask.any():
+                    warnings.warn(
+                        _dose_support_message(out_mask, dose_offenders),
+                        UserWarning,
+                        stacklevel=2,
+                    )
+                if single:
+                    warnings.warn(_single_dose_message(single), UserWarning, stacklevel=2)
+                # Targets a contributing cell's treated doses do not identify
+                # (fewer distinct doses than the spline needs): their value
+                # depends on the solver's column choice (same Deviation).
+                unid_att = np.zeros(n_grid, dtype=bool)
+                unid_acrt = np.zeros(n_grid, dtype=bool)
+                unid_glob = False
+                unid_glob_inf = False
+                unid_cohorts: Dict[Any, int] = {}
+                for gt, w in cell_weights.items():
+                    u = post_gt[gt].get("_unidentified")
+                    if w <= 0 or u is None:
+                        continue
+                    unid_att |= u["att_d"]
+                    unid_acrt |= u["acrt_d"]
+                    unid_glob = unid_glob or u["acrt_glob"]
+                    unid_glob_inf = unid_glob_inf or u["acrt_glob_inf"]
+                    flagged = (
+                        u["att_d"].any()
+                        or u["acrt_d"].any()
+                        or u["acrt_glob"]
+                        or u["acrt_glob_inf"]
+                    )
+                    if flagged and gt[0] not in single:
+                        unid_cohorts[gt[0]] = u["n_doses"]
+                # Report only what the range and single-dose rules do not
+                # already withhold.
+                new_att = unid_att & ~out_mask
+                new_acrt = unid_acrt & ~out_mask & (not single)
+                new_glob = unid_glob and not single
+                new_glob_inf = unid_glob_inf and not unid_glob and not single
+                if unid_cohorts and (new_att.any() or new_acrt.any() or new_glob or new_glob_inf):
+                    warnings.warn(
+                        _spline_unidentified_message(
+                            unid_cohorts,
+                            new_att,
+                            new_acrt,
+                            new_glob,
+                            new_glob_inf,
+                            dvals,
+                            degree,
+                            int(self.num_knots),
+                        ),
+                        UserWarning,
+                        stacklevel=2,
+                    )
+                if (
+                    out_mask.any()
+                    or single
+                    or unid_att.any()
+                    or unid_acrt.any()
+                    or unid_glob
+                    or unid_glob_inf
+                ):
+                    dose_unsupported = {
+                        "att_d": out_mask | unid_att,
+                        "acrt_d": out_mask | bool(single) | unid_acrt,
+                        "acrt_glob": bool(single) or unid_glob,
+                        # Overall ACRT identified, but its dose-mix influence
+                        # term is not: the estimate is kept, inference withheld.
+                        "acrt_glob_inf": unid_glob_inf,
+                    }
+                    agg_att_d = np.where(dose_unsupported["att_d"], np.nan, agg_att_d)
+                    agg_acrt_d = np.where(dose_unsupported["acrt_d"], np.nan, agg_acrt_d)
+                    if dose_unsupported["acrt_glob"]:
+                        overall_acrt = np.nan
+
             # 5. Bootstrap / Analytical SE
             if self.n_bootstrap > 0:
                 # The engine draws the full weight matrix from the seeded
@@ -1328,6 +1631,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                         _es,
                         resolved_survey=resolved_survey,
                         pre_unit_resolved=_unit_resolved_shared,
+                        unsupported=dose_unsupported,
                     )
 
                 if event_study_effects is not None:
@@ -1382,6 +1686,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                     agg_acrt_d,
                     resolved_survey=resolved_survey,
                     pre_unit_resolved=_unit_resolved_shared,
+                    unsupported=dose_unsupported,
                 )
                 att_d_se = analytic["att_d_se"]
                 acrt_d_se = analytic["acrt_d_se"]
@@ -1625,6 +1930,14 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         clean_gt = {}
         for gt, r in gt_results.items():
             clean_gt[gt] = {k: v for k, v in r.items() if not k.startswith("_")}
+            u = r.get("_unidentified")
+            if u is not None:
+                # A cell's own curve where its doses do not identify the
+                # spline (Deviation #16): NaN, not the solver's column choice.
+                clean_gt[gt]["att_d"] = np.where(u["att_d"], np.nan, r["att_d"])
+                clean_gt[gt]["acrt_d"] = np.where(u["acrt_d"], np.nan, r["acrt_d"])
+                if u["acrt_glob"]:
+                    clean_gt[gt]["acrt_glob"] = np.nan
 
         # Unit-count metadata. Under lowest_dose the d_L group is the control /
         # reference (not treated), so report the modelled-treated count (dose>d_L)
@@ -2061,6 +2374,93 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             "acrt_glob": acrt_glob_exp,
         }
 
+    def _clip_default_grid(
+        self,
+        precomp: Dict[str, Any],
+        grid: np.ndarray,
+        treatment_groups: List[Any],
+        time_periods: List[Any],
+        lowest_dose: Optional[float],
+    ) -> np.ndarray:
+        """Restrict the default dose grid to the cohorts' common dose range.
+
+        The cohorts expected to contribute (a post-treatment period and its
+        base period in the panel, and modelled doses) bound the grid; a narrow overlap that holds
+        no grid point gets quantiles of the doses inside it, and disjoint
+        ranges keep the pooled grid, which the dose-support mask then
+        withholds (REGISTRY ContinuousDiD Deviation #16).
+        """
+        if self.treatment_type == "discrete" or grid.size == 0:
+            return grid
+        # A post cell needs the base period g - 1 - anticipation (either
+        # base_period), so a cohort without it never contributes.
+        expected = [
+            g
+            for g in treatment_groups
+            if any(t >= g - self.anticipation for t in time_periods)
+            and (g - 1 - self.anticipation) in time_periods
+        ]
+        ranges = _cohort_dose_ranges(precomp, expected, lowest_dose)
+        if not ranges:
+            return grid
+        common = _common_range(ranges)
+        if common is None:
+            return grid
+        lo, hi = common
+        w_lo, w_hi = _widened(lo, hi)
+        inside = (grid >= w_lo) & (grid <= w_hi)
+        if inside.any():
+            # Points within rounding of an endpoint are snapped onto it.
+            return np.clip(grid[inside], lo, hi)
+        # A narrow overlap: quantiles of the positive-weight doses inside it.
+        dose = precomp["dose_vector"]
+        usw = precomp.get("unit_survey_weights")
+        keep = _modelled_dose_mask(dose, lowest_dose) & (dose >= lo) & (dose <= hi)
+        keep &= np.isin(precomp["unit_cohorts"], list(ranges))
+        if usw is not None:
+            keep &= usw > 0
+        return np.clip(default_dose_grid(dose[keep]), lo, hi)
+
+    def _dose_support(
+        self,
+        precomp: Dict[str, Any],
+        cell_weights: Dict[Tuple, float],
+        dvals: np.ndarray,
+        lowest_dose: Optional[float],
+    ) -> Tuple[np.ndarray, Dict[str, Any]]:
+        """Grid doses outside some contributing cohort's dose range.
+
+        Returns the mask and, for the warning, each offending cohort's range
+        with the count and extremes of its out-of-range doses, the common
+        range (None when the ranges do not overlap) and the contributing
+        cohorts with a single distinct
+        dose, whose dose-response slope is not identified (``"single_dose"``,
+        cohort -> dose). REGISTRY ContinuousDiD Deviation #16.
+        """
+        mask = np.zeros(len(dvals), dtype=bool)
+        info: Dict[str, Any] = {"cohorts": {}, "common": None, "single_dose": {}}
+        contributing = sorted({gt[0] for gt, w in cell_weights.items() if w > 0})
+        ranges = _cohort_dose_ranges(precomp, contributing, lowest_dose)
+        for g in contributing:
+            if g not in ranges:
+                # A contributing cohort with no modelled dose has no range to
+                # evaluate its curve on: nothing in the grid is supported.
+                info["cohorts"][g] = (None, None, len(dvals), None, None)
+                mask[:] = True
+        if not ranges:
+            return mask, info
+        for g, (lo, hi) in ranges.items():
+            if hi == lo:
+                # One dose: the cohort's curve has no slope to identify.
+                info["single_dose"][g] = lo
+            out = (dvals < lo) | (dvals > hi)
+            if out.any():
+                out_d = dvals[out]
+                info["cohorts"][g] = (lo, hi, int(out.sum()), out_d.min(), out_d.max())
+                mask |= out
+        info["common"] = _common_range(ranges)
+        return mask, info
+
     def _treated_variance_rule(
         self,
         precomp: Dict[str, Any],
@@ -2370,7 +2770,10 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         # baseline), so the "ACRT will be 0" warning does not apply there.
         if self.treatment_type != "discrete" and np.all(treated_doses == treated_doses[0]):
             warnings.warn(
-                f"All treated doses identical in (g={g}, t={t}). " "ACRT(d) will be 0 everywhere.",
+                f"All treated doses identical in (g={g}, t={t}). The cell's slope is "
+                "not identified (its fit sets ACRT(d) to 0); when the cohort "
+                "contributes, the aggregate ACRT(d) and overall ACRT are withheld, "
+                "and ATT(d) at other doses (REGISTRY ContinuousDiD Deviation #16).",
                 UserWarning,
                 stacklevel=3,
             )
@@ -2488,7 +2891,10 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 "rank-reducing to a finite SE on the identified subspace "
                 "unless the cell's control-side or treated-side variance is also "
                 "unidentified. "
-                "Analytical SEs reflect the reduced rank (NaN if rank 0).",
+                "Analytical SEs reflect the reduced rank (NaN if rank 0). When "
+                "the point fit keeps a direction this drops (a near-singular "
+                "design), the SE can understate the uncertainty of the reported "
+                "estimate (REGISTRY ContinuousDiD edge case 'Rank deficiency').",
                 UserWarning,
                 stacklevel=2,
             )
@@ -2610,6 +3016,39 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             bootstrap_info["w_treated_arr"] = w_treated
             bootstrap_info["w_control_arr"] = w_control
 
+        # Spline targets the cell's positive-weight treated doses do not
+        # identify (Deviation #16). The saturated discrete basis identifies
+        # every level the cell holds (empty levels raise above).
+        unidentified = None
+        if self.treatment_type != "discrete":
+            pos = w_treated > 0 if w_treated is not None else np.ones(n_treated, dtype=bool)
+            sw = np.sqrt(w_treated[pos]) if w_treated is not None else np.ones(int(pos.sum()))
+            n_grid = Psi_eval.shape[0]
+            # Overall ACRT's influence function has a dose-mix term in each
+            # unit's slope dPsi(D_i)' beta about the mean: it needs every
+            # centered slope row identified, not only their mean. One
+            # factorisation checks all rows.
+            all_flags = _outside_row_space(
+                Psi[pos] * sw[:, np.newaxis],
+                np.vstack(
+                    [
+                        Psi_eval,
+                        dPsi_eval,
+                        dpsi_bar[np.newaxis, :],
+                        dPsi_treated[pos] - dpsi_bar[np.newaxis, :],
+                    ]
+                ),
+            )
+            flags = all_flags[: 2 * n_grid + 1]
+            mix = all_flags[2 * n_grid + 1 :]
+            unidentified = {
+                "att_d": flags[:n_grid],
+                "acrt_d": flags[n_grid : 2 * n_grid],
+                "acrt_glob": bool(flags[-1]),
+                "acrt_glob_inf": bool(mix.any()),
+                "n_doses": int(np.unique(treated_doses[pos]).size),
+            }
+
         return {
             "att_d": att_d,
             "acrt_d": acrt_d,
@@ -2619,6 +3058,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             "n_treated": n_treated,
             "n_control": n_control,
             "_bootstrap_info": bootstrap_info,
+            "_unidentified": unidentified,
         }
 
     # _aggregate_event_study moved verbatim to
@@ -2678,6 +3118,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         post_gt: Dict[Tuple, Dict],
         cell_weights: Dict[Tuple, float],
         n_grid: int,
+        unsupported: Optional[Dict[str, Any]] = None,
     ) -> Tuple[np.ndarray, Dict[str, Any]]:
         """Per-unit influence functions of the overall and dose-curve targets.
 
@@ -2689,6 +3130,16 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         whose inference is withheld.
         """
         withhold = _new_withhold(n_grid)
+        if unsupported is not None:
+            # Doses outside a contributing cohort's range, and the slope of a
+            # single-dose cohort (Deviation #16).
+            withhold["att_d"] |= unsupported["att_d"]
+            withhold["acrt_d"] |= unsupported["acrt_d"]
+            withhold["acrt_glob"] = (
+                withhold["acrt_glob"]
+                or unsupported["acrt_glob"]
+                or unsupported.get("acrt_glob_inf", False)
+            )
         contributing = [gt for gt, w in cell_weights.items() if w > 0]
         # A cohort's own value is the equal-weight mean over its post cells.
         cells_of: Dict[Any, List[np.ndarray]] = {}
@@ -2737,11 +3188,12 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         agg_acrt_d: np.ndarray,
         resolved_survey: Optional["ResolvedSurveyDesign"] = None,
         pre_unit_resolved: Optional["ResolvedSurveyDesign"] = None,
+        unsupported: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Analytical SEs of the aggregate influence functions."""
         n_grid = len(dvals)
         psi, withhold = self._aggregate_influence(
-            precomp, gt_bootstrap_info, post_gt, cell_weights, n_grid
+            precomp, gt_bootstrap_info, post_gt, cell_weights, n_grid, unsupported
         )
         if_att_glob, if_acrt_glob = psi[:, 0], psi[:, 1]
         if_att_d, if_acrt_d = psi[:, 2 : 2 + n_grid], psi[:, 2 + n_grid :]
@@ -2872,6 +3324,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         event_study_effects: Optional[Dict[int, Dict]],
         resolved_survey: Optional["ResolvedSurveyDesign"] = None,
         pre_unit_resolved: Optional["ResolvedSurveyDesign"] = None,
+        unsupported: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Run multiplier bootstrap inference."""
         if self.n_bootstrap < 50:
@@ -2945,7 +3398,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         # study is a separate product, so the overall and dose draws are
         # bit-identical with and without it.
         psi, withhold = self._aggregate_influence(
-            precomp, gt_bootstrap_info, post_gt, cell_weights, n_grid
+            precomp, gt_bootstrap_info, post_gt, cell_weights, n_grid, unsupported
         )
         with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
             draws = all_weights @ psi
