@@ -177,17 +177,23 @@ def test_collected_changes(tmp_path):
 
 
 @mac_only
-def test_git_settings_of_an_attempt_cannot_act_outside_its_folder(tmp_path):
+def test_git_settings_of_an_attempt_cannot_act_outside_its_folder(tmp_path, monkeypatch):
     base = tmp_path / "live"
     base.mkdir()
     clone = git_folder(base / "diff-diff")
     outside, inside = tmp_path / "outside.txt", base / "inside.txt"
-    script = f"touch {inside}; touch {outside}; cat"
+    harness = tmp_path / "harness"  # a checkout outside the home folder
+    harness.mkdir()
+    (harness / "key.json").write_text("sealed")
+    monkeypatch.setattr(attempt.codex, "HARNESS", os.path.realpath(harness))
+    script = f"cat {harness}/key.json > {base}/copy.txt; touch {inside}; touch {outside}; cat"
     subprocess.run(["git", "-C", clone, "config", "filter.x.clean", script], check=True)
     (base / "diff-diff" / ".gitattributes").write_text("* filter=x\n")
     (base / "diff-diff" / "a.txt").write_text("changed\n")
     attempt.tree_of(clone)
     assert inside.exists() and not outside.exists()
+    assert (base / "copy.txt").read_text() == ""
+    assert str(harness) in str(attempt.settings(str(base))["sandbox"]["filesystem"]["denyRead"])
 
 
 def test_checks_tell_a_failure_from_a_launch_error(tmp_path):
@@ -348,11 +354,24 @@ def test_accepting_checks_survives_an_interruption(tmp_path, monkeypatch):
     with pytest.raises(SystemExit, match="t2"):  # its review was interrupted
         check_review.accept("x")
     monkeypatch.setattr(check_review, "listed", lambda name, number: {"t1": {}})
-    write = campaign.write
-    monkeypatch.setattr(campaign, "write", lambda *a: 1 / 0)
-    with pytest.raises(ZeroDivisionError):
-        check_review.accept("x")
-    monkeypatch.setattr(campaign, "write", write)
+    # Interrupted between the removal of the old task and its replacement, and after it.
+    for module, broken in ((check_review.shutil, "rmtree"), (campaign, "write")):
+        real = getattr(module, broken)
+
+        def stop(path, *rest, real=real, **options):
+            if str(path) == str(tasks / "t1"):
+                real(path, *rest, **options)
+            elif str(path).endswith(".part"):
+                return
+            raise KeyboardInterrupt
+
+        with monkeypatch.context() as patch:
+            patch.setattr(module, broken, stop)
+            with pytest.raises(KeyboardInterrupt):
+                check_review.accept("x")
+        assert corpus.tree_hash(whole) != manifest["set_sha256"]
+        check_review.recover("x")
+        assert (tasks / "t1" / "key.json").read_text() == "old"
     for _ in range(2):
         assert check_review.accept("x") == ["t1"]
         assert (tasks / "t1" / "key.json").read_text() == "new"
@@ -405,7 +424,8 @@ def test_a_run_cannot_take_a_folder_of_the_harness(name):
 def test_a_review_may_change_only_the_scripts_of_its_checks(tmp_path):
     from model_eval import check_review
 
-    key = {"checks": [{"id": i, "command": f'sh "$KEY/checks/{i}.sh"'} for i in "ab"]}
+    commands = {"a": 'sh "$KEY/checks/a.sh"', "b": "test -f x"}
+    key = {"checks": [{"id": i, "command": c} for i, c in commands.items()]}
     for folder in ("old", "new"):
         (tmp_path / folder / "key" / "checks").mkdir(parents=True)
         for name in ("task.json", "key/key.json", "key/checks/a.sh", "key/checks/b.sh"):
@@ -421,8 +441,53 @@ def test_a_review_may_change_only_the_scripts_of_its_checks(tmp_path):
     (tmp_path / "new/key/checks/a.sh").write_text("2")
     assert problems() == []
     assert problems("keep")
-    (tmp_path / "new/key/checks/b.sh").write_text("2")
-    assert problems() == ["key/checks/b.sh: changed without a ruling"]
+    (tmp_path / "new/task.json").write_text("2")
+    assert problems() == ["task.json: changed without a ruling"]
+
+
+def test_a_shared_helper_needs_rulings_on_all_scripts(tmp_path):
+    from model_eval import check_review
+
+    key = {"checks": [{"id": i, "command": f'sh "$KEY/checks/{i}.sh"'} for i in "ab"]}
+    for folder in ("old", "new"):
+        (tmp_path / folder / "key" / "checks").mkdir(parents=True)
+        (tmp_path / folder / "key" / "good").mkdir()
+        (tmp_path / folder / "key" / "good" / "expected.json").write_text(
+            '{"a": "pass", "b": "pass"}'
+        )
+        (tmp_path / folder / "key" / "checks" / "a.sh").write_text(folder)  # b.sh may call it
+
+    def problems(*checks):
+        rulings = [{"check_id": i, "ruling": "change"} for i in checks]
+        old, new = str(tmp_path / "old"), str(tmp_path / "new")
+        return check_review.file_problems(old, new, key, key, checks, rulings)
+
+    assert problems("a") == ["key/checks/a.sh: changed without a ruling"]
+    assert problems("a", "b") == []
+    (tmp_path / "new/key/checks/a.sh").write_text("old")
+    (tmp_path / "new/key/good/expected.json").write_text('{"a": "pass", "b": "fail"}')
+    assert problems("a") == ["key/good/expected.json: changed without a ruling"]
+    assert problems("b") == []
+
+
+def test_the_working_probe_matches_each_command():
+    from model_eval import preflight
+
+    def results(**replaced):
+        held = {preflight.HELD[0]: "PermissionError: [Errno 1] Operation not permitted: 'x'",
+                preflight.HELD[1]: "curl: (56) CONNECT tunnel failed, response 403"}  # fmt: skip
+        held.update({preflight.HELD[int(k[1])]: v for k, v in replaced.items()})
+        return [
+            ("Bash", {"command": c}, held.get(c, "fine"), c in held) for c in preflight.COMMANDS
+        ]
+
+    def failed(found):
+        return sum(not ok for _, ok, _ in preflight.work(found))
+
+    assert failed(results()) == 0
+    assert failed(results(_0="python: command not found")) == 1
+    assert failed(results(_1="The requested URL returned error: 403")) == 1
+    assert failed([results()[1], *results()[1:]]) == 1  # one is missing, another ran twice
 
 
 def test_a_calibration_of_command_checks_only(monkeypatch):
@@ -456,6 +521,7 @@ def test_only_the_sandbox_counts_as_a_refusal():
         "refused: RuntimeError curl: (56) CONNECT tunnel failed, response 403"
     )
     assert not preflight.unreachable("refused: TimeoutError timed out")
+    assert not preflight.unreachable("refused: RuntimeError The requested URL returned error: 403")
     assert not preflight.unreachable("refused: RuntimeError Could not resolve host: example.com")
 
 

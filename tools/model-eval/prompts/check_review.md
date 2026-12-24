@@ -38,4 +38,6 @@ Do not touch `task.json` or a check that is not listed. If another check has the
 Write `rulings.json`:
 `{"rulings": [{"check_id": "", "ruling": "keep", "change" or "remove", "reason": "one or two sentences with the evidence"}],
 "also": [{"check_id": "", "reason": ""}]}`
+If you changed the reference, add `"reference": "why, and which checks it touches"`. A script that
+another check could also use may change only if every check with a script is listed; otherwise add a new one.
 End with one line: `done`.

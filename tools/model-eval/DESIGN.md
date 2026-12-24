@@ -324,8 +324,8 @@ Code version or the tasks changed.
 - **A file could be swapped between the harness's check and its read.** Links out of an attempt's folder
   are refused, but a hostile process that outlives the session and hits that instant is not guarded
   against.
-- **Installing changed checks survives one interruption, not two** at the worst moments. The tasks as they
-  were are then in `check-review/corpus-before`.
+- **A changed reference reaches all checks of its task.** It is shared, so Codex has to say why it changed
+  it, and every check of the task is graded again. Checks that were not listed get no ruling of their own.
 - **The list of settled disagreements is written by hand** (`reviewed.json`). `noise` checks that each
   attempt is listed, not that every check in it has a ruling.
 - **Single-turn tasks** do not show how a model behaves after hours in one session. Only the

@@ -98,7 +98,7 @@ def key_problems(before, after, checks, rulings):
 
 
 def file_problems(old, new, before, after, checks, rulings):
-    """Files that changed and that no ruling covers. A script may change with its own check only."""
+    """Files that changed and that no ruling covers."""
 
     def files(folder):
         return {
@@ -113,13 +113,21 @@ def file_problems(old, new, before, after, checks, rulings):
             return fh.read()
 
     open_checks = {r["check_id"] for r in rulings if r["ruling"] != "keep"} & set(checks)
-    allowed = {"key/key.json", "key/good/expected.json", "key/flawed/expected.json"}
-    commands = [(c["id"], c.get("command") or "") for k in (before, after) for c in k["checks"]]
+    commands = {(c["id"], c.get("command") or "") for k in (before, after) for c in k["checks"]}
+    # One script can call another, so a change to any of them can change all checks with a script.
+    scripted = {i for i, command in commands if "checks/" in command}
     problems = []
     for name in sorted(files(old) | files(new)):
-        if name in allowed or content(old, name) == content(new, name) is not None:
+        one, other = content(old, name), content(new, name)
+        if one == other is not None or name == "key/key.json":  # ``key_problems`` compares the key
             continue
+        if name.endswith("/expected.json") and None not in (one, other):
+            was, now = json.loads(one), json.loads(other)
+            if {i for i in {*was, *now} if was.get(i) != now.get(i)} <= open_checks:
+                continue
         users = {i for i, command in commands if os.path.basename(name) in command}
+        if one is not None:
+            users |= scripted
         if not name.startswith("key/checks/") or not users or not users <= open_checks:
             problems.append(f"{name}: changed without a ruling")
     return problems
@@ -129,14 +137,21 @@ def problems_of(place, task_id, checks):
     task = os.path.join(place, "tasks", task_id)
     original = os.path.join(attempt.TASKS, task_id)
     try:
-        rulings = corpus.load(os.path.join(place, "rulings.json"))["rulings"]
+        record = corpus.load(os.path.join(place, "rulings.json"))
+        rulings = record["rulings"]
         keys = [corpus.load(os.path.join(f, "key", "key.json")) for f in (original, task)]
         found = key_problems(*keys, checks, rulings)
         found += file_problems(original, task, *keys, checks, rulings)
+        if keys[0].get("reference") != keys[1].get("reference") and not record.get("reference"):
+            found.append("the reference changed and rulings.json does not say why")
     except (OSError, ValueError, KeyError, TypeError) as exc:
         return [f"rulings.json or key.json unreadable: {type(exc).__name__}"]
     found = found or corpus.shape_problems(task)
-    return found or corpus.run_problems(attempt.REPO, task, attempt.PYTHON, codex.sandbox(place))
+    if found:
+        return found
+    version = corpus.tree_hash(task)
+    found = corpus.run_problems(attempt.REPO, task, attempt.PYTHON, codex.sandbox(place))
+    return found or ([] if corpus.tree_hash(task) == version else ["a check changed the task"])
 
 
 def review(name, task_id, checks, place, redact):
@@ -165,7 +180,8 @@ def review(name, task_id, checks, place, redact):
         codex.run(text + (extra if problems else ""), place, f"r{number}", confined=True)
         problems = problems_of(place, task_id, checks)
         if not problems:
-            return corpus.load(os.path.join(place, "rulings.json"))
+            version = corpus.tree_hash(os.path.join(place, "tasks", task_id))
+            return corpus.load(os.path.join(place, "rulings.json")), version
     raise RuntimeError(f"{len(problems)} faults left: {problems[0][:80]}")
 
 
@@ -181,14 +197,18 @@ def execute(name, parallel=5, say=print, number=1):
         if os.path.exists(kept):
             return
         try:
-            result = review(name, task_id, tasks[task_id], place, redact)
+            result, version = review(name, task_id, tasks[task_id], place, redact)
             shutil.rmtree(kept + ".part", ignore_errors=True)
             shutil.copytree(
                 os.path.join(place, "tasks", task_id), os.path.join(kept + ".part", task_id)
             )
+            if corpus.tree_hash(os.path.join(kept + ".part", task_id)) != version:
+                raise RuntimeError("the task changed after it was checked")
             campaign.write(kept + ".part", "rulings.json", result)
             os.rename(kept + ".part", kept)  # whole, or not there
             counts = collections.Counter(r["ruling"] for r in result["rulings"])
+            if result.get("reference"):  # it is shared; all checks of the task are graded again
+                say(f"{task_id}: the reference changed: {result['reference']}"[:300])
             say(f"{task_id}: {dict(counts)}, also named {len(result.get('also') or [])}")
             shutil.rmtree(place)
         except Exception as exc:  # one task must not stop the others
@@ -201,8 +221,23 @@ def execute(name, parallel=5, say=print, number=1):
     return {"tasks": len(tasks), "failed": failed}
 
 
+def recover(name, number=1):
+    """Puts the corpus back as it was when an earlier ``accept`` was interrupted."""
+    whole, before = os.path.dirname(attempt.TASKS), os.path.join(folder_for(name, number), "corpus-before")  # fmt: skip
+    frozen = corpus.load(os.path.join(codex.HARNESS, "manifest.json"))["set_sha256"]
+    if corpus.tree_hash(whole) == frozen:
+        return
+    if not os.path.exists(before) or corpus.tree_hash(before) != frozen:
+        raise SystemExit("corpus/ differs from the manifest")
+    shutil.rmtree(whole + ".part", ignore_errors=True)
+    shutil.copytree(before, whole + ".part")
+    shutil.rmtree(whole, ignore_errors=True)
+    os.rename(whole + ".part", whole)
+
+
 def accept(name, number=1):
     """Puts the corrected keys into the corpus and freezes it again; returns the changed tasks."""
+    recover(name, number)
     source, tasks = folder_for(name, number), attempt.TASKS
     missing = [t for t in listed(name, number)
                if not os.path.exists(os.path.join(source, t, "rulings.json"))]  # fmt: skip
@@ -213,14 +248,10 @@ def accept(name, number=1):
     if os.path.exists(marker):
         return corpus.load(marker)
     before = os.path.join(source, "corpus-before")
-    if corpus.tree_hash(whole) == manifest["set_sha256"]:
-        if not os.path.exists(before):
-            shutil.rmtree(before + ".part", ignore_errors=True)
-            shutil.copytree(whole, before + ".part")
-            os.rename(before + ".part", before)
-    elif not os.path.exists(before) or corpus.tree_hash(before) != manifest["set_sha256"]:
-        raise SystemExit("corpus/ differs from the manifest")
-    # Otherwise an earlier call was interrupted; the same replacements are made again.
+    if not os.path.exists(before):
+        shutil.rmtree(before + ".part", ignore_errors=True)
+        shutil.copytree(whole, before + ".part")
+        os.rename(before + ".part", before)
     changed = []
     for task in sorted(os.listdir(source)):
         path = os.path.join(source, task, "rulings.json")

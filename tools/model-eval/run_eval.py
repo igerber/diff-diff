@@ -280,6 +280,7 @@ def main():
         say = lambda text: print(text, flush=True)  # noqa: E731
         print(check_review.execute(args.name, args.parallel, say, args.round))
     elif args.step == "accept":
+        check_review.recover(args.name, args.round)
         campaign.check(args.name, "calibrate")
         print("changed tasks:", check_review.accept(args.name, args.round))
     elif args.step == "noise":

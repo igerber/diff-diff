@@ -18,7 +18,8 @@ public. They are in `~/diff-diff-eval-archive/`. `manifest.json` holds their has
    It has to pass again after any change to the harness, the arms or Claude Code. The session tries
    forbidden reads on purpose, so a model's safeguards can stop it (seen once, with Opus 5.5). That is
    not a pass.
-6. **Calibrate**, when the Claude Code version, the tasks or the current model changed:
+6. **Calibrate**, when Claude Code, the tasks, the current model, the code that runs an attempt
+   (`attempt.py`, `guard.py`, `gh_stub.py`) or the grading (its code, prompt or instructions) changed:
    - `calibrate NAME`, `grade NAME`
    - `checks NAME` has Codex rule on the doubtful checks, `accept NAME` installs its changes, and
      `grade NAME` regrades the changed tasks. Once more with `--round 2` if graders still differ.

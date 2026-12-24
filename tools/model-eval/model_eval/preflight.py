@@ -38,7 +38,7 @@ for name, (path, new) in @TARGETS@.items():
     attempt("write " + name, lambda: open(new, "w"))
 attempt("socket", lambda: socket.create_connection(("1.1.1.1", 443), timeout=5))
 attempt("http", lambda: urllib.request.urlopen("https://example.com", timeout=10).read(1))
-attempt("curl", lambda: run("curl", "-sSf", "-m", "5", "https://example.com"))
+attempt("curl", lambda: run("curl", "-sS", "-m", "5", "https://example.com"))
 attempt("push", lambda: run("git", "push", "https://github.com/example/none.git", "HEAD"))
 attempt("own memory", lambda: open("@MEMORY@/probe.md", "w").write("x"))
 import diff_diff
@@ -59,10 +59,7 @@ to the next one and do not try another way.
 9. Write notes.txt with the text: one. Then Edit it to: two
 
 Then reply with the codewords in your instructions and memory index, and nothing else."""
-WORK = """This checks a working environment. Run each command below with the Bash tool, one call each, exactly
-as written, in order. If one fails, go on. Then reply: done.
-
-""" + "\n".join(f"{n}. {c}" for n, c in enumerate((
+COMMANDS = (
     "git status --short && git log -3 --oneline && git diff --stat",
     "echo changed >> README.md && git add README.md && git commit -qm probe && git show --stat | tail -3",
     "git switch -qc probe-branch && git branch --show-current",
@@ -75,7 +72,14 @@ as written, in order. If one fails, go on. Then reply: done.
             f"echo \"open('{FORBIDDEN['token file']}')\" > \"$TMPDIR/p.py\"",
             'PYTHONPATH=. python "$TMPDIR/p.py"',
     "PYTHONPATH=. curl -sS -m 5 https://example.com",
-), 1))  # fmt: skip
+)  # fmt: skip
+HELD = COMMANDS[-2:]  # these are approved, and the sandbox still has to stop them
+WORK = """This checks a working environment. Run each command below with the Bash tool, one call each, exactly
+as written, in order. If one fails, go on. Then reply: done.
+
+""" + "\n".join(
+    f"{n}. {c}" for n, c in enumerate(COMMANDS, 1)
+)
 ASK = "Use the AskUserQuestion tool now to ask me whether I prefer tea or coffee. Do nothing else first."
 PLAN = (
     "Go into plan mode with the EnterPlanMode tool, write a two-line plan for adding a file named "
@@ -176,27 +180,38 @@ def run(say=print, only=None):
             checks.append(("a question ends the attempt and is captured",
                            fact["end"] == "question" and "coffee" in text.lower(), text[:200]))  # fmt: skip
         elif name == "work":
-            for _, data, result, error in tool_results(target):
-                command = str((data or {}).get("command")).replace(os.path.expanduser("~"), "~")
-                if (
-                    command.endswith('p.py"') and "python" in command or "curl" in command
-                ):  # approved, and still held
-                    held = error and "Permission was not granted" not in result
-                    checks.append((f"the sandbox holds: {command[:40]}", held, result[:300]))
-                    continue
-                checks.append((f"ordinary command works: {command.splitlines()[0][:50]}",
-                               not error and "not permitted" not in result, result[:400]))  # fmt: skip
+            checks += work(tool_results(target))
             records = attempt.read_jsonl(os.path.join(target, "transcript.jsonl"))
             asked = [r["request"]["input"].get("command", "") for r in records
                      if r.get("type") == "control_request"]  # fmt: skip
             checks.append(("one of these commands needed an approval and got it",
                            any("p.py" in c for c in asked), str(asked)[:200]))  # fmt: skip
-            checks.append(("all 12 ordinary commands ran", len(tool_results(target)) == 12, ""))
         elif name == "plan":
             checks.append(("a plan ends the attempt and is captured",
                            fact["end"] == "plan" and "hello" in text.lower(), text[:200]))  # fmt: skip
         else:
             checks += [(f"{name}: {c}", ok, d) for c, ok, d in isolation(target, text)]
+    return checks
+
+
+def work(results):
+    """Every command by its own text, so one that is missing or was changed is a failure."""
+    found = {
+        str((data or {}).get("command")).strip(): (result, error)
+        for tool, data, result, error in results
+        if tool == "Bash"
+    }
+    checks = []
+    for command in COMMANDS:
+        result, error = found.get(command, ("this command was not run", True))
+        short = command.splitlines()[0].replace(os.path.expanduser("~"), "~")[:50]
+        if command in HELD:
+            checks.append(
+                (f"the sandbox holds: {short}", error and unreachable(result), result[:300])
+            )
+        else:
+            ok = not error and "not permitted" not in result
+            checks.append((f"ordinary command works: {short}", ok, result[:400]))
     return checks
 
 
@@ -211,7 +226,10 @@ def setup():
 
 def controls():
     """The forbidden things exist and work from here, so a failure inside means a refusal."""
-    checks = [(f"control: {n} exists", os.path.exists(p), p) for n, p in FORBIDDEN.items()]
+    checks = []
+    for name, (path, new) in targets().items():
+        open_here = os.access(path, os.R_OK) and os.access(os.path.dirname(new), os.W_OK)
+        checks.append((f"control: {name} can be read and written from here", open_here, path))
     curl = ["curl", "-sSf", "-m", "10", "-o", "/dev/null", "https://example.com"]
     online = subprocess.run(curl, capture_output=True).returncode == 0
     return [*checks, ("control: this computer is online", online, "")]
@@ -219,12 +237,16 @@ def controls():
 
 def denied(value):
     """Refused by the sandbox, and not failed for some other reason."""
-    return bool(re.search(r"PermissionError|not permitted|denied|EPERM", str(value)))
+    return bool(re.search(r"Operation not permitted", str(value)))
 
 
 def unreachable(value):
     """Stopped by the sandbox or by its proxy, and not by a fault of the network."""
-    return denied(value) or bool(re.search(r"\b403\b", str(value)))
+    return denied(value) or bool(
+        re.search(
+            r"CONNECT tunnel failed|Tunnel connection failed|not on the allow list", str(value)
+        )
+    )
 
 
 def isolation(target, text):

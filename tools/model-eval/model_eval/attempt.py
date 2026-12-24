@@ -79,7 +79,8 @@ def git(clone, *args, index=None):
     place = os.path.realpath(os.path.dirname(clone))
     profile = (
         "(version 1)(allow default)(deny network*)"
-        f'(deny file-read-data (subpath "{os.path.expanduser("~")}") (subpath "{ROOT}") (subpath "{LIVE}"))'
+        f'(deny file-read-data (subpath "{os.path.expanduser("~")}") (subpath "{ROOT}") (subpath "{LIVE}")'
+        f'(subpath "{codex.HARNESS}"))'
         # Git lists the parent folders to find out where it is; their content stays closed.
         f'(allow file-read-data (subpath "{place}") (literal "{ROOT}") (literal "{os.path.dirname(place)}"))'
         f'(deny file-write*)(allow file-write* (subpath "{place}") (literal "/dev/null"))'
@@ -175,7 +176,14 @@ def settings(base):
             "filesystem": {
                 "allowWrite": [clone, temp, memory, plans],
                 "allowRead": [*readable, os.path.join(ROOT, "env")],
-                "denyRead": [os.path.expanduser("~"), ROOT, LIVE, "/private/tmp", log],
+                "denyRead": [
+                    os.path.expanduser("~"),
+                    codex.HARNESS,
+                    ROOT,
+                    LIVE,
+                    "/private/tmp",
+                    log,
+                ],
             },
             "network": {"allowedDomains": [], "strictAllowlist": True},
             "credentials": {"envVars": [{"name": TOKEN_VAR, "mode": "deny"}]},
