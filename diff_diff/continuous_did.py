@@ -2070,6 +2070,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             exempt_doses: Dict[Any, List[float]] = {}
             lone_overall, lone_event_study = set(), set()
             withheld_by: Dict[Any, set] = {}
+            es_only_cells: Dict[Any, List[Tuple[Any, Any]]] = {}
+            es_only_doses: Dict[Any, List[float]] = {}
             exact_units: set = set()
             for g_c, t_c in sorted(gt_results):
                 cell_info = gt_bootstrap_info.get((g_c, t_c), {})
@@ -2104,6 +2106,10 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 es_cell = es_returnable and not (self.anticipation > 0 and e_c < -self.anticipation)
                 if lone and es_cell and unid_any and unid[0]:
                     withheld_by.setdefault(g_n, set()).add("the event-study bins")
+                    if not post:
+                        es_only_cells.setdefault(g_n, []).append((g_n, _native(t_c)))
+                        if cell_info.get("exact_fit_doses"):
+                            es_only_doses.setdefault(g_n, cell_info["exact_fit_doses"])
                 lone_ok = (
                     lone
                     and not (unid_any and unid[0])
@@ -2195,10 +2201,19 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                     "in earlier cells; the covariance with its control role is not included"
                 )
             if withheld_by:
+
+                def _where(g_c: Any) -> str:
+                    doses = exact_doses.get(g_c) or es_only_doses.get(g_c)
+                    info = [f"dose {doses}"] if doses else []
+                    if g_c not in exact_doses and g_c in es_only_cells:
+                        info.append(
+                            "pre-period cell(s) "
+                            + ", ".join(str(c) for c in sorted(es_only_cells[g_c]))
+                        )
+                    return f"cohort {g_c}" + (f" ({'; '.join(info)})" if info else "")
+
                 where_w = "; ".join(
-                    f"cohort {g_c}"
-                    + (f" (dose {exact_doses[g_c]})" if g_c in exact_doses else "")
-                    + f": {', '.join(sorted(n))}"
+                    f"{_where(g_c)}: {', '.join(sorted(n))}"
                     for g_c, n in sorted(withheld_by.items())
                 )
                 parts.append(

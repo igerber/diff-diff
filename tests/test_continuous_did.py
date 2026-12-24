@@ -4891,7 +4891,7 @@ class TestExactFitVariance:
             )
         msgs = [str(w.message) for w in rec if "residual degrees of freedom" in str(w.message)]
         assert len(msgs) == 1
-        assert "cohort 4: the event-study bins" in msgs[0]
+        assert "cohort 4 (dose [1.0]; pre-period cell(s) (4, 2)): the event-study bins" in msgs[0]
         assert "overall ATT" not in msgs[0]
         assert np.isfinite(res.se)
         assert np.isnan(_es(res).loc[-2, "se"])
