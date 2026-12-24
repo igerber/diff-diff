@@ -349,7 +349,7 @@ This section mirrors the `ROADMAP.md` forward-looking structure (Shipping Next /
 
 ### Shipped (foundation complete)
 
-Positioning and practitioner-foundation items that landed in the wave through v3.1.1:
+Positioning and practitioner-foundation items that have landed:
 
 - Business "Getting Started" guide, terminology bridge, practitioner decision tree, and README "For Data Scientists" section.
 - Brand Awareness Surveys tutorial -- the lead survey-design use case.

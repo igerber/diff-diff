@@ -199,7 +199,7 @@ See [`CITATION.cff`](https://github.com/igerber/diff-diff/blob/main/CITATION.cff
 
 **Note on authorship**: academic citation (`CITATION.cff`, the BibTeX above) lists individual authors with ORCIDs per scholarly convention. Package metadata surfaces (`pyproject.toml`, Sphinx docs) list "diff-diff contributors" to acknowledge the collective - see [`CONTRIBUTORS.md`](https://github.com/igerber/diff-diff/blob/main/CONTRIBUTORS.md) for the full list.
 
-## Questions and contributing
+## Contributing
 
 Questions, ideas, or a project to show: [GitHub Discussions](https://github.com/igerber/diff-diff/discussions). For a bug or a wrong number, [open an issue](https://github.com/igerber/diff-diff/issues/new/choose).
 
