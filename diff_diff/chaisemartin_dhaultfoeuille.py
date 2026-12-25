@@ -6564,7 +6564,7 @@ def _control_df(
     trace_2 = float((d**2).sum() - np.trace(YX))
     if trace_2 <= 0:
         return min(df, 0)
-    trace_4 = float((d**4).sum() - 2.0 * np.trace((d[:, None] ** 2 * Y).T @ X) + np.trace(YX @ YX))
+    trace_4 = float((d**4).sum() - 2.0 * np.trace((d[:, None] ** 2 * Y).T @ X) + (YX * YX.T).sum())
     return min(df, int(round(trace_2**2 / trace_4)))
 
 
