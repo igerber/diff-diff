@@ -51,6 +51,8 @@ on:
       # (Python version, apt packages, post_install docs deps).
       - '.readthedocs.yaml'
       - '.github/workflows/docs-tests.yml'
+      # tests/test_tutorial_conventions.py checks this workflow's triggers and steps.
+      - '.github/workflows/notebooks.yml'
       # Search smoke test: script + pinned jsdom manifest/lockfile.
       - '.github/scripts/**'
   pull_request:
@@ -97,6 +99,8 @@ on:
       # (Python version, apt packages, post_install docs deps).
       - '.readthedocs.yaml'
       - '.github/workflows/docs-tests.yml'
+      # tests/test_tutorial_conventions.py checks this workflow's triggers and steps.
+      - '.github/workflows/notebooks.yml'
       # Search smoke test: script + pinned jsdom manifest/lockfile.
       - '.github/scripts/**'
   schedule:
@@ -240,6 +244,28 @@ jobs:
         # ipython provides the 'ipython3' Pygments lexer that nbsphinx uses
         # for notebook code cells; without it -W fires highlighting_failure.
         run: pip install "numpy>=1.23.2" "pandas>=2.2.2" "scipy>=1.10" "sphinx>=6.0" "pydata-sphinx-theme>=0.16.1" "sphinxext-opengraph>=0.9" "sphinx-sitemap>=2.5" "nbsphinx>=0.9" "myst-parser>=2.0" "sphinx-design>=0.6.1" "matplotlib>=3.5" "ipython>=8.0"
+
+      - name: Download the link inventories
+        # Sphinx tries a project's site once, and under -W one timeout fails the build.
+        # docs/conf.py tries these copies first. A download that keeps failing
+        # is only a warning here: the build then depends on the site, as it would without this.
+        run: |
+          mkdir -p docs/_inventories
+          while read -r name url; do
+            file="docs/_inventories/$name.inv"
+            if curl -fsSL --retry 5 --retry-all-errors --retry-max-time 120 --connect-timeout 10 \
+                --max-time 60 -o "$file.part" "${url}objects.inv"; then
+              mv "$file.part" "$file"
+            else
+              rm -f "$file.part"
+              echo "::warning::Could not download the link inventory of $name."
+            fi
+          done <<'INVENTORIES'
+          python https://docs.python.org/3/
+          numpy https://numpy.org/doc/stable/
+          pandas https://pandas.pydata.org/docs/
+          scipy https://docs.scipy.org/doc/scipy/
+          INVENTORIES
 
       - name: Build docs with warnings as errors
         # SPHINXOPTS="-W" turns every Sphinx warning into a build failure.

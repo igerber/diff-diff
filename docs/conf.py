@@ -185,12 +185,16 @@ nbsphinx_prolog = r"""
 """
 
 # -- Options for intersphinx -------------------------------------------------
+# The first choice is the copy that docs-tests.yml downloads before its -W build, with retries,
+# so a site that is unreachable for a moment does not fail it. Elsewhere there is no copy, and
+# Sphinx goes on to the second choice, None: the project's own site.
 intersphinx_mapping = {
-    "python": ("https://docs.python.org/3", None),
-    "numpy": ("https://numpy.org/doc/stable/", None),
-    "pandas": ("https://pandas.pydata.org/docs/", None),
-    "scipy": ("https://docs.scipy.org/doc/scipy/", None),
+    "python": ("https://docs.python.org/3", ("_inventories/python.inv", None)),
+    "numpy": ("https://numpy.org/doc/stable/", ("_inventories/numpy.inv", None)),
+    "pandas": ("https://pandas.pydata.org/docs/", ("_inventories/pandas.inv", None)),
+    "scipy": ("https://docs.scipy.org/doc/scipy/", ("_inventories/scipy.inv", None)),
 }
+intersphinx_timeout = 30  # seconds; without it a stalled site would hang the build
 
 # -- ReadTheDocs version-aware banner ----------------------------------------
 # Shows a warning on development builds so users know they may be reading

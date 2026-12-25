@@ -5,6 +5,7 @@ the package is installed via pip into a temp directory). They run locally
 where the repo checkout includes .claude/scripts/.
 """
 
+import ast
 import importlib.util
 import json
 import os
@@ -2795,7 +2796,7 @@ class TestBacklogIssuesInCI:
         assert prompt.count("(Tracked Work)") == 3
 
 
-class TestRustTestWorkflowPathFilter:
+class TestToolingWorkflowPathFilter:
     """The hardening tests in TestWorkflowPromptHardening +
     TestAdaptReviewCriteria + TestWorkflowContract validate three
     AI-review surfaces:
@@ -2803,7 +2804,7 @@ class TestRustTestWorkflowPathFilter:
       - `.github/codex/prompts/pr_review.md`
       - `.claude/scripts/openai_review.py`
 
-    But the CI workflow that ACTUALLY runs them (`rust-test.yml`) only
+    But the CI workflow that ACTUALLY runs them (`tooling-tests.yml`) only
     triggers on the changed files in its `paths:` filter. Without those
     three surfaces in the filter, a workflow-only or prompt-only edit
     silently bypasses the test suite — exactly the gap a hardening test
@@ -2893,19 +2894,13 @@ class TestRustTestWorkflowPathFilter:
 
         return read("push"), read("pull_request")
 
-    @pytest.fixture(scope="class")
-    def workflow_paths(self):
+    @classmethod
+    def _workflow_filters(cls, name):
         if _SCRIPT_PATH is None:
             pytest.skip("Could not resolve script path")
         assert _SCRIPT_PATH is not None
-        repo_root = _SCRIPT_PATH.parent.parent.parent
-        wf = repo_root / ".github" / "workflows" / "rust-test.yml"
-        if not wf.exists():
-            pytest.skip("rust-test.yml not found")
-        # Both `push.paths:` and `pull_request.paths:` must contain each REQUIRED_PATHS
-        # entry — a future edit that removes from one and not the other would still
-        # bypass tests on one of the two trigger paths.
-        return self._filters(wf.read_text())
+        root = _SCRIPT_PATH.parent.parent.parent
+        return cls._filters((root / ".github" / "workflows" / name).read_text(encoding="utf-8"))
 
     _SAMPLE = (
         "on:\n"
@@ -2952,81 +2947,172 @@ class TestRustTestWorkflowPathFilter:
             with pytest.raises(AssertionError, match="unsupported line"):
                 self._filters(self._SAMPLE.replace("  pull_request:", f"{odd}\n  pull_request:"))
 
-    def test_rust_test_yml_push_filter_covers_ai_review_surfaces(self, workflow_paths):
-        push_section, _ = workflow_paths
-        for path in self.REQUIRED_PATHS:
-            assert path in push_section, (
-                f"rust-test.yml `push.paths:` filter must include "
-                f"{path!r} so a workflow-only / prompt-only / script-only "
-                f"edit triggers the hardening test suite that covers it. "
-                f"Missing this path means TestWorkflowPromptHardening / "
-                f"TestAdaptReviewCriteria / TestWorkflowContract can't "
-                f"catch regressions on this surface."
-            )
-
-    def test_rust_test_yml_pr_filter_covers_ai_review_surfaces(self, workflow_paths):
-        _, pr_section = workflow_paths
-        for path in self.REQUIRED_PATHS:
-            assert path in pr_section, (
-                f"rust-test.yml `pull_request.paths:` filter must include "
-                f"{path!r} (same rationale as push.paths). PR-level "
-                f"coverage matters most: a PR that ONLY edits the workflow "
-                f"or prompt would skip the hardening tests entirely."
-            )
-
-    # docs-tests.yml, notebooks.yml, and ci-gate.yml are not AI-review surfaces,
-    # but their ready-for-ci label contracts are asserted by
-    # TestCiWorkflowLabelEventGuard in this file. They must be in rust-test.yml's
-    # path filters too, or a workflow-only edit to them would skip the suite that
-    # locks their contracts.
-    GUARD_COVERED_WORKFLOWS = (
+    # These workflows' ready-for-ci label contracts are asserted by
+    # TestCiWorkflowLabelEventGuard in this file, and lint.yml's tool pins by
+    # TestLintWorkflowPinSync.
+    CHECKED_WORKFLOWS = (
         ".github/workflows/docs-tests.yml",
         ".github/workflows/notebooks.yml",
         ".github/workflows/ci-gate.yml",
         ".github/workflows/release-build-check.yml",
         ".github/workflows/mmm-interop.yml",
+        ".github/workflows/model-eval-tests.yml",
+        ".github/workflows/tooling-tests.yml",
+        ".github/workflows/rust-test.yml",
+        ".github/workflows/lint.yml",
+    )
+    # What the jobs of rust-test.yml test or run.
+    LIBRARY_PATHS = (
+        "rust/src/lib.rs",
+        "diff_diff/estimators.py",
+        "tests/test_estimators.py",
+        "tests/conftest.py",
+        "tools/min_deps_smoke.py",
+        "tools/ci_fallback_balance.py",
+        "benchmarks/data/qte_golden.json",
+        "pyproject.toml",
+        ".github/workflows/rust-test.yml",
     )
 
-    def test_rust_test_yml_push_filter_covers_guarded_workflows(self, workflow_paths):
-        push_section, _ = workflow_paths
-        for path in self.GUARD_COVERED_WORKFLOWS:
-            assert path in push_section, (
-                f"rust-test.yml `push.paths:` must include {path!r} so an edit "
-                f"to that workflow triggers the suite whose "
-                f"TestCiWorkflowLabelEventGuard locks its ready-for-ci guard."
-            )
+    @pytest.mark.parametrize("trigger", [0, 1], ids=["push", "pull_request"])
+    def test_a_tooling_change_runs_the_tooling_tests_only(self, trigger):
+        """An edit to a file that these suites check must run them, and not the matrix."""
+        tooling = self._workflow_filters("tooling-tests.yml")[trigger]
+        matrix = self._workflow_filters("rust-test.yml")[trigger]
+        new = (".claude/scripts/new.py", ".claude/hooks/x.py", "tools/new-eval/run.py")
+        for path in self.REQUIRED_PATHS + self.CHECKED_WORKFLOWS + new:
+            assert path in tooling, path
+            if path != ".github/workflows/rust-test.yml":
+                assert path not in matrix, path
+        for path in (".github/tooling-tests.txt", "pyproject.toml", "docs/conf.py"):
+            assert path in tooling, path
 
-    def test_rust_test_yml_pr_filter_covers_guarded_workflows(self, workflow_paths):
-        _, pr_section = workflow_paths
-        for path in self.GUARD_COVERED_WORKFLOWS:
-            assert path in pr_section, (
-                f"rust-test.yml `pull_request.paths:` must include {path!r} "
-                f"(same rationale as push.paths): a PR that only edits that "
-                f"workflow must still run TestCiWorkflowLabelEventGuard."
-            )
+    @pytest.mark.parametrize("trigger", [0, 1], ids=["push", "pull_request"])
+    def test_a_library_change_runs_the_matrix(self, trigger):
+        matrix = self._workflow_filters("rust-test.yml")[trigger]
+        for path in self.LIBRARY_PATHS:
+            assert path in matrix, path
 
-    # lint.yml carries the ruff/black pin-sync contract locked by
-    # TestLintWorkflowPinSync in this file. Same rationale: a lint.yml-only
-    # edit must still trigger the suite that locks its contract.
-    PIN_SYNC_WORKFLOWS = (".github/workflows/lint.yml",)
+    @pytest.mark.parametrize("trigger", [0, 1], ids=["push", "pull_request"])
+    def test_other_suites_run_when_what_they_check_changes(self, trigger):
+        # tests/test_tutorial_conventions.py, which docs-tests.yml runs, checks notebooks.yml.
+        docs = self._workflow_filters("docs-tests.yml")[trigger]
+        assert ".github/workflows/notebooks.yml" in docs
+        model_eval = self._workflow_filters("model-eval-tests.yml")[trigger]
+        for path in (
+            "tools/model-eval/model_eval/codex.py",
+            "tools/ledger-eval/run_eval.py",
+            "tools/reviewer-eval/adapters/codex_reviewer.py",
+            "tools/eval_core/models.py",
+            "tests/test_model_eval.py",
+            ".github/workflows/model-eval-tests.yml",
+        ):
+            assert path in model_eval, path
+        assert "tests/test_backlog.py" not in model_eval
 
-    def test_rust_test_yml_push_filter_covers_pin_sync_workflows(self, workflow_paths):
-        push_section, _ = workflow_paths
-        for path in self.PIN_SYNC_WORKFLOWS:
-            assert path in push_section, (
-                f"rust-test.yml `push.paths:` must include {path!r} so an edit "
-                f"to that workflow triggers the suite whose "
-                f"TestLintWorkflowPinSync locks its tool-pin sync contract."
-            )
 
-    def test_rust_test_yml_pr_filter_covers_pin_sync_workflows(self, workflow_paths):
-        _, pr_section = workflow_paths
-        for path in self.PIN_SYNC_WORKFLOWS:
-            assert path in pr_section, (
-                f"rust-test.yml `pull_request.paths:` must include {path!r} "
-                f"(same rationale as push.paths): a PR that only edits that "
-                f"workflow must still run TestLintWorkflowPinSync."
-            )
+class TestToolingTestList:
+    """.github/tooling-tests.txt: a PR that changes only these files skips the matrix."""
+
+    # Suites about repository files that stay off the list. docs-tests.yml runs them.
+    RUN_BY_DOCS_TESTS = {
+        "tests/test_changelog_fragments.py",
+        "tests/test_doc_deps_integrity.py",
+        "tests/test_docs_internal_language.py",
+        "tests/test_tracking_files.py",
+        "tests/test_tutorial_conventions.py",
+    }
+    # Tests the commands' way of committing without naming a file of theirs.
+    NAMES_NO_TOOLING = "tests/test_commit_message_safety.py"
+
+    @pytest.fixture
+    def root(self):
+        if _SCRIPT_PATH is None:
+            pytest.skip("Could not resolve script path")
+        assert _SCRIPT_PATH is not None
+        return _SCRIPT_PATH.parent.parent.parent
+
+    @pytest.fixture
+    def listed(self, root):
+        # Split as grep does in the workflows, so that a stray \r or space is part of the entry.
+        text = (root / ".github" / "tooling-tests.txt").read_bytes().decode("utf-8")
+        return [line for line in text.split("\n") if line and not line.startswith("#")]
+
+    @staticmethod
+    def _imports_the_library(text):
+        """An import anywhere in the file, functions included; not one inside a string."""
+        for node in ast.walk(ast.parse(text)):
+            names = []
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and not node.level:
+                names = [node.module]
+            if any(name.split(".")[0] == "diff_diff" for name in names):
+                return True
+        return False
+
+    @staticmethod
+    def _names_tooling(text):
+        return re.search(r"\.claude|\.github|\btools/|[\"']tools[\"']", text) is not None
+
+    def test_entries(self, root, listed):
+        assert len(listed) == len(set(listed)), "an entry is listed twice"
+        for entry in listed:
+            path = root / entry
+            assert entry.startswith("tests/") and path.is_file(), entry
+            if path.suffix != ".py":
+                continue
+            if path.name.startswith("test_"):
+                assert entry == f"tests/{path.name}", f"tooling-tests.yml would not run {entry}"
+            text = path.read_text(encoding="utf-8")
+            assert not self._imports_the_library(text), f"{entry} tests the library"
+            if path.name.startswith("test_") and entry != self.NAMES_NO_TOOLING:
+                assert self._names_tooling(text), f"{entry} names no tooling file"
+
+    def test_no_tooling_suite_is_missing(self, root, listed):
+        """Off the list, a suite would not run when only the script it tests changes."""
+        assert self.NAMES_NO_TOOLING in listed
+        assert not self.RUN_BY_DOCS_TESTS & set(listed)
+        docs = (root / ".github" / "workflows" / "docs-tests.yml").read_text(encoding="utf-8")
+        for path in self.RUN_BY_DOCS_TESTS:
+            assert f"pytest {path} " in docs, path
+        for path in sorted((root / "tests").glob("test_*.py")):
+            entry = f"tests/{path.name}"
+            text = path.read_text(encoding="utf-8")
+            if self._names_tooling(text) and not self._imports_the_library(text):
+                assert entry in listed or entry in self.RUN_BY_DOCS_TESTS, (
+                    f"{entry} looks like a test of the repository's tooling: add it to "
+                    ".github/tooling-tests.txt"
+                )
+
+    def test_the_workflow_runs_the_list(self, root):
+        text = (root / ".github" / "workflows" / "tooling-tests.yml").read_text(encoding="utf-8")
+        step = text.split("- name: Run the tooling tests\n", 1)[1]
+        script = _block_scalar(step, "run")
+        assert "< <(grep -E '^tests/test_.*\\.py$' .github/tooling-tests.txt)" in script
+        # This file checks the list, so the list must not be able to drop it.
+        assert '!= *" tests/test_openai_review.py "*' in script
+        assert 'pytest "${suites[@]}" -q -rs' in script
+
+
+def test_link_inventories_match_the_sphinx_configuration():
+    """A mismatch would show only when a project's site is down: Sphinx then has no copy."""
+    if _SCRIPT_PATH is None:
+        pytest.skip("Could not resolve script path")
+    assert _SCRIPT_PATH is not None
+    root = _SCRIPT_PATH.parent.parent.parent
+    docs = (root / ".github" / "workflows" / "docs-tests.yml").read_text(encoding="utf-8")
+    listing = docs.split("<<'INVENTORIES'\n", 1)[1].split("INVENTORIES\n", 1)[0]
+    downloaded = dict(line.split() for line in listing.splitlines() if line.strip())
+    conf = (root / "docs" / "conf.py").read_text(encoding="utf-8")
+    mapping = next(
+        ast.literal_eval(node.value)
+        for node in ast.parse(conf).body
+        if isinstance(node, ast.Assign) and node.targets[0].id == "intersphinx_mapping"
+    )
+    assert downloaded == {name: url.rstrip("/") + "/" for name, (url, _) in mapping.items()}
+    for name, (_, places) in mapping.items():
+        assert places == (f"_inventories/{name}.inv", None)
 
 
 def _floor_python(repo_root):
@@ -3101,6 +3187,8 @@ class TestCiWorkflowLabelEventGuard:
         "notebooks.yml": ("execute-notebooks", "interop-notebooks"),
         "mmm-interop.yml": ("mmm-pymc-interop", "mmm-meridian-interop"),
         "docs-tests.yml": ("doc-snippets", "sphinx-build"),
+        "tooling-tests.yml": ("tooling-tests",),
+        "model-eval-tests.yml": ("model-eval-tests",),
         # release-build-check.yml is a single reusable-workflow caller job gated on
         # ready-for-ci (it build-tests the PyPI release path on PRs); lock its guard too.
         "release-build-check.yml": ("release-build",),
@@ -3312,20 +3400,18 @@ class TestCiWorkflowLabelEventGuard:
                 assert "select" in listed, (wf_name, job)
                 assert self._norm(guards[job]) == self._norm(expected_if), (wf_name, job)
 
-    @pytest.mark.parametrize(
-        "step",
-        [
-            "Run eval-harness suites in the checkout (Linux, floor Python)",
-            "Set up Node for the workflow script tests",
-            "Smoke test at the minimum numpy, pandas and scipy (Linux, floor Python)",
-        ],
-    )
-    def test_floor_job_runs_the_harness_suites(self, workflows_dir, step):
+    def test_floor_job_tests_the_minimum_versions(self, workflows_dir):
         """Only the Linux x64 floor job: the other OSes run the floor too. The condition
         must name the floor from requires-python as the job list writes it (a string)."""
         floor = _floor_python(workflows_dir.parent.parent)
+        step = "Smoke test at the minimum numpy, pandas and scipy (Linux, floor Python)"
         step_if = self._named_step_if((workflows_dir / "rust-test.yml").read_text(), step)
         assert step_if == f"matrix.os == 'ubuntu-24.04' && matrix.python-version == '{floor}'"
+
+    @pytest.mark.parametrize("name", ["tooling-tests.yml", "model-eval-tests.yml"])
+    def test_tooling_workflows_run_the_floor_python(self, workflows_dir, name):
+        versions = re.findall(r"python-version: '(.*)'", (workflows_dir / name).read_text())
+        assert versions == [_floor_python(workflows_dir.parent.parent)]
 
     def test_ci_gate_locks_presence_based_contract(self, workflows_dir):
         """ci-gate.yml is the cheap one-step REQUIRED check: it must keep
@@ -3464,8 +3550,17 @@ class TestRustTestLanes:
         "api",
         "repos/owner/repo/compare/base0...head1",
         "--jq",
-        "(.files | length), (.files[] | .filename, (.previous_filename // empty))",
+        "(.files | length), "
+        '(.files[] | (.filename, (.previous_filename // empty)) | gsub("\\n"; "?"))',
     ]
+    # The merge commit, which tooling-tests.yml checks out too.
+    LIST = [
+        "api",
+        "-H",
+        "Accept: application/vnd.github.raw",
+        "repos/owner/repo/contents/.github/tooling-tests.txt?ref=abc123",
+    ]
+    TOOLING = "# A comment\n\ntests/test_backlog.py\ntests/_on_it_cases.py\ntests/fixtures/x.txt\n"
 
     def test_floor_row_runs_on_prs_and_in_full_runs(self):
         """The floor-only steps need a Linux x64 row at the floor in both lanes;
@@ -3491,12 +3586,13 @@ class TestRustTestLanes:
         assert "${{" not in script
         gh = tmp_path / "gh"
         gh.write_text(
-            '#!/bin/sh\nprintf "%s\\n" "$@" > "$GH_ARGS"\n'
+            '#!/bin/sh\nprintf "%s\\n" "$@" >> "$GH_ARGS"\n'
+            'case "$*" in *tooling-tests.txt*) printf "%s\\n" "$GH_LIST"; exit "$GH_LIST_EXIT";; esac\n'
             'printf "%s\\n" "$GH_PRINTS"\nexit "$GH_EXIT"\n'
         )
         gh.chmod(0o755)
 
-        def run(event, prints="", gh_exit=0, attempt=1, input_lane=""):
+        def run(event, prints="", gh_exit=0, attempt=1, input_lane="", tooling="", list_exit=0):
             output, args = tmp_path / "output", tmp_path / "args"
             for path in (output, args):
                 path.write_text("")
@@ -3517,6 +3613,8 @@ class TestRustTestLanes:
                     "GH_ARGS": str(args),
                     "GH_PRINTS": prints,
                     "GH_EXIT": str(gh_exit),
+                    "GH_LIST": tooling,
+                    "GH_LIST_EXIT": str(list_exit),
                 },
                 capture_output=True,
                 text=True,
@@ -3575,13 +3673,92 @@ class TestRustTestLanes:
         ],
     )
     def test_pr_lane_follows_the_changed_files(self, pick, files, lane, named):
-        got_lane, jobs, gh_args, stdout = pick("pull_request", self._listing(files))
+        got_lane, jobs, gh_args, stdout = pick(
+            "pull_request", self._listing(files), tooling=self.TOOLING
+        )
         assert (got_lane, jobs) == (lane, self.PR if lane == "pr" else self.FULL)
-        # The event's own commits, so the lane matches the commit under test.
-        assert gh_args == self.COMPARE
+        # The event's own commits, so the lane matches the commit under test. The list of
+        # tooling tests is looked up only for a PR that changes tests.
+        tests = lane == "pr" and any(p.startswith("tests/") for names in files for p in names)
+        assert gh_args == self.COMPARE + (self.LIST if tests else [])
         assert "::warning::" not in stdout
         if named:
             assert f"Full matrix: this PR changes {named}." in stdout
+
+    @pytest.mark.parametrize(
+        "others, lane",
+        [
+            # Tooling and docs paths, listed files, and the tests docs-tests.yml runs.
+            ([], "none"),
+            ([".claude/scripts/backlog.py", "CLAUDE.md", "changelog.d/x.md"], "none"),
+            (["tests/_on_it_cases.py", "tests/fixtures/x.txt", "tools/model-eval/a.py"], "none"),
+            (["docs/dev-status.md", ".github/workflows/lint.yml", ".gitignore"], "none"),
+            (["benchmarks/README.md", "benchmarks/R/requirements.R"], "none"),
+            (["tests/test_changelog_fragments.py", "tests/test_tracking_files.py"], "none"),
+            # Anything else keeps the PR's jobs.
+            (["tests/test_estimators.py"], "pr"),
+            (["tests/helpers/new.py"], "pr"),
+            (["tests/fixtures/x.txt.bak"], "pr"),
+            (["diff_diff/estimators.py"], "pr"),
+            (["benchmarks/data/lwdid_stata_golden.json"], "pr"),
+            (["benchmarks/R/generate_golden.R"], "pr"),
+            (["tools/min_deps_smoke.py"], "pr"),
+            (["tools/ci_fallback_balance.py"], "pr"),
+            (["setup.cfg"], "pr"),
+            (["carousel/README.md"], "pr"),
+            ([".github/workflows/rust-test.yml"], "full"),
+            (["pyproject.toml"], "full"),
+        ],
+    )
+    def test_a_tooling_pr_skips_the_matrix(self, pick, others, lane):
+        files = [("tests/test_backlog.py",), *((path,) for path in others)]
+        got_lane, _, _, stdout = pick("pull_request", self._listing(files), tooling=self.TOOLING)
+        assert got_lane == lane
+        assert ("Only tooling changed" in stdout) == (lane == "none")
+
+    def test_a_reference_data_refresh_runs_the_matrix(self, workflow, pick):
+        """New R versions and the values made with them, without a change under tests/."""
+        files = [
+            "benchmarks/R/requirements.R",
+            "benchmarks/R/generate_qte_golden.R",
+            "benchmarks/data/qte_golden.json",
+        ]
+        for paths in TestToolingWorkflowPathFilter._filters(workflow):
+            assert any(path in paths for path in files)
+        listing = self._listing([(path,) for path in files])
+        assert pick("pull_request", listing, tooling=self.TOOLING)[:2] == ("pr", self.PR)
+
+    def test_a_rename_counts_both_paths(self, pick):
+        files = [("tests/test_backlog.py", "tests/test_estimators.py")]
+        assert pick("pull_request", self._listing(files), tooling=self.TOOLING)[0] == "pr"
+
+    def test_only_a_listed_file_skips_the_matrix(self, pick):
+        # On its own this file does not start the workflow; with no listed file, no skip.
+        files = [("tests/test_tracking_files.py",)]
+        assert pick("pull_request", self._listing(files), tooling=self.TOOLING)[0] == "pr"
+
+    @pytest.mark.parametrize("tooling, exit_code", [("", 0), ("# tests\n\n", 0), (TOOLING, 1)])
+    def test_without_the_list_a_pr_gets_its_jobs(self, pick, tooling, exit_code):
+        listing = self._listing([("tests/test_backlog.py",)])
+        got_lane, jobs, _, stdout = pick(
+            "pull_request", listing, tooling=tooling, list_exit=exit_code
+        )
+        assert (got_lane, jobs) == ("pr", self.PR)
+        assert ("::warning::Could not read the list" in stdout) == bool(exit_code)
+
+    def test_a_newline_does_not_split_a_path(self, pick):
+        if shutil.which("jq") is None:
+            pytest.skip("needs jq")
+        files = [{"filename": "tests/test_backlog.py\nREADME.md"}, {"filename": "CLAUDE.md"}]
+        listing = subprocess.run(
+            ["jq", "-r", self.COMPARE[-1]],
+            input=json.dumps({"files": files}),
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.rstrip("\n")
+        assert listing.splitlines() == ["2", "tests/test_backlog.py?README.md", "CLAUDE.md"]
+        assert pick("pull_request", listing, tooling=self.TOOLING)[0] == "pr"
 
     def test_pr_lookup_failure_runs_the_full_matrix(self, pick):
         got_lane, jobs, _, stdout = pick("pull_request", "", gh_exit=1)
@@ -3752,12 +3929,17 @@ class TestRustTestLanes:
             ("workflow_dispatch", None, None, None, 1, False),
         ],
     )
+    @pytest.mark.parametrize("name", ["rust-test", "tooling-tests", "model-eval-tests"])
     def test_only_a_run_that_tests_the_pr_replaces_its_run(
-        self, workflow, event, action, label, pr_labels, attempt, in_pr_group
+        self, name, event, action, label, pr_labels, attempt, in_pr_group
     ):
-        block = workflow.split("\nconcurrency:\n", 1)[1].split("\nenv:\n")[0]
+        assert _SCRIPT_PATH is not None
+        workflows = _SCRIPT_PATH.parent.parent.parent / ".github" / "workflows"
+        workflow = (workflows / f"{name}.yml").read_text(encoding="utf-8")
+        block = re.split(r"\n(?:env|jobs):\n", workflow.split("\nconcurrency:\n", 1)[1])[0]
         assert "cancel-in-progress: true" in block
-        expr = re.search(r"rust-test-\$\{\{(.*?)\}\}", block, re.DOTALL).group(1)
+        # All workflows share the groups, so each has its own name as the prefix.
+        expr = re.search(rf"^    {name}-\$\{{\{{(.*?)\}}\}}", block, re.DOTALL | re.M).group(1)
         values = {
             "github.event.pull_request.number": 7 if event == "pull_request" else None,
             "github.event.pull_request.labels.*.name": pr_labels,
@@ -3767,8 +3949,8 @@ class TestRustTestLanes:
             "github.run_attempt": attempt,
             "github.run_id": "run",
         }
-        for name, value in values.items():
-            expr = expr.replace(name, repr(value))
+        for key, value in values.items():
+            expr = expr.replace(key, repr(value))
         expr = " ".join(expr.replace("&&", " and ").replace("||", " or ").split())
         functions = {"contains": lambda items, item: item in items}
         group = eval(expr, {"__builtins__": {}, **functions})
