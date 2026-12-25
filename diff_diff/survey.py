@@ -395,45 +395,9 @@ class SurveyDesign:
                         f"({n_psu}). FPC must be >= number of PSUs."
                     )
 
-        # --- Validate PSU counts per stratum ---
-        if psu_arr is not None and strata_arr is not None:
-            for h in np.unique(strata_arr):
-                mask_h = strata_arr == h
-                n_psu_h = len(np.unique(psu_arr[mask_h]))
-                if n_psu_h < 2:
-                    if self.lonely_psu == "remove":
-                        warnings.warn(
-                            f"Stratum {h} has only {n_psu_h} PSU(s). "
-                            "It will be excluded from variance estimation "
-                            "(lonely_psu='remove').",
-                            UserWarning,
-                            stacklevel=3,
-                        )
-                    elif self.lonely_psu == "certainty":
-                        pass  # Handled in compute_survey_vcov
-                    elif self.lonely_psu == "adjust":
-                        pass  # Handled in compute_survey_vcov
-
-        # Validate PSU count for unstratified designs
-        if psu_arr is not None and strata_arr is None:
-            if n_psu < 2:
-                if self.lonely_psu == "remove":
-                    msg = (
-                        f"Only {n_psu} PSU(s) found (unstratified design). "
-                        "Variance cannot be estimated (lonely_psu='remove')."
-                    )
-                elif self.lonely_psu == "certainty":
-                    msg = (
-                        f"Only {n_psu} PSU(s) found (unstratified design). "
-                        "Treated as certainty PSU; zero variance contribution."
-                    )
-                else:
-                    msg = (
-                        f"Only {n_psu} PSU(s) found (unstratified design). "
-                        "Cannot adjust with a single cluster and no strata; "
-                        "variance will be NaN."
-                    )
-                warnings.warn(msg, UserWarning, stacklevel=3)
+        # With cluster= and no psu, _inject_cluster_as_psu runs this check
+        if psu_arr is not None:
+            _warn_lonely_psu(strata_arr, psu_arr, self.lonely_psu)
 
         return ResolvedSurveyDesign(
             weights=weights,
@@ -1421,6 +1385,49 @@ def _resolve_effective_cluster(resolved_survey, cluster_ids, cluster_name=None):
     return resolved_survey.psu
 
 
+def _warn_lonely_psu(strata: Optional[np.ndarray], psu: np.ndarray, lonely_psu: str) -> None:
+    """Warn about strata, or an unstratified design, with fewer than 2 PSUs.
+
+    The stack level points past the caller of ``SurveyDesign.resolve()`` or
+    ``_inject_cluster_as_psu()``.
+    """
+    if strata is not None:
+        # "certainty" and "adjust" are handled in compute_survey_vcov
+        if lonely_psu != "remove":
+            return
+        for h in np.unique(strata):
+            n_psu_h = len(np.unique(psu[strata == h]))
+            if n_psu_h < 2:
+                warnings.warn(
+                    f"Stratum {h} has only {n_psu_h} PSU(s). "
+                    "It will be excluded from variance estimation "
+                    "(lonely_psu='remove').",
+                    UserWarning,
+                    stacklevel=4,
+                )
+        return
+
+    n_psu = len(np.unique(psu))
+    if n_psu < 2:
+        if lonely_psu == "remove":
+            msg = (
+                f"Only {n_psu} PSU(s) found (unstratified design). "
+                "Variance cannot be estimated (lonely_psu='remove')."
+            )
+        elif lonely_psu == "certainty":
+            msg = (
+                f"Only {n_psu} PSU(s) found (unstratified design). "
+                "Treated as certainty PSU; zero variance contribution."
+            )
+        else:
+            msg = (
+                f"Only {n_psu} PSU(s) found (unstratified design). "
+                "Cannot adjust with a single cluster and no strata; "
+                "variance will be NaN."
+            )
+        warnings.warn(msg, UserWarning, stacklevel=4)
+
+
 def _inject_cluster_as_psu(resolved, cluster_ids):
     """
     When survey design has no PSU but cluster_ids are provided,
@@ -1479,6 +1486,7 @@ def _inject_cluster_as_psu(resolved, cluster_ids):
         codes, uniques = pd.factorize(cluster_ids)
     n_clusters = len(uniques)
 
+    _warn_lonely_psu(resolved.strata, codes, resolved.lonely_psu)
     return replace(resolved, psu=codes, n_psu=n_clusters)
 
 
