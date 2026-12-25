@@ -25,11 +25,14 @@ close restores the originals and releases the tool, so the default path (no
 ledger) is untouched. A call is recorded only when the ledger is active in the
 current context (a ``ContextVar``) and the caller is user code: fits that the library makes internally (bootstrap and
 jackknife refits, ``diagnose_design`` placebo draws, ``simulate_power``
-replicates, sensitivity grids, placebo helpers, report diagnostics) are not
-specifications and are not recorded. A few library functions that are plain
-aliases for one user fit (``compute_honest_did``, ``compute_pretrends_power``,
-``compute_mdv``), ``event_study`` and ``DesignLock.fit`` record explicitly
-through :class:`_user_fit`. The shared ``aggregate`` method is watched
+replicates, the fits inside sensitivity grids and placebo helpers, report
+diagnostics) are not specifications and are not recorded. A few library
+functions that are plain aliases for one user fit (``compute_honest_did``,
+``compute_pretrends_power``, ``compute_mdv``), ``event_study`` and
+``DesignLock.fit`` record explicitly through :class:`_user_fit`. A robustness
+helper called from user code (``HonestDiD.sensitivity_analysis``,
+``run_placebo_test``, ...) records the call itself, as one entry, through
+:class:`_user_helper`. The shared ``aggregate`` method is watched
 the same way (enrolled for PY_RETURN only, or wrapped), so a result computed by
 ``aggregate()`` and passed to a later fit names the entry it came from
 (``_derive``, ``_resolve_results``).
@@ -47,6 +50,7 @@ import dataclasses
 import functools
 import hashlib
 import inspect
+import itertools
 import json
 import math
 import os
@@ -56,7 +60,7 @@ import warnings
 import weakref
 from contextvars import ContextVar, Token
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, TypeVar, Union
 
 import numpy as np
 import pandas as pd
@@ -74,7 +78,7 @@ from diff_diff.survey import ResolvedSurveyDesign, SurveyDesign
 
 __all__ = ["FitLedger"]
 
-_SCHEMA_VERSION = "1.1"
+_SCHEMA_VERSION = "1.2"
 
 if sys.version_info >= (3, 14):
     import annotationlib
@@ -1130,6 +1134,10 @@ def _headline_fields(result: Any) -> Optional[Dict[str, Any]]:
         return None
     fields: Dict[str, Any] = {}
     for field in dataclasses.fields(result):
+        if field.name == "fake_group":
+            # Unit labels of a placebo test: the argument that chose them is
+            # recorded, as a digest when it is long.
+            continue
         value = getattr(result, field.name, None)
         if field.name == "target_label" and str(value).startswith("Custom l_vec"):
             fields[field.name] = "Custom l_vec"  # HonestDiD spells out the weights
@@ -1308,6 +1316,92 @@ def _add_coefficients(record: Dict[str, Any], result: Any, notes: List[_Note]) -
         return
     if coefficients is not None:
         record["coefficients"] = coefficients
+
+
+def _grid(n: int, columns: Dict[str, List[Any]]) -> Dict[str, Any]:
+    """The columnar ``grid`` record: the first ``_MAX_VALUES`` rows of each
+    column, and in ``n`` how many rows there are in all."""
+    return {
+        "n": n,
+        "columns": {
+            name: [_key_json(value) for value in values[:_MAX_VALUES]]
+            for name, values in columns.items()
+        },
+    }
+
+
+def _placebo_grid(tests: Dict[Any, Any]) -> Dict[str, Any]:
+    """One row per test of ``run_all_placebo_tests``. A test that failed keeps
+    the type of its error, not the message, which can quote data."""
+    names = ("placebo_effect", "original_effect", "se", "t_stat", "p_value")
+    columns: Dict[str, List[Any]] = {
+        name: []
+        for name in (
+            *("key", "test_type", *names),
+            *("conf_int_lower", "conf_int_upper", "is_significant", "error_type"),
+        )
+    }
+    for key, test in itertools.islice(tests.items(), _MAX_VALUES):
+        failed = isinstance(test, dict)
+        row: Dict[str, Any] = {name: math.nan if failed else getattr(test, name) for name in names}
+        row["key"] = key
+        row["test_type"] = test.get("test_type") if failed else test.test_type
+        lower, upper = (math.nan, math.nan) if failed else test.conf_int
+        row["conf_int_lower"], row["conf_int_upper"] = lower, upper
+        row["is_significant"] = None if failed else test.is_significant
+        row["error_type"] = test.get("error_type") if failed else None
+        for name, column in columns.items():
+            column.append(row[name])
+    return _grid(len(tests), columns)
+
+
+def _helper_result_record(value: Any) -> Optional[Dict[str, Any]]:
+    """The ``result`` record of what a robustness helper returned: ``fields``
+    (a number is the field ``value``), ``grid`` for one that covers several
+    values or tests, or both. None for anything else (a plot)."""
+    if value is None or isinstance(value, (bool, np.bool_)) or _scalar(value):
+        return {"fields": {"value": _to_json(value)}}
+    if isinstance(value, pd.DataFrame):
+        first = value.iloc[:_MAX_VALUES]
+        columns = {str(name): first[name].tolist() for name in first.columns}
+        return {"grid": _grid(len(value), columns)}
+    if isinstance(value, dict):
+        if value and all(
+            isinstance(item, dict) or dataclasses.is_dataclass(item) for item in value.values()
+        ):
+            return {"grid": _placebo_grid(value)}
+        fields = {
+            str(name): _to_json(item)
+            for name, item in value.items()
+            if item is None or isinstance(item, (str, bool, np.bool_)) or _scalar(item)
+        }
+        return {"fields": fields} if fields else None
+    record = _headline_fields(value)
+    if record is None:
+        return None
+    from diff_diff.honest_did import SensitivityResults
+
+    if isinstance(value, SensitivityResults):
+        bounds, intervals = value.bounds[:_MAX_VALUES], value.robust_cis[:_MAX_VALUES]
+        record["grid"] = _grid(
+            len(value.M_values),
+            {
+                "M": list(value.M_values[:_MAX_VALUES]),
+                "bound_lower": [bound[0] for bound in bounds],
+                "bound_upper": [bound[1] for bound in bounds],
+                "ci_lower": [interval[0] for interval in intervals],
+                "ci_upper": [interval[1] for interval in intervals],
+            },
+        )
+    return record
+
+
+def _helper_links(value: Any) -> List[Any]:
+    """The results objects in what a helper returned, for ``entry_for``."""
+    if isinstance(value, pd.DataFrame):
+        return [value]
+    items = list(value.values()) if isinstance(value, dict) else [value]
+    return [item for item in items if dataclasses.is_dataclass(item) and not isinstance(item, type)]
 
 
 def _kind(result: Any) -> str:
@@ -1516,11 +1610,14 @@ class _Pending:
         estimator: Any,
         source: str,
         marker: "Optional[_user_fit]" = None,
+        helper_class: Optional[str] = None,
     ) -> None:
         self.targets = targets
+        # The class name of a robustness helper's entry (see _user_helper).
+        self.helper_class = helper_class
         # A helper that records its own arguments: those replace the call's.
         self.own = marker if marker is not None and marker.own_arguments else None
-        self.class_name = type(estimator).__name__
+        self.class_name = type(estimator).__name__ if helper_class is None else helper_class
         self.source = source
         self.row_data = isinstance(estimator, LinearRegression)
         self.params: Any = None
@@ -1540,21 +1637,11 @@ class _Pending:
         ``arguments`` maps each parameter of the call except the receiver to
         its value, in signature order, or is None when the call could not be
         bound. ``varargs`` and ``varkw`` name its ``*args`` and ``**kwargs``
-        parameters.
+        parameters. ``estimator`` is None for a helper that has no settings
+        of its own to record: ``params`` stays None.
         """
-        params: Dict[str, Any] = {}
-        try:
-            params = _library_params(estimator)
-            own = (_init_params(estimator) or {}) if self.row_data else estimator.get_params()
-            params.update({str(k): v for k, v in own.items()})
-        except Exception as exc:  # noqa: BLE001
-            self.recorder_errors.append(_note(exc))
-        try:
-            record = _row_data_record if self.row_data else _value_record
-            if params or not self.recorder_errors:
-                self.params = {k: record(v) for k, v in params.items()}
-        except Exception as exc:  # noqa: BLE001
-            self.recorder_errors.append(_note(exc))
+        if estimator is not None:
+            self._snapshot_params(estimator)
         if self.own is not None:
             # Read when the helper started, unless no target would record then.
             records = self.own._own_records
@@ -1571,6 +1658,21 @@ class _Pending:
         try:
             for label, record in (("params", self.params), ("arguments", self.arguments)):
                 self.recorder_errors.extend(_gap_notes(record, label))
+        except Exception as exc:  # noqa: BLE001
+            self.recorder_errors.append(_note(exc))
+
+    def _snapshot_params(self, estimator: Any) -> None:
+        params: Dict[str, Any] = {}
+        try:
+            params = _library_params(estimator)
+            own = (_init_params(estimator) or {}) if self.row_data else estimator.get_params()
+            params.update({str(k): v for k, v in own.items()})
+        except Exception as exc:  # noqa: BLE001
+            self.recorder_errors.append(_note(exc))
+        try:
+            record = _row_data_record if self.row_data else _value_record
+            if params or not self.recorder_errors:
+                self.params = {k: record(v) for k, v in params.items()}
         except Exception as exc:  # noqa: BLE001
             self.recorder_errors.append(_note(exc))
 
@@ -1619,12 +1721,14 @@ class _Pending:
             return _Gap(type(value).__name__)
 
     def draft(self, result: Any, error: Optional[BaseException]) -> _Draft:
+        helper = self.helper_class is not None
+        kind = "diagnostic" if helper else _kind(result)
         entry: Dict[str, Any] = {
             "recorded_at": datetime.now(timezone.utc).isoformat(),
             "class_name": self.class_name,
             "source": self.source,
             "status": "ok" if error is None else "error",
-            "kind": "other" if error is not None else _kind(result),
+            "kind": "other" if error is not None else kind,
             "params": self.params,
             "arguments": self.arguments,
         }
@@ -1632,7 +1736,7 @@ class _Pending:
             entry["data"] = self.data
         if error is None:
             try:
-                record = _result_record(result)
+                record = _helper_result_record(result) if helper else _result_record(result)
             except Exception as exc:  # noqa: BLE001
                 record = None
                 self.recorder_errors.append(_note(exc))
@@ -2973,6 +3077,120 @@ class _user_fit:
         return _Draft(body, notes, exc)
 
 
+_T = TypeVar("_T")
+
+
+class _user_helper:
+    """Record one call of a robustness helper as one entry.
+
+    A helper (``HonestDiD.sensitivity_analysis``, ``run_placebo_test``, ...)
+    runs its whole body in this block::
+
+        with _user_helper("run_placebo_test", locals(), ...) as record:
+            ...
+            return record.returned(results)
+
+    The entry holds the helper's name (``source``), its arguments and what it
+    returned. The fits inside it are made by library code, so they are not
+    recorded. Arms like :class:`_user_fit`: only when the helper was called
+    from user code and no recorded or library-made fit is in progress, so a
+    helper that another one, or a report, calls records nothing.
+
+    ``call`` is ``locals()`` as the helper's first statement: its arguments,
+    with the receiver as ``self`` or ``cls``. The entry's class is the
+    receiver's, or ``class_name`` for a plain function. ``varkw`` names the
+    ``**kwargs`` parameter and ``skip`` the arguments that are not recorded.
+    ``receiver_params=False`` is for a method that ignores the settings of the
+    object it is called on.
+
+    No fit is marked as in progress while the body runs: one that user code
+    starts then (in a warning handler, say) is recorded as its own. A block
+    adds no frame, so a warning's ``stacklevel`` counts as without it.
+    """
+
+    def __init__(
+        self,
+        source: str,
+        call: Dict[str, Any],
+        *,
+        class_name: Optional[str] = None,
+        varkw: Optional[str] = None,
+        skip: Tuple[str, ...] = (),
+        receiver_params: bool = True,
+    ) -> None:
+        self._value: Any = _UNSET
+        self._replaced = False
+        self._pending: Optional[_Pending] = None
+        self._call: Optional[Tuple[Any, ...]] = None
+        try:
+            if _watching() and _live_mark(True) is None:
+                caller = sys._getframe(2).f_globals.get("__name__", "")
+                if not _is_library(caller):
+                    self._call = (source, call, class_name, varkw, skip, receiver_params)
+        except Exception:  # noqa: BLE001
+            self._call = None
+
+    def __enter__(self) -> "_user_helper":
+        if self._call is None:
+            return self
+        source, call, class_name, varkw, skip, receiver_params = self._call
+        self._call = None
+        # Busy while the arguments are read: a fit run by user code the
+        # snapshot calls (get_params, repr) is not recorded. Cleared here,
+        # since __exit__ does not run when this raises (KeyboardInterrupt).
+        mark = _BusyMark()
+        token = _BUSY.set(mark)
+        try:
+            targets = _targets()
+            if targets is None:
+                return self
+            try:
+                receiver = call.get("self")
+                if class_name is None:
+                    owner = type(receiver) if receiver is not None else call["cls"]
+                    class_name = owner.__name__
+                arguments = {
+                    name: value
+                    for name, value in call.items()
+                    if name not in ("self", "cls", *skip) and not name.startswith("__")
+                }
+                estimator = receiver if receiver_params else None
+                pending = _Pending(targets, estimator, source, helper_class=class_name)
+                pending.snapshot(estimator, arguments, None, varkw)
+                self._pending = pending
+            except Exception:  # noqa: BLE001
+                targets.note_error()
+        finally:
+            mark.live = False
+            _BUSY.reset(token)
+        return self
+
+    def returned(self, value: _T) -> _T:
+        """``value``, which the helper returns and the entry records."""
+        if not self._replaced:
+            self._value = value
+        return value
+
+    def result_from(self, value: Any) -> None:
+        """Record ``value`` instead of what the helper returns (a plot)."""
+        self._value = value
+        self._replaced = True
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        pending, self._pending = self._pending, None
+        if pending is None:
+            return None
+        try:
+            # KeyboardInterrupt included: an attempt that did not finish is
+            # still an attempt.
+            draft = pending.draft(self._value, exc)
+            links = _helper_links(self._value) if exc is None else []
+            pending.targets.append(draft, links)
+        except Exception:  # noqa: BLE001
+            pending.targets.note_error()
+        return None
+
+
 # ---------------------------------------------------------------------------
 # The project ledger
 # ---------------------------------------------------------------------------
@@ -3257,6 +3475,21 @@ class FitLedger:
       the coefficients of that table); and
       ``DesignLock.fit`` (one entry for the locked estimator, linked from
       both the reconciliation and its ``results``).
+    - Robustness helpers, one entry per call, with what the call returned:
+      ``HonestDiD.sensitivity_analysis``, ``breakdown_value`` and
+      ``power_by_M``, ``sensitivity_plot``, ``PreTrendsPower.power_at`` and
+      ``sensitivity_to_honest_did``, ``EfficientDiD.hausman_pretest``,
+      ``TwoWayFixedEffects.decompose`` and the placebo helpers
+      (``run_placebo_test``, ``run_all_placebo_tests``,
+      ``placebo_timing_test``, ``placebo_group_test``, ``permutation_test``,
+      ``leave_one_out_test``). ``source`` names the helper, ``class_name``
+      the estimator it runs, and ``kind`` is ``"diagnostic"``. ``params`` is
+      None for the functions, ``hausman_pretest`` and ``decompose``. The
+      result holds ``fields`` (a single number under ``value``), ``grid`` (a
+      row per ``M`` or per placebo test, the first 200), or both. A test
+      that failed inside ``run_all_placebo_tests`` keeps the type of its
+      error, not the message. The ``ax`` of ``sensitivity_plot`` is not
+      recorded.
     - ``LinearRegression.fit()``. Its arrays (``X``, ``y``, weights, cluster
       ids) are recorded as digests, never as values, and its result as the
       number of coefficients and the estimate and standard error of the
@@ -3291,16 +3524,10 @@ class FitLedger:
     What is not recorded:
 
     - Fits the library makes internally: bootstrap and jackknife refits,
-      ``diagnose_design`` and ``simulate_power`` replicates,
-      ``HonestDiD.sensitivity_analysis``, ``breakdown_value`` and
-      ``power_by_M``,
-      ``PreTrendsPower.power_at`` / ``sensitivity_to_honest_did``,
-      ``EfficientDiD.hausman_pretest``, the placebo helpers
-      (``run_placebo_test``, ``run_all_placebo_tests``,
-      ``placebo_timing_test``, ``placebo_group_test``, ``permutation_test``,
-      ``leave_one_out_test``), ``TwoWayFixedEffects.decompose``,
-      ``sensitivity_plot`` and the diagnostics ``DiagnosticReport`` and
-      ``BusinessReport`` run.
+      ``diagnose_design`` and ``simulate_power`` replicates, the fits inside
+      a robustness helper (above), and the diagnostics ``DiagnosticReport``
+      and ``BusinessReport`` run. A helper that library code calls is
+      not recorded either.
     - ``SieveLearner`` fits (a utility, not a diff-diff estimator), and a
       ``fit`` that your own subclass of ``LinearRegression`` defines (a
       ``LinearRegression.fit`` it calls is recorded).
@@ -3631,6 +3858,8 @@ class FitLedger:
             pass
 
     def _seq_for(self, obj: Any) -> Optional[int]:
+        if obj is None:  # what a reference to a collected object gives
+            return None
         with self._lock:
             # Latest first: LinearRegression.fit returns the object it was
             # called on, so a refit links the same object to a new entry.
@@ -3651,7 +3880,8 @@ class FitLedger:
             return tuple(copy.deepcopy(entry) for entry in self._entries)
 
     def entry_for(self, obj: Any) -> Optional[Dict[str, Any]]:
-        """The latest entry whose fit returned ``obj`` (a copy), or None."""
+        """The latest entry whose fit or robustness helper returned ``obj`` (a
+        copy), or None."""
         seq = self._seq_for(obj)
         if seq is None:
             return None
@@ -3786,7 +4016,9 @@ class FitLedger:
         dict (None for estimators). ``coefficients`` holds a vector result's
         per-coefficient columns as a dict of lists (``key``, ``estimate``,
         and where recorded ``se``, ``p_value``, ``conf_int_lower``,
-        ``conf_int_upper``), else None.
+        ``conf_int_upper``), else None. ``grid`` holds the rows of a
+        sensitivity grid or placebo battery as a dict: ``n``, the number of
+        rows, and ``columns``, a dict of lists with the first 200; else None.
 
         For a project, rows are in time order, ``seq`` counts within a
         ``run`` (one file), and ``process``, ``script``, ``label`` and
@@ -3826,6 +4058,7 @@ class FitLedger:
                     "n_coefficients": result.get("n") if result.get("vector") else None,
                     "result_fields": result.get("fields"),
                     "coefficients": result.get("coefficients"),
+                    "grid": result.get("grid"),
                     "data_fingerprint": fingerprint,
                     "n_rows": n_rows,
                     "error": decoded.get("error"),
@@ -3840,7 +4073,7 @@ class FitLedger:
         columns = [
             "seq", "recorded_at", "class_name", "source", "status", "kind", "att", "se",
             "t_stat", "p_value", "conf_int_lower", "conf_int_upper", "n_coefficients",
-            "result_fields", "coefficients",
+            "result_fields", "coefficients", "grid",
             "data_fingerprint", "n_rows", "error", "recorder_error",
             "process", "run", "script", "label", "session",
         ]  # fmt: skip
@@ -3886,7 +4119,7 @@ class FitLedger:
             where.extend(f"  missing:           {show(text)}" for text in self._missing())
         lines = [
             "FitLedger" if self._runs is None else "FitLedger (project)",
-            f"  fits recorded:     {len(entries)}",
+            f"  entries recorded:  {len(entries)}",
             f"    estimators:      {n_estimator}",
             f"    diagnostics:     {n_diagnostic}",
             f"    failed:          {n_error}",

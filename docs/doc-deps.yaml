@@ -1459,10 +1459,10 @@ sources:
         note: "DesignLock.fit records one entry"
       - path: docs/api/honest_did.rst
         type: api_reference
-        note: "compute_honest_did records one entry"
+        note: "compute_honest_did and the HonestDiD helpers record one entry each"
       - path: docs/api/pretrends.rst
         type: api_reference
-        note: "compute_pretrends_power / compute_mdv record one entry each"
+        note: "compute_pretrends_power, compute_mdv and the PreTrendsPower helpers record one entry each"
       - path: diff_diff/guides/llms.txt
         type: user_guide
       - path: diff_diff/guides/llms-full.txt

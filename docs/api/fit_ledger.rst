@@ -42,7 +42,7 @@ the ``warnings`` module.)
        sa = SunAbraham().fit(df, **columns)
 
    print(ledger.summary())
-   table = ledger.to_dataframe()        # one row per fit
+   table = ledger.to_dataframe()        # one row per entry
    entry = ledger.entry_for(cs_ny)      # the entry that produced cs_ny
 
    text = ledger.to_json()              # a string; nothing is written
@@ -82,7 +82,7 @@ latest, in one line on stderr that names the project folder and the off switch.
 
    python -m diff_diff ledger on        # turn recording on (--shared / --no-shared)
    python -m diff_diff ledger status    # which project, how it was found, on or off
-   python -m diff_diff ledger show      # the summary and one line per fit
+   python -m diff_diff ledger show      # the summary and one line per entry
    python -m diff_diff ledger off       # turn it off; the records are kept
 
 Each command takes the project folder as an optional last argument; without it,
@@ -182,7 +182,7 @@ unit (``treated_unit="patient-1"``), are in the files.
 - If an entry cannot be written (a full disk, for example), the fit goes on, one
   line on stderr says so, and the number of lost entries is saved with the next
   successful write. If there is none, the files do not show the loss.
-- A process records up to 10,000 fits and only counts the rest
+- A process records up to 10,000 entries and only counts the rest
   (``max_entries_per_process`` in ``config.json``). The exact count is saved when
   the process ends or moves to another project; until then the summary says
   "at least".
@@ -213,6 +213,29 @@ records one entry for the locked estimator, which ``entry_for`` finds from
 both the reconciliation and its ``results``. :func:`~diff_diff.event_study`
 records one entry for the estimator it fits, which ``entry_for`` finds from the
 returned table.
+
+A robustness check that your code runs through one of these helpers is one entry,
+whatever number of fits it makes inside:
+
+- ``HonestDiD.sensitivity_analysis``, ``breakdown_value`` and ``power_by_M``, and
+  ``sensitivity_plot``;
+- ``PreTrendsPower.power_at`` and ``sensitivity_to_honest_did``;
+- ``run_placebo_test``, ``run_all_placebo_tests``, ``placebo_timing_test``,
+  ``placebo_group_test``, ``permutation_test`` and ``leave_one_out_test``;
+- ``TwoWayFixedEffects.decompose`` and ``EfficientDiD.hausman_pretest``.
+
+``source`` names the helper (``"HonestDiD.sensitivity_analysis"``,
+``"run_placebo_test"``), ``class_name`` is the class it was called on, or for a
+function the estimator it runs (``DifferenceInDifferences`` for the placebo
+helpers, ``HonestDiD`` for ``sensitivity_plot``), and ``kind`` is
+``diagnostic``. ``arguments`` are the helper's own, with defaults filled in; the
+``ax`` passed to ``sensitivity_plot`` is left out. ``params`` is empty for the
+functions, for ``hausman_pretest`` (called on the class) and for ``decompose``
+(which does not use the estimator's settings). ``entry_for`` finds the entry from
+the results object or table the helper returned, and for
+``run_all_placebo_tests`` from each result in the returned dict; a helper that
+returns a number, or ``sensitivity_plot``, gives nothing to look up. A helper that library code calls
+(``DiagnosticReport``, for example) is not recorded.
 
 ``LinearRegression.fit()`` is recorded too. It takes the rows themselves, not
 column names, so every NumPy array, list, tuple, Series, pandas Index or pandas
@@ -310,7 +333,26 @@ Each entry holds:
   not recorded. For diagnostics, their scalar fields under ``fields`` (for
   example the bounds and robust interval of ``HonestDiD``, ``power`` and
   ``mdv`` of ``PreTrendsPower``, ``twfe_estimate`` of
-  ``BaconDecomposition``).
+  ``BaconDecomposition``). For a robustness helper, what it returned: the scalar
+  fields of its results under ``fields`` (a single number, as from
+  ``breakdown_value`` and ``power_at``, as ``value``), and for
+  ``sensitivity_analysis``, ``sensitivity_plot``, ``power_by_M`` and
+  ``run_all_placebo_tests`` a ``grid``: ``n``, the number of rows, and
+  ``columns``, one list each, with the first 200 rows. The rows are the values of
+  ``M`` (with ``bound_lower``, ``bound_upper``, ``ci_lower`` and ``ci_upper``, or
+  the columns of the ``power_by_M`` table), or the placebo tests (``key``,
+  ``test_type``, ``placebo_effect``, ``original_effect``, ``se``, ``t_stat``,
+  ``p_value``, ``conf_int_lower``, ``conf_int_upper``, ``is_significant``,
+  ``error_type``). A placebo test that failed keeps only the type of its error,
+  since the message can quote values from the data. The units a fake-group test
+  used (``fake_group``) are not in the result; the ``fake_treated_units`` or
+  ``fake_treatment_group`` argument is recorded like any other. What ``se`` and the interval
+  mean depends on the test: for ``fake_timing`` and ``fake_group`` they are those
+  of the placebo fit; for ``permutation``, the standard deviation and percentiles
+  of the permuted estimates (the null distribution, not an interval for the
+  effect); for ``leave_one_out``, the spread of the estimates across the omitted
+  units, and an interval built from it, which measures sensitivity and not
+  sampling uncertainty.
 
 A fit that raises is recorded with ``status="error"``, and its exception is
 re-raised unchanged. A call that Python rejects before ``fit`` runs (a missing
@@ -323,20 +365,19 @@ issued. If it cannot record the call at all, there is no entry, and the
 export header) shows it.
 
 Non-finite numbers are stored in the JSON-safe form ``{"$float": "nan"}``
-(and ``"inf"``, ``"-inf"``); ``to_dataframe`` turns them back into floats.
+(and ``"inf"``, ``"-inf"``); ``to_dataframe`` turns them back into floats. It has
+``fields`` in the column ``result_fields``, and ``coefficients`` and ``grid`` in
+columns of their own. ``python -m diff_diff ledger show`` prints ``source`` after
+the class when it is not ``fit``:
+``DifferenceInDifferences (run_placebo_test)``.
 
 What is not recorded
 --------------------
 
 - Fits the library makes on its own: bootstrap and jackknife refits, the
-  replicates of ``diagnose_design`` and ``simulate_power``, the grids of
-  ``HonestDiD.sensitivity_analysis`` and ``HonestDiD.power_by_M``,
-  ``PreTrendsPower.power_at`` and ``sensitivity_to_honest_did``,
-  ``EfficientDiD.hausman_pretest``, the placebo helpers
-  (``run_placebo_test``, ``run_all_placebo_tests``, ``placebo_timing_test``,
-  ``placebo_group_test``, ``permutation_test``, ``leave_one_out_test``),
-  ``TwoWayFixedEffects.decompose``, ``sensitivity_plot``, and the checks that
-  ``DiagnosticReport`` and ``BusinessReport`` run.
+  replicates of ``diagnose_design`` and ``simulate_power``, the fits inside a
+  robustness helper (the helper's call is the entry, see above), and the checks
+  that ``DiagnosticReport`` and ``BusinessReport`` run.
 - ``SieveLearner``, and work done outside diff-diff.
 - A ``fit`` that your own subclass of ``LinearRegression`` defines. A
   ``LinearRegression.fit`` it inherits or calls is recorded.

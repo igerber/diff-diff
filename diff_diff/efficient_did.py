@@ -45,6 +45,7 @@ from diff_diff.efficient_did_bootstrap import (
     EDiDBootstrapResults,
     EfficientDiDBootstrapMixin,
 )
+from diff_diff.fit_ledger import _user_helper
 
 if TYPE_CHECKING:
     from diff_diff.survey import ResolvedSurveyDesign
@@ -1640,322 +1641,332 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
         -------
         HausmanPretestResult
         """
-        # The classmethod uses `anticipation` in its OWN event-time
-        # arithmetic (`e < -ant` below), not just forwarding to the two
-        # constructed estimators — validate and normalize it here so an
-        # unsigned numpy scalar cannot wrap the comparison.
-        anticipation = validate_anticipation(anticipation)
-        # Same shared contract for the classmethod's own cluster argument
-        # (str | None | False, [M-155]); the normalized column feeds the
-        # covariance branch below, the raw value the two constructors.
-        cluster = validate_cluster(cluster)
-        cluster_col = None if cluster is False else cluster
-        # Label conversion once, here: the cohort weights below read ``data``
-        # directly, not the frames the two fits convert. The fits warn about
-        # uneven periods (IC-14).
-        data = _input_boundary.check_inputs(
-            data,
-            owner=cls.__name__,
-            labels=(time, first_treat),
-            label_exempt=("IC-14",),
-            key_columns=(unit, time),
-            unit=unit,
-        )
+        with _user_helper(
+            "EfficientDiD.hausman_pretest", locals(), varkw="nuisance_kwargs"
+        ) as record:
+            # The classmethod uses `anticipation` in its OWN event-time
+            # arithmetic (`e < -ant` below), not just forwarding to the two
+            # constructed estimators — validate and normalize it here so an
+            # unsigned numpy scalar cannot wrap the comparison.
+            anticipation = validate_anticipation(anticipation)
+            # Same shared contract for the classmethod's own cluster argument
+            # (str | None | False, [M-155]); the normalized column feeds the
+            # covariance branch below, the raw value the two constructors.
+            cluster = validate_cluster(cluster)
+            cluster_col = None if cluster is False else cluster
+            # Label conversion once, here: the cohort weights below read ``data``
+            # directly, not the frames the two fits convert. The fits warn about
+            # uneven periods (IC-14).
+            data = _input_boundary.check_inputs(
+                data,
+                owner=cls.__name__,
+                labels=(time, first_treat),
+                label_exempt=("IC-14",),
+                key_columns=(unit, time),
+                unit=unit,
+            )
 
-        # Fit under both assumptions (analytical SEs only, no bootstrap)
-        common_kwargs = dict(
-            cluster=cluster,
-            control_group=control_group,
-            anticipation=anticipation,
-            n_bootstrap=0,
-            **nuisance_kwargs,
-        )
-        fit_kwargs = dict(
-            data=data,
-            outcome=outcome,
-            unit=unit,
-            time=time,
-            first_treat=first_treat,
-            covariates=covariates,
-        )
+            # Fit under both assumptions (analytical SEs only, no bootstrap)
+            common_kwargs = dict(
+                cluster=cluster,
+                control_group=control_group,
+                anticipation=anticipation,
+                n_bootstrap=0,
+                **nuisance_kwargs,
+            )
+            fit_kwargs = dict(
+                data=data,
+                outcome=outcome,
+                unit=unit,
+                time=time,
+                first_treat=first_treat,
+                covariates=covariates,
+            )
 
-        # A side with no estimable cell (PT-Post when no cohort has its
-        # g - 1 - anticipation baseline among the periods, say) leaves nothing
-        # to compare: that is an inconclusive pretest, not an error. Any other
-        # failure of a fit propagates.
-        fits: Dict[str, Any] = {}
-        for assumption in ("all", "post"):
-            try:
-                fits[assumption] = cls(pt_assumption=assumption, alpha=alpha, **common_kwargs).fit(
-                    **fit_kwargs, store_eif=True
+            # A side with no estimable cell (PT-Post when no cohort has its
+            # g - 1 - anticipation baseline among the periods, say) leaves nothing
+            # to compare: that is an inconclusive pretest, not an error. Any other
+            # failure of a fit propagates.
+            fits: Dict[str, Any] = {}
+            for assumption in ("all", "post"):
+                try:
+                    fits[assumption] = cls(
+                        pt_assumption=assumption, alpha=alpha, **common_kwargs
+                    ).fit(**fit_kwargs, store_eif=True)
+                except _NoEstimableCells:
+                    fits[assumption] = None
+            if fits["all"] is None or fits["post"] is None:
+                missing = " and ".join(
+                    {"all": "PT-All", "post": "PT-Post"}[a]
+                    for a in ("all", "post")
+                    if fits[a] is None
                 )
-            except _NoEstimableCells:
-                fits[assumption] = None
-        if fits["all"] is None or fits["post"] is None:
-            missing = " and ".join(
-                {"all": "PT-All", "post": "PT-Post"}[a] for a in ("all", "post") if fits[a] is None
-            )
-            warnings.warn(
-                f"Hausman pretest: no group-time effect can be estimated under {missing} "
-                "on this panel (see the cohort warnings above), so there is nothing to "
-                "compare. Returning an inconclusive result.",
-                UserWarning,
-                stacklevel=2,
-            )
-            return HausmanPretestResult(
-                statistic=np.nan,
-                p_value=np.nan,
-                df=0,
-                reject=False,
-                alpha=alpha,
-                att_all=np.nan if fits["all"] is None else fits["all"].att,
-                att_post=np.nan if fits["post"] is None else fits["post"].att,
-                recommendation="inconclusive",
-                gt_details=None,
-            )
-        result_all, result_post = fits["all"], fits["post"]
+                warnings.warn(
+                    f"Hausman pretest: no group-time effect can be estimated under {missing} "
+                    "on this panel (see the cohort warnings above), so there is nothing to "
+                    "compare. Returning an inconclusive result.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+                return record.returned(
+                    HausmanPretestResult(
+                        statistic=np.nan,
+                        p_value=np.nan,
+                        df=0,
+                        reject=False,
+                        alpha=alpha,
+                        att_all=np.nan if fits["all"] is None else fits["all"].att,
+                        att_post=np.nan if fits["post"] is None else fits["post"].att,
+                        recommendation="inconclusive",
+                        gt_details=None,
+                    )
+                )
+            result_all, result_post = fits["all"], fits["post"]
 
-        eif_all = result_all.influence_functions
-        eif_post = result_post.influence_functions
-        assert eif_all is not None and eif_post is not None
+            eif_all = result_all.influence_functions
+            eif_post = result_post.influence_functions
+            assert eif_all is not None and eif_post is not None
 
-        def _usable(res: Any, eifs: Dict) -> set:
-            return {
-                gt
-                for gt, d in res.group_time_effects.items()
-                if np.isfinite(d["effect"]) and gt in eifs and np.all(np.isfinite(eifs[gt]))
-            }
+            def _usable(res: Any, eifs: Dict) -> set:
+                return {
+                    gt
+                    for gt, d in res.group_time_effects.items()
+                    if np.isfinite(d["effect"]) and gt in eifs and np.all(np.isfinite(eifs[gt]))
+                }
 
-        # The two sides must aggregate the SAME cells with the same cohort
-        # weights, or the contrast compares two different estimands. On a
-        # regular panel they estimate the same post-treatment cells; with gaps
-        # in the periods (or a cohort adopting off the grid) PT-Post can drop a
-        # cohort PT-All keeps, so the comparison is restricted to common cells.
-        usable_all = _usable(result_all, eif_all)
-        usable_post = _usable(result_post, eif_post)
-        common_gts = sorted(usable_all & usable_post)
-        common_set = set(common_gts)
+            # The two sides must aggregate the SAME cells with the same cohort
+            # weights, or the contrast compares two different estimands. On a
+            # regular panel they estimate the same post-treatment cells; with gaps
+            # in the periods (or a cohort adopting off the grid) PT-Post can drop a
+            # cohort PT-All keeps, so the comparison is restricted to common cells.
+            usable_all = _usable(result_all, eif_all)
+            usable_post = _usable(result_post, eif_post)
+            common_gts = sorted(usable_all & usable_post)
+            common_set = set(common_gts)
 
-        def _post_cohorts(cells: set) -> set:
-            return {g for (g, t) in cells if t - g >= 0}
+            def _post_cohorts(cells: set) -> set:
+                return {g for (g, t) in cells if t - g >= 0}
 
-        only_all = sorted(_post_cohorts(usable_all) - _post_cohorts(common_set))
-        only_post = sorted(_post_cohorts(usable_post) - _post_cohorts(common_set))
-        if only_all or only_post:
+            only_all = sorted(_post_cohorts(usable_all) - _post_cohorts(common_set))
+            only_post = sorted(_post_cohorts(usable_post) - _post_cohorts(common_set))
+            if only_all or only_post:
 
-            def _labels(values: List) -> str:
-                return ", ".join(
-                    str(int(v)) if float(v).is_integer() else str(float(v)) for v in values
+                def _labels(values: List) -> str:
+                    return ", ".join(
+                        str(int(v)) if float(v).is_integer() else str(float(v)) for v in values
+                    )
+
+                parts = []
+                if only_all:
+                    parts.append(f"cohort(s) {_labels(only_all)} are estimated under PT-All only")
+                if only_post:
+                    parts.append(f"cohort(s) {_labels(only_post)} are estimated under PT-Post only")
+                warnings.warn(
+                    "Hausman pretest: PT-All and PT-Post do not estimate the same cohorts "
+                    f"on this panel ({'; '.join(parts)}). The pretest compares only the "
+                    "group-time cells both estimate, so it does not speak to the others.",
+                    UserWarning,
+                    stacklevel=2,
                 )
 
-            parts = []
-            if only_all:
-                parts.append(f"cohort(s) {_labels(only_all)} are estimated under PT-All only")
-            if only_post:
-                parts.append(f"cohort(s) {_labels(only_post)} are estimated under PT-Post only")
-            warnings.warn(
-                "Hausman pretest: PT-All and PT-Post do not estimate the same cohorts "
-                f"on this panel ({'; '.join(parts)}). The pretest compares only the "
-                "group-time cells both estimate, so it does not speak to the others.",
-                UserWarning,
-                stacklevel=2,
+            def _nan_result() -> HausmanPretestResult:
+                return HausmanPretestResult(
+                    statistic=np.nan,
+                    p_value=np.nan,
+                    df=0,
+                    reject=False,
+                    alpha=alpha,
+                    att_all=result_all.att,
+                    att_post=result_post.att,
+                    recommendation="inconclusive",
+                    gt_details=None,
+                )
+
+            if not common_gts:
+                return record.returned(_nan_result())
+
+            n_units = len(next(iter(eif_all.values())))
+
+            # --- Aggregate to post-treatment ES(e) per Theorem A.1 ---
+            # Derive cohort fractions from data for proper weights
+            all_units_list = sorted(data[unit].unique())
+            unit_cohorts = (
+                data.groupby(unit)[first_treat].first().reindex(all_units_list).values.astype(float)
+            )
+            cohort_fractions: Dict[float, float] = {}
+            for g in set(result_all.groups) | set(result_post.groups):
+                cohort_fractions[g] = float(np.sum(unit_cohorts == g)) / n_units
+
+            def _aggregate_es(
+                gt_effects: Dict, eif_dict: Dict, groups: List, ant: int
+            ) -> Dict[int, Tuple[float, np.ndarray]]:
+                """Aggregate (g,t) effects to post-treatment ES(e) with WIF-corrected EIF."""
+                by_e: Dict[int, List[Tuple[Tuple, float, float, np.ndarray]]] = {}
+                for (g, t), d in gt_effects.items():
+                    e = int(t - g)
+                    if e < -ant:
+                        continue
+                    if not np.isfinite(d["effect"]):
+                        continue
+                    if (g, t) not in eif_dict:
+                        continue
+                    eif_vec = eif_dict[(g, t)]
+                    if not np.all(np.isfinite(eif_vec)):
+                        continue
+                    pg = cohort_fractions.get(g, 0.0)
+                    if e not in by_e:
+                        by_e[e] = []
+                    by_e[e].append(((g, t), d["effect"], pg, eif_vec))
+
+                result: Dict[int, Tuple[float, np.ndarray]] = {}
+                for e, items in by_e.items():
+                    if e < 0:
+                        continue
+                    effs = np.array([x[1] for x in items])
+                    pgs = np.array([x[2] for x in items])
+                    eifs = [x[3] for x in items]
+                    gt_pairs_e = [x[0] for x in items]
+                    total_pg = pgs.sum()
+                    w = pgs / total_pg if total_pg > 0 else np.ones(len(pgs)) / len(pgs)
+                    es_eff = float(np.sum(w * effs))
+                    es_eif = np.zeros(n_units)
+                    for k_idx in range(len(eifs)):
+                        es_eif += w[k_idx] * eifs[k_idx]
+                    # WIF correction for estimated cohort-size weights
+                    groups_e = np.array([g for (g, t) in gt_pairs_e])
+                    pg_e = np.array([cohort_fractions.get(g, 0.0) for g, t in gt_pairs_e])
+                    sum_pg = pg_e.sum()
+                    if sum_pg > 0:
+                        indicator = (unit_cohorts[:, None] == groups_e[None, :]).astype(float)
+                        indicator_sum = np.sum(indicator - pg_e, axis=1)
+                        with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+                            if1 = (indicator - pg_e) / sum_pg
+                            if2 = np.outer(indicator_sum, pg_e) / sum_pg**2
+                            wif = (if1 - if2) @ effs
+                        es_eif = es_eif + wif
+                    result[e] = (es_eff, es_eif)
+                return result
+
+            es_all = _aggregate_es(
+                {gt: d for gt, d in result_all.group_time_effects.items() if gt in common_set},
+                eif_all,
+                result_all.groups,
+                anticipation,
+            )
+            es_post = _aggregate_es(
+                {gt: d for gt, d in result_post.group_time_effects.items() if gt in common_set},
+                eif_post,
+                result_post.groups,
+                anticipation,
             )
 
-        def _nan_result() -> HausmanPretestResult:
-            return HausmanPretestResult(
-                statistic=np.nan,
-                p_value=np.nan,
-                df=0,
-                reject=False,
-                alpha=alpha,
-                att_all=result_all.att,
-                att_post=result_post.att,
-                recommendation="inconclusive",
-                gt_details=None,
+            # Find common post-treatment horizons
+            common_e = sorted(set(es_all.keys()) & set(es_post.keys()))
+            if not common_e:
+                return record.returned(_nan_result())
+
+            delta = np.array([es_post[e][0] - es_all[e][0] for e in common_e])
+
+            # Build ES(e)-level EIF matrices
+            eif_all_mat = np.column_stack([es_all[e][1] for e in common_e])
+            eif_post_mat = np.column_stack([es_post[e][1] for e in common_e])
+
+            # Filter units with non-finite EIF values
+            row_finite = np.all(np.isfinite(eif_all_mat), axis=1) & np.all(
+                np.isfinite(eif_post_mat), axis=1
             )
+            cl_idx: Optional[np.ndarray] = None
+            n_cl: Optional[int] = None
+            if cluster_col is not None:
+                cl_idx, n_cl = _validate_and_build_cluster_mapping(
+                    data, unit, cluster_col, all_units_list
+                )
+            if not np.all(row_finite):
+                eif_all_mat = eif_all_mat[row_finite]
+                eif_post_mat = eif_post_mat[row_finite]
+                n_units = int(np.sum(row_finite))
+                if cl_idx is not None:
+                    cl_idx = cl_idx[row_finite]
+                    # Recompute effective cluster count and remap to contiguous
+                    # indices — entire clusters may have been dropped by filtering
+                    unique_cl, cl_idx = np.unique(cl_idx, return_inverse=True)
+                    n_cl = len(unique_cl)
 
-        if not common_gts:
-            return _nan_result()
+            # Variance of delta = ES_post - ES_all, from the paired influence-function
+            # differences. Both estimators are asymptotically linear in the same
+            # units, so this is the variance of the contrast whatever the PT-All
+            # weights are. Theorem A.1 writes it as aCov(ES_post) - aCov(ES_all),
+            # which is the same matrix only when PT-All is exactly efficient; the
+            # ridge, estimated weights and cluster aggregation all break that
+            # identity in a finite sample (REGISTRY, Hausman Note).
+            eif_diff_mat = eif_post_mat - eif_all_mat
+            if cl_idx is not None and n_cl is not None:
+                centered = _cluster_aggregate(eif_diff_mat, cl_idx, n_cl)
+                correction = n_cl / (n_cl - 1) if n_cl > 1 else 1.0
+                cov_delta = correction * (centered.T @ centered) / (n_units**2)
+            else:
+                with np.errstate(over="ignore", invalid="ignore"):
+                    cov_delta = (eif_diff_mat.T @ eif_diff_mat) / (n_units**2)
 
-        n_units = len(next(iter(eif_all.values())))
-
-        # --- Aggregate to post-treatment ES(e) per Theorem A.1 ---
-        # Derive cohort fractions from data for proper weights
-        all_units_list = sorted(data[unit].unique())
-        unit_cohorts = (
-            data.groupby(unit)[first_treat].first().reindex(all_units_list).values.astype(float)
-        )
-        cohort_fractions: Dict[float, float] = {}
-        for g in set(result_all.groups) | set(result_post.groups):
-            cohort_fractions[g] = float(np.sum(unit_cohorts == g)) / n_units
-
-        def _aggregate_es(
-            gt_effects: Dict, eif_dict: Dict, groups: List, ant: int
-        ) -> Dict[int, Tuple[float, np.ndarray]]:
-            """Aggregate (g,t) effects to post-treatment ES(e) with WIF-corrected EIF."""
-            by_e: Dict[int, List[Tuple[Tuple, float, float, np.ndarray]]] = {}
-            for (g, t), d in gt_effects.items():
-                e = int(t - g)
-                if e < -ant:
-                    continue
-                if not np.isfinite(d["effect"]):
-                    continue
-                if (g, t) not in eif_dict:
-                    continue
-                eif_vec = eif_dict[(g, t)]
-                if not np.all(np.isfinite(eif_vec)):
-                    continue
-                pg = cohort_fractions.get(g, 0.0)
-                if e not in by_e:
-                    by_e[e] = []
-                by_e[e].append(((g, t), d["effect"], pg, eif_vec))
-
-            result: Dict[int, Tuple[float, np.ndarray]] = {}
-            for e, items in by_e.items():
-                if e < 0:
-                    continue
-                effs = np.array([x[1] for x in items])
-                pgs = np.array([x[2] for x in items])
-                eifs = [x[3] for x in items]
-                gt_pairs_e = [x[0] for x in items]
-                total_pg = pgs.sum()
-                w = pgs / total_pg if total_pg > 0 else np.ones(len(pgs)) / len(pgs)
-                es_eff = float(np.sum(w * effs))
-                es_eif = np.zeros(n_units)
-                for k_idx in range(len(eifs)):
-                    es_eif += w[k_idx] * eifs[k_idx]
-                # WIF correction for estimated cohort-size weights
-                groups_e = np.array([g for (g, t) in gt_pairs_e])
-                pg_e = np.array([cohort_fractions.get(g, 0.0) for g, t in gt_pairs_e])
-                sum_pg = pg_e.sum()
-                if sum_pg > 0:
-                    indicator = (unit_cohorts[:, None] == groups_e[None, :]).astype(float)
-                    indicator_sum = np.sum(indicator - pg_e, axis=1)
-                    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
-                        if1 = (indicator - pg_e) / sum_pg
-                        if2 = np.outer(indicator_sum, pg_e) / sum_pg**2
-                        wif = (if1 - if2) @ effs
-                    es_eif = es_eif + wif
-                result[e] = (es_eff, es_eif)
-            return result
-
-        es_all = _aggregate_es(
-            {gt: d for gt, d in result_all.group_time_effects.items() if gt in common_set},
-            eif_all,
-            result_all.groups,
-            anticipation,
-        )
-        es_post = _aggregate_es(
-            {gt: d for gt, d in result_post.group_time_effects.items() if gt in common_set},
-            eif_post,
-            result_post.groups,
-            anticipation,
-        )
-
-        # Find common post-treatment horizons
-        common_e = sorted(set(es_all.keys()) & set(es_post.keys()))
-        if not common_e:
-            return _nan_result()
-
-        delta = np.array([es_post[e][0] - es_all[e][0] for e in common_e])
-
-        # Build ES(e)-level EIF matrices
-        eif_all_mat = np.column_stack([es_all[e][1] for e in common_e])
-        eif_post_mat = np.column_stack([es_post[e][1] for e in common_e])
-
-        # Filter units with non-finite EIF values
-        row_finite = np.all(np.isfinite(eif_all_mat), axis=1) & np.all(
-            np.isfinite(eif_post_mat), axis=1
-        )
-        cl_idx: Optional[np.ndarray] = None
-        n_cl: Optional[int] = None
-        if cluster_col is not None:
-            cl_idx, n_cl = _validate_and_build_cluster_mapping(
-                data, unit, cluster_col, all_units_list
-            )
-        if not np.all(row_finite):
-            eif_all_mat = eif_all_mat[row_finite]
-            eif_post_mat = eif_post_mat[row_finite]
-            n_units = int(np.sum(row_finite))
-            if cl_idx is not None:
-                cl_idx = cl_idx[row_finite]
-                # Recompute effective cluster count and remap to contiguous
-                # indices — entire clusters may have been dropped by filtering
-                unique_cl, cl_idx = np.unique(cl_idx, return_inverse=True)
-                n_cl = len(unique_cl)
-
-        # Variance of delta = ES_post - ES_all, from the paired influence-function
-        # differences. Both estimators are asymptotically linear in the same
-        # units, so this is the variance of the contrast whatever the PT-All
-        # weights are. Theorem A.1 writes it as aCov(ES_post) - aCov(ES_all),
-        # which is the same matrix only when PT-All is exactly efficient; the
-        # ridge, estimated weights and cluster aggregation all break that
-        # identity in a finite sample (REGISTRY, Hausman Note).
-        eif_diff_mat = eif_post_mat - eif_all_mat
-        if cl_idx is not None and n_cl is not None:
-            centered = _cluster_aggregate(eif_diff_mat, cl_idx, n_cl)
-            correction = n_cl / (n_cl - 1) if n_cl > 1 else 1.0
-            cov_delta = correction * (centered.T @ centered) / (n_units**2)
-        else:
+            # Scale for the rank rule: the larger of the two estimators' own
+            # variances, which change with the outcome's units exactly as cov_delta
+            # does (an absolute floor would turn a rejection into "inconclusive" when
+            # the outcome is rescaled).
             with np.errstate(over="ignore", invalid="ignore"):
-                cov_delta = (eif_diff_mat.T @ eif_diff_mat) / (n_units**2)
-
-        # Scale for the rank rule: the larger of the two estimators' own
-        # variances, which change with the outcome's units exactly as cov_delta
-        # does (an absolute floor would turn a rejection into "inconclusive" when
-        # the outcome is rescaled).
-        with np.errstate(over="ignore", invalid="ignore"):
-            _var_all = np.sum(eif_all_mat**2, axis=0) / (n_units**2)
-            _var_post = np.sum(eif_post_mat**2, axis=0) / (n_units**2)
-        _scale = float(np.max(np.concatenate([_var_all, _var_post]))) if len(common_e) else 0.0
-        _scale_arg = _scale if np.isfinite(_scale) else None
-        H, effective_rank, p_value, _, finite_ok = _hausman_quadratic_form(
-            delta, cov_delta, scale=_scale_arg
-        )
-        if not finite_ok:
-            warnings.warn(
-                "Hausman covariance matrix contains non-finite values. " "The test is unreliable.",
-                UserWarning,
-                stacklevel=2,
+                _var_all = np.sum(eif_all_mat**2, axis=0) / (n_units**2)
+                _var_post = np.sum(eif_post_mat**2, axis=0) / (n_units**2)
+            _scale = float(np.max(np.concatenate([_var_all, _var_post]))) if len(common_e) else 0.0
+            _scale_arg = _scale if np.isfinite(_scale) else None
+            H, effective_rank, p_value, _, finite_ok = _hausman_quadratic_form(
+                delta, cov_delta, scale=_scale_arg
             )
-            return _nan_result()
-        _es_values = [es_all[e][0] for e in common_e] + [es_post[e][0] for e in common_e]
-        _contrast_scale = max(
-            float(np.max(np.abs(_es_values))),
-            float(np.sqrt(_scale)) if _scale_arg is not None else 0.0,
-        )
-        # checked before the rank-zero return: with every direction discarded a
-        # material contrast must still warn, while coinciding fits stay quiet
-        if _hausman_untestable_contrast(delta, cov_delta, _scale_arg, _contrast_scale):
-            warnings.warn(
-                "Hausman pretest: part of the PT-Post minus PT-All contrast lies in a "
-                "direction with no estimated sampling variation, so the test cannot "
-                "assess it. Returning an inconclusive result.",
-                UserWarning,
-                stacklevel=2,
+            if not finite_ok:
+                warnings.warn(
+                    "Hausman covariance matrix contains non-finite values. "
+                    "The test is unreliable.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+                return record.returned(_nan_result())
+            _es_values = [es_all[e][0] for e in common_e] + [es_post[e][0] for e in common_e]
+            _contrast_scale = max(
+                float(np.max(np.abs(_es_values))),
+                float(np.sqrt(_scale)) if _scale_arg is not None else 0.0,
             )
-            return _nan_result()
-        if effective_rank == 0:
-            return _nan_result()
-        reject = p_value < alpha
+            # checked before the rank-zero return: with every direction discarded a
+            # material contrast must still warn, while coinciding fits stay quiet
+            if _hausman_untestable_contrast(delta, cov_delta, _scale_arg, _contrast_scale):
+                warnings.warn(
+                    "Hausman pretest: part of the PT-Post minus PT-All contrast lies in a "
+                    "direction with no estimated sampling variation, so the test cannot "
+                    "assess it. Returning an inconclusive result.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+                return record.returned(_nan_result())
+            if effective_rank == 0:
+                return record.returned(_nan_result())
+            reject = p_value < alpha
 
-        es_details = pd.DataFrame(
-            {
-                "relative_period": common_e,
-                "es_all": [es_all[e][0] for e in common_e],
-                "es_post": [es_post[e][0] for e in common_e],
-                "delta": delta,
-            }
-        )
+            es_details = pd.DataFrame(
+                {
+                    "relative_period": common_e,
+                    "es_all": [es_all[e][0] for e in common_e],
+                    "es_post": [es_post[e][0] for e in common_e],
+                    "delta": delta,
+                }
+            )
 
-        return HausmanPretestResult(
-            statistic=H,
-            p_value=p_value,
-            df=effective_rank,
-            reject=reject,
-            alpha=alpha,
-            att_all=result_all.att,
-            att_post=result_post.att,
-            recommendation="pt_post" if reject else "pt_all",
-            gt_details=es_details,
-        )
+            return record.returned(
+                HausmanPretestResult(
+                    statistic=H,
+                    p_value=p_value,
+                    df=effective_rank,
+                    reject=reject,
+                    alpha=alpha,
+                    att_all=result_all.att,
+                    att_post=result_post.att,
+                    recommendation="pt_post" if reject else "pt_all",
+                    gt_details=es_details,
+                )
+            )

@@ -16,6 +16,7 @@ from diff_diff import _input_boundary
 from diff_diff._deprecation import NOT_SUPPLIED, require_arg
 from diff_diff._working_names import _require_columns, _unused_name, _unused_suffix
 from diff_diff.estimators import DifferenceInDifferences
+from diff_diff.fit_ledger import _user_helper
 from diff_diff.linalg import LinearRegression
 from diff_diff.results import DiDResults
 from diff_diff.results_base import EventStudyResults, _from_event_study_payload
@@ -1412,7 +1413,10 @@ class TwoWayFixedEffects(DifferenceInDifferences):
         BaconDecomposition : Class-based decomposition interface
         CallawaySantAnna : Robust estimator that avoids forbidden comparisons
         """
-        from diff_diff.bacon import BaconDecomposition
+        with _user_helper(
+            "TwoWayFixedEffects.decompose", locals(), receiver_params=False
+        ) as record:
+            from diff_diff.bacon import BaconDecomposition
 
-        decomp = BaconDecomposition(weights=weights)
-        return decomp.fit(data, outcome, unit, time, first_treat)
+            decomp = BaconDecomposition(weights=weights)
+            return record.returned(decomp.fit(data, outcome, unit, time, first_treat))

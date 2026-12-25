@@ -24,6 +24,7 @@ import weakref
 import numpy as np
 import pandas as pd
 import pytest
+from legacy_surface import legacy_standin
 
 import diff_diff as dd
 from diff_diff import _base as _base_module
@@ -492,31 +493,6 @@ class TestInternalFitsExcluded:
         with _quiet(), FitLedger() as ledger:
             dd.CallawaySantAnna(vcov_type="jackknife").fit(staggered, **STAG)
         assert len(ledger) == 1
-
-    def test_decompose_records_nothing(self, staggered):
-        with _quiet(), FitLedger() as ledger:
-            dd.TwoWayFixedEffects().decompose(staggered, "outcome", "unit", "period", "first_treat")
-        assert len(ledger) == 0
-
-    def test_sensitivity_analysis_records_one_fit_only(self, cs_event_study):
-        honest = dd.HonestDiD(method="relative_magnitude")
-        with _quiet(), FitLedger() as ledger:
-            honest.sensitivity_analysis(cs_event_study, M_grid=[0.0, 0.5, 1.0])
-        assert len(ledger) == 0
-
-    def test_placebo_helper_records_nothing(self, two_period):
-        with _quiet(), FitLedger() as ledger:
-            dd.run_placebo_test(
-                two_period,
-                outcome="outcome",
-                treatment="treated",
-                time="period",
-                unit="unit",
-                test_type="fake_timing",
-                fake_treatment_period=1,
-                post_periods=[2, 3],
-            )
-        assert len(ledger) == 0
 
     def test_diagnostic_report_adds_nothing(self, staggered):
         with _quiet(), FitLedger() as ledger:
@@ -2730,7 +2706,7 @@ class TestReading:
         assert list(frame["seq"]) == [0, 1]
         assert frame["data_fingerprint"].nunique() == 1
         text = ledger.summary()
-        assert "fits recorded:     2" in text and "intact" in text
+        assert "entries recorded:  2" in text and "intact" in text
         assert repr(ledger) == "FitLedger(2 entries, closed)"
 
 
@@ -5263,10 +5239,616 @@ class TestDerivedMechanisms:
         _idle()
 
 
-def test_schema_version_1_1_and_1_0_exports_load(two_period):
+def test_older_schema_exports_load(two_period):
     with FitLedger() as ledger:
         dd.DifferenceInDifferences().fit(two_period, **DID)
     export = json.loads(ledger.to_json())
-    assert export["header"]["schema_version"] == "1.1"
-    export["header"]["schema_version"] = "1.0"
-    assert len(FitLedger.from_json(json.dumps(export))) == 1
+    assert export["header"]["schema_version"] == "1.2"
+    for older in ("1.1", "1.0"):
+        export["header"]["schema_version"] = older
+        assert len(FitLedger.from_json(json.dumps(export))) == 1
+
+
+# ---------------------------------------------------------------------------
+# Robustness helpers: one entry per call
+# ---------------------------------------------------------------------------
+
+PLACEBO = dict(outcome="outcome", treatment="treated", unit="unit")
+TIMING = dict(outcome="outcome", treatment="treated", time="period")
+STAG_ARGS = ("outcome", "unit", "period", "first_treat")
+
+
+@pytest.fixture(scope="module")
+def placebo_diagnosis():
+    """A small design diagnosis that recorded a placebo event study."""
+    rng = np.random.default_rng(0)
+    panel = pd.DataFrame(
+        [(unit, time, rng.normal()) for unit in range(40) for time in range(1, 10)],
+        columns=["id", "t", "y"],
+    )
+    with _quiet():
+        return dd.diagnose_design(
+            panel,
+            outcome="y",
+            unit="id",
+            time="t",
+            estimators=[dd.CallawaySantAnna(base_period="universal")],
+            cohort_periods=[6],
+            treatment_fraction=0.25,
+            n_simulations=20,
+            seed=1,
+            event_study=True,
+            progress=False,
+        )
+
+
+def _only_entry(ledger, source, class_name):
+    """The single entry of a ledger, checked as a helper's."""
+    assert ledger.verify() is None
+    (entry,) = ledger.entries
+    assert (entry["source"], entry["class_name"]) == (source, class_name)
+    assert (entry["kind"], entry["status"]) == ("diagnostic", "ok")
+    assert "recorder_error" not in entry
+    return entry
+
+
+def _decoded(entry, part):
+    return _from_json(entry["result"][part])
+
+
+def _same(found, expected):
+    """Equality of recorded and returned numbers, NaN included."""
+    np.testing.assert_array_equal(np.asarray(found, dtype=float), np.asarray(expected, dtype=float))
+
+
+def _check_placebo_fields(entry, result):
+    fields = _decoded(entry, "fields")
+    for name in ("placebo_effect", "se", "t_stat", "p_value"):
+        _same(fields[name], getattr(result, name))
+    _same(fields["conf_int"], result.conf_int)
+    assert fields["test_type"] == result.test_type
+    assert fields["is_significant"] == bool(result.is_significant)
+    assert "grid" not in entry["result"]
+
+
+class TestRobustnessHelpers:
+    """Each helper called from user code leaves one entry; its fits none."""
+
+    pytestmark = pytest.mark.usefixtures("mechanism")
+
+    # -- the placebo helpers
+
+    def test_run_placebo_test(self, two_period):
+        with _quiet(), FitLedger() as ledger:
+            result = dd.run_placebo_test(
+                two_period,
+                outcome="outcome",
+                treatment="treated",
+                time="period",
+                unit="unit",
+                test_type="fake_timing",
+                fake_treatment_period=1,
+                post_periods=[2, 3],
+                rank_deficient_action="silent",
+            )
+        entry = _only_entry(ledger, "run_placebo_test", "DifferenceInDifferences")
+        assert entry["params"] is None
+        arguments = entry["arguments"]
+        assert arguments["test_type"] == "fake_timing" and arguments["alpha"] == 0.05
+        assert arguments["n_permutations"] == 1000  # a default
+        assert arguments["rank_deficient_action"] == "silent"
+        assert "estimator_kwargs" not in arguments
+        assert arguments["data"]["$frame"]["n_rows"] == len(two_period)
+        _check_placebo_fields(entry, result)
+        assert ledger.entry_for(result) == entry
+
+    def test_placebo_timing_test(self, two_period):
+        with _quiet(), FitLedger() as ledger:
+            result = dd.placebo_timing_test(
+                two_period, **TIMING, fake_treatment_period=1, post_periods=[2, 3]
+            )
+        entry = _only_entry(ledger, "placebo_timing_test", "DifferenceInDifferences")
+        assert entry["arguments"]["fake_treatment_period"] == 1
+        assert entry["arguments"]["alpha"] == 0.05
+        _check_placebo_fields(entry, result)
+
+    def test_placebo_group_test(self, two_period):
+        never = two_period.loc[two_period["treated"] == 0, "unit"].unique()[:8].tolist()
+        with _quiet(), FitLedger() as ledger:
+            result = dd.placebo_group_test(
+                two_period,
+                outcome="outcome",
+                time="period",
+                unit="unit",
+                fake_treated_units=never,
+                post_periods=[2, 3],
+                treatment="treated",
+            )
+        entry = _only_entry(ledger, "placebo_group_test", "DifferenceInDifferences")
+        assert entry["arguments"]["fake_treated_units"] == never
+        assert entry["arguments"]["alpha"] == 0.05
+        _check_placebo_fields(entry, result)
+
+    def test_fake_group_units_are_not_in_the_result(self, two_period):
+        """The result names the units it used; a long selector is a digest, so
+        the result record must not spell out the few that were in the data."""
+        data = two_period.assign(unit=two_period["unit"] + 880000)
+        used = data.loc[data["treated"] == 0, "unit"].unique()[:2].tolist()
+        with _quiet(), FitLedger() as ledger:
+            result = dd.placebo_group_test(
+                data,
+                outcome="outcome",
+                time="period",
+                unit="unit",
+                fake_treated_units=used + list(range(1, 200)),
+                post_periods=[2, 3],
+                treatment="treated",
+            )
+        assert result.fake_group == used
+        entry = _only_entry(ledger, "placebo_group_test", "DifferenceInDifferences")
+        assert entry["arguments"]["fake_treated_units"]["long"]["length"] == 201
+        assert "fake_group" not in entry["result"]["fields"]
+        assert not any(str(unit) in ledger.to_json() for unit in used)
+
+    def test_permutation_test(self, two_period):
+        with _quiet(), FitLedger() as ledger:
+            result = dd.permutation_test(
+                two_period, **PLACEBO, post="post", n_permutations=20, seed=1
+            )
+        entry = _only_entry(ledger, "permutation_test", "DifferenceInDifferences")
+        assert (entry["arguments"]["n_permutations"], entry["arguments"]["seed"]) == (20, 1)
+        assert entry["arguments"]["alpha"] == 0.05
+        _check_placebo_fields(entry, result)
+        assert _decoded(entry, "fields")["original_effect"] == result.original_effect
+
+    def test_leave_one_out_test(self, two_period):
+        with _quiet(), FitLedger() as ledger:
+            result = dd.leave_one_out_test(two_period, **PLACEBO, post="post")
+        entry = _only_entry(ledger, "leave_one_out_test", "DifferenceInDifferences")
+        assert entry["arguments"]["alpha"] == 0.05
+        _check_placebo_fields(entry, result)
+
+    def test_run_all_placebo_tests(self, two_period):
+        with _quiet(), FitLedger() as ledger:
+            results = dd.run_all_placebo_tests(
+                two_period,
+                **PLACEBO,
+                time="period",
+                pre_periods=[0, 1, "secret-label"],
+                post_periods=[2, 3],
+                n_permutations=20,
+                seed=1,
+            )
+        entry = _only_entry(ledger, "run_all_placebo_tests", "DifferenceInDifferences")
+        assert entry["arguments"]["n_permutations"] == 20
+        assert "fields" not in entry["result"]
+        grid = _decoded(entry, "grid")
+        columns = grid["columns"]
+        assert grid["n"] == len(results) == 4
+        assert columns["key"] == list(results)
+        for row, (key, result) in enumerate(results.items()):
+            if isinstance(result, dict):
+                assert key == "fake_timing_secret-label"
+                assert columns["error_type"][row] == result["error_type"]
+                assert columns["test_type"][row] == "fake_timing"
+                assert columns["is_significant"][row] is None
+                assert np.isnan(columns["placebo_effect"][row])
+                assert np.isnan(columns["conf_int_lower"][row])
+                assert result["error"] not in ledger.to_json()
+                continue
+            assert columns["error_type"][row] is None
+            assert columns["test_type"][row] == result.test_type
+            assert columns["is_significant"][row] is bool(result.is_significant)
+            for name in ("placebo_effect", "original_effect", "se", "t_stat", "p_value"):
+                _same(columns[name][row], getattr(result, name))
+            _same([columns[f"conf_int_{end}"][row] for end in ("lower", "upper")], result.conf_int)
+            assert ledger.entry_for(result) == entry
+
+    # -- decompose and the Hausman pretest
+
+    def test_decompose(self, staggered):
+        with _quiet(), FitLedger() as ledger:
+            result = dd.TwoWayFixedEffects(alpha=0.1).decompose(staggered, *STAG_ARGS)
+        entry = _only_entry(ledger, "TwoWayFixedEffects.decompose", "TwoWayFixedEffects")
+        assert entry["params"] is None  # it ignores the estimator's settings
+        assert entry["arguments"]["weights"] == "exact"  # a default
+        assert _decoded(entry, "fields")["twfe_estimate"] == result.twfe_estimate
+        assert ledger.entry_for(result) == entry
+
+    def test_hausman_pretest(self, staggered):
+        with _quiet(), FitLedger() as ledger:
+            result = dd.EfficientDiD.hausman_pretest(staggered, **STAG, omega_ridge=1e-6)
+        entry = _only_entry(ledger, "EfficientDiD.hausman_pretest", "EfficientDiD")
+        assert entry["params"] is None
+        arguments = entry["arguments"]
+        assert arguments["omega_ridge"] == 1e-6 and "nuisance_kwargs" not in arguments
+        assert arguments["control_group"] == "never_treated" and "cls" not in arguments
+        fields = _decoded(entry, "fields")
+        for name in ("statistic", "p_value", "df", "att_all", "att_post"):
+            _same(fields[name], getattr(result, name))
+        assert fields["recommendation"] == result.recommendation
+        assert ledger.entry_for(result) == entry
+
+    def test_hausman_pretest_on_a_subclass_with_its_own_fit(self, staggered):
+        calls = UserEfficientDiD.calls
+        with _quiet(), FitLedger() as ledger:
+            UserEfficientDiD.hausman_pretest(staggered, **STAG)
+        _only_entry(ledger, "EfficientDiD.hausman_pretest", "UserEfficientDiD")
+        assert UserEfficientDiD.calls == calls + 2
+
+    # -- HonestDiD
+
+    def test_sensitivity_analysis(self, cs_event_study):
+        honest = dd.HonestDiD(method="relative_magnitude", alpha=0.1)
+        with _quiet(), FitLedger() as ledger:
+            result = honest.sensitivity_analysis(cs_event_study, M_grid=[0.0, 0.5, 1.0])
+        entry = _only_entry(ledger, "HonestDiD.sensitivity_analysis", "HonestDiD")
+        assert entry["params"]["alpha"] == 0.1
+        assert entry["params"]["method"] == "relative_magnitude"
+        assert set(entry["arguments"]) == {"results", "M_grid"}
+        assert entry["arguments"]["M_grid"] == [0.0, 0.5, 1.0]
+        fields = _decoded(entry, "fields")
+        assert fields["breakdown_M"] == result.breakdown_M
+        assert fields["original_estimate"] == result.original_estimate
+        self.check_sensitivity_grid(entry, result)
+        assert ledger.entry_for(result) == entry
+
+    @staticmethod
+    def check_sensitivity_grid(entry, result):
+        grid = _decoded(entry, "grid")
+        assert grid["n"] == len(result.M_values)
+        _same(grid["columns"]["M"], result.M_values)
+        for name, pairs, end in (
+            ("bound_lower", result.bounds, 0),
+            ("bound_upper", result.bounds, 1),
+            ("ci_lower", result.robust_cis, 0),
+            ("ci_upper", result.robust_cis, 1),
+        ):
+            _same(grid["columns"][name], [pair[end] for pair in pairs])
+
+    def test_sensitivity_analysis_defaults_and_empty_grid(self, cs_event_study):
+        honest = dd.HonestDiD()
+        with _quiet(), FitLedger() as ledger:
+            honest.sensitivity_analysis(cs_event_study)
+            result = honest.sensitivity_analysis(cs_event_study, M_grid=[])
+        default, empty = ledger.entries
+        assert default["arguments"]["M_grid"] is None
+        assert default["result"]["grid"]["n"] > 0
+        assert result.breakdown_M is None
+        assert empty["result"]["fields"]["breakdown_M"] is None
+        names = ("M", "bound_lower", "bound_upper", "ci_lower", "ci_upper")
+        assert empty["result"]["grid"] == {"n": 0, "columns": {name: [] for name in names}}
+
+    def test_breakdown_value(self, cs_event_study):
+        honest = dd.HonestDiD()
+        with _quiet(), FitLedger() as ledger:
+            value = honest.breakdown_value(cs_event_study, tol=0.1)
+        entry = _only_entry(ledger, "HonestDiD.breakdown_value", "HonestDiD")
+        assert entry["arguments"]["tol"] == 0.1
+        assert entry["result"] == {"fields": {"value": value}}
+
+    @pytest.mark.parametrize("covers", [True, False], ids=["zero", "none"])
+    def test_breakdown_value_at_the_ends(self, cs_event_study, monkeypatch, covers):
+        ends = types.SimpleNamespace(ci_lb=-1.0 if covers else 1.0, ci_ub=2.0)
+        monkeypatch.setattr(dd.HonestDiD, "fit", lambda self, results, M=None: ends)
+        with _quiet(), FitLedger() as ledger:
+            value = dd.HonestDiD().breakdown_value(cs_event_study)
+        assert value == (0.0 if covers else None)
+        entry = _only_entry(ledger, "HonestDiD.breakdown_value", "HonestDiD")
+        assert entry["result"] == {"fields": {"value": value}}
+
+    def test_power_by_M(self, placebo_diagnosis):
+        with _quiet(), FitLedger() as ledger:
+            table = dd.HonestDiD().power_by_M(placebo_diagnosis, M_grid=[0.0, 1.0], progress=False)
+        entry = _only_entry(ledger, "HonestDiD.power_by_M", "HonestDiD")
+        assert entry["arguments"]["power"] == 0.8  # a default
+        assert entry["arguments"]["effect_size"] is None
+        grid = _decoded(entry, "grid")
+        assert grid["n"] == 2 and list(grid["columns"]) == list(table.columns)
+        for name in table.columns:
+            _same(grid["columns"][name], table[name])
+        assert all(type(value) is bool for value in grid["columns"]["size_controlled"])
+        assert ledger.entry_for(table) == entry
+        assert ledger.entry_for(table.copy()) is None
+
+    def test_sensitivity_plot(self, cs_event_study):
+        matplotlib = pytest.importorskip("matplotlib")
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+
+        figure, ax = plt.subplots()
+        try:
+            with _quiet(), FitLedger() as ledger:
+                returned = dd.sensitivity_plot(
+                    cs_event_study, M_grid=[0.0, 1.0], ax=ax, show_original=False
+                )
+            assert returned is ax
+        finally:
+            plt.close(figure)
+        entry = _only_entry(ledger, "sensitivity_plot", "HonestDiD")
+        assert entry["params"] is None
+        assert set(entry["arguments"]) == {"results", "method", "M_grid", "alpha", "show_original"}
+        with _quiet():
+            expected = dd.HonestDiD().sensitivity_analysis(cs_event_study, M_grid=[0.0, 1.0])
+        self.check_sensitivity_grid(entry, expected)
+        assert _decoded(entry, "fields")["original_estimate"] == expected.original_estimate
+
+    # -- PreTrendsPower
+
+    def test_power_at(self, cs_event_study):
+        with _quiet(), FitLedger() as ledger:
+            value = dd.PreTrendsPower(alpha=0.1).power_at(cs_event_study, M=0.2)
+        entry = _only_entry(ledger, "PreTrendsPower.power_at", "PreTrendsPower")
+        assert entry["params"]["alpha"] == 0.1
+        assert entry["arguments"]["M"] == 0.2 and entry["arguments"]["pre_periods"] is None
+        assert entry["result"] == {"fields": {"value": value}}
+
+    def test_sensitivity_to_honest_did(self, cs_event_study):
+        with _quiet(), FitLedger() as ledger:
+            values = dd.PreTrendsPower().sensitivity_to_honest_did(cs_event_study)
+        entry = _only_entry(ledger, "PreTrendsPower.sensitivity_to_honest_did", "PreTrendsPower")
+        assert _decoded(entry, "fields") == values
+
+    @pytest.mark.parametrize("branch", ["singular", "zero_mdv", "infinite_mdv"])
+    def test_non_finite_values_are_recorded(self, cs_event_study, monkeypatch, branch):
+        """The strict JSON encoder refuses a raw NaN or inf: an untagged one
+        would lose the whole entry."""
+        power = dd.PreTrendsPower(pretest_form="wald")
+        fitted = power.fit(cs_event_study)
+        if branch == "singular":
+            size = len(fitted.pre_period_ses)
+            changed = dataclasses.replace(
+                fitted, vcov=np.ones((size, size)), mdv=np.nan, power=np.nan
+            )
+        else:
+            mdv = 0.0 if branch == "zero_mdv" else np.inf
+            changed = dataclasses.replace(fitted, mdv=mdv, power=np.nan)
+        monkeypatch.setattr(dd.PreTrendsPower, "fit", lambda self, *a, **k: changed)
+        with _quiet(), FitLedger() as ledger:
+            value = power.power_at(cs_event_study, M=1.0)
+            values = power.sensitivity_to_honest_did(cs_event_study)
+        assert np.isnan(value) and not np.isfinite(values["mdv_in_ses"])
+        assert ledger.verify() is None
+        first, second = ledger.entries
+        assert first["result"] == {"fields": {"value": {"$float": "nan"}}}
+        fields = _decoded(second, "fields")
+        assert set(fields) == set(values)
+        for name in ("mdv", "max_abs_pre_violation", "max_pre_se", "mdv_in_ses"):
+            _same(fields[name], values[name])
+        assert FitLedger.from_json(ledger.to_json()).verify() is None
+
+    # -- what they have in common
+
+    def test_the_results_argument_names_its_fit(self, staggered):
+        with _quiet(), FitLedger() as ledger:
+            fitted = dd.CallawaySantAnna().fit(staggered, **STAG)
+            fitted_table = dd.event_study(
+                staggered, **_EVENT_STUDY_COLUMNS, estimator="CallawaySantAnna"
+            )
+            dd.HonestDiD().breakdown_value(fitted_table, tol=1.0)
+            dd.PreTrendsPower().power_at(fitted.aggregate("event_study"), M=0.1)
+        direct, derived = [entry["arguments"]["results"] for entry in ledger.entries[2:]]
+        assert direct == {"$from_entry": 1}
+        assert derived["derived_from"]["$from_entry"] == 0
+
+    def test_a_failed_call_is_an_error_entry(self, cs_event_study):
+        with FitLedger() as ledger:
+            with pytest.raises(ValueError, match="non-negative"):
+                dd.HonestDiD().sensitivity_analysis(cs_event_study, M_grid=[-1.0])
+        (entry,) = ledger.entries
+        assert (entry["status"], entry["kind"]) == ("error", "other")
+        assert entry["source"] == "HonestDiD.sensitivity_analysis"
+        assert entry["error"].startswith("ValueError: M must be non-negative")
+        assert "result" not in entry and entry["arguments"]["M_grid"] == [-1.0]
+
+    def test_a_call_python_rejects_leaves_no_entry(self):
+        with FitLedger() as ledger:
+            with pytest.raises(TypeError):
+                dd.HonestDiD().sensitivity_analysis()
+        assert len(ledger) == 0
+
+    def test_a_result_that_cannot_be_recorded(self, cs_event_study, monkeypatch):
+        def broken(value):
+            raise RuntimeError("broken")
+
+        monkeypatch.setattr(fit_ledger, "_helper_result_record", broken)
+        with warnings.catch_warnings(record=True), FitLedger() as ledger:
+            warnings.simplefilter("always")
+            value = dd.PreTrendsPower().power_at(cs_event_study, M=0.2)
+        (entry,) = ledger.entries
+        assert entry["status"] == "ok" and "result" not in entry
+        assert "broken" in entry["recorder_error"]
+        with _quiet():
+            assert value == dd.PreTrendsPower().power_at(cs_event_study, M=0.2)
+
+    def test_an_argument_that_cannot_be_recorded(self, cs_event_study):
+        with _quiet(), FitLedger() as ledger:
+            with pytest.raises((TypeError, ValueError)):
+                dd.HonestDiD().sensitivity_analysis(cs_event_study, M_grid=object())
+        (entry,) = ledger.entries
+        assert "arguments.M_grid" in entry["recorder_error"]
+
+    def test_an_interrupted_snapshot_leaves_nothing_in_progress(self, two_period, cs_event_study):
+        class Interrupted(dd.HonestDiD):
+            def get_params(self, deep=True):
+                raise KeyboardInterrupt
+
+        with _quiet(), FitLedger() as ledger:
+            with pytest.raises(KeyboardInterrupt):
+                Interrupted().breakdown_value(cs_event_study)
+            assert fit_ledger._first_live() is None
+            dd.DifferenceInDifferences().fit(two_period, **DID)
+        assert [entry["source"] for entry in ledger.entries] == ["fit"]
+
+    def test_a_fit_from_get_params_is_not_recorded(self, two_period, cs_event_study):
+        ran = []
+
+        class Noisy(dd.HonestDiD):
+            def get_params(self, deep=True):
+                ran.append(dd.DifferenceInDifferences().fit(two_period, **DID))
+                return super().get_params(deep=deep)
+
+        with _quiet(), FitLedger() as ledger:
+            Noisy().breakdown_value(cs_event_study, tol=1.0)
+        assert ran
+        _only_entry(ledger, "HonestDiD.breakdown_value", "Noisy")
+
+    def test_a_helper_inside_a_users_fit_is_part_of_it(self, two_period, cs_event_study):
+        values = []
+
+        class Checks(dd.DifferenceInDifferences):
+            def fit(self, data, **kwargs):
+                values.append(dd.HonestDiD().breakdown_value(cs_event_study, tol=1.0))
+                return super().fit(data, **kwargs)
+
+        with _quiet(), FitLedger() as ledger:
+            Checks().fit(two_period, **DID)
+        assert len(values) == 1
+        assert [entry["class_name"] for entry in ledger.entries] == ["Checks"]
+
+    def test_a_fit_in_a_warning_handler_is_its_own_entry(self, two_period, monkeypatch):
+        treated = two_period.loc[two_period["treated"] == 1, "unit"].iloc[0]
+        never = two_period.loc[two_period["treated"] == 0, "unit"].unique()[:8].tolist()
+
+        def handler(message, *args, **kwargs):
+            if "themselves ever real-treated" in str(message):
+                dd.DifferenceInDifferences().fit(two_period, **DID)
+
+        with warnings.catch_warnings(), FitLedger() as ledger:
+            warnings.simplefilter("always")
+            monkeypatch.setattr(warnings, "showwarning", handler)
+            dd.placebo_group_test(
+                two_period,
+                outcome="outcome",
+                time="period",
+                unit="unit",
+                fake_treated_units=[treated, *never],
+                post_periods=[2, 3],
+                treatment="treated",
+            )
+            monkeypatch.undo()
+        assert [entry["source"] for entry in ledger.entries] == ["fit", "placebo_group_test"]
+
+    def test_without_a_ledger_nothing_is_read(self, cs_event_study, monkeypatch):
+        honest = dd.HonestDiD()
+        with _quiet(), FitLedger():
+            recorded = honest.sensitivity_analysis(cs_event_study, M_grid=[0.0, 1.0])
+        monkeypatch.setattr(fit_ledger, "_Pending", None)
+        monkeypatch.setattr(fit_ledger, "_targets", None)
+        with _quiet():
+            plain = honest.sensitivity_analysis(cs_event_study, M_grid=[0.0, 1.0])
+        assert plain.robust_cis == recorded.robust_cis and plain.bounds == recorded.bounds
+
+    def test_read_outs(self, cs_event_study):
+        with _quiet(), FitLedger() as ledger:
+            result = dd.HonestDiD().sensitivity_analysis(cs_event_study, M_grid=[0.0, 1.0])
+            dd.PreTrendsPower().power_at(cs_event_study, M=0.2)
+        frame = ledger.to_dataframe()
+        assert frame.loc[0, "grid"]["n"] == 2
+        assert frame.loc[0, "grid"]["columns"]["M"] == [0.0, 1.0]
+        assert frame.loc[0, "result_fields"]["original_se"] == result.original_se
+        assert frame.loc[1, "grid"] is None
+        loaded = FitLedger.from_json(ledger.to_json())
+        assert loaded.verify() is None and loaded.entries == ledger.entries
+        assert "entries recorded:  2" in ledger.summary()
+        assert "diagnostics:     2" in ledger.summary()
+
+
+class UserEfficientDiD(dd.EfficientDiD):
+    calls = 0
+
+    def fit(self, *args, **kwargs):
+        UserEfficientDiD.calls += 1
+        return super().fit(*args, **kwargs)
+
+
+def test_none_finds_no_entry(two_period):
+    """Nor does it once a recorded result is gone and its reference is dead."""
+    with FitLedger() as ledger:
+        dd.DifferenceInDifferences().fit(two_period, **DID)
+    gc.collect()
+    assert len(ledger) == 1 and ledger.entry_for(None) is None
+
+
+def test_a_long_grid_keeps_its_length():
+    values = [0.0, np.nan, np.inf] + [1.0] * 300
+    record = fit_ledger._helper_result_record(pd.DataFrame({"M": values, "ok": True}))
+    assert record["grid"]["n"] == 303
+    assert [len(column) for column in record["grid"]["columns"].values()] == [200, 200]
+    assert record["grid"]["columns"]["M"][:3] == [0.0, {"$float": "nan"}, {"$float": "inf"}]
+    assert record["grid"]["columns"]["ok"][0] is True
+
+
+class TestHelperWarnings:
+    """A recorded helper's warnings name the line that called it."""
+
+    @staticmethod
+    def attribution(call, text):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            call()
+        (found,) = [w for w in caught if text in str(w.message)]
+        return found.filename, found.lineno
+
+    @pytest.mark.parametrize("case", ["placebo_group", "power_by_M", "hausman"])
+    def test_a_helpers_own_warning(self, mechanism, two_period, placebo_diagnosis, case):
+        units = two_period.groupby("unit")["treated"].max()
+        fake = [units.index[units == 1][0], *units.index[units == 0][:8]]
+        groups = dict(fake_treated_units=fake, post_periods=[2, 3])
+        early = dd.generate_staggered_data(n_units=40, n_periods=6, seed=3)
+        early["first_treat"] = np.where(early["first_treat"] > 0, 1, 0)
+        early = early[early["period"] >= 1]
+
+        panel = dict(outcome="outcome", time="period", unit="unit", treatment="treated")
+        honest = dd.HonestDiD(method="smoothness", alpha=0.01)
+
+        def placebo_group():
+            return dd.placebo_group_test(two_period, **panel, **groups)
+
+        def power_by_M():
+            return honest.power_by_M(placebo_diagnosis, M_grid=[0.0], progress=False)
+
+        def hausman():
+            return dd.EfficientDiD.hausman_pretest(early, **STAG)
+
+        call, text = {
+            "placebo_group": (placebo_group, "themselves ever real-treated"),
+            "power_by_M": (power_by_M, "No planned power or MDE is reported"),
+            "hausman": (hausman, "Hausman pretest"),
+        }[case]
+        expected = (__file__, call.__code__.co_firstlineno + 1)
+        assert self.attribution(call, text) == expected
+        with FitLedger() as ledger:
+            assert self.attribution(call, text) == expected
+        assert len(ledger) == 1
+
+    def test_a_warning_from_a_fit_inside_a_helper(self, mechanism, staggered):
+        with _quiet():
+            # Too few draws for a covariance: the diagonal fallback warns.
+            fitted = legacy_standin(
+                dd.CallawaySantAnna(n_bootstrap=5, seed=1, base_period="universal").fit(
+                    staggered, **STAG
+                )
+            )
+
+        def call():
+            return dd.HonestDiD().sensitivity_analysis(fitted, M_grid=[0.0])
+
+        text = "uses a diagonal covariance matrix"
+
+        def attributions():
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                call()
+            return {(w.filename, w.lineno) for w in caught if text in str(w.message)}
+
+        expected = {(__file__, call.__code__.co_firstlineno + 1)}
+        assert attributions() == expected
+        with FitLedger() as ledger:
+            found = attributions()
+        assert len(ledger) == 1
+        if mechanism == "monitoring":
+            assert found == expected
+        else:
+            # The wrapper around ``fit`` adds a frame, as for any ``fit``.
+            assert {name for name, _ in found} == {inspect.getfile(dd.HonestDiD)}
