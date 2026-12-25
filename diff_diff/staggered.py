@@ -6,7 +6,6 @@ including the Callaway-Sant'Anna (2021) estimator.
 """
 
 import bisect
-import numbers
 import warnings
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple
 
@@ -48,6 +47,7 @@ from diff_diff.staggered_results import (
 )
 from diff_diff.utils import (
     ClusterArg,
+    _covariate_matrix,
     safe_inference,
     safe_inference_batch,
     validate_anticipation,
@@ -649,30 +649,6 @@ def _nan_gt_entry(
     if survey_weight_sum is not None:
         entry["survey_weight_sum"] = survey_weight_sum
     return entry
-
-
-def _rc_covariate_matrix(frame: pd.DataFrame) -> np.ndarray:
-    """Covariates of the repeated-cross-section route as ``float64``, NaN if missing.
-
-    A bool, integer or float matrix is cast. An ``object`` matrix (nullable
-    ``Float64`` / ``Int64`` columns, or ``object`` columns) is converted only
-    when every non-missing value is a real number and not a boxed
-    ``np.timedelta64``; missing values (``pd.NA``, ``None``, ``NaN``) become NaN.
-    Anything else (datetime or timedelta columns, other ``object`` values) is
-    returned as it is, as before this conversion existed: a cast would turn
-    ``NaT`` into a finite number.
-    """
-    values = frame.to_numpy()
-    if values.dtype.kind in "biuf":
-        return values.astype(np.float64)
-    if values.dtype != object:
-        return values
-    missing = np.asarray(pd.isna(values), dtype=bool)
-    if not all(
-        isinstance(v, numbers.Real) and not isinstance(v, np.timedelta64) for v in values[~missing]
-    ):
-        return values
-    return np.where(missing, np.nan, values).astype(np.float64)
 
 
 class CallawaySantAnna(
@@ -1300,10 +1276,14 @@ class CallawaySantAnna(
         covariate_by_period = None
         if covariates:
             covariate_by_period = {}
+            # One float64 matrix whatever each covariate's storage (bool next to
+            # float, nullable or Arrow-backed columns); missing values are NaN.
+            cov_values = _covariate_matrix(df[covariates])
             for t in time_periods:
-                period_data = df[df[time] == t].set_index(unit)
-                period_cov = period_data.reindex(all_units)[covariates]
-                covariate_by_period[t] = period_cov.values  # Shape: (n_units, n_covariates)
+                in_t = (df[time] == t).to_numpy()
+                period_cov = pd.DataFrame(cov_values[in_t], index=df.loc[in_t, unit])
+                # Shape: (n_units, n_covariates)
+                covariate_by_period[t] = period_cov.reindex(all_units).to_numpy()
 
         is_balanced = not np.any(np.isnan(outcome_matrix))
 
@@ -4622,7 +4602,7 @@ class CallawaySantAnna(
         # Covariates (observation-level, not per-period)
         obs_covariates = None
         if covariates:
-            obs_covariates = _rc_covariate_matrix(df[covariates])
+            obs_covariates = _covariate_matrix(df[covariates])
 
         # Survey weights (already per-observation for RCS)
         if resolved_survey is not None:
