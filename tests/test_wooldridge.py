@@ -6081,6 +6081,27 @@ class TestPoissonUnitsAndZeroCounts:
             )
         assert res.att == pytest.approx(3.0, rel=1e-9)
 
+    def test_search_on_few_rows_that_does_not_finish_falls_back_to_all_rows(self, monkeypatch):
+        # Older SciPy versions can reach the iteration limit of nnls on a handful of rows.
+        import diff_diff.wooldridge as module
+
+        n, stopped, nnls = 200, [], module.nnls
+
+        def stop_on_few(A, b):
+            if A.shape[1] < n:
+                stopped.append(A.shape[1])
+                raise RuntimeError("Maximum number of iterations reached.")
+            return nnls(A, b)
+
+        monkeypatch.setattr(module, "nnls", stop_on_few)
+        x = np.linspace(0, 1, n)
+        df = self._two_period_panel([(1, 0), (2, 0)] * (n // 2), [(1, 2), (2, 4)] * (n // 2))
+        df = df.assign(x=np.r_[x, x][df["unit"]])
+        with pytest.warns(UserWarning, match="only zero outcomes"):
+            res = WooldridgeDiD(method="poisson").fit(df, exovar=["x"], **self.KW)
+        assert stopped
+        assert res.att == pytest.approx(3.0, rel=1e-9)
+
     @pytest.mark.parametrize("survey", [False, True])
     @pytest.mark.parametrize("scale", [1e-24, 1e24])
     def test_inference_does_not_depend_on_the_outcome_scale(self, survey, scale):

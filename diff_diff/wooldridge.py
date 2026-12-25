@@ -227,7 +227,7 @@ def _poisson_separation(
     def combine(rows: np.ndarray, target: np.ndarray) -> Tuple[np.ndarray, float]:
         """Non-negative weights that bring ``rows`` closest to ``target``, and the distance.
 
-        The distance is NaN when the search over many rows was too coarse to tell.
+        The distance is NaN when the search did not finish or was too coarse to tell.
         """
         weights = np.zeros(len(rows))
         some = np.arange(len(rows))
@@ -247,7 +247,7 @@ def _poisson_separation(
         try:
             weights[some], distance = nnls(rows[some].T, target)
         except RuntimeError:  # iteration limit
-            raise ValueError(undecided) from None
+            return np.zeros(len(rows)), np.nan
         if len(some) < len(rows) and 1e-12 < distance < 1e-6:  # beyond what linprog resolves
             distance = np.nan
         return weights, float(distance)
