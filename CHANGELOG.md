@@ -38,7 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `xtvar`, all fits with the default `demean_covariates=True` (OLS, logit and Poisson): the centred covariate also replaced the raw one in the regression, so differences between cohorts in the path of the covariate went into the ATTs, without a warning. With a true effect of 2 and a covariate that rose by 1 in the treated cohort in the last two periods for reasons other than the treatment, the ATTs were 2.87 and 3.03; they are now 2.00 and 2.01.
   - `xgvar`, with a time-varying covariate in OLS fits and with any covariate in logit and Poisson fits: the raw covariate was missing from the regression (0.78 for a true effect of 1.1).
   - Survey fits with any covariate type: the covariates were centred at unweighted means, so an OLS fit did not report the effect in the weighted population (0.986 for a weighted effect of 1.807). The means are now survey-weighted, and rows with zero weight no longer move them. An extreme covariate value on such a row, for example a missing-value code of -9999, no longer makes a Poisson fit fail. (#1047)
-  - `exovar` and `xgvar` in OLS fits on unbalanced panels: the covariates were centred at the mean of the cohort over all periods. A cell effect is now the average over the observations of that cell.
+  - `exovar` and `xgvar` in OLS fits on unbalanced panels: the covariates were centred at the mean of the cohort over all periods. They are now centred at the mean over the observations of the cell, so the cell effect is the fitted contrast at that mean. On an unbalanced panel it can still differ from the average effect over all treated observations of the cell, with or without covariates, because the unit fixed effects absorb, for example, units observed only once.
   - Fits with a covariate whose level is more than about 1e10 times its variation: the terms that adjust for it were dropped as absorbed by the fixed effects, with a warning by default. They are now kept.
   - Poisson fits with a covariate in small units or with a large level: the solver stopped early, with a warning (an ATT of 0.87 for a true 2 at `x * 0.001`). Logit fits lost covariate terms at a level of about 1e7. Neither the units nor the level now change the fit: the solver halves a step until the likelihood does not fall, instead of limiting the change of a coefficient. (#1068)
   - Poisson fits where a treated observation has a fitted mean below about 1e-217: the untreated prediction was built from a capped index, so the ATT could be enormous (-2.7e80 for a true 7.95), without a warning.
@@ -78,7 +78,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `balance_e`, also when the source result is gone by then (the source
   must have been recorded before `aggregate` ran). `aggregate`
   calls made while nothing records are not traced. Where `fit` is wrapped
-  (Python 3.11), the shared `aggregate` method is wrapped too, with the
+  (on Python 3.11, and on later versions when no monitoring slot is free), the shared `aggregate` method is wrapped too, with the
   same warning-attribution caveat. diff-diff 4.2.x reads these records, but its
   `verify()` does not check the files that a `derived_from` reference names.
 - **`FitLedger` no longer names a changed `WooldridgeDiDResults` by an entry
@@ -346,7 +346,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`HonestDiD.breakdown_value` precision under smoothness**: the search stopped within 0.01 in the
   outcome's units, which is coarse for an outcome between 0 and 1 (0.0146 instead of 0.0113 in one
   example with a rate). Without `tol` it now stops within 1% of the standard error of the original
-  estimate, so the value scales with the outcome. An explicit `tol` and the other methods are
+  estimate (divided by `sum(abs(l_vec))` when `l_vec` is given), so the value scales with the outcome. An explicit `tol` and the other methods are
   unchanged.
 - **Reports no longer grade a smoothness or combined breakdown value**: `DiagnosticReport` and
   `BusinessReport` compared it with 0.5 and 1 and called it a multiple of the pre-period variation,
