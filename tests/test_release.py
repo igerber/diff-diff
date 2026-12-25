@@ -273,16 +273,17 @@ class TestPublish:
         assert not world.did("release")
 
     @pytest.mark.parametrize("dry_run", [True, False])
-    def test_checks_of_a_newer_commit_do_not_count(self, world, mod, dry_run):
+    @pytest.mark.parametrize("change", [{"headRefOid": "f" * 40}, {"number": 10}])
+    def test_checks_of_another_commit_or_pr_do_not_count(self, world, mod, change, dry_run):
         real = world.run
 
         def run(argv, timeout):
             if argv[:3] == ["gh", "pr", "checks"]:
-                world.pr["headRefOid"] = "f" * 40  # pushed just before the checks are read
+                world.pr.update(change)  # just before the checks are read
             return real(argv, timeout)
 
         world.release.run = run
-        with pytest.raises(mod.Refused, match="PR #9 is at fff"):
+        with pytest.raises(mod.Refused, match=r"PR #\d+ is at"):
             self.publish(world, dry_run=dry_run)
         assert not world.did("api", "repos/{owner}/{repo}/git/refs")
 

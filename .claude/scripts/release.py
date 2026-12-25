@@ -478,9 +478,10 @@ class Release:
             if outcome(r) != "success":
                 problems.append(f"{name} is {outcome(r)} on {commit}")
         # The checks are those of the PR's newest commit, so its head is read after them.
-        checks = pr_checks(self.run, release_pr(self.run, version)["number"])
+        number = release_pr(self.run, version)["number"]
+        checks = pr_checks(self.run, number)
         pr = release_pr(self.run, version)
-        if pr["headRefOid"] != commit:
+        if (pr["number"], pr["headRefOid"]) != (number, commit):
             problems.append(f"PR #{pr['number']} is at {pr['headRefOid']}")
         if find_review(fetch_comments(self.run, pr["number"]), commit) is None:
             problems.append(f"PR #{pr['number']} has no AI review of {commit}")
