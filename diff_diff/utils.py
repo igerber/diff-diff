@@ -6,17 +6,21 @@ import inspect
 import numbers
 import os
 import warnings
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import (
     Any,
     Collection,
     Dict,
     Iterable,
+    Iterator,
     List,
     Literal,
     Mapping,
     NamedTuple,
     Optional,
+    Sequence,
     Tuple,
     Union,
 )
@@ -580,6 +584,127 @@ def safe_inference_batch(effects, ses, alpha=0.05, df=None):
     ci_uppers[valid] = effects[valid] + crit * ses[valid]
 
     return t_stats, p_values, ci_lowers, ci_uppers
+
+
+#: A standard error at or below this share of the outcome's largest magnitude
+#: cannot be told apart from float64 rounding (REGISTRY, "Numerical
+#: conventions (all estimators)").
+ROUNDING_SE_RTOL = 1e-12
+
+_SCREEN_OFF: "ContextVar[bool]" = ContextVar("diff_diff_rounding_screen_off", default=False)
+
+
+@contextmanager
+def rounding_screen_off() -> Iterator[None]:
+    """Screens created inside this block withhold nothing.
+
+    For callers that judge a fit's headline standard error by a rule of their
+    own and need the computed value (``diagnose_design``). The fit still keeps
+    its outcome scale, so an ``aggregate()`` call after the block is screened.
+    """
+    token = _SCREEN_OFF.set(True)
+    try:
+        yield
+    finally:
+        _SCREEN_OFF.reset(token)
+
+
+def outcome_scale(parts: Iterable[Any]) -> Optional[float]:
+    """The largest finite ``|y|`` over arrays of outcomes, None if there is none."""
+    scale = None
+    for part in parts:
+        values = np.abs(np.asarray(part, dtype=np.float64))
+        largest = float(np.max(values, initial=-1.0, where=np.isfinite(values)))
+        if largest >= 0 and (scale is None or largest > scale):
+            scale = largest
+    return scale
+
+
+#: What a withheld row is: (kind, key), e.g. ``("cell", (2004, 2005))``.
+ScreenLabel = Tuple[str, Any]
+
+
+class RoundingScreen:
+    """Withholds inference whose standard error is only rounding residue.
+
+    A positive SE at or below ``ROUNDING_SE_RTOL * scale`` becomes NaN and its
+    label is recorded; the point estimate is never touched. Zero and NaN SEs
+    pass through unrecorded: a zero variance can be genuine (a full census),
+    and ``safe_inference`` already withholds inference for both. ``scale=None``
+    disables the screen, and so does :func:`rounding_screen_off`.
+    """
+
+    _NAMES = {
+        "overall": "the overall ATT",
+        "cell": "ATT(g,t)",
+        "event": "event time",
+        "group": "group",
+        "event_average": "the event-study average",
+    }
+
+    def __init__(self, scale: Optional[float]) -> None:
+        self.scale = None if _SCREEN_OFF.get() else scale
+        self.withheld: List[ScreenLabel] = []
+
+    def se(self, ses: Any, labels: Sequence[ScreenLabel]) -> np.ndarray:
+        """A copy of ``ses`` with the rounding-level ones set to NaN."""
+        out = np.array(ses, dtype=float)
+        if self.scale is None:
+            return out
+        with np.errstate(invalid="ignore"):
+            hit = (out > 0) & (out <= ROUNDING_SE_RTOL * self.scale)
+        self.withheld.extend(label for label, h in zip(labels, hit) if h)
+        out[hit] = np.nan
+        return out
+
+    def rows(self, rows: Dict[Any, Dict[str, Any]], kind: str) -> List[Any]:
+        """Screen finished result rows in place; return the withheld keys.
+
+        A row whose p-value is already NaN (undefined df, reference period)
+        keeps its SE and is not recorded.
+        """
+        keys = [k for k, row in rows.items() if np.isfinite(row["p_value"])]
+        ses = self.se([float(rows[k]["se"]) for k in keys], [(kind, k) for k in keys])
+        withheld = [k for k, se in zip(keys, ses) if np.isnan(se)]
+        for k in withheld:
+            rows[k].update(se=np.nan, t_stat=np.nan, p_value=np.nan, conf_int=(np.nan, np.nan))
+        return withheld
+
+    def scalar(
+        self, kind: str, se: float, t_stat: float, p_value: float, conf_int: Tuple[float, float]
+    ) -> Tuple[float, float, float, Tuple[float, float]]:
+        """:meth:`rows` for one estimate."""
+        row: Dict[str, Any] = {
+            "se": se,
+            "t_stat": t_stat,
+            "p_value": p_value,
+            "conf_int": conf_int,
+        }
+        self.rows({None: row}, kind)
+        return row["se"], row["t_stat"], row["p_value"], row["conf_int"]
+
+    def warn(self, estimator: str, kinds: Sequence[str], stacklevel: int) -> None:
+        """One warning naming the withheld rows of these kinds, if any.
+
+        ``stacklevel`` is what the caller would pass to ``warnings.warn``.
+        """
+        names = [
+            self._NAMES[kind] if key is None else f"{self._NAMES[kind]} {key}"
+            for kind, key in self.withheld
+            if kind in kinds
+        ]
+        if not names:
+            return
+        shown = ", ".join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else "")
+        warnings.warn(
+            f"{estimator}: the standard error of {len(names)} estimate(s) is at the rounding "
+            f"level of the outcome (at most {ROUNDING_SE_RTOL:g} of its largest magnitude), so "
+            f"SE, t-statistic, p-value and confidence interval are NaN: {shown}. The point "
+            f"estimates are unaffected. Usually the model explains the outcome exactly; if its "
+            f"level is very large relative to its variation, subtract a constant from it.",
+            RuntimeWarning,
+            stacklevel=stacklevel + 1,
+        )
 
 
 _DF_CONVENTIONS = ("residual", "cluster", "normal")

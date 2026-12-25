@@ -7,7 +7,7 @@ including the Callaway-Sant'Anna (2021) estimator.
 
 import bisect
 import warnings
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
@@ -47,7 +47,9 @@ from diff_diff.staggered_results import (
 )
 from diff_diff.utils import (
     ClusterArg,
+    RoundingScreen,
     _covariate_matrix,
+    outcome_scale,
     safe_inference,
     safe_inference_batch,
     validate_anticipation,
@@ -189,6 +191,35 @@ def _replicate_se_from_per_gt_if(
     if not np.isfinite(variance) or variance <= 0.0:
         return float("nan"), int(n_valid)
     return float(np.sqrt(variance)), int(n_valid)
+
+
+def _contributing_outcomes(
+    precomputed: Dict[str, Any],
+    influence_func_info: Dict[Any, Dict[str, Any]],
+    select_base_period: Callable[[Any, Any, List], Optional[Any]],
+) -> Iterator[np.ndarray]:
+    """The positive-weight outcomes behind each estimated cell, in parts.
+
+    On a panel these are a cell's units at its two periods. An outcome no cell
+    uses (an always-treated unit, a not-yet-treated unit's later periods when
+    nothing is left to compare with) must not set the rounding cutoff.
+    """
+    is_panel = precomputed["is_panel"]
+    y = np.asarray(precomputed["outcome_matrix" if is_panel else "obs_outcome"])
+    weights = precomputed["survey_weights"]
+    for (g, t), info in influence_func_info.items():
+        base = select_base_period(g, t, precomputed["observed_sorted"]) if is_panel else None
+        for key in ("treated_idx", "control_idx"):
+            rows = np.asarray(info[key], dtype=int)
+            if weights is not None:
+                rows = rows[np.asarray(weights)[rows] > 0]
+            if not rows.size:  # a reference cell has no rows
+                continue
+            if is_panel:
+                for period in (base, t):
+                    yield y[rows, precomputed["period_to_col"][period]]
+            else:
+                yield y[rows]
 
 
 def _design_se_for_cell(
@@ -2414,7 +2445,11 @@ class CallawaySantAnna(
         CallawaySantAnnaResults
             Object containing all estimation results. Aggregations are a
             post-fit step: ``results.aggregate("simple" | "event_study" |
-            "group" | "total", balance_e=...)``.
+            "group" | "total", balance_e=...)``. A standard error at the
+            float64 rounding level of the outcome (at most ``1e-12`` of its
+            largest magnitude) is NaN together with its t-statistic, p-value
+            and confidence interval, with one ``RuntimeWarning`` naming the
+            affected estimates; the point estimates are kept.
 
         Raises
         ------
@@ -3490,6 +3525,20 @@ class CallawaySantAnna(
             if _left_out and not self._jackknife_refit:
                 warn_reference_left_out(type(self).__name__, _left_out)
 
+        # Withhold inference at the rounding level of the outcome. Each inference
+        # regime (analytical, bootstrap, jackknife) has its own screen, and the
+        # fit warns from the one whose inference it returns. A jackknife refit
+        # keeps only point estimates.
+        _scale = (
+            None
+            if self._jackknife_refit
+            else outcome_scale(
+                _contributing_outcomes(precomputed, influence_func_info, self._select_base_period)
+            )
+        )
+        _screen = RoundingScreen(_scale)
+        _screen.rows(group_time_effects, "cell")
+
         # Compute overall ATT (simple aggregation)
         overall_att, overall_se, overall_effective_df = self._aggregate_simple(
             group_time_effects, influence_func_info, df, unit, precomputed, first_treat=first_treat
@@ -3514,6 +3563,9 @@ class CallawaySantAnna(
             overall_se,
             alpha=self.alpha,
             df=df_survey,
+        )
+        overall_se, overall_t, overall_p, overall_ci = _screen.scalar(
+            "overall", overall_se, overall_t, overall_p, overall_ci
         )
 
         # Since 4.0 fit() computes no event-study / group surface: both are
@@ -3541,6 +3593,7 @@ class CallawaySantAnna(
         # Run bootstrap inference if requested
         bootstrap_results = None
         if self.n_bootstrap > 0 and influence_func_info:
+            _screen = RoundingScreen(_scale)
             bootstrap_results = self._run_multiplier_bootstrap(
                 group_time_effects=group_time_effects,
                 influence_func_info=influence_func_info,
@@ -3552,6 +3605,7 @@ class CallawaySantAnna(
                 unit=unit,
                 precomputed=precomputed,
                 cband=self.cband,
+                rounding_screen=_screen,
             )
 
             # Update estimates with bootstrap inference
@@ -3626,8 +3680,9 @@ class CallawaySantAnna(
             )
             if jackknife_payload.n_replicates < 2:
                 raise ValueError(_too_few_clusters_message(jackknife_payload.n_replicates))
+            _screen = RoundingScreen(_scale)
             overall_se, overall_t, overall_p, overall_ci = apply_to_fit(
-                jackknife_payload, overall_att, group_time_effects, self.alpha
+                jackknife_payload, overall_att, group_time_effects, self.alpha, _screen
             )
             for _message in fit_messages(
                 jackknife_payload,
@@ -3638,6 +3693,8 @@ class CallawaySantAnna(
                 _rebased,
             ):
                 warnings.warn(_message, UserWarning, stacklevel=2)
+
+        _screen.warn(type(self).__name__, ("overall", "cell"), stacklevel=2)
 
         # No fit-time event-study surface -> the bootstrap never builds
         # ``event_study_info`` and no simultaneous band is computed at fit;
@@ -3780,6 +3837,9 @@ class CallawaySantAnna(
             covariates=covariates,
             jackknife=jackknife_payload,
         )
+        if self.results_._aggregation_kit is not None:
+            self.results_._aggregation_kit.bookkeeping["outcome_scale"] = _scale
+        self.results_._headline_se_withheld = ("overall", None) in _screen.withheld
 
         self.is_fitted_ = True
         return self.results_

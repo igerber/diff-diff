@@ -42,6 +42,13 @@ the two designs' parameters raises rather than guessing.
    ``aggregate=`` / ``balance_e=`` keywords were removed in favour of
    post-fit ``res.aggregate(...)``.
 
+In the staggered design, a standard error at the rounding level of the outcome
+(positive, but at most ``1e-12`` of its largest magnitude, as on data without
+noise) is reported as NaN with its t-statistic, p-value and confidence interval,
+and one ``RuntimeWarning`` names the affected estimates. The point estimates are
+kept. When inference is already NaN because the survey degrees of freedom are
+undefined, the standard error is left as computed, without this warning.
+
 .. code-block:: python
 
    from diff_diff import TripleDifference, generate_ddd_data, generate_staggered_ddd_data

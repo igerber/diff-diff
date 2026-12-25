@@ -39,7 +39,12 @@ from diff_diff.linalg import (
 )
 from diff_diff.staggered import _build_aggregation_kit, _design_se_for_cell
 from diff_diff.triple_diff_results import TripleDifferenceResults
-from diff_diff.utils import safe_inference, validate_anticipation
+from diff_diff.utils import (
+    RoundingScreen,
+    outcome_scale,
+    safe_inference,
+    validate_anticipation,
+)
 
 if TYPE_CHECKING:
     from diff_diff.survey import SurveyDesign
@@ -152,6 +157,7 @@ class _StaggeredTripleDiffEngineMixin:
             cband: bool = True,
             *,
             _replay_bitgen_state: Optional[Dict[str, Any]] = None,
+            rounding_screen: Optional[RoundingScreen] = None,
         ) -> Any: ...
 
     def _fit_staggered_core(
@@ -610,6 +616,22 @@ class _StaggeredTripleDiffEngineMixin:
             df_agg = df.copy()
             df_agg.loc[df_agg[eligibility] == 0, first_treat] = 0
 
+            # Withhold inference at the rounding level of the outcome (one screen
+            # per inference regime, as in CallawaySantAnna.fit).
+            # The scale comes from the outcomes that enter an estimated cell: its
+            # treated and comparison cohorts at its two periods.
+            weights = precomputed["survey_weights"]
+            in_domain = np.ones(n_units, dtype=bool) if weights is None else weights > 0
+            scale = outcome_scale(
+                precomputed["outcome_matrix"][
+                    np.isin(unit_cohorts, [g, *comparison]) & in_domain, time_to_col[period]
+                ]
+                for (g, t), comparison in gmm_weights_store.items()
+                for period in (self._get_base_period(g, t), t)
+            )
+            screen = RoundingScreen(scale)
+            screen.rows(group_time_effects, "cell")
+
             # Overall ATT via aggregation mixin
             overall_att, overall_se, overall_effective_df = self._aggregate_simple(
                 group_time_effects,
@@ -636,6 +658,9 @@ class _StaggeredTripleDiffEngineMixin:
             overall_t_stat, overall_p_value, overall_conf_int = safe_inference(
                 overall_att, overall_se, alpha=self.alpha, df=df_survey
             )
+            overall_se, overall_t_stat, overall_p_value, overall_conf_int = screen.scalar(
+                "overall", overall_se, overall_t_stat, overall_p_value, overall_conf_int
+            )
 
             # Event-study / cohort aggregations and the paper's Eq. 4.14 overall are
             # POST-FIT since 4.0 (rows M-014 / M-140 / M-141): results.aggregate()
@@ -660,6 +685,7 @@ class _StaggeredTripleDiffEngineMixin:
             bootstrap_results = None
             cband_crit_value = None
             if self.n_bootstrap > 0:
+                screen = RoundingScreen(scale)
                 bootstrap_results = self._run_multiplier_bootstrap(
                     group_time_effects,
                     influence_func_info,
@@ -671,6 +697,7 @@ class _StaggeredTripleDiffEngineMixin:
                     unit,
                     precomputed_agg,
                     self.cband,
+                    rounding_screen=screen,
                 )
                 if bootstrap_results is not None:
                     overall_se = bootstrap_results.overall_att_se
@@ -700,6 +727,8 @@ class _StaggeredTripleDiffEngineMixin:
                                     df=df_survey,
                                 )
                                 group_time_effects[gt_key]["t_stat"] = t_val
+
+            screen.warn(estimator_name, ("overall", "cell"), stacklevel=2 + _frame_offset)
 
             n_treated_units = int(np.sum((unit_cohorts > 0) & (eligibility_per_unit == 1)))
             n_control_units = n_units - n_treated_units
@@ -773,10 +802,12 @@ class _StaggeredTripleDiffEngineMixin:
                 # bookkeeping key is the RAW precomputed value, so carry the
                 # engine's resolved one as a fit-time derived key.
                 kit.bookkeeping["ddd_df_survey_original"] = df_survey_original
+                kit.bookkeeping["outcome_scale"] = scale
                 # "unit_cohorts" there has the ineligible units zeroed; the event
                 # study's support counts need the four groups of each contrast.
                 kit.bookkeeping["ddd_groups"] = (unit_cohorts, eligibility_per_unit)
             results._aggregation_kit = kit
+            results._headline_se_withheld = ("overall", None) in screen.withheld
             self.results_ = results
             self.is_fitted_ = True
             return self.results_

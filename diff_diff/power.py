@@ -1153,7 +1153,8 @@ class SimulationPowerResults(Diagnostic):
         ``n_simulation_failures`` for failed-replicate count).
     n_simulation_failures : int
         Number of simulations at the primary effect size whose `estimator.fit`
-        (or result extraction) raised an exception and was skipped. Lets
+        (or result extraction) raised an exception, or whose standard error
+        was withheld as float64 rounding residue, and was skipped. Lets
         callers programmatically detect fragile DGP/estimator pairings; a
         proportional warning is also emitted above a 10% failure rate.
     effect_sizes : List[float]
@@ -2069,8 +2070,10 @@ def simulate_power(
     result_extractor : callable, optional
         Custom function to extract results from the estimator output.
         Takes the estimator result object and returns a tuple of
-        ``(att, se, p_value, conf_int)``. Useful for unregistered
-        estimators with non-standard result schemas.
+        ``(att, se, p_value, conf_int)``. Replaces the built-in extraction of
+        the headline ATT, for example to score one event-study horizon or an
+        unregistered estimator with a non-standard result schema. Bias and
+        coverage still compare against the simulated effect.
     progress : bool, default=True
         Whether to print progress updates.
     survey_config : SurveyPowerConfig, optional
@@ -2125,6 +2128,14 @@ def simulate_power(
     2. Fit the estimator and record the p-value
     3. Repeat n_simulations times
     4. Power = fraction of simulations where p-value < alpha
+
+    A replicate whose standard error the estimator withheld as float64
+    rounding residue (no noise, e.g. ``sigma=0``) has no usable p-value and
+    counts as a failed simulation; ``RuntimeError`` is raised when every
+    replicate fails. A NaN p-value for another reason, such as a standard
+    error of exactly 0, counts as a non-rejection. This check reads the headline
+    ATT. A ``result_extractor`` decides for itself: a NaN p-value it returns
+    counts as a non-rejection, and a ``ValueError`` it raises as a failure.
 
     The analytical reference formulas this Monte Carlo path complements (the Bloom 1995 normal
     multiplier and the Burlig et al. 2020 Eq. 2 equicorrelated panel variance) are documented in
@@ -2498,12 +2509,16 @@ def simulate_power(
                         fit_kwargs = dict(est_kwargs)
 
                 result = estimator.fit(data, **fit_kwargs)
+                # The flag describes the headline ATT; a custom extractor may
+                # score another statistic and decides for itself.
+                if result_extractor is None and getattr(result, "_headline_se_withheld", False):
+                    raise ValueError("standard error at the rounding level of the outcome")
 
                 # --- Extract results ---
-                if profile is not None:
-                    att, se, p_val, ci = profile.result_extractor(result)
-                elif result_extractor is not None:
+                if result_extractor is not None:
                     att, se, p_val, ci = result_extractor(result)
+                elif profile is not None:
+                    att, se, p_val, ci = profile.result_extractor(result)
                 else:
                     # Unregistered / custom estimators: the canonical flat
                     # results names (the avg_* fallback left with the removed
@@ -2888,6 +2903,12 @@ def simulate_mde(
     SimulationMDEResults
         Results including the MDE and search diagnostics.
 
+    Raises
+    ------
+    RuntimeError
+        If every replicate of a search step fails, including replicates whose
+        standard error is only rounding residue (see :func:`simulate_power`).
+
     Examples
     --------
     >>> from diff_diff import simulate_mde, DifferenceInDifferences
@@ -3111,6 +3132,12 @@ def simulate_sample_size(
     -------
     SimulationSampleSizeResults
         Results including the required N and search diagnostics.
+
+    Raises
+    ------
+    RuntimeError
+        If every replicate of a search step fails, including replicates whose
+        standard error is only rounding residue (see :func:`simulate_power`).
 
     Examples
     --------

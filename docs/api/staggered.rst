@@ -55,6 +55,17 @@ cluster holds every observed outcome of some period (see *Few clusters*).
 the estimation domain: estimates, cohort masses and counts follow the
 observed units, while their strata and PSUs stay in the variance.
 
+**Standard errors at rounding level.** When the model explains the outcome
+exactly (for example simulated data without noise), a standard error can be pure
+floating-point rounding. A positive standard error of at most ``1e-12`` of the
+outcome's largest magnitude is therefore reported as NaN, with its t-statistic,
+p-value and confidence interval, and one ``RuntimeWarning`` names the affected
+estimates. The point estimates are kept. (When inference is
+already NaN because the survey degrees of freedom are undefined, the standard
+error is left as computed, without this warning.) This applies to ``fit()`` and to
+``aggregate()``; a withheld event time also leaves ``vcov`` and the simultaneous
+band.
+
 **Few clusters.** With few clusters, and above all few treated clusters, the
 default influence-function standard errors and the multiplier bootstrap
 reject a true null too often. ``vcov_type="jackknife"`` selects the cluster

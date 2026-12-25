@@ -49,8 +49,12 @@ from diff_diff.results_base import (
     build_event_study_surface,
 )
 from diff_diff.staggered_bootstrap import apply_cband_conf_ints
-from diff_diff.staggered_results import _KitAggregator, _KitBootstrapAggregator
-from diff_diff.utils import safe_inference
+from diff_diff.staggered_results import (
+    _KitAggregator,
+    _KitBootstrapAggregator,
+    drop_withheld_horizons,
+)
+from diff_diff.utils import RoundingScreen, safe_inference
 
 if TYPE_CHECKING:
     from diff_diff.staggered_bootstrap import CSBootstrapResults
@@ -229,6 +233,9 @@ class TripleDifferenceResults(BaseResults, AggregationMixin):
     # staggered engine because nothing it needs survives fit(). Excluded from
     # repr and equality: internal bookkeeping whose arrays would make `==` raise.
     _aggregation_kit: Optional[Any] = field(default=None, repr=False, compare=False)
+    # True when fit() withheld the headline SE as rounding residue. No annotation,
+    # so it is not a dataclass field: estimators that never set it have nothing to store.
+    _headline_se_withheld = False
 
     #: ``simple`` relays the stored headline in both designs; ``event_study``
     #: and ``group`` recompute from the kit in the staggered design. No
@@ -826,6 +833,9 @@ class TripleDifferenceResults(BaseResults, AggregationMixin):
         # eligibility-zeroed copy, which is what the kit retains).
         precomputed = dict(kit.bookkeeping)
 
+        # Screens the inference this call returns (replay or analytical).
+        screen = RoundingScreen(kit.bookkeeping.get("outcome_scale"))
+
         # Bootstrap replay (CS pattern): re-run the fit-time multiplier
         # bootstrap from the kit-retained RNG state so the recompute levels
         # carry percentile inference matching a fit-time aggregation.
@@ -873,6 +883,7 @@ class TripleDifferenceResults(BaseResults, AggregationMixin):
                 precomputed=precomputed,
                 cband=kit.cband,
                 _replay_bitgen_state=spec.bitgen_state,
+                rounding_screen=screen,
             )
 
         agg = _KitAggregator(kit.alpha, kit.anticipation)
@@ -888,6 +899,9 @@ class TripleDifferenceResults(BaseResults, AggregationMixin):
             )
             if boot_replay is not None:
                 apply_bootstrap_group_overrides(effects, boot_replay, kit.alpha)
+            else:
+                screen.rows(effects, "group")
+            screen.warn("TripleDifference", ("group",), stacklevel=3)
             return self._group_effects_to_aggregation(effects, kit)
 
         es = agg._aggregate_event_study(
@@ -902,19 +916,24 @@ class TripleDifferenceResults(BaseResults, AggregationMixin):
         )
 
         if level == "simple":  # weights == "event_time": the Eq. 4.14 overall
-            return self._event_time_overall_result(es, boot_replay, kit)
+            return self._event_time_overall_result(es, boot_replay, kit, screen)
 
         # event_study -> the unified EventStudyResults container (row M-092)
         if boot_replay is not None:
             apply_bootstrap_event_study_overrides(es.effects, boot_replay, kit.alpha)
             apply_cband_conf_ints(es.effects, boot_replay.cband_crit_value)
+            es_vcov = boot_replay.event_study_vcov
+            es_vcov_index = boot_replay.event_study_vcov_index
+        else:
+            es_vcov, es_vcov_index = drop_withheld_horizons(
+                es.vcov, es.vcov_index, screen.rows(es.effects, "event")
+            )
+        screen.warn("TripleDifference", ("event",), stacklevel=3)
         carrier = replace(
             self,
             event_study_effects=es.effects,
-            event_study_vcov=boot_replay.event_study_vcov if boot_replay is not None else es.vcov,
-            event_study_vcov_index=(
-                boot_replay.event_study_vcov_index if boot_replay is not None else es.vcov_index
-            ),
+            event_study_vcov=es_vcov,
+            event_study_vcov_index=es_vcov_index,
             event_study_df=None if boot_replay is not None else es.df_used,
             cband_crit_value=(
                 boot_replay.cband_crit_value if boot_replay is not None else self.cband_crit_value
@@ -964,7 +983,11 @@ class TripleDifferenceResults(BaseResults, AggregationMixin):
         )
 
     def _event_time_overall_result(
-        self, es: Any, boot_replay: Optional["CSBootstrapResults"], kit: Any
+        self,
+        es: Any,
+        boot_replay: Optional["CSBootstrapResults"],
+        kit: Any,
+        screen: RoundingScreen,
     ) -> AggregationResult:
         """The paper's Eq. 4.14 overall: the unweighted mean of post-treatment ES(e).
 
@@ -1007,6 +1030,9 @@ class TripleDifferenceResults(BaseResults, AggregationMixin):
             t_es, _, _ = safe_inference(att_es, se_es, alpha=kit.alpha, df=df_fit)
             ci_es = boot_replay.overall_att_es_ci
             p_es = boot_replay.overall_att_es_p_value
+        else:
+            se_es, t_es, p_es, ci_es = screen.scalar("event_average", se_es, t_es, p_es, ci_es)
+        screen.warn("TripleDifference", ("event_average",), stacklevel=4)
         if analytical_se_nonfinite and not np.isfinite(se_es):
             warnings.warn(
                 "Eq. 4.14 overall (aggregate('simple', weights='event_time')) point "
