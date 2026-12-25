@@ -3708,7 +3708,8 @@ error messages.
   `hausman_pretest` and `decompose`. `result` holds what the call returned:
   `fields` (a single number as `value`; for `hausman_pretest` also
   `cohorts_compared`, the cohorts the test covers; `att_all` / `att_post` cover
-  every cohort their fit estimates) and, for a sensitivity grid, `power_by_M` or `run_all_placebo_tests`,
+  every cohort their fit estimates) and, for a sensitivity grid, `power_by_M`,
+  `hausman_pretest` (one row per horizon compared) or `run_all_placebo_tests`,
   `grid`: `{"n": rows, "columns": {name: [...]}}` with the first 200 rows (also
   the `grid` column of `to_dataframe()`). A test that failed in `run_all_placebo_tests` keeps only
   its `error_type`. A helper that library code calls is not recorded.

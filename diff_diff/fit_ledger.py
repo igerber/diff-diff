@@ -1334,6 +1334,12 @@ def _grid(n: int, columns: Dict[str, List[Any]]) -> Dict[str, Any]:
     }
 
 
+def _table_grid(table: pd.DataFrame) -> Dict[str, Any]:
+    """The ``grid`` record of a table: its columns as they are."""
+    first = table.iloc[:_MAX_VALUES]
+    return _grid(len(table), {str(name): first[name].tolist() for name in first.columns})
+
+
 def _placebo_grid(tests: Dict[Any, Any]) -> Dict[str, Any]:
     """One row per test of ``run_all_placebo_tests``. A test that failed keeps
     the type of its error, not the message, which can quote data."""
@@ -1366,9 +1372,7 @@ def _helper_result_record(value: Any) -> Optional[Dict[str, Any]]:
     if value is None or isinstance(value, (bool, np.bool_)) or _scalar(value):
         return {"fields": {"value": _to_json(value)}}
     if isinstance(value, pd.DataFrame):
-        first = value.iloc[:_MAX_VALUES]
-        columns = {str(name): first[name].tolist() for name in first.columns}
-        return {"grid": _grid(len(value), columns)}
+        return {"grid": _table_grid(value)}
     if isinstance(value, dict):
         if value and all(
             isinstance(item, dict) or dataclasses.is_dataclass(item) for item in value.values()
@@ -1383,8 +1387,12 @@ def _helper_result_record(value: Any) -> Optional[Dict[str, Any]]:
     record = _headline_fields(value)
     if record is None:
         return None
+    from diff_diff.efficient_did_results import HausmanPretestResult
     from diff_diff.honest_did import SensitivityResults
 
+    if isinstance(value, HausmanPretestResult) and value.gt_details is not None:
+        # The event-time horizons the statistic is computed from.
+        record["grid"] = _table_grid(value.gt_details)
     if isinstance(value, SensitivityResults):
         bounds, intervals = value.bounds[:_MAX_VALUES], value.robust_cis[:_MAX_VALUES]
         record["grid"] = _grid(
@@ -3490,7 +3498,7 @@ class FitLedger:
       the estimator it runs, and ``kind`` is ``"diagnostic"``. ``params`` is
       None for the functions, ``hausman_pretest`` and ``decompose``. The
       result holds ``fields`` (a single number under ``value``), ``grid`` (a
-      row per ``M`` or per placebo test, the first 200), or both. A test
+      row per ``M``, placebo test or compared horizon, the first 200), or both. A test
       that failed inside ``run_all_placebo_tests`` keeps the type of its
       error, not the message. The ``ax`` of ``sensitivity_plot`` is not
       recorded.
@@ -4021,7 +4029,7 @@ class FitLedger:
         per-coefficient columns as a dict of lists (``key``, ``estimate``,
         and where recorded ``se``, ``p_value``, ``conf_int_lower``,
         ``conf_int_upper``), else None. ``grid`` holds the rows of a
-        sensitivity grid or placebo battery as a dict: ``n``, the number of
+        sensitivity grid, placebo battery or Hausman pretest as a dict: ``n``, the number of
         rows, and ``columns``, a dict of lists with the first 200; else None.
 
         For a project, rows are in time order, ``seq`` counts within a

@@ -8,7 +8,8 @@
   entry with the helper's name (`source`), its arguments and what it returned.
   The fits it makes inside are still not recorded. The result holds the scalar
   `fields` (a single number as `value`) and, for a sensitivity grid, a
-  `power_by_M` table or a placebo battery, a `grid` with its first 200 rows.
+  `power_by_M` table, the horizons of a Hausman pretest or a placebo battery, a
+  `grid` with its first 200 rows.
   `to_dataframe()` has a new `grid` column. The record format is now schema 1.2;
   diff-diff 4.2.x reads it.
 - **`HausmanPretestResult.cohorts_compared`**: the cohorts that the statistic of

@@ -5497,6 +5497,13 @@ class TestRobustnessHelpers:
         fields = _decoded(entry, "fields")
         assert fields["cohorts_compared"] == compared
         assert np.isfinite(fields["p_value"]) == bool(compared)
+        if not compared:
+            assert "grid" not in entry["result"] and result.gt_details is None
+            return
+        grid = _decoded(entry, "grid")
+        assert grid["n"] == len(result.gt_details)
+        assert grid["columns"] == result.gt_details.to_dict("list")
+        assert grid["columns"]["relative_period"][0] == 0
 
     def test_hausman_pretest_on_a_subclass_with_its_own_fit(self, staggered):
         calls = UserEfficientDiD.calls

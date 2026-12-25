@@ -338,11 +338,13 @@ Each entry holds:
   ``breakdown_value`` and ``power_at``, as ``value``; for ``hausman_pretest``
   also ``cohorts_compared``, the cohorts the test covers, while ``att_all`` and
   ``att_post`` cover every cohort their fit estimates), and for
-  ``sensitivity_analysis``, ``sensitivity_plot``, ``power_by_M`` and
-  ``run_all_placebo_tests`` a ``grid``: ``n``, the number of rows, and
+  ``sensitivity_analysis``, ``sensitivity_plot``, ``power_by_M``,
+  ``hausman_pretest`` and ``run_all_placebo_tests`` a ``grid``: ``n``, the number of rows, and
   ``columns``, one list each, with the first 200 rows. The rows are the values of
   ``M`` (with ``bound_lower``, ``bound_upper``, ``ci_lower`` and ``ci_upper``, or
-  the columns of the ``power_by_M`` table), or the placebo tests (``key``,
+  the columns of the ``power_by_M`` table), the event-time horizons the Hausman
+  pretest compares (``relative_period``, ``es_all``, ``es_post``, ``delta``; no
+  ``grid`` when the pretest is inconclusive), or the placebo tests (``key``,
   ``test_type``, ``placebo_effect``, ``original_effect``, ``se``, ``t_stat``,
   ``p_value``, ``conf_int_lower``, ``conf_int_upper``, ``is_significant``,
   ``error_type``). A placebo test that failed keeps only the type of its error,
