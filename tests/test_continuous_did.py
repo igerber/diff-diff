@@ -5226,8 +5226,11 @@ class TestExactFitVariance:
     def test_covariate_fallback_uses_the_solved_rank(self, monkeypatch):
         """Covariates x and x + 1.5e-7 z: the solve keeps one of the two
         directions, so 22 controls leave 20 residual df for the control pool
-        (a basis of every finite coefficient would count 19 and withhold)."""
+        (a basis of every finite coefficient would count 19 and withhold).
+        Guard off: with it, Note #17 withholds such a cell whole."""
         import diff_diff.continuous_did as cdid
+
+        monkeypatch.setattr(ContinuousDiD, "_covariate_guard", False)
 
         data = _ef_panel({2: [1.0, 1.0, 2.0]}, n_never=22, x=True, seed=4)
         rng = np.random.default_rng(8)
@@ -5565,11 +5568,13 @@ def test_dr_se_with_clipped_propensities_matches_refitting(trim, before):
         assert res.se > 1.05 * before
 
 
-def test_dr_score_cuts_the_weighted_design_the_logit_solved():
+def test_dr_score_cuts_the_weighted_design_the_logit_solved(monkeypatch):
     """s separates 500 of 4,500 units, so the logit's last solves give them
     weights near zero and drop the direction u adds to x2 (about 1e-12 of x2
     on the others). The score keeps the same directions: SE 0.0228, the value
-    of refitting with perturbed unit weights, not 0.0185."""
+    of refitting with perturbed unit weights, not 0.0185. Guard off: with it,
+    the outcome solve's own truncated direction withholds the cell."""
+    monkeypatch.setattr(ContinuousDiD, "_covariate_guard", False)
     rows, uid = [], 0
     for s, n_t, n_c in ((0.0, 1000, 1000), (-1.0, 0, 250), (1.0, 250, 0)):
         for z in (-1, 1):
@@ -5588,6 +5593,130 @@ def test_dr_score_cuts_the_weighted_design_the_logit_solved():
     kw = dict(treatment_type="discrete", estimation_method="dr")
     res = _cid_fit(pd.DataFrame(rows, columns=cols), ["s", "x1", "x2"], **kw)
     np.testing.assert_allclose([res.att, res.se], [0.042, 0.02281], rtol=2e-3)
+
+
+def _truncated_panel(gap, cohorts=(2,), periods=(1, 2)):
+    """Unbalanced (z, u) profiles with x2 = z + gap * u: at gap = 2**-23 the
+    rank check keeps both columns and the outcome solve drops a direction.
+    Cohort 3, when asked for, is compared with the same controls."""
+    rng = np.random.default_rng(0)
+    rows, uid = [], 0
+    for g, counts in [(0, (20, 20, 20, 20))] + [(g, (8, 24, 12, 28)) for g in cohorts]:
+        for (z, u), n in zip(((-1, -1), (-1, 1), (1, -1), (1, 1)), counts):
+            for k in range(n):
+                dose = 0.0 if g == 0 else 1.0 + k % 4 / 2
+                e = 0.5 * u + 0.3 * dose + 0.5 * rng.normal()
+                for t in periods:
+                    y = e * (t >= max(g, 2)) + 0.1 * rng.normal()
+                    rows.append((uid, t, g, dose, y, float(z), z + gap * u))
+                uid += 1
+    return pd.DataFrame(
+        rows, columns=["unit", "period", "first_treat", "dose", "outcome", "x1", "x2"]
+    )
+
+
+_TRUNCATED = "dropped a direction its rank check had kept"
+
+
+class TestTruncatedCovariateDirection:
+    """A covariate direction the outcome solve drops although its rank check
+    kept every column: the cell is withheld whole (Note #17)."""
+
+    @pytest.mark.parametrize("method", ["reg", "dr"])
+    @pytest.mark.parametrize("treatment_type", ["discrete", "continuous"])
+    @pytest.mark.parametrize("n_boot", [0, 49])
+    def test_every_target_is_withheld(self, method, treatment_type, n_boot):
+        kw = dict(estimation_method=method, treatment_type=treatment_type, n_bootstrap=n_boot)
+        est = ContinuousDiD(seed=1, rank_deficient_action="silent", **kw)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = est.fit(
+                _truncated_panel(2.0**-23),
+                "outcome",
+                "unit",
+                "period",
+                "first_treat",
+                "dose",
+                covariates=["x1", "x2"],
+            )
+        hits = [str(w.message) for w in caught if _TRUNCATED in str(w.message)]
+        assert len(hits) == 1
+        assert "(2, 2)" in hits[0] and "(x1, x2)" in hits[0]
+        assert np.isnan([res.att, res.overall_acrt]).all()
+        for curve in (res.dose_response_att, res.dose_response_acrt):
+            assert np.isnan(curve.effects).all()
+            _assert_curve_nan_inference(curve)
+        assert_nan_inference(
+            {"se": res.se, "t_stat": res.t_stat, "p_value": res.p_value, "conf_int": res.conf_int}
+        )
+        es = _es(res)
+        assert np.isnan(es.loc[0, "att"]) and np.isnan(es.loc[0, "se"])
+
+    @pytest.mark.parametrize("method", ["reg", "dr"])
+    def test_a_wider_gap_is_estimated(self, method):
+        """One step above the cutoff the solve keeps the direction: the fit
+        equals the one coded without near collinearity, with no warning."""
+        data = _truncated_panel(2.0**-21)
+        kw = dict(treatment_type="discrete", estimation_method=method)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            near = ContinuousDiD(**kw).fit(
+                data, "outcome", "unit", "period", "first_treat", "dose", covariates=["x1", "x2"]
+            )
+        assert not any(_TRUNCATED in str(w.message) for w in caught)
+        coded = data.assign(x2=(data["x2"] - data["x1"]) * 2.0**21)
+        exact = _cid_fit(coded, ["x1", "x2"], **kw)
+        np.testing.assert_allclose([near.att, near.se], [exact.att, exact.se], rtol=1e-5)
+
+    @pytest.mark.parametrize("method", ["reg", "dr"])
+    def test_universal_reference_cell_stays_zero(self, method):
+        data = _truncated_panel(2.0**-23, cohorts=(3,), periods=(1, 2, 3))
+        res = _cid_fit(
+            data,
+            ["x1", "x2"],
+            treatment_type="discrete",
+            estimation_method=method,
+            base_period="universal",
+        )
+        es = _es(res)
+        assert es.loc[-1, "att"] == 0.0
+        assert np.isnan(es.loc[[-2, 0], "att"]).all()
+
+
+def test_dr_warns_when_the_propensity_model_separates_units():
+    """Fitted propensities within 1e-10 of 0 or 1: the dr SE is reported with
+    a warning that it may be wrong (Note #5); moderate overlap has none."""
+    text = "standard errors linearize that model and may be wrong"
+    for far, expected in ((20.0, 1), (2.0, 0)):
+        rows, uid = [], 0
+        for s, n_t, n_c in (
+            (-far, 0, 5),
+            (-1.0, 10, 40),
+            (0.0, 25, 25),
+            (1.0, 40, 10),
+            (far, 5, 0),
+        ):
+            for q in (-1, 1):
+                x = q * (2.0**17 if abs(s) == far else 1.0)
+                for g, n in ((2, n_t), (0, n_c)):
+                    dy = 0.2 * (g > 0) + x * (abs(s) <= 1)
+                    for _ in range(n):
+                        rows += [(uid, 1, g, float(g > 0), 0.0, s, x)]
+                        rows += [(uid, 2, g, float(g > 0), dy, s, x)]
+                        uid += 1
+        data = pd.DataFrame(
+            rows, columns=["unit", "period", "first_treat", "dose", "outcome", "s", "x"]
+        )
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = ContinuousDiD(treatment_type="discrete", estimation_method="dr").fit(
+                data, "outcome", "unit", "period", "first_treat", "dose", covariates=["s", "x"]
+            )
+        hits = [str(w.message) for w in caught if text in str(w.message)]
+        assert len(hits) == expected, far
+        assert np.isfinite([res.att, res.se]).all()
+        if hits:
+            assert "(g=2, t=2) separates 20 of 320 units" in hits[0]
 
 
 def test_dr_se_with_a_propensity_on_the_clipping_bound():

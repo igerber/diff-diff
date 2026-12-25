@@ -15,3 +15,14 @@
   controls as if they still moved with the propensity model. It now uses the fitted probabilities,
   and no propensity term for clipped controls. On a panel where `pscore_trim=0.4` binds, the SE of the
   overall ATT goes from 0.0657 to 0.0714, the value refitting gives. Estimates are unchanged.
+- **`ContinuousDiD` with covariates no longer reports a cell whose control regression silently drops a
+  nearly collinear direction**: at a singular-value ratio of about `1e-7` the solver's rank check
+  passed but the solve dropped a direction, and the estimate depended on how the covariates were
+  written, with no warning (`reg` ATT 0.60 against 0.37 for the same data coded without the near
+  collinearity). Such a cell is now withheld whole under `reg` and `dr`, with a warning naming the
+  cell and the covariates. Part of #1004.
+
+### Added
+- **`ContinuousDiD` warns when the `dr` propensity model separates units completely** (fitted
+  propensity within `1e-10` of 0 or 1): the `dr` standard errors may be wrong there. The numbers are
+  still reported; see REGISTRY ContinuousDiD Note 5.

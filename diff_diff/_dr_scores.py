@@ -58,6 +58,8 @@ import numpy as np
 # Relative singular-value cutoff of the outcome solve (``linalg.solve_ols``:
 # gelsd on the unit-norm design).
 _OUTCOME_SOLVE_COND = 1e-7
+# ``linalg.solve_logit`` keeps its working probabilities this far from 0 and 1.
+_LOGIT_PROB_FLOOR = 1e-10
 
 __all__ = [
     "drdid_panel_inf_func",
@@ -217,7 +219,7 @@ def drdid_panel_inf_func(
     # fitted p, bounded away from 0 and 1 as in solve_logit's own weights.
     # Beyond the columns it drops, solve_logit truncates only at lstsq's
     # machine-precision cutoff.
-    p_w = np.clip(p_fit, 1e-10, 1 - 1e-10)
+    p_w = np.clip(p_fit, _LOGIT_PROB_FLOOR, 1 - _LOGIT_PROB_FLOOR)
     asy_ps = (D - p_fit)[:, np.newaxis] * _normal_equation_score(
         X, masks[1], n, max(X.shape) * np.finfo(np.float64).eps, np.sqrt(p_w * (1 - p_w))
     )

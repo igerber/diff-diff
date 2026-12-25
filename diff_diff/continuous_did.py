@@ -22,6 +22,7 @@ import pandas as pd
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
 from diff_diff._dr_scores import (
+    _LOGIT_PROB_FLOOR,
     _OUTCOME_SOLVE_COND,
     _normal_equation_score,
     drdid_panel_inf_func,
@@ -814,6 +815,16 @@ def _covariate_unidentified_message(
             + ", ".join(f"({g}, {t})" for g, t in outside_es)
             + ": group_time_effects only (outside the event study under anticipation)"
         )
+    if all(cc["truncated"] for cc in cells.values()):
+        return (
+            f"ContinuousDiD: in cell(s) {where}, the covariates "
+            f"({', '.join(names) or 'a combination of covariates'}) are so nearly "
+            "collinear among the controls that the control outcome regression "
+            "dropped a direction its rank check had kept, so the estimates would "
+            f"depend on how the covariates are written. {'; '.join(parts)}. Drop one "
+            "of these covariates, or enter their difference in place of one of "
+            "them (REGISTRY ContinuousDiD Note #17)."
+        )
     text = (
         f"ContinuousDiD: in cell(s) {where}, treated units have covariate values "
         f"({', '.join(names) or 'a combination of covariates'}) outside the span of "
@@ -1200,10 +1211,10 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         IPW's covariate adjustment is a single scalar level shift, so it cannot
         adjust the dose-response *shape* (ACRT(d) would be identical to the
         unconditional fit); it raises ``NotImplementedError``. ``reg`` and ``dr``
-        share the dose-response shape and ACRT(d); ``dr`` differs in the
-        ``att`` / ATT(d) level, in its doubly-robust standard errors and, with
-        discrete doses, in the lowest dose's ACRT(d) and the overall ACRT
-        (measured from the fixed zero-dose baseline).
+        share the dose-response shape, and ACRT(d) except at the lowest
+        discrete dose (measured from the fixed zero-dose baseline, so ``dr``
+        also moves the overall ACRT there); ``dr`` differs in the ``att`` /
+        ATT(d) level and in its doubly-robust standard errors.
         A covariate collinear among the controls only leaves the treated
         counterfactual unidentified: the targets it moves are withheld, and
         under ``"dr"`` the whole cell (REGISTRY ContinuousDiD Note #17).
@@ -1481,6 +1492,17 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             whole. Fires under ``rank_deficient_action="warn"`` and
             ``"silent"``; under ``"error"`` the rank-deficient control design
             raises first. See REGISTRY ContinuousDiD Note #17.
+        UserWarning
+            With ``covariates=``, when covariates are so nearly collinear among
+            the controls that the outcome regression drops a direction its rank
+            check kept (singular-value ratio at about ``1e-7``): every target
+            of the cell is NaN with NaN inference, under ``reg`` and ``dr`` and
+            any ``rank_deficient_action``. See REGISTRY ContinuousDiD Note #17.
+        UserWarning
+            Under ``dr``, when the propensity model separates units completely
+            (fitted propensity within ``1e-10`` of 0 or 1): the standard errors
+            linearize that model and may be wrong. See REGISTRY ContinuousDiD
+            Note #5.
         """
         # Fit-time re-check: __init__ and set_params validate eagerly, so
         # this only catches DIRECT attribute mutation (est.anticipation = ...)
@@ -2091,12 +2113,16 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             for gt, r in gt_results.items()
             if r.get("_covariate_cell") is not None
         }
-        if _cov_cells:
-            warnings.warn(
-                _covariate_unidentified_message(_cov_cells, len(dvals), post_gt, self.anticipation),
-                UserWarning,
-                stacklevel=2,
-            )
+        # One warning per reason: a direction the outcome solve truncated, and
+        # treated covariates outside the controls' exact span.
+        for truncated in (True, False):
+            _cells = {gt: cc for gt, cc in _cov_cells.items() if cc["truncated"] is truncated}
+            if _cells:
+                warnings.warn(
+                    _covariate_unidentified_message(_cells, len(dvals), post_gt, self.anticipation),
+                    UserWarning,
+                    stacklevel=2,
+                )
 
         event_study_effects: Optional[Dict[int, Dict[str, Any]]] = None
         _surface_failure: Optional[BaseException] = None
@@ -3029,6 +3055,22 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                     span_cache[key] = found
             if found is not None:
                 outside, shift_loads, unid_covariates = found
+        # A direction the solve truncated although its rank check kept every
+        # column of it: estimate and variance would be those of a projection
+        # that moves with the data and with the covariates' coding. The whole
+        # cell is withheld, reg and dr (Note #17).
+        truncated = False
+        if self._covariate_guard and not is_reference and n_c:
+            _, sv_c, vt_c = np.linalg.svd(control_design_norm, full_matrices=False)
+            cut = sv_c <= _SOLVER_COND * sv_c[0]
+            truncated = bool(cut.any())
+            if truncated:
+                load = np.max(np.abs(vt_c[cut]), axis=0)
+                unid_covariates = [
+                    covariate_names[int(j) - 1]
+                    for j, v in zip(np.flatnonzero(kept_cols), load)
+                    if j > 0 and v > 1e-3 and j <= len(covariate_names)
+                ]
         gamma = np.where(np.isnan(gamma), 0.0, gamma)
         mu_treated = Xt @ gamma
         Xt_if = Xt
@@ -3073,10 +3115,11 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
 
         eta_cont = 0.0
         dr_inf = None
-        whole_cell = bool(self.estimation_method == "dr" and outside.any())
-        if whole_cell:
-            # No overlap along the unused direction: the propensity model is
-            # not fitted and every target of the cell is withheld (Note #17).
+        whole_cell = truncated or bool(self.estimation_method == "dr" and outside.any())
+        if whole_cell and self.estimation_method == "dr":
+            # No overlap along the unused direction, or a direction the outcome
+            # solve truncated: the propensity model is not fitted and every
+            # target of the cell is withheld (Note #17).
             # Keep the downstream pieces finite and reg-like (if_eta = 0).
             dty = delta_y_treated - mu_treated
             dr_inf = (
@@ -3117,6 +3160,20 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 ps = np.full(n_total, n_t / n_total)
                 ps_kept = np.arange(Xc.shape[1]) == 0  # intercept only
             ps_fit = ps
+            n_floor = int(
+                np.sum((ps_fit <= _LOGIT_PROB_FLOOR) | (ps_fit >= 1.0 - _LOGIT_PROB_FLOOR))
+            )
+            if n_floor:
+                warnings.warn(
+                    f"ContinuousDiD: the propensity model for (g={g}, t={t}) separates "
+                    f"{n_floor} of {n_total} units completely (fitted propensity within "
+                    f"{_LOGIT_PROB_FLOOR:g} of 0 or 1). The 'dr' standard errors "
+                    "linearize that model and may be wrong here. Check overlap, or "
+                    "drop the covariates that separate the groups (REGISTRY "
+                    "ContinuousDiD Note #5).",
+                    UserWarning,
+                    stacklevel=3,
+                )
             ps = np.clip(ps, self.pscore_trim, 1 - self.pscore_trim)
             odds_c = ps[n_t:] / (1 - ps[n_t:])
             eta_cont = float(np.sum(odds_c * or_resid_c) / np.sum(odds_c))
@@ -3152,6 +3209,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             "shift_loads": shift_loads,
             "unid_covariates": unid_covariates,
             "whole_cell": whole_cell,
+            "truncated": truncated,
             # For the exact saturated fit of a Note #17 cell.
             "gamma": gamma,
             "xbar_c": xbar_c,
@@ -3176,11 +3234,12 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         """
         n_grid = cell["n_grid"]
         n_cols = 2 + 2 * n_grid
-        rows = [tuple(int(x) for x in r) for r in cov_adj["shift_loads"]]
-        n_t, q = len(rows), len(rows[0])
         if cov_adj["whole_cell"]:
             full = np.ones(n_cols, dtype=bool)
-            return {"est": full, "inf": full.copy()}, np.ones(n_t, dtype=bool)
+            every = np.ones(len(cov_adj["outside_units"]), dtype=bool)
+            return {"est": full, "inf": full.copy()}, every
+        rows = [tuple(int(x) for x in r) for r in cov_adj["shift_loads"]]
+        n_t, q = len(rows), len(rows[0])
         est = np.zeros(n_cols, dtype=bool)
         inf = np.zeros(n_cols, dtype=bool)
         moved = np.zeros(n_t, dtype=bool)
@@ -4034,6 +4093,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             and self.treatment_type == "discrete"
             and self.estimation_method == "reg"
             and cov_adj["outside_units"].any()
+            and not cov_adj["whole_cell"]
         ):
             # Note #17 cell on the saturated path: every kept target, the
             # residuals and the overall ATT's score from exact level means,
@@ -4204,7 +4264,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
 
         covariate_unidentified = None
         moved_units = None
-        if cov_adj is not None and cov_adj["outside_units"].any():
+        if cov_adj is not None and (cov_adj["whole_cell"] or cov_adj["outside_units"].any()):
             covariate_unidentified, moved_units = self._covariate_identification(
                 cov_adj,
                 {
@@ -4357,6 +4417,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                     "inf": covariate_unidentified["inf"],
                     "covariates": cov_adj["unid_covariates"],
                     "whole_cell": cov_adj["whole_cell"],
+                    "truncated": cov_adj["truncated"],
                 }
             ),
         }
