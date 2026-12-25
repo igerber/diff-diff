@@ -19,6 +19,7 @@ Wing, C., Freedman, S. M., & Hollingsworth, A. (2024). Stacked
 
 import copy
 import dataclasses
+import math
 import warnings
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -258,7 +259,8 @@ class StackedDiD(BaseEstimator):
         Stacked DID; Ustyuzhanin 2026). With ``"entropy"`` and a ``fit(...,
         covariates=[...])`` list, each clean-control group is reweighted by
         entropy balancing (Hainmueller 2012) so its covariate means match the
-        treated cohort's (measured at the last pre-treatment period), and the
+        treated cohort's (measured at the last pre-treatment period) to ``1e-8``
+        standard deviations along uncorrelated directions that span them, and the
         resulting design weights ``b_sa`` are composed with the Wing corrective
         weights via the effective control mass into the final stacked weights
         ``W_sa``. This is **control-only reweighting**, so it preserves the
@@ -2033,7 +2035,7 @@ class StackedDiD(BaseEstimator):
         raises a cohort-named ``ValueError`` if a cohort's balance is infeasible —
         dropping the cohort would silently shift the estimand to an overlap-trimmed ATT.
         """
-        balance_tol = 1e-8
+        balance_tol = 1e-8  # in standard deviations among the controls
         sub_exps = list(pd.unique(stacked_df[sub_col]))
 
         b_lookup: Dict[Tuple[Any, Any], float] = {}
@@ -2070,17 +2072,21 @@ class StackedDiD(BaseEstimator):
                     f"t={ref_time}. Balancing requires finite covariate values."
                 )
 
-            target = Xt.mean(axis=0)
+            # An exact sum, so that the order of the units does not matter.
+            target = np.array([math.fsum(column) / len(Xt) for column in Xt.T])
             pre_imbalance = float(np.max(np.abs(Xc.mean(axis=0) - target)))
             try:
-                b_control, info = entropy_balance(Xc, target, tol=balance_tol)
+                b_control, info = entropy_balance(
+                    Xc, target, tol=balance_tol, target_magnitude=np.abs(Xt).max(axis=0)
+                )
             except BalanceError as exc:
-                worst = covariates[int(np.argmax(np.abs(exc.residuals)))]
+                worst = covariates[exc.worst_index]
                 raise ValueError(
                     f"Covariate balancing failed for cohort a={a}: could not match the "
                     f"treated covariate means (worst covariate '{worst}', residual "
-                    f"{exc.max_residual:.3e}). The treated cohort's covariate profile lies "
-                    "outside the clean-control support (infeasible). Remove this cohort, "
+                    f"{abs(exc.residuals[exc.worst_index]):.3e}). Either the treated cohort's covariate "
+                    "profile lies outside the clean-control support (infeasible), or the "
+                    f"covariates are nearly dependent. Reason: {exc} Remove this cohort, "
                     "reduce the covariate set, or use balance='none'."
                 ) from exc
 

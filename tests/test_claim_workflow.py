@@ -97,7 +97,7 @@ def comment():
     node = shutil.which("node")
     if node is None:
         if os.environ.get("CI"):
-            pytest.fail("node is missing in CI: rust-test.yml must set it up")
+            pytest.fail("node is missing in CI: tooling-tests.yml and rust-test.yml must set it up")
         pytest.skip("node not installed")
 
     def run(body="/claim", issue=None, held=(), assignable=True, fail=""):

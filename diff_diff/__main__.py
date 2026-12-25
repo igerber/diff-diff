@@ -15,7 +15,7 @@ import numbers
 import os
 import shlex
 import sys
-from typing import Any, List, NoReturn, Optional
+from typing import Any, List, Mapping, NoReturn, Optional
 
 from diff_diff import _ledger_files
 from diff_diff.fit_ledger import FitLedger
@@ -372,6 +372,12 @@ def _number(value: Any) -> str:
     return "nan" if math.isnan(number) else f"{number:.4g}"
 
 
+def _class_text(row: Mapping[Any, Any]) -> str:
+    """The class, and the function that made the entry unless it was ``fit``."""
+    name, source = _text(row.get("class_name")), _text(row.get("source"))
+    return name if source in ("fit", "-") else f"{name} ({source})"
+
+
 def _fit_lines(ledger: FitLedger) -> List[List[str]]:
     rows = [["recorded (UTC)", "script", "label", "class", "status", "att", "se", "p-value"]]
     frame = ledger.to_dataframe()
@@ -398,7 +404,7 @@ def _fit_lines(ledger: FitLedger) -> List[List[str]]:
                 when,
                 _text(row.get("script")),
                 _text(row.get("label")),
-                _text(row.get("class_name")),
+                _class_text(row),
                 _text(row.get("status")),
                 att,
                 se,

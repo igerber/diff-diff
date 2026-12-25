@@ -97,7 +97,7 @@ def test_rendered_numbers():
     assert_quotes_in_rendered(
         NB,
         [
-            "Estimate: 2.072  (SE 0.260)",
+            "Estimate: 2.072  (SE 0.259)",
             "The estimate is 2.07 with a 95% interval of [1.52, 2.62]",
             "`effective_rank` is 1.18",
             "DiD                1.623   0.843   0.891",

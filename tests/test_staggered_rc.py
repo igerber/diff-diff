@@ -88,6 +88,27 @@ class TestBasicFit:
 # =============================================================================
 
 
+@pytest.mark.parametrize("route", ["panel=False", "allow_unbalanced_panel=True"])
+def test_stationarity_warning_names_groups_and_covariates(rc_data, route):
+    """Sant'Anna & Zhao (2020) Assumption 1(b): the joint distribution of (D, X) is
+    invariant to T. Outcomes are not restricted, so the warning must not name them."""
+    if route == "panel=False":
+        est, data = CallawaySantAnna(panel=False), rc_data
+    else:
+        est = CallawaySantAnna(allow_unbalanced_panel=True)
+        data = generate_staggered_data(n_units=60, n_periods=5, seed=1).drop(index=0)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        est.fit(data, outcome="outcome", unit="unit", time="period", first_treat="first_treat")
+    messages = [str(w.message) for w in caught if "(G, X)" in str(w.message)]
+    assert len(messages) == 1
+    assert "joint population distribution of treatment groups and covariates" in messages[0]
+    assert "the same in every period" in messages[0]
+    assert "(Y, X, G)" not in messages[0]
+    assert "the fit does not test" in messages[0].lower()
+    assert "data-checkable" not in messages[0]
+
+
 class TestMethodsAgreeNoCovariates:
     """Without covariates, reg/ipw/dr should give identical ATTs in RCS."""
 

@@ -32,7 +32,8 @@ class WooldridgeDiDResults(BaseResults):
     ``.aggregate(type, weights=...)`` to compute any of the four
     ``jwdid_estat`` aggregation types under either the default
     cell-count weighting (``weights="cell"``, matches Stata
-    ``jwdid_estat``) or the paper W2025 opt-in cohort-share weighting
+    ``jwdid_estat`` on unweighted fits; survey fits use the survey-weight
+    total of each cell) or the paper W2025 opt-in cohort-share weighting
     (``weights="cohort_share"``, Eqs. 7.4 / 7.6; restricted to
     ``type ∈ {"simple", "event_study"}``). ``cohort_trend_coefs`` carries
     Section 8 / Eq. 8.1 estimated ``δ_g`` slopes when the fit was
@@ -163,7 +164,8 @@ class WooldridgeDiDResults(BaseResults):
     # ------------------------------------------------------------------ #
     # Internal — used by aggregate() for delta-method SEs                 #
     # ------------------------------------------------------------------ #
-    _gt_weights: Dict[Tuple[Any, Any], int] = field(default_factory=dict, repr=False)
+    _gt_weights: Dict[Tuple[Any, Any], float] = field(default_factory=dict, repr=False)
+    """Aggregation weight per cell: its rows, or their survey-weight total on survey fits."""
     _n_g_per_cohort: Dict[Any, int] = field(default_factory=dict, repr=False)
     """Unit count per treated cohort ``g`` (``N_g`` in paper Eqs. 7.4, 7.6).
     Populated at fit time from the analysis sample; used by
@@ -228,6 +230,9 @@ class WooldridgeDiDResults(BaseResults):
     Appended last to preserve generated constructor positional indexes.
     ``"error"`` fits only when no period needs comparison-support filtering;
     other identification guards, including cohort exclusion, still apply."""
+    _survey_cell_weights: bool = field(default=False, repr=False)
+    """Whether ``_gt_weights`` holds survey-weight totals. False on survey results
+    pickled by 4.2.1 or earlier, which keep the observation counts they were fit with."""
 
     # ------------------------------------------------------------------ #
     # Public methods                                                      #
@@ -246,6 +251,7 @@ class WooldridgeDiDResults(BaseResults):
         A missing ``df_convention`` (added 3.9) is backfilled as ``"residual"``
         - the convention every pre-3.9 fit ran under (NOT the current default).
         Missing ``unsupported_period_action`` defaults to ``"drop"``.
+        Missing ``_survey_cell_weights`` means the cells carry observation counts.
         Pickles written by 3.x carry the simple aggregate under the legacy
         storage keys; the keys are rewritten to the canonical quintet BEFORE the
         update (key renames first, default backfills after).
@@ -260,6 +266,7 @@ class WooldridgeDiDResults(BaseResults):
         if "df_convention" not in self.__dict__:
             self.__dict__["df_convention"] = "residual"
         self.__dict__.setdefault("unsupported_period_action", "drop")
+        self.__dict__.setdefault("_survey_cell_weights", False)
         # 3.x pickles written before the "event" -> "event_study" value
         # unification carry the legacy aggregation_weights key - 3.9-3.13
         # pickles carry BOTH (the old mirror). Drop the legacy key
@@ -280,7 +287,9 @@ class WooldridgeDiDResults(BaseResults):
         weights : "cell" | "cohort_share", default "cell"
             Aggregation weighting scheme. ``"cell"`` (default) uses cell-
             count ``n_{g,t}`` observation counts and matches Stata
-            ``jwdid_estat``. ``"cohort_share"`` uses paper W2025 Eq. 7.4
+            ``jwdid_estat`` on unweighted fits; survey fits use the
+            survey-weight total of the cell instead of its count.
+            ``"cohort_share"`` uses paper W2025 Eq. 7.4
             ``ω̂_g = N_g / Σ_{g'} N_{g'} M_{g'}`` for ``type="simple"`` and
             Eq. 7.6 ``ω̂_{ge} = N_g / Σ_{g': g'+e ≤ T} N_{g'}`` for
             ``type="event_study"``. Both formulas reduce to ``N_g``-proportional
@@ -319,8 +328,7 @@ class WooldridgeDiDResults(BaseResults):
                 f"weights='cohort_share' is only supported for type='simple' "
                 f"(paper W2025 Eq. 7.4) and type='event_study' (paper W2025 Eq. 7.6). "
                 f"type={type!r} has no explicit paper closed-form cohort-share "
-                f"weighting; use weights='cell' (default) for "
-                f"jwdid_estat-style cell-count weighting."
+                f"weighting; use weights='cell' (default)."
             )
 
         gt = self.group_time_effects

@@ -967,7 +967,7 @@ If you're unsure which estimator to use:
 
 5. **Using survey data?** - Pass a ``SurveyDesign`` to ``fit()`` for design-based
    variance estimation. See the :ref:`survey-design-support` section below for
-   the compatibility matrix, and the `survey tutorial <https://github.com/igerber/diff-diff/blob/main/docs/tutorials/16_survey_did.ipynb>`_
+   the compatibility matrix, and the :doc:`survey tutorial <tutorials/16_survey_did>`
    for a full walkthrough.
 
 .. _survey-design-support:
@@ -1156,7 +1156,7 @@ estimation. The depth of support varies by estimator and variance method:
    in the *SyntheticDiD* section of the :doc:`Methodology Registry </methodology/REGISTRY>`.
 
 For the full walkthrough with code examples, see the
-`survey tutorial <https://github.com/igerber/diff-diff/blob/main/docs/tutorials/16_survey_did.ipynb>`_.
+:doc:`survey tutorial <tutorials/16_survey_did>`.
 
 Additional Resources
 --------------------

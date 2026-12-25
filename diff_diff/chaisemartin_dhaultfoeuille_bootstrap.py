@@ -43,7 +43,8 @@ values**: the main estimator class computes per-group ``U^G_g`` values
 (and, under survey designs, per-``(g, t)``-cell attributions
 ``U_centered_per_period[g, t]``) during the analytical variance
 calculation, recenters them by their cohort means (using the
-``(D_{g,1}, F_g, S_g)`` triple), and stores the recentered vector /
+``(D_{g,1}, F_g, S_g)`` triple, and the state set with
+``trends_nonparam``), and stores the recentered vector /
 tensor. The bootstrap then multiplies this structure by random
 multiplier weights (Rademacher / Mammen / Webb) and re-aggregates to
 produce a bootstrap distribution per target.

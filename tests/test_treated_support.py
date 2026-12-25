@@ -546,7 +546,11 @@ class TestSmoothnessWarning:
     def test_grid_and_breakdown_warn_once(self, small):
         honest = HonestDiD(method="smoothness")
         assert len(self.caught(honest.sensitivity_analysis, small, M_grid=[0, 0.1])[1]) == 1
-        assert self.caught(honest.sensitivity_analysis, small, M_grid=[0.1, 0.2])[1] == []
+        # The M=0 interval decides the breakdown value of a grid without 0 too.
+        assert len(self.caught(honest.sensitivity_analysis, small, M_grid=[0.1, 0.2])[1]) == 1
+        assert len(self.caught(honest.sensitivity_analysis, small, M_grid=[0])[1]) == 1
+        relative = HonestDiD(method="relative_magnitude")
+        assert self.caught(relative.sensitivity_analysis, small, M_grid=[3, 4])[1] == []
         assert len(self.caught(honest.breakdown_value, small)[1]) == 1
 
     def test_only_the_weighted_post_periods_count(self):

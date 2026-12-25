@@ -20,7 +20,7 @@ fitting; every effect, SE, p-value, CI, and sensitivity bound is
 either read from the fitted result, derived from the result's own
 post-fit `aggregate('event_study')` surface, or produced by an
 existing diff-diff utility (`compute_honest_did`,
-`HonestDiD.sensitivity`, `BaconDecomposition`,
+`HonestDiD.sensitivity_analysis`, `BaconDecomposition`,
 `check_parallel_trends`, `compute_pretrends_power`). The post-fit
 derivation is the one report-layer data source beyond direct reads:
 when a fit's raw `event_study_effects` field is absent (every analytic
@@ -314,6 +314,14 @@ what is reconciled.
   well-known risk of naive thresholds producing false confidence. A
   `ConservativeThresholds` opt-in layer remains available as a future
   addition if practitioner demand materialises.
+
+- **Note:** The HonestDiD tiers (breakdown value below 0.5, below 1, 1 or
+  more) and the "x the pre-period variation" phrasing apply to
+  `method="relative_magnitude"` only, whose `M` is that multiple. A smoothness
+  `M` is in the outcome's units, and a combined `M` is both at once, so for
+  these methods the reports give the breakdown value without a tier:
+  `conclusion` is `"fragile"` only when it is 0, and `"robust_to_M_<value>"`
+  otherwise.
 
 - **Note:** Placebo battery is opt-in (`run_placebo=False` by default).
   `run_all_placebo_tests` on a typical panel (500 permutations times one

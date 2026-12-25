@@ -1,0 +1,95 @@
+name: Tooling Tests
+# The tests of the repository's own tooling, listed in .github/tooling-tests.txt. A pull
+# request that changes only tooling runs this small job in place of the matrix in
+# rust-test.yml. The fallback jobs there run these tests too, for library changes and nightly.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      # Broad on purpose: a new script, command, workflow or test needs no new entry.
+      - '.claude/**'
+      - '.github/**'
+      - 'tools/**'
+      - 'tests/**'
+      - 'CLAUDE.md'
+      - 'CONTRIBUTING.md'
+      - 'pyproject.toml'
+      - 'benchmarks/R/requirements.R'
+      # Its link inventories must match the ones docs-tests.yml downloads.
+      - 'docs/conf.py'
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+    paths:
+      # Broad on purpose: a new script, command, workflow or test needs no new entry.
+      - '.claude/**'
+      - '.github/**'
+      - 'tools/**'
+      - 'tests/**'
+      - 'CLAUDE.md'
+      - 'CONTRIBUTING.md'
+      - 'pyproject.toml'
+      - 'benchmarks/R/requirements.R'
+      # Its link inventories must match the ones docs-tests.yml downloads.
+      - 'docs/conf.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# As in rust-test.yml, whose comment explains the condition. Groups are shared by all
+# workflows, so each needs its own prefix.
+concurrency:
+  group: >-
+    tooling-tests-${{
+    github.event_name == 'pull_request' && github.run_attempt == 1
+    && contains(github.event.pull_request.labels.*.name, 'ready-for-ci')
+    && (github.event.action != 'labeled' && github.event.action != 'unlabeled'
+    || github.event.label.name == 'ready-for-ci')
+    && github.event.pull_request.number
+    || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  tooling-tests:
+    name: Tooling Tests (Linux, floor Python)
+    # Skip unrelated label churn: a non-ready-for-ci label add/remove won't run this job.
+    if: >-
+      github.event_name != 'pull_request'
+      || (contains(github.event.pull_request.labels.*.name, 'ready-for-ci')
+      && (github.event.action != 'labeled' && github.event.action != 'unlabeled'
+      || github.event.label.name == 'ready-for-ci'))
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+
+      # tests/test_claim_workflow.py and tests/test_fork_review_workflow.py run workflow scripts.
+      - name: Set up Node for the workflow script tests
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+
+      - name: Install test dependencies
+        # tests/conftest.py imports diff_diff, so the library's dependencies are needed. It
+        # is imported from the checkout: no Rust build.
+        run: pip install pytest pytest-xdist numpy pandas scipy scikit-learn
+
+      - name: Run the tooling tests
+        # tests/test_openai_review.py checks the list, so the list must not be able to drop
+        # it. -rs prints skip reasons, so a silent skip is visible in the log.
+        shell: bash
+        env:
+          PYTHONPATH: .
+        run: |
+          mapfile -t suites < <(grep -E '^tests/test_.*\.py$' .github/tooling-tests.txt)
+          if [[ " ${suites[*]} " != *" tests/test_openai_review.py "* ]]; then
+            echo "::error::.github/tooling-tests.txt must list tests/test_openai_review.py."
+            exit 1
+          fi
+          pytest "${suites[@]}" -q -rs -n auto --dist worksteal

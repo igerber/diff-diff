@@ -36,6 +36,7 @@ import pandas as pd
 from scipy import optimize, stats
 
 from diff_diff._base import BaseEstimator
+from diff_diff.fit_ledger import _user_helper
 from diff_diff.results_base import Diagnostic, _validate_vcov_subblock
 
 # Absolute error tolerance requested from scipy.stats.multivariate_normal.cdf
@@ -3029,8 +3030,9 @@ class PreTrendsPower(BaseEstimator):
             ``sqrt(eps)``, e.g. fewer clusters than tested coefficients) or
             invalid: the Wald pretest is undefined and power and MDV are NaN.
         """
-        result = self.fit(results, M=M, pre_periods=pre_periods)
-        return result.power
+        with _user_helper("PreTrendsPower.power_at", locals()) as record:
+            result = self.fit(results, M=M, pre_periods=pre_periods)
+            return record.returned(result.power)
 
     def power_curve(
         self,
@@ -3473,100 +3475,109 @@ class PreTrendsPower(BaseEstimator):
             - honest_M_at_mdv: Corresponding M value for HonestDiD
             - interpretation: Text explaining the relationship
         """
-        results = _resolve_planned_input(results)
-        if _is_placebo_surface(results):
-            raise ValueError(
-                "sensitivity_to_honest_did describes a realized event study; a "
-                "placebo event study from diagnose_design has no estimate to "
-                "compare. To plan a sensitivity analysis at the design stage, "
-                "use HonestDiD.power_by_M."
-            )
-        pt_results = self.fit(results, pre_periods=pre_periods)
-        mdv = pt_results.mdv
-        # Level-scale scalar for comparison against the level-scale
-        # per-period SEs. PR-B Step 4: raw `mdv` for `linear` violations
-        # is now Roth's γ units (a slope); the level-scale quantity is
-        # `mdv * max(|violation_weights|)`. See PreTrendsPowerResults.
-        max_abs_pre_violation = pt_results.max_abs_pre_violation
-
-        # The MDV represents the size of violation the test could detect.
-        # In HonestDiD's relative magnitudes framework, M=1 means
-        # post-treatment violations can be as large as the max pre-period
-        # violation. ``max_abs_pre_violation`` gives us that level-scale
-        # number directly.
-
-        max_pre_se = np.max(pt_results.pre_period_ses)
-
-        refusal = _wald_refusal_reason(pt_results.vcov) if self.pretest_form == "wald" else None
-        if refusal is not None:
-            return {
-                "mdv": mdv,
-                "max_abs_pre_violation": float(max_abs_pre_violation),
-                "max_pre_se": max_pre_se,
-                "mdv_in_ses": float("nan"),
-                "interpretation": (
-                    f"Wald pretest undefined: {refusal}; no MDV is reported.\n"
-                    "  Test fewer pre-periods, use more clusters, or use "
-                    "pretest_form='nis' for pre-trend power."
-                ),
-            }
-
-        if mdv == 0:
-            return {
-                "mdv": mdv,
-                "max_abs_pre_violation": float(max_abs_pre_violation),
-                "max_pre_se": max_pre_se,
-                "mdv_in_ses": float("nan"),
-                "interpretation": (
-                    "Minimum Detectable Violation (MDV): 0\n"
-                    f"{pt_results._zero_mdv_message()}"
-                    + (
-                        "\n  Use the conventional target power (0.80) to judge sensitivity."
-                        if self.target_power < 0.80
-                        and pt_results._null_rejection_rate() < 0.80
-                        and np.any(np.asarray(pt_results.violation_weights) != 0)
-                        else ""
-                    )
-                ),
-            }
-
-        interpretation = []
-        interpretation.append(f"Minimum Detectable Violation (MDV): {mdv:.4f}")
-        interpretation.append(f"Max pre-period level deviation at MDV: {max_abs_pre_violation:.4f}")
-        interpretation.append(f"Max pre-period SE: {max_pre_se:.4f}")
-
-        if np.isfinite(max_abs_pre_violation):
-            # Ratio of max-level-deviation to max SE — how many SEs the
-            # largest pre-period violation under the MDV would be.
-            mdv_in_ses = max_abs_pre_violation / max_pre_se if max_pre_se > 0 else np.inf
-            interpretation.append(f"Max level deviation / max(SE): {mdv_in_ses:.2f}")
-
-            if mdv_in_ses < 1:
-                interpretation.append("→ Pre-trends test is fairly sensitive to violations.")
-            elif mdv_in_ses < 2:
-                interpretation.append("→ Pre-trends test has moderate sensitivity.")
-            else:
-                interpretation.append("→ Pre-trends test has low power to detect violations.")
-                interpretation.append(
-                    "  Consider using HonestDiD with larger M values for robustness."
+        with _user_helper("PreTrendsPower.sensitivity_to_honest_did", locals()) as record:
+            results = _resolve_planned_input(results)
+            if _is_placebo_surface(results):
+                raise ValueError(
+                    "sensitivity_to_honest_did describes a realized event study; a "
+                    "placebo event study from diagnose_design has no estimate to "
+                    "compare. To plan a sensitivity analysis at the design stage, "
+                    "use HonestDiD.power_by_M."
                 )
-        else:
-            interpretation.append(
-                "→ Pre-trends test cannot achieve target power for any violation size."
-            )
-            interpretation.append("  Use HonestDiD sensitivity analysis for inference.")
+            pt_results = self.fit(results, pre_periods=pre_periods)
+            mdv = pt_results.mdv
+            # Level-scale scalar for comparison against the level-scale
+            # per-period SEs. PR-B Step 4: raw `mdv` for `linear` violations
+            # is now Roth's γ units (a slope); the level-scale quantity is
+            # `mdv * max(|violation_weights|)`. See PreTrendsPowerResults.
+            max_abs_pre_violation = pt_results.max_abs_pre_violation
 
-        return {
-            "mdv": mdv,
-            "max_abs_pre_violation": float(max_abs_pre_violation),
-            "max_pre_se": max_pre_se,
-            "mdv_in_ses": (
-                max_abs_pre_violation / max_pre_se
-                if max_pre_se > 0 and np.isfinite(max_abs_pre_violation)
-                else np.inf
-            ),
-            "interpretation": "\n".join(interpretation),
-        }
+            # The MDV represents the size of violation the test could detect.
+            # In HonestDiD's relative magnitudes framework, M=1 means
+            # post-treatment violations can be as large as the max pre-period
+            # violation. ``max_abs_pre_violation`` gives us that level-scale
+            # number directly.
+
+            max_pre_se = np.max(pt_results.pre_period_ses)
+
+            refusal = _wald_refusal_reason(pt_results.vcov) if self.pretest_form == "wald" else None
+            if refusal is not None:
+                return record.returned(
+                    {
+                        "mdv": mdv,
+                        "max_abs_pre_violation": float(max_abs_pre_violation),
+                        "max_pre_se": max_pre_se,
+                        "mdv_in_ses": float("nan"),
+                        "interpretation": (
+                            f"Wald pretest undefined: {refusal}; no MDV is reported.\n"
+                            "  Test fewer pre-periods, use more clusters, or use "
+                            "pretest_form='nis' for pre-trend power."
+                        ),
+                    }
+                )
+
+            if mdv == 0:
+                return record.returned(
+                    {
+                        "mdv": mdv,
+                        "max_abs_pre_violation": float(max_abs_pre_violation),
+                        "max_pre_se": max_pre_se,
+                        "mdv_in_ses": float("nan"),
+                        "interpretation": (
+                            "Minimum Detectable Violation (MDV): 0\n"
+                            f"{pt_results._zero_mdv_message()}"
+                            + (
+                                "\n  Use the conventional target power (0.80) to judge sensitivity."
+                                if self.target_power < 0.80
+                                and pt_results._null_rejection_rate() < 0.80
+                                and np.any(np.asarray(pt_results.violation_weights) != 0)
+                                else ""
+                            )
+                        ),
+                    }
+                )
+
+            interpretation = []
+            interpretation.append(f"Minimum Detectable Violation (MDV): {mdv:.4f}")
+            interpretation.append(
+                f"Max pre-period level deviation at MDV: {max_abs_pre_violation:.4f}"
+            )
+            interpretation.append(f"Max pre-period SE: {max_pre_se:.4f}")
+
+            if np.isfinite(max_abs_pre_violation):
+                # Ratio of max-level-deviation to max SE — how many SEs the
+                # largest pre-period violation under the MDV would be.
+                mdv_in_ses = max_abs_pre_violation / max_pre_se if max_pre_se > 0 else np.inf
+                interpretation.append(f"Max level deviation / max(SE): {mdv_in_ses:.2f}")
+
+                if mdv_in_ses < 1:
+                    interpretation.append("→ Pre-trends test is fairly sensitive to violations.")
+                elif mdv_in_ses < 2:
+                    interpretation.append("→ Pre-trends test has moderate sensitivity.")
+                else:
+                    interpretation.append("→ Pre-trends test has low power to detect violations.")
+                    interpretation.append(
+                        "  Consider using HonestDiD with larger M values for robustness."
+                    )
+            else:
+                interpretation.append(
+                    "→ Pre-trends test cannot achieve target power for any violation size."
+                )
+                interpretation.append("  Use HonestDiD sensitivity analysis for inference.")
+
+            return record.returned(
+                {
+                    "mdv": mdv,
+                    "max_abs_pre_violation": float(max_abs_pre_violation),
+                    "max_pre_se": max_pre_se,
+                    "mdv_in_ses": (
+                        max_abs_pre_violation / max_pre_se
+                        if max_pre_se > 0 and np.isfinite(max_abs_pre_violation)
+                        else np.inf
+                    ),
+                    "interpretation": "\n".join(interpretation),
+                }
+            )
 
 
 # Target power of the benchmark DiagnosticReport / BusinessReport tier on:

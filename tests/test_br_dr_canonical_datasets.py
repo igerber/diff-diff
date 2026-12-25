@@ -33,6 +33,7 @@ from diff_diff import (
     BusinessReport,
     CallawaySantAnna,
     DifferenceInDifferences,
+    HonestDiD,
     SunAbraham,
 )
 from diff_diff.datasets import (
@@ -258,12 +259,11 @@ class TestCastleDoctrineCanonicalDirection:
         )
         assert "Castle Doctrine law adoption" in br.headline()
 
-    def test_breakdown_m_zero_uses_smallest_m_evaluated_wording(self, castle_panel):
-        """Castle Doctrine's fragile sensitivity surfaced a
-        ``breakdown_M == 0`` edge case. The default HonestDiD grid
-        starts at M=0.5, and every grid point has the robust CI
-        including zero — so the smallest-M-evaluated wording is
-        semantically accurate here. BR's summary must say ``smallest
+    def test_breakdown_m_below_grid_uses_smallest_m_evaluated_wording(self, castle_panel):
+        """Castle Doctrine's breakdown value (about 0.15) lies below
+        the default HonestDiD grid, which starts at M=0.5: every grid
+        point has the robust CI including zero, so the
+        smallest-M-evaluated wording is semantically accurate here. BR's summary must say ``smallest
         M evaluated on the sensitivity grid (M = 0.5)`` and must not
         quote the degenerate ``0x`` multiplier.
         """
@@ -287,12 +287,11 @@ class TestCastleDoctrineCanonicalDirection:
         )
         summary = br.summary()
         bkd = br.to_dict()["headline"].get("breakdown_M")
-        # Sanity: this dataset actually produces the edge case.
-        assert isinstance(bkd, (int, float)) and bkd <= 0.05, (
-            f"This test assumes Castle Doctrine + CS produces "
-            f"breakdown_M <= 0.05; if not, the dataset or estimator "
-            f"changed. Got breakdown_M={bkd!r}"
-        )
+        # The effect is significant at M=0, so the value is not 0 although
+        # no grid point is robust; it matches the direct search.
+        assert isinstance(bkd, (int, float)) and 0 < bkd < 0.5
+        direct = HonestDiD().breakdown_value(cs.aggregate("event_study"), tol=1e-6)
+        assert bkd == pytest.approx(direct, abs=1e-5)
         # Must not render the degenerate ``0x`` multiplier.
         assert "0x the pre-period variation" not in summary, (
             f"Summary must not quote ``0x`` multiplier on edge-case " f"breakdown. Got: {summary!r}"

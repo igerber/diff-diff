@@ -20,6 +20,7 @@ from scipy import stats
 
 from diff_diff.utils import (
     _compute_outcome_changes,
+    _get_critical_value,
     _iterative_fe_solve,
     _project_simplex,
     check_parallel_trends,
@@ -545,6 +546,29 @@ class TestComputePValue:
 
 class TestSafeInference:
     """Tests for safe_inference function."""
+
+    @pytest.mark.parametrize("df", [None, 1, 7.5, 40, 1000])
+    def test_critical_value_on_both_sides_of_the_tail_switch(self, df):
+        dist = stats.norm if df is None else stats.t(df)
+        for alpha in (0.5, 0.1, 0.05, 0.01, 1e-4, 1e-8):
+            assert _get_critical_value(alpha, df) == dist.ppf(1 - alpha / 2)
+        for alpha in (9.9e-9, 1e-12, 1e-17, 1e-100):
+            assert 2 * dist.sf(_get_critical_value(alpha, df)) == pytest.approx(
+                alpha, rel=1e-6, abs=0
+            )
+        above, below = _get_critical_value(1e-8, df), _get_critical_value(0.999999e-8, df)
+        assert above == pytest.approx(below, rel=2e-6)
+
+    def test_critical_value_beyond_the_reach_of_scipy_is_infinite(self):
+        assert _get_critical_value(1e-300, 5) == np.inf
+        assert np.isnan(_get_critical_value(1e-300, -1))
+        assert safe_inference(1.0, 1.0, alpha=1e-300, df=5)[2] == (-np.inf, np.inf)
+
+    def test_interval_at_a_tiny_alpha(self):
+        # z = 8.5739 has a two-sided normal tail of 1e-17
+        _, p_value, conf_int = safe_inference(10.0, 1.0, alpha=1e-17)
+        assert p_value < 1e-17
+        assert conf_int == pytest.approx((1.4261, 18.5739), abs=1e-4)
 
     def test_nan_se_returns_all_nan(self):
         """Test that NaN SE produces all NaN inference fields."""

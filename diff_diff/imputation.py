@@ -50,6 +50,7 @@ from diff_diff.imputation_results import (  # noqa: F401 (re-export)
 )
 from diff_diff.utils import (
     ClusterArg,
+    _float_covariates,
     _linked_through_untreated,
     _unlinked_cells_message,
     safe_inference,
@@ -413,6 +414,11 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
             ["_never_treated", "_treated", "_survey_cluster", "_rel_time", "_tau_hat"], df
         )
         working_cols = {"never_treated": nt_col, "rel_time": rel_col, "tau_hat": tau_col}
+        if covariates:
+            # Covariates read as numbers whatever their storage (bool next to
+            # float, nullable or Arrow-backed columns): the demeaning and the
+            # covariate matrices below read these columns. Missing values are NaN.
+            df = _float_covariates(df, covariates)
 
         # Resolve survey design if provided
         from diff_diff.survey import (

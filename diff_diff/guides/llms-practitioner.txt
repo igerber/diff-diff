@@ -619,10 +619,13 @@ mine = fits[fits["label"].fillna("").str.startswith("wage-2026-12-22/")]  # its 
 entries = ledger.entries                      # a copy: read it once
 for i in mine.index:                          # what each specification was
     entry = entries[i]
-    print(entry["class_name"], entry["params"], entry["arguments"])
+    print(entry["class_name"], entry["source"], entry["params"], entry["arguments"])
 ```
-From a terminal, `python -m diff_diff ledger show` lists the fits (time, script,
-label, class, estimate), without their settings.
+An entry whose `source` is a robustness helper (`run_placebo_test`,
+`HonestDiD.sensitivity_analysis`, ...) is a check, not another specification of
+the effect: report it as the check it is.
+From a terminal, `python -m diff_diff ledger show` lists the entries (time,
+script, label, class, estimate), without their settings.
 
 ### Report with and without covariates — REQUIRED
 

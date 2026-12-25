@@ -32,7 +32,7 @@ from diff_diff.staggered_aggregation import (
     CallawaySantAnnaAggregationMixin,
     fixed_cohort_agg_weights,
 )
-from diff_diff.utils import safe_inference, safe_inference_batch
+from diff_diff.utils import RoundingScreen, safe_inference, safe_inference_batch
 
 if TYPE_CHECKING:
     from diff_diff.staggered import CallawaySantAnna
@@ -668,16 +668,19 @@ def apply_to_fit(
     overall_att: float,
     group_time_effects: Dict[Any, Dict[str, Any]],
     alpha: float,
+    screen: Optional[RoundingScreen] = None,
 ) -> Tuple[float, float, float, Tuple[float, float]]:
     """Replace the fit's analytical inference with jackknife inference.
 
     Writes the cell-level ``se`` / ``t_stat`` / ``p_value`` / ``conf_int``
     in place and returns the overall quartet. Reference cells are left as
-    the fit produced them.
+    the fit produced them. ``screen`` withholds rounding-level standard errors.
     """
     df = payload.n_replicates - 1
     undefined = _any_undefined(payload)
     overall_se = float(np.nan) if undefined else jackknife_se(overall_att, payload.att)
+    if screen is not None:
+        overall_se = float(screen.se([overall_se], [("overall", None)])[0])
     overall_t, overall_p, overall_ci = safe_inference(overall_att, overall_se, alpha=alpha, df=df)
 
     keys = [
@@ -701,6 +704,8 @@ def apply_to_fit(
                     for cells in payload.cells
                 ]
                 ses[i] = jackknife_se(effects[i], reps)
+        if screen is not None:
+            ses = screen.se(ses, [("cell", gt) for gt in keys])
         t_stats, p_values, ci_lo, ci_hi = safe_inference_batch(effects, ses, alpha=alpha, df=df)
         for i, gt in enumerate(keys):
             cell = group_time_effects[gt]
@@ -756,12 +761,17 @@ def _override_rows(
     replicate_values: np.ndarray,
     alpha: float,
     df: int,
+    kind: str,
+    screen: Optional[RoundingScreen] = None,
 ) -> np.ndarray:
-    """Write jackknife inference onto ``rows[key]`` for ``keys``; return the SEs."""
+    """Write jackknife inference onto ``rows[key]`` for ``keys``; return the SEs
+    (NaN where ``screen`` withheld one)."""
     effects = np.array([float(rows[k]["effect"]) for k in keys])
     ses = np.array(
         [jackknife_se(effects[j], replicate_values[:, j]) for j in range(len(keys))], dtype=float
     )
+    if screen is not None:
+        ses = screen.se(ses, [(kind, k) for k in keys])
     t_stats, p_values, ci_lo, ci_hi = safe_inference_batch(effects, ses, alpha=alpha, df=df)
     for j, key in enumerate(keys):
         row = rows[key]
@@ -843,12 +853,13 @@ def apply_to_event_study(
     groups: List[Any],
     time_periods: List[Any],
     balance_e: Optional[int],
+    screen: Optional[RoundingScreen] = None,
 ) -> Tuple[Optional[np.ndarray], Optional[List[Any]]]:
     """Jackknife inference for an event-study aggregation.
 
     Overrides the non-reference rows of ``effects`` in place and returns the
     jackknife covariance with its index: the horizons that are finite in
-    every delete-one sample, in row order.
+    every delete-one sample and not withheld by ``screen``, in row order.
     """
     df = payload.n_replicates - 1
     keys = [
@@ -883,7 +894,7 @@ def apply_to_event_study(
                 row = rep.get(e)
                 if row is not None:
                     values[h, j] = float(row["effect"])
-    ses = _override_rows(effects, keys, values, alpha, df)
+    ses = _override_rows(effects, keys, values, alpha, df, "event", screen)
     ok = np.isfinite(ses)
     if not ok.any():
         return None, None
@@ -899,6 +910,7 @@ def apply_to_group(
     alpha: float,
     anticipation: int,
     groups: List[Any],
+    screen: Optional[RoundingScreen] = None,
 ) -> None:
     """Jackknife inference for a group aggregation, written in place."""
     df = payload.n_replicates - 1
@@ -919,7 +931,7 @@ def apply_to_group(
                 for j, g in enumerate(keys):
                     if g in rep:
                         values[h, j] = float(rep[g]["effect"])
-        _override_rows(effects, keys, values, alpha, df)
+        _override_rows(effects, keys, values, alpha, df, "group", screen)
     # The df this table's inference used, for every row (the analytical
     # aggregator records only a survey df here).
     for row in effects.values():

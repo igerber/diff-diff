@@ -1704,6 +1704,55 @@ class TestBothTargets:
         unknown = ledger.entries[0]["arguments"]["results"]
         assert set(unknown) == {"results", "content_digest"}
 
+    def test_robustness_helpers(self, mechanism, project, two_period):
+        staggered = dd.generate_staggered_data(n_units=40, n_periods=8, seed=3)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            fitted = dd.event_study(
+                staggered,
+                outcome="outcome",
+                unit="unit",
+                time="period",
+                first_treat="first_treat",
+                estimator="CallawaySantAnna",
+            )
+            sensitivity = dd.HonestDiD().sensitivity_analysis(fitted, M_grid=[0.0, 1.0])
+            placebos = dd.run_all_placebo_tests(
+                two_period,
+                outcome="outcome",
+                treatment="treated",
+                time="period",
+                unit="unit",
+                pre_periods=[0, 1, "secret"],
+                post_periods=[2, 3],
+                n_permutations=10,
+                seed=1,
+            )
+        stored = FitLedger.from_project()
+        assert stored.verify() is None
+        first, second, third = stored.entries
+        assert second["source"] == "HonestDiD.sensitivity_analysis"
+        assert second["arguments"]["results"] == {"$from_entry": 0, "run": first["run"]}
+        frame = stored.to_dataframe()
+        assert frame.loc[1, "grid"]["columns"]["ci_lower"] == [
+            interval[0] for interval in sensitivity.robust_cis
+        ]
+        assert third["source"] == "run_all_placebo_tests"
+        assert frame.loc[2, "n_rows"] == len(two_period)
+        columns = frame.loc[2, "grid"]["columns"]
+        assert columns["key"] == list(placebos)
+        failed = placebos["fake_timing_secret"]
+        assert columns["error_type"][columns["key"].index("fake_timing_secret")] == (
+            failed["error_type"]
+        )
+        (path,) = files(project)
+        assert failed["error"] not in path.read_text()
+        FitLedger.project_off()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            dd.HonestDiD().sensitivity_analysis(fitted, M_grid=[0.0])
+        assert len(FitLedger.from_project()) == 3
+
     def test_a_linked_result_is_not_read_again(self, mechanism, folder, two_period, monkeypatch):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
@@ -2179,7 +2228,7 @@ class TestReading:
             assert "Not a FitLedger export" in str(exc)
         else:
             assert ledger.verify() == "holds a value that is not ledger data"
-            assert len(ledger) == 0 and "fits recorded:     0" in ledger.summary()
+            assert len(ledger) == 0 and "entries recorded:  0" in ledger.summary()
 
 
 # ---------------------------------------------------------------------------

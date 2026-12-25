@@ -14,8 +14,6 @@ use numpy::{PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2, ToPyArray};
 use pyo3::prelude::*;
 use rayon::prelude::*;
 
-use crate::linalg::ndarray_to_faer;
-
 /// Minimum chunk size for parallel distance computation.
 /// Reduces scheduling overhead for small matrices.
 const MIN_CHUNK_SIZE: usize = 16;
@@ -581,7 +579,7 @@ fn loocv_score_for_params(
                         tol,
                         Some((t, i)),
                     ) {
-                        Some((alpha, beta, l)) => {
+                        Some((alpha, beta, l, _)) => {
                             let tau = y[[t, i]] - alpha[i] - beta[t] - l[[t, i]];
                             (sum + tau * tau, valid + 1, first_fail)
                         }
@@ -641,6 +639,13 @@ fn compute_unit_distance_for_obs(
     } else {
         f64::INFINITY
     }
+}
+
+/// Set kernel weights below the smallest normal double to zero, as Python's
+/// `_drop_subnormal_weights` does: the solvers and the connected-support check then
+/// see the same cells.
+fn drop_subnormal_weights(weights: &mut Array2<f64>) {
+    weights.mapv_inplace(|w| if w < f64::MIN_POSITIVE { 0.0 } else { w });
 }
 
 /// Compute observation-specific weight matrix for TROP.
@@ -706,6 +711,7 @@ fn compute_weight_matrix(
             weight_matrix[[t, i]] = time_weights[t] * unit_weights[i];
         }
     }
+    drop_subnormal_weights(&mut weight_matrix);
 
     weight_matrix
 }
@@ -719,7 +725,8 @@ fn compute_weight_matrix(
 ///   G = L + (W/max(W)) ⊙ (R - L)
 ///   L ← prox_{η·λ_nn·||·||_*}(G)
 ///
-/// Returns None if estimation fails due to numerical issues.
+/// Returns (alpha, beta, L, converged), with `converged` false when `max_iter` was
+/// exhausted, or None if estimation fails due to numerical issues.
 #[allow(clippy::too_many_arguments)]
 fn estimate_model(
     y: &ArrayView2<f64>,
@@ -731,7 +738,7 @@ fn estimate_model(
     max_iter: usize,
     tol: f64,
     exclude_obs: Option<(usize, usize)>,
-) -> Option<(Array1<f64>, Array1<f64>, Array2<f64>)> {
+) -> Option<(Array1<f64>, Array1<f64>, Array2<f64>, bool)> {
     // Create estimation mask
     let mut est_mask =
         Array2::<bool>::from_shape_fn((n_periods, n_units), |(t, i)| control_mask[[t, i]] != 0);
@@ -788,6 +795,7 @@ fn estimate_model(
     let mut l = Array2::<f64>::zeros((n_periods, n_units));
 
     // Alternating minimization
+    let mut converged = false;
     for _ in 0..max_iter {
         let alpha_old = alpha.clone();
         let beta_old = beta.clone();
@@ -841,6 +849,15 @@ fn estimate_model(
             }
         });
 
+        // Without a penalty the fitted L equals the residual on every weighted cell;
+        // take it directly, as Python does, instead of iterating towards it.
+        let max_inner_iter = if lambda_nn <= 0.0 {
+            l = r_masked.clone();
+            0
+        } else {
+            10
+        };
+
         // Normalize weights: W_norm = W / W_max (max becomes 1)
         let w_norm = Array2::from_shape_fn((n_periods, n_units), |(t, i)| {
             if w_max > 0.0 {
@@ -853,7 +870,6 @@ fn estimate_model(
         // FISTA inner loop for L update
         let mut l_prev = l.clone();
         let mut t_fista = 1.0_f64;
-        let max_inner_iter = 10;
 
         for _ in 0..max_inner_iter {
             let l_inner_old = l.clone();
@@ -892,22 +908,23 @@ fn estimate_model(
         let l_diff = max_abs_diff_2d(&l, &l_old);
 
         if alpha_diff.max(beta_diff).max(l_diff) < tol {
+            converged = true;
             break;
         }
     }
 
-    Some((alpha, beta, l))
+    Some((alpha, beta, l, converged))
 }
 
 /// Apply soft-thresholding to singular values (proximal operator for nuclear norm).
 fn soft_threshold_svd(m: &Array2<f64>, threshold: f64) -> Option<Array2<f64>> {
-    if threshold <= 0.0 {
-        return Some(m.clone());
+    // Non-finite input means the fit has failed; a zero matrix would hide that.
+    if !m.iter().all(|&x| x.is_finite()) {
+        return None;
     }
 
-    // Check for non-finite values
-    if !m.iter().all(|&x| x.is_finite()) {
-        return Some(Array2::zeros(m.raw_dim()));
+    if threshold <= 0.0 {
+        return Some(m.clone());
     }
 
     let n_rows = m.nrows();
@@ -1001,6 +1018,59 @@ fn max_abs_diff_2d(a: &Array2<f64>, b: &Array2<f64>) -> f64 {
         .fold(0.0_f64, f64::max)
 }
 
+/// Connected components of the control support: periods and units linked by the
+/// observed control cells with a positive weight.
+///
+/// Returns (period labels, unit labels). The counterfactual of treated cell (t, i)
+/// is identified iff its period and unit carry the same label, the rule of Python's
+/// `_treated_cell_is_estimable`; a period or unit without a usable cell is alone in
+/// its component.
+fn support_components(
+    y: &ArrayView2<f64>,
+    d: &ArrayView2<f64>,
+    weights: &ArrayView2<f64>,
+) -> (Vec<usize>, Vec<usize>) {
+    fn root(parent: &mut [usize], mut node: usize) -> usize {
+        while parent[node] != node {
+            parent[node] = parent[parent[node]];
+            node = parent[node];
+        }
+        node
+    }
+
+    let n_periods = y.nrows();
+    let n_units = y.ncols();
+    let mut parent: Vec<usize> = (0..n_periods + n_units).collect();
+    for t in 0..n_periods {
+        for i in 0..n_units {
+            if d[[t, i]] == 0.0 && y[[t, i]].is_finite() && weights[[t, i]] > 0.0 {
+                let a = root(&mut parent, t);
+                let b = root(&mut parent, n_periods + i);
+                parent[a] = b;
+            }
+        }
+    }
+    let labels: Vec<usize> = (0..n_periods + n_units)
+        .map(|node| root(&mut parent, node))
+        .collect();
+    (labels[..n_periods].to_vec(), labels[n_periods..].to_vec())
+}
+
+/// ATT of one bootstrap draw, or None for a failed draw: no estimable treated cell,
+/// no survey weight on the estimable ones, or a non-finite effect.
+fn draw_att(tau_sum: f64, weight_sum: f64) -> Option<f64> {
+    let att = tau_sum / weight_sum;
+    (weight_sum > 0.0 && att.is_finite()).then_some(att)
+}
+
+/// Split the draws' (ATT, number of non-converged fits) into the successful ATTs and
+/// the total count; a failed draw's fits count too, as in the Python refits.
+fn split_draws(draws: Vec<(Option<f64>, usize)>) -> (Vec<f64>, usize) {
+    let n_nonconverged = draws.iter().map(|(_, n)| n).sum();
+    let estimates = draws.into_iter().filter_map(|(att, _)| att).collect();
+    (estimates, n_nonconverged)
+}
+
 /// Compute bootstrap variance estimation for TROP in parallel (local method).
 ///
 /// Performs unit-level block bootstrap, parallelizing across bootstrap iterations.
@@ -1035,7 +1105,8 @@ fn max_abs_diff_2d(a: &Array2<f64>, b: &Array2<f64>) -> f64 {
 /// bootstrap samples.
 ///
 /// # Returns
-/// (bootstrap_estimates, standard_error)
+/// (bootstrap_estimates, n_nonconverged): the ATTs of the successful draws, and the
+/// number of per-observation fits that exhausted `max_iter`. The caller computes the SE.
 #[pyfunction]
 #[pyo3(signature = (y, d, control_mask, time_dist_matrix, lambda_time, lambda_unit, lambda_nn, n_bootstrap, max_iter, tol, control_indices, treated_indices, survey_weights=None))]
 #[allow(clippy::too_many_arguments)]
@@ -1054,7 +1125,7 @@ pub fn bootstrap_trop_variance<'py>(
     control_indices: PyReadonlyArray2<'py, i64>,
     treated_indices: PyReadonlyArray2<'py, i64>,
     survey_weights: Option<PyReadonlyArray1<'py, f64>>,
-) -> PyResult<(Bound<'py, PyArray1<f64>>, f64)> {
+) -> PyResult<(Bound<'py, PyArray1<f64>>, usize)> {
     crate::pool::prepare_parallel()?;
     let y_arr = y.as_array().to_owned();
     let d_arr = d.as_array().to_owned();
@@ -1131,10 +1202,10 @@ pub fn bootstrap_trop_variance<'py>(
     // by numpy.random.default_rng(seed) on the Python side via
     // diff_diff.bootstrap_utils.stratified_bootstrap_indices, so SE is identical
     // across backends under the same seed (silent-failures finding #23).
-    let bootstrap_estimates: Vec<f64> = crate::pool::install(|| {
+    let draws: Vec<(Option<f64>, usize)> = crate::pool::install(|| {
         (0..n_bootstrap)
             .into_par_iter()
-            .filter_map(|b| {
+            .map(|b| {
                 // Stratified sampling: consume pre-generated indices for replicate b
                 let mut sampled_units: Vec<usize> = Vec::with_capacity(n_units);
                 for j in 0..n_control_units {
@@ -1170,7 +1241,7 @@ pub fn bootstrap_trop_variance<'py>(
                 }
 
                 if boot_treated.is_empty() {
-                    return None;
+                    return (None, 0);
                 }
 
                 // Get control units in bootstrap sample (units never treated)
@@ -1183,7 +1254,7 @@ pub fn bootstrap_trop_variance<'py>(
                 }
 
                 if boot_control_units.is_empty() {
-                    return None;
+                    return (None, 0);
                 }
 
                 // Compute ATT for bootstrap sample
@@ -1191,7 +1262,7 @@ pub fn bootstrap_trop_variance<'py>(
                 // per-observation treatment effects using unit-level weights.
                 let mut tau_sum = 0.0;
                 let mut weight_sum = 0.0;
-                let mut tau_count = 0usize;
+                let mut n_nonconverged = 0;
 
                 for (t, i) in boot_treated {
                     // Skip non-finite outcomes (match main fit NaN contract)
@@ -1211,7 +1282,14 @@ pub fn bootstrap_trop_variance<'py>(
                         &time_dist_arr.view(),
                     );
 
-                    if let Some((alpha, beta, l)) = estimate_model(
+                    // Skip cells the draw's own weights leave without support
+                    let (period_label, unit_label) =
+                        support_components(&y_boot.view(), &d_boot.view(), &weight_matrix.view());
+                    if period_label[t] != unit_label[i] {
+                        continue;
+                    }
+
+                    let Some((alpha, beta, l, converged)) = estimate_model(
                         &y_boot.view(),
                         &control_mask_boot.view(),
                         &weight_matrix.view(),
@@ -1221,44 +1299,28 @@ pub fn bootstrap_trop_variance<'py>(
                         max_iter,
                         tol,
                         None,
-                    ) {
-                        let tau = y_boot[[t, i]] - alpha[i] - beta[t] - l[[t, i]];
-                        let w = match &sw_arr {
-                            Some(sw) => sw[sampled_units[i]],
-                            None => 1.0,
-                        };
-                        tau_sum += w * tau;
-                        weight_sum += w;
-                        tau_count += 1;
-                    }
+                    ) else {
+                        // A failed fit fails the draw
+                        return (None, n_nonconverged);
+                    };
+                    n_nonconverged += usize::from(!converged);
+                    let tau = y_boot[[t, i]] - alpha[i] - beta[t] - l[[t, i]];
+                    let w = match &sw_arr {
+                        Some(sw) => sw[sampled_units[i]],
+                        None => 1.0,
+                    };
+                    tau_sum += w * tau;
+                    weight_sum += w;
                 }
 
-                if tau_count == 0 {
-                    None
-                } else {
-                    Some(tau_sum / weight_sum)
-                }
+                (draw_att(tau_sum, weight_sum), n_nonconverged)
             })
             .collect()
     });
 
-    // Compute standard error
-    // Return NaN when < 2 samples to properly propagate undefined inference
-    let se = if bootstrap_estimates.len() < 2 {
-        f64::NAN
-    } else {
-        let n = bootstrap_estimates.len() as f64;
-        let mean = bootstrap_estimates.iter().sum::<f64>() / n;
-        let variance = bootstrap_estimates
-            .iter()
-            .map(|x| (x - mean).powi(2))
-            .sum::<f64>()
-            / (n - 1.0);
-        variance.sqrt()
-    };
-
+    let (bootstrap_estimates, n_nonconverged) = split_draws(draws);
     let estimates_arr = Array1::from_vec(bootstrap_estimates);
-    Ok((estimates_arr.to_pyarray(py), se))
+    Ok((estimates_arr.to_pyarray(py), n_nonconverged))
 }
 
 // ============================================================================
@@ -1348,16 +1410,12 @@ fn compute_joint_weights(
                     n_valid += 1;
                 }
             }
-            let dist = if n_valid > 0 {
-                (sum_sq / n_valid as f64).sqrt()
-            } else {
-                // No valid pre-period observations for this unit.
-                // Set dist = infinity so delta_unit = exp(-infinity) = 0.
-                // This ensures units with no valid pre-period data get zero weight,
-                // matching the Python behavior.
-                f64::INFINITY
-            };
-            delta_unit[i] = (-lambda_unit * dist).exp();
+            // A unit without a valid pre-period comparison keeps weight zero, as in
+            // Python (an infinite distance would give NaN at lambda_unit = 0).
+            if n_valid > 0 {
+                let dist = (sum_sq / n_valid as f64).sqrt();
+                delta_unit[i] = (-lambda_unit * dist).exp();
+            }
         } else {
             delta_unit[i] = 1.0;
         }
@@ -1377,6 +1435,7 @@ fn compute_joint_weights(
             delta[[t, i]] *= 1.0 - d[[t, i]];
         }
     }
+    drop_subnormal_weights(&mut delta);
 
     delta
 }
@@ -1387,170 +1446,105 @@ fn compute_joint_weights(
 ///
 /// tau is extracted post-hoc by the caller (ATT = mean residual over treated).
 ///
+/// Same elimination as Python's `_solve_global_no_lowrank` (see its docstring):
+/// the unit effects first, then the periods one at a time. Only positive weights
+/// are added and multiplied, so kernel weights hundreds of orders of magnitude
+/// apart are handled without a rank cutoff.
+///
 /// # Returns
-/// (mu, alpha, beta) estimated parameters
+/// (alpha, beta) with beta[0] = 0, or None if no observed cell has
+/// a positive weight. Effects the cells do not identify follow Python's convention.
 fn solve_joint_no_lowrank(
     y: &ArrayView2<f64>,
     delta: &ArrayView2<f64>,
-) -> Option<(f64, Array1<f64>, Array1<f64>)> {
-    // SVD-based minimum-norm weighted least-squares fit — mirrors Python's
-    // `_solve_global_no_lowrank` at `diff_diff/trop_global.py:340-412`
-    // step-for-step so Rust and Python paths produce the same canonical
-    // solution on rank-deficient Y (silent-failures finding #23).
-    //
-    // Model: Y_it = μ + α_i + β_t + ε_it, with α_0 = β_0 = 0 for
-    // identification. Weights: δ_it. Flatten row-major with
-    // idx = t * n_units + i (matches Python's Y.flatten() C-order).
+) -> Option<(Array1<f64>, Array1<f64>)> {
     let n_periods = y.nrows();
     let n_units = y.ncols();
-    let n_obs = n_periods * n_units;
-    let n_params = 1 + (n_units - 1) + (n_periods - 1);
 
-    // Flatten y + weights with NaN masking — matches trop_global.py:354-360.
-    let mut y_flat = Array1::<f64>::zeros(n_obs);
-    let mut w_flat = Array1::<f64>::zeros(n_obs);
-    let mut sum_w = 0.0;
-    for t in 0..n_periods {
-        for i in 0..n_units {
-            let idx = t * n_units + i;
-            let y_ti = y[[t, i]];
-            let w_ti = delta[[t, i]];
-            let valid = y_ti.is_finite() && w_ti.is_finite();
-            let w = if valid { w_ti.max(0.0) } else { 0.0 };
-            y_flat[idx] = if valid { y_ti } else { 0.0 };
-            w_flat[idx] = w;
-            sum_w += w;
+    let mut w = Array2::from_shape_fn((n_periods, n_units), |(t, i)| {
+        let d = delta[[t, i]];
+        if y[[t, i]].is_finite() && d.is_finite() && d > 0.0 {
+            d
+        } else {
+            0.0
         }
-    }
-
-    // All-zero weights short-circuit — matches trop_global.py:366.
-    if sum_w < 1e-10 {
+    });
+    let w_max = w.iter().cloned().fold(0.0_f64, f64::max);
+    if w_max <= 0.0 {
         return None;
     }
+    w.mapv_inplace(|v| v / w_max);
 
-    // Build design matrix X = [intercept | unit_dummies[1..] | time_dummies[1..]]
-    // — matches trop_global.py:374-385. Explicit nested loops so the
-    // index correspondence with Python is unambiguous.
-    let mut x = Array2::<f64>::zeros((n_obs, n_params));
-    for t in 0..n_periods {
-        for i in 0..n_units {
-            let idx = t * n_units + i;
-            x[[idx, 0]] = 1.0; // intercept
-            if i >= 1 {
-                x[[idx, i]] = 1.0; // unit dummy (unit 0 dropped)
+    // Eliminate the units: link[t, s] is the weight between periods t and s, and
+    // flow[t, s] that weight times the outcome difference it carries.
+    let unit_weight = w.sum_axis(Axis(0));
+    let mut share = Array2::<f64>::zeros((n_periods, n_units));
+    let mut link = Array2::<f64>::zeros((n_periods, n_periods));
+    let mut flow = Array2::<f64>::zeros((n_periods, n_periods));
+    for i in 0..n_units {
+        if unit_weight[i] <= 0.0 {
+            continue;
+        }
+        for t in 0..n_periods {
+            share[[t, i]] = w[[t, i]] / unit_weight[i];
+        }
+        for t in 0..n_periods {
+            if w[[t, i]] <= 0.0 {
+                continue;
             }
-            if t >= 1 {
-                x[[idx, (n_units - 1) + t]] = 1.0; // time dummy (period 0 dropped)
+            for s in 0..n_periods {
+                if share[[s, i]] > 0.0 {
+                    let g = w[[t, i]] * share[[s, i]];
+                    link[[t, s]] += g;
+                    flow[[t, s]] += g * (y[[t, i]] - y[[s, i]]);
+                }
             }
         }
     }
 
-    // Apply sqrt-weights: X_w = X * sqrt(w)[:, None], y_w = y * sqrt(w).
-    // Matches trop_global.py:387-389.
-    let sqrt_w: Array1<f64> = w_flat.mapv(|w| w.sqrt());
-    for r in 0..n_obs {
-        let s = sqrt_w[r];
-        for c in 0..n_params {
-            x[[r, c]] *= s;
+    // Eliminate the periods from last to first, then substitute back. A period
+    // with no link to an earlier one is the first of its component (beta = 0).
+    let mut total = Array1::<f64>::zeros(n_periods);
+    for k in (1..n_periods).rev() {
+        total[k] = (0..k).map(|s| link[[k, s]]).sum();
+        if total[k] > 0.0 {
+            for t in 0..k {
+                let into_k = link[[t, k]] / total[k];
+                for s in 0..k {
+                    flow[[t, s]] +=
+                        flow[[t, k]] * (link[[k, s]] / total[k]) + into_k * flow[[k, s]];
+                    link[[t, s]] += into_k * link[[k, s]];
+                }
+            }
         }
-        y_flat[r] *= s;
-    }
-
-    // Solve via SVD with numpy-compatible rcond truncation.
-    let coeffs = solve_wls_svd(&x.view(), &y_flat.view())?;
-
-    // Unpack: mu = coeffs[0], alpha[1..] = coeffs[1..n_units],
-    // beta[1..] = coeffs[n_units..]. Matches trop_global.py:406-410.
-    let mu = coeffs[0];
-    let mut alpha = Array1::<f64>::zeros(n_units);
-    for i in 1..n_units {
-        alpha[i] = coeffs[i];
     }
     let mut beta = Array1::<f64>::zeros(n_periods);
-    for t in 1..n_periods {
-        beta[t] = coeffs[(n_units - 1) + t];
-    }
-
-    Some((mu, alpha, beta))
-}
-
-/// Minimum-norm least-squares solution via faer thin SVD with rcond truncation.
-///
-/// Mirrors `np.linalg.lstsq(A, b, rcond=None)` from numpy: singular values
-/// below `rcond * max(S)` with `rcond = eps * max(n_rows, n_cols)` are
-/// treated as zero. On rank-deficient A this returns the unique
-/// minimum-norm least-squares solution.
-///
-/// This helper intentionally does NOT reuse `rust/src/linalg.rs::solve_ols`
-/// because `solve_ols` hard-codes `rcond = 1e-7` (R's `lm()` default) which
-/// would truncate singular values that numpy's default keeps. TROP's
-/// canonical Python path is numpy-compatible; Rust must match.
-///
-/// Returns `None` only when the SVD itself fails (rare on finite inputs);
-/// the caller (LOOCV / FISTA / bootstrap) interprets `None` as an
-/// unsuccessful fit.
-fn solve_wls_svd(a: &ArrayView2<f64>, b: &ArrayView1<f64>) -> Option<Array1<f64>> {
-    let n_rows = a.nrows();
-    let n_cols = a.ncols();
-    let a_owned = a.to_owned();
-    let b_owned = b.to_owned();
-
-    // Convert ndarray -> faer for SVD.
-    let a_faer = ndarray_to_faer(&a_owned);
-
-    let svd = a_faer.thin_svd().ok()?;
-
-    let u_faer = svd.U();
-    let s_diag = svd.S();
-    let s_col = s_diag.column_vector();
-    let v_faer = svd.V();
-
-    // Extract U (n_rows x min(n,k)) back to ndarray.
-    let u_rows = u_faer.nrows();
-    let u_cols = u_faer.ncols();
-    let mut u = Array2::<f64>::zeros((u_rows, u_cols));
-    for i in 0..u_rows {
-        for j in 0..u_cols {
-            u[[i, j]] = u_faer[(i, j)];
+    for k in 1..n_periods {
+        if total[k] > 0.0 {
+            let sum: f64 = (0..k).map(|s| link[[k, s]] * beta[s] + flow[[k, s]]).sum();
+            beta[k] = sum / total[k];
         }
     }
 
-    // Extract singular values.
-    let s_len = s_col.nrows();
-    let mut s = Array1::<f64>::zeros(s_len);
-    for i in 0..s_len {
-        s[i] = s_col[i];
-    }
-
-    // Extract V (k x min(n,k)) back to ndarray. faer's V is not V^T.
-    let v_rows = v_faer.nrows();
-    let v_cols = v_faer.ncols();
-    let mut v = Array2::<f64>::zeros((v_rows, v_cols));
-    for i in 0..v_rows {
-        for j in 0..v_cols {
-            v[[i, j]] = v_faer[(i, j)];
+    let mut alpha = Array1::<f64>::zeros(n_units);
+    let mut n_weighted = 0usize;
+    for i in 0..n_units {
+        if unit_weight[i] > 0.0 {
+            for t in 0..n_periods {
+                if share[[t, i]] > 0.0 {
+                    alpha[i] += share[[t, i]] * (y[[t, i]] - beta[t]);
+                }
+            }
+            n_weighted += 1;
         }
     }
-
-    // numpy rcond = eps * max(n_rows, n_cols); truncate s[i] <= rcond * max(s).
-    let rcond = f64::EPSILON * (n_rows.max(n_cols) as f64);
-    let s_max = s.iter().cloned().fold(0.0_f64, f64::max);
-    let threshold = s_max * rcond;
-
-    // Compute β = V * S^{-1}_truncated * U^T * y.
-    let uty = u.t().dot(&b_owned); // (min(n,k),)
-    let mut s_inv_uty = Array1::<f64>::zeros(s_len);
-    for i in 0..s_len {
-        if s[i] > threshold {
-            s_inv_uty[i] = uty[i] / s[i];
+    let mean = alpha.sum() / n_weighted as f64;
+    for i in 0..n_units {
+        if unit_weight[i] <= 0.0 {
+            alpha[i] = mean;
         }
-        // else: leave 0 — this is the pseudo-inverse / minimum-norm step
-        // that also covers Python's `except LinAlgError: pinv(...)` fallback
-        // tier, since faer thin_svd is numerically robust on finite inputs.
     }
-    let coeffs = v.dot(&s_inv_uty);
-
-    Some(coeffs)
+    Some((alpha, beta))
 }
 
 /// Solve global TWFE + low-rank via alternating minimization (no tau).
@@ -1560,19 +1554,24 @@ fn solve_wls_svd(a: &ArrayView2<f64>, b: &ArrayView1<f64>) -> Option<Array1<f64>
 /// tau is extracted post-hoc by the caller (ATT = mean residual over treated).
 ///
 /// # Returns
-/// (mu, alpha, beta, L) estimated parameters
+/// (alpha, beta, L, converged), with `converged` false when `max_iter` was exhausted
 fn solve_joint_with_lowrank(
     y: &ArrayView2<f64>,
     delta: &ArrayView2<f64>,
     lambda_nn: f64,
     max_iter: usize,
     tol: f64,
-) -> Option<(f64, Array1<f64>, Array1<f64>, Array2<f64>)> {
+) -> Option<(Array1<f64>, Array1<f64>, Array2<f64>, bool)> {
     let n_periods = y.nrows();
     let n_units = y.ncols();
 
     // Precompute normalized weights and threshold (constant across iterations)
-    let delta_max = delta.iter().cloned().fold(0.0_f64, f64::max);
+    let delta_max = delta
+        .iter()
+        .zip(y.iter())
+        .filter(|(_, v)| v.is_finite())
+        .map(|(d, _)| *d)
+        .fold(0.0_f64, f64::max);
     let threshold = if delta_max > 0.0 {
         lambda_nn / (2.0 * delta_max)
     } else {
@@ -1599,23 +1598,24 @@ fn solve_joint_with_lowrank(
     // Initialize L = 0
     let mut l = Array2::<f64>::zeros((n_periods, n_units));
 
+    let mut converged = false;
     for _ in 0..max_iter {
         let l_old = l.clone();
 
-        // Step 1: Fix L, solve for (mu, alpha, beta)
+        // Step 1: Fix L, solve for (alpha, beta)
         let y_adj = Array2::from_shape_fn((n_periods, n_units), |(t, i)| {
             y[[t, i]] - l[[t, i]] // NaN - finite = NaN (preserves NaN info)
         });
-        let (mu, alpha, beta) = solve_joint_no_lowrank(&y_adj.view(), delta)?;
+        let (alpha, beta) = solve_joint_no_lowrank(&y_adj.view(), delta)?;
 
-        // Step 2: Fix (mu, alpha, beta), update L with FISTA acceleration
-        // Residual: R = Y - mu - alpha - beta
+        // Step 2: Fix (alpha, beta), update L with FISTA acceleration
+        // Residual: R = Y - alpha - beta
         // For delta=0 observations (treated/NaN), keep L rather than R
         let mut r_masked = Array2::<f64>::zeros((n_periods, n_units));
         for t in 0..n_periods {
             for i in 0..n_units {
                 if delta_norm[[t, i]] > 0.0 && y[[t, i]].is_finite() {
-                    r_masked[[t, i]] = y[[t, i]] - mu - alpha[i] - beta[t];
+                    r_masked[[t, i]] = y[[t, i]] - alpha[i] - beta[t];
                 } else {
                     r_masked[[t, i]] = l[[t, i]];
                 }
@@ -1660,15 +1660,16 @@ fn solve_joint_with_lowrank(
         // Outer convergence check
         let l_diff = max_abs_diff_2d(&l, &l_old);
         if l_diff < tol {
+            converged = true;
             break;
         }
     }
 
     // Final solve with converged L
     let y_adj = Array2::from_shape_fn((n_periods, n_units), |(t, i)| y[[t, i]] - l[[t, i]]);
-    let (mu, alpha, beta) = solve_joint_no_lowrank(&y_adj.view(), delta)?;
+    let (alpha, beta) = solve_joint_no_lowrank(&y_adj.view(), delta)?;
 
-    Some((mu, alpha, beta, l))
+    Some((alpha, beta, l, converged))
 }
 
 /// Compute LOOCV score for global method with specific parameter combination.
@@ -1713,22 +1714,19 @@ fn loocv_score_joint(
                     delta_ex[[t_ex, i_ex]] = 0.0;
 
                     let result = if lambda_nn >= 1e10 {
-                        solve_joint_no_lowrank(y, &delta_ex.view()).map(|(mu, alpha, beta)| {
+                        solve_joint_no_lowrank(y, &delta_ex.view()).map(|(alpha, beta)| {
                             let l = Array2::<f64>::zeros((n_periods, n_units));
-                            (mu, alpha, beta, l)
+                            (alpha, beta, l, true)
                         })
                     } else {
                         solve_joint_with_lowrank(y, &delta_ex.view(), lambda_nn, max_iter, tol)
                     };
 
                     match result {
-                        Some((mu, alpha, beta, l)) => {
+                        Some((alpha, beta, l, _)) => {
                             if y[[t_ex, i_ex]].is_finite() {
-                                let tau_loocv = y[[t_ex, i_ex]]
-                                    - mu
-                                    - alpha[i_ex]
-                                    - beta[t_ex]
-                                    - l[[t_ex, i_ex]];
+                                let tau_loocv =
+                                    y[[t_ex, i_ex]] - (alpha[i_ex] + beta[t_ex] + l[[t_ex, i_ex]]);
                                 (sum + tau_loocv * tau_loocv, valid + 1, first_fail)
                             } else {
                                 (sum, valid, first_fail)
@@ -1929,7 +1927,8 @@ pub fn loocv_grid_search_global<'py>(
 /// bootstrap samples.
 ///
 /// # Returns
-/// (bootstrap_estimates, standard_error)
+/// (bootstrap_estimates, n_nonconverged): the ATTs of the successful draws, and the
+/// number of draws whose fit exhausted `max_iter`. The caller computes the SE.
 #[pyfunction]
 #[pyo3(signature = (y, d, lambda_time, lambda_unit, lambda_nn, n_bootstrap, max_iter, tol, control_indices, treated_indices, survey_weights=None))]
 #[allow(clippy::too_many_arguments)]
@@ -1946,7 +1945,7 @@ pub fn bootstrap_trop_variance_global<'py>(
     control_indices: PyReadonlyArray2<'py, i64>,
     treated_indices: PyReadonlyArray2<'py, i64>,
     survey_weights: Option<PyReadonlyArray1<'py, f64>>,
-) -> PyResult<(Bound<'py, PyArray1<f64>>, f64)> {
+) -> PyResult<(Bound<'py, PyArray1<f64>>, usize)> {
     crate::pool::prepare_parallel()?;
     let y_arr = y.as_array().to_owned();
     let d_arr = d.as_array().to_owned();
@@ -2039,10 +2038,10 @@ pub fn bootstrap_trop_variance_global<'py>(
     // by numpy.random.default_rng(seed) on the Python side via
     // diff_diff.bootstrap_utils.stratified_bootstrap_indices, so SE is identical
     // across backends under the same seed (silent-failures finding #23).
-    let bootstrap_estimates: Vec<f64> = crate::pool::install(|| {
+    let draws: Vec<(Option<f64>, usize)> = crate::pool::install(|| {
         (0..n_bootstrap)
             .into_par_iter()
-            .filter_map(|b| {
+            .map(|b| {
                 // Stratified sampling: consume pre-generated indices for replicate b
                 let mut sampled_units: Vec<usize> = Vec::with_capacity(n_units);
                 for j in 0..n_control_units {
@@ -2075,63 +2074,48 @@ pub fn bootstrap_trop_variance_global<'py>(
                 );
 
                 let result = if ln_eff >= 1e10 {
-                    solve_joint_no_lowrank(&y_boot.view(), &delta.view()).map(
-                        |(mu, alpha, beta)| {
-                            let l = Array2::<f64>::zeros((n_periods, n_units));
-                            (mu, alpha, beta, l)
-                        },
-                    )
+                    solve_joint_no_lowrank(&y_boot.view(), &delta.view()).map(|(alpha, beta)| {
+                        let l = Array2::<f64>::zeros((n_periods, n_units));
+                        (alpha, beta, l, true)
+                    })
                 } else {
                     solve_joint_with_lowrank(&y_boot.view(), &delta.view(), ln_eff, max_iter, tol)
                 };
 
-                // Post-hoc tau extraction: ATT = mean(Y - mu - alpha - beta - L) over treated
+                // Post-hoc tau extraction: ATT = mean(Y - (alpha + beta + L)) over treated,
+                // summed in the order of the Python point fit
                 // When survey weights are provided, ATT is a weighted mean using unit-level weights.
-                result.and_then(|(mu, alpha, beta, l)| {
+                // Cells the draw's own weights leave without support are skipped.
+                result.map_or((None, 0), |(alpha, beta, l, converged)| {
+                    let (period_label, unit_label) =
+                        support_components(&y_boot.view(), &d_boot.view(), &delta.view());
                     let mut tau_sum = 0.0;
                     let mut weight_sum = 0.0;
-                    let mut tau_count = 0;
                     for t in 0..n_periods {
                         for i in 0..n_units {
-                            if d_boot[[t, i]] == 1.0 && y_boot[[t, i]].is_finite() {
-                                let tau = y_boot[[t, i]] - mu - alpha[i] - beta[t] - l[[t, i]];
+                            if d_boot[[t, i]] == 1.0
+                                && y_boot[[t, i]].is_finite()
+                                && period_label[t] == unit_label[i]
+                            {
+                                let tau = y_boot[[t, i]] - (alpha[i] + beta[t] + l[[t, i]]);
                                 let w = match &sw_arr {
                                     Some(sw) => sw[sampled_units[i]],
                                     None => 1.0,
                                 };
                                 tau_sum += w * tau;
                                 weight_sum += w;
-                                tau_count += 1;
                             }
                         }
                     }
-                    if tau_count > 0 {
-                        Some(tau_sum / weight_sum)
-                    } else {
-                        None
-                    }
+                    (draw_att(tau_sum, weight_sum), usize::from(!converged))
                 })
             })
             .collect()
     });
 
-    // Compute standard error
-    // Return NaN when < 2 samples to properly propagate undefined inference
-    let se = if bootstrap_estimates.len() < 2 {
-        f64::NAN
-    } else {
-        let n = bootstrap_estimates.len() as f64;
-        let mean = bootstrap_estimates.iter().sum::<f64>() / n;
-        let variance = bootstrap_estimates
-            .iter()
-            .map(|x| (x - mean).powi(2))
-            .sum::<f64>()
-            / (n - 1.0);
-        variance.sqrt()
-    };
-
+    let (bootstrap_estimates, n_nonconverged) = split_draws(draws);
     let estimates_arr = Array1::from_vec(bootstrap_estimates);
-    Ok((estimates_arr.to_pyarray(py), se))
+    Ok((estimates_arr.to_pyarray(py), n_nonconverged))
 }
 
 #[cfg(test)]

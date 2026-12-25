@@ -379,6 +379,32 @@ class TestShow:
         assert all(row.split()[-4:] == ["3", "coef.", "-", "-"] for row in regression)
         assert done.stderr == ""
 
+    def test_an_entry_not_made_by_fit_names_its_function(self, folder):
+        ledger("ledger", "on", cwd=folder)
+        body = """
+import warnings
+import diff_diff as dd
+warnings.simplefilter("ignore")
+data = dd.generate_staggered_data(n_units=40, n_periods=8, seed=3)
+fitted = dd.event_study(
+    data,
+    outcome="outcome",
+    unit="unit",
+    time="period",
+    first_treat="first_treat",
+    estimator="CallawaySantAnna",
+)
+dd.PreTrendsPower().power_at(fitted, M=0.2)
+dd.PreTrendsPower().fit(fitted)
+"""
+        run_script(folder, body=body)
+        done = ledger("ledger", "show", cwd=folder)
+        rows = done.stdout.split("recorded (UTC)", 1)[1].splitlines()[1:]
+        assert "CallawaySantAnna (event_study)" in rows[0]
+        assert "PreTrendsPower (PreTrendsPower.power_at)" in rows[1]
+        assert rows[1].split()[-4:] == ["ok", "-", "-", "-"]
+        assert "PreTrendsPower" in rows[2] and "(" not in rows[2]
+
     def test_edited_entry(self, folder):
         ledger("ledger", "on", cwd=folder)
         run_script(folder)

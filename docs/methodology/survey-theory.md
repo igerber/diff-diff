@@ -146,13 +146,12 @@ a design-consistent variance estimator. The argument applies existing theory to
 a new setting --- it has not previously been stated for the modern
 heterogeneity-robust DiD case.
 
-diff-diff implements this connection: it is the only package --- across R,
-Stata, and Python --- that provides design-based variance estimation
+diff-diff implements this connection: it provides design-based variance estimation
 (Taylor Series Linearization with strata/PSU/FPC, and replicate weight methods)
 for modern heterogeneity-robust DiD estimators.
 
 For a code walkthrough, see the
-[survey tutorial](https://github.com/igerber/diff-diff/blob/main/docs/tutorials/16_survey_did.ipynb).
+[survey tutorial](../tutorials/16_survey_did.ipynb).
 For the compatibility matrix showing which estimators support which survey
 features, see the [Survey Design Support](../choosing_estimator.rst#survey-design-support)
 section.
