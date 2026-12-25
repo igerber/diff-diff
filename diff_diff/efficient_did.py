@@ -1719,6 +1719,7 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                         att_post=np.nan if fits["post"] is None else fits["post"].att,
                         recommendation="inconclusive",
                         gt_details=None,
+                        cohorts_compared=(),
                     )
                 )
             result_all, result_post = fits["all"], fits["post"]
@@ -1749,11 +1750,8 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
 
             only_all = sorted(_post_cohorts(usable_all) - _post_cohorts(common_set))
             only_post = sorted(_post_cohorts(usable_post) - _post_cohorts(common_set))
-            # What the pretest leaves out, kept on every result below.
-            scope: Dict[str, Any] = {
-                "cohorts_all_only": tuple(float(g) for g in only_all),
-                "cohorts_post_only": tuple(float(g) for g in only_post),
-            }
+            # Every common post-treatment cell enters the statistic (_aggregate_es).
+            cohorts_compared = tuple(float(g) for g in sorted(_post_cohorts(common_set)))
             if only_all or only_post:
 
                 def _labels(values: List) -> str:
@@ -1785,7 +1783,7 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                     att_post=result_post.att,
                     recommendation="inconclusive",
                     gt_details=None,
-                    **scope,
+                    cohorts_compared=cohorts_compared,
                 )
 
             if not common_gts:
@@ -1974,6 +1972,6 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                     att_post=result_post.att,
                     recommendation="pt_post" if reject else "pt_all",
                     gt_details=es_details,
-                    **scope,
+                    cohorts_compared=cohorts_compared,
                 )
             )

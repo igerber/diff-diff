@@ -1139,9 +1139,9 @@ def _headline_fields(result: Any) -> Optional[Dict[str, Any]]:
             # recorded, as a digest when it is long.
             continue
         value = getattr(result, field.name, None)
-        if field.name in ("cohorts_all_only", "cohorts_post_only") and value is not None:
-            # The cohorts a Hausman pretest does not cover: all of them, however
-            # many, since its p-value cannot be read without them.
+        if field.name == "cohorts_compared" and value is not None:
+            # The cohorts a Hausman pretest covers: all of them, however many,
+            # since its p-value cannot be read without them.
             fields[field.name] = _to_json(list(value))
         elif field.name == "target_label" and str(value).startswith("Custom l_vec"):
             fields[field.name] = "Custom l_vec"  # HonestDiD spells out the weights

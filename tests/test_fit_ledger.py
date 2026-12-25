@@ -5469,14 +5469,20 @@ class TestRobustnessHelpers:
         assert fields["recommendation"] == result.recommendation
         assert ledger.entry_for(result) == entry
 
-    def test_hausman_pretest_names_the_cohorts_it_leaves_out(self):
-        """PT-Post has no period ``g - 1`` for cohorts 3, 5 and 7 here: the test
-        covers cohort 11 alone, and the entry says so without the warning."""
+    @pytest.mark.parametrize(
+        "cohorts, compared",
+        [
+            ((1, 3, 5, 11), [11.0]),  # 1: no pre-period in either fit; 3, 5: no g - 1
+            ((1, 7, 9), []),  # nothing left to compare
+            ((8, 10, 11), [8.0, 10.0, 11.0]),
+        ],
+    )
+    def test_hausman_pretest_names_the_cohorts_it_compares(self, cohorts, compared):
+        """The entry says which cohorts the p-value covers, without the warnings."""
         rng = np.random.default_rng(3)
-        left_out = (3.0, 5.0, 7.0)
         rows = [
             (f"{g}-{i}", t, g, rng.normal() + 2 * (g > 0 and t >= g))
-            for g in (0, 3, 5, 7, 11)
+            for g in (0, *cohorts)
             for i in range(30)
             for t in (1, 3, 5, 7, 9, 10, 11)
         ]
@@ -5485,14 +5491,12 @@ class TestRobustnessHelpers:
             result = dd.EfficientDiD.hausman_pretest(
                 panel, outcome="y", unit="unit", time="period", first_treat="g"
             )
-        assert result.cohorts_all_only == left_out and result.cohorts_post_only == ()
+        assert result.cohorts_compared == tuple(compared)
         loaded = FitLedger.from_json(ledger.to_json())
-        fields = _decoded(
-            _only_entry(loaded, "EfficientDiD.hausman_pretest", "EfficientDiD"), "fields"
-        )
-        assert fields["cohorts_all_only"] == list(left_out)
-        assert fields["cohorts_post_only"] == []
-        assert np.isfinite(fields["p_value"])
+        entry = _only_entry(loaded, "EfficientDiD.hausman_pretest", "EfficientDiD")
+        fields = _decoded(entry, "fields")
+        assert fields["cohorts_compared"] == compared
+        assert np.isfinite(fields["p_value"]) == bool(compared)
 
     def test_hausman_pretest_on_a_subclass_with_its_own_fit(self, staggered):
         calls = UserEfficientDiD.calls

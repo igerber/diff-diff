@@ -336,8 +336,8 @@ Each entry holds:
   ``BaconDecomposition``). For a robustness helper, what it returned: the scalar
   fields of its results under ``fields`` (a single number, as from
   ``breakdown_value`` and ``power_at``, as ``value``; for ``hausman_pretest``
-  also ``cohorts_all_only`` and ``cohorts_post_only``, the cohorts the test does
-  not cover), and for
+  also ``cohorts_compared``, the cohorts the test covers, while ``att_all`` and
+  ``att_post`` cover every cohort their fit estimates), and for
   ``sensitivity_analysis``, ``sensitivity_plot``, ``power_by_M`` and
   ``run_all_placebo_tests`` a ``grid``: ``n``, the number of rows, and
   ``columns``, one list each, with the first 200 rows. The rows are the values of
