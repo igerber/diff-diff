@@ -80,6 +80,8 @@ MAIN_WORKFLOWS = (
 )
 # What the label starts on the release PR, which always changes `pyproject.toml`.
 PR_WORKFLOWS = (*(check.workflow for check in CHECKS), "mmm-interop.yml")
+# The required checks of main's branch protection.
+CI_GATE, LINT_GATE = "CI Gate / CI Gate", "Lint / Lint Gate"
 # Reports an uneven split of the fallback tests. `continue-on-error` keeps its run green.
 ADVISORY_JOBS = {"Fallback balance"}
 WHEEL_PLATFORMS = ("manylinux_2_28_x86_64", "manylinux_2_28_aarch64", "macosx_11_0_arm64")
@@ -167,24 +169,26 @@ def triggers_changed(run: Runner, workflow: str, since: str, commit: str) -> boo
         raise CommandError(f"{workflow} has no push trigger")
     if "    paths" not in push[1]:
         return True  # it runs for every push
-    # GitHub's patterns mean the same as git's `glob` ones.
-    paths = [
-        f":(top,exclude,glob){name[1:]}" if name.startswith("!") else f":(top,glob){name}"
-        for name in re.findall(r"^      - '([^']+)'$", push[1], re.MULTILINE)
-    ]
+    patterns = re.findall(r"^      - '([^']+)'$", push[1], re.MULTILINE)
     # An entry in another form must not be dropped silently. The other list is `branches`.
-    entries = len(re.findall(r"^ *- ", push[1], re.MULTILINE))
-    if not paths or len(paths) != entries or "\n    branches: [main]\n" not in f"\n{push[1]}":
+    entries = len(re.findall(r"^ *-", push[1], re.MULTILINE))
+    if len(patterns) != entries or "\n    branches: [main]\n" not in f"\n{push[1]}":
         raise CommandError(f"the push paths of {workflow} cannot be read")
-    return bool(_out(run, ["git", "diff", "--name-only", since, commit, "--", *paths]).strip())
+    # Each pattern means the same as git's `glob` ones, and for GitHub the last match decides.
+    files: Set[str] = set()
+    diff = ["git", "diff", "--name-only", "--no-renames", "-z", since, commit, "--"]
+    for pattern in patterns:
+        matched = set(_out(run, [*diff, f":(top,glob){pattern.lstrip('!')}"]).split("\0")) - {""}
+        files = files - matched if pattern.startswith("!") else files | matched
+    return bool(files)
 
 
 def pr_checks(run: Runner, number: int) -> List[Tuple[str, str]]:
-    """The PR's checks: name, and pass, fail, pending, skipping or cancel. Names can repeat."""
+    """The PR's checks: "workflow / name", and pass, fail, pending, skipping or cancel."""
     # Exits non-zero for red or pending checks, but prints them all the same.
-    result = run(["gh", "pr", "checks", str(number), "--json", "name,bucket"], 60)
+    result = run(["gh", "pr", "checks", str(number), "--json", "workflow,name,bucket"], 60)
     try:
-        return [(c["name"], c["bucket"]) for c in json.loads(result.stdout)]
+        return [(f"{c['workflow']} / {c['name']}", c["bucket"]) for c in json.loads(result.stdout)]
     except ValueError:
         raise CommandError(f"the checks of PR #{number} cannot be read") from None
 
@@ -478,7 +482,7 @@ class Release:
             problems.append(f"PR #{pr['number']} is at {pr['headRefOid']}")
         if find_review(fetch_comments(self.run, pr["number"]), commit) is None:
             problems.append(f"PR #{pr['number']} has no AI review of {commit}")
-        lint = [b for name, b in pr_checks(self.run, pr["number"]) if name == "Lint Gate"]
+        lint = [b for name, b in pr_checks(self.run, pr["number"]) if name == LINT_GATE]
         if set(lint) != {"pass"}:
             problems.append(f"Lint Gate is {' and '.join(lint) or 'missing'}")
         if problems:
@@ -585,11 +589,11 @@ class Release:
             if state != "success":
                 problems.append(f"{workflow} is {state} on PR #{number}")
         checks = pr_checks(self.run, pr["number"])
-        for gate in ("CI Gate", "Lint Gate"):
+        for gate in (CI_GATE, LINT_GATE):
             if gate not in [name for name, _ in checks]:
                 problems.append(f"{gate} is missing")
         for name, bucket in checks:
-            if bucket != "pass" and (bucket != "skipping" or name.endswith(" Gate")):
+            if bucket != "pass" and (bucket != "skipping" or name in (CI_GATE, LINT_GATE)):
                 problems.append(f"{name} is {bucket}")
         if problems:
             raise Refused("; ".join(problems))

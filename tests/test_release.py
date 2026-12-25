@@ -88,7 +88,8 @@ class World:
             "mergeable": "MERGEABLE",
             "labels": [{"name": "ready-for-ci"}],
         }
-        self.checks = {"CI Gate": "pass", "Lint Gate": "pass", "Tests": "pass", "x": "skipping"}
+        self.checks = {mod.CI_GATE: "pass", mod.LINT_GATE: "pass", "T / Tests": "pass"}
+        self.checks["T / x"] = "skipping"
         self.first_checks = []
         self.create = "ok"
         self.released = False
@@ -161,8 +162,10 @@ class World:
         if argv[:3] == ["gh", "pr", "list"]:
             return result(0, json.dumps([self.pr] if self.pr else []), "")
         if argv[:3] == ["gh", "pr", "checks"]:
-            checks = [{"name": n, "bucket": b} for n, b in self.checks.items()]
-            checks = [*self.first_checks, *checks]
+            checks = [
+                dict(zip(("workflow", "name"), name.split(" / ")), bucket=bucket)
+                for name, bucket in [*self.first_checks, *self.checks.items()]
+            ]
             return result(0 if set(self.checks.values()) <= {"pass"} else 8, json.dumps(checks), "")
         if "/releases/tags/" in line:
             return result(0, "{}", "") if self.released else result(1, "", "gh: (HTTP 404)")
@@ -276,10 +279,14 @@ class TestPublish:
         with pytest.raises(mod.Refused, match="PyPI already has"):
             self.publish(world)
         world.pypi = set()
-        world.checks["Lint Gate"] = "pending"
+        world.checks[mod.LINT_GATE] = "pending"
         with pytest.raises(mod.Refused, match="Lint Gate is pending"):
             self.publish(world)
-        world.checks["Lint Gate"] = "pass"
+        del world.checks[mod.LINT_GATE]
+        world.checks["Other / Lint Gate"] = "pass"
+        with pytest.raises(mod.Refused, match="Lint Gate is missing"):
+            self.publish(world)
+        world.checks[mod.LINT_GATE] = "pass"
         world.pr["baseRefName"] = "other"
         with pytest.raises(mod.Refused, match="0 open PRs"):
             self.publish(world)
@@ -476,9 +483,18 @@ class TestBase:
         _git(green.repo, "switch", "-q", "main")
         name = ".github/workflows/rust-test.yml"
         text = (green.repo / name).read_text(encoding="utf-8")
-        later = green.commit({name: text.replace(f"'{name}'", f'"{name}"')}, "quotes")
-        with pytest.raises(mod.CommandError, match="cannot be read"):
-            mod.triggers_changed(green.run, "rust-test.yml", green.base, later)
+        for form in (f'- "{name}"', f"-\n        '{name}'"):
+            later = green.commit({name: text.replace(f"- '{name}'", form)}, "another form")
+            with pytest.raises(mod.CommandError, match="cannot be read"):
+                mod.triggers_changed(green.run, "rust-test.yml", green.base, later)
+
+    def test_the_last_matching_pattern_decides(self, green, mod):
+        name, path = ".github/workflows/rust-test.yml", "tests/test_tracking_files.py"
+        text = (green.repo / name).read_text(encoding="utf-8")
+        again = text.replace(f"      - '!{path}'\n", f"      - '!{path}'\n      - '{path}'\n")
+        since = green.commit({name: again}, "included again")
+        later = green.commit({path: "x = 1\n"}, "later")
+        assert mod.triggers_changed(green.run, "rust-test.yml", since, later)
 
     def test_excluded_paths_start_nothing(self, green, mod):
         _git(green.repo, "switch", "-q", "main")
@@ -561,9 +577,10 @@ class TestMergeBack:
             (lambda w: w.pypi.add("extra.whl"), "exactly the expected files"),
             (lambda w: w.runs.update({"publish.yml": []}), "did not succeed"),
             (lambda w: w.runs.update({"mmm-interop.yml": []}), "mmm-interop.yml is missing"),
-            (lambda w: w.checks.update(Tests="pending"), "Tests is pending"),
-            (lambda w: w.checks.update(Tests="fail"), "Tests is fail"),
-            (lambda w: w.checks.pop("CI Gate"), "CI Gate is missing"),
+            (lambda w: w.checks.update({"T / Tests": "pending"}), "Tests is pending"),
+            (lambda w: w.checks.update({"T / Tests": "fail"}), "Tests is fail"),
+            (lambda w: w.checks.pop(w.mod.CI_GATE), "CI Gate is missing"),
+            (lambda w: w.checks.update({w.mod.CI_GATE: "skipping"}), "CI Gate is skipping"),
             (lambda w: w.runs.update({"rust-test.yml": []}), "rust-test.yml is missing"),
             (
                 lambda w: w.runs["rust-test.yml"][0].update(pull_requests=[{"number": 8}]),
@@ -574,7 +591,7 @@ class TestMergeBack:
                 "rust-test.yml is missing",
             ),
             (
-                lambda w: w.first_checks.append({"name": "Tests", "bucket": "fail"}),
+                lambda w: w.first_checks.append(("T / Tests", "fail")),
                 "Tests is fail",
             ),
             (lambda w: w.pr.update(mergeable="CONFLICTING"), "CONFLICTING"),
