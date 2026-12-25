@@ -619,9 +619,11 @@ Restrictions
 - **PSM matching** — when ``estimation_method='psm'``, unmatched treated units
   (no control within ``caliper``) receive NaN and are excluded from the
   ATT. A ``UserWarning`` reports the count of dropped treated units. They do
-  not count in ``n_treated`` or ``n_obs`` and carry no weight in the cohort,
-  event-study and overall ATT; ``n_control`` counts all controls available
-  for matching.
+  not count in ``n_treated`` and carry no weight in the cohort, event-study
+  and overall ATT. With several adoption dates such a unit still counts in
+  ``n_obs`` if another cell uses it, for example as a control of an earlier
+  cohort. ``n_control`` counts all controls available for matching, matched
+  or not; with several adoption dates it counts the never-treated ones.
   With replacement (the default), every control tied at the last matched
   distance is used and the matches are averaged, so a treated unit can have
   more than ``n_neighbors`` matches. Categorical covariates are a common

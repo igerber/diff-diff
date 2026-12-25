@@ -18,7 +18,8 @@
   and cohorts by all treated units. The weights are now the matched treated units, as
   documented. This changes no cohort-time ATT, and nothing when every treated unit is matched.
   `n_treated` and `n_obs` now count matched treated units only, with one adoption date
-  (`treatment=`) as well as with several.
+  (`treatment=`) as well as with several. With several, `n_obs` still includes an unmatched
+  treated unit that another cell uses, for example as a control of an earlier cohort.
 - **`LWDiD` with several adoption dates:** the overall `n_treated` no longer counts treated units
   that were in the sample only as controls of an earlier cohort or only in pre-treatment cells,
   for every estimation method. It is the number of treated units behind the overall ATT.
