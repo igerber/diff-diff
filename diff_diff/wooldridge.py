@@ -2236,7 +2236,9 @@ class WooldridgeDiD(BaseEstimator):
         }
 
         results.unsupported_period_action = self.unsupported_period_action
-        results._survey_cell_weights = survey_design is not None
+        results._survey_cell_weights = (
+            survey_design is not None and survey_design.weights is not None
+        )
         self._results = results
         self.is_fitted_ = True
         return results

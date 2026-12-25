@@ -1988,6 +1988,12 @@ class TestSurveyAggregationWeights:
         assert self._label(fresh) == "survey-weight-total"
         assert self._label(pickle.loads(pickle.dumps(fresh))) == "survey-weight-total"
 
+    def test_report_names_counts_for_a_design_without_weights(self):
+        r = WooldridgeDiD().fit(
+            self._panel(), "y", **self.COLS, survey_design=SurveyDesign(psu="unit")
+        )
+        assert self._label(r) == "observation-count"
+
     @pytest.mark.parametrize(
         "method, outcome", [("ols", "y"), ("logit", "y_bin"), ("poisson", "y_count")]
     )
