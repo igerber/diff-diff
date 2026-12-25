@@ -47,6 +47,7 @@ from pr_review_watch import (  # noqa: E402
     Runner,
     _json,
     _out,
+    _pr_numbers,
     fetch_comments,
     find_review,
     is_ancestor,
@@ -68,7 +69,7 @@ CHECKS = (
     Check("notebooks.yml", [], None),
     Check("tooling-tests.yml", [], None),
 )
-# What runs when something merges to main. Lint comes first, see `base`.
+# What runs when something merges to main.
 MAIN_WORKFLOWS = (
     "lint.yml",
     "rust-test.yml",
@@ -156,6 +157,34 @@ def check_runs(run: Runner, version: str, commit: str) -> Dict[str, Optional[Dic
     return found
 
 
+def triggers_changed(run: Runner, workflow: str, since: str, commit: str) -> bool:
+    """Whether a push to main with the changes ``since..commit`` starts the workflow."""
+    if since == commit:
+        return False
+    text = _out(run, ["git", "show", f"{commit}:.github/workflows/{workflow}"])
+    push = re.search(r"^  push:\n((?:    .*\n|\s*\n|\s*#.*\n)*)", text, re.MULTILINE)
+    if push is None:
+        raise CommandError(f"{workflow} has no push trigger")
+    # GitHub's patterns mean the same as git's `glob` ones. Without a list, everything counts.
+    paths = [
+        f":(top,exclude,glob){name[1:]}" if name.startswith("!") else f":(top,glob){name}"
+        for name in re.findall(r"^      - '([^']+)'$", push[1], re.MULTILINE)
+    ]
+    if not paths and "paths" in push[1]:
+        raise CommandError(f"the push paths of {workflow} cannot be read")
+    return bool(_out(run, ["git", "diff", "--name-only", since, commit, "--", *paths]).strip())
+
+
+def pr_checks(run: Runner, number: int) -> Dict[str, str]:
+    """The PR's checks as GitHub shows them: name to pass, fail, pending, skipping or cancel."""
+    # Exits non-zero for red or pending checks, but prints them all the same.
+    result = run(["gh", "pr", "checks", str(number), "--json", "name,bucket"], 60)
+    try:
+        return {c["name"]: c["bucket"] for c in json.loads(result.stdout)}
+    except ValueError:
+        raise CommandError(f"the checks of PR #{number} cannot be read") from None
+
+
 def failed_jobs(run: Runner, run_id: int) -> List[str]:
     path = f"repos/{{owner}}/{{repo}}/actions/runs/{run_id}/jobs?per_page=100"
     jobs = _json(run, ["gh", "api", path])["jobs"]
@@ -232,9 +261,9 @@ def release_body(run: Runner, version: str, commit: str) -> str:
 
 def expected_files(run: Runner, version: str) -> Set[str]:
     """The files PyPI must have: a wheel per Python and platform, and the source package."""
-    project = _out(
-        run, ["git", "show", f"{remote_sha(run, f'refs/tags/v{version}')}:pyproject.toml"]
-    )
+    tag = f"refs/tags/v{version}"
+    _out(run, ["git", "fetch", "--quiet", "--no-tags", "origin", tag])
+    project = _out(run, ["git", "show", f"{remote_sha(run, tag)}:pyproject.toml"])
     pythons = re.findall(r'"Programming Language :: Python :: 3\.(\d+)"', project)
     if not pythons:
         raise Refused("pyproject.toml names no Python versions")
@@ -316,17 +345,16 @@ class Release:
                     return r
             return None
 
-        # A workflow runs only when its paths change, so its newest run at or before the commit
-        # is its verdict on the commit.
         states = {f"{w} (merge)": newest(w, event="push") for w in MAIN_WORKFLOWS}
         states["rust-test.yml (nightly)"] = newest("rust-test.yml", event="schedule")
         self.say(f"commit: {commit}\nmain: {main}")
-        # Lint runs for every push, and GitHub creates the runs of a push together. It is read
-        # first, so once it has passed on this very commit, the others were listed when read.
-        lint = states["lint.yml (merge)"]
-        ok = lint is not None and lint["head_sha"] == commit
-        if not ok:
-            self.say("GitHub lists no runs of this commit (yet)")
+        ok = True
+        # An older run still speaks for the commit when nothing since then starts the workflow.
+        for workflow in MAIN_WORKFLOWS:
+            r = states[f"{workflow} (merge)"]
+            if r and triggers_changed(self.run, workflow, r["head_sha"], commit):
+                self.say(f"{workflow}: no run yet for the changes since {r['head_sha'][:8]}")
+                ok = False
         for name, r in states.items():
             state = outcome(r)
             ok = ok and state == "success"
@@ -446,6 +474,9 @@ class Release:
             problems.append(f"PR #{pr['number']} is at {pr['headRefOid']}")
         if find_review(fetch_comments(self.run, pr["number"]), commit) is None:
             problems.append(f"PR #{pr['number']} has no AI review of {commit}")
+        lint = pr_checks(self.run, pr["number"]).get("Lint Gate", "missing")
+        if lint != "pass":
+            problems.append(f"Lint Gate is {lint} on PR #{pr['number']}")
         if problems:
             raise Refused("; ".join(problems))
         body = release_body(self.run, version, commit)
@@ -542,31 +573,32 @@ class Release:
         # missing or unrelated label skipped is not a result.
         for workflow in PR_WORKFLOWS:
             runs = workflow_runs(self.run, workflow, event="pull_request", head_sha=head)
+            # GitHub does not always say which PR a run belongs to.
+            runs = [r for r in runs if not _pr_numbers(r) or pr["number"] in _pr_numbers(r)]
             state = outcome(next((r for r in runs if r["conclusion"] != "skipped"), None))
             if state != "success":
                 problems.append(f"{workflow} is {state} on PR #{number}")
-        # Exits non-zero for red or pending checks, but prints them all the same.
-        argv = ["gh", "pr", "checks", number, "--json", "name,bucket"]
-        try:
-            checks = json.loads(self.run(argv, 60).stdout)
-        except ValueError:
-            raise CommandError(f"the checks of PR #{number} cannot be read") from None
-        buckets = {c["name"]: c["bucket"] for c in checks}
+        checks = pr_checks(self.run, pr["number"])
         for gate in ("CI Gate", "Lint Gate"):
-            if buckets.get(gate) != "pass":
-                problems.append(f"{gate} is {buckets.get(gate, 'missing')}")
-        for c in checks:
-            if c["bucket"] not in ("pass", "skipping") and c["name"] not in (
-                "CI Gate",
-                "Lint Gate",
-            ):
-                problems.append(f"{c['name']} is {c['bucket']}")
+            if gate not in checks:
+                problems.append(f"{gate} is missing")
+        for name, bucket in checks.items():
+            if bucket != "pass" and (bucket != "skipping" or name.endswith(" Gate")):
+                problems.append(f"{name} is {bucket}")
         if problems:
             raise Refused("; ".join(problems))
         # A merge commit, so that main's history contains the tag.
         _out(self.run, ["gh", "pr", "merge", number, "--merge", "--match-head-commit", head], 120)
         self.say(f"merged: {pr['url']}")
         return 0
+
+
+def origin_repository(run: Runner) -> str:
+    url = _out(run, ["git", "remote", "get-url", "origin"]).strip()
+    match = re.fullmatch(r"(?:.*[/@])?github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?", url)
+    if match is None:
+        raise Refused("origin is not a repository on GitHub")
+    return match[1]
 
 
 def _version(text: str) -> str:
@@ -602,8 +634,11 @@ def main(argv: Optional[List[str]] = None, release: Optional[Release] = None) ->
         if name == "publish":
             p.add_argument("--dry-run", action="store_true", help="check only")
     args = parser.parse_args(argv)
-    release = release or Release()
     try:
+        if release is None:
+            # `gh` must act on the repository that git reads, whatever its own default is.
+            os.environ["GH_REPO"] = origin_repository(run_command)
+            release = Release()
         if args.command == "base":
             return release.base(args.commit)
         if args.command == "publish":

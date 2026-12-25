@@ -8,6 +8,7 @@ CI's copy of ``tests/`` alone).
 import datetime
 import importlib.util
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -66,6 +67,9 @@ class World:
         _git(tmp_path, "init", "-q", "-b", "main", str(self.repo))
         _git(self.repo, "remote", "add", "origin", str(self.origin))
         before = {"diff_diff/__init__.py": '__version__ = "4.3.0"\n'}
+        for name in mod.MAIN_WORKFLOWS:
+            text = (_ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
+            before[f".github/workflows/{name}"] = text
         self.base = self.commit({**before, ".claude/scripts/release.py": "\n"}, "base")
         _git(self.repo, "push", "-q", "origin", "main")
         _git(self.repo, "switch", "-q", "-c", BRANCH)
@@ -122,6 +126,7 @@ class World:
             "head_sha": sha or self.head,
             "status": "completed" if conclusion else "in_progress",
             "conclusion": conclusion,
+            "pull_requests": [],
             "display_title": title or "a title",
             "html_url": f"https://example.test/run/{run_id}",
         }
@@ -267,6 +272,10 @@ class TestPublish:
         with pytest.raises(mod.Refused, match="PyPI already has"):
             self.publish(world)
         world.pypi = set()
+        world.checks["Lint Gate"] = "pending"
+        with pytest.raises(mod.Refused, match="Lint Gate is pending"):
+            self.publish(world)
+        world.checks["Lint Gate"] = "pass"
         world.pr["baseRefName"] = "other"
         with pytest.raises(mod.Refused, match="0 open PRs"):
             self.publish(world)
@@ -429,9 +438,29 @@ class TestBase:
         later = green.commit({"NOTES.md": "x\n"}, "later")
         _git(green.repo, "push", "-q", "origin", "main")
         assert green.release.base(None) == 1
-        # Its lint run has passed, so a workflow without a run had nothing to test.
+        # Lint runs for every push. The others do not run for this file.
         green.runs["lint.yml"].append(green.a_run(sha=later, run_id=9))
         assert green.release.base(None) == 0
+
+    def test_a_missing_run_for_a_relevant_change_is_not_green(self, green):
+        _git(green.repo, "switch", "-q", "main")
+        later = green.commit({"diff_diff/mmm.py": "x = 1\n"}, "later")
+        _git(green.repo, "push", "-q", "origin", "main")
+        for name in ("lint.yml", "rust-test.yml", "docs-tests.yml", "notebooks.yml"):
+            green.runs[name].append(green.a_run(sha=later, run_id=9))
+        assert green.release.base(None) == 1
+        told = [line for line in green.said if "no run yet" in line]
+        assert [line.split(":")[0] for line in told] == ["mmm-interop.yml"]
+        green.runs["mmm-interop.yml"].append(green.a_run(sha=later, run_id=9))
+        assert green.release.base(None) == 0
+
+    def test_excluded_paths_start_nothing(self, green, mod):
+        _git(green.repo, "switch", "-q", "main")
+        later = green.commit({"tests/test_tracking_files.py": "x = 1\n"}, "later")
+        changed = [
+            w for w in mod.MAIN_WORKFLOWS if mod.triggers_changed(green.run, w, green.base, later)
+        ]
+        assert changed == ["lint.yml", "docs-tests.yml", "tooling-tests.yml"]
 
     def test_a_commit_from_before_the_script_is_refused(self, green, mod):
         _git(green.repo, "switch", "-q", "main")
@@ -510,6 +539,10 @@ class TestMergeBack:
             (lambda w: w.checks.update(Tests="fail"), "Tests is fail"),
             (lambda w: w.checks.pop("CI Gate"), "CI Gate is missing"),
             (lambda w: w.runs.update({"rust-test.yml": []}), "rust-test.yml is missing"),
+            (
+                lambda w: w.runs["rust-test.yml"][0].update(pull_requests=[{"number": 8}]),
+                "rust-test.yml is missing",
+            ),
             (lambda w: w.pr.update(mergeable="CONFLICTING"), "CONFLICTING"),
             (lambda w: w.pr.update(labels=[]), "no label"),
             (lambda w: w.pr.update(number=10), "the release PR is #10"),
@@ -526,6 +559,33 @@ class TestMergeBack:
         uploaded.pr["headRefOid"] = uploaded.base
         with pytest.raises(mod.Refused, match="does not contain the released commit"):
             uploaded.release.merge_back(VERSION, 9, uploaded.base)
+
+
+@pytest.mark.parametrize(
+    "url, name",
+    [
+        ("https://github.com/o/r.git", "o/r"),
+        ("git@github.com:o/r.git", "o/r"),
+        ("ssh://git@github.com/o/r.x", "o/r.x"),
+        ("https://user@github.com/o/r", "o/r"),
+        ("https://notgithub.com/o/r", None),
+        ("/tmp/origin.git", None),
+    ],
+)
+def test_gh_uses_the_repository_of_origin(mod, monkeypatch, url, name):
+    result = sys.modules["pr_review_watch"].Result
+    seen = []
+
+    class Fake:
+        def base(self, commit):
+            seen.append(os.environ["GH_REPO"])
+            return 0
+
+    monkeypatch.setenv("GH_REPO", "other/repo")
+    monkeypatch.setattr(mod, "run_command", lambda argv, timeout: result(0, url + "\n", ""))
+    monkeypatch.setattr(mod, "Release", Fake)
+    assert mod.main(["base"]) == (0 if name else 1)
+    assert seen == ([name] if name else [])
 
 
 class TestAgainstTheRepository:
