@@ -10,8 +10,11 @@ inference.
 """
 
 import dataclasses
+import hashlib
+import math
 import warnings
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+from fractions import Fraction
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
@@ -93,6 +96,7 @@ _ES_PAYLOAD_KEYS = (
     "missing_error_es_units",
     "missing_error_es_load",
     "missing_error_es_unidentified",
+    "covariate_es_unidentified",
 )
 
 #: Leverage at or above this marks a control the covariate outcome regression
@@ -402,6 +406,428 @@ def _error_pool(
     return float(np.sum(a * resid[rows] ** 2)), den, df
 
 
+# Covariate-adjusted targets the controls do not identify (REGISTRY
+# ContinuousDiD Note #17): exact arithmetic on the covariates as given.
+def _dyadic_ints(columns: np.ndarray) -> np.ndarray:
+    """A finite float matrix as exact Python integers, column by column.
+
+    Every float is ``m * 2**e`` with an integer ``m``; multiplying a column by
+    ``2**-min(e)`` over its entries makes all of them integers without
+    rounding, which leaves the row space and its membership unchanged.
+    Returns an object array.
+    """
+    mant, expo = np.frexp(columns)
+    m_int = (mant * 2.0**53).astype(np.int64)
+    e_int = expo.astype(np.int64) - 53
+    out = np.zeros(columns.shape, dtype=object)
+    for k in range(columns.shape[1]):
+        nz = m_int[:, k] != 0
+        if not nz.any():
+            continue
+        shift = e_int[:, k] - int(e_int[nz, k].min())
+        out[nz, k] = [int(m) << int(e) for m, e in zip(m_int[nz, k], shift[nz])]
+    return out
+
+
+def _full_rank_mod_prime(rows: List[List[int]], p: int) -> bool:
+    """Exact certificate that integer rows have rank ``p``.
+
+    The rank modulo a prime never exceeds the rank over the rationals, so
+    rank ``p`` modulo ``2**61 - 1`` proves full rank exactly; ``False``
+    proves nothing (the caller then decides in exact rationals).
+    """
+    prime = (1 << 61) - 1
+    mat = [[x % prime for x in r] for r in rows]
+    rank = 0
+    for col in range(p):
+        pick = next((i for i in range(rank, len(mat)) if mat[i][col]), None)
+        if pick is None:
+            return False
+        mat[rank], mat[pick] = mat[pick], mat[rank]
+        inv = pow(mat[rank][col], prime - 2, prime)
+        lead = [x * inv % prime for x in mat[rank]]
+        for i in range(rank + 1, len(mat)):
+            f = mat[i][col]
+            if f:
+                mat[i] = [(x - f * y) % prime for x, y in zip(mat[i], lead)]
+        rank += 1
+    return True
+
+
+def _exact_rref(rows: List[List[int]], p: int) -> Tuple[List[int], List[List[Fraction]]]:
+    """Pivot columns and reduced row-echelon form of integer rows (exact)."""
+    mat = [[Fraction(x) for x in r] for r in rows]
+    pivots: List[int] = []
+    rank = 0
+    for col in range(p):
+        pick = next((i for i in range(rank, len(mat)) if mat[i][col] != 0), None)
+        if pick is None:
+            continue
+        mat[rank], mat[pick] = mat[pick], mat[rank]
+        lead = mat[rank][col]
+        mat[rank] = [x / lead for x in mat[rank]]
+        for i in range(len(mat)):
+            if i != rank and mat[i][col] != 0:
+                f = mat[i][col]
+                mat[i] = [x - f * y for x, y in zip(mat[i], mat[rank])]
+        pivots.append(col)
+        rank += 1
+        if rank == len(mat):
+            break
+    return pivots, mat[:rank]
+
+
+def _exact_outside_span(
+    Xt_raw: np.ndarray, Xc_raw: np.ndarray, names: Sequence[str]
+) -> Optional[Tuple[np.ndarray, np.ndarray, List[str]]]:
+    """Treated covariate rows outside the controls' row space, exactly (Note #17).
+
+    On ``[1, X]`` with the floats as given (each an exact dyadic rational),
+    an exact basis of the control rows comes from pivoted-QR candidates,
+    verified and extended against every control row. When the controls have
+    exact full rank (certified on the candidates alone by their rank modulo a
+    prime, so the common case costs one ``p x p`` modular elimination) every
+    treated row is in their span and
+    ``None`` is returned. Otherwise a treated row is outside exactly when its
+    loadings ``L_i`` on the exact null space are nonzero (no tolerance).
+    Returns the mask, the loadings (``n_t x q`` integers, an object array)
+    and the covariates the reaching null vectors involve; ``None`` when no
+    treated row is outside.
+    """
+    import scipy.linalg
+
+    n_t, n_c = Xt_raw.shape[0], Xc_raw.shape[0]
+    if n_t == 0 or n_c == 0:
+        return None
+    controls = np.column_stack([np.ones(n_c), Xc_raw])
+    p = controls.shape[1]
+    _, _, piv = scipy.linalg.qr(controls.T, mode="economic", pivoting=True)
+    chosen = [int(i) for i in piv[:p]]
+    if _full_rank_mod_prime([list(r) for r in _dyadic_ints(controls[chosen])], p):
+        return None
+    ints = _dyadic_ints(np.vstack([np.column_stack([np.ones(n_t), Xt_raw]), controls]))
+    t_int, c_int = ints[:n_t], ints[n_t:]
+    while True:
+        pivots, rref = _exact_rref([list(c_int[i]) for i in chosen], p)
+        if len(pivots) == p:
+            return None
+        free = [k for k in range(p) if k not in pivots]
+        # Null vectors (integers): e_f - sum_r rref[r][f] e_{pivot r}.
+        null = np.zeros((p, len(free)), dtype=object)
+        for k, f in enumerate(free):
+            vec = [Fraction(0)] * p
+            vec[f] = Fraction(1)
+            for r, pc in enumerate(pivots):
+                vec[pc] = -rref[r][f]
+            lcm = 1
+            for x in vec:
+                lcm = lcm * x.denominator // math.gcd(lcm, x.denominator)
+            null[:, k] = [int(x * lcm) for x in vec]
+        resid_c = c_int.dot(null)
+        bad = [i for i in range(n_c) if any(x != 0 for x in resid_c[i])]
+        if not bad:
+            break
+        chosen.append(bad[0])
+    loads = t_int.dot(null)
+    nonzero = np.array([[x != 0 for x in row] for row in loads], dtype=bool).reshape(n_t, len(free))
+    outside = nonzero.any(axis=1)
+    if not outside.any():
+        return None
+    involved = np.zeros(p, dtype=bool)
+    for k in range(len(free)):
+        if nonzero[:, k].any():
+            involved |= np.array([x != 0 for x in null[:, k]])
+    named = [str(names[j - 1]) for j in range(1, p) if involved[j]]
+    return outside, loads, named
+
+
+def _exact_int_columns(M: np.ndarray) -> Tuple[List[List[int]], List[int]]:
+    """Finite floats as exact integers column by column: ``M[i, k] = ints[k][i] * 2**exps[k]``."""
+    mant, expo = np.frexp(np.asarray(M, dtype=float).reshape(M.shape[0], -1))
+    m_int = (mant * 2.0**53).astype(np.int64)
+    e_int = expo.astype(np.int64) - 53
+    ints, exps = [], []
+    for k in range(m_int.shape[1]):
+        nz = m_int[:, k] != 0
+        e0 = int(e_int[nz, k].min()) if nz.any() else 0
+        ints.append([int(m) << int(e - e0) if m else 0 for m, e in zip(m_int[:, k], e_int[:, k])])
+        exps.append(e0)
+    return ints, exps
+
+
+def _exact_centered_design(
+    X_raw: np.ndarray, xbar_c: np.ndarray
+) -> Tuple[List[List[int]], List[int]]:
+    """``[1, X_raw - xbar_c]`` exactly, as integer columns and their exponents."""
+    n = X_raw.shape[0]
+    cols, exps = [[1] * n], [0]
+    stacked = np.vstack([X_raw.reshape(n, -1), np.asarray(xbar_c, dtype=float).reshape(1, -1)])
+    ints, e = _exact_int_columns(stacked)
+    for k in range(len(ints)):
+        cols.append([v - ints[k][n] for v in ints[k][:n]])
+        exps.append(e[k])
+    return cols, exps
+
+
+def _exact_dots(cols: List[List[int]], exps: List[int], gamma: np.ndarray) -> Tuple[List[int], int]:
+    """``X @ gamma`` exactly: integers ``V`` with ``X_i' gamma = V_i * 2**E``."""
+    g_int, g_exp = _exact_int_columns(np.asarray(gamma, dtype=float).reshape(1, -1))
+    terms = [
+        (cols[k], g_int[k][0], exps[k] + g_exp[k]) for k in range(len(cols)) if g_int[k][0] != 0
+    ]
+    n = len(cols[0])
+    if not terms:
+        return [0] * n, 0
+    E = min(t[2] for t in terms)
+    V = [0] * n
+    for col, gk, ek in terms:
+        f = gk << (ek - E)
+        for i in range(n):
+            if col[i]:
+                V[i] += col[i] * f
+    return V, E
+
+
+def _to_float(num: int, den: int, exp: int) -> float:
+    """``num / den * 2**exp``, correctly rounded (``_float``)."""
+    if exp >= 0:
+        return _float(Fraction(num << exp, den))
+    return _float(Fraction(num, den << -exp))
+
+
+def _float(x: Fraction) -> float:
+    """An exact value rounded to float, NaN beyond float range.
+
+    Only a quantity of a target Note #17 withholds can get there (an
+    arbitrary counterfactual of that size); NaN keeps it from aborting the
+    fit, and the masks withhold it anyway.
+    """
+    try:
+        return float(x)
+    except OverflowError:
+        return float("nan")
+
+
+def _centered_treated(
+    Xt_raw: np.ndarray, xbar_c: np.ndarray, gamma: np.ndarray
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Treated counterfactuals and covariate rows about their treated mean (Note #17).
+
+    For a shift common to every treated unit: ``(X_i - Xbar_t)' gamma`` and
+    ``X_i - Xbar_t`` are free of it, whatever its size. Exact arithmetic on
+    the floats as given (``gamma`` and the control mean included), rounded
+    once.
+    """
+    cols, exps = _exact_centered_design(Xt_raw, xbar_c)
+    n_t = len(cols[0])
+
+    def centered(v: List[int], e: int) -> np.ndarray:
+        total = sum(v)
+        return np.array([_to_float(n_t * x - total, n_t, e) for x in v])
+
+    V, E = _exact_dots(cols, exps, gamma)
+    return centered(V, E), np.column_stack([centered(c, e) for c, e in zip(cols, exps)])
+
+
+def _exact_mean_contrast(
+    delta_y: np.ndarray, Xt_raw: np.ndarray, xbar_c: np.ndarray, gamma: np.ndarray
+) -> Tuple[float, float]:
+    """``mean(Delta Y - X_t gamma)`` and ``mean(X_t gamma)``, exactly, rounded once."""
+    V, E = _exact_dots(*_exact_centered_design(Xt_raw, xbar_c), gamma)
+    n_t = len(V)
+    mu_bar = Fraction(sum(V), n_t) * Fraction(2) ** E
+    y_bar = sum((Fraction(float(y)) for y in delta_y), Fraction(0)) / n_t
+    return _float(y_bar - mu_bar), _float(mu_bar)
+
+
+def _exact_level_fit(
+    delta_y: np.ndarray,
+    X_raw: np.ndarray,
+    xbar_c: np.ndarray,
+    gamma: np.ndarray,
+    unit_level: np.ndarray,
+    levels: np.ndarray,
+    deriv_base: float,
+    eval_level: np.ndarray,
+) -> Dict[str, Any]:
+    """Saturated dose fit of a Note #17 cell from exact level means.
+
+    ``beta_l = mean_l(Delta Y) - Xbar_l' gamma`` moves with the arbitrary
+    shift, but every target Note #17 keeps is a combination of the ``beta_l``
+    (and of ``Xbar_l``) whose shift loading is zero. Each target, each
+    treated residual ``(Delta Y_i - mean_l Delta Y) - (X_i - Xbar_l)' gamma``
+    and each covariate row of the influence function is formed in exact
+    arithmetic on the floats as given (``gamma`` and the control mean
+    included) and rounded once, so no target depends on which counterfactual
+    the solver picked, and none is swamped by the rounding of a large one.
+    Combinations for withheld targets are formed the same way and discarded.
+    """
+    zero = Fraction(0)
+    n_t, p = len(delta_y), len(gamma)
+    J = len(levels)
+    cols, exps = _exact_centered_design(X_raw, xbar_c)
+    V, E = _exact_dots(cols, exps, gamma)
+    (D,), (Ed,) = _exact_int_columns(np.asarray(delta_y, dtype=float).reshape(-1, 1))
+    # Residual-type quantities D_i 2**Ed - V_i 2**E at one exponent.
+    e0 = min(E, Ed)
+    W = [(D[i] << (Ed - e0)) - (V[i] << (E - e0)) for i in range(n_t)]  # (dy - mu) * 2**-e0
+    members = [np.flatnonzero(unit_level == lv) for lv in range(J)]
+    counts = [len(m) for m in members]
+    sumW = [sum(W[i] for i in m) for m in members]
+    resid = np.zeros(n_t)
+    for lv, m in enumerate(members):
+        for i in m:
+            resid[i] = _to_float(counts[lv] * W[i] - sumW[lv], counts[lv], e0)
+    totW = sum(sumW)
+    score = np.array([_to_float(n_t * W[i] - totW, n_t, e0) for i in range(n_t)])
+    two_e0 = Fraction(2) ** e0
+    beta = [Fraction(sumW[lv], counts[lv]) * two_e0 for lv in range(J)]
+    two = [Fraction(2) ** e for e in exps]
+    xbar_l = [
+        [Fraction(sum(cols[k][i] for i in m), len(m)) * two[k] for k in range(p)] for m in members
+    ]
+    lev = [Fraction(float(x)) for x in levels]
+    gaps = [lev[0] - Fraction(float(deriv_base))] + [lev[lv] - lev[lv - 1] for lv in range(1, J)]
+
+    def level_combo(weights: List[Fraction]) -> Tuple[Fraction, List[Fraction]]:
+        est = sum((w * b for w, b in zip(weights, beta)), zero)
+        row = [sum((w * xbar_l[lv][k] for lv, w in enumerate(weights)), zero) for k in range(p)]
+        return est, row
+
+    # Per level: ATT(d_l) = beta_l and ACRT(d_l) = (beta_l - beta_{l-1}) / gap_l
+    # (beta_{-1} = 0, the fixed baseline), with their covariate rows.
+    slope = [(beta[lv] - (beta[lv - 1] if lv else zero)) / gaps[lv] for lv in range(J)]
+    slope_row = [
+        [(xbar_l[lv][k] - (xbar_l[lv - 1][k] if lv else zero)) / gaps[lv] for k in range(p)]
+        for lv in range(J)
+    ]
+    dbar = [
+        (
+            Fraction(counts[lv]) / gaps[lv]
+            - (Fraction(counts[lv + 1]) / gaps[lv + 1] if lv + 1 < J else 0)
+        )
+        / n_t
+        for lv in range(J)
+    ]
+    acrt_glob, acrt_glob_row = level_combo(dbar)
+    att_glob, att_glob_row = level_combo([Fraction(c, n_t) for c in counts])
+    ev = [int(lv) for lv in eval_level]
+    n_grid = len(ev)
+    # Treated influence-function loadings: resid_i times an exact weight,
+    # filled only where the weight is nonzero, so an arbitrary residual of a
+    # unit a target does not use never enters it.
+    rows_of = members  # treated indices per level
+    att_if = np.zeros((n_t, n_grid))
+    acrt_if = np.zeros((n_t, n_grid))
+    for k, lv in enumerate(ev):
+        at = rows_of[lv]
+        att_if[at, k] = resid[at] * float(Fraction(1, counts[lv]))
+        acrt_if[at, k] = resid[at] * float(1 / (gaps[lv] * counts[lv]))
+        if lv:
+            below = rows_of[lv - 1]
+            acrt_if[below, k] = resid[below] * float(-1 / (gaps[lv] * counts[lv - 1]))
+    glob_if = np.zeros(n_t)
+    dose_mix = np.zeros(n_t)
+    for lv in range(J):
+        if dbar[lv] != 0:
+            glob_if[rows_of[lv]] = resid[rows_of[lv]] * float(dbar[lv] / counts[lv])
+        # The overall ACRT's dose-mix term ACRT(D_i) - ACRT_glob, exact.
+        dose_mix[rows_of[lv]] = _float(slope[lv] - acrt_glob)
+
+    def floats(row: List[Fraction]) -> np.ndarray:
+        return np.array([_float(v) for v in row])
+
+    return {
+        "residuals": resid,
+        "att_d": np.array([_float(beta[lv]) for lv in ev]),
+        "acrt_d": np.array([_float(slope[lv]) for lv in ev]),
+        "att_glob": _float(att_glob),
+        "acrt_glob": _float(acrt_glob),
+        # The overall ATT's per-unit score (Delta Y_i - mu_i) - att_glob.
+        "att_glob_score": score,
+        "dose_mix": dose_mix,
+        "treated_if": {"att_d": att_if, "acrt_d": acrt_if, "acrt_glob": glob_if},
+        "rows": {
+            "att_d": np.array([floats(xbar_l[lv]) for lv in ev]).reshape(n_grid, p),
+            "acrt_d": np.array([floats(slope_row[lv]) for lv in ev]).reshape(n_grid, p),
+            "att_glob": floats(att_glob_row),
+            "acrt_glob": floats(acrt_glob_row),
+        },
+    }
+
+
+def _covariate_unidentified_message(
+    cells: Dict[Tuple, Dict[str, Any]], n_grid: int, post: Any, anticipation: int = 0
+) -> str:
+    """Warning text for covariate-adjusted cells the controls do not identify."""
+
+    def _targets(mask: np.ndarray) -> List[str]:
+        out = []
+        if mask[0]:
+            out.append("the overall ATT")
+        if mask[1]:
+            out.append("the overall ACRT")
+        if mask[2 : 2 + n_grid].any():
+            out.append("ATT(d)")
+        if mask[2 + n_grid :].any():
+            out.append("ACRT(d)")
+        return out
+
+    names = sorted({c for cc in cells.values() for c in cc["covariates"]})
+    where = ", ".join(f"({g}, {t})" for g, t in sorted(cells))
+    parts = []
+    post_cells = {gt: cc for gt, cc in cells.items() if gt in post}
+    for g in sorted({gt[0] for gt in post_cells}):
+        est = np.any([cc["est"] for gt, cc in post_cells.items() if gt[0] == g], axis=0)
+        inf = np.any([cc["inf"] for gt, cc in post_cells.items() if gt[0] == g], axis=0)
+        bits = []
+        if est.any():
+            bits.append(f"{', '.join(_targets(est))} withheld")
+        if (inf & ~est).any():
+            bits.append(f"inference withheld for {', '.join(_targets(inf & ~est))}")
+        if bits:
+            parts.append(f"cohort {g}: {'; '.join(bits)}, with the event-study bins they enter")
+    # Pre-period cells the event study keeps (it drops e < -anticipation
+    # when anticipation > 0); the others feed no reported output.
+    pre = sorted(
+        gt
+        for gt in cells
+        if gt not in post and not (anticipation > 0 and gt[1] - gt[0] < -anticipation)
+    )
+    for label, pick in (
+        ("event-study bin withheld", lambda cc: bool(cc["est"][0])),
+        ("event-study bin inference withheld", lambda cc: bool(cc["inf"][0] and not cc["est"][0])),
+    ):
+        hit = [gt for gt in pre if pick(cells[gt])]
+        if hit:
+            parts.append(
+                "pre-period cell(s) " + ", ".join(f"({g}, {t})" for g, t in hit) + f": {label}"
+            )
+    outside_es = sorted(gt for gt in cells if gt not in post and gt not in pre)
+    if outside_es:
+        parts.append(
+            "pre-period cell(s) "
+            + ", ".join(f"({g}, {t})" for g, t in outside_es)
+            + ": group_time_effects only (outside the event study under anticipation)"
+        )
+    text = (
+        f"ContinuousDiD: in cell(s) {where}, treated units have covariate values "
+        f"({', '.join(names) or 'a combination of covariates'}) outside the span of "
+        "the controls' covariates, so the control outcome regression does not "
+        "identify their counterfactual: it depends on how the covariates are "
+        f"written. {'; '.join(parts)}."
+    )
+    if any(cc["whole_cell"] for cc in cells.values()):
+        text += (
+            " Under estimation_method='dr' the propensity model has no overlap "
+            "there, so every target of such a cell is withheld."
+        )
+    return text + (
+        " The controls give no comparison for those covariate values; controls "
+        "that share them would (REGISTRY ContinuousDiD Note #17)."
+    )
+
+
 def _enough_df(df: float) -> bool:
     """Whether a pool's effective residual df reach ``_MIN_ERROR_DF``.
 
@@ -651,8 +1077,13 @@ def _build_continuous_aggregation_kit(
     gt_es_payload: Dict[Tuple, Dict[str, Any]] = {}
     if not is_bootstrap:
         for gt, r in gt_results.items():
+            cov_cell = r.get("_covariate_cell")
             gt_summary[gt] = {
-                "att_glob": float(r["att_glob"]),
+                # NaN where the controls leave the cell's ATT to the solver's
+                # choice (Note #17).
+                "att_glob": (
+                    np.nan if cov_cell is not None and cov_cell["est"][0] else float(r["att_glob"])
+                ),
                 "n_treated": int(r["n_treated"]),
             }
             b_info = gt_bootstrap_info.get(gt, {})
@@ -767,6 +1198,9 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         unconditional fit); it raises ``NotImplementedError``. ``reg`` and ``dr``
         share the dose-response shape and ACRT(d); ``dr`` differs only in the
         ``att`` / ATT(d) level and in its doubly-robust standard errors.
+        A covariate collinear among the controls only leaves the treated
+        counterfactual unidentified: the targets it moves are withheld, and
+        under ``"dr"`` the whole cell (REGISTRY ContinuousDiD Note #17).
     pscore_trim : float, default=0.01
         Propensity-score trimming bound for the ``dr`` path (scores clipped to
         ``[pscore_trim, 1 - pscore_trim]``). Must be in ``(0, 0.5)`` and
@@ -824,6 +1258,10 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
     _VALID_BASE_PERIODS = {"varying", "universal"}
     _VALID_ESTIMATION_METHODS = {"reg", "dr", "ipw"}
     _VALID_TREATMENT_TYPES = {"continuous", "discrete"}
+    # REGISTRY ContinuousDiD Note #17: withhold covariate-adjusted targets the
+    # controls do not identify. Private switch; False restores the unguarded
+    # fit exactly (benchmarks and old-kit tests).
+    _covariate_guard = True
 
     def __init__(
         self,
@@ -971,7 +1409,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             regression fits exactly, or (under a survey design) every control
             in one PSU or, on a replicate-weight design, in one replicate
             cluster (the same replicate-weight ratios). Point estimates are
-            kept; the standard error,
+            kept (unless REGISTRY ContinuousDiD Note #17 withholds them); the
+            standard error,
             t-statistic, p-value and confidence interval are NaN for every
             estimate the cell's control side enters (the overall ATT, ATT(d)
             and the event-study bins; ACRT with covariates, a rank-deficient
@@ -1025,6 +1464,17 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             which basis columns the solver drops. Those targets are NaN with
             NaN inference, as are the cohort's own entries in
             ``group_time_effects`` (Deviation #16).
+        UserWarning
+            With ``covariates=``, when treated units' covariates lie outside
+            the span of the controls' covariates (a covariate collinear among
+            the controls only, or a category no control has): their
+            counterfactual depends on how the covariates are written. Under
+            ``reg`` the targets it moves are NaN with NaN inference, and those
+            whose influence function only it moves keep the estimate with NaN
+            inference; under ``dr`` the cell has no overlap and is withheld
+            whole. Fires under ``rank_deficient_action="warn"`` and
+            ``"silent"``; under ``"error"`` the rank-deficient control design
+            raises first. See REGISTRY ContinuousDiD Note #17.
         """
         # Fit-time re-check: __init__ and set_params validate eagerly, so
         # this only catches DIRECT attribute mutation (est.anticipation = ...)
@@ -1628,6 +2078,20 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         # bootstrap then covers the overall/dose targets only - today's
         # plain-fit path) and is reported once the bootstrap outcome is
         # known (see the storage rule below).
+        # Note #17: one warning for every covariate-adjusted cell the controls
+        # do not identify (pre-period cells included).
+        _cov_cells = {
+            gt: r["_covariate_cell"]
+            for gt, r in gt_results.items()
+            if r.get("_covariate_cell") is not None
+        }
+        if _cov_cells:
+            warnings.warn(
+                _covariate_unidentified_message(_cov_cells, len(dvals), post_gt, self.anticipation),
+                UserWarning,
+                stacklevel=2,
+            )
+
         event_study_effects: Optional[Dict[int, Dict[str, Any]]] = None
         _surface_failure: Optional[BaseException] = None
         _bootstrap_ran = False
@@ -1805,6 +2269,20 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                     agg_acrt_d = np.where(dose_unsupported["acrt_d"], np.nan, agg_acrt_d)
                     if dose_unsupported["acrt_glob"]:
                         overall_acrt = np.nan
+
+            # Covariate-adjusted targets the controls do not identify (Note
+            # #17): an estimate any contributing cell leaves to the solver's
+            # choice is withheld; inference is withheld in _aggregate_influence.
+            cov_est = np.zeros(2 + 2 * n_grid, dtype=bool)
+            for gt, w in cell_weights.items():
+                cc = post_gt[gt].get("_covariate_cell")
+                if w > 0 and cc is not None:
+                    cov_est |= cc["est"]
+            if cov_est.any():
+                overall_att = np.nan if cov_est[0] else overall_att
+                overall_acrt = np.nan if cov_est[1] else overall_acrt
+                agg_att_d = np.where(cov_est[2 : 2 + n_grid], np.nan, agg_att_d)
+                agg_acrt_d = np.where(cov_est[2 + n_grid :], np.nan, agg_acrt_d)
 
             # 5. Bootstrap / Analytical SE
             if self.n_bootstrap > 0:
@@ -1992,7 +2470,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                     "positive-weight control, a control the covariate regression "
                     "fits exactly, or all controls in one PSU or replicate cluster. "
                     "Point estimates are "
-                    "kept; standard errors, t-statistics, p-values and confidence "
+                    "kept (unless REGISTRY ContinuousDiD Note #17 withholds them); "
+                    "standard errors, t-statistics, p-values and confidence "
                     "intervals are NaN for every estimate that depends on these "
                     "cells' control side: the overall ATT and ATT(d) when a "
                     "post-treatment cell is affected, the event-study bins "
@@ -2266,6 +2745,16 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 clean_gt[gt]["acrt_d"] = np.where(u["acrt_d"], np.nan, r["acrt_d"])
                 if u["acrt_glob"]:
                     clean_gt[gt]["acrt_glob"] = np.nan
+            cov_cell = r.get("_covariate_cell")
+            if cov_cell is not None:
+                # Note #17: the controls leave these to the solver's choice.
+                est, n_g = cov_cell["est"], len(r["att_d"])
+                ce = clean_gt[gt]
+                ce["att_glob"] = np.nan if est[0] else ce["att_glob"]
+                ce["acrt_glob"] = np.nan if est[1] else ce["acrt_glob"]
+                ce["att_d"] = np.where(est[2 : 2 + n_g], np.nan, ce["att_d"])
+                ce["acrt_d"] = np.where(est[2 + n_g :], np.nan, ce["acrt_d"])
+                ce["beta_hat"] = np.full_like(np.asarray(ce["beta_hat"], dtype=float), np.nan)
 
         # Unit-count metadata. Under lowest_dose the d_L group is the control /
         # reference (not treated), so report the modelled-treated count (dose>d_L)
@@ -2425,6 +2914,10 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             "unit_survey_weights": unit_survey_weights,
             "unit_first_panel_row": unit_first_panel_row,
             "covariate_by_period": covariate_by_period,
+            "covariate_names": list(covariates) if covariates else [],
+            # Exact span results by cell content (Note #17): cells that share
+            # the base period and both unit sets share one exact elimination.
+            "covariate_span_cache": {},
         }
 
     # ------------------------------------------------------------------
@@ -2439,6 +2932,9 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         X_control_raw: np.ndarray,
         g: Any,
         t: Any,
+        covariate_names: Sequence[str] = (),
+        is_reference: bool = False,
+        span_cache: Optional[Dict[Any, Any]] = None,
     ) -> Optional[Dict[str, Any]]:
         """Covariate-adjusted control counterfactual for one (g,t) cell.
 
@@ -2450,6 +2946,14 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         unconditional estimands). ``reg`` and ``dr`` share the same OLS outcome
         regression on controls; ``dr`` adds a propensity model and a scalar
         augmentation ``eta_cont`` (a level term).
+
+        Treated units outside the exact row space of the controls'
+        covariates are returned in ``outside_units`` with the exact loadings
+        ``shift_loads`` of their arbitrary counterfactual shifts (REGISTRY
+        ContinuousDiD Note #17). Under ``dr``
+        such a cell has no overlap: the propensity model is skipped and the
+        whole cell is withheld (``whole_cell``). Not checked in the
+        universal-base reference cell.
         """
         if np.any(np.isnan(X_treated_raw)) or np.any(np.isnan(X_control_raw)):
             # Defensive: fit() rejects non-finite covariates up front, so this
@@ -2464,7 +2968,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         # Center covariates at the control mean (as CallawaySantAnna does for
         # the reg projection). With a full-rank control design the intercept
         # absorbs the shift, so estimates and influence functions are
-        # unchanged (rank-deficient control designs: issue #1004), but a
+        # unchanged (a rank-deficient control design that treated units
+        # reach is withheld, Note #17), but a
         # covariate whose mean is large relative to its spread no longer
         # makes the control design (and the variance inverse built on it) or
         # the propensity design near-collinear with the intercept. Everything
@@ -2497,8 +3002,58 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         # when that pool is needed (Note #14).
         control_design_norm = Xk / col_norm
         max_control_leverage = float(np.max(np.sum(q_k**2, axis=1))) if n_c else 0.0
+        # Treated units a dropped direction reaches (Note #17).
+        outside = np.zeros(n_t, dtype=bool)
+        shift_loads = None
+        unid_covariates: List[str] = []
+        if self._covariate_guard and not is_reference:
+            key = (
+                X_treated_raw.shape,
+                X_control_raw.shape,
+                hashlib.sha256(
+                    np.ascontiguousarray(X_treated_raw, dtype=float).tobytes()
+                    + np.ascontiguousarray(X_control_raw, dtype=float).tobytes()
+                ).digest(),
+            )
+            if span_cache is not None and key in span_cache:
+                found = span_cache[key]
+            else:
+                found = _exact_outside_span(X_treated_raw, X_control_raw, covariate_names)
+                if span_cache is not None:
+                    span_cache[key] = found
+            if found is not None:
+                outside, shift_loads, unid_covariates = found
         gamma = np.where(np.isnan(gamma), 0.0, gamma)
         mu_treated = Xt @ gamma
+        Xt_if = Xt
+        x_bar_treated = Xt.mean(axis=0)
+        y_anchor = 0.0
+        exact_att: Optional[float] = None
+        if (
+            self.estimation_method == "reg"
+            and self.treatment_type != "discrete"
+            and shift_loads is not None
+            and outside.any()
+        ):
+            # Spline path (Note #17): keep the arbitrary shift, of any size,
+            # from rounding what is kept. (The saturated path forms its kept
+            # targets from exact level means instead, _exact_level_fit.)
+            if bool(np.all(shift_loads == shift_loads[0])):
+                # Common to every treated unit: only the slopes are kept, and
+                # they are blind to a constant. Center mu, its covariate rows
+                # and Delta Y at their treated means, so that neither the
+                # shift nor a large common trend rounds the slopes.
+                mu_treated, Xt_if = _centered_treated(X_treated_raw, xbar_c, gamma)
+                x_bar_treated = np.zeros_like(x_bar_treated)
+                y_anchor = float(np.mean(delta_y_treated))
+            else:
+                # Any other shift withholds the curve and all inference; only
+                # the overall ATT's estimate can be kept. Form it exactly, and
+                # carry the mean counterfactual through the withheld curve.
+                exact_att, mu_bar = _exact_mean_contrast(
+                    delta_y_treated, X_treated_raw, xbar_c, gamma
+                )
+                mu_treated = np.full(n_t, mu_bar)
         or_resid_c = delta_y_control - Xc @ gamma  # per-control OR residual
 
         # OR-nuisance influence function: IF_gamma[k] = M_c^{-1} X_c[k] resid_c[k],
@@ -2522,12 +3077,21 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 n_c * ((u_c / sv_c[np.newaxis, :]) @ v_c.T) / col_norm[np.newaxis, :]
             )
         IF_gamma *= or_resid_c[:, np.newaxis]  # (n_c, p)
-        x_bar_treated = Xt.mean(axis=0)
         n_total = n_t + n_c
 
         eta_cont = 0.0
         dr_inf = None
-        if self.estimation_method == "dr":
+        whole_cell = bool(self.estimation_method == "dr" and outside.any())
+        if whole_cell:
+            # No overlap along the unused direction: the propensity model is
+            # not fitted and every target of the cell is withheld (Note #17).
+            # Keep the downstream pieces finite and reg-like (if_eta = 0).
+            dty = delta_y_treated - mu_treated
+            dr_inf = (
+                np.concatenate([(dty - dty.mean()) / n_t, -(IF_gamma @ x_bar_treated) / n_c])
+                * n_total
+            )
+        elif self.estimation_method == "dr":
             D = np.concatenate([np.ones(n_t), np.zeros(n_c)])
             X_all_c = np.vstack([X_treated_c, X_control_c])
             try:
@@ -2559,7 +3123,9 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
 
         return {
             "mu_0_vec": mu_treated + eta_cont,  # per-treated counterfactual
-            "Xt": Xt,  # (n_t, p) treated covariates incl. intercept
+            "exact_att": exact_att,  # overall ATT, spline path, shift not common (Note #17)
+            "y_anchor": y_anchor,  # taken out of Delta Y first (Note #17 common shift)
+            "Xt": Xt_if,  # (n_t, p) treated covariates incl. intercept (shift-free rows under Note #17)
             "IF_gamma": IF_gamma,  # (n_c, p)
             "x_bar_treated": x_bar_treated,  # (p,)
             "eta_cont": eta_cont,
@@ -2570,7 +3136,108 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             "control_leverage": np.sum(q_k**2, axis=1) if n_c else np.zeros(0),
             "control_design_norm": control_design_norm,
             "or_resid_c": or_resid_c,
+            # Note #17.
+            "outside_units": outside,
+            "shift_loads": shift_loads,
+            "unid_covariates": unid_covariates,
+            "whole_cell": whole_cell,
+            # For the exact saturated fit of a Note #17 cell.
+            "gamma": gamma,
+            "xbar_c": xbar_c,
+            "X_treated_raw": X_treated_raw,
         }
+
+    def _covariate_identification(
+        self, cov_adj: Dict[str, Any], cell: Dict[str, Any]
+    ) -> Tuple[Dict[str, np.ndarray], np.ndarray]:
+        """Targets of a covariate-adjusted cell the controls do not identify.
+
+        The control regression leaves the treated counterfactual free to move
+        by ``L a`` for any ``a`` (``L`` the exact integer loadings of
+        ``_exact_outside_span``). Every rule below is decided from exact facts
+        - ``L``, the dose levels and their counts - never from a float map
+        (REGISTRY ContinuousDiD Note #17). Columns as in
+        ``_missing_error_terms``: overall ATT, overall ACRT, ATT(d), ACRT(d).
+        ``est`` marks estimates that move; ``inf`` adds the targets whose
+        influence function moves. Under ``dr`` every target is marked (no
+        overlap). Also returns the treated units whose dose-fit residual
+        moves.
+        """
+        n_grid = cell["n_grid"]
+        n_cols = 2 + 2 * n_grid
+        rows = [tuple(int(x) for x in r) for r in cov_adj["shift_loads"]]
+        n_t, q = len(rows), len(rows[0])
+        if cov_adj["whole_cell"]:
+            full = np.ones(n_cols, dtype=bool)
+            return {"est": full, "inf": full.copy()}, np.ones(n_t, dtype=bool)
+        est = np.zeros(n_cols, dtype=bool)
+        inf = np.zeros(n_cols, dtype=bool)
+        moved = np.zeros(n_t, dtype=bool)
+        # Overall ATT: its estimate moves with the shifts' treated sum; its
+        # per-unit score unless the shift is common to every treated unit.
+        common = len(set(rows)) == 1
+        est[0] = any(sum(r[c] for r in rows) != 0 for c in range(q))
+        inf[0] = not common
+        levels = cell["levels"]
+        if levels is None:
+            # B-spline basis (a partition of unity): a common shift moves
+            # every level ATT(d) and no slope - the constant is in the span of
+            # the treated design even when the solver drops a basis column, and
+            # a slope the doses identify (Deviation #16 withholds the others)
+            # is blind to it; any other shift moves the whole curve.
+            if common:
+                est[2 : 2 + n_grid] = True
+            else:
+                est[1:] = True
+                moved[:] = True
+            return {"est": est, "inf": inf | est}, moved
+        # Saturated path: beta_l moves by the mean shift m_l of level l; the
+        # residuals of a level move unless its units share one shift.
+        unit_level = cell["unit_level"]
+        zero = tuple(Fraction(0) for _ in range(q))
+        means, uniform, counts = [], [], []
+        for lv in range(len(levels)):
+            idx = np.flatnonzero(unit_level == lv)
+            members = [rows[i] for i in idx]
+            counts.append(len(members))
+            means.append(
+                tuple(Fraction(sum(r[c] for r in members), len(members)) for c in range(q))
+            )
+            uniform.append(len(set(members)) == 1)
+            # A unit's residual moves by its own loading minus its level's
+            # mean loading: only units off that mean leave the plug-in's
+            # peer pool (Note #14).
+            for i in idx:
+                if tuple(Fraction(x) for x in rows[i]) != means[-1]:
+                    moved[i] = True
+        prev = [zero] + means[:-1]
+        exact_levels = [Fraction(float(x)) for x in levels]
+        gaps = [exact_levels[0] - Fraction(float(cell["deriv_base"]))] + [
+            exact_levels[lv] - exact_levels[lv - 1] for lv in range(1, len(levels))
+        ]
+        for k, lv in enumerate(cell["eval_level"]):
+            est[2 + k] = means[lv] != zero
+            inf[2 + k] = not uniform[lv]
+            est[2 + n_grid + k] = means[lv] != prev[lv]
+            inf[2 + n_grid + k] = not uniform[lv] or (lv > 0 and not uniform[lv - 1])
+        # Overall ACRT = dpsi_bar' beta, dpsi_bar_l = (n_l / gap_l -
+        # n_{l+1} / gap_{l+1}) / n_t, from exact counts and dose gaps; its
+        # dose-mix term moves unless every level's slope shift is equal.
+        J = len(levels)
+        dbar = [
+            (
+                Fraction(counts[lv]) / gaps[lv]
+                - (Fraction(counts[lv + 1]) / gaps[lv + 1] if lv + 1 < J else 0)
+            )
+            / n_t
+            for lv in range(J)
+        ]
+        est[1] = any(sum(dbar[lv] * means[lv][c] for lv in range(J)) != 0 for c in range(q))
+        slope_shift = {
+            tuple((m - pv) / gaps[lv] for m, pv in zip(means[lv], prev[lv])) for lv in range(J)
+        }
+        inf[1] = len(slope_shift) > 1 or any(not uniform[lv] and dbar[lv] != 0 for lv in range(J))
+        return {"est": est, "inf": inf | est}, moved
 
     def _covariate_cell_influence(
         self,
@@ -2599,21 +3266,34 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         IF_gamma = cov_adj["IF_gamma"]  # (n_c, p)
         x_bar_treated = cov_adj["x_bar_treated"]  # (p,)
 
-        # Treated: beta perturbation from the B-spline residual score.
-        beta_if_t = (Psi * residuals[:, np.newaxis]) @ bread / n_t  # (n_t, K), bread symmetric
-        att_d_if_t = beta_if_t @ Psi_eval.T  # (n_t, n_grid)
-        acrt_d_if_t = beta_if_t @ dPsi_eval.T
-        acrt_glob_if_t = beta_if_t @ dpsi_bar  # (n_t,)
         att_glob_if_t = (delta_tilde_y - att_glob) / n_t  # (n_t,)
-
-        # Control: enters through the outcome-regression nuisance gamma_hat.
-        # E_T[Psi X'] (K x p) replaces the scalar psi_bar; E_T[X'] the scalar 1.
-        Psi_X_bar = (Psi.T @ Xt) / n_t  # (K, p)
-        beta_if_c = -((IF_gamma @ Psi_X_bar.T) @ bread) / n_c  # (n_c, K)
-        att_d_if_c = beta_if_c @ Psi_eval.T
-        acrt_d_if_c = beta_if_c @ dPsi_eval.T
-        acrt_glob_if_c = beta_if_c @ dpsi_bar
-        att_glob_if_c = -(IF_gamma @ x_bar_treated) / n_c  # (n_c,)
+        rows = cov_adj.get("exact_rows")
+        if rows is not None:
+            # Saturated Note #17 cell (_exact_level_fit): the treated scores
+            # with their exact loadings, and each target's covariate row
+            # formed exactly (Psi_X_bar' bread being the level means here).
+            tif = cov_adj["exact_treated_if"]
+            att_d_if_t, acrt_d_if_t = tif["att_d"], tif["acrt_d"]
+            acrt_glob_if_t = tif["acrt_glob"]
+            att_d_if_c = -(IF_gamma @ rows["att_d"].T) / n_c
+            acrt_d_if_c = -(IF_gamma @ rows["acrt_d"].T) / n_c
+            acrt_glob_if_c = -(IF_gamma @ rows["acrt_glob"]) / n_c
+            att_glob_if_c = -(IF_gamma @ rows["att_glob"]) / n_c
+        else:
+            # Treated: beta perturbation from the B-spline residual score.
+            beta_if_t = (Psi * residuals[:, np.newaxis]) @ bread / n_t  # (n_t, K)
+            att_d_if_t = beta_if_t @ Psi_eval.T  # (n_t, n_grid)
+            acrt_d_if_t = beta_if_t @ dPsi_eval.T
+            acrt_glob_if_t = beta_if_t @ dpsi_bar  # (n_t,)
+            # Control: enters through the outcome-regression nuisance
+            # gamma_hat. E_T[Psi X'] (K x p) replaces the scalar psi_bar;
+            # E_T[X'] the scalar 1.
+            Psi_X_bar = (Psi.T @ Xt) / n_t  # (K, p)
+            beta_if_c = -((IF_gamma @ Psi_X_bar.T) @ bread) / n_c  # (n_c, K)
+            att_d_if_c = beta_if_c @ Psi_eval.T
+            acrt_d_if_c = beta_if_c @ dPsi_eval.T
+            acrt_glob_if_c = beta_if_c @ dpsi_bar
+            att_glob_if_c = -(IF_gamma @ x_bar_treated) / n_c  # (n_c,)
 
         if_att_glob = np.concatenate([att_glob_if_t, att_glob_if_c])
         if_acrt_glob = np.concatenate([acrt_glob_if_t, acrt_glob_if_c])
@@ -3169,11 +3849,14 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 covariate_by_period[base_t][control_mask],
                 g,
                 t,
+                covariate_names=precomp.get("covariate_names", []),
+                span_cache=precomp.get("covariate_span_cache"),
+                is_reference=bool(self.base_period == "universal" and t == base_t),
             )
 
         if cov_adj is not None:
             mu_0 = float(np.mean(delta_y_control))  # retained for metadata only
-            delta_tilde_y = delta_y_treated - cov_adj["mu_0_vec"]
+            delta_tilde_y = (delta_y_treated - cov_adj["y_anchor"]) - cov_adj["mu_0_vec"]
         elif w_control is not None:
             mu_0 = float(np.average(delta_y_control, weights=w_control))
             delta_tilde_y = delta_y_treated - mu_0
@@ -3317,7 +4000,11 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         # (reg: mean_T(dY - X'gamma); dr: additionally minus the augmentation
         # eta_cont, already folded into delta_tilde_y via mu_0_vec).
         if cov_adj is not None:
-            att_glob = float(np.mean(delta_tilde_y))
+            att_glob = (
+                cov_adj["exact_att"]
+                if cov_adj["exact_att"] is not None
+                else float(np.mean(delta_tilde_y))
+            )
         elif w_treated is not None:
             att_glob = float(np.average(delta_y_treated, weights=w_treated) - mu_0)
         else:
@@ -3329,6 +4016,37 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             acrt_glob = float(np.average(dPsi_treated @ beta_pred, weights=w_treated))
         else:
             acrt_glob = float(np.mean(dPsi_treated @ beta_pred))
+
+        exact_dose_mix = None
+        if (
+            cov_adj is not None
+            and self.treatment_type == "discrete"
+            and self.estimation_method == "reg"
+            and cov_adj["outside_units"].any()
+        ):
+            # Note #17 cell on the saturated path: every kept target, the
+            # residuals and the overall ATT's score from exact level means,
+            # whatever counterfactual the solver picked.
+            exact = _exact_level_fit(
+                delta_y_treated,
+                cov_adj["X_treated_raw"],
+                cov_adj["xbar_c"],
+                cov_adj["gamma"],
+                np.argmax(Psi, axis=1),
+                levels,
+                _deriv_base,
+                np.argmax(Psi_eval, axis=1),
+            )
+            residuals = exact["residuals"]
+            att_d, acrt_d = exact["att_d"], exact["acrt_d"]
+            att_glob, acrt_glob = exact["att_glob"], exact["acrt_glob"]
+            delta_tilde_y = att_glob + exact["att_glob_score"]
+            cov_adj = {
+                **cov_adj,
+                "exact_rows": exact["rows"],
+                "exact_treated_if": exact["treated_if"],
+            }
+            exact_dose_mix = exact["dose_mix"]
 
         # Store bootstrap info for influence function computation
         # bread = (Psi'WPsi / n_treated)^{-1} when survey, (Psi'Psi / n_treated)^{-1} otherwise
@@ -3473,9 +4191,28 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             )
         )
 
+        covariate_unidentified = None
+        moved_units = None
+        if cov_adj is not None and cov_adj["outside_units"].any():
+            covariate_unidentified, moved_units = self._covariate_identification(
+                cov_adj,
+                {
+                    "n_grid": Psi_eval.shape[0],
+                    "beta_hat": beta_hat,
+                    # Discrete path: each treated unit's and evaluation
+                    # point's dose level (one-hot rows), the levels and the
+                    # ACRT baseline.
+                    "levels": levels if self.treatment_type == "discrete" else None,
+                    "deriv_base": _deriv_base if self.treatment_type == "discrete" else None,
+                    "unit_level": np.argmax(Psi, axis=1),
+                    "eval_level": np.argmax(Psi_eval, axis=1),
+                },
+            )
+
         me_units, me_load, me_unidentified = self._missing_error_terms(
             precomp,
             {
+                "moved_units": moved_units,
                 "is_reference_cell": t == base_t,
                 "dose_op": dose_op,
                 "Psi": Psi,
@@ -3496,6 +4233,13 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         )
 
         bootstrap_info = {
+            "covariate_unidentified": covariate_unidentified,
+            # Saturated Note #17 cell: the overall ACRT's dose-mix term from
+            # exact level means (_exact_level_fit); None otherwise.
+            "exact_dose_mix": exact_dose_mix,
+            "covariate_es_unidentified": bool(
+                covariate_unidentified is not None and covariate_unidentified["inf"][0]
+            ),
             "missing_error_units": me_units,
             "missing_error_load": me_load,
             "missing_error_unidentified": me_unidentified,
@@ -3594,6 +4338,16 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             "n_control": n_control,
             "_bootstrap_info": bootstrap_info,
             "_unidentified": unidentified,
+            "_covariate_cell": (
+                None
+                if covariate_unidentified is None or cov_adj is None
+                else {
+                    "est": covariate_unidentified["est"],
+                    "inf": covariate_unidentified["inf"],
+                    "covariates": cov_adj["unid_covariates"],
+                    "whole_cell": cov_adj["whole_cell"],
+                }
+            ),
         }
 
     # _aggregate_event_study moved verbatim to
@@ -3614,7 +4368,9 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         cov_if = info["cov_if"]
         idx, if_att_glob = _att_glob_influence(info)
         n_t, n_c = info["n_treated"], info["n_control"]
-        dose_mix = info["dPsi_treated"] @ info["beta_pred"] - info["acrt_glob"]
+        dose_mix = info.get("exact_dose_mix")
+        if dose_mix is None:
+            dose_mix = info["dPsi_treated"] @ info["beta_pred"] - info["acrt_glob"]
         if "w_treated" in info:
             n_t, n_c = info["w_treated"], info["w_control"]
             dose_mix = info["w_treated_arr"] * dose_mix
@@ -3726,6 +4482,13 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 rows = [row_of[int(u)] for u in me_units]
                 signed[rows] += w * info["missing_error_load"]
                 total[rows] += w * np.abs(info["missing_error_load"])
+            cov_unid = info.get("covariate_unidentified")
+            if cov_unid is not None:
+                inf_mask = cov_unid["inf"]
+                withhold["att"] = withhold["att"] or bool(inf_mask[0])
+                withhold["acrt_glob"] = withhold["acrt_glob"] or bool(inf_mask[1])
+                withhold["att_d"] |= inf_mask[2 : 2 + n_grid]
+                withhold["acrt_d"] |= inf_mask[2 + n_grid :]
             me_unid = info.get("missing_error_unidentified")
             if me_unid is not None and me_unid.any():
                 withhold["att"] = withhold["att"] or bool(me_unid[0])

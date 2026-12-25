@@ -211,6 +211,9 @@ def _event_study_influence(
             or bool(info.get("control_variance_unidentified", False))
             or bool(info.get("treated_variance_unidentified", False))
             or bool(info.get("missing_error_es_unidentified", False))
+            # Note #17: the controls leave the cell's binarized score to the
+            # solver's choice.
+            or bool(info.get("covariate_es_unidentified", False))
         )
         idx, if_cell = _att_glob_influence(info)
         psi[idx] += mass / total * if_cell
@@ -258,7 +261,14 @@ class _ContinuousDiDAggregationMixin:
                 cell_weight = float(np.sum(unit_survey_weights[g_mask]))
             else:
                 cell_weight = float(r["n_treated"])
-            effects_by_e[e].append((r["att_glob"], cell_weight, (g, t)))
+            att_glob = r["att_glob"]
+            if gt_bootstrap_info is not None:
+                # Note #17: a cell ATT the controls do not identify (the kit's
+                # gt_summary already stores it as NaN).
+                cov_unid = (gt_bootstrap_info.get((g, t)) or {}).get("covariate_unidentified")
+                if cov_unid is not None and cov_unid["est"][0]:
+                    att_glob = np.nan
+            effects_by_e[e].append((att_glob, cell_weight, (g, t)))
 
         result = {}
         for e, entries in sorted(effects_by_e.items()):

@@ -18,6 +18,9 @@ This module implements the methodology from Callaway, Goodman-Bacon & Sant'Anna 
    standard errors that are reported (the overall ATT and the event-study bins in particular)
    can be understated; the fit gives no warning specific to this, and leaving the concentrated
    dose level out of the requested grid does not remove the problem.
+5. **Covariate adjustment** (``covariates=``, ``reg`` or ``dr``): targets whose counterfactual
+   the controls do not identify (a covariate collinear among the controls only) are withheld,
+   and under ``dr`` the whole cell.
 
 .. note::
 
