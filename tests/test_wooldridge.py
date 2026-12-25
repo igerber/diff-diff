@@ -6034,8 +6034,30 @@ class TestPoissonUnitsAndZeroCounts:
             [0.5, 0.8] * 10,
         )
         est = WooldridgeDiD(method="poisson", demean_covariates=False)
-        with pytest.raises(ValueError, match="almost no information"):
+        with pytest.raises(ValueError, match="almost no information|did not converge"):
             est.fit(df, xtvar=["x"], **self.KW)
+
+    def test_slope_that_only_zero_counts_determine(self):
+        # Control-post outcomes are 0, 1, 0 at x = -1, 0, 1, so the zeros pin the slope down
+        # from both sides: wl * exp(-s) = wr * exp(s). The other cells are 1e8 times larger.
+        wl, wr = 1e-12, 1e-6
+        rows = []
+        for unit in range(60):
+            treated, x = unit < 30, unit % 3 - 1
+            for t in (1, 2):
+                y, w = 1e8, 1.0
+                if t == 2:
+                    y = 4.0 if treated else float(x == 0)
+                    w = 1.0 if treated else (wl, 1.0, wr)[x + 1]
+                rows.append((unit, t, 2 * treated, float(x), y, w))
+        df = pd.DataFrame(rows, columns=["unit", "period", "first_treat", "x", "y", "w"])
+        res = WooldridgeDiD(method="poisson").fit(
+            df, xtvar=["x"], survey_design=SurveyDesign(weights="w"), **self.KW
+        )
+        slope = 0.5 * np.log(wl / wr)
+        level = 1 / (1 + wl * np.exp(-slope) + wr * np.exp(slope))
+        expected = 4 - level * (np.exp(-slope) + 1 + np.exp(slope)) / 3
+        assert res.att == pytest.approx(expected, rel=1e-6)  # -329.667
 
     def test_many_distinct_covariate_values_among_all_zero_controls(self):
         n = 3000

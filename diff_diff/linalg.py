@@ -5545,8 +5545,8 @@ def solve_poisson(
     max_iter : maximum Newton iterations
     tol : convergence threshold. The fit stops when the squared Newton decrement
         ``score' H^-1 score`` is at most ``tol**2`` times the (weighted) sum of the
-        fitted means, and no row with a positive outcome still moves by more than
-        ``10 * tol`` in the linear predictor.
+        fitted means, and no row still moves by more than ``10 * tol`` in the linear
+        predictor.
     init_beta : optional starting coefficient vector; if None, the fit starts from the
         design's closest approximation to the constant log(mean(y)), which is the
         intercept-only fit when the design spans a constant.
@@ -5570,10 +5570,10 @@ def solve_poisson(
     Notes
     -----
     Rows with a zero outcome can have no finite best linear predictor (for example, all
-    rows of a dummy). The fit can still converge: it stops once their fitted means are
-    small next to the total, which need not be near zero, and the coefficients concerned
-    are arbitrary. Convergence therefore does not show that a finite solution exists. The
-    caller must check that what it reports does not depend on those coefficients.
+    rows of a dummy). Such a fit usually does not converge, but it can stop once their
+    information is lost in rounding, and the coefficients concerned are then arbitrary.
+    Convergence therefore does not show that a finite solution exists. The caller must
+    check that what it reports does not depend on those coefficients.
     """
     n, k_orig = X.shape
 
@@ -5712,12 +5712,9 @@ def solve_poisson(
         d_gamma = step / d
         d_eta = Q @ d_gamma
         # The first condition is on the whole sample; the second keeps a group with large
-        # fitted means from hiding one with small ones. Rows with a zero outcome are left
-        # out of it, because their linear predictor may have no finite limit.
-        if (
-            decrement <= tol**2 * float(np.sum(w_mu))
-            and float(np.max(np.abs(d_eta[positive]))) <= 10 * tol
-        ):
+        # fitted means from hiding one with small ones. Rows with a zero outcome count too:
+        # they can determine a slope.
+        if decrement <= tol**2 * float(np.sum(w_mu)) and float(np.max(np.abs(d_eta))) <= 10 * tol:
             gamma = gamma + d_gamma
             eta = eta + d_eta
             converged = True
