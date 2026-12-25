@@ -570,7 +570,8 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
 
         Requires ``L_max >= 1`` (the path window depends on ``L_max``).
         A path with a period that ``drop_larger_lower`` removes is left
-        out. Compatible with non-binary integer-coded
+        out, and so are groups without an observed comparison group at
+        some horizon of the path, as in R. Compatible with non-binary integer-coded
         treatment (D in Z); path tuples become integer-state tuples
         like ``(0, 2, 2, 2)``. D values must be integer-valued
         (``D == round(D)``); a ``ValueError`` is raised at fit-time on
@@ -623,7 +624,9 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         residualization architecture coincides with R on single-
         baseline panels (every switcher shares the same ``D_{g,1}``)
         and per-path point estimates match exactly on the one-
-        observation-per-``(g, t)`` regime; on multi-observation-per-
+        observation-per-``(g, t)`` regime (except with
+        ``trends_linear``, where R's by_path leaves the first period
+        out of the first stage); on multi-observation-per-
         cell panels the existing DID^X cell-weighting deviation from
         R applies (see the DID^X covariate adjustment Note in
         the Methodology Registry, *ChaisemartinDHaultfoeuille* section; independent of ``by_path``). On multi-baseline switcher panels, point estimates can
@@ -642,8 +645,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         (mirroring the global ``linear_trends_effects`` cumulation;
         inner dict keyed by horizon directly, no ``"horizons"`` wrapper).
         SE on the cumulated layer is the sum of the per-horizon
-        component SEs (NaN-consistent; can be too small when the later
-        horizons cover fewer switchers), matching
+        component SEs (NaN-consistent), matching
         the global ``linear_trends_effects`` SE convention. Path
         enumeration runs on the post-first-differenced ``N_mat_fd``:
         switchers with ``F_g==2`` fail the window-eligibility check
@@ -752,8 +754,9 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
           validated at fit-time).
         - Empty list raises ``ValueError``.
         - Duplicate paths are deduplicated with a ``UserWarning``.
-        - A path with zero observed groups in the panel emits a
-          ``UserWarning`` and is omitted from ``path_effects``.
+        - A path with zero observed groups in the panel that have
+          comparison groups at every horizon emits a ``UserWarning``
+          and is omitted from ``path_effects``.
 
         Compatible with non-binary integer treatment (paths can
         contain integer states like ``(0, 2, 2)``).
@@ -784,9 +787,13 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         ``results.path_cumulated_event_study`` (under
         ``trends_linear``), and the ``level="by_path"`` DataFrame.
     rank_deficient_action : str, default="warn"
-        Action when the TWFE decomposition diagnostic OLS encounters a
-        rank-deficient design matrix: ``"warn"``, ``"error"``, or
-        ``"silent"``. Only used when ``twfe_diagnostic=True``.
+        Action when an auxiliary regression cannot identify a coefficient:
+        ``"warn"``, ``"error"``, or ``"silent"``. Applies to the TWFE
+        decomposition diagnostic (``twfe_diagnostic=True``), the first
+        stage of ``covariates`` (collinear covariates) and a
+        ``heterogeneity`` covariate that does not vary within cohorts.
+        Results left out because of it (a baseline whose effects need the
+        coefficient) are always warned about.
 
     Attributes
     ----------
@@ -1039,11 +1046,20 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             Column names for covariate adjustment via residualization-style
             ``DID^X`` (Web Appendix Section 1.2). Requires ``L_max >= 1``.
             One ``theta_hat`` per baseline treatment value, estimated by
-            OLS on not-yet-treated observations. NOT doubly-robust.
+            OLS on not-yet-treated observations, with the trends that
+            ``trends_linear`` / ``trends_nonparam`` allow for. A baseline
+            whose effects depend on a coefficient that these observations
+            do not identify is excluded with a warning (``ValueError``
+            when none is left). A difference below about 1e-6 of the
+            covariate's variation, or below the rounding error of its
+            stored values, counts as zero in this check, so an effect that
+            rests on one is still reported (see the DID^X Note of the
+            Methodology Registry). NOT doubly-robust.
         trends_linear : bool, optional
             If ``True``, estimate group-specific linear trends via
             ``DID^{fd}`` (Web Appendix Section 1.3, Lemma 6). Requires
-            ``L_max >= 1`` and at least 3 time periods.
+            ``L_max >= 1`` and at least 3 time periods. A value other
+            than a (NumPy) bool or ``None`` raises ``ValueError``.
         trends_nonparam : str, optional
             Column name for state-set membership. Restricts the control
             pool to groups in the same set (Web Appendix Section 1.4).
@@ -1067,7 +1083,16 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             (per-path placebo heterogeneity matches R
             ``did_multiplegt_dyn(by_path, predict_het, placebo)``).
             Joint Wald F-test across rows is NOT computed
-            (per-horizon inference only). Cannot be combined with
+            (per-horizon inference only). Only differences between
+            switchers of the same cohort (first-period treatment, date
+            and direction of the first switch) identify the coefficient;
+            it is NaN, with a warning, where there are none, and its
+            inference is NaN, with a warning, where one switcher alone
+            identifies it (no other group differs from its cohort).
+            Switchers
+            without an observed comparison group at the horizon (for a
+            placebo lag, at the mirrored horizon) are left out, as in R.
+            Cannot be combined with
             ``covariates``, ``trends_linear``, or ``trends_nonparam``.
             Requires ``L_max >= 1``. Under ``by_path`` /
             ``paths_of_interest``, per-path heterogeneity coefficients
@@ -1188,6 +1213,9 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         # ------------------------------------------------------------------
         # Aggregation is a post-fit step (results.aggregate('event_study') /
         # results.aggregate('simple')); fit() takes no aggregation keyword.
+        if trends_linear is not None and not isinstance(trends_linear, (bool, np.bool_)):
+            raise ValueError(f"trends_linear must be True, False or None; got {trends_linear!r}.")
+        _is_trends_linear = bool(trends_linear)
         _check_forward_compat_gates(
             L_max=L_max,
             controls=controls,
@@ -1736,6 +1764,30 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             _obs_survey_info["periods"] = pd.Index(all_periods).to_numpy()
 
         # ------------------------------------------------------------------
+        # Step 7a: Requirements of the trend options, which the covariate
+        # first stage (Step 7b) and the control pools use. trends_nonparam
+        # restricts each switcher's controls to groups in the same state set.
+        # ------------------------------------------------------------------
+        if _is_trends_linear:
+            if L_max is None:
+                raise ValueError(
+                    "Group-specific linear trends (DID^{fd}) requires "
+                    "L_max >= 1. Set L_max to use the per-group "
+                    "DID_{g,l} path with trend adjustment."
+                )
+            if len(all_periods) < 3:
+                raise ValueError(
+                    "Group-specific linear trends (DID^{fd}) requires "
+                    "at least 3 time periods (F_g >= 3 in the paper). "
+                    f"Got {len(all_periods)} period(s)."
+                )
+        set_ids_arr: Optional[np.ndarray] = None
+        if trends_nonparam is not None:
+            set_ids_arr = _state_set_ids(
+                data, group, trends_nonparam, L_max, survey_weights, all_groups
+            )
+
+        # ------------------------------------------------------------------
         # Step 7b: Covariate residualization (DID^X)
         #
         # When controls are specified, residualize Y_mat by partialling
@@ -1776,6 +1828,12 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                     N_mat=N_mat,
                     baselines=baselines,
                     first_switch_idx=first_switch_idx_arr,
+                    switch_direction=switch_direction_arr,
+                    T_g=T_g_arr,
+                    L_max=L_max,
+                    names=controls,
+                    set_ids=set_ids_arr,
+                    trends_linear=_is_trends_linear,
                     rank_deficient_action=self.rank_deficient_action,
                 )
             )
@@ -1791,8 +1849,10 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                         "The covariate first stage cannot be estimated for any "
                         "baseline treatment value (failed: "
                         f"{sorted(_failed_baselines)}): each has too few "
-                        "observations before its groups first switch. Use fewer "
-                        "covariates or add groups."
+                        "observations before its groups first switch, or effects "
+                        "that depend on a covariate coefficient these "
+                        "observations do not identify (the warnings say which). "
+                        "Use fewer covariates or add groups."
                     )
                 all_groups = [g for g, keep in zip(all_groups, keep_g) if keep]
                 keep_t = (N_mat[keep_g] > 0).any(axis=0)
@@ -1810,6 +1870,8 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 first_switch_idx_arr = first_switch_idx_arr[keep_g]
                 switch_direction_arr = switch_direction_arr[keep_g]
                 T_g_arr = T_g_arr[keep_g]
+                if set_ids_arr is not None:
+                    set_ids_arr = set_ids_arr[keep_g]
                 if _obs_survey_info is not None:
                     _obs_survey_info["periods"] = pd.Index(all_periods).to_numpy()
 
@@ -1884,19 +1946,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 "their estimation uncertainty, so the covariate-adjusted "
                 "confidence intervals can be too narrow (95% intervals covered "
                 "0.68-0.71 in a simulation with covariates that shift after "
-                "adoption). The effects themselves can be wrong, even in sign, "
-                "when a covariate changes alike for all groups that have not "
-                "switched yet and differently for switchers afterwards: its "
-                "coefficient is then not identified, and the fit does not "
-                "check this."
-                + (
-                    " The coefficients also ignore the requested trends "
-                    "(trends_linear or trends_nonparam), so the effects can be "
-                    "wrong when covariate changes are related to those trends."
-                    if trends_linear or trends_nonparam is not None
-                    else ""
-                )
-                + " See the Methodology Registry, "
+                "adoption). See the Methodology Registry, "
                 "ChaisemartinDHaultfoeuille section, DID^X Note.",
                 UserWarning,
                 stacklevel=2,
@@ -2000,15 +2050,6 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         # IMPORTANT: _compute_group_switch_metadata uses the ORIGINAL
         # N_mat (treatment path metadata), not N_mat_fd.
         # ------------------------------------------------------------------
-        _is_trends_linear = trends_linear is True
-        if trends_linear is not None and not isinstance(trends_linear, bool):
-            warnings.warn(
-                f"trends_linear={trends_linear!r} is ignored: only the Python "
-                f"value True turns group-specific linear trends on. This fit has "
-                f"no linear trends.",
-                UserWarning,
-                stacklevel=2,
-            )
         linear_trends_effects: Optional[Dict[int, Dict[str, Any]]] = None
         # N_mat_orig preserves observation counts for switch-metadata and
         # cohort-identification code that must NOT see the first-differenced
@@ -2016,18 +2057,6 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         N_mat_orig = N_mat
 
         if _is_trends_linear:
-            if L_max is None:
-                raise ValueError(
-                    "Group-specific linear trends (DID^{fd}) requires "
-                    "L_max >= 1. Set L_max to use the per-group "
-                    "DID_{g,l} path with trend adjustment."
-                )
-            if len(all_periods) < 3:
-                raise ValueError(
-                    "Group-specific linear trends (DID^{fd}) requires "
-                    "at least 3 time periods (F_g >= 3 in the paper). "
-                    f"Got {len(all_periods)} period(s)."
-                )
             # Compute switch metadata on original N_mat if not done yet
             if not _switch_metadata_computed:
                 baselines, first_switch_idx_arr, switch_direction_arr, T_g_arr = (
@@ -2121,71 +2150,6 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                     )
             N_mat_orig = N_mat.copy()
             Y_mat, N_mat = _compute_first_differenced_matrix(Y_mat, N_mat)
-
-        # ------------------------------------------------------------------
-        # Step 7d: State-set trends validation (trends_nonparam)
-        #
-        # When trends_nonparam is set (a column name), restrict the
-        # control pool for each switcher to groups in the same set.
-        # ------------------------------------------------------------------
-        set_ids_arr: Optional[np.ndarray] = None
-
-        if trends_nonparam is not None:
-            if L_max is None:
-                raise ValueError(
-                    "State-set-specific trends (trends_nonparam) requires "
-                    "L_max >= 1. Set L_max to use the per-group "
-                    "DID_{g,l} path with state-set trends."
-                )
-            set_col = str(trends_nonparam)
-            if set_col not in data.columns:
-                raise ValueError(
-                    f"trends_nonparam column {set_col!r} not found in "
-                    f"data. Available columns: {list(data.columns)}"
-                )
-            # SurveyDesign.subpopulation() contract: scope NaN and
-            # time-invariance validation to positive-weight rows so
-            # excluded obs with missing set IDs do not abort the fit.
-            if survey_weights is not None:
-                pos_mask_tnp = np.asarray(survey_weights) > 0
-                data_tnp = data.loc[pos_mask_tnp]
-            else:
-                data_tnp = data
-            # Reject NaN/missing set assignments (effective sample only)
-            n_na_set = int(data_tnp[set_col].isna().sum())
-            if n_na_set > 0:
-                raise ValueError(
-                    f"trends_nonparam column {set_col!r} contains "
-                    f"{n_na_set} NaN/missing value(s). All groups must "
-                    f"have a valid set assignment."
-                )
-            # Aggregate set membership per group (must be time-invariant)
-            set_per_group = data_tnp.groupby(group)[set_col].nunique()
-            time_varying = set_per_group[set_per_group > 1]
-            if len(time_varying) > 0:
-                raise ValueError(
-                    f"trends_nonparam column {set_col!r} must be "
-                    f"time-invariant within each group. "
-                    f"{len(time_varying)} group(s) have varying values. "
-                    f"Examples: {time_varying.index.tolist()[:5]}"
-                )
-            # Set partition must be coarser than group (multiple groups
-            # per set). A group-level partition creates singleton sets
-            # with no within-set controls available.
-            set_map_check = data_tnp.groupby(group)[set_col].first()
-            n_sets = set_map_check.nunique()
-            n_groups_total = len(set_map_check)
-            if n_sets >= n_groups_total:
-                raise ValueError(
-                    f"trends_nonparam column {set_col!r} defines "
-                    f"{n_sets} distinct sets for {n_groups_total} "
-                    f"groups. The set partition must be coarser than "
-                    f"group (multiple groups per set) to provide "
-                    f"within-set controls."
-                )
-            # Extract set membership per group aligned with all_groups
-            set_map = data_tnp.groupby(group)[set_col].first()
-            set_ids_arr = np.array([set_map.loc[g] for g in all_groups], dtype=object)
 
         # ------------------------------------------------------------------
         # Step 8-9: Switching-cell counts and per-period DIDs (Theorem 3)
@@ -3818,6 +3782,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             path_cumulated_event_study = _compute_path_cumulated_event_study(
                 D_mat=D_mat,
                 N_mat=N_mat,
+                baselines=baselines,
                 first_switch_idx=first_switch_idx_arr,
                 switch_direction=switch_direction_arr,
                 L_max=L_max,
@@ -3827,6 +3792,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 path_effects=path_effects,
                 alpha=self.alpha,
                 df_inference=_inference_df(_df_s_bp_cum, resolved_survey),
+                set_ids=set_ids_arr,
             )
 
         # Phase 3: propagate bootstrap results to per-path placebos
@@ -4214,7 +4180,8 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         # Heterogeneity testing (Web Appendix Section 1.5, Lemma 7)
         # ------------------------------------------------------------------
         heterogeneity_effects: Optional[Dict[int, Dict[str, Any]]] = None
-        _het_limits: Dict[str, List[str]] = {"alias": [], "no_control": []}
+        _het_unidentified: List[str] = []
+        _het_saturated: List[str] = []
         if heterogeneity is not None:
             if L_max is None:
                 raise ValueError(
@@ -4299,7 +4266,6 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 baselines=baselines,
                 first_switch_idx=first_switch_idx_arr,
                 switch_direction=switch_direction_arr,
-                T_g=T_g_arr,
                 X_het=X_het,
                 L_max=L_max,
                 placebo=_het_placebo,
@@ -4308,7 +4274,8 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 group_ids_order=pd.Index(all_groups).to_numpy(),
                 obs_survey_info=_obs_survey_info,
                 replicate_n_valid_list=_replicate_n_valid_list,
-                limits=_het_limits,
+                unidentified=_het_unidentified,
+                saturated=_het_saturated,
             )
 
         # Per-path heterogeneity (mirrors R `did_multiplegt_dyn(...,
@@ -4339,7 +4306,6 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 baselines=baselines,
                 first_switch_idx=first_switch_idx_arr,
                 switch_direction=switch_direction_arr,
-                T_g=T_g_arr,
                 X_het=X_het,
                 L_max=L_max,
                 by_path=self.by_path,
@@ -4351,7 +4317,8 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 group_ids_order=pd.Index(all_groups).to_numpy(),
                 obs_survey_info=_obs_survey_info,
                 replicate_n_valid_list=_replicate_n_valid_list,
-                limits=_het_limits,
+                unidentified=_het_unidentified,
+                saturated=_het_saturated,
             )
 
         twfe_weights_df = None
@@ -4748,39 +4715,24 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                     UserWarning,
                     stacklevel=2,
                 )
-        _uneven_paths = [
-            path
-            for path, entry in (path_effects or {}).items()
-            if any(h["n_obs"] < entry["n_groups"] for h in entry["horizons"].values())
-        ]
-        if _uneven_paths:
-            warnings.warn(
-                f"Path(s) {_uneven_paths[:5]} include groups without controls at "
-                f"some horizon. Those effects are NaN or cover only part of the "
-                f"path's groups, so horizons are not comparable. by_path also "
-                f"counts these groups when it ranks paths; R does not.",
-                UserWarning,
-                stacklevel=2,
+        if _het_unidentified and self.rank_deficient_action != "silent":
+            _het_message = (
+                f"heterogeneity: the covariate does not vary within switching "
+                f"cohorts (same first-period treatment, date and direction of "
+                f"the first switch) for {_het_unidentified[:5]}, so its "
+                f"coefficient is not identified"
             )
-        if _het_limits["alias"]:
+            if self.rank_deficient_action == "error":
+                raise ValueError(f"{_het_message}.")
+            warnings.warn(f"{_het_message} and is NaN.", UserWarning, stacklevel=2)
+        if _het_saturated:
             warnings.warn(
-                f"heterogeneity: the covariate hardly varies within switching "
-                f"cohorts compared with its size, for {_het_limits['alias'][:5]}. "
-                f"The coefficient can then reflect differences between cohorts "
-                f"rather than heterogeneous effects. If the covariate does vary "
-                f"within cohorts, subtract a constant from it.",
-                UserWarning,
-                stacklevel=2,
-            )
-        if _het_limits["no_control"]:
-            warnings.warn(
-                f"heterogeneity: the regressions for "
-                f"{_het_limits['no_control'][:5]} include switchers without an "
-                f"observed comparison group at that horizon. R leaves these "
-                f"switchers out. No comparison group then shows how their "
-                f"outcomes would have changed, so the coefficients rest only "
-                f"on the assumption that, within a switching cohort, this "
-                f"change does not depend on the covariate.",
+                f"heterogeneity: no standard error for {_het_saturated[:5]}. "
+                f"The covariate varies within one switching cohort only, and "
+                f"only one of its groups differs from the others, so the "
+                f"regression fits that group exactly and says nothing about "
+                f"its variance. The coefficient is reported; its standard "
+                f"error and inference are NaN.",
                 UserWarning,
                 stacklevel=2,
             )
@@ -4951,6 +4903,72 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
 # =============================================================================
 # Module-level helpers
 # =============================================================================
+
+
+def _state_set_ids(
+    data: pd.DataFrame,
+    group: str,
+    trends_nonparam: Any,
+    L_max: Optional[int],
+    survey_weights: Optional[np.ndarray],
+    all_groups: List[Any],
+) -> np.ndarray:
+    """Validate the ``trends_nonparam`` column and return each group's state set."""
+    if L_max is None:
+        raise ValueError(
+            "State-set-specific trends (trends_nonparam) requires "
+            "L_max >= 1. Set L_max to use the per-group "
+            "DID_{g,l} path with state-set trends."
+        )
+    set_col = str(trends_nonparam)
+    if set_col not in data.columns:
+        raise ValueError(
+            f"trends_nonparam column {set_col!r} not found in "
+            f"data. Available columns: {list(data.columns)}"
+        )
+    # SurveyDesign.subpopulation() contract: scope NaN and
+    # time-invariance validation to positive-weight rows so
+    # excluded obs with missing set IDs do not abort the fit.
+    if survey_weights is not None:
+        pos_mask_tnp = np.asarray(survey_weights) > 0
+        data_tnp = data.loc[pos_mask_tnp]
+    else:
+        data_tnp = data
+    # Reject NaN/missing set assignments (effective sample only)
+    n_na_set = int(data_tnp[set_col].isna().sum())
+    if n_na_set > 0:
+        raise ValueError(
+            f"trends_nonparam column {set_col!r} contains "
+            f"{n_na_set} NaN/missing value(s). All groups must "
+            f"have a valid set assignment."
+        )
+    # Aggregate set membership per group (must be time-invariant)
+    set_per_group = data_tnp.groupby(group)[set_col].nunique()
+    time_varying = set_per_group[set_per_group > 1]
+    if len(time_varying) > 0:
+        raise ValueError(
+            f"trends_nonparam column {set_col!r} must be "
+            f"time-invariant within each group. "
+            f"{len(time_varying)} group(s) have varying values. "
+            f"Examples: {time_varying.index.tolist()[:5]}"
+        )
+    # Set partition must be coarser than group (multiple groups
+    # per set). A group-level partition creates singleton sets
+    # with no within-set controls available.
+    set_map_check = data_tnp.groupby(group)[set_col].first()
+    n_sets = set_map_check.nunique()
+    n_groups_total = len(set_map_check)
+    if n_sets >= n_groups_total:
+        raise ValueError(
+            f"trends_nonparam column {set_col!r} defines "
+            f"{n_sets} distinct sets for {n_groups_total} "
+            f"groups. The set partition must be coarser than "
+            f"group (multiple groups per set) to provide "
+            f"within-set controls."
+        )
+    # Extract set membership per group aligned with all_groups
+    set_map = data_tnp.groupby(group)[set_col].first()
+    return np.array([set_map.loc[g] for g in all_groups], dtype=object)
 
 
 def _check_forward_compat_gates(
@@ -5337,6 +5355,12 @@ def _compute_covariate_residualization(
     N_mat: np.ndarray,
     baselines: np.ndarray,
     first_switch_idx: np.ndarray,
+    switch_direction: np.ndarray,
+    T_g: np.ndarray,
+    L_max: int,
+    names: List[str],
+    set_ids: Optional[np.ndarray] = None,
+    trends_linear: bool = False,
     rank_deficient_action: str = "warn",
 ) -> Tuple[np.ndarray, Dict[str, Any], set]:
     """Residualize outcomes by partialling out covariates per baseline treatment.
@@ -5345,12 +5369,19 @@ def _compute_covariate_residualization(
     D'Haultfoeuille (2024). For each baseline treatment value *d*, estimates
     ``theta_hat_d`` via OLS of first-differenced outcomes on first-differenced
     covariates with time FEs, restricted to not-yet-treated observations.
-    Then residualizes at levels: ``Y_tilde[g,t] = Y[g,t] - X[g,t] @ theta_hat_d``.
+    Then residualizes at levels: ``Y_tilde[g,t] = Y[g,t] - X[g,t] @ theta_hat_d``,
+    so all downstream DID computations (which use ``Y[g, out] - Y[g, ref]``)
+    produce the covariate-adjusted estimates.
 
-    The level-residualization is equivalent to difference-residualization by
-    the Frisch-Waugh-Lovell theorem, so all downstream DID computations
-    (which use ``Y[g, out] - Y[g, ref]``) automatically produce the correct
-    covariate-adjusted estimates.
+    The first stage carries the trends the effects allow for, as in R: with
+    ``set_ids`` the time FEs are set-by-period FEs, and with ``trends_linear``
+    outcome and covariates are differenced once more, which removes the
+    group-specific trends.
+
+    A coefficient that the not-yet-treated observations do not identify is
+    harmless when no effect depends on it (a constant covariate, or one of two
+    proportional covariates). Otherwise ``theta_hat_d`` "cannot be computed"
+    in the paper's terms, and the baseline fails.
 
     Parameters
     ----------
@@ -5360,10 +5391,16 @@ def _compute_covariate_residualization(
         Cell-level covariate means.
     N_mat : np.ndarray, shape (n_groups, n_periods)
         Observation counts per cell (>0 if observed).
-    baselines : np.ndarray, shape (n_groups,)
-        ``D_{g,1}`` baseline treatment values (float).
-    first_switch_idx : np.ndarray, shape (n_groups,)
-        Column index of first treatment change (-1 if never-switching).
+    baselines, first_switch_idx, switch_direction, T_g : np.ndarray
+        From ``_compute_group_switch_metadata()``.
+    L_max : int
+        Largest horizon whose effects are estimated.
+    names : list of str
+        Covariate names, for messages.
+    set_ids : np.ndarray, optional
+        State set per group under ``trends_nonparam``.
+    trends_linear : bool
+        Whether the effects allow for group-specific linear trends.
 
     Returns
     -------
@@ -5373,168 +5410,209 @@ def _compute_covariate_residualization(
         Keyed by baseline value (float). Each entry has ``theta_hat``
         (covariate coefficients), ``n_obs`` (OLS sample size), and
         ``r_squared`` (first-stage R-squared).
+    failed_baselines : set
+        Baseline values without an adjustment; their rows are NaN.
     """
-    from diff_diff.linalg import solve_ols
-
-    n_groups, n_periods = Y_mat.shape
-    n_covariates = X_cell.shape[2]
+    n_groups, n_periods, n_covariates = X_cell.shape
     Y_resid = Y_mat.copy()
     diagnostics: Dict[float, Dict[str, Any]] = {}
     failed_baselines: set = set()
 
-    # Pre-compute observation validity masks for first-differencing.
-    # both_observed[g, t] = True iff N_mat[g, t] > 0 AND N_mat[g, t-1] > 0
-    both_observed = np.zeros((n_groups, n_periods), dtype=bool)
-    both_observed[:, 1:] = (N_mat[:, 1:] > 0) & (N_mat[:, :-1] > 0)
+    # Only differences of a covariate matter: take out its median, so that the
+    # checks below do not depend on its level.
+    observed = N_mat > 0
+    X_raw = X_cell
+    X_cell = X_cell - np.array([np.nanmedian(X_cell[observed, k]) for k in range(n_covariates)])
 
-    # not_yet_switched[g, t] = True iff group g has not switched by period t
-    # (first_switch_idx[g] == -1 means never-switcher -> always True)
-    t_indices = np.arange(n_periods)[np.newaxis, :]  # (1, n_periods)
-    f_g_col = first_switch_idx[:, np.newaxis]  # (n_groups, 1)
-    not_yet_switched = (f_g_col == -1) | (f_g_col > t_indices)
+    Y_fs, X_fs, N_fs = Y_mat, X_cell, N_mat
+    if trends_linear:
+        Y_fs, N_fs = _compute_first_differenced_matrix(Y_mat, N_mat)
+        X_fs = np.full(X_cell.shape, np.nan)
+        X_fs[:, 1:] = np.diff(X_cell, axis=1)
+
+    # First differences, and the cells the first stage uses: both periods
+    # observed and the group not switched yet (-1 means never-switcher).
+    dY = np.full((n_groups, n_periods), np.nan)
+    dY[:, 1:] = np.diff(Y_fs, axis=1)
+    dX = np.full(X_cell.shape, np.nan)
+    dX[:, 1:] = np.diff(X_fs, axis=1)
+    both_observed = np.zeros((n_groups, n_periods), dtype=bool)
+    both_observed[:, 1:] = (N_fs[:, 1:] > 0) & (N_fs[:, :-1] > 0)
+    f_g_col = first_switch_idx[:, np.newaxis]
+    not_yet_switched = (f_g_col == -1) | (f_g_col > np.arange(n_periods))
+    in_sample = both_observed & not_yet_switched
+    in_sample &= np.isfinite(dY) & np.isfinite(dX).all(axis=2)
+
+    set_codes = np.zeros(n_groups, dtype=int) if set_ids is None else pd.factorize(set_ids)[0]
 
     for d_val in np.unique(baselines):
-        d_mask = baselines == d_val  # (n_groups,)
+        members = np.flatnonzero(baselines == d_val)
+        in_baseline = np.zeros(n_groups, dtype=bool)
+        in_baseline[members] = True
+        obs_g, obs_t = np.nonzero(in_sample & in_baseline[:, np.newaxis])
+        n_obs = len(obs_g)
 
-        # Valid OLS observations: baseline matches, not-yet-treated, both
-        # periods observed, t >= 1 (first-differencing needs t and t-1).
-        valid = d_mask[:, np.newaxis] & not_yet_switched & both_observed
-        valid_g, valid_t = np.where(valid)
+        # One fixed effect per period, or per state set and period.
+        fe_codes, fe_levels = pd.factorize(set_codes[obs_g] * n_periods + obs_t)
+        n_params = len(fe_levels) + n_covariates
 
-        n_obs = len(valid_g)
-        if n_obs == 0:
-            diagnostics[float(d_val)] = {
-                "theta_hat": np.full(n_covariates, np.nan),
-                "n_obs": 0,
-                "r_squared": np.nan,
-            }
-            # NaN out outcomes for failed strata so they're excluded
-            # from downstream DID computation (don't mix raw + adjusted).
-            group_indices = np.where(d_mask)[0]
-            Y_resid[group_indices, :] = np.nan
-            failed_baselines.add(float(d_val))
-            warnings.warn(
-                f"No not-yet-treated observations for baseline treatment "
-                f"d={d_val}. Cannot estimate covariate slope theta_hat. "
-                f"Groups with this baseline are excluded from the "
-                f"covariate-adjusted estimation.",
-                UserWarning,
-                stacklevel=3,
-            )
-            continue
-
-        # First-differenced outcomes and covariates
-        dY = Y_mat[valid_g, valid_t] - Y_mat[valid_g, valid_t - 1]  # (n_obs,)
-        dX = X_cell[valid_g, valid_t] - X_cell[valid_g, valid_t - 1]  # (n_obs, K)
-
-        # Check for non-finite values (NaN from missing covariates/outcomes)
-        finite_mask = np.isfinite(dY) & np.all(np.isfinite(dX), axis=1)
-        if not finite_mask.all():
-            dY = dY[finite_mask]
-            dX = dX[finite_mask]
-            n_obs = len(dY)
-            if n_obs == 0:
-                diagnostics[float(d_val)] = {
-                    "theta_hat": np.full(n_covariates, np.nan),
-                    "n_obs": 0,
-                    "r_squared": np.nan,
-                }
-                continue
-            valid_t_finite = valid_t[finite_mask]
-        else:
-            valid_t_finite = valid_t
-
-        # Build design: [intercept, dX, time_dummies (reference dropped)]
-        # The intercept is required when dropping one time dummy as
-        # reference category; without it the omitted period's FE is
-        # forced to zero, biasing theta_hat.
-        intercept = np.ones((n_obs, 1))
-        unique_t = np.unique(valid_t_finite)
-        n_time_fe = len(unique_t) - 1
-        if n_time_fe > 0:
-            time_dummies = np.zeros((n_obs, n_time_fe))
-            for i, t_val in enumerate(unique_t[1:]):
-                time_dummies[:, i] = (valid_t_finite == t_val).astype(float)
-            design = np.hstack([intercept, dX, time_dummies])
-        else:
-            design = np.hstack([intercept, dX])
-
-        # Small-sample guard: skip if fewer obs than parameters
-        n_params = design.shape[1]
+        # n_obs = 0, or fewer observations than parameters: no first stage.
+        # Failed strata are excluded from the DID computation (raw and
+        # adjusted outcomes must not mix).
         if n_obs < n_params:
             diagnostics[float(d_val)] = {
                 "theta_hat": np.full(n_covariates, np.nan),
                 "n_obs": n_obs,
                 "r_squared": np.nan,
             }
-            # NaN out outcomes for failed strata (don't mix raw + adjusted)
-            group_indices_fail = np.where(d_mask)[0]
-            Y_resid[group_indices_fail, :] = np.nan
+            Y_resid[members] = np.nan
             failed_baselines.add(float(d_val))
-            warnings.warn(
-                f"DID^X: baseline d={d_val} has {n_obs} not-yet-treated "
-                f"observations but {n_params} regressors. Groups with "
-                f"this baseline are excluded from covariate-adjusted "
-                f"estimation.",
-                UserWarning,
-                stacklevel=3,
-            )
+            if n_obs == 0:
+                message = (
+                    f"No not-yet-treated observations for baseline treatment "
+                    f"d={d_val}. Cannot estimate covariate slope theta_hat. "
+                    f"Groups with this baseline are excluded from the "
+                    f"covariate-adjusted estimation."
+                )
+            else:
+                message = (
+                    f"DID^X: baseline d={d_val} has {n_obs} not-yet-treated "
+                    f"observations but {n_params} regressors. Groups with "
+                    f"this baseline are excluded from covariate-adjusted "
+                    f"estimation."
+                )
+            warnings.warn(message, UserWarning, stacklevel=3)
             continue
 
-        # OLS: dY = [dX, time_FE] @ beta + epsilon
-        coefs, residuals, _vcov = solve_ols(
-            design,
-            dY,
-            return_vcov=True,
+        # Regress net of the fixed effects. A design that contains them lets
+        # the rank check drop a period in place of a covariate that moves
+        # alike for all groups, which would leave that covariate with an
+        # arbitrary coefficient.
+        dY_obs = dY[obs_g, obs_t]
+        dY_net = _net_of_cell_means(dY_obs, fe_codes)
+        cells = in_baseline[:, np.newaxis] & observed
+        rounding = np.array(
+            [_rounding_cutoff(X_raw[cells, k], X_cell[cells, k]) for k in range(n_covariates)]
+        )
+        dX_net = np.column_stack(
+            [_net_of_cell_means(dX[obs_g, obs_t, k], fe_codes) for k in range(n_covariates)]
+        )
+        dX_net[:, np.abs(dX_net).max(axis=0) <= rounding] = 0.0
+        theta_hat, residuals, _ = solve_ols(
+            dX_net,
+            dY_net,
+            return_vcov=False,
             rank_deficient_action=rank_deficient_action,
         )
 
-        # Extract covariate coefficients (indices 1..n_covariates;
-        # index 0 is the intercept)
-        theta_hat = coefs[1 : 1 + n_covariates]
-
-        # R-squared of first-stage regression
         ss_res = float(np.sum(residuals**2))
-        ss_tot = float(np.sum((dY - dY.mean()) ** 2))
-        r_squared = 1.0 - ss_res / ss_tot if ss_tot > 0 else np.nan
-
+        ss_tot = float(np.sum((dY_obs - dY_obs.mean()) ** 2))
         diagnostics[float(d_val)] = {
             "theta_hat": theta_hat.copy(),
             "n_obs": n_obs,
-            "r_squared": r_squared,
+            "r_squared": 1.0 - ss_res / ss_tot if ss_tot > 0 else np.nan,
         }
 
-        # Guard: if some control coefficients are NaN (rank-deficient
-        # OLS dropped collinear controls), residualize with only the
-        # finite subset. Replace NaN coefficients with 0 so einsum
-        # only uses the identified controls.
-        nan_mask = ~np.isfinite(theta_hat)
-        if nan_mask.any():
-            n_dropped = int(nan_mask.sum())
-            warnings.warn(
-                f"DID^X: rank-deficient first-stage OLS for baseline "
-                f"d={d_val} dropped {n_dropped} collinear control(s). "
-                f"Residualization uses the {n_covariates - n_dropped} "
-                f"identified control(s).",
-                UserWarning,
-                stacklevel=3,
-            )
+        dropped = np.flatnonzero(~np.isfinite(theta_hat))
+        if len(dropped):
+            # A dropped covariate is a combination of the kept ones in the
+            # first-stage sample. The effects do not depend on its coefficient
+            # when that also holds for their covariate contrasts, which are
+            # the effects computed with the difference as the outcome.
+            kept = np.flatnonzero(np.isfinite(theta_hat))
+            needed = []
+            for k in dropped:
+                gap = X_cell[members, :, k]
+                if len(kept):
+                    scale = np.abs(dX_net[:, kept]).max(axis=0)
+                    combination = (
+                        np.linalg.lstsq(dX_net[:, kept] / scale, dX_net[:, k], rcond=None)[0]
+                        / scale
+                    )
+                    gap = gap - X_cell[members][:, :, kept] @ combination
+                N_gap = N_mat[members]
+                if trends_linear:
+                    gap, N_gap = _compute_first_differenced_matrix(gap, N_gap)
+                contrasts = _compute_multi_horizon_dids(
+                    D_mat=gap,
+                    Y_mat=gap,
+                    N_mat=N_gap,
+                    baselines=baselines[members],
+                    first_switch_idx=first_switch_idx[members],
+                    switch_direction=switch_direction[members],
+                    T_g=T_g[members],
+                    L_max=L_max,
+                    set_ids=None if set_ids is None else set_ids[members],
+                )
+                largest = max(
+                    np.nan_to_num(np.abs(contrasts[h]["did_g_l"])).max()
+                    for h in range(1, L_max + 1)
+                )
+                if largest > max(_CONTRAST_TOL * np.abs(dX_net[:, k]).max(), rounding[k]):
+                    needed.append(names[k])
+            if needed:
+                Y_resid[members] = np.nan
+                failed_baselines.add(float(d_val))
+                warnings.warn(
+                    f"DID^X: for baseline treatment d={d_val} the effects depend "
+                    f"on the coefficient of {needed}, which the groups that have "
+                    f"not switched yet do not identify: there it changes alike "
+                    f"for all groups (or in proportion to other covariates), but "
+                    f"differently for switchers after the switch. Groups with "
+                    f"this baseline are excluded from the covariate-adjusted "
+                    f"estimation. Remove the covariate, or use a smaller L_max "
+                    f"if only later horizons are concerned.",
+                    UserWarning,
+                    stacklevel=3,
+                )
+                continue
+            if rank_deficient_action == "warn":
+                warnings.warn(
+                    f"DID^X: rank-deficient first-stage OLS for baseline "
+                    f"d={d_val} dropped {len(dropped)} collinear control(s). "
+                    f"Residualization uses the {len(kept)} "
+                    f"identified control(s).",
+                    UserWarning,
+                    stacklevel=3,
+                )
             theta_hat = np.where(np.isfinite(theta_hat), theta_hat, 0.0)
 
-        # Residualize Y at levels for all groups with this baseline.
-        # Vectorized level residualization: Y_tilde[g, t] = Y[g, t] - X[g, t] @ theta_hat
-        group_indices = np.where(d_mask)[0]
-        if len(group_indices) > 0:
-            # X_sub: (n_d_groups, n_periods, n_covariates), theta: (n_covariates,)
-            X_sub = X_cell[group_indices]  # (n_d, T, K)
-            adjustment = np.einsum("gtk,k->gt", X_sub, theta_hat)  # (n_d, T)
-            # Mask: only adjust cells that are observed and have finite covariates
-            valid = (N_mat[group_indices] > 0) & np.all(np.isfinite(X_sub), axis=2)
-            Y_resid[group_indices] = np.where(
-                valid, Y_mat[group_indices] - adjustment, Y_mat[group_indices]
-            )
+        # Residualize Y at levels for all groups with this baseline, on cells
+        # that are observed and have finite covariates.
+        adjustment = X_cell[members] @ theta_hat
+        adjustable = (N_mat[members] > 0) & np.isfinite(X_cell[members]).all(axis=2)
+        Y_resid[members] = np.where(adjustable, Y_mat[members] - adjustment, Y_mat[members])
 
     return Y_resid, diagnostics, failed_baselines
+
+
+# An effect depends on a covariate without an identified coefficient when its
+# contrast in that covariate exceeds this share of the covariate's largest
+# first-stage value: an observed change net of the fixed effects, so neither
+# the covariate's level nor a trend common to the groups enters.
+_CONTRAST_TOL = 1e-6
+
+
+def _rounding_cutoff(raw: np.ndarray, centered: np.ndarray) -> float:
+    """Differences of a covariate up to this size count as rounding error.
+
+    ``raw`` are its values as stored, ``centered`` the same net of a constant.
+    """
+    # A stored value is off by up to eps / 2 of its size. The longest chain,
+    # under linear trends, takes a difference of differences (four values: 2
+    # eps) and subtracts a mean of such terms (another 2 eps); a horizon's
+    # contrast is the same chain. Doubled for averaging rows into cells.
+    stored = 8 * np.finfo(float).eps * np.abs(raw).max()
+    return float(max(stored, 1e-10 * np.abs(centered).max()))
+
+
+def _net_of_cell_means(values: np.ndarray, codes: np.ndarray) -> np.ndarray:
+    """``values`` minus the mean of their cell. The second pass removes the
+    rounding error of the first."""
+    counts = np.bincount(codes)
+    for _ in range(2):
+        values = values - (np.bincount(codes, values) / counts)[codes]
+    return values
 
 
 def _compute_first_differenced_matrix(
@@ -5587,7 +5665,6 @@ def _compute_heterogeneity_test(
     baselines: np.ndarray,
     first_switch_idx: np.ndarray,
     switch_direction: np.ndarray,
-    T_g: np.ndarray,
     X_het: np.ndarray,
     L_max: int,
     placebo: int = 0,
@@ -5597,8 +5674,9 @@ def _compute_heterogeneity_test(
     obs_survey_info: Optional[Dict[str, Any]] = None,
     replicate_n_valid_list: Optional[List[int]] = None,
     path_groups: Optional[Set[int]] = None,
-    limits: Optional[Dict[str, List[str]]] = None,
-    limits_label: str = "",
+    unidentified: Optional[List[str]] = None,
+    saturated: Optional[List[str]] = None,
+    label: str = "",
 ) -> Dict[int, Dict[str, Any]]:
     """Test for heterogeneous treatment effects (Web Appendix Section 1.5).
 
@@ -5607,6 +5685,12 @@ def _compute_heterogeneity_test(
     (Lemma 7), the coefficient on ``X_g`` is an unbiased estimator of the
     variance-weighted average of effect differences. Standard OLS inference
     is valid - no need to account for DID estimation error.
+
+    The sample at ``l`` holds the switchers with an observed comparison group
+    (same first-period treatment, not switched yet) at ``F_g - 1 + |l|``, the
+    paper's ``F_g - 1 + l <= T_g``; R applies it to placebo lags in the same
+    mirrored way (the switcher itself need not be observed there). The coefficient is identified by differences in ``X_g``
+    within cohorts only, and is NaN when there are none.
 
     Forward horizons ``l in 1..L_max`` use ``out_idx = F_g - 1 + l`` (post-
     period). Backward placebo horizons ``l in -1..-placebo`` use the same
@@ -5621,7 +5705,7 @@ def _compute_heterogeneity_test(
     ----------
     Y_mat : np.ndarray, shape (n_groups, n_periods)
     N_mat : np.ndarray, shape (n_groups, n_periods)
-    baselines, first_switch_idx, switch_direction, T_g : np.ndarray
+    baselines, first_switch_idx, switch_direction : np.ndarray
     X_het : np.ndarray, shape (n_groups,)
         Time-invariant covariate to test for heterogeneity.
     L_max : int
@@ -5678,6 +5762,14 @@ def _compute_heterogeneity_test(
         local effective df — so both the local inference fields and the
         final ``survey_metadata.df_survey`` (set by ``fit()``) reflect
         this site's contribution.
+    unidentified : list[str], optional
+        Receives a label for each horizon at which ``X_g`` does not vary
+        within cohorts.
+    saturated : list[str], optional
+        Receives a label for each horizon at which one switcher alone
+        identifies the coefficient and is fitted exactly.
+    label : str
+        Prefix of these labels.
 
     Returns
     -------
@@ -5783,7 +5875,8 @@ def _compute_heterogeneity_test(
                 continue  # never-switcher
             ref_idx = f_g - 1
             out_idx = f_g - 1 + l_h
-            if out_idx >= n_periods:
+            control_idx = f_g - 1 + abs(l_h)
+            if control_idx >= n_periods or not has_control[g, control_idx]:
                 continue
             if ref_idx < 0:
                 continue
@@ -5797,8 +5890,6 @@ def _compute_heterogeneity_test(
                 continue
             if N_mat[g, ref_idx] <= 0 or N_mat[g, out_idx] <= 0:
                 continue
-            if T_g[g] < out_idx:
-                continue
             S_g = float(switch_direction[g])
             y_diff = Y_mat[g, out_idx] - Y_mat[g, ref_idx]
             eligible.append(g)
@@ -5807,7 +5898,7 @@ def _compute_heterogeneity_test(
             cohort_keys.append((float(baselines[g]), int(f_g), int(switch_direction[g])))
 
         n_obs = len(eligible)
-        if n_obs < 3:
+        if n_obs == 0:
             results[l_h] = {
                 "beta": float("nan"),
                 "se": float("nan"),
@@ -5819,71 +5910,67 @@ def _compute_heterogeneity_test(
             continue
 
         dep_arr = np.array(dep_var)
-        x_arr = np.array(x_vals).reshape(-1, 1)
-        if limits is not None:
-            # Recorded for fit()'s warnings; the regression is unchanged.
-            in_cohort = pd.Series(x_arr[:, 0]).groupby(pd.MultiIndex.from_tuples(cohort_keys))
-            spread = float((in_cohort.transform("max") - in_cohort.transform("min")).max())
-            if spread <= _MIN_HET_SPREAD * float(np.abs(x_arr).max()):
-                limits["alias"].append(f"{limits_label}horizon {l_h}")
-            at = first_switch_idx[eligible] - 1 + abs(l_h)
-            if not all(t < n_periods and has_control[g, t] for g, t in zip(eligible, at)):
-                limits["no_control"].append(f"{limits_label}horizon {l_h}")
+        x_arr = np.array(x_vals)
+        if not np.isfinite(x_arr).all():
+            raise ValueError("The heterogeneity covariate is missing or infinite for a switcher.")
+        cohort_idx, cohorts = pd.MultiIndex.from_tuples(cohort_keys).factorize()
+        n_cohorts = len(cohorts)
+        W_elig = W_g_all[eligible] if use_survey else np.ones(n_obs)
 
-        # Design: [intercept, X_g, cohort_dummies (reference dropped)]
-        # The intercept is required when dropping one cohort dummy as
-        # reference; without it the omitted cohort's mean is forced to
-        # zero, which biases beta^{het}_l.
-        intercept = np.ones((n_obs, 1))
-        unique_cohorts = sorted(set(cohort_keys))
-        n_cohort_dummies = len(unique_cohorts) - 1
-        if n_cohort_dummies > 0:
-            cohort_map = {c: i for i, c in enumerate(unique_cohorts)}
-            cohort_idx = np.array([cohort_map[c] for c in cohort_keys])
-            cohort_dummies = np.zeros((n_obs, len(unique_cohorts)))
-            cohort_dummies[np.arange(n_obs), cohort_idx] = 1.0
-            # Drop first cohort as reference
-            cohort_dummies = cohort_dummies[:, 1:]
-            design = np.hstack([intercept, x_arr, cohort_dummies])
-        else:
-            design = np.hstack([intercept, x_arr])
-
-        # Compute post-drop numerical rank for both the small-sample
-        # guard and the t-distribution df. `_detect_rank_deficiency` is
-        # the same helper `solve_ols` calls internally; calling it
-        # explicitly here lets the guard use post-drop rank (matching
-        # R's `df.residual = n_obs - rank(design)` convention from
-        # `DIDmultiplegtDYN:::did_multiplegt_main` `qt(0.975,
-        # df.residual(model))`) instead of pre-drop column count,
-        # which would incorrectly short-circuit cases where solve_ols's
-        # R-style alias drop leaves `n_obs > rank > 0` (e.g., cohort-
-        # dummy collinearity at high horizons). For full-rank designs
-        # `rank == n_params` and behavior is bit-identical to the
-        # pre-PR `n_obs - n_params` path. The extra O(nk^2) cost is
-        # negligible at heterogeneity scale (k = intercept + X_het +
-        # cohort dummies, typically 5-30 columns; n = path-switcher
-        # count, typically 30-300 groups).
-        from diff_diff.linalg import _detect_rank_deficiency
-
-        rank, _dropped, _pivot = _detect_rank_deficiency(design)
-
-        # Guard: need MORE observations than rank for a well-defined
-        # residual df. When `n_obs <= rank`, the regression has zero
-        # residual df (perfect fit or under-identified) and inference
-        # is undefined. This is the rank-based replacement for the
-        # pre-PR `n_obs <= n_params` short-circuit.
-        if n_obs <= rank:
-            results[l_h] = {
-                "beta": float("nan"),
-                "se": float("nan"),
-                "t_stat": float("nan"),
-                "p_value": float("nan"),
-                "conf_int": (float("nan"), float("nan")),
-                "n_obs": n_obs,
-            }
+        # X_g net of its weighted cohort means. By Frisch-Waugh-Lovell the
+        # regression on X_g and cohort dummies has the same coefficient,
+        # residuals and variance, but a rank check on that design can drop a
+        # cohort dummy in place of an X_g that hardly varies within cohorts,
+        # and then return a difference between cohorts.
+        # The level of X_g does not matter: its median is taken out first.
+        x_raw = x_arr
+        x_arr = x_arr - np.median(x_arr)
+        x_size = float(np.abs(x_arr).max()) or 1.0
+        x_cutoff = _rounding_cutoff(x_raw, x_arr) / x_size
+        x_net = x_arr / x_size
+        # Twice: the second pass removes the rounding error of the first.
+        for _ in range(2):
+            cohort_means = np.bincount(cohort_idx, W_elig * x_net) / np.bincount(cohort_idx, W_elig)
+            x_net = x_net - cohort_means[cohort_idx]
+        x_spread = float(np.abs(x_net).max())
+        nan_row = {
+            "beta": float("nan"),
+            "se": float("nan"),
+            "t_stat": float("nan"),
+            "p_value": float("nan"),
+            "conf_int": (float("nan"), float("nan")),
+            "n_obs": n_obs,
+        }
+        if x_spread <= x_cutoff:
+            if unidentified is not None:
+                unidentified.append(f"{label}horizon {l_h}")
+            results[l_h] = nan_row
             continue
 
-        df_ols = int(n_obs) - int(rank)
+        # A switcher that the regression fits exactly (leverage 1) adds
+        # nothing to the estimated variance, however noisy its outcome. Among
+        # switchers whose X_g differs from their cohort mean, that happens
+        # when the coefficient is not identified without this switcher: X_g
+        # varies in one cohort only, and is the same for all its other groups.
+        # Weights do not matter for this.
+        varying = np.unique(cohort_idx[np.abs(x_net) > x_cutoff])
+        x_only = np.sort(x_net[cohort_idx == varying[0]])
+        others_spread = min(x_only[-1] - x_only[1], x_only[-2] - x_only[0])
+        if len(varying) == 1 and others_spread <= x_cutoff:
+            if saturated is not None:
+                saturated.append(f"{label}horizon {l_h}")
+            wx = W_elig * x_net
+            results[l_h] = {**nan_row, "beta": float(wx @ dep_arr / (wx @ x_net)) / x_size}
+            continue
+
+        # Regress on x_net in units of its largest value; x_unit converts back.
+        x_net = x_net / x_spread
+        x_unit = x_size * x_spread
+        cohort_dummies = (cohort_idx[:, None] == np.arange(1, n_cohorts)).astype(float)
+        design = np.column_stack([np.ones(n_obs), x_net, cohort_dummies])
+
+        # One coefficient per cohort plus X_g.
+        df_ols = n_obs - (n_cohorts + 1)
 
         if not use_survey:
             # Plain OLS path: standard inference per Lemma 7.
@@ -5893,32 +5980,13 @@ def _compute_heterogeneity_test(
                 return_vcov=True,
                 rank_deficient_action=rank_deficient_action,
             )
-            # Under rank-deficient designs solve_ols R-style-drops one
-            # or more columns and NaN-fills their coefs. If `X_het`
-            # (column index 1) is the dropped column, the heterogeneity
-            # coefficient is unidentified — NaN-fill the inference
-            # tuple (matches R's lm() returning NA for aliased
-            # coefficients). Other columns being dropped is fine: the
-            # X_het coefficient and its (1,1) vcov entry remain
-            # identified, df_ols already reflects the post-drop rank.
-            if not np.isfinite(coefs[1]):
-                results[l_h] = {
-                    "beta": float("nan"),
-                    "se": float("nan"),
-                    "t_stat": float("nan"),
-                    "p_value": float("nan"),
-                    "conf_int": (float("nan"), float("nan")),
-                    "n_obs": n_obs,
-                }
-                continue
-            beta_het = float(coefs[1])
+            beta_het = float(coefs[1]) / x_unit
             se_het = float("nan")
             if vcov is not None and np.isfinite(vcov[1, 1]) and vcov[1, 1] > 0:
-                se_het = float(np.sqrt(vcov[1, 1]))
+                se_het = float(np.sqrt(vcov[1, 1])) / x_unit
             t_stat, p_val, ci = safe_inference(beta_het, se_het, alpha=alpha, df=df_ols)
         else:
             # Survey-aware path: WLS with per-group weights + TSL IF variance.
-            W_elig = W_g_all[eligible]
             # solve_ols handles sqrt-weight scaling natively when
             # weight_type='pweight' (linalg.py). Skip vcov — we compute
             # design-based variance ourselves below.
@@ -5944,29 +6012,16 @@ def _compute_heterogeneity_test(
                 }
                 continue
 
-            beta_het = float(coefs[1])
+            beta_het = float(coefs[1]) / x_unit
             # Original-scale residuals (solve_ols applies sqrt-weight scaling
             # internally and back-transforms residuals, but we need them for
             # our IF computation below).
             r_g = dep_arr - design @ coefs
 
-            # Group-level IF for β_X: ψ_g[X] = inv(X'WX)[1,:] @ x_g * W_g * r_g.
-            # The intercept and cohort dummies span the cohort means, so this
-            # is the score of X net of its weighted cohort means
-            # (Frisch-Waugh-Lovell), which does not depend on X's units or
-            # level. A pseudo-inverse of X'WX does: it drops X when X is small
-            # or lies far from 0.
-            het_codes = pd.MultiIndex.from_tuples(cohort_keys).factorize()[0]
-            x_net = x_arr[:, 0] / np.abs(x_arr).max()
-            # Twice: the second pass removes the rounding error of the first.
-            for _ in range(2):
-                x_net = (
-                    x_net
-                    - (np.bincount(het_codes, W_elig * x_net) / np.bincount(het_codes, W_elig))[
-                        het_codes
-                    ]
-                )
-            psi_g = x_net * W_elig * r_g / (W_elig @ x_net**2) / np.abs(x_arr).max()
+            # Group-level IF for β_X: ψ_g[X] = inv(X'WX)[1,:] @ x_g * W_g * r_g,
+            # the score of X net of its weighted cohort means
+            # (Frisch-Waugh-Lovell).
+            psi_g = x_net * W_elig * r_g / (W_elig @ x_net**2) / x_unit
 
             # Allocator dispatch. Two observation-level expansions of
             # ψ_g coexist on this path, split by variance helper:
@@ -6308,10 +6363,6 @@ def _compute_group_switch_metadata(
 # groups with fewer than _MIN_CONTROL_DF degrees of freedom, or any has none.
 _MIN_CONTROL_DF = 3
 _FEW_CONTROLS_SHARE = 0.2
-# Within-cohort range of the heterogeneity covariate, relative to its largest
-# value, at or below which fit() warns. The rank check of the regression starts
-# to drop a cohort dummy instead of the covariate at about 1e-7 to 1e-6.
-_MIN_HET_SPREAD = 1e-5
 
 
 def _switch_cohort_code(
@@ -6455,14 +6506,21 @@ def _did_m_few_controls(
 
 
 def _has_control(
-    baselines: np.ndarray, first_switch_idx: np.ndarray, N_mat: np.ndarray
+    baselines: np.ndarray,
+    first_switch_idx: np.ndarray,
+    N_mat: np.ndarray,
+    set_ids: Optional[np.ndarray] = None,
 ) -> np.ndarray:
-    """``[g, t]`` is True when a group with ``g``'s first-period treatment is
-    observed at ``t`` and has not switched yet."""
+    """``[g, t]`` is True when a group with ``g``'s first-period treatment (and
+    state set) is observed at ``t`` and has not switched yet."""
     switch = np.asarray(first_switch_idx)[:, None]
     unswitched = ((switch < 0) | (np.arange(N_mat.shape[1]) < switch)) & (N_mat > 0)
-    pool, levels = pd.factorize(baselines)
-    by_pool = np.zeros((len(levels), N_mat.shape[1]), dtype=bool)
+    pool = pd.factorize(baselines)[0]
+    if set_ids is not None:
+        sets, set_levels = pd.factorize(set_ids)
+        # Number the observed pairs only.
+        pool = pd.factorize(pool * len(set_levels) + sets)[0]
+    by_pool = np.zeros((pool.max() + 1, N_mat.shape[1]), dtype=bool)
     np.logical_or.at(by_pool, pool, unswitched)
     return by_pool[pool]
 
@@ -7100,6 +7158,8 @@ def _enumerate_treatment_paths(
     D_mat: np.ndarray,
     first_switch_idx: np.ndarray,
     N_mat: np.ndarray,
+    baselines: np.ndarray,
+    set_ids: Optional[np.ndarray],
     L_max: int,
     by_path: Optional[int],
     paths_of_interest: Optional[List[Tuple[int, ...]]] = None,
@@ -7116,8 +7176,10 @@ def _enumerate_treatment_paths(
     For each switcher group ``g``, the path is the treatment tuple
     ``(D_{g, F_g-1}, D_{g, F_g}, ..., D_{g, F_g-1+L_max})`` — length
     ``L_max + 1``, matching R's ``did_multiplegt_dyn`` window convention.
-    Groups whose window falls outside the panel or whose window contains
-    unobserved cells are skipped (they contribute to no path bucket).
+    Groups whose window falls outside the panel, contains unobserved cells or
+    includes a period without an observed comparison group (same first-period
+    treatment and state set, not switched yet) are skipped: they contribute
+    to no path bucket, as in R.
 
     Paths are ranked by group frequency; ties are broken lexicographically
     on the path tuple for deterministic ordering. If ``by_path`` exceeds
@@ -7139,6 +7201,10 @@ def _enumerate_treatment_paths(
         Index of first switch per group; ``-1`` for never-switching groups.
     N_mat : np.ndarray of shape (n_groups, n_periods)
         Cell-count matrix (zero where the cell is unobserved).
+    baselines : np.ndarray of shape (n_groups,)
+        First-period treatment per group.
+    set_ids : np.ndarray of shape (n_groups,) or None
+        State set per group under ``trends_nonparam``.
     L_max : int
         Event-study horizon; window length is ``L_max + 1``.
     by_path : int or None
@@ -7162,6 +7228,7 @@ def _enumerate_treatment_paths(
         Count of switcher groups per selected path.
     """
     n_groups, n_periods = D_mat.shape
+    has_control = _has_control(baselines, first_switch_idx, N_mat, set_ids)
     path_of_group: Dict[int, Tuple[int, ...]] = {}
     for g in range(n_groups):
         f_g = int(first_switch_idx[g])
@@ -7172,7 +7239,7 @@ def _enumerate_treatment_paths(
         if start < 0 or stop > n_periods:
             continue
         window_counts = N_mat[g, start:stop]
-        if np.any(window_counts <= 0):
+        if np.any(window_counts <= 0) or not has_control[g, start:stop].all():
             continue
         window = D_mat[g, start:stop]
         if np.any(np.isnan(window)):
@@ -7206,8 +7273,8 @@ def _enumerate_treatment_paths(
                 removed = drop_larger_lower and min(p) < p[0] < max(p)
                 warnings.warn(
                     f"paths_of_interest path {p!r} has zero observed "
-                    f"groups in the panel; this path will be omitted "
-                    f"from path_effects."
+                    f"groups in the panel with comparison groups at every "
+                    f"horizon; this path will be omitted from path_effects."
                     + (
                         " This path goes both above and below its starting "
                         "treatment, so even if the data contain it, it is "
@@ -7316,6 +7383,8 @@ def _compute_path_effects(
         D_mat=D_mat,
         first_switch_idx=first_switch_idx,
         N_mat=N_mat,
+        baselines=baselines,
+        set_ids=set_ids,
         L_max=L_max,
         by_path=by_path,
         paths_of_interest=paths_of_interest,
@@ -7331,7 +7400,8 @@ def _compute_path_effects(
             warnings.warn(
                 "paths_of_interest was requested but every "
                 "user-specified path was either unobserved in the "
-                "panel or had a window outside the L_max+1 "
+                "panel, without comparison groups at some horizon, "
+                "or had a window outside the L_max+1 "
                 "convention (per-path 'zero observed groups' "
                 "UserWarnings already issued). results.path_effects "
                 "is populated as an empty dict to signal 'requested "
@@ -7343,11 +7413,13 @@ def _compute_path_effects(
             warnings.warn(
                 f"by_path={by_path} was requested but no observed "
                 f"treatment path has a complete window [F_g-1, "
-                f"F_g-1+L_max={L_max}] within the panel. "
+                f"F_g-1+L_max={L_max}] within the panel and comparison "
+                f"groups at every horizon. "
                 f"results.path_effects is populated as an empty dict "
                 f"to signal 'requested but empty'. Extend the panel "
                 f"so switchers have L_max+1 consecutive observed "
-                f"cells starting at F_g-1, or reduce L_max.",
+                f"cells starting at F_g-1 and controls that have not "
+                f"switched, or reduce L_max.",
                 UserWarning,
                 stacklevel=2,
             )
@@ -7510,6 +7582,7 @@ def _compute_path_effects(
 def _compute_path_cumulated_event_study(
     D_mat: np.ndarray,
     N_mat: np.ndarray,
+    baselines: np.ndarray,
     first_switch_idx: np.ndarray,
     switch_direction: np.ndarray,
     L_max: int,
@@ -7519,6 +7592,7 @@ def _compute_path_cumulated_event_study(
     alpha: float,
     df_inference: Optional[int] = None,
     paths_of_interest: Optional[List[Tuple[int, ...]]] = None,
+    set_ids: Optional[np.ndarray] = None,
 ) -> Dict[Tuple[int, ...], Dict[int, Dict[str, Any]]]:
     """
     Per-path cumulated level effects under ``trends_linear=True``.
@@ -7528,8 +7602,8 @@ def _compute_path_cumulated_event_study(
     path, accumulate per-group running sums of ``DID^{fd}_{g, l'}`` over
     ``l' = 1..l``, then average over the path's switchers eligible at
     horizon ``l``. SE is the sum of the per-horizon
-    component SEs (an upper bound only when every component covers this
-    horizon's switchers) from ``path_effects[path]["horizons"][l']["se"]``,
+    component SEs (an upper bound: every horizon of a path covers the
+    same switchers) from ``path_effects[path]["horizons"][l']["se"]``,
     NaN-consistent: if any component SE is non-finite the cumulated SE is
     NaN). Inference (t-stat, p-value, CI) via ``safe_inference``.
 
@@ -7550,6 +7624,8 @@ def _compute_path_cumulated_event_study(
             D_mat=D_mat,
             first_switch_idx=first_switch_idx,
             N_mat=N_mat,
+            baselines=baselines,
+            set_ids=set_ids,
             L_max=L_max,
             by_path=by_path,
             paths_of_interest=paths_of_interest,
@@ -7710,6 +7786,8 @@ def _compute_path_placebos(
             D_mat=D_mat,
             first_switch_idx=first_switch_idx,
             N_mat=N_mat,
+            baselines=baselines,
+            set_ids=set_ids,
             L_max=L_max,
             by_path=by_path,
             paths_of_interest=paths_of_interest,
@@ -7848,7 +7926,6 @@ def _compute_path_heterogeneity_test(
     baselines: np.ndarray,
     first_switch_idx: np.ndarray,
     switch_direction: np.ndarray,
-    T_g: np.ndarray,
     X_het: np.ndarray,
     L_max: int,
     by_path: Optional[int],
@@ -7860,7 +7937,8 @@ def _compute_path_heterogeneity_test(
     group_ids_order: Optional[np.ndarray] = None,
     obs_survey_info: Optional[Dict[str, Any]] = None,
     replicate_n_valid_list: Optional[List[int]] = None,
-    limits: Optional[Dict[str, List[str]]] = None,
+    unidentified: Optional[List[str]] = None,
+    saturated: Optional[List[str]] = None,
 ) -> Optional[Dict[Tuple[int, ...], Dict[int, Dict[str, Any]]]]:
     """Per-path heterogeneity test (Web Appendix Section 1.5, Lemma 7).
 
@@ -7903,6 +7981,8 @@ def _compute_path_heterogeneity_test(
             D_mat=D_mat,
             first_switch_idx=first_switch_idx,
             N_mat=N_mat,
+            baselines=baselines,
+            set_ids=None,  # heterogeneity is not available with trends_nonparam
             L_max=L_max,
             by_path=by_path,
             paths_of_interest=paths_of_interest,
@@ -7917,7 +7997,6 @@ def _compute_path_heterogeneity_test(
             baselines=baselines,
             first_switch_idx=first_switch_idx,
             switch_direction=switch_direction,
-            T_g=T_g,
             X_het=X_het,
             L_max=L_max,
             placebo=placebo,
@@ -7927,8 +8006,9 @@ def _compute_path_heterogeneity_test(
             obs_survey_info=obs_survey_info,
             replicate_n_valid_list=replicate_n_valid_list,
             path_groups=path_groups,
-            limits=limits,
-            limits_label=f"path {path}, ",
+            unidentified=unidentified,
+            saturated=saturated,
+            label=f"path {path}, ",
         )
     return out
 
@@ -7990,6 +8070,8 @@ def _collect_path_bootstrap_inputs(
             D_mat=D_mat,
             first_switch_idx=first_switch_idx,
             N_mat=N_mat,
+            baselines=baselines,
+            set_ids=set_ids,
             L_max=L_max,
             by_path=by_path,
             paths_of_interest=paths_of_interest,
@@ -8115,6 +8197,8 @@ def _collect_path_placebo_bootstrap_inputs(
             D_mat=D_mat,
             first_switch_idx=first_switch_idx,
             N_mat=N_mat,
+            baselines=baselines,
+            set_ids=set_ids,
             L_max=L_max,
             by_path=by_path,
             paths_of_interest=paths_of_interest,
