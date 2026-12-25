@@ -260,7 +260,7 @@ class StackedDiD(BaseEstimator):
         covariates=[...])`` list, each clean-control group is reweighted by
         entropy balancing (Hainmueller 2012) so its covariate means match the
         treated cohort's (measured at the last pre-treatment period) to ``1e-8``
-        standard deviations of the covariates and their combinations, and the
+        standard deviations along uncorrelated directions that span them, and the
         resulting design weights ``b_sa`` are composed with the Wing corrective
         weights via the effective control mass into the final stacked weights
         ``W_sa``. This is **control-only reweighting**, so it preserves the

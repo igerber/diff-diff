@@ -82,8 +82,9 @@ def entropy_balance(
     tol : float
         Convergence tolerance on the maximum absolute moment residual, in standard deviations
         among the rows of ``X``. It is applied to uncorrelated linear combinations of the
-        covariates that span all of them, so it depends neither on a covariate's units nor on
-        which of several equivalent sets of covariates is passed. A column, or a combination
+        covariates that span all of them (the solver's standardized basis), so it does not
+        depend on a covariate's units, and equivalent sets of covariates give the same weights
+        up to a residual of that order. A column, or a combination
         of columns, that is constant up to rounding has no standard deviation and no weights
         can move its mean, so its target must equal that constant up to rounding.
     target_magnitude : np.ndarray, shape (k,), optional
@@ -187,8 +188,10 @@ def entropy_balance(
             worst_index=worst,
         )
     # Close to that limit the difference of nearly equal columns is known too poorly to be
-    # balanced: rounding would decide the weights. A single column has no such difference.
-    blurred = np.ptp(combos, axis=0) < 1e4 * unit * (np.abs(D).max(axis=0) @ np.abs(V))
+    # balanced: rounding would decide the weights. The spread is judged by the standard
+    # deviation, so that one extreme control does not hide this. A single column has no such
+    # difference.
+    blurred = 2 * combos.std(axis=0) < 1e4 * unit * (np.abs(D).max(axis=0) @ np.abs(V))
     refused = np.flatnonzero(blurred & ~tied) if varying.size > 1 else np.array([], dtype=int)
     if refused.size:
         worst = int(varying[np.argmax(np.abs(V[:, refused[0]]))])

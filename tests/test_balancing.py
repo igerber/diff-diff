@@ -156,6 +156,12 @@ class TestEntropyBalance:
         for small in (2.0**-28, 2.0**-32, 2.0**-36, 2.0**-37):
             with pytest.raises(BalanceError, match="nearly linearly dependent"):
                 entropy_balance(np.column_stack([x, x + small * z]), [0.0, 0.75 * small])
+        # One extreme control widens the range of the difference, not its precision.
+        cells = [800, 800, 2400, 2400, 1]
+        x5 = np.repeat([-1024.0, -1024.0, 1024.0, 1024.0, -1024.0], cells)
+        z5 = np.repeat([0.0, 1.0, 0.0, 1.0, -8192.0], cells)
+        with pytest.raises(BalanceError, match="nearly linearly dependent"):
+            entropy_balance(np.column_stack([x5, x5 + 2.0**-37 * z5]), [-768.0, -768.0 + 2.0**-38])
         with pytest.raises(BalanceError, match="linear combination"):
             entropy_balance(np.column_stack([x, x]), [0.0, 2.0**-37])
         shifted = 2.0**48 + z
